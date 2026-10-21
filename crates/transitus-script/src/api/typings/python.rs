@@ -8,13 +8,28 @@ const KEYWORDS: [&str; 35] = [
     "with", "yield",
 ];
 
+/// The client wraps every handle a result holds in this `str` subclass.
+const HANDLE_DOC: &str = "A secret the user typed, held by Transitus for this run only: a string that prints as `<secret>`; pass it as the `secret_input` handle of `tabs.run_command`.";
+
 pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
     let mut out = Lines::default();
     out.line(format!("# {}", typings.header()));
     out.blank();
     out.line("import builtins");
     out.line("from typing import Any, Literal, NotRequired, TypeAlias, TypedDict");
+    let handle = typings
+        .defs
+        .iter()
+        .find(|def| matches!(def.body, Body::Handle));
+    if let Some(handle) = handle {
+        out.blank();
+        comment(&mut out, Some(HANDLE_DOC));
+        out.line(format!("from .handles import {}", handle.name));
+    }
     for def in &typings.defs {
+        if matches!(def.body, Body::Handle) {
+            continue;
+        }
         out.blank();
         match &def.body {
             Body::Object(object) if object.open => {
@@ -37,6 +52,7 @@ pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
                 comment(&mut out, def.doc.as_deref());
                 out.line(format!("{}: TypeAlias = {}", def.name, expr(ty, "list")));
             }
+            Body::Handle => {}
         }
     }
     let namespaces = typings.namespaces();

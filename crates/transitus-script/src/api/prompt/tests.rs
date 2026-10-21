@@ -297,11 +297,11 @@ fn an_answer_the_prompt_does_not_offer_never_reaches_the_script() {
             UiAnswer::Checklist(vec!["c".into(), "c".into()]),
         ),
         (&input, UiAnswer::Input("12a".into())),
-        (&form, UiAnswer::Form(BTreeMap::new())),
-        (&form, UiAnswer::Form(unknown)),
+        (&form, UiAnswer::form(BTreeMap::new())),
+        (&form, UiAnswer::form(unknown)),
         (
             &form,
-            UiAnswer::Form(BTreeMap::from([("n".to_owned(), FormValue::Integer(6))])),
+            UiAnswer::form(BTreeMap::from([("n".to_owned(), FormValue::Integer(6))])),
         ),
     ];
     for (prompt, answer) in refused {
@@ -369,7 +369,7 @@ fn accepted_answers_have_the_documented_shape() {
         json!({ "submitted": true, "value": "a\nb" })
     );
     assert_eq!(
-        form.answer(UiAnswer::Form(values)).expect("form"),
+        form.answer(UiAnswer::form(values)).expect("form"),
         json!({ "submitted": true, "values": {
             "folder": "Lab", "dry_run": true, "retries": 3, "ratio": 1.0, "targets": ["a", "b"],
         } })

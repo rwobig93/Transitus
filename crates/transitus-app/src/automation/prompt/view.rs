@@ -6,12 +6,13 @@ use iced::widget::{Column, column, container, row, space, text, text_editor};
 use iced::{Element, Length};
 use transitus_script::api::{
     CallOrigin, ChecklistRequest, ChooseRequest, ConfirmRequest, FormChoice, FormField,
-    FormFieldType, FormRequest, InputRequest, PlainText, SelectRequest, UiPrompt,
+    FormFieldType, FormRequest, InputRequest, PlainText, SecretRequest, SelectRequest, UiPrompt,
 };
 
 use super::draft::{Draft, Edit, Entry, FILTER_FROM, Standing};
 use super::{FOCUS_ID, Item, Message};
 use crate::dialogs::ModalKeys;
+use crate::dialogs::secret_field::SecretField;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
@@ -87,6 +88,13 @@ pub(super) fn dialog(item: &Item, waiting: usize) -> Element<'_, Message> {
         }
         (UiPrompt::Input(request), draft) => input(request, draft, can_accept),
         (UiPrompt::Form(request), Draft::Form(entries)) => form(request, entries, can_accept),
+        (UiPrompt::Secret(request), Draft::Secret { typed, again }) => secret(
+            request,
+            typed,
+            again.as_ref(),
+            item.draft.secret_standing(prompt),
+            can_accept,
+        ),
         _ => unreachable!("a draft is always built from its own prompt"),
     };
 
@@ -392,6 +400,54 @@ fn input<'a>(request: &'a InputRequest, draft: &'a Draft, can_accept: bool) -> P
     }
 }
 
+/// A masked secret field that is never shown in clear; `index` is the entry it edits.
+fn secret_control<'a>(index: usize, typed: &'a SecretField, focus: bool) -> Element<'a, Message> {
+    let field = typed
+        .masked("")
+        .on_input(move |text| Message::Edit(index, Edit::Secret(text)));
+    if focus {
+        field.id(FOCUS_ID).into()
+    } else {
+        field.into()
+    }
+}
+
+fn secret_note<'a>() -> Element<'a, Message> {
+    text(strings::SCRIPT_PROMPT_SECRET_NOTE)
+        .size(style::TEXT_SM)
+        .into()
+}
+
+fn secret<'a>(
+    request: &'a SecretRequest,
+    typed: &'a SecretField,
+    again: Option<&'a SecretField>,
+    standing: Option<Standing>,
+    can_accept: bool,
+) -> Parts<'a> {
+    let mut content = Column::new().spacing(style::SPACE_XS);
+    content = content.push(text(labelled(
+        request.label.as_deref(),
+        strings::SCRIPT_PROMPT_SECRET,
+    )));
+    content = content.push(secret_control(0, typed, true));
+    if let Some(again) = again {
+        content = content.push(text(strings::SCRIPT_PROMPT_SECRET_AGAIN));
+        content = content.push(secret_control(1, again, false));
+    }
+    if let Some(error) = standing.as_ref().and_then(error_line) {
+        content = content.push(error);
+    }
+    content = content.push(secret_note());
+    Parts {
+        content: content.into(),
+        buttons: button_row(vec![
+            cancel_button(false),
+            accept_button(strings::SCRIPT_PROMPT_OK.to_owned(), can_accept),
+        ]),
+    }
+}
+
 fn form<'a>(request: &'a FormRequest, entries: &'a [Entry], can_accept: bool) -> Parts<'a> {
     let mut focus = FocusSlot::default();
     let mut content = Column::new().spacing(style::SPACE_MD);
@@ -432,6 +488,7 @@ fn field_view<'a>(
             choice_rows(index, field, picked.as_deref(), focus)
         }
         (FormFieldType::Multichoice, Entry::Many(flags)) => many_rows(index, field, flags, focus),
+        (FormFieldType::Secret, Entry::Secret(typed)) => secret_control(index, typed, focus.take()),
         _ => text_control(index, entry, "", focus.take()),
     };
     if field.field_type != FormFieldType::Boolean {
@@ -443,6 +500,9 @@ fn field_view<'a>(
     block = block.push(control);
     if let Some(error) = error_line(&entry.standing(field)) {
         block = block.push(error);
+    }
+    if field.field_type == FormFieldType::Secret {
+        block = block.push(secret_note());
     }
     block.into()
 }

@@ -71,24 +71,27 @@ struct RawParameter {
 impl RawParameter {
     fn into_field(self) -> Result<FormField, ApiError> {
         let name = &self.name;
-        if self.secret == Some(true) || self.field_type == "secret" {
+        if self.secret.is_some() {
             return Err(ApiError::invalid(format!(
-                "`{name}`: secret parameters need the secret handles feature"
-            )));
-        }
-        if HookArg::looks_like_credential(name) {
-            return Err(ApiError::invalid(format!(
-                "`{name}` looks like a credential; secrets belong in the vault, not in a parameter"
+                "`{name}`: declare a secret parameter with type = \"secret\""
             )));
         }
         let kind: StrDeserializer<'_, DeError> = self.field_type.as_str().into_deserializer();
         let field_type = FormFieldType::deserialize(kind).map_err(|_| {
             ApiError::invalid(format!(
-                "`{name}`: unknown type `{}` (string, integer, number, boolean, choice or \
-                 multichoice)",
+                "`{name}`: unknown type `{}` (string, integer, number, boolean, choice, \
+                 multichoice or secret)",
                 self.field_type
             ))
         })?;
+        // A secret parameter is typed into a masked field and reaches the script as a handle,
+        // so it may be named like the credential it is.
+        if field_type != FormFieldType::Secret && HookArg::looks_like_credential(name) {
+            return Err(ApiError::invalid(format!(
+                "`{name}` looks like a credential; declare it with type = \"secret\" or keep it \
+                 in the vault"
+            )));
+        }
         Ok(FormField {
             name: self.name,
             field_type,
@@ -124,6 +127,11 @@ pub enum ParamError {
     Invalid { name: String, message: String },
     #[error("the script needs `{name}`; pass it with --arg {name}=value")]
     Missing { name: String },
+    #[error(
+        "the script needs the secret `{name}`, which can only be typed in a Transitus window; \
+         run it with --ask or from the Scripts panel"
+    )]
+    MissingSecret { name: String },
 }
 
 /// The values a run resolved: the `args` map the script reads, and the required parameters that
@@ -246,9 +254,7 @@ impl Parameters {
             let Some(value) = value else {
                 if field.required == Some(true) {
                     if self.ask == AskMode::Never {
-                        return Err(ParamError::Missing {
-                            name: field.name.clone(),
-                        });
+                        return Err(self.missing(&field.name));
                     }
                     resolved.missing.push(field.name.clone());
                 }
@@ -265,13 +271,38 @@ impl Parameters {
         Ok(resolved)
     }
 
-    /// Reads a command-line value back into the field's type.
+    /// The error of a required parameter `name` left without a value, saying how to give one.
+    pub fn missing(&self, name: &str) -> ParamError {
+        let name = name.to_owned();
+        let secret = self
+            .fields
+            .iter()
+            .any(|field| field.name == name && field.field_type == FormFieldType::Secret);
+        if secret {
+            ParamError::MissingSecret { name }
+        } else {
+            ParamError::Missing { name }
+        }
+    }
+
+    /// Reads a command-line value back into the field's type. A secret is never given this
+    /// way: it would sit in a command line, a button or a log.
     fn provided_value(field: &FormField, text: &str) -> Result<FormValue, ParamError> {
         let wrong = |expected: &str| ParamError::Invalid {
             name: field.name.clone(),
             message: format!("`{}`: expected {expected}, got `{text}`", field.name),
         };
         Ok(match field.field_type {
+            FormFieldType::Secret => {
+                return Err(ParamError::Invalid {
+                    name: field.name.clone(),
+                    message: format!(
+                        "`{}` is a secret; it is typed in the parameter form, never passed as \
+                         an argument",
+                        field.name
+                    ),
+                });
+            }
             FormFieldType::String | FormFieldType::Choice => FormValue::Text(text.to_owned()),
             FormFieldType::Integer => {
                 FormValue::Integer(text.parse().map_err(|_| wrong("a whole number"))?)
@@ -530,17 +561,78 @@ default = ["a", "c"]
         assert!(rejected(&many(33)).contains("1 to 32"));
     }
 
-    #[test]
-    fn secret_parameters_wait_for_the_secret_handles_feature() {
-        let by_type = rejected("[[parameter]]\nname = \"key\"\ntype = \"secret\"\n");
-        let by_flag = rejected("[[parameter]]\nname = \"key\"\ntype = \"string\"\nsecret = true\n");
+    const SECRET: &str = "[[parameter]]\nname = \"password\"\ntype = \"secret\"\nrequired = true\n\
+                          max_length = 64\nlabel = \"sudo password\"\n";
+    const HANDLE: &str = "sec_0123456789abcdef0123456789abcdef";
 
-        for message in [by_type, by_flag] {
+    #[test]
+    fn a_secret_parameter_may_have_a_credential_name_and_only_its_own_keys() {
+        let declared = params(SECRET);
+
+        let field = &declared.fields()[0];
+        assert_eq!(field.field_type, FormFieldType::Secret);
+        assert_eq!(field.max_length, Some(64));
+        let by_flag = rejected("[[parameter]]\nname = \"key\"\ntype = \"string\"\nsecret = true\n");
+        assert!(by_flag.contains("type = \"secret\""), "{by_flag}");
+        for extra in [
+            "default = \"x\"",
+            "pattern = \"^a\"",
+            "multiline = true",
+            "max_length = 1025",
+            "min = 1",
+            "choices = [\"a\"]",
+        ] {
             assert!(
-                message.contains("secret parameters need the secret handles feature"),
-                "{message}"
+                parse(&format!(
+                    "[[parameter]]\nname = \"pw\"\ntype = \"secret\"\n{extra}\n"
+                ))
+                .is_err(),
+                "{extra}"
             );
         }
+    }
+
+    #[test]
+    fn a_secret_parameter_reaches_args_as_a_handle_and_is_never_passed_as_an_argument() {
+        let declared = params(SECRET);
+        let answered = BTreeMap::from([("password".to_owned(), FormValue::Text(HANDLE.into()))]);
+        let plaintext =
+            BTreeMap::from([("password".to_owned(), FormValue::Text("hunter2".into()))]);
+
+        let resolved = declared
+            .resolve(&BTreeMap::new(), Some(&answered))
+            .expect("handle");
+        let given = declared
+            .resolve(&map(&[("password", "hunter2")]), None)
+            .expect_err("an argument");
+        let typed = declared
+            .resolve(&BTreeMap::new(), Some(&plaintext))
+            .expect_err("not a handle");
+
+        assert_eq!(resolved.args, map(&[("password", HANDLE)]));
+        for err in [given, typed] {
+            let message = err.to_string();
+            assert!(!message.contains("hunter2"), "{message}");
+            assert!(message.contains("`password`"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_missing_secret_says_it_needs_a_window() {
+        let declared = params(&format!("ask = \"never\"\n{SECRET}"));
+
+        let message = declared
+            .resolve(&BTreeMap::new(), None)
+            .expect_err("never asks")
+            .to_string();
+
+        assert!(message.contains("--ask"), "{message}");
+        assert!(!message.contains("--arg"), "{message}");
+        assert!(matches!(
+            params(SECRET).missing("password"),
+            ParamError::MissingSecret { .. }
+        ));
+        assert!(params(SECRET).needs_form(&BTreeMap::new()));
     }
 
     #[test]

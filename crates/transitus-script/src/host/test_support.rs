@@ -14,8 +14,9 @@ use super::{
     EngineRegistry, Limits, LogSink, MANIFEST_MARKER, MemoryLog, RunOrigin, RunRequest, ScriptHost,
 };
 use crate::api::{
-    Api, ApiError, CallOrigin, CancelToken, ErrorKind, Host, HostFuture, Request, ScreenText,
-    ScriptError, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    Api, ApiError, CallOrigin, CancelToken, CommandMode, CommandOutput, CompletedBy, ErrorKind,
+    FormFieldType, Host, HostFuture, Request, RunCommandSpec, RunKey, ScreenText, ScriptError,
+    SecretValue, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use crate::rpc::Scope;
 
@@ -25,11 +26,19 @@ pub const SECRET: &str = "hunter2-s3cret";
 /// The user name [`FakeHost`] stores for its listed vault entry.
 pub const USERNAME: &str = "svc-admin";
 
-/// Records sends; `wait_for` never matches; the vault has two entries.
+/// What the user "types" into every secret [`FakeHost`] asks for.
+pub const TYPED: &str = "c0rrect-h0rse";
+
+/// Records sends and commands; `wait_for` never matches; the vault has two entries.
 pub struct FakeHost {
     pub sent: Mutex<Vec<(TabId, Vec<u8>)>>,
-    /// The origin of every prompt that reached the host; each is confirmed.
+    /// The origin of every prompt that reached the host. A secret, and each secret field of a
+    /// form, is answered with [`TYPED`]; every other prompt is confirmed.
     pub prompts: Mutex<Vec<CallOrigin>>,
+    /// Runs commands (records them and prints `root`); otherwise it cannot, like the default.
+    pub runs_commands: bool,
+    /// Every command run, with the secret it was given to type, if any.
+    pub commands: Mutex<Vec<(RunCommandSpec, Option<String>)>>,
     pub credential: CredentialRef,
     /// A second entry no script manifest lists.
     pub unlisted: CredentialRef,
@@ -100,9 +109,53 @@ impl Host for FakeHost {
         Box::pin(async { Ok(Secret::new(SECRET.to_owned())) })
     }
 
-    fn ui(&self, origin: CallOrigin, _prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
+    fn ui(&self, origin: CallOrigin, prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
         self.prompts.lock().expect("lock").push(origin);
-        Box::pin(async { Ok(UiAnswer::Confirm(true)) })
+        let typed = || SecretValue::new(Secret::new(TYPED.to_owned()));
+        let answer = match prompt {
+            UiPrompt::Secret(_) => UiAnswer::Secret(typed()),
+            UiPrompt::Form(request) => UiAnswer::Form {
+                values: BTreeMap::new(),
+                secrets: request
+                    .fields
+                    .iter()
+                    .filter(|field| field.field_type == FormFieldType::Secret)
+                    .map(|field| (field.name.clone(), typed()))
+                    .collect(),
+            },
+            _ => UiAnswer::Confirm(true),
+        };
+        Box::pin(async { Ok(answer) })
+    }
+
+    fn run_command(
+        &self,
+        _origin: CallOrigin,
+        spec: RunCommandSpec,
+    ) -> HostFuture<'_, CommandOutput> {
+        if !self.runs_commands {
+            return Box::pin(async {
+                Err(ApiError::new(
+                    ErrorKind::Unavailable,
+                    "this host cannot run commands on tabs",
+                ))
+            });
+        }
+        let typed = spec
+            .secret_input()
+            .map(|secret| secret.value().expose_secret().to_owned());
+        self.commands.lock().expect("lock").push((spec, typed));
+        Box::pin(async {
+            Ok(CommandOutput {
+                mode: CommandMode::Shell,
+                stdout: "root\n".into(),
+                stderr: String::new(),
+                exit_status: None,
+                signal: None,
+                truncated: false,
+                completed_by: CompletedBy::Prompt,
+            })
+        })
     }
 }
 
@@ -116,10 +169,21 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new() -> Self {
+        Self::with_host(false)
+    }
+
+    /// A fixture whose host runs commands, recording each with the secret it typed.
+    pub fn running_commands() -> Self {
+        Self::with_host(true)
+    }
+
+    fn with_host(runs_commands: bool) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let host = Arc::new(FakeHost {
             sent: Mutex::new(Vec::new()),
             prompts: Mutex::new(Vec::new()),
+            runs_commands,
+            commands: Mutex::new(Vec::new()),
             credential: CredentialRef::random(),
             unlisted: CredentialRef::random(),
         });
@@ -158,6 +222,50 @@ impl Fixture {
         (host.run(request), log)
     }
 
+    /// Runs `source` as `name` with `args` as run `run`, capturing every tracing event the run
+    /// makes on this thread (all of an in-process run's work happens on it).
+    pub fn run_traced(
+        &self,
+        name: &str,
+        source: &str,
+        run: &RunKey,
+        args: &[(&str, &str)],
+    ) -> Traced {
+        let path = write_script(self.dir.path(), name, source);
+        let log = Arc::new(MemoryLog::default());
+        let host = ScriptHost::new(self.api.clone(), EngineRegistry::builtin());
+        let mut request = self.request(&path, log.clone());
+        request.origin.run = run.clone();
+        for (key, value) in args {
+            request.args.insert((*key).to_owned(), (*value).to_owned());
+        }
+        let trace = Arc::new(Mutex::new(Vec::new()));
+        let writer = trace.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || TraceWriter(writer.clone()))
+            .finish();
+        let result = tracing::subscriber::with_default(subscriber, || host.run(request));
+        let trace = String::from_utf8_lossy(&trace.lock().expect("lock")).into_owned();
+        Traced {
+            result,
+            log: log.lines().into_iter().map(|(_, line)| line).collect(),
+            trace,
+        }
+    }
+
+    /// The secret each command run so far was given to type.
+    pub fn typed_secrets(&self) -> Vec<Option<String>> {
+        self.host
+            .commands
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|(_, typed)| typed.clone())
+            .collect()
+    }
+
     /// What was sent to tabs so far, one string per send.
     pub fn sent_text(&self) -> Vec<String> {
         self.host
@@ -167,6 +275,47 @@ impl Fixture {
             .iter()
             .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
             .collect()
+    }
+}
+
+/// A run of [`Fixture::run_traced`]: how it ended, its log lines and its tracing output.
+pub struct Traced {
+    pub result: Result<(), ScriptError>,
+    pub log: Vec<String>,
+    pub trace: String,
+}
+
+impl Traced {
+    /// Fails if the typed secret or anything shaped like a handle shows in the log, the
+    /// tracing output or the run's error.
+    pub fn assert_nothing_leaked(&self) {
+        let error = self
+            .result
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        for text in self.log.iter().chain([&self.trace, &error]) {
+            assert!(!text.contains(TYPED), "the secret leaked: {text}");
+            assert!(
+                !crate::api::SecretHandle::occurs_in(text),
+                "a handle leaked: {text}"
+            );
+        }
+    }
+}
+
+/// Appends what the tracing subscriber writes to a shared buffer.
+struct TraceWriter(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for TraceWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("lock").extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -348,6 +497,7 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
             json!({ "fields": [{ "name": "a", "type": "string" }] }),
             Scope::UiPrompt,
         ),
+        ("ui.secret", json!({ "label": "Password" }), Scope::UiPrompt),
         // Deletes last, so the granted runs reach the session and folder first.
         (
             "sessions.delete",

@@ -16,7 +16,7 @@ use super::error;
 use super::queue::{Op, Queue, Request, Settle};
 use super::rejections::Rejections;
 use crate::api::{ApiError, EngineId, Request as ApiRequest, ScriptError};
-use crate::host::{CallSet, RunContext};
+use crate::host::{CallSet, HandleSlots, RunContext};
 
 pub struct EventLoop<'a> {
     context: &'a RunContext<'a>,
@@ -139,9 +139,14 @@ impl<'a> EventLoop<'a> {
                 self.context.log.print(&line);
                 Ok(())
             }
+            // The methods whose results hold secret handles (`ui.secret`, `ui.form`) are
+            // serial, so they always come this way.
             Op::Call(Request::Method(method, params), settle) => {
+                let slots = HandleSlots::of(method, &params);
                 let result = self.context.call(method, params);
-                self.settle(settle, result, json_to_js)
+                self.settle(settle, result, |ctx, json| {
+                    convert::result_to_js(ctx, json, &slots)
+                })
             }
             Op::Call(Request::Secret(id), settle) => {
                 let result = self.context.resolve_secret(id);

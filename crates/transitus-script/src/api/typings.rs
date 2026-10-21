@@ -11,6 +11,10 @@
 //! The TypeScript and LuaLS files also describe what the in-process engines add
 //! ([`EngineSurface`]): gated operations in their own namespaces (or next to `vault.list`),
 //! `transitus.args` and the output globals. Python scripts do not get these.
+//!
+//! A secret handle (the schema's `SecretHandle` string) is an opaque object in every language:
+//! an engine class in TypeScript and LuaLS, and the `transitus.handles.SecretHandle` string
+//! subclass in Python.
 
 mod luals;
 mod python;
@@ -24,6 +28,9 @@ use super::version::ApiVersion;
 
 /// Type name of the global object; its namespaces are `Transitus<Namespace>`.
 const ROOT: &str = "Transitus";
+
+/// The schema type each language renders as its own opaque secret handle.
+const HANDLE: &str = "SecretHandle";
 
 fn namespace_type(namespace: &str) -> String {
     format!("{ROOT}{}", pascal_case(namespace))
@@ -85,6 +92,10 @@ impl Typings {
             .map_err(|err| TypingsError::new("x-api-version", err.to_string()))?;
         let mut defs = Def::parse_all(document)?;
         Def::inline_bases(&mut defs)?;
+        for def in defs.iter_mut().filter(|def| def.name == HANDLE) {
+            def.body = Body::Handle;
+            def.doc = Some(EngineSurface::HANDLE_DOC.to_owned());
+        }
         let methods = Method::parse_all(document)?;
         let engine = EngineSurface::schema();
         let engine_defs = Def::parse_all(&engine)?
@@ -133,6 +144,26 @@ impl Typings {
             match adjust.adjust {
                 FieldAdjust::AcceptsSecret => field.accepts_secret = true,
                 FieldAdjust::AlwaysPresent => field.optional = false,
+                FieldAdjust::AlsoText => {
+                    field.ty = Ty::Union(vec![field.ty.clone(), Ty::String]);
+                }
+                FieldAdjust::ValuesAlsoHandle => {
+                    let map = match &mut field.ty {
+                        Ty::Union(members) => members.iter_mut().find_map(|member| match member {
+                            Ty::Map(value) => Some(value),
+                            _ => None,
+                        }),
+                        Ty::Map(value) => Some(value),
+                        _ => None,
+                    };
+                    let Some(value) = map else {
+                        return Err(TypingsError::new(
+                            adjust.def,
+                            format!("`{}` is not a map", adjust.field),
+                        ));
+                    };
+                    **value = Ty::Union(vec![(**value).clone(), Ty::Ref(HANDLE.to_owned())]);
+                }
             }
         }
         Ok(())
@@ -240,6 +271,8 @@ enum Body {
     /// A union of objects told apart by a constant tag field (a Rust enum with data).
     Tagged(Vec<Variant>),
     Alias(Ty),
+    /// The opaque secret handle, which each language renders as its own type.
+    Handle,
 }
 
 #[derive(Debug)]
@@ -371,11 +404,13 @@ impl Method {
 
 /// `minItems`, `maxItems` and `uniqueItems` are accepted but not rendered: no target language
 /// has a cheap fixed-length or duplicate-free array, so the typing is a plain array and the API
-/// enforces the rest.
-const KNOWN_KEYWORDS: [&str; 19] = [
+/// enforces the rest. `pattern` (only on [`HANDLE`]) is not rendered either: the handle is an
+/// opaque type of its own in every language.
+const KNOWN_KEYWORDS: [&str; 20] = [
     "minItems",
     "maxItems",
     "uniqueItems",
+    "pattern",
     "$ref",
     "const",
     "enum",
@@ -906,11 +941,11 @@ mod tests {
 
     #[test]
     fn an_unsupported_schema_keyword_is_an_error_not_a_guess() {
-        let schema = serde_json::json!({ "type": "string", "pattern": "^a" });
+        let schema = serde_json::json!({ "type": "string", "minLength": 2 });
 
         let err = Ty::parse("X", &schema).expect_err("unsupported");
 
-        assert!(err.to_string().contains("pattern"), "{err}");
+        assert!(err.to_string().contains("minLength"), "{err}");
     }
 
     #[test]
@@ -1188,7 +1223,11 @@ mod tests {
         );
         assert!(py.contains("text: str)"), "{py}");
         assert!(
-            ts.matches("| Secret").count() == 1,
+            regex::Regex::new(r"\| Secret\b")
+                .expect("regex")
+                .find_iter(&ts)
+                .count()
+                == 1,
             "no other field takes a Secret"
         );
     }

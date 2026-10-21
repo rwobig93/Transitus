@@ -70,6 +70,12 @@ impl SecretField {
         self.value = Zeroizing::default();
     }
 
+    /// The typed text, to check it in place against a length or similar rule; never copy, print
+    /// or keep it.
+    pub fn expose_secret(&self) -> &str {
+        &self.value
+    }
+
     /// The text field, masked unless `reveal` shows it.
     pub fn input<'a, M: Clone + 'a>(
         &'a self,
@@ -77,9 +83,12 @@ impl SecretField {
         placeholder: &'a str,
         reveal: &Reveal,
     ) -> TextInput<'a, M> {
-        style::text_field(placeholder, &self.value)
-            .id(id)
-            .secure(!reveal.is_shown())
+        self.masked(placeholder).id(id).secure(!reveal.is_shown())
+    }
+
+    /// The text field, always masked: for a secret that may never be shown.
+    pub fn masked<'a, M: Clone + 'a>(&'a self, placeholder: &'a str) -> TextInput<'a, M> {
+        style::text_field(placeholder, &self.value).secure(true)
     }
 
     #[cfg(test)]

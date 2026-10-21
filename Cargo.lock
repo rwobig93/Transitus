@@ -6998,6 +6998,7 @@ dependencies = [
  "tokio-util",
  "toml",
  "tracing",
+ "tracing-subscriber",
  "transitus-core",
  "uuid",
  "windows-sys 0.61.2",

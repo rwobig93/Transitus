@@ -5,7 +5,7 @@ use serde_json::Value;
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 
-use crate::api::{Api, ApiError, CallOrigin, CancelToken, NoParams, Request, SecretGrant};
+use crate::api::{Api, ApiError, CallOrigin, CancelToken, NoParams, Request, RunKey, SecretGrant};
 
 /// The future an [`ApiBackend`] call returns. It is driven on the run's own thread, so it need
 /// not be `Send`.
@@ -60,11 +60,21 @@ pub trait ApiBackend: Send + Sync {
     fn concurrent_calls(&self) -> bool {
         false
     }
+
+    /// The run `run` ended, whichever way: the API forgets the secrets the user typed for it.
+    /// [`super::ScriptHost::run`] calls it once per run, also when the run fails or panics. A
+    /// backend whose API lives in another process keeps the default and relies on that
+    /// process forgetting the run when the connection that made its calls closes.
+    fn end_run(&self, _run: &RunKey) {}
 }
 
 impl ApiBackend for Api {
     fn concurrent_calls(&self) -> bool {
         true
+    }
+
+    fn end_run(&self, run: &RunKey) {
+        self.secrets().forget_run(run);
     }
 
     fn call_as<'a>(

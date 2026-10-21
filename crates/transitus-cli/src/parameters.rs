@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use transitus_script::api::{FormAnswer, FormField, FormValue};
-use transitus_script::host::{ParamError, Parameters, Resolved, Script};
+use transitus_script::host::{Parameters, Resolved, Script};
 
 use crate::exit::{Exit, Failure};
 
@@ -55,14 +55,14 @@ impl RunParameters {
     /// asks nothing cannot go on without.
     pub fn require_values(&self) -> Result<(), Failure> {
         match self.resolved.missing.first() {
-            Some(name) => Err(Self::missing(name)),
+            Some(name) => Err(self.missing(name)),
             None => Ok(()),
         }
     }
 
     /// The `args` of a run that asks nothing.
     pub fn args(self) -> Result<BTreeMap<String, String>, Failure> {
-        Self::complete(self.resolved)
+        self.complete(&self.resolved)
     }
 
     /// The `args` of a run whose form got `answer`. A dismissed form is an interrupted run, and
@@ -80,23 +80,20 @@ impl RunParameters {
             .declared
             .resolve(&self.provided, Some(&values))
             .map_err(|err| Failure::usage(err.to_string()))?;
-        Self::complete(resolved)
+        self.complete(&resolved)
     }
 
-    fn complete(resolved: Resolved) -> Result<BTreeMap<String, String>, Failure> {
+    fn complete(&self, resolved: &Resolved) -> Result<BTreeMap<String, String>, Failure> {
         match resolved.missing.first() {
-            Some(name) => Err(Self::missing(name)),
-            None => Ok(resolved.args),
+            Some(name) => Err(self.missing(name)),
+            None => Ok(resolved.args.clone()),
         }
     }
 
-    fn missing(name: &str) -> Failure {
-        Failure::usage(
-            ParamError::Missing {
-                name: name.to_owned(),
-            }
-            .to_string(),
-        )
+    /// The usage error of a required parameter without a value; a secret one says it can only
+    /// be typed in a Transitus window.
+    fn missing(&self, name: &str) -> Failure {
+        Failure::usage(self.declared.missing(name).to_string())
     }
 }
 
@@ -238,6 +235,28 @@ mod tests {
         assert_eq!(args, given(&[("folder", "Lab"), ("retries", "2")]));
         assert_eq!(wrong.exit, Exit::Usage);
         assert!(wrong.message.contains("`folder`"), "{}", wrong.message);
+    }
+
+    #[test]
+    fn a_secret_parameter_is_never_an_argument_and_a_missing_one_needs_the_form() {
+        let secret =
+            script("[[parameter]]\nname = \"password\"\ntype = \"secret\"\nrequired = true\n");
+
+        let missing = RunParameters::read(&secret, "--", BTreeMap::new())
+            .expect("read")
+            .require_values()
+            .expect_err("missing");
+        let given = RunParameters::read(&secret, "--", given(&[("password", "hunter2")]))
+            .err()
+            .expect("an argument");
+
+        assert!(
+            missing.message.contains("--ask") && !missing.message.contains("--arg"),
+            "{}",
+            missing.message
+        );
+        assert_eq!(given.exit, Exit::Usage);
+        assert!(!given.message.contains("hunter2"), "{}", given.message);
     }
 
     #[test]

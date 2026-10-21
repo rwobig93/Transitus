@@ -41,6 +41,7 @@ mod params;
 pub(crate) mod process_tree;
 mod registry;
 mod run;
+mod secrets;
 mod system;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -57,5 +58,7 @@ pub use log::{FileLog, LogSink, LogStream, MemoryLog, RunLog};
 pub use params::{AskMode, ParamError, Parameters, Resolved};
 pub use registry::{Dispatch, EngineRegistry, ExternalRun, ExternalRunner};
 pub use run::{RunOrigin, RunRequest, ScriptHost};
+pub use secrets::RunSecrets;
+pub(crate) use secrets::{HandleParam, HandleSlots};
 pub(crate) use system::{ExchangeParams, ExecParams, ExecResult, PathParams, WriteParams};
 pub use system::{MAX_TRANSFER_BYTES, System};

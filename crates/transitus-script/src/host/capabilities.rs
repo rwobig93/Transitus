@@ -391,7 +391,8 @@ fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
         | R::Choose(_)
         | R::Checklist(_)
         | R::Input(_)
-        | R::Form(_) => None,
+        | R::Form(_)
+        | R::Secret(_) => None,
     }
 }
 

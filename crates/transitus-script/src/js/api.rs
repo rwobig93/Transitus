@@ -12,7 +12,7 @@ use serde_json::Value as Json;
 use transitus_core::model::CredentialRef;
 use uuid::Uuid;
 
-use super::convert::{self, JsSecret};
+use super::convert::{self, JsSecret, JsSecretHandle};
 use super::queue::{Op, Queue, Request, Settle};
 use crate::api::{ApiError, EngineSurface};
 use crate::host::RunContext;
@@ -152,7 +152,7 @@ fn too_much(ctx: &Ctx<'_>) -> rquickjs::Error {
 }
 
 /// A console argument as text: strings as they are, plain objects and arrays as JSON, the
-/// rest as JavaScript would write them (a secret as `<secret>`).
+/// rest as JavaScript would write them (a secret or a secret handle as `<secret>`).
 fn render<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> rquickjs::Result<String> {
     if let Some(text) = value.as_string() {
         return text.to_string();
@@ -160,6 +160,7 @@ fn render<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> rquickjs::Result<String> {
     let plain = value.is_array() || (value.is_object() && !value.is_error());
     if plain
         && !JsSecret::is_secret(value)
+        && !JsSecretHandle::is_handle(value)
         && let Some(json) = ctx.json_stringify(value.clone())?
     {
         return json.to_string();

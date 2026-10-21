@@ -1,5 +1,5 @@
-//! The dialogs of the script `ui.*` calls (`confirm`, `select`, `choose`, `checklist`, `input`
-//! and `form`), drawn by the app as modal dialogs.
+//! The dialogs of the script `ui.*` calls (`confirm`, `select`, `choose`, `checklist`, `input`,
+//! `form` and `secret`), drawn by the app as modal dialogs.
 //!
 //! # Two halves
 //!
@@ -21,6 +21,11 @@
 //! banner, and no script dialog has the host key or vault wording of the app's own. Nothing is
 //! answered on the user's behalf. A script cannot flood the screen: 4 open dialogs per run and
 //! 16 in all, the next call fails `unavailable`.
+//!
+//! A secret (`ui.secret`, a `secret` form field) is typed into a field that is always masked,
+//! with no Show toggle, held only by the dialog's draft (wiped as it changes and when the dialog
+//! goes) and sent once in the answer, which the API keeps for the run and hands the script a
+//! handle for. The dialog says so; no message of it prints the text.
 //!
 //! # Keyboard
 //!

@@ -52,11 +52,11 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 | `transitus.broadcast` | `send`, the same as [Send to several sessions](broadcast.md); `send` takes `keys: true` to read `{key:NAME}` tokens as the send panel does (not together with `line_ending`) |
 | `transitus.button_bars` | `list`, `invoke` (`tab`, `bar`, `button`; `answers` gives the values of the button's `{prompt:Label}` questions by label and `use_defaults = true` lets the rest take their defaults, see [Button bars](button-bars.md)) |
 | `transitus.vault` | `list` entry ids, plus the user name of the entries the manifest `vault` key lists while the vault is unlocked (a locked vault gives ids only). Secrets are never returned by the API |
-| `transitus.ui` | `confirm`, `select`, `choose`, `checklist`, `input`, `form`: ask the user a question in a dialog, see [Ask the user](#ask-the-user) |
+| `transitus.ui` | `confirm`, `select`, `choose`, `checklist`, `input`, `form`, `secret`: ask the user a question in a dialog, see [Ask the user](#ask-the-user) |
 
 `tabs.list` reports each open tab with a `kind` of `terminal` (SSH, Telnet and serial), `remote_display` (RDP and VNC) or `files` (SFTP, SCP and FTP file managers), and its connection state. Only terminal tabs take `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `wait_for` and `run_command`; on the other kinds they fail with `invalid_request`. `tabs.disconnect` works on every kind. A script that switches on `kind` should handle values it does not know
 
-`tabs.wait_for` always needs `timeout_ms`; a call without it is rejected. A write that changes a field an administrator locks is rejected with an error that names the field, instead of being ignored. Scripts receive their arguments as `transitus.args`. The Scripts panel starts scripts without arguments. Arguments come from `transitus-cli run-script --arg KEY=VALUE` or from a [button bar](button-bars.md#script-arguments) button that runs the script, which sets up to 8 fixed `name=value` pairs (names of letters, digits, `_` and `-`, values of at most 256 bytes). Neither accepts a name that looks like a credential; secrets belong in the vault and are read with `transitus.vault.resolve`, not passed as arguments
+`tabs.wait_for` always needs `timeout_ms`; a call without it is rejected. A write that changes a field an administrator locks is rejected with an error that names the field, instead of being ignored. Scripts receive their arguments as `transitus.args`. The Scripts panel starts scripts without arguments. Arguments come from `transitus-cli run-script --arg KEY=VALUE` or from a [button bar](button-bars.md#script-arguments) button that runs the script, which sets up to 8 fixed `name=value` pairs (names of letters, digits, `_` and `-`, values of at most 256 bytes). Neither accepts a name that looks like a credential; secrets belong in the vault and are read with `transitus.vault.resolve`, not passed as arguments. A password you type for one run, such as the one `sudo` asks for, goes through `ui.secret` instead, see [Scrollback and secrets](#scrollback-and-secrets)
 
 The exact names and types are generated from the API model: `crates/transitus-script/typings/api.d.ts` for JavaScript, `api.luals.lua` for Lua language servers and `api.pyi` for Python, in the same folder, and `crates/transitus-script/schema/api.v1.json` as JSON Schema. The JavaScript and Lua typings also describe what only those two engines provide: the [capability-gated](#capabilities-what-a-script-may-touch) `transitus.fs`, `transitus.process.exec`, `transitus.net.tcp_exchange` and `transitus.vault.resolve`, `transitus.args` and `console` (JavaScript) or `print` (Lua), each with the manifest entry it needs
 
@@ -89,14 +89,15 @@ The `transitus.ui` calls ask the user a question and return the answer. They nee
 | `choose` | `buttons`: 2 to 6 `{ value, label, danger }`, `default` (a value) | `{ submitted: true, value }` or `{ submitted: false }` |
 | `checklist` | `options`: 1 to 200 `{ value, label, description, checked, disabled }`, `min`, `max` | `{ submitted: true, values }` in option order, or `{ submitted: false }` |
 | `input` | `label`, `default`, `placeholder`, `multiline`, `pattern` (a regex a non-empty answer must match), `max_length` (1 to 4096) | `{ submitted: true, value }` or `{ submitted: false }` |
-| `form` | `fields`: 1 to 32 fields with `name`, `type` (`string`, `integer`, `number`, `boolean`, `choice`, `multichoice`), `label`, `description`, `default`, `required`, `choices`, `min`, `max`, `pattern`, `max_length`, `multiline`; `submit_label` | `{ submitted: true, values }` with one typed value per field that has one, or `{ submitted: false }` |
+| `form` | `fields`: 1 to 32 fields with `name`, `type` (`string`, `integer`, `number`, `boolean`, `choice`, `multichoice`, `secret`), `label`, `description`, `default`, `required`, `choices`, `min`, `max`, `pattern`, `max_length`, `multiline`; `submit_label`. A `secret` field takes only `label`, `description`, `required` and `max_length` (1 to 1024, default 256) | `{ submitted: true, values }` with one typed value per field that has one, or `{ submitted: false }`. The value of a `secret` field is a [secret handle](#scrollback-and-secrets) |
+| `secret` | `label`, `confirm` (ask twice and accept only the same text), `min_length` (default 1), `max_length` (1 to 1024, default 256) | `{ submitted: true, handle }` or `{ submitted: false }`; `handle` stands for what you typed, see [Scrollback and secrets](#scrollback-and-secrets) |
 
 Every call also takes `title` (at most 120 characters), `message` (at most 4000), `tab` (open the dialog in the window that shows this tab) and `timeout_ms` (1 to 86400000). All text is shown as plain text. Only `value` is required in an option or button; the dialog shows the value when `label` is missing, and values must be unique
 
 - Closing a dialog without answering is not an error: the result says `submitted: false`, or `confirmed: false` for `confirm`
 - A call with `timeout_ms` fails with `timeout` when nobody answers in time; without it the wait counts towards the run's one-hour limit like any other wait. Cancelling the run closes the dialog
 - An invalid question fails with `invalid_request` before anything is shown: no options, a value used twice, a `default` that is not one of the enabled options, `min` above `max`, or `min` or `max` above the number of options
-- When nobody can answer, Transitus does not show the dialog and uses the defaults instead: `default` for `confirm`, `select`, `choose` and `input`, the `checked` options for `checklist` and each field's `default` for `form`. Without one the call fails with `unavailable` and a message saying the run is unattended
+- When nobody can answer, Transitus does not show the dialog and uses the defaults instead: `default` for `confirm`, `select`, `choose` and `input`, the `checked` options for `checklist` and each field's `default` for `form`. Without one the call fails with `unavailable` and a message saying the run is unattended. A secret never has a default, so `secret` and a form with a required `secret` field always fail there
 - A JavaScript script's `ui` calls run one at a time in the order it made them, even under `Promise.all`, and wait for the API calls it started before them
 
 #### What the dialogs look like
@@ -105,7 +106,7 @@ Each question is one modal dialog in one window: the window that shows the reque
 
 - The top of every dialog is a banner reading "Script <name> asks", with the name of the script that is running, or "A script asks" for a caller that has no name (a command-line tool or a Python client). The name comes from Transitus, never from the request, and no dialog of Transitus itself, such as the host key or vault dialogs, has this banner. A `title` or `message` that claims to be something else stays below it
 - All text from the script is plain text. Control characters and text direction marks are removed, and nothing is interpreted as markup
-- `confirm` has Yes and No; with `danger` Yes is red and No has the focus. `select` is a list you move through with the arrow keys, with a filter box when `filter` is set or there are more than 12 options, and OK. `choose` is a row of buttons and Cancel. `checklist` has a box per option, Select all and Select none, and a count that says how many are allowed; OK stays off until the count fits `min` and `max`. `input` and `form` check what you type against `pattern`, `max_length`, `min`, `max` and `required` as you type and keep OK off until every field is valid
+- `confirm` has Yes and No; with `danger` Yes is red and No has the focus. `select` is a list you move through with the arrow keys, with a filter box when `filter` is set or there are more than 12 options, and OK. `choose` is a row of buttons and Cancel. `checklist` has a box per option, Select all and Select none, and a count that says how many are allowed; OK stays off until the count fits `min` and `max`. `input` and `form` check what you type against `pattern`, `max_length`, `min`, `max` and `required` as you type and keep OK off until every field is valid. `secret` and a form's `secret` fields are always masked, with no way to show what you typed, and say that the script cannot read it; with `confirm` OK stays off until both typings match
 - Escape and Cancel answer `submitted: false` (No and Escape on `confirm` answer `confirmed: false`)
 - Enter presses only the button that has the focus, and never accepts on its own, not even in a text field; use Tab to reach OK. Choosing and accepting are ignored for the first 400 ms after a dialog appears, so a key you were pressing elsewhere cannot answer it
 - While a dialog is open, keys do not reach the terminals behind it and timed button sends wait
@@ -164,7 +165,7 @@ with TransitusClient.connect() as transitus:
 | `shell.completion` | `prompt` | How shell mode tells the command finished: `prompt` (the prompt comes back), `marker` (a status line printed after the command) or `idle` (no output for `idle_ms`) |
 | `shell.prompt` | The prompt on screen | With `prompt` only: a regex for the last output line, instead of the prompt shown when the command was typed |
 | `shell.idle_ms` | 1000 | With `idle` only: 200 to 60000 |
-| `secret_input` | None | `{ handle, prompt }`: a secret to type when the command asks for it. Not available yet; a call with it fails with `unavailable` |
+| `secret_input` | None | `{ handle, prompt }`: the [secret](#scrollback-and-secrets) behind `handle` is typed when the last output line matches the regex `prompt` |
 
 The result is `{ mode, stdout, stderr, exit_status, signal, truncated, completed_by }`:
 
@@ -190,6 +191,40 @@ for _, tab in ipairs(transitus.tabs.list()) do
   end
 end
 ```
+
+### Scrollback and secrets
+
+A script can ask you for a password and use it in a command on a tab without ever seeing it. `ui.secret` (or a `secret` field of `ui.form`) shows a masked field; what you type stays in Transitus, in memory, and the script gets a secret handle that stands for it. The only thing a script can do with a handle is pass it as the `secret_input` of `tabs.run_command`, which types the secret into the command when the command asks for it
+
+- The secret lives for the run only. When the run ends, fails, is cancelled or runs out of time it is wiped, and its handle stops working. It is never written to disk, a log, the run's output or an error message. Asking again in another run is a new question
+- A handle is opaque in every language: it prints as `<secret>` in Lua (`tostring`), JavaScript (`String`, `JSON.stringify`, `console.log`) and Python (`str`, `repr`, f-strings), has no field that shows it, and cannot be joined to text or used as a number. Python gets it as a `transitus.SecretHandle`, which cannot be pickled
+- A handle works only in the run that created it, and only as `secret_input`: `tabs.send_text`, `broadcast.send` and every other call refuse it. A handle of another run, one that has ended or a malformed one all fail with the same `invalid_request` ("unknown secret handle")
+- A run holds at most 16 secrets of at most 1024 bytes each
+- Nobody can type a secret into an unattended run (a scheduled run, `--non-interactive`, `--detach` or headless), so `ui.secret` fails there with `unavailable`
+- A script can also declare a parameter with `type = "secret"` (see [Script parameters](../cli-scheduling.md#script-parameters)): it is asked in the parameter form of `transitus-cli run-script --ask` and reaches the script in `transitus.args` as a handle, never as the text. It is never given with `--arg`
+- The secret is typed into the tab like keyboard input. Programs that ask for a password, such as `sudo`, switch echo off, so it appears neither on screen nor in the scrollback. Use `secret_input` only to answer a password question: a program that echoes its input would show the secret
+
+To run one command as root, ask once, let `sudo` read the password with a prompt you choose, and drop `sudo`'s cached credentials at the end:
+
+```lua
+-- transitus:capabilities
+-- api = ["ui:prompt", "tabs:exec"]
+
+-- Restarts nginx as root on `tab`, the tab the run is bound to.
+local function restart_nginx(tab)
+  local answer = transitus.ui.secret{ title = "Restart nginx", label = "sudo password" }
+  if not answer.submitted then return end
+  local out = transitus.tabs.run_command{
+    tab = tab, mode = "shell", timeout_ms = 60000,
+    command = "sudo -S -p 'sudo password: ' systemctl restart nginx",
+    secret_input = { handle = answer.handle, prompt = "sudo password: $" },
+  }
+  print(out.stdout)
+  transitus.tabs.run_command{ tab = tab, mode = "shell", timeout_ms = 10000, command = "sudo -k" }
+end
+```
+
+When `sudo` still has cached credentials it does not ask, the prompt never appears and nothing is typed
 
 ## Capabilities: what a script may touch
 

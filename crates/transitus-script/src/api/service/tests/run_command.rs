@@ -76,7 +76,7 @@ async fn a_host_that_cannot_run_commands_is_unavailable() {
 }
 
 #[tokio::test]
-async fn a_secret_input_is_unavailable_before_the_host_is_called() {
+async fn a_secret_input_without_a_handle_of_the_run_never_reaches_the_host() {
     let f = running(Some(output()));
 
     let err = f
@@ -86,10 +86,10 @@ async fn a_secret_input_is_unavailable_before_the_host_is_called() {
             &CallOrigin::anonymous(),
         )
         .await
-        .expect_err("no secret handles yet");
+        .expect_err("not a handle of this caller");
 
-    assert_eq!(err.kind, ErrorKind::Unavailable);
-    assert!(err.message.contains("secret"), "{err}");
+    assert_eq!(err.kind, ErrorKind::InvalidRequest);
+    assert_eq!(err.message, "unknown secret handle");
     assert!(f.commands().is_empty(), "the host was not called");
 }
 

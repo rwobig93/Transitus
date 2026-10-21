@@ -72,13 +72,17 @@ macro_rules! engine_methods {
     };
 }
 
-/// How the TypeScript and LuaLS typings of one field differ from its schema.
+/// How the typings of one field differ from its schema.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FieldAdjust {
-    /// The engines also accept a vault `Secret` here.
+    /// The engines also accept a vault `Secret` here (TypeScript and LuaLS only).
     AcceptsSecret,
     /// An `Option` the engine always sets (as `null`), so it is not optional to read.
     AlwaysPresent,
+    /// Plain text is accepted too: a secret parameter's handle comes as a string in `args`.
+    AlsoText,
+    /// A map whose values may also be secret handles (the `secret` fields of a form).
+    ValuesAlsoHandle,
 }
 
 /// A field of a generated type whose typing is adjusted.
@@ -103,6 +107,16 @@ impl EngineSurface {
             def: "ExecResult",
             field: "status",
             adjust: FieldAdjust::AlwaysPresent,
+        },
+        FieldOverride {
+            def: "SecretInput",
+            field: "handle",
+            adjust: FieldAdjust::AlsoText,
+        },
+        FieldOverride {
+            def: "FormAnswer",
+            field: "values",
+            adjust: FieldAdjust::ValuesAlsoHandle,
         },
     ];
 
@@ -129,6 +143,7 @@ impl EngineSurface {
     pub(crate) const PRINT_DOC: &'static str =
         "Writes the values, separated by tabs, as one line of the run's log.";
     pub(crate) const SECRET_DOC: &'static str = "A vault secret from `transitus.vault.resolve`: it prints as `<secret>`, cannot be turned into other text and is accepted only as the `text` of `tabs.send_text`.";
+    pub(crate) const HANDLE_DOC: &'static str = "A secret the user typed, held by Transitus for this run only, from `ui.secret` or a `secret` form field: it prints as `<secret>`, has no property that reveals it, cannot be turned into other text and is accepted only as the `secret_input.handle` of `tabs.run_command`.";
 
     /// The same shape as the API schema: `x-methods` and `$defs`, with each method's capability
     /// under `x-requires`.

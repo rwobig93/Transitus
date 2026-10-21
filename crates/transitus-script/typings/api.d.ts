@@ -317,11 +317,11 @@ export interface FolderRequest {
 	id: FolderId;
 }
 
-/** The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per field that has a value, in the field's type. */
+/** The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per field that has a value, in the field's type. A `secret` field's value is a secret handle. */
 export interface FormAnswer {
 	/** False when the user dismissed the dialog. */
 	submitted: boolean;
-	values?: Record<string, FormValue> | null;
+	values?: Record<string, FormValue | SecretHandle> | null;
 }
 
 /** One entry of a `choice` or `multichoice` form field. */
@@ -335,14 +335,14 @@ export interface FormChoice {
 export interface FormField {
 	/** The entries of a `choice` or `multichoice` field; refused on other types. */
 	choices?: FormChoice[] | null;
-	/** Must have the field's type and satisfy its other rules. */
+	/** Must have the field's type and satisfy its other rules; not allowed on `secret`. */
 	default?: FormValue | null;
 	description?: string | null;
 	/** What the form shows; the name when absent. */
 	label?: string | null;
 	/** Upper bound of an `integer` or `number` field. */
 	max?: number | null;
-	/** Longest `string` answer, in characters. */
+	/** Longest `string` answer (1 to 4096) or `secret` answer (1 to 1024, default 256), in characters. */
 	max_length?: number | null;
 	/** Lower bound of an `integer` or `number` field. */
 	min?: number | null;
@@ -363,7 +363,8 @@ export type FormFieldType =
 	| "number"
 	| "boolean"
 	| "choice"
-	| "multichoice";
+	| "multichoice"
+	| "secret";
 
 /** Asks for several typed values in one dialog; takes the common `ui.*` fields (see `ui.confirm`). */
 export interface FormRequest {
@@ -453,7 +454,7 @@ export interface InlineAlgorithms {
 /** `false` offers none, `true` offers `zlib@openssh.com` and `zlib`, `"zlib"` offers `zlib` only. */
 export type InlineCompression = boolean | "zlib";
 
-/** Asks for a line or more of text; takes the common `ui.*` fields (see `ui.confirm`). For a password use a secret field, never this. */
+/** Asks for a line or more of text; takes the common `ui.*` fields (see `ui.confirm`). For a password use `ui.secret` or a `secret` form field, never this. */
 export interface InputRequest {
 	/** The text the field starts with and the answer of an unattended run. */
 	default?: string | null;
@@ -783,12 +784,43 @@ export interface ScriptError {
 	message: string;
 }
 
+/** The answer to `ui.secret`; `handle` is present only when `submitted`. */
+export interface SecretAnswer {
+	/** Stands for the typed secret in this run; pass it as `secret_input.handle` of `tabs.run_command`. */
+	handle?: SecretHandle | null;
+	/** False when the user dismissed the dialog. */
+	submitted: boolean;
+}
+
+/** A secret the user typed, held by Transitus for this run only, from `ui.secret` or a `secret` form field: it prints as `<secret>`, has no property that reveals it, cannot be turned into other text and is accepted only as the `secret_input.handle` of `tabs.run_command`. */
+export interface SecretHandle {
+	toString(): "<secret>";
+	toJSON(): "<secret>";
+}
+
 /** A secret `tabs.run_command` types when the command asks for it. */
 export interface SecretInput {
-	/** A secret handle: `sec_` and 32 lowercase hex digits. */
-	handle: string;
+	/** A handle from `ui.secret`, a `secret` form field or a secret parameter of this run. It is checked when the command runs, so a malformed, unknown or another run's handle fails the same way. */
+	handle: SecretHandle | string;
 	/** A regex for the question the secret answers, matched against the last output line. */
 	prompt: string;
+}
+
+/** Asks for a secret such as a password in a masked field; takes the common `ui.*` fields (see `ui.confirm`). The script gets a handle, never the text: Transitus keeps the secret in memory for this run only and types it only as the `secret_input` of `tabs.run_command`. There is no default, so an unattended run fails `unavailable`. */
+export interface SecretRequest {
+	/** Ask twice and accept only the same text both times. */
+	confirm?: boolean;
+	/** The field's label. */
+	label?: string | null;
+	/** Longest answer in characters, 1 to 1024 (default 256). */
+	max_length?: number | null;
+	message?: string | null;
+	/** Shortest answer in characters, 0 to `max_length` (default 1). */
+	min_length?: number | null;
+	tab?: TabId | null;
+	/** Give up after this many milliseconds (at most one day). */
+	timeout_ms?: number | null;
+	title?: string | null;
 }
 
 /** Asks for one entry of a list; takes the common `ui.*` fields (see `ui.confirm`). */
@@ -1267,6 +1299,8 @@ export interface Transitus {
 		input(params?: InputRequest): Promise<Picked>;
 		/** Asks the user to fill in a form; an unattended run gets the field defaults or fails when a required field has none. */
 		form(params: FormRequest): Promise<FormAnswer>;
+		/** Asks the user for a password or other secret in a masked field and returns a handle that stands for it in this run; the script never gets the text. An unattended run fails. */
+		secret(params?: SecretRequest): Promise<SecretAnswer>;
 	};
 	fs: {
 		/** Reads a UTF-8 text file of up to 4 MiB. Needs a matching `filesystem` entry in the script's manifest; fails with `permission_denied` without one. */

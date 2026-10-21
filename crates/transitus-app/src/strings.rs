@@ -4754,6 +4754,12 @@ pub const SCRIPT_PROMPT_NO_MATCHES: &str = "Nothing matches the filter";
 pub const SCRIPT_PROMPT_NOT_A_WHOLE_NUMBER: &str = "Enter a whole number";
 pub const SCRIPT_PROMPT_NOT_A_NUMBER: &str = "Enter a number";
 pub const SCRIPT_PROMPT_TOO_MANY: &str = "too many open script prompts";
+/// The label of a `ui.secret` field when the script gave none.
+pub const SCRIPT_PROMPT_SECRET: &str = "Password";
+pub const SCRIPT_PROMPT_SECRET_AGAIN: &str = "Type it again";
+pub const SCRIPT_PROMPT_SECRET_MISMATCH: &str = "The two entries differ";
+/// Under every secret a script asks for: what happens to it.
+pub const SCRIPT_PROMPT_SECRET_NOTE: &str = "Kept in memory for this run only; the script cannot read it, it can only type it into a command on a tab";
 
 /// The banner of a script's dialog; `label` is the name the run's trusted side gave the script,
 /// never text from the request.

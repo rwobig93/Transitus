@@ -45,6 +45,12 @@ pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
                 }
             }
             Body::Alias(ty) => out.line(format!("export type {} = {};", def.name, expr(ty))),
+            Body::Handle => {
+                out.line(format!("export interface {} {{", def.name));
+                out.line("\ttoString(): \"<secret>\";");
+                out.line("\ttoJSON(): \"<secret>\";");
+                out.line("}");
+            }
         }
     }
     out.blank();

@@ -18,18 +18,23 @@ use super::model::{BroadcastResult, CommandOutput, TabId, VaultRef, WaitMatch};
 use super::policy::SessionPolicy;
 use super::prompt::UiPrompt;
 use super::request::{
-    ButtonAnswers, MAX_SCROLLBACK_LINES, Request, RunCommandRequest, TabTargets, WaitForRequest,
+    ButtonAnswers, MAX_SCROLLBACK_LINES, Request, RunCommandRequest, SecretTyping, TabTargets,
+    WaitForRequest,
 };
 use super::store::ApiStore;
+use super::ui::SecretHandle;
 use super::version::ApiVersion;
+use crate::host::RunSecrets;
 
 /// The automation API: one entry point, [`Api::call_as`] ([`Api::call`] for an anonymous
 /// caller), that the Lua and JavaScript engines (8-2, 8-6) and the JSON-RPC server (8-3) all
 /// dispatch through. Store operations go to [`ApiStore`]; live operations go to the [`Host`],
 /// bounded by the caller's [`CancelToken`] (and, for wait-for and prompts, their timeout).
+/// Secrets the user types for a run stay in its [`RunSecrets`].
 pub struct Api {
     store: ApiStore,
     host: Arc<dyn Host>,
+    secrets: Arc<RunSecrets>,
 }
 
 impl Api {
@@ -42,11 +47,21 @@ impl Api {
     ) -> Result<Self, ApiError> {
         let store = ApiStore::open(data_root, SessionPolicy::new(locked), Events::new())?
             .with_profile_validators(host.profile_validators());
-        Ok(Self { store, host })
+        Ok(Self {
+            store,
+            host,
+            secrets: Arc::new(RunSecrets::new()),
+        })
     }
 
     pub fn store(&self) -> &ApiStore {
         &self.store
+    }
+
+    /// The secrets users typed for the runs calling this API; whoever ends a run forgets its
+    /// secrets here.
+    pub fn secrets(&self) -> &Arc<RunSecrets> {
+        &self.secrets
     }
 
     /// The event stream to subscribe to, and for the host to publish tab events on.
@@ -146,6 +161,7 @@ impl Api {
             Request::ListTabs(_) => to_json(live(cancel, host.tabs()).await?),
             Request::Disconnect(p) => to_json(live(cancel, host.disconnect(p.tab)).await?),
             Request::SendText(p) => {
+                refuse_handle(&p.text)?;
                 to_json(live(cancel, host.send(p.tab, p.text.into_bytes())).await?)
             }
             Request::SendKeys(p) => {
@@ -164,6 +180,7 @@ impl Api {
             Request::WaitFor(p) => to_json(self.wait_for(p, cancel).await?),
             Request::RunCommand(p) => to_json(self.run_command(p, origin, cancel).await?),
             Request::Broadcast(p) => {
+                refuse_handle(&p.text)?;
                 let bytes = match (p.keys, p.line_ending) {
                     (true, Some(_)) => {
                         return Err(ApiError::invalid("keys and line_ending cannot be combined"));
@@ -193,6 +210,7 @@ impl Api {
             Request::Checklist(p) => self.ask(UiPrompt::Checklist(p), origin, cancel).await,
             Request::Input(p) => self.ask(UiPrompt::Input(p), origin, cancel).await,
             Request::Form(p) => self.ask(UiPrompt::Form(p), origin, cancel).await,
+            Request::Secret(p) => self.ask(UiPrompt::Secret(p), origin, cancel).await,
         }
     }
 
@@ -238,7 +256,9 @@ impl Api {
 
     /// A `ui.*` request: validated first, answered from its defaults without a dialog when
     /// nobody attends the caller, otherwise asked through the host until the answer, the
-    /// caller's cancel or the request's `timeout_ms`, whichever comes first.
+    /// caller's cancel or the request's `timeout_ms`, whichever comes first. A typed secret in
+    /// the answer is kept for the caller's run and replaced by its handle; a caller that is not
+    /// a run is refused before anything is shown.
     async fn ask(
         &self,
         prompt: UiPrompt,
@@ -249,6 +269,18 @@ impl Api {
         if !origin.attended() {
             return prompt.unattended_answer();
         }
+        let run = match (prompt.asks_secret(), origin.run()) {
+            (true, None) => {
+                return Err(ApiError::new(
+                    ErrorKind::Unavailable,
+                    format!(
+                        "`{}` keeps a secret for a script run, and this caller is not one",
+                        prompt.method()
+                    ),
+                ));
+            }
+            (_, run) => run,
+        };
         let asked = live(cancel, self.host.ui(origin.clone(), prompt.clone()));
         let answer = match prompt.timeout() {
             None => asked.await?,
@@ -259,7 +291,13 @@ impl Api {
                 )
             })??,
         };
-        prompt.answer(answer)
+        prompt.answer_keeping(answer, &mut |values| match run {
+            Some(run) => self.secrets.keep(run, values),
+            None => Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "a typed secret needs a script run to keep it",
+            )),
+        })
     }
 
     async fn wait_for(
@@ -280,8 +318,9 @@ impl Api {
         }
     }
 
-    /// `tabs.run_command`: refused `Unavailable` with a secret to type until handles resolve,
-    /// otherwise run by the host until it finishes, the caller's cancel or the timeout.
+    /// `tabs.run_command`: a `secret_input` handle is resolved for the caller's run first (the
+    /// host gets the secret in the spec, never the handle), then the host runs the command
+    /// until it finishes, the caller's cancel or the timeout.
     async fn run_command(
         &self,
         request: RunCommandRequest,
@@ -289,12 +328,13 @@ impl Api {
         cancel: &CancelToken,
     ) -> Result<CommandOutput, ApiError> {
         let (spec, timeout, secret_input) = request.into_parts();
-        if secret_input.is_some() {
-            return Err(ApiError::new(
-                ErrorKind::Unavailable,
-                "secret input needs the secret handles feature",
-            ));
-        }
+        let spec = match secret_input {
+            Some(input) => {
+                let value = self.secrets.resolve(origin.run(), &input.handle)?;
+                spec.with_secret(SecretTyping::new(input.prompt, value))
+            }
+            None => spec,
+        };
         let run = self.host.run_command(origin.clone(), spec);
         match tokio::time::timeout(timeout, live(cancel, run)).await {
             Ok(result) => result,
@@ -320,6 +360,18 @@ async fn live<T>(cancel: &CancelToken, operation: HostFuture<'_, T>) -> Result<T
 
 fn cancelled() -> ApiError {
     ApiError::new(ErrorKind::Cancelled, "cancelled")
+}
+
+/// Refuses text holding a secret handle: a handle is typed only by `tabs.run_command`, through
+/// its `secret_input`. The message never repeats the text.
+fn refuse_handle(text: &str) -> Result<(), ApiError> {
+    if SecretHandle::occurs_in(text) {
+        return Err(ApiError::invalid(
+            "the text holds a secret handle; a secret is typed only as the `secret_input` of \
+             tabs.run_command",
+        ));
+    }
+    Ok(())
 }
 
 fn encode_keys(names: &[String]) -> Result<Vec<u8>, ApiError> {

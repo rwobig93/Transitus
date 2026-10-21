@@ -3,15 +3,20 @@
 //! A [`Draft`] never decides what is acceptable on its own: a value is checked with the same
 //! rules the API applies to the answer ([`FormField::check_answer`], [`UiPrompt::answer`]), so
 //! the dialog offers OK exactly when the script would accept the result.
+//!
+//! A typed secret (`ui.secret`, a `secret` form field) is held in a [`SecretField`], wiped when
+//! it changes and when the dialog goes, and leaves the draft only inside the answer.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use iced::widget::text_editor;
 use transitus_script::api::{
-    ChecklistRequest, ChoiceOption, FormField, FormFieldType, FormValue, InputRequest, UiAnswer,
-    UiOption, UiPrompt,
+    ChecklistRequest, ChoiceOption, FormField, FormFieldType, FormValue, InputRequest, SecretRules,
+    SecretValue, UiAnswer, UiOption, UiPrompt,
 };
 
+use crate::dialogs::secret_field::SecretField;
 use crate::strings;
 
 /// More options than this get a filter box even when the script did not ask for one.
@@ -33,23 +38,46 @@ pub enum Draft {
     },
     /// One entry per field, in field order.
     Form(Vec<Entry>),
+    /// A `ui.secret`: the secret, and the second typing of it when the script asks to confirm.
+    Secret {
+        typed: SecretField,
+        again: Option<SecretField>,
+    },
 }
 
-/// An edit of one entry of an input or a form.
-#[derive(Clone, Debug)]
+/// An edit of one entry of an input or a form, or of field 0 (the secret) or 1 (its second
+/// typing) of a `ui.secret`.
+#[derive(Clone)]
 pub enum Edit {
     Text(String),
+    /// What a secret field now holds; `Debug` never prints it.
+    Secret(String),
     Editor(text_editor::Action),
     Check(bool),
     Pick(String),
     Toggle(usize, bool),
 }
 
+impl fmt::Debug for Edit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(text) => f.debug_tuple("Text").field(text).finish(),
+            Self::Secret(_) => f.write_str("Secret(<redacted>)"),
+            Self::Editor(action) => f.debug_tuple("Editor").field(action).finish(),
+            Self::Check(checked) => f.debug_tuple("Check").field(checked).finish(),
+            Self::Pick(value) => f.debug_tuple("Pick").field(value).finish(),
+            Self::Toggle(index, checked) => {
+                f.debug_tuple("Toggle").field(index).field(checked).finish()
+            }
+        }
+    }
+}
+
 impl Edit {
     /// Typing changes what is written, not what is chosen, so it is not held back while the
     /// dialog is new.
     pub fn is_typing(&self) -> bool {
-        matches!(self, Self::Text(_) | Self::Editor(_))
+        matches!(self, Self::Text(_) | Self::Secret(_) | Self::Editor(_))
     }
 }
 
@@ -72,6 +100,8 @@ pub enum Entry {
     Pick(Option<String>),
     /// One flag per choice, in choice order.
     Many(Vec<bool>),
+    /// A `secret` field: it never has a default.
+    Secret(SecretField),
 }
 
 impl Entry {
@@ -104,6 +134,7 @@ impl Entry {
                         .collect(),
                 )
             }
+            FormFieldType::Secret => Self::Secret(SecretField::default()),
         }
     }
 
@@ -113,6 +144,7 @@ impl Entry {
             (Self::Lines(content), Edit::Editor(action)) => content.perform(action),
             (Self::Check(checked), Edit::Check(new)) => *checked = new,
             (Self::Pick(picked), Edit::Pick(value)) => *picked = Some(value),
+            (Self::Secret(typed), Edit::Secret(new)) => typed.set(new),
             (Self::Many(flags), Edit::Toggle(index, checked)) => {
                 if let Some(flag) = flags.get_mut(index) {
                     *flag = checked;
@@ -153,7 +185,17 @@ impl Entry {
                     .map(|(choice, _)| choice.value.clone())
                     .collect(),
             )),
+            // A secret is never a plain value; see `Entry::secret`.
+            Self::Secret(_) => None,
         })
+    }
+
+    /// The typed secret of a `secret` field that has one.
+    fn secret(&self) -> Option<&SecretField> {
+        match self {
+            Self::Secret(typed) if !typed.is_empty() => Some(typed),
+            _ => None,
+        }
     }
 
     /// The editor's text without the line break the editor ends it with.
@@ -164,6 +206,9 @@ impl Entry {
 
     /// Checks the entry against `field`: the field's own rules decide.
     pub fn standing(&self, field: &FormField) -> Standing {
+        if let Self::Secret(typed) = self {
+            return secret_standing(typed, field.secret_rules());
+        }
         let value = match self.value(field) {
             Ok(value) => value,
             Err(message) => return Standing::Invalid(message),
@@ -194,6 +239,21 @@ impl Entry {
     }
 }
 
+/// How a typed secret stands against `rules`, checked in place; a message never repeats it.
+fn secret_standing(typed: &SecretField, rules: SecretRules) -> Standing {
+    if typed.is_empty() {
+        return if rules.min_length > 0 {
+            Standing::Missing
+        } else {
+            Standing::Ready(None)
+        };
+    }
+    match rules.check(typed.expose_secret()) {
+        Ok(()) => Standing::Ready(None),
+        Err(error) => Standing::Invalid(error.message),
+    }
+}
+
 impl Draft {
     /// The starting state of the dialog for `prompt`: its defaults and checked options.
     pub fn of(prompt: &UiPrompt) -> Self {
@@ -219,7 +279,30 @@ impl Draft {
                 }
             }
             UiPrompt::Form(request) => Self::Form(request.fields.iter().map(Entry::of).collect()),
+            UiPrompt::Secret(request) => Self::Secret {
+                typed: SecretField::default(),
+                again: request.confirm.then(SecretField::default),
+            },
         }
+    }
+
+    /// How the secret of a `ui.secret` stands: against the request's rules, then against its
+    /// second typing.
+    pub fn secret_standing(&self, prompt: &UiPrompt) -> Option<Standing> {
+        let (Self::Secret { typed, again }, UiPrompt::Secret(request)) = (self, prompt) else {
+            return None;
+        };
+        let standing = secret_standing(typed, request.rules());
+        Some(match again {
+            Some(again) if standing == Standing::Ready(None) && !again.matches(typed) => {
+                if again.is_empty() {
+                    Standing::Missing
+                } else {
+                    Standing::Invalid(strings::SCRIPT_PROMPT_SECRET_MISMATCH.to_owned())
+                }
+            }
+            _ => standing,
+        })
     }
 
     /// The rules of an input's answer as one string field, the same ones the API checks it by.
@@ -262,6 +345,7 @@ impl Draft {
             },
             (Self::Form(entries), UiPrompt::Form(request)) => {
                 let mut values = BTreeMap::new();
+                let mut secrets = BTreeMap::new();
                 for (field, entry) in request.fields.iter().zip(entries) {
                     match entry.standing(field) {
                         Standing::Ready(Some(value)) => {
@@ -270,12 +354,21 @@ impl Draft {
                         Standing::Ready(None) => {}
                         Standing::Missing | Standing::Invalid(_) => return None,
                     }
+                    if let Some(typed) = entry.secret() {
+                        secrets.insert(field.name.clone(), SecretValue::new(typed.to_secret()));
+                    }
                 }
-                UiAnswer::Form(values)
+                UiAnswer::Form { values, secrets }
+            }
+            (Self::Secret { typed, .. }, UiPrompt::Secret(_)) => {
+                if self.secret_standing(prompt) != Some(Standing::Ready(None)) {
+                    return None;
+                }
+                UiAnswer::Secret(SecretValue::new(typed.to_secret()))
             }
             _ => return None,
         };
-        prompt.answer(answer.clone()).ok().map(|_| answer)
+        prompt.accepts(&answer).then_some(answer)
     }
 
     fn checked_values(request: &ChecklistRequest, flags: &[bool]) -> Vec<String> {
@@ -393,15 +486,21 @@ impl Draft {
         }
     }
 
-    /// Applies an edit to entry `index` of an input (index 0) or a form.
+    /// Applies an edit to entry `index` of an input (index 0) or a form, or to the secret
+    /// (index 0) or its second typing (index 1) of a `ui.secret`.
     pub fn edit(&mut self, index: usize, edit: Edit) {
-        match self {
-            Self::Input { entry, .. } if index == 0 => entry.apply(edit),
-            Self::Form(entries) => {
+        match (self, edit) {
+            (Self::Input { entry, .. }, edit) if index == 0 => entry.apply(edit),
+            (Self::Form(entries), edit) => {
                 if let Some(entry) = entries.get_mut(index) {
                     entry.apply(edit);
                 }
             }
+            (Self::Secret { typed, again }, Edit::Secret(new)) => match (index, again) {
+                (0, _) => typed.set(new),
+                (1, Some(again)) => again.set(new),
+                _ => {}
+            },
             _ => {}
         }
     }

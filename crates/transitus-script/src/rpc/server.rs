@@ -1,6 +1,7 @@
 //! The transport-agnostic JSON-RPC server: per connection it authenticates, rate-limits,
 //! checks scopes and dispatches to [`Api::call_as`]; the platform listener only hands it streams.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -99,7 +100,9 @@ pub struct RpcServer {
 }
 
 impl RpcServer {
+    /// A server over `api`; `auth`'s scoped tokens end their runs in `api`'s secret store.
     pub fn new(api: Arc<Api>, auth: Arc<Authenticator>) -> Self {
+        auth.forget_runs_in(api.secrets().clone());
         Self {
             api,
             auth,
@@ -201,6 +204,7 @@ where
         writer,
         principal: None,
         origin: CallOrigin::anonymous(),
+        runs: HashSet::new(),
         cancel,
         shared,
     };
@@ -226,8 +230,19 @@ struct Connection<S> {
     principal: Option<Principal>,
     /// Who an owner connection's calls are made as; `rpc.set_origin` changes it.
     origin: CallOrigin,
+    /// Every run an owner connection made calls as; their secrets go when it closes.
+    runs: HashSet<RunKey>,
     bucket: TokenBucket,
     cancel: CancelToken,
+}
+
+/// However the connection ends, the runs it spoke for end with it.
+impl<S> Drop for Connection<S> {
+    fn drop(&mut self) {
+        for run in &self.runs {
+            self.shared.api.secrets().forget_run(run);
+        }
+    }
 }
 
 impl<S> Connection<S>
@@ -425,7 +440,9 @@ where
         let mut origin = CallOrigin::new(params.label, params.attended)
             .with_tab_access(TabAccess::for_run(params.any_tab, params.tab));
         if let Some(text) = params.run {
-            origin = origin.with_run(parse_run(&text)?);
+            let run = parse_run(&text)?;
+            self.runs.insert(run.clone());
+            origin = origin.with_run(run);
         }
         self.origin = origin;
         Ok(Value::Null)

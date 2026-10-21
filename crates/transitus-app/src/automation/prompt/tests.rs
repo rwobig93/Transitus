@@ -1,14 +1,15 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use iced::keyboard::key::Named;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use transitus_script::api::{
     CheckOption, ChecklistRequest, ChoiceOption, ChooseButton, ChooseRequest, ConfirmRequest,
-    FormChoice, FormField, FormFieldType, FormRequest, FormValue, InputRequest, SelectRequest,
+    FormChoice, FormField, FormFieldType, FormRequest, FormValue, InputRequest, SecretRequest,
+    SelectRequest,
 };
 
-use super::draft::{Entry, Standing};
+use super::draft::{Draft, Entry, Standing};
 use super::view::banner_text;
 use super::*;
 use crate::dialogs::keys::harness::Ui;
@@ -214,7 +215,15 @@ fn all_kinds() -> Vec<UiPrompt> {
         checklist(vec![check("a", false, false)], None, None),
         input(None, None),
         full_form(),
+        secret(true),
     ]
+}
+
+fn secret(confirm: bool) -> UiPrompt {
+    UiPrompt::Secret(SecretRequest {
+        confirm,
+        ..SecretRequest::default()
+    })
 }
 
 /// What the script receives for `answer`.
@@ -473,6 +482,7 @@ fn focus_starts_on_the_first_input_or_the_safest_button() {
         ),
         (input(None, None), 0, "the field"),
         (full_form(), 0, "the first field"),
+        (secret(true), 0, "the secret"),
     ];
     for (prompt, position, what) in cases {
         let (fx, _pending) = Fixture::armed(prompt);
@@ -817,6 +827,115 @@ fn a_title_that_imitates_a_system_dialog_does_not_change_the_banner() {
     assert_eq!(banner_text(&origin), "Script sneaky.lua asks");
     // The dialog draws without the text it cannot show.
     drop(fx.ui());
+}
+
+// ---- Secrets ----
+
+const TYPED: &str = "hunter2";
+
+#[test]
+fn a_secret_is_typed_into_a_masked_field_and_no_message_prints_it() {
+    let (fx, _pending) = Fixture::armed(secret(false));
+    let mut ui = fx.ui();
+    ui.focus(FOCUS_ID);
+
+    let messages = ui.type_text(TYPED);
+
+    assert!(
+        matches!(
+            messages.last(),
+            Some(Message::Edit(0, Edit::Secret(text))) if text == TYPED
+        ),
+        "{messages:?}"
+    );
+    let printed = format!("{messages:?}");
+    assert!(!printed.contains(TYPED), "{printed}");
+}
+
+#[test]
+fn a_confirmed_secret_is_answered_once_both_typings_match() {
+    let prompt = secret(true);
+    let (mut fx, mut pending) = Fixture::armed(prompt.clone());
+
+    fx.send(Message::Submit);
+    assert!(answer(&mut pending).is_none(), "nothing typed");
+    fx.send(Message::Edit(0, Edit::Secret(TYPED.into())));
+    fx.send(Message::Submit);
+    assert!(answer(&mut pending).is_none(), "not typed again");
+    fx.send(Message::Edit(1, Edit::Secret("hunter3".into())));
+    fx.send(Message::Submit);
+    assert!(answer(&mut pending).is_none(), "the typings differ");
+    fx.send(Message::Edit(1, Edit::Secret(TYPED.into())));
+    fx.send(Message::Submit);
+
+    let UiAnswer::Secret(typed) = taken(&mut pending) else {
+        panic!("a secret answer");
+    };
+    assert_eq!(typed.expose_secret(), TYPED);
+    assert!(!format!("{typed:?}").contains(TYPED));
+}
+
+#[test]
+fn a_secret_says_what_is_wrong_without_repeating_it() {
+    let prompt = UiPrompt::Secret(SecretRequest {
+        confirm: true,
+        max_length: Some(4),
+        ..SecretRequest::default()
+    });
+    let mut draft = Draft::of(&prompt);
+
+    assert_eq!(draft.secret_standing(&prompt), Some(Standing::Missing));
+    draft.edit(0, Edit::Secret(TYPED.into()));
+    let Some(Standing::Invalid(too_long)) = draft.secret_standing(&prompt) else {
+        panic!("too long");
+    };
+    draft.edit(0, Edit::Secret("abc".into()));
+    draft.edit(1, Edit::Secret("abd".into()));
+
+    assert!(!too_long.contains(TYPED), "{too_long}");
+    assert_eq!(
+        draft.secret_standing(&prompt),
+        Some(Standing::Invalid(
+            strings::SCRIPT_PROMPT_SECRET_MISMATCH.to_owned()
+        ))
+    );
+    assert!(draft.answer(&prompt).is_none());
+}
+
+#[test]
+fn a_form_secret_is_answered_apart_from_the_values() {
+    let prompt = UiPrompt::Form(FormRequest {
+        fields: vec![
+            field("user", FormFieldType::String),
+            FormField {
+                required: Some(true),
+                max_length: Some(8),
+                ..field("pw", FormFieldType::Secret)
+            },
+            field("token", FormFieldType::Secret),
+        ],
+        ..FormRequest::default()
+    });
+    let (mut fx, mut pending) = Fixture::armed(prompt.clone());
+
+    fx.send(Message::Edit(0, Edit::Text("root".into())));
+    fx.send(Message::Submit);
+    assert!(answer(&mut pending).is_none(), "the password is required");
+    fx.send(Message::Edit(1, Edit::Secret("much-too-long".into())));
+    fx.send(Message::Submit);
+    assert!(answer(&mut pending).is_none(), "longer than 8");
+    fx.send(Message::Edit(1, Edit::Secret(TYPED.into())));
+    fx.send(Message::Submit);
+
+    let UiAnswer::Form { values, secrets } = taken(&mut pending) else {
+        panic!("a form answer");
+    };
+    assert_eq!(
+        values,
+        BTreeMap::from([("user".to_owned(), FormValue::Text("root".into()))])
+    );
+    assert_eq!(secrets.len(), 1, "the empty optional secret is left out");
+    assert_eq!(secrets["pw"].expose_secret(), TYPED);
 }
 
 #[test]

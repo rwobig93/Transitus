@@ -12,6 +12,7 @@ use subtle::ConstantTimeEq;
 use transitus_core::logging::Secret;
 
 use crate::api::{CallOrigin, Request, RunKey, TabAccess, TabId};
+use crate::host::RunSecrets;
 
 /// Random bytes in the bearer token and in a scoped token's secret part.
 const SECRET_BYTES: usize = 32;
@@ -136,7 +137,8 @@ impl Scope {
             | R::Choose(_)
             | R::Checklist(_)
             | R::Input(_)
-            | R::Form(_) => Some(Scope::UiPrompt),
+            | R::Form(_)
+            | R::Secret(_) => Some(Scope::UiPrompt),
         }
     }
 
@@ -358,10 +360,12 @@ struct Grant {
 }
 
 /// Checks presented tokens (in constant time) and issues and revokes scoped tokens. Shared by
-/// the server and whoever issues tokens in process (the 8-7 runner).
+/// the server and whoever issues tokens in process (the 8-7 runner). A scoped token stands for
+/// one run: when it is revoked, or found expired, the run's typed secrets are forgotten.
 pub struct Authenticator {
     owner: BearerToken,
     scoped: Mutex<HashMap<TokenId, Grant>>,
+    secrets: Mutex<Option<Arc<RunSecrets>>>,
 }
 
 impl Authenticator {
@@ -369,6 +373,20 @@ impl Authenticator {
         Self {
             owner,
             scoped: Mutex::new(HashMap::new()),
+            secrets: Mutex::new(None),
+        }
+    }
+
+    /// The store whose runs end with their tokens; [`crate::rpc::RpcServer::new`] sets the
+    /// store of the API it serves.
+    pub fn forget_runs_in(&self, secrets: Arc<RunSecrets>) {
+        *self.secrets.lock().unwrap_or_else(PoisonError::into_inner) = Some(secrets);
+    }
+
+    /// Forgets the secrets of the run of `grant`, whose token just ended.
+    fn ended(&self, grant: &Grant) {
+        if let Some(secrets) = &*self.secrets.lock().unwrap_or_else(PoisonError::into_inner) {
+            secrets.forget_run(&grant.claims.run);
         }
     }
 
@@ -391,7 +409,6 @@ impl Authenticator {
         }
         let now = Instant::now();
         let mut grants = self.grants();
-        grants.retain(|_, grant| grant.expires_at > now);
         if grants.len() >= MAX_SCOPED_TOKENS {
             return Err(AuthError::TooManyTokens);
         }
@@ -414,9 +431,12 @@ impl Authenticator {
         })
     }
 
-    /// Ends a scoped token at once; unknown ids are ignored.
+    /// Ends a scoped token at once, and with it the secrets of its run; unknown ids are
+    /// ignored.
     pub fn revoke(&self, id: &TokenId) {
-        self.grants().remove(id);
+        if let Some(grant) = self.grants().remove(id) {
+            self.ended(&grant);
+        }
     }
 
     pub(crate) fn authenticate(&self, presented: &str) -> Option<Principal> {
@@ -476,8 +496,19 @@ impl Authenticator {
         }
     }
 
+    /// The live scoped tokens. Expired ones are dropped first and their runs end, so a run's
+    /// secrets go at the latest when its token is next looked at after it expired.
     fn grants(&self) -> MutexGuard<'_, HashMap<TokenId, Grant>> {
-        self.scoped.lock().unwrap_or_else(PoisonError::into_inner)
+        let mut grants = self.scoped.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        grants.retain(|_, grant| {
+            let live = grant.expires_at > now;
+            if !live {
+                self.ended(grant);
+            }
+            live
+        });
+        grants
     }
 }
 
@@ -701,6 +732,41 @@ mod tests {
     }
 
     #[test]
+    fn a_run_forgets_its_typed_secrets_when_its_token_is_revoked_or_expires() {
+        let auth = authenticator();
+        let secrets = Arc::new(RunSecrets::new());
+        auth.forget_runs_in(secrets.clone());
+        let (revoked, expired, live) = (RunKey::generate(), RunKey::generate(), RunKey::generate());
+        let issue = |run: &RunKey, ttl| {
+            auth.issue_scoped_for(
+                &[Scope::UiPrompt],
+                ttl,
+                RunClaims::new("sudo.py", true, run.clone()),
+            )
+            .expect("issue")
+        };
+        let token = issue(&revoked, Duration::from_secs(60));
+        issue(&expired, Duration::from_millis(1));
+        issue(&live, Duration::from_secs(60));
+        for run in [&revoked, &expired, &live] {
+            let typed = crate::api::SecretValue::new(Secret::new("hunter2".to_owned()));
+            secrets.keep(run, vec![typed]).expect("kept");
+        }
+
+        auth.revoke(token.id());
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(auth.authenticate("unknown.token"), None);
+
+        assert_eq!(secrets.held(&revoked), 0, "revoked");
+        assert_eq!(
+            secrets.held(&expired),
+            0,
+            "expired, noticed at the next lookup"
+        );
+        assert_eq!(secrets.held(&live), 1, "a live run keeps its own");
+    }
+
+    #[test]
     fn scoped_tokens_need_a_scope_a_bounded_lifetime_and_a_free_slot() {
         let auth = authenticator();
         let hour = Duration::from_secs(3600);
@@ -795,7 +861,7 @@ mod tests {
             );
             ui_methods += 1;
         }
-        assert_eq!(ui_methods, 6);
+        assert_eq!(ui_methods, 7);
     }
 
     #[test]

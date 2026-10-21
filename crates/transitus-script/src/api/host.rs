@@ -294,8 +294,10 @@ pub trait Host: Send + Sync {
     /// [`RunCommandSpec::check_resolved`] with the mode it picked before running anything.
     /// Remote display and file manager tabs are `InvalidRequest`, exec on a tab without SSH is
     /// `Unavailable`. [`super::Api`] adds the timeout; dropping the future must stop the command
-    /// or stop watching it. The command and its output are never logged. A host that cannot run
-    /// commands keeps this default.
+    /// or stop watching it. The command and its output are never logged. A spec with
+    /// [`RunCommandSpec::secret_input`] carries the secret the run asked to type: type it only
+    /// when the last output line matches its prompt, and never log, echo or keep it. A host that
+    /// cannot run commands keeps this default.
     fn run_command(
         &self,
         _origin: CallOrigin,

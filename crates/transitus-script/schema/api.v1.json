@@ -1252,7 +1252,7 @@
       "type": "object"
     },
     "FormAnswer": {
-      "description": "The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per\nfield that has a value, in the field's type.",
+      "description": "The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per\nfield that has a value, in the field's type. A `secret` field's value is a secret handle.",
       "properties": {
         "submitted": {
           "description": "False when the user dismissed the dialog.",
@@ -1319,7 +1319,7 @@
             }
           ],
           "default": null,
-          "description": "Must have the field's type and satisfy its other rules."
+          "description": "Must have the field's type and satisfy its other rules; not allowed on `secret`."
         },
         "description": {
           "default": null,
@@ -1347,7 +1347,7 @@
         },
         "max_length": {
           "default": null,
-          "description": "Longest `string` answer, in characters.",
+          "description": "Longest `string` answer (1 to 4096) or `secret` answer (1 to 1024, default 256), in\ncharacters.",
           "format": "uint",
           "minimum": 0,
           "type": [
@@ -1409,7 +1409,8 @@
         "number",
         "boolean",
         "choice",
-        "multichoice"
+        "multichoice",
+        "secret"
       ],
       "type": "string"
     },
@@ -1771,7 +1772,7 @@
     },
     "InputRequest": {
       "additionalProperties": false,
-      "description": "Asks for a line or more of text; takes the common `ui.*` fields (see `ui.confirm`). For a\npassword use a secret field, never this.",
+      "description": "Asks for a line or more of text; takes the common `ui.*` fields (see `ui.confirm`). For a\npassword use `ui.secret` or a `secret` form field, never this.",
       "properties": {
         "default": {
           "default": null,
@@ -3328,13 +3329,42 @@
       ],
       "type": "object"
     },
+    "SecretAnswer": {
+      "description": "The answer to `ui.secret`; `handle` is present only when `submitted`.",
+      "properties": {
+        "handle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretHandle"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Stands for the typed secret in this run; pass it as `secret_input.handle` of\n`tabs.run_command`."
+        },
+        "submitted": {
+          "description": "False when the user dismissed the dialog.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "submitted"
+      ],
+      "type": "object"
+    },
+    "SecretHandle": {
+      "description": "Opaque reference to a secret held by the host.",
+      "pattern": "^sec_[0-9a-f]{32}$",
+      "type": "string"
+    },
     "SecretInput": {
       "additionalProperties": false,
       "description": "A secret `tabs.run_command` types when the command asks for it.",
       "properties": {
         "handle": {
-          "description": "A secret handle: `sec_` and 32 lowercase hex digits.",
-          "type": "string"
+          "$ref": "#/$defs/SecretHandle",
+          "description": "A handle from `ui.secret`, a `secret` form field or a secret parameter of this run. It\nis checked when the command runs, so a malformed, unknown or another run's handle fails\nthe same way."
         },
         "prompt": {
           "description": "A regex for the question the secret answers, matched against the last output line.",
@@ -3345,6 +3375,83 @@
         "handle",
         "prompt"
       ],
+      "type": "object"
+    },
+    "SecretRequest": {
+      "additionalProperties": false,
+      "description": "Asks for a secret such as a password in a masked field; takes the common `ui.*` fields (see\n`ui.confirm`). The script gets a handle, never the text: Transitus keeps the secret in memory\nfor this run only and types it only as the `secret_input` of `tabs.run_command`. There is no\ndefault, so an unattended run fails `unavailable`.",
+      "properties": {
+        "confirm": {
+          "default": false,
+          "description": "Ask twice and accept only the same text both times.",
+          "type": "boolean"
+        },
+        "label": {
+          "default": null,
+          "description": "The field's label.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_length": {
+          "default": null,
+          "description": "Longest answer in characters, 1 to 1024 (default 256).",
+          "format": "uint",
+          "maximum": 1024,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "min_length": {
+          "default": null,
+          "description": "Shortest answer in characters, 0 to `max_length` (default 1).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tab": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TabId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "timeout_ms": {
+          "default": null,
+          "description": "Give up after this many milliseconds (at most one day).",
+          "format": "uint64",
+          "maximum": 86400000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "SelectRequest": {
@@ -4924,6 +5031,16 @@
       },
       "result": {
         "$ref": "#/$defs/FormAnswer"
+      }
+    },
+    {
+      "description": "Asks the user for a password or other secret in a masked field and returns a handle that stands for it in this run; the script never gets the text. An unattended run fails.",
+      "name": "ui.secret",
+      "params": {
+        "$ref": "#/$defs/SecretRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/SecretAnswer"
       }
     }
   ]

@@ -1,7 +1,9 @@
 //! What a `ui.*` request asks the host and what the host answers. [`super::Api`] validates a
 //! prompt before the host sees it, answers it itself in an unattended run, and checks the
 //! host's answer against the prompt before the script gets it, so a script only ever receives
-//! a value it offered or one that passes its own rules.
+//! a value it offered or one that passes its own rules. A typed secret (`ui.secret`, a `secret`
+//! form field) never becomes part of the script's answer: once checked it goes to the run's
+//! secret store, and the answer carries the handle the store gives back.
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
@@ -13,11 +15,12 @@ use super::error::{ApiError, ErrorKind};
 use super::model::TabId;
 use super::request::{
     Checked, ChecklistRequest, ChooseRequest, ConfirmRequest, Confirmed, FormAnswer, FormRequest,
-    InputRequest, Picked, SelectRequest,
+    InputRequest, Picked, SecretAnswer, SecretRequest, SelectRequest,
 };
 use super::ui::{
-    CheckOption, ChoiceOption, ChooseButton, FormField, FormValue, MAX_LABEL, MAX_MESSAGE,
-    MAX_TIMEOUT_MS, MAX_TITLE, PlainText, UiOption,
+    CheckOption, ChoiceOption, ChooseButton, FormField, FormFieldType, FormValue, MAX_LABEL,
+    MAX_MESSAGE, MAX_SECRET_BYTES, MAX_TIMEOUT_MS, MAX_TITLE, PlainText, SecretHandle, SecretValue,
+    UiOption,
 };
 
 /// One question for the user, as the script sent it. Its text is not cleaned yet: whoever
@@ -30,10 +33,12 @@ pub enum UiPrompt {
     Checklist(ChecklistRequest),
     Input(InputRequest),
     Form(FormRequest),
+    Secret(SecretRequest),
 }
 
 /// The host's answer to a [`UiPrompt`], of the prompt's own kind, or [`UiAnswer::Dismissed`]
-/// when the user closed the dialog without answering (No for a confirm).
+/// when the user closed the dialog without answering (No for a confirm). `Debug` never shows a
+/// typed secret.
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiAnswer {
     Dismissed,
@@ -45,8 +50,92 @@ pub enum UiAnswer {
     /// The values of the checked options.
     Checklist(Vec<String>),
     Input(String),
-    /// One value per field that has one, by field name.
-    Form(BTreeMap<String, FormValue>),
+    Form {
+        /// One value per field that has one, by field name; never a `secret` field.
+        values: BTreeMap<String, FormValue>,
+        /// What was typed into each `secret` field that has a value, by field name.
+        secrets: BTreeMap<String, SecretValue>,
+    },
+    /// What was typed into a `ui.secret` dialog.
+    Secret(SecretValue),
+}
+
+impl UiAnswer {
+    /// A form answer without typed secrets.
+    pub fn form(values: BTreeMap<String, FormValue>) -> Self {
+        Self::Form {
+            values,
+            secrets: BTreeMap::new(),
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Dismissed => "dismissed",
+            Self::Confirm(_) => "confirm",
+            Self::Select(_) => "select",
+            Self::Choose(_) => "choose",
+            Self::Checklist(_) => "checklist",
+            Self::Input(_) => "input",
+            Self::Form { .. } => "form",
+            Self::Secret(_) => "secret",
+        }
+    }
+}
+
+/// Stores typed secrets for the calling run and returns their handles, in order; all or none.
+pub type SecretKeeper<'a> = dyn FnMut(Vec<SecretValue>) -> Result<Vec<SecretHandle>, ApiError> + 'a;
+
+/// Where a checked answer has a typed secret, to be replaced by the handle the run's store
+/// gives for it.
+enum SecretSlot {
+    /// `handle` of a `ui.secret` answer.
+    Answer,
+    /// `values.<name>` of a `ui.form` answer.
+    Field(String),
+}
+
+/// An answer checked against its prompt: the script's result, still without the handles of the
+/// typed secrets it holds.
+struct CheckedAnswer {
+    result: Value,
+    secrets: Vec<(SecretSlot, SecretValue)>,
+}
+
+impl CheckedAnswer {
+    fn plain(result: Value) -> Self {
+        Self {
+            result,
+            secrets: Vec::new(),
+        }
+    }
+
+    /// The result with a handle from `keep` in place of every typed secret.
+    fn finish(self, keep: &mut SecretKeeper<'_>) -> Result<Value, ApiError> {
+        let Self {
+            mut result,
+            secrets,
+        } = self;
+        if secrets.is_empty() {
+            return Ok(result);
+        }
+        let (slots, values): (Vec<_>, Vec<_>) = secrets.into_iter().unzip();
+        let handles = keep(values)?;
+        if handles.len() != slots.len() {
+            return Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "the secret store gave the wrong number of handles",
+            ));
+        }
+        for (slot, handle) in slots.into_iter().zip(handles) {
+            let id = Value::String(handle.expose_id().to_owned());
+            match slot {
+                SecretSlot::Answer => result["handle"] = id,
+                SecretSlot::Field(name) => result["values"][name] = id,
+            }
+        }
+        Ok(result)
+    }
 }
 
 /// The fields every prompt kind has.
@@ -67,6 +156,19 @@ impl UiPrompt {
             Self::Checklist(_) => "ui.checklist",
             Self::Input(_) => "ui.input",
             Self::Form(_) => "ui.form",
+            Self::Secret(_) => "ui.secret",
+        }
+    }
+
+    /// Whether an answer may hold a typed secret, which only a script run can keep.
+    pub fn asks_secret(&self) -> bool {
+        match self {
+            Self::Secret(_) => true,
+            Self::Form(request) => request
+                .fields
+                .iter()
+                .any(|field| field.field_type == FormFieldType::Secret),
+            _ => false,
         }
     }
 
@@ -106,6 +208,7 @@ impl UiPrompt {
             Self::Checklist(request) => frame!(request),
             Self::Input(request) => frame!(request),
             Self::Form(request) => frame!(request),
+            Self::Secret(request) => frame!(request),
         }
     }
 
@@ -183,11 +286,25 @@ impl UiPrompt {
                 label("submit_label", request.submit_label.as_deref())?;
                 FormField::validate_form(&request.fields)
             }
+            Self::Secret(request) => {
+                label("label", request.label.as_deref())?;
+                let rules = request.rules();
+                if !(1..=MAX_SECRET_BYTES).contains(&rules.max_length) {
+                    return Err(ApiError::invalid(format!(
+                        "max_length must be 1 to {MAX_SECRET_BYTES}"
+                    )));
+                }
+                if rules.min_length > rules.max_length {
+                    return Err(ApiError::invalid("min_length is above max_length"));
+                }
+                Ok(())
+            }
         }
     }
 
     /// The answer of an unattended run, which never shows a dialog: the prompt's defaults, or
-    /// `Unavailable` when there are none.
+    /// `Unavailable` when there are none. A secret has no default, so `ui.secret` and a form
+    /// with a required `secret` field always fail.
     pub fn unattended_answer(&self) -> Result<Value, ApiError> {
         let method = self.method();
         let answer = match self {
@@ -211,6 +328,14 @@ impl UiPrompt {
                         Some(default) => {
                             values.insert(field.name.clone(), default.clone());
                         }
+                        None if is_set(field.required)
+                            && field.field_type == FormFieldType::Secret =>
+                        {
+                            return Err(unattended_secret(&format!(
+                                "`{method}` field `{}` is a secret",
+                                field.name
+                            )));
+                        }
                         None if is_set(field.required) => {
                             return Err(unattended(&format!(
                                 "`{method}` field `{}` is required and has no default",
@@ -220,26 +345,46 @@ impl UiPrompt {
                         None => {}
                     }
                 }
-                Some(UiAnswer::Form(values))
+                Some(UiAnswer::form(values))
             }
+            Self::Secret(_) => return Err(unattended_secret(&format!("`{method}` asks for one"))),
         };
         let Some(answer) = answer else {
             return Err(unattended(&format!("`{method}` needs an answer")));
         };
-        self.check(answer).map_err(|err| {
-            unattended(&format!(
-                "the default answer of `{method}` is not valid ({})",
-                err.message
-            ))
-        })
+        self.check(answer)
+            .map(|checked| checked.result)
+            .map_err(|err| {
+                unattended(&format!(
+                    "the default answer of `{method}` is not valid ({})",
+                    err.message
+                ))
+            })
     }
 
     /// The script's result for the host's `answer`: `{"confirmed": ..}` for a confirm,
     /// `{"submitted": false}` for any other dismissed prompt, otherwise `{"submitted": true}`
     /// with the value(s). An answer of another kind, or one the prompt does not allow (an
-    /// option it does not offer, a value that breaks a field's rules), is `Unavailable`.
+    /// option it does not offer, a value that breaks a field's rules), is `Unavailable`. An
+    /// answer holding a typed secret fails too: only [`UiPrompt::answer_keeping`] can keep one.
     pub fn answer(&self, answer: UiAnswer) -> Result<Value, ApiError> {
-        self.check(answer).map_err(|err| {
+        self.answer_keeping(answer, &mut |_| {
+            Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "a typed secret needs the run's secret store",
+            ))
+        })
+    }
+
+    /// [`UiPrompt::answer`] that hands every typed secret of a valid answer to `keep` and puts
+    /// the handle it returns in the result. `keep` is called only once the whole answer is
+    /// valid, and its error is returned as it is.
+    pub fn answer_keeping(
+        &self,
+        answer: UiAnswer,
+        keep: &mut SecretKeeper<'_>,
+    ) -> Result<Value, ApiError> {
+        let checked = self.check(answer).map_err(|err| {
             ApiError::new(
                 ErrorKind::Unavailable,
                 format!(
@@ -248,11 +393,18 @@ impl UiPrompt {
                     err.message
                 ),
             )
-        })
+        })?;
+        checked.finish(keep)
     }
 
-    fn check(&self, answer: UiAnswer) -> Result<Value, ApiError> {
-        match (self, answer) {
+    /// Whether `answer` fits the prompt, as [`UiPrompt::answer_keeping`] would find; nothing is
+    /// kept.
+    pub fn accepts(&self, answer: &UiAnswer) -> bool {
+        self.check(answer.clone()).is_ok()
+    }
+
+    fn check(&self, answer: UiAnswer) -> Result<CheckedAnswer, ApiError> {
+        let result = match (self, answer) {
             (Self::Confirm(_), UiAnswer::Confirm(confirmed)) => to_json(Confirmed { confirmed }),
             (Self::Confirm(_), UiAnswer::Dismissed) => to_json(Confirmed { confirmed: false }),
             (_, UiAnswer::Dismissed) => Ok(json!({ "submitted": false })),
@@ -279,30 +431,26 @@ impl UiPrompt {
                     .map_err(input_error)?;
                 picked(text)
             }
-            (Self::Form(request), UiAnswer::Form(values)) => to_json(FormAnswer {
-                submitted: true,
-                values: Some(form(request, values)?),
-            }),
+            (Self::Form(request), UiAnswer::Form { values, secrets }) => {
+                return form(request, values, secrets);
+            }
+            (Self::Secret(request), UiAnswer::Secret(value)) => {
+                request.rules().check(value.expose_secret())?;
+                return Ok(CheckedAnswer {
+                    result: to_json(SecretAnswer {
+                        submitted: true,
+                        handle: None,
+                    })?,
+                    secrets: vec![(SecretSlot::Answer, value)],
+                });
+            }
             (prompt, answer) => Err(ApiError::invalid(format!(
                 "a {} answer to `{}`",
                 answer.kind(),
                 prompt.method()
             ))),
-        }
-    }
-}
-
-impl UiAnswer {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::Dismissed => "dismissed",
-            Self::Confirm(_) => "confirm",
-            Self::Select(_) => "select",
-            Self::Choose(_) => "choose",
-            Self::Checklist(_) => "checklist",
-            Self::Input(_) => "input",
-            Self::Form(_) => "form",
-        }
+        };
+        result.map(CheckedAnswer::plain)
     }
 }
 
@@ -348,33 +496,66 @@ fn checklist(request: &ChecklistRequest, values: Vec<String>) -> Result<Vec<Stri
 }
 
 /// Each value checked against its field and returned in the field's type; every required
-/// field must have one.
+/// field must have one. A `secret` field takes only a typed secret, never a plain value, and an
+/// empty one counts as no value.
 fn form(
     request: &FormRequest,
     values: BTreeMap<String, FormValue>,
-) -> Result<BTreeMap<String, FormValue>, ApiError> {
-    if let Some(name) = values
-        .keys()
-        .find(|name| !request.fields.iter().any(|field| &field.name == *name))
-    {
+    mut secrets: BTreeMap<String, SecretValue>,
+) -> Result<CheckedAnswer, ApiError> {
+    let field_named = |name: &str| request.fields.iter().find(|field| field.name == name);
+    if let Some(name) = values.keys().find(|name| field_named(name).is_none()) {
         return Err(ApiError::invalid(format!("no field `{name}`")));
     }
+    if let Some(name) = secrets.keys().find(|name| {
+        field_named(name).is_none_or(|field| field.field_type != FormFieldType::Secret)
+    }) {
+        return Err(ApiError::invalid(format!("no secret field `{name}`")));
+    }
     let mut checked = BTreeMap::new();
+    let mut typed = Vec::new();
     for field in &request.fields {
-        match values.get(&field.name) {
+        let name = &field.name;
+        if field.field_type == FormFieldType::Secret {
+            if values.contains_key(name) {
+                return Err(ApiError::invalid(format!(
+                    "`{name}`: a secret field is answered with a typed secret only"
+                )));
+            }
+            match secrets.remove(name) {
+                Some(value) => {
+                    field
+                        .secret_rules()
+                        .check(value.expose_secret())
+                        .map_err(|err| ApiError::invalid(format!("`{name}`: {}", err.message)))?;
+                    if !value.expose_secret().is_empty() {
+                        typed.push((SecretSlot::Field(name.clone()), value));
+                    }
+                }
+                None if is_set(field.required) => {
+                    return Err(ApiError::invalid(format!("`{name}`: a value is required")));
+                }
+                None => {}
+            }
+            continue;
+        }
+        match values.get(name) {
             Some(value) => {
-                checked.insert(field.name.clone(), field.check_answer(value)?);
+                checked.insert(name.clone(), field.check_answer(value)?);
             }
             None if is_set(field.required) => {
-                return Err(ApiError::invalid(format!(
-                    "`{}`: a value is required",
-                    field.name
-                )));
+                return Err(ApiError::invalid(format!("`{name}`: a value is required")));
             }
             None => {}
         }
     }
-    Ok(checked)
+    Ok(CheckedAnswer {
+        result: to_json(FormAnswer {
+            submitted: true,
+            values: Some(checked),
+        })?,
+        secrets: typed,
+    })
 }
 
 fn pickable(options: &[ChoiceOption], value: &str) -> bool {
@@ -413,6 +594,16 @@ fn unattended(detail: &str) -> ApiError {
         format!(
             "this run is unattended (scheduler or --non-interactive): {detail}; pass a default \
              or run it from the Scripts panel"
+        ),
+    )
+}
+
+fn unattended_secret(detail: &str) -> ApiError {
+    ApiError::new(
+        ErrorKind::Unavailable,
+        format!(
+            "this run is unattended (scheduler or --non-interactive): {detail}, which only a \
+             person can type; run it from the Scripts panel or a terminal"
         ),
     )
 }

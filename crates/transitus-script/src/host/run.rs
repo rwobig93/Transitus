@@ -73,6 +73,18 @@ pub struct RunRequest {
     pub origin: RunOrigin,
 }
 
+/// Tells the backend a run ended when dropped, which a panic unwinding the run does too.
+struct EndRun<'a> {
+    api: &'a dyn ApiBackend,
+    run: &'a RunKey,
+}
+
+impl Drop for EndRun<'_> {
+    fn drop(&mut self) {
+        self.api.end_run(self.run);
+    }
+}
+
 /// Runs scripts against one [`Api`]: picks the engine by extension, grants what the script's
 /// manifest lists (or, without one, what the grants file grants it), applies the limits and
 /// cancellation, and writes the outcome to the log. The GUI builds one at startup; the CLI
@@ -132,8 +144,14 @@ impl ScriptHost {
     /// (it blocks, and drives its API calls on a runtime it creates). A failure is also
     /// written to the run's log. A file no engine runs fails with `InvalidRequest` and the
     /// default engine's id (Lua), since none was chosen; check
-    /// [`EngineRegistry::resolve`] first to report it differently.
+    /// [`EngineRegistry::resolve`] first to report it differently. However the run ends (also
+    /// by a panic), the backend is told ([`ApiBackend::end_run`]), so the secrets typed for
+    /// the run are forgotten.
     pub fn run(&self, request: RunRequest) -> Result<(), ScriptError> {
+        let _ended = EndRun {
+            api: self.api.as_ref(),
+            run: &request.origin.run,
+        };
         let log = RunLog::new(request.log.clone());
         let result = self.run_logged(&request, &log);
         if let Err(err) = &result {

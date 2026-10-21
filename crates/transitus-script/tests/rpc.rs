@@ -15,7 +15,8 @@ use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::{AdminPolicy, LockedFields, UserSettings, resolve_settings};
 use transitus_script::api::{
     Api, ApiError, ApiVersion, CallOrigin, ErrorKind, Host, HostFuture, RunKey, ScreenText,
-    TabAccess, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    SecretHandle, SecretValue, TabAccess, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch,
+    WaitPattern,
 };
 use transitus_script::rpc::{
     Authenticator, BearerToken, Clock, Endpoint, LocalApiState, RateLimit, RpcClient, RpcConfig,
@@ -102,9 +103,13 @@ impl Host for FakeHost {
         Box::pin(async { Err(ApiError::denied("never over RPC")) })
     }
 
-    fn ui(&self, origin: CallOrigin, _prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
+    fn ui(&self, origin: CallOrigin, prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
         self.prompts.lock().expect("lock").push(origin);
-        Box::pin(async { Ok(UiAnswer::Confirm(true)) })
+        let answer = match prompt {
+            UiPrompt::Secret(_) => UiAnswer::Secret(SecretValue::new(Secret::new(TYPED.into()))),
+            _ => UiAnswer::Confirm(true),
+        };
+        Box::pin(async { Ok(answer) })
     }
 }
 
@@ -761,6 +766,58 @@ mod unix_permissions {
 }
 
 const RUN: &str = "0123456789abcdef0123456789ABCDEF";
+/// What the user "types" into every `ui.secret`.
+const TYPED: &str = "c0rrect-h0rse";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runs_typed_secrets_go_with_its_token_or_the_owner_connection_that_spoke_for_it() {
+    let f = Fixture::start(RpcConfig::default());
+    let python = RunKey::parse(RUN).expect("key");
+    let mut owner = f.owner().await;
+    let issued = owner
+        .call(
+            "rpc.issue_token",
+            json!({ "scopes": ["ui:prompt"], "ttl_secs": 60, "label": "sudo.py", "run": RUN }),
+        )
+        .await
+        .expect("issue");
+    let mut scoped = RpcClient::connect(&f.endpoint, issued["token"].as_str().expect("token"))
+        .await
+        .expect("scoped connects");
+
+    let answer = scoped
+        .call("ui.secret", json!({ "label": "sudo password" }))
+        .await
+        .expect("asked");
+    assert!(SecretHandle::parse(answer["handle"].as_str().expect("handle")).is_ok());
+    assert!(!answer.to_string().contains(TYPED), "{answer}");
+    assert_eq!(f.api.secrets().held(&python), 1);
+    owner
+        .call("rpc.revoke_token", json!({ "id": issued["id"] }))
+        .await
+        .expect("revoke");
+    assert_eq!(f.api.secrets().held(&python), 0, "gone with the token");
+
+    let forwarded = RunKey::generate();
+    let mut cli = f.owner().await;
+    cli.call(
+        "rpc.set_origin",
+        json!({ "label": "sudo.lua", "attended": true, "run": forwarded.as_str() }),
+    )
+    .await
+    .expect("set");
+    cli.call("ui.secret", json!({})).await.expect("asked");
+    assert_eq!(f.api.secrets().held(&forwarded), 1);
+    drop(cli);
+
+    for _ in 0..600 {
+        if f.api.secrets().held(&forwarded) == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the run's secrets outlived the connection that spoke for it");
+}
 
 impl Fixture {
     fn prompts(&self) -> Vec<CallOrigin> {

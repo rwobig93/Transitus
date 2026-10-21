@@ -1,4 +1,5 @@
-//! JavaScript values to and from the JSON the API speaks, and the opaque secret value.
+//! JavaScript values to and from the JSON the API speaks, the opaque vault secret and the opaque
+//! secret handle.
 
 use rquickjs::atom::PredefinedAtom;
 use rquickjs::class::Trace;
@@ -6,7 +7,8 @@ use rquickjs::{CaughtError, Class, Ctx, Exception, JsLifetime, Object, Type, Val
 use serde_json::{Map, Number, Value as Json};
 use transitus_core::logging::Secret;
 
-use crate::api::ApiError;
+use crate::api::{ApiError, SecretHandle};
+use crate::host::{HandleParam, HandleSlots};
 
 /// Deeper params are refused rather than walked.
 const MAX_DEPTH: usize = 64;
@@ -56,6 +58,48 @@ impl JsSecret {
     }
 }
 
+/// A secret handle inside a script (from `ui.secret` or a `secret` form field): it prints and
+/// serializes as `<secret>`, has no property that gives its id, cannot be turned into other
+/// text or a number, and is accepted only as the `secret_input.handle` of `tabs.run_command`.
+#[derive(Trace, JsLifetime)]
+#[rquickjs::class(rename = "SecretHandle")]
+pub struct JsSecretHandle {
+    #[qjs(skip_trace)]
+    handle: SecretHandle,
+}
+
+#[rquickjs::methods]
+impl JsSecretHandle {
+    #[qjs(rename = "toString")]
+    pub fn to_text(&self) -> &'static str {
+        PLACEHOLDER
+    }
+
+    #[qjs(rename = "toJSON")]
+    pub fn to_json(&self) -> &'static str {
+        PLACEHOLDER
+    }
+
+    #[qjs(rename = PredefinedAtom::SymbolToPrimitive)]
+    pub fn to_primitive<'js>(&self, ctx: Ctx<'js>, hint: String) -> rquickjs::Result<&'static str> {
+        if hint == "string" {
+            Ok(PLACEHOLDER)
+        } else {
+            Err(Exception::throw_type(
+                &ctx,
+                "a secret handle cannot be used as text or a number, only passed as the \
+                 secret_input.handle of tabs.run_command",
+            ))
+        }
+    }
+}
+
+impl JsSecretHandle {
+    pub fn is_handle(value: &Value<'_>) -> bool {
+        Class::<Self>::from_value(value).is_ok()
+    }
+}
+
 /// The JSON params of `method` from a script's argument.
 pub fn params<'js>(
     ctx: &Ctx<'js>,
@@ -63,6 +107,7 @@ pub fn params<'js>(
     value: Option<Value<'js>>,
 ) -> Result<Json, ApiError> {
     let value = value.unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let at = HandleParam::root(method);
     if method == SECRET_METHOD
         && let Some(object) = value.as_object()
         && let Ok(text) = object.get::<_, Value>(SECRET_FIELD)
@@ -72,14 +117,15 @@ pub fn params<'js>(
         for prop in object.props::<String, Value>() {
             let (key, value) = prop.map_err(|err| read_error(ctx, err))?;
             if key != SECRET_FIELD && !value.is_undefined() {
-                map.insert(key, to_json(ctx, &value, 1)?);
+                let child = at.child(&key);
+                map.insert(key, to_json(ctx, &value, 1, child)?);
             }
         }
         let text = secret.borrow().secret.expose_secret().clone();
         map.insert(SECRET_FIELD.to_owned(), Json::String(text));
         return Ok(Json::Object(map));
     }
-    to_json(ctx, &value, 0)
+    to_json(ctx, &value, 0, at)
 }
 
 /// A JSON result as a JavaScript value: objects, arrays and null as JSON has them.
@@ -87,7 +133,40 @@ pub fn to_js<'js>(ctx: &Ctx<'js>, value: &Json) -> rquickjs::Result<Value<'js>> 
     ctx.json_parse(value.to_string())
 }
 
-fn to_json(ctx: &Ctx<'_>, value: &Value<'_>, depth: usize) -> Result<Json, ApiError> {
+/// The result of a call with `slots` (read from its params) as a JavaScript value, each handle
+/// there a [`JsSecretHandle`].
+pub fn result_to_js<'js>(
+    ctx: &Ctx<'js>,
+    mut result: Json,
+    slots: &HandleSlots,
+) -> rquickjs::Result<Value<'js>> {
+    let handles = slots.take(&mut result);
+    let value = to_js(ctx, &result)?;
+    for (path, handle) in handles {
+        let Some((last, parents)) = path.split_last() else {
+            continue;
+        };
+        let mut object = value.clone();
+        for key in parents {
+            object = match object.as_object() {
+                Some(parent) => parent.get(key.as_str())?,
+                None => break,
+            };
+        }
+        if let Some(parent) = object.as_object() {
+            let handle = Class::instance(ctx.clone(), JsSecretHandle { handle })?;
+            parent.set(last.as_str(), handle)?;
+        }
+    }
+    Ok(value)
+}
+
+fn to_json(
+    ctx: &Ctx<'_>,
+    value: &Value<'_>,
+    depth: usize,
+    at: HandleParam,
+) -> Result<Json, ApiError> {
     if depth > MAX_DEPTH {
         return Err(ApiError::invalid("the params are nested too deeply"));
     }
@@ -105,7 +184,7 @@ fn to_json(ctx: &Ctx<'_>, value: &Value<'_>, depth: usize) -> Result<Json, ApiEr
             let mut items = Vec::with_capacity(array.len());
             for item in array.iter::<Value>() {
                 let item = item.map_err(|err| read_error(ctx, err))?;
-                items.push(to_json(ctx, &item, depth + 1)?);
+                items.push(to_json(ctx, &item, depth + 1, at.item())?);
             }
             Json::Array(items)
         }
@@ -116,19 +195,31 @@ fn to_json(ctx: &Ctx<'_>, value: &Value<'_>, depth: usize) -> Result<Json, ApiEr
                     "a vault secret can only be the `{SECRET_FIELD}` of {SECRET_METHOD}"
                 )));
             }
-            object_to_json(ctx, object, depth)?
+            if let Ok(handle) = Class::<JsSecretHandle>::from_value(value) {
+                if !at.takes_handle() {
+                    return Err(ApiError::invalid(HandleParam::MISPLACED));
+                }
+                return Ok(Json::String(handle.borrow().handle.expose_id().to_owned()));
+            }
+            object_to_json(ctx, object, depth, at)?
         }
         other => return Err(unsupported(other.as_str())),
     })
 }
 
-fn object_to_json(ctx: &Ctx<'_>, object: &Object<'_>, depth: usize) -> Result<Json, ApiError> {
+fn object_to_json(
+    ctx: &Ctx<'_>,
+    object: &Object<'_>,
+    depth: usize,
+    at: HandleParam,
+) -> Result<Json, ApiError> {
     let mut map = Map::new();
     for prop in object.props::<String, Value>() {
         let (key, value) = prop.map_err(|err| read_error(ctx, err))?;
         // As JSON does, leave out what is `undefined`.
         if !value.is_undefined() {
-            map.insert(key, to_json(ctx, &value, depth + 1)?);
+            let child = at.child(&key);
+            map.insert(key, to_json(ctx, &value, depth + 1, child)?);
         }
     }
     Ok(Json::Object(map))

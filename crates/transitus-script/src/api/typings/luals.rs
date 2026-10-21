@@ -37,6 +37,10 @@ pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
                 doc(&mut out, def.doc.as_deref());
                 out.line(format!("---@alias {} {}", def.name, expr(ty)));
             }
+            Body::Handle => {
+                doc(&mut out, def.doc.as_deref());
+                out.line(format!("---@class {}", def.name));
+            }
         }
     }
     out.blank();

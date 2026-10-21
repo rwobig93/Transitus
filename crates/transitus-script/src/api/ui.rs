@@ -6,10 +6,12 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
+use std::sync::Arc;
 
 use regex::RegexBuilder;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use transitus_core::logging::Secret;
 
 use super::error::ApiError;
 use super::request::REGEX_SIZE_LIMIT;
@@ -32,6 +34,10 @@ pub const MIN_BUTTONS: usize = 2;
 pub const MAX_BUTTONS: usize = 6;
 /// The longest prompt timeout (one day).
 pub const MAX_TIMEOUT_MS: u64 = 86_400_000;
+/// The most bytes one typed secret may hold.
+pub const MAX_SECRET_BYTES: usize = 1024;
+/// The longest typed secret, in characters, when the request sets no `max_length`.
+pub const DEFAULT_SECRET_LENGTH: usize = 256;
 
 const MAX_FIELD_NAME: usize = 64;
 
@@ -228,6 +234,9 @@ pub enum FormFieldType {
     Boolean,
     Choice,
     Multichoice,
+    // Typed into a masked field; the answer is a secret handle, never the text (a plain comment,
+    // so the schema keeps one enum of every type).
+    Secret,
 }
 
 impl FormFieldType {
@@ -239,6 +248,7 @@ impl FormFieldType {
             Self::Boolean => "boolean",
             Self::Choice => "choice",
             Self::Multichoice => "multichoice",
+            Self::Secret => "secret",
         }
     }
 
@@ -300,7 +310,7 @@ pub struct FormField {
     pub label: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
-    /// Must have the field's type and satisfy its other rules.
+    /// Must have the field's type and satisfy its other rules; not allowed on `secret`.
     #[serde(default)]
     pub default: Option<FormValue>,
     /// An empty answer is refused; not allowed on `boolean`.
@@ -318,7 +328,8 @@ pub struct FormField {
     /// A regex a non-empty `string` answer must match somewhere (anchor it with `^` and `$`).
     #[serde(default)]
     pub pattern: Option<String>,
-    /// Longest `string` answer, in characters.
+    /// Longest `string` answer (1 to 4096) or `secret` answer (1 to 1024, default 256), in
+    /// characters.
     #[serde(default)]
     pub max_length: Option<usize>,
     /// A `string` field takes several lines.
@@ -372,18 +383,31 @@ impl FormField {
         {
             return Err(ApiError::invalid(format!("`{name}`: min is above max")));
         }
-        if kind != FormFieldType::String
-            && (self.pattern.is_some() || self.max_length.is_some() || self.multiline.is_some())
-        {
+        if kind != FormFieldType::String && (self.pattern.is_some() || self.multiline.is_some()) {
             return Err(ApiError::invalid(format!(
-                "`{name}`: pattern, max_length and multiline only apply to string fields"
+                "`{name}`: pattern and multiline only apply to string fields"
             )));
         }
+        let longest = match kind {
+            FormFieldType::String => MAX_ANSWER_BYTES,
+            FormFieldType::Secret => MAX_SECRET_BYTES,
+            _ if self.max_length.is_some() => {
+                return Err(ApiError::invalid(format!(
+                    "`{name}`: max_length only applies to string and secret fields"
+                )));
+            }
+            _ => 0,
+        };
         if let Some(max_length) = self.max_length
-            && !(1..=MAX_ANSWER_BYTES).contains(&max_length)
+            && !(1..=longest).contains(&max_length)
         {
             return Err(ApiError::invalid(format!(
-                "`{name}`: max_length must be 1 to {MAX_ANSWER_BYTES}"
+                "`{name}`: max_length must be 1 to {longest}"
+            )));
+        }
+        if kind == FormFieldType::Secret && self.default.is_some() {
+            return Err(ApiError::invalid(format!(
+                "`{name}`: a secret field has no default"
             )));
         }
         if self.pattern.is_some() {
@@ -467,6 +491,14 @@ impl FormField {
             .transpose()
     }
 
+    /// What a value typed into this `secret` field must be.
+    pub fn secret_rules(&self) -> SecretRules {
+        SecretRules {
+            min_length: usize::from(self.required == Some(true)),
+            max_length: self.max_length.unwrap_or(DEFAULT_SECRET_LENGTH),
+        }
+    }
+
     fn answer_error(&self, message: &str) -> ApiError {
         ApiError::invalid(format!("`{}`: {message}", self.name))
     }
@@ -513,6 +545,13 @@ impl FormField {
             }
             (FormFieldType::Choice, FormValue::Text(text)) => {
                 self.check_in_choices(text)?;
+                value.clone()
+            }
+            // A secret reaches a script, and its parameters, only as a handle.
+            (FormFieldType::Secret, FormValue::Text(text)) => {
+                if SecretHandle::parse(text).is_err() {
+                    return Err(self.answer_error("expected a secret handle"));
+                }
                 value.clone()
             }
             (FormFieldType::Multichoice, FormValue::List(items)) => {
@@ -577,6 +616,72 @@ impl FormField {
     }
 }
 
+/// What a typed secret must be: a length range in characters, at most [`MAX_SECRET_BYTES`]
+/// bytes and no control characters (they would act on the terminal it is typed into).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SecretRules {
+    pub min_length: usize,
+    pub max_length: usize,
+}
+
+impl SecretRules {
+    /// Checks `typed`; a message never repeats it.
+    pub fn check(&self, typed: &str) -> Result<(), ApiError> {
+        let chars = typed.chars().count();
+        if chars < self.min_length {
+            return Err(ApiError::invalid(if self.min_length == 1 {
+                "a value is required".to_owned()
+            } else {
+                format!("at least {} characters are needed", self.min_length)
+            }));
+        }
+        if chars > self.max_length || typed.len() > MAX_SECRET_BYTES {
+            return Err(ApiError::invalid("the secret is too long"));
+        }
+        if typed.chars().any(char::is_control) {
+            return Err(ApiError::invalid("the secret contains control characters"));
+        }
+        Ok(())
+    }
+}
+
+/// A secret the user typed into a dialog, on its way to the run's secret store and from there
+/// to the command that types it. Clones share one copy, wiped when the last is dropped; `Debug`
+/// never shows it and it cannot be serialized.
+#[derive(Clone)]
+pub struct SecretValue(Arc<Secret<String>>);
+
+impl SecretValue {
+    pub fn new(secret: Secret<String>) -> Self {
+        Self(Arc::new(secret))
+    }
+
+    /// The typed text, for the host that types it into a command and nothing else.
+    pub fn expose_secret(&self) -> &str {
+        self.0.expose_secret()
+    }
+
+    /// Watches the shared copy, so a test can tell it was dropped (and so wiped).
+    #[cfg(test)]
+    pub(crate) fn watch(&self) -> std::sync::Weak<Secret<String>> {
+        Arc::downgrade(&self.0)
+    }
+}
+
+impl fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretValue(<secret>)")
+    }
+}
+
+impl PartialEq for SecretValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.expose_secret() == other.expose_secret()
+    }
+}
+
+impl Eq for SecretValue {}
+
 const SECRET_PREFIX: &str = "sec_";
 const SECRET_HEX_LEN: usize = 32;
 
@@ -614,6 +719,15 @@ impl SecretHandle {
     /// The wire form.
     pub fn expose_id(&self) -> &str {
         &self.0
+    }
+
+    /// Whether `text` holds something shaped like a handle anywhere.
+    pub fn occurs_in(text: &str) -> bool {
+        text.match_indices(SECRET_PREFIX).any(|(at, _)| {
+            text.as_bytes()[at + SECRET_PREFIX.len()..]
+                .get(..SECRET_HEX_LEN)
+                .is_some_and(|hex| hex.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        })
     }
 }
 

@@ -283,10 +283,10 @@
 ---@class FolderRequest
 ---@field id FolderId
 
---- The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per field that has a value, in the field's type.
+--- The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per field that has a value, in the field's type. A `secret` field's value is a secret handle.
 ---@class FormAnswer
 ---@field submitted boolean # False when the user dismissed the dialog.
----@field values? table<string, FormValue>
+---@field values? table<string, FormValue|SecretHandle>
 
 --- One entry of a `choice` or `multichoice` form field.
 ---@class FormChoice
@@ -296,11 +296,11 @@
 --- One field of a form or one declared script parameter.
 ---@class FormField
 ---@field choices? FormChoice[] # The entries of a `choice` or `multichoice` field; refused on other types.
----@field default? FormValue # Must have the field's type and satisfy its other rules.
+---@field default? FormValue # Must have the field's type and satisfy its other rules; not allowed on `secret`.
 ---@field description? string
 ---@field label? string # What the form shows; the name when absent.
 ---@field max? number # Upper bound of an `integer` or `number` field.
----@field max_length? integer # Longest `string` answer, in characters.
+---@field max_length? integer # Longest `string` answer (1 to 4096) or `secret` answer (1 to 1024, default 256), in characters.
 ---@field min? number # Lower bound of an `integer` or `number` field.
 ---@field multiline? boolean # A `string` field takes several lines.
 ---@field name string # `[A-Za-z_][A-Za-z0-9_-]{0,63}`; the key of the answer.
@@ -308,7 +308,7 @@
 ---@field required? boolean # An empty answer is refused; not allowed on `boolean`.
 ---@field type FormFieldType
 
----@alias FormFieldType "string"|"integer"|"number"|"boolean"|"choice"|"multichoice"
+---@alias FormFieldType "string"|"integer"|"number"|"boolean"|"choice"|"multichoice"|"secret"
 
 --- Asks for several typed values in one dialog; takes the common `ui.*` fields (see `ui.confirm`).
 ---@class FormRequest
@@ -376,7 +376,7 @@
 --- `false` offers none, `true` offers `zlib@openssh.com` and `zlib`, `"zlib"` offers `zlib` only.
 ---@alias InlineCompression boolean|"zlib"
 
---- Asks for a line or more of text; takes the common `ui.*` fields (see `ui.confirm`). For a password use a secret field, never this.
+--- Asks for a line or more of text; takes the common `ui.*` fields (see `ui.confirm`). For a password use `ui.secret` or a `secret` form field, never this.
 ---@class InputRequest
 ---@field default? string # The text the field starts with and the answer of an unattended run.
 ---@field label? string # The text field's label.
@@ -812,10 +812,29 @@
 ---@field kind ErrorKind
 ---@field message string
 
+--- The answer to `ui.secret`; `handle` is present only when `submitted`.
+---@class SecretAnswer
+---@field handle? SecretHandle # Stands for the typed secret in this run; pass it as `secret_input.handle` of `tabs.run_command`.
+---@field submitted boolean # False when the user dismissed the dialog.
+
+--- A secret the user typed, held by Transitus for this run only, from `ui.secret` or a `secret` form field: it prints as `<secret>`, has no property that reveals it, cannot be turned into other text and is accepted only as the `secret_input.handle` of `tabs.run_command`.
+---@class SecretHandle
+
 --- A secret `tabs.run_command` types when the command asks for it.
 ---@class SecretInput
----@field handle string # A secret handle: `sec_` and 32 lowercase hex digits.
+---@field handle SecretHandle|string # A handle from `ui.secret`, a `secret` form field or a secret parameter of this run. It is checked when the command runs, so a malformed, unknown or another run's handle fails the same way.
 ---@field prompt string # A regex for the question the secret answers, matched against the last output line.
+
+--- Asks for a secret such as a password in a masked field; takes the common `ui.*` fields (see `ui.confirm`). The script gets a handle, never the text: Transitus keeps the secret in memory for this run only and types it only as the `secret_input` of `tabs.run_command`. There is no default, so an unattended run fails `unavailable`.
+---@class SecretRequest
+---@field confirm? boolean # Ask twice and accept only the same text both times.
+---@field label? string # The field's label.
+---@field max_length? integer # Longest answer in characters, 1 to 1024 (default 256).
+---@field message? string
+---@field min_length? integer # Shortest answer in characters, 0 to `max_length` (default 1).
+---@field tab? TabId
+---@field timeout_ms? integer # Give up after this many milliseconds (at most one day).
+---@field title? string
 
 --- Asks for one entry of a list; takes the common `ui.*` fields (see `ui.confirm`).
 ---@class SelectRequest
@@ -1145,6 +1164,7 @@
 ---@field checklist fun(params: ChecklistRequest): Checked # Asks the user to check entries of a list; an unattended run gets the `checked` entries or fails when none is.
 ---@field input fun(params?: InputRequest): Picked # Asks the user for text; an unattended run gets `default` or fails.
 ---@field form fun(params: FormRequest): FormAnswer # Asks the user to fill in a form; an unattended run gets the field defaults or fails when a required field has none.
+---@field secret fun(params?: SecretRequest): SecretAnswer # Asks the user for a password or other secret in a masked field and returns a handle that stands for it in this run; the script never gets the text. An unattended run fails.
 
 ---@class TransitusFs
 ---@field read fun(params: PathParams): string # Reads a UTF-8 text file of up to 4 MiB. Needs a matching `filesystem` entry in the script's manifest; fails with `permission_denied` without one.

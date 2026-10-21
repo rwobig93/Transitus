@@ -11,7 +11,10 @@
 //!   [`CallOrigin`] ([`Api::call_as`]) decides whether a dialog may appear at all.
 //! - A script run acts only on the tab it is bound to ([`TabAccess`]) unless it holds the
 //!   `tabs:any` scope; [`Request::tab_targets`] classifies every method for that check.
-//! - Secrets never travel through a request: [`Api::resolve_secret`] needs a [`SecretGrant`].
+//! - Secrets never travel through a request: [`Api::resolve_secret`] needs a [`SecretGrant`],
+//!   and what a user types into `ui.secret` or a `secret` form field stays in the API's
+//!   [`crate::host::RunSecrets`]; the script gets a [`SecretHandle`] it can only pass as the
+//!   `secret_input` of `tabs.run_command`.
 //! - [`ApiSchema`] and [`Typings`] generate the checked-in `schema/` and `typings/` files;
 //!   regenerate them with `scripts/regenerate-api.sh` after changing the model.
 
@@ -43,7 +46,7 @@ pub use model::{
     ScreenText, Session, TabId, TabInfo, TabKind, TabState, VaultRef, WaitMatch,
 };
 pub use policy::SessionPolicy;
-pub use prompt::{UiAnswer, UiPrompt};
+pub use prompt::{SecretKeeper, UiAnswer, UiPrompt};
 pub use request::{
     BroadcastRequest, ButtonAnswers, Checked, ChecklistRequest, ChooseRequest, ConfirmRequest,
     Confirmed, CreateFolderRequest, CreateProfileRequest, CreateSessionRequest,
@@ -51,19 +54,20 @@ pub use request::{
     InputRequest, InvokeButtonRequest, ListProfilesRequest, ListSessionsRequest,
     MAX_SCROLLBACK_LINES, MAX_WAIT, MethodInfo, MoveFolderRequest, MoveSessionRequest, NoParams,
     Picked, ProfileRequest, ReadScrollbackRequest, RenameFolderRequest, Request, RunCommandParams,
-    RunCommandRequest, RunCommandSpec, RunMode, SecretInput, SelectRequest, SendKeysRequest,
-    SendTextRequest, SessionRequest, SetDefaultProfileRequest, ShellCompletion, ShellOptions,
-    TabRequest, TabTargets, UpdateProfileRequest, UpdateSessionRequest, WaitForRequest,
-    WaitPattern,
+    RunCommandRequest, RunCommandSpec, RunMode, SecretAnswer, SecretInput, SecretRequest,
+    SecretTyping, SelectRequest, SendKeysRequest, SendTextRequest, SessionRequest,
+    SetDefaultProfileRequest, ShellCompletion, ShellOptions, TabRequest, TabTargets,
+    UpdateProfileRequest, UpdateSessionRequest, WaitForRequest, WaitPattern,
 };
 pub use schema::ApiSchema;
 pub use service::Api;
 pub use store::ApiStore;
 pub use typings::{Typings, TypingsError, TypingsTarget};
 pub use ui::{
-    CheckOption, ChoiceOption, ChooseButton, FormChoice, FormField, FormFieldType, FormValue,
-    MAX_ANSWER_BYTES, MAX_BUTTONS, MAX_FORM_FIELDS, MAX_LABEL, MAX_MESSAGE, MAX_OPTIONS,
-    MAX_TIMEOUT_MS, MAX_TITLE, MIN_BUTTONS, PlainText, SecretHandle, UiOption,
+    CheckOption, ChoiceOption, ChooseButton, DEFAULT_SECRET_LENGTH, FormChoice, FormField,
+    FormFieldType, FormValue, MAX_ANSWER_BYTES, MAX_BUTTONS, MAX_FORM_FIELDS, MAX_LABEL,
+    MAX_MESSAGE, MAX_OPTIONS, MAX_SECRET_BYTES, MAX_TIMEOUT_MS, MAX_TITLE, MIN_BUTTONS, PlainText,
+    SecretHandle, SecretRules, SecretValue, UiOption,
 };
 pub use validators::{ProfileValidators, SharedValidator};
 pub use version::ApiVersion;

@@ -107,7 +107,7 @@ Before the script starts, the CLI checks every `--arg` that names a declared par
 
 A required parameter with neither a value nor a default ends the run with exit code 2, naming the parameter and the `--arg name=value` that supplies it. The CLI never asks for it on its own terminal, and a run without `--ask`, with `--non-interactive` or without a terminal fails the same way
 
-Parameters cannot hold credentials: a parameter whose name looks like one (`password`, `token`, `pin` and so on) is refused when the script is read, so no secret is ever shown in a form, echoed or logged. Store secrets in the vault
+A plain parameter cannot hold a credential: one whose name looks like one (`password`, `token`, `pin` and so on) is refused when the script is read. A password typed for one run is declared with `type = "secret"` instead (keys `label`, `description`, `required` and `max_length`): `--ask` shows it as a masked field, Transitus keeps what you type in memory for the run, and the script gets a secret handle in its arguments that it can only pass to `tabs.run_command` (see [Scrollback and secrets](user/scripting.md#scrollback-and-secrets)). A secret parameter is never given with `--arg`, and a required one left without a value ends the run with exit code 2 and says to use `--ask`. Store long-lived secrets in the vault
 
 ### Ask for the values
 

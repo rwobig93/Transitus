@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::convert::{self, LuaSecret};
 use crate::api::{ApiError, EngineId, ErrorKind, Frame, ScriptError};
-use crate::host::{Budget, RunContext, ScriptEngine, Stop};
+use crate::host::{Budget, HandleSlots, RunContext, ScriptEngine, Stop};
 
 /// Globals a Luau state has that a script must not: `require` reads modules from disk
 /// (mlua installs a filesystem `require` by default), `loadstring` compiles code at run time,
@@ -89,10 +89,11 @@ fn api_table<'s>(
     for method in RunContext::methods() {
         let function = scope.create_function(move |lua, params: Option<Value>| {
             let params = convert::params(lua, method, params.unwrap_or(Value::Nil))?;
+            let slots = HandleSlots::of(method, &params);
             let result = context
                 .call(method, params)
                 .map_err(mlua::Error::external)?;
-            convert::to_lua(lua, &result)
+            convert::result_to_lua(lua, result, &slots)
         })?;
         register(lua, &root, method, function)?;
     }

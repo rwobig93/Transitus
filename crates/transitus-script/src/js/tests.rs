@@ -1,8 +1,10 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::api::{CancelToken, ErrorKind, ScriptError, TabId};
-use crate::host::test_support::{Fixture, Lang, SECRET, write_script};
+use transitus_core::logging::Secret;
+
+use crate::api::{CancelToken, ErrorKind, RunKey, ScriptError, SecretValue, TabId};
+use crate::host::test_support::{Fixture, Lang, SECRET, TYPED, write_script};
 use crate::host::{EngineRegistry, Limits, LogStream, MemoryLog, ScriptHost};
 use std::sync::Arc;
 
@@ -349,6 +351,104 @@ fn a_thrown_error_and_a_syntax_error_are_script_errors_with_a_location() {
         syntax.message
     );
     assert_eq!(plain.message, "just text");
+}
+
+const SECRET_SCOPES: &str = "// transitus:capabilities\n// api = [\"ui:prompt\", \"tabs:exec\", \"tabs:write\", \"tabs:any\"]\n";
+
+#[test]
+fn a_secret_handle_stays_opaque_and_is_typed_only_by_run_command() {
+    let fixture = Fixture::running_commands();
+    let run = RunKey::generate();
+    let source = format!(
+        r#"{SECRET_SCOPES}
+        const answer = await transitus.ui.secret({{ label: "sudo password" }});
+        const handle = answer.handle;
+        console.log(handle, String(handle), `${{handle}}`, JSON.stringify(handle), [handle], {{ handle }});
+        for (const attempt of [() => handle + "", () => "" + handle, () => handle * 2, () => +handle]) {{
+            let threw = false;
+            try {{ attempt(); }} catch {{ threw = true; }}
+            if (!threw) throw new Error("a handle was turned into other values");
+        }}
+        if (Object.keys(handle).length !== 0 || handle.id !== undefined || handle.handle !== undefined) {{
+            throw new Error("a handle has fields");
+        }}
+        let refused = false;
+        try {{
+            await transitus.tabs.send_text({{ tab: 1, text: handle }});
+        }} catch (err) {{
+            refused = true;
+            console.log(err.kind, err.message);
+        }}
+        if (!refused) throw new Error("a handle was sent as text");
+        const out = await transitus.tabs.run_command({{
+            tab: 1, command: "sudo -S -p '' id -u", mode: "shell", timeout_ms: 5000,
+            secret_input: {{ handle, prompt: "(?i)password" }},
+        }});
+        console.log(out.stdout.trim());
+        await transitus.tabs.run_command({{ tab: 1, command: "sudo -k", mode: "shell", timeout_ms: 5000 }});
+        throw handle;
+        "#
+    );
+
+    let traced = fixture.run_traced("sudo.js", &source, &run, &[]);
+
+    traced.result.as_ref().expect_err("the thrown handle");
+    assert_eq!(
+        traced.log[0],
+        "<secret> <secret> <secret> \"<secret>\" [\"<secret>\"] {\"handle\":\"<secret>\"}"
+    );
+    assert!(
+        traced.log[1].starts_with("invalid_request"),
+        "{:?}",
+        traced.log
+    );
+    assert_eq!(traced.log[2], "root");
+    assert_eq!(fixture.typed_secrets(), [Some(TYPED.to_owned()), None]);
+    traced.assert_nothing_leaked();
+    assert_eq!(fixture.api.secrets().held(&run), 0, "forgotten at the end");
+}
+
+#[test]
+fn a_form_secret_and_a_secret_parameter_are_typed_in_javascript_too() {
+    let fixture = Fixture::running_commands();
+    let run = RunKey::generate();
+    let handle = fixture
+        .api
+        .secrets()
+        .keep(&run, vec![SecretValue::new(Secret::new(TYPED.to_owned()))])
+        .expect("kept")[0]
+        .clone();
+    let source = format!(
+        r#"{SECRET_SCOPES}
+        const sudo = (handle) => transitus.tabs.run_command({{
+            tab: 1, command: "sudo -S -p '' true", mode: "shell", timeout_ms: 5000,
+            secret_input: {{ handle, prompt: "word" }},
+        }});
+        await sudo(transitus.args.password);
+        const form = await transitus.ui.form({{ fields: [
+            {{ name: "user", type: "string", default: "root" }},
+            {{ name: "pw", type: "secret", required: true }},
+        ] }});
+        console.log(String(form.values.pw));
+        await sudo(form.values.pw);
+        "#
+    );
+
+    let traced = fixture.run_traced(
+        "params.mjs",
+        &source,
+        &run,
+        &[("password", handle.expose_id())],
+    );
+
+    traced.result.as_ref().expect("ran");
+    assert_eq!(traced.log[0], "<secret>");
+    assert_eq!(
+        fixture.typed_secrets(),
+        [Some(TYPED.to_owned()), Some(TYPED.to_owned())]
+    );
+    traced.assert_nothing_leaked();
+    assert_eq!(fixture.api.secrets().held(&run), 0);
 }
 
 #[test]

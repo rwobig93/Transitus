@@ -3,6 +3,9 @@
 import builtins
 from typing import Any, Literal, NotRequired, TypeAlias, TypedDict
 
+# A secret the user typed, held by Transitus for this run only: a string that prints as `<secret>`; pass it as the `secret_input` handle of `tabs.run_command`.
+from .handles import SecretHandle
+
 class ApiError(TypedDict):
 	"""An error from one API operation, the same for every language and transport."""
 
@@ -330,11 +333,11 @@ class FolderRequest(TypedDict):
 	id: FolderId
 
 class FormAnswer(TypedDict):
-	"""The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per field that has a value, in the field's type."""
+	"""The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per field that has a value, in the field's type. A `secret` field's value is a secret handle."""
 
 	submitted: bool
 	"""False when the user dismissed the dialog."""
-	values: NotRequired[dict[str, FormValue] | None]
+	values: NotRequired[dict[str, FormValue | SecretHandle] | None]
 
 class FormChoice(TypedDict):
 	"""One entry of a `choice` or `multichoice` form field."""
@@ -349,14 +352,14 @@ class FormField(TypedDict):
 	choices: NotRequired[list[FormChoice] | None]
 	"""The entries of a `choice` or `multichoice` field; refused on other types."""
 	default: NotRequired[FormValue | None]
-	"""Must have the field's type and satisfy its other rules."""
+	"""Must have the field's type and satisfy its other rules; not allowed on `secret`."""
 	description: NotRequired[str | None]
 	label: NotRequired[str | None]
 	"""What the form shows; the name when absent."""
 	max: NotRequired[float | None]
 	"""Upper bound of an `integer` or `number` field."""
 	max_length: NotRequired[int | None]
-	"""Longest `string` answer, in characters."""
+	"""Longest `string` answer (1 to 4096) or `secret` answer (1 to 1024, default 256), in characters."""
 	min: NotRequired[float | None]
 	"""Lower bound of an `integer` or `number` field."""
 	multiline: NotRequired[bool | None]
@@ -369,7 +372,7 @@ class FormField(TypedDict):
 	"""An empty answer is refused; not allowed on `boolean`."""
 	type: FormFieldType
 
-FormFieldType: TypeAlias = Literal["string", "integer", "number", "boolean", "choice", "multichoice"]
+FormFieldType: TypeAlias = Literal["string", "integer", "number", "boolean", "choice", "multichoice", "secret"]
 
 class FormRequest(TypedDict):
 	"""Asks for several typed values in one dialog; takes the common `ui.*` fields (see `ui.confirm`)."""
@@ -453,7 +456,7 @@ class InlineAlgorithms(TypedDict):
 InlineCompression: TypeAlias = bool | Literal["zlib"]
 
 class InputRequest(TypedDict):
-	"""Asks for a line or more of text; takes the common `ui.*` fields (see `ui.confirm`). For a password use a secret field, never this."""
+	"""Asks for a line or more of text; takes the common `ui.*` fields (see `ui.confirm`). For a password use `ui.secret` or a `secret` form field, never this."""
 
 	default: NotRequired[str | None]
 	"""The text the field starts with and the answer of an unattended run."""
@@ -1008,13 +1011,38 @@ class ScriptError(TypedDict):
 	kind: ErrorKind
 	message: str
 
+class SecretAnswer(TypedDict):
+	"""The answer to `ui.secret`; `handle` is present only when `submitted`."""
+
+	handle: NotRequired[SecretHandle | None]
+	"""Stands for the typed secret in this run; pass it as `secret_input.handle` of `tabs.run_command`."""
+	submitted: bool
+	"""False when the user dismissed the dialog."""
+
 class SecretInput(TypedDict):
 	"""A secret `tabs.run_command` types when the command asks for it."""
 
-	handle: str
-	"""A secret handle: `sec_` and 32 lowercase hex digits."""
+	handle: SecretHandle | str
+	"""A handle from `ui.secret`, a `secret` form field or a secret parameter of this run. It is checked when the command runs, so a malformed, unknown or another run's handle fails the same way."""
 	prompt: str
 	"""A regex for the question the secret answers, matched against the last output line."""
+
+class SecretRequest(TypedDict):
+	"""Asks for a secret such as a password in a masked field; takes the common `ui.*` fields (see `ui.confirm`). The script gets a handle, never the text: Transitus keeps the secret in memory for this run only and types it only as the `secret_input` of `tabs.run_command`. There is no default, so an unattended run fails `unavailable`."""
+
+	confirm: NotRequired[bool]
+	"""Ask twice and accept only the same text both times."""
+	label: NotRequired[str | None]
+	"""The field's label."""
+	max_length: NotRequired[int | None]
+	"""Longest answer in characters, 1 to 1024 (default 256)."""
+	message: NotRequired[str | None]
+	min_length: NotRequired[int | None]
+	"""Shortest answer in characters, 0 to `max_length` (default 1)."""
+	tab: NotRequired[TabId | None]
+	timeout_ms: NotRequired[int | None]
+	"""Give up after this many milliseconds (at most one day)."""
+	title: NotRequired[str | None]
 
 class SelectRequest(TypedDict):
 	"""Asks for one entry of a list; takes the common `ui.*` fields (see `ui.confirm`)."""
@@ -1392,6 +1420,8 @@ class TransitusUi:
 		"""Asks the user for text; an unattended run gets `default` or fails."""
 	def form(self, *, fields: builtins.list[FormField], message: str | None = ..., submit_label: str | None = ..., tab: TabId | None = ..., timeout_ms: int | None = ..., title: str | None = ...) -> FormAnswer:
 		"""Asks the user to fill in a form; an unattended run gets the field defaults or fails when a required field has none."""
+	def secret(self, *, confirm: bool = ..., label: str | None = ..., max_length: int | None = ..., message: str | None = ..., min_length: int | None = ..., tab: TabId | None = ..., timeout_ms: int | None = ..., title: str | None = ...) -> SecretAnswer:
+		"""Asks the user for a password or other secret in a masked field and returns a handle that stands for it in this run; the script never gets the text. An unattended run fails."""
 
 class Transitus:
 	"""The client object scripts call; one attribute per namespace."""

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Self
 # Local packages
 from ._transport import Channel, default_endpoint, open_channel
 from .errors import RpcError, TransitusError
+from .handles import HandleSlots
 
 # endregion
 
@@ -88,9 +89,13 @@ class TransitusClient(_Namespaces):
 		return client
 
 	def call(self, method: str, params: dict[str, Any] | None = None) -> Any:
-		"""Calls `method` (such as `sessions.list`) and returns its result; raises `RpcError` on a server error."""
+		"""Calls `method` (such as `sessions.list`) and returns its result; raises `RpcError` on a server error.
+
+		A secret the user typed (`ui.secret`, a `secret` form field) comes back as a `SecretHandle`, never as the secret.
+		"""
 		self.__next_id += 1
-		return self.__exchange(self.__channel, self.__next_id, method, params or {})
+		params = params or {}
+		return HandleSlots.wrap(method, params, self.__exchange(self.__channel, self.__next_id, method, params))
 
 	def close(self) -> None:
 		self.__channel.close()

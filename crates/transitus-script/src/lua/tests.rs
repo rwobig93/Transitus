@@ -1,8 +1,10 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::api::{CancelToken, ErrorKind, TabId};
-use crate::host::test_support::{Fixture, Lang, SECRET, USERNAME, lua_literal};
+use transitus_core::logging::Secret;
+
+use crate::api::{CancelToken, ErrorKind, RunKey, SecretValue, TabId};
+use crate::host::test_support::{Fixture, Lang, SECRET, TYPED, USERNAME, lua_literal};
 use crate::host::{Limits, LogStream};
 
 fn run(fixture: &Fixture, source: &str) -> Result<(), crate::api::ScriptError> {
@@ -245,6 +247,133 @@ fn a_vault_secret_needs_its_capability_and_never_reaches_the_log() {
         lines.iter().all(|(_, text)| !text.contains(SECRET)),
         "{lines:?}"
     );
+}
+
+const SECRET_SCOPES: &str = "-- transitus:capabilities\n-- api = [\"ui:prompt\", \"tabs:exec\", \"tabs:write\", \"tabs:any\"]\n";
+
+#[test]
+fn a_secret_handle_stays_opaque_and_is_typed_only_by_run_command() {
+    let fixture = Fixture::running_commands();
+    let run = RunKey::generate();
+    let source = format!(
+        r#"{SECRET_SCOPES}
+        local answer = transitus.ui.secret{{ label = "sudo password", confirm = true }}
+        assert(answer.submitted)
+        local handle = answer.handle
+        print(handle, tostring(handle), type(handle))
+        assert(not pcall(function() return handle .. "" end), "no concatenation")
+        assert(not pcall(function() return "" .. handle end), "no concatenation")
+        assert(not pcall(function() return handle + 1 end), "no arithmetic")
+        assert(not pcall(function() return handle.id end), "no fields")
+        assert(not pcall(function() return handle[1] end), "no index")
+        local ok, err = pcall(transitus.tabs.send_text, {{ tab = 1, text = handle }})
+        assert(not ok)
+        print(err)
+        ok, err = pcall(transitus.tabs.run_command, {{ tab = 1, command = handle, timeout_ms = 50 }})
+        assert(not ok)
+        local _, thrown = pcall(error, handle)
+        print(thrown)
+        local out = transitus.tabs.run_command{{
+            tab = 1, command = "sudo -S -p '' id -u", mode = "shell", timeout_ms = 5000,
+            secret_input = {{ handle = handle, prompt = "(?i)password" }},
+        }}
+        print(out.stdout)
+        transitus.tabs.run_command{{ tab = 1, command = "sudo -k", mode = "shell", timeout_ms = 5000 }}
+        "#
+    );
+
+    let traced = fixture.run_traced("sudo.lua", &source, &run, &[]);
+
+    traced.result.as_ref().expect("ran");
+    assert_eq!(traced.log[0], "<secret>\t<secret>\tuserdata");
+    assert_eq!(traced.log[2], "<secret>");
+    assert_eq!(fixture.typed_secrets(), [Some(TYPED.to_owned()), None]);
+    traced.assert_nothing_leaked();
+    assert_eq!(fixture.api.secrets().held(&run), 0, "forgotten at the end");
+}
+
+#[test]
+fn a_secret_parameter_in_args_and_a_form_secret_are_typed_and_forgotten_with_the_run() {
+    let fixture = Fixture::running_commands();
+    let run = RunKey::generate();
+    let other = RunKey::generate();
+    let typed = |text: &str| SecretValue::new(Secret::new(text.to_owned()));
+    let handle = fixture
+        .api
+        .secrets()
+        .keep(&run, vec![typed(TYPED)])
+        .expect("kept")[0]
+        .clone();
+    let foreign = fixture
+        .api
+        .secrets()
+        .keep(&other, vec![typed("other")])
+        .expect("kept")[0]
+        .clone();
+    let source = format!(
+        r#"{SECRET_SCOPES}
+        local function sudo(handle)
+            return transitus.tabs.run_command{{
+                tab = 1, command = "sudo -S -p '' true", mode = "shell", timeout_ms = 5000,
+                secret_input = {{ handle = handle, prompt = "word" }},
+            }}
+        end
+        sudo(transitus.args.password)
+        local form = transitus.ui.form{{ fields = {{
+            {{ name = "user", type = "string", default = "root" }},
+            {{ name = "pw", type = "secret", required = true }},
+        }} }}
+        print(tostring(form.values.pw))
+        sudo(form.values.pw)
+        local ok, err = pcall(sudo, transitus.args.foreign)
+        print(ok, err)
+        "#
+    );
+
+    let traced = fixture.run_traced(
+        "params.lua",
+        &source,
+        &run,
+        &[
+            ("password", handle.expose_id()),
+            ("foreign", foreign.expose_id()),
+        ],
+    );
+
+    traced.result.as_ref().expect("ran");
+    assert_eq!(traced.log[0], "<secret>");
+    assert!(
+        traced.log[1].starts_with("false") && traced.log[1].contains("unknown secret handle"),
+        "{:?}",
+        traced.log
+    );
+    assert_eq!(
+        fixture.typed_secrets(),
+        [Some(TYPED.to_owned()), Some(TYPED.to_owned())]
+    );
+    assert_eq!(fixture.api.secrets().held(&run), 0);
+    assert_eq!(
+        fixture.api.secrets().held(&other),
+        1,
+        "another run keeps its own"
+    );
+}
+
+#[test]
+fn a_failed_or_unattended_run_keeps_no_secret() {
+    let fixture = Fixture::running_commands();
+    let run = RunKey::generate();
+
+    let failed = fixture.run_traced(
+        "fails.lua",
+        &format!("{SECRET_SCOPES}transitus.ui.secret{{}}\nerror('boom')"),
+        &run,
+        &[],
+    );
+
+    assert_eq!(failed.result.expect_err("failed").kind, ErrorKind::Script);
+    assert_eq!(fixture.host.prompts.lock().expect("lock").len(), 1);
+    assert_eq!(fixture.api.secrets().held(&run), 0);
 }
 
 #[test]

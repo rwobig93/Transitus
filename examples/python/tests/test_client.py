@@ -9,6 +9,7 @@ binary, or run scripts/python-client-tests.sh, which builds it. Run from the exa
 # Python native packages
 import json
 import os
+import pickle
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ from unittest import mock
 
 # Local packages
 import transitus
-from transitus import ConnectionClosedError, NotRunningError, RpcError, TransitusClient, UntrustedServerError
+from transitus import ConnectionClosedError, NotRunningError, RpcError, SecretHandle, TransitusClient, UntrustedServerError
 from transitus._transport import open_channel
 
 # endregion
@@ -290,6 +291,44 @@ class EndpointTrustTests(unittest.TestCase):
 
 			with self.assertRaises(UntrustedServerError):
 				TransitusClient.connect(os.path.join(directory, "api.sock"), "token")
+
+
+class SecretHandleTests(unittest.TestCase):
+	HANDLE = "sec_00112233445566778899aabbccddeeff"
+
+	def test_a_handle_never_prints_and_cannot_be_pickled_or_joined(self) -> None:
+		handle = SecretHandle(self.HANDLE)
+
+		for shown in [str(handle), repr(handle), f"{handle}", f"{handle!r}", "%s" % handle, format(handle, ">10")]:
+			self.assertNotIn(self.HANDLE, shown)
+			self.assertIn("<secret>", shown)
+		self.assertNotIn(self.HANDLE, repr({"handle": handle}))
+		for attempt in [lambda: handle + "x", lambda: "x" + handle, lambda: pickle.dumps(handle)]:
+			with self.assertRaises(TypeError):
+				attempt()
+
+	def test_json_sends_the_handle_itself(self) -> None:
+		self.assertEqual(json.dumps({"handle": SecretHandle(self.HANDLE)}), json.dumps({"handle": self.HANDLE}))
+
+	def test_call_wraps_the_handles_of_ui_secret_and_the_secret_fields_of_ui_form(self) -> None:
+		client = TransitusClient(mock.Mock(), [])
+		form = {"fields": [{"name": "user", "type": "string"}, {"name": "pw", "type": "secret"}]}
+		answers = {
+			"ui.secret": {"submitted": True, "handle": self.HANDLE},
+			"ui.form": {"submitted": True, "values": {"user": self.HANDLE, "pw": self.HANDLE}},
+			"tabs.list": [{"title": self.HANDLE}],
+		}
+
+		with mock.patch.object(TransitusClient, "_TransitusClient__exchange", side_effect=lambda _c, _i, method, _p: answers[method]):
+			secret = client.ui.secret(label="sudo password")
+			values = client.ui.form(**form)["values"]
+			tabs = client.tabs.list()
+
+		self.assertIsInstance(secret["handle"], SecretHandle)
+		self.assertEqual(str(secret["handle"]), "<secret>")
+		self.assertIsInstance(values["pw"], SecretHandle)
+		self.assertNotIsInstance(values["user"], SecretHandle)
+		self.assertNotIsInstance(tabs[0]["title"], SecretHandle)
 
 
 class StubSyncTests(unittest.TestCase):

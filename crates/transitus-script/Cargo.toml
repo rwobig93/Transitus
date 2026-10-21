@@ -61,6 +61,9 @@ windows-sys = { version = "0.61.2", features = [
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# The secret handle tests capture every tracing event of a run (the version the other
+# crates use).
+tracing-subscriber = "0.3.23"
 tokio = { version = "1.53.1", features = ["macros", "rt", "rt-multi-thread", "test-util", "time"] }
 
 # 8-3: a second identity for the access-control tests (an unprivileged thread uid on Linux,

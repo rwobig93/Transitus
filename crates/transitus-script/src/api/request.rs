@@ -23,8 +23,8 @@ use super::model::{
     TabInfo, VaultRef, WaitMatch,
 };
 use super::ui::{
-    CheckOption, ChoiceOption, ChooseButton, FormField, FormFieldType, FormValue, MAX_TIMEOUT_MS,
-    PlainText, SecretHandle,
+    CheckOption, ChoiceOption, ChooseButton, DEFAULT_SECRET_LENGTH, FormField, FormFieldType,
+    FormValue, MAX_TIMEOUT_MS, PlainText, SecretHandle, SecretRules, SecretValue,
 };
 use super::version::ApiVersion;
 
@@ -427,14 +427,60 @@ pub struct ShellOptions {
 }
 
 /// A secret `tabs.run_command` types when the command asks for it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SecretInput {
-    /// A secret handle: `sec_` and 32 lowercase hex digits.
-    #[schemars(with = "String")]
-    pub handle: SecretHandle,
+    /// A handle from `ui.secret`, a `secret` form field or a secret parameter of this run. It
+    /// is checked when the command runs, so a malformed, unknown or another run's handle fails
+    /// the same way.
+    #[schemars(with = "SecretHandle")]
+    pub handle: String,
     /// A regex for the question the secret answers, matched against the last output line.
     pub prompt: String,
+}
+
+/// The handle is shown as `<secret>`, like a [`SecretHandle`].
+impl fmt::Debug for SecretInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecretInput")
+            .field("handle", &"<secret>")
+            .field("prompt", &self.prompt)
+            .finish()
+    }
+}
+
+/// The secret a command types: the question it answers and the value the run's secret store
+/// resolved from the request's handle. `Debug` never shows the value.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretTyping {
+    prompt: String,
+    value: SecretValue,
+}
+
+impl SecretTyping {
+    pub(crate) fn new(prompt: String, value: SecretValue) -> Self {
+        Self { prompt, value }
+    }
+
+    /// The regex for the question the secret answers; it compiles under the wait-for size
+    /// limit.
+    pub fn prompt(&self) -> &str {
+        &self.prompt
+    }
+
+    /// The secret; type it into the command and nowhere else.
+    pub fn value(&self) -> &SecretValue {
+        &self.value
+    }
+}
+
+impl fmt::Debug for SecretTyping {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecretTyping")
+            .field("prompt", &self.prompt)
+            .field("value", &self.value)
+            .finish()
+    }
 }
 
 /// Runs `command` on a terminal tab and returns what it printed, failing after `timeout_ms`,
@@ -503,6 +549,7 @@ pub struct RunCommandSpec {
     max_output_bytes: usize,
     strip_ansi: bool,
     shell: Option<ShellOptions>,
+    secret: Option<SecretTyping>,
 }
 
 impl RunCommandSpec {
@@ -548,6 +595,7 @@ impl RunCommandSpec {
             max_output_bytes,
             strip_ansi: params.strip_ansi,
             shell: params.shell.clone(),
+            secret: None,
         };
         if let Some(mode) = spec.fixed_mode() {
             spec.check_resolved(mode)?;
@@ -690,6 +738,19 @@ impl RunCommandSpec {
             .and_then(|shell| shell.idle_ms)
             .map_or(Self::DEFAULT_IDLE, Duration::from_millis)
     }
+
+    /// The secret to type when the command asks for it: resolved by [`super::Api`] from the
+    /// request's `secret_input` handle for the calling run, never present in a request a host
+    /// did not get from the API.
+    pub fn secret_input(&self) -> Option<&SecretTyping> {
+        self.secret.as_ref()
+    }
+
+    #[must_use]
+    pub(crate) fn with_secret(mut self, secret: SecretTyping) -> Self {
+        self.secret = Some(secret);
+        self
+    }
 }
 
 impl fmt::Debug for RunCommandSpec {
@@ -701,6 +762,7 @@ impl fmt::Debug for RunCommandSpec {
             .field("max_output_bytes", &self.max_output_bytes)
             .field("strip_ansi", &self.strip_ansi)
             .field("shell", &self.shell)
+            .field("secret_input", &self.secret)
             .finish()
     }
 }
@@ -1039,7 +1101,7 @@ pub struct ChecklistRequest {
 }
 
 /// Asks for a line or more of text; takes the common `ui.*` fields (see `ui.confirm`). For a
-/// password use a secret field, never this.
+/// password use `ui.secret` or a `secret` form field, never this.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InputRequest {
@@ -1115,6 +1177,48 @@ pub struct FormRequest {
     pub submit_label: Option<String>,
 }
 
+/// Asks for a secret such as a password in a masked field; takes the common `ui.*` fields (see
+/// `ui.confirm`). The script gets a handle, never the text: Transitus keeps the secret in memory
+/// for this run only and types it only as the `secret_input` of `tabs.run_command`. There is no
+/// default, so an unattended run fails `unavailable`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SecretRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub tab: Option<TabId>,
+    /// Give up after this many milliseconds (at most one day).
+    #[serde(default)]
+    #[schemars(range(min = 1, max = MAX_TIMEOUT_MS))]
+    pub timeout_ms: Option<u64>,
+    /// The field's label.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Ask twice and accept only the same text both times.
+    #[serde(default)]
+    pub confirm: bool,
+    /// Shortest answer in characters, 0 to `max_length` (default 1).
+    #[serde(default)]
+    pub min_length: Option<usize>,
+    /// Longest answer in characters, 1 to 1024 (default 256).
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 1024))]
+    pub max_length: Option<usize>,
+}
+
+impl SecretRequest {
+    /// What the typed secret must be.
+    pub fn rules(&self) -> SecretRules {
+        SecretRules {
+            min_length: self.min_length.unwrap_or(1),
+            max_length: self.max_length.unwrap_or(DEFAULT_SECRET_LENGTH),
+        }
+    }
+}
+
 /// The answer to `ui.confirm`; No, Escape and closing the dialog are `false`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Confirmed {
@@ -1141,13 +1245,24 @@ pub struct Checked {
 }
 
 /// The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per
-/// field that has a value, in the field's type.
+/// field that has a value, in the field's type. A `secret` field's value is a secret handle.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FormAnswer {
     /// False when the user dismissed the dialog.
     pub submitted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub values: Option<BTreeMap<String, FormValue>>,
+}
+
+/// The answer to `ui.secret`; `handle` is present only when `submitted`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SecretAnswer {
+    /// False when the user dismissed the dialog.
+    pub submitted: bool,
+    /// Stands for the typed secret in this run; pass it as `secret_input.handle` of
+    /// `tabs.run_command`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<SecretHandle>,
 }
 
 /// One entry of [`Request::METHODS`].
@@ -1288,6 +1403,8 @@ methods! {
     Input = "ui.input", InputRequest => Picked, serial;
     /// Asks the user to fill in a form; an unattended run gets the field defaults or fails when a required field has none.
     Form = "ui.form", FormRequest => FormAnswer, serial;
+    /// Asks the user for a password or other secret in a masked field and returns a handle that stands for it in this run; the script never gets the text. An unattended run fails.
+    Secret = "ui.secret", SecretRequest => SecretAnswer, serial;
 }
 
 impl Request {
@@ -1351,7 +1468,8 @@ impl Request {
             | R::Choose(ChooseRequest { tab, .. })
             | R::Checklist(ChecklistRequest { tab, .. })
             | R::Input(InputRequest { tab, .. })
-            | R::Form(FormRequest { tab, .. }) => tab.map_or(TabTargets::None, TabTargets::One),
+            | R::Form(FormRequest { tab, .. })
+            | R::Secret(SecretRequest { tab, .. }) => tab.map_or(TabTargets::None, TabTargets::One),
         }
     }
 
@@ -1365,7 +1483,8 @@ impl Request {
         | R::Choose(ChooseRequest { tab, .. })
         | R::Checklist(ChecklistRequest { tab, .. })
         | R::Input(InputRequest { tab, .. })
-        | R::Form(FormRequest { tab, .. }) = &mut self
+        | R::Form(FormRequest { tab, .. })
+        | R::Secret(SecretRequest { tab, .. }) = &mut self
         {
             tab.get_or_insert(bound);
         }
@@ -1596,7 +1715,11 @@ mod tests {
         refused(json!({ "shell": { "prompt": "(unclosed" } }));
         refused(json!({ "shell": { "prompt": "" } }));
         refused(json!({ "secret_input": { "handle": HANDLE, "prompt": "(unclosed" } }));
-        refused(json!({ "secret_input": { "handle": "sec_x", "prompt": "word:" } }));
+        refused(json!({ "secret_input": { "handle": 7, "prompt": "word:" } }));
+        assert!(
+            run_with(json!({ "secret_input": { "handle": "sec_x", "prompt": "word:" } })).is_ok(),
+            "the run's secret store checks the handle, so every bad one fails alike"
+        );
         refused(json!({ "mode": "fork" }));
         refused(json!({ "shell": { "completion": "marker", "nonce": "x" } }));
         assert!(run_with(json!({ "command": "a\nb", "mode": "exec" })).is_ok());
@@ -1809,7 +1932,7 @@ mod tests {
         assert_eq!(request.method(), "tabs.list");
     }
 
-    fn ui_requests() -> [(&'static str, Value); 6] {
+    fn ui_requests() -> [(&'static str, Value); 7] {
         [
             (
                 "ui.confirm",
@@ -1849,7 +1972,13 @@ mod tests {
                     { "name": "retries", "type": "integer", "min": 0.0, "max": 9.0, "default": 3 },
                     { "name": "targets", "type": "multichoice",
                       "choices": [{ "value": "a" }, { "value": "b" }] },
+                    { "name": "password", "type": "secret", "required": true, "max_length": 64 },
                 ], "submit_label": "Run" }),
+            ),
+            (
+                "ui.secret",
+                json!({ "title": "sudo", "label": "Password", "confirm": true,
+                        "min_length": 0, "max_length": 128 }),
             ),
         ]
     }
@@ -1984,6 +2113,7 @@ mod tests {
         ("ui.checklist", Reach::NoTab),
         ("ui.input", Reach::NoTab),
         ("ui.form", Reach::NoTab),
+        ("ui.secret", Reach::NoTab),
     ];
 
     #[test]

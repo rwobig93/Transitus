@@ -1076,7 +1076,7 @@ impl Gui {
 }
 
 fn typed_folder(name: &str) -> UiAnswer {
-    UiAnswer::Form([("folder".to_owned(), FormValue::Text(name.to_owned()))].into())
+    UiAnswer::form([("folder".to_owned(), FormValue::Text(name.to_owned()))].into())
 }
 
 #[test]

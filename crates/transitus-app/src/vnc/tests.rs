@@ -284,8 +284,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs::default(),
-        tab_title: &TabTitle::app_default(),
+        profiles: ProfileInputs,
         chains: &chains,
     };
     let mut windows = windows();
@@ -377,8 +376,7 @@ async fn a_missing_password_fails_closed_and_is_reported_in_the_tab() {
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs::default(),
-        tab_title: &TabTitle::app_default(),
+        profiles: ProfileInputs,
         chains: &no_chains,
     };
     let mut windows = windows();
@@ -430,8 +428,7 @@ async fn a_tight_server_asks_for_the_password_and_the_typed_one_connects_with_th
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs::default(),
-        tab_title: &TabTitle::app_default(),
+        profiles: ProfileInputs,
         chains: &no_chains,
     };
     let mut windows = windows();
@@ -495,8 +492,7 @@ fn connecting_tab(
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update,
-        profiles: ProfileInputs::default(),
-        tab_title: &TabTitle::app_default(),
+        profiles: ProfileInputs,
         chains: &no_chains,
     };
     let request = QuickConnect {
@@ -641,8 +637,7 @@ async fn open_focus_tab(
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs::default(),
-        tab_title: &TabTitle::app_default(),
+        profiles: ProfileInputs,
         chains: &no_chains,
     };
     let mut vnc = VncSessions::default();
@@ -844,8 +839,7 @@ pub(crate) async fn open_key_tab(
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs::default(),
-        tab_title: &TabTitle::app_default(),
+        profiles: ProfileInputs,
         chains: &no_chains,
     };
     let open_tabs = |windows: &WindowModes| -> Vec<TabId> {
@@ -961,8 +955,7 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs::default(),
-        tab_title: &TabTitle::app_default(),
+        profiles: ProfileInputs,
         chains: &no_chains,
     };
     let mut windows = windows();
@@ -1110,7 +1103,6 @@ struct Data {
     vault: Arc<Mutex<Vault>>,
     credential: CredentialRef,
     proxy: ProxyMode,
-    tab_title: TabTitle,
 }
 
 impl Data {
@@ -1125,8 +1117,19 @@ impl Data {
             vault: Arc::new(Mutex::new(vault)),
             credential: entry.id,
             proxy: ProxyMode::System,
-            tab_title: TabTitle::app_default(),
         }
+    }
+
+    /// Makes `title` the tab title of the VNC default profile.
+    fn default_title(&self, title: TabTitle) {
+        use transitus_core::model::VncProtocolProfile;
+        use transitus_core::profiles::Profiles;
+
+        let mut profiles = Profiles::<VncProtocolProfile>::open(self.dir.path()).expect("open");
+        let mut profile = VncProtocolProfile::empty("Default".to_owned());
+        profile.tab_title.tab_title = title;
+        profiles.store.save(&profile).expect("save");
+        profiles.set_default(Some(profile.id)).expect("default");
     }
 
     fn save(&self, session: &Session) {
@@ -1146,8 +1149,7 @@ impl Data {
             proxy: &self.proxy,
             locked_proxy: false,
             forbid_changed_identity_update: false,
-            profiles: ProfileInputs::default(),
-            tab_title: &self.tab_title,
+            profiles: ProfileInputs,
             chains,
         }
     }
@@ -1728,9 +1730,9 @@ async fn vnc_has_no_host_title_so_the_host_choices_show_the_name() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_quick_vnc_connect_and_an_inheriting_session_follow_the_app_setting() {
-    let mut data = Data::new();
-    data.tab_title = title_choice(TabTitleMode::Template, "{protocol} {host}");
+async fn a_quick_vnc_connect_and_an_inheriting_session_follow_the_default_profile() {
+    let data = Data::new();
+    data.default_title(title_choice(TabTitleMode::Template, "{protocol} {host}"));
     let (addr, _closed) = fake_vnc_server().await;
     let session = titled_vnc_session(&data, addr.port(), TabTitle::default());
     let no_chains = |_: &str, _| None;
@@ -1812,8 +1814,7 @@ async fn two_restored_tabs_ask_for_their_passwords_separately() {
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs::default(),
-        tab_title: &TabTitle::app_default(),
+        profiles: ProfileInputs,
         chains: &no_chains,
     };
     let mut vnc = VncSessions::default();
@@ -1910,8 +1911,7 @@ async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_conn
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs::default(),
-        tab_title: &TabTitle::app_default(),
+        profiles: ProfileInputs,
         chains: &no_chains,
     };
     let mut windows = windows();
@@ -2012,8 +2012,7 @@ async fn ctrl_alt_del_from_the_action_bar_or_the_tab_menu_reaches_the_server() {
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs::default(),
-        tab_title: &TabTitle::app_default(),
+        profiles: ProfileInputs,
         chains: &no_chains,
     };
     let mut windows = windows();
@@ -2463,8 +2462,7 @@ async fn a_quick_tab_reconnects_by_itself_to_its_own_target() {
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs::default(),
-        tab_title: &TabTitle::app_default(),
+        profiles: ProfileInputs,
         chains: &no_chains,
     };
     let mut windows = windows();

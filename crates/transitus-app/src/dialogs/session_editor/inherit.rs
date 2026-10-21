@@ -34,7 +34,7 @@ impl ParentProfiles {
     pub fn built_in() -> Self {
         static BUILT_IN: OnceLock<ParentProfiles> = OnceLock::new();
         BUILT_IN
-            .get_or_init(|| Self::new(ProtocolProfileSet::new(&PolicyBaseline::default(), None)))
+            .get_or_init(|| Self::new(ProtocolProfileSet::new(&PolicyBaseline::default())))
             .clone()
     }
 
@@ -460,11 +460,11 @@ mod tests {
         assert!(by_name.contains(&caption("Off", "Quiet")), "{by_name:?}");
         let built_in = caption(strings::EDITOR_NO_PROFILE, "Built-in");
         assert!(by_name.contains(&built_in), "{by_name:?}");
-        let legacy = caption("Off", "App settings");
-        assert!(by_default.contains(&legacy), "logging: {by_default:?}");
+        let logging = caption("Off", "Built-in");
+        assert!(by_default.contains(&logging), "logging: {by_default:?}");
         assert!(
-            !by_name.contains(&legacy),
-            "a named profile skips the legacy tier"
+            by_name.contains(&logging),
+            "no layer below the profiles holds a Settings value"
         );
     }
 
@@ -652,7 +652,7 @@ mod tests {
         let mut form = SessionForm::from_session(&stored, FieldPolicy::default());
         form.set_parents(context.parents.clone());
         let shown = general_texts(&form, &context);
-        assert!(shown.contains(&caption("Off", "App settings")), "{shown:?}");
+        assert!(shown.contains(&caption("Off", "Built-in")), "{shown:?}");
 
         stored.terminal.logging = SessionLogging::On;
         let policy = FieldPolicy::locking([FieldId::SessionLogging]);

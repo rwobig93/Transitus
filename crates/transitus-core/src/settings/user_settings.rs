@@ -391,7 +391,8 @@ pub struct SshHostKeySettings {
     pub allow_legacy_hostkey_algos: Option<bool>,
 }
 
-/// How terminals take input. Applies to every open and new terminal; no admin policy governs it.
+/// How terminals took input before protocol profiles: read only by the migration that moved it
+/// into the protocol default profiles ([`UserSettings::terminal_input`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerminalInputSettings {
@@ -454,9 +455,11 @@ pub struct UserSettings {
     /// ([`crate::settings::EffectiveSettings::vault_idle_lock_minutes`]).
     #[serde(default = "default_vault_idle_lock_minutes", with = "idle_minutes")]
     pub vault_idle_lock_minutes: Option<u32>,
-    /// Default value of the per-session "log this session's transcript"
-    /// toggle (consumed by 3-6); `false` per the security research default
-    /// of session logging being opt-in.
+    /// Whether sessions logged their transcript unless they chose otherwise; `false` per the
+    /// security research default of session logging being opt-in. Legacy: the protocol default
+    /// profiles took it over, so no UI writes it. It is still read and written back unchanged so
+    /// an older build finds it; an admin policy value for the same key stays the resolver's
+    /// policy baseline.
     pub session_logging_default: bool,
     /// Days after which start-up deletes old session log files (`.log` files directly in the
     /// session log folder); `None` keeps them. Off by default and no admin policy governs it. A
@@ -477,15 +480,19 @@ pub struct UserSettings {
     /// [`crate::settings::ScriptLibrarySetting`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script_library_dir: Option<PathBuf>,
-    /// Terminal input options. A file written before these existed loads with the defaults.
+    /// Terminal input options. Legacy, like the remote action bar and the tab title below: the
+    /// protocol default profiles took them over, so no UI writes them; they are still read and
+    /// written back unchanged so an older build finds them. A file written before these existed
+    /// loads with the defaults.
     #[serde(default)]
     pub terminal_input: TerminalInputSettings,
-    /// Whether RDP and VNC displays show the remote action bar on their left edge; no admin
-    /// policy governs it. A file written before this setting existed loads as on.
+    /// Whether RDP and VNC displays showed the remote action bar (legacy, see
+    /// [`Self::terminal_input`]). A file written before this setting existed loads as on.
     #[serde(default = "default_remote_action_bar")]
     pub remote_action_bar: bool,
-    /// What session tabs show unless a session chooses otherwise; no admin policy governs it. A
-    /// file written before this existed loads the session name and the host title.
+    /// What session tabs showed unless a session chose otherwise (legacy, see
+    /// [`Self::terminal_input`]). A file written before this existed loads the session name and
+    /// the host title.
     #[serde(default = "TabTitle::app_default")]
     pub tab_title: TabTitle,
     /// The user's SSH host key choices; an admin policy value for the same field wins. A file
@@ -584,7 +591,7 @@ impl Versioned for UserSettings {
 mod tests {
     use super::*;
     use crate::storage::{LoadError, SingletonStore};
-    use crate::tab_title::TabTitleMode;
+    use crate::tab_title::{TabTitle, TabTitleMode};
 
     #[test]
     fn a_settings_file_without_a_tab_title_loads_the_name_and_host_title() {
@@ -1271,6 +1278,67 @@ mod tests {
         let loaded = store.load().expect("an old file loads").into_value();
         assert!(loaded.remote_action_bar);
         assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
+    }
+
+    #[test]
+    fn the_legacy_keys_load_and_survive_an_edit_of_another_setting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        let legacy = UserSettings {
+            theme: ThemeChoice::Dark,
+            session_logging_default: true,
+            terminal_input: TerminalInputSettings {
+                copy_on_select: true,
+                confirm_multiline_paste: false,
+                alternate_scroll: false,
+            },
+            remote_action_bar: false,
+            tab_title: TabTitle {
+                mode: TabTitleMode::Template,
+                template: "{host}".to_owned(),
+            },
+            ..UserSettings::default()
+        };
+        store.save(&legacy).expect("save");
+        let path = dir.path().join("settings.toml");
+        let legacy_lines = || -> Vec<String> {
+            let names = [
+                "session_logging_default",
+                "copy_on_select",
+                "confirm_multiline_paste",
+                "alternate_scroll",
+                "remote_action_bar",
+                "template =",
+            ];
+            std::fs::read_to_string(&path)
+                .expect("read")
+                .lines()
+                .filter(|line| names.iter().any(|name| line.contains(name)))
+                .map(str::to_owned)
+                .collect()
+        };
+        let before = legacy_lines();
+        assert_eq!(before.len(), 6, "{before:?}");
+
+        store
+            .update::<(), crate::settings::SettingsError, _>(|current| {
+                let mut user = current.map(|l| l.into_value()).unwrap_or_default();
+                user.theme = ThemeChoice::Light;
+                Ok((user, ()))
+            })
+            .expect("update");
+
+        let loaded = store.load().expect("load").into_value();
+        assert_eq!(loaded.theme, ThemeChoice::Light);
+        assert_eq!(
+            UserSettings {
+                theme: ThemeChoice::Dark,
+                ..loaded
+            },
+            legacy
+        );
+        assert_eq!(legacy_lines(), before);
     }
 
     #[test]

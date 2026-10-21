@@ -104,7 +104,7 @@ mod tests {
     use crate::api::error::ErrorKind;
 
     fn no_profiles() -> ProtocolProfileSet {
-        ProtocolProfileSet::new(&PolicyBaseline::default(), None)
+        ProtocolProfileSet::new(&PolicyBaseline::default())
     }
 
     fn agent_profile(on: bool) -> ProfileLayer {

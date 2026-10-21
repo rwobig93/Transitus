@@ -112,7 +112,7 @@ use crate::remote_profiles::ProfileInputs;
 use crate::session::bar_slot::BarSlot;
 use crate::session::connect::ConnectionState;
 use crate::session::sftp::SessionSftp;
-use crate::session::spec::{SessionKey, SharedTabTitle, saved_session_id};
+use crate::session::spec::{SessionKey, saved_session_id};
 use crate::session::status_bar::BarAction;
 use crate::session::{self, Sessions};
 use crate::session_lock::{
@@ -126,14 +126,14 @@ use crate::title_bar::{self, TitleBar};
 use crate::updates::{self, Updates};
 use crate::viewer::{self, ViewerRequest, Viewers};
 use crate::vnc::tab::VncTab;
-use crate::widgets::action_bar::{ActionBarSetting, KeyCombo};
+use crate::widgets::action_bar::KeyCombo;
 use crate::widgets::chord_guard::chord_guard;
 use crate::widgets::connect_bar::{self, ConnectBar, Placement};
 use crate::widgets::failure_panel::FailureReport;
 use crate::widgets::focus_ops::unfocus_all;
 use crate::widgets::focus_report::focus_report;
 use crate::widgets::named_button::TipDelay;
-use crate::widgets::terminal::{Fonts, SharedInputConfig, TerminalTheme};
+use crate::widgets::terminal::{Fonts, InputConfig, TerminalTheme};
 use crate::window_modes::{self, ModeDecision, WindowModes};
 use crate::windows::{self, Lifecycle, WindowRole};
 use crate::workspace::{self, TabAction, TabId, TabMenuState};
@@ -255,10 +255,6 @@ pub struct App {
     system_contrast: SystemContrast,
     /// One clone per terminal; updated whenever the settings change so open terminals follow.
     escape_policy: SharedEscapePolicy,
-    /// Shared with the session terminals, likewise.
-    input_config: SharedInputConfig,
-    /// The app-wide tab title shared with the terminal and RDP registries; set with the settings.
-    tab_title: SharedTabTitle,
     session_lock: SessionLock,
     /// Panel hosts register here in `with_parts`; see the `panels` module docs.
     panels: Panels<Message>,
@@ -320,9 +316,12 @@ impl App {
     pub fn boot(paths: &AppPaths, vault: VaultAtStart) -> (Self, Task<Message>) {
         #[cfg(feature = "screenshots")]
         let (screenshots, vault) = dev_screenshots::begin(paths, vault);
-        // Before any store opens: moves an older install to protocol profiles, once.
-        let migration = transitus_core::profiles::protocol::MigrationRunner::for_paths(paths).run();
         let settings = SettingsModel::load(paths.config_dir());
+        // Before any other store opens: moves an older install to protocol profiles, once. A
+        // logging default the admin policy manages stays the policy's and is not moved.
+        let migration = transitus_core::profiles::protocol::MigrationRunner::for_paths(paths)
+            .with_managed_logging(settings.locked().session_logging_default)
+            .run();
         let themes = ThemeCatalog::load(paths.config_dir());
         // Read before the main window opens, which reopens where it was.
         let mut window_states = ChildWindows::default();
@@ -342,7 +341,7 @@ impl App {
                     &failure.reason,
                     failure.snapshot.as_deref(),
                 ));
-        } else if migration.sessions_rewritten > 0
+        } else if (migration.sessions_rewritten > 0 || migration.profiles_seeded > 0)
             && let Some(snapshot) = &migration.snapshot
         {
             app.sessions
@@ -513,25 +512,17 @@ impl App {
         let mut sessions = Sessions::new(escape_policy.clone());
         sessions.set_tracker(windows.live_tracker().clone());
         TipDelay::set_global(settings.effective().tooltip_delay_ms);
-        ActionBarSetting::set_global(settings.effective().remote_action_bar);
         chrome_keys::ConnectBarChordSetting::set_global(settings.effective().connect_bar_chord);
-        let input_config = SharedInputConfig::new(settings.effective().terminal_input.into());
-        sessions.set_input_config(input_config.clone());
-        let tab_title = SharedTabTitle::new(settings.effective().tab_title.clone());
-        sessions.set_tab_title_default(tab_title.clone());
         let mut session_lock = SessionLock::new(vault);
         session_lock.set_idle_minutes(settings.effective().vault_idle_lock_minutes);
         let mut rdp = RdpSessions::default();
         rdp.set_tracker(windows.live_tracker().clone());
-        rdp.set_tab_title_default(tab_title.clone());
         // 7-1: debug builds with TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1 only.
         crate::widgets::remote_display::demo::register(&mut panels);
         let app = Self {
             sessions,
             windows,
             escape_policy,
-            input_config,
-            tab_title,
             settings,
             themes,
             theme_store,
@@ -650,13 +641,19 @@ impl App {
         }
     }
 
-    /// Carries out a review popup's message: the checkbox is the terminal input setting, the
-    /// answer goes to the terminal that holds the paste.
+    /// Carries out a review popup's message: the checkbox is the pasting tab's multi-line paste
+    /// unit, the answer goes to the terminal that holds the paste.
     fn route_paste_review(&mut self, message: paste_review::Message) -> Task<Message> {
-        if let paste_review::Message::AskToggled(on) = message {
-            return self.route(Message::Settings(
-                settings_screen::Message::ConfirmMultilinePasteToggled(on),
-            ));
+        if let paste_review::Message::AskToggled(tab, ask) = message {
+            // Saved where the pasting tab reads it: its session or the profile it inherits from.
+            self.sessions.set_paste_question(
+                tab,
+                ask,
+                self.settings.effective(),
+                self.settings.locked(),
+                &mut self.windows,
+            );
+            return Task::none();
         }
         match self.paste_reviews.update(message) {
             Some(Answer::Paste(tab, text)) => self.resolve_paste(tab, Some(text)),
@@ -818,17 +815,12 @@ impl App {
                 self.escape_policy.set(self.settings.escape_policy());
                 self.session_lock
                     .set_idle_minutes(self.settings.effective().vault_idle_lock_minutes);
-                self.input_config
-                    .set(self.settings.effective().terminal_input.into());
-                self.tab_title
-                    .set(self.settings.effective().tab_title.clone());
                 // New tabs and reconnects use the policy and host key choices saved now.
                 self.sessions.refresh_policy(self.settings.effective());
                 self.rdp.set_forbid_changed_update(
                     self.settings.effective().forbid_changed_identity_update,
                 );
                 TipDelay::set_global(self.settings.effective().tooltip_delay_ms);
-                ActionBarSetting::set_global(self.settings.effective().remote_action_bar);
                 chrome_keys::ConnectBarChordSetting::set_global(
                     self.settings.effective().connect_bar_chord,
                 );
@@ -1591,6 +1583,11 @@ impl App {
                 SettingsRequest::PickScriptLibrary(from) => {
                     tasks.push(self.pick_script_library(from));
                 }
+                SettingsRequest::OpenProtocolProfiles => {
+                    tasks.push(self.route(Message::ProfileEditors(
+                        profile_editors::Message::Open(profile_editors::ProfileType::Protocols),
+                    )));
+                }
             }
         }
         Task::batch(tasks)
@@ -1917,12 +1914,9 @@ impl App {
         }
         let mut tasks = Vec::new();
         for open in opens {
-            let opened = self.files.open_file_session(
-                open,
-                &mut self.sessions,
-                &self.settings.effective().tab_title,
-                &mut self.windows,
-            );
+            let opened = self
+                .files
+                .open_file_session(open, &mut self.sessions, &mut self.windows);
             tasks.push(opened.task.map(Message::Files));
             tasks.push(opened.windows.map(Message::Windows));
         }
@@ -2256,22 +2250,15 @@ impl App {
         }
     }
 
-    /// Whether the terminal of `tab` in `window` asks before a multi-line paste: its own input
-    /// options, which are the Settings unless its session or profile sets them.
+    /// Whether the terminal of `tab` in `window` asks before a multi-line paste: its input
+    /// options, the resolved units of its session.
     fn confirms_multiline_paste(&self, window: window::Id, tab: TabId) -> bool {
         self.windows
             .workspace(window)
             .and_then(|workspace| workspace.tabs().find(|candidate| candidate.id() == tab))
             .and_then(|tab| tab.content().terminal())
-            .map_or_else(
-                || {
-                    self.settings
-                        .effective()
-                        .terminal_input
-                        .confirm_multiline_paste
-                },
-                |terminal| terminal.input_config().confirm_multiline_paste,
-            )
+            .map_or(InputConfig::default(), |terminal| terminal.input_config())
+            .confirm_multiline_paste
     }
 
     fn main_view(&self, theme: TerminalTheme) -> Element<'_, Message> {
@@ -2784,8 +2771,6 @@ impl App {
         let (credentials, policy, index) = self.session_editor_inputs();
         self.bulk_editors
             .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
-        self.bulk_editors
-            .set_app_tab_title(self.settings.effective().tab_title.clone());
         let (window, open) = self.open_child(ChildKind::BulkProperties);
         let load = self
             .bulk_editors
@@ -2800,8 +2785,6 @@ impl App {
         let (credentials, policy, index) = self.session_editor_inputs();
         self.session_editors
             .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
-        self.session_editors
-            .set_app_tab_title(self.settings.effective().tab_title.clone());
         let (window, open) = self.open_child(ChildKind::SessionProperties);
         let load = self
             .session_editors
@@ -2927,8 +2910,7 @@ impl App {
                 self.settings.locked(),
                 &mut self.windows,
             );
-            self.rdp
-                .reapply_profiles(self.settings.effective(), &mut self.windows);
+            self.rdp.reapply_profiles(&mut self.windows);
             let sessions = &self.sessions;
             let chains = |username: &str, tab| sessions.chain_connector(username, tab);
             let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
@@ -3342,8 +3324,7 @@ impl App {
             proxy: &settings.effective().proxy,
             locked_proxy: settings.locked().proxy,
             forbid_changed_identity_update: settings.effective().forbid_changed_identity_update,
-            profiles: ProfileInputs::from_settings(settings.effective()),
-            tab_title: &settings.effective().tab_title,
+            profiles: ProfileInputs,
             chains,
         }
     }
@@ -3617,25 +3598,25 @@ mod tests {
     }
 
     #[test]
-    fn a_settings_change_reaches_the_shared_input_config() {
+    fn the_protocol_defaults_button_opens_the_protocols_tab_of_the_profile_editors() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
-        let terminal_copy = app.input_config.clone();
+        app.profile_editors.set_data_dir(dir.path());
+
+        let opened = app.update(Message::Settings(
+            settings_screen::Message::OpenProtocolProfiles,
+        ));
+
+        assert!(opened.units() > 0, "a window is requested");
+        assert_eq!(profiles_windows(&app).len(), 1);
         assert_eq!(
-            terminal_copy.get(),
-            crate::widgets::terminal::InputConfig::default()
+            app.profile_editors.shown_type(),
+            Some(profile_editors::ProfileType::Protocols)
         );
-
-        let _ = app.update(Message::Settings(
-            settings_screen::Message::CopyOnSelectToggled(true),
-        ));
-        let _ = app.update(Message::Settings(
-            settings_screen::Message::AlternateScrollToggled(false),
-        ));
-
-        let config = terminal_copy.get();
-        assert!(config.copy_on_select && !config.alternate_scroll);
-        assert!(config.confirm_multiline_paste);
+        assert!(
+            app.settings.take_requests().is_empty(),
+            "the request was carried out"
+        );
     }
 
     /// What an input sink received, shared with the test.
@@ -3657,7 +3638,7 @@ mod tests {
         }
     }
 
-    /// The main window's terminal tab, wired to the app's shared input settings and to a sink.
+    /// The main window's terminal tab, wired to a sink.
     fn main_terminal(app: &mut App) -> (TabId, Received) {
         let main = app.windows.main_window();
         let tab = app
@@ -3667,9 +3648,7 @@ mod tests {
             .map(workspace::Tab::id)
             .expect("the main terminal tab");
         let received = Received::default();
-        let shared = app.input_config.clone();
         let terminal = app.windows.terminal_mut(tab).expect("terminal");
-        terminal.share_input_config(shared);
         terminal.set_input_sink(Box::new(received.clone()));
         (tab, received)
     }
@@ -4180,30 +4159,24 @@ mod tests {
     }
 
     #[test]
-    fn unchecking_the_box_saves_the_setting_and_updates_terminals() {
+    fn unchecking_the_box_stops_the_question_of_the_pasting_tab() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
         let (tab, received) = main_terminal(&mut app);
+        let main = app.windows.main_window();
         app.windows
             .terminal_mut(tab)
             .expect("terminal")
             .paste("one\ntwo");
         settle(&mut app);
         assert!(app.paste_reviews.is_open());
-        assert!(app.input_config.get().confirm_multiline_paste);
+        assert!(app.confirms_multiline_paste(main, tab));
 
         let _ = app.update(Message::PasteReview(paste_review::Message::AskToggled(
-            false,
+            tab, false,
         )));
 
-        assert!(!app.input_config.get().confirm_multiline_paste);
-        assert!(
-            !SettingsModel::load(dir.path())
-                .effective()
-                .terminal_input
-                .confirm_multiline_paste,
-            "saved to settings.toml"
-        );
+        assert!(!app.confirms_multiline_paste(main, tab));
         assert!(app.paste_reviews.is_open(), "this paste is still waiting");
         assert!(received.take().is_empty());
 
@@ -4220,20 +4193,11 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_with_its_own_input_options_decides_its_paste_review_whatever_the_settings_say() {
-        use crate::widgets::terminal::InputConfig;
-
+    fn the_input_options_of_a_tab_decide_its_paste_review() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
         let (tab, received) = main_terminal(&mut app);
         let main = app.windows.main_window();
-        let _ = app.update(Message::Settings(
-            settings_screen::Message::ConfirmMultilinePasteToggled(false),
-        ));
-        assert!(
-            !app.confirms_multiline_paste(main, tab),
-            "a tab on the Settings follows them"
-        );
 
         let own = |confirm_multiline_paste| InputConfig {
             confirm_multiline_paste,
@@ -4244,10 +4208,7 @@ mod tests {
         terminal.paste("one\ntwo");
         settle(&mut app);
         assert!(app.confirms_multiline_paste(main, tab), "its own options");
-        assert!(
-            app.paste_reviews.is_open(),
-            "the Settings are off, the tab asks"
-        );
+        assert!(app.paste_reviews.is_open(), "the tab asks");
         assert!(received.take().is_empty());
 
         let _ = app.update(Message::PasteReview(paste_review::Message::Cancel(tab)));
@@ -6574,32 +6535,6 @@ mod tests {
             assert!(app.has_open_tabs(session));
         }
         assert!(!app.has_open_tabs(closed));
-    }
-
-    #[test]
-    fn a_tab_title_setting_reaches_the_terminal_and_rdp_registries_through_one_source() {
-        use transitus_core::tab_title::{TabTitle, TabTitleMode};
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut app = app_in(&dir, LockedFields::default());
-        assert_eq!(
-            app.sessions.tab_title_default().get(),
-            TabTitle::app_default()
-        );
-        assert_eq!(app.rdp.tab_title_default().get(), TabTitle::app_default());
-
-        for message in [
-            settings_screen::Message::TabTitleModeSelected(TabTitleMode::Template),
-            settings_screen::Message::TabTitleTemplateEdited("{protocol}://{host}".to_owned()),
-            settings_screen::Message::TabTitleTemplateSubmitted,
-        ] {
-            let _ = app.update(Message::Settings(message));
-        }
-
-        let expected = app.settings.effective().tab_title.clone();
-        assert_eq!(expected.template, "{protocol}://{host}");
-        assert_eq!(app.sessions.tab_title_default().get(), expected);
-        assert_eq!(app.rdp.tab_title_default().get(), expected);
     }
 
     #[test]

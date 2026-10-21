@@ -29,8 +29,6 @@ pub enum Source {
     Profile,
     /// The protocol's default profile.
     DefaultProfile,
-    /// A setting kept from before protocol profiles existed.
-    Legacy,
     /// An admin policy default.
     Policy,
     /// The built-in baseline.

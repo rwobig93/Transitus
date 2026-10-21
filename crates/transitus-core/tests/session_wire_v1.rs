@@ -777,7 +777,7 @@ fn stems() -> Vec<&'static str> {
 /// What `session` connects with over the built-in baseline: every unit its protocol uses set to
 /// its effective value.
 fn effective(session: &Session) -> Session {
-    let set = ProtocolProfileSet::new(&PolicyBaseline::default(), None);
+    let set = ProtocolProfileSet::new(&PolicyBaseline::default());
     let mut materialised = set.materialise(session);
     materialised.schema_version = Session::SCHEMA_VERSION;
     materialised

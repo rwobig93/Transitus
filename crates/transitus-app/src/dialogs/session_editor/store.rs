@@ -21,14 +21,14 @@ use transitus_core::model::{
     HighlightProfileId, InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, ProfileProtocol,
     ProtocolProfileId, ProxyChoice, ProxyRef, RdpProtocolProfile, ScpProtocolProfile,
     SerialProtocolProfile, Session, SessionId, SftpProtocolProfile, SshConfigProfile,
-    SshConfigProfileId, SshProtocolProfile, TabTitle, TelnetProtocolProfile, VncProtocolProfile,
+    SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 use transitus_core::profiles::protocol::ProtocolKind as ProfileKindOf;
 use transitus_core::profiles::{
-    ConnectChange, ConnectLoop, LegacyTier, PolicyBaseline, ProtocolProfileSet, SessionSnapshot,
+    ConnectChange, ConnectLoop, PolicyBaseline, ProtocolProfileSet, SessionSnapshot,
     check_connect_through_in,
 };
-use transitus_core::settings::{LockedSessionField, TerminalInputSettings};
+use transitus_core::settings::LockedSessionField;
 use transitus_core::storage::{LoadError, StoreError, TypedStore};
 use transitus_ssh::profile::AlgorithmProfile;
 
@@ -255,8 +255,6 @@ pub struct EditorStore {
     folders: TypedStore<Folder>,
     sessions: TypedStore<Session>,
     ssh_profiles: TypedStore<SshConfigProfile>,
-    /// The app-wide tab text choice, which a session without one inherits.
-    app_tab_title: TabTitle,
 }
 
 impl EditorStore {
@@ -267,29 +265,14 @@ impl EditorStore {
             folders: TypedStore::open(data_root, MAX_BACKUPS)?,
             sessions: TypedStore::open(data_root, MAX_BACKUPS)?,
             ssh_profiles: TypedStore::open(data_root, MAX_BACKUPS)?,
-            app_tab_title: TabTitle::default(),
         })
     }
 
-    /// Resolves what sessions inherit with `tab_title` as the app-wide tab text choice.
-    pub fn with_app_tab_title(mut self, tab_title: TabTitle) -> Self {
-        self.app_tab_title = tab_title;
-        self
-    }
-
-    /// The protocol profiles, their defaults and the values that predate them, as a session
-    /// inherits them.
+    /// The protocol profiles and their defaults, as a session inherits them.
     fn parent_profiles(&self) -> ParentProfiles {
-        let legacy = LegacyTier {
-            terminal_input: TerminalInputSettings::default(),
-            tab_title: self.app_tab_title.clone(),
-            remote_action_bar: true,
-            session_logging_default: false,
-        };
         ParentProfiles::new(ProtocolProfileSet::load(
             &self.data_root,
             &PolicyBaseline::default(),
-            Some(&legacy),
         ))
     }
 

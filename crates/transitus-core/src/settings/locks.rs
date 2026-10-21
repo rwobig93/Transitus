@@ -892,7 +892,7 @@ mod tests {
             .expect("open the profiles")
             .set_default(default.map(|profile| profile.id))
             .expect("save the default");
-        ProtocolProfileSet::load(dir, &PolicyBaseline::default(), None)
+        ProtocolProfileSet::load(dir, &PolicyBaseline::default())
     }
 
     fn layer(profile: &SshProtocolProfile) -> ProfileLayer {

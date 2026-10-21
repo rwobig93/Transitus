@@ -66,7 +66,7 @@ use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     CredentialRef, ProfileProtocol, ProtocolConfig, RdpChannelGate, RdpChannelSettings,
-    RdpMonitorChoice, RdpSecurity, RdpSettings, Session, SessionId,
+    RdpMonitorChoice, RdpSecurity, RdpSettings, RemoteDesktopUiSettings, Session, SessionId,
 };
 use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode};
 use transitus_core::tab_title::{TabTitle, TitleContext};
@@ -96,8 +96,8 @@ use crate::remote_profiles::{ProfileInputs, QuickProfile, ResolvedSession};
 use crate::session::ChainSource;
 use crate::session::connect::{ConnectionState, DisconnectReason, SessionConnection};
 use crate::session::spec::{
-    CredentialUsername, SavedResolver, SavedSession, SharedTabTitle, folder_for_title,
-    local_username, quick_chain, session_chain,
+    CredentialUsername, SavedResolver, SavedSession, folder_for_title, local_username, quick_chain,
+    session_chain,
 };
 use crate::session::status_bar::{
     BarAction, ClippedLine, SftpButton, action_button, clean_remote_text, offered_actions,
@@ -184,13 +184,12 @@ pub struct RdpTarget {
     pub reconnect_attempts: u32,
     /// Jump hosts and proxies before the server (the tunnel); `None` connects directly.
     pub chain: Option<Box<ProxyChain>>,
-    /// What the session's tab shows; the app setting for a quick connect.
+    /// What the session's tab shows; the default profile's choice for a quick connect.
     pub tab_title: TabTitle,
     /// The name of the saved session's folder, read only when the tab title shows it.
     pub folder: Option<String>,
-    /// The remote action bar flag a session or profile sets for the tab; `None` follows the
-    /// Settings.
-    pub action_bar: Option<bool>,
+    /// Whether the tab shows the remote action bar's chords: the resolved unit.
+    pub action_bar: bool,
     /// The credential a protocol profile gave, always used (the certificate is checked before
     /// CredSSP or the logon); the certificate question names it and the user name stays out of
     /// the routing cookie sent before the TLS handshake.
@@ -230,7 +229,9 @@ impl RdpTarget {
             chain: chain.map(Box::new),
             tab_title: session.terminal.tab_title.clone(),
             folder: None,
-            action_bar: None,
+            action_bar: rdp
+                .action_bar
+                .unwrap_or_else(|| RemoteDesktopUiSettings::builtin().action_bar),
             inherited_login: None,
         }))
     }
@@ -548,10 +549,8 @@ pub struct RdpSessions {
     /// The proxy settings as of the latest connect, to read a saved session again on reconnect.
     proxy: ProxyMode,
     locked_proxy: bool,
-    /// What protocol profiles resolve over, as of the latest connect.
+    /// Reads the protocol profiles connects resolve over.
     profiles: ProfileInputs,
-    /// The app-wide tab title, for sessions that follow it.
-    tab_title_default: SharedTabTitle,
     /// Opens the chains of sessions behind jump hosts or proxies (set by the app).
     chains: Option<ChainSource>,
 }
@@ -586,8 +585,7 @@ impl Default for RdpSessions {
             gate: RdpChannelGate::default(),
             proxy: ProxyMode::default(),
             locked_proxy: false,
-            profiles: ProfileInputs::default(),
-            tab_title_default: SharedTabTitle::default(),
+            profiles: ProfileInputs,
             chains: None,
         }
     }
@@ -632,16 +630,6 @@ impl RdpSessions {
     /// Counts sessions with the windows' tracker (leak tests).
     pub fn set_tracker(&mut self, tracker: LiveTracker) {
         self.tracker = Some(tracker);
-    }
-
-    /// Reads the app-wide tab title from `title` (shared with the terminal registry).
-    pub fn set_tab_title_default(&mut self, title: SharedTabTitle) {
-        self.tab_title_default = title;
-    }
-
-    #[cfg(test)]
-    pub fn tab_title_default(&self) -> &SharedTabTitle {
-        &self.tab_title_default
     }
 
     /// The task that delivers certificate questions and the tab bodies' buttons; start it once
@@ -721,7 +709,6 @@ impl RdpSessions {
         self.gate = effective.rdp_channels;
         self.proxy.clone_from(&effective.proxy);
         self.locked_proxy = locked.proxy;
-        self.profiles = ProfileInputs::from_settings(effective);
     }
 
     /// Connects a quick connect when it is RDP; `None` otherwise.
@@ -735,7 +722,6 @@ impl RdpSessions {
         }
         self.gate = effective.rdp_channels;
         self.proxy.clone_from(&effective.proxy);
-        self.profiles = ProfileInputs::from_settings(effective);
         let target = self.quick_target(request, request.port_typed, &effective.proxy)?;
         Some(self.ask_account(target, None, false))
     }
@@ -765,7 +751,7 @@ impl RdpSessions {
         let session = &resolved.saved.session;
         let mut target = RdpTarget::from_resolved(&resolved, proxy, locked_proxy)?;
         if let Ok(target) = &mut target {
-            target.folder = folder_for_title(dir, session, &self.tab_title_default.get());
+            target.folder = folder_for_title(dir, session);
             target.action_bar = resolved.action_bar;
         }
         Some(target)
@@ -961,7 +947,7 @@ impl RdpSessions {
             tab,
             TitleRule::new(
                 &target.tab_title,
-                &self.tab_title_default.get(),
+                &TabTitle::default(),
                 target.title_context(&username),
             ),
         );
@@ -1219,12 +1205,7 @@ impl RdpSessions {
     }
 
     /// The snapshot of `tab`'s body, putting an [`RdpTab`] on the tab first when it has none.
-    fn chrome(
-        &self,
-        windows: &mut WindowModes,
-        tab: TabId,
-        action_bar: Option<bool>,
-    ) -> SharedSnapshot {
+    fn chrome(&self, windows: &mut WindowModes, tab: TabId, action_bar: bool) -> SharedSnapshot {
         if let Some((_, chrome)) = windows.display_tab_mut::<RdpTab>(tab) {
             chrome.set_action_bar(action_bar);
             return chrome.shared();
@@ -1277,15 +1258,15 @@ impl RdpSessions {
     /// from the store, a quick tab resolves over the default profile; a tab whose saved session
     /// is gone keeps what it has. Tabs that did not change are not touched and nothing
     /// reconnects: connection units apply on the next connect.
-    pub fn reapply_profiles(&mut self, effective: &EffectiveSettings, windows: &mut WindowModes) {
-        let inputs = ProfileInputs::from_settings(effective);
-        let app_title = self.tab_title_default.get();
+    pub fn reapply_profiles(&mut self, windows: &mut WindowModes) {
         for (tab, entry) in &mut self.entries {
             let saved = match entry.target.key {
                 RdpKey::Saved(id) => Some(id),
                 RdpKey::Quick { .. } => None,
             };
-            let Some(look) = inputs.look(self.data_dir.as_deref(), saved, ProfileProtocol::Rdp)
+            let Some(look) =
+                self.profiles
+                    .look(self.data_dir.as_deref(), saved, ProfileProtocol::Rdp)
             else {
                 continue;
             };
@@ -1303,8 +1284,11 @@ impl RdpSessions {
                 }
             }
             if title_changed && let Some(user) = self.usernames.get(&target.key.to_string()) {
-                let rule =
-                    TitleRule::new(&target.tab_title, &app_title, target.title_context(user));
+                let rule = TitleRule::new(
+                    &target.tab_title,
+                    &TabTitle::default(),
+                    target.title_context(user),
+                );
                 windows.set_tab_title_rule(*tab, rule);
             }
         }

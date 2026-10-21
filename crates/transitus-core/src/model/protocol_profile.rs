@@ -167,6 +167,14 @@ pub trait ProtocolProfile {
     fn ssh_mut(&mut self) -> Option<&mut SshConnectionOverrides> {
         None
     }
+
+    fn tab_title_mut(&mut self) -> Option<&mut TabTitleOverrides> {
+        None
+    }
+
+    fn remote_desktop_mut(&mut self) -> Option<&mut RemoteDesktopUiOverrides> {
+        None
+    }
 }
 
 /// The check one group makes of the units it holds. A group with nothing to check keeps the
@@ -375,7 +383,7 @@ fn is_unset<T: Default + PartialEq>(group: &T) -> bool {
     *group == T::default()
 }
 
-/// Group accessors the delete guard needs, emitted for the groups a kind has.
+/// Group accessors the delete guard and the migration need, emitted for the groups a kind has.
 macro_rules! group_accessors {
     (terminal) => {
         fn terminal(&self) -> Option<&TerminalOverrides> {
@@ -399,6 +407,16 @@ macro_rules! group_accessors {
         }
         fn ssh_mut(&mut self) -> Option<&mut SshConnectionOverrides> {
             Some(&mut self.ssh)
+        }
+    };
+    (tab_title) => {
+        fn tab_title_mut(&mut self) -> Option<&mut TabTitleOverrides> {
+            Some(&mut self.tab_title)
+        }
+    };
+    (remote_desktop) => {
+        fn remote_desktop_mut(&mut self) -> Option<&mut RemoteDesktopUiOverrides> {
+            Some(&mut self.remote_desktop)
         }
     };
     ($other:ident) => {};

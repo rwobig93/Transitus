@@ -72,8 +72,7 @@ impl InheritedLogin {
     }
 }
 
-/// Whether a profile, not the session, the legacy tier, the policy or the built-in baseline,
-/// decided a unit.
+/// Whether a profile, not the session, the policy or the built-in baseline, decided a unit.
 fn from_profile(source: Source) -> bool {
     matches!(source, Source::Profile | Source::DefaultProfile)
 }

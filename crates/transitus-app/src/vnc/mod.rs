@@ -72,7 +72,6 @@ use iced::{Element, Task, window};
 use tokio::sync::mpsc;
 use transitus_core::model::{ProfileProtocol, SessionId};
 use transitus_core::settings::ProxyMode;
-use transitus_core::tab_title::TabTitle;
 use transitus_display::{ClipboardError, Monitor};
 use transitus_rfb::security::{Fingerprint, PinStore, PresentedIdentity, TrustDecision};
 use transitus_rfb::session::{LinkState, ReconnectPolicy, SessionEvent};
@@ -211,8 +210,6 @@ pub struct ConnectEnv<'a> {
     pub forbid_changed_identity_update: bool,
     /// What protocol profiles resolve over.
     pub profiles: ProfileInputs,
-    /// The app-wide tab title, for sessions that follow it.
-    pub tab_title: &'a TabTitle,
     /// Opens 5-4 chains with the terminal sessions' verifier and prompts, given the username
     /// the SSH hops log in with and the tab their prompts are asked for.
     pub chains: &'a dyn Fn(&str, Option<TabId>) -> Option<ChainConnector>,
@@ -304,7 +301,7 @@ impl VncSessions {
         let session = &resolved.saved.session;
         let mut target = VncTarget::from_resolved(&resolved, env.proxy, env.locked_proxy)?;
         if let Ok(target) = &mut target {
-            target.folder = folder_for_title(dir, session, env.tab_title);
+            target.folder = folder_for_title(dir, session);
             target.action_bar = resolved.action_bar;
         }
         Some(target)
@@ -365,7 +362,7 @@ impl VncSessions {
             }
         };
         let (title, key) = (target.title.clone(), target.key.to_string());
-        let rule = target.title_rule(env.vault.as_deref(), env.tab_title);
+        let rule = target.title_rule(env.vault.as_deref());
         let (mut vnc, display) = self.new_tab(target, env, None);
         let content = Content::RemoteDisplay(Box::new(display));
         let (placement, window_task) = windows.open_session(title, Some(key), content);
@@ -412,7 +409,6 @@ impl VncSessions {
                     proxy: env.proxy.clone(),
                     locked_proxy: env.locked_proxy,
                     profiles: env.profiles.clone(),
-                    tab_title: env.tab_title.clone(),
                 }
             }),
             target,
@@ -479,7 +475,7 @@ impl VncSessions {
         if let Some(id) = saved {
             match Self::saved_target(id, env) {
                 Some(Ok(target)) => {
-                    rule = Some(target.title_rule(env.vault.as_deref(), env.tab_title));
+                    rule = Some(target.title_rule(env.vault.as_deref()));
                     recipe = Some(Arc::new(self.recipe(target, env, Some(tab))));
                 }
                 Some(Err(error)) => return Some(error),
@@ -524,9 +520,7 @@ impl VncSessions {
                 continue;
             };
             let change = vnc.set_look(look);
-            let rule = change
-                .title
-                .then(|| vnc.title_rule(env.vault.as_deref(), env.tab_title));
+            let rule = change.title.then(|| vnc.title_rule(env.vault.as_deref()));
             if change.action_bar {
                 let bar = vnc.action_bar();
                 if let Some(group) = self.monitors.group_of(tab) {
@@ -620,7 +614,7 @@ impl VncSessions {
                     continue;
                 }
             };
-            let rule = target.title_rule(env.vault.as_deref(), env.tab_title);
+            let rule = target.title_rule(env.vault.as_deref());
             let (vnc, display) = self.new_tab(target, env, Some(tab));
             let content = Content::RemoteDisplay(Box::new(display));
             if windows.replace_placeholder(tab, content) {

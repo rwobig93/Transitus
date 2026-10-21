@@ -940,10 +940,6 @@ mod tests {
         let default_profile = TerminalOverrides {
             highlight_profile: Some(ProfileChoice::Off),
             logging: SessionLogging::On,
-            ..TerminalOverrides::default()
-        };
-        let legacy = TerminalOverrides {
-            logging: SessionLogging::Off,
             copy_on_select: Some(true),
             ..TerminalOverrides::default()
         };
@@ -957,7 +953,6 @@ mod tests {
                 (Source::Session, &session),
                 (Source::Profile, &profile),
                 (Source::DefaultProfile, &default_profile),
-                (Source::Legacy, &legacy),
                 (Source::Policy, &policy),
             ],
             &TerminalGroupSettings::builtin(),
@@ -981,7 +976,7 @@ mod tests {
                 color_profile: Source::Session,
                 highlight_profile: Source::Profile,
                 logging: Source::DefaultProfile,
-                copy_on_select: Source::Legacy,
+                copy_on_select: Source::DefaultProfile,
                 confirm_multiline_paste: Source::Policy,
                 alternate_scroll: Source::BuiltIn,
                 cursor_blink: Source::BuiltIn,

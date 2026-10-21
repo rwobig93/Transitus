@@ -14,7 +14,17 @@
 //! every stored profile of the protocols that have it ([`ProfileKind::DEFAULT_IN`]) where that
 //! unit is still unset, the default profiles and the named ones alike, so a session inherits the
 //! same profile whichever protocol profile it uses. `defaults.toml` stays as it is for older
-//! builds. Every run copies the files first, once, before the first step it applies.
+//! builds.
+//!
+//! Step 3 moves the Settings values protocol profiles took over into the default profiles: the
+//! terminal input options (SSH, Telnet, serial), the tab title (all eight), the remote action bar
+//! (RDP, VNC) and the session logging default (SSH, Telnet, serial; only when it is on and no
+//! admin policy manages it, since a managed value stays the resolver's policy baseline). Only a
+//! value that differs from the built-in baseline is written, and only into a unit the default
+//! profile leaves unset; named profiles never had these values and get none. The settings file
+//! keeps the keys for older builds; one that cannot be read leaves the step to the next start.
+//!
+//! Every run copies the files first, once, before the first step it applies.
 
 use std::fs;
 use std::io;
@@ -26,10 +36,11 @@ use super::kinds::ProtocolKind;
 use super::resolve::Layer;
 use crate::model::{
     AlgorithmChoice, ColorProfile, ColorProfileId, FtpProtocolProfile, HighlightProfile,
-    HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProfileChoice, ProtocolProfile,
-    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, Session, SftpProtocolProfile,
-    SshConfigProfile, SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile, Units,
-    VncProtocolProfile,
+    HighlightProfileId, InheritUnit, KeepaliveProfile, KeepaliveProfileId, ProfileChoice,
+    ProtocolProfile, RdpProtocolProfile, RemoteDesktopUiSettings, ScpProtocolProfile,
+    SerialProtocolProfile, Session, SessionLogging, SftpProtocolProfile, SshConfigProfile,
+    SshConfigProfileId, SshProtocolProfile, TabTitle, TabTitleMode, TabTitleSettings,
+    TelnetProtocolProfile, TerminalGroupSettings, Units, VncProtocolProfile,
 };
 use crate::paths::AppPaths;
 use crate::profiles::defaults::ProfileDefaults;
@@ -37,7 +48,7 @@ use crate::profiles::{
     MAX_BACKUPS, PolicyBaseline, ProfileKind, ProfileStore, Profiles, ProtocolProfileSet,
     check_name,
 };
-use crate::settings::SETTINGS_FILE_NAME;
+use crate::settings::{SETTINGS_FILE_NAME, UserSettings};
 use crate::storage::{
     LoadError, SingletonStore, StoredEntity, TypedStore, Versioned, ensure_private_dir,
 };
@@ -49,8 +60,16 @@ pub const SESSIONS_TO_SCHEMA_2: u32 = 1;
 /// protocol profiles.
 pub const KIND_DEFAULTS_TO_PROFILES: u32 = 2;
 
+/// Step 3: the terminal input options, tab title, remote action bar and logging default of the
+/// Settings move into the protocol default profiles.
+pub const SETTINGS_TO_PROFILES: u32 = 3;
+
 /// Every step, in the order they apply.
-const STEPS: [u32; 2] = [SESSIONS_TO_SCHEMA_2, KIND_DEFAULTS_TO_PROFILES];
+const STEPS: [u32; 3] = [
+    SESSIONS_TO_SCHEMA_2,
+    KIND_DEFAULTS_TO_PROFILES,
+    SETTINGS_TO_PROFILES,
+];
 
 const RECORD_FILE: &str = "migrations.toml";
 const SNAPSHOT_PREFIX: &str = "pre-protocol-profiles-";
@@ -107,6 +126,8 @@ pub struct MigrationOutcome {
     /// How many protocol profiles this run gave the default color, highlight, keepalive or SSH
     /// algorithm profile.
     pub profiles_filled: usize,
+    /// How many protocol default profiles this run gave the Settings values.
+    pub profiles_seeded: usize,
     pub failure: Option<StepFailure>,
 }
 
@@ -115,6 +136,7 @@ pub struct MigrationRunner {
     data_dir: PathBuf,
     config_dir: PathBuf,
     backup_dir: PathBuf,
+    logging_managed: bool,
 }
 
 impl MigrationRunner {
@@ -123,7 +145,15 @@ impl MigrationRunner {
             data_dir: data_dir.to_owned(),
             config_dir: config_dir.to_owned(),
             backup_dir: backup_dir.to_owned(),
+            logging_managed: false,
         }
+    }
+
+    /// Whether an admin policy manages the session logging default: step 3 then leaves it to
+    /// the policy and seeds no logging unit.
+    pub fn with_managed_logging(mut self, managed: bool) -> Self {
+        self.logging_managed = managed;
+        self
     }
 
     /// The runner of the install `paths` describes; the settings file is the one the settings
@@ -185,12 +215,19 @@ impl MigrationRunner {
                 sessions = outcome.sessions_rewritten,
                 "sessions moved to protocol profiles"
             );
-        } else {
+        } else if step == KIND_DEFAULTS_TO_PROFILES {
             outcome.profiles_filled = self.fold_kind_defaults()?;
             tracing::info!(
                 snapshot = ?outcome.snapshot,
                 profiles = outcome.profiles_filled,
                 "the default profiles moved into the protocol profiles"
+            );
+        } else {
+            outcome.profiles_seeded = self.seed_settings()?;
+            tracing::info!(
+                snapshot = ?outcome.snapshot,
+                profiles = outcome.profiles_seeded,
+                "the Settings values moved into the protocol default profiles"
             );
         }
         Ok(())
@@ -311,7 +348,7 @@ impl MigrationRunner {
     fn rewrite_sessions(&self) -> Result<usize, String> {
         let store = TypedStore::<Session>::open(&self.data_dir, MAX_BACKUPS)
             .map_err(|err| format!("the sessions could not be opened: {err}"))?;
-        let profiles = ProtocolProfileSet::load(&self.data_dir, &PolicyBaseline::default(), None);
+        let profiles = ProtocolProfileSet::load(&self.data_dir, &PolicyBaseline::default());
         let ids = store
             .list()
             .map_err(|err| format!("the sessions could not be listed: {err}"))?;
@@ -353,6 +390,140 @@ impl MigrationRunner {
             + defaults.fill_stored::<TelnetProtocolProfile>(root)?
             + defaults.fill_stored::<SerialProtocolProfile>(root)?)
     }
+}
+
+impl MigrationRunner {
+    /// Writes the Settings values that differ from the built-in baseline into the unset units of
+    /// the default profiles; returns how many default profiles it rewrote. Without a settings
+    /// file there is nothing to move.
+    fn seed_settings(&self) -> Result<usize, String> {
+        let store = crate::settings::open_store(&self.config_dir)
+            .map_err(|err| format!("the settings could not be opened: {err}"))?;
+        let user = match store.load() {
+            Ok(loaded) => loaded.into_value(),
+            Err(LoadError::NotFound(_)) => return Ok(0),
+            Err(err) => return Err(format!("the settings could not be read: {err}")),
+        };
+        let seeds = SettingsSeeds::of(&user, self.logging_managed);
+        if seeds == SettingsSeeds::default() {
+            return Ok(0);
+        }
+        // A default that went missing or stopped loading since step 1 is made again, so the
+        // values have a profile to go to.
+        self.ensure_default_profiles()?;
+        let root = self.data_dir.as_path();
+        Ok(seeds.fill_default::<SshProtocolProfile>(root)?
+            + seeds.fill_default::<SftpProtocolProfile>(root)?
+            + seeds.fill_default::<ScpProtocolProfile>(root)?
+            + seeds.fill_default::<TelnetProtocolProfile>(root)?
+            + seeds.fill_default::<SerialProtocolProfile>(root)?
+            + seeds.fill_default::<RdpProtocolProfile>(root)?
+            + seeds.fill_default::<VncProtocolProfile>(root)?
+            + seeds.fill_default::<FtpProtocolProfile>(root)?)
+    }
+}
+
+/// The Settings values step 3 moves, each unset where the value is the built-in baseline (the
+/// logging default also while it is off or an admin policy manages it).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct SettingsSeeds {
+    copy_on_select: Option<bool>,
+    confirm_multiline_paste: Option<bool>,
+    alternate_scroll: Option<bool>,
+    logging: SessionLogging,
+    tab_title: TabTitle,
+    action_bar: Option<bool>,
+}
+
+impl SettingsSeeds {
+    fn of(user: &UserSettings, logging_managed: bool) -> Self {
+        let terminal = TerminalGroupSettings::builtin();
+        let differs = |value: bool, baseline: bool| (value != baseline).then_some(value);
+        let input = &user.terminal_input;
+        let baseline = TabTitleSettings::builtin().tab_title;
+        let title = user.tab_title.resolve(&baseline);
+        let titled_alike = title.mode == baseline.mode
+            && (title.mode != TabTitleMode::Template || title.template == baseline.template);
+        Self {
+            copy_on_select: differs(input.copy_on_select, terminal.copy_on_select),
+            confirm_multiline_paste: differs(
+                input.confirm_multiline_paste,
+                terminal.confirm_multiline_paste,
+            ),
+            alternate_scroll: differs(input.alternate_scroll, terminal.alternate_scroll),
+            logging: if user.session_logging_default && !logging_managed {
+                SessionLogging::On
+            } else {
+                SessionLogging::Inherit
+            },
+            // Seeded as stored: an unparsable template stays one and titles as before.
+            tab_title: if titled_alike {
+                TabTitle::default()
+            } else {
+                user.tab_title.clone()
+            },
+            action_bar: differs(
+                user.remote_action_bar,
+                RemoteDesktopUiSettings::builtin().action_bar,
+            ),
+        }
+    }
+
+    /// Sets each unit of `profile` that is unset and that this has a value for; returns whether
+    /// it changed.
+    fn fill(&self, profile: &mut dyn ProtocolProfile) -> bool {
+        let mut changed = false;
+        if let Some(terminal) = profile.terminal_mut() {
+            changed |= fill(&mut terminal.copy_on_select, self.copy_on_select);
+            changed |= fill(
+                &mut terminal.confirm_multiline_paste,
+                self.confirm_multiline_paste,
+            );
+            changed |= fill(&mut terminal.alternate_scroll, self.alternate_scroll);
+            changed |= fill_sentinel(&mut terminal.logging, &self.logging);
+        }
+        if let Some(title) = profile.tab_title_mut() {
+            changed |= fill_sentinel(&mut title.tab_title, &self.tab_title);
+        }
+        if let Some(remote) = profile.remote_desktop_mut() {
+            changed |= fill(&mut remote.action_bar, self.action_bar);
+        }
+        changed
+    }
+
+    /// [`Self::fill`] over the default profile of the protocol of `P`, saved when it changed;
+    /// returns 1 when it was.
+    fn fill_default<P: ProtocolKind + ProtocolProfile>(
+        &self,
+        data_root: &Path,
+    ) -> Result<usize, String> {
+        let failed = |err: &dyn std::fmt::Display| {
+            format!(
+                "the {} default profile could not be updated: {err}",
+                P::PROTOCOL.label()
+            )
+        };
+        let profiles = Profiles::<P>::open(data_root).map_err(|err| failed(&err))?;
+        let Some(id) = profiles.default_id() else {
+            return Ok(0);
+        };
+        let mut profile = profiles.store.load(id).map_err(|err| failed(&err))?;
+        if !self.fill(&mut profile) {
+            return Ok(0);
+        }
+        profiles.store.save(&profile).map_err(|err| failed(&err))?;
+        Ok(1)
+    }
+}
+
+/// A sentinel `unit` takes `value` when it is unset and `value` is not; returns whether it
+/// changed.
+fn fill_sentinel<T: InheritUnit + Clone>(unit: &mut T, value: &T) -> bool {
+    if !unit.is_unset() || value.is_unset() {
+        return false;
+    }
+    unit.clone_from(value);
+    true
 }
 
 /// `id` when the profile of kind `P` it names still exists (stored, or built in).

@@ -297,10 +297,10 @@ impl ApiStore {
             .into_value())
     }
 
-    /// The protocol profiles as stored now. The lock and loop checks read units that neither the
-    /// legacy tier nor the admin baseline carry, so those layers are left out.
+    /// The protocol profiles as stored now. The lock and loop checks read units the admin
+    /// baseline does not carry, so it is left out.
     fn profile_set(&self) -> ProtocolProfileSet {
-        ProtocolProfileSet::load(&self.root, &PolicyBaseline::default(), None)
+        ProtocolProfileSet::load(&self.root, &PolicyBaseline::default())
     }
 
     fn check_connect_through(

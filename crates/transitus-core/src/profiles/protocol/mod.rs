@@ -10,7 +10,7 @@
 //! - [`resolve`] is [`ProtocolProfileSet`], the one resolver of a session's effective settings.
 //! - [`chain`] is [`check_connect_through`], the save-time check for connect-through loops.
 //! - [`ProtocolStores`] reads and rewrites the stored profiles of every kind, which the delete
-//!   guard of the profiles they point at needs.
+//!   guard of the profiles they point at needs, and edits one profile of any kind.
 
 pub mod chain;
 pub mod defaults;
@@ -35,7 +35,7 @@ pub use kinds::ProtocolKind;
 pub use migrate::{MigrationOutcome, MigrationRunner, StepFailure};
 pub use references::{ProfileHolder, ProtocolProfileUses};
 pub use resolve::{
-    Effective, FieldSource, LegacyTier, Parent, PolicyBaseline, ProfileLayer, ProtocolProfileSet,
+    Effective, FieldSource, Parent, PolicyBaseline, ProfileLayer, ProtocolProfileSet,
     ResolveNotice, Resolved,
 };
 pub use validate::ProtocolProfileValidator;
@@ -43,14 +43,14 @@ pub use validate::ProtocolProfileValidator;
 use super::MAX_BACKUPS;
 use super::store::DeleteError;
 use crate::model::{
-    FtpProtocolProfile, ProtocolProfile, RdpProtocolProfile, ScpProtocolProfile,
-    SerialProtocolProfile, SftpProtocolProfile, SshProtocolProfile, TelnetProtocolProfile,
-    VncProtocolProfile,
+    FtpProtocolProfile, ProfileProtocol, ProtocolProfile, ProtocolProfileId, RdpProtocolProfile,
+    ScpProtocolProfile, SerialProtocolProfile, SftpProtocolProfile, SshProtocolProfile,
+    TelnetProtocolProfile, VncProtocolProfile,
 };
 use crate::storage::TypedStore;
 
 macro_rules! protocol_stores {
-    ($($field:ident: $ty:ty),* $(,)?) => {
+    ($($field:ident: $ty:ty => $protocol:ident),* $(,)?) => {
         /// The stored profiles of all eight kinds.
         pub struct ProtocolStores {
             $($field: TypedStore<$ty>,)*
@@ -87,17 +87,43 @@ macro_rules! protocol_stores {
                 )*
                 Ok(changed)
             }
+
+            /// Calls `edit` with the stored profile `id` of `protocol` and saves it when `edit`
+            /// returns `true`; returns whether it saved. A built-in profile has no file to edit.
+            pub fn edit(
+                &self,
+                protocol: ProfileProtocol,
+                id: ProtocolProfileId,
+                edit: &mut dyn FnMut(&mut dyn ProtocolProfile) -> bool,
+            ) -> Result<bool, String> {
+                match protocol {
+                    $(ProfileProtocol::$protocol => {
+                        let mut profile = self
+                            .$field
+                            .load(id)
+                            .map_err(|err| format!("the profile could not be read: {err}"))?
+                            .into_value();
+                        if !edit(&mut profile) {
+                            return Ok(false);
+                        }
+                        self.$field
+                            .save(&profile)
+                            .map_err(|err| format!("the profile could not be saved: {err}"))?;
+                        Ok(true)
+                    })*
+                }
+            }
         }
     };
 }
 
 protocol_stores! {
-    ssh: SshProtocolProfile,
-    sftp: SftpProtocolProfile,
-    scp: ScpProtocolProfile,
-    telnet: TelnetProtocolProfile,
-    serial: SerialProtocolProfile,
-    rdp: RdpProtocolProfile,
-    vnc: VncProtocolProfile,
-    ftp: FtpProtocolProfile,
+    ssh: SshProtocolProfile => Ssh,
+    sftp: SftpProtocolProfile => Sftp,
+    scp: ScpProtocolProfile => Scp,
+    telnet: TelnetProtocolProfile => Telnet,
+    serial: SerialProtocolProfile => Serial,
+    rdp: RdpProtocolProfile => Rdp,
+    vnc: VncProtocolProfile => Vnc,
+    ftp: FtpProtocolProfile => Ftp,
 }

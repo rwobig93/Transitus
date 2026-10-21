@@ -32,14 +32,12 @@
 //! - the bar has a fixed width and the display keeps its full size under it, so showing or
 //!   folding the bar never resizes the remote desktop
 //!
-//! The "Remote action bar" setting hides the chords of every tab that follows it, and a tab
-//! whose session or profile sets the flag keeps its own ([`ActionBarSetting`]). The
-//! leading buttons stay: a full-screen window has no other visible way out, so with the setting
-//! off its bar holds Exit full screen alone, while a tab's folded bar (no leading button) is
-//! gone.
+//! The "Remote action bar" unit of a session or its protocol profile hides the chords of its
+//! tab. The leading buttons stay: a full-screen window has no other visible way out, so with the
+//! unit off its bar holds Exit full screen alone, while a tab's folded bar (no leading button)
+//! is gone.
 
 use std::convert::Infallible;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use iced::widget::tooltip::Position;
@@ -63,29 +61,6 @@ const BUTTONS_WIDTH: f32 = 120.0;
 /// How long the full-screen bar stays open on its own: after it appears and after the pointer
 /// leaves it.
 const FULLSCREEN_COLLAPSE: Duration = Duration::from_secs(3);
-
-/// Whether remote displays show the bar; set from the settings like the tooltip delay.
-static SHOWN: AtomicBool = AtomicBool::new(true);
-
-/// The "Remote action bar" setting, read by every remote display view.
-pub struct ActionBarSetting;
-
-impl ActionBarSetting {
-    /// Shows or hides the bar of every remote display (on settings load and change).
-    pub fn set_global(shown: bool) {
-        SHOWN.store(shown, Ordering::Relaxed);
-    }
-
-    pub fn shown() -> bool {
-        SHOWN.load(Ordering::Relaxed)
-    }
-
-    /// Whether the bar of a tab shows its chords: the flag its session or profile set (`own`),
-    /// else the setting as it is now.
-    pub fn shown_for(own: Option<bool>) -> bool {
-        own.unwrap_or_else(Self::shown)
-    }
-}
 
 /// What a button of the bar asks for: one of the leading buttons, or a chord for the remote side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

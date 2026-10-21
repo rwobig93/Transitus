@@ -14,8 +14,8 @@ use crate::model::{
     VncDisplaySettings, VncSessionConfig,
 };
 use crate::profiles::{
-    DefaultChange, DefaultFor, DeleteError, NameProblem, ProfileKind, ProfileValidator, Profiles,
-    Referrer, SaveError,
+    DefaultChange, DefaultFor, DeleteError, NameProblem, ProfileKind, ProfileStore,
+    ProfileValidator, Profiles, Referrer, SaveError,
 };
 use crate::storage::{StoredEntity, TypedStore};
 
@@ -1098,4 +1098,47 @@ fn an_invalid_profile_is_not_saved() {
 
     assert!(matches!(result, Err(SaveError::Invalid(_))));
     assert!(profiles.store.load(profile.id).is_err());
+}
+
+#[test]
+fn edit_saves_one_stored_profile_only_when_asked_and_refuses_a_built_in() {
+    let data = Data::new();
+    let root = data.dir.path();
+    let telnet = TelnetProtocolProfile::empty("Lab".into());
+    ProfileStore::<TelnetProtocolProfile>::open(root)
+        .expect("open")
+        .save(&telnet)
+        .expect("save");
+    let stores = ProtocolStores::open(root).expect("stores");
+    let paste = |on: bool| {
+        move |profile: &mut dyn ProtocolProfile| {
+            let Some(terminal) = profile.terminal_mut() else {
+                return false;
+            };
+            terminal.confirm_multiline_paste = Some(on);
+            true
+        }
+    };
+
+    let saved = stores.edit(ProfileProtocol::Telnet, telnet.id, &mut paste(false));
+    let unchanged = stores.edit(ProfileProtocol::Telnet, telnet.id, &mut |_| false);
+
+    assert_eq!((saved, unchanged), (Ok(true), Ok(false)));
+    let stored = ProfileStore::<TelnetProtocolProfile>::open(root)
+        .expect("open")
+        .load(telnet.id)
+        .expect("load");
+    assert_eq!(stored.terminal.confirm_multiline_paste, Some(false));
+    let builtin = ProfileProtocol::Telnet.builtin_id();
+    assert!(
+        stores
+            .edit(ProfileProtocol::Telnet, builtin, &mut paste(true))
+            .is_err()
+    );
+    assert!(
+        stores
+            .edit(ProfileProtocol::Ssh, telnet.id, &mut paste(true))
+            .is_err(),
+        "the id is looked up among the profiles of the protocol named"
+    );
 }

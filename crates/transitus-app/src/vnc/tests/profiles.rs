@@ -95,7 +95,7 @@ fn quick_request(username: Option<&str>, port: u16) -> QuickConnect {
 }
 
 fn quick(data: &Data, request: &QuickConnect, port_typed: bool, proxy: &ProxyMode) -> VncTarget {
-    let profiles = ProfileInputs::default().load(Some(data.dir.path()));
+    let profiles = ProfileInputs.load(Some(data.dir.path()));
     let defaults = QuickProfile::new(&profiles, ProfileProtocol::Vnc, port_typed);
     VncTarget::quick(request, &defaults, proxy)
         .expect("VNC")
@@ -176,7 +176,11 @@ fn an_empty_profile_directory_changes_nothing() {
             folder: None,
             ..resolved
         },
-        raw
+        VncTarget {
+            // The title the session leaves to inheritance, resolved to the built-in one.
+            tab_title: TabTitle::app_default(),
+            ..raw
+        }
     );
 }
 
@@ -368,7 +372,7 @@ fn the_cleartext_opt_in_gives_a_quick_connect_the_profile_login_marked_as_inheri
 }
 
 #[test]
-fn an_action_bar_flag_a_session_or_profile_sets_belongs_to_the_tab() {
+fn the_action_bar_flag_of_a_tab_is_the_resolved_unit() {
     let data = Data::new();
     let session = bare("kvm.lan");
     data.save_bare(&session);
@@ -377,20 +381,20 @@ fn an_action_bar_flag_a_session_or_profile_sets_belongs_to_the_tab() {
             .expect("connectable")
             .action_bar
     };
-    assert_eq!(flag(&data, &session), None, "nothing sets it");
+    assert!(flag(&data, &session), "nothing sets it: the built-in");
 
     data.default_profile(|profile| profile.remote_desktop.action_bar = Some(false));
-    assert_eq!(flag(&data, &session), Some(false));
+    assert!(!flag(&data, &session));
 
     let mut own = bare("own.lan");
     if let ProtocolConfig::Vnc(vnc) = &mut own.protocol {
         vnc.action_bar = Some(true);
     }
     data.save_bare(&own);
-    assert_eq!(flag(&data, &own), Some(true), "the session wins");
+    assert!(flag(&data, &own), "the session wins");
 
     let target = quick(&data, &quick_request(None, 5900), false, &ProxyMode::System);
-    assert_eq!(target.action_bar, Some(false));
+    assert!(!target.action_bar);
 }
 
 #[test]
@@ -528,7 +532,7 @@ async fn the_identity_question_names_the_inherited_credential_it_will_sign_in_wi
     );
 }
 
-fn tab_action_bar(windows: &mut WindowModes, tab: TabId) -> Option<bool> {
+fn tab_action_bar(windows: &mut WindowModes, tab: TabId) -> bool {
     let (_, vnc) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
     vnc.action_bar()
 }
@@ -551,7 +555,7 @@ async fn saving_the_vnc_default_updates_the_action_bar_and_title_of_the_open_tab
         .connect_saved(session.id, &env, &mut windows)
         .expect("VNC");
     let tab = only_tab(&windows);
-    assert_eq!(tab_action_bar(&mut windows, tab), None);
+    assert!(tab_action_bar(&mut windows, tab));
     assert_eq!(label_of(&windows, tab).0, "desktop");
 
     let mut other = RdpProtocolProfile::empty("Lab".into());
@@ -560,9 +564,8 @@ async fn saving_the_vnc_default_updates_the_action_bar_and_title_of_the_open_tab
     rdp.store.save(&other).expect("save");
     rdp.set_default(Some(other.id)).expect("default");
     vnc.reapply_profiles(&env, &mut windows);
-    assert_eq!(
+    assert!(
         tab_action_bar(&mut windows, tab),
-        None,
         "an RDP profile is not a VNC profile"
     );
 
@@ -574,7 +577,7 @@ async fn saving_the_vnc_default_updates_the_action_bar_and_title_of_the_open_tab
         };
     });
     vnc.reapply_profiles(&env, &mut windows);
-    assert_eq!(tab_action_bar(&mut windows, tab), Some(false));
+    assert!(!tab_action_bar(&mut windows, tab));
     assert_eq!(label_of(&windows, tab).0, "vnc://127.0.0.1");
 
     Profiles::<VncProtocolProfile>::open(data.dir.path())
@@ -582,6 +585,6 @@ async fn saving_the_vnc_default_updates_the_action_bar_and_title_of_the_open_tab
         .set_default(None)
         .expect("no default");
     vnc.reapply_profiles(&env, &mut windows);
-    assert_eq!(tab_action_bar(&mut windows, tab), None, "the built-in");
+    assert!(tab_action_bar(&mut windows, tab), "the built-in");
     assert_eq!(label_of(&windows, tab).0, "desktop");
 }

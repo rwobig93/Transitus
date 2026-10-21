@@ -100,11 +100,14 @@ pub fn window_sizes_unreadable(reason: &str) -> String {
 pub const SECTION_APPEARANCE: &str = "Appearance";
 pub const SECTION_SECURITY: &str = "Terminal escape sequences";
 pub const SECTION_SMART_CARD: &str = "Smart cards";
-pub const SECTION_TERMINAL_INPUT: &str = "Terminal input";
 pub const SECTION_CUSTOM_THEMES: &str = "Custom themes";
 pub const SECTION_POLICY_ISSUES: &str = "Administrator policy problems";
 pub const SECTION_SETTINGS_ISSUES: &str = "Settings problems";
-pub const SECTION_REMOTE_DESKTOP: &str = "Remote desktop";
+
+// Settings screen: Protocol defaults section
+pub const SECTION_PROTOCOL_DEFAULTS: &str = "Protocol defaults";
+pub const PROTOCOL_DEFAULTS_INTRO: &str = "Copy on select, multiline paste confirmation, the mouse wheel on full-screen programs, the remote action bar, the session tab text and session logging are set per protocol now. The default profile of each protocol holds what these settings were, and a session or another profile can choose its own";
+pub const BUTTON_OPEN_PROTOCOL_PROFILES: &str = "Open protocol profiles";
 
 // Settings screen: Network section
 pub const SECTION_NETWORK: &str = "Network";
@@ -143,20 +146,11 @@ pub const LABEL_TITLE_REPORT: &str = "Title report";
 pub const LABEL_TERMINAL_REPLIES: &str = "Terminal replies";
 pub const LABEL_HYPERLINKS: &str = "Hyperlinks";
 pub const LABEL_PKCS11_MODULE: &str = "PKCS#11 module path";
-pub const LABEL_COPY_ON_SELECT: &str = "Copy on select";
-pub const LABEL_CONFIRM_MULTILINE_PASTE: &str = "Confirm multiline paste";
-pub const LABEL_ALTERNATE_SCROLL: &str = "Wheel as arrows";
-pub const LABEL_REMOTE_ACTION_BAR: &str = "Remote action bar";
 
 // Settings screen: controls and hints
 pub const PKCS11_PLACEHOLDER: &str = "Auto-discover";
 pub const BUTTON_APPLY: &str = "Apply";
 pub const BUTTON_BROWSE: &str = "Browse...";
-pub const COPY_ON_SELECT_ENABLE: &str = "Put a selection on the clipboard as soon as it ends";
-pub const CONFIRM_MULTILINE_PASTE_ENABLE: &str = "Show the text and ask first";
-pub const ALTERNATE_SCROLL_ENABLE: &str = "Send Up and Down keys instead of scrolling";
-pub const REMOTE_ACTION_BAR_ENABLE: &str =
-    "Show key buttons on the left edge of RDP and VNC sessions";
 pub const NOTE_FIXED: &str = "Fixed, not configurable";
 
 // Settings screen: row descriptions, shown by the info icon after a label
@@ -177,38 +171,12 @@ pub const DESC_TERMINAL_REPLIES: &str =
 pub const DESC_HYPERLINKS: &str = "What happens when a link a program drew is activated (OSC 8)";
 pub const DESC_LOCAL_API: &str =
     "The local automation API that scripts and command-line tools use to drive this app";
-pub const DESC_COPY_ON_SELECT: &str =
-    "Puts a selection on the clipboard as soon as it is made, without a copy command";
-pub const DESC_CONFIRM_MULTILINE_PASTE: &str =
-    "Shows the text and asks before pasting something that holds several lines";
-pub const DESC_ALTERNATE_SCROLL: &str =
-    "On full-screen programs the mouse wheel sends the Up and Down arrow keys";
-pub const DESC_REMOTE_ACTION_BAR: &str = "Pointing at the left edge of an RDP or VNC session shows buttons for keys such as Ctrl+Alt+Del. The tab menu has them under Send action too. Full-screen windows keep their Exit full screen button when this is off";
 pub const DESC_ESCAPE_STRICT: &str =
     "Denies every reply and every OSC 52 clipboard action a program in a terminal can ask for";
 pub const DESC_VAULT_IDLE_LOCK: &str =
     "Locks an unlocked vault after this long without input in any Transitus window";
 pub const DESC_PANEL_TAB_TITLES: &str =
     "Shows each panel's name beside its icon on the left edge tabs";
-pub const DESC_TAB_TITLE_TEMPLATE: &str =
-    "Write {{ or }} for a literal brace. An empty value is shown empty";
-pub const TAB_TITLE_TOKENS_HEADING: &str = "Click a placeholder to add it to the template";
-
-/// What a template placeholder shows, in the list under the template row.
-pub const fn tab_title_token_meaning(
-    token: transitus_core::tab_title::Placeholder,
-) -> &'static str {
-    use transitus_core::tab_title::Placeholder;
-    match token {
-        Placeholder::Session => "The saved session name",
-        Placeholder::Host => "The address as configured",
-        Placeholder::Port => "The port",
-        Placeholder::User => "The user name",
-        Placeholder::Protocol => "ssh, telnet, serial, rdp or vnc",
-        Placeholder::Folder => "The name of the folder holding the session",
-        Placeholder::Title => "The title the host set",
-    }
-}
 pub const NO_CUSTOM_THEMES: &str = "No custom themes loaded";
 
 // Settings screen: File system section
@@ -2525,7 +2493,6 @@ pub const EDITOR_LABEL_COPY_ON_SELECT: &str = "Copy on select";
 pub const EDITOR_LABEL_CONFIRM_MULTILINE_PASTE: &str = "Confirm multiline paste";
 pub const EDITOR_LABEL_ALTERNATE_SCROLL: &str = "Wheel as arrows";
 pub const EDITOR_SOURCE_BUILTIN: &str = "Built-in";
-pub const EDITOR_SOURCE_LEGACY: &str = "App settings";
 pub const EDITOR_SOURCE_POLICY: &str = "Administrator policy";
 pub const EDITOR_SOURCE_SESSION: &str = "This session";
 
@@ -2541,7 +2508,6 @@ pub fn editor_inherited_source(source: &transitus_core::profiles::protocol::Fiel
         FieldSource::Session => EDITOR_SOURCE_SESSION.to_owned(),
         FieldSource::Profile { name, .. } => name.clone(),
         FieldSource::DefaultProfile { name, .. } => editor_protocol_profile_default_named(name),
-        FieldSource::Legacy => EDITOR_SOURCE_LEGACY.to_owned(),
         FieldSource::Policy => EDITOR_SOURCE_POLICY.to_owned(),
         FieldSource::BuiltIn => EDITOR_SOURCE_BUILTIN.to_owned(),
     }
@@ -2577,11 +2543,6 @@ pub fn editor_tab_title_value(mode: transitus_core::model::TabTitleMode, templat
 pub const EDITOR_GROUP_TAB_TITLE: &str = "Tab text";
 pub const EDITOR_LABEL_TAB_TITLE: &str = "Show in tab";
 pub const EDITOR_LABEL_TAB_TITLE_TEMPLATE: &str = "Template";
-pub const SECTION_TAB_TITLES: &str = "Session tab text";
-pub const LABEL_TAB_TITLE: &str = "Tab text";
-pub const LABEL_TAB_TITLE_TEMPLATE: &str = "Template";
-pub const DESC_TAB_TITLE: &str =
-    "Chosen when a tab connects or reconnects; a session can choose its own";
 pub const TAB_TITLE_TEMPLATE_PLACEHOLDER: &str = "{user}@{host}:{port}";
 pub const TAB_TITLE_TEMPLATE_HELP: &str = "Placeholders: {session} {host} {port} {user} {protocol} {folder} {title}. Write {{ or }} for a literal brace. An empty value is shown empty.";
 

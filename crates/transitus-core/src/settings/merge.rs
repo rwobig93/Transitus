@@ -6,13 +6,12 @@ use std::path::PathBuf;
 
 use crate::model::{RdpChannelGate, SshConfigProfileId, SshForwardingGate};
 use crate::paths::AppPaths;
-use crate::tab_title::TabTitle;
 
 use super::policy::AdminPolicy;
 use super::script_library::ScriptLibrarySetting;
 use super::user_settings::{
-    ConnectBarChord, LogLevel, Osc52Policy, ProxyMode, SshHostKeySettings, TerminalInputSettings,
-    ThemeChoice, TitleBarStyle, UpdateMode, UserSettings, WindowMode,
+    ConnectBarChord, LogLevel, Osc52Policy, ProxyMode, SshHostKeySettings, ThemeChoice,
+    TitleBarStyle, UpdateMode, UserSettings, WindowMode,
 };
 
 /// Update check interval used when no admin policy sets one (10-1).
@@ -70,6 +69,9 @@ pub struct EffectiveSettings {
     /// only the user sets it.
     pub tooltip_delay_ms: u32,
     pub update_mode: UpdateMode,
+    /// Log terminal sessions: the policy value when it manages it (the resolver's policy baseline,
+    /// [`crate::profiles::PolicyBaseline`]), else the user's older Settings value, which the
+    /// protocol default profiles took over and nothing reads any more.
     pub session_logging_default: bool,
     /// Days after which start-up deletes old session logs, clamped to 1-[`MAX_SESSION_LOG_RETENTION_DAYS`];
     /// `None` (a stored `0` too) keeps them. Only the user sets it.
@@ -82,12 +84,6 @@ pub struct EffectiveSettings {
     /// The script library folder as the user typed it; resolve it with
     /// [`super::ScriptLibrarySetting`]. Only the user sets it.
     pub script_library_dir: Option<PathBuf>,
-    /// Terminal input options; only the user sets them.
-    pub terminal_input: TerminalInputSettings,
-    /// RDP and VNC displays show the remote action bar; only the user sets it.
-    pub remote_action_bar: bool,
-    /// What session tabs show unless a session chooses otherwise; only the user sets it.
-    pub tab_title: TabTitle,
     /// Which RDP virtual channels sessions may use (7-4); only an admin policy restricts it.
     pub rdp_channels: RdpChannelGate,
     /// What SSH sessions may forward (port forwarding, binds beyond loopback, agent, X11); only
@@ -246,8 +242,6 @@ pub fn resolve_settings(
         user.map(|u| &u.pkcs11_module_path),
         &default.pkcs11_module_path,
     );
-    let terminal_input = user.unwrap_or(default).terminal_input;
-    let tab_title = user.unwrap_or(default).tab_title.clone();
     // 7-4: an allow switch, not a user setting - only a policy that turns a channel off
     // changes anything, and that locks the channel's per-session choice.
     let rdp_clipboard_off = policy.rdp_clipboard == Some(false);
@@ -329,9 +323,6 @@ pub fn resolve_settings(
             log_level,
             pkcs11_module_path,
             script_library_dir: user.and_then(|u| u.script_library_dir.clone()),
-            terminal_input,
-            remote_action_bar: user.unwrap_or(default).remote_action_bar,
-            tab_title,
             rdp_channels,
             ssh_forwarding_gate,
 
@@ -382,8 +373,9 @@ pub fn resolve_settings(
 mod tests {
     use super::*;
     use crate::model::SocksVersion;
+    use crate::settings::TerminalInputSettings;
     use crate::settings::user_settings::{ProxyConfig, ProxyKind};
-    use crate::tab_title::TabTitleMode;
+    use crate::tab_title::{TabTitle, TabTitleMode};
 
     fn conflicting_user_settings() -> UserSettings {
         UserSettings {
@@ -562,21 +554,24 @@ mod tests {
     }
 
     #[test]
-    fn the_tab_title_follows_the_user_and_no_policy_changes_it() {
+    fn a_managed_logging_default_wins_and_locks_and_an_unmanaged_one_is_the_users() {
         let user = conflicting_user_settings();
         let policy = AdminPolicy {
-            theme: Some(ThemeChoice::Dark),
             session_logging_default: Some(false),
             ..AdminPolicy::default()
         };
 
-        let (effective, locked) = resolve_settings(&policy, Some(&user), &UserSettings::default());
-        let (unset, _) = resolve_settings(&policy, None, &UserSettings::default());
+        let (managed, locked) = resolve_settings(&policy, Some(&user), &UserSettings::default());
+        let (open, unlocked) = resolve_settings(
+            &AdminPolicy::default(),
+            Some(&user),
+            &UserSettings::default(),
+        );
 
-        assert_eq!(effective.tab_title.mode, TabTitleMode::Template);
-        assert_eq!(effective.tab_title, user.tab_title);
-        assert_eq!(unset.tab_title.mode, TabTitleMode::NameAndHost);
+        assert!(!managed.session_logging_default);
         assert!(locked.session_logging_default);
+        assert!(open.session_logging_default);
+        assert!(!unlocked.session_logging_default);
     }
 
     /// Acceptance criterion: `resolve_settings` returns the user value and
@@ -598,8 +593,6 @@ mod tests {
         assert!(!locked.local_api_enabled);
         assert_eq!(effective.pkcs11_module_path, user.pkcs11_module_path);
         assert!(!locked.pkcs11_module_path);
-        assert_eq!(effective.terminal_input, user.terminal_input);
-        assert_eq!(effective.tab_title, user.tab_title);
         assert_eq!(effective.title_bar, TitleBarStyle::Native);
         let (effective, _) = resolve_settings(&policy, None, &default);
         assert_eq!(effective.title_bar, TitleBarStyle::Custom, "the default");
@@ -689,26 +682,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_remote_action_bar_is_the_users_and_on_without_a_settings_file() {
-        let policy = AdminPolicy::default();
-        let default = UserSettings::default();
-        let off = UserSettings {
-            remote_action_bar: false,
-            ..UserSettings::default()
-        };
-        assert!(
-            !resolve_settings(&policy, Some(&off), &default)
-                .0
-                .remote_action_bar
-        );
-        assert!(
-            resolve_settings(&policy, None, &default)
-                .0
-                .remote_action_bar
-        );
-    }
-
     /// Acceptance criterion: no policy source and no user settings file at
     /// all resolves to defaults, with nothing locked.
     #[test]
@@ -721,8 +694,6 @@ mod tests {
         assert_eq!(effective.theme, default.theme);
         assert_eq!(effective.proxy, default.proxy);
         assert_eq!(effective.pkcs11_module_path, default.pkcs11_module_path);
-        assert_eq!(effective.terminal_input, TerminalInputSettings::default());
-        assert_eq!(effective.tab_title, TabTitle::app_default());
         assert_eq!(locked, LockedFields::default());
     }
 

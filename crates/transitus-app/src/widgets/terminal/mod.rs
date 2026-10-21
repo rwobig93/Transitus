@@ -101,7 +101,7 @@ use input::{
     MouseButton, MouseReport, NamedKey, NullInput, PointerCell, PointerInput, SelectMode, Span,
     SystemOpener, block_text, encode_key, encode_mouse, is_openable, select_mode, span,
 };
-pub use input::{InputConfig, InputSink, LinkOpener, SharedInputConfig};
+pub use input::{InputConfig, InputSink, LinkOpener};
 use menu::{MenuFacts, TerminalMenu};
 use overlay::{CursorOverlay, OverlayInputs, SelectionRange};
 
@@ -446,7 +446,7 @@ pub struct Terminal {
     token: Arc<()>,
     // Input, IME and clipboard (4-3).
     sink: Box<dyn InputSink>,
-    input_config: SharedInputConfig,
+    input_config: InputConfig,
     window_focused: bool,
     ime: ImeState,
     /// Lost keyboard focus mid-composition; the host hands the reset on (12-57).
@@ -529,7 +529,7 @@ impl Terminal {
             shared: Arc::new(Mutex::new(SharedFrame::default())),
             token: Arc::new(()),
             sink: Box::new(NullInput),
-            input_config: SharedInputConfig::default(),
+            input_config: InputConfig::default(),
             window_focused: true,
             ime: ImeState::default(),
             ime_abandoned: false,
@@ -1213,16 +1213,12 @@ impl Terminal {
     }
 
     pub fn input_config(&self) -> InputConfig {
-        self.input_config.get()
+        self.input_config
     }
 
-    /// Gives this terminal its own fixed input behaviour (tests).
+    /// Gives this terminal its input behaviour: the resolved units of its session, set again
+    /// when a profile change reaches the open tab.
     pub fn set_input_config(&mut self, config: InputConfig) {
-        self.input_config = SharedInputConfig::new(config);
-    }
-
-    /// Follows `config`, which the host changes for every terminal that shares it.
-    pub fn share_input_config(&mut self, config: SharedInputConfig) {
         self.input_config = config;
     }
 
@@ -4001,10 +3997,8 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_input_config_change_reaches_a_terminal_that_is_already_open() {
+    fn an_input_config_change_reaches_a_terminal_that_is_already_open() {
         let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
-        let shared = SharedInputConfig::default();
-        terminal.share_input_config(shared.clone());
         terminal.feed(b"\x1b[?1049h");
         terminal.feed(b"hello");
 
@@ -4014,7 +4008,7 @@ mod tests {
             b"\x1b[B".to_vec(),
             "alternate scroll is on by default"
         );
-        shared.set(InputConfig {
+        terminal.set_input_config(InputConfig {
             alternate_scroll: false,
             ..InputConfig::default()
         });
@@ -4028,7 +4022,7 @@ mod tests {
         );
         terminal.resolve_paste(None);
         assert!(sink.take().is_empty());
-        shared.set(InputConfig {
+        terminal.set_input_config(InputConfig {
             confirm_multiline_paste: false,
             ..InputConfig::default()
         });
@@ -4059,7 +4053,7 @@ mod tests {
             .map(|write| write.kind)
             .collect();
         assert_eq!(kinds, [ClipboardKind::Primary], "no copy on select yet");
-        shared.set(InputConfig {
+        terminal.set_input_config(InputConfig {
             copy_on_select: true,
             ..InputConfig::default()
         });

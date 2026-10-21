@@ -40,7 +40,7 @@ fn via(target: &Session) -> Option<ProxyChoice> {
 }
 
 fn set() -> ProtocolProfileSet {
-    ProtocolProfileSet::new(&PolicyBaseline::default(), None)
+    ProtocolProfileSet::new(&PolicyBaseline::default())
 }
 
 fn names(path: &[ChainStep]) -> Vec<&str> {

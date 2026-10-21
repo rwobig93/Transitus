@@ -199,6 +199,8 @@ fn an_empty_profile_directory_changes_nothing() {
         resolved,
         RdpTarget {
             folder: None,
+            // The title the session leaves to inheritance, resolved to the built-in one.
+            tab_title: transitus_core::tab_title::TabTitle::app_default(),
             ..raw
         }
     );
@@ -536,41 +538,29 @@ fn a_quick_tab_plans_its_channels_from_the_default_profile_and_a_restored_key_ke
 }
 
 #[test]
-fn an_action_bar_flag_a_session_or_profile_sets_belongs_to_the_tab_and_the_settings_do_not() {
-    use crate::remote_profiles::ProfileInputs;
-    use transitus_core::settings::{AdminPolicy, UserSettings, resolve_settings};
-
-    let mut desk = Desk::new();
+fn the_action_bar_flag_of_a_tab_is_the_resolved_unit() {
+    let desk = Desk::new();
     let session = bare("win.example");
     desk.save_bare(&session);
-    assert_eq!(desk.target(&session).action_bar, None, "nothing sets it");
-
-    let user = UserSettings {
-        remote_action_bar: false,
-        ..UserSettings::default()
-    };
-    let (effective, _) = resolve_settings(&AdminPolicy::default(), None, &user);
-    desk.rdp.profiles = ProfileInputs::from_settings(&effective);
-    assert_eq!(
+    assert!(
         desk.target(&session).action_bar,
-        None,
-        "the Settings row is the legacy tier, which the tab follows live"
+        "nothing sets it: the built-in"
     );
 
     desk.default_profile(|profile| profile.remote_desktop.action_bar = Some(false));
-    assert_eq!(desk.target(&session).action_bar, Some(false));
+    assert!(!desk.target(&session).action_bar);
 
     let mut own = bare("own.example");
     set_rdp(&mut own, |rdp| rdp.action_bar = Some(true));
     desk.save_bare(&own);
-    assert_eq!(desk.target(&own).action_bar, Some(true), "the session wins");
+    assert!(desk.target(&own).action_bar, "the session wins");
 
     let profiles = desk.rdp.profiles.load(Some(desk.dir.path()));
     let defaults = QuickProfile::new(&profiles, ProfileProtocol::Rdp, false);
     let quick = RdpTarget::quick(&quick_request(3389), &defaults, &ProxyMode::System)
         .expect("RDP")
         .expect("resolves");
-    assert_eq!(quick.action_bar, Some(false));
+    assert!(!quick.action_bar);
 }
 
 #[test]
@@ -607,7 +597,7 @@ fn a_profile_credential_is_used_and_named_and_a_session_set_one_is_not_marked() 
     assert_eq!(own_target.inherited_login, None);
     assert_eq!(own_target.sign_in_note(), None);
 
-    let profiles = ProfileInputs::default().load(Some(desk.dir.path()));
+    let profiles = ProfileInputs.load(Some(desk.dir.path()));
     let defaults = QuickProfile::new(&profiles, ProfileProtocol::Rdp, false);
     let quick = RdpTarget::quick(&quick_request(3389), &defaults, &ProxyMode::System)
         .expect("RDP")
@@ -620,16 +610,13 @@ fn a_profile_credential_is_used_and_named_and_a_session_set_one_is_not_marked() 
 }
 
 /// The action bar flag the RDP tab `tab` is drawn with.
-fn tab_action_bar(windows: &mut WindowModes, tab: TabId) -> Option<bool> {
+fn tab_action_bar(windows: &mut WindowModes, tab: TabId) -> bool {
     let (_, chrome) = windows.display_tab_mut::<RdpTab>(tab).expect("an RDP tab");
     chrome.action_bar()
 }
 
 fn reapply(desk: &mut Desk, windows: &mut WindowModes) {
-    use transitus_core::settings::{AdminPolicy, UserSettings, resolve_settings};
-
-    let (effective, _) = resolve_settings(&AdminPolicy::default(), None, &UserSettings::default());
-    desk.rdp.reapply_profiles(&effective, windows);
+    desk.rdp.reapply_profiles(windows);
 }
 
 #[test]
@@ -654,7 +641,7 @@ fn saving_the_rdp_default_updates_the_action_bar_and_title_of_the_open_tabs_that
         .expect("resolves");
     let quick_tab = connect(&mut desk.rdp, &mut windows, quick);
     let generation = desk.rdp.entries[&follower].generation;
-    assert_eq!(tab_action_bar(&mut windows, follower), None);
+    assert!(tab_action_bar(&mut windows, follower));
     assert_eq!(label_of(&windows, follower).0, "win-desk");
 
     let mut other = VncProtocolProfile::empty("Lab".into());
@@ -663,9 +650,8 @@ fn saving_the_rdp_default_updates_the_action_bar_and_title_of_the_open_tabs_that
     vnc.store.save(&other).expect("save");
     vnc.set_default(Some(other.id)).expect("default");
     reapply(&mut desk, &mut windows);
-    assert_eq!(
+    assert!(
         tab_action_bar(&mut windows, follower),
-        None,
         "a VNC profile is not an RDP profile"
     );
 
@@ -678,9 +664,9 @@ fn saving_the_rdp_default_updates_the_action_bar_and_title_of_the_open_tabs_that
     });
     reapply(&mut desk, &mut windows);
 
-    assert_eq!(tab_action_bar(&mut windows, follower), Some(false));
-    assert_eq!(tab_action_bar(&mut windows, quick_tab), Some(false));
-    assert_eq!(tab_action_bar(&mut windows, owner), Some(true), "its own");
+    assert!(!tab_action_bar(&mut windows, follower));
+    assert!(!tab_action_bar(&mut windows, quick_tab));
+    assert!(tab_action_bar(&mut windows, owner), "its own");
     assert_eq!(label_of(&windows, follower).0, "rdp://win.example");
     assert_eq!(label_of(&windows, owner).0, "rdp://own.example");
     assert_eq!(label_of(&windows, quick_tab).0, "rdp://quick.example");
@@ -694,9 +680,9 @@ fn saving_the_rdp_default_updates_the_action_bar_and_title_of_the_open_tabs_that
         .set_default(None)
         .expect("no default");
     reapply(&mut desk, &mut windows);
-    assert_eq!(tab_action_bar(&mut windows, follower), None, "the built-in");
+    assert!(tab_action_bar(&mut windows, follower), "the built-in");
     assert_eq!(label_of(&windows, follower).0, "win-desk");
-    assert_eq!(tab_action_bar(&mut windows, owner), Some(true));
+    assert!(tab_action_bar(&mut windows, owner));
 }
 
 #[test]
@@ -708,11 +694,11 @@ fn a_tab_whose_saved_session_is_gone_keeps_its_action_bar_and_title() {
     let mut windows = windows();
     let target = desk.target(&session);
     let tab = connect(&mut desk.rdp, &mut windows, target);
-    assert_eq!(tab_action_bar(&mut windows, tab), Some(false));
+    assert!(!tab_action_bar(&mut windows, tab));
 
     desk.store.delete(session.id).expect("delete the session");
     desk.default_profile(|profile| profile.remote_desktop.action_bar = Some(true));
     reapply(&mut desk, &mut windows);
 
-    assert_eq!(tab_action_bar(&mut windows, tab), Some(false));
+    assert!(!tab_action_bar(&mut windows, tab));
 }

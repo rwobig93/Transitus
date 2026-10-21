@@ -957,11 +957,17 @@ fn rdp_has_no_host_title_so_host_and_name_and_host_show_the_name() {
 }
 
 #[test]
-fn a_quick_rdp_connect_and_an_inheriting_session_follow_the_app_setting() {
+fn a_quick_rdp_connect_and_an_inheriting_session_follow_the_default_profile() {
+    use transitus_core::model::RdpProtocolProfile;
+    use transitus_core::profiles::Profiles;
+
     let dir = tempfile::tempdir().expect("tempdir");
     let (session, _, mut rdp) = stored_session(dir.path());
-    rdp.tab_title_default()
-        .set(title_choice(TabTitleMode::Template, "{protocol}://{host}"));
+    let mut profile = RdpProtocolProfile::empty("Default".into());
+    profile.tab_title.tab_title = title_choice(TabTitleMode::Template, "{protocol}://{host}");
+    let mut profiles = Profiles::<RdpProtocolProfile>::open(dir.path()).expect("profiles");
+    profiles.store.save(&profile).expect("save");
+    profiles.set_default(Some(profile.id)).expect("default");
     let mut windows = windows();
     let request = QuickConnect {
         protocol: QuickProtocol::Rdp,
@@ -970,13 +976,10 @@ fn a_quick_rdp_connect_and_an_inheriting_session_follow_the_app_setting() {
         port: 3389,
         port_typed: true,
     };
-    let quick = RdpTarget::quick(
-        &request,
-        &QuickProfile::builtin(ProfileProtocol::Rdp),
-        &ProxyMode::System,
-    )
-    .expect("RDP")
-    .expect("connectable");
+    let quick = rdp
+        .quick_target(&request, true, &ProxyMode::System)
+        .expect("RDP")
+        .expect("connectable");
     let quick_tab = connect(&mut rdp, &mut windows, quick);
     assert_eq!(label_of(&windows, quick_tab).0, "rdp://quick.example");
 

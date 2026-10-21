@@ -81,7 +81,7 @@ impl SavedRetry {
                 ))
             })?
             .map_err(|reason| strings::vnc_retry_stop_route(&reason))?;
-        target.folder = folder_for_title(follow.saved.dir(), &saved.session, &follow.tab_title);
+        target.folder = folder_for_title(follow.saved.dir(), &saved.session);
         target.action_bar = resolved.action_bar;
         let running = &self.running.target;
         if target.credential != running.credential {
@@ -126,9 +126,7 @@ impl SavedRetry {
 
     /// Connects with `recipe` from now on and tells the tab.
     fn follow_up(&mut self, recipe: Recipe) {
-        let rule = recipe
-            .target
-            .title_rule(recipe.vault.as_deref(), &self.follow.tab_title);
+        let rule = recipe.target.title_rule(recipe.vault.as_deref());
         self.running = Arc::new(recipe);
         (self.retargets)(self.running.clone(), rule);
     }
@@ -144,7 +142,6 @@ mod tests {
     };
     use transitus_core::settings::ProxyMode;
     use transitus_core::storage::TypedStore;
-    use transitus_core::tab_title::TabTitle;
     use transitus_rfb::security::{MemoryPinStore, NoIdentityPrompter};
     use transitus_rfb::session::ReconnectPolicy;
 
@@ -204,17 +201,19 @@ mod tests {
             let fixture_store = TypedStore::<Session>::open(dir.path(), 3).expect("store");
             fixture_store.save(&desktop).expect("save");
             fixture_store.save(&jump).expect("save");
-            let target =
-                VncTarget::from_session(&desktop, &fixture_store, &ProxyMode::System, false)
-                    .expect("VNC")
-                    .expect("resolves");
+            // The tab connected the session as resolved, like every saved connect.
+            let saved =
+                crate::session::spec::SavedSession::found(dir.path(), desktop.id).expect("saved");
+            let resolved = crate::remote_profiles::ProfileInputs.resolve(dir.path(), saved);
+            let target = VncTarget::from_resolved(&resolved, &ProxyMode::System, false)
+                .expect("VNC")
+                .expect("resolves");
             let follow = Follow {
                 saved: SavedResolver::for_key(Some(dir.path()), &target.key.to_string())
                     .expect("a saved key"),
                 proxy: ProxyMode::System,
                 locked_proxy: false,
-                profiles: crate::remote_profiles::ProfileInputs::default(),
-                tab_title: TabTitle::app_default(),
+                profiles: crate::remote_profiles::ProfileInputs,
             };
             let recipe = Recipe {
                 target,

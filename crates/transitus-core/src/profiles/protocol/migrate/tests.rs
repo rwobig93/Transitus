@@ -5,8 +5,9 @@ use tempfile::TempDir;
 use super::*;
 use crate::model::{
     CredentialChoice, CredentialRef, FtpSecurity, ProfileProtocol, ProtocolConfig,
-    ProtocolProfileId, SessionId, SshAuthMethod, TransferMode,
+    ProtocolProfileId, SessionId, Source, SshAuthMethod, TransferMode,
 };
+use crate::settings::TerminalInputSettings;
 
 /// A data folder, a config folder and a backup folder of one install.
 struct Install {
@@ -43,6 +44,19 @@ impl Install {
         MigrationRunner::new(&self.data(), &self.config(), &self.backups())
     }
 
+    /// Saves `settings` as the settings file; returns its text.
+    fn write_settings(&self, settings: &UserSettings) -> String {
+        crate::settings::open_store(&self.config())
+            .expect("open the settings")
+            .save(settings)
+            .expect("save the settings");
+        self.settings_text()
+    }
+
+    fn settings_text(&self) -> String {
+        fs::read_to_string(self.config().join(SETTINGS_FILE_NAME)).expect("read the settings")
+    }
+
     /// Writes a session file as an older build left it; returns its id.
     fn write_session(&self, text: &str) -> SessionId {
         let id = toml::from_str::<Session>(text).expect("a session").id;
@@ -64,7 +78,7 @@ impl Install {
     }
 
     fn profile_set(&self) -> ProtocolProfileSet {
-        ProtocolProfileSet::load(&self.data(), &PolicyBaseline::default(), None)
+        ProtocolProfileSet::load(&self.data(), &PolicyBaseline::default())
     }
 
     fn snapshots(&self) -> Vec<PathBuf> {
@@ -176,8 +190,7 @@ fn a_v1_install_moves_to_schema_2_once_after_a_snapshot() {
     let defaults = install.data().join("profiles").join("defaults.toml");
     fs::create_dir_all(defaults.parent().expect("parent")).expect("profiles dir");
     fs::write(&defaults, "schema_version = 1\n").expect("defaults");
-    let settings = install.config().join(SETTINGS_FILE_NAME);
-    fs::write(&settings, "schema_version = 1\n").expect("settings");
+    let settings = install.write_settings(&UserSettings::default());
 
     let outcome = install.runner().run();
 
@@ -196,7 +209,7 @@ fn a_v1_install_moves_to_schema_2_once_after_a_snapshot() {
     );
     assert_eq!(
         fs::read_to_string(snapshot.join(SETTINGS_FILE_NAME)).expect("copied"),
-        "schema_version = 1\n"
+        settings
     );
 
     let after_set = install.profile_set();
@@ -654,7 +667,10 @@ fn an_install_at_step_1_runs_only_step_2_and_fills_only_unset_units() {
     let outcome = install.runner().run();
 
     assert_eq!(outcome.failure, None);
-    assert_eq!(outcome.applied, vec![KIND_DEFAULTS_TO_PROFILES]);
+    assert_eq!(
+        outcome.applied,
+        vec![KIND_DEFAULTS_TO_PROFILES, SETTINGS_TO_PROFILES]
+    );
     assert_eq!(outcome.sessions_rewritten, 0);
     assert!(outcome.snapshot.is_some(), "step 2 copies the files first");
     assert_eq!(
@@ -772,7 +788,10 @@ fn a_default_whose_profile_is_gone_is_left_out() {
     let outcome = install.runner().run();
 
     assert_eq!(outcome.failure, None);
-    assert_eq!(outcome.applied, vec![KIND_DEFAULTS_TO_PROFILES]);
+    assert_eq!(
+        outcome.applied,
+        vec![KIND_DEFAULTS_TO_PROFILES, SETTINGS_TO_PROFILES]
+    );
     assert_eq!(outcome.profiles_filled, 0);
     let ssh = install
         .default_of::<SshProtocolProfile>()
@@ -790,4 +809,333 @@ fn a_new_install_has_nothing_to_fold_and_no_snapshot() {
     assert_eq!(outcome.applied, STEPS.to_vec());
     assert_eq!((outcome.snapshot, outcome.profiles_filled), (None, 0));
     assert!(install.snapshots().is_empty());
+}
+
+/// Settings an older build left: every moved value off its built-in baseline.
+fn moved_settings() -> UserSettings {
+    UserSettings {
+        session_logging_default: true,
+        terminal_input: TerminalInputSettings {
+            copy_on_select: true,
+            ..TerminalInputSettings::default()
+        },
+        remote_action_bar: false,
+        tab_title: TabTitle {
+            mode: TabTitleMode::Host,
+            template: String::new(),
+        },
+        ..UserSettings::default()
+    }
+}
+
+/// What `session` got from the Settings values of `settings` before step 3 (on the default
+/// path): each moved unit it leaves unset and its protocol has, set to the Settings value.
+fn settings_applied_to(settings: &UserSettings, session: &Session, mut layer: Layer) -> Layer {
+    let terminal = &session.terminal;
+    if matches!(
+        ProfileProtocol::of(&session.protocol),
+        ProfileProtocol::Ssh | ProfileProtocol::Telnet | ProfileProtocol::Serial
+    ) {
+        let input = &settings.terminal_input;
+        let units = &mut layer.terminal;
+        units.copy_on_select = Some(terminal.copy_on_select.unwrap_or(input.copy_on_select));
+        units.confirm_multiline_paste = Some(
+            terminal
+                .confirm_multiline_paste
+                .unwrap_or(input.confirm_multiline_paste),
+        );
+        units.alternate_scroll = Some(terminal.alternate_scroll.unwrap_or(input.alternate_scroll));
+        if terminal.logging.is_unset() {
+            units.logging = if settings.session_logging_default {
+                SessionLogging::On
+            } else {
+                SessionLogging::Off
+            };
+        }
+    }
+    if terminal.tab_title.is_unset() {
+        layer.tab_title.tab_title = settings.tab_title.clone();
+    }
+    let own_bar = match &session.protocol {
+        ProtocolConfig::Rdp(c) => Some(c.action_bar),
+        ProtocolConfig::Vnc(c) => Some(c.action_bar),
+        _ => None,
+    };
+    if let Some(own) = own_bar {
+        layer.remote_desktop.action_bar = Some(own.unwrap_or(settings.remote_action_bar));
+    }
+    layer
+}
+
+/// Records steps 1 and 2 as applied, as an install that ran them at an earlier start.
+fn at_step_2(install: &Install) {
+    let dir = install.data().join("profiles").join("protocol");
+    fs::create_dir_all(&dir).expect("mkdir");
+    fs::write(
+        dir.join(RECORD_FILE),
+        "applied = [1, 2]\nschema_version = 1\n",
+    )
+    .expect("record");
+}
+
+#[test]
+fn a_v1_install_keeps_its_settings_values_through_the_three_steps() {
+    let install = Install::new();
+    let before_set = install.profile_set();
+    let fixtures = v1_fixtures();
+    let ids: Vec<SessionId> = fixtures
+        .iter()
+        .map(|text| install.write_session(text))
+        .collect();
+    let settings = moved_settings();
+    let text = install.write_settings(&settings);
+
+    let outcome = install.runner().run();
+
+    assert_eq!(outcome.failure, None);
+    assert_eq!(outcome.applied, STEPS.to_vec());
+    assert_eq!(
+        install.snapshots().len(),
+        1,
+        "one copy covers the three steps"
+    );
+    assert_eq!(
+        fs::read_to_string(
+            outcome
+                .snapshot
+                .as_ref()
+                .expect("a snapshot")
+                .join(SETTINGS_FILE_NAME)
+        )
+        .expect("copied"),
+        text
+    );
+    assert_eq!(
+        outcome.profiles_seeded, 8,
+        "every protocol shows a tab title"
+    );
+    assert_eq!(
+        install.settings_text(),
+        text,
+        "the settings file keeps its keys"
+    );
+    let after_set = install.profile_set();
+    for (fixture, id) in fixtures.iter().zip(&ids) {
+        let before: Session = toml::from_str(fixture).expect("v1");
+        let (host, device, layer) = effective(&before_set, &before);
+        let wanted = (host, device, settings_applied_to(&settings, &before, layer));
+        assert_eq!(
+            effective(&after_set, &install.stored(*id)),
+            wanted,
+            "{fixture}"
+        );
+    }
+    for protocol in ProfileProtocol::ALL {
+        let quick = after_set.resolve_new(protocol);
+        assert_eq!(quick.tab_title.settings.tab_title, settings.tab_title);
+        assert_eq!(quick.tab_title.sources.tab_title, Source::DefaultProfile);
+        if let Some(terminal) = &quick.terminal {
+            assert!(terminal.settings.copy_on_select, "{protocol:?}");
+            assert_eq!(terminal.settings.logging, SessionLogging::On);
+            assert_eq!(
+                (
+                    terminal.sources.confirm_multiline_paste,
+                    terminal.sources.alternate_scroll
+                ),
+                (Source::BuiltIn, Source::BuiltIn),
+                "a value on the baseline is not written"
+            );
+        }
+        if let Some(remote) = &quick.remote_desktop {
+            assert!(!remote.settings.action_bar, "{protocol:?}");
+        }
+    }
+
+    assert_eq!(install.runner().run(), MigrationOutcome::default());
+}
+
+#[test]
+fn a_session_on_a_named_profile_keeps_the_built_in_values_it_had() {
+    let install = Install::new();
+    let named = SshProtocolProfile::empty("Named".to_owned());
+    save(&install, &named);
+    let text = SSH_V1.replace(
+        "schema_version = 1\n",
+        &format!(
+            "schema_version = 1\nprotocol_profile = \"{}\"\n",
+            named.id.0
+        ),
+    );
+    let id = install.write_session(&text);
+    install.write_settings(&moved_settings());
+
+    install.runner().run();
+
+    assert_eq!(stored::<SshProtocolProfile>(&install, named.id), named);
+    let session = install.stored(id);
+    let resolved = install.profile_set().resolve(&session);
+    let terminal = resolved.terminal.expect("terminal");
+    assert!(!terminal.settings.copy_on_select);
+    assert_eq!(terminal.sources.copy_on_select, Source::BuiltIn);
+    assert_eq!(
+        resolved.tab_title.settings.tab_title,
+        TabTitleSettings::builtin().tab_title
+    );
+}
+
+#[test]
+fn a_managed_logging_default_is_not_seeded_and_stays_the_policy_baseline() {
+    let managed = Install::new();
+    managed.write_settings(&moved_settings());
+
+    let outcome = managed.runner().with_managed_logging(true).run();
+
+    assert_eq!(outcome.failure, None);
+    let ssh = managed
+        .default_of::<SshProtocolProfile>()
+        .expect("a default");
+    assert_eq!(ssh.terminal.logging, SessionLogging::Inherit);
+    assert_eq!(ssh.terminal.copy_on_select, Some(true), "the rest moves");
+    let policy = PolicyBaseline {
+        session_logging_default: Some(false),
+    };
+    let set = ProtocolProfileSet::load(&managed.data(), &policy);
+    let terminal = set
+        .resolve_new(ProfileProtocol::Ssh)
+        .terminal
+        .expect("terminal");
+    assert_eq!(
+        (terminal.settings.logging, terminal.sources.logging),
+        (SessionLogging::Off, Source::Policy)
+    );
+
+    let open = Install::new();
+    open.write_settings(&moved_settings());
+    open.runner().run();
+    for logging in [
+        open.default_of::<SshProtocolProfile>()
+            .map(|p| p.terminal.logging),
+        open.default_of::<TelnetProtocolProfile>()
+            .map(|p| p.terminal.logging),
+        open.default_of::<SerialProtocolProfile>()
+            .map(|p| p.terminal.logging),
+    ] {
+        assert_eq!(logging, Some(SessionLogging::On));
+    }
+}
+
+#[test]
+fn an_install_at_step_2_runs_only_step_3_and_keeps_the_units_already_set() {
+    let install = Install::new();
+    install.runner().run();
+    let v1 = install.write_session(SSH_V1);
+    let mut ssh = install
+        .default_of::<SshProtocolProfile>()
+        .expect("a default");
+    ssh.terminal.copy_on_select = Some(false);
+    save(&install, &ssh);
+    let mut rdp = install
+        .default_of::<RdpProtocolProfile>()
+        .expect("a default");
+    rdp.tab_title.tab_title = TabTitle {
+        mode: TabTitleMode::Name,
+        template: String::new(),
+    };
+    save(&install, &rdp);
+    install.write_settings(&moved_settings());
+    at_step_2(&install);
+
+    let outcome = install.runner().run();
+
+    assert_eq!(outcome.failure, None);
+    assert_eq!(outcome.applied, vec![SETTINGS_TO_PROFILES]);
+    assert_eq!(
+        (outcome.sessions_rewritten, outcome.profiles_filled),
+        (0, 0)
+    );
+    assert!(outcome.snapshot.is_some(), "step 3 copies the files first");
+    assert_eq!(
+        install.session_text(v1),
+        SSH_V1,
+        "step 1 does not run again"
+    );
+    assert_eq!(install.applied(), STEPS.to_vec());
+    let ssh = stored::<SshProtocolProfile>(&install, ssh.id);
+    assert_eq!(ssh.terminal.copy_on_select, Some(false), "kept");
+    assert_eq!(ssh.terminal.logging, SessionLogging::On);
+    assert_eq!(ssh.tab_title.tab_title, moved_settings().tab_title);
+    let rdp = stored::<RdpProtocolProfile>(&install, rdp.id);
+    assert_eq!(rdp.tab_title.tab_title.mode, TabTitleMode::Name, "kept");
+    assert_eq!(rdp.remote_desktop.action_bar, Some(false));
+
+    let files = || {
+        let mut found = Vec::new();
+        collect_files(&install.data().join("profiles"), Path::new(""), &mut found).expect("list");
+        found
+            .into_iter()
+            .map(|(path, _)| (fs::read(&path).expect("read"), path))
+            .collect::<Vec<_>>()
+    };
+    let before = files();
+    assert_eq!(install.runner().run(), MigrationOutcome::default());
+    assert_eq!(files(), before, "a second run changes nothing");
+}
+
+#[test]
+fn settings_on_the_built_in_baseline_change_no_profile() {
+    let install = Install::new();
+    install.runner().run();
+    let profiles = || {
+        ProfileProtocol::ALL
+            .map(|protocol| install.profile_set().resolve_new(protocol))
+            .map(|effective| Layer::complete(&effective))
+    };
+    let before = profiles();
+    install.write_settings(&UserSettings {
+        tab_title: TabTitle {
+            mode: TabTitleMode::Inherit,
+            template: "{host}".to_owned(),
+        },
+        ..UserSettings::default()
+    });
+    at_step_2(&install);
+
+    let outcome = install.runner().run();
+
+    assert_eq!(outcome.applied, vec![SETTINGS_TO_PROFILES]);
+    assert_eq!(outcome.profiles_seeded, 0);
+    assert_eq!(profiles(), before);
+}
+
+#[test]
+fn unreadable_settings_leave_step_3_to_the_next_start() {
+    let install = Install::new();
+    let path = install.config().join(SETTINGS_FILE_NAME);
+    fs::write(&path, "theme = ").expect("write");
+
+    let outcome = install.runner().run();
+
+    let failure = outcome.failure.expect("a failure");
+    assert_eq!(failure.step, SETTINGS_TO_PROFILES);
+    assert_eq!(
+        outcome.applied,
+        vec![SESSIONS_TO_SCHEMA_2, KIND_DEFAULTS_TO_PROFILES]
+    );
+    assert_eq!(
+        install.applied(),
+        vec![SESSIONS_TO_SCHEMA_2, KIND_DEFAULTS_TO_PROFILES]
+    );
+
+    install.write_settings(&moved_settings());
+    let retried = install.runner().run();
+    assert_eq!(retried.failure, None);
+    assert_eq!(retried.applied, vec![SETTINGS_TO_PROFILES]);
+    assert_eq!(
+        install
+            .default_of::<VncProtocolProfile>()
+            .expect("a default")
+            .remote_desktop
+            .action_bar,
+        Some(false)
+    );
 }

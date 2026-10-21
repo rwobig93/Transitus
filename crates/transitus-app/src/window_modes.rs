@@ -580,9 +580,8 @@ impl WindowModes {
         self.monitors.displays_mut(group)
     }
 
-    /// Gives every window of `group` the action bar flag of its tab (`None` follows the
-    /// Settings).
-    pub fn set_monitor_action_bar(&mut self, group: MonitorGroup, action_bar: Option<bool>) {
+    /// Gives every window of `group` the action bar flag of its tab.
+    pub fn set_monitor_action_bar(&mut self, group: MonitorGroup, action_bar: bool) {
         self.monitors.set_action_bar(group, action_bar);
     }
 

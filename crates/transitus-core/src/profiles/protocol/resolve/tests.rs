@@ -7,10 +7,10 @@ use crate::model::{
     ColorProfileId, CredentialChoice, CredentialRef, FtpSecurity, FtpSessionConfig,
     HighlightProfileId, InlineAlgorithms, KeepaliveProfileId, PortForwardSpec, ProfileChoice,
     ProxyRef, RdpSessionConfig, SerialSessionConfig, SessionId, SocksVersion, SshAuthMethod,
-    SshConfigProfileId, SshSessionConfig, TabTitleMode, TelnetSessionConfig, TerminalSettings,
-    VncSecurityPreference, VncSessionConfig,
+    SshConfigProfileId, SshSessionConfig, TabTitle, TabTitleMode, TelnetSessionConfig,
+    TerminalSettings, VncSecurityPreference, VncSessionConfig,
 };
-use crate::settings::{AdminPolicy, UserSettings, resolve_settings};
+use crate::settings::{AdminPolicy, TerminalInputSettings, UserSettings, resolve_settings};
 
 use ProfileProtocol::{Ftp, Rdp, Scp, Serial, Sftp, Ssh, Telnet, Vnc};
 
@@ -413,28 +413,11 @@ fn layer_with(value: Value) -> Layer {
 }
 
 fn set_without_profiles() -> ProtocolProfileSet {
-    ProtocolProfileSet::new(&PolicyBaseline::default(), None)
-}
-
-/// A legacy tier whose values are value 4 of each unit it has.
-fn legacy() -> LegacyTier {
-    LegacyTier {
-        terminal_input: TerminalInputSettings {
-            copy_on_select: true,
-            confirm_multiline_paste: false,
-            alternate_scroll: false,
-        },
-        tab_title: TabTitle {
-            mode: TabTitleMode::Template,
-            template: "t4".into(),
-        },
-        remote_action_bar: false,
-        session_logging_default: false,
-    }
+    ProtocolProfileSet::new(&PolicyBaseline::default())
 }
 
 /// A set holding the profile `configured` (value 2 of a unit) and the default profile `default`
-/// (value 3), both of one protocol, over the legacy tier.
+/// (value 3), both of one protocol.
 struct Fixture {
     set: ProtocolProfileSet,
     configured: ProtocolProfileId,
@@ -443,7 +426,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(protocol: ProfileProtocol, unit: Unit) -> Self {
-        let mut set = ProtocolProfileSet::new(&PolicyBaseline::default(), Some(&legacy()));
+        let mut set = ProtocolProfileSet::new(&PolicyBaseline::default());
         let configured = profile_of(protocol, "Configured", &layer_with(unit.value(protocol, 2)));
         let default = profile_of(protocol, "Default", &layer_with(unit.value(protocol, 3)));
         let (configured_id, default_id) = (configured.id(), default.id());
@@ -479,7 +462,7 @@ fn the_session_wins_over_every_layer() {
 }
 
 #[test]
-fn a_configured_profile_wins_over_the_default_profile_and_the_legacy_tier() {
+fn a_configured_profile_wins_over_the_default_profile() {
     for (protocol, unit) in cases() {
         let fixture = Fixture::new(protocol, unit);
         let mut session = blank(protocol);
@@ -534,9 +517,9 @@ fn the_default_profile_decides_when_the_session_names_none() {
 }
 
 #[test]
-fn the_legacy_tier_applies_on_the_default_path_only() {
+fn no_layer_below_the_profiles_carries_a_settings_value() {
     for (protocol, unit) in cases().filter(|(_, unit)| *unit == Unit::TabTitle) {
-        let mut set = ProtocolProfileSet::new(&PolicyBaseline::default(), Some(&legacy()));
+        let mut set = ProtocolProfileSet::new(&PolicyBaseline::default());
         let named = profile_of(protocol, "Named", &Layer::default());
         let default = profile_of(protocol, "Default", &Layer::default());
         let (named_id, default_id) = (named.id(), default.id());
@@ -545,29 +528,45 @@ fn the_legacy_tier_applies_on_the_default_path_only() {
         let mut on_named = blank(protocol);
         on_named.protocol_profile = Some(named_id);
         let builtin = (unit.builtin(protocol), Source::BuiltIn);
-        let from_legacy = (unit.value(protocol, 4), Source::Legacy);
 
-        assert_eq!(unit.read(&set.resolve(&blank(protocol))), from_legacy);
+        assert_eq!(unit.read(&set.resolve(&blank(protocol))), builtin);
         set.set_default(protocol, Some(default_id));
-        assert_eq!(unit.read(&set.resolve(&blank(protocol))), from_legacy);
+        assert_eq!(unit.read(&set.resolve(&blank(protocol))), builtin);
         assert_eq!(
             unit.read(&set.resolve(&on_named)),
             builtin,
             "{protocol:?} {unit:?}"
         );
-
-        let without = ProtocolProfileSet {
-            legacy: None,
-            ..set
-        };
-        assert_eq!(unit.read(&without.resolve(&blank(protocol))), builtin);
-        assert_eq!(unit.read(&without.resolve(&on_named)), builtin);
+    }
+    let set = ProtocolProfileSet::new(&PolicyBaseline::default());
+    for protocol in [Ssh, Telnet, Serial] {
+        let terminal = set.resolve(&blank(protocol)).terminal.expect("terminal");
+        let sources = &terminal.sources;
+        assert_eq!(
+            [
+                sources.copy_on_select,
+                sources.confirm_multiline_paste,
+                sources.alternate_scroll,
+                sources.logging
+            ],
+            [Source::BuiltIn; 4]
+        );
+    }
+    for protocol in [Rdp, Vnc] {
+        let remote = set
+            .resolve(&blank(protocol))
+            .remote_desktop
+            .expect("remote");
+        assert_eq!(
+            (remote.settings.action_bar, remote.sources.action_bar),
+            (true, Source::BuiltIn)
+        );
     }
 }
 
 #[test]
 fn no_layer_below_the_parent_names_a_keepalive_color_or_algorithm_profile() {
-    let set = ProtocolProfileSet::new(&PolicyBaseline::default(), Some(&legacy()));
+    let set = ProtocolProfileSet::new(&PolicyBaseline::default());
     let profile_units =
         |(_, unit): &(ProfileProtocol, Unit)| matches!(unit, Unit::Keepalive | Unit::Colour);
     for (protocol, unit) in cases().filter(profile_units) {
@@ -587,7 +586,7 @@ fn no_layer_below_the_parent_names_a_keepalive_color_or_algorithm_profile() {
 }
 
 #[test]
-fn the_policy_baseline_comes_after_the_legacy_tier_and_before_the_built_in_one() {
+fn the_policy_baseline_comes_after_the_profiles_and_before_the_built_in_one() {
     let logging = |set: &ProtocolProfileSet, session: &Session| {
         let terminal = set.resolve(session).terminal.expect("terminal");
         (terminal.settings.logging, terminal.sources.logging)
@@ -602,13 +601,13 @@ fn the_policy_baseline_comes_after_the_legacy_tier_and_before_the_built_in_one()
         let plain = blank(protocol);
         let mut own = blank(protocol);
         own.terminal.logging = SessionLogging::On;
-        let set = |policy: &PolicyBaseline, legacy: Option<&LegacyTier>| {
-            let mut set = ProtocolProfileSet::new(policy, legacy);
+        let set = |policy: &PolicyBaseline| {
+            let mut set = ProtocolProfileSet::new(policy);
             set.insert(profile.clone());
             set
         };
 
-        let policy_only = set(&managed, None);
+        let policy_only = set(&managed);
         assert_eq!(
             logging(&policy_only, &plain),
             (SessionLogging::On, Source::Policy)
@@ -618,18 +617,15 @@ fn the_policy_baseline_comes_after_the_legacy_tier_and_before_the_built_in_one()
             (SessionLogging::On, Source::Policy)
         );
 
-        let both = set(&managed, Some(&legacy()));
         assert_eq!(
-            logging(&both, &plain),
-            (SessionLogging::Off, Source::Legacy)
+            logging(&policy_only, &own),
+            (SessionLogging::On, Source::Session)
         );
-        assert_eq!(logging(&both, &named), (SessionLogging::On, Source::Policy));
-        assert_eq!(logging(&both, &own), (SessionLogging::On, Source::Session));
 
         let mut off = Layer::default();
         off.terminal.logging = SessionLogging::Off;
         let off = profile_of(protocol, "Off", &off);
-        let mut with_profile = set(&managed, None);
+        let mut with_profile = set(&managed);
         with_profile.set_default(protocol, Some(off.id()));
         with_profile.insert(off);
         assert_eq!(
@@ -637,7 +633,7 @@ fn the_policy_baseline_comes_after_the_legacy_tier_and_before_the_built_in_one()
             (SessionLogging::Off, Source::DefaultProfile)
         );
 
-        let neither = set(&PolicyBaseline::default(), None);
+        let neither = set(&PolicyBaseline::default());
         assert_eq!(
             logging(&neither, &plain),
             (SessionLogging::Off, Source::BuiltIn)
@@ -937,7 +933,7 @@ fn materialise_sets_every_connection_unit_to_its_effective_value() {
 
 #[test]
 fn materialise_writes_the_algorithm_unit_as_one_pair() {
-    let mut set = ProtocolProfileSet::new(&PolicyBaseline::default(), Some(&legacy()));
+    let mut set = ProtocolProfileSet::new(&PolicyBaseline::default());
     let mut algorithms = Layer::default();
     algorithms.ssh.algorithms = Some(AlgorithmChoice::Profile(SshConfigProfileId(id(4))));
     let default = profile_of(Ssh, "Default", &algorithms);
@@ -1082,7 +1078,7 @@ fn load_reads_the_stored_profiles_the_built_ins_and_the_default_pointers() {
     save_default(root, Ssh, Some(stored));
     save_default(root, Telnet, Some(Telnet.builtin_id()));
 
-    let set = ProtocolProfileSet::load(root, &PolicyBaseline::default(), None);
+    let set = ProtocolProfileSet::load(root, &PolicyBaseline::default());
 
     assert_eq!(set.resolve_new(Ssh).port(), Some(2222));
     assert_eq!(set.default_id(Ssh), Some(stored));
@@ -1126,9 +1122,9 @@ fn v1_fixtures() -> Vec<(String, Session)> {
     fixtures
 }
 
-/// Without protocol profiles, a session resolves to what it resolved to before them: its own
-/// units over the built-in baseline, with the per-kind defaults and moved Settings values where
-/// it leaves a unit unset.
+/// Over the default profiles the migration leaves, a session resolves to what it resolved to
+/// before them: its own units over the built-in baseline, with the per-kind defaults and the
+/// moved Settings values where it leaves a unit unset.
 #[test]
 fn over_the_folded_default_profiles_every_v1_session_resolves_as_before() {
     let user = UserSettings {
@@ -1146,24 +1142,26 @@ fn over_the_folded_default_profiles_every_v1_session_resolves_as_before() {
         ..UserSettings::default()
     };
     let (app, locked) = resolve_settings(&AdminPolicy::default(), Some(&user), &user);
-    // The default color, highlight, keepalive and algorithm profiles as the migration leaves
-    // them: units of the protocol default profiles.
+    // The default color, highlight, keepalive and algorithm profiles and the Settings values as
+    // the migration leaves them: units of the protocol default profiles.
     let algorithms = AlgorithmChoice::Profile(SshConfigProfileId(id(14)));
     let mut folded = Layer::default();
     folded.terminal.color_profile = Some(ProfileChoice::Use(ColorProfileId(id(11))));
     folded.terminal.highlight_profile = Some(ProfileChoice::Use(HighlightProfileId(id(12))));
     folded.keepalive.keepalive = Some(ProfileChoice::Use(KeepaliveProfileId(id(13))));
     folded.ssh.algorithms = Some(algorithms.clone());
+    folded.terminal.logging = SessionLogging::On;
+    folded.terminal.copy_on_select = Some(user.terminal_input.copy_on_select);
+    folded.terminal.confirm_multiline_paste = Some(user.terminal_input.confirm_multiline_paste);
+    folded.terminal.alternate_scroll = Some(user.terminal_input.alternate_scroll);
+    folded.tab_title.tab_title = user.tab_title.clone();
+    folded.remote_desktop.action_bar = Some(user.remote_action_bar);
     let dir = tempfile::tempdir().expect("tempdir");
     for protocol in ProfileProtocol::ALL {
         let profile = save_profile(dir.path(), protocol, "Default", &folded);
         save_default(dir.path(), protocol, Some(profile));
     }
-    let set = ProtocolProfileSet::load(
-        dir.path(),
-        &PolicyBaseline::from_settings(&app, &locked),
-        Some(&LegacyTier::from_settings(&app)),
-    );
+    let set = ProtocolProfileSet::load(dir.path(), &PolicyBaseline::from_settings(&app, &locked));
     let mut protocols: Vec<ProfileProtocol> = Vec::new();
 
     for (stem, session) in &v1_fixtures() {
@@ -1232,7 +1230,7 @@ fn over_the_folded_default_profiles_every_v1_session_resolves_as_before() {
         assert_eq!(e.vnc.as_ref().map(|g| g.settings.clone()), vnc, "{stem}");
         assert_eq!(
             e.remote_desktop.as_ref().map(|g| g.settings.action_bar),
-            action_bar.map(|own| own.unwrap_or(app.remote_action_bar)),
+            action_bar.map(|own| own.unwrap_or(user.remote_action_bar)),
             "{stem}"
         );
         let wanted_terminal = TerminalGroupSettings {
@@ -1267,7 +1265,7 @@ fn over_the_folded_default_profiles_every_v1_session_resolves_as_before() {
             "{stem}"
         );
         let wanted_title = if terminal.tab_title.mode == TabTitleMode::Inherit {
-            app.tab_title.clone()
+            user.tab_title.clone()
         } else {
             terminal.tab_title.clone()
         };

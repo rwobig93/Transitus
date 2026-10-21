@@ -6,8 +6,7 @@
 //! A terminal or file connect resolves its session through the protocol profiles
 //! ([`protocol_profiles`], read again for every connect and reconnect): each unit is the
 //! session's own value, else its configured profile's (or the protocol default profile's), else
-//! the legacy tier (the Settings values protocol profiles take over), else the admin policy
-//! baseline, else the built-in value. A spec holds
+//! the admin policy baseline, else the built-in value. A spec holds
 //! resolved values only: port, credential, user name, auth method, algorithms, options and
 //! forwards, connect through and the terminal settings. Jump hosts resolve the same way
 //! ([`ResolvingLookup`]), so a hop's port, credential and user name come from its own profile,
@@ -50,16 +49,17 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Mutex, PoisonError};
 
 use transitus_core::model::{
     CredentialChoice, CredentialRef, Folder, ForwardingFeature, FtpSessionConfig, KnockSequence,
-    ProfileProtocol, ProtocolConfig, ProxyChoice, RdpSessionConfig, SerialSessionConfig, Session,
-    SessionId, SshAuthMethod, SshConfigProfileId, SshForwardingGate, SshOptionSettings,
-    SshSessionConfig, SshSessionOptions, TelnetSessionConfig, TerminalSettings, TransferMode,
+    ProfileProtocol, ProtocolConfig, ProtocolProfileId, ProxyChoice, RdpSessionConfig,
+    SerialSessionConfig, Session, SessionId, Source, SshAuthMethod, SshConfigProfileId,
+    SshForwardingGate, SshOptionSettings, SshSessionConfig, SshSessionOptions, TelnetSessionConfig,
+    TerminalGroupSettings, TerminalSettings, TransferMode,
 };
-use transitus_core::profiles::protocol::Effective;
-use transitus_core::profiles::{LegacyTier, PolicyBaseline, ProtocolProfileSet};
+use transitus_core::profiles::protocol::{Effective, Parent, ProtocolStores};
+use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
 use transitus_core::settings::{
     EffectiveSettings, LockedFields, ProxyConfig, ProxyMode, SystemProxy,
 };
@@ -77,7 +77,6 @@ use crate::credential_origin::{
 };
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
 use crate::rdp_session::RdpKey;
-use crate::remote_profiles::decided_by_tab;
 use crate::vnc::VncKey;
 use crate::widgets::terminal::InputConfig;
 
@@ -240,9 +239,9 @@ pub struct ConnectSpec {
     /// The session's terminal profile and logging choices, resolved; a quick connect's come from
     /// its protocol's default profile.
     pub terminal: TerminalSettings,
-    /// The input options of a tab whose session or profile decides at least one of them,
-    /// fixed for the tab's life; `None` follows the Settings ([`own_input`]).
-    pub input: Option<InputConfig>,
+    /// The terminal input options of the tab, resolved ([`input_of`]); a profile change
+    /// reaches an open tab through `Sessions::reapply_profiles`.
+    pub input: InputConfig,
     /// Started by a script or the local API: it never opens the vault unlock dialog, so a
     /// stored credential behind a locked vault falls back to the password prompt.
     pub unattended: bool,
@@ -288,7 +287,7 @@ impl ConnectSpec {
         locked_proxy: bool,
     ) -> Result<Self, SpecError> {
         let effective = profiles.resolve(session);
-        let input = own_input(&effective);
+        let input = input_of(&effective);
         let inherited = InheritedLogin::of(&effective);
         let session = &profiles.materialise(session);
         let lookup = ResolvingLookup::new(lookup, profiles);
@@ -345,7 +344,7 @@ impl ConnectSpec {
         proxy: &ProxyMode,
     ) -> Result<Self, SpecError> {
         let QuickSession { session, inherited } = quick_session(request, profiles)?;
-        let input = own_input(&profiles.resolve_new(ProfileProtocol::of(&session.protocol)));
+        let input = input_of(&profiles.resolve_new(ProfileProtocol::of(&session.protocol)));
         let port = session
             .protocol
             .endpoint()
@@ -671,24 +670,20 @@ pub fn quick_chain(
         .transpose()
 }
 
-/// The terminal input options a session or a profile decides for a tab: all three at their
-/// effective value when at least one of them comes from there, `None` when they all come from
-/// the Settings or the built-in baseline and the tab follows the Settings.
-fn own_input(effective: &Effective<'_>) -> Option<InputConfig> {
-    let terminal = effective.terminal.as_ref()?;
-    let (units, sources) = (&terminal.settings, &terminal.sources);
-    [
-        sources.copy_on_select,
-        sources.confirm_multiline_paste,
-        sources.alternate_scroll,
-    ]
-    .into_iter()
-    .any(decided_by_tab)
-    .then_some(InputConfig {
+/// The terminal input options of a tab: the three units at their effective value, the built-in
+/// ones for a protocol without a terminal.
+fn input_of(effective: &Effective<'_>) -> InputConfig {
+    let units = effective
+        .terminal
+        .as_ref()
+        .map_or_else(TerminalGroupSettings::builtin, |terminal| {
+            terminal.settings.clone()
+        });
+    InputConfig {
         copy_on_select: units.copy_on_select,
         confirm_multiline_paste: units.confirm_multiline_paste,
         alternate_scroll: units.alternate_scroll,
-    })
+    }
 }
 
 /// The session a quick connect stands for, and the login it takes from the default profile.
@@ -790,22 +785,17 @@ fn quick_session(
 }
 
 /// The protocol profiles a connect resolves sessions over, read now: the profiles and default
-/// profiles stored under `data_dir` (none without one), the admin policy baseline and the legacy
-/// tier (the Settings values protocol profiles take over, with `app_tab_title` as the app-wide tab
-/// title: the handle the registries share, [`SharedTabTitle`]). Read per connect, so a profile
-/// edit reaches the next connect and reconnect.
+/// profiles stored under `data_dir` (none without one) and the admin policy baseline. Read per
+/// connect, so a profile edit reaches the next connect and reconnect.
 pub fn protocol_profiles(
     data_dir: Option<&Path>,
     effective: &EffectiveSettings,
     locked: &LockedFields,
-    app_tab_title: &TabTitle,
 ) -> ProtocolProfileSet {
     let policy = PolicyBaseline::from_settings(effective, locked);
-    let mut legacy = LegacyTier::from_settings(effective);
-    legacy.tab_title.clone_from(app_tab_title);
     match data_dir {
-        Some(dir) => ProtocolProfileSet::load(dir, &policy, Some(&legacy)),
-        None => ProtocolProfileSet::new(&policy, Some(&legacy)),
+        Some(dir) => ProtocolProfileSet::load(dir, &policy),
+        None => ProtocolProfileSet::new(&policy),
     }
 }
 
@@ -878,7 +868,7 @@ fn test_profiles(dir: Option<&Path>) -> ProtocolProfileSet {
 
     let (effective, locked) =
         resolve_settings(&AdminPolicy::default(), None, &UserSettings::default());
-    protocol_profiles(dir, &effective, &locked, &effective.tab_title)
+    protocol_profiles(dir, &effective, &locked)
 }
 
 /// A credential's username as the vault holds it, read at connect time (see the module docs
@@ -918,43 +908,14 @@ impl CredentialUsername {
     }
 }
 
-/// The app-wide tab title behind one handle: the app, the terminal registry and the RDP
-/// registry hold clones, so a settings change reaches every later connect. Starts as
-/// [`TabTitle::app_default`].
-#[derive(Clone, Debug)]
-pub struct SharedTabTitle(Arc<RwLock<TabTitle>>);
-
-impl Default for SharedTabTitle {
-    fn default() -> Self {
-        Self::new(TabTitle::app_default())
-    }
-}
-
-impl SharedTabTitle {
-    pub fn new(title: TabTitle) -> Self {
-        Self(Arc::new(RwLock::new(title)))
-    }
-
-    pub fn get(&self) -> TabTitle {
-        self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    pub fn set(&self, title: TabTitle) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = title;
-    }
-}
-
-/// The name of the folder holding `session`, when the tab title it resolves against `app` shows
-/// it; the folder file is not read otherwise. `None` when the folder cannot be read or the session
-/// sits at the top level.
-pub fn folder_for_title(dir: &Path, session: &Session, app: &TabTitle) -> Option<String> {
+/// The name of the folder holding the resolved `session`, when its tab title shows it; the
+/// folder file is not read otherwise. `None` when the folder cannot be read or the session sits
+/// at the top level.
+pub fn folder_for_title(dir: &Path, session: &Session) -> Option<String> {
     if !session
         .terminal
         .tab_title
-        .resolve(app)
+        .resolve(&TabTitle::default())
         .uses(Placeholder::Folder)
     {
         return None;
@@ -1073,7 +1034,7 @@ mod resolving_lookup_tests {
         let mut profiles = Profiles::<SshProtocolProfile>::open(dir.path()).expect("profiles");
         profiles.store.save(profile).expect("save");
         profiles.set_default(Some(profile.id)).expect("default");
-        let set = ProtocolProfileSet::load(dir.path(), &PolicyBaseline::default(), None);
+        let set = ProtocolProfileSet::load(dir.path(), &PolicyBaseline::default());
         (dir, set)
     }
 
@@ -1126,7 +1087,7 @@ mod resolving_lookup_tests {
 
     #[test]
     fn the_hop_limit_still_holds_through_the_resolving_lookup() {
-        let profiles = ProtocolProfileSet::new(&PolicyBaseline::default(), None);
+        let profiles = ProtocolProfileSet::new(&PolicyBaseline::default());
         let mut chain: Vec<Session> = (0..18).map(|n| ssh(&format!("s{n}"), None)).collect();
         for n in 0..16 {
             let next = via(&chain[n + 1]);
@@ -1227,12 +1188,49 @@ impl FromStr for SessionKey {
     }
 }
 
+/// Where a unit of a terminal tab is stored: its saved session, or a stored protocol profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitHome {
+    Session(SessionId),
+    Profile(ProfileProtocol, ProtocolProfileId),
+}
+
+impl UnitHome {
+    /// Stores whether a terminal asks before a multi-line paste here; `Ok(false)` when it held
+    /// that already.
+    pub fn set_paste_question(self, dir: &Path, ask: bool) -> Result<bool, String> {
+        let set = |terminal: &mut Option<bool>| {
+            let changed = *terminal != Some(ask);
+            *terminal = Some(ask);
+            changed
+        };
+        match self {
+            Self::Session(id) => {
+                let SavedSession { store, mut session } =
+                    SavedSession::read(dir, id).map_err(|err| crate::strings::saved_stop(&err))?;
+                if !set(&mut session.terminal.confirm_multiline_paste) {
+                    return Ok(false);
+                }
+                store.save(&session).map_err(|err| err.to_string())?;
+                Ok(true)
+            }
+            Self::Profile(protocol, id) => ProtocolStores::open(dir)
+                .map_err(|err| err.to_string())?
+                .edit(protocol, id, &mut |profile| {
+                    profile
+                        .terminal_mut()
+                        .is_some_and(|terminal| set(&mut terminal.confirm_multiline_paste))
+                }),
+        }
+    }
+}
+
 /// What a terminal tab takes from its session and protocol profile and keeps while it is open.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabLook {
     pub terminal: TerminalSettings,
-    /// The tab's own input options ([`ConnectSpec::input`]).
-    pub input: Option<InputConfig>,
+    /// The tab's input options ([`ConnectSpec::input`]).
+    pub input: InputConfig,
 }
 
 impl SessionKey {
@@ -1245,7 +1243,7 @@ impl SessionKey {
                 let saved = SavedSession::found(dir?, *id)?;
                 Some(TabLook {
                     terminal: profiles.materialise(&saved.session).terminal,
-                    input: own_input(&profiles.resolve(&saved.session)),
+                    input: input_of(&profiles.resolve(&saved.session)),
                 })
             }
             Self::Quick(request) => {
@@ -1253,8 +1251,42 @@ impl SessionKey {
                 let protocol = ProfileProtocol::of(&quick.session.protocol);
                 Some(TabLook {
                     terminal: quick.session.terminal,
-                    input: own_input(&profiles.resolve_new(protocol)),
+                    input: input_of(&profiles.resolve_new(protocol)),
                 })
+            }
+        }
+    }
+
+    /// Where the multi-line paste question of the tab behind this key is decided: the saved
+    /// session when it sets the unit itself, else the protocol profile it inherits from (the one
+    /// it names, or its protocol's default profile, as resolved over `profiles`). `None` when
+    /// there is neither, or the saved session is gone.
+    pub fn paste_question_home(
+        &self,
+        dir: Option<&Path>,
+        profiles: &ProtocolProfileSet,
+    ) -> Option<UnitHome> {
+        let home = |effective: &Effective<'_>, saved: Option<SessionId>| {
+            let terminal = effective.terminal.as_ref()?;
+            if terminal.sources.confirm_multiline_paste == Source::Session {
+                return saved.map(UnitHome::Session);
+            }
+            match &effective.parent {
+                Parent::Configured { id, .. } | Parent::Default { id, .. } => {
+                    Some(UnitHome::Profile(effective.protocol, *id))
+                }
+                Parent::None => None,
+            }
+        };
+        match self {
+            Self::Saved(id) => {
+                let saved = SavedSession::found(dir?, *id)?;
+                home(&profiles.resolve(&saved.session), Some(*id))
+            }
+            Self::Quick(request) => {
+                let quick = quick_session(request, profiles).ok()?;
+                let protocol = ProfileProtocol::of(&quick.session.protocol);
+                home(&profiles.resolve_new(protocol), None)
             }
         }
     }
@@ -1461,18 +1493,18 @@ mod tests {
             .expect("folder store")
             .save(&folder)
             .expect("save");
-        let app = TabTitle {
+        session.terminal.tab_title = TabTitle {
             mode: transitus_core::tab_title::TabTitleMode::Template,
             template: "{folder}".into(),
         };
         assert_eq!(
-            folder_for_title(dir.path(), &session, &app).as_deref(),
+            folder_for_title(dir.path(), &session).as_deref(),
             Some("Lab")
         );
 
         session.folder = None;
 
-        assert_eq!(folder_for_title(dir.path(), &session, &app), None);
+        assert_eq!(folder_for_title(dir.path(), &session), None);
     }
 
     #[test]
@@ -1947,7 +1979,7 @@ mod tests {
         assert_eq!(
             telnet.terminal.tab_title.mode,
             transitus_core::tab_title::TabTitleMode::NameAndHost,
-            "the app setting, resolved"
+            "the built-in title, resolved"
         );
 
         let spec = v1_spec("serial");
@@ -2012,7 +2044,7 @@ mod tests {
                 chain: None,
                 tab_title: TabTitle::default(),
                 folder: None,
-                action_bar: None,
+                action_bar: true,
                 inherited_login: None,
             };
         let cases = [
@@ -2141,7 +2173,7 @@ mod tests {
             chain: None,
             tab_title: TabTitle::default(),
             folder: None,
-            action_bar: None,
+            action_bar: true,
             inherited_login: None,
         };
         let mut cases = vec![

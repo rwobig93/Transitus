@@ -1,13 +1,11 @@
 //! The one resolver of a session's effective settings: per unit, the session's own value, else
-//! its parent profile's, else (on the default path only) the legacy tier, else the admin policy
-//! baseline, else the built-in baseline.
+//! its parent profile's, else the admin policy baseline, else the built-in baseline.
 //!
 //! The parent is the protocol profile the session names, or the protocol's default profile when
-//! it names none; exactly one profile is read. The legacy tier carries the Settings values that
-//! predate protocol profiles; it applies only when the parent is the default profile or there is
-//! none, so a named profile resolves the same once those values move into the default profiles.
-//! The default color, highlight, keepalive and algorithm profiles are units of the protocol
-//! profiles themselves (moved there once by `migrate`), so no layer below the parent names one.
+//! it names none; exactly one profile is read. The Settings values that predate protocol profiles
+//! (terminal input options, tab title, remote action bar, logging default) and the default color,
+//! highlight, keepalive and algorithm profiles are units of the protocol default profiles
+//! themselves (moved there once by `migrate`), so no layer below the parent names one.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -23,13 +21,13 @@ use crate::model::{
     SerialLineSettings, SerialLineSources, SerialProtocolProfile, Session, SessionLogging,
     SftpProtocolProfile, Source, SshConnectionOverrides, SshConnectionSettings,
     SshConnectionSources, SshExtrasOverrides, SshExtrasSettings, SshExtrasSources,
-    SshProtocolProfile, TabTitle, TabTitleOverrides, TabTitleSettings, TabTitleSources,
-    TelnetOverrides, TelnetProtocolProfile, TelnetSettings, TelnetSources, TerminalGroupSettings,
-    TerminalOverrides, TerminalSources, VncOverrides, VncProtocolProfile, VncSettings, VncSources,
+    SshProtocolProfile, TabTitleOverrides, TabTitleSettings, TabTitleSources, TelnetOverrides,
+    TelnetProtocolProfile, TelnetSettings, TelnetSources, TerminalGroupSettings, TerminalOverrides,
+    TerminalSources, VncOverrides, VncProtocolProfile, VncSettings, VncSources,
 };
 use crate::profiles::defaults::DefaultFor;
 use crate::profiles::protocol::{ProtocolDefaults, ProtocolDefaultsStore, ProtocolKind};
-use crate::settings::{EffectiveSettings, LockedFields, TerminalInputSettings};
+use crate::settings::{EffectiveSettings, LockedFields};
 use crate::storage::TypedStore;
 
 /// Admin-managed values that act as defaults rather than locks.
@@ -63,47 +61,6 @@ impl PolicyBaseline {
     }
 }
 
-/// The Settings values that decided these units before protocol profiles existed and move into
-/// protocol profiles.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LegacyTier {
-    pub terminal_input: TerminalInputSettings,
-    pub tab_title: TabTitle,
-    pub remote_action_bar: bool,
-    pub session_logging_default: bool,
-}
-
-impl LegacyTier {
-    pub fn from_settings(settings: &EffectiveSettings) -> Self {
-        Self {
-            terminal_input: settings.terminal_input,
-            tab_title: settings.tab_title.clone(),
-            remote_action_bar: settings.remote_action_bar,
-            session_logging_default: settings.session_logging_default,
-        }
-    }
-
-    fn layer(&self) -> Layer {
-        let input = &self.terminal_input;
-        Layer {
-            terminal: TerminalOverrides {
-                logging: logging(self.session_logging_default),
-                copy_on_select: Some(input.copy_on_select),
-                confirm_multiline_paste: Some(input.confirm_multiline_paste),
-                alternate_scroll: Some(input.alternate_scroll),
-                ..TerminalOverrides::default()
-            },
-            tab_title: TabTitleOverrides {
-                tab_title: self.tab_title.clone(),
-            },
-            remote_desktop: RemoteDesktopUiOverrides {
-                action_bar: Some(self.remote_action_bar),
-            },
-            ..Layer::default()
-        }
-    }
-}
-
 fn logging(on: bool) -> SessionLogging {
     if on {
         SessionLogging::On
@@ -112,8 +69,8 @@ fn logging(on: bool) -> SessionLogging {
     }
 }
 
-/// One layer of every overlay group: what a session, a protocol profile, the legacy tier or the
-/// policy baseline sets. A group the layer has no say in stays unset.
+/// One layer of every overlay group: what a session, a protocol profile or the policy baseline
+/// sets. A group the layer has no say in stays unset.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Layer {
     pub(super) endpoint: EndpointOverrides,
@@ -559,7 +516,7 @@ pub enum Parent {
     Configured { id: ProtocolProfileId, name: String },
     /// The protocol's default profile.
     Default { id: ProtocolProfileId, name: String },
-    /// No profile: the legacy tier, the policy and the built-in baseline only.
+    /// No profile: the policy and the built-in baseline only.
     None,
 }
 
@@ -593,7 +550,6 @@ pub enum FieldSource {
     Session,
     Profile { id: ProtocolProfileId, name: String },
     DefaultProfile { id: ProtocolProfileId, name: String },
-    Legacy,
     Policy,
     BuiltIn,
 }
@@ -631,7 +587,6 @@ impl Effective<'_> {
     pub fn source(&self, source: Source) -> FieldSource {
         match (source, &self.parent) {
             (Source::Session, _) => FieldSource::Session,
-            (Source::Legacy, _) => FieldSource::Legacy,
             (Source::Policy, _) => FieldSource::Policy,
             (Source::BuiltIn, _) | (_, Parent::None) => FieldSource::BuiltIn,
             (_, Parent::Configured { id, name }) => FieldSource::Profile {
@@ -685,32 +640,30 @@ impl<'s> Stack<'s> {
     }
 }
 
-/// The protocol profiles, the default of each protocol, the policy baseline and the legacy tier:
-/// everything a session's effective settings are resolved from.
+/// The protocol profiles, the default of each protocol and the policy baseline: everything a
+/// session's effective settings are resolved from.
 #[derive(Clone, Debug)]
 pub struct ProtocolProfileSet {
     profiles: HashMap<ProtocolProfileId, ProfileLayer>,
     defaults: ProtocolDefaults,
     policy: Layer,
-    legacy: Option<Layer>,
 }
 
 impl ProtocolProfileSet {
-    /// The built-in profiles and no defaults: sessions resolve over the legacy tier, the policy and
-    /// the built-in baseline.
-    pub fn new(policy: &PolicyBaseline, legacy: Option<&LegacyTier>) -> Self {
+    /// The built-in profiles and no defaults: sessions resolve over the policy and the built-in
+    /// baseline.
+    pub fn new(policy: &PolicyBaseline) -> Self {
         Self {
             profiles: builtins(),
             defaults: ProtocolDefaults::default(),
             policy: policy.layer(),
-            legacy: legacy.map(LegacyTier::layer),
         }
     }
 
     /// Reads the profiles of the eight kinds, their built-ins and the default pointers under
     /// `data_root`. Problems are logged and leave out what could not be read.
-    pub fn load(data_root: &Path, policy: &PolicyBaseline, legacy: Option<&LegacyTier>) -> Self {
-        let mut set = Self::new(policy, legacy);
+    pub fn load(data_root: &Path, policy: &PolicyBaseline) -> Self {
+        let mut set = Self::new(policy);
         load_every_kind(data_root, &mut set.profiles, &mut set.defaults);
         set
     }
@@ -803,9 +756,6 @@ impl ProtocolProfileSet {
         let mut layers: Vec<(Source, &Layer)> =
             own.map(|own| (Source::Session, own)).into_iter().collect();
         layers.extend(parent.map(|(source, profile)| (source, &profile.layer)));
-        if !matches!(parent, Some((Source::Profile, _))) {
-            layers.extend(self.legacy.as_ref().map(|legacy| (Source::Legacy, legacy)));
-        }
         layers.push((Source::Policy, &self.policy));
         let stack = Stack { layers };
         let uses = Uses::of(protocol);

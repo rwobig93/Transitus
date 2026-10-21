@@ -1,16 +1,15 @@
 //! How RDP and VNC connects read protocol profiles: a saved session is resolved (its own units,
-//! then its profile or the protocol default, then the legacy tier and the built-in baseline) at
-//! every connect and reconnect, and a quick connect takes the default profile's behaviour.
+//! then its profile or the protocol default, then the built-in baseline) at every connect and
+//! reconnect, and a quick connect takes the default profile's behaviour.
 
 use std::path::Path;
 
 use transitus_core::model::{
     CredentialRef, ProfileProtocol, RdpSettings, RemoteDesktopUiSettings, RemoteDesktopUiSources,
-    Session, SessionId, Source, VncSettings,
+    Session, SessionId, VncSettings,
 };
 use transitus_core::profiles::protocol::{Effective, Resolved};
-use transitus_core::profiles::{LegacyTier, PolicyBaseline, ProtocolProfileSet};
-use transitus_core::settings::EffectiveSettings;
+use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
 use transitus_core::storage::TypedStore;
 use transitus_core::tab_title::TabTitle;
 
@@ -20,34 +19,23 @@ use crate::session::spec::{ResolvingLookup, SavedSession};
 /// What a profile change reaches in an open RDP or VNC tab ([`ProfileInputs::look`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemoteLook {
-    /// The remote action bar flag the tab owns; `None` follows the Settings.
-    pub action_bar: Option<bool>,
+    /// Whether the tab shows the remote action bar's chords.
+    pub action_bar: bool,
     pub tab_title: TabTitle,
 }
 
-/// What a protocol profile set is built from besides the profiles on disk. Cheap to keep and
-/// clone; [`load`](Self::load) reads the profiles anew, so an edit applies to the next connect.
+/// Reads the protocol profiles RDP and VNC connects resolve over. Holds nothing:
+/// [`load`](Self::load) reads the profiles anew, so an edit applies to the next connect. The
+/// policy baseline carries only the terminal logging default, which RDP and VNC do not use.
 #[derive(Clone, Debug, Default)]
-pub struct ProfileInputs {
-    legacy: Option<LegacyTier>,
-}
+pub struct ProfileInputs;
 
 impl ProfileInputs {
-    /// The legacy tier of `effective`; the policy baseline carries only the terminal logging
-    /// default, which RDP and VNC do not use.
-    pub fn from_settings(effective: &EffectiveSettings) -> Self {
-        Self {
-            legacy: Some(LegacyTier::from_settings(effective)),
-        }
-    }
-
     /// The profiles under `dir` as they are now; the built-ins alone without a data directory.
     pub fn load(&self, dir: Option<&Path>) -> ProtocolProfileSet {
         match dir {
-            Some(dir) => {
-                ProtocolProfileSet::load(dir, &PolicyBaseline::default(), self.legacy.as_ref())
-            }
-            None => ProtocolProfileSet::new(&PolicyBaseline::default(), self.legacy.as_ref()),
+            Some(dir) => ProtocolProfileSet::load(dir, &PolicyBaseline::default()),
+            None => ProtocolProfileSet::new(&PolicyBaseline::default()),
         }
     }
 
@@ -55,12 +43,8 @@ impl ProfileInputs {
     pub fn resolve(&self, dir: &Path, saved: SavedSession) -> ResolvedSession {
         let profiles = self.load(Some(dir));
         let effective = profiles.resolve(&saved.session);
-        let action_bar = own_action_bar(effective.remote_desktop.as_ref());
-        let mut session = profiles.materialise(&saved.session);
-        // A title no profile sets keeps following the app-wide choice while the tab lives.
-        if !from_profile(effective.tab_title.sources.tab_title) {
-            session.terminal.tab_title = saved.session.terminal.tab_title.clone();
-        }
+        let action_bar = action_bar(effective.remote_desktop.as_ref());
+        let session = profiles.materialise(&saved.session);
         let inherited_login = InheritedLogin::of(&effective);
         ResolvedSession {
             saved: SavedSession {
@@ -102,23 +86,13 @@ impl ProfileInputs {
     }
 }
 
-/// Whether a profile, not the legacy tier or the built-in baseline, decided a unit.
-fn from_profile(source: Source) -> bool {
-    matches!(source, Source::Profile | Source::DefaultProfile)
-}
-
-/// Whether a session or a profile decided a unit: the tab then keeps that value, where a unit
-/// from the legacy tier follows the Settings rows it still comes from.
-pub fn decided_by_tab(source: Source) -> bool {
-    source == Source::Session || from_profile(source)
-}
-
-/// The remote action bar flag a tab owns: `Some` when a session or a profile decided it.
-fn own_action_bar(
-    unit: Option<&Resolved<RemoteDesktopUiSettings, RemoteDesktopUiSources>>,
-) -> Option<bool> {
-    let unit = unit?;
-    decided_by_tab(unit.sources.action_bar).then_some(unit.settings.action_bar)
+/// Whether a tab shows the remote action bar's chords: the resolved unit, else the built-in
+/// value.
+fn action_bar(unit: Option<&Resolved<RemoteDesktopUiSettings, RemoteDesktopUiSources>>) -> bool {
+    unit.map_or_else(
+        || RemoteDesktopUiSettings::builtin().action_bar,
+        |unit| unit.settings.action_bar,
+    )
 }
 
 /// A saved session with every unit at its effective value, and what resolves the sessions it
@@ -126,8 +100,8 @@ fn own_action_bar(
 pub struct ResolvedSession {
     /// The session with every unit at its effective value, and the store it was read from.
     pub saved: SavedSession,
-    /// The remote action bar flag the tab owns; `None` follows the Settings.
-    pub action_bar: Option<bool>,
+    /// Whether the tab shows the remote action bar's chords.
+    pub action_bar: bool,
     /// What of the session's login a protocol profile gave, read before the session was
     /// materialised (which makes every unit look like the session's own).
     pub inherited_login: Option<InheritedLogin>,
@@ -169,7 +143,7 @@ impl QuickProfile {
     #[cfg(test)]
     pub fn builtin(protocol: ProfileProtocol) -> Self {
         Self::new(
-            &ProtocolProfileSet::new(&PolicyBaseline::default(), None),
+            &ProtocolProfileSet::new(&PolicyBaseline::default()),
             protocol,
             true,
         )
@@ -198,19 +172,14 @@ impl QuickProfile {
             .map_or_else(VncSettings::builtin, |vnc| vnc.settings.clone())
     }
 
-    /// The remote action bar flag the default profile gives the tab; `None` follows the Settings.
-    pub fn action_bar(&self) -> Option<bool> {
-        own_action_bar(self.effective.remote_desktop.as_ref())
+    /// Whether the tab shows the remote action bar's chords, as the default profile says.
+    pub fn action_bar(&self) -> bool {
+        action_bar(self.effective.remote_desktop.as_ref())
     }
 
-    /// The title a profile sets; otherwise the sentinel that follows the app-wide choice.
+    /// The title the default profile gives the tab, else the built-in one.
     pub fn tab_title(&self) -> TabTitle {
-        let title = &self.effective.tab_title;
-        if from_profile(title.sources.tab_title) {
-            title.settings.tab_title.clone()
-        } else {
-            TabTitle::default()
-        }
+        self.effective.tab_title.settings.tab_title.clone()
     }
 
     /// The profile's credential and user name when the default profile allows sending them

@@ -869,15 +869,15 @@ async fn a_replugged_serial_port_reopens_with_the_line_settings_of_its_profile_n
 }
 
 #[test]
-fn a_tab_owns_the_input_options_its_session_or_profile_decides() {
+fn a_tab_takes_the_input_options_its_session_and_profile_resolve_to() {
     use crate::widgets::terminal::InputConfig;
 
     let dir = tempfile::tempdir().expect("tempdir");
     let router = saved("router", ProtocolConfig::Ssh(bare_ssh("router")));
     assert_eq!(
         spec_of(dir.path(), &router).input,
-        None,
-        "no profile: the tab follows the Settings"
+        InputConfig::default(),
+        "no profile: the built-in options"
     );
 
     let mut profile = SshProtocolProfile::empty("Lab".into());
@@ -888,19 +888,19 @@ fn a_tab_owns_the_input_options_its_session_or_profile_decides() {
         copy_on_select: true,
         ..InputConfig::default()
     };
-    assert_eq!(spec_of(dir.path(), &router).input, Some(owned));
+    assert_eq!(spec_of(dir.path(), &router).input, owned);
     let telnet = saved(
         "console",
         ProtocolConfig::Telnet(bare_telnet("console.lan")),
     );
     assert_eq!(
         spec_of(dir.path(), &telnet).input,
-        None,
+        InputConfig::default(),
         "the SSH profile does not reach a Telnet session"
     );
     assert_eq!(
         quick_in(dir.path(), QuickProtocol::Ssh, "box.lan").input,
-        Some(owned),
+        owned,
         "a quick connect takes the default profile"
     );
 
@@ -908,10 +908,10 @@ fn a_tab_owns_the_input_options_its_session_or_profile_decides() {
     own.terminal.alternate_scroll = Some(false);
     assert_eq!(
         spec_of(dir.path(), &own).input,
-        Some(InputConfig {
+        InputConfig {
             alternate_scroll: false,
             ..InputConfig::default()
-        }),
+        },
         "a unit the session sets is its own, the others come from below"
     );
 }
@@ -944,50 +944,59 @@ fn a_saved_connect_reads_which_input_options_the_stored_session_decides() {
         .saved_spec(telnet.id, &effective, &locked)
         .expect("spec");
 
-    assert!(
-        owner
-            .input
-            .is_some_and(|input| !input.confirm_multiline_paste)
-    );
-    assert_eq!(follower.input, None);
+    assert!(!owner.input.confirm_multiline_paste);
+    assert!(follower.input.confirm_multiline_paste);
 }
 
 #[test]
-fn a_tab_with_its_own_input_options_ignores_the_shared_ones_and_the_rest_follow_them() {
-    use crate::widgets::terminal::{InputConfig, SharedInputConfig};
+fn the_paste_question_is_decided_by_the_session_else_the_profile_it_inherits_from() {
+    use crate::session::spec::UnitHome;
+    use transitus_core::model::ProfileProtocol;
 
-    let owned = InputConfig {
-        copy_on_select: true,
-        ..InputConfig::default()
-    };
     let dir = tempfile::tempdir().expect("tempdir");
-    let spec = |input| {
-        let mut spec = spec_of(
-            dir.path(),
-            &saved("router", ProtocolConfig::Ssh(bare_ssh("router"))),
-        );
-        spec.input = input;
-        spec
-    };
-    let shared = SharedInputConfig::default();
-    let mut sessions = super::Sessions::new(super::policy());
-    sessions.set_input_config(shared.clone());
-    let queue = super::super::pump::InputQueue::default();
-    let own = sessions.terminal_for(&queue, &spec(Some(owned)));
-    let following = sessions.terminal_for(&queue, &spec(None));
-    assert_eq!(own.input_config(), owned);
-    assert_eq!(following.input_config(), InputConfig::default());
-
-    shared.set(InputConfig {
-        confirm_multiline_paste: false,
-        alternate_scroll: false,
-        ..InputConfig::default()
-    });
-
-    assert!(!following.input_config().confirm_multiline_paste);
+    let store = TypedStore::<Session>::open(dir.path(), 5).expect("session store");
+    let router = saved("router", ProtocolConfig::Ssh(bare_ssh("router")));
+    let mut own = saved("own", ProtocolConfig::Ssh(bare_ssh("own")));
+    own.terminal.confirm_multiline_paste = Some(true);
+    store.save(&router).expect("save");
+    store.save(&own).expect("save");
+    let home =
+        |key: &SessionKey| key.paste_question_home(Some(dir.path()), &profiles_in(dir.path()));
+    let quick = SessionKey::Quick(super::quick_request(QuickProtocol::Ssh, 22));
     assert_eq!(
-        own.input_config(),
-        owned,
-        "a Settings change stops at the owner"
+        home(&SessionKey::Saved(router.id)),
+        None,
+        "no profile to hold it"
     );
+    assert_eq!(home(&quick), None);
+
+    let default = SshProtocolProfile::empty("Default".into());
+    store_profile(dir.path(), &default, true);
+    let named = SshProtocolProfile::empty("Lab".into());
+    store_profile(dir.path(), &named, false);
+    let mut on_named = saved("named", ProtocolConfig::Ssh(bare_ssh("named")));
+    on_named.protocol_profile = Some(named.id);
+    store.save(&on_named).expect("save");
+
+    let on_default = UnitHome::Profile(ProfileProtocol::Ssh, default.id);
+    assert_eq!(home(&SessionKey::Saved(router.id)), Some(on_default));
+    assert_eq!(home(&quick), Some(on_default));
+    assert_eq!(
+        home(&SessionKey::Saved(on_named.id)),
+        Some(UnitHome::Profile(ProfileProtocol::Ssh, named.id))
+    );
+    assert_eq!(
+        home(&SessionKey::Saved(own.id)),
+        Some(UnitHome::Session(own.id))
+    );
+
+    assert_eq!(on_default.set_paste_question(dir.path(), false), Ok(true));
+    assert_eq!(on_default.set_paste_question(dir.path(), false), Ok(false));
+    assert!(!spec_of(dir.path(), &router).input.confirm_multiline_paste);
+    assert_eq!(
+        UnitHome::Session(own.id).set_paste_question(dir.path(), false),
+        Ok(true)
+    );
+    let stored = store.load(own.id).expect("load").into_value();
+    assert_eq!(stored.terminal.confirm_multiline_paste, Some(false));
 }

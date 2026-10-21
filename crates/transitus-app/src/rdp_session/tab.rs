@@ -19,7 +19,7 @@ use crate::dialogs::ModalKeys;
 use crate::session::connect::{ConnectionState, DisconnectReason};
 use crate::strings;
 use crate::style;
-use crate::widgets::action_bar::{ActionBarSetting, KeyCombo, TabBar};
+use crate::widgets::action_bar::{KeyCombo, TabBar};
 use crate::widgets::connecting::{ConnectClock, ConnectingView};
 use crate::widgets::failure_panel::{FailurePanel, FailureReport};
 use crate::widgets::key_button::key_button;
@@ -204,8 +204,8 @@ pub struct RdpTab {
     snapshot: SharedSnapshot,
     actions: mpsc::UnboundedSender<(TabId, TabAction)>,
     bar: TabBar,
-    /// The action bar flag the tab's session or profile sets; `None` follows the Settings.
-    action_bar: Option<bool>,
+    /// Whether the bar shows its chords: the resolved unit of the tab's session.
+    action_bar: bool,
 }
 
 impl RdpTab {
@@ -220,21 +220,21 @@ impl RdpTab {
             snapshot: SharedSnapshot::default(),
             actions,
             bar: TabBar::collapsed(&KeyCombo::ALL),
-            action_bar: None,
+            action_bar: true,
         }
     }
 
-    pub fn with_action_bar(mut self, action_bar: Option<bool>) -> Self {
+    pub fn with_action_bar(mut self, action_bar: bool) -> Self {
         self.action_bar = action_bar;
         self
     }
 
-    pub fn set_action_bar(&mut self, action_bar: Option<bool>) {
+    pub fn set_action_bar(&mut self, action_bar: bool) {
         self.action_bar = action_bar;
     }
 
     #[cfg(test)]
-    pub fn action_bar(&self) -> Option<bool> {
+    pub fn action_bar(&self) -> bool {
         self.action_bar
     }
 
@@ -294,7 +294,7 @@ impl Chrome for RdpTab {
     fn view<'a>(&'a self, display: &'a RemoteDisplay) -> Element<'a, workspace::Message> {
         let snapshot = self.snapshot();
         if snapshot.body() == Body::Display {
-            let chords = ActionBarSetting::shown_for(self.action_bar) && snapshot.sends_keys();
+            let chords = self.action_bar && snapshot.sends_keys();
             let display = display.view().map(workspace::Message::RemoteDisplay);
             return self.bar.over_tab(display, self.display, chords);
         }
@@ -531,14 +531,14 @@ mod action_bar_tests {
     }
 
     #[test]
-    fn a_tabs_own_flag_decides_its_bar_and_the_rest_follow_the_setting() {
+    fn a_tabs_own_flag_decides_its_bar() {
         let connected = Snapshot {
             state: ConnectionState::Connected,
             first_frame: true,
             awaiting_start: false,
             ..Snapshot::default()
         };
-        let tab_with = |action_bar: Option<bool>| {
+        let tab_with = |action_bar: bool| {
             let (sender, _receiver) = mpsc::unbounded_channel();
             let display = RemoteDisplay::blank();
             let chrome =
@@ -546,18 +546,18 @@ mod action_bar_tests {
             *chrome.shared().lock().expect("snapshot") = connected.clone();
             (chrome, display)
         };
-        let (hidden, hidden_display) = tab_with(Some(false));
-        let (shown, shown_display) = tab_with(Some(true));
-        let (following, following_display) = tab_with(None);
+        let (hidden, hidden_display) = tab_with(false);
+        let (shown, shown_display) = tab_with(true);
 
-        ActionBarSetting::set_global(true);
         assert!(!bar_shown(&hidden, &hidden_display));
-        assert!(bar_shown(&following, &following_display));
+        assert!(bar_shown(&shown, &shown_display));
 
-        ActionBarSetting::set_global(false);
-        assert!(!bar_shown(&following, &following_display));
-        assert!(bar_shown(&shown, &shown_display), "its own flag wins");
-        ActionBarSetting::set_global(true);
+        let mut changed = hidden;
+        changed.set_action_bar(true);
+        assert!(
+            bar_shown(&changed, &hidden_display),
+            "a profile change shows it"
+        );
     }
 
     fn labels(chrome: &RdpTab, display: &RemoteDisplay) -> Vec<String> {

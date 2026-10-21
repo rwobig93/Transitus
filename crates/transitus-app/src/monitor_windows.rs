@@ -53,7 +53,7 @@ use transitus_display::{Monitor, MonitorLayout, ScaleMode, SharedFramebuffer};
 use crate::monitors;
 use crate::strings;
 use crate::style;
-use crate::widgets::action_bar::{self, ActionBar, ActionBarSetting, ExitFullscreen};
+use crate::widgets::action_bar::{self, ActionBar, ExitFullscreen};
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::windows::{WindowRegistry, WindowRequest, WindowRole};
 use crate::workspace::TabId;
@@ -127,8 +127,8 @@ struct MonitorWindow {
     index: usize,
     display: RemoteDisplay,
     bar: ActionBar<ExitFullscreen>,
-    /// The action bar flag of the owning tab; `None` follows the Settings.
-    action_bar: Option<bool>,
+    /// Whether the bar shows its chords: the flag of the owning tab, on until it is told.
+    action_bar: bool,
 }
 
 /// Every monitor window. See the module docs.
@@ -227,7 +227,7 @@ impl MonitorWindows {
                     index,
                     display,
                     bar,
-                    action_bar: None,
+                    action_bar: true,
                 },
             );
             tasks.push(task.discard());
@@ -346,7 +346,7 @@ impl MonitorWindows {
     }
 
     /// Gives every window of `group` the action bar flag of the tab that owns it.
-    pub fn set_action_bar(&mut self, group: MonitorGroup, action_bar: Option<bool>) {
+    pub fn set_action_bar(&mut self, group: MonitorGroup, action_bar: bool) {
         for window in self.windows.values_mut().filter(|w| w.group == group) {
             window.action_bar = action_bar;
         }
@@ -397,7 +397,7 @@ impl MonitorWindows {
             .width(Length::Fill)
             .height(Length::Fill);
         let content = Element::from(layers).map(Kind::Display);
-        let chords = ActionBarSetting::shown_for(window.action_bar) && sends_keys;
+        let chords = window.action_bar && sends_keys;
         let view = window.bar.over(content, chords, Kind::Bar);
         Some(view.map(move |kind| Message { window: id, kind }))
     }
@@ -571,29 +571,29 @@ mod tests {
         let mut registry = WindowRegistry::default();
         let mut monitors = MonitorWindows::default();
         let (hidden, hidden_ids) = open(&mut registry, &mut monitors, TabId::test(1));
-        let (_following, following_ids) = open(&mut registry, &mut monitors, TabId::test(2));
+        let (shown, shown_ids) = open(&mut registry, &mut monitors, TabId::test(2));
         let chord = strings::key_combo_label(KeyCombo::CtrlAltDel);
         let shows_chord = |monitors: &MonitorWindows, id| {
             bar_buttons(monitors, id, true)
                 .iter()
                 .any(|name| name == chord)
         };
-        monitors.set_action_bar(hidden, Some(false));
+        monitors.set_action_bar(hidden, false);
+        monitors.set_action_bar(shown, true);
 
-        ActionBarSetting::set_global(true);
         assert!(!shows_chord(&monitors, hidden_ids[0]));
-        assert!(shows_chord(&monitors, following_ids[0]));
+        assert!(shows_chord(&monitors, shown_ids[0]));
         assert_eq!(
             bar_buttons(&monitors, hidden_ids[0], true),
             [strings::ACTION_BAR_EXIT_FULLSCREEN],
             "Exit full screen stays"
         );
 
-        ActionBarSetting::set_global(false);
-        assert!(!shows_chord(&monitors, following_ids[0]));
-        monitors.set_action_bar(hidden, Some(true));
-        assert!(shows_chord(&monitors, hidden_ids[1]), "its own flag wins");
-        ActionBarSetting::set_global(true);
+        monitors.set_action_bar(hidden, true);
+        assert!(
+            shows_chord(&monitors, hidden_ids[1]),
+            "a changed flag reaches it"
+        );
     }
 
     #[test]

@@ -605,6 +605,12 @@ impl ProfileEditors {
         }
     }
 
+    /// The tab the open editors show.
+    #[cfg(test)]
+    pub(crate) fn shown_type(&self) -> Option<ProfileType> {
+        self.open().map(Open::ty)
+    }
+
     /// Whether the editors are open (the app keeps a window for them while they are).
     pub fn is_open(&self) -> bool {
         self.dialog.is_some()

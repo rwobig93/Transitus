@@ -47,8 +47,8 @@ pub enum Message {
     Edit(TabId, text_editor::Action),
     /// Take the invisible characters out of the text.
     RemoveInvisible(TabId),
-    /// The checkbox: ask again for the next paste (`true`) or not.
-    AskToggled(bool),
+    /// The checkbox of the review for this tab: ask again for the next paste (`true`) or not.
+    AskToggled(TabId, bool),
     /// Send the text.
     Paste(TabId),
     /// Send nothing (the Cancel button, Escape).
@@ -159,7 +159,9 @@ impl PasteReview {
             Message::Cancel(tab),
         )
         .body(self.body())
-        .check(strings::PASTE_REVIEW_ASK, ask, Message::AskToggled)
+        .check(strings::PASTE_REVIEW_ASK, ask, move |on| {
+            Message::AskToggled(tab, on)
+        })
         .button(PopupButton::new(strings::TERMINAL_PROMPT_CANCEL, Message::Cancel(tab)).safe())
         .button(PopupButton::new(
             strings::TERMINAL_PASTE_ACCEPT,
@@ -290,7 +292,7 @@ impl PasteReviews {
                 }
                 None
             }
-            Message::AskToggled(_) => None,
+            Message::AskToggled(..) => None,
             Message::Paste(tab) => {
                 let review = self.take(tab)?;
                 Some(Answer::Paste(tab, review.current_text()))
@@ -444,7 +446,7 @@ mod tests {
         ui.tab();
         ui.tab();
         let sent = ui.tap(Named::Space);
-        assert_eq!(sent, [Message::AskToggled(false)]);
+        assert_eq!(sent, [Message::AskToggled(tab(), false)]);
     }
 
     #[test]

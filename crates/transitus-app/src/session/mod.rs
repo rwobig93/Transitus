@@ -71,6 +71,7 @@ use tokio::sync::mpsc;
 use transitus_core::model::{SessionId, SessionLogging, TerminalGroupSettings, TerminalSettings};
 use transitus_core::profiles::ProtocolProfileSet;
 use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings};
+use transitus_core::tab_title::TabTitle;
 use transitus_serial::SerialControl;
 use transitus_ssh::client::SshClient;
 use transitus_ssh::fido::FileCounterStore;
@@ -97,8 +98,7 @@ use self::highlight::HighlightProfiles;
 use self::prompt::{Asker, FrontOwner, HubEvent, Outcome, PromptHub, PromptQueue};
 use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
 use self::spec::{
-    ConnectSpec, CredentialUsername, SavedSession, SessionKey, SharedTabTitle, SpecError, TabLook,
-    Target,
+    ConnectSpec, CredentialUsername, SavedSession, SessionKey, SpecError, TabLook, Target,
 };
 use self::status_bar::{BarAction, SessionStatus, SftpButton, Warning};
 use self::transports::{
@@ -110,7 +110,7 @@ use crate::dialogs::home::DialogOwner;
 use crate::panels::session_tree::QuickConnect;
 use crate::session_lock::{UnlockHub, VaultSlot};
 use crate::strings;
-use crate::widgets::terminal::{SharedInputConfig, Terminal, TerminalConfig};
+use crate::widgets::terminal::{Terminal, TerminalConfig};
 use crate::window_modes::{self, WindowModes};
 use crate::workspace::{
     self, ConnState, Content, LiveGuard, LiveTracker, SessionOverlay, TabId, TitleRule,
@@ -282,7 +282,6 @@ struct LivePolicy {
 /// The session registry. See the module docs.
 pub struct Sessions {
     escape_policy: SharedEscapePolicy,
-    input_config: SharedInputConfig,
     connector: Option<Box<dyn Connector>>,
     /// Builds chain connectors for display protocols without borrowing the registry.
     chains: Option<ChainSource>,
@@ -304,8 +303,6 @@ pub struct Sessions {
     tracker: Option<LiveTracker>,
     data_dir: Option<PathBuf>,
     log: LogSettings,
-    /// The app-wide tab title, for sessions that follow it.
-    tab_title_default: SharedTabTitle,
     /// File sessions resolved since the app last took them ([`Self::take_file_opens`]).
     file_opens: Vec<FileOpen>,
     /// Tests: pump receivers kept instead of iced tasks.
@@ -331,7 +328,6 @@ impl Sessions {
     pub fn new(escape_policy: SharedEscapePolicy) -> Self {
         Self {
             escape_policy,
-            input_config: SharedInputConfig::default(),
             connector: None,
             chains: None,
             verifier: None,
@@ -350,7 +346,6 @@ impl Sessions {
                 policy: SessionLogPolicy::unrestricted(),
                 directory: None,
             },
-            tab_title_default: SharedTabTitle::default(),
             file_opens: Vec::new(),
             #[cfg(test)]
             collected: None,
@@ -374,21 +369,6 @@ impl Sessions {
     /// tabs and everything behind them).
     pub fn set_tracker(&mut self, tracker: LiveTracker) {
         self.tracker = Some(tracker);
-    }
-
-    /// Makes every terminal this registry opens follow `config`.
-    pub fn set_input_config(&mut self, config: SharedInputConfig) {
-        self.input_config = config;
-    }
-
-    /// Reads the app-wide tab title from `title` (shared with the RDP registry).
-    pub fn set_tab_title_default(&mut self, title: SharedTabTitle) {
-        self.tab_title_default = title;
-    }
-
-    #[cfg(test)]
-    pub fn tab_title_default(&self) -> &SharedTabTitle {
-        &self.tab_title_default
     }
 
     /// The host key policy the verifier enforces: the defaults, then the user's choices, then the
@@ -824,12 +804,7 @@ impl Sessions {
         effective: &EffectiveSettings,
         locked: &LockedFields,
     ) -> ProtocolProfileSet {
-        spec::protocol_profiles(
-            self.data_dir.as_deref(),
-            effective,
-            locked,
-            &self.tab_title_default.get(),
-        )
+        spec::protocol_profiles(self.data_dir.as_deref(), effective, locked)
     }
 
     fn quick_spec(
@@ -856,7 +831,7 @@ impl Sessions {
         let mut spec =
             ConnectSpec::from_session(&session, &profiles, &store, &effective.proxy, locked.proxy)?;
         let resolved = profiles.materialise(&session);
-        spec.folder = spec::folder_for_title(dir, &resolved, &self.tab_title_default.get());
+        spec.folder = spec::folder_for_title(dir, &resolved);
         Ok(spec)
     }
 
@@ -947,7 +922,9 @@ impl Sessions {
 
     fn log_settings(&self, effective: &EffectiveSettings, locked: &LockedFields) -> LogSettings {
         LogSettings {
-            enabled: effective.session_logging_default,
+            // A resolved session always sets its logging unit; this covers one that does not
+            // with the admin policy's default only, as the resolver's policy baseline does.
+            enabled: locked.session_logging_default && effective.session_logging_default,
             policy: SessionLogPolicy::from_settings(effective, locked),
             directory: self
                 .data_dir
@@ -964,16 +941,14 @@ impl Sessions {
             input.reply(),
         );
         terminal.set_input_sink(input.sink());
-        terminal.share_input_config(self.input_config.clone());
         terminal
     }
 
-    /// A fresh terminal for `spec`, in the colors and with the highlight rules of its profiles.
+    /// A fresh terminal for `spec`, in the colors, with the highlight rules and the input options
+    /// of its profiles.
     fn terminal_for(&self, input: &InputQueue, spec: &ConnectSpec) -> Terminal {
         let mut terminal = self.terminal(input);
-        if let Some(config) = spec.input {
-            terminal.share_input_config(SharedInputConfig::new(config));
-        }
+        terminal.set_input_config(spec.input);
         self.apply_profiles(&mut terminal, &spec.terminal);
         terminal
     }
@@ -1041,13 +1016,54 @@ impl Sessions {
             };
             self.apply_profiles(terminal, &settings);
             if input_changed {
-                terminal.share_input_config(match look.input {
-                    Some(own) => SharedInputConfig::new(own),
-                    None => self.input_config.clone(),
-                });
+                terminal.set_input_config(look.input);
             }
             if title_changed {
                 self.apply_title_rule(tab, windows);
+            }
+        }
+    }
+
+    /// The paste review's "ask again" answer for terminal `tab`: whether it asks before a
+    /// multi-line paste. The tab takes it at once, and it is saved where the tab reads it
+    /// ([`SessionKey::paste_question_home`]): the saved session when it sets the unit, else the
+    /// protocol profile it inherits from, after which every open terminal takes its options
+    /// again. A tab with nowhere to save it (no data folder, a built-in profile) keeps it for its
+    /// own life.
+    pub fn set_paste_question(
+        &mut self,
+        tab: TabId,
+        ask: bool,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) {
+        let Some(entry) = self.entries.get_mut(&tab) else {
+            if let Some(terminal) = windows.terminal_mut(tab) {
+                let mut input = terminal.input_config();
+                input.confirm_multiline_paste = ask;
+                terminal.set_input_config(input);
+            }
+            return;
+        };
+        entry.spec.input.confirm_multiline_paste = ask;
+        let (input, key) = (entry.spec.input, entry.spec.key.clone());
+        if let Some(terminal) = windows.terminal_mut(tab) {
+            terminal.set_input_config(input);
+        }
+        let Some(dir) = self.data_dir.clone() else {
+            return;
+        };
+        let profiles = self.protocol_profiles(effective, locked);
+        let saved = match key.paste_question_home(Some(&dir), &profiles) {
+            Some(home) => home.set_paste_question(&dir, ask),
+            None => return,
+        };
+        match saved {
+            Ok(true) => self.reapply_profiles(effective, locked, windows),
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(error = %err, "the multi-line paste question could not be saved");
             }
         }
     }
@@ -1113,12 +1129,12 @@ impl Sessions {
         self.start(tab, windows)
     }
 
-    /// Gives the tab the text its session and the app setting choose, as of this connect.
+    /// Gives the tab the text its session and profiles choose, as of this connect.
     fn apply_title_rule(&self, tab: TabId, windows: &mut WindowModes) {
         if let Some(entry) = self.entries.get(&tab) {
             let rule = TitleRule::new(
                 &entry.spec.terminal.tab_title,
-                &self.tab_title_default.get(),
+                &TabTitle::default(),
                 entry.spec.title_context(),
             );
             windows.set_tab_title_rule(tab, rule);

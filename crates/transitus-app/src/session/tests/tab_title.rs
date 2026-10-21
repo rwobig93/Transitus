@@ -1,8 +1,11 @@
 //! What a session's tab shows is chosen when the session connects: the saved session's choice or
-//! the app setting, filled from the session's properties, and it follows the host's title.
+//! its protocol default profile's, filled from the session's properties, and it follows the
+//! host's title.
 
-use transitus_core::model::Folder;
+use transitus_core::model::{Folder, SshProtocolProfile, TelnetProtocolProfile};
 use transitus_core::tab_title::{TabTitle, TabTitleMode};
+
+use super::protocol_profiles::store_profile;
 
 use super::{
     BarAction, Harness, QuickConnect, QuickProtocol, Recording, RecordingTransport, Session, TabId,
@@ -43,9 +46,20 @@ fn name_of(h: &Harness, tab: TabId) -> String {
         .to_owned()
 }
 
+/// Makes `title` the tab title of the Telnet default profile.
+fn telnet_default(h: &Harness, title: TabTitle) {
+    let mut profile = TelnetProtocolProfile::empty("Default".into());
+    profile.tab_title.tab_title = title;
+    store_profile(h.dir.path(), &profile, true);
+}
+
 /// Connects a saved Telnet session "switch" (`lab.lan:2323`, in the folder "Lab") whose tab title
-/// is `own`, with `app` as the app-wide choice.
-async fn connect_saved_telnet(h: &mut Harness, own: TabTitle, app: TabTitle) -> (Session, TabId) {
+/// is `own`, with `default` as the choice of the Telnet default profile.
+async fn connect_saved_telnet(
+    h: &mut Harness,
+    own: TabTitle,
+    default: TabTitle,
+) -> (Session, TabId) {
     let mut session = saved("switch", telnet_config("lab.lan", 2323));
     session.terminal.tab_title = own;
     TypedStore::<Folder>::open(h.dir.path(), 5)
@@ -63,7 +77,7 @@ async fn connect_saved_telnet(h: &mut Harness, own: TabTitle, app: TabTitle) -> 
         .save(&session)
         .expect("save the session");
     h.sessions.set_data_dir(h.dir.path());
-    h.sessions.tab_title_default().set(app);
+    telnet_default(h, default);
     let before: Vec<TabId> = h.sessions.tabs().collect();
     let _ = h
         .sessions
@@ -126,16 +140,18 @@ async fn the_folder_is_read_only_when_the_title_shows_it() {
     assert_eq!(
         h.sessions.spec(inherited).expect("spec").folder.as_deref(),
         Some("Lab"),
-        "a session that follows the app setting reads the folder the app setting shows"
+        "a session that inherits its title reads the folder the profile's title shows"
     );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_quick_connect_and_an_inheriting_session_follow_the_app_setting() {
+async fn a_quick_connect_and_an_inheriting_session_follow_the_default_profile() {
     let mut h = Harness::new(Recording(RecordingTransport::new()));
-    h.sessions
-        .tab_title_default()
-        .set(choice(TabTitleMode::Template, "{protocol} {host}:{port}"));
+    h.sessions.set_data_dir(h.dir.path());
+    telnet_default(
+        &h,
+        choice(TabTitleMode::Template, "{protocol} {host}:{port}"),
+    );
     let tab = connect_quick(&mut h, &quick_request(QuickProtocol::Telnet, 23));
     assert_eq!(
         label_of(&h, tab),
@@ -167,9 +183,10 @@ async fn a_quick_connect_and_an_inheriting_session_follow_the_app_setting() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ssh_user_is_shown_when_the_connection_has_one() {
     let mut h = Harness::new(Recording(RecordingTransport::new()));
-    h.sessions
-        .tab_title_default()
-        .set(choice(TabTitleMode::Template, "{user}@{host}"));
+    h.sessions.set_data_dir(h.dir.path());
+    let mut profile = SshProtocolProfile::empty("Default".into());
+    profile.tab_title.tab_title = choice(TabTitleMode::Template, "{user}@{host}");
+    store_profile(h.dir.path(), &profile, true);
     let request = QuickConnect {
         username: Some("alice".into()),
         ..quick_request(QuickProtocol::Ssh, 22)

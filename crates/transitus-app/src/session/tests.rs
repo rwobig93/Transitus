@@ -1176,13 +1176,14 @@ async fn reconnect_of_a_tab_whose_session_became_a_file_session_opens_no_shell()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn session_output_is_logged_when_the_settings_enable_it() {
+async fn session_output_is_logged_when_the_admin_default_enables_it() {
     let transport = RecordingTransport::new();
     let peer = transport.peer();
     let mut h = Harness::new(Recording(transport));
     let dir = h.dir.path().to_owned();
     h.sessions.set_data_dir(&dir);
     h.effective.session_logging_default = true;
+    h.locked.session_logging_default = true;
     let tab = connect_quick(&mut h, &quick_request(QuickProtocol::Telnet, 23));
     states_until(&mut h, tab, is_connected).await;
 
@@ -1255,10 +1256,15 @@ async fn a_session_set_to_off_does_not_log_although_the_default_is_on() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_session_set_to_inherit_follows_the_default() {
+async fn a_session_set_to_inherit_follows_the_admin_default_only() {
+    assert_eq!(
+        logs_written(SessionLogging::Inherit, true, true).await,
+        Some(1)
+    );
     assert_eq!(
         logs_written(SessionLogging::Inherit, true, false).await,
-        Some(1)
+        None,
+        "the older Settings value moved into the default profiles"
     );
     assert_eq!(
         logs_written(SessionLogging::Inherit, false, false).await,
@@ -1461,21 +1467,17 @@ fn without_a_runtime_or_connector_a_session_tab_says_why_it_cannot_connect() {
 }
 
 #[test]
-fn the_terminals_a_registry_opens_follow_the_shared_input_config() {
-    use crate::widgets::terminal::{InputConfig, SharedInputConfig};
+fn the_terminals_a_registry_opens_take_the_input_options_of_their_spec() {
+    use crate::widgets::terminal::InputConfig;
 
-    let shared = SharedInputConfig::default();
-    let mut sessions = Sessions::new(policy());
-    sessions.set_input_config(shared.clone());
-    let terminal = sessions.terminal(&super::pump::InputQueue::default());
-    assert!(!terminal.input_config().copy_on_select);
+    let sessions = Sessions::new(policy());
+    let mut spec = quick(QuickProtocol::Telnet, 23);
+    assert_eq!(spec.input, InputConfig::default(), "the built-in options");
+    spec.input.copy_on_select = true;
 
-    shared.set(InputConfig {
-        copy_on_select: true,
-        ..InputConfig::default()
-    });
+    let terminal = sessions.terminal_for(&super::pump::InputQueue::default(), &spec);
 
-    assert!(terminal.input_config().copy_on_select);
+    assert_eq!(terminal.input_config(), spec.input);
 }
 
 #[test]

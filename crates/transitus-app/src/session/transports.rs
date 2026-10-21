@@ -12,7 +12,8 @@
 //!   session is read again before each attempt and stops reconnecting once it is gone or no
 //!   longer a serial session with a port.
 //! - Settings come resolved in the [`ConnectSpec`] (the session, else its protocol profile,
-//!   else the legacy tier, see `spec`); a unit the spec leaves unset gets no default here.
+//!   else the policy and built-in baselines, see `spec`); a unit the spec leaves unset gets no
+//!   default here.
 //! - Keepalive: the resolved keepalive profile; none when it no longer loads. The jump hosts
 //!   of an RDP, VNC or FTP chain, which has no keepalive choice, use the keepalive of the SSH
 //!   default profile.
@@ -854,7 +855,7 @@ impl ProfileSet {
     /// The keepalive choice of the SSH default profile under `data_dir`, for a connection that
     /// resolves no session of its own (the jump hosts of an RDP, VNC or FTP chain).
     pub fn default_keepalive(data_dir: &Path) -> Option<ProfileChoice<KeepaliveProfileId>> {
-        let profiles = ProtocolProfileSet::load(data_dir, &PolicyBaseline::default(), None);
+        let profiles = ProtocolProfileSet::load(data_dir, &PolicyBaseline::default());
         let keepalive = profiles.resolve_new(ProfileProtocol::Ssh).keepalive?;
         Some(keepalive.settings.keepalive)
     }
@@ -1647,7 +1648,7 @@ fn serial_again<B: PortBackend>(
     target: &mut ConnectTarget,
 ) -> Result<(), String> {
     // The line settings have no legacy or policy layer, so the profiles alone resolve them.
-    let profiles = ProtocolProfileSet::load(saved.dir(), &PolicyBaseline::default(), None);
+    let profiles = ProtocolProfileSet::load(saved.dir(), &PolicyBaseline::default());
     let saved = saved
         .read()
         .map_err(|stop| crate::strings::saved_stop(&stop))?

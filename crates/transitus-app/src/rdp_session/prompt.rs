@@ -491,7 +491,7 @@ mod tests {
             chain: None,
             tab_title: Default::default(),
             folder: None,
-            action_bar: None,
+            action_bar: true,
             inherited_login: None,
         }
     }

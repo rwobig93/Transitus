@@ -79,7 +79,7 @@ use std::sync::Arc;
 use iced::advanced::widget::Id;
 use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length, Subscription, Task, window};
-use transitus_core::model::{FolderId, SessionId, TabTitle};
+use transitus_core::model::{FolderId, SessionId};
 use transitus_ssh::smartcard::CardKeyInfo;
 
 use self::fields::FieldView;
@@ -285,7 +285,6 @@ pub struct SessionEditor {
     card_keys: KeyLister,
     /// The effective `pkcs11_module_path` setting, which the key picker reads cards through.
     pkcs11_module: Option<PathBuf>,
-    app_tab_title: TabTitle,
     /// What had focus before the dialog opened; given back on close.
     restore: FocusRestore,
     ids: EditorIds,
@@ -358,13 +357,11 @@ impl SessionEditor {
             Target::New(_) => None,
             Target::Edit(id) => Some(id),
         };
-        let app_tab_title = self.app_tab_title.clone();
         // The read runs on the runtime's worker threads, not the UI thread.
         let load = Task::perform(
             async move {
                 Arc::new(
                     EditorStore::open(&dir)
-                        .map(|store| store.with_app_tab_title(app_tab_title))
                         .map_err(EditorError::from)
                         .and_then(|store| store.load_data(edit, index))
                         .map(|mut data| {
@@ -611,7 +608,6 @@ pub struct Deleted {
 pub struct SessionEditors {
     data_dir: Option<PathBuf>,
     pkcs11_module: Option<PathBuf>,
-    app_tab_title: TabTitle,
     editors: BTreeMap<window::Id, SessionEditor>,
     /// How many editors were opened; numbers each one's focus ids.
     opened: u64,
@@ -626,12 +622,6 @@ impl SessionEditors {
     /// The PKCS#11 module the smart card key picker of editors opened from now on reads.
     pub fn set_pkcs11_module(&mut self, module: Option<PathBuf>) {
         self.pkcs11_module = module;
-    }
-
-    /// The app-wide tab text choice that "App default" names in editors opened from now
-    /// on.
-    pub fn set_app_tab_title(&mut self, tab_title: TabTitle) {
-        self.app_tab_title = tab_title;
     }
 
     /// The OS close button of every properties window (only they ask before closing).
@@ -668,7 +658,6 @@ impl SessionEditors {
         *editor = SessionEditor {
             data_dir: self.data_dir.clone(),
             pkcs11_module: self.pkcs11_module.clone(),
-            app_tab_title: self.app_tab_title.clone(),
             ids: EditorIds::numbered(self.opened),
             ..SessionEditor::default()
         };

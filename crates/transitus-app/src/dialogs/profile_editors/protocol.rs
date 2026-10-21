@@ -235,7 +235,7 @@ impl Census {
         id: ProtocolProfileId,
         changed: &[Session],
     ) -> Self {
-        let profiles = ProtocolProfileSet::load(data_root, &PolicyBaseline::default(), None);
+        let profiles = ProtocolProfileSet::load(data_root, &PolicyBaseline::default());
         let mut census = Self::default();
         for stored in read_sessions(data_root) {
             let session = changed
@@ -457,7 +457,7 @@ impl<K: EditedKind> ProtocolEditor<K> {
     fn check_loop(&mut self, setup: &Setup, change: ConnectChange<'_>) -> Gate {
         self.loop_fixes.clear();
         self.fix_error = None;
-        let profiles = ProtocolProfileSet::load(&setup.data_root, &PolicyBaseline::default(), None);
+        let profiles = ProtocolProfileSet::load(&setup.data_root, &PolicyBaseline::default());
         let mut snapshot = match TypedStore::<Session>::open(&setup.data_root, MAX_BACKUPS) {
             Ok(store) => SessionSnapshot::read(&store),
             Err(err) => return Gate::Refuse(vec![strings::profile_store_error(&err)]),

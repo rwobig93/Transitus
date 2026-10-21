@@ -22,7 +22,6 @@ use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length, Task};
 use tokio::sync::oneshot;
 use transitus_core::model::VncScaleMode;
-use transitus_core::tab_title::TabTitle;
 use transitus_display::{
     ClipboardBridge, ClipboardContent, ClipboardError, CursorImage, Framebuffer, ScaleMode,
     SharedFramebuffer,
@@ -50,7 +49,7 @@ use crate::remote_profiles::RemoteLook;
 use crate::session::status_bar::{ClippedLine, clean_remote_text};
 use crate::strings;
 use crate::style;
-use crate::widgets::action_bar::{ActionBarSetting, KeyCombo, TabBar};
+use crate::widgets::action_bar::{KeyCombo, TabBar};
 use crate::widgets::connecting::{ConnectClock, ConnectingView};
 use crate::widgets::failure_panel::{self, FailurePanel, FailureReason, FailureReport};
 use crate::widgets::key_button::key_button;
@@ -237,8 +236,8 @@ impl VncTab {
         scale_mode(self.recipe.target.settings.scale)
     }
 
-    /// The action bar flag the tab's session or profile sets; `None` follows the Settings.
-    pub fn action_bar(&self) -> Option<bool> {
+    /// Whether the bar shows its chords: the resolved unit of the tab's session.
+    pub fn action_bar(&self) -> bool {
         self.recipe.target.action_bar
     }
 
@@ -576,9 +575,9 @@ impl VncTab {
     }
 
     /// What the tab shows as its title, with the user the session or its credential signs in
-    /// with (`vault` reads the credential's); `app` is the app-wide choice.
-    pub fn title_rule(&self, vault: Option<&Mutex<Vault>>, app: &TabTitle) -> TitleRule {
-        self.recipe.target.title_rule(vault, app)
+    /// with (`vault` reads the credential's).
+    pub fn title_rule(&self, vault: Option<&Mutex<Vault>>) -> TitleRule {
+        self.recipe.target.title_rule(vault)
     }
 
     /// Opens the recipe's jump chain through `chains` once the tab has its id and before it
@@ -901,7 +900,7 @@ impl VncTab {
                 .center(Length::Fill)
                 .into()
             } else if self.shows_display() {
-                let chords = ActionBarSetting::shown_for(self.action_bar()) && self.can_send_keys();
+                let chords = self.action_bar() && self.can_send_keys();
                 let display = display.view().map(workspace::Message::RemoteDisplay);
                 self.bar.over_tab(display, id, chords)
             } else if let Some((report, tab)) = self.failure_shown().zip(self.tab) {
@@ -1241,7 +1240,7 @@ mod tests {
                 chain: None,
                 tab_title: Default::default(),
                 folder: None,
-                action_bar: None,
+                action_bar: true,
                 inherited_login: None,
             },
             vault: None,

@@ -15,7 +15,7 @@ use transitus_term::scrollback::ScrollbackConfig;
 
 use super::protocol_profiles::{bare_ssh, bare_telnet, quick_in, store_profile};
 use super::{QuickProtocol, Recolour, TabId, saved, telnet_config};
-use crate::widgets::terminal::{InputConfig, SharedInputConfig};
+use crate::widgets::terminal::InputConfig;
 
 fn shade(value: u8) -> Rgb {
     Rgb::new(value, value, value)
@@ -184,8 +184,6 @@ fn the_highlight_of_the_telnet_default_profile_reaches_the_open_tabs_that_inheri
 #[test]
 fn the_telnet_default_changes_only_the_input_of_telnet_tabs_and_not_those_with_their_own() {
     let mut f = Recolour::new();
-    let shared = SharedInputConfig::default();
-    f.sessions.set_input_config(shared.clone());
     let mut own = telnet_session("own");
     own.terminal.copy_on_select = Some(false);
     let inheriting = f.open_saved(&telnet_session("switch"));
@@ -204,23 +202,63 @@ fn the_telnet_default_changes_only_the_input_of_telnet_tabs_and_not_those_with_t
     assert!(!input_of(&mut f, owner).copy_on_select, "its own value");
     assert!(!input_of(&mut f, ssh).copy_on_select, "not a Telnet tab");
 
-    shared.set(InputConfig {
-        confirm_multiline_paste: false,
-        ..InputConfig::default()
-    });
-    assert!(
-        !input_of(&mut f, ssh).confirm_multiline_paste,
-        "an untouched tab still follows the Settings"
-    );
-
     clear_default::<TelnetProtocolProfile>(f.dir.path());
     f.reapply();
-    let back = input_of(&mut f, inheriting);
-    assert!(!back.copy_on_select, "the built-in value again");
-    assert!(
-        !back.confirm_multiline_paste,
-        "and the tab follows the Settings again"
+    assert_eq!(
+        input_of(&mut f, inheriting),
+        InputConfig::default(),
+        "the built-in values again"
     );
+}
+
+#[test]
+fn the_paste_question_answer_is_saved_where_the_tab_reads_it_and_reaches_its_siblings() {
+    let mut f = Recolour::new();
+    let mut profile = TelnetProtocolProfile::empty("Default".into());
+    profile.terminal.copy_on_select = Some(true);
+    store_profile(f.dir.path(), &profile, true);
+    let mut own = telnet_session("own");
+    own.terminal.confirm_multiline_paste = Some(true);
+    let pasting = f.open_saved(&telnet_session("switch"));
+    let sibling = f.open_saved(&telnet_session("router"));
+    let owner = f.open_saved(&own);
+    let ssh = f.open_saved(&ssh_session("box"));
+    let (effective, locked, _) =
+        transitus_core::settings::load_effective(f.dir.path()).expect("settings");
+
+    f.sessions
+        .set_paste_question(pasting, false, &effective, &locked, &mut f.windows);
+
+    let stored = Profiles::<TelnetProtocolProfile>::open(f.dir.path())
+        .expect("profiles")
+        .store
+        .load(profile.id)
+        .expect("load");
+    assert_eq!(stored.terminal.confirm_multiline_paste, Some(false));
+    assert_eq!(stored.terminal.copy_on_select, Some(true), "the rest stays");
+    assert!(!input_of(&mut f, pasting).confirm_multiline_paste);
+    assert!(
+        !input_of(&mut f, sibling).confirm_multiline_paste,
+        "a tab on the same profile"
+    );
+    assert!(
+        input_of(&mut f, owner).confirm_multiline_paste,
+        "its own value"
+    );
+    assert!(
+        input_of(&mut f, ssh).confirm_multiline_paste,
+        "another protocol"
+    );
+
+    f.sessions
+        .set_paste_question(owner, false, &effective, &locked, &mut f.windows);
+    let stored = transitus_core::storage::TypedStore::<Session>::open(f.dir.path(), 5)
+        .expect("session store")
+        .load(own.id)
+        .expect("load")
+        .into_value();
+    assert_eq!(stored.terminal.confirm_multiline_paste, Some(false));
+    assert!(!input_of(&mut f, owner).confirm_multiline_paste);
 }
 
 #[test]

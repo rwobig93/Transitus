@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length, Task, window};
-use transitus_core::model::{SessionId, TabTitle};
+use transitus_core::model::SessionId;
 
 use super::bulk::BulkForm;
 use super::bulk_state::BulkState;
@@ -74,7 +74,6 @@ struct BulkEditor {
     /// Which opening this is, so a load that finishes after the window was reopened is ignored.
     generation: u64,
     credentials: Vec<CredentialName>,
-    app_tab_title: TabTitle,
     policy: FieldPolicy,
     data_dir: Option<PathBuf>,
     pkcs11_module: Option<PathBuf>,
@@ -99,12 +98,10 @@ impl BulkEditor {
         };
         let generation = self.generation;
         let ids: Vec<SessionId> = self.selection.iter().copied().collect();
-        let app_tab_title = self.app_tab_title.clone();
         let load = Task::perform(
             async move {
                 Arc::new(
                     EditorStore::open(&dir)
-                        .map(|store| store.with_app_tab_title(app_tab_title))
                         .map_err(EditorError::from)
                         .and_then(|store| store.load_bulk(&ids, index))
                         .map(|mut data| {
@@ -289,9 +286,7 @@ impl BulkEditor {
                 false
             }
             (State::Ready(state), Message::Save) => match self.data_dir.as_deref() {
-                Some(dir) => match EditorStore::open(dir)
-                    .map(|store| store.with_app_tab_title(self.app_tab_title.clone()))
-                {
+                Some(dir) => match EditorStore::open(dir) {
                     Ok(store) => state.save(&store) == SaveOutcome::Saved,
                     Err(err) => {
                         state.fail(&EditorError::from(err));
@@ -436,7 +431,6 @@ fn discard_question() -> Popup<'static, Message> {
 pub struct BulkEditors {
     data_dir: Option<std::path::PathBuf>,
     pkcs11_module: Option<PathBuf>,
-    app_tab_title: TabTitle,
     editors: BTreeMap<window::Id, BulkEditor>,
     /// How many editors were opened; numbers each one's focus ids and loads.
     opened: u64,
@@ -451,12 +445,6 @@ impl BulkEditors {
     /// The PKCS#11 module the smart card key picker of editors opened from now on reads.
     pub fn set_pkcs11_module(&mut self, module: Option<PathBuf>) {
         self.pkcs11_module = module;
-    }
-
-    /// The app-wide tab text choice that "App default" names in editors opened from now
-    /// on.
-    pub fn set_app_tab_title(&mut self, tab_title: TabTitle) {
-        self.app_tab_title = tab_title;
     }
 
     /// The window already editing exactly the sessions `sessions`.
@@ -485,7 +473,6 @@ impl BulkEditors {
             vanished: 0,
             generation: self.opened,
             credentials,
-            app_tab_title: self.app_tab_title.clone(),
             policy,
             data_dir: self.data_dir.clone(),
             pkcs11_module: self.pkcs11_module.clone(),

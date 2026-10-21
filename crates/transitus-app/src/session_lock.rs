@@ -898,9 +898,7 @@ impl SessionLock {
                     session.protocol,
                     ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_)
                 ) && profiles
-                    .get_or_init(|| {
-                        ProtocolProfileSet::load(data_dir, &PolicyBaseline::default(), None)
-                    })
+                    .get_or_init(|| ProtocolProfileSet::load(data_dir, &PolicyBaseline::default()))
                     .materialise(&session)
                     .protocol
                     .credential()

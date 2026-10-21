@@ -26,7 +26,7 @@ use iced::widget::tooltip::Position;
 use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length, Padding, Task};
 use transitus_core::broadcast::LineEnding;
-use transitus_core::model::{CredentialRef, SocksVersion, TabTitleMode};
+use transitus_core::model::{CredentialRef, SocksVersion};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
     self, AdminPolicy, ConnectBarChord, EffectiveSettings, LockedFields,
@@ -35,7 +35,6 @@ use transitus_core::settings::{
     Weekday, Weekdays, WindowMode,
 };
 use transitus_core::storage::Loaded;
-use transitus_core::tab_title::{MAX_TEMPLATE_CHARS, Placeholder, TabTitleTemplate, TemplateError};
 use transitus_term::gate::{ClipboardRead, Query, TitleKind, Verdict};
 use transitus_term::osc::Hyperlink;
 use transitus_term::security_gate::EscapePolicy;
@@ -98,15 +97,6 @@ pub enum RowId {
     LocalApi,
     /// The folder the script library lives in; applies on the next start.
     ScriptLibraryDir,
-    CopyOnSelect,
-    ConfirmMultilinePaste,
-    AlternateScroll,
-    /// Whether RDP and VNC displays show the remote action bar.
-    RemoteActionBar,
-    /// What session tabs show unless a session chooses otherwise.
-    TabTitleMode,
-    /// Listed only while the tab text is a template.
-    TabTitleTemplate,
     /// The only update row while the administrator turned updates off.
     UpdatesOff,
     UpdateVersion,
@@ -183,16 +173,6 @@ impl RowId {
         Self::HostKeyLegacy,
     ];
 
-    /// The rows of the Terminal input section, in display order.
-    const TERMINAL_INPUT: [Self; 3] = [
-        Self::CopyOnSelect,
-        Self::ConfirmMultilinePaste,
-        Self::AlternateScroll,
-    ];
-
-    /// The rows of the Session tab text section, in display order.
-    const TAB_TITLES: [Self; 2] = [Self::TabTitleMode, Self::TabTitleTemplate];
-
     /// The rows of the Updates section, in display order.
     const UPDATES: [Self; 12] = [
         Self::UpdatesOff,
@@ -225,12 +205,6 @@ impl RowId {
             Self::Hyperlinks => strings::DESC_HYPERLINKS,
             Self::LocalApi => strings::DESC_LOCAL_API,
             Self::ScriptLibraryDir => strings::DESC_SCRIPT_LIBRARY_DIR,
-            Self::CopyOnSelect => strings::DESC_COPY_ON_SELECT,
-            Self::ConfirmMultilinePaste => strings::DESC_CONFIRM_MULTILINE_PASTE,
-            Self::AlternateScroll => strings::DESC_ALTERNATE_SCROLL,
-            Self::RemoteActionBar => strings::DESC_REMOTE_ACTION_BAR,
-            Self::TabTitleMode => strings::DESC_TAB_TITLE,
-            Self::TabTitleTemplate => strings::DESC_TAB_TITLE_TEMPLATE,
             Self::VaultIdleLock => strings::DESC_VAULT_IDLE_LOCK,
             Self::PanelTabTitles => strings::DESC_PANEL_TAB_TITLES,
             Self::SendLineEnding => strings::DESC_SEND_LINE_ENDING,
@@ -636,6 +610,9 @@ pub enum SettingsRequest {
     /// Show the folder dialog for the script library, starting in this folder when given; the
     /// answer comes back as [`Message::ScriptLibraryPicked`].
     PickScriptLibrary(Option<PathBuf>),
+    /// Open the profile editors on the Protocols tab, where the protocol default profiles hold
+    /// what the terminal input, remote desktop and tab text sections used to.
+    OpenProtocolProfiles,
 }
 
 /// What the screen shows for one setting.
@@ -688,12 +665,6 @@ enum Edit {
     Pkcs11(Option<PathBuf>),
     ScriptLibraryDir(Option<PathBuf>),
     LocalApi(bool),
-    CopyOnSelect(bool),
-    ConfirmMultilinePaste(bool),
-    AlternateScroll(bool),
-    RemoteActionBar(bool),
-    TabTitleMode(TabTitleMode),
-    TabTitleTemplate(String),
     UpdateChecks(bool),
     /// The mode, or its install window (the window rows share the mode row's state).
     UpdateMode(UpdateMode),
@@ -718,12 +689,6 @@ impl Edit {
             Edit::Pkcs11(_) => RowId::Pkcs11Module,
             Edit::ScriptLibraryDir(_) => RowId::ScriptLibraryDir,
             Edit::LocalApi(_) => RowId::LocalApi,
-            Edit::CopyOnSelect(_) => RowId::CopyOnSelect,
-            Edit::ConfirmMultilinePaste(_) => RowId::ConfirmMultilinePaste,
-            Edit::AlternateScroll(_) => RowId::AlternateScroll,
-            Edit::RemoteActionBar(_) => RowId::RemoteActionBar,
-            Edit::TabTitleMode(_) => RowId::TabTitleMode,
-            Edit::TabTitleTemplate(_) => RowId::TabTitleTemplate,
             Edit::UpdateChecks(_) => RowId::UpdateChecks,
             Edit::UpdateMode(_) => RowId::UpdateMode,
             Edit::VaultIdleLock(_) => RowId::VaultIdleLock,
@@ -755,12 +720,6 @@ impl Edit {
             Edit::Pkcs11(path) => user.pkcs11_module_path = path.clone(),
             Edit::ScriptLibraryDir(path) => user.script_library_dir = path.clone(),
             Edit::LocalApi(enabled) => user.local_api_enabled = *enabled,
-            Edit::CopyOnSelect(on) => user.terminal_input.copy_on_select = *on,
-            Edit::ConfirmMultilinePaste(on) => user.terminal_input.confirm_multiline_paste = *on,
-            Edit::AlternateScroll(on) => user.terminal_input.alternate_scroll = *on,
-            Edit::RemoteActionBar(on) => user.remote_action_bar = *on,
-            Edit::TabTitleMode(mode) => user.tab_title.mode = *mode,
-            Edit::TabTitleTemplate(template) => user.tab_title.template = template.clone(),
             Edit::UpdateChecks(on) => user.update_checks = *on,
             Edit::UpdateMode(mode) => user.update_mode = mode.clone(),
             Edit::VaultIdleLock(minutes) => user.vault_idle_lock_minutes = *minutes,
@@ -805,9 +764,7 @@ settings_sections! {
     Security => strings::SECTION_SECURITY,
     SmartCard => strings::SECTION_SMART_CARD,
     Automation => strings::SECTION_AUTOMATION,
-    TerminalInput => strings::SECTION_TERMINAL_INPUT,
-    RemoteDesktop => strings::SECTION_REMOTE_DESKTOP,
-    TabTitles => strings::SECTION_TAB_TITLES,
+    ProtocolDefaults => strings::SECTION_PROTOCOL_DEFAULTS,
     Updates => strings::SECTION_UPDATES,
     Network => strings::SECTION_NETWORK,
     Vault => strings::SECTION_VAULT,
@@ -886,16 +843,9 @@ pub enum Message {
     ScriptLibraryPicked(Option<PathBuf>),
     /// The local automation API switch; the app starts or stops the server to match.
     LocalApiToggled(bool),
-    CopyOnSelectToggled(bool),
-    ConfirmMultilinePasteToggled(bool),
-    AlternateScrollToggled(bool),
-    RemoteActionBarToggled(bool),
-    TabTitleModeSelected(TabTitleMode),
-    TabTitleTemplateEdited(String),
-    /// A placeholder chip: adds `{name}` to the end of the template being typed.
-    TabTitleTokenInserted(Placeholder),
-    /// The template is saved when it parses; otherwise the row says why not.
-    TabTitleTemplateSubmitted,
+    /// The Open protocol profiles button; the app opens the profile editors on the Protocols
+    /// tab.
+    OpenProtocolProfiles,
     /// The background update checks switch.
     UpdateChecksToggled(bool),
     UpdateModeSelected(UpdateModeKind),
@@ -1062,9 +1012,6 @@ pub struct SettingsModel {
     save_error: Option<String>,
     pkcs11_draft: String,
     script_library_draft: String,
-    /// The tab text template being typed, and why the last submitted one was not saved.
-    tab_title_draft: String,
-    tab_title_error: Option<TemplateError>,
     /// A window mode the user picked that the app has not handled yet.
     window_mode_request: Option<WindowMode>,
     /// What the Updates section shows of the update service.
@@ -1131,7 +1078,6 @@ impl SettingsModel {
     ) -> Self {
         let pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
         let script_library_draft = path_text(effective.script_library_dir.as_deref());
-        let tab_title_draft = effective.tab_title.template.clone();
         let retention_draft = RetentionDays::text(effective.session_log_retention_days);
         let selected = SettingsSection::first(
             policy_issues.iter().any(|issue| !issue.is_user_setting()),
@@ -1149,8 +1095,6 @@ impl SettingsModel {
             save_error: None,
             pkcs11_draft,
             script_library_draft,
-            tab_title_draft,
-            tab_title_error: None,
             window_mode_request: None,
             updates: UpdateInfo::default(),
             check_request: false,
@@ -1399,12 +1343,6 @@ impl SettingsModel {
             | RowId::TitleBar
             | RowId::TooltipDelay
             | RowId::ConnectBarChord
-            | RowId::CopyOnSelect
-            | RowId::ConfirmMultilinePaste
-            | RowId::AlternateScroll
-            | RowId::RemoteActionBar
-            | RowId::TabTitleMode
-            | RowId::TabTitleTemplate
             | RowId::VaultIdleLock
             | RowId::SessionLogRetention => false,
             RowId::Osc52Read | RowId::TitleReport | RowId::TerminalReplies | RowId::Hyperlinks => {
@@ -1590,34 +1528,8 @@ impl SettingsModel {
                 },
                 None,
             ),
-            row(
-                RowId::CopyOnSelect,
-                strings::LABEL_COPY_ON_SELECT,
-                strings::on_off_label(self.effective.terminal_input.copy_on_select).to_owned(),
-                None,
-            ),
-            row(
-                RowId::ConfirmMultilinePaste,
-                strings::LABEL_CONFIRM_MULTILINE_PASTE,
-                strings::on_off_label(self.effective.terminal_input.confirm_multiline_paste)
-                    .to_owned(),
-                None,
-            ),
-            row(
-                RowId::AlternateScroll,
-                strings::LABEL_ALTERNATE_SCROLL,
-                strings::on_off_label(self.effective.terminal_input.alternate_scroll).to_owned(),
-                None,
-            ),
-            row(
-                RowId::RemoteActionBar,
-                strings::LABEL_REMOTE_ACTION_BAR,
-                strings::on_off_label(self.effective.remote_action_bar).to_owned(),
-                None,
-            ),
         ]
         .into_iter()
-        .chain(self.tab_title_rows())
         .chain(self.locked.escape_strict_mode.then(|| {
             row(
                 RowId::EscapeStrict,
@@ -1738,41 +1650,6 @@ impl SettingsModel {
         current: Option<CredentialRef>,
     ) -> Vec<PickerChoice<Option<CredentialRef>>> {
         credential_choices(&self.credentials, current)
-    }
-
-    /// The mode the tab text row shows: a settings file that names no choice shows the default.
-    fn tab_title_mode(&self) -> TabTitleMode {
-        match self.effective.tab_title.mode {
-            TabTitleMode::Inherit => TabTitleMode::NameAndHost,
-            mode => mode,
-        }
-    }
-
-    /// The Session tab text section: the mode, and the template while the mode is Template.
-    fn tab_title_rows(&self) -> Vec<Row> {
-        let choice = &self.effective.tab_title;
-        let mut rows = vec![Row::new(
-            RowId::TabTitleMode,
-            strings::LABEL_TAB_TITLE,
-            strings::tab_title_mode_label(self.tab_title_mode()).to_owned(),
-            self.row_state(RowId::TabTitleMode),
-            None,
-        )];
-        if choice.mode == TabTitleMode::Template {
-            let problem = self
-                .tab_title_error
-                .clone()
-                .or_else(|| TabTitleTemplate::parse(&choice.template).err())
-                .map(|error| error.problem());
-            rows.push(Row::new(
-                RowId::TabTitleTemplate,
-                strings::LABEL_TAB_TITLE_TEMPLATE,
-                choice.template.clone(),
-                self.row_state(RowId::TabTitleTemplate),
-                problem.map(strings::tab_title_problem),
-            ));
-        }
-        rows
     }
 
     /// The Panels and sending section.
@@ -2104,40 +1981,9 @@ impl SettingsModel {
                 Edit::ScriptLibraryDir(Some(folder))
             }
             Message::LocalApiToggled(enabled) => Edit::LocalApi(enabled),
-            Message::CopyOnSelectToggled(on) => Edit::CopyOnSelect(on),
-            Message::ConfirmMultilinePasteToggled(on) => Edit::ConfirmMultilinePaste(on),
-            Message::AlternateScrollToggled(on) => Edit::AlternateScroll(on),
-            Message::RemoteActionBarToggled(on) => Edit::RemoteActionBar(on),
-            Message::TabTitleModeSelected(mode) => Edit::TabTitleMode(mode),
-            Message::TabTitleTemplateEdited(draft) => {
-                if self.is_editable(RowId::TabTitleTemplate) {
-                    self.tab_title_draft = draft.chars().take(MAX_TEMPLATE_CHARS).collect();
-                    self.tab_title_error = None;
-                }
+            Message::OpenProtocolProfiles => {
+                self.requests.push(SettingsRequest::OpenProtocolProfiles);
                 return;
-            }
-            Message::TabTitleTokenInserted(token) => {
-                let token = format!("{{{}}}", token.name());
-                if self.is_editable(RowId::TabTitleTemplate)
-                    && self.tab_title_draft.chars().count() + token.chars().count()
-                        <= MAX_TEMPLATE_CHARS
-                {
-                    self.tab_title_draft.push_str(&token);
-                    self.tab_title_error = None;
-                }
-                return;
-            }
-            Message::TabTitleTemplateSubmitted => {
-                match TabTitleTemplate::parse(&self.tab_title_draft) {
-                    Ok(_) => {
-                        self.tab_title_error = None;
-                        Edit::TabTitleTemplate(self.tab_title_draft.clone())
-                    }
-                    Err(error) => {
-                        self.tab_title_error = Some(error);
-                        return;
-                    }
-                }
             }
             Message::UpdateChecksToggled(on) => Edit::UpdateChecks(on),
             Message::UpdateModeSelected(kind) => {
@@ -2352,7 +2198,6 @@ impl SettingsModel {
         let (effective, locked, issues) = settings::load_effective(&self.config_dir)?;
         self.pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
         self.script_library_draft = path_text(effective.script_library_dir.as_deref());
-        self.tab_title_draft = effective.tab_title.template.clone();
         self.retention_draft = RetentionDays::text(effective.session_log_retention_days);
         self.retention_invalid = false;
         // A proxy being typed stays as typed unless the saved proxy changed.
@@ -2597,9 +2442,7 @@ impl SettingsModel {
                         .size(12)
                         .style(secondary_text),
                 ),
-            SettingsSection::TerminalInput => rows_card(&RowId::TERMINAL_INPUT),
-            SettingsSection::RemoteDesktop => rows_card(&[RowId::RemoteActionBar]),
-            SettingsSection::TabTitles => rows_card(&RowId::TAB_TITLES),
+            SettingsSection::ProtocolDefaults => protocol_defaults_card(),
             SettingsSection::Updates => rows_card(&RowId::UPDATES),
             SettingsSection::Network => rows_card(&RowId::PROXY),
             SettingsSection::Vault => rows_card(&[RowId::VaultIdleLock]),
@@ -2790,26 +2633,6 @@ impl SettingsModel {
                 .label(strings::LOCAL_API_ENABLE)
                 .on_toggle(Message::LocalApiToggled)
                 .into(),
-            (RowId::CopyOnSelect, true) => key_check(self.effective.terminal_input.copy_on_select)
-                .label(strings::COPY_ON_SELECT_ENABLE)
-                .on_toggle(Message::CopyOnSelectToggled)
-                .into(),
-            (RowId::ConfirmMultilinePaste, true) => {
-                key_check(self.effective.terminal_input.confirm_multiline_paste)
-                    .label(strings::CONFIRM_MULTILINE_PASTE_ENABLE)
-                    .on_toggle(Message::ConfirmMultilinePasteToggled)
-                    .into()
-            }
-            (RowId::AlternateScroll, true) => {
-                key_check(self.effective.terminal_input.alternate_scroll)
-                    .label(strings::ALTERNATE_SCROLL_ENABLE)
-                    .on_toggle(Message::AlternateScrollToggled)
-                    .into()
-            }
-            (RowId::RemoteActionBar, true) => key_check(self.effective.remote_action_bar)
-                .label(strings::REMOTE_ACTION_BAR_ENABLE)
-                .on_toggle(Message::RemoteActionBarToggled)
-                .into(),
             (RowId::UpdateChecks, true) => key_check(self.effective.background_checks)
                 .label(strings::UPDATE_CHECKS_ENABLE)
                 .on_toggle(Message::UpdateChecksToggled)
@@ -2874,36 +2697,6 @@ impl SettingsModel {
             ]
             .spacing(style::SPACE_MD)
             .align_y(iced::Alignment::Center)
-            .into(),
-            (RowId::TabTitleMode, true) => {
-                let choice = |value| Choice {
-                    value,
-                    label: strings::tab_title_mode_label(value),
-                };
-                key_select(
-                    [
-                        TabTitleMode::Name,
-                        TabTitleMode::NameAndHost,
-                        TabTitleMode::Host,
-                        TabTitleMode::Template,
-                    ]
-                    .map(choice),
-                    Some(choice(self.tab_title_mode())),
-                    |c| Message::TabTitleModeSelected(c.value),
-                )
-                .into()
-            }
-            (RowId::TabTitleTemplate, true) => row![
-                style::text_field(
-                    strings::TAB_TITLE_TEMPLATE_PLACEHOLDER,
-                    &self.tab_title_draft
-                )
-                .on_input(Message::TabTitleTemplateEdited)
-                .on_submit(Message::TabTitleTemplateSubmitted),
-                key_button(text(strings::BUTTON_APPLY))
-                    .on_press(Message::TabTitleTemplateSubmitted),
-            ]
-            .spacing(8)
             .into(),
             (RowId::VaultIdleLock, true) => {
                 let current = IdleLockChoice(self.effective.vault_idle_lock_minutes);
@@ -3056,18 +2849,6 @@ impl SettingsModel {
         if let Some(status) = row.status {
             cell = cell.push(text(status).size(12).style(secondary_text));
         }
-        if row.id == RowId::TabTitleTemplate
-            && let Some(error) = &self.tab_title_error
-        {
-            cell = cell.push(
-                text(strings::tab_title_template_error(error))
-                    .size(12)
-                    .style(text::danger),
-            );
-        }
-        if row.id == RowId::TabTitleTemplate {
-            cell = cell.push(tab_title_tokens(editable));
-        }
         cell.into()
     }
 }
@@ -3090,38 +2871,6 @@ fn label_view<'a>(row: &Row) -> Element<'a, Message> {
     }
     label.width(LABEL_WIDTH).into()
 }
-
-/// The placeholders a tab text template can use, each a chip that adds it to the template.
-fn tab_title_tokens<'a>(editable: bool) -> Element<'a, Message> {
-    let mut list = column![
-        text(strings::TAB_TITLE_TOKENS_HEADING)
-            .size(style::TEXT_SM)
-            .style(secondary_text)
-    ]
-    .spacing(style::SPACE_XS);
-    for token in Placeholder::ALL {
-        list = list.push(
-            row![
-                key_button(text(format!("{{{}}}", token.name())).size(style::TEXT_SM))
-                    .padding(2)
-                    .width(TOKEN_CHIP_WIDTH)
-                    .style(style::button_secondary)
-                    .on_press_maybe(editable.then_some(Message::TabTitleTokenInserted(token))),
-                text(strings::tab_title_token_meaning(token))
-                    .size(style::TEXT_SM)
-                    .style(secondary_text),
-            ]
-            .spacing(style::SPACE_SM)
-            .align_y(iced::Alignment::Center),
-        );
-    }
-    container(list)
-        .padding(Padding::ZERO.left(LABEL_WIDTH + style::SPACE_MD))
-        .into()
-}
-
-/// Width of a placeholder chip, wide enough for the longest name.
-const TOKEN_CHIP_WIDTH: f32 = 96.0;
 
 /// The kind of the popup that asks before a custom theme is deleted.
 pub const THEME_DELETE_POPUP: &str = "settings-theme-delete";
@@ -3151,6 +2900,22 @@ fn folder_view<'a>(folder: &FolderRow) -> Element<'a, Message> {
 
 /// The Import and export section: what it does and a button per mode, each saying why it is
 /// unavailable while its mode is.
+/// The card that says where the terminal input options, the remote action bar and the tab
+/// text went, with the button that opens them.
+fn protocol_defaults_card<'a>() -> SectionCard<'a, Message> {
+    SectionCard::new(SettingsSection::ProtocolDefaults.title())
+        .push(
+            text(strings::PROTOCOL_DEFAULTS_INTRO)
+                .size(style::TEXT_SM)
+                .style(secondary_text),
+        )
+        .push(
+            key_button(text(strings::BUTTON_OPEN_PROTOCOL_PROFILES))
+                .style(style::button_secondary)
+                .on_press(Message::OpenProtocolProfiles),
+        )
+}
+
 fn import_export_card<'a>() -> SectionCard<'a, Message> {
     let button = |direction: Direction, label: &'static str| {
         let available = direction.is_available();
@@ -3211,8 +2976,7 @@ fn resolve_defaults() -> EffectiveSettings {
 mod tests {
     use super::*;
     use crate::widgets::icon::Icon;
-    use transitus_core::settings::{SshHostKeySettings, TerminalInputSettings};
-    use transitus_core::tab_title::TemplateProblem;
+    use transitus_core::settings::SshHostKeySettings;
 
     fn model_with(locked: LockedFields) -> (SettingsModel, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -4040,64 +3804,6 @@ mod tests {
     }
 
     #[test]
-    fn the_terminal_input_rows_start_on_their_defaults_and_are_editable() {
-        let (model, _dir) = model_with(LockedFields::default());
-
-        let expect = [
-            (RowId::CopyOnSelect, "Off"),
-            (RowId::ConfirmMultilinePaste, "On"),
-            (RowId::AlternateScroll, "On"),
-        ];
-        for (id, value) in expect {
-            let row = find(&model, id);
-            assert_eq!(row.value, value, "{id:?}");
-            assert_eq!(row.state, RowState::Editable, "{id:?}");
-            assert_eq!(row.status, None, "{id:?}");
-        }
-        assert_eq!(
-            model
-                .rows()
-                .iter()
-                .filter(|r| RowId::TERMINAL_INPUT.contains(&r.id))
-                .count(),
-            RowId::TERMINAL_INPUT.len()
-        );
-    }
-
-    #[test]
-    fn a_terminal_input_edit_persists_one_option_and_survives_a_reload() {
-        let (mut model, dir) = saving_model();
-
-        model.update(Message::CopyOnSelectToggled(true));
-        model.update(Message::ConfirmMultilinePasteToggled(false));
-        model.update(Message::AlternateScrollToggled(false));
-
-        assert!(model.save_error.is_none());
-        let expect = TerminalInputSettings {
-            copy_on_select: true,
-            confirm_multiline_paste: false,
-            alternate_scroll: false,
-        };
-        assert_eq!(model.effective().terminal_input, expect);
-        assert_eq!(find(&model, RowId::CopyOnSelect).value, "On");
-        assert_eq!(find(&model, RowId::ConfirmMultilinePaste).value, "Off");
-        assert_eq!(
-            SettingsModel::load(dir.path()).effective().terminal_input,
-            expect,
-            "reached the disk"
-        );
-
-        model.update(Message::ConfirmMultilinePasteToggled(true));
-
-        let back = SettingsModel::load(dir.path());
-        assert!(back.effective().terminal_input.confirm_multiline_paste);
-        assert!(
-            back.effective().terminal_input.copy_on_select,
-            "others kept"
-        );
-    }
-
-    #[test]
     fn the_title_bar_row_saves_the_choice_and_no_policy_locks_it() {
         let (mut model, dir) = saving_model();
         let row = find(&model, RowId::TitleBar);
@@ -4313,26 +4019,6 @@ mod tests {
     }
 
     #[test]
-    fn the_remote_action_bar_row_is_on_by_default_saves_the_switch_and_explains_itself() {
-        let (mut model, dir) = saving_model();
-        let row = find(&model, RowId::RemoteActionBar);
-        assert_eq!(row.state, RowState::Editable);
-        assert_eq!(row.value, "On", "the default");
-        assert_eq!(row.description, Some(strings::DESC_REMOTE_ACTION_BAR));
-
-        model.update(Message::RemoteActionBarToggled(false));
-
-        assert!(!model.effective().remote_action_bar);
-        assert_eq!(find(&model, RowId::RemoteActionBar).value, "Off");
-        assert!(
-            !SettingsModel::load(dir.path())
-                .effective()
-                .remote_action_bar,
-            "reached the disk"
-        );
-    }
-
-    #[test]
     fn a_hand_written_tooltip_delay_stays_selectable_in_order() {
         let options = TooltipDelayChoice::options_with(TooltipDelayChoice(1700));
         let millis: Vec<u32> = options.iter().map(|choice| choice.0).collect();
@@ -4345,225 +4031,11 @@ mod tests {
     }
 
     #[test]
-    fn terminal_input_rows_cannot_be_edited_when_the_settings_failed_to_load() {
-        let (mut model, dir) = saving_model();
-        model.load_error = Some("unreadable".to_owned());
-
-        model.update(Message::CopyOnSelectToggled(true));
-
-        assert_eq!(find(&model, RowId::CopyOnSelect).state, RowState::Fixed);
-        assert!(!model.effective().terminal_input.copy_on_select);
-        assert!(!settings_file_exists(&dir));
-    }
-
-    #[test]
-    fn the_tab_text_row_starts_on_the_name_and_host_title_with_no_template_row() {
-        let (model, _dir) = model_with(LockedFields::default());
-
-        let row = find(&model, RowId::TabTitleMode);
-
-        assert_eq!(row.value, "Name + host title");
-        assert_eq!(row.state, RowState::Editable);
-        assert_eq!(row.description, Some(strings::DESC_TAB_TITLE));
-        assert_eq!(row.status, None);
-        assert!(
-            model.rows().iter().all(|r| r.id != RowId::TabTitleTemplate),
-            "the template row is listed only in Template mode"
-        );
-        assert!(!strings::LABEL_TAB_TITLE.contains("Panel"));
-        assert_ne!(strings::LABEL_TAB_TITLE, strings::LABEL_PANEL_TAB_TITLES);
-        assert_eq!(
-            RowId::TAB_TITLES,
-            [RowId::TabTitleMode, RowId::TabTitleTemplate]
-        );
-    }
-
-    #[test]
-    fn no_administrator_policy_locks_the_tab_text_rows() {
-        let (mut model, _dir) = model_with(LockedFields {
-            theme: true,
-            osc52_policy: true,
-            session_logging_default: true,
-            ..LockedFields::default()
-        });
-        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
-
-        for id in RowId::TAB_TITLES {
-            assert_eq!(model.row_state(id), RowState::Editable, "{id:?}");
-        }
-    }
-
-    #[test]
-    fn a_tab_text_mode_and_template_persist_and_survive_a_reload() {
-        let (mut model, dir) = saving_model();
-
-        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
-        model.update(Message::TabTitleTemplateEdited(
-            "{user}@{host}:{port}".to_owned(),
-        ));
-        model.update(Message::TabTitleTemplateSubmitted);
-
-        assert!(model.save_error.is_none());
-        let row = find(&model, RowId::TabTitleTemplate);
-        assert_eq!(row.status, None);
-        assert_eq!(row.description, Some(strings::DESC_TAB_TITLE_TEMPLATE));
-        let back = SettingsModel::load(dir.path());
-        assert_eq!(back.effective().tab_title.mode, TabTitleMode::Template);
-        assert_eq!(back.effective().tab_title.template, "{user}@{host}:{port}");
-        assert_eq!(find(&back, RowId::TabTitleMode).value, "Template");
-
-        model.update(Message::TabTitleModeSelected(TabTitleMode::Host));
-
-        let kept = SettingsModel::load(dir.path());
-        assert_eq!(kept.effective().tab_title.mode, TabTitleMode::Host);
-        assert_eq!(
-            kept.effective().tab_title.template,
-            "{user}@{host}:{port}",
-            "the template is kept"
-        );
-        assert!(kept.rows().iter().all(|r| r.id != RowId::TabTitleTemplate));
-    }
-
-    #[test]
-    fn a_template_that_does_not_parse_is_not_saved_and_the_row_says_why() {
-        let (mut model, dir) = saving_model();
-        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
-        model.update(Message::TabTitleTemplateEdited("{host}".to_owned()));
-        model.update(Message::TabTitleTemplateSubmitted);
-
-        for (source, problem) in [
-            (
-                "{vault:00000000-0000-0000-0000-000000000000}",
-                TemplateProblem::Unknown,
-            ),
-            ("{prompt:A}", TemplateProblem::Unknown),
-            ("{host", TemplateProblem::Braces),
-            ("", TemplateProblem::Empty),
-        ] {
-            model.update(Message::TabTitleTemplateEdited(source.to_owned()));
-            model.update(Message::TabTitleTemplateSubmitted);
-
-            assert!(model.tab_title_error.is_some(), "{source}");
-            assert_eq!(
-                find(&model, RowId::TabTitleTemplate).status,
-                Some(strings::tab_title_problem(problem)),
-                "{source}"
-            );
-            assert_eq!(model.effective().tab_title.template, "{host}", "{source}");
-            assert_eq!(
-                SettingsModel::load(dir.path())
-                    .effective()
-                    .tab_title
-                    .template,
-                "{host}",
-                "{source}"
-            );
-        }
-
-        model.update(Message::TabTitleTemplateEdited("{host}:{port}".to_owned()));
-        assert!(model.tab_title_error.is_none(), "typing clears the error");
-    }
-
-    #[test]
-    fn a_template_chosen_before_one_is_entered_asks_for_one() {
-        let (mut model, _dir) = saving_model();
-
-        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
-
-        assert_eq!(
-            find(&model, RowId::TabTitleTemplate).status,
-            Some(strings::tab_title_problem(TemplateProblem::Empty))
-        );
-    }
-
-    #[test]
-    fn a_template_is_cut_to_the_limit_while_it_is_typed() {
-        let (mut model, _dir) = saving_model();
-        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
-
-        model.update(Message::TabTitleTemplateEdited(
-            "a".repeat(MAX_TEMPLATE_CHARS + 30),
-        ));
-
-        assert_eq!(model.tab_title_draft.chars().count(), MAX_TEMPLATE_CHARS);
-    }
-
-    #[test]
-    fn a_placeholder_chip_adds_its_token_to_the_template_and_clears_the_error() {
-        let (mut model, _dir) = saving_model();
-        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
-        model.update(Message::TabTitleTemplateEdited("{host".to_owned()));
-        model.update(Message::TabTitleTemplateSubmitted);
-        assert!(model.tab_title_error.is_some());
-
-        model.update(Message::TabTitleTemplateEdited("{user}@".to_owned()));
-        model.update(Message::TabTitleTokenInserted(Placeholder::Host));
-
-        assert_eq!(model.tab_title_draft, "{user}@{host}");
-        model.update(Message::TabTitleTemplateSubmitted);
-        assert_eq!(model.effective().tab_title.template, "{user}@{host}");
-    }
-
-    #[test]
-    fn a_placeholder_chip_that_would_pass_the_limit_adds_nothing() {
-        let (mut model, _dir) = saving_model();
-        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
-        let almost_full = "a".repeat(MAX_TEMPLATE_CHARS - "{host}".len() + 1);
-        model.update(Message::TabTitleTemplateEdited(almost_full.clone()));
-
-        model.update(Message::TabTitleTokenInserted(Placeholder::Host));
-
-        assert_eq!(model.tab_title_draft, almost_full);
-    }
-
-    #[test]
-    fn the_placeholder_list_names_every_token_and_stays_while_the_template_is_wrong() {
-        use crate::panels::focus_probe::Probe;
-
-        let (mut model, _dir) = saving_model();
-        model.selected = SettingsSection::TabTitles;
-        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
-        let themes = ThemeCatalog::builtin();
-        let chips = |model: &SettingsModel| {
-            Probe::new(model.view(&themes))
-                .activate_each(iced::keyboard::key::Named::Space)
-                .into_iter()
-                .flatten()
-                .filter_map(|message| match message {
-                    Message::TabTitleTokenInserted(token) => Some(token),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-
-        assert_eq!(chips(&model), Placeholder::ALL, "an empty template");
-        model.update(Message::TabTitleTemplateEdited("{nope}".to_owned()));
-        model.update(Message::TabTitleTemplateSubmitted);
-        assert!(model.tab_title_error.is_some());
-        assert_eq!(chips(&model), Placeholder::ALL, "a template with an error");
-        for token in Placeholder::ALL {
-            assert!(!strings::tab_title_token_meaning(token).is_empty());
-        }
-    }
-
-    #[test]
-    fn placeholder_chips_do_nothing_while_the_template_cannot_be_edited() {
-        let (mut model, _dir) = saving_model();
-        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
-        model.load_error = Some("unreadable".into());
-
-        model.update(Message::TabTitleTokenInserted(Placeholder::Host));
-
-        assert_eq!(model.tab_title_draft, "");
-    }
-
-    #[test]
     fn labels_are_the_short_approved_ones() {
-        let (mut model, _dir) = model_with(LockedFields {
+        let (model, _dir) = model_with(LockedFields {
             escape_strict_mode: true,
             ..LockedFields::default()
         });
-        model.effective.tab_title.mode = TabTitleMode::Template;
         let labels: Vec<_> = model.rows().into_iter().map(|r| r.label).collect();
 
         for label in [
@@ -4571,12 +4043,8 @@ mod tests {
             "Clipboard read",
             "Terminal replies",
             "Hyperlinks",
-            "Copy on select",
-            "Confirm multiline paste",
-            "Wheel as arrows",
             "Strict escapes",
             "Automation API",
-            "Tab text",
             "Panel tab titles",
             "Send line ending",
             "Confirm send above",
@@ -4632,6 +4100,30 @@ mod tests {
         assert_eq!(free.description, Some(strings::DESC_HOST_KEY_STRICT_KEX));
     }
 
+    #[test]
+    fn the_protocol_defaults_button_asks_for_the_protocol_profiles_and_saves_nothing() {
+        let (mut model, dir) = saving_model();
+        let rows = model.rows();
+        assert!(
+            rows.iter().any(|row| row.id == RowId::PanelTabTitles),
+            "the panel edge tab row stays"
+        );
+
+        model.update(Message::OpenProtocolProfiles);
+
+        assert_eq!(
+            model.take_requests(),
+            [SettingsRequest::OpenProtocolProfiles]
+        );
+        assert!(model.save_error.is_none());
+        assert!(
+            !dir.path()
+                .join(transitus_core::settings::SETTINGS_FILE_NAME)
+                .exists(),
+            "nothing is saved"
+        );
+    }
+
     /// The names of the info icons of the selected section, in tree order.
     fn info_tips(model: &SettingsModel) -> Vec<String> {
         use crate::widgets::annotated::probe::collect;
@@ -4649,15 +4141,8 @@ mod tests {
     fn each_info_icon_is_named_by_its_rows_description() {
         let (mut model, _dir) = model_with(LockedFields::default());
 
-        model.selected = SettingsSection::TerminalInput;
-        assert_eq!(
-            info_tips(&model),
-            [
-                strings::DESC_COPY_ON_SELECT,
-                strings::DESC_CONFIRM_MULTILINE_PASTE,
-                strings::DESC_ALTERNATE_SCROLL,
-            ]
-        );
+        model.selected = SettingsSection::ProtocolDefaults;
+        assert!(info_tips(&model).is_empty(), "the card has no rows");
         model.selected = SettingsSection::SshHostKeys;
         assert_eq!(
             info_tips(&model),
@@ -4709,87 +4194,6 @@ mod tests {
         assert_eq!(model.rows(), before);
         assert!(model.take_requests().is_empty());
         assert!(!settings_file_exists(&dir));
-    }
-
-    #[test]
-    fn the_tab_text_rows_cannot_be_edited_when_the_settings_failed_to_load() {
-        let (mut model, dir) = saving_model();
-        model.load_error = Some("unreadable".to_owned());
-
-        model.update(Message::TabTitleModeSelected(TabTitleMode::Host));
-
-        assert_eq!(find(&model, RowId::TabTitleMode).state, RowState::Fixed);
-        assert_eq!(model.effective().tab_title.mode, TabTitleMode::NameAndHost);
-        assert!(!settings_file_exists(&dir));
-    }
-
-    #[test]
-    fn a_settings_file_without_a_tab_title_shows_the_name_and_host_title() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let store = settings::open_store(dir.path()).expect("open");
-        store.save(&UserSettings::default()).expect("save");
-        let path = dir.path().join(settings::SETTINGS_FILE_NAME);
-        let old: String = std::fs::read_to_string(&path)
-            .expect("read")
-            .lines()
-            .filter(|line| !line.contains("tab_title") && !line.contains("name_and_host"))
-            .map(|line| format!("{line}\n"))
-            .collect();
-        assert!(!old.contains("tab_title"), "{old}");
-        std::fs::write(&path, old).expect("write");
-
-        let model = SettingsModel::load(dir.path());
-
-        assert!(model.load_error.is_none());
-        assert_eq!(find(&model, RowId::TabTitleMode).value, "Name + host title");
-    }
-
-    #[test]
-    fn a_settings_file_that_names_inherit_shows_the_name_and_host_title() {
-        let (mut model, _dir) = model_with(LockedFields::default());
-        model.effective.tab_title.mode = TabTitleMode::Inherit;
-
-        assert_eq!(find(&model, RowId::TabTitleMode).value, "Name + host title");
-        drop(model.view(&ThemeCatalog::builtin()));
-    }
-
-    #[test]
-    fn a_settings_file_without_terminal_input_loads_the_defaults() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let store = settings::open_store(dir.path()).expect("open");
-        store
-            .save(&UserSettings {
-                theme: ThemeChoice::Light,
-                ..UserSettings::default()
-            })
-            .expect("save");
-        let path = dir.path().join(settings::SETTINGS_FILE_NAME);
-        let old: String = std::fs::read_to_string(&path)
-            .expect("read")
-            .lines()
-            .filter(|line| {
-                ![
-                    "terminal_input",
-                    "copy_on_select",
-                    "_paste",
-                    "alternate_scroll",
-                ]
-                .iter()
-                .any(|key| line.contains(key))
-            })
-            .map(|line| format!("{line}\n"))
-            .collect();
-        assert!(!old.contains("terminal_input"), "{old}");
-        std::fs::write(&path, old).expect("write");
-
-        let model = SettingsModel::load(dir.path());
-
-        assert!(model.load_error.is_none());
-        assert_eq!(model.effective().theme, ThemeChoice::Light);
-        assert_eq!(
-            model.effective().terminal_input,
-            TerminalInputSettings::default()
-        );
     }
 
     #[test]
@@ -5829,14 +5233,12 @@ mod tests {
         model.sections().iter().map(|s| s.title()).collect()
     }
 
-    const LISTED_TITLES: [&str; 16] = [
+    const LISTED_TITLES: [&str; 14] = [
         strings::SECTION_APPEARANCE,
         strings::SECTION_SECURITY,
         strings::SECTION_SMART_CARD,
         strings::SECTION_AUTOMATION,
-        strings::SECTION_TERMINAL_INPUT,
-        strings::SECTION_REMOTE_DESKTOP,
-        strings::SECTION_TAB_TITLES,
+        strings::SECTION_PROTOCOL_DEFAULTS,
         strings::SECTION_UPDATES,
         strings::SECTION_NETWORK,
         strings::SECTION_VAULT,
@@ -6619,7 +6021,7 @@ mod tests {
 
         /// The Tab stops after the section list, per section, with every control usable and
         /// the Updates section in Notify mode.
-        const CONTROLS: [(SettingsSection, usize); 16] = [
+        const CONTROLS: [(SettingsSection, usize); 14] = [
             // Theme, window mode, title bar, tooltip delay and connect bar shortcut lists.
             (SettingsSection::Appearance, 5),
             // The OSC 52 list.
@@ -6628,12 +6030,8 @@ mod tests {
             (SettingsSection::SmartCard, 2),
             // The local API switch, the script folder field with its Browse and Apply buttons.
             (SettingsSection::Automation, 4),
-            // The three terminal input switches.
-            (SettingsSection::TerminalInput, 3),
-            // The remote action bar switch.
-            (SettingsSection::RemoteDesktop, 1),
-            // The session tab text list (the template field joins it in Template mode).
-            (SettingsSection::TabTitles, 1),
+            // The Open protocol profiles button.
+            (SettingsSection::ProtocolDefaults, 1),
             // The checks switch, the mode list and the Check now button.
             (SettingsSection::Updates, 3),
             // The proxy mode list (System); a custom proxy adds its own fields.
@@ -6926,23 +6324,13 @@ mod tests {
             for section in [
                 SettingsSection::SmartCard,
                 SettingsSection::Automation,
-                SettingsSection::TerminalInput,
+                SettingsSection::ProtocolDefaults,
                 SettingsSection::CustomThemes,
             ] {
                 for (at, sent) in down(&mut model, section).iter().enumerate() {
                     assert!(sent.is_empty(), "{section:?} {at}: {sent:?}");
                 }
             }
-
-            let tabs = down(&mut model, SettingsSection::TabTitles);
-            assert!(
-                matches!(
-                    tabs[0][..],
-                    [Message::TabTitleModeSelected(TabTitleMode::Host)]
-                ),
-                "{:?}",
-                tabs[0]
-            );
 
             let updates = down(&mut model, SettingsSection::Updates);
             assert!(
@@ -7039,27 +6427,11 @@ mod tests {
                 "{:?}",
                 automation[0]
             );
-            let input = space(&mut model, SettingsSection::TerminalInput);
+            let defaults = space(&mut model, SettingsSection::ProtocolDefaults);
             assert!(
-                matches!(input[0][..], [Message::CopyOnSelectToggled(true)]),
+                matches!(defaults[0][..], [Message::OpenProtocolProfiles]),
                 "{:?}",
-                input[0]
-            );
-            assert!(
-                matches!(input[1][..], [Message::ConfirmMultilinePasteToggled(false)]),
-                "{:?}",
-                input[1]
-            );
-            assert!(
-                matches!(input[2][..], [Message::AlternateScrollToggled(false)]),
-                "{:?}",
-                input[2]
-            );
-            let tabs = space(&mut model, SettingsSection::TabTitles);
-            assert!(
-                tabs[0].is_empty(),
-                "Space does nothing on the tab text list: {:?}",
-                tabs[0]
+                defaults[0]
             );
             let updates = space(&mut model, SettingsSection::Updates);
             assert!(
@@ -7224,23 +6596,6 @@ mod tests {
             model.effective.background_checks = false;
 
             assert_eq!(stops(&mut model, SettingsSection::Updates), 0);
-        }
-
-        #[test]
-        fn the_template_field_and_its_apply_button_are_tab_stops_in_template_mode() {
-            let (mut model, _dir) = first_options();
-            model.effective.tab_title.mode = TabTitleMode::Template;
-            let tabs = SettingsSection::TabTitles;
-
-            let chips = Placeholder::ALL.len();
-            let sent = tap_section(&mut model, tabs, Named::Space, count(tabs) + 2 + chips);
-
-            assert!(sent[1].is_empty(), "typing field: {:?}", sent[1]);
-            assert!(
-                matches!(sent[2][..], [Message::TabTitleTemplateSubmitted]),
-                "{:?}",
-                sent[2]
-            );
         }
 
         #[test]

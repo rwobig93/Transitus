@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use transitus_core::model::{
-    CredentialRef, ProtocolConfig, Session, VncDisplaySettings, VncSecurityPreference,
+    CredentialRef, ProtocolConfig, RemoteDesktopUiSettings, Session, VncDisplaySettings,
+    VncSecurityPreference,
 };
 use transitus_core::settings::ProxyMode;
 use transitus_core::tab_title::{TabTitle, TitleContext};
@@ -62,16 +63,15 @@ pub struct VncTarget {
     pub credential: Option<CredentialRef>,
     /// Jump hosts and proxies before the server (the tunnel); `None` connects directly.
     pub chain: Option<ProxyChain>,
-    /// What the session's tab shows; the app setting for a quick connect.
+    /// What the session's tab shows; the default profile's choice for a quick connect.
     pub tab_title: TabTitle,
     /// The name of the saved session's folder, read only when the tab title shows it.
     pub folder: Option<String>,
     /// The credential or user name a protocol profile gave and what this connection does with
     /// it ([`Self::inheriting`]); the identity question names one that is used.
     pub inherited_login: Option<InheritedUse>,
-    /// The remote action bar flag a session or profile sets for the tab; `None` follows the
-    /// Settings.
-    pub action_bar: Option<bool>,
+    /// Whether the tab shows the remote action bar's chords: the resolved unit.
+    pub action_bar: bool,
 }
 
 impl VncTarget {
@@ -117,7 +117,9 @@ impl VncTarget {
             tab_title: session.terminal.tab_title.clone(),
             folder: None,
             inherited_login: None,
-            action_bar: None,
+            action_bar: config
+                .action_bar
+                .unwrap_or_else(|| RemoteDesktopUiSettings::builtin().action_bar),
         }))
     }
 
@@ -235,14 +237,14 @@ impl VncTarget {
     }
 
     /// What the tab shows, with the account the session or its credential signs in with as the
-    /// user; `app` is the app-wide choice for sessions that follow it.
-    pub fn title_rule(&self, vault: Option<&Mutex<Vault>>, app: &TabTitle) -> TitleRule {
+    /// user.
+    pub fn title_rule(&self, vault: Option<&Mutex<Vault>>) -> TitleRule {
         let user = self
             .saved_username()
             .or_else(|| CredentialUsername::read(vault, self.credential).found());
         TitleRule::new(
             &self.tab_title,
-            app,
+            &TabTitle::default(),
             TitleContext {
                 session: self.title.clone(),
                 host: Some(self.host.clone()),
@@ -359,8 +361,6 @@ pub struct Follow {
     pub locked_proxy: bool,
     /// What protocol profiles resolve over.
     pub profiles: ProfileInputs,
-    /// The app-wide tab title, for sessions that follow it.
-    pub tab_title: TabTitle,
 }
 
 impl std::fmt::Debug for Recipe {
@@ -892,7 +892,7 @@ mod tests {
                 chain: None,
                 tab_title: TabTitle::default(),
                 folder: None,
-                action_bar: None,
+                action_bar: true,
                 inherited_login: None,
             },
             vault: Some(Arc::new(Mutex::new(vault))),

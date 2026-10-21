@@ -273,7 +273,6 @@ impl FileSessions {
         &mut self,
         open: FileOpen,
         sessions: &mut Sessions,
-        tab_title: &TabTitle,
         windows: &mut WindowModes,
     ) -> Opened {
         let FileOpen { spec, tab } = open;
@@ -290,7 +289,7 @@ impl FileSessions {
             protocol,
             rule: Some(TitleRule::new(
                 &spec.terminal.tab_title,
-                tab_title,
+                &TabTitle::default(),
                 spec.title_context(),
             )),
             origin,

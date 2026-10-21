@@ -35,6 +35,11 @@ pub enum SshError {
     ChannelClosed,
     #[error("the connection is closed")]
     Closed,
+    /// An [`ExecCapture`](crate::exec::ExecCapture) already has its maximum of concurrent runs.
+    #[error("too many commands are running on this connection")]
+    ExecBusy,
+    #[error("the command did not finish within {after:?}")]
+    ExecTimeout { after: Duration },
     #[error(
         "the connection is shared with a port forward manager; authenticate before creating one"
     )]
@@ -48,7 +53,9 @@ impl From<SshError> for TransportError {
             SshError::Closed | SshError::ChannelClosed => TransportError::Closed,
             SshError::Protocol(_)
             | SshError::ChannelRequestRefused(_)
-            | SshError::ChannelRequestTimeout(_) => TransportError::Protocol(err.to_string()),
+            | SshError::ChannelRequestTimeout(_)
+            | SshError::ExecBusy
+            | SshError::ExecTimeout { .. } => TransportError::Protocol(err.to_string()),
             SshError::InvalidTarget(_)
             | SshError::Timeout { .. }
             | SshError::HostKeyRejected(_)

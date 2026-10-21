@@ -46,6 +46,7 @@ pub mod client;
 pub mod credentials;
 pub mod error;
 pub mod events;
+pub mod exec;
 // 5-13: FIDO/U2F security key (sk-*) signer and platform backends.
 pub mod fido;
 pub mod forward;

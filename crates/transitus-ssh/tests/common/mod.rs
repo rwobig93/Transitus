@@ -148,6 +148,9 @@ pub struct Behavior {
     /// Answer `exec` requests for `scp -t`/`scp -f` from this server (5-12); such commands get
     /// exit status 127 when `None`, like any unknown command.
     pub scp: Option<scp_server::ScpServer>,
+    /// Answer every `exec` request with failure (a forced command or a device without exec
+    /// support).
+    pub refuse_exec: bool,
 }
 
 impl Default for Behavior {
@@ -165,6 +168,7 @@ impl Default for Behavior {
             refuse_x11: false,
             sftp: None,
             scp: None,
+            refuse_exec: false,
         }
     }
 }
@@ -229,6 +233,7 @@ impl TestServer {
                     log: accept_log.clone(),
                     channels: HashMap::new(),
                     shells: Vec::new(),
+                    readers: Vec::new(),
                     forwarded: 0,
                 };
                 if let Ok(running) =
@@ -350,6 +355,8 @@ struct FixtureHandler {
     log: Log,
     channels: HashMap<ChannelId, Channel<Msg>>,
     shells: Vec<ChannelId>,
+    /// Exec channels running `readline`, which answer with the first chunk of stdin.
+    readers: Vec<ChannelId>,
     /// Ports handed out for `tcpip-forward` requests with port 0.
     forwarded: u32,
 }
@@ -514,6 +521,10 @@ impl russh::server::Handler for FixtureHandler {
     ) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data).into_owned();
         self.log(format!("exec:{command}"));
+        if self.behavior.refuse_exec {
+            session.channel_failure(channel)?;
+            return Ok(());
+        }
         if scp_server::ScpServer::handles(&command)
             && let Some(server) = self.behavior.scp.clone()
         {
@@ -535,6 +546,52 @@ impl russh::server::Handler for FixtureHandler {
             return Ok(());
         }
         session.channel_success(channel)?;
+        // Scripted endings for the exec capture tests: `hang` never ends, `readline` waits for
+        // stdin, `noclose` ends its output without a status or a close, `nostatus` also closes,
+        // `signal` ends with an exit-signal and `big N` writes N bytes.
+        match command.as_str() {
+            "hang" => return Ok(()),
+            "readline" => {
+                self.readers.push(channel);
+                return Ok(());
+            }
+            "noclose" => {
+                session.eof(channel)?;
+                return Ok(());
+            }
+            "nostatus" => {
+                session.eof(channel)?;
+                session.close(channel)?;
+                return Ok(());
+            }
+            "signal" => {
+                session.exit_signal_request(channel, russh::Sig::TERM, false, "", "")?;
+                session.eof(channel)?;
+                session.close(channel)?;
+                return Ok(());
+            }
+            _ => {}
+        }
+        if let Some(count) = command
+            .strip_prefix("big ")
+            .and_then(|count| count.parse::<usize>().ok())
+        {
+            let handle = session.handle();
+            tokio::spawn(async move {
+                let mut left = count;
+                while left > 0 {
+                    let chunk = left.min(32 * 1024);
+                    if handle.data(channel, vec![b'x'; chunk]).await.is_err() {
+                        return;
+                    }
+                    left -= chunk;
+                }
+                let _ = handle.exit_status_request(channel, 0).await;
+                let _ = handle.eof(channel).await;
+                let _ = handle.close(channel).await;
+            });
+            return Ok(());
+        }
         let status = if let Some(text) = command.strip_prefix("echo ") {
             session.data(channel, format!("{text}\n").into_bytes())?;
             0
@@ -564,6 +621,13 @@ impl russh::server::Handler for FixtureHandler {
         }
         if self.shells.contains(&channel) {
             session.data(channel, data.to_vec())?;
+        }
+        if let Some(at) = self.readers.iter().position(|id| *id == channel) {
+            self.readers.remove(at);
+            session.data(channel, data.to_vec())?;
+            session.exit_status_request(channel, 0)?;
+            session.eof(channel)?;
+            session.close(channel)?;
         }
         Ok(())
     }

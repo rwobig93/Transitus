@@ -54,6 +54,7 @@ mod credential_username;
 mod forward_policy;
 mod inherited_credentials;
 mod keepalive;
+mod knock;
 mod policy_refresh;
 mod prompt_origin;
 mod protocol_profiles;

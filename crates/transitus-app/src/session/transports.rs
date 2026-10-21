@@ -38,9 +38,9 @@ use std::time::Duration;
 
 use tokio::sync::{broadcast, watch};
 use transitus_core::model::{
-    CredentialRef, InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, ProfileChoice,
-    SerialSessionConfig, SmartCardKeyChoice, SshAuthMethod, SshConfigProfile, SshConfigProfileId,
-    SshSessionConfig,
+    CredentialRef, InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, KnockSequence,
+    ProfileChoice, SerialSessionConfig, SmartCardKeyChoice, SshAuthMethod, SshConfigProfile,
+    SshConfigProfileId, SshSessionConfig,
 };
 use transitus_core::profiles::{PolicyBaseline, Profiles, ProtocolProfileSet};
 use transitus_proto::keepalive::{CustomKeepaliveHook, KeepaliveHooks, ProtocolKeepaliveHook};
@@ -351,6 +351,8 @@ pub struct SshDialer {
     chain: Option<(ChainConnector, ProxyChain)>,
     /// The algorithm profile's standing legacy warning, when it needs one.
     pub legacy: Option<String>,
+    /// The standing notice that the port knock is not sent through a jump host or proxy.
+    pub knock_notice: Option<String>,
 }
 
 impl SshDialer {
@@ -947,8 +949,14 @@ impl SshShared {
         port: u16,
         profile: Option<SshConfigProfileId>,
         custom: Option<&InlineAlgorithms>,
+        knock: &KnockSequence,
     ) -> Result<SshConnectConfig, String> {
-        let mut config = SshConnectConfig::new(host, port, self.username.clone());
+        // The reason names the step and the limit, never a port.
+        knock
+            .validate()
+            .map_err(|err| crate::strings::knock_invalid(&err))?;
+        let mut config =
+            SshConnectConfig::new(host, port, self.username.clone()).with_knock(knock.clone());
         self.profiles
             .algorithms(profile, custom)?
             .apply_to(&mut config, &self.profiles.rules.host_keys)
@@ -965,8 +973,13 @@ impl SshShared {
         port: u16,
         destination: &Destination,
     ) -> Result<SshConnectConfig, String> {
-        let mut config =
-            self.config(host, port, destination.profile, destination.custom.as_ref())?;
+        let mut config = self.config(
+            host,
+            port,
+            destination.profile,
+            destination.custom.as_ref(),
+            &destination.knock,
+        )?;
         config.agent_forwarding = destination.agent_forwarding;
         if let Some(x11) = &destination.x11 {
             x11.attach(&mut config);
@@ -980,6 +993,8 @@ impl SshShared {
 struct Destination {
     profile: Option<SshConfigProfileId>,
     custom: Option<InlineAlgorithms>,
+    /// The knock sent before the destination is dialled: empty through a chain.
+    knock: KnockSequence,
     agent_forwarding: bool,
     /// X11 forwarding (trusted ones ask first); `None` when off or when it cannot be used.
     x11: Option<X11Forwarder>,
@@ -1009,6 +1024,10 @@ impl ChainEnvironment for AppChainEnv {
                     hop.port,
                     ssh.and_then(|ssh| ssh.algorithm_profile),
                     ssh.and_then(|ssh| ssh.options.algorithm_override.as_ref()),
+                    // Only a first hop that dials directly sends it; the client never knocks
+                    // over a stream.
+                    &ssh.and_then(|ssh| ssh.options.knock.clone())
+                        .unwrap_or_default(),
                 )
                 .map_err(HopSetupError)?;
             if let Some(name) = ssh.and_then(SshSessionConfig::login_name) {
@@ -1394,6 +1413,7 @@ impl SystemConnector {
         let mut destination = Destination {
             profile: ssh.algorithm_profile,
             custom: options.algorithm_override.clone(),
+            knock: ssh.dialled_knock(),
             agent_forwarding: options.agent_forwarding,
             x11: None,
         };
@@ -1402,11 +1422,14 @@ impl SystemConnector {
         if ssh.chain.is_some() {
             config.probe = self.env.chain_probe.clone();
         }
-        let warnings: Vec<Warning> = ssh
+        let mut warnings: Vec<Warning> = ssh
             .denied
             .iter()
             .map(|feature| Warning::ForwardingDenied(*feature))
             .collect();
+        if ssh.knock_unsent() {
+            warnings.push(Warning::KnockNotSent);
+        }
         // Off, or taken out by the admin policy, never gets here with a mode.
         if let Some(x11_config) = X11ForwardConfig::from_settings(&options.x11) {
             let trusted = x11_config.trusted;
@@ -1520,6 +1543,7 @@ impl SystemConnector {
         let destination = Destination {
             profile: ssh.algorithm_profile,
             custom: options.algorithm_override.clone(),
+            knock: ssh.dialled_knock(),
             ..Destination::default()
         };
         let mut config = shared.destination_config(&ssh.host, ssh.port, &destination)?;
@@ -1534,6 +1558,9 @@ impl SystemConnector {
             prompter: shared.prompter.clone(),
             chain,
             legacy: legacy.needs_warning().then(|| legacy.summary()),
+            knock_notice: ssh
+                .knock_unsent()
+                .then(|| crate::strings::KNOCK_NOT_SENT.to_owned()),
         })
     }
 

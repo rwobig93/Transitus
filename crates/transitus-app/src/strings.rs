@@ -3406,7 +3406,18 @@ pub fn session_warning(warning: &SessionWarning) -> String {
             format!("Warning: the port forward {forward} did not start: {error}")
         }
         SessionWarning::ForwardingDenied(feature) => forwarding_denied(*feature).to_owned(),
+        SessionWarning::KnockNotSent => KNOCK_NOT_SENT.to_owned(),
     }
+}
+
+// --- SSH connect notices ---
+
+pub const KNOCK_NOT_SENT: &str =
+    "The port knock is not sent: only the first host this computer connects to is knocked";
+
+/// Why a stored port knock cannot be sent; the reason names a step or a limit, never a port.
+pub fn knock_invalid(reason: &transitus_core::model::KnockError) -> String {
+    format!("The port knock is not valid: {reason}")
 }
 
 const fn forwarding_denied(feature: ForwardingFeature) -> &'static str {

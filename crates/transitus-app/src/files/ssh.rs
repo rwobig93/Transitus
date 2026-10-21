@@ -72,7 +72,13 @@ impl FileConnect for SshFiles {
     fn connect(&self, queue: Option<TransferQueue>) -> BoxFuture<'static, Result<Link, String>> {
         let dial = self.dialer.dial();
         let keepalive = self.dialer.keepalive().cloned();
-        let warnings: Vec<String> = self.dialer.legacy.iter().cloned().collect();
+        let warnings: Vec<String> = self
+            .dialer
+            .legacy
+            .iter()
+            .chain(&self.dialer.knock_notice)
+            .cloned()
+            .collect();
         let mode = self.mode;
         Box::pin(async move {
             let client = Arc::new(dial.await?);

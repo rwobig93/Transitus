@@ -57,6 +57,9 @@ pub enum Warning {
     Forward { forward: String, error: String },
     /// The admin policy turned a forwarding feature of the session off; it connects without it.
     ForwardingDenied(ForwardingFeature),
+    /// The session has a port knock, but it reaches the server through a jump host or proxy,
+    /// so no knock is sent for it.
+    KnockNotSent,
 }
 
 impl Warning {

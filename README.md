@@ -11,7 +11,7 @@ Transitus keeps your saved connections in a folder tree and opens them as tabs a
 
 ## Features
 
-- **Protocols.** SSH with public key, agent, security key, smart card, Kerberos, password and keyboard-interactive authentication, host key verification, algorithm profiles for old network gear and jump hosts. Telnet, serial, RDP (NLA, pinned certificates, clipboard, shared folder, smart card, multiple monitors) and VNC (VeNCrypt, RA2, Apple Remote Desktop, multiple screens). See [Sessions](docs/user/sessions.md) and [Remote desktop](docs/user/remote-desktop.md)
+- **Protocols.** SSH with public key, agent, security key, smart card, Kerberos, password and keyboard-interactive authentication, host key verification, algorithm profiles for old network gear, jump hosts and port knocking. Telnet, serial, RDP (NLA, pinned certificates, clipboard, shared folder, smart card, multiple monitors) and VNC (VeNCrypt, RA2, Apple Remote Desktop, multiple screens). See [Sessions](docs/user/sessions.md) and [Remote desktop](docs/user/remote-desktop.md)
 - **Organise.** Nested [folders](docs/user/folders.md) with search and quick connect, reusable [profiles](docs/user/profiles.md) with per-protocol defaults, [tabs and tiles](docs/user/tiling.md), and a choice of [one window or one window per session](docs/user/window-modes.md)
 - **Work faster.** [Send to several sessions](docs/user/broadcast.md) at once, [button bars](docs/user/button-bars.md) with variables and prompts, and an [SFTP and FTP file browser](docs/user/sftp.md) with a resumable transfer queue
 - **Automate.** [Lua, JavaScript and Python scripts](docs/user/scripting.md) over a local API, and a [command-line client](docs/user/cli-and-scheduler.md) for cron and Task Scheduler

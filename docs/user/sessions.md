@@ -70,12 +70,15 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Algorithm profile | SSH, SFTP, SCP | A saved [SSH algorithm profile](profiles.md), inherited from the protocol profile until you choose one. With none set anywhere the session uses the built-in **Modern** set |
 | Custom algorithms | SSH, SFTP, SCP | An algorithm set stored on the session that replaces the profile. See [Algorithms and legacy equipment](#algorithms-and-legacy-equipment) |
 | Kerberos delegation | SSH, SFTP, SCP | Lets the server use your Kerberos ticket. Off by default; turn it on only for hosts you trust. The ticket goes to the destination server only, never to jump hosts |
+| Port knocking | SSH, SFTP, SCP | **Inherit**, **No knock** or **Custom sequence**: the connection attempts sent to the server before the connection starts. Inherited from the protocol profile until you set it, and **Reset to inherited** takes the value off the session again. See [Port knocking](#port-knocking) |
 | File transfer | SSH | **SFTP** (default), **SCP**, or **SFTP, SCP when there is no SFTP**. See [SFTP](sftp.md#scp) |
 | Terminal type | Telnet | Defaults to `xterm-256color` unless the protocol profile sets another |
 | Color profile | SSH, Telnet, Serial | A saved [color profile](profiles.md#color-profiles) for this session's terminal colors, or **No profile** to follow the app theme. Inherited from the protocol profile until you choose |
 | Highlight profile | SSH, Telnet, Serial | A saved or built-in [highlight profile](highlighting.md), or **No profile**. Inherited from the protocol profile until you choose |
 | Keepalive profile | SSH, Telnet | A saved [keepalive profile](profiles.md#keepalive-profiles), or **No profile**. Inherited from the protocol profile until you choose |
 | Logging | SSH, Telnet, Serial | **Off for this session** or **On for this session**, or inherited. See [Session logging](#session-logging) |
+| Cursor blinks | SSH, Telnet, Serial | On by default. Whether the cursor blinks while the program in the terminal has not chosen a cursor of its own. Inherited from the protocol profile until you set it, and **Reset to inherited** takes the value off the session again. See [Cursor and scrollback](#cursor-and-scrollback) |
+| Scrollback lines | SSH, Telnet, Serial | How many lines of history a tab keeps: 10,000 by default, at most 100,000, and 0 keeps none. Inherited from the protocol profile until you set it, and **Reset to inherited** takes the value off the session again. See [Cursor and scrollback](#cursor-and-scrollback) |
 | Copy on select, Confirm multiline paste, Wheel as arrows | SSH, Telnet, Serial | The terminal input options, inherited from the protocol profile until you set them. See [Keys and clipboard](#keys-and-clipboard) |
 | Remote action bar | RDP, VNC | Shows the key buttons on the left edge of the desktop. See [Remote desktop](remote-desktop.md#send-ctrlaltdel-and-other-keys-windows-keeps) |
 | Show in tab | all | What the session's tab shows: **Session name**, **Name + host title** and **Host title** (SSH, Telnet and Serial), or **Template**, or inherited from the protocol profile. See [Tab text](#tab-text) |
@@ -125,7 +128,7 @@ Select several sessions, right-click inside the selection and choose **Bulk prop
 
 - Every field starts as `<unchanged>`: text fields are empty with that placeholder, pick lists read `<unchanged>` and on/off settings are a three-way box (a dash for unchanged, then on, then off; click or press Space to cycle). Only the fields you change are saved, to every selected session. A session keeps its own value for every field you leave as `<unchanged>`
 - A changed field shows what you entered and a **Leave unchanged** button that puts it back to `<unchanged>`. A setting made of several parts (the port forwards, the display choice) shows **Change** first, which starts replacing the whole setting in every session
-- A setting that sessions can inherit from their protocol profile (the port, credential, connect through, the terminal profiles and logging, the tab text and the options of the protocol tab) also has a **Reset to inherited** button. It removes the value from every selected session so each inherits it again, and the row then reads `<reset to inherited>`. A session that already inherits the setting is left untouched. A reset is refused for a session when what it would inherit turns on a feature the administrator policy locks
+- A setting that sessions can inherit from their protocol profile (the port, credential, connect through, the terminal profiles, logging, cursor blink and scrollback lines, the tab text and the options of the protocol tab, the port knock included) also has a **Reset to inherited** button. It removes the value from every selected session so each inherits it again, and the row then reads `<reset to inherited>`. A session that already inherits the setting is left untouched. A reset is refused for a session when what it would inherit turns on a feature the administrator policy locks
 - **Protocol profile** is offered when all selected sessions use one protocol: **Default** or one of that protocol's profiles is set on every session. A choice that would make a session connect through itself is refused for that session only
 - Fields not every selected session has are not shown: with sessions of different protocols the **General** tab shows only what they all have (for example no host or port when a serial session is selected), the tab text offers only the modes all of them support, and the protocol's own tab appears only when all selected sessions use that one protocol
 - **Save** checks the values against every session first and writes nothing when one is refused. Each session is then saved on its own: if one cannot be saved, the window stays open and lists it, and the sessions that were saved keep the change. A session that already has the new values is left untouched
@@ -213,7 +216,7 @@ To give one session its own algorithms without creating a profile, tick **Custom
 
 ### Warnings you may see
 
-The status bar keeps these until the session ends: unencrypted Telnet, a profile that allows legacy algorithms, a server without strict key exchange (exposed to the Terrapin attack, CVE-2023-48795), a stopped session log, agent forwarding, problems with X11 forwarding, and port forwards that could not start or that listen beyond loopback (see [Forwarding](forwarding.md))
+The status bar keeps these until the session ends: unencrypted Telnet, a profile that allows legacy algorithms, a server without strict key exchange (exposed to the Terrapin attack, CVE-2023-48795), a stopped session log, agent forwarding, a port knock that is not sent through a jump host or proxy (see [Port knocking](#port-knocking)), problems with X11 forwarding, and port forwards that could not start or that listen beyond loopback (see [Forwarding](forwarding.md))
 
 ### Keepalive
 
@@ -227,6 +230,41 @@ Sessions use the [keepalive profile](profiles.md#keepalive-profiles) their proto
 - **HTTP proxy** and **SOCKS proxy** connect through a proxy server. Enter its host and port (defaults 8080 and 1080), an optional user name, and an optional vault credential holding the password. The password is never stored in the session; only the credential is referenced. An HTTP proxy is sent Basic authentication only: a proxy that requires NTLM or Negotiate (Kerberos) is not supported, and the connection fails as authentication required. A SOCKS proxy has a version: **SOCKS 5** (default), **SOCKS 4a** or **SOCKS 4**. SOCKS 4 and 4a send a user name but no password, so a credential is refused for them. The user name is at most 255 bytes without control characters
 
 A hop can also come from the [protocol profile](profiles.md#connection-settings), and **Nothing (connect directly)** on the session overrides it. A chain of more than 16 hops is refused. A proxy stored by an earlier version opens in these fields and saves unchanged. Switching between the two proxy kinds keeps the host, port and user name
+
+### Port knocking
+
+Some firewalls keep the SSH port closed until they see a short sequence of connection attempts to other ports. A port knock sends that sequence before Transitus connects. It is the **Port knocking** group on the SSH tab of SSH, SFTP and SCP sessions and of their protocol profiles. Choose one of:
+
+- **Inherit**. The session takes the sequence of its protocol profile, and the group shows it read-only with where it comes from
+- **No knock**. The session sends no knock, whatever its protocol profile sets
+- **Custom sequence**. The session sends its own steps, which replace the inherited ones entirely. **Add step** adds a step, and a step can be moved up or down or removed
+
+Each step has:
+
+| Part | Meaning |
+| --- | --- |
+| Port | 1 to 65535 |
+| TCP or UDP | How the step is sent, TCP unless you change it |
+| Pause after, in ms | How long to wait after the step, 0 to 10,000. A new step starts at 100. The pause after the last step is the settle time before Transitus connects |
+
+A sequence has at most 16 steps and its pauses add up to at most 60 seconds. The editor shows a problem under the step it belongs to and **Save** is refused until it is fixed
+
+What is sent:
+
+- A TCP step is one connection attempt (a single SYN). Transitus gives up on it after 250 ms, and a port that refuses the connection counts as sent
+- A UDP step is one datagram holding a single `0x00` byte
+- The host name is looked up once. The first address it resolves to receives every step and is then the address Transitus connects to, so the knock opens the address that is used
+- The sequence is sent again on every connect, a Reconnect included, before the connection starts
+
+Only the host this computer connects to is knocked:
+
+- A direct connection knocks the destination
+- A connection through a jump host knocks the first jump host, with the sequence of that jump host's own session (its own or the one its protocol profile gives). Later jump hosts and the destination are reached through the SSH connection and are never knocked
+- A destination behind an HTTP or SOCKS proxy, including the app-wide proxy from [Settings](settings.md), is not knocked either
+- While the destination has a sequence that is not sent for one of these reasons, the status bar of the tab keeps the notice "The port knock is not sent: only the first host this computer connects to is knocked". A firewall in front of the first jump host is opened by a sequence on the session of that jump host
+- A quick connection from the [connect bar](#connect-bar) never knocks, even when the default profile of the protocol has a sequence
+
+The sequence is stored in clear text in the session or profile file, like the host name, and is not a vault secret. A [native export](import-export.md) is sealed by its passphrase. Transitus never writes the ports to its logs. The bulk editor changes the sequence as a whole and offers it when every selected session has the same protocol, SSH, SFTP or SCP
 
 ## Telnet
 
@@ -258,13 +296,26 @@ SFTP, SCP and FTP sessions are saved for file transfers rather than a terminal. 
 | Context menu | Right-click, or the Menu key (at the cursor) |
 | Cancel a running paste | Escape |
 
-A paste that is still being sent when a dialog opens pauses ("Paused while a dialog is open") and carries on when the dialog closes, so nothing is typed into a session behind a dialog. Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off until you turn on **Copy on select** on the session or in its [protocol profile](profiles.md#protocol-profiles). A paste that contains a line break opens a review popup over the window first, because without bracketed paste each line runs as it is pasted. The popup shows the text in a scrollable field you can edit before it is sent. **Cancel** is selected, so Enter and Escape send nothing; choose **Paste** with the mouse, or Tab to it and press Enter or Space. Enter inside the field is a line break. The checkbox **Ask before pasting text with line breaks** turns the question off (or back on) at once, whether you then paste or cancel, and the same switch is the **Confirm multiline paste** row. The checkbox saves its answer on the session when the session sets that row, and otherwise on its protocol profile (the default profile of the protocol unless the session names another), so the other tabs on that profile follow it at once. With no stored profile to save it in, it changes that tab only. Text that holds invisible or direction-control characters says how many and offers **Remove them**, since the field shows them as they are. Text over 256 KiB is shown, not edited, and is pasted as it is. The popup appears over the window that holds the tab, and RDP and VNC tabs do not use it. Pasted control characters are removed again from whatever you send, so pasted or typed text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
+A paste that is still being sent when a dialog opens pauses ("Paused while a dialog is open") and carries on when the dialog closes, so nothing is typed into a session behind a dialog. Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off until you turn on **Copy on select** on the session or in its [protocol profile](profiles.md#protocol-profiles). A paste that contains a line break opens a review popup over the window first, because without bracketed paste each line runs as it is pasted. The popup shows the text in a scrollable field you can edit before it is sent. **Cancel** is selected, so Enter and Escape send nothing; choose **Paste** with the mouse, or Tab to it and press Enter or Space. Enter inside the field is a line break. The checkbox **Ask before pasting text with line breaks** turns the question off (or back on) at once, whether you then paste or cancel, and the same switch is the **Confirm multiline paste** row. The checkbox saves its answer on the session when the session sets that row, and otherwise on its protocol profile (the default profile of the protocol unless the session names another), so the other tabs on that profile follow it at once. With no stored profile to save it in, it changes that tab only. Text that holds invisible or direction-control characters says how many and offers **Remove them**, since the field shows them as they are. Text over 256 KiB is shown, not edited, and is pasted as it is. The popup appears over the window that holds the tab, and RDP and VNC tabs do not use it. Pasted control characters are removed again from whatever you send, so pasted or typed text cannot end bracketed paste early. Pastes over 16 MiB are refused. How much history a tab keeps is set by **Scrollback lines**, see [Cursor and scrollback](#cursor-and-scrollback)
 
 The context menu offers **Copy** (disabled while nothing is selected), **Paste**, **Select all**, **Clear scrollback** (disabled while there is none) and, over a link, **Open link**. **Paste** opens the same review as the keys do, and **Open link** asks the same question as Ctrl+click, showing the real address. **Select all** takes the whole history and screen up to the last line with text; **Clear scrollback** drops the history and keeps the screen. When the program in the terminal has turned on mouse reporting (an editor or a multiplexer, for example), right-click goes to that program as before: hold Shift and right-click to open the menu. Shift+F10 is also sent to the program; the Menu key is not, so it opens the menu below the cursor. Remote desktop tabs (RDP and VNC) keep sending right-click to the remote desktop
 
 Dragging a selection above or below the terminal scrolls the history, faster the further the pointer is from the edge, and stops when you release or move back inside
 
 On the alternate screen (full-screen programs such as `less` or `vim`) the mouse wheel sends cursor keys unless the program tracks the mouse. A program can turn this off or on itself (xterm alternate scroll, mode 1007); until it does, Transitus sends them unless **Wheel as arrows** is off for the session or its protocol profile. A sideways wheel or touchpad swipe reaches only programs that track the mouse
+
+### Cursor and scrollback
+
+The **Cursor blinks** and **Scrollback lines** rows are in the Terminal group of the session editor (SSH, Telnet and Serial sessions), next to **Logging**. Like those rows they inherit from the [protocol profile](profiles.md#protocol-profiles) of the session until you set them, and a row that is set has a **Reset to inherited** button. The bulk editor offers them when every selected session is an SSH, Telnet or Serial session
+
+| Setting | Built-in value | Range |
+| --- | --- | --- |
+| Cursor blinks | On | On or off |
+| Scrollback lines | 10,000 | 0 to 100,000 |
+
+- **Cursor blinks**. A program in the terminal can still choose its own cursor style (an editor does, for example) and that choice wins while the program runs. `CSI 0 SP q` returns to the setting. The blinking redraws the terminal about twice a second while it has the focus and the cursor is visible, so switch it off where you want the window to stay idle. A session or profile that never set the row now blinks. To keep a steady cursor everywhere, turn **Cursor blinks** off in the default profile of each protocol
+- **Scrollback lines**. The number of lines of history a tab keeps above the screen. A line that wraps counts once. 0 keeps no history. The editor refuses a number above 100,000, and a value above it that comes from a file or a script is used as 100,000. A tab also keeps its history within a memory cap that grows with the line count: 32 MiB up to 10,000 lines, then more, up to 256 MiB at 100,000 lines. Whichever limit is reached first drops the oldest lines
+- **When a change applies**. A value the session sets applies when its tab connects or reconnects. A value saved in a protocol profile in the Profiles window also reaches the open tabs that inherit it at once; a change a script makes to a profile applies when a tab connects or reconnects. A smaller limit removes the oldest history, scrolls the view to the newest output and clears the selection
 
 ### What the remote host may do to your terminal
 
@@ -326,4 +377,6 @@ A template is up to 200 characters. These placeholders are replaced with the ses
 | "HOST KEY CHANGED" | The server was reinstalled, or the connection is intercepted | Verify the new fingerprint out of band before using the override |
 | Password asked although a credential is chosen | No vault exists, or its unlock was skipped | Type the password, or unlock the vault first with **Vault: locked** in the toolbar. See [Vault](vault.md#unlocking) |
 | "SFTP needs a connected SSH session" | The tab is not connected, or is not SSH | Connect first. See [SFTP](sftp.md) |
+| The connection times out after a port knock | The server did not open the port: a step has the wrong port, order or protocol, or the pause after the last step is too short for the firewall | Check each step against the firewall's rule, then lengthen the pause after the last step |
+| The tab fails with "The port knock is not valid" | The stored sequence breaks a limit, for example after the session file was edited or a script wrote it | Open the session and fix the sequence in the **Port knocking** group; the message names the step |
 | Warning "does not support strict key exchange" | The server is vulnerable to Terrapin | Update the server's SSH software |

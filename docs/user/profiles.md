@@ -54,10 +54,10 @@ A protocol profile is the place where the settings of one protocol are chosen on
 
 | Protocol | What its profile can set |
 | --- | --- |
-| SSH | Port, credential and user name, connect through, authentication, algorithms, Kerberos delegation, smart card key, file transfer mode, port forwards, agent and X11 forwarding, color, highlight and keepalive profiles, logging, copy on select, confirm multiline paste, wheel as arrows, tab text |
-| SFTP, SCP | Port, credential and user name, connect through, authentication, algorithms, Kerberos delegation, smart card key, tab text. They are independent of the SSH profiles |
-| Telnet | Port, connect through, terminal type, color, highlight and keepalive profiles, logging, copy on select, confirm multiline paste, wheel as arrows, tab text |
-| Serial | The line settings, color and highlight profiles, logging, copy on select, confirm multiline paste, wheel as arrows, tab text |
+| SSH | Port, credential and user name, connect through, authentication, algorithms, Kerberos delegation, smart card key, port knock, file transfer mode, port forwards, agent and X11 forwarding, color, highlight and keepalive profiles, logging, cursor blink, scrollback lines, copy on select, confirm multiline paste, wheel as arrows, tab text |
+| SFTP, SCP | Port, credential and user name, connect through, authentication, algorithms, Kerberos delegation, smart card key, port knock, tab text. They are independent of the SSH profiles |
+| Telnet | Port, connect through, terminal type, color, highlight and keepalive profiles, logging, cursor blink, scrollback lines, copy on select, confirm multiline paste, wheel as arrows, tab text |
+| Serial | The line settings, color and highlight profiles, logging, cursor blink, scrollback lines, copy on select, confirm multiline paste, wheel as arrows, tab text |
 | RDP | Port, credential, connect through, security, scale, reconnect attempts, display, clipboard, shared folder and smart card, remote action bar, tab text |
 | VNC | Port, credential and user name, connect through, security type, view only, scaling, clipboard, the opt-in to send a credential unencrypted, remote action bar, tab text |
 | FTP, FTPS | Port, credential and user name, connect through, encryption, passive mode, the opt-in to send a credential unencrypted, tab text |
@@ -88,7 +88,7 @@ In the session editor, the bulk editor and the profile editor a row that is not 
 | Delete | **Delete**. Sessions that named the profile choose another profile or **Use default**. Deleting the default profile leaves its protocol on the built-in values |
 | Choose for a session | **Protocol profile** on the General tab of the session, or in the bulk editor for sessions of one protocol |
 
-Each protocol starts with an empty profile called **Default**, which is the default. A default profile shows a banner with what it applies to, how many sessions use it, and a warning for every setting that reaches those sessions in a way they notice: a port, credential, the opt-in to send it unencrypted, connect through, port forwards
+Each protocol starts with an empty profile called **Default**, which is the default. A default profile shows a banner with what it applies to, how many sessions use it, and a warning for every setting that reaches those sessions in a way they notice: a port, credential, the opt-in to send it unencrypted, connect through, port forwards, a port knock
 
 ### Connection settings
 
@@ -98,10 +98,15 @@ A profile can hold the settings that identify where and how a session connects. 
 - **Credential** and **User name**. Every session that inherits them signs in with them, so a password reaches every server those sessions connect to. Choose **None** on a session to opt out of an inherited credential. A credential from a profile is only used when the server has proved who it is, see [Inherited credentials](sessions.md#inherited-credentials)
 - **Connect through**. A profile can send its sessions through a jump host session, an HTTP proxy or a SOCKS proxy. A choice that makes sessions connect through each other, directly or by what they inherit, or makes a chain of more than 16 jump hosts, is refused when you save, and the message names the path, for example `A -> S -> S`. For a session that would loop through what it inherits, **Set S to connect directly** (S is its name) saves it with **Nothing (connect directly)**
 - **Port forwards**. The list is inherited as a whole: a session that sets any forward replaces the profile's list, and never adds to it. Sessions of the profile that are open at the same time listen on the same ports, so only the first gets them. The profile's banner says so
+- **Port knock**. SSH, SFTP and SCP profiles can hold a [port knock](sessions.md#port-knocking), the sequence of connection attempts sent before a session connects. It is inherited as a whole, never merged: a session that sets **Custom sequence** or **No knock** replaces the profile's sequence. A sequence that a profile gives is sent to every session that inherits it, so the profile's banner warns about it. The sequence is stored in clear text in the profile file, and a quick connect never knocks
 
-Saving a change to a port, credential, the unencrypted opt-in, connect through or port forwards of a profile that sessions inherit asks first, naming what changes and for how many sessions: `The port and credential of this profile change for 3 sessions that inherit them. Save anyway?`. An FTP or VNC default profile that sets a credential and the opt-in to send it unencrypted also says in its banner that quick connects use that credential
+Saving a change to a port, credential, the unencrypted opt-in, connect through, port forwards or port knock of a profile that sessions inherit asks first, naming what changes and for how many sessions: `The port and credential of this profile change for 3 sessions that inherit them. Save anyway?`. An FTP or VNC default profile that sets a credential and the opt-in to send it unencrypted also says in its banner that quick connects use that credential
 
 An [administrator's locks](../admin/policy-reference.md#locks-and-protocol-profiles) apply to what a profile sets: a profile that turns on something that is locked off is refused, and a session that inherits it connects without it
+
+### Terminal settings
+
+An SSH, Telnet or Serial profile sets **Cursor blinks** (on unless a profile or session turns it off) and **Scrollback lines** (10,000, at most 100,000, 0 keeps no history) for its sessions, next to the color, highlight and keepalive profiles and **Logging**. A session that sets neither inherits them, and the default profile of a protocol decides for every session that names no other profile. A change saved in a profile reaches the open tabs that inherit it at once, and a smaller scrollback removes the oldest history of those tabs. The settings are explained in [Cursor and scrollback](sessions.md#cursor-and-scrollback)
 
 ## After upgrading
 

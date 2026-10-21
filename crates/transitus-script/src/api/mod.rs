@@ -30,6 +30,7 @@ mod request;
 mod schema;
 mod service;
 mod store;
+mod text;
 mod typings;
 pub mod ui;
 mod validators;
@@ -62,6 +63,7 @@ pub use request::{
 pub use schema::ApiSchema;
 pub use service::Api;
 pub use store::ApiStore;
+pub use text::{MAX_TEXT_BYTES, MAX_TEXT_LINES, ReadTextRequest, ReadTextSpec, TextPage, TextRows};
 pub use typings::{Typings, TypingsError, TypingsTarget};
 pub use ui::{
     CheckOption, ChoiceOption, ChooseButton, DEFAULT_SECRET_LENGTH, FormChoice, FormField,

@@ -961,6 +961,22 @@ class ReadScrollbackRequest(TypedDict):
 	"""How many of the newest scrollback lines to return."""
 	tab: TabId
 
+class ReadTextRequest(TypedDict):
+	"""Reads a page of a terminal tab's text: the history, and the screen when asked."""
+
+	from_line: NotRequired[int | None]
+	"""The absolute index of the first row to read, normally the `next_line` of the last read. The newest `max_lines` rows when absent. Below `oldest_line` the read starts there and `lost_lines` counts the difference."""
+	include_screen: NotRequired[bool]
+	"""Append the visible screen after the last history row."""
+	join_wrapped: NotRequired[bool]
+	"""Return a line that the terminal wrapped over several rows as one string."""
+	max_bytes: NotRequired[int]
+	"""The most bytes of text returned, 1 to 4194304. A read that would pass it stops before the row and sets `truncated`; one row alone over the limit is cut at a character boundary."""
+	max_lines: NotRequired[int]
+	"""The most lines returned, 1 to 10000."""
+	tab: TabId
+	"""A terminal tab; remote display and file manager tabs are refused."""
+
 class RenameFolderRequest(TypedDict):
 	id: FolderId
 	name: str
@@ -1236,6 +1252,21 @@ class TelnetSessionConfig(TypedDict):
 	terminal_type: NotRequired[str | None]
 	"""The terminal type sent to the server; absent inherits (`xterm-256color`)."""
 
+class TextPage(TypedDict):
+	"""One page of a tab's text. Indices are absolute row numbers, counted in physical rows even when joined lines make `lines` shorter."""
+
+	first_line: int
+	"""The index of the first row returned."""
+	lines: list[str]
+	lost_lines: int
+	"""Rows between `from_line` and `oldest_line` that were evicted before they were read."""
+	next_line: int
+	"""The index of the first row not returned: pass it as `from_line` to continue."""
+	oldest_line: int
+	"""The index of the oldest row the terminal still holds."""
+	truncated: bool
+	"""A limit stopped the page before the last row."""
+
 # Which protocol carries file transfers for an SSH session (5-12). An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP.
 TransferMode: TypeAlias = Literal["Sftp", "Scp", "SftpWithScpFallback"]
 
@@ -1388,6 +1419,8 @@ class TransitusTabs:
 		"""The visible screen of a terminal tab."""
 	def read_scrollback(self, *, lines: int, tab: TabId) -> builtins.list[str]:
 		"""The newest scrollback lines of a terminal tab, oldest first."""
+	def read_text(self, *, from_line: int | None = ..., include_screen: bool = ..., join_wrapped: bool = ..., max_bytes: int = ..., max_lines: int = ..., tab: TabId) -> TextPage:
+		"""A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between."""
 	def wait_for(self, *, pattern: str, regex: bool = ..., tab: TabId, timeout_ms: int) -> WaitMatch:
 		"""Waits until a terminal tab shows a pattern, failing after the mandatory timeout."""
 	def run_command(self, *, command: str, max_output_bytes: int = ..., mode: RunMode = ..., secret_input: SecretInput | None = ..., shell: ShellOptions | None = ..., strip_ansi: bool = ..., tab: TabId, timeout_ms: int) -> CommandOutput:

@@ -113,13 +113,14 @@ class ApiRoundTripTests(ServerTestCase):
 		self.assertEqual(fetched, updated)
 		self.assertNotIn(created["id"], [session["id"] for session in client.sessions.list()])
 
-	def test_a_profile_is_created_updated_made_the_default_and_deleted(self) -> None:
+	def test_a_profile_is_created_updated_and_deleted_and_a_keepalive_profile_has_no_default(self) -> None:
 		client = self.connect()
 		profile = {"kind": "keepalive", "id": NIL_UUID, "name": "Idle", "schema_version": 1, "protocol_keepalive": {"secs": 30, "nanos": 0}}
 
 		created = client.profiles.create(kind="keepalive", profile=profile)
 		updated = client.profiles.update(kind="keepalive", id=created["id"], profile={**created, "protocol_keepalive": {"secs": 45, "nanos": 0}})
-		client.profiles.set_default(kind="keepalive", id=created["id"])
+		with self.assertRaises(RpcError) as no_default:
+			client.profiles.set_default(kind="keepalive", id=created["id"])
 		fetched = client.profiles.get(kind="keepalive", id=created["id"])
 		with self.assertRaises(RpcError) as duplicate:
 			client.profiles.create(kind="keepalive", profile=profile)
@@ -129,6 +130,7 @@ class ApiRoundTripTests(ServerTestCase):
 		self.assertEqual(updated["protocol_keepalive"], {"secs": 45, "nanos": 0})
 		self.assertEqual(fetched, updated)
 		self.assertEqual(duplicate.exception.kind, "invalid_request")
+		self.assertEqual(no_default.exception.kind, "invalid_request")
 		self.assertEqual(deleted, {"reassigned": 0})
 		self.assertEqual(client.profiles.list(kind="keepalive"), [])
 
@@ -166,6 +168,17 @@ class ApiRoundTripTests(ServerTestCase):
 		self.assertEqual(missing.exception.kind, "invalid_request")
 		self.assertEqual(headless.exception.kind, "unavailable")
 
+	def test_read_text_checks_its_limits_and_needs_a_host_that_reads_tabs(self) -> None:
+		client = self.connect()
+
+		with self.assertRaises(RpcError) as too_many:
+			client.tabs.read_text(tab=1, max_lines=10001)
+		with self.assertRaises(RpcError) as headless:
+			client.tabs.read_text(tab=1, from_line=0, max_lines=10, include_screen=True)
+
+		self.assertEqual(too_many.exception.kind, "invalid_request")
+		self.assertEqual(headless.exception.kind, "unavailable")
+
 
 class ScopeAndAuthTests(ServerTestCase):
 	def test_a_read_only_token_is_refused_a_write_by_the_server(self) -> None:
@@ -187,6 +200,15 @@ class ScopeAndAuthTests(ServerTestCase):
 
 		self.assertEqual((raised.exception.code, raised.exception.kind), (-32002, "permission_denied"))
 		self.assertIn("tabs:exec", raised.exception.message)
+
+	def test_a_read_only_token_is_refused_read_text_by_the_server(self) -> None:
+		client = self.connect("read_only_token")
+
+		with self.assertRaises(RpcError) as raised:
+			client.tabs.read_text(tab=1)
+
+		self.assertEqual((raised.exception.code, raised.exception.kind), (-32002, "permission_denied"))
+		self.assertIn("tabs:read", raised.exception.message)
 
 	def test_a_token_bound_to_a_tab_is_refused_every_other_tab(self) -> None:
 		owner = self.connect()

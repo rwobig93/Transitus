@@ -3142,6 +3142,55 @@
       ],
       "type": "object"
     },
+    "ReadTextRequest": {
+      "additionalProperties": false,
+      "description": "Reads a page of a terminal tab's text: the history, and the screen when asked.",
+      "properties": {
+        "from_line": {
+          "description": "The absolute index of the first row to read, normally the `next_line` of the last read.\nThe newest `max_lines` rows when absent. Below `oldest_line` the read starts there and\n`lost_lines` counts the difference.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "include_screen": {
+          "default": false,
+          "description": "Append the visible screen after the last history row.",
+          "type": "boolean"
+        },
+        "join_wrapped": {
+          "default": false,
+          "description": "Return a line that the terminal wrapped over several rows as one string.",
+          "type": "boolean"
+        },
+        "max_bytes": {
+          "default": 1048576,
+          "description": "The most bytes of text returned, 1 to 4194304. A read that would pass it stops before the\nrow and sets `truncated`; one row alone over the limit is cut at a character boundary.",
+          "format": "uint32",
+          "maximum": 4194304,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_lines": {
+          "default": 1000,
+          "description": "The most lines returned, 1 to 10000.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "tab": {
+          "$ref": "#/$defs/TabId",
+          "description": "A terminal tab; remote display and file manager tabs are refused."
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "type": "object"
+    },
     "RenameFolderRequest": {
       "additionalProperties": false,
       "properties": {
@@ -4260,6 +4309,54 @@
       ],
       "type": "object"
     },
+    "TextPage": {
+      "description": "One page of a tab's text. Indices are absolute row numbers, counted in physical rows even\nwhen joined lines make `lines` shorter.",
+      "properties": {
+        "first_line": {
+          "description": "The index of the first row returned.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lines": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "lost_lines": {
+          "description": "Rows between `from_line` and `oldest_line` that were evicted before they were read.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "next_line": {
+          "description": "The index of the first row not returned: pass it as `from_line` to continue.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "oldest_line": {
+          "description": "The index of the oldest row the terminal still holds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "description": "A limit stopped the page before the last row.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "lines",
+        "first_line",
+        "next_line",
+        "oldest_line",
+        "lost_lines",
+        "truncated"
+      ],
+      "type": "object"
+    },
     "TransferMode": {
       "description": "Which protocol carries file transfers for an SSH session (5-12). An explicit per-session\nchoice: the client never negotiates between the two on its own, so a server that has no\nSFTP is never quietly switched to legacy SCP.",
       "oneOf": [
@@ -4905,6 +5002,16 @@
           "type": "string"
         },
         "type": "array"
+      }
+    },
+    {
+      "description": "A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between.",
+      "name": "tabs.read_text",
+      "params": {
+        "$ref": "#/$defs/ReadTextRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/TextPage"
       }
     },
     {

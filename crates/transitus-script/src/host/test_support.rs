@@ -439,6 +439,11 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
             Scope::TabsRead,
         ),
         (
+            "tabs.read_text",
+            json!({ "tab": 1, "max_lines": 10 }),
+            Scope::TabsRead,
+        ),
+        (
             "tabs.run_command",
             json!({ "tab": 1, "command": "uptime", "timeout_ms": 50 }),
             Scope::TabsExec,

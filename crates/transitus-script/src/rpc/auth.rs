@@ -121,9 +121,11 @@ impl Scope {
             | R::RenameFolder(_)
             | R::MoveFolder(_)
             | R::DeleteFolder(_) => Some(Scope::SessionsWrite),
-            R::ListTabs(_) | R::ReadScreen(_) | R::ReadScrollback(_) | R::WaitFor(_) => {
-                Some(Scope::TabsRead)
-            }
+            R::ListTabs(_)
+            | R::ReadScreen(_)
+            | R::ReadScrollback(_)
+            | R::ReadText(_)
+            | R::WaitFor(_) => Some(Scope::TabsRead),
             R::Connect(_)
             | R::Disconnect(_)
             | R::SendText(_)

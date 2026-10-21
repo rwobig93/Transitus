@@ -22,6 +22,7 @@ use super::model::{
     ProfileIdSchema, ProfileKind, ProfileSummary, ScreenText, Session, SessionIdSchema, TabId,
     TabInfo, VaultRef, WaitMatch,
 };
+use super::text::{ReadTextRequest, TextPage};
 use super::ui::{
     CheckOption, ChoiceOption, ChooseButton, DEFAULT_SECRET_LENGTH, FormField, FormFieldType,
     FormValue, MAX_TIMEOUT_MS, PlainText, SecretHandle, SecretRules, SecretValue,
@@ -1379,6 +1380,8 @@ methods! {
     ReadScreen = "tabs.read_screen", TabRequest => ScreenText;
     /// The newest scrollback lines of a terminal tab, oldest first.
     ReadScrollback = "tabs.read_scrollback", ReadScrollbackRequest => Vec<String>;
+    /// A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between.
+    ReadText = "tabs.read_text", ReadTextRequest => TextPage;
     /// Waits until a terminal tab shows a pattern, failing after the mandatory timeout.
     WaitFor = "tabs.wait_for", WaitForRequest => WaitMatch;
     /// Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused.
@@ -1453,6 +1456,7 @@ impl Request {
             R::SendText(p) => TabTargets::One(p.tab),
             R::SendKeys(p) => TabTargets::One(p.tab),
             R::ReadScrollback(p) => TabTargets::One(p.tab),
+            R::ReadText(p) => TabTargets::One(p.tab),
             R::WaitFor(p) => TabTargets::One(p.tab()),
             R::RunCommand(p) => TabTargets::One(p.spec().tab()),
             R::InvokeButton(p) => TabTargets::One(p.tab),
@@ -2101,6 +2105,7 @@ mod tests {
         ("tabs.send_keys", Reach::Tab1),
         ("tabs.read_screen", Reach::Tab1),
         ("tabs.read_scrollback", Reach::Tab1),
+        ("tabs.read_text", Reach::Tab1),
         ("tabs.wait_for", Reach::Tab1),
         ("tabs.run_command", Reach::Tab1),
         ("broadcast.send", Reach::Tabs1),

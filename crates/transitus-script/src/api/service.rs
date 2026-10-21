@@ -177,6 +177,10 @@ impl Api {
                 }
                 to_json(live(cancel, host.read_scrollback(p.tab, p.lines)).await?)
             }
+            Request::ReadText(p) => {
+                let spec = p.spec()?;
+                to_json(live(cancel, host.read_text(p.tab, spec)).await?)
+            }
             Request::WaitFor(p) => to_json(self.wait_for(p, cancel).await?),
             Request::RunCommand(p) => to_json(self.run_command(p, origin, cancel).await?),
             Request::Broadcast(p) => {

@@ -380,6 +380,7 @@ fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
         | R::SendKeys(_)
         | R::ReadScreen(_)
         | R::ReadScrollback(_)
+        | R::ReadText(_)
         | R::WaitFor(_)
         | R::RunCommand(_)
         | R::Broadcast(_)

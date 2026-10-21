@@ -21,6 +21,7 @@ use crate::widgets::remote_display::RemoteDisplay;
 use crate::workspace::{Content, TabId};
 use transitus_core::button_bar::HookArg;
 
+mod read_text;
 mod run_command;
 
 /// Hands the one connection its recording transport.

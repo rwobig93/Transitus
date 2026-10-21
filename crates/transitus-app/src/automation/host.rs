@@ -18,10 +18,12 @@ use transitus_core::model::{BroadcastGroup, ButtonBarId, CredentialRef, SessionI
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
     self, ApiError, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind, Host, HostFuture,
-    ProfileValidators, RunCommandSpec, ScreenText, TabInfo, TabKind, TabState, UiAnswer, UiPrompt,
-    WaitMatch, WaitPattern,
+    ProfileValidators, ReadTextSpec, RunCommandSpec, ScreenText, TabInfo, TabKind, TabState,
+    TextPage, TextRows, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_ssh::profile::AlgorithmValidator;
+use transitus_term::grid::{Grid, Row};
+use transitus_term::scrollback::Scrollback;
 use transitus_term::shell_capture::Completed;
 use transitus_term::stored_rules::HighlightValidator;
 use transitus_vault::{EntryKind, Vault, VaultError};
@@ -75,6 +77,8 @@ pub enum HostCall {
     Send(api::TabId, Bytes, Answer<()>),
     Screen(api::TabId, Answer<ScreenText>),
     Scrollback(api::TabId, u32, Answer<Vec<String>>),
+    /// A page of the tab's history and screen text; the answer holds terminal output.
+    ReadText(api::TabId, ReadTextSpec, Answer<TextPage>),
     /// The recent scrollback and the screen as one text, for wait-for.
     Text(api::TabId, Answer<String>),
     Broadcast(SendTarget<api::TabId>, Bytes, Answer<Vec<api::TabId>>),
@@ -149,6 +153,9 @@ impl HostCall {
             }
             Self::Scrollback(tab, lines, reply) => {
                 reply.send(live.scrollback(tab, lines as usize));
+            }
+            Self::ReadText(tab, spec, reply) => {
+                reply.send(live.read_text(tab, &spec));
             }
             Self::Text(tab, reply) => {
                 reply.send(live.text(tab));
@@ -373,6 +380,14 @@ impl Live<'_> {
         Ok(newest)
     }
 
+    fn read_text(&self, tab: api::TabId, spec: &ReadTextSpec) -> Result<TextPage, ApiError> {
+        let parser = self.terminal_of(tab)?.parser();
+        Ok(spec.page(&TerminalRows {
+            scrollback: parser.scrollback(),
+            grid: parser.grid(),
+        }))
+    }
+
     fn text(&self, tab: api::TabId) -> Result<String, ApiError> {
         let mut lines = self.scrollback(tab, WAIT_SCROLLBACK)?;
         lines.extend(self.screen(tab)?.lines);
@@ -436,6 +451,43 @@ impl Live<'_> {
             .filter_map(|id| store.load(id).ok())
             .map(|loaded| loaded.into_value())
             .collect()
+    }
+}
+
+/// A terminal's history and screen as the rows `tabs.read_text` pages over.
+struct TerminalRows<'a> {
+    scrollback: &'a Scrollback,
+    grid: &'a Grid,
+}
+
+impl TerminalRows<'_> {
+    fn row(&self, position: usize) -> Option<&Row> {
+        match position.checked_sub(self.scrollback.len()) {
+            None => self.scrollback.get(position),
+            Some(screen) => self.grid.row(screen),
+        }
+    }
+}
+
+impl TextRows for TerminalRows<'_> {
+    fn oldest(&self) -> u64 {
+        self.scrollback.first_abs()
+    }
+
+    fn history(&self) -> usize {
+        self.scrollback.len()
+    }
+
+    fn screen(&self) -> usize {
+        self.grid.rows()
+    }
+
+    fn wrapped(&self, position: usize) -> bool {
+        self.row(position).is_some_and(|row| row.is_wrapped())
+    }
+
+    fn text(&self, position: usize) -> String {
+        self.row(position).map(|row| row.text()).unwrap_or_default()
     }
 }
 
@@ -564,6 +616,10 @@ impl Host for GuiHost {
 
     fn read_scrollback(&self, tab: api::TabId, lines: u32) -> HostFuture<'_, Vec<String>> {
         self.ask(move |reply| HostCall::Scrollback(tab, lines, reply))
+    }
+
+    fn read_text(&self, tab: api::TabId, spec: ReadTextSpec) -> HostFuture<'_, TextPage> {
+        self.ask(move |reply| HostCall::ReadText(tab, spec, reply))
     }
 
     fn wait_for(&self, tab: api::TabId, pattern: WaitPattern) -> HostFuture<'_, WaitMatch> {

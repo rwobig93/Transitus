@@ -14,9 +14,9 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::{AdminPolicy, LockedFields, UserSettings, resolve_settings};
 use transitus_script::api::{
-    Api, ApiError, ApiVersion, CallOrigin, ErrorKind, Host, HostFuture, RunKey, ScreenText,
-    SecretHandle, SecretValue, TabAccess, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch,
-    WaitPattern,
+    Api, ApiError, ApiVersion, CallOrigin, ErrorKind, Host, HostFuture, ReadTextSpec, RunKey,
+    ScreenText, SecretHandle, SecretValue, TabAccess, TabId, TabInfo, TextPage, UiAnswer, UiPrompt,
+    WaitMatch, WaitPattern,
 };
 use transitus_script::rpc::{
     Authenticator, BearerToken, Clock, Endpoint, LocalApiState, RateLimit, RpcClient, RpcConfig,
@@ -69,6 +69,19 @@ impl Host for FakeHost {
 
     fn read_scrollback(&self, _tab: TabId, _lines: u32) -> HostFuture<'_, Vec<String>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn read_text(&self, _tab: TabId, _spec: ReadTextSpec) -> HostFuture<'_, TextPage> {
+        Box::pin(async {
+            Ok(TextPage {
+                lines: vec!["$ ".into()],
+                first_line: 0,
+                next_line: 1,
+                oldest_line: 0,
+                lost_lines: 0,
+                truncated: false,
+            })
+        })
     }
 
     fn wait_for(&self, _tab: TabId, _pattern: WaitPattern) -> HostFuture<'_, WaitMatch> {
@@ -1015,6 +1028,32 @@ async fn a_token_bound_to_a_tab_acts_on_that_tab_only() {
     assert_eq!(code(current), RpcErrorCode::TabOutOfScope);
     assert_eq!(named.expect("its own tab by name"), json!({ "tabs": [] }));
     assert_eq!(*f.host.sent_to.lock().expect("lock"), [1, 2, 2]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reading_a_tabs_text_needs_tabs_read_and_the_tab_the_token_is_bound_to() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut reader = f.issue(json!({ "scopes": ["tabs:read"], "tab": 1 })).await;
+    let mut writer = f.issue(json!({ "scopes": ["tabs:write"], "tab": 1 })).await;
+
+    let page = reader
+        .call("tabs.read_text", json!({ "tab": 1, "from_line": 0 }))
+        .await
+        .expect("its own tab");
+    let other = reader.call("tabs.read_text", json!({ "tab": 2 })).await;
+    let invalid = reader
+        .call("tabs.read_text", json!({ "tab": 1, "max_lines": 0 }))
+        .await;
+    let denied = writer.call("tabs.read_text", json!({ "tab": 1 })).await;
+
+    assert_eq!(
+        page,
+        json!({ "lines": ["$ "], "first_line": 0, "next_line": 1, "oldest_line": 0,
+                "lost_lines": 0, "truncated": false })
+    );
+    assert_eq!(code(other), RpcErrorCode::TabOutOfScope);
+    assert_eq!(code(invalid), RpcErrorCode::InvalidParams);
+    assert_eq!(code(denied), RpcErrorCode::PermissionDenied);
 }
 
 #[tokio::test(flavor = "multi_thread")]

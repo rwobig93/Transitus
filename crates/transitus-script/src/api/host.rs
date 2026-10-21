@@ -12,6 +12,7 @@ use super::error::{ApiError, ErrorKind};
 use super::model::{CommandOutput, ScreenText, TabId, TabInfo, WaitMatch};
 use super::prompt::{UiAnswer, UiPrompt};
 use super::request::{ButtonAnswers, RunCommandSpec, TabTargets, WaitPattern};
+use super::text::{ReadTextSpec, TextPage};
 use super::validators::ProfileValidators;
 
 /// The future a [`Host`] operation returns.
@@ -232,6 +233,18 @@ pub trait Host: Send + Sync {
 
     /// The newest `lines` scrollback lines, oldest first.
     fn read_scrollback(&self, tab: TabId, lines: u32) -> HostFuture<'_, Vec<String>>;
+
+    /// One page of the tab's text as `spec` describes: `ReadTextSpec::page` over the terminal's rows.
+    /// Remote display and file-manager tabs are `InvalidRequest`. The text is never logged. A host
+    /// that cannot read text keeps this default.
+    fn read_text(&self, _tab: TabId, _spec: ReadTextSpec) -> HostFuture<'_, TextPage> {
+        Box::pin(async {
+            Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "this host cannot read tab text",
+            ))
+        })
+    }
 
     /// Resolves at the first match of `pattern` in the tab's screen or scrollback text,
     /// checking what is already shown first. Reads only: a match triggers nothing.

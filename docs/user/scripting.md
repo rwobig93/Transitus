@@ -48,13 +48,13 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 | `transitus.sessions` | `list`, `get`, `create`, `update`, `move`, `delete`, `connect` |
 | `transitus.folders` | `list`, `create`, `rename`, `move`, `delete` (empty folders only) |
 | `transitus.profiles` | `list`, `get`, `get_default`, `create`, `update`, `delete`, `set_default`, each for one `kind`: `color`, `highlight`, `keepalive`, `ssh_config` or `button_bar` |
-| `transitus.tabs` | `list`, `disconnect`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `wait_for`, `run_command` (run a command and get what it printed, see [Run a command on a tab](#run-a-command-on-a-tab)) |
+| `transitus.tabs` | `list`, `disconnect`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text` (read history in pages that continue where the last read ended, see [Read terminal text](#read-terminal-text)), `wait_for`, `run_command` (run a command and get what it printed, see [Run a command on a tab](#run-a-command-on-a-tab)) |
 | `transitus.broadcast` | `send`, the same as [Send to several sessions](broadcast.md); `send` takes `keys: true` to read `{key:NAME}` tokens as the send panel does (not together with `line_ending`) |
 | `transitus.button_bars` | `list`, `invoke` (`tab`, `bar`, `button`; `answers` gives the values of the button's `{prompt:Label}` questions by label and `use_defaults = true` lets the rest take their defaults, see [Button bars](button-bars.md)) |
 | `transitus.vault` | `list` entry ids, plus the user name of the entries the manifest `vault` key lists while the vault is unlocked (a locked vault gives ids only). Secrets are never returned by the API |
 | `transitus.ui` | `confirm`, `select`, `choose`, `checklist`, `input`, `form`, `secret`: ask the user a question in a dialog, see [Ask the user](#ask-the-user) |
 
-`tabs.list` reports each open tab with a `kind` of `terminal` (SSH, Telnet and serial), `remote_display` (RDP and VNC) or `files` (SFTP, SCP and FTP file managers), and its connection state. Only terminal tabs take `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `wait_for` and `run_command`; on the other kinds they fail with `invalid_request`. `tabs.disconnect` works on every kind. A script that switches on `kind` should handle values it does not know
+`tabs.list` reports each open tab with a `kind` of `terminal` (SSH, Telnet and serial), `remote_display` (RDP and VNC) or `files` (SFTP, SCP and FTP file managers), and its connection state. Only terminal tabs take `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command`; on the other kinds they fail with `invalid_request`. `tabs.disconnect` works on every kind. A script that switches on `kind` should handle values it does not know
 
 `tabs.wait_for` always needs `timeout_ms`; a call without it is rejected. A write that changes a field an administrator locks is rejected with an error that names the field, instead of being ignored. Scripts receive their arguments as `transitus.args`. The Scripts panel starts scripts without arguments. Arguments come from `transitus-cli run-script --arg KEY=VALUE` or from a [button bar](button-bars.md#script-arguments) button that runs the script, which sets up to 8 fixed `name=value` pairs (names of letters, digits, `_` and `-`, values of at most 256 bytes). Neither accepts a name that looks like a credential; secrets belong in the vault and are read with `transitus.vault.resolve`, not passed as arguments. A password you type for one run, such as the one `sudo` asks for, goes through `ui.secret` instead, see [Scrollback and secrets](#scrollback-and-secrets)
 
@@ -192,6 +192,41 @@ for _, tab in ipairs(transitus.tabs.list()) do
 end
 ```
 
+### Read terminal text
+
+`tabs.read_text` reads a terminal tab's history in bounded pages. Each page tells where the next one starts, so a script reads only what is new since its last call, and it learns when rows were dropped in between. It needs the `tabs:read` scope; `read_scrollback` still returns just the newest lines
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `tab` | Required | A terminal tab |
+| `from_line` | The newest `max_lines` rows | The absolute row index to start at, normally the `next_line` of the last read |
+| `max_lines` | 1000 | 1 to 10000 |
+| `max_bytes` | 1048576 | 1 to 4194304 |
+| `include_screen` | `false` | Add the rows of the visible screen after the last history row |
+| `join_wrapped` | `false` | Return a line the terminal wrapped over several rows as one string |
+
+The result is `{ lines, first_line, next_line, oldest_line, lost_lines, truncated }`:
+
+- Rows are numbered from the first row the tab ever scrolled out of the screen, and the number of a row stays the same while it is in the history (a resize is the exception, see below). `first_line` is the number of the first row returned and `next_line` of the first row not returned, so passing `next_line` as `from_line` continues exactly there. Both count terminal rows, even with `join_wrapped`, where `lines` has one entry for several rows
+- `oldest_line` is the oldest row still held. A `from_line` below it starts there and `lost_lines` says how many of the rows you asked for were already gone; it is 0 otherwise. A `from_line` at or past the end returns no lines and `next_line` is the end
+- A page stops before the row that would pass `max_lines` or `max_bytes` and sets `truncated`; `next_line` points at that row. One row longer than `max_bytes` is cut at a character boundary
+- A resize that changes the width of the terminal re-wraps the history into more or fewer rows. The oldest row keeps its number and nothing is dropped, but the numbers of the other rows change, so a `next_line` saved before a resize points at different text afterwards. Treat numbers across a resize as best effort and read again from `oldest_line` when exactness matters
+- Programs that take over the whole screen, such as `vim` or `less`, add nothing to the history while they run; with `include_screen` you read what they show
+
+```lua
+-- transitus:capabilities
+-- api = ["tabs:read"]
+local tab = tonumber(transitus.args.tab)
+local next_line
+while true do
+  local page = transitus.tabs.read_text{ tab = tab, from_line = next_line, max_lines = 200 }
+  if page.lost_lines > 0 then print("missed " .. page.lost_lines .. " rows") end
+  for _, line in ipairs(page.lines) do print(line) end
+  next_line = page.next_line
+  if not page.truncated then break end
+end
+```
+
 ### Scrollback and secrets
 
 A script can ask you for a password and use it in a command on a tab without ever seeing it. `ui.secret` (or a `secret` field of `ui.form`) shows a masked field; what you type stays in Transitus, in memory, and the script gets a secret handle that stands for it. The only thing a script can do with a handle is pass it as the `secret_input` of `tabs.run_command`, which types the secret into the command when the command asks for it
@@ -202,6 +237,7 @@ A script can ask you for a password and use it in a command on a tab without eve
 - A run holds at most 16 secrets of at most 1024 bytes each
 - Nobody can type a secret into an unattended run (a scheduled run, `--non-interactive`, `--detach` or headless), so `ui.secret` fails there with `unavailable`
 - A script can also declare a parameter with `type = "secret"` (see [Script parameters](../cli-scheduling.md#script-parameters)): it is asked in the parameter form of `transitus-cli run-script --ask` and reaches the script in `transitus.args` as a handle, never as the text. It is never given with `--arg`
+- Scrollback holds whatever the remote printed: a password typed where echo is on, the output of `cat` on a secrets file, a token an earlier command showed. `tabs.read_screen`, `read_scrollback`, `read_text`, `wait_for` and the output of `run_command` all return it, so the `tabs:read` scope means "can read everything the terminal printed". Grant it like `tabs:write`, and do not log or print what a script reads from a tab you do not trust the destination of. There is no per-session switch that hides a tab from scripts
 - The secret is typed into the tab like keyboard input. Programs that ask for a password, such as `sudo`, switch echo off, so it appears neither on screen nor in the scrollback. Use `secret_input` only to answer a password question: a program that echoes its input would show the secret. If the remote prints the secret back, `stdout` and `stderr` show `<secret>` in its place
 - A run that `transitus-cli` forwards to a running Transitus keeps its secrets in that Transitus for as long as the CLI stays connected to it. If that connection drops and the CLI reconnects during the run, the secrets are forgotten and their handles fail with `invalid_request` ("unknown secret handle"): run the script again
 
@@ -265,7 +301,7 @@ A run acts on one tab only: the tab it was started from. Transitus enforces this
 | `transitus-cli run-script --tab TAB` | The tab `TAB` names, see [Run scripts from the command line](cli-and-scheduler.md) |
 | `transitus-cli run-script` without `--tab`, or with no tab open | No tab |
 
-- A call on another tab fails with `tab_out_of_scope`, and a run bound to no tab fails every tab call with `tab_not_bound`. The calls that act on a tab are `tabs.disconnect`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `wait_for`, `run_command`, `button_bars.invoke`, `broadcast.send` and a `ui` question that names a `tab`
+- A call on another tab fails with `tab_out_of_scope`, and a run bound to no tab fails every tab call with `tab_not_bound`. The calls that act on a tab are `tabs.disconnect`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text`, `wait_for`, `run_command`, `button_bars.invoke`, `broadcast.send` and a `ui` question that names a `tab`
 - `broadcast.send` must name the run's tab with `target = { kind = "tabs", tabs = { TAB } }`; the other targets (`current_tab`, `all_tabs_in_window`, `all_tiles_in_view`, `group`) can reach other tabs and are refused
 - `tabs.list`, the `sessions`, `folders` and `profiles` groups and `vault.list` work as before, and a `ui` question without a `tab` opens in the window of the run's tab
 - A tab the script opens itself with `sessions.connect` is another tab: acting on it needs `tabs:any`

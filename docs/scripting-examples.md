@@ -80,7 +80,7 @@ Every script, in any of the three languages, reaches the automation API only wit
 | `sessions:read` | List and read saved sessions, folders, profiles and button bars |
 | `sessions:write` | Create, change, move and delete saved sessions and folders |
 | `profiles:write` | Create, change and delete profiles (color, highlight, keepalive, SSH algorithm, button bar) and set the default button bar |
-| `tabs:read` | List tabs, read their screen and scrollback, wait for text |
+| `tabs:read` | List tabs, read their screen and scrollback (`read_scrollback`, and `read_text` in pages that continue where the last read ended), wait for text. Scrollback holds whatever the terminal printed, passwords typed with echo on included |
 | `tabs:write` | Connect saved sessions, disconnect and type into tabs, broadcast, run buttons |
 | `tabs:exec` | Run commands on terminal tabs and read what they print (`tabs.run_command`); not part of `tabs:write` |
 | `vault:list` | List vault entry ids (never secrets) |

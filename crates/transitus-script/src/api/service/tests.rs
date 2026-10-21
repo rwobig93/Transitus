@@ -12,10 +12,12 @@ use super::*;
 use crate::api::model::{CommandOutput, Event, ScreenText, Session, TabId, TabInfo};
 use crate::api::prompt::UiAnswer;
 use crate::api::request::{RunCommandSpec, WaitPattern};
+use crate::api::text::{ReadTextSpec, TextPage};
 use crate::api::validators::ProfileValidators;
 
 mod locks;
 mod profiles;
+mod read_text;
 mod run_command;
 mod secrets;
 mod tab_binding;
@@ -41,6 +43,8 @@ struct FakeHost {
     /// What `run_command` returns; it never finishes when absent.
     command_output: Option<CommandOutput>,
     commands: Mutex<Vec<(CallOrigin, RunCommandSpec)>>,
+    /// The text reads that reached the host.
+    text_reads: Mutex<Vec<(TabId, ReadTextSpec)>>,
     /// The open tabs `tabs` lists; reading the screen of any other tab is `NotFound`.
     open: Vec<TabId>,
 }
@@ -95,6 +99,20 @@ impl Host for FakeHost {
 
     fn read_scrollback(&self, _tab: TabId, _lines: u32) -> HostFuture<'_, Vec<String>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn read_text(&self, tab: TabId, spec: ReadTextSpec) -> HostFuture<'_, TextPage> {
+        self.text_reads.lock().expect("lock").push((tab, spec));
+        Box::pin(async {
+            Ok(TextPage {
+                lines: vec!["line".into()],
+                first_line: 7,
+                next_line: 8,
+                oldest_line: 5,
+                lost_lines: 0,
+                truncated: false,
+            })
+        })
     }
 
     fn wait_for(&self, _tab: TabId, _pattern: WaitPattern) -> HostFuture<'_, WaitMatch> {

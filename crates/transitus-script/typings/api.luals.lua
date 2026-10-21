@@ -772,6 +772,15 @@
 ---@field lines integer # How many of the newest scrollback lines to return.
 ---@field tab TabId
 
+--- Reads a page of a terminal tab's text: the history, and the screen when asked.
+---@class ReadTextRequest
+---@field from_line? integer # The absolute index of the first row to read, normally the `next_line` of the last read. The newest `max_lines` rows when absent. Below `oldest_line` the read starts there and `lost_lines` counts the difference.
+---@field include_screen? boolean # Append the visible screen after the last history row.
+---@field join_wrapped? boolean # Return a line that the terminal wrapped over several rows as one string.
+---@field max_bytes? integer # The most bytes of text returned, 1 to 4194304. A read that would pass it stops before the row and sets `truncated`; one row alone over the limit is cut at a character boundary.
+---@field max_lines? integer # The most lines returned, 1 to 10000.
+---@field tab TabId # A terminal tab; remote display and file manager tabs are refused.
+
 ---@class RenameFolderRequest
 ---@field id FolderId
 ---@field name string
@@ -992,6 +1001,15 @@
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 ---@field terminal_type? string # The terminal type sent to the server; absent inherits (`xterm-256color`).
 
+--- One page of a tab's text. Indices are absolute row numbers, counted in physical rows even when joined lines make `lines` shorter.
+---@class TextPage
+---@field first_line integer # The index of the first row returned.
+---@field lines string[]
+---@field lost_lines integer # Rows between `from_line` and `oldest_line` that were evicted before they were read.
+---@field next_line integer # The index of the first row not returned: pass it as `from_line` to continue.
+---@field oldest_line integer # The index of the oldest row the terminal still holds.
+---@field truncated boolean # A limit stopped the page before the last row.
+
 --- Which protocol carries file transfers for an SSH session (5-12). An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP.
 ---@alias TransferMode
 ---| "Sftp" # SFTP only. A server without the `sftp` subsystem fails instead of falling back.
@@ -1143,6 +1161,7 @@
 ---@field send_keys fun(params: SendKeysRequest) # Sends named keys to a terminal tab.
 ---@field read_screen fun(params: TabRequest): ScreenText # The visible screen of a terminal tab.
 ---@field read_scrollback fun(params: ReadScrollbackRequest): string[] # The newest scrollback lines of a terminal tab, oldest first.
+---@field read_text fun(params: ReadTextRequest): TextPage # A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between.
 ---@field wait_for fun(params: WaitForRequest): WaitMatch # Waits until a terminal tab shows a pattern, failing after the mandatory timeout.
 ---@field run_command fun(params: RunCommandRequest): CommandOutput # Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused.
 

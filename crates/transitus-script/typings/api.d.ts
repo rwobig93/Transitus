@@ -727,6 +727,22 @@ export interface ReadScrollbackRequest {
 	tab: TabId;
 }
 
+/** Reads a page of a terminal tab's text: the history, and the screen when asked. */
+export interface ReadTextRequest {
+	/** The absolute index of the first row to read, normally the `next_line` of the last read. The newest `max_lines` rows when absent. Below `oldest_line` the read starts there and `lost_lines` counts the difference. */
+	from_line?: number | null;
+	/** Append the visible screen after the last history row. */
+	include_screen?: boolean;
+	/** Return a line that the terminal wrapped over several rows as one string. */
+	join_wrapped?: boolean;
+	/** The most bytes of text returned, 1 to 4194304. A read that would pass it stops before the row and sets `truncated`; one row alone over the limit is cut at a character boundary. */
+	max_bytes?: number;
+	/** The most lines returned, 1 to 10000. */
+	max_lines?: number;
+	/** A terminal tab; remote display and file manager tabs are refused. */
+	tab: TabId;
+}
+
 export interface RenameFolderRequest {
 	id: FolderId;
 	name: string;
@@ -1031,6 +1047,21 @@ export interface TelnetSessionConfig {
 	terminal_type?: string | null;
 }
 
+/** One page of a tab's text. Indices are absolute row numbers, counted in physical rows even when joined lines make `lines` shorter. */
+export interface TextPage {
+	/** The index of the first row returned. */
+	first_line: number;
+	lines: string[];
+	/** Rows between `from_line` and `oldest_line` that were evicted before they were read. */
+	lost_lines: number;
+	/** The index of the first row not returned: pass it as `from_line` to continue. */
+	next_line: number;
+	/** The index of the oldest row the terminal still holds. */
+	oldest_line: number;
+	/** A limit stopped the page before the last row. */
+	truncated: boolean;
+}
+
 /** Which protocol carries file transfers for an SSH session (5-12). An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP. */
 export type TransferMode =
 	/** SFTP only. A server without the `sftp` subsystem fails instead of falling back. */
@@ -1265,6 +1296,8 @@ export interface Transitus {
 		read_screen(params: TabRequest): Promise<ScreenText>;
 		/** The newest scrollback lines of a terminal tab, oldest first. */
 		read_scrollback(params: ReadScrollbackRequest): Promise<string[]>;
+		/** A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between. */
+		read_text(params: ReadTextRequest): Promise<TextPage>;
 		/** Waits until a terminal tab shows a pattern, failing after the mandatory timeout. */
 		wait_for(params: WaitForRequest): Promise<WaitMatch>;
 		/** Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused. */

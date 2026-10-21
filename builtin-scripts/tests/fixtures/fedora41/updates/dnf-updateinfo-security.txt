@@ -1,0 +1,8 @@
+command: re:^dnf (-C )?updateinfo list --security$
+exit: 0
+source: authored
+
+Name                     Type     Severity  Package                              Issued
+FEDORA-2024-1a2b3c4d5e   security Important openssh-9.8p1-4.fc41.x86_64          2024-10-28 01:12:20
+FEDORA-2024-1a2b3c4d5e   security Important openssh-server-9.8p1-4.fc41.x86_64   2024-10-28 01:12:20
+FEDORA-2024-6f7a8b9c0d   security Moderate  glibc-2.40-14.fc41.x86_64            2024-10-30 02:40:11

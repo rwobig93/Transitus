@@ -1,0 +1,5 @@
+command: zypper -n needs-rebooting
+exit: 102
+source: authored
+
+Reboot is suggested to ensure that your system benefits from these updates.

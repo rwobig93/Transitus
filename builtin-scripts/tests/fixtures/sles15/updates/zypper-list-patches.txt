@@ -1,0 +1,16 @@
+command: re:^zypper -n( --no-refresh)? list-patches$
+exit: 0
+source: authored
+
+Loading repository data...
+Reading installed packages...
+
+Repository                          | Name                                        | Category    | Severity  | Interactive | Status | Since | Summary
+------------------------------------+---------------------------------------------+-------------+-----------+-------------+--------+-------+-------------------------------------
+SLE-Module-Basesystem15-SP6-Updates | SUSE-SLE-Module-Basesystem-15-SP6-2024-3101 | security    | important | ---         | needed | -     | Security update for glibc
+SLE-Module-Basesystem15-SP6-Updates | SUSE-SLE-Module-Basesystem-15-SP6-2024-3102 | security    | moderate  | reboot      | needed | -     | Security update for the Linux Kernel
+SLE-Module-Basesystem15-SP6-Updates | SUSE-SLE-Module-Basesystem-15-SP6-2024-3103 | security    | important | ---         | needed | -     | Security update for openssh
+SLE-Module-Basesystem15-SP6-Updates | SUSE-SLE-Module-Basesystem-15-SP6-2024-3104 | recommended | low       | ---         | needed | -     | Recommended update for timezone
+
+Found 4 applicable patches:
+4 patches needed (3 security patches)

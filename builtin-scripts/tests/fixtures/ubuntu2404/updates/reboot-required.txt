@@ -1,0 +1,4 @@
+command: test -f /var/run/reboot-required
+exit: 0
+source: authored
+

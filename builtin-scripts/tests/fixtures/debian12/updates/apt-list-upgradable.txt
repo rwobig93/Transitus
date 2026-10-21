@@ -1,0 +1,10 @@
+command: apt list --upgradable
+exit: 0
+source: authored
+
+Listing...
+libc6/stable-security 2.36-9+deb12u9 amd64 [upgradable from: 2.36-9+deb12u7]
+linux-image-amd64/stable-security 6.1.112-1 amd64 [upgradable from: 6.1.106-3]
+openssh-server/stable-security 1:9.2p1-2+deb12u4 amd64 [upgradable from: 1:9.2p1-2+deb12u3]
+tzdata/stable-updates 2024b-0+deb12u1 all [upgradable from: 2024a-0+deb12u1]
+vim-tiny/stable 2:9.0.1378-2+deb12u2 amd64 [upgradable from: 2:9.0.1378-2+deb12u1]

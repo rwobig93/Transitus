@@ -1,0 +1,8 @@
+command: dnf needs-restarting -r
+exit: 1
+source: authored
+
+Core libraries or services have been updated since boot-up:
+  * glibc
+
+Reboot is required to fully utilize these updates.

@@ -1,0 +1,12 @@
+command: re:^dnf (-C )?check-update$
+exit: 100
+source: authored
+
+Updating and loading repositories:
+Repositories loaded.
+Name                          Arch   Version                    Repository          Size
+bash                          x86_64 5.2.32-1.fc41              updates         1.8 MiB
+glibc                         x86_64 2.40-14.fc41               updates         2.3 MiB
+kernel                        x86_64 6.11.7-300.fc41            updates        0.0   B
+openssh                       x86_64 9.8p1-4.fc41               updates       466.2 KiB
+openssh-server                x86_64 9.8p1-4.fc41               updates       464.7 KiB

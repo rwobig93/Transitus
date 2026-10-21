@@ -1,0 +1,21 @@
+command: apt-get -s upgrade
+exit: 0
+source: authored
+
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Calculating upgrade...
+The following packages have been kept back:
+  linux-image-amd64
+The following packages will be upgraded:
+  libc6 openssh-server tzdata vim-tiny
+4 upgraded, 0 newly installed, 0 to remove and 1 not upgraded.
+Inst libc6 [2.36-9+deb12u7] (2.36-9+deb12u9 Debian-Security:12/stable-security [amd64])
+Inst openssh-server [1:9.2p1-2+deb12u3] (1:9.2p1-2+deb12u4 Debian-Security:12/stable-security [amd64])
+Inst tzdata [2024a-0+deb12u1] (2024b-0+deb12u1 Debian:12.7/stable-updates [all])
+Inst vim-tiny [2:9.0.1378-2+deb12u1] (2:9.0.1378-2+deb12u2 Debian:12.7/stable [amd64])
+Conf libc6 (2.36-9+deb12u9 Debian-Security:12/stable-security [amd64])
+Conf openssh-server (1:9.2p1-2+deb12u4 Debian-Security:12/stable-security [amd64])
+Conf tzdata (2024b-0+deb12u1 Debian:12.7/stable-updates [all])
+Conf vim-tiny (2:9.0.1378-2+deb12u2 Debian:12.7/stable [amd64])

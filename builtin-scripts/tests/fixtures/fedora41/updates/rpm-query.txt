@@ -1,0 +1,9 @@
+command: re:^rpm -q --qf
+exit: 0
+source: authored
+
+bash.x86_64 5.2.26-3.fc41
+glibc.x86_64 2.40-9.fc41
+kernel.x86_64 6.11.4-301.fc41
+openssh.x86_64 9.8p1-1.fc41
+openssh-server.x86_64 9.8p1-1.fc41

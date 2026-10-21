@@ -1,0 +1,5 @@
+command: journalctl --disk-usage
+exit: 0
+source: authored
+
+Archived and active journals take up 1.2G in the file system.

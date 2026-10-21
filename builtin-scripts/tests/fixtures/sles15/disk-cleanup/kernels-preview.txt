@@ -1,0 +1,14 @@
+command: zypper -n purge-kernels --dry-run
+exit: 0
+source: authored
+
+Loading repository data...
+Reading installed packages...
+Resolving package dependencies...
+
+The following 1 package is going to be REMOVED:
+  kernel-default-6.4.0-150600.23.14.1
+
+1 package to remove.
+Overall download size: 0 B. Already cached: 0 B. After the operation, 411.5 MiB will be freed.
+Continue? [y/n/v/...? shows all options] (y): y

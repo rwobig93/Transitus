@@ -1,0 +1,5 @@
+command: du -sk /var/cache/zypp
+exit: 0
+source: authored
+
+716800	/var/cache/zypp

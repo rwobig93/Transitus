@@ -1,0 +1,8 @@
+command: re:^rpm -q --qf .* kernel-core kernel$
+exit: 1
+source: authored
+
+6.10.12-200.fc40.x86_64
+6.11.3-300.fc41.x86_64
+6.11.4-301.fc41.x86_64
+package kernel is not installed

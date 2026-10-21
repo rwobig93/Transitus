@@ -1,0 +1,8 @@
+command: re:^rpm -q --qf .* kernel-core kernel$
+exit: 1
+source: authored
+
+5.14.0-284.el9.x86_64
+5.14.0-362.el9.x86_64
+5.14.0-427.el9.x86_64
+package kernel is not installed

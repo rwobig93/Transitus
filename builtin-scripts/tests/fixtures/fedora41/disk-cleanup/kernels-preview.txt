@@ -1,0 +1,15 @@
+command: dnf5 remove --oldinstallonly --limit=2 --assumeno
+exit: 1
+source: authored
+
+Package                    Arch   Version             Repository          Size
+Removing:
+ kernel                    x86_64 6.10.12-200.fc40    <unknown>           0.0 B
+ kernel-core               x86_64 6.10.12-200.fc40    <unknown>          71.0 MiB
+ kernel-modules            x86_64 6.10.12-200.fc40    <unknown>          36.2 MiB
+ kernel-modules-core       x86_64 6.10.12-200.fc40    <unknown>          29.1 MiB
+
+Transaction Summary:
+ Removing:           4 packages
+
+Operation aborted by the user.

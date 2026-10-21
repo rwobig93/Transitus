@@ -1,0 +1,18 @@
+command: dnf autoremove --assumeno
+exit: 1
+source: authored
+
+Dependencies resolved.
+================================================================================
+ Package            Arch        Version                   Repository         Size
+================================================================================
+Removing:
+ libfoo             x86_64      1.2.3-4.el9               @appstream        1.1 M
+Removing unused dependencies:
+ libbar             x86_64      0.9-1.el9                 @appstream        312 k
+
+Transaction Summary
+================================================================================
+Remove  2 Packages
+
+Operation aborted.

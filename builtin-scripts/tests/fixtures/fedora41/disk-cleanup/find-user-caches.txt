@@ -1,0 +1,5 @@
+command: re:^sh -c .* transitus-sh find -P (/home/alice/[^ ]+ )+-xdev -mindepth 1 .* -printf '%s\\n'$
+exit: 0
+source: authored
+
+209715200

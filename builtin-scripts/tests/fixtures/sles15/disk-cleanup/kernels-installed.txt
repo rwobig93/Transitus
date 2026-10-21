@@ -1,0 +1,7 @@
+command: re:^rpm -q --qf .* kernel-default$
+exit: 0
+source: authored
+
+6.4.0-150600.23.14.1
+6.4.0-150600.23.19.1
+6.4.0-150600.23.25.1

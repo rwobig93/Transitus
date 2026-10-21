@@ -1,0 +1,5 @@
+command: re:^sh -c .*du -sk.* transitus-sh /var/cache/dnf$
+exit: 0
+source: authored
+
+734003200

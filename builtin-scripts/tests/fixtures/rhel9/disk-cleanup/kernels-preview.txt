@@ -1,0 +1,8 @@
+command: dnf repoquery --installonly --latest-limit=-2 -q
+exit: 0
+source: authored
+
+kernel-0:5.14.0-284.el9.x86_64
+kernel-core-0:5.14.0-284.el9.x86_64
+kernel-modules-0:5.14.0-284.el9.x86_64
+kernel-modules-core-0:5.14.0-284.el9.x86_64

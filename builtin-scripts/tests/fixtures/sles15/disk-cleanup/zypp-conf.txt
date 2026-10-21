@@ -1,0 +1,5 @@
+command: re:^grep -E .*multiversion.*/etc/zypp/zypp.conf$
+exit: 0
+source: authored
+
+multiversion.kernels = latest,latest-1,running

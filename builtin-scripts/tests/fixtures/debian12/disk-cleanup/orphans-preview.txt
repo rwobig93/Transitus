@@ -1,0 +1,12 @@
+command: apt-get -s autoremove
+exit: 0
+source: authored
+
+Reading package lists...
+Building dependency tree...
+Reading state information...
+The following packages will be REMOVED:
+  libfoo1* libbar2*
+0 upgraded, 0 newly installed, 2 to remove and 0 not upgraded.
+Remv libfoo1 [1.2.3-4]
+Remv libbar2 [0.9-1]

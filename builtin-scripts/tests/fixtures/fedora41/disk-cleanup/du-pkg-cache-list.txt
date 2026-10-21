@@ -1,0 +1,6 @@
+command: du -sk /var/cache/dnf /var/cache/libdnf5
+exit: 0
+source: authored
+
+102400	/var/cache/dnf
+614400	/var/cache/libdnf5

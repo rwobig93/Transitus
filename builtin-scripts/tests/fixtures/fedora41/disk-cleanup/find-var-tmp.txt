@@ -1,0 +1,5 @@
+command: re:^sh -c .* transitus-sh find -P /var/tmp -xdev -mindepth 1 -type f .* -printf '%s\\n'$
+exit: 0
+source: authored
+
+52428800

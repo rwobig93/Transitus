@@ -1,0 +1,5 @@
+command: re:^sh -c .* transitus-sh find -P /var/log -xdev -type f .* -printf '%s\\n'$
+exit: 0
+source: authored
+
+314572800

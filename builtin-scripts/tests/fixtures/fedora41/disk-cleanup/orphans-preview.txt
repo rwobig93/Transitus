@@ -1,0 +1,13 @@
+command: dnf5 autoremove --assumeno
+exit: 1
+source: authored
+
+Package        Arch   Version      Repository   Size
+Removing:
+ libfoo        x86_64 1.2.3-4.fc41 <unknown>    1.1 MiB
+ libbar        x86_64 0.9-1.fc41   <unknown>  312.0 KiB
+
+Transaction Summary:
+ Removing:           2 packages
+
+Operation aborted by the user.

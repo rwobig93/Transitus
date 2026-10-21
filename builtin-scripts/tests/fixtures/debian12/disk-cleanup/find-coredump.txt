@@ -1,0 +1,5 @@
+command: re:^sh -c .* transitus-sh find -P /var/lib/systemd/coredump( /var/crash)? -xdev -mindepth 1 -type f -printf '%s\\n'$
+exit: 0
+source: authored
+
+20971520

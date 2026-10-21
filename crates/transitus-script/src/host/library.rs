@@ -25,13 +25,27 @@ pub struct LibraryScript {
 #[derive(Clone, Debug)]
 pub struct ScriptLibrary {
     root: PathBuf,
+    /// Folder names never listed or resolved, and with them every file whose name starts with
+    /// `_`; `None` (the user's library) leaves every folder and file in.
+    excluded: Option<&'static [&'static str]>,
 }
 
 impl ScriptLibrary {
     pub const DIR_NAME: &'static str = transitus_core::paths::SCRIPTS_DIR_NAME;
 
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            excluded: None,
+        }
+    }
+
+    /// Leaves out folders named in `dirs` (at any depth) and files whose name starts with `_`:
+    /// helper code and test material that sits beside the scripts.
+    #[must_use]
+    pub fn with_excluded_dirs(mut self, dirs: &'static [&'static str]) -> Self {
+        self.excluded = Some(dirs);
+        self
     }
 
     /// The default library of a data directory (`AppPaths::data_dir`).
@@ -76,6 +90,9 @@ impl ScriptLibrary {
             let kind = entry.file_type()?;
             let file_name = entry.file_name().to_string_lossy().into_owned();
             let name = format!("{prefix}{file_name}");
+            if self.excludes(&file_name, kind.is_dir()) {
+                continue;
+            }
             if kind.is_dir() && depth < MAX_DEPTH {
                 self.collect(&entry.path(), &format!("{name}/"), depth + 1, registry, out)?;
             } else if kind.is_file()
@@ -91,12 +108,33 @@ impl ScriptLibrary {
         Ok(())
     }
 
-    /// The file of library script `name`; it must exist inside the library.
+    fn excludes(&self, file_name: &str, is_dir: bool) -> bool {
+        self.excluded.is_some_and(|dirs| {
+            if is_dir {
+                dirs.contains(&file_name)
+            } else {
+                file_name.starts_with('_')
+            }
+        })
+    }
+
+    /// The file of library script `name`; it must exist inside the library and outside the
+    /// excluded folders.
     pub fn resolve(&self, name: &str) -> Result<PathBuf, ApiError> {
         let missing = || ApiError::not_found(format!("no script `{name}` in the library"));
         let root = fs::canonicalize(&self.root).map_err(|_| missing())?;
         let path = fs::canonicalize(root.join(name)).map_err(|_| missing())?;
-        if path.starts_with(&root) && path.is_file() {
+        let Ok(inside) = path.strip_prefix(&root) else {
+            return Err(missing());
+        };
+        let parts: Vec<_> = inside.components().collect();
+        let hidden = parts.split_last().is_some_and(|(file, folders)| {
+            self.excludes(&file.as_os_str().to_string_lossy(), false)
+                || folders
+                    .iter()
+                    .any(|folder| self.excludes(&folder.as_os_str().to_string_lossy(), true))
+        });
+        if path.is_file() && !hidden {
             Ok(path)
         } else {
             Err(missing())
@@ -107,6 +145,34 @@ impl ScriptLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_library_with_exclusions_hides_folders_and_underscore_files() {
+        const HIDDEN: &[&str] = &["lib"];
+        let dir = tempfile::tempdir().expect("tempdir");
+        let library = ScriptLibrary::in_data_dir(dir.path());
+        fs::create_dir_all(library.root().join("lib")).expect("folder");
+        fs::write(library.root().join("lib/x.lua"), "").expect("script");
+        fs::write(library.root().join("_h.lua"), "").expect("script");
+        fs::write(library.root().join("a.lua"), "").expect("script");
+        let names = |library: &ScriptLibrary| -> Vec<String> {
+            library
+                .list(&EngineRegistry::builtin())
+                .expect("list")
+                .into_iter()
+                .map(|script| script.name)
+                .collect()
+        };
+
+        assert_eq!(names(&library), ["_h.lua", "a.lua", "lib/x.lua"]);
+        let narrowed = library.clone().with_excluded_dirs(HIDDEN);
+
+        assert_eq!(names(&narrowed), ["a.lua"]);
+        assert!(library.resolve("lib/x.lua").is_ok());
+        assert!(narrowed.resolve("lib/x.lua").is_err());
+        assert!(narrowed.resolve("_h.lua").is_err());
+        assert!(narrowed.resolve("a.lua").is_ok());
+    }
 
     #[test]
     fn the_default_library_is_the_app_paths_scripts_folder() {

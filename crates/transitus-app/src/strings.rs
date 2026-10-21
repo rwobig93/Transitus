@@ -4890,6 +4890,19 @@ pub fn scripts_grants_notice(problem: &str) -> String {
     format!("The grants file script-grants.toml is invalid and grants nothing: {problem}")
 }
 
+// Scripts panel built-in group
+
+pub const SCRIPTS_BUILTIN_HEADING: &str = "Built-in";
+pub const SCRIPTS_COPY_BUILTIN: &str = "Copy to my library";
+
+pub fn scripts_builtin_copied(destination: &Path) -> String {
+    format!("Copied to {}", destination.display())
+}
+
+pub fn scripts_builtin_copy_failed(script: &str, error: &std::io::Error) -> String {
+    format!("{script} could not be copied: {error}")
+}
+
 // Script prompt dialogs (`ui.*`)
 
 /// The banner when the asking script has no name.

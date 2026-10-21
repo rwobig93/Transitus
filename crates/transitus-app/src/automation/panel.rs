@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use iced::widget::{self, column, container, row, text};
 use iced::{Alignment, Element, Length, Task};
 use transitus_script::api::CancelToken;
-use transitus_script::host::{LibraryScript, LogStream};
+use transitus_script::host::{BuiltinLibrary, LibraryScript, LogStream};
 
 use super::RunEvent;
 use super::caps::{CapsRead, ScriptCaps};
@@ -38,6 +38,8 @@ pub enum Message {
     Run(String),
     /// Run library script `name`, always opening its parameter form first.
     RunAsk(String),
+    /// Copy built-in script `name` (with its `builtin:` prefix) into the user's library.
+    CopyBuiltin(String),
     Cancel(RunId),
     Select(RunId),
     DismissNotice,
@@ -62,6 +64,8 @@ struct Run {
 pub struct ScriptsPanel {
     root: Option<PathBuf>,
     library: Vec<(LibraryScript, ScriptCaps)>,
+    /// The built-in scripts, shown below the library.
+    builtin: Vec<(LibraryScript, ScriptCaps)>,
     /// Counts the lists set, so a late manifest read for an older list is dropped.
     generation: u64,
     runs: Vec<Run>,
@@ -87,13 +91,28 @@ impl ScriptsPanel {
     /// Shows `scripts` with their manifests pending; the returned read fills them in.
     pub fn set_library(&mut self, root: &Path, scripts: Vec<LibraryScript>) -> CapsRead {
         self.root = Some(root.to_owned());
+        self.library = pending(scripts);
+        self.caps_read()
+    }
+
+    /// Shows the built-in `scripts` below the library, manifests pending; an empty list hides
+    /// the group. Only the read the latest of this and [`Self::set_library`] returned counts.
+    pub fn set_builtin(&mut self, scripts: Vec<LibraryScript>) -> CapsRead {
+        self.builtin = pending(scripts);
+        self.caps_read()
+    }
+
+    /// A read of every script on show, the library's first.
+    fn caps_read(&mut self) -> CapsRead {
         self.generation += 1;
-        let read = CapsRead::new(self.generation, scripts.clone());
-        self.library = scripts
-            .into_iter()
-            .map(|script| (script, ScriptCaps::pending()))
-            .collect();
-        read
+        CapsRead::new(
+            self.generation,
+            self.library
+                .iter()
+                .chain(&self.builtin)
+                .map(|(script, _)| script.clone())
+                .collect(),
+        )
     }
 
     /// The notice on show.
@@ -112,6 +131,15 @@ impl ScriptsPanel {
     #[cfg(test)]
     pub fn first_lines(&self) -> Vec<String> {
         self.library
+            .iter()
+            .map(|(_, caps)| caps.lines().remove(0))
+            .collect()
+    }
+
+    /// The first line under each built-in script's name.
+    #[cfg(test)]
+    pub fn builtin_lines(&self) -> Vec<String> {
+        self.builtin
             .iter()
             .map(|(_, caps)| caps.lines().remove(0))
             .collect()
@@ -177,8 +205,11 @@ impl ScriptsPanel {
                 generation,
                 caps,
                 grants_problem,
-            } if generation == self.generation && caps.len() == self.library.len() => {
-                for ((_, slot), caps) in self.library.iter_mut().zip(caps) {
+            } if generation == self.generation
+                && caps.len() == self.library.len() + self.builtin.len() =>
+            {
+                for ((_, slot), caps) in self.library.iter_mut().chain(&mut self.builtin).zip(caps)
+                {
                     *slot = caps;
                 }
                 if let Some(problem) = grants_problem {
@@ -187,7 +218,7 @@ impl ScriptsPanel {
             }
             Message::CapsLoaded { .. } => {}
             // The app runs and refreshes; see `Automation::update`.
-            Message::Refresh | Message::Run(_) | Message::RunAsk(_) => {}
+            Message::Refresh | Message::Run(_) | Message::RunAsk(_) | Message::CopyBuiltin(_) => {}
         }
     }
 
@@ -227,42 +258,20 @@ impl ScriptsPanel {
     }
 
     fn library_view(&self) -> Element<'_, Message> {
+        let mut list = column![].spacing(GAP);
         if self.library.is_empty() {
-            return text(strings::SCRIPTS_EMPTY_LIBRARY)
-                .size(TEXT_SIZE)
-                .width(Length::FillPortion(1))
-                .into();
+            list = list.push(text(strings::SCRIPTS_EMPTY_LIBRARY).size(TEXT_SIZE));
         }
-        let rows = self.library.iter().map(|(script, caps)| {
-            let declared = column(
-                caps.lines()
-                    .into_iter()
-                    .map(|line| text(line).size(TEXT_SIZE - 1.0).into()),
-            );
-            let mut buttons = row![small_button(
-                strings::SCRIPTS_RUN,
-                Some(Message::Run(script.name.clone()))
-            )]
-            .spacing(GAP);
-            if caps.has_parameters() {
-                buttons = buttons.push(small_button(
-                    strings::SCRIPTS_RUN_ASK,
-                    Some(Message::RunAsk(script.name.clone())),
-                ));
+        for (script, caps) in &self.library {
+            list = list.push(script_row(script, caps, false));
+        }
+        if !self.builtin.is_empty() {
+            list = list.push(text(strings::SCRIPTS_BUILTIN_HEADING).size(TEXT_SIZE));
+            for (script, caps) in &self.builtin {
+                list = list.push(script_row(script, caps, true));
             }
-            row![
-                column![
-                    text(script.name.as_str()).size(TEXT_SIZE),
-                    declared.spacing(1.0)
-                ]
-                .width(Length::Fill),
-                buttons,
-            ]
-            .spacing(GAP)
-            .align_y(Alignment::Center)
-            .into()
-        });
-        style::scroll(column(rows).spacing(GAP))
+        }
+        style::scroll(list)
             .width(Length::FillPortion(1))
             .height(Length::Fill)
             .into()
@@ -311,6 +320,58 @@ impl ScriptsPanel {
         .width(Length::FillPortion(2))
         .into()
     }
+}
+
+/// The scripts of a list with their manifests still to be read.
+fn pending(scripts: Vec<LibraryScript>) -> Vec<(LibraryScript, ScriptCaps)> {
+    scripts
+        .into_iter()
+        .map(|script| (script, ScriptCaps::pending()))
+        .collect()
+}
+
+/// One script of the library or, with `builtin`, of the built-in group: its name and what it
+/// declares, with Run, Run... for one that takes parameters, and for a built-in one a button
+/// that copies it into the library (it cannot be edited where it is).
+fn script_row<'a>(
+    script: &'a LibraryScript,
+    caps: &ScriptCaps,
+    builtin: bool,
+) -> Element<'a, Message> {
+    let declared = column(
+        caps.lines()
+            .into_iter()
+            .map(|line| text(line).size(TEXT_SIZE - 1.0).into()),
+    );
+    let mut buttons = row![small_button(
+        strings::SCRIPTS_RUN,
+        Some(Message::Run(script.name.clone()))
+    )]
+    .spacing(GAP);
+    if caps.has_parameters() {
+        buttons = buttons.push(small_button(
+            strings::SCRIPTS_RUN_ASK,
+            Some(Message::RunAsk(script.name.clone())),
+        ));
+    }
+    if builtin {
+        buttons = buttons.push(small_button(
+            strings::SCRIPTS_COPY_BUILTIN,
+            Some(Message::CopyBuiltin(script.name.clone())),
+        ));
+    }
+    let shown = script
+        .name
+        .strip_prefix(BuiltinLibrary::PREFIX)
+        .filter(|_| builtin)
+        .unwrap_or(&script.name);
+    row![
+        column![text(shown).size(TEXT_SIZE), declared.spacing(1.0)].width(Length::Fill),
+        buttons,
+    ]
+    .spacing(GAP)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 fn key_small<'a>(label: &str, on_press: Option<Message>) -> KeyButton<'a, Message> {
@@ -460,6 +521,46 @@ mod tests {
                 "[RunAsk(\"asks.lua\")]"
             ]
         );
+    }
+
+    #[test]
+    fn the_builtin_group_has_run_and_copy_rows_and_is_absent_when_empty() {
+        use iced::keyboard::key::Named;
+
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = ScriptsPanel::default();
+        let _ = panel.set_library(dir.path(), vec![library_script(dir.path(), "mine.lua", "")]);
+        let pressed = |panel: &ScriptsPanel| -> Vec<String> {
+            Probe::new(panel.content())
+                .activate_each(Named::Enter)
+                .into_iter()
+                .map(|messages| format!("{messages:?}"))
+                .collect()
+        };
+        assert_eq!(pressed(&panel), ["[Refresh]", "[Run(\"mine.lua\")]"]);
+
+        let mut script = library_script(
+            dir.path(),
+            "a.lua",
+            "-- transitus:capabilities\n-- api = [\"sessions:read\"]\n",
+        );
+        script.name = "builtin:a.lua".to_owned();
+        let read = panel.set_builtin(vec![script]);
+        panel.update(read.load());
+
+        assert_eq!(
+            pressed(&panel),
+            [
+                "[Refresh]",
+                "[Run(\"mine.lua\")]",
+                "[Run(\"builtin:a.lua\")]",
+                "[CopyBuiltin(\"builtin:a.lua\")]",
+            ]
+        );
+        assert_eq!(panel.builtin_lines(), ["Asks for: sessions:read"]);
+
+        let _ = panel.set_builtin(Vec::new());
+        assert_eq!(pressed(&panel), ["[Refresh]", "[Run(\"mine.lua\")]"]);
     }
 
     #[test]

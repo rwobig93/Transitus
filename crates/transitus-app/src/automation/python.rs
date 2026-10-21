@@ -4,6 +4,7 @@
 //! not started yet) a run fails at once with a notice instead of starting a child that could
 //! not connect.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use transitus_script::api::{EngineId, ErrorKind, ScriptError};
@@ -47,12 +48,16 @@ impl GuiPython {
 
     /// The bundled interpreter and client package of the installed app.
     pub fn installed(api: ServedApi) -> Self {
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(ToOwned::to_owned))
-            .unwrap_or_default();
-        Self::new(PythonConfig::installed(&exe_dir), api)
+        Self::new(PythonConfig::installed(&current_exe_dir()), api)
     }
+}
+
+/// The directory of the running binary, where the installed layout starts (empty when unknown).
+pub fn current_exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(ToOwned::to_owned))
+        .unwrap_or_default()
 }
 
 impl ExternalRunner for GuiPython {

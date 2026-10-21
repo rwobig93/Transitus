@@ -428,6 +428,15 @@ The rules are strict because the file widens what a script may do:
 
 An administrator policy that turns the [local automation API](#the-local-automation-api) off still stops Python runs, granted or not. The grants file cannot turn on anything a manifest could not
 
+## Built-in scripts
+
+The installed package carries a read-only `builtin-scripts` folder of ready-made scripts. It sits next to the `transitus` program (Windows installer, portable zip, tarball) or in `../lib/transitus` beside it (deb, AppImage). Without that folder, for example in a build run from the source tree, there are no built-in scripts and nothing is shown or reported
+
+- The Scripts panel lists them in a **Built-in** group below your own scripts. **Run** and **Run...** work as for your scripts: the parameter form, the tab the run is bound to and the capabilities shown under each name are the same
+- A button hook names one as `builtin:` followed by its path inside the folder, for example `builtin:linux/<script>.py`. The script picker of the button bar editor offers these names after your own. A name without the prefix never reaches into the built-in folder
+- Built-in scripts cannot be edited where they are. **Copy to my library** copies the one file to `sysadmin/` in your script folder (the folder the Scripts panel shows, `<script folder>/sysadmin/<file name>`) and says where it went. A copy never replaces a file: if the name is taken the copy is called `<name>-copy`, then `<name>-copy-2` and so on up to `-99`. Edit the copy and run it from your own list
+- A built-in script gets only what its manifest declares. A script without a manifest gets nothing, and the [grants file](#grant-capabilities-to-a-script-without-a-manifest) does not apply to the built-in folder. Helper code (`lib`) and test folders next to the scripts are never listed or run
+
 ## The local automation API
 
 Transitus serves the same API to programs on your machine over a per-user named pipe on Windows, or a Unix socket in `$XDG_RUNTIME_DIR` on Linux. It is on by default and is switched under **Settings - Automation - Automation API**. Access is limited to your user by the operating system and by a token kept in your OS keyring; Python scripts get a short-lived token limited to their manifest's scopes. An administrator can turn it off: see [Local API policy](../admin/local-api-policy.md)

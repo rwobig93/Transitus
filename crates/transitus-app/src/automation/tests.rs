@@ -739,6 +739,7 @@ fn a_button_hook_names_a_library_script_and_starts_it_through_the_app() {
     std::fs::write(dir.path().join("outside.lua"), "").expect("outside");
     let hooks = LibraryHooks {
         library,
+        builtin: BuiltinLibrary::default(),
         scripts: Arc::new(ScriptHost::new(Arc::new(api), EngineRegistry::builtin())),
         events,
     };
@@ -786,6 +787,7 @@ fn the_bar_editor_is_offered_exactly_the_scripts_a_button_hook_accepts() {
     let scripts = Arc::new(ScriptHost::new(Arc::new(api), EngineRegistry::builtin()));
     let hooks = LibraryHooks {
         library: library.clone(),
+        builtin: BuiltinLibrary::default(),
         scripts: scripts.clone(),
         events,
     };
@@ -861,6 +863,7 @@ async fn a_custom_library_folder_is_listed_and_resolved_instead_of_the_data_fold
     );
     let hooks = LibraryHooks {
         library,
+        builtin: BuiltinLibrary::default(),
         scripts: automation.scripts.clone().expect("script host"),
         events: automation.events.clone(),
     };
@@ -1405,6 +1408,204 @@ async fn a_run_from_the_scripts_panel_reaches_only_its_tab() {
     );
     assert!(error.contains("tabs:any"), "{error}");
     assert!(!transport.written().ends_with(b"reboot\r"));
+}
+
+// ---- Built-in scripts ----
+
+/// An opened automation whose library is `<dir>/library` and whose built-in folder holds
+/// `hello.lua` (prints `built-in`) and a helper under `lib/`.
+fn with_builtin(
+    h: &Harness,
+    panels: &mut Panels<crate::app::Message>,
+) -> (Automation, mpsc::UnboundedReceiver<Event>) {
+    let mut automation = Automation::default();
+    let _ = automation.open(
+        h.dir.path(),
+        h.dir.path(),
+        &h.dir.path().join("library"),
+        LockedFields::default(),
+        VaultSlot::default(),
+        panels,
+    );
+    let root = h.dir.path().join("package").join(BuiltinLibrary::DIR_NAME);
+    std::fs::create_dir_all(root.join("lib")).expect("helper folder");
+    std::fs::write(root.join("hello.lua"), "print('built-in')").expect("script");
+    std::fs::write(root.join("lib").join("helper.lua"), "").expect("helper");
+    automation.builtin = BuiltinLibrary::new(root);
+    let (events, rx) = mpsc::unbounded_channel();
+    automation.events = events;
+    (automation, rx)
+}
+
+fn scripts_panel() -> Panels<crate::app::Message> {
+    let mut panels = Panels::<crate::app::Message>::default();
+    panels
+        .register(ScriptsPanel::default(), crate::panels::Slot::Bottom)
+        .expect("register");
+    panels
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_builtin_script_runs_through_the_path_of_a_library_script() {
+    let mut h = Harness::new(OneTransport(Mutex::new(VecDeque::new())));
+    let mut panels = scripts_panel();
+    let (mut automation, mut rx) = with_builtin(&h, &mut panels);
+    let library = automation.library.clone().expect("library");
+    std::fs::write(library.root().join("hello.lua"), "print('mine')").expect("user script");
+    std::fs::write(library.root().join("only-mine.lua"), "").expect("user script");
+    let mut rdp = RdpSessions::default();
+
+    let mut press = async |name: &str| {
+        let _ = automation.update(
+            Message::Panel(panel::Message::Run(name.to_owned())),
+            &mut h.sessions,
+            &mut rdp,
+            &mut h.windows,
+            &mut panels,
+        );
+        let mut lines = Vec::new();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(20), rx.recv())
+                .await
+                .expect("the run reports")
+                .expect("open")
+            {
+                Event::Run(_, RunEvent::Line(_, line)) => lines.push(line),
+                Event::Run(_, RunEvent::Finished { succeeded }) => {
+                    assert!(succeeded, "{lines:?}");
+                    return lines;
+                }
+                _ => {}
+            }
+        }
+    };
+
+    assert_eq!(press("builtin:hello.lua").await, ["built-in"]);
+    assert_eq!(press("hello.lua").await, ["mine"], "no prefix, no built-in");
+}
+
+#[tokio::test]
+async fn a_name_without_the_prefix_never_reaches_into_the_builtin_folder() {
+    let mut h = Harness::new(OneTransport(Mutex::new(VecDeque::new())));
+    let mut panels = scripts_panel();
+    let (mut automation, _rx) = with_builtin(&h, &mut panels);
+    let mut rdp = RdpSessions::default();
+    let library = automation.library.clone().expect("library");
+    let hooks = LibraryHooks {
+        library: library.clone(),
+        builtin: automation.builtin.clone(),
+        scripts: automation.scripts.clone().expect("script host"),
+        events: automation.events.clone(),
+    };
+    let hook = |name: &str| ScriptHookId(name.to_owned());
+
+    assert!(hooks.is_registered(&hook("builtin:hello.lua")));
+    for name in [
+        "hello.lua",
+        "builtin:lib/helper.lua",
+        "builtin:../library/hello.lua",
+        "builtin:missing.lua",
+    ] {
+        assert!(!hooks.is_registered(&hook(name)), "{name}");
+    }
+    let _ = automation.update(
+        Message::Panel(panel::Message::Run("hello.lua".to_owned())),
+        &mut h.sessions,
+        &mut rdp,
+        &mut h.windows,
+        &mut panels,
+    );
+    let panel = panels
+        .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
+        .expect("scripts panel");
+    assert!(panel.notice().expect("refused").contains("was not started"));
+    assert_eq!(panel.run_count(), 0);
+}
+
+#[tokio::test]
+async fn the_button_editor_is_offered_the_builtin_names_after_the_library_ones() {
+    let h = Harness::new(OneTransport(Mutex::new(VecDeque::new())));
+    let mut panels = scripts_panel();
+    let (automation, _rx) = with_builtin(&h, &mut panels);
+    let library = automation.library.clone().expect("library");
+    std::fs::write(library.root().join("mine.lua"), "").expect("user script");
+
+    assert_eq!(
+        *automation.script_names().expect("listed"),
+        ["mine.lua", "builtin:hello.lua"]
+    );
+}
+
+#[tokio::test]
+async fn copying_a_builtin_script_lands_in_the_sysadmin_folder_of_the_library_root() {
+    let mut h = Harness::new(OneTransport(Mutex::new(VecDeque::new())));
+    let mut panels = scripts_panel();
+    let (mut automation, _rx) = with_builtin(&h, &mut panels);
+    let custom = automation.library.clone().expect("library");
+    let mut rdp = RdpSessions::default();
+    let mut copy = || {
+        let _ = automation.update(
+            Message::Panel(panel::Message::CopyBuiltin("builtin:hello.lua".to_owned())),
+            &mut h.sessions,
+            &mut rdp,
+            &mut h.windows,
+            &mut panels,
+        );
+        panels
+            .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
+            .and_then(|panel| panel.notice().map(str::to_owned))
+            .expect("a notice")
+    };
+
+    let first = copy();
+    let second = copy();
+
+    let folder = custom.root().join("sysadmin");
+    assert!(
+        first.contains(&folder.join("hello.lua").display().to_string()),
+        "{first}"
+    );
+    assert!(
+        second.contains(&folder.join("hello-copy.lua").display().to_string()),
+        "{second}"
+    );
+    assert_eq!(
+        std::fs::read(folder.join("hello-copy.lua")).expect("copy"),
+        b"print('built-in')"
+    );
+    assert!(
+        !h.dir.path().join("sysadmin").exists(),
+        "only the configured library root is written"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_copy_names_the_script_and_leaves_the_library_alone() {
+    let mut h = Harness::new(OneTransport(Mutex::new(VecDeque::new())));
+    let mut panels = scripts_panel();
+    let (mut automation, _rx) = with_builtin(&h, &mut panels);
+    let library = automation.library.clone().expect("library");
+    let mut rdp = RdpSessions::default();
+
+    let _ = automation.update(
+        Message::Panel(panel::Message::CopyBuiltin(
+            "builtin:lib/helper.lua".to_owned(),
+        )),
+        &mut h.sessions,
+        &mut rdp,
+        &mut h.windows,
+        &mut panels,
+    );
+
+    let panel = panels
+        .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
+        .expect("scripts panel");
+    let notice = panel.notice().expect("a notice");
+    assert!(
+        notice.contains("builtin:lib/helper.lua could not be copied"),
+        "{notice}"
+    );
+    assert!(!library.root().join("sysadmin").exists());
 }
 
 // ---- Script dialogs ----

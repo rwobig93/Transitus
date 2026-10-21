@@ -9,7 +9,8 @@
 //!   [`LogSink`].
 //! - [`ScriptEngine`] is the trait an in-process language implements; it reaches the API and
 //!   the gated [`System`] operations only through [`RunContext::call`].
-//! - [`ScriptLibrary`] is the folder of scripts the GUI offers.
+//! - [`ScriptLibrary`] is the folder of scripts the GUI offers; [`BuiltinLibrary`] the read-only
+//!   folder of built-in scripts the package carries.
 //!
 //! # Security
 //!
@@ -31,6 +32,7 @@
 //! (a single long native call, such as one huge string operation, runs to its end first).
 
 mod backend;
+mod builtin;
 mod capabilities;
 mod engine_trait;
 mod grants;
@@ -47,6 +49,7 @@ mod system;
 pub(crate) mod test_support;
 
 pub use backend::{ApiBackend, BackendFuture};
+pub use builtin::BuiltinLibrary;
 pub(crate) use capabilities::manifest_block;
 pub use capabilities::{Capabilities, Endpoint, MANIFEST_MARKER, Manifest, PARAMETERS_MARKER};
 pub(crate) use engine_trait::CallSet;

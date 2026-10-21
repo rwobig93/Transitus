@@ -6,7 +6,8 @@
 //! - [`host`] is [`GuiHost`], the GUI's implementation of 8-1's `Host`. It is built once in
 //!   [`Automation::open`] and shared as `Arc<dyn Host>` ([`Automation::host`]), so 8-3's
 //!   JSON-RPC server can serve the same host as script runs;
-//! - [`panel`] is the scripts panel: the library folder's scripts, the runs and their logs;
+//! - [`panel`] is the scripts panel: the library folder's scripts, the built-in ones below them
+//!   (`builtin:<path>`, from the package's read-only folder) and the runs and their logs;
 //! - [`prompt`] is the modal dialogs of the scripts' `ui.*` questions;
 //! - [`command`] is `tabs.run_command`: exec on an SSH tab's own channel, or typed into the
 //!   tab and captured from its output (shell mode), with a secret typed only when asked;
@@ -63,8 +64,8 @@ use transitus_core::model::SessionId;
 use transitus_core::settings::{EffectiveSettings, LockedFields};
 use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host};
 use transitus_script::host::{
-    EngineRegistry, LogSink, LogStream, RunOrigin, RunRequest, ScriptGrants, ScriptHost,
-    ScriptLibrary,
+    BuiltinLibrary, EngineRegistry, LibraryScript, LogSink, LogStream, RunOrigin, RunRequest,
+    ScriptGrants, ScriptHost, ScriptLibrary,
 };
 use transitus_script::python::PythonRunner;
 
@@ -73,7 +74,7 @@ use self::local_api::LocalApi;
 use self::panel::{RunId, ScriptsPanel};
 use self::parameters::{Answered, Asking, Decision, Declared, Launch};
 use self::prompt::ScriptPrompts;
-use self::python::{GuiPython, ServedApi};
+use self::python::{GuiPython, ServedApi, current_exe_dir};
 use crate::dialogs::home::DialogOwner;
 use crate::panels::Panels;
 use crate::panels::button_bar_panel::{self, ButtonBarPanel};
@@ -153,6 +154,8 @@ pub struct Automation {
     /// What `.py` runs reach: the local API while it serves.
     served: ServedApi,
     library: Option<ScriptLibrary>,
+    /// The read-only built-in scripts of the package, named `builtin:<path>`.
+    builtin: BuiltinLibrary,
     /// The user's grants for library scripts without a manifest.
     grants: Option<ScriptGrants>,
     data_dir: Option<PathBuf>,
@@ -173,6 +176,7 @@ impl Default for Automation {
             local_api: LocalApi::default(),
             served: ServedApi::default(),
             library: None,
+            builtin: BuiltinLibrary::default(),
             grants: None,
             data_dir: None,
             next_run: 1,
@@ -197,6 +201,7 @@ impl Automation {
     ) -> Task<Message> {
         let host = Arc::new(GuiHost::new(self.events.clone(), vault));
         let library = ScriptLibrary::new(library_root.to_owned());
+        let builtin = BuiltinLibrary::installed(&current_exe_dir());
         let grants = ScriptGrants::in_config_dir(config_dir, library_root);
         if let Err(err) = library.ensure() {
             tracing::warn!(error = %err, "the script library folder could not be created");
@@ -217,6 +222,7 @@ impl Automation {
                 if let Some(bars) = panels.host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id()) {
                     bars.set_hooks(Box::new(LibraryHooks {
                         library: library.clone(),
+                        builtin: builtin.clone(),
                         scripts: scripts.clone(),
                         events: self.events.clone(),
                     }));
@@ -229,6 +235,7 @@ impl Automation {
         }
         self.host = Some(host);
         self.library = Some(library);
+        self.builtin = builtin;
         self.grants = Some(grants);
         self.data_dir = Some(data_dir.to_owned());
         let listed = panels
@@ -456,6 +463,20 @@ impl Automation {
                     };
                 }
             }
+            Message::Panel(panel::Message::CopyBuiltin(name)) => {
+                if let Some(panel) = panel {
+                    // The copy is listed in the library at once.
+                    let copied = self.copy_builtin(&name, panel);
+                    return Outcome {
+                        task: if copied {
+                            self.refresh(panel)
+                        } else {
+                            Task::none()
+                        },
+                        connect: None,
+                    };
+                }
+            }
             Message::Panel(message) => {
                 if let Some(panel) = panel {
                     panel.update(message);
@@ -571,18 +592,51 @@ impl Automation {
         }
     }
 
-    /// The names of the library scripts a button bar can run, as its script hooks name them;
-    /// `None` while the library or the script host is missing or the library cannot be listed,
-    /// so a caller can tell that from a library with no scripts (`Some` of an empty list).
+    /// The names of the scripts a button bar can run, as its script hooks name them: the
+    /// library's, then the built-in ones (`builtin:<path>`); `None` while the library or the
+    /// script host is missing or the library cannot be listed, so a caller can tell that from a
+    /// library with no scripts (`Some` of an empty list).
     pub fn script_names(&self) -> Option<Arc<[String]>> {
         let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
             return None;
         };
         match library.list(scripts.registry()) {
-            Ok(list) => Some(list.into_iter().map(|script| script.name).collect()),
+            Ok(list) => Some(
+                list.into_iter()
+                    .chain(self.list_builtin(scripts.registry()))
+                    .map(|script| script.name)
+                    .collect(),
+            ),
             Err(err) => {
                 tracing::warn!(error = %err, "the script library could not be listed");
                 None
+            }
+        }
+    }
+
+    /// The built-in scripts; a folder that cannot be read counts as empty.
+    fn list_builtin(&self, registry: &EngineRegistry) -> Vec<LibraryScript> {
+        self.builtin.list(registry).unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "the built-in scripts could not be listed");
+            Vec::new()
+        })
+    }
+
+    /// Copies built-in script `name` into the library and says where it went, or why not, in
+    /// the panel's notice; whether it was copied.
+    fn copy_builtin(&self, name: &str, panel: &mut ScriptsPanel) -> bool {
+        let Some(library) = &self.library else {
+            panel.set_notice(strings::SCRIPTS_UNAVAILABLE.to_owned());
+            return false;
+        };
+        match self.builtin.copy_into(name, library) {
+            Ok(destination) => {
+                panel.set_notice(strings::scripts_builtin_copied(&destination));
+                true
+            }
+            Err(err) => {
+                panel.set_notice(strings::scripts_builtin_copy_failed(name, &err));
+                false
             }
         }
     }
@@ -596,6 +650,7 @@ impl Automation {
         };
         match library.list(scripts.registry()) {
             Ok(list) => {
+                let _ = panel.set_builtin(self.list_builtin(scripts.registry()));
                 let read = panel
                     .set_library(library.root(), list)
                     .with_grants(self.grants.clone());
@@ -629,8 +684,9 @@ impl Automation {
         else {
             return Err(strings::SCRIPTS_UNAVAILABLE.to_owned());
         };
-        let declared = library
-            .resolve(&launch.name)
+        let declared = self
+            .builtin
+            .resolve_in(library, &launch.name)
             .map_err(|err| err.message)
             .and_then(|path| Declared::read(scripts.registry(), &path))
             .map_err(|reason| strings::scripts_not_started(&launch.name, &reason))?;
@@ -724,7 +780,10 @@ impl Automation {
         let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
             return Err(strings::SCRIPTS_UNAVAILABLE.to_owned());
         };
-        let path = library.resolve(name).map_err(|err| err.message)?;
+        let path = self
+            .builtin
+            .resolve_in(library, name)
+            .map_err(|err| err.message)?;
         let id = RunId(self.next_run);
         self.next_run += 1;
         let cancel = CancelToken::new();
@@ -794,17 +853,18 @@ impl LogSink for PanelLog {
 }
 
 /// The button bars' script hooks (6-2): a hook names a library script by its path below the
-/// library folder, e.g. `network/backup.lua`.
+/// library folder, e.g. `network/backup.lua`, or a built-in one as `builtin:<path>`.
 struct LibraryHooks {
     library: ScriptLibrary,
+    builtin: BuiltinLibrary,
     scripts: Arc<ScriptHost>,
     events: mpsc::UnboundedSender<Event>,
 }
 
 impl ScriptHooks for LibraryHooks {
     fn is_registered(&self, hook: &ScriptHookId) -> bool {
-        self.library
-            .resolve(&hook.0)
+        self.builtin
+            .resolve_in(&self.library, &hook.0)
             .is_ok_and(|path| self.scripts.registry().resolve(&path).is_ok())
     }
 

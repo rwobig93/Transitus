@@ -30,7 +30,8 @@ const MAX_QUOTED_NAME_CHARS: usize = 24;
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum TabTitleMode {
-    /// Follow the app setting.
+    /// Inherit: the protocol profile decides, then the built-in title (the session name and the
+    /// host title).
     #[default]
     Inherit,
     /// The session name.

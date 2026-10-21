@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use transitus_core::broadcast::{self, SendTarget};
 use transitus_core::model::{
     self as domain, BroadcastGroupId, ButtonBarId, CredentialRef, FolderId, ProtocolConfig,
-    SessionId, TerminalSettings,
+    ProtocolProfileId, SessionId, TerminalSettings,
 };
 use uuid::Uuid;
 
@@ -73,6 +73,12 @@ pub struct Session {
     /// Free-form notes; may span several lines.
     #[serde(default)]
     pub notes: String,
+    /// The protocol profile the session inherits from, of the session's protocol (a
+    /// `protocol_<name>` profile, built-in or stored); null inherits from the default profile of
+    /// that protocol.
+    #[serde(default)]
+    #[schemars(with = "Option<ProfileIdSchema>")]
+    pub protocol_profile: Option<ProtocolProfileId>,
 }
 
 impl Session {
@@ -89,7 +95,7 @@ impl Session {
             order: None,
             description: String::new(),
             notes: self.notes,
-            protocol_profile: None,
+            protocol_profile: self.protocol_profile,
         };
         session.set_description(&self.description);
         session
@@ -106,6 +112,7 @@ impl From<domain::Session> for Session {
             protocol: session.protocol,
             description: session.description,
             notes: session.notes,
+            protocol_profile: session.protocol_profile,
         }
     }
 }
@@ -130,7 +137,7 @@ impl From<domain::Folder> for Folder {
     }
 }
 
-/// The profile types: the ones a session can refer to, and button bars.
+/// The profile types: the ones a session can refer to, button bars and the protocol profiles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProfileKind {
@@ -139,6 +146,22 @@ pub enum ProfileKind {
     Keepalive,
     SshConfig,
     ButtonBar,
+    /// The settings of SSH terminal sessions.
+    ProtocolSsh,
+    /// The settings of SFTP file sessions.
+    ProtocolSftp,
+    /// The settings of SCP file sessions.
+    ProtocolScp,
+    /// The settings of Telnet sessions.
+    ProtocolTelnet,
+    /// The settings of serial sessions.
+    ProtocolSerial,
+    /// The settings of RDP sessions.
+    ProtocolRdp,
+    /// The settings of VNC sessions.
+    ProtocolVnc,
+    /// The settings of FTP and FTPS sessions.
+    ProtocolFtp,
 }
 
 impl ProfileKind {
@@ -150,6 +173,14 @@ impl ProfileKind {
             Self::Keepalive => "keepalive",
             Self::SshConfig => "ssh_config",
             Self::ButtonBar => "button_bar",
+            Self::ProtocolSsh => "protocol_ssh",
+            Self::ProtocolSftp => "protocol_sftp",
+            Self::ProtocolScp => "protocol_scp",
+            Self::ProtocolTelnet => "protocol_telnet",
+            Self::ProtocolSerial => "protocol_serial",
+            Self::ProtocolRdp => "protocol_rdp",
+            Self::ProtocolVnc => "protocol_vnc",
+            Self::ProtocolFtp => "protocol_ftp",
         }
     }
 }
@@ -164,6 +195,14 @@ pub enum Profile {
     Keepalive(domain::KeepaliveProfile),
     SshConfig(domain::SshConfigProfile),
     ButtonBar(domain::ButtonBar),
+    ProtocolSsh(domain::SshProtocolProfile),
+    ProtocolSftp(domain::SftpProtocolProfile),
+    ProtocolScp(domain::ScpProtocolProfile),
+    ProtocolTelnet(domain::TelnetProtocolProfile),
+    ProtocolSerial(domain::SerialProtocolProfile),
+    ProtocolRdp(domain::RdpProtocolProfile),
+    ProtocolVnc(domain::VncProtocolProfile),
+    ProtocolFtp(domain::FtpProtocolProfile),
 }
 
 impl Profile {
@@ -174,6 +213,14 @@ impl Profile {
             Self::Keepalive(_) => ProfileKind::Keepalive,
             Self::SshConfig(_) => ProfileKind::SshConfig,
             Self::ButtonBar(_) => ProfileKind::ButtonBar,
+            Self::ProtocolSsh(_) => ProfileKind::ProtocolSsh,
+            Self::ProtocolSftp(_) => ProfileKind::ProtocolSftp,
+            Self::ProtocolScp(_) => ProfileKind::ProtocolScp,
+            Self::ProtocolTelnet(_) => ProfileKind::ProtocolTelnet,
+            Self::ProtocolSerial(_) => ProfileKind::ProtocolSerial,
+            Self::ProtocolRdp(_) => ProfileKind::ProtocolRdp,
+            Self::ProtocolVnc(_) => ProfileKind::ProtocolVnc,
+            Self::ProtocolFtp(_) => ProfileKind::ProtocolFtp,
         }
     }
 }
@@ -201,6 +248,38 @@ impl NewProfile {
                 domain::SshConfigProfile::json_schema(generator),
             ),
             ("button_bar", domain::ButtonBar::json_schema(generator)),
+            (
+                "protocol_ssh",
+                domain::SshProtocolProfile::json_schema(generator),
+            ),
+            (
+                "protocol_sftp",
+                domain::SftpProtocolProfile::json_schema(generator),
+            ),
+            (
+                "protocol_scp",
+                domain::ScpProtocolProfile::json_schema(generator),
+            ),
+            (
+                "protocol_telnet",
+                domain::TelnetProtocolProfile::json_schema(generator),
+            ),
+            (
+                "protocol_serial",
+                domain::SerialProtocolProfile::json_schema(generator),
+            ),
+            (
+                "protocol_rdp",
+                domain::RdpProtocolProfile::json_schema(generator),
+            ),
+            (
+                "protocol_vnc",
+                domain::VncProtocolProfile::json_schema(generator),
+            ),
+            (
+                "protocol_ftp",
+                domain::FtpProtocolProfile::json_schema(generator),
+            ),
         ]
     }
 }

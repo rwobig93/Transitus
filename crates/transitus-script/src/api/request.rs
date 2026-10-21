@@ -10,11 +10,12 @@ use std::time::Duration;
 use regex::{Regex, RegexBuilder};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
-use transitus_core::model::{ButtonBarId, FolderId, ProtocolConfig, SessionId};
+use transitus_core::model::{ButtonBarId, FolderId, ProtocolConfig, ProtocolProfileId, SessionId};
 use transitus_core::variables::REDACTED;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use super::effective::EffectiveSession;
 use super::error::{ApiError, ErrorKind};
 use super::model::{
     BroadcastResult, BroadcastTarget, ButtonBarIdSchema, ButtonBarSummary, CommandMode,
@@ -76,6 +77,11 @@ pub struct CreateSessionRequest {
     /// Free-form notes; may span several lines.
     #[serde(default)]
     pub notes: String,
+    /// The protocol profile of the session's protocol to inherit from; the default profile of
+    /// that protocol when absent.
+    #[serde(default)]
+    #[schemars(with = "Option<ProfileIdSchema>")]
+    pub protocol_profile: Option<ProtocolProfileId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1334,11 +1340,13 @@ methods! {
     RunInfo = "run.info", NoParams => RunInfo;
     /// Saved sessions, optionally only those directly in one folder.
     ListSessions = "sessions.list", ListSessionsRequest => Vec<Session>;
-    /// One saved session.
+    /// One saved session, as stored: a setting the session leaves out inherits from its protocol profile and is absent here, and an explicit `"direct"`, `"none"` or `[]` is overridden to nothing.
     GetSession = "sessions.get", SessionRequest => Session;
-    /// Saves a new session in an existing folder or at the top level.
+    /// A saved session's settings as a connect resolves them: every unit taken from the session itself, its protocol profile or the default profile of its protocol, or the built-in baseline, with the layer each value came from. Credentials are vault ids, never secrets.
+    GetEffectiveSession = "sessions.get_effective", SessionRequest => EffectiveSession;
+    /// Saves a new session in an existing folder or at the top level; a setting left out inherits from the session's protocol profile, and a setting an admin policy locks cannot be turned on, directly or through the profile.
     CreateSession = "sessions.create", CreateSessionRequest => Session;
-    /// Replaces a saved session; fields an admin policy locks must stay unchanged.
+    /// Replaces a saved session; fields an admin policy locks must stay unchanged, directly or through the protocol profile, and `allow_cleartext_credential` cannot be turned on from a script.
     UpdateSession = "sessions.update", UpdateSessionRequest => Session;
     /// Moves a session to another folder or to the top level.
     MoveSession = "sessions.move", MoveSessionRequest => Session;
@@ -1356,19 +1364,19 @@ methods! {
     MoveFolder = "folders.move", MoveFolderRequest => Folder;
     /// Deletes an empty folder.
     DeleteFolder = "folders.delete", FolderRequest => ();
-    /// Profiles of one kind by id and name.
+    /// Profiles of one kind by id and name; the built-in profile of a protocol kind is listed too.
     ListProfiles = "profiles.list", ListProfilesRequest => Vec<ProfileSummary>;
-    /// The default profile of a kind by id and name, or null while the kind has none.
+    /// The default profile of a kind by id and name, or null while the kind has none. Only the button bar and the `protocol_*` kinds keep a default of their own; for a `protocol_*` kind it is the profile that sessions of that protocol inherit from when they name none. Color, highlight, keepalive and ssh_config profiles have no default of their own: it is a unit of the protocol default profiles, and asking for it fails with an error saying so.
     GetDefaultProfile = "profiles.get_default", GetDefaultProfileRequest => Option<ProfileSummary>;
-    /// One saved profile in full.
+    /// One saved profile in full; the built-in profile of a protocol kind is readable.
     GetProfile = "profiles.get", ProfileRequest => Profile;
-    /// Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor.
+    /// Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor. A `protocol_*` profile may not turn on what an admin policy locks, make a session connect through itself or turn `allow_cleartext_credential` on.
     CreateProfile = "profiles.create", CreateProfileRequest => Profile;
-    /// Replaces a saved profile under the same checks as creating one.
+    /// Replaces a saved profile under the same checks as creating one; a built-in profile is refused.
     UpdateProfile = "profiles.update", UpdateProfileRequest => Profile;
-    /// Deletes a profile; while sessions use it a replacement or the default must be named, and they are pointed there first.
+    /// Deletes a profile; while sessions use it a replacement or the default must be named, and they are pointed there first (to the default profile of the protocol for a `protocol_*` kind). A built-in profile is refused.
     DeleteProfile = "profiles.delete", DeleteProfileRequest => ProfileDeleted;
-    /// Makes a profile the default of its kind, or leaves the kind without a default.
+    /// Makes a profile the default of its kind, or leaves the kind without a default. Only the button bar and the `protocol_*` kinds have one; color, highlight, keepalive and ssh_config profiles fail with an error: their default is a unit of the protocol default profiles, which `profiles.update` of a `protocol_*` profile sets.
     SetDefaultProfile = "profiles.set_default", SetDefaultProfileRequest => ();
     /// Every open tab.
     ListTabs = "tabs.list", NoParams => Vec<TabInfo>;
@@ -1435,6 +1443,7 @@ impl Request {
             | R::RunInfo(_)
             | R::ListSessions(_)
             | R::GetSession(_)
+            | R::GetEffectiveSession(_)
             | R::CreateSession(_)
             | R::UpdateSession(_)
             | R::MoveSession(_)
@@ -2086,6 +2095,7 @@ mod tests {
         ("run.info", Reach::NoTab),
         ("sessions.list", Reach::NoTab),
         ("sessions.get", Reach::NoTab),
+        ("sessions.get_effective", Reach::NoTab),
         ("sessions.create", Reach::NoTab),
         ("sessions.update", Reach::NoTab),
         ("sessions.move", Reach::NoTab),

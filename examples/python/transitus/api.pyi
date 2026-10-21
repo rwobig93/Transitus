@@ -6,6 +6,8 @@ from typing import Any, Literal, NotRequired, TypeAlias, TypedDict
 # A secret the user typed, held by Transitus for this run only: a string that prints as `<secret>`; pass it as the `secret_input` handle of `tabs.run_command`.
 from .handles import SecretHandle
 
+AlgorithmChoice: TypeAlias = str | InlineAlgorithms
+
 class ApiError(TypedDict):
 	"""An error from one API operation, the same for every language and transport."""
 
@@ -161,6 +163,16 @@ class ChooseRequest(TypedDict):
 	"""Give up after this many milliseconds (at most one day)."""
 	title: NotRequired[str | None]
 
+class CleartextOverrides(TypedDict):
+	"""Whether a Telnet, FTP or VNC session may send a credential and user name it inherits from a profile over a connection that does not encrypt them. A credential the session sets itself is not governed by it."""
+
+	allow_cleartext_credential: NotRequired[bool | None]
+
+class CleartextSettings(TypedDict):
+	"""The resolved values of [`CleartextOverrides`]."""
+
+	allow_cleartext_credential: bool
+
 class ColorProfile(TypedDict):
 	"""A terminal color scheme: the 16-color ANSI palette plus the standalone background/foreground/cursor colors."""
 
@@ -172,6 +184,8 @@ class ColorProfile(TypedDict):
 	palette: list[Rgb]
 	"""Exactly 16 colors: the ANSI palette, black first."""
 	schema_version: int
+
+ColorProfileChoice: TypeAlias = Literal["off"] | str
 
 # How `tabs.run_command` ran a command.
 CommandMode: TypeAlias = Literal["exec", "shell"]
@@ -215,6 +229,16 @@ class Confirmed(TypedDict):
 
 	confirmed: bool
 
+class ConnectThroughOverrides(TypedDict):
+	"""The hop a network session connects through (every protocol but serial)."""
+
+	proxy: NotRequired[ProxyChoice | None]
+
+class ConnectThroughSettings(TypedDict):
+	"""The resolved values of [`ConnectThroughOverrides`]."""
+
+	proxy: ProxyChoice
+
 class CreateFolderRequest(TypedDict):
 	name: str
 	parent: NotRequired[FolderId | None]
@@ -234,6 +258,8 @@ class CreateSessionRequest(TypedDict):
 	notes: NotRequired[str]
 	"""Free-form notes; may span several lines."""
 	protocol: ProtocolConfig
+	protocol_profile: NotRequired[ProfileId | None]
+	"""The protocol profile of the session's protocol to inherit from; the default profile of that protocol when absent."""
 	tags: NotRequired[list[str]]
 
 CredentialChoice: TypeAlias = Literal["none"] | str
@@ -259,6 +285,89 @@ class DeleteProfileRequest(TypedDict):
 class Duration(TypedDict):
 	nanos: int
 	secs: int
+
+class EffectiveParentProfile(TypedDict):
+	"""The profile the session names."""
+
+	id: ProfileId
+	kind: Literal["profile"]
+	name: str
+
+class EffectiveParentDefaultProfile(TypedDict):
+	"""The default profile of the session's protocol, as the session names none."""
+
+	id: ProfileId
+	kind: Literal["default_profile"]
+	name: str
+
+class EffectiveParentNone(TypedDict):
+	"""No profile: the built-in baseline only."""
+
+	kind: Literal["none"]
+
+# The profile a session inherits from.
+EffectiveParent: TypeAlias = EffectiveParentProfile | EffectiveParentDefaultProfile | EffectiveParentNone
+
+class EffectiveSession(TypedDict):
+	"""A saved session's settings as a connect resolves them."""
+
+	device: NotRequired[str | None]
+	"""The device of a serial session; null for the others."""
+	host: NotRequired[str | None]
+	"""The host of a network session; null for serial."""
+	id: SessionId
+	name: str
+	notices: list[str]
+	"""What the user should know about the resolution, such as a named profile that is gone."""
+	parent: EffectiveParent
+	"""The profile the values not set by the session itself come from first."""
+	protocol: ProfileProtocol
+	settings: EffectiveSettings
+	"""Every unit resolved, by group."""
+	sources: dict[str, ValueSource]
+	"""The source of every unit, flat: the key is `<group>.<unit>` where the group is a key of `settings` (`endpoint.port`, `login.credential`, `terminal.cursor_blink`)."""
+
+class EffectiveSettings(TypedDict):
+	"""The resolved value of every unit of the groups the session's protocol uses; a group the protocol does not use is left out. Credentials are vault ids, never secrets."""
+
+	cleartext: NotRequired[CleartextSettings | None]
+	"""Whether an inherited credential may cross an unencrypted connection."""
+	connect_through: NotRequired[ConnectThroughSettings | None]
+	"""Direct, or the jump host or proxy the session connects through."""
+	endpoint: NotRequired[EndpointSettings | None]
+	"""The port."""
+	ftp: NotRequired[FtpSettings | None]
+	keepalive: NotRequired[KeepaliveSettings | None]
+	"""The keepalive profile."""
+	login: LoginSettings
+	"""The user name and the credential."""
+	rdp: NotRequired[RdpSettings | None]
+	remote_desktop: NotRequired[RemoteDesktopUiSettings | None]
+	"""The remote desktop action bar."""
+	serial: NotRequired[SerialLineSettings | None]
+	"""The line settings of a serial session."""
+	ssh: NotRequired[SshConnectionSettings | None]
+	"""How an SSH, SFTP or SCP session negotiates the connection."""
+	ssh_extras: NotRequired[SshExtrasSettings | None]
+	"""The file transfer mode and the forwards of an SSH session."""
+	tab_title: TabTitleSettings
+	"""The tab title."""
+	telnet: NotRequired[TelnetSettings | None]
+	terminal: NotRequired[TerminalGroupSettings | None]
+	"""The color and highlight profiles, logging and the terminal behaviour."""
+	vnc: NotRequired[VncSettings | None]
+
+class EndpointOverrides(TypedDict):
+	"""Where a network session connects (every protocol but serial)."""
+
+	port: NotRequired[int | None]
+	"""Resolves to nothing only for FTP, whose port follows its resolved security."""
+
+class EndpointSettings(TypedDict):
+	"""The resolved values of [`EndpointOverrides`]."""
+
+	port: NotRequired[int | None]
+	"""Resolves to nothing only for FTP, whose port follows its resolved security."""
 
 # The language a script ran in.
 EngineId: TypeAlias = Literal["lua", "javascript", "python"]
@@ -400,6 +509,25 @@ class Frame(TypedDict):
 	line: NotRequired[int | None]
 	source: NotRequired[str | None]
 
+class FtpOverrides(TypedDict):
+	"""FTP and FTPS connection protection and data mode."""
+
+	passive: NotRequired[bool | None]
+	security: NotRequired[FtpSecurity | None]
+
+class FtpProtocolProfile(TypedDict):
+	"""The defaults of FTP and FTPS sessions."""
+
+	cleartext: NotRequired[CleartextOverrides]
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	ftp: NotRequired[FtpOverrides]
+	id: str
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: int
+	tab_title: NotRequired[TabTitleOverrides]
+
 # How an FTP session protects its connections.
 FtpSecurity: TypeAlias = Literal["Plain", "ExplicitTls", "ImplicitTls"]
 
@@ -422,6 +550,12 @@ class FtpSessionConfig(TypedDict):
 	username: NotRequired[str | None]
 	"""The sign-in name; without one the user name of the credential is used. Absent inherits (none) and an empty name is "explicitly none"."""
 
+class FtpSettings(TypedDict):
+	"""The resolved values of [`FtpOverrides`]."""
+
+	passive: bool
+	security: FtpSecurity
+
 class GetDefaultProfileRequest(TypedDict):
 	kind: ProfileKind
 
@@ -432,6 +566,8 @@ class HighlightProfile(TypedDict):
 	name: str
 	rules: list[HighlightRule]
 	schema_version: int
+
+HighlightProfileChoice: TypeAlias = Literal["off"] | str
 
 class HighlightRule(TypedDict):
 	"""A single highlight match rule."""
@@ -489,6 +625,11 @@ class InvokeButtonRequest(TypedDict):
 	use_defaults: NotRequired[bool]
 	"""Answers every prompt that `answers` leaves out with its default; without it such a prompt fails the call, naming the labels. Off by default."""
 
+class KeepaliveOverrides(TypedDict):
+	"""The keepalive of an SSH, SFTP, SCP or Telnet session."""
+
+	keepalive_profile: NotRequired[KeepaliveProfileChoice | None]
+
 class KeepaliveProfile(TypedDict):
 	"""Keepalive behavior for a session's transport: protocol-level keepalive (for example SSH `SSH_MSG_IGNORE`), TCP-level keepalive, and/or a custom key/command sent on an idle interval."""
 
@@ -499,6 +640,13 @@ class KeepaliveProfile(TypedDict):
 	protocol_keepalive_count_max: NotRequired[int | None]
 	schema_version: int
 	tcp_keepalive: NotRequired[Duration | None]
+
+KeepaliveProfileChoice: TypeAlias = Literal["off"] | str
+
+class KeepaliveSettings(TypedDict):
+	"""The resolved values of [`KeepaliveOverrides`]."""
+
+	keepalive_profile: KeepaliveProfileChoice
 
 # How one knock reaches the server.
 KnockProtocol: TypeAlias = Literal["tcp", "udp"]
@@ -523,6 +671,20 @@ class ListProfilesRequest(TypedDict):
 class ListSessionsRequest(TypedDict):
 	folder: NotRequired[FolderId | None]
 	"""Only the sessions directly in this folder; all sessions when absent."""
+
+class LoginOverrides(TypedDict):
+	"""Who a session signs in as."""
+
+	credential: NotRequired[CredentialChoice | None]
+	username: NotRequired[str | None]
+	"""Empty is "explicitly no user name" (asked for at connect, or the credential's name); every user name check accepts it."""
+
+class LoginSettings(TypedDict):
+	"""The resolved values of [`LoginOverrides`]."""
+
+	credential: CredentialChoice
+	username: str
+	"""Empty is "explicitly no user name" (asked for at connect, or the credential's name); every user name check accepts it."""
 
 class MoveFolderRequest(TypedDict):
 	id: FolderId
@@ -582,8 +744,107 @@ class NewProfileButtonBar(TypedDict):
 	name: str
 	schema_version: NotRequired[int]
 
+class NewProfileProtocolSsh(TypedDict):
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: NotRequired[str]
+	keepalive: NotRequired[KeepaliveOverrides]
+	kind: Literal["protocol_ssh"]
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: NotRequired[int]
+	ssh: NotRequired[SshConnectionOverrides]
+	ssh_extras: NotRequired[SshExtrasOverrides]
+	tab_title: NotRequired[TabTitleOverrides]
+	terminal: NotRequired[TerminalOverrides]
+
+class NewProfileProtocolSftp(TypedDict):
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: NotRequired[str]
+	keepalive: NotRequired[KeepaliveOverrides]
+	kind: Literal["protocol_sftp"]
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: NotRequired[int]
+	ssh: NotRequired[SshConnectionOverrides]
+	tab_title: NotRequired[TabTitleOverrides]
+
+class NewProfileProtocolScp(TypedDict):
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: NotRequired[str]
+	keepalive: NotRequired[KeepaliveOverrides]
+	kind: Literal["protocol_scp"]
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: NotRequired[int]
+	ssh: NotRequired[SshConnectionOverrides]
+	tab_title: NotRequired[TabTitleOverrides]
+
+class NewProfileProtocolTelnet(TypedDict):
+	cleartext: NotRequired[CleartextOverrides]
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: NotRequired[str]
+	keepalive: NotRequired[KeepaliveOverrides]
+	kind: Literal["protocol_telnet"]
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: NotRequired[int]
+	tab_title: NotRequired[TabTitleOverrides]
+	telnet: NotRequired[TelnetOverrides]
+	terminal: NotRequired[TerminalOverrides]
+
+class NewProfileProtocolSerial(TypedDict):
+	id: NotRequired[str]
+	kind: Literal["protocol_serial"]
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: NotRequired[int]
+	serial: NotRequired[SerialLineOverrides]
+	tab_title: NotRequired[TabTitleOverrides]
+	terminal: NotRequired[TerminalOverrides]
+
+class NewProfileProtocolRdp(TypedDict):
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: NotRequired[str]
+	kind: Literal["protocol_rdp"]
+	login: NotRequired[LoginOverrides]
+	name: str
+	rdp: NotRequired[RdpOverrides]
+	remote_desktop: NotRequired[RemoteDesktopUiOverrides]
+	schema_version: NotRequired[int]
+	tab_title: NotRequired[TabTitleOverrides]
+
+class NewProfileProtocolVnc(TypedDict):
+	cleartext: NotRequired[CleartextOverrides]
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: NotRequired[str]
+	kind: Literal["protocol_vnc"]
+	login: NotRequired[LoginOverrides]
+	name: str
+	remote_desktop: NotRequired[RemoteDesktopUiOverrides]
+	schema_version: NotRequired[int]
+	tab_title: NotRequired[TabTitleOverrides]
+	vnc: NotRequired[VncOverrides]
+
+class NewProfileProtocolFtp(TypedDict):
+	cleartext: NotRequired[CleartextOverrides]
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	ftp: NotRequired[FtpOverrides]
+	id: NotRequired[str]
+	kind: Literal["protocol_ftp"]
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: NotRequired[int]
+	tab_title: NotRequired[TabTitleOverrides]
+
 # A profile to create, tagged by `kind`. `id` and `schema_version` may be left out; the API sets both, and whatever a caller sends for them is ignored.
-NewProfile: TypeAlias = NewProfileColor | NewProfileHighlight | NewProfileKeepalive | NewProfileSshConfig | NewProfileButtonBar
+NewProfile: TypeAlias = NewProfileColor | NewProfileHighlight | NewProfileKeepalive | NewProfileSshConfig | NewProfileButtonBar | NewProfileProtocolSsh | NewProfileProtocolSftp | NewProfileProtocolScp | NewProfileProtocolTelnet | NewProfileProtocolSerial | NewProfileProtocolRdp | NewProfileProtocolVnc | NewProfileProtocolFtp
 
 class NoParams(TypedDict):
 	"""Parameters of a method that takes none."""
@@ -680,8 +941,107 @@ class ProfileButtonBar(TypedDict):
 	name: str
 	schema_version: int
 
+class ProfileProtocolSsh(TypedDict):
+	kind: Literal["protocol_ssh"]
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: str
+	keepalive: NotRequired[KeepaliveOverrides]
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: int
+	ssh: NotRequired[SshConnectionOverrides]
+	ssh_extras: NotRequired[SshExtrasOverrides]
+	tab_title: NotRequired[TabTitleOverrides]
+	terminal: NotRequired[TerminalOverrides]
+
+class ProfileProtocolSftp(TypedDict):
+	kind: Literal["protocol_sftp"]
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: str
+	keepalive: NotRequired[KeepaliveOverrides]
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: int
+	ssh: NotRequired[SshConnectionOverrides]
+	tab_title: NotRequired[TabTitleOverrides]
+
+class ProfileProtocolScp(TypedDict):
+	kind: Literal["protocol_scp"]
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: str
+	keepalive: NotRequired[KeepaliveOverrides]
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: int
+	ssh: NotRequired[SshConnectionOverrides]
+	tab_title: NotRequired[TabTitleOverrides]
+
+class ProfileProtocolTelnet(TypedDict):
+	kind: Literal["protocol_telnet"]
+	cleartext: NotRequired[CleartextOverrides]
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: str
+	keepalive: NotRequired[KeepaliveOverrides]
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: int
+	tab_title: NotRequired[TabTitleOverrides]
+	telnet: NotRequired[TelnetOverrides]
+	terminal: NotRequired[TerminalOverrides]
+
+class ProfileProtocolSerial(TypedDict):
+	kind: Literal["protocol_serial"]
+	id: str
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: int
+	serial: NotRequired[SerialLineOverrides]
+	tab_title: NotRequired[TabTitleOverrides]
+	terminal: NotRequired[TerminalOverrides]
+
+class ProfileProtocolRdp(TypedDict):
+	kind: Literal["protocol_rdp"]
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: str
+	login: NotRequired[LoginOverrides]
+	name: str
+	rdp: NotRequired[RdpOverrides]
+	remote_desktop: NotRequired[RemoteDesktopUiOverrides]
+	schema_version: int
+	tab_title: NotRequired[TabTitleOverrides]
+
+class ProfileProtocolVnc(TypedDict):
+	kind: Literal["protocol_vnc"]
+	cleartext: NotRequired[CleartextOverrides]
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: str
+	login: NotRequired[LoginOverrides]
+	name: str
+	remote_desktop: NotRequired[RemoteDesktopUiOverrides]
+	schema_version: int
+	tab_title: NotRequired[TabTitleOverrides]
+	vnc: NotRequired[VncOverrides]
+
+class ProfileProtocolFtp(TypedDict):
+	kind: Literal["protocol_ftp"]
+	cleartext: NotRequired[CleartextOverrides]
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	ftp: NotRequired[FtpOverrides]
+	id: str
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: int
+	tab_title: NotRequired[TabTitleOverrides]
+
 # A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are set by the API when a profile is written: whatever a caller sends for them is ignored.
-Profile: TypeAlias = ProfileColor | ProfileHighlight | ProfileKeepalive | ProfileSshConfig | ProfileButtonBar
+Profile: TypeAlias = ProfileColor | ProfileHighlight | ProfileKeepalive | ProfileSshConfig | ProfileButtonBar | ProfileProtocolSsh | ProfileProtocolSftp | ProfileProtocolScp | ProfileProtocolTelnet | ProfileProtocolSerial | ProfileProtocolRdp | ProfileProtocolVnc | ProfileProtocolFtp
 
 class ProfileDeleted(TypedDict):
 	"""What deleting a profile did to the sessions that used it."""
@@ -692,8 +1052,11 @@ class ProfileDeleted(TypedDict):
 # Id of a profile of any kind.
 ProfileId: TypeAlias = str
 
-# The profile types: the ones a session can refer to, and button bars.
-ProfileKind: TypeAlias = Literal["color", "highlight", "keepalive", "ssh_config", "button_bar"]
+# The profile types: the ones a session can refer to, button bars and the protocol profiles.
+ProfileKind: TypeAlias = Literal["color", "highlight", "keepalive", "ssh_config", "button_bar"] | Literal["protocol_ssh"] | Literal["protocol_sftp"] | Literal["protocol_scp"] | Literal["protocol_telnet"] | Literal["protocol_serial"] | Literal["protocol_rdp"] | Literal["protocol_vnc"] | Literal["protocol_ftp"]
+
+# The protocol a profile kind serves.
+ProfileProtocol: TypeAlias = Literal["ssh", "sftp", "scp", "telnet", "serial", "rdp", "vnc"] | Literal["ftp"]
 
 class ProfileRequest(TypedDict):
 	id: ProfileId
@@ -925,6 +1288,31 @@ class RdpMonitorChoice(TypedDict):
 	span: NotRequired[bool]
 	"""One desktop spanning the selected monitors instead of one per monitor."""
 
+class RdpOverrides(TypedDict):
+	"""RDP security, display and what the session shares with the server."""
+
+	clipboard: NotRequired[VncClipboard | None]
+	drive: NotRequired[RdpDriveShareChoice | None]
+	monitors: NotRequired[RdpMonitorChoice | None]
+	reconnect_attempts: NotRequired[int | None]
+	"""Retries of a lost connection; 0 turns auto-reconnect off."""
+	scale: NotRequired[RdpScale | None]
+	security: NotRequired[RdpSecurity | None]
+	smartcard: NotRequired[RdpSmartCardShareChoice | None]
+
+class RdpProtocolProfile(TypedDict):
+	"""The defaults of RDP sessions."""
+
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: str
+	login: NotRequired[LoginOverrides]
+	name: str
+	rdp: NotRequired[RdpOverrides]
+	remote_desktop: NotRequired[RemoteDesktopUiOverrides]
+	schema_version: int
+	tab_title: NotRequired[TabTitleOverrides]
+
 RdpScale: TypeAlias = Literal["follow_os"] | int
 
 # How an RDP session authenticates before the desktop is shown (security.md section 4).
@@ -948,6 +1336,18 @@ class RdpSessionConfig(TypedDict):
 	"""How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. Absent inherits (5)."""
 	security: NotRequired[RdpSecurity | None]
 	"""How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2."""
+
+class RdpSettings(TypedDict):
+	"""The resolved values of [`RdpOverrides`]."""
+
+	clipboard: VncClipboard
+	drive: RdpDriveShareChoice
+	monitors: RdpMonitorChoice
+	reconnect_attempts: int
+	"""Retries of a lost connection; 0 turns auto-reconnect off."""
+	scale: RdpScale
+	security: RdpSecurity
+	smartcard: RdpSmartCardShareChoice
 
 class RdpSmartCardShare(TypedDict):
 	"""A local smart card reader redirected to an RDP server (7-11), by its PC/SC name."""
@@ -978,6 +1378,16 @@ class ReadTextRequest(TypedDict):
 	"""The most lines returned, 1 to 10000."""
 	tab: TabId
 	"""A terminal tab; remote display and file manager tabs are refused."""
+
+class RemoteDesktopUiOverrides(TypedDict):
+	"""The remote-desktop tab around an RDP or VNC session."""
+
+	action_bar: NotRequired[bool | None]
+
+class RemoteDesktopUiSettings(TypedDict):
+	"""The resolved values of [`RemoteDesktopUiOverrides`]."""
+
+	action_bar: bool
 
 class RenameFolderRequest(TypedDict):
 	id: FolderId
@@ -1024,6 +1434,19 @@ class RunInfo(TypedDict):
 
 # The mode a `tabs.run_command` caller asks for.
 RunMode: TypeAlias = Literal["auto", "exec", "shell"]
+
+class ScpProtocolProfile(TypedDict):
+	"""The defaults of SCP file sessions (independent of the SSH profiles)."""
+
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: str
+	keepalive: NotRequired[KeepaliveOverrides]
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: int
+	ssh: NotRequired[SshConnectionOverrides]
+	tab_title: NotRequired[TabTitleOverrides]
 
 class ScreenText(TypedDict):
 	"""The visible screen of a terminal tab as text, one string per row."""
@@ -1099,6 +1522,35 @@ class SendTextRequest(TypedDict):
 	text: str
 	"""Sent exactly as given, as if typed; add `\\r` to press Enter."""
 
+class SerialLineOverrides(TypedDict):
+	"""The line settings of a serial port."""
+
+	baud_rate: NotRequired[int | None]
+	data_bits: NotRequired[DataBits | None]
+	flow_control: NotRequired[FlowControl | None]
+	parity: NotRequired[Parity | None]
+	stop_bits: NotRequired[StopBits | None]
+
+class SerialLineSettings(TypedDict):
+	"""The resolved values of [`SerialLineOverrides`]."""
+
+	baud_rate: int
+	data_bits: DataBits
+	flow_control: FlowControl
+	parity: Parity
+	stop_bits: StopBits
+
+class SerialProtocolProfile(TypedDict):
+	"""The defaults of serial sessions."""
+
+	id: str
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: int
+	serial: NotRequired[SerialLineOverrides]
+	tab_title: NotRequired[TabTitleOverrides]
+	terminal: NotRequired[TerminalOverrides]
+
 class SerialSessionConfig(TypedDict):
 	baud_rate: NotRequired[int | None]
 	"""The line settings; absent ones inherit (115200 baud, 8 data bits, no parity, 1 stop bit, no flow control)."""
@@ -1123,10 +1575,15 @@ class Session(TypedDict):
 	"""Free-form notes; may span several lines."""
 	protocol: ProtocolConfig
 	"""The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI reads them."""
+	protocol_profile: NotRequired[ProfileId | None]
+	"""The protocol profile the session inherits from, of the session's protocol (a `protocol_<name>` profile, built-in or stored); null inherits from the default profile of that protocol."""
 	tags: list[str]
 
 # Id of a saved session.
 SessionId: TypeAlias = str
+
+# Whether a session writes its transcript to a log file. File format: the variants serialize as lowercase names.
+SessionLogging: TypeAlias = Literal["inherit", "off", "on"]
 
 class SessionRequest(TypedDict):
 	id: SessionId
@@ -1135,6 +1592,19 @@ class SetDefaultProfileRequest(TypedDict):
 	id: NotRequired[ProfileId | None]
 	"""The new default; there is none when absent."""
 	kind: ProfileKind
+
+class SftpProtocolProfile(TypedDict):
+	"""The defaults of SFTP file sessions (independent of the SSH profiles)."""
+
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: str
+	keepalive: NotRequired[KeepaliveOverrides]
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: int
+	ssh: NotRequired[SshConnectionOverrides]
+	tab_title: NotRequired[TabTitleOverrides]
 
 # How shell mode tells that the command has finished.
 ShellCompletion: TypeAlias = Literal["prompt", "marker", "idle"]
@@ -1179,6 +1649,63 @@ class SshConfigProfile(TypedDict):
 	macs: list[str]
 	name: str
 	schema_version: int
+
+class SshConnectionOverrides(TypedDict):
+	"""How an SSH, SFTP or SCP session authenticates and negotiates."""
+
+	algorithms: NotRequired[AlgorithmChoice | None]
+	"""Resolves to nothing when no layer chooses, so the engine applies its default profile."""
+	auth_method: NotRequired[SshAuthMethod | None]
+	delegate_credentials: NotRequired[bool | None]
+	"""Delegate the Kerberos credential to the server (GSSAPI delegation)."""
+	knock: NotRequired[KnockSequence | None]
+	"""Sent before the server is dialled; an empty sequence is "explicitly no knock"."""
+	smartcard_key: NotRequired[SmartCardKey | None]
+
+class SshConnectionSettings(TypedDict):
+	"""The resolved values of [`SshConnectionOverrides`]."""
+
+	algorithms: NotRequired[AlgorithmChoice | None]
+	"""Resolves to nothing when no layer chooses, so the engine applies its default profile."""
+	auth_method: SshAuthMethod
+	delegate_credentials: bool
+	"""Delegate the Kerberos credential to the server (GSSAPI delegation)."""
+	knock: KnockSequence
+	"""Sent before the server is dialled; an empty sequence is "explicitly no knock"."""
+	smartcard_key: SmartCardKey
+
+class SshExtrasOverrides(TypedDict):
+	"""What an SSH terminal session asks of the server beyond connecting (file sessions never forward)."""
+
+	agent_forwarding: NotRequired[bool | None]
+	forwards: NotRequired[list[PortForwardSpec] | None]
+	"""One unit, the whole list: a list set on a layer (an empty one is "explicitly no forwards") replaces the lists below it entirely; an unset unit takes the next layer's whole list. Lists are never merged and single forwards never inherit."""
+	transfer_mode: NotRequired[TransferMode | None]
+	x11: NotRequired[X11Settings | None]
+
+class SshExtrasSettings(TypedDict):
+	"""The resolved values of [`SshExtrasOverrides`]."""
+
+	agent_forwarding: bool
+	forwards: list[PortForwardSpec]
+	"""One unit, the whole list: a list set on a layer (an empty one is "explicitly no forwards") replaces the lists below it entirely; an unset unit takes the next layer's whole list. Lists are never merged and single forwards never inherit."""
+	transfer_mode: TransferMode
+	x11: X11Settings
+
+class SshProtocolProfile(TypedDict):
+	"""The defaults of SSH terminal sessions."""
+
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: str
+	keepalive: NotRequired[KeepaliveOverrides]
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: int
+	ssh: NotRequired[SshConnectionOverrides]
+	ssh_extras: NotRequired[SshExtrasOverrides]
+	tab_title: NotRequired[TabTitleOverrides]
+	terminal: NotRequired[TerminalOverrides]
 
 class SshSessionConfig(TypedDict):
 	algorithm_profile: NotRequired[str | None]
@@ -1253,6 +1780,45 @@ class TabStateDisconnected(TypedDict):
 # The connection state of a tab, as the GUI shows it.
 TabState: TypeAlias = TabStateConnecting | TabStateConnected | TabStateReconnecting | TabStateDisconnected
 
+class TabTitle(TypedDict):
+	"""A tab title choice: the mode and the template kept for [`TabTitleMode::Template`] (it is kept when the mode changes, so switching back finds it again)."""
+
+	mode: NotRequired[TabTitleMode]
+	template: NotRequired[str]
+
+# How a tab is titled.
+TabTitleMode: TypeAlias = Literal["inherit", "name", "name_and_host", "host", "template"]
+
+class TabTitleOverrides(TypedDict):
+	"""What a session's tab shows (every protocol)."""
+
+	tab_title: NotRequired[TabTitle]
+
+class TabTitleSettings(TypedDict):
+	"""The resolved values of [`TabTitleOverrides`]."""
+
+	tab_title: TabTitle
+
+class TelnetOverrides(TypedDict):
+	"""Telnet negotiation."""
+
+	terminal_type: NotRequired[str | None]
+
+class TelnetProtocolProfile(TypedDict):
+	"""The defaults of Telnet sessions."""
+
+	cleartext: NotRequired[CleartextOverrides]
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: str
+	keepalive: NotRequired[KeepaliveOverrides]
+	login: NotRequired[LoginOverrides]
+	name: str
+	schema_version: int
+	tab_title: NotRequired[TabTitleOverrides]
+	telnet: NotRequired[TelnetOverrides]
+	terminal: NotRequired[TerminalOverrides]
+
 class TelnetSessionConfig(TypedDict):
 	allow_cleartext_credential: NotRequired[bool | None]
 	"""Whether a credential inherited from a profile may be sent over Telnet, which encrypts nothing; absent inherits (off)."""
@@ -1265,6 +1831,39 @@ class TelnetSessionConfig(TypedDict):
 	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	terminal_type: NotRequired[str | None]
 	"""The terminal type sent to the server; absent inherits (`xterm-256color`)."""
+
+class TelnetSettings(TypedDict):
+	"""The resolved values of [`TelnetOverrides`]."""
+
+	terminal_type: str
+
+class TerminalGroupSettings(TypedDict):
+	"""The resolved values of [`TerminalOverrides`]."""
+
+	alternate_scroll: bool
+	color_profile: ColorProfileChoice
+	confirm_multiline_paste: bool
+	copy_on_select: bool
+	cursor_blink: bool
+	"""The cursor blinks while it is a blinking shape."""
+	highlight_profile: HighlightProfileChoice
+	logging: SessionLogging
+	scrollback_lines: int
+	"""Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`])."""
+
+class TerminalOverrides(TypedDict):
+	"""How an SSH, Telnet or serial terminal looks, logs and takes input."""
+
+	alternate_scroll: NotRequired[bool | None]
+	color_profile: NotRequired[ColorProfileChoice | None]
+	confirm_multiline_paste: NotRequired[bool | None]
+	copy_on_select: NotRequired[bool | None]
+	cursor_blink: NotRequired[bool | None]
+	"""The cursor blinks while it is a blinking shape."""
+	highlight_profile: NotRequired[HighlightProfileChoice | None]
+	logging: NotRequired[SessionLogging]
+	scrollback_lines: NotRequired[int | None]
+	"""Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`])."""
 
 class TextPage(TypedDict):
 	"""One page of a tab's text. Indices are absolute row numbers, counted in physical rows even when joined lines make `lines` shorter."""
@@ -1293,6 +1892,38 @@ class UpdateProfileRequest(TypedDict):
 class UpdateSessionRequest(TypedDict):
 	session: Session
 	"""The full session as it should be stored; `id` names the session to replace."""
+
+class ValueSourceSession(TypedDict):
+	"""The session itself."""
+
+	source: Literal["session"]
+
+class ValueSourceProfile(TypedDict):
+	"""The protocol profile the session names."""
+
+	id: ProfileId
+	name: str
+	source: Literal["profile"]
+
+class ValueSourceDefaultProfile(TypedDict):
+	"""The default profile of the session's protocol."""
+
+	id: ProfileId
+	name: str
+	source: Literal["default_profile"]
+
+class ValueSourcePolicy(TypedDict):
+	"""A value the administrator policy supplies."""
+
+	source: Literal["policy"]
+
+class ValueSourceBuiltIn(TypedDict):
+	"""The built-in baseline."""
+
+	source: Literal["built_in"]
+
+# Where one resolved value came from, naming the profile for the two profile layers.
+ValueSource: TypeAlias = ValueSourceSession | ValueSourceProfile | ValueSourceDefaultProfile | ValueSourcePolicy | ValueSourceBuiltIn
 
 # Id of a vault entry; never the secret itself.
 VaultId: TypeAlias = str
@@ -1323,6 +1954,30 @@ class VncDisplayOverrides(TypedDict):
 	view_only: NotRequired[bool | None]
 	"""Open the session in view-only mode; absent inherits (off)."""
 
+class VncOverrides(TypedDict):
+	"""VNC security and display."""
+
+	allow_plaintext_credentials: NotRequired[bool | None]
+	"""VeNCrypt Plain (no TLS) may send the password in cleartext."""
+	clipboard: NotRequired[VncClipboard | None]
+	scale: NotRequired[VncScaleMode | None]
+	security: NotRequired[VncSecurityPreference | None]
+	view_only: NotRequired[bool | None]
+
+class VncProtocolProfile(TypedDict):
+	"""The defaults of VNC sessions."""
+
+	cleartext: NotRequired[CleartextOverrides]
+	connect_through: NotRequired[ConnectThroughOverrides]
+	endpoint: NotRequired[EndpointOverrides]
+	id: str
+	login: NotRequired[LoginOverrides]
+	name: str
+	remote_desktop: NotRequired[RemoteDesktopUiOverrides]
+	schema_version: int
+	tab_title: NotRequired[TabTitleOverrides]
+	vnc: NotRequired[VncOverrides]
+
 # How the remote desktop is scaled into the tab.
 VncScaleMode: TypeAlias = Literal["Fit", "Smart", "Actual"]
 
@@ -1343,6 +1998,16 @@ class VncSessionConfig(TypedDict):
 	"""The port; absent inherits (5900)."""
 	proxy: NotRequired[ProxyChoice | None]
 	"""The jump host or proxy the session connects through; absent inherits (direct)."""
+
+class VncSettings(TypedDict):
+	"""The resolved values of [`VncOverrides`]."""
+
+	allow_plaintext_credentials: bool
+	"""VeNCrypt Plain (no TLS) may send the password in cleartext."""
+	clipboard: VncClipboard
+	scale: VncScaleMode
+	security: VncSecurityPreference
+	view_only: bool
 
 class WaitForRequest(TypedDict):
 	"""Waits until a terminal tab shows `pattern`, failing after `timeout_ms`, which is required."""
@@ -1384,11 +2049,13 @@ class TransitusSessions:
 	def list(self, *, folder: FolderId | None = ...) -> builtins.list[Session]:
 		"""Saved sessions, optionally only those directly in one folder."""
 	def get(self, *, id: SessionId) -> Session:
-		"""One saved session."""
-	def create(self, *, description: str = ..., folder: FolderId | None = ..., name: str, notes: str = ..., protocol: ProtocolConfig, tags: builtins.list[str] = ...) -> Session:
-		"""Saves a new session in an existing folder or at the top level."""
+		"""One saved session, as stored: a setting the session leaves out inherits from its protocol profile and is absent here, and an explicit `"direct"`, `"none"` or `[]` is overridden to nothing."""
+	def get_effective(self, *, id: SessionId) -> EffectiveSession:
+		"""A saved session's settings as a connect resolves them: every unit taken from the session itself, its protocol profile or the default profile of its protocol, or the built-in baseline, with the layer each value came from. Credentials are vault ids, never secrets."""
+	def create(self, *, description: str = ..., folder: FolderId | None = ..., name: str, notes: str = ..., protocol: ProtocolConfig, protocol_profile: ProfileId | None = ..., tags: builtins.list[str] = ...) -> Session:
+		"""Saves a new session in an existing folder or at the top level; a setting left out inherits from the session's protocol profile, and a setting an admin policy locks cannot be turned on, directly or through the profile."""
 	def update(self, *, session: Session) -> Session:
-		"""Replaces a saved session; fields an admin policy locks must stay unchanged."""
+		"""Replaces a saved session; fields an admin policy locks must stay unchanged, directly or through the protocol profile, and `allow_cleartext_credential` cannot be turned on from a script."""
 	def move(self, *, folder: FolderId | None = ..., id: SessionId) -> Session:
 		"""Moves a session to another folder or to the top level."""
 	def delete(self, *, id: SessionId) -> None:
@@ -1410,19 +2077,19 @@ class TransitusFolders:
 
 class TransitusProfiles:
 	def list(self, *, kind: ProfileKind) -> builtins.list[ProfileSummary]:
-		"""Profiles of one kind by id and name."""
+		"""Profiles of one kind by id and name; the built-in profile of a protocol kind is listed too."""
 	def get_default(self, *, kind: ProfileKind) -> ProfileSummary | None:
-		"""The default profile of a kind by id and name, or null while the kind has none."""
+		"""The default profile of a kind by id and name, or null while the kind has none. Only the button bar and the `protocol_*` kinds keep a default of their own; for a `protocol_*` kind it is the profile that sessions of that protocol inherit from when they name none. Color, highlight, keepalive and ssh_config profiles have no default of their own: it is a unit of the protocol default profiles, and asking for it fails with an error saying so."""
 	def get(self, *, id: ProfileId, kind: ProfileKind) -> Profile:
-		"""One saved profile in full."""
+		"""One saved profile in full; the built-in profile of a protocol kind is readable."""
 	def create(self, *, kind: ProfileKind, profile: NewProfile) -> Profile:
-		"""Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor."""
+		"""Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor. A `protocol_*` profile may not turn on what an admin policy locks, make a session connect through itself or turn `allow_cleartext_credential` on."""
 	def update(self, *, id: ProfileId, kind: ProfileKind, profile: Profile) -> Profile:
-		"""Replaces a saved profile under the same checks as creating one."""
+		"""Replaces a saved profile under the same checks as creating one; a built-in profile is refused."""
 	def delete(self, *, id: ProfileId, kind: ProfileKind, replacement: ProfileId | None = ..., use_default: bool = ...) -> ProfileDeleted:
-		"""Deletes a profile; while sessions use it a replacement or the default must be named, and they are pointed there first."""
+		"""Deletes a profile; while sessions use it a replacement or the default must be named, and they are pointed there first (to the default profile of the protocol for a `protocol_*` kind). A built-in profile is refused."""
 	def set_default(self, *, id: ProfileId | None = ..., kind: ProfileKind) -> None:
-		"""Makes a profile the default of its kind, or leaves the kind without a default."""
+		"""Makes a profile the default of its kind, or leaves the kind without a default. Only the button bar and the `protocol_*` kinds have one; color, highlight, keepalive and ssh_config profiles fail with an error: their default is a unit of the protocol default profiles, which `profiles.update` of a `protocol_*` profile sets."""
 
 class TransitusTabs:
 	def list(self) -> builtins.list[TabInfo]:

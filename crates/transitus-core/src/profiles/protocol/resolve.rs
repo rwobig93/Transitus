@@ -321,6 +321,11 @@ impl ProfileLayer {
     pub fn connect_through(&self) -> &ConnectThroughOverrides {
         &self.layer.connect_through
     }
+
+    /// The cleartext opt-in the profile sets; unset when its protocol has none.
+    pub fn cleartext(&self) -> &CleartextOverrides {
+        &self.layer.cleartext
+    }
 }
 
 /// Which overlay groups a protocol uses: the groups of its profile kind.

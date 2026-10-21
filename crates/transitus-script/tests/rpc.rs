@@ -526,6 +526,51 @@ async fn profile_writes_need_the_profiles_write_scope() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn protocol_profiles_and_effective_sessions_follow_the_read_and_write_scopes() {
+    let f = Fixture::start(RpcConfig::default());
+    let write_only = f
+        .auth
+        .issue_scoped(&[Scope::ProfilesWrite], Duration::from_secs(60))
+        .expect("issue");
+    let reader = f
+        .auth
+        .issue_scoped(&[Scope::SessionsRead], Duration::from_secs(60))
+        .expect("issue");
+    let mut writer = RpcClient::connect(&f.endpoint, write_only.expose())
+        .await
+        .expect("connects");
+    let mut reader = RpcClient::connect(&f.endpoint, reader.expose())
+        .await
+        .expect("connects");
+    let session = json!({ "id": uuid::Uuid::new_v4().to_string() });
+
+    let denied = writer.call("sessions.get_effective", session.clone()).await;
+    let created = writer
+        .call(
+            "profiles.create",
+            json!({ "kind": "protocol_ssh", "profile": { "kind": "protocol_ssh", "name": "Lab" } }),
+        )
+        .await
+        .expect("profiles:write creates a protocol profile");
+    let read = reader
+        .call(
+            "profiles.get",
+            json!({ "kind": "protocol_ssh", "id": created["id"] }),
+        )
+        .await
+        .expect("sessions:read reads it");
+    let effective = reader.call("sessions.get_effective", session).await;
+
+    assert_eq!(code(denied), RpcErrorCode::PermissionDenied);
+    assert_eq!(read, created);
+    assert_eq!(
+        code(effective),
+        RpcErrorCode::NotFound,
+        "past the scope check, an unknown session is not found"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_owner_issues_and_revokes_scoped_tokens_over_rpc() {
     let f = Fixture::start(RpcConfig::default());
     let mut owner = f.owner().await;

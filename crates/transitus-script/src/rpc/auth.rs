@@ -104,6 +104,7 @@ impl Scope {
             R::Version(_) | R::RunInfo(_) => None,
             R::ListSessions(_)
             | R::GetSession(_)
+            | R::GetEffectiveSession(_)
             | R::ListFolders(_)
             | R::ListProfiles(_)
             | R::GetDefaultProfile(_)
@@ -801,6 +802,10 @@ mod tests {
         let delete = Request::DeleteSession(SessionRequest { id });
 
         assert_eq!(Scope::required_for(&get), Some(Scope::SessionsRead));
+        assert_eq!(
+            Scope::required_for(&Request::GetEffectiveSession(SessionRequest { id })),
+            Some(Scope::SessionsRead)
+        );
         assert_eq!(Scope::required_for(&delete), Some(Scope::SessionsWrite));
         assert_eq!(Scope::required_for(&Request::Version(NoParams {})), None);
         let read = Request::GetProfile(ProfileRequest {

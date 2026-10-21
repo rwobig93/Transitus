@@ -1,5 +1,7 @@
 // Transitus automation API 1.1 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
+export type AlgorithmChoice = string | InlineAlgorithms;
+
 /** An error from one API operation, the same for every language and transport. */
 export interface ApiError {
 	kind: ErrorKind;
@@ -139,6 +141,16 @@ export interface ChooseRequest {
 	title?: string | null;
 }
 
+/** Whether a Telnet, FTP or VNC session may send a credential and user name it inherits from a profile over a connection that does not encrypt them. A credential the session sets itself is not governed by it. */
+export interface CleartextOverrides {
+	allow_cleartext_credential?: boolean | null;
+}
+
+/** The resolved values of [`CleartextOverrides`]. */
+export interface CleartextSettings {
+	allow_cleartext_credential: boolean;
+}
+
 /** A terminal color scheme: the 16-color ANSI palette plus the standalone background/foreground/cursor colors. */
 export interface ColorProfile {
 	background: Rgb;
@@ -150,6 +162,8 @@ export interface ColorProfile {
 	palette: Rgb[];
 	schema_version: number;
 }
+
+export type ColorProfileChoice = "off" | string;
 
 /** How `tabs.run_command` ran a command. */
 export type CommandMode =
@@ -205,6 +219,16 @@ export interface Confirmed {
 	confirmed: boolean;
 }
 
+/** The hop a network session connects through (every protocol but serial). */
+export interface ConnectThroughOverrides {
+	proxy?: ProxyChoice | null;
+}
+
+/** The resolved values of [`ConnectThroughOverrides`]. */
+export interface ConnectThroughSettings {
+	proxy: ProxyChoice;
+}
+
 export interface CreateFolderRequest {
 	name: string;
 	/** The parent folder; top level when absent. */
@@ -226,6 +250,8 @@ export interface CreateSessionRequest {
 	/** Free-form notes; may span several lines. */
 	notes?: string;
 	protocol: ProtocolConfig;
+	/** The protocol profile of the session's protocol to inherit from; the default profile of that protocol when absent. */
+	protocol_profile?: ProfileId | null;
 	tags?: string[];
 }
 
@@ -253,6 +279,76 @@ export interface DeleteProfileRequest {
 export interface Duration {
 	nanos: number;
 	secs: number;
+}
+
+/** The profile a session inherits from. */
+export type EffectiveParent =
+	/** The profile the session names. */
+	| { id: ProfileId; kind: "profile"; name: string }
+	/** The default profile of the session's protocol, as the session names none. */
+	| { id: ProfileId; kind: "default_profile"; name: string }
+	/** No profile: the built-in baseline only. */
+	| { kind: "none" };
+
+/** A saved session's settings as a connect resolves them. */
+export interface EffectiveSession {
+	/** The device of a serial session; null for the others. */
+	device?: string | null;
+	/** The host of a network session; null for serial. */
+	host?: string | null;
+	id: SessionId;
+	name: string;
+	/** What the user should know about the resolution, such as a named profile that is gone. */
+	notices: string[];
+	/** The profile the values not set by the session itself come from first. */
+	parent: EffectiveParent;
+	protocol: ProfileProtocol;
+	/** Every unit resolved, by group. */
+	settings: EffectiveSettings;
+	/** The source of every unit, flat: the key is `<group>.<unit>` where the group is a key of `settings` (`endpoint.port`, `login.credential`, `terminal.cursor_blink`). */
+	sources: Record<string, ValueSource>;
+}
+
+/** The resolved value of every unit of the groups the session's protocol uses; a group the protocol does not use is left out. Credentials are vault ids, never secrets. */
+export interface EffectiveSettings {
+	/** Whether an inherited credential may cross an unencrypted connection. */
+	cleartext?: CleartextSettings | null;
+	/** Direct, or the jump host or proxy the session connects through. */
+	connect_through?: ConnectThroughSettings | null;
+	/** The port. */
+	endpoint?: EndpointSettings | null;
+	ftp?: FtpSettings | null;
+	/** The keepalive profile. */
+	keepalive?: KeepaliveSettings | null;
+	/** The user name and the credential. */
+	login: LoginSettings;
+	rdp?: RdpSettings | null;
+	/** The remote desktop action bar. */
+	remote_desktop?: RemoteDesktopUiSettings | null;
+	/** The line settings of a serial session. */
+	serial?: SerialLineSettings | null;
+	/** How an SSH, SFTP or SCP session negotiates the connection. */
+	ssh?: SshConnectionSettings | null;
+	/** The file transfer mode and the forwards of an SSH session. */
+	ssh_extras?: SshExtrasSettings | null;
+	/** The tab title. */
+	tab_title: TabTitleSettings;
+	telnet?: TelnetSettings | null;
+	/** The color and highlight profiles, logging and the terminal behaviour. */
+	terminal?: TerminalGroupSettings | null;
+	vnc?: VncSettings | null;
+}
+
+/** Where a network session connects (every protocol but serial). */
+export interface EndpointOverrides {
+	/** Resolves to nothing only for FTP, whose port follows its resolved security. */
+	port?: number | null;
+}
+
+/** The resolved values of [`EndpointOverrides`]. */
+export interface EndpointSettings {
+	/** Resolves to nothing only for FTP, whose port follows its resolved security. */
+	port?: number | null;
 }
 
 /** The language a script ran in. */
@@ -392,6 +488,25 @@ export interface Frame {
 	source?: string | null;
 }
 
+/** FTP and FTPS connection protection and data mode. */
+export interface FtpOverrides {
+	passive?: boolean | null;
+	security?: FtpSecurity | null;
+}
+
+/** The defaults of FTP and FTPS sessions. */
+export interface FtpProtocolProfile {
+	cleartext?: CleartextOverrides;
+	connect_through?: ConnectThroughOverrides;
+	endpoint?: EndpointOverrides;
+	ftp?: FtpOverrides;
+	id: string;
+	login?: LoginOverrides;
+	name: string;
+	schema_version: number;
+	tab_title?: TabTitleOverrides;
+}
+
 /** How an FTP session protects its connections. */
 export type FtpSecurity =
 	/** No encryption: the password and the files cross the network readable by anyone on the way. */
@@ -420,6 +535,12 @@ export interface FtpSessionConfig {
 	username?: string | null;
 }
 
+/** The resolved values of [`FtpOverrides`]. */
+export interface FtpSettings {
+	passive: boolean;
+	security: FtpSecurity;
+}
+
 export interface GetDefaultProfileRequest {
 	kind: ProfileKind;
 }
@@ -431,6 +552,8 @@ export interface HighlightProfile {
 	rules: HighlightRule[];
 	schema_version: number;
 }
+
+export type HighlightProfileChoice = "off" | string;
 
 /** A single highlight match rule. */
 export interface HighlightRule {
@@ -489,6 +612,11 @@ export interface InvokeButtonRequest {
 	use_defaults?: boolean;
 }
 
+/** The keepalive of an SSH, SFTP, SCP or Telnet session. */
+export interface KeepaliveOverrides {
+	keepalive_profile?: KeepaliveProfileChoice | null;
+}
+
 /** Keepalive behavior for a session's transport: protocol-level keepalive (for example SSH `SSH_MSG_IGNORE`), TCP-level keepalive, and/or a custom key/command sent on an idle interval. */
 export interface KeepaliveProfile {
 	custom?: CustomKeepalive | null;
@@ -498,6 +626,13 @@ export interface KeepaliveProfile {
 	protocol_keepalive_count_max?: number | null;
 	schema_version: number;
 	tcp_keepalive?: Duration | null;
+}
+
+export type KeepaliveProfileChoice = "off" | string;
+
+/** The resolved values of [`KeepaliveOverrides`]. */
+export interface KeepaliveSettings {
+	keepalive_profile: KeepaliveProfileChoice;
 }
 
 /** How one knock reaches the server. */
@@ -530,6 +665,20 @@ export interface ListSessionsRequest {
 	folder?: FolderId | null;
 }
 
+/** Who a session signs in as. */
+export interface LoginOverrides {
+	credential?: CredentialChoice | null;
+	/** Empty is "explicitly no user name" (asked for at connect, or the credential's name); every user name check accepts it. */
+	username?: string | null;
+}
+
+/** The resolved values of [`LoginOverrides`]. */
+export interface LoginSettings {
+	credential: CredentialChoice;
+	/** Empty is "explicitly no user name" (asked for at connect, or the credential's name); every user name check accepts it. */
+	username: string;
+}
+
 export interface MoveFolderRequest {
 	id: FolderId;
 	/** The new parent folder; top level when absent. */
@@ -548,7 +697,15 @@ export type NewProfile =
 	| { id?: string; kind: "highlight"; name: string; rules: HighlightRule[]; schema_version?: number }
 	| { custom?: CustomKeepalive | null; id?: string; kind: "keepalive"; name: string; protocol_keepalive?: Duration | null; protocol_keepalive_count_max?: number | null; schema_version?: number; tcp_keepalive?: Duration | null }
 	| { allow_legacy: boolean; ciphers: string[]; compression: string[]; host_key_algorithms: string[]; id?: string; kex: string[]; kind: "ssh_config"; macs: string[]; name: string; schema_version?: number }
-	| { buttons: Button[]; id?: string; kind: "button_bar"; name: string; schema_version?: number };
+	| { buttons: Button[]; id?: string; kind: "button_bar"; name: string; schema_version?: number }
+	| { connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_ssh"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides }
+	| { connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_sftp"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides }
+	| { connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_scp"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides }
+	| { cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_telnet"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides; telnet?: TelnetOverrides; terminal?: TerminalOverrides }
+	| { id?: string; kind: "protocol_serial"; login?: LoginOverrides; name: string; schema_version?: number; serial?: SerialLineOverrides; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides }
+	| { connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; kind: "protocol_rdp"; login?: LoginOverrides; name: string; rdp?: RdpOverrides; remote_desktop?: RemoteDesktopUiOverrides; schema_version?: number; tab_title?: TabTitleOverrides }
+	| { cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; kind: "protocol_vnc"; login?: LoginOverrides; name: string; remote_desktop?: RemoteDesktopUiOverrides; schema_version?: number; tab_title?: TabTitleOverrides; vnc?: VncOverrides }
+	| { cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id?: string; kind: "protocol_ftp"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides };
 
 /** Parameters of a method that takes none. */
 export interface NoParams {
@@ -578,7 +735,15 @@ export type Profile =
 	| { kind: "highlight"; id: string; name: string; rules: HighlightRule[]; schema_version: number }
 	| { kind: "keepalive"; custom?: CustomKeepalive | null; id: string; name: string; protocol_keepalive?: Duration | null; protocol_keepalive_count_max?: number | null; schema_version: number; tcp_keepalive?: Duration | null }
 	| { kind: "ssh_config"; allow_legacy: boolean; ciphers: string[]; compression: string[]; host_key_algorithms: string[]; id: string; kex: string[]; macs: string[]; name: string; schema_version: number }
-	| { kind: "button_bar"; buttons: Button[]; id: string; name: string; schema_version: number };
+	| { kind: "button_bar"; buttons: Button[]; id: string; name: string; schema_version: number }
+	| { kind: "protocol_ssh"; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides }
+	| { kind: "protocol_sftp"; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides }
+	| { kind: "protocol_scp"; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides }
+	| { kind: "protocol_telnet"; cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides; telnet?: TelnetOverrides; terminal?: TerminalOverrides }
+	| { kind: "protocol_serial"; id: string; login?: LoginOverrides; name: string; schema_version: number; serial?: SerialLineOverrides; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides }
+	| { kind: "protocol_rdp"; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; login?: LoginOverrides; name: string; rdp?: RdpOverrides; remote_desktop?: RemoteDesktopUiOverrides; schema_version: number; tab_title?: TabTitleOverrides }
+	| { kind: "protocol_vnc"; cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; login?: LoginOverrides; name: string; remote_desktop?: RemoteDesktopUiOverrides; schema_version: number; tab_title?: TabTitleOverrides; vnc?: VncOverrides }
+	| { kind: "protocol_ftp"; cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id: string; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides };
 
 /** What deleting a profile did to the sessions that used it. */
 export interface ProfileDeleted {
@@ -589,13 +754,41 @@ export interface ProfileDeleted {
 /** Id of a profile of any kind. */
 export type ProfileId = string;
 
-/** The profile types: the ones a session can refer to, and button bars. */
+/** The profile types: the ones a session can refer to, button bars and the protocol profiles. */
 export type ProfileKind =
 	| "color"
 	| "highlight"
 	| "keepalive"
 	| "ssh_config"
-	| "button_bar";
+	| "button_bar"
+	/** The settings of SSH terminal sessions. */
+	| "protocol_ssh"
+	/** The settings of SFTP file sessions. */
+	| "protocol_sftp"
+	/** The settings of SCP file sessions. */
+	| "protocol_scp"
+	/** The settings of Telnet sessions. */
+	| "protocol_telnet"
+	/** The settings of serial sessions. */
+	| "protocol_serial"
+	/** The settings of RDP sessions. */
+	| "protocol_rdp"
+	/** The settings of VNC sessions. */
+	| "protocol_vnc"
+	/** The settings of FTP and FTPS sessions. */
+	| "protocol_ftp";
+
+/** The protocol a profile kind serves. */
+export type ProfileProtocol =
+	| "ssh"
+	| "sftp"
+	| "scp"
+	| "telnet"
+	| "serial"
+	| "rdp"
+	| "vnc"
+	/** FTP and FTPS (the security is a unit of the profile). */
+	| "ftp";
 
 export interface ProfileRequest {
 	id: ProfileId;
@@ -685,6 +878,31 @@ export interface RdpMonitorChoice {
 	span?: boolean;
 }
 
+/** RDP security, display and what the session shares with the server. */
+export interface RdpOverrides {
+	clipboard?: VncClipboard | null;
+	drive?: RdpDriveShareChoice | null;
+	monitors?: RdpMonitorChoice | null;
+	/** Retries of a lost connection; 0 turns auto-reconnect off. */
+	reconnect_attempts?: number | null;
+	scale?: RdpScale | null;
+	security?: RdpSecurity | null;
+	smartcard?: RdpSmartCardShareChoice | null;
+}
+
+/** The defaults of RDP sessions. */
+export interface RdpProtocolProfile {
+	connect_through?: ConnectThroughOverrides;
+	endpoint?: EndpointOverrides;
+	id: string;
+	login?: LoginOverrides;
+	name: string;
+	rdp?: RdpOverrides;
+	remote_desktop?: RemoteDesktopUiOverrides;
+	schema_version: number;
+	tab_title?: TabTitleOverrides;
+}
+
 export type RdpScale = "follow_os" | number;
 
 /** How an RDP session authenticates before the desktop is shown (security.md section 4). */
@@ -712,6 +930,18 @@ export interface RdpSessionConfig {
 	reconnect_attempts?: number | null;
 	/** How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2. */
 	security?: RdpSecurity | null;
+}
+
+/** The resolved values of [`RdpOverrides`]. */
+export interface RdpSettings {
+	clipboard: VncClipboard;
+	drive: RdpDriveShareChoice;
+	monitors: RdpMonitorChoice;
+	/** Retries of a lost connection; 0 turns auto-reconnect off. */
+	reconnect_attempts: number;
+	scale: RdpScale;
+	security: RdpSecurity;
+	smartcard: RdpSmartCardShareChoice;
 }
 
 /** A local smart card reader redirected to an RDP server (7-11), by its PC/SC name. */
@@ -743,6 +973,16 @@ export interface ReadTextRequest {
 	max_lines?: number;
 	/** A terminal tab; remote display and file manager tabs are refused. */
 	tab: TabId;
+}
+
+/** The remote-desktop tab around an RDP or VNC session. */
+export interface RemoteDesktopUiOverrides {
+	action_bar?: boolean | null;
+}
+
+/** The resolved values of [`RemoteDesktopUiOverrides`]. */
+export interface RemoteDesktopUiSettings {
+	action_bar: boolean;
 }
 
 export interface RenameFolderRequest {
@@ -797,6 +1037,19 @@ export type RunMode =
 	| "exec"
 	/** Typed into the tab's terminal. */
 	| "shell";
+
+/** The defaults of SCP file sessions (independent of the SSH profiles). */
+export interface ScpProtocolProfile {
+	connect_through?: ConnectThroughOverrides;
+	endpoint?: EndpointOverrides;
+	id: string;
+	keepalive?: KeepaliveOverrides;
+	login?: LoginOverrides;
+	name: string;
+	schema_version: number;
+	ssh?: SshConnectionOverrides;
+	tab_title?: TabTitleOverrides;
+}
 
 /** The visible screen of a terminal tab as text, one string per row. */
 export interface ScreenText {
@@ -880,6 +1133,35 @@ export interface SendTextRequest {
 	text: string | Secret;
 }
 
+/** The line settings of a serial port. */
+export interface SerialLineOverrides {
+	baud_rate?: number | null;
+	data_bits?: DataBits | null;
+	flow_control?: FlowControl | null;
+	parity?: Parity | null;
+	stop_bits?: StopBits | null;
+}
+
+/** The resolved values of [`SerialLineOverrides`]. */
+export interface SerialLineSettings {
+	baud_rate: number;
+	data_bits: DataBits;
+	flow_control: FlowControl;
+	parity: Parity;
+	stop_bits: StopBits;
+}
+
+/** The defaults of serial sessions. */
+export interface SerialProtocolProfile {
+	id: string;
+	login?: LoginOverrides;
+	name: string;
+	schema_version: number;
+	serial?: SerialLineOverrides;
+	tab_title?: TabTitleOverrides;
+	terminal?: TerminalOverrides;
+}
+
 export interface SerialSessionConfig {
 	/** The line settings; absent ones inherit (115200 baud, 8 data bits, no parity, 1 stop bit, no flow control). */
 	baud_rate?: number | null;
@@ -904,11 +1186,22 @@ export interface Session {
 	notes?: string;
 	/** The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI reads them. */
 	protocol: ProtocolConfig;
+	/** The protocol profile the session inherits from, of the session's protocol (a `protocol_<name>` profile, built-in or stored); null inherits from the default profile of that protocol. */
+	protocol_profile?: ProfileId | null;
 	tags: string[];
 }
 
 /** Id of a saved session. */
 export type SessionId = string;
+
+/** Whether a session writes its transcript to a log file. File format: the variants serialize as lowercase names. */
+export type SessionLogging =
+	/** Inherit: the protocol profile decides, then the administrator policy default when one is set, then off. */
+	| "inherit"
+	/** Never log this session. */
+	| "off"
+	/** Always log this session. */
+	| "on";
 
 export interface SessionRequest {
 	id: SessionId;
@@ -918,6 +1211,19 @@ export interface SetDefaultProfileRequest {
 	/** The new default; there is none when absent. */
 	id?: ProfileId | null;
 	kind: ProfileKind;
+}
+
+/** The defaults of SFTP file sessions (independent of the SSH profiles). */
+export interface SftpProtocolProfile {
+	connect_through?: ConnectThroughOverrides;
+	endpoint?: EndpointOverrides;
+	id: string;
+	keepalive?: KeepaliveOverrides;
+	login?: LoginOverrides;
+	name: string;
+	schema_version: number;
+	ssh?: SshConnectionOverrides;
+	tab_title?: TabTitleOverrides;
 }
 
 /** How shell mode tells that the command has finished. */
@@ -973,6 +1279,63 @@ export interface SshConfigProfile {
 	macs: string[];
 	name: string;
 	schema_version: number;
+}
+
+/** How an SSH, SFTP or SCP session authenticates and negotiates. */
+export interface SshConnectionOverrides {
+	/** Resolves to nothing when no layer chooses, so the engine applies its default profile. */
+	algorithms?: AlgorithmChoice | null;
+	auth_method?: SshAuthMethod | null;
+	/** Delegate the Kerberos credential to the server (GSSAPI delegation). */
+	delegate_credentials?: boolean | null;
+	/** Sent before the server is dialled; an empty sequence is "explicitly no knock". */
+	knock?: KnockSequence | null;
+	smartcard_key?: SmartCardKey | null;
+}
+
+/** The resolved values of [`SshConnectionOverrides`]. */
+export interface SshConnectionSettings {
+	/** Resolves to nothing when no layer chooses, so the engine applies its default profile. */
+	algorithms?: AlgorithmChoice | null;
+	auth_method: SshAuthMethod;
+	/** Delegate the Kerberos credential to the server (GSSAPI delegation). */
+	delegate_credentials: boolean;
+	/** Sent before the server is dialled; an empty sequence is "explicitly no knock". */
+	knock: KnockSequence;
+	smartcard_key: SmartCardKey;
+}
+
+/** What an SSH terminal session asks of the server beyond connecting (file sessions never forward). */
+export interface SshExtrasOverrides {
+	agent_forwarding?: boolean | null;
+	/** One unit, the whole list: a list set on a layer (an empty one is "explicitly no forwards") replaces the lists below it entirely; an unset unit takes the next layer's whole list. Lists are never merged and single forwards never inherit. */
+	forwards?: PortForwardSpec[] | null;
+	transfer_mode?: TransferMode | null;
+	x11?: X11Settings | null;
+}
+
+/** The resolved values of [`SshExtrasOverrides`]. */
+export interface SshExtrasSettings {
+	agent_forwarding: boolean;
+	/** One unit, the whole list: a list set on a layer (an empty one is "explicitly no forwards") replaces the lists below it entirely; an unset unit takes the next layer's whole list. Lists are never merged and single forwards never inherit. */
+	forwards: PortForwardSpec[];
+	transfer_mode: TransferMode;
+	x11: X11Settings;
+}
+
+/** The defaults of SSH terminal sessions. */
+export interface SshProtocolProfile {
+	connect_through?: ConnectThroughOverrides;
+	endpoint?: EndpointOverrides;
+	id: string;
+	keepalive?: KeepaliveOverrides;
+	login?: LoginOverrides;
+	name: string;
+	schema_version: number;
+	ssh?: SshConnectionOverrides;
+	ssh_extras?: SshExtrasOverrides;
+	tab_title?: TabTitleOverrides;
+	terminal?: TerminalOverrides;
 }
 
 export interface SshSessionConfig {
@@ -1047,6 +1410,55 @@ export type TabState =
 	| { state: "reconnecting" }
 	| { reason: string; state: "disconnected" };
 
+/** A tab title choice: the mode and the template kept for [`TabTitleMode::Template`] (it is kept when the mode changes, so switching back finds it again). */
+export interface TabTitle {
+	mode?: TabTitleMode;
+	template?: string;
+}
+
+/** How a tab is titled. */
+export type TabTitleMode =
+	/** Inherit: the protocol profile decides, then the built-in title (the session name and the host title). */
+	| "inherit"
+	/** The session name. */
+	| "name"
+	/** The session name followed by the title the host set. */
+	| "name_and_host"
+	/** The title the host set; the session name until the host sets one. */
+	| "host"
+	/** A template over the session's properties. */
+	| "template";
+
+/** What a session's tab shows (every protocol). */
+export interface TabTitleOverrides {
+	tab_title?: TabTitle;
+}
+
+/** The resolved values of [`TabTitleOverrides`]. */
+export interface TabTitleSettings {
+	tab_title: TabTitle;
+}
+
+/** Telnet negotiation. */
+export interface TelnetOverrides {
+	terminal_type?: string | null;
+}
+
+/** The defaults of Telnet sessions. */
+export interface TelnetProtocolProfile {
+	cleartext?: CleartextOverrides;
+	connect_through?: ConnectThroughOverrides;
+	endpoint?: EndpointOverrides;
+	id: string;
+	keepalive?: KeepaliveOverrides;
+	login?: LoginOverrides;
+	name: string;
+	schema_version: number;
+	tab_title?: TabTitleOverrides;
+	telnet?: TelnetOverrides;
+	terminal?: TerminalOverrides;
+}
+
 export interface TelnetSessionConfig {
 	/** Whether a credential inherited from a profile may be sent over Telnet, which encrypts nothing; absent inherits (off). */
 	allow_cleartext_credential?: boolean | null;
@@ -1059,6 +1471,39 @@ export interface TelnetSessionConfig {
 	proxy?: ProxyChoice | null;
 	/** The terminal type sent to the server; absent inherits (`xterm-256color`). */
 	terminal_type?: string | null;
+}
+
+/** The resolved values of [`TelnetOverrides`]. */
+export interface TelnetSettings {
+	terminal_type: string;
+}
+
+/** The resolved values of [`TerminalOverrides`]. */
+export interface TerminalGroupSettings {
+	alternate_scroll: boolean;
+	color_profile: ColorProfileChoice;
+	confirm_multiline_paste: boolean;
+	copy_on_select: boolean;
+	/** The cursor blinks while it is a blinking shape. */
+	cursor_blink: boolean;
+	highlight_profile: HighlightProfileChoice;
+	logging: SessionLogging;
+	/** Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]). */
+	scrollback_lines: number;
+}
+
+/** How an SSH, Telnet or serial terminal looks, logs and takes input. */
+export interface TerminalOverrides {
+	alternate_scroll?: boolean | null;
+	color_profile?: ColorProfileChoice | null;
+	confirm_multiline_paste?: boolean | null;
+	copy_on_select?: boolean | null;
+	/** The cursor blinks while it is a blinking shape. */
+	cursor_blink?: boolean | null;
+	highlight_profile?: HighlightProfileChoice | null;
+	logging?: SessionLogging;
+	/** Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]). */
+	scrollback_lines?: number | null;
 }
 
 /** One page of a tab's text. Indices are absolute row numbers, counted in physical rows even when joined lines make `lines` shorter. */
@@ -1097,6 +1542,19 @@ export interface UpdateSessionRequest {
 	session: Session;
 }
 
+/** Where one resolved value came from, naming the profile for the two profile layers. */
+export type ValueSource =
+	/** The session itself. */
+	| { source: "session" }
+	/** The protocol profile the session names. */
+	| { id: ProfileId; name: string; source: "profile" }
+	/** The default profile of the session's protocol. */
+	| { id: ProfileId; name: string; source: "default_profile" }
+	/** A value the administrator policy supplies. */
+	| { source: "policy" }
+	/** The built-in baseline. */
+	| { source: "built_in" };
+
 /** Id of a vault entry; never the secret itself. */
 export type VaultId = string;
 
@@ -1124,6 +1582,30 @@ export interface VncDisplayOverrides {
 	username?: string | null;
 	/** Open the session in view-only mode; absent inherits (off). */
 	view_only?: boolean | null;
+}
+
+/** VNC security and display. */
+export interface VncOverrides {
+	/** VeNCrypt Plain (no TLS) may send the password in cleartext. */
+	allow_plaintext_credentials?: boolean | null;
+	clipboard?: VncClipboard | null;
+	scale?: VncScaleMode | null;
+	security?: VncSecurityPreference | null;
+	view_only?: boolean | null;
+}
+
+/** The defaults of VNC sessions. */
+export interface VncProtocolProfile {
+	cleartext?: CleartextOverrides;
+	connect_through?: ConnectThroughOverrides;
+	endpoint?: EndpointOverrides;
+	id: string;
+	login?: LoginOverrides;
+	name: string;
+	remote_desktop?: RemoteDesktopUiOverrides;
+	schema_version: number;
+	tab_title?: TabTitleOverrides;
+	vnc?: VncOverrides;
 }
 
 /** How the remote desktop is scaled into the tab. */
@@ -1160,6 +1642,16 @@ export interface VncSessionConfig {
 	port?: number | null;
 	/** The jump host or proxy the session connects through; absent inherits (direct). */
 	proxy?: ProxyChoice | null;
+}
+
+/** The resolved values of [`VncOverrides`]. */
+export interface VncSettings {
+	/** VeNCrypt Plain (no TLS) may send the password in cleartext. */
+	allow_plaintext_credentials: boolean;
+	clipboard: VncClipboard;
+	scale: VncScaleMode;
+	security: VncSecurityPreference;
+	view_only: boolean;
 }
 
 /** Waits until a terminal tab shows `pattern`, failing after `timeout_ms`, which is required. */
@@ -1260,11 +1752,13 @@ export interface Transitus {
 	sessions: {
 		/** Saved sessions, optionally only those directly in one folder. */
 		list(params?: ListSessionsRequest): Promise<Session[]>;
-		/** One saved session. */
+		/** One saved session, as stored: a setting the session leaves out inherits from its protocol profile and is absent here, and an explicit `"direct"`, `"none"` or `[]` is overridden to nothing. */
 		get(params: SessionRequest): Promise<Session>;
-		/** Saves a new session in an existing folder or at the top level. */
+		/** A saved session's settings as a connect resolves them: every unit taken from the session itself, its protocol profile or the default profile of its protocol, or the built-in baseline, with the layer each value came from. Credentials are vault ids, never secrets. */
+		get_effective(params: SessionRequest): Promise<EffectiveSession>;
+		/** Saves a new session in an existing folder or at the top level; a setting left out inherits from the session's protocol profile, and a setting an admin policy locks cannot be turned on, directly or through the profile. */
 		create(params: CreateSessionRequest): Promise<Session>;
-		/** Replaces a saved session; fields an admin policy locks must stay unchanged. */
+		/** Replaces a saved session; fields an admin policy locks must stay unchanged, directly or through the protocol profile, and `allow_cleartext_credential` cannot be turned on from a script. */
 		update(params: UpdateSessionRequest): Promise<Session>;
 		/** Moves a session to another folder or to the top level. */
 		move(params: MoveSessionRequest): Promise<Session>;
@@ -1286,19 +1780,19 @@ export interface Transitus {
 		delete(params: FolderRequest): Promise<void>;
 	};
 	profiles: {
-		/** Profiles of one kind by id and name. */
+		/** Profiles of one kind by id and name; the built-in profile of a protocol kind is listed too. */
 		list(params: ListProfilesRequest): Promise<ProfileSummary[]>;
-		/** The default profile of a kind by id and name, or null while the kind has none. */
+		/** The default profile of a kind by id and name, or null while the kind has none. Only the button bar and the `protocol_*` kinds keep a default of their own; for a `protocol_*` kind it is the profile that sessions of that protocol inherit from when they name none. Color, highlight, keepalive and ssh_config profiles have no default of their own: it is a unit of the protocol default profiles, and asking for it fails with an error saying so. */
 		get_default(params: GetDefaultProfileRequest): Promise<ProfileSummary | null>;
-		/** One saved profile in full. */
+		/** One saved profile in full; the built-in profile of a protocol kind is readable. */
 		get(params: ProfileRequest): Promise<Profile>;
-		/** Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor. */
+		/** Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor. A `protocol_*` profile may not turn on what an admin policy locks, make a session connect through itself or turn `allow_cleartext_credential` on. */
 		create(params: CreateProfileRequest): Promise<Profile>;
-		/** Replaces a saved profile under the same checks as creating one. */
+		/** Replaces a saved profile under the same checks as creating one; a built-in profile is refused. */
 		update(params: UpdateProfileRequest): Promise<Profile>;
-		/** Deletes a profile; while sessions use it a replacement or the default must be named, and they are pointed there first. */
+		/** Deletes a profile; while sessions use it a replacement or the default must be named, and they are pointed there first (to the default profile of the protocol for a `protocol_*` kind). A built-in profile is refused. */
 		delete(params: DeleteProfileRequest): Promise<ProfileDeleted>;
-		/** Makes a profile the default of its kind, or leaves the kind without a default. */
+		/** Makes a profile the default of its kind, or leaves the kind without a default. Only the button bar and the `protocol_*` kinds have one; color, highlight, keepalive and ssh_config profiles fail with an error: their default is a unit of the protocol default profiles, which `profiles.update` of a `protocol_*` profile sets. */
 		set_default(params: SetDefaultProfileRequest): Promise<void>;
 	};
 	tabs: {

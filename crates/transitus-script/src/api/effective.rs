@@ -1,0 +1,253 @@
+//! `sessions.get_effective`: a session's settings resolved over its protocol profile, the
+//! default profile of its protocol and the built-in baseline, with the layer each value came from.
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use transitus_core::model::{
+    CleartextSettings, ConnectThroughSettings, EndpointSettings, FtpSettings, KeepaliveSettings,
+    LoginSettings, ProfileProtocol, RdpSettings, RemoteDesktopUiSettings, SerialLineSettings,
+    Session, SessionId, Source, SshConnectionSettings, SshExtrasSettings, TabTitleSettings,
+    TelnetSettings, TerminalGroupSettings, VncSettings,
+};
+use transitus_core::profiles::Effective;
+use transitus_core::profiles::protocol::{FieldSource, Parent, ResolveNotice};
+use uuid::Uuid;
+
+use super::model::{ProfileIdSchema, SessionIdSchema};
+
+/// Where one resolved value came from, naming the profile for the two profile layers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "source", rename_all = "snake_case")]
+pub enum ValueSource {
+    /// The session itself.
+    Session,
+    /// The protocol profile the session names.
+    Profile {
+        #[schemars(with = "ProfileIdSchema")]
+        id: Uuid,
+        name: String,
+    },
+    /// The default profile of the session's protocol.
+    DefaultProfile {
+        #[schemars(with = "ProfileIdSchema")]
+        id: Uuid,
+        name: String,
+    },
+    /// A value the administrator policy supplies.
+    Policy,
+    /// The built-in baseline.
+    BuiltIn,
+}
+
+impl From<FieldSource> for ValueSource {
+    fn from(source: FieldSource) -> Self {
+        match source {
+            FieldSource::Session => Self::Session,
+            FieldSource::Profile { id, name } => Self::Profile { id: id.0, name },
+            FieldSource::DefaultProfile { id, name } => Self::DefaultProfile { id: id.0, name },
+            FieldSource::Policy => Self::Policy,
+            FieldSource::BuiltIn => Self::BuiltIn,
+        }
+    }
+}
+
+/// The profile a session inherits from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EffectiveParent {
+    /// The profile the session names.
+    Profile {
+        #[schemars(with = "ProfileIdSchema")]
+        id: Uuid,
+        name: String,
+    },
+    /// The default profile of the session's protocol, as the session names none.
+    DefaultProfile {
+        #[schemars(with = "ProfileIdSchema")]
+        id: Uuid,
+        name: String,
+    },
+    /// No profile: the built-in baseline only.
+    None,
+}
+
+impl From<&Parent> for EffectiveParent {
+    fn from(parent: &Parent) -> Self {
+        match parent {
+            Parent::Configured { id, name } => Self::Profile {
+                id: id.0,
+                name: name.clone(),
+            },
+            Parent::Default { id, name } => Self::DefaultProfile {
+                id: id.0,
+                name: name.clone(),
+            },
+            Parent::None => Self::None,
+        }
+    }
+}
+
+/// The resolved value of every unit of the groups the session's protocol uses; a group the
+/// protocol does not use is left out. Credentials are vault ids, never secrets.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EffectiveSettings {
+    /// The port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<EndpointSettings>,
+    /// How an SSH, SFTP or SCP session negotiates the connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<SshConnectionSettings>,
+    /// The file transfer mode and the forwards of an SSH session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_extras: Option<SshExtrasSettings>,
+    /// The user name and the credential.
+    pub login: LoginSettings,
+    /// Whether an inherited credential may cross an unencrypted connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleartext: Option<CleartextSettings>,
+    /// Direct, or the jump host or proxy the session connects through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_through: Option<ConnectThroughSettings>,
+    /// The color and highlight profiles, logging and the terminal behaviour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<TerminalGroupSettings>,
+    /// The keepalive profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keepalive: Option<KeepaliveSettings>,
+    /// The tab title.
+    pub tab_title: TabTitleSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telnet: Option<TelnetSettings>,
+    /// The line settings of a serial session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<SerialLineSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rdp: Option<RdpSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vnc: Option<VncSettings>,
+    /// The remote desktop action bar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_desktop: Option<RemoteDesktopUiSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ftp: Option<FtpSettings>,
+}
+
+/// A saved session's settings as a connect resolves them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EffectiveSession {
+    #[schemars(with = "SessionIdSchema")]
+    pub id: SessionId,
+    pub name: String,
+    pub protocol: ProfileProtocol,
+    /// The host of a network session; null for serial.
+    pub host: Option<String>,
+    /// The device of a serial session; null for the others.
+    pub device: Option<String>,
+    /// The profile the values not set by the session itself come from first.
+    pub parent: EffectiveParent,
+    /// What the user should know about the resolution, such as a named profile that is gone.
+    pub notices: Vec<String>,
+    /// Every unit resolved, by group.
+    pub settings: EffectiveSettings,
+    /// The source of every unit, flat: the key is `<group>.<unit>` where the group is a key of
+    /// `settings` (`endpoint.port`, `login.credential`, `terminal.cursor_blink`).
+    pub sources: BTreeMap<String, ValueSource>,
+}
+
+impl EffectiveSession {
+    pub fn new(session: &Session, effective: &Effective<'_>) -> Self {
+        let mut sources = BTreeMap::new();
+        let e = effective;
+        let mut add = |group: &str, units: Option<serde_json::Value>| {
+            let Some(serde_json::Value::Object(units)) = units else {
+                return;
+            };
+            for (unit, source) in units {
+                if let Ok(source) = serde_json::from_value::<Source>(source) {
+                    sources.insert(format!("{group}.{unit}"), e.source(source).into());
+                }
+            }
+        };
+        add(
+            "endpoint",
+            sources_of(e.endpoint.as_ref().map(|r| &r.sources)),
+        );
+        add("ssh", sources_of(e.ssh.as_ref().map(|r| &r.sources)));
+        add(
+            "ssh_extras",
+            sources_of(e.ssh_extras.as_ref().map(|r| &r.sources)),
+        );
+        add("login", sources_of(Some(&e.login.sources)));
+        add(
+            "cleartext",
+            sources_of(e.cleartext.as_ref().map(|r| &r.sources)),
+        );
+        add(
+            "connect_through",
+            sources_of(e.connect_through.as_ref().map(|r| &r.sources)),
+        );
+        add(
+            "terminal",
+            sources_of(e.terminal.as_ref().map(|r| &r.sources)),
+        );
+        add(
+            "keepalive",
+            sources_of(e.keepalive.as_ref().map(|r| &r.sources)),
+        );
+        add("tab_title", sources_of(Some(&e.tab_title.sources)));
+        add("telnet", sources_of(e.telnet.as_ref().map(|r| &r.sources)));
+        add("serial", sources_of(e.serial.as_ref().map(|r| &r.sources)));
+        add("rdp", sources_of(e.rdp.as_ref().map(|r| &r.sources)));
+        add("vnc", sources_of(e.vnc.as_ref().map(|r| &r.sources)));
+        add(
+            "remote_desktop",
+            sources_of(e.remote_desktop.as_ref().map(|r| &r.sources)),
+        );
+        add("ftp", sources_of(e.ftp.as_ref().map(|r| &r.sources)));
+        let settings = EffectiveSettings {
+            endpoint: e.endpoint.as_ref().map(|r| r.settings.clone()),
+            ssh: e.ssh.as_ref().map(|r| r.settings.clone()),
+            ssh_extras: e.ssh_extras.as_ref().map(|r| r.settings.clone()),
+            login: e.login.settings.clone(),
+            cleartext: e.cleartext.as_ref().map(|r| r.settings.clone()),
+            connect_through: e.connect_through.as_ref().map(|r| r.settings.clone()),
+            terminal: e.terminal.as_ref().map(|r| r.settings.clone()),
+            keepalive: e.keepalive.as_ref().map(|r| r.settings.clone()),
+            tab_title: e.tab_title.settings.clone(),
+            telnet: e.telnet.as_ref().map(|r| r.settings.clone()),
+            serial: e.serial.as_ref().map(|r| r.settings.clone()),
+            rdp: e.rdp.as_ref().map(|r| r.settings.clone()),
+            vnc: e.vnc.as_ref().map(|r| r.settings.clone()),
+            remote_desktop: e.remote_desktop.as_ref().map(|r| r.settings.clone()),
+            ftp: e.ftp.as_ref().map(|r| r.settings.clone()),
+        };
+        Self {
+            id: session.id,
+            name: session.name.clone(),
+            protocol: e.protocol,
+            host: e.host.map(str::to_owned),
+            device: e.device.map(str::to_owned),
+            parent: (&e.parent).into(),
+            notices: e.notices.iter().map(notice).collect(),
+            settings,
+            sources,
+        }
+    }
+}
+
+/// The unit names of a group's sources struct with each one's layer, as JSON.
+fn sources_of<R: Serialize>(sources: Option<&R>) -> Option<serde_json::Value> {
+    serde_json::to_value(sources?).ok()
+}
+
+fn notice(notice: &ResolveNotice) -> String {
+    match notice {
+        ResolveNotice::ConfiguredProfileMissing { id } => format!(
+            "the protocol profile `{}` is gone or serves another protocol; the default profile \
+             of the protocol is used instead",
+            id.0
+        ),
+    }
+}

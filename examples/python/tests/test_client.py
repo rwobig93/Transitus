@@ -147,6 +147,25 @@ class ApiRoundTripTests(ServerTestCase):
 		self.assertEqual(deleted, {"reassigned": 0})
 		self.assertEqual(client.profiles.list(kind="keepalive"), [])
 
+	def test_a_protocol_profile_is_the_default_of_its_protocol_and_get_effective_names_where_values_come_from(self) -> None:
+		client = self.connect()
+
+		profile = client.profiles.create(kind="protocol_ssh", profile={"kind": "protocol_ssh", "name": "Team", "endpoint": {"port": 2200}, "login": {"username": "ops"}})
+		client.profiles.set_default(kind="protocol_ssh", id=profile["id"])
+		session = client.sessions.create(name="edge2", protocol={"protocol": "Ssh", "host": "10.0.0.3"})
+		effective = client.sessions.get_effective(id=session["id"])
+		client.sessions.update(session={**session, "protocol_profile": profile["id"]})
+		named = client.sessions.get_effective(id=session["id"])
+		client.sessions.delete(id=session["id"])
+		deleted = client.profiles.delete(kind="protocol_ssh", id=profile["id"])
+
+		self.assertEqual(client.profiles.get_default(kind="protocol_ssh"), None)
+		self.assertNotIn("port", session["protocol"])
+		self.assertEqual(effective["settings"]["endpoint"]["port"], 2200)
+		self.assertEqual(effective["sources"]["endpoint.port"], {"source": "default_profile", "id": profile["id"], "name": "Team"})
+		self.assertEqual(named["parent"], {"kind": "profile", "id": profile["id"], "name": "Team"})
+		self.assertEqual(deleted, {"reassigned": 0})
+
 	def test_a_server_error_carries_its_code_and_kind(self) -> None:
 		client = self.connect()
 

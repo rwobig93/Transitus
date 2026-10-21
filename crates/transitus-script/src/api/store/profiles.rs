@@ -1,14 +1,20 @@
-//! Profile writes: create, update and delete of the five profile kinds and the default of the
-//! button bar (the others have none of their own: the protocol default profiles name theirs),
-//! over `transitus_core::profiles` so the name rules, the validators and the delete guard are the
-//! ones the profile editors use.
+//! Profile writes: create, update and delete of the thirteen profile kinds (the five terminal
+//! and button bar kinds and the eight protocol kinds) and the default of the button bar and the
+//! protocol kinds (the other kinds have none of their own: the protocol default profiles name
+//! theirs), over `transitus_core::profiles` so the name rules, the validators and the delete
+//! guard are the ones the profile editors use. The protocol kinds are also held to the admin
+//! locks, the connect-through loop check and the cleartext rule.
 
 use transitus_core::model::{
-    ButtonBar, ColorProfile, HighlightProfile, KeepaliveProfile, SshConfigProfile,
+    ButtonBar, ColorProfile, FtpProtocolProfile, HighlightProfile, KeepaliveProfile,
+    ProfileProtocol, ProtocolProfileId, RdpProtocolProfile, ScpProtocolProfile,
+    SerialProtocolProfile, SftpProtocolProfile, SshConfigProfile, SshProtocolProfile,
+    TelnetProtocolProfile, VncProtocolProfile,
 };
+use transitus_core::profiles::protocol::{ProtocolKind, ProtocolProfileValidator};
 use transitus_core::profiles::{
-    DefaultChange, DeleteError, NameProblem, ProfileKind as CoreKind, ProfileValidator, Profiles,
-    SaveError,
+    ConnectChange, DefaultChange, DeleteError, NameProblem, ProfileKind as CoreKind, ProfileLayer,
+    ProfileValidator, Profiles, Referrer, SaveError,
 };
 use transitus_core::storage::StoredEntity;
 use uuid::Uuid;
@@ -34,29 +40,64 @@ trait ApiProfile: CoreKind + Sized {
     fn stamped(self, id: Uuid) -> Self;
 
     fn validator(validators: &ProfileValidators) -> &dyn ProfileValidator<Self>;
+
+    /// The protocol this kind serves; `None` for the kinds that are not protocol profiles.
+    fn protocol() -> Option<ProfileProtocol> {
+        None
+    }
+
+    /// This profile as the resolver reads it, for the protocol kinds the lock, loop and
+    /// cleartext checks apply to.
+    fn layer(&self) -> Option<ProfileLayer> {
+        None
+    }
+}
+
+/// The parts of [`ApiProfile`] every kind writes the same way.
+macro_rules! profile_plumbing {
+    ($ty:ty, $variant:ident) => {
+        const KIND: ProfileKind = ProfileKind::$variant;
+
+        fn wrap(self) -> Profile {
+            Profile::$variant(self)
+        }
+
+        fn unwrap(profile: Profile) -> Option<Self> {
+            let Profile::$variant(inner) = profile else {
+                return None;
+            };
+            Some(inner)
+        }
+
+        fn stamped(mut self, id: Uuid) -> Self {
+            self.id = <$ty as StoredEntity>::id_from_uuid(id);
+            self.schema_version = <$ty>::SCHEMA_VERSION;
+            self
+        }
+    };
 }
 
 macro_rules! api_profile {
+    ($ty:ty, $variant:ident, protocol) => {
+        impl ApiProfile for $ty {
+            profile_plumbing!($ty, $variant);
+
+            fn validator(_: &ProfileValidators) -> &dyn ProfileValidator<Self> {
+                &ProtocolProfileValidator
+            }
+
+            fn protocol() -> Option<ProfileProtocol> {
+                Some(<$ty as ProtocolKind>::PROTOCOL)
+            }
+
+            fn layer(&self) -> Option<ProfileLayer> {
+                Some(ProfileLayer::from(self))
+            }
+        }
+    };
     ($ty:ty, $variant:ident, $validator:ident) => {
         impl ApiProfile for $ty {
-            const KIND: ProfileKind = ProfileKind::$variant;
-
-            fn wrap(self) -> Profile {
-                Profile::$variant(self)
-            }
-
-            fn unwrap(profile: Profile) -> Option<Self> {
-                let Profile::$variant(inner) = profile else {
-                    return None;
-                };
-                Some(inner)
-            }
-
-            fn stamped(mut self, id: Uuid) -> Self {
-                self.id = <$ty as StoredEntity>::id_from_uuid(id);
-                self.schema_version = <$ty>::SCHEMA_VERSION;
-                self
-            }
+            profile_plumbing!($ty, $variant);
 
             fn validator(validators: &ProfileValidators) -> &dyn ProfileValidator<Self> {
                 &*validators.$validator
@@ -70,6 +111,14 @@ api_profile!(HighlightProfile, Highlight, highlight);
 api_profile!(KeepaliveProfile, Keepalive, keepalive);
 api_profile!(SshConfigProfile, SshConfig, ssh_config);
 api_profile!(ButtonBar, ButtonBar, button_bar);
+api_profile!(SshProtocolProfile, ProtocolSsh, protocol);
+api_profile!(SftpProtocolProfile, ProtocolSftp, protocol);
+api_profile!(ScpProtocolProfile, ProtocolScp, protocol);
+api_profile!(TelnetProtocolProfile, ProtocolTelnet, protocol);
+api_profile!(SerialProtocolProfile, ProtocolSerial, protocol);
+api_profile!(RdpProtocolProfile, ProtocolRdp, protocol);
+api_profile!(VncProtocolProfile, ProtocolVnc, protocol);
+api_profile!(FtpProtocolProfile, ProtocolFtp, protocol);
 
 /// Runs `$body` with `$p` the core type of `$kind`.
 macro_rules! by_kind {
@@ -95,13 +144,65 @@ macro_rules! by_kind {
                 type $p = ButtonBar;
                 $body
             }
+            ProfileKind::ProtocolSsh => {
+                type $p = SshProtocolProfile;
+                $body
+            }
+            ProfileKind::ProtocolSftp => {
+                type $p = SftpProtocolProfile;
+                $body
+            }
+            ProfileKind::ProtocolScp => {
+                type $p = ScpProtocolProfile;
+                $body
+            }
+            ProfileKind::ProtocolTelnet => {
+                type $p = TelnetProtocolProfile;
+                $body
+            }
+            ProfileKind::ProtocolSerial => {
+                type $p = SerialProtocolProfile;
+                $body
+            }
+            ProfileKind::ProtocolRdp => {
+                type $p = RdpProtocolProfile;
+                $body
+            }
+            ProfileKind::ProtocolVnc => {
+                type $p = VncProtocolProfile;
+                $body
+            }
+            ProfileKind::ProtocolFtp => {
+                type $p = FtpProtocolProfile;
+                $body
+            }
         }
     };
 }
 
 impl ApiStore {
+    /// The profiles of `kind` by id and name, the built-in ones included.
+    pub fn profiles(&self, kind: ProfileKind) -> Result<Vec<ProfileSummary>, ApiError> {
+        by_kind!(kind, P => self.summaries::<P>())
+    }
+
     pub fn profile(&self, kind: ProfileKind, id: Uuid) -> Result<Profile, ApiError> {
         by_kind!(kind, P => self.get::<P>(id))
+    }
+
+    fn summaries<P: ApiProfile>(&self) -> Result<Vec<ProfileSummary>, ApiError> {
+        let mut summaries: Vec<ProfileSummary> = self
+            .open_profiles::<P>()?
+            .store
+            .list()?
+            .into_iter()
+            .map(|entry| ProfileSummary {
+                id: P::id_uuid(entry.id),
+                name: entry.name,
+            })
+            .collect();
+        summaries.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        Ok(summaries)
     }
 
     /// Stores `profile` under a new id.
@@ -214,8 +315,14 @@ impl ApiStore {
 
     /// Saves `profile` as the store's save-time checks allow.
     fn write<P: ApiProfile>(&self, mut profile: P) -> Result<Profile, ApiError> {
+        if P::is_builtin(profile.id()) {
+            return Err(ApiError::invalid(BUILTIN_READ_ONLY));
+        }
         let name = valid_name(profile.name().to_owned())?;
         profile.set_name(name);
+        if let Some(layer) = profile.layer() {
+            self.check_protocol_profile(&layer)?;
+        }
         let profiles = self.open_profiles::<P>()?;
         profiles
             .store
@@ -240,11 +347,18 @@ impl ApiStore {
             .store
             .load(profile_id)
             .map_err(|err| missing(err, "profile", id))?;
+        if P::is_builtin(profile_id) {
+            return Err(ApiError::invalid(BUILTIN_READ_ONLY));
+        }
         let reassign = match (replacement, use_default) {
             (Some(to), _) => Some(Some(P::id_from_uuid(to))),
             (None, true) => Some(None),
             (None, false) => None,
         };
+        if let (Some(_), Some(to)) = (P::protocol(), reassign) {
+            let users = profiles.store.referrers(profile_id).map_err(delete_error)?;
+            self.check_reassignment(&users, to.map(P::id_uuid))?;
+        }
         let outcome = profiles
             .delete(profile_id, reassign)
             .map_err(delete_error)?;
@@ -269,6 +383,35 @@ impl ApiStore {
         })
     }
 
+    /// Refuses pointing the sessions `users` at protocol profile `to` (the default profile of
+    /// their protocol when `None`) when that turns on a locked feature for one of them or makes
+    /// one connect through itself.
+    fn check_reassignment(&self, users: &[Referrer], to: Option<Uuid>) -> Result<(), ApiError> {
+        let profiles = self.profile_set();
+        for user in users {
+            let previous = self.load_session(user.id)?;
+            let mut next = previous.clone();
+            next.protocol_profile = to.map(ProtocolProfileId);
+            self.policy.check(&profiles, Some(&previous), &next)?;
+            self.check_connect_through(&profiles, ConnectChange::Session(&next))?;
+        }
+        Ok(())
+    }
+
+    /// Refuses making `profile` the default of `protocol` while it turns on a locked feature or
+    /// would make a session connect through itself.
+    fn check_default(
+        &self,
+        protocol: ProfileProtocol,
+        profile: Option<ProtocolProfileId>,
+    ) -> Result<(), ApiError> {
+        let profiles = self.profile_set();
+        if let Some(layer) = profile.and_then(|id| profiles.profile(id)) {
+            self.policy.profiles().check(None, layer)?;
+        }
+        self.check_connect_through(&profiles, ConnectChange::Default { protocol, profile })
+    }
+
     fn default_to<P: ApiProfile>(&self, id: Option<Uuid>) -> Result<(), ApiError> {
         Self::keeps_default::<P>()?;
         let mut profiles = self.open_profiles::<P>()?;
@@ -277,6 +420,9 @@ impl ApiStore {
                 .store
                 .load(P::id_from_uuid(id))
                 .map_err(|err| missing(err, "profile", id))?;
+        }
+        if let Some(protocol) = P::protocol() {
+            self.check_default(protocol, id.map(ProtocolProfileId))?;
         }
         profiles
             .set_default(id.map(P::id_from_uuid))

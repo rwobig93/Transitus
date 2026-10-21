@@ -19,6 +19,7 @@
 //!   regenerate them with `scripts/regenerate-api.sh` after changing the model.
 
 mod cancel;
+mod effective;
 mod engine_surface;
 mod error;
 mod events;
@@ -37,6 +38,7 @@ mod validators;
 mod version;
 
 pub use cancel::CancelToken;
+pub use effective::{EffectiveParent, EffectiveSession, EffectiveSettings, ValueSource};
 pub(crate) use engine_surface::EngineSurface;
 pub use error::{ApiError, EngineId, ErrorKind, Frame, ScriptError};
 pub use events::Events;

@@ -2,20 +2,20 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use transitus_core::model::{
-    self as domain, ButtonBar, ColorProfile, FolderId, HighlightProfile, KeepaliveProfile,
-    ProtocolConfig, SessionId, SshConfigProfile, TerminalSettings,
+    self as domain, ButtonBar, FolderId, ProfileProtocol, ProtocolConfig, SessionId,
+    TerminalSettings,
 };
 use transitus_core::profiles::{
-    ConnectChange, PolicyBaseline, ProfileKind as CoreProfileKind, ProfileLayer,
-    ProtocolProfileSet, check_connect_through,
+    ConnectChange, PolicyBaseline, ProfileLayer, ProtocolProfileSet, check_connect_through,
 };
 use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
 use uuid::Uuid;
 
+use super::effective::EffectiveSession;
 use super::error::ApiError;
 use super::events::Events;
-use super::model::{ButtonBarSummary, Event, Folder, ProfileKind, ProfileSummary, Session};
-use super::policy::SessionPolicy;
+use super::model::{ButtonBarSummary, Event, Folder, Session};
+use super::policy::{CleartextGuard, SessionPolicy};
 use super::request::CreateSessionRequest;
 use super::validators::ProfileValidators;
 
@@ -76,6 +76,13 @@ impl ApiStore {
         Ok(self.load_session(id)?.into())
     }
 
+    /// The session's settings resolved over its protocol profiles and the built-in baseline.
+    pub fn effective_session(&self, id: SessionId) -> Result<EffectiveSession, ApiError> {
+        let session = self.load_session(id)?;
+        let profiles = self.profile_set();
+        Ok(EffectiveSession::new(&session, &profiles.resolve(&session)))
+    }
+
     pub fn create_session(&self, request: CreateSessionRequest) -> Result<Session, ApiError> {
         let mut session = domain::Session {
             id: SessionId::random(),
@@ -88,11 +95,13 @@ impl ApiStore {
             order: None,
             description: String::new(),
             notes: request.notes,
-            protocol_profile: None,
+            protocol_profile: request.protocol_profile,
         };
         session.set_description(&request.description);
         valid_protocol(&session.protocol)?;
         let profiles = self.profile_set();
+        check_profile_choice(&profiles, None, &session)?;
+        CleartextGuard.check_session(None, &session)?;
         self.policy.check(&profiles, None, &session)?;
         self.check_connect_through(&profiles, ConnectChange::Session(&session))?;
         self.check_folder(session.folder)?;
@@ -106,13 +115,14 @@ impl ApiStore {
     pub fn update_session(&self, session: Session) -> Result<Session, ApiError> {
         let previous = self.load_session(session.id)?;
         let mut next = session.into_domain();
-        // The API does not carry these three, so an update keeps what the GUI stored.
+        // The API does not carry these two, so an update keeps what the GUI stored.
         next.terminal = previous.terminal.clone();
         next.order = previous.order;
-        next.protocol_profile = previous.protocol_profile;
         next.name = valid_name(next.name)?;
         valid_protocol(&next.protocol)?;
         let profiles = self.profile_set();
+        check_profile_choice(&profiles, Some(&previous), &next)?;
+        CleartextGuard.check_session(Some(&previous), &next)?;
         self.policy.check(&profiles, Some(&previous), &next)?;
         self.check_connect_through(&profiles, ConnectChange::Session(&next))?;
         if next.folder != previous.folder {
@@ -226,29 +236,6 @@ impl ApiStore {
         Ok(())
     }
 
-    pub fn profiles(&self, kind: ProfileKind) -> Result<Vec<ProfileSummary>, ApiError> {
-        let mut profiles = match kind {
-            ProfileKind::Color => self.summaries::<ColorProfile>(|p| (p.id.0, &p.name))?,
-            ProfileKind::Highlight => {
-                let mut stored = self.summaries::<HighlightProfile>(|p| (p.id.0, &p.name))?;
-                stored.extend(
-                    HighlightProfile::builtins()
-                        .into_iter()
-                        .map(|p| ProfileSummary {
-                            id: p.id.0,
-                            name: p.name,
-                        }),
-                );
-                stored
-            }
-            ProfileKind::Keepalive => self.summaries::<KeepaliveProfile>(|p| (p.id.0, &p.name))?,
-            ProfileKind::SshConfig => self.summaries::<SshConfigProfile>(|p| (p.id.0, &p.name))?,
-            ProfileKind::ButtonBar => self.summaries::<ButtonBar>(|p| (p.id.0, &p.name))?,
-        };
-        profiles.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
-        Ok(profiles)
-    }
-
     pub fn button_bars(&self) -> Result<Vec<ButtonBarSummary>, ApiError> {
         let store = TypedStore::<ButtonBar>::open(&self.root, MAX_BACKUPS)?;
         let mut bars: Vec<ButtonBarSummary> = load_all(&store)?
@@ -257,23 +244,6 @@ impl ApiStore {
             .collect();
         bars.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.0.cmp(&b.id.0)));
         Ok(bars)
-    }
-
-    fn summaries<T: StoredEntity>(
-        &self,
-        summary: impl Fn(&T) -> (Uuid, &String),
-    ) -> Result<Vec<ProfileSummary>, ApiError> {
-        let store = TypedStore::<T>::open(&self.root, MAX_BACKUPS)?;
-        Ok(load_all(&store)?
-            .iter()
-            .map(|profile| {
-                let (id, name) = summary(profile);
-                ProfileSummary {
-                    id,
-                    name: name.clone(),
-                }
-            })
-            .collect())
     }
 
     /// Publishes the event for a write that just landed on disk.
@@ -312,14 +282,13 @@ impl ApiStore {
             .map_err(|err| ApiError::invalid(err.to_string()))
     }
 
-    /// Refuses a protocol profile write that turns a locked feature on or makes some session
-    /// connect through itself. Deleting a profile or changing a default is not checked: the
-    /// connect path still enforces locks and reports a loop.
+    /// Refuses a protocol profile write that turns a locked feature or the cleartext opt-in on
+    /// or makes some session connect through itself.
     pub fn check_protocol_profile(&self, profile: &ProfileLayer) -> Result<(), ApiError> {
         let profiles = self.profile_set();
-        self.policy
-            .profiles()
-            .check(profiles.profile(profile.id()), profile)?;
+        let previous = profiles.profile(profile.id());
+        CleartextGuard.check_profile(previous, profile)?;
+        self.policy.profiles().check(previous, profile)?;
         self.check_connect_through(&profiles, ConnectChange::Profile(profile))
     }
 
@@ -347,6 +316,40 @@ fn missing(err: LoadError, what: &str, id: Uuid) -> ApiError {
     match err {
         LoadError::NotFound(_) => ApiError::not_found(format!("no {what} `{id}`")),
         other => other.into(),
+    }
+}
+
+/// A session may only name a protocol profile of its own protocol that exists. Judged when the
+/// choice or the protocol changes, so a session that already names a vanished profile can still
+/// be edited.
+fn check_profile_choice(
+    profiles: &ProtocolProfileSet,
+    previous: Option<&domain::Session>,
+    next: &domain::Session,
+) -> Result<(), ApiError> {
+    let Some(id) = next.protocol_profile else {
+        return Ok(());
+    };
+    let protocol = ProfileProtocol::of(&next.protocol);
+    let unchanged = previous.is_some_and(|previous| {
+        previous.protocol_profile == Some(id) && ProfileProtocol::of(&previous.protocol) == protocol
+    });
+    if unchanged {
+        return Ok(());
+    }
+    match profiles.profile(id) {
+        None => Err(ApiError::invalid(format!(
+            "no {} profile `{}`; list them with profiles.list",
+            protocol.label(),
+            id.0
+        ))),
+        Some(profile) if profile.protocol() != protocol => Err(ApiError::invalid(format!(
+            "the profile `{}` is a {} profile but the session is a {} session",
+            profile.name(),
+            profile.protocol().label(),
+            protocol.label()
+        ))),
+        Some(_) => Ok(()),
     }
 }
 

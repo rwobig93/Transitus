@@ -73,6 +73,47 @@ impl ProfilePolicy {
     }
 }
 
+/// The rule on `allow_cleartext_credential`, which lets a credential inherited from a profile
+/// cross a connection that does not encrypt it: a script may clear it (set it to false or remove
+/// the override) but not turn it on, because the editor is where the risk is confirmed. A value
+/// a write leaves as stored is not a change, so other edits of such a session or profile pass.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CleartextGuard;
+
+impl CleartextGuard {
+    /// Checks the session's own opt-in, `previous` being the stored one (`None` when creating).
+    pub fn check_session(self, previous: Option<&Session>, next: &Session) -> Result<(), ApiError> {
+        let own = |session: &Session| {
+            session
+                .protocol
+                .cleartext_overrides()
+                .and_then(|unit| unit.allow_cleartext_credential)
+        };
+        self.check(previous.and_then(own), own(next))
+    }
+
+    /// Checks the profile's own opt-in, `previous` being the stored profile if it exists.
+    pub fn check_profile(
+        self,
+        previous: Option<&ProfileLayer>,
+        next: &ProfileLayer,
+    ) -> Result<(), ApiError> {
+        let own = |profile: &ProfileLayer| profile.cleartext().allow_cleartext_credential;
+        self.check(previous.and_then(own), own(next))
+    }
+
+    fn check(self, previous: Option<bool>, next: Option<bool>) -> Result<(), ApiError> {
+        if next == Some(true) && previous != Some(true) {
+            return Err(ApiError::denied(
+                "allow_cleartext_credential cannot be turned on from a script: enable it in \
+                 the session or profile editor, where the risk is confirmed (setting it to false \
+                 or removing it is allowed)",
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn locked(field: LockedSessionField) -> ApiError {
     let name = match field {
         LockedSessionField::Proxy => "the jump host or proxy",

@@ -1,6 +1,8 @@
 ---@meta
 -- Transitus automation API 1.1 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
+---@alias AlgorithmChoice string|InlineAlgorithms
+
 --- An error from one API operation, the same for every language and transport.
 ---@class ApiError
 ---@field kind ErrorKind
@@ -117,6 +119,14 @@
 ---@field timeout_ms? integer # Give up after this many milliseconds (at most one day).
 ---@field title? string
 
+--- Whether a Telnet, FTP or VNC session may send a credential and user name it inherits from a profile over a connection that does not encrypt them. A credential the session sets itself is not governed by it.
+---@class CleartextOverrides
+---@field allow_cleartext_credential? boolean
+
+--- The resolved values of [`CleartextOverrides`].
+---@class CleartextSettings
+---@field allow_cleartext_credential boolean
+
 --- A terminal color scheme: the 16-color ANSI palette plus the standalone background/foreground/cursor colors.
 ---@class ColorProfile
 ---@field background Rgb
@@ -126,6 +136,8 @@
 ---@field name string
 ---@field palette Rgb[] # Exactly 16 colors: the ANSI palette, black first.
 ---@field schema_version integer
+
+---@alias ColorProfileChoice "off"|string
 
 --- How `tabs.run_command` ran a command.
 ---@alias CommandMode
@@ -164,6 +176,14 @@
 ---@class Confirmed
 ---@field confirmed boolean
 
+--- The hop a network session connects through (every protocol but serial).
+---@class ConnectThroughOverrides
+---@field proxy? ProxyChoice
+
+--- The resolved values of [`ConnectThroughOverrides`].
+---@class ConnectThroughSettings
+---@field proxy ProxyChoice
+
 ---@class CreateFolderRequest
 ---@field name string
 ---@field parent? FolderId # The parent folder; top level when absent.
@@ -178,6 +198,7 @@
 ---@field name string
 ---@field notes? string # Free-form notes; may span several lines.
 ---@field protocol ProtocolConfig
+---@field protocol_profile? ProfileId # The protocol profile of the session's protocol to inherit from; the default profile of that protocol when absent.
 ---@field tags? string[]
 
 ---@alias CredentialChoice "none"|string
@@ -199,6 +220,63 @@
 ---@class Duration
 ---@field nanos integer
 ---@field secs integer
+
+--- The profile the session names.
+---@class EffectiveParentProfile
+---@field id ProfileId
+---@field kind "profile"
+---@field name string
+
+--- The default profile of the session's protocol, as the session names none.
+---@class EffectiveParentDefaultProfile
+---@field id ProfileId
+---@field kind "default_profile"
+---@field name string
+
+--- No profile: the built-in baseline only.
+---@class EffectiveParentNone
+---@field kind "none"
+
+--- The profile a session inherits from.
+---@alias EffectiveParent EffectiveParentProfile|EffectiveParentDefaultProfile|EffectiveParentNone
+
+--- A saved session's settings as a connect resolves them.
+---@class EffectiveSession
+---@field device? string # The device of a serial session; null for the others.
+---@field host? string # The host of a network session; null for serial.
+---@field id SessionId
+---@field name string
+---@field notices string[] # What the user should know about the resolution, such as a named profile that is gone.
+---@field parent EffectiveParent # The profile the values not set by the session itself come from first.
+---@field protocol ProfileProtocol
+---@field settings EffectiveSettings # Every unit resolved, by group.
+---@field sources table<string, ValueSource> # The source of every unit, flat: the key is `<group>.<unit>` where the group is a key of `settings` (`endpoint.port`, `login.credential`, `terminal.cursor_blink`).
+
+--- The resolved value of every unit of the groups the session's protocol uses; a group the protocol does not use is left out. Credentials are vault ids, never secrets.
+---@class EffectiveSettings
+---@field cleartext? CleartextSettings # Whether an inherited credential may cross an unencrypted connection.
+---@field connect_through? ConnectThroughSettings # Direct, or the jump host or proxy the session connects through.
+---@field endpoint? EndpointSettings # The port.
+---@field ftp? FtpSettings
+---@field keepalive? KeepaliveSettings # The keepalive profile.
+---@field login LoginSettings # The user name and the credential.
+---@field rdp? RdpSettings
+---@field remote_desktop? RemoteDesktopUiSettings # The remote desktop action bar.
+---@field serial? SerialLineSettings # The line settings of a serial session.
+---@field ssh? SshConnectionSettings # How an SSH, SFTP or SCP session negotiates the connection.
+---@field ssh_extras? SshExtrasSettings # The file transfer mode and the forwards of an SSH session.
+---@field tab_title TabTitleSettings # The tab title.
+---@field telnet? TelnetSettings
+---@field terminal? TerminalGroupSettings # The color and highlight profiles, logging and the terminal behaviour.
+---@field vnc? VncSettings
+
+--- Where a network session connects (every protocol but serial).
+---@class EndpointOverrides
+---@field port? integer # Resolves to nothing only for FTP, whose port follows its resolved security.
+
+--- The resolved values of [`EndpointOverrides`].
+---@class EndpointSettings
+---@field port? integer # Resolves to nothing only for FTP, whose port follows its resolved security.
 
 --- The language a script ran in.
 ---@alias EngineId "lua"|"javascript"|"python"
@@ -330,6 +408,23 @@
 ---@field line? integer
 ---@field source? string
 
+--- FTP and FTPS connection protection and data mode.
+---@class FtpOverrides
+---@field passive? boolean
+---@field security? FtpSecurity
+
+--- The defaults of FTP and FTPS sessions.
+---@class FtpProtocolProfile
+---@field cleartext? CleartextOverrides
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field ftp? FtpOverrides
+---@field id string
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version integer
+---@field tab_title? TabTitleOverrides
+
 --- How an FTP session protects its connections.
 ---@alias FtpSecurity
 ---| "Plain" # No encryption: the password and the files cross the network readable by anyone on the way.
@@ -347,6 +442,11 @@
 ---@field security? FtpSecurity # How the connections are protected; absent inherits (explicit TLS).
 ---@field username? string # The sign-in name; without one the user name of the credential is used. Absent inherits (none) and an empty name is "explicitly none".
 
+--- The resolved values of [`FtpOverrides`].
+---@class FtpSettings
+---@field passive boolean
+---@field security FtpSecurity
+
 ---@class GetDefaultProfileRequest
 ---@field kind ProfileKind
 
@@ -356,6 +456,8 @@
 ---@field name string
 ---@field rules HighlightRule[]
 ---@field schema_version integer
+
+---@alias HighlightProfileChoice "off"|string
 
 --- A single highlight match rule.
 ---@class HighlightRule
@@ -397,6 +499,10 @@
 ---@field tab TabId # The tab the button acts on.
 ---@field use_defaults? boolean # Answers every prompt that `answers` leaves out with its default; without it such a prompt fails the call, naming the labels. Off by default.
 
+--- The keepalive of an SSH, SFTP, SCP or Telnet session.
+---@class KeepaliveOverrides
+---@field keepalive_profile? KeepaliveProfileChoice
+
 --- Keepalive behavior for a session's transport: protocol-level keepalive (for example SSH `SSH_MSG_IGNORE`), TCP-level keepalive, and/or a custom key/command sent on an idle interval.
 ---@class KeepaliveProfile
 ---@field custom? CustomKeepalive
@@ -406,6 +512,12 @@
 ---@field protocol_keepalive_count_max? integer
 ---@field schema_version integer
 ---@field tcp_keepalive? Duration
+
+---@alias KeepaliveProfileChoice "off"|string
+
+--- The resolved values of [`KeepaliveOverrides`].
+---@class KeepaliveSettings
+---@field keepalive_profile KeepaliveProfileChoice
 
 --- How one knock reaches the server.
 ---@alias KnockProtocol
@@ -429,6 +541,16 @@
 
 ---@class ListSessionsRequest
 ---@field folder? FolderId # Only the sessions directly in this folder; all sessions when absent.
+
+--- Who a session signs in as.
+---@class LoginOverrides
+---@field credential? CredentialChoice
+---@field username? string # Empty is "explicitly no user name" (asked for at connect, or the credential's name); every user name check accepts it.
+
+--- The resolved values of [`LoginOverrides`].
+---@class LoginSettings
+---@field credential CredentialChoice
+---@field username string # Empty is "explicitly no user name" (asked for at connect, or the credential's name); every user name check accepts it.
 
 ---@class MoveFolderRequest
 ---@field id FolderId
@@ -484,8 +606,107 @@
 ---@field name string
 ---@field schema_version? integer
 
+---@class NewProfileProtocolSsh
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id? string
+---@field keepalive? KeepaliveOverrides
+---@field kind "protocol_ssh"
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version? integer
+---@field ssh? SshConnectionOverrides
+---@field ssh_extras? SshExtrasOverrides
+---@field tab_title? TabTitleOverrides
+---@field terminal? TerminalOverrides
+
+---@class NewProfileProtocolSftp
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id? string
+---@field keepalive? KeepaliveOverrides
+---@field kind "protocol_sftp"
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version? integer
+---@field ssh? SshConnectionOverrides
+---@field tab_title? TabTitleOverrides
+
+---@class NewProfileProtocolScp
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id? string
+---@field keepalive? KeepaliveOverrides
+---@field kind "protocol_scp"
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version? integer
+---@field ssh? SshConnectionOverrides
+---@field tab_title? TabTitleOverrides
+
+---@class NewProfileProtocolTelnet
+---@field cleartext? CleartextOverrides
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id? string
+---@field keepalive? KeepaliveOverrides
+---@field kind "protocol_telnet"
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version? integer
+---@field tab_title? TabTitleOverrides
+---@field telnet? TelnetOverrides
+---@field terminal? TerminalOverrides
+
+---@class NewProfileProtocolSerial
+---@field id? string
+---@field kind "protocol_serial"
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version? integer
+---@field serial? SerialLineOverrides
+---@field tab_title? TabTitleOverrides
+---@field terminal? TerminalOverrides
+
+---@class NewProfileProtocolRdp
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id? string
+---@field kind "protocol_rdp"
+---@field login? LoginOverrides
+---@field name string
+---@field rdp? RdpOverrides
+---@field remote_desktop? RemoteDesktopUiOverrides
+---@field schema_version? integer
+---@field tab_title? TabTitleOverrides
+
+---@class NewProfileProtocolVnc
+---@field cleartext? CleartextOverrides
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id? string
+---@field kind "protocol_vnc"
+---@field login? LoginOverrides
+---@field name string
+---@field remote_desktop? RemoteDesktopUiOverrides
+---@field schema_version? integer
+---@field tab_title? TabTitleOverrides
+---@field vnc? VncOverrides
+
+---@class NewProfileProtocolFtp
+---@field cleartext? CleartextOverrides
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field ftp? FtpOverrides
+---@field id? string
+---@field kind "protocol_ftp"
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version? integer
+---@field tab_title? TabTitleOverrides
+
 --- A profile to create, tagged by `kind`. `id` and `schema_version` may be left out; the API sets both, and whatever a caller sends for them is ignored.
----@alias NewProfile NewProfileColor|NewProfileHighlight|NewProfileKeepalive|NewProfileSshConfig|NewProfileButtonBar
+---@alias NewProfile NewProfileColor|NewProfileHighlight|NewProfileKeepalive|NewProfileSshConfig|NewProfileButtonBar|NewProfileProtocolSsh|NewProfileProtocolSftp|NewProfileProtocolScp|NewProfileProtocolTelnet|NewProfileProtocolSerial|NewProfileProtocolRdp|NewProfileProtocolVnc|NewProfileProtocolFtp
 
 --- Parameters of a method that takes none.
 ---@class NoParams
@@ -573,8 +794,107 @@
 ---@field name string
 ---@field schema_version integer
 
+---@class ProfileProtocolSsh
+---@field kind "protocol_ssh"
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id string
+---@field keepalive? KeepaliveOverrides
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version integer
+---@field ssh? SshConnectionOverrides
+---@field ssh_extras? SshExtrasOverrides
+---@field tab_title? TabTitleOverrides
+---@field terminal? TerminalOverrides
+
+---@class ProfileProtocolSftp
+---@field kind "protocol_sftp"
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id string
+---@field keepalive? KeepaliveOverrides
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version integer
+---@field ssh? SshConnectionOverrides
+---@field tab_title? TabTitleOverrides
+
+---@class ProfileProtocolScp
+---@field kind "protocol_scp"
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id string
+---@field keepalive? KeepaliveOverrides
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version integer
+---@field ssh? SshConnectionOverrides
+---@field tab_title? TabTitleOverrides
+
+---@class ProfileProtocolTelnet
+---@field kind "protocol_telnet"
+---@field cleartext? CleartextOverrides
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id string
+---@field keepalive? KeepaliveOverrides
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version integer
+---@field tab_title? TabTitleOverrides
+---@field telnet? TelnetOverrides
+---@field terminal? TerminalOverrides
+
+---@class ProfileProtocolSerial
+---@field kind "protocol_serial"
+---@field id string
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version integer
+---@field serial? SerialLineOverrides
+---@field tab_title? TabTitleOverrides
+---@field terminal? TerminalOverrides
+
+---@class ProfileProtocolRdp
+---@field kind "protocol_rdp"
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id string
+---@field login? LoginOverrides
+---@field name string
+---@field rdp? RdpOverrides
+---@field remote_desktop? RemoteDesktopUiOverrides
+---@field schema_version integer
+---@field tab_title? TabTitleOverrides
+
+---@class ProfileProtocolVnc
+---@field kind "protocol_vnc"
+---@field cleartext? CleartextOverrides
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id string
+---@field login? LoginOverrides
+---@field name string
+---@field remote_desktop? RemoteDesktopUiOverrides
+---@field schema_version integer
+---@field tab_title? TabTitleOverrides
+---@field vnc? VncOverrides
+
+---@class ProfileProtocolFtp
+---@field kind "protocol_ftp"
+---@field cleartext? CleartextOverrides
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field ftp? FtpOverrides
+---@field id string
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version integer
+---@field tab_title? TabTitleOverrides
+
 --- A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are set by the API when a profile is written: whatever a caller sends for them is ignored.
----@alias Profile ProfileColor|ProfileHighlight|ProfileKeepalive|ProfileSshConfig|ProfileButtonBar
+---@alias Profile ProfileColor|ProfileHighlight|ProfileKeepalive|ProfileSshConfig|ProfileButtonBar|ProfileProtocolSsh|ProfileProtocolSftp|ProfileProtocolScp|ProfileProtocolTelnet|ProfileProtocolSerial|ProfileProtocolRdp|ProfileProtocolVnc|ProfileProtocolFtp
 
 --- What deleting a profile did to the sessions that used it.
 ---@class ProfileDeleted
@@ -583,8 +903,32 @@
 --- Id of a profile of any kind.
 ---@alias ProfileId string
 
---- The profile types: the ones a session can refer to, and button bars.
----@alias ProfileKind "color"|"highlight"|"keepalive"|"ssh_config"|"button_bar"
+--- The profile types: the ones a session can refer to, button bars and the protocol profiles.
+---@alias ProfileKind
+---| "color"
+---| "highlight"
+---| "keepalive"
+---| "ssh_config"
+---| "button_bar"
+---| "protocol_ssh" # The settings of SSH terminal sessions.
+---| "protocol_sftp" # The settings of SFTP file sessions.
+---| "protocol_scp" # The settings of SCP file sessions.
+---| "protocol_telnet" # The settings of Telnet sessions.
+---| "protocol_serial" # The settings of serial sessions.
+---| "protocol_rdp" # The settings of RDP sessions.
+---| "protocol_vnc" # The settings of VNC sessions.
+---| "protocol_ftp" # The settings of FTP and FTPS sessions.
+
+--- The protocol a profile kind serves.
+---@alias ProfileProtocol
+---| "ssh"
+---| "sftp"
+---| "scp"
+---| "telnet"
+---| "serial"
+---| "rdp"
+---| "vnc"
+---| "ftp" # FTP and FTPS (the security is a unit of the profile).
 
 ---@class ProfileRequest
 ---@field id ProfileId
@@ -744,6 +1088,28 @@
 ---@field on_monitors? boolean # Full screen on the selected monitors instead of a tab.
 ---@field span? boolean # One desktop spanning the selected monitors instead of one per monitor.
 
+--- RDP security, display and what the session shares with the server.
+---@class RdpOverrides
+---@field clipboard? VncClipboard
+---@field drive? RdpDriveShareChoice
+---@field monitors? RdpMonitorChoice
+---@field reconnect_attempts? integer # Retries of a lost connection; 0 turns auto-reconnect off.
+---@field scale? RdpScale
+---@field security? RdpSecurity
+---@field smartcard? RdpSmartCardShareChoice
+
+--- The defaults of RDP sessions.
+---@class RdpProtocolProfile
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id string
+---@field login? LoginOverrides
+---@field name string
+---@field rdp? RdpOverrides
+---@field remote_desktop? RemoteDesktopUiOverrides
+---@field schema_version integer
+---@field tab_title? TabTitleOverrides
+
 ---@alias RdpScale "follow_os"|integer
 
 --- How an RDP session authenticates before the desktop is shown (security.md section 4).
@@ -761,6 +1127,16 @@
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 ---@field reconnect_attempts? integer # How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. Absent inherits (5).
 ---@field security? RdpSecurity # How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2.
+
+--- The resolved values of [`RdpOverrides`].
+---@class RdpSettings
+---@field clipboard VncClipboard
+---@field drive RdpDriveShareChoice
+---@field monitors RdpMonitorChoice
+---@field reconnect_attempts integer # Retries of a lost connection; 0 turns auto-reconnect off.
+---@field scale RdpScale
+---@field security RdpSecurity
+---@field smartcard RdpSmartCardShareChoice
 
 --- A local smart card reader redirected to an RDP server (7-11), by its PC/SC name.
 ---@class RdpSmartCardShare
@@ -781,6 +1157,14 @@
 ---@field max_bytes? integer # The most bytes of text returned, 1 to 4194304. A read that would pass it stops before the row and sets `truncated`; one row alone over the limit is cut at a character boundary.
 ---@field max_lines? integer # The most lines returned, 1 to 10000.
 ---@field tab TabId # A terminal tab; remote display and file manager tabs are refused.
+
+--- The remote-desktop tab around an RDP or VNC session.
+---@class RemoteDesktopUiOverrides
+---@field action_bar? boolean
+
+--- The resolved values of [`RemoteDesktopUiOverrides`].
+---@class RemoteDesktopUiSettings
+---@field action_bar boolean
 
 ---@class RenameFolderRequest
 ---@field id FolderId
@@ -815,6 +1199,18 @@
 ---| "auto" # Exec on SSH tabs, shell on the other terminal tabs.
 ---| "exec" # A separate SSH exec channel; SSH tabs only.
 ---| "shell" # Typed into the tab's terminal.
+
+--- The defaults of SCP file sessions (independent of the SSH profiles).
+---@class ScpProtocolProfile
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id string
+---@field keepalive? KeepaliveOverrides
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version integer
+---@field ssh? SshConnectionOverrides
+---@field tab_title? TabTitleOverrides
 
 --- The visible screen of a terminal tab as text, one string per row.
 ---@class ScreenText
@@ -871,6 +1267,32 @@
 ---@field tab TabId
 ---@field text string|Secret # Sent exactly as given, as if typed; add `\r` to press Enter.
 
+--- The line settings of a serial port.
+---@class SerialLineOverrides
+---@field baud_rate? integer
+---@field data_bits? DataBits
+---@field flow_control? FlowControl
+---@field parity? Parity
+---@field stop_bits? StopBits
+
+--- The resolved values of [`SerialLineOverrides`].
+---@class SerialLineSettings
+---@field baud_rate integer
+---@field data_bits DataBits
+---@field flow_control FlowControl
+---@field parity Parity
+---@field stop_bits StopBits
+
+--- The defaults of serial sessions.
+---@class SerialProtocolProfile
+---@field id string
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version integer
+---@field serial? SerialLineOverrides
+---@field tab_title? TabTitleOverrides
+---@field terminal? TerminalOverrides
+
 ---@class SerialSessionConfig
 ---@field baud_rate? integer # The line settings; absent ones inherit (115200 baud, 8 data bits, no parity, 1 stop bit, no flow control).
 ---@field credential? CredentialChoice # No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy. Absent inherits (none).
@@ -888,10 +1310,17 @@
 ---@field name string
 ---@field notes? string # Free-form notes; may span several lines.
 ---@field protocol ProtocolConfig # The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI reads them.
+---@field protocol_profile? ProfileId # The protocol profile the session inherits from, of the session's protocol (a `protocol_<name>` profile, built-in or stored); null inherits from the default profile of that protocol.
 ---@field tags string[]
 
 --- Id of a saved session.
 ---@alias SessionId string
+
+--- Whether a session writes its transcript to a log file. File format: the variants serialize as lowercase names.
+---@alias SessionLogging
+---| "inherit" # Inherit: the protocol profile decides, then the administrator policy default when one is set, then off.
+---| "off" # Never log this session.
+---| "on" # Always log this session.
 
 ---@class SessionRequest
 ---@field id SessionId
@@ -899,6 +1328,18 @@
 ---@class SetDefaultProfileRequest
 ---@field id? ProfileId # The new default; there is none when absent.
 ---@field kind ProfileKind
+
+--- The defaults of SFTP file sessions (independent of the SSH profiles).
+---@class SftpProtocolProfile
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id string
+---@field keepalive? KeepaliveOverrides
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version integer
+---@field ssh? SshConnectionOverrides
+---@field tab_title? TabTitleOverrides
 
 --- How shell mode tells that the command has finished.
 ---@alias ShellCompletion
@@ -941,6 +1382,50 @@
 ---@field macs string[]
 ---@field name string
 ---@field schema_version integer
+
+--- How an SSH, SFTP or SCP session authenticates and negotiates.
+---@class SshConnectionOverrides
+---@field algorithms? AlgorithmChoice # Resolves to nothing when no layer chooses, so the engine applies its default profile.
+---@field auth_method? SshAuthMethod
+---@field delegate_credentials? boolean # Delegate the Kerberos credential to the server (GSSAPI delegation).
+---@field knock? KnockSequence # Sent before the server is dialled; an empty sequence is "explicitly no knock".
+---@field smartcard_key? SmartCardKey
+
+--- The resolved values of [`SshConnectionOverrides`].
+---@class SshConnectionSettings
+---@field algorithms? AlgorithmChoice # Resolves to nothing when no layer chooses, so the engine applies its default profile.
+---@field auth_method SshAuthMethod
+---@field delegate_credentials boolean # Delegate the Kerberos credential to the server (GSSAPI delegation).
+---@field knock KnockSequence # Sent before the server is dialled; an empty sequence is "explicitly no knock".
+---@field smartcard_key SmartCardKey
+
+--- What an SSH terminal session asks of the server beyond connecting (file sessions never forward).
+---@class SshExtrasOverrides
+---@field agent_forwarding? boolean
+---@field forwards? PortForwardSpec[] # One unit, the whole list: a list set on a layer (an empty one is "explicitly no forwards") replaces the lists below it entirely; an unset unit takes the next layer's whole list. Lists are never merged and single forwards never inherit.
+---@field transfer_mode? TransferMode
+---@field x11? X11Settings
+
+--- The resolved values of [`SshExtrasOverrides`].
+---@class SshExtrasSettings
+---@field agent_forwarding boolean
+---@field forwards PortForwardSpec[] # One unit, the whole list: a list set on a layer (an empty one is "explicitly no forwards") replaces the lists below it entirely; an unset unit takes the next layer's whole list. Lists are never merged and single forwards never inherit.
+---@field transfer_mode TransferMode
+---@field x11 X11Settings
+
+--- The defaults of SSH terminal sessions.
+---@class SshProtocolProfile
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id string
+---@field keepalive? KeepaliveOverrides
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version integer
+---@field ssh? SshConnectionOverrides
+---@field ssh_extras? SshExtrasOverrides
+---@field tab_title? TabTitleOverrides
+---@field terminal? TerminalOverrides
 
 ---@class SshSessionConfig
 ---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
@@ -1001,6 +1486,45 @@
 --- The connection state of a tab, as the GUI shows it.
 ---@alias TabState TabStateConnecting|TabStateConnected|TabStateReconnecting|TabStateDisconnected
 
+--- A tab title choice: the mode and the template kept for [`TabTitleMode::Template`] (it is kept when the mode changes, so switching back finds it again).
+---@class TabTitle
+---@field mode? TabTitleMode
+---@field template? string
+
+--- How a tab is titled.
+---@alias TabTitleMode
+---| "inherit" # Inherit: the protocol profile decides, then the built-in title (the session name and the host title).
+---| "name" # The session name.
+---| "name_and_host" # The session name followed by the title the host set.
+---| "host" # The title the host set; the session name until the host sets one.
+---| "template" # A template over the session's properties.
+
+--- What a session's tab shows (every protocol).
+---@class TabTitleOverrides
+---@field tab_title? TabTitle
+
+--- The resolved values of [`TabTitleOverrides`].
+---@class TabTitleSettings
+---@field tab_title TabTitle
+
+--- Telnet negotiation.
+---@class TelnetOverrides
+---@field terminal_type? string
+
+--- The defaults of Telnet sessions.
+---@class TelnetProtocolProfile
+---@field cleartext? CleartextOverrides
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id string
+---@field keepalive? KeepaliveOverrides
+---@field login? LoginOverrides
+---@field name string
+---@field schema_version integer
+---@field tab_title? TabTitleOverrides
+---@field telnet? TelnetOverrides
+---@field terminal? TerminalOverrides
+
 ---@class TelnetSessionConfig
 ---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over Telnet, which encrypts nothing; absent inherits (off).
 ---@field credential? CredentialChoice # The vault entry of the device login; absent inherits (none).
@@ -1008,6 +1532,32 @@
 ---@field port? integer # The port; absent inherits (23).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 ---@field terminal_type? string # The terminal type sent to the server; absent inherits (`xterm-256color`).
+
+--- The resolved values of [`TelnetOverrides`].
+---@class TelnetSettings
+---@field terminal_type string
+
+--- The resolved values of [`TerminalOverrides`].
+---@class TerminalGroupSettings
+---@field alternate_scroll boolean
+---@field color_profile ColorProfileChoice
+---@field confirm_multiline_paste boolean
+---@field copy_on_select boolean
+---@field cursor_blink boolean # The cursor blinks while it is a blinking shape.
+---@field highlight_profile HighlightProfileChoice
+---@field logging SessionLogging
+---@field scrollback_lines integer # Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]).
+
+--- How an SSH, Telnet or serial terminal looks, logs and takes input.
+---@class TerminalOverrides
+---@field alternate_scroll? boolean
+---@field color_profile? ColorProfileChoice
+---@field confirm_multiline_paste? boolean
+---@field copy_on_select? boolean
+---@field cursor_blink? boolean # The cursor blinks while it is a blinking shape.
+---@field highlight_profile? HighlightProfileChoice
+---@field logging? SessionLogging
+---@field scrollback_lines? integer # Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]).
 
 --- One page of a tab's text. Indices are absolute row numbers, counted in physical rows even when joined lines make `lines` shorter.
 ---@class TextPage
@@ -1032,6 +1582,33 @@
 ---@class UpdateSessionRequest
 ---@field session Session # The full session as it should be stored; `id` names the session to replace.
 
+--- The session itself.
+---@class ValueSourceSession
+---@field source "session"
+
+--- The protocol profile the session names.
+---@class ValueSourceProfile
+---@field id ProfileId
+---@field name string
+---@field source "profile"
+
+--- The default profile of the session's protocol.
+---@class ValueSourceDefaultProfile
+---@field id ProfileId
+---@field name string
+---@field source "default_profile"
+
+--- A value the administrator policy supplies.
+---@class ValueSourcePolicy
+---@field source "policy"
+
+--- The built-in baseline.
+---@class ValueSourceBuiltIn
+---@field source "built_in"
+
+--- Where one resolved value came from, naming the profile for the two profile layers.
+---@alias ValueSource ValueSourceSession|ValueSourceProfile|ValueSourceDefaultProfile|ValueSourcePolicy|ValueSourceBuiltIn
+
 --- Id of a vault entry; never the secret itself.
 ---@alias VaultId string
 
@@ -1051,6 +1628,27 @@
 ---@field security? VncSecurityPreference # Which RFB security type to negotiate; absent inherits (the strongest both sides offer).
 ---@field username? string # Username for the types that take one (VeNCrypt Plain, Apple ARD, RA2) and for SSH jump hosts on the way; the password comes from the session's vault credential.
 ---@field view_only? boolean # Open the session in view-only mode; absent inherits (off).
+
+--- VNC security and display.
+---@class VncOverrides
+---@field allow_plaintext_credentials? boolean # VeNCrypt Plain (no TLS) may send the password in cleartext.
+---@field clipboard? VncClipboard
+---@field scale? VncScaleMode
+---@field security? VncSecurityPreference
+---@field view_only? boolean
+
+--- The defaults of VNC sessions.
+---@class VncProtocolProfile
+---@field cleartext? CleartextOverrides
+---@field connect_through? ConnectThroughOverrides
+---@field endpoint? EndpointOverrides
+---@field id string
+---@field login? LoginOverrides
+---@field name string
+---@field remote_desktop? RemoteDesktopUiOverrides
+---@field schema_version integer
+---@field tab_title? TabTitleOverrides
+---@field vnc? VncOverrides
 
 --- How the remote desktop is scaled into the tab.
 ---@alias VncScaleMode
@@ -1076,6 +1674,14 @@
 ---@field host string
 ---@field port? integer # The port; absent inherits (5900).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
+
+--- The resolved values of [`VncOverrides`].
+---@class VncSettings
+---@field allow_plaintext_credentials boolean # VeNCrypt Plain (no TLS) may send the password in cleartext.
+---@field clipboard VncClipboard
+---@field scale VncScaleMode
+---@field security VncSecurityPreference
+---@field view_only boolean
 
 --- Waits until a terminal tab shows `pattern`, failing after `timeout_ms`, which is required.
 ---@class WaitForRequest
@@ -1142,9 +1748,10 @@
 
 ---@class TransitusSessions
 ---@field list fun(params?: ListSessionsRequest): Session[] # Saved sessions, optionally only those directly in one folder.
----@field get fun(params: SessionRequest): Session # One saved session.
----@field create fun(params: CreateSessionRequest): Session # Saves a new session in an existing folder or at the top level.
----@field update fun(params: UpdateSessionRequest): Session # Replaces a saved session; fields an admin policy locks must stay unchanged.
+---@field get fun(params: SessionRequest): Session # One saved session, as stored: a setting the session leaves out inherits from its protocol profile and is absent here, and an explicit `"direct"`, `"none"` or `[]` is overridden to nothing.
+---@field get_effective fun(params: SessionRequest): EffectiveSession # A saved session's settings as a connect resolves them: every unit taken from the session itself, its protocol profile or the default profile of its protocol, or the built-in baseline, with the layer each value came from. Credentials are vault ids, never secrets.
+---@field create fun(params: CreateSessionRequest): Session # Saves a new session in an existing folder or at the top level; a setting left out inherits from the session's protocol profile, and a setting an admin policy locks cannot be turned on, directly or through the profile.
+---@field update fun(params: UpdateSessionRequest): Session # Replaces a saved session; fields an admin policy locks must stay unchanged, directly or through the protocol profile, and `allow_cleartext_credential` cannot be turned on from a script.
 ---@field move fun(params: MoveSessionRequest): Session # Moves a session to another folder or to the top level.
 ---@field delete fun(params: SessionRequest) # Deletes a saved session; its file keeps the usual backups.
 ---@field connect fun(params: SessionRequest): TabInfo # Opens a tab for a saved session and starts connecting, as a double click in the tree does.
@@ -1157,13 +1764,13 @@
 ---@field delete fun(params: FolderRequest) # Deletes an empty folder.
 
 ---@class TransitusProfiles
----@field list fun(params: ListProfilesRequest): ProfileSummary[] # Profiles of one kind by id and name.
----@field get_default fun(params: GetDefaultProfileRequest): ProfileSummary|nil # The default profile of a kind by id and name, or null while the kind has none.
----@field get fun(params: ProfileRequest): Profile # One saved profile in full.
----@field create fun(params: CreateProfileRequest): Profile # Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor.
----@field update fun(params: UpdateProfileRequest): Profile # Replaces a saved profile under the same checks as creating one.
----@field delete fun(params: DeleteProfileRequest): ProfileDeleted # Deletes a profile; while sessions use it a replacement or the default must be named, and they are pointed there first.
----@field set_default fun(params: SetDefaultProfileRequest) # Makes a profile the default of its kind, or leaves the kind without a default.
+---@field list fun(params: ListProfilesRequest): ProfileSummary[] # Profiles of one kind by id and name; the built-in profile of a protocol kind is listed too.
+---@field get_default fun(params: GetDefaultProfileRequest): ProfileSummary|nil # The default profile of a kind by id and name, or null while the kind has none. Only the button bar and the `protocol_*` kinds keep a default of their own; for a `protocol_*` kind it is the profile that sessions of that protocol inherit from when they name none. Color, highlight, keepalive and ssh_config profiles have no default of their own: it is a unit of the protocol default profiles, and asking for it fails with an error saying so.
+---@field get fun(params: ProfileRequest): Profile # One saved profile in full; the built-in profile of a protocol kind is readable.
+---@field create fun(params: CreateProfileRequest): Profile # Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor. A `protocol_*` profile may not turn on what an admin policy locks, make a session connect through itself or turn `allow_cleartext_credential` on.
+---@field update fun(params: UpdateProfileRequest): Profile # Replaces a saved profile under the same checks as creating one; a built-in profile is refused.
+---@field delete fun(params: DeleteProfileRequest): ProfileDeleted # Deletes a profile; while sessions use it a replacement or the default must be named, and they are pointed there first (to the default profile of the protocol for a `protocol_*` kind). A built-in profile is refused.
+---@field set_default fun(params: SetDefaultProfileRequest) # Makes a profile the default of its kind, or leaves the kind without a default. Only the button bar and the `protocol_*` kinds have one; color, highlight, keepalive and ssh_config profiles fail with an error: their default is a unit of the protocol default profiles, which `profiles.update` of a `protocol_*` profile sets.
 
 ---@class TransitusTabs
 ---@field list fun(): TabInfo[] # Every open tab.

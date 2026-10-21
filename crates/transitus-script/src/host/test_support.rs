@@ -361,6 +361,11 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
             json!({ "id": session }),
             Scope::SessionsRead,
         ),
+        (
+            "sessions.get_effective",
+            json!({ "id": session }),
+            Scope::SessionsRead,
+        ),
         ("folders.list", Value::Null, Scope::SessionsRead),
         (
             "profiles.list",

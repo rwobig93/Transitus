@@ -9,7 +9,8 @@ use crate::tab_title::TabTitle;
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum SessionLogging {
-    /// Follow the app-wide logging setting.
+    /// Inherit: the protocol profile decides, then the administrator policy default when one is
+    /// set, then off.
     #[default]
     Inherit,
     /// Never log this session.
@@ -18,10 +19,11 @@ pub enum SessionLogging {
     On,
 }
 
-/// Per-session choices. The profiles, logging and input choices apply to SSH, Telnet and serial
-/// sessions; the tab title applies to every protocol. Every choice inherits while unset: a
-/// `None` profile means "use the default profile", [`SessionLogging::Inherit`] and an
-/// inheriting [`TabTitle`] mean "use the app setting", and a `None` input choice the app's.
+/// Per-session choices. The profiles, logging, input, blink and scrollback choices apply to SSH,
+/// Telnet and serial sessions; the tab title applies to every protocol. Every choice inherits
+/// while unset: a `None` choice, [`SessionLogging::Inherit`] and an inheriting [`TabTitle`] take
+/// the value of the session's protocol profile (the protocol default profile when it names none),
+/// then the administrator policy default or the built-in baseline.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(default)]
@@ -49,7 +51,7 @@ pub struct TerminalSettings {
     /// above the maximum is kept as written and clamped when used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scrollback_lines: Option<u32>,
-    /// What the tab shows; nothing is stored while it follows the app setting.
+    /// What the tab shows; nothing is stored while it inherits.
     #[serde(skip_serializing_if = "TabTitle::is_default")]
     pub tab_title: TabTitle,
 }

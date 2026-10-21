@@ -17,6 +17,7 @@ use crate::api::validators::ProfileValidators;
 
 mod locks;
 mod profiles;
+mod protocol_profiles;
 mod read_text;
 mod run_command;
 mod secrets;

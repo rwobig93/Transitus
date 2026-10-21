@@ -361,6 +361,7 @@ fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
         | R::RunInfo(_)
         | R::ListSessions(_)
         | R::GetSession(_)
+        | R::GetEffectiveSession(_)
         | R::MoveSession(_)
         | R::DeleteSession(_)
         | R::Connect(_)

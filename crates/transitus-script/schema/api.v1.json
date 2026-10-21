@@ -1766,6 +1766,17 @@
     "InvokeButtonRequest": {
       "additionalProperties": false,
       "properties": {
+        "answers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": null,
+          "description": "Answers to the `{prompt:Label|default}` questions of the button's string, by label: at\nmost 16, each label and value at most 256 bytes with no control characters. A label the\nbutton does not ask is refused, and so is any answer for a button without prompts.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "bar": {
           "$ref": "#/$defs/ButtonBarId"
         },
@@ -1778,6 +1789,11 @@
         "tab": {
           "$ref": "#/$defs/TabId",
           "description": "The tab the button acts on."
+        },
+        "use_defaults": {
+          "default": false,
+          "description": "Answers every prompt that `answers` leaves out with its default; without it such a\nprompt fails the call, naming the labels. Off by default.",
+          "type": "boolean"
         }
       },
       "required": [

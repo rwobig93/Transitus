@@ -454,11 +454,15 @@ class InputRequest(TypedDict):
 	title: NotRequired[str | None]
 
 class InvokeButtonRequest(TypedDict):
+	answers: NotRequired[dict[str, str] | None]
+	"""Answers to the `{prompt:Label|default}` questions of the button's string, by label: at most 16, each label and value at most 256 bytes with no control characters. A label the button does not ask is refused, and so is any answer for a button without prompts."""
 	bar: ButtonBarId
 	button: int
 	"""Index of the button within the bar, from 0."""
 	tab: TabId
 	"""The tab the button acts on."""
+	use_defaults: NotRequired[bool]
+	"""Answers every prompt that `answers` leaves out with its default; without it such a prompt fails the call, naming the labels. Off by default."""
 
 class KeepaliveProfile(TypedDict):
 	"""Keepalive behavior for a session's transport: protocol-level keepalive (for example SSH `SSH_MSG_IGNORE`), TCP-level keepalive, and/or a custom key/command sent on an idle interval."""
@@ -1299,7 +1303,7 @@ class TransitusBroadcast:
 class TransitusButtonBars:
 	def list(self) -> builtins.list[ButtonBarSummary]:
 		"""Every button bar with its button labels."""
-	def invoke(self, *, bar: ButtonBarId, button: int, tab: TabId) -> None:
+	def invoke(self, *, answers: dict[str, str] | None = ..., bar: ButtonBarId, button: int, tab: TabId, use_defaults: bool = ...) -> None:
 		"""Runs one button of a bar against a tab, as a click does."""
 
 class TransitusVault:

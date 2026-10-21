@@ -17,7 +17,7 @@ use super::host::{CallOrigin, Host, HostFuture, SecretGrant};
 use super::model::{BroadcastResult, VaultRef, WaitMatch};
 use super::policy::SessionPolicy;
 use super::prompt::UiPrompt;
-use super::request::{MAX_SCROLLBACK_LINES, Request, WaitForRequest};
+use super::request::{ButtonAnswers, MAX_SCROLLBACK_LINES, Request, WaitForRequest};
 use super::store::ApiStore;
 use super::version::ApiVersion;
 
@@ -137,7 +137,9 @@ impl Api {
             }
             Request::ListButtonBars(_) => to_json(self.store.button_bars()?),
             Request::InvokeButton(p) => {
-                to_json(live(cancel, host.invoke_button(p.tab, p.bar, p.button)).await?)
+                let answers = ButtonAnswers::new(p.answers, p.use_defaults)?;
+                let call = host.invoke_button_with(p.tab, p.bar, p.button, answers);
+                to_json(live(cancel, call).await?)
             }
             Request::ListVault(_) => {
                 let ids = live(cancel, host.vault_entries()).await?;

@@ -437,11 +437,15 @@ export interface InputRequest {
 }
 
 export interface InvokeButtonRequest {
+	/** Answers to the `{prompt:Label|default}` questions of the button's string, by label: at most 16, each label and value at most 256 bytes with no control characters. A label the button does not ask is refused, and so is any answer for a button without prompts. */
+	answers?: Record<string, string> | null;
 	bar: ButtonBarId;
 	/** Index of the button within the bar, from 0. */
 	button: number;
 	/** The tab the button acts on. */
 	tab: TabId;
+	/** Answers every prompt that `answers` leaves out with its default; without it such a prompt fails the call, naming the labels. Off by default. */
+	use_defaults?: boolean;
 }
 
 /** Keepalive behavior for a session's transport: protocol-level keepalive (for example SSH `SSH_MSG_IGNORE`), TCP-level keepalive, and/or a custom key/command sent on an idle interval. */

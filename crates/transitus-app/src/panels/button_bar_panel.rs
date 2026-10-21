@@ -85,6 +85,7 @@ use transitus_core::variables::{
     DateTime, PromptAnswers, PromptSpec, ResolveError, SecretError, SecretSource, SessionContext,
     VariableResolver,
 };
+use transitus_script::api::ButtonAnswers;
 use transitus_vault::{EntryKind, VaultError};
 use zeroize::Zeroizing;
 
@@ -306,6 +307,35 @@ impl SendPlan {
             asked_unlock: false,
         }
     }
+
+    /// The plan with the prompts `given` answers set, no dialog involved. A label the string
+    /// does not ask is refused; a prompt left out keeps its default only when `given` allows
+    /// it. No `given` is no answers and no defaults.
+    fn scripted(mut self, given: Option<&ButtonAnswers>) -> Result<Self, InvokeError> {
+        let none = ButtonAnswers::default();
+        let given = given.unwrap_or(&none);
+        let prompts = self.text.prompts();
+        if let Some(label) = given
+            .labels()
+            .find(|label| prompts.iter().all(|prompt| prompt.label != *label))
+        {
+            return Err(InvokeError::UnknownAnswer(label.to_owned()));
+        }
+        let unanswered: Vec<String> = prompts
+            .iter()
+            .filter(|prompt| given.get(&prompt.label).is_none())
+            .map(|prompt| prompt.label.clone())
+            .collect();
+        if !unanswered.is_empty() && !given.use_defaults() {
+            return Err(InvokeError::MissingAnswers(unanswered));
+        }
+        for prompt in &prompts {
+            if let Some(value) = given.get(&prompt.label) {
+                self.answers.set(&prompt.label, value);
+            }
+        }
+        Ok(self)
+    }
 }
 
 #[cfg(test)]
@@ -407,8 +437,10 @@ pub enum InvokeError {
     NoSuchButton,
     NoSuchTab,
     NotConnected,
-    /// The button asks for values, which a script cannot give.
-    NeedsInput,
+    /// Prompts of the button the call neither answered nor left to their defaults, by label.
+    MissingAnswers(Vec<String>),
+    /// The call answered a label the button does not ask.
+    UnknownAnswer(String),
     Failed(String),
 }
 
@@ -1051,13 +1083,15 @@ impl ButtonBarPanel {
         widget::Id::from(format!("button-bars-prompt-{index}"))
     }
 
-    /// Runs the button `index` of bar `bar` against `tab` for the automation API. The task
-    /// carries the part of a string after a delay.
+    /// Runs the button `index` of bar `bar` against `tab` for the automation API. `answers`
+    /// answers the prompts of a string without asking (see [`SendPlan::scripted`]; script
+    /// buttons have none). The task carries the part of a string after a delay.
     pub fn invoke(
         &mut self,
         tab: TabId,
         bar: ButtonBarId,
         index: u32,
+        answers: Option<&ButtonAnswers>,
         sink: &dyn SendSink,
     ) -> Result<Task<Message>, InvokeError> {
         let button = self
@@ -1071,19 +1105,21 @@ impl ButtonBarPanel {
             .clone();
         let session = sink.session(tab).ok_or(InvokeError::NoSuchTab)?;
         match button.action {
-            ButtonAction::RunScriptHook(hook) => self
-                .hooks
-                .run(&hook, &button.hook_args)
-                .map(|()| Task::none())
-                .map_err(|err| InvokeError::Failed(strings::button_bars_hook_error(&err))),
+            ButtonAction::RunScriptHook(hook) => {
+                if let Some(label) = answers.and_then(|answers| answers.labels().next()) {
+                    return Err(InvokeError::UnknownAnswer(label.to_owned()));
+                }
+                self.hooks
+                    .run(&hook, &button.hook_args)
+                    .map(|()| Task::none())
+                    .map_err(|err| InvokeError::Failed(strings::button_bars_hook_error(&err)))
+            }
             ButtonAction::SendString(text) => {
                 if !session.connected {
                     return Err(InvokeError::NotConnected);
                 }
-                if !text.prompts().is_empty() {
-                    return Err(InvokeError::NeedsInput);
-                }
-                self.advance(&SendPlan::new(&session, text), sink)
+                let plan = SendPlan::new(&session, text).scripted(answers)?;
+                self.advance(&plan, sink)
                     .map(|written| written.task)
                     .map_err(|err| InvokeError::Failed(err.into_notice()))
             }
@@ -2121,7 +2157,7 @@ mod tests {
         let tab = active(None);
         let sink = Recorder::with_sessions(vec![tab.clone()]);
 
-        let result = rig.panel.invoke(tab.tab, bar, 0, &sink);
+        let result = rig.panel.invoke(tab.tab, bar, 0, None, &sink);
 
         assert_eq!(
             result.err(),
@@ -3162,7 +3198,7 @@ mod tests {
         assert_ne!(panel.shown().map(|bar| bar.id), Some(prod_id));
 
         let _ = panel
-            .invoke(TabId::test(2), prod_id, 1, &sink)
+            .invoke(TabId::test(2), prod_id, 1, None, &sink)
             .expect("invoked");
 
         assert_eq!(sink.written_to(TabId::test(2)), b"ping 10.0.0.2\r");
@@ -3183,7 +3219,7 @@ mod tests {
         let sink = Recorder::with_sessions(vec![active(None), offline]);
         let tab = TabId::test(1);
 
-        let mut invoke = |tab, bar, index| panel.invoke(tab, bar, index, &sink).err();
+        let mut invoke = |tab, bar, index| panel.invoke(tab, bar, index, None, &sink).err();
 
         assert_eq!(
             invoke(tab, ButtonBarId::random(), 0),
@@ -3198,8 +3234,127 @@ mod tests {
             invoke(TabId::test(3), ops_id, 0),
             Some(InvokeError::NotConnected)
         );
-        assert_eq!(invoke(tab, ops_id, 1), Some(InvokeError::NeedsInput));
+        assert_eq!(
+            invoke(tab, ops_id, 1),
+            Some(InvokeError::MissingAnswers(vec!["Id".to_owned()]))
+        );
         assert!(sink.written().is_empty(), "a refused call writes nothing");
+    }
+
+    fn answers(given: &[(&str, &str)], use_defaults: bool) -> ButtonAnswers {
+        ButtonAnswers::new(
+            Some(
+                given
+                    .iter()
+                    .map(|(label, value)| ((*label).to_owned(), (*value).to_owned()))
+                    .collect(),
+            ),
+            use_defaults,
+        )
+        .expect("valid answers")
+    }
+
+    /// Invokes button 0 of a bar holding `text` on a connected tab and returns what was
+    /// written or why nothing was.
+    fn invoke_text(text: &str, given: Option<&ButtonAnswers>) -> Result<Vec<u8>, InvokeError> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ops = bar("Ops", &[("Run", send(text))]);
+        let ops_id = ops.id;
+        let mut panel = panel_with(&dir, vec![ops]);
+        let sink = Recorder::with_sessions(vec![active(None)]);
+
+        let _ = panel.invoke(TabId::test(1), ops_id, 0, given, &sink)?;
+
+        Ok(sink.written())
+    }
+
+    #[test]
+    fn invoke_answers_a_prompt_from_the_call_or_from_its_default() {
+        let text = "echo {prompt:Name|world}";
+
+        assert_eq!(
+            invoke_text(text, Some(&answers(&[("Name", "Rick")], false))),
+            Ok(b"echo Rick".to_vec())
+        );
+        assert_eq!(
+            invoke_text(text, Some(&answers(&[], true))),
+            Ok(b"echo world".to_vec())
+        );
+        assert_eq!(
+            invoke_text(text, Some(&answers(&[("Name", "")], false))),
+            Ok(b"echo ".to_vec()),
+            "an empty answer is an answer"
+        );
+    }
+
+    #[test]
+    fn invoke_without_answers_fails_listing_the_unanswered_prompts() {
+        let text = "{prompt:Host} {prompt:User|root} {prompt:Port|22}";
+        let given = answers(&[("Port", "2222")], false);
+
+        assert_eq!(
+            invoke_text(text, None),
+            Err(InvokeError::MissingAnswers(vec![
+                "Host".to_owned(),
+                "User".to_owned(),
+                "Port".to_owned()
+            ]))
+        );
+        assert_eq!(
+            invoke_text(text, Some(&given)),
+            Err(InvokeError::MissingAnswers(vec![
+                "Host".to_owned(),
+                "User".to_owned()
+            ]))
+        );
+        assert_eq!(
+            invoke_text(text, Some(&answers(&[("Port", "2222")], true))),
+            Ok(b" root 2222".to_vec())
+        );
+    }
+
+    #[test]
+    fn invoke_refuses_an_answer_the_button_does_not_ask() {
+        let unknown = answers(&[("Name", "Rick"), ("Other", "x")], true);
+
+        assert_eq!(
+            invoke_text("{prompt:Name}", Some(&unknown)),
+            Err(InvokeError::UnknownAnswer("Other".to_owned()))
+        );
+        assert_eq!(
+            invoke_text("plain", Some(&answers(&[("Name", "Rick")], false))),
+            Err(InvokeError::UnknownAnswer("Name".to_owned()))
+        );
+        assert_eq!(
+            invoke_text("plain", Some(&answers(&[], true))),
+            Ok(b"plain".to_vec()),
+            "use_defaults alone is harmless"
+        );
+    }
+
+    #[test]
+    fn invoke_refuses_answers_for_a_script_button_before_running_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ops = bar_with_hook_args("Ops", quick_args());
+        let ops_id = ops.id;
+        let mut panel = panel_with(&dir, vec![ops]);
+        let sink = Recorder::with_sessions(vec![active(None)]);
+        let hooks = RecordingHooks::default();
+        panel.set_hooks(Box::new(hooks.clone()));
+
+        let result = panel.invoke(
+            TabId::test(1),
+            ops_id,
+            0,
+            Some(&answers(&[("Name", "x")], false)),
+            &sink,
+        );
+
+        assert_eq!(
+            result.err(),
+            Some(InvokeError::UnknownAnswer("Name".to_owned()))
+        );
+        assert!(hooks.0.borrow().is_empty());
     }
 
     #[test]
@@ -3211,7 +3366,7 @@ mod tests {
         let sink = Recorder::with_sessions(vec![active(None)]);
 
         let _rest = panel
-            .invoke(TabId::test(1), seq_id, 0, &sink)
+            .invoke(TabId::test(1), seq_id, 0, None, &sink)
             .expect("invoked");
 
         assert_eq!(sink.written(), b"a");
@@ -3271,12 +3426,12 @@ mod tests {
         let hooks = RecordingHooks::default();
 
         assert!(matches!(
-            panel.invoke(TabId::test(1), ops_id, 0, &sink),
+            panel.invoke(TabId::test(1), ops_id, 0, None, &sink),
             Err(InvokeError::Failed(reason)) if reason == "The script engine is not available"
         ));
         panel.set_hooks(Box::new(hooks.clone()));
         let _ = panel
-            .invoke(TabId::test(1), ops_id, 0, &sink)
+            .invoke(TabId::test(1), ops_id, 0, None, &sink)
             .expect("hook runs");
 
         assert_eq!(

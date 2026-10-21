@@ -43,14 +43,14 @@ pub use model::{
 pub use policy::SessionPolicy;
 pub use prompt::{UiAnswer, UiPrompt};
 pub use request::{
-    BroadcastRequest, Checked, ChecklistRequest, ChooseRequest, ConfirmRequest, Confirmed,
-    CreateFolderRequest, CreateProfileRequest, CreateSessionRequest, DeleteProfileRequest,
-    FolderRequest, FormAnswer, FormRequest, GetDefaultProfileRequest, InputRequest,
-    InvokeButtonRequest, ListProfilesRequest, ListSessionsRequest, MAX_SCROLLBACK_LINES, MAX_WAIT,
-    MethodInfo, MoveFolderRequest, MoveSessionRequest, NoParams, Picked, ProfileRequest,
-    ReadScrollbackRequest, RenameFolderRequest, Request, SelectRequest, SendKeysRequest,
-    SendTextRequest, SessionRequest, SetDefaultProfileRequest, TabRequest, UpdateProfileRequest,
-    UpdateSessionRequest, WaitForRequest, WaitPattern,
+    BroadcastRequest, ButtonAnswers, Checked, ChecklistRequest, ChooseRequest, ConfirmRequest,
+    Confirmed, CreateFolderRequest, CreateProfileRequest, CreateSessionRequest,
+    DeleteProfileRequest, FolderRequest, FormAnswer, FormRequest, GetDefaultProfileRequest,
+    InputRequest, InvokeButtonRequest, ListProfilesRequest, ListSessionsRequest,
+    MAX_SCROLLBACK_LINES, MAX_WAIT, MethodInfo, MoveFolderRequest, MoveSessionRequest, NoParams,
+    Picked, ProfileRequest, ReadScrollbackRequest, RenameFolderRequest, Request, SelectRequest,
+    SendKeysRequest, SendTextRequest, SessionRequest, SetDefaultProfileRequest, TabRequest,
+    UpdateProfileRequest, UpdateSessionRequest, WaitForRequest, WaitPattern,
 };
 pub use schema::ApiSchema;
 pub use service::Api;

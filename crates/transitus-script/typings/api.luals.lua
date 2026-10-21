@@ -365,9 +365,11 @@
 ---@field title? string
 
 ---@class InvokeButtonRequest
+---@field answers? table<string, string> # Answers to the `{prompt:Label|default}` questions of the button's string, by label: at most 16, each label and value at most 256 bytes with no control characters. A label the button does not ask is refused, and so is any answer for a button without prompts.
 ---@field bar ButtonBarId
 ---@field button integer # Index of the button within the bar, from 0.
 ---@field tab TabId # The tab the button acts on.
+---@field use_defaults? boolean # Answers every prompt that `answers` leaves out with its default; without it such a prompt fails the call, naming the labels. Off by default.
 
 --- Keepalive behavior for a session's transport: protocol-level keepalive (for example SSH `SSH_MSG_IGNORE`), TCP-level keepalive, and/or a custom key/command sent on an idle interval.
 ---@class KeepaliveProfile

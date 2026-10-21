@@ -4,13 +4,16 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::time::Duration;
 
 use regex::{Regex, RegexBuilder};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 use transitus_core::model::{ButtonBarId, FolderId, ProtocolConfig, SessionId};
+use transitus_core::variables::REDACTED;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use super::error::{ApiError, ErrorKind};
 use super::model::{
@@ -20,6 +23,7 @@ use super::model::{
 };
 use super::ui::{
     CheckOption, ChoiceOption, ChooseButton, FormField, FormFieldType, FormValue, MAX_TIMEOUT_MS,
+    PlainText,
 };
 use super::version::ApiVersion;
 
@@ -390,7 +394,7 @@ pub struct BroadcastRequest {
     pub keys: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InvokeButtonRequest {
     /// The tab the button acts on.
@@ -399,6 +403,122 @@ pub struct InvokeButtonRequest {
     pub bar: ButtonBarId,
     /// Index of the button within the bar, from 0.
     pub button: u32,
+    /// Answers to the `{prompt:Label|default}` questions of the button's string, by label: at
+    /// most 16, each label and value at most 256 bytes with no control characters. A label the
+    /// button does not ask is refused, and so is any answer for a button without prompts.
+    #[serde(default)]
+    pub answers: Option<BTreeMap<String, String>>,
+    /// Answers every prompt that `answers` leaves out with its default; without it such a
+    /// prompt fails the call, naming the labels. Off by default.
+    #[serde(default)]
+    pub use_defaults: bool,
+}
+
+/// The answers are typed values that may be passwords, so only their labels are shown.
+impl fmt::Debug for InvokeButtonRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InvokeButtonRequest")
+            .field("tab", &self.tab)
+            .field("bar", &self.bar)
+            .field("button", &self.button)
+            .field("answers", &self.answers.as_ref().map(RedactedLabels))
+            .field("use_defaults", &self.use_defaults)
+            .finish()
+    }
+}
+
+/// A map of answers as its labels, each with [`REDACTED`] for the value.
+struct RedactedLabels<'a, V>(&'a BTreeMap<String, V>);
+
+impl<V> fmt::Debug for RedactedLabels<'_, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map()
+            .entries(self.0.keys().map(|label| (label, REDACTED)))
+            .finish()
+    }
+}
+
+/// The answers a script gives to the prompts of a button it invokes, validated: at most
+/// [`Self::MAX_ANSWERS`], each label and value at most [`Self::MAX_BYTES`] bytes without
+/// control characters. `Debug` shows only the labels and the values are wiped when dropped.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ButtonAnswers {
+    values: BTreeMap<String, Zeroizing<String>>,
+    use_defaults: bool,
+}
+
+impl ButtonAnswers {
+    pub const MAX_ANSWERS: usize = 16;
+    pub const MAX_BYTES: usize = 256;
+
+    /// Checks the `answers` and `use_defaults` of an [`InvokeButtonRequest`]. Fails
+    /// `InvalidRequest`; a message never repeats a value.
+    pub fn new(
+        answers: Option<BTreeMap<String, String>>,
+        use_defaults: bool,
+    ) -> Result<Self, ApiError> {
+        let answers = answers.unwrap_or_default();
+        if answers.len() > Self::MAX_ANSWERS {
+            return Err(ApiError::invalid(format!(
+                "at most {} answers are allowed",
+                Self::MAX_ANSWERS
+            )));
+        }
+        let mut values = BTreeMap::new();
+        for (label, value) in answers {
+            Self::check("an answer label", &label, None)?;
+            Self::check("the answer", &value, Some(&label))?;
+            values.insert(label, Zeroizing::new(value));
+        }
+        Ok(Self {
+            values,
+            use_defaults,
+        })
+    }
+
+    fn check(what: &str, text: &str, label: Option<&str>) -> Result<(), ApiError> {
+        let of = label.map_or_else(String::new, |label| format!(" for `{label}`"));
+        if text.len() > Self::MAX_BYTES {
+            return Err(ApiError::invalid(format!(
+                "{what}{of} is longer than {} bytes",
+                Self::MAX_BYTES
+            )));
+        }
+        if PlainText::clean(text, false) != text {
+            return Err(ApiError::invalid(format!(
+                "{what}{of} contains control characters"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Whether no answer was given; `use_defaults` is not an answer.
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// Whether a prompt without an answer takes its default.
+    pub fn use_defaults(&self) -> bool {
+        self.use_defaults
+    }
+
+    /// The answered labels in order.
+    pub fn labels(&self) -> impl Iterator<Item = &str> {
+        self.values.keys().map(String::as_str)
+    }
+
+    pub fn get(&self, label: &str) -> Option<&str> {
+        self.values.get(label).map(|value| value.as_str())
+    }
+}
+
+impl fmt::Debug for ButtonAnswers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ButtonAnswers")
+            .field("answers", &RedactedLabels(&self.values))
+            .field("use_defaults", &self.use_defaults)
+            .finish()
+    }
 }
 
 /// Asks a yes/no question. Every `ui.*` request takes the optional `title` (at most 120
@@ -870,6 +990,104 @@ mod tests {
 
         assert_eq!(unknown.kind, ErrorKind::UnknownMethod);
         assert_eq!(typo.kind, ErrorKind::InvalidRequest);
+    }
+
+    const BAR: &str = "5d8f3b8e-6d2c-4a41-9d73-2f0a9a0f7c11";
+
+    fn invoke(params: Value) -> Result<InvokeButtonRequest, ApiError> {
+        match Request::from_json("button_bars.invoke", params)? {
+            Request::InvokeButton(request) => Ok(request),
+            other => panic!("not an invoke: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_button_invoke_takes_the_old_three_fields_or_answers_and_use_defaults() {
+        let old = invoke(json!({ "tab": 1, "bar": BAR, "button": 2 })).expect("old form");
+        let new = invoke(json!({
+            "tab": 1, "bar": BAR, "button": 2,
+            "answers": { "Name": "Rick" }, "use_defaults": true
+        }))
+        .expect("new form");
+
+        assert_eq!((old.answers, old.use_defaults), (None, false));
+        assert_eq!(
+            new.answers,
+            Some(BTreeMap::from([("Name".to_owned(), "Rick".to_owned())]))
+        );
+        assert!(new.use_defaults);
+        let typo = invoke(json!({ "tab": 1, "bar": BAR, "button": 2, "answer": {} }));
+        assert_eq!(
+            typo.expect_err("unknown field").kind,
+            ErrorKind::InvalidRequest
+        );
+        let wrong = invoke(json!({ "tab": 1, "bar": BAR, "button": 2, "answers": { "A": 1 } }));
+        assert_eq!(
+            wrong.expect_err("not a string").kind,
+            ErrorKind::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn a_button_invoke_never_shows_an_answer_in_debug() {
+        let request = invoke(json!({
+            "tab": 1, "bar": BAR, "button": 0, "answers": { "Password": "hunter2" }
+        }))
+        .expect("valid");
+        let answers = ButtonAnswers::new(request.answers.clone(), false).expect("valid");
+
+        for text in [format!("{request:?}"), format!("{answers:?}")] {
+            assert!(text.contains("Password"), "{text}");
+            assert!(!text.contains("hunter2"), "{text}");
+        }
+    }
+
+    #[test]
+    fn button_answers_keep_their_values_and_know_when_they_are_empty() {
+        let none = ButtonAnswers::new(None, false).expect("none");
+        let defaults = ButtonAnswers::new(Some(BTreeMap::new()), true).expect("defaults");
+        let some = ButtonAnswers::new(
+            Some(BTreeMap::from([("A".to_owned(), "1".to_owned())])),
+            false,
+        )
+        .expect("some");
+
+        assert!(none.is_empty() && !none.use_defaults());
+        assert!(defaults.is_empty() && defaults.use_defaults());
+        assert_eq!(some.get("A"), Some("1"));
+        assert_eq!(some.get("B"), None);
+        assert_eq!(some.labels().collect::<Vec<_>>(), ["A"]);
+    }
+
+    #[test]
+    fn button_answers_hold_at_most_16_short_values_without_control_characters() {
+        let one = |label: &str, value: &str| {
+            ButtonAnswers::new(
+                Some(BTreeMap::from([(label.to_owned(), value.to_owned())])),
+                false,
+            )
+        };
+        let many = |count: usize| {
+            ButtonAnswers::new(
+                Some(
+                    (0..count)
+                        .map(|n| (format!("L{n}"), String::new()))
+                        .collect(),
+                ),
+                false,
+            )
+        };
+
+        assert!(many(16).is_ok());
+        assert!(many(17).is_err());
+        assert!(one("L", &"x".repeat(256)).is_ok());
+        assert!(one("L", &"x".repeat(257)).is_err());
+        assert!(one(&"L".repeat(257), "v").is_err());
+        assert!(one("L", "a\tb").is_err());
+        assert!(one("L", "a\u{9b}b").is_err());
+        assert!(one("L\u{7f}", "v").is_err());
+        let err = one("L", "secret\u{1b}").expect_err("control character");
+        assert!(!err.message.contains("secret"), "{}", err.message);
     }
 
     #[test]

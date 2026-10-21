@@ -397,7 +397,14 @@ async fn an_invoke_names_the_kind_of_what_went_wrong() {
     assert_eq!(kinds(InvokeError::NoSuchButton), ErrorKind::NotFound);
     assert_eq!(kinds(InvokeError::NoSuchTab), ErrorKind::NotFound);
     assert_eq!(kinds(InvokeError::NotConnected), ErrorKind::Unavailable);
-    assert_eq!(kinds(InvokeError::NeedsInput), ErrorKind::InvalidRequest);
+    assert_eq!(
+        kinds(InvokeError::MissingAnswers(vec!["Name".into()])),
+        ErrorKind::InvalidRequest
+    );
+    assert_eq!(
+        kinds(InvokeError::UnknownAnswer("Other".into())),
+        ErrorKind::InvalidRequest
+    );
     assert_eq!(
         kinds(InvokeError::Failed("x".into())),
         ErrorKind::Unavailable
@@ -549,11 +556,20 @@ async fn a_button_invoked_by_the_api_types_into_a_vnc_tab() {
     let bar = ButtonBar {
         id: ButtonBarId::random(),
         name: "Diag".into(),
-        buttons: vec![Button {
-            label: "Ls".into(),
-            action: ButtonAction::SendString(EscapedString::parse("ls\\r").expect("parses")),
-            hook_args: Default::default(),
-        }],
+        buttons: vec![
+            Button {
+                label: "Ls".into(),
+                action: ButtonAction::SendString(EscapedString::parse("ls\\r").expect("parses")),
+                hook_args: Default::default(),
+            },
+            Button {
+                label: "Ask".into(),
+                action: ButtonAction::SendString(
+                    EscapedString::parse("{prompt:Key}").expect("parses"),
+                ),
+                hook_args: Default::default(),
+            },
+        ],
         schema_version: ButtonBar::SCHEMA_VERSION,
     };
     transitus_core::storage::TypedStore::<ButtonBar>::open(h.dir.path(), 3)
@@ -570,10 +586,15 @@ async fn a_button_invoked_by_the_api_types_into_a_vnc_tab() {
         .open(h.dir.path(), h.dir.path(), VaultSlot::default());
     let mut automation = Automation::default();
     let mut rdp = RdpSessions::default();
-    let mut invoke = |tab: TabId, h: &mut Harness| {
+    let mut invoke_with = |tab: TabId, button: u32, answers, h: &mut Harness| {
         let (tx, mut rx) = tokio::sync::oneshot::channel();
-        let call =
-            HostCall::InvokeButton(api::TabId(tab.get()), bar.id, 0, crate::vnc::Reply::new(tx));
+        let call = HostCall::InvokeButton(
+            api::TabId(tab.get()),
+            bar.id,
+            button,
+            answers,
+            crate::vnc::Reply::new(tx),
+        );
         let _ = automation.update(
             Message::Event(Event::Host(call)),
             &mut h.sessions,
@@ -583,8 +604,9 @@ async fn a_button_invoked_by_the_api_types_into_a_vnc_tab() {
         );
         rx.try_recv().expect("answered")
     };
+    let none = api::ButtonAnswers::default;
 
-    let connecting = invoke(desk, &mut h);
+    let connecting = invoke_with(desk, 0, none(), &mut h);
     assert_eq!(
         connecting.expect_err("not connected yet").kind,
         ErrorKind::Unavailable
@@ -594,7 +616,7 @@ async fn a_button_invoked_by_the_api_types_into_a_vnc_tab() {
     })
     .await;
 
-    invoke(desk, &mut h).expect("typed");
+    invoke_with(desk, 0, none(), &mut h).expect("typed");
     for expected in [
         (true, 0x6c),
         (false, 0x6c),
@@ -605,8 +627,25 @@ async fn a_button_invoked_by_the_api_types_into_a_vnc_tab() {
     ] {
         assert_eq!(bounded(keys.recv()).await, Some(expected));
     }
+    let unanswered = invoke_with(desk, 1, none(), &mut h);
+    let refused = unanswered.expect_err("the prompt needs an answer");
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+    assert!(refused.message.contains("`Key`"), "{}", refused.message);
+    let answers =
+        api::ButtonAnswers::new(Some(BTreeMap::from([("Key".into(), "x".into())])), false)
+            .expect("valid");
+    invoke_with(desk, 1, answers, &mut h).expect("typed");
+    for expected in [(true, 0x78), (false, 0x78)] {
+        assert_eq!(
+            bounded(keys.recv()).await,
+            Some(expected),
+            "only the answered call typed"
+        );
+    }
     assert_eq!(
-        invoke(display, &mut h).expect_err("RDP takes no text").kind,
+        invoke_with(display, 0, none(), &mut h)
+            .expect_err("RDP takes no text")
+            .kind,
         ErrorKind::InvalidRequest
     );
 }

@@ -762,6 +762,57 @@ async fn a_broadcast_hands_6_1s_target_and_encoded_line_to_the_host() {
     );
 }
 
+const BAR: &str = "5d8f3b8e-6d2c-4a41-9d73-2f0a9a0f7c11";
+
+#[tokio::test]
+async fn a_button_invoke_without_answers_runs_and_one_with_answers_needs_a_host_that_takes_them() {
+    let f = fixture();
+    let invoke = |extra: serde_json::Value| {
+        let mut params = json!({ "tab": 1, "bar": BAR, "button": 0 });
+        params
+            .as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("object").clone());
+        f.call("button_bars.invoke", params)
+    };
+
+    assert_eq!(invoke(json!({})).await, Ok(json!(null)));
+    assert_eq!(invoke(json!({ "answers": {} })).await, Ok(json!(null)));
+    for extra in [
+        json!({ "answers": { "Name": "Rick" } }),
+        json!({ "use_defaults": true }),
+    ] {
+        let err = invoke(extra)
+            .await
+            .expect_err("the fake host takes no answers");
+        assert_eq!(err.kind, ErrorKind::Unavailable);
+    }
+}
+
+#[tokio::test]
+async fn button_answers_over_the_limits_are_refused_before_the_host_sees_them() {
+    let f = fixture();
+    let many: serde_json::Map<String, serde_json::Value> =
+        (0..17).map(|n| (format!("L{n}"), json!("v"))).collect();
+
+    for answers in [
+        serde_json::Value::Object(many),
+        json!({ "Name": "x".repeat(257) }),
+        json!({ "N".repeat(257): "x" }),
+        json!({ "Name": "a\u{1b}[31m" }),
+        json!({ "Na\nme": "x" }),
+    ] {
+        let err = f
+            .call(
+                "button_bars.invoke",
+                json!({ "tab": 1, "bar": BAR, "button": 0, "answers": answers }),
+            )
+            .await
+            .expect_err("refused");
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+    }
+}
+
 async fn broadcast_bytes(params: serde_json::Value) -> Vec<u8> {
     let f = fixture();
     f.call("broadcast.send", params).await.expect("broadcast");

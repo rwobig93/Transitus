@@ -16,8 +16,8 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{BroadcastGroup, ButtonBarId, CredentialRef, SessionId};
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
-    self, ApiError, ErrorKind, Host, HostFuture, ProfileValidators, ScreenText, TabInfo, TabKind,
-    TabState, WaitMatch, WaitPattern,
+    self, ApiError, ButtonAnswers, ErrorKind, Host, HostFuture, ProfileValidators, ScreenText,
+    TabInfo, TabKind, TabState, WaitMatch, WaitPattern,
 };
 use transitus_ssh::profile::AlgorithmValidator;
 use transitus_term::stored_rules::HighlightValidator;
@@ -74,7 +74,7 @@ pub enum HostCall {
     Text(api::TabId, Answer<String>),
     Broadcast(SendTarget<api::TabId>, Bytes, Answer<Vec<api::TabId>>),
     /// Answered by the automation update, which holds the button bar panel.
-    InvokeButton(api::TabId, ButtonBarId, u32, Answer<()>),
+    InvokeButton(api::TabId, ButtonBarId, u32, ButtonAnswers, Answer<()>),
 }
 
 /// The UI state a [`HostCall`] is answered from, borrowed from the app for one call.
@@ -438,8 +438,17 @@ impl From<InvokeError> for ApiError {
             InvokeError::NotConnected => {
                 ApiError::new(ErrorKind::Unavailable, "the tab is not connected")
             }
-            InvokeError::NeedsInput => {
-                ApiError::invalid("the button asks for values, which a script cannot give")
+            InvokeError::MissingAnswers(labels) => ApiError::invalid(format!(
+                "the button asks for values the call did not answer: {}; pass them in `answers` \
+                 or set `use_defaults`",
+                labels
+                    .iter()
+                    .map(|label| format!("`{label}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+            InvokeError::UnknownAnswer(label) => {
+                ApiError::invalid(format!("the button has no prompt `{label}`"))
             }
             InvokeError::Failed(reason) => ApiError::new(ErrorKind::Unavailable, reason),
         }
@@ -504,7 +513,17 @@ impl Host for GuiHost {
     }
 
     fn invoke_button(&self, tab: api::TabId, bar: ButtonBarId, index: u32) -> HostFuture<'_, ()> {
-        self.ask(move |reply| HostCall::InvokeButton(tab, bar, index, reply))
+        self.invoke_button_with(tab, bar, index, ButtonAnswers::default())
+    }
+
+    fn invoke_button_with(
+        &self,
+        tab: api::TabId,
+        bar: ButtonBarId,
+        index: u32,
+        answers: ButtonAnswers,
+    ) -> HostFuture<'_, ()> {
+        self.ask(move |reply| HostCall::InvokeButton(tab, bar, index, answers, reply))
     }
 
     fn vault_entries(&self) -> HostFuture<'_, Vec<CredentialRef>> {

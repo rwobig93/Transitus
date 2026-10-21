@@ -292,7 +292,13 @@ impl Automation {
                     }),
                 };
             }
-            Message::Event(Event::Host(HostCall::InvokeButton(tab, bar, index, reply))) => {
+            Message::Event(Event::Host(HostCall::InvokeButton(
+                tab,
+                bar,
+                index,
+                answers,
+                reply,
+            ))) => {
                 let tab = self.live(sessions, rdp, windows).send_target(tab);
                 let invoked = tab.and_then(|(tab, _)| {
                     let bars = panels
@@ -300,8 +306,14 @@ impl Automation {
                         .ok_or_else(|| {
                             ApiError::new(ErrorKind::Unavailable, "button bars are not available")
                         })?;
-                    bars.invoke(tab, bar, index, &SendTabs::new(windows, sessions))
-                        .map_err(ApiError::from)
+                    bars.invoke(
+                        tab,
+                        bar,
+                        index,
+                        Some(&answers),
+                        &SendTabs::new(windows, sessions),
+                    )
+                    .map_err(ApiError::from)
                 });
                 return match invoked {
                     Ok(task) => {

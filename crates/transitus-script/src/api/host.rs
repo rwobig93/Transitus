@@ -11,7 +11,7 @@ use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use super::error::{ApiError, ErrorKind};
 use super::model::{ScreenText, TabId, TabInfo, WaitMatch};
 use super::prompt::{UiAnswer, UiPrompt};
-use super::request::WaitPattern;
+use super::request::{ButtonAnswers, WaitPattern};
 use super::validators::ProfileValidators;
 
 /// The future a [`Host`] operation returns.
@@ -145,6 +145,29 @@ pub trait Host: Send + Sync {
 
     /// Runs button `index` of `bar` against `tab` through 6-2's button execution.
     fn invoke_button(&self, tab: TabId, bar: ButtonBarId, index: u32) -> HostFuture<'_, ()>;
+
+    /// [`Self::invoke_button`] with answers to the button's `{prompt:...}` questions, which the
+    /// host checks against the button: a label it does not ask is `InvalidRequest`, and so is a
+    /// prompt left unanswered unless `answers` says to use defaults. [`super::Api`] always calls
+    /// this one; the default runs a call without answers as [`Self::invoke_button`] and refuses
+    /// the rest.
+    fn invoke_button_with(
+        &self,
+        tab: TabId,
+        bar: ButtonBarId,
+        index: u32,
+        answers: ButtonAnswers,
+    ) -> HostFuture<'_, ()> {
+        if answers.is_empty() && !answers.use_defaults() {
+            return self.invoke_button(tab, bar, index);
+        }
+        Box::pin(async {
+            Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "this host cannot answer button prompts",
+            ))
+        })
+    }
 
     /// Ids of the vault's entries; nothing is decrypted.
     fn vault_entries(&self) -> HostFuture<'_, Vec<CredentialRef>>;

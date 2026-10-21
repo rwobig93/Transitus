@@ -264,6 +264,11 @@ impl FieldPolicy {
             .next()
     }
 
+    /// The admin-managed settings the locks come from.
+    pub fn locks(&self) -> &LockedFields {
+        &self.locks
+    }
+
     /// Whether `field` may be edited, validated and written.
     pub fn allows(&self, field: FieldId) -> bool {
         !self.locked.contains(&field.lock_owner())

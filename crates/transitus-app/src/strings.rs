@@ -17,7 +17,7 @@ use std::path::Path;
 
 use transitus_core::model::{
     CredentialRef, DataBits, FlowControl, ForwardingFeature, InlineCompression, Parity,
-    PortForwardSpec, ProtocolConfig, SocksVersion, SshAuthMethod, StopBits,
+    PortForwardSpec, ProfileProtocol, ProtocolConfig, SocksVersion, SshAuthMethod, StopBits,
 };
 use transitus_core::settings::{Osc52Policy, PolicyIssue, ProxyKind, ThemeChoice, WindowMode};
 use transitus_core::storage::LoadError;
@@ -37,6 +37,7 @@ use crate::dialogs::profile_editors::keepalive::{
     PayloadKind as KeepalivePayload, Problem as KeepaliveProblem,
 };
 use crate::dialogs::profile_editors::kind::DeleteError;
+use crate::dialogs::profile_editors::protocol::RiskUnit;
 use crate::dialogs::profile_editors::shell::{MAX_NAME_CHARS, Notice, Problem};
 use crate::dialogs::session_editor::{
     EditorError, ErrorKind, ForwardKind, ForwardProblem, JumpKind, ProtocolKind,
@@ -2793,6 +2794,7 @@ pub const fn profile_type_label(ty: ProfileType) -> &'static str {
         ProfileType::Keepalive => "Keepalive",
         ProfileType::SshConfig => "SSH algorithms",
         ProfileType::ButtonBar => "Button bar",
+        ProfileType::Protocols => "Protocols",
     }
 }
 
@@ -2908,6 +2910,131 @@ pub fn profile_in_use(sessions: &[&str]) -> String {
         "{} {noun} this profile: {names}. Choose what they use instead before deleting.",
         sessions.len()
     )
+}
+
+// --- Protocol profile editor (the Protocols tab of the profile editors) ---
+pub const PROTOCOL_PROFILE_SELECTOR: &str = "Protocol";
+pub const PROTOCOL_PROFILE_NEW_NAME: &str = "New protocol profile";
+pub const PROTOCOL_PROFILE_NEW_NOTE: &str =
+    "A new profile starts from the built-in values: set only the rows that should differ";
+pub const PROTOCOL_PROFILE_SAVE_TITLE: &str = "Save the profile?";
+pub const PROTOCOL_PROFILE_DEFAULT_TITLE: &str = "Change the default profile?";
+
+/// The name of a protocol in the selector and the banner.
+pub const fn profile_protocol_label(protocol: ProfileProtocol) -> &'static str {
+    match protocol {
+        ProfileProtocol::Ssh => "SSH",
+        ProfileProtocol::Sftp => "SFTP",
+        ProfileProtocol::Scp => "SCP",
+        ProfileProtocol::Telnet => "Telnet",
+        ProfileProtocol::Serial => "Serial",
+        ProfileProtocol::Rdp => "RDP",
+        ProfileProtocol::Vnc => "VNC",
+        ProfileProtocol::Ftp => "FTP/FTPS",
+    }
+}
+
+fn sessions_noun(count: usize) -> String {
+    if count == 1 {
+        "1 session".to_owned()
+    } else {
+        format!("{count} sessions")
+    }
+}
+
+/// The first line of a default profile's banner.
+pub fn protocol_profile_applies(protocol: ProfileProtocol) -> String {
+    format!(
+        "Default profile: applies to every {} session that does not override a setting",
+        profile_protocol_label(protocol)
+    )
+}
+
+/// Who uses the open profile.
+pub fn protocol_profile_used_by(users: usize) -> String {
+    format!("Used by {}", sessions_noun(users))
+}
+
+/// The warning of a default profile that sets `unit`, which `inheriting` sessions take.
+pub fn protocol_profile_unit_warning(unit: RiskUnit, inheriting: usize) -> String {
+    let sessions = sessions_noun(inheriting);
+    match unit {
+        RiskUnit::Port => format!(
+            "Sets the port: {sessions} inherit this field, and their host keys and certificate \
+             pins are checked again for the new port"
+        ),
+        RiskUnit::Credential => format!(
+            "Sets a credential: {sessions} inherit this field and sign in with it. A password \
+             goes to every server those sessions connect to"
+        ),
+        RiskUnit::Cleartext => format!(
+            "Lets the credential cross unencrypted connections: {sessions} inherit this field"
+        ),
+        RiskUnit::ConnectThrough => format!(
+            "Sets a connect through: {sessions} inherit this field and connect through that hop"
+        ),
+        RiskUnit::Forwards => format!(
+            "Sets port forwards: {sessions} inherit this field. Sessions open at the same time \
+             listen on the same ports, and only the first one gets them"
+        ),
+        RiskUnit::Knock => format!(
+            "Sets a port knock: {sessions} inherit this field and knock before they connect"
+        ),
+    }
+}
+
+/// The banner line of a Telnet, FTP or VNC default profile with a credential that may cross an
+/// unencrypted connection.
+pub fn protocol_profile_quick_connect_warning(protocol: ProfileProtocol) -> String {
+    format!(
+        "Quick connects of {} also use this credential and may send it unencrypted",
+        profile_protocol_label(protocol)
+    )
+}
+
+const fn risk_unit_name(unit: RiskUnit) -> &'static str {
+    match unit {
+        RiskUnit::Port => "port",
+        RiskUnit::Credential => "credential",
+        RiskUnit::Cleartext => "cleartext opt-in",
+        RiskUnit::ConnectThrough => "connect through",
+        RiskUnit::Forwards => "port forwards",
+        RiskUnit::Knock => "port knock",
+    }
+}
+
+/// The question before a save changes `units` of a profile that `inheriting` sessions take.
+pub fn protocol_profile_save_question(units: &[RiskUnit], inheriting: usize) -> String {
+    let names: Vec<&str> = units.iter().map(|unit| risk_unit_name(*unit)).collect();
+    let names = match names.as_slice() {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let verb = if inheriting == 1 {
+        "inherits"
+    } else {
+        "inherit"
+    };
+    format!(
+        "The {names} of this profile change for {} that {verb} them. Save anyway?",
+        sessions_noun(inheriting)
+    )
+}
+
+/// The line of the delete question once the profile's `users` are to get the default.
+pub fn protocol_profile_delete_note(users: usize, is_default: bool) -> String {
+    let sessions = sessions_noun(users);
+    if is_default {
+        format!("{sessions} will then use the built-in values: no default profile is left")
+    } else {
+        format!("{sessions} will then use the default profile")
+    }
+}
+
+/// A session could not be set to connect directly.
+pub fn protocol_profile_fix_failed(reason: &dyn Display) -> String {
+    format!("The session could not be changed: {reason}")
 }
 
 const COLOR_NAMES: [&str; 8] = [

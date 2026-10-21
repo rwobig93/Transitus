@@ -10,11 +10,11 @@
 //! the SSH forwarding options, smart card key and algorithms) and the protocol tab units
 //! ([`ProtocolUnits`]).
 //!
-//! The protocol profile editor is the only caller, so until it exists the items are only used by
-//! tests.
+//! [`ProfileForm`] is what the protocol profile editor holds: such a form with the pickers'
+//! choices, the tab shown and the cleartext question, drawn with the session editor's tabs.
 
-#![cfg_attr(not(test), allow(dead_code))]
-
+use iced::widget::container;
+use iced::{Element, Length, Task};
 use transitus_core::model::{
     AlgorithmChoice, CleartextOverrides, ConnectThroughOverrides, EndpointOverrides,
     FtpProtocolProfile, LoginOverrides, ProtocolProfile, RdpProtocolProfile, ScpProtocolProfile,
@@ -22,11 +22,171 @@ use transitus_core::model::{
     TabTitleOverrides, TelnetProtocolProfile, VncProtocolProfile,
 };
 
+use super::fields::FieldView;
 use super::form::{EditorMode, FieldPolicy, SessionForm, blank_record};
 use super::general::{GeneralForm, endpoint};
 use super::inherit::session_kind;
 use super::protocol_tabs::ProtocolForms;
 use super::protocol_units::ProtocolUnits;
+use super::ssh_smartcard::{KeyLister, KeyListing};
+use super::state::{EditorState, Tab};
+use super::store::{EditorContext, EditorError};
+use super::{EditorIds, Message, ReaderSource, cleartext_question_in, general, protocol_tabs};
+use crate::dialogs::popup::Popup;
+use crate::session_lock::CredentialName;
+use crate::strings;
+use crate::widgets::tab_strip::{tab_pane, tab_strip};
+
+/// The focus ids of the profile form: one form per profile window, numbered apart from the
+/// session editors' windows.
+const PROFILE_FORM_IDS: u64 = u64::MAX;
+
+/// Work a profile form asks for that runs off the UI thread; [`ProfileForm::run`] runs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormTask {
+    /// Read the keys on the smart cards for the SSH tab's key picker.
+    CardKeys,
+    /// List the local smart card readers for the RDP tab again.
+    Readers,
+}
+
+/// A profile mode form with the pickers' choices: the session editor's General and protocol tabs
+/// over the units of one protocol profile.
+pub struct ProfileForm {
+    state: EditorState,
+    ids: EditorIds,
+}
+
+impl ProfileForm {
+    /// A form over the units `profile` sets; `policy` locks rows as for a session and `context`
+    /// is what the pickers offer.
+    pub fn new(profile: &impl ProfileUnits, policy: FieldPolicy, context: EditorContext) -> Self {
+        Self {
+            state: EditorState::new(SessionForm::for_profile(profile, policy), context),
+            ids: EditorIds::numbered(PROFILE_FORM_IDS),
+        }
+    }
+
+    /// Shows what `other` showed: its tab and jump host filter.
+    pub fn keep_view_of(&mut self, other: &Self) {
+        self.state.select_tab(other.state.tab());
+        self.state
+            .set_jump_filter(other.state.jump_filter().to_owned());
+    }
+
+    /// Applies a message of the form's rows; the work it asks for, if any, is returned for the
+    /// caller to run ([`Self::run`]) and hand the answer back.
+    pub fn update(&mut self, message: Message) -> Option<FormTask> {
+        match message {
+            Message::Tab(tab) => self.state.select_tab(tab),
+            Message::Edit(edit) => self.state.edit(edit),
+            Message::JumpFilter(filter) => self.state.set_jump_filter(filter),
+            Message::AskCleartext => self.state.ask_cleartext(),
+            Message::CleartextAnswered(allow) => self.state.answer_cleartext(allow),
+            Message::ListCardKeys if !self.state.context().smartcard_keys.is_listing() => {
+                self.state.set_card_keys(KeyListing::Listing);
+                return Some(FormTask::CardKeys);
+            }
+            Message::CardKeysListed { result, .. } => {
+                self.state.set_card_keys(KeyListing::of(result));
+            }
+            Message::RefreshReaders => return Some(FormTask::Readers),
+            Message::ReadersListed { readers, .. } => self.state.set_readers(readers),
+            _ => {}
+        }
+        None
+    }
+
+    /// Runs `task` off the UI thread; its message goes back to [`Self::update`].
+    pub fn run(task: FormTask) -> Task<Message> {
+        match task {
+            FormTask::CardKeys => Task::perform(KeyLister::default().list(None), |result| {
+                Message::CardKeysListed {
+                    generation: 0,
+                    result,
+                }
+            }),
+            FormTask::Readers => Task::perform(ReaderSource::default().list(), |readers| {
+                Message::ReadersListed {
+                    generation: 0,
+                    readers,
+                }
+            }),
+        }
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.state.form().is_dirty()
+    }
+
+    #[cfg(test)]
+    pub fn field_state(&self, field: super::form::FieldId) -> crate::settings_screen::RowState {
+        self.state.form().field_state(field)
+    }
+
+    /// Everything wrong with the rows, worded for the user.
+    pub fn problems(&self) -> Vec<String> {
+        self.state
+            .form()
+            .validate(self.state.context())
+            .into_iter()
+            .map(|error| strings::editor_error(&EditorError::Invalid(error)))
+            .collect()
+    }
+
+    /// Writes the edited units into `profile`.
+    pub fn write(&self, profile: &mut impl ProfileUnits) {
+        self.state.form().write_profile(profile);
+    }
+
+    pub fn set_credentials(&mut self, credentials: Vec<CredentialName>) {
+        self.state.set_credentials(credentials);
+    }
+
+    /// The question before the cleartext opt-in is turned on, as a popup of kind `scope`, while
+    /// it is asked.
+    pub fn question(&self, scope: &'static str) -> Option<Popup<'static, Message>> {
+        self.state
+            .is_confirming_cleartext()
+            .then(|| cleartext_question_in(scope))
+    }
+
+    /// What Escape and Enter answer the open question with: "Cancel", which leaves the row.
+    pub fn cancel_question(&self) -> Option<Message> {
+        self.state
+            .is_confirming_cleartext()
+            .then_some(Message::CleartextAnswered(false))
+    }
+
+    /// The General tab and the protocol's tab; a row's problem shows under it as it is typed.
+    pub fn view(&self) -> Element<'_, Message> {
+        let state = &self.state;
+        let tabs = tab_strip(
+            state.tabs().map(|tab| {
+                let label = match tab {
+                    Tab::General => strings::EDITOR_TAB_GENERAL,
+                    Tab::Protocol(kind) => strings::protocol_kind_label(kind),
+                };
+                (tab, label.to_owned())
+            }),
+            state.tab(),
+            Message::Tab,
+        );
+        let errors = state.form().validate(state.context());
+        let fields = FieldView::new(state.form(), &errors);
+        let content: Element<'_, Message> = match state.tab() {
+            Tab::General => general::view(
+                &fields,
+                state.context(),
+                state.jump_filter(),
+                &self.ids,
+                None,
+            ),
+            Tab::Protocol(_) => protocol_tabs::view(&fields, state.form(), state.context()),
+        };
+        tab_pane(tabs, container(content).width(Length::Fill))
+    }
+}
 
 /// A protocol profile of any of the eight kinds, with the units the session rows edit: the tab
 /// text and login units they all share, the groups only some kinds have (`None` otherwise) and

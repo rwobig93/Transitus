@@ -266,13 +266,13 @@ mod tests {
 
     use super::super::fields::FieldView;
     use super::super::form::{Edit, EditorMode, FieldId, FieldPolicy, Rejected, SessionForm};
-    use super::super::profile_mode::ProfileUnits;
+    use super::super::profile_mode::{ProfileForm, ProfileUnits};
     use super::super::profiles::{DefaultEntry, options_with};
     use super::super::store::test_support::{folder, ssh_session, store_with};
     use super::super::store::{EditorContext, EditorStore, References};
     use super::super::tab_title::TabTitleEdit;
     use super::super::terminal::TerminalEdit;
-    use super::super::{EditorIds, Message, general, profile_view};
+    use super::super::{EditorIds, Message, general};
     use super::*;
     use crate::dialogs::keys::harness::Ui;
     use crate::panels::focus_probe::Probe;
@@ -727,18 +727,10 @@ mod tests {
     fn a_profile_form_shows_the_connection_rows_and_no_name_host_or_picker() {
         let (dir, _store) = store_with(&[], &[]);
         let context = context_in(dir.path());
-        let form = SessionForm::for_profile(
-            &SshProtocolProfile::empty("Lab".to_owned()),
-            FieldPolicy::default(),
-        );
+        let profile = SshProtocolProfile::empty("Lab".to_owned());
+        let form = SessionForm::for_profile(&profile, FieldPolicy::default());
 
-        let shown = texts(profile_view(
-            &form,
-            &[],
-            &context,
-            "",
-            &EditorIds::default(),
-        ));
+        let shown = texts(ProfileForm::new(&profile, FieldPolicy::default(), context).view());
 
         for label in [
             strings::EDITOR_LABEL_PORT,

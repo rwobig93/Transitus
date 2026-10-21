@@ -10,8 +10,10 @@
 //!   set-as-default and the unsaved-changes prompt, generic over [`shell::ProfileEditor`];
 //! - [`color`], [`highlight`], [`keepalive`], [`ssh_config`] and [`button_bar`] are the per-type
 //!   editors; [`color_import`] reads scheme files for [`color`];
+//! - [`protocol`] is the Protocols tab: a protocol selector over one shell per protocol profile
+//!   kind, whose editor is the session editor's form in profile mode;
 //! - this file is the thin iced shell: [`ProfileEditors`] owns the open editors and draws them as
-//!   the content of the window the app opens for them.
+//!   the content of the window the app opens for them; each tab is a [`shell::TabPane`].
 //!
 //! # How the app uses it
 //!
@@ -27,7 +29,10 @@
 //! library ([`ProfileEditors::refresh_scripts`]), which the button bar editor checks hooks
 //! against, and the vault's credential names ([`ProfileEditors::refresh_credentials`]) it offers
 //! in a picker; it repeats both while the editors are open (when their window gains focus, and
-//! on a vault state change for the credentials).
+//! on a vault state change for the credentials). With them it hands over the session fields the
+//! administrator locks ([`ProfileEditors::set_field_policy`]), which the protocol profile forms
+//! follow. [`ProfileEditors::take_protocol_changes`] reports which protocol profiles and defaults
+//! a save, delete or default change wrote, for the open tabs to apply them again.
 //!
 //! # Keyboard
 //!
@@ -35,16 +40,18 @@
 //! Tab walks the tabs, the list, the fields and the buttons and stays inside the window, Escape
 //! closes (asking first when the open profile has unsaved changes, and answering that question
 //! or the delete question with "keep editing"), and Enter saves the open profile. Enter never
-//! discards or deletes. Both questions are `dialogs::popup` popups over the window, with "keep
-//! editing" focused first.
+//! discards, deletes or says yes to a question. The questions (discard, delete, and on the
+//! Protocols tab the save confirmation and the cleartext opt-in) are `dialogs::popup` popups
+//! over the window, with their safe answer focused first.
 //!
 //! # Adding a profile type (as the SSH algorithm profile, 5-15, did)
 //!
 //! 1. Implement [`kind::ProfileKind`] for the type in `transitus_core::profiles` (`SshConfigProfile`
 //!    has it, including the session reference the delete guard follows).
 //! 2. Write an editor implementing [`shell::ProfileEditor`] in its own file, declare it here.
-//! 3. Add one line to the `profile_types!` list below, and the strings the compiler asks for
-//!    (`strings::profile_type_label` matches on [`ProfileType`] without a wildcard).
+//! 3. Add one line `Type => Pane<editor>` to the `profile_types!` list below, and the strings the
+//!    compiler asks for (`strings::profile_type_label` matches on [`ProfileType`] without a
+//!    wildcard).
 //!
 //! # Not in the editors
 //!
@@ -58,6 +65,7 @@ pub mod defaults;
 pub mod highlight;
 pub mod keepalive;
 pub mod kind;
+pub mod protocol;
 pub mod shell;
 pub mod ssh_config;
 
@@ -69,9 +77,11 @@ use iced::advanced::widget::Id;
 use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length, Task, window};
 
-use self::shell::{MessageOf, Outcome, Pane, PickRequest, ShellMessage};
+pub use self::protocol::ProtocolChange;
+use self::shell::{Outcome, Pane, PaneOffers, TabPane};
 use super::ModalKeys;
 use super::popup::{self, Popup};
+use super::session_editor::FieldPolicy;
 use crate::import_export::picker::{FilePicker, NativePicker};
 use crate::layout;
 use crate::session_lock::CredentialName;
@@ -93,10 +103,11 @@ const FOOTER_ID: &str = "profile-editors-footer";
 const TOOLBAR_ID: &str = "toolbar-profile-editors";
 
 /// Declares the profile types the dialog offers, once: each line is a type's name and its
-/// editor. It generates [`ProfileType`], the dialog's [`Message`] with a variant per type, and
-/// the dispatch to the open type's [`Shell`].
+/// [`TabPane`] (a [`Pane`] over the type's editor, or a pane over several kinds). It generates
+/// [`ProfileType`], the dialog's [`Message`] with a variant per type, and the dispatch to the
+/// open type's pane.
 macro_rules! profile_types {
-    ($($variant:ident => $editor:ty),+ $(,)?) => {
+    ($($variant:ident => $pane:ty),+ $(,)?) => {
         /// A kind of profile the dialog edits.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum ProfileType {
@@ -120,77 +131,70 @@ macro_rules! profile_types {
             Switch(ProfileType),
             /// Close the editors (asks first when the open profile has unsaved changes).
             Close,
-            $($variant(MessageOf<$editor>)),+
+            $($variant(<$pane as TabPane>::Message)),+
         }
 
         impl Message {
             fn is_discard(&self) -> bool {
                 match self {
-                    $(Message::$variant(message) => matches!(message, ShellMessage::Discard),)+
+                    $(Message::$variant(message) => <$pane as TabPane>::is_discard(message),)+
                     _ => false,
                 }
             }
         }
 
-        /// The open type's shell with its stores.
+        /// The open type's pane with its stores.
         enum Open {
-            $($variant(Box<Pane<$editor>>)),+
+            $($variant(Box<$pane>)),+
         }
 
         impl Open {
-            fn new(
-                ty: ProfileType,
-                data_dir: &Path,
-                scripts: &Option<Arc<[String]>>,
-                credentials: &Arc<[CredentialName]>,
-            ) -> io::Result<Self> {
+            fn new(ty: ProfileType, data_dir: &Path, offers: &PaneOffers) -> io::Result<Self> {
                 match ty {
-                    $(ProfileType::$variant => {
-                        let mut pane = Pane::open(data_dir, scripts.clone())?;
-                        pane.shell.set_credentials(Arc::clone(credentials));
-                        Ok(Self::$variant(Box::new(pane)))
-                    })+
+                    $(ProfileType::$variant => Ok(Self::$variant(Box::new(
+                        <$pane as TabPane>::open(data_dir, offers)?,
+                    ))),)+
                 }
             }
 
             /// Hands the open editor the library's scripts again.
             fn set_scripts(&mut self, scripts: &Option<Arc<[String]>>) {
                 match self {
-                    $(Self::$variant(pane) => pane.shell.set_scripts(scripts.clone()),)+
+                    $(Self::$variant(pane) => TabPane::set_scripts(pane.as_mut(), scripts.clone()),)+
                 }
             }
 
             /// Hands the open editor the vault's credentials again.
             fn set_credentials(&mut self, credentials: &Arc<[CredentialName]>) {
                 match self {
-                    $(Self::$variant(pane) => pane.shell.set_credentials(Arc::clone(credentials)),)+
+                    $(Self::$variant(pane) => {
+                        TabPane::set_credentials(pane.as_mut(), Arc::clone(credentials));
+                    })+
                 }
             }
 
             /// The control the open editor wants focused after the last edit, once.
             fn take_focus(&mut self) -> Option<Id> {
                 match self {
-                    $(Self::$variant(pane) => pane.take_focus(),)+
+                    $(Self::$variant(pane) => TabPane::take_focus(pane.as_mut()),)+
                 }
             }
 
-            /// Shows the file dialog the open editor asked for, if any, and maps its answer to the
-            /// edit the editor named.
-            fn pick(&mut self, picker: &dyn FilePicker, parent: Option<window::Id>) -> Task<Message> {
+            /// Runs the work the last message asked for: shows the file dialog the open editor
+            /// asked for and maps its answer to the edit the editor named, or reads off the UI
+            /// thread.
+            fn task(&mut self, picker: &dyn FilePicker, parent: Option<window::Id>) -> Task<Message> {
                 match self {
-                    $(Self::$variant(pane) => match pane.take_pick() {
-                        Some(PickRequest { request, answer }) => picker
-                            .pick(parent, request)
-                            .map(move |path| Message::$variant(ShellMessage::Edit(answer(path)))),
-                        None => Task::none(),
-                    },)+
+                    $(Self::$variant(pane) => {
+                        TabPane::task(pane.as_mut(), picker, parent).map(Message::$variant)
+                    })+
                 }
             }
 
             /// Whether the open type's stores changed since the last call.
             fn take_stored_change(&mut self) -> bool {
                 match self {
-                    $(Self::$variant(pane) => pane.shell.take_stored_change(),)+
+                    $(Self::$variant(pane) => TabPane::take_stored_change(pane.as_mut()),)+
                 }
             }
 
@@ -202,15 +206,15 @@ macro_rules! profile_types {
 
             fn view(&self) -> Element<'_, Message> {
                 match self {
-                    $(Self::$variant(pane) => pane.shell.view().map(Message::$variant),)+
+                    $(Self::$variant(pane) => TabPane::view(pane.as_ref()).map(Message::$variant),)+
                 }
             }
 
-            /// The open discard or delete question, if any.
+            /// The open question, if any.
             fn question(&self) -> Option<Popup<'_, Message>> {
                 match self {
                     $(Self::$variant(pane) => {
-                        pane.shell.question().map(|popup| popup.map(Message::$variant))
+                        TabPane::question(pane.as_ref()).map(|popup| popup.map(Message::$variant))
                     })+
                 }
             }
@@ -218,7 +222,9 @@ macro_rules! profile_types {
             /// Applies `message` if it is for this type (a late message of another is dropped).
             fn update(&mut self, message: Message) -> Outcome {
                 match (self, message) {
-                    $((Self::$variant(pane), Message::$variant(message)) => pane.update(message),)+
+                    $((Self::$variant(pane), Message::$variant(message)) => {
+                        TabPane::update(pane.as_mut(), message)
+                    })+
                     _ => Outcome::Stay,
                 }
             }
@@ -226,37 +232,38 @@ macro_rules! profile_types {
             /// Asks to leave, which prompts first when there are unsaved changes.
             fn request_leave(&mut self) -> Outcome {
                 match self {
-                    $(Self::$variant(pane) => pane.request_leave(),)+
+                    $(Self::$variant(pane) => TabPane::request_leave(pane.as_mut()),)+
                 }
             }
 
             /// Whether the open profile has changes that are not saved.
             fn is_dirty(&self) -> bool {
                 match self {
-                    $(Self::$variant(pane) => pane.shell.is_dirty(),)+
+                    $(Self::$variant(pane) => TabPane::is_dirty(pane.as_ref()),)+
                 }
             }
 
-            /// Whether a discard or delete question is waiting.
+            /// Whether a question is waiting.
             fn is_confirming(&self) -> bool {
                 match self {
-                    $(Self::$variant(pane) => pane.shell.is_confirming(),)+
+                    $(Self::$variant(pane) => TabPane::is_confirming(pane.as_ref()),)+
                 }
             }
 
-            /// What Escape sends: "keep editing" on an open question, otherwise close.
+            /// What Escape sends: the safe answer to an open question, otherwise close.
             fn escape(&self) -> Message {
                 match self {
-                    $(Self::$variant(pane) => {
-                        pane.shell.escape_message().map_or(Message::Close, Message::$variant)
-                    })+
+                    $(Self::$variant(pane) => TabPane::escape_message(pane.as_ref())
+                        .map_or(Message::Close, Message::$variant),)+
                 }
             }
 
             /// What Enter sends when no control took it (see `Shell::default_message`).
             fn default_action(&self) -> Option<Message> {
                 match self {
-                    $(Self::$variant(pane) => pane.shell.default_message().map(Message::$variant),)+
+                    $(Self::$variant(pane) => {
+                        TabPane::default_message(pane.as_ref()).map(Message::$variant)
+                    })+
                 }
             }
         }
@@ -264,11 +271,12 @@ macro_rules! profile_types {
 }
 
 profile_types! {
-    Color => color::ColorEditor,
-    Highlight => highlight::HighlightEditor,
-    Keepalive => keepalive::KeepaliveEditor,
-    SshConfig => ssh_config::SshConfigEditor,
-    ButtonBar => button_bar::ButtonBarEditor,
+    Color => Pane<color::ColorEditor>,
+    Highlight => Pane<highlight::HighlightEditor>,
+    Keepalive => Pane<keepalive::KeepaliveEditor>,
+    SshConfig => Pane<ssh_config::SshConfigEditor>,
+    ButtonBar => Pane<button_bar::ButtonBarEditor>,
+    Protocols => protocol::ProtocolPane,
 }
 
 enum State {
@@ -299,6 +307,11 @@ pub struct ProfileEditors {
     /// A color profile was saved or deleted, or the default changed, since the last
     /// [`Self::take_color_profiles_changed`].
     color_profiles_changed: bool,
+    /// The session fields the administrator locks, for the protocol profile forms opened from
+    /// now on.
+    policy: FieldPolicy,
+    /// What the Protocols tab wrote since the last [`Self::take_protocol_changes`].
+    protocol_changes: Vec<ProtocolChange>,
 }
 
 impl Default for ProfileEditors {
@@ -317,7 +330,22 @@ impl ProfileEditors {
             picker,
             window: None,
             color_profiles_changed: false,
+            policy: FieldPolicy::default(),
+            protocol_changes: Vec::new(),
         }
+    }
+
+    /// Sets the session fields the administrator locks; the protocol profile forms opened from
+    /// now on lock the same rows and refuse a save that turns a locked feature on.
+    pub fn set_field_policy(&mut self, policy: FieldPolicy) {
+        self.policy = policy;
+    }
+
+    /// Which protocol profiles were saved or deleted and which protocol defaults changed since
+    /// the last call, oldest first.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn take_protocol_changes(&mut self) -> Vec<ProtocolChange> {
+        std::mem::take(&mut self.protocol_changes)
     }
 
     /// Tells the dialog which window it is drawn in, so file dialogs open in front of it.
@@ -381,7 +409,12 @@ impl ProfileEditors {
         let Some(dir) = self.data_dir.as_deref() else {
             return State::Failed(strings::PROFILES_STORE_UNAVAILABLE.to_owned());
         };
-        match Open::new(ty, dir, &self.scripts, &self.credentials) {
+        let offers = PaneOffers {
+            scripts: self.scripts.clone(),
+            credentials: Arc::clone(&self.credentials),
+            policy: self.policy.clone(),
+        };
+        match Open::new(ty, dir, &offers) {
             Ok(open) => State::Ready(open),
             Err(reason) => State::Failed(strings::profile_store_unavailable(&reason.to_string())),
         }
@@ -393,7 +426,7 @@ impl ProfileEditors {
         let was_open = self.dialog.is_some();
         let was_asking = self.is_asking();
         let mut focus = Task::none();
-        let mut pick = Task::none();
+        let mut work = Task::none();
         match message {
             Message::Open(ty) => {
                 self.dialog = Some(Dialog {
@@ -419,7 +452,7 @@ impl ProfileEditors {
             message => {
                 self.forward(message);
                 focus = self.edit_focus();
-                pick = self.edit_pick();
+                work = self.edit_task();
             }
         }
         if was_open && self.dialog.is_none() {
@@ -432,7 +465,7 @@ impl ProfileEditors {
         } else if was_asking && !asking {
             focus = iced::widget::operation::focus(shell::SAVE_ID);
         }
-        Task::batch([focus, pick])
+        Task::batch([focus, work])
     }
 
     /// Focuses the control the open editor asked for after its last edit (a button bar row that
@@ -449,18 +482,19 @@ impl ProfileEditors {
         }
     }
 
-    /// Shows the file dialog the open editor asked for after its last edit.
-    fn edit_pick(&mut self) -> Task<Message> {
+    /// Runs the work the open editor asked for after its last edit: a file dialog, or a read
+    /// off the UI thread.
+    fn edit_task(&mut self) -> Task<Message> {
         match self.dialog.as_mut() {
             Some(Dialog {
                 state: State::Ready(open),
                 ..
-            }) => open.pick(self.picker.as_ref(), self.window),
+            }) => open.task(self.picker.as_ref(), self.window),
             _ => Task::none(),
         }
     }
 
-    /// Whether the open type shows a discard or delete question.
+    /// Whether the open type shows a question.
     pub fn is_asking(&self) -> bool {
         matches!(
             &self.dialog,
@@ -524,6 +558,9 @@ impl ProfileEditors {
         let outcome = open.update(message);
         if open.take_stored_change() && open.ty() == ProfileType::Color {
             self.color_profiles_changed = true;
+        }
+        if let Open::Protocols(pane) = open {
+            self.protocol_changes.extend(pane.take_changes());
         }
         if outcome == Outcome::Leave {
             self.finish_leave(switch_to);
@@ -638,7 +675,9 @@ mod tests {
     use super::color::{self as color_editor, Slot};
     use super::defaults::{DefaultProfiles, FileDefaults};
     use super::kind::ProfileStore;
+    use super::shell::{MessageOf, ShellMessage};
     use super::*;
+    use crate::dialogs::session_editor;
 
     fn dialog(dir: &tempfile::TempDir) -> ProfileEditors {
         let mut editors = ProfileEditors::default();
@@ -899,6 +938,10 @@ mod tests {
                         .iter()
                         .map(|_| false),
                 );
+            }
+            if *ty == ProfileType::Protocols {
+                // The built-in profile of the protocol shown first.
+                markers.push(false);
             }
             assert_eq!(flags(dialog.view(), Shape::Marker), markers, "{ty:?}");
             assert_eq!(flags(dialog.view(), Shape::Bar), expected, "{ty:?}");
@@ -1377,6 +1420,165 @@ mod tests {
         // 4 tabs, "New", the name field, import field and button, the hex fields, Save,
         // set-as-default is disabled for a new profile, Delete, Close.
         assert!(count >= 4 + 1 + 1 + 4, "found {count} focusable controls");
+        let mut seen = Vec::new();
+        for _ in 0..count {
+            ui.tab();
+            seen.push(ui.focused_position().expect("something has focus"));
+        }
+        assert_eq!(
+            seen,
+            (0..count).collect::<Vec<_>>(),
+            "in order, none skipped"
+        );
+    }
+
+    // ---- the Protocols tab ----
+
+    use protocol::{FormEdit, ProtocolMessage};
+    use transitus_core::model::{ProfileProtocol, SshProtocolProfile, VncProtocolProfile};
+
+    fn send_ssh(
+        editors: &mut ProfileEditors,
+        message: MessageOf<protocol::ProtocolEditor<SshProtocolProfile>>,
+    ) -> Task<Message> {
+        editors.update(Message::Protocols(ProtocolMessage::Ssh(message)))
+    }
+
+    fn protocol_pane(editors: &ProfileEditors) -> &protocol::ProtocolPane {
+        match editors.open() {
+            Some(Open::Protocols(pane)) => pane,
+            _ => panic!("the protocols tab is not open"),
+        }
+    }
+
+    #[test]
+    fn the_protocols_tab_creates_a_profile_and_enter_saves_it_from_the_keyboard() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::Protocols));
+        assert!(
+            view(&editors).tap(Named::Enter).is_empty(),
+            "no profile open: nothing to save"
+        );
+
+        let _ = send_ssh(&mut editors, ShellMessage::New);
+        let sent = view(&editors).tap(Named::Enter);
+        assert_eq!(names(&sent), ["Protocols(Ssh(Save))"]);
+        apply(&mut editors, sent);
+
+        let stored = ProfileStore::<SshProtocolProfile>::open(dir.path())
+            .expect("open")
+            .list()
+            .expect("list");
+        assert_eq!(
+            stored.iter().filter(|entry| !entry.builtin).count(),
+            1,
+            "saved from the keyboard"
+        );
+        let changes = editors.take_protocol_changes();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].protocol, ProfileProtocol::Ssh);
+        assert!(editors.take_protocol_changes().is_empty(), "reported once");
+    }
+
+    #[test]
+    fn escape_on_the_protocols_tab_closes_a_clean_tab_and_asks_before_dropping_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::Protocols));
+        assert_eq!(
+            names(&view(&editors).send(&[press(Named::Escape, false)], None)),
+            ["Close"]
+        );
+
+        let _ = send_ssh(&mut editors, ShellMessage::New);
+        let asked = editors.update(Message::Close);
+        assert!(editors.is_asking());
+        assert_eq!(asked.units(), 1, "the safe answer takes focus");
+        assert_eq!(
+            names(&view(&editors).send(&[press(Named::Escape, false)], None)),
+            ["Protocols(Ssh(KeepEditing))"]
+        );
+        assert_eq!(
+            names(&view(&editors).tap(Named::Enter)),
+            ["Protocols(Ssh(KeepEditing))"]
+        );
+        let _ = send_ssh(&mut editors, ShellMessage::Discard);
+        assert!(!editors.is_open());
+    }
+
+    #[test]
+    fn escape_and_enter_answer_the_cleartext_question_with_cancel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::Protocols));
+        let _ = editors.update(Message::Protocols(ProtocolMessage::Protocol(
+            ProfileProtocol::Vnc,
+        )));
+        let vnc = |message| Message::Protocols(ProtocolMessage::Vnc(message));
+        let _ = editors.update(vnc(ShellMessage::New));
+
+        let asked = editors.update(vnc(ShellMessage::Edit(FormEdit::Form(
+            session_editor::Message::AskCleartext,
+        ))));
+        assert!(editors.is_asking());
+        assert_eq!(asked.units(), 1, "Cancel takes focus");
+        let cancel = "Protocols(Vnc(Edit(Form(CleartextAnswered(false)))))";
+        assert_eq!(
+            names(&view(&editors).send(&[press(Named::Escape, false)], None)),
+            [cancel]
+        );
+        assert_eq!(names(&view(&editors).tap(Named::Enter)), [cancel]);
+        let mut ui = view(&editors);
+        ui.focus(popup::focus_id(shell::QUESTION_POPUP));
+        ui.tab();
+        assert_eq!(
+            names(&ui.tap(Named::Enter)),
+            ["Protocols(Vnc(Edit(Form(CleartextAnswered(true)))))"],
+            "turning it on needs a deliberate move"
+        );
+        let _ = VncProtocolProfile::empty(String::new());
+    }
+
+    #[test]
+    fn switching_from_the_protocols_tab_with_unsaved_changes_asks_first() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::Protocols));
+        let _ = send_ssh(&mut editors, ShellMessage::New);
+
+        let _ = editors.update(Message::Protocols(ProtocolMessage::Protocol(
+            ProfileProtocol::Telnet,
+        )));
+        assert!(editors.is_asking(), "the protocol switch asks");
+        let _ = send_ssh(&mut editors, ShellMessage::KeepEditing);
+
+        let _ = editors.update(Message::Switch(ProfileType::Color));
+        assert!(matches!(editors.open(), Some(Open::Protocols(_))));
+        let _ = send_ssh(&mut editors, ShellMessage::Discard);
+        assert!(
+            matches!(editors.open(), Some(Open::Color(_))),
+            "the tab switch, not the dropped protocol switch"
+        );
+    }
+
+    #[test]
+    fn tab_walks_the_protocols_tab_in_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::Protocols));
+        let _ = send_ssh(&mut editors, ShellMessage::New);
+        assert_eq!(protocol_pane(&editors).protocol(), ProfileProtocol::Ssh);
+        let mut ui = view(&editors);
+
+        let count = ui.focusables().len();
+        // 6 tabs, the protocol selector, "New", the built-in entry, the name field, the form's
+        // two tabs and rows, Save, set-as-default (disabled), Duplicate (disabled), Delete,
+        // Close.
+        assert!(
+            count >= 6 + 1 + 1 + 1 + 1 + 2 + 2,
+            "found {count} focusable controls"
+        );
         let mut seen = Vec::new();
         for _ in 0..count {
             ui.tab();

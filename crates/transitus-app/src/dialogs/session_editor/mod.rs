@@ -83,10 +83,9 @@ use transitus_core::model::{FolderId, SessionId, TabTitle};
 use transitus_ssh::smartcard::CardKeyInfo;
 
 use self::fields::FieldView;
-use self::form::Edit;
 use self::ssh_smartcard::{KeyLister, KeyListing};
 use self::state::{CancelOutcome, EditorState, SaveOutcome, Tab};
-use self::store::{EditorData, EditorStore};
+use self::store::EditorData;
 use super::popup::{self, Popup, PopupButton};
 use super::{FocusRestore, ModalKeys};
 use crate::session_lock::CredentialName;
@@ -98,15 +97,20 @@ use crate::widgets::tab_strip::{tab_pane, tab_strip};
 
 pub use self::bulk_editor::BulkEditors;
 pub use self::fields::Choice;
-pub use self::form::{ErrorKind, FieldId, FieldPolicy, FormError, SessionForm};
+pub use self::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError, SessionForm};
 pub use self::general::credential_choices;
 // The protocol profile editor's way in.
+pub use self::profile_mode::{FormTask, ProfileForm, ProfileUnits};
 pub use self::protocol_tabs::ProtocolKind;
 pub use self::proxy_hop::{JumpKind, ProxyDraft, ProxyEdit};
 pub use self::ssh_forwarding::{ForwardKind, ForwardProblem};
-pub use self::store::{EditorContext, EditorError, SessionInfo};
-#[allow(unused_imports)]
-pub use self::{form::EditorMode, profile_mode::ProfileUnits};
+pub use self::store::{EditorContext, EditorError, EditorStore, SessionInfo};
+#[cfg(test)]
+pub use self::{
+    general::JumpDraft,
+    protocol_tabs::{ProtocolEdit, SshEdit},
+    ssh_forwarding::ForwardingEdit,
+};
 
 const PADDING: f32 = 16.0;
 
@@ -961,8 +965,13 @@ fn ready_view<'a>(
 /// The question before the cleartext opt-in is turned on, stating the risk. "Cancel" is its safe
 /// answer and leaves the row as it was.
 fn cleartext_question() -> Popup<'static, Message> {
+    cleartext_question_in(CLEARTEXT_POPUP)
+}
+
+/// [`cleartext_question`] as a popup of kind `scope`.
+fn cleartext_question_in(scope: &'static str) -> Popup<'static, Message> {
     Popup::new(
-        CLEARTEXT_POPUP,
+        scope,
         strings::EDITOR_CLEARTEXT_TITLE,
         Message::CleartextAnswered(false),
     )
@@ -974,25 +983,6 @@ fn cleartext_question() -> Popup<'static, Message> {
             Message::CleartextAnswered(true),
         )
         .danger(),
-    )
-}
-
-/// The General tab of a profile mode form, for the protocol profile editor. The rows send the
-/// editor's `Message::Edit`.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn profile_view<'a>(
-    form: &SessionForm,
-    errors: &[FormError],
-    context: &EditorContext,
-    jump_filter: &str,
-    ids: &EditorIds,
-) -> Element<'a, Message> {
-    general::view(
-        &FieldView::new(form, errors),
-        context,
-        jump_filter,
-        ids,
-        None,
     )
 }
 

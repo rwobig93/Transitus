@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use iced::advanced::widget::Id;
 use iced::widget::{column, container, row, space, text};
-use iced::{Element, Length};
+use iced::{Element, Length, Task, window};
 pub use transitus_core::profiles::MAX_NAME_CHARS;
 use transitus_core::profiles::{
     DefaultChange, NameProblem, ProfileValidator, Profiles, SaveError, check_name,
@@ -23,7 +23,8 @@ use transitus_core::storage::StoredEntity;
 use super::defaults::DefaultFor;
 use super::kind::{DeleteError, ProfileEntry, ProfileKind, Referrer};
 use crate::dialogs::popup::{Popup, PopupButton};
-use crate::import_export::picker::FileRequest;
+use crate::dialogs::session_editor::FieldPolicy;
+use crate::import_export::picker::{FilePicker, FileRequest};
 use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
@@ -110,7 +111,194 @@ pub trait ProfileEditor: Sized {
         None
     }
 
+    /// Checks a built profile about to be saved, after its name and validator passed:
+    /// `previous` is the stored one (`None` for a new profile). Editors whose profiles reach
+    /// nothing a save could break keep [`Gate::Pass`].
+    fn check_save(&mut self, previous: Option<&Self::Profile>, next: &Self::Profile) -> Gate {
+        let _ = (previous, next);
+        Gate::Pass
+    }
+
+    /// Checks making the stored `profile` the default of its kind (`make`) or removing it as
+    /// the default.
+    fn check_default(&mut self, profile: &Self::Profile, make: bool) -> Gate {
+        let _ = (profile, make);
+        Gate::Pass
+    }
+
+    /// A line for the delete question once the profile's `users` are to get the default
+    /// instead; `is_default` when the profile deleted is the default itself.
+    fn delete_note(users: usize, is_default: bool) -> Option<String> {
+        let _ = (users, is_default);
+        None
+    }
+
+    /// The editor's own question, a popup of kind [`QUESTION_POPUP`] over the window, while
+    /// it asks one.
+    fn question(&self) -> Option<Popup<'_, Self::Edit>> {
+        None
+    }
+
+    /// The safe answer Escape and Enter give the editor's own question while it is asked.
+    fn cancel_question(&self) -> Option<Self::Edit> {
+        None
+    }
+
     fn view(&self) -> Element<'_, Self::Edit>;
+}
+
+/// What a check before a save or a change of the default says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Gate {
+    Pass,
+    /// Not allowed; the lines say why.
+    Refuse(Vec<String>),
+    /// Allowed once the user says yes to the question.
+    Ask(String),
+}
+
+/// A write a save, a delete or a change of the default made to the stores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoredChange<Id> {
+    Saved(Id),
+    Deleted(Id),
+    /// The default of the kind is now this profile, or none.
+    Default(Option<Id>),
+}
+
+/// What every tab of the dialog gets from the app when it opens.
+#[derive(Clone, Default)]
+pub struct PaneOffers {
+    /// The library scripts a profile can run (`None` while the library cannot be read).
+    pub scripts: Option<Arc<[String]>>,
+    pub credentials: Arc<[CredentialName]>,
+    /// The session fields the administrator policy locks, for the forms of protocol profiles.
+    pub policy: FieldPolicy,
+}
+
+/// One tab of the dialog: the shell of one profile type ([`Pane`]), or a pane over several
+/// (the protocol profiles). `profile_types!` dispatches to it.
+pub trait TabPane: Sized {
+    type Message: Clone + Debug + Send + 'static;
+
+    /// Opens the stores under `data_root` and reads the list.
+    fn open(data_root: &Path, offers: &PaneOffers) -> io::Result<Self>;
+
+    /// Hands the open editor the library's scripts again.
+    fn set_scripts(&mut self, scripts: Option<Arc<[String]>>);
+
+    /// Hands the open editor the vault's credentials again.
+    fn set_credentials(&mut self, credentials: Arc<[CredentialName]>);
+
+    /// The control the open editor wants focused after the last edit, once.
+    fn take_focus(&mut self) -> Option<Id>;
+
+    /// The work the last message asked for: a file dialog in front of `parent`, or a read off
+    /// the UI thread.
+    fn task(&mut self, picker: &dyn FilePicker, parent: Option<window::Id>) -> Task<Self::Message>;
+
+    /// Whether the stores changed since the last call.
+    fn take_stored_change(&mut self) -> bool;
+
+    fn view(&self) -> Element<'_, Self::Message>;
+
+    /// The open question, if any.
+    fn question(&self) -> Option<Popup<'_, Self::Message>>;
+
+    fn update(&mut self, message: Self::Message) -> Outcome;
+
+    /// Asks to leave, which prompts first when there are unsaved changes.
+    fn request_leave(&mut self) -> Outcome;
+
+    /// Whether the open profile has changes that are not saved.
+    fn is_dirty(&self) -> bool;
+
+    /// Whether a question is waiting for an answer.
+    fn is_confirming(&self) -> bool;
+
+    /// What Escape answers an open question with; `None` without one.
+    fn escape_message(&self) -> Option<Self::Message>;
+
+    /// What Enter does when no control took it.
+    fn default_message(&self) -> Option<Self::Message>;
+
+    /// Whether `message` discards unsaved changes, which keeps a pending tab switch.
+    fn is_discard(message: &Self::Message) -> bool;
+}
+
+impl<E: ProfileEditor> TabPane for Pane<E>
+where
+    IdOf<E>: Send,
+    E::Edit: Send,
+{
+    type Message = MessageOf<E>;
+
+    fn open(data_root: &Path, offers: &PaneOffers) -> io::Result<Self> {
+        let mut pane = Self::open(data_root, offers.scripts.clone())?;
+        pane.shell.set_credentials(Arc::clone(&offers.credentials));
+        Ok(pane)
+    }
+
+    fn set_scripts(&mut self, scripts: Option<Arc<[String]>>) {
+        self.shell.set_scripts(scripts);
+    }
+
+    fn set_credentials(&mut self, credentials: Arc<[CredentialName]>) {
+        self.shell.set_credentials(credentials);
+    }
+
+    fn take_focus(&mut self) -> Option<Id> {
+        self.shell.take_focus()
+    }
+
+    fn task(&mut self, picker: &dyn FilePicker, parent: Option<window::Id>) -> Task<Self::Message> {
+        match self.shell.take_pick() {
+            Some(PickRequest { request, answer }) => picker
+                .pick(parent, request)
+                .map(move |path| ShellMessage::Edit(answer(path))),
+            None => Task::none(),
+        }
+    }
+
+    fn take_stored_change(&mut self) -> bool {
+        self.shell.take_stored_change()
+    }
+
+    fn view(&self) -> Element<'_, Self::Message> {
+        self.shell.view()
+    }
+
+    fn question(&self) -> Option<Popup<'_, Self::Message>> {
+        self.shell.question()
+    }
+
+    fn update(&mut self, message: Self::Message) -> Outcome {
+        Self::update(self, message)
+    }
+
+    fn request_leave(&mut self) -> Outcome {
+        Self::request_leave(self)
+    }
+
+    fn is_dirty(&self) -> bool {
+        self.shell.is_dirty()
+    }
+
+    fn is_confirming(&self) -> bool {
+        self.shell.is_confirming()
+    }
+
+    fn escape_message(&self) -> Option<Self::Message> {
+        self.shell.escape_message()
+    }
+
+    fn default_message(&self) -> Option<Self::Message> {
+        self.shell.default_message()
+    }
+
+    fn is_discard(message: &Self::Message) -> bool {
+        matches!(message, ShellMessage::Discard)
+    }
 }
 
 /// The stores a shell works on: one type of profile, and the defaults. The default source is the
@@ -131,16 +319,6 @@ impl<E: ProfileEditor> Pane<E> {
         let mut shell = Shell::open(&env);
         shell.set_scripts(scripts);
         Ok(Self { shell, env })
-    }
-
-    /// See [`Shell::take_focus`].
-    pub fn take_focus(&mut self) -> Option<Id> {
-        self.shell.take_focus()
-    }
-
-    /// See [`Shell::take_pick`].
-    pub fn take_pick(&mut self) -> Option<PickRequest<E::Edit>> {
-        self.shell.take_pick()
     }
 
     pub fn update(&mut self, message: MessageOf<E>) -> Outcome {
@@ -191,8 +369,10 @@ pub enum ShellMessage<Id, Edit> {
     /// The profile the sessions that use the profile being deleted get instead.
     Replacement(Option<Id>),
     ConfirmDelete,
+    /// Answer "yes" to the question before a save or a change of the default.
+    Proceed,
     Discard,
-    /// Answer "no" to the discard or delete question.
+    /// Answer "no" to the discard, delete or save question.
     KeepEditing,
 }
 
@@ -265,9 +445,18 @@ struct DeleteAsk<Id> {
     replacement: Option<Option<Id>>,
 }
 
+/// What a "yes" to the question an editor's check asked goes on with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Proceed {
+    Save,
+    ToggleDefault,
+}
+
 enum Confirm<Id> {
     Discard(Nav<Id>),
     Delete(DeleteAsk<Id>),
+    /// The question of [`Gate::Ask`].
+    Proceed(Proceed, String),
 }
 
 /// The list and the open profile of one type.
@@ -282,9 +471,9 @@ pub struct Shell<E: ProfileEditor> {
     scripts: Option<Arc<[String]>>,
     /// The vault credentials handed to every editor the shell opens.
     credentials: Arc<[CredentialName]>,
-    /// A save, a delete or a change of the default reached the stores since the last
-    /// [`Self::take_stored_change`].
-    stored_change: bool,
+    /// The saves, deletes and changes of the default that reached the stores since the last
+    /// [`Self::take_changes`].
+    changes: Vec<StoredChange<IdOf<E>>>,
 }
 
 impl<E: ProfileEditor> Shell<E> {
@@ -298,7 +487,7 @@ impl<E: ProfileEditor> Shell<E> {
             notice: None,
             scripts: Some(Arc::default()),
             credentials: Arc::default(),
-            stored_change: false,
+            changes: Vec::new(),
         };
         shell.refresh(env);
         shell
@@ -307,7 +496,27 @@ impl<E: ProfileEditor> Shell<E> {
     /// Whether the stores changed (a profile saved or deleted, the default set or cleared)
     /// since the last call.
     pub fn take_stored_change(&mut self) -> bool {
-        std::mem::take(&mut self.stored_change)
+        !self.take_changes().is_empty()
+    }
+
+    /// What reached the stores since the last call, oldest first.
+    pub fn take_changes(&mut self) -> Vec<StoredChange<IdOf<E>>> {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// The open editor.
+    pub fn editor_mut(&mut self) -> Option<&mut E> {
+        self.current.as_mut().map(|current| &mut current.editor)
+    }
+
+    /// The open profile's id (a new one's too).
+    pub fn current_id(&self) -> Option<IdOf<E>> {
+        self.current.as_ref().map(|current| current.base.id())
+    }
+
+    /// The default of the kind, as of the last read or change.
+    pub fn default_id(&self) -> Option<IdOf<E>> {
+        self.default
     }
 
     /// Sets the library scripts the open editor and the ones opened from now on offer.
@@ -357,11 +566,6 @@ impl<E: ProfileEditor> Shell<E> {
     }
 
     #[cfg(test)]
-    pub fn default_id(&self) -> Option<IdOf<E>> {
-        self.default
-    }
-
-    #[cfg(test)]
     pub fn notice(&self) -> Option<&Notice> {
         self.notice.as_ref()
     }
@@ -392,23 +596,37 @@ impl<E: ProfileEditor> Shell<E> {
         matches!(self.confirm, Some(Confirm::Discard(_)))
     }
 
-    /// Whether a discard or delete question is waiting for an answer.
+    /// Whether a question (the shell's or the editor's own) is waiting for an answer.
     pub fn is_confirming(&self) -> bool {
-        self.confirm.is_some()
+        self.confirm.is_some() || self.editor_cancel().is_some()
     }
 
-    /// What Escape answers while a question is open: "keep editing". `None` with no question,
-    /// where the dialog's own cancel (close) applies.
+    /// The safe answer to the editor's own question, while it asks one.
+    fn editor_cancel(&self) -> Option<MessageOf<E>> {
+        self.current
+            .as_ref()?
+            .editor
+            .cancel_question()
+            .map(ShellMessage::Edit)
+    }
+
+    /// What Escape answers while a question is open: "keep editing", or the editor question's
+    /// safe answer. `None` with no question, where the dialog's own cancel (close) applies.
     pub fn escape_message(&self) -> Option<MessageOf<E>> {
-        self.confirm.as_ref().map(|_| ShellMessage::KeepEditing)
+        match self.confirm {
+            Some(_) => Some(ShellMessage::KeepEditing),
+            None => self.editor_cancel(),
+        }
     }
 
-    /// What Enter does when no control took it: answers an open question with the safe "keep
-    /// editing" (never discard or delete), otherwise saves the open profile; nothing with no
-    /// profile open.
+    /// What Enter does when no control took it: answers an open question with its safe answer
+    /// (never discard, delete or a risky yes), otherwise saves the open profile; nothing with
+    /// no profile open.
     pub fn default_message(&self) -> Option<MessageOf<E>> {
         if self.confirm.is_some() {
             Some(ShellMessage::KeepEditing)
+        } else if let Some(cancel) = self.editor_cancel() {
+            Some(cancel)
         } else {
             self.current
                 .as_ref()
@@ -464,8 +682,15 @@ impl<E: ProfileEditor> Shell<E> {
                     current.problems.clear();
                 }
             }
-            ShellMessage::Save => self.save(env),
-            ShellMessage::ToggleDefault => self.toggle_default(env),
+            ShellMessage::Save => self.save(env, false),
+            ShellMessage::ToggleDefault => self.toggle_default(env, false),
+            ShellMessage::Proceed => match self.confirm.take() {
+                Some(Confirm::Proceed(Proceed::Save, _)) => self.save(env, true),
+                Some(Confirm::Proceed(Proceed::ToggleDefault, _)) => {
+                    self.toggle_default(env, true);
+                }
+                other => self.confirm = other,
+            },
             ShellMessage::Duplicate if E::Profile::DUPLICABLE => {
                 return self.navigate(Nav::Duplicate, env);
             }
@@ -543,7 +768,9 @@ impl<E: ProfileEditor> Shell<E> {
             .unwrap_or_default()
     }
 
-    fn save(&mut self, env: &Env<E::Profile>) {
+    /// Builds, checks and writes the open profile; `confirmed` once the user said yes to the
+    /// question the editor's check asked.
+    fn save(&mut self, env: &Env<E::Profile>, confirmed: bool) {
         self.notice = None;
         let Some(current) = self.current.as_mut() else {
             return;
@@ -561,13 +788,37 @@ impl<E: ProfileEditor> Shell<E> {
         };
         profile.set_name(current.name.trim().to_owned());
         current.problems.clear();
+        // The editor's check runs only on what the store would take, so a question is never
+        // answered for a save that then fails on its name or content.
+        let named = name_problems(&current.name, current.base.id(), &self.entries);
+        if !named.is_empty() {
+            current.problems = named;
+            return;
+        }
+        if let Err(lines) = E::validator().validate(&profile) {
+            current.problems = lines.into_iter().map(Problem::Editor).collect();
+            return;
+        }
+        let previous = (!current.is_new).then_some(&current.base);
+        match current.editor.check_save(previous, &profile) {
+            Gate::Pass => {}
+            Gate::Refuse(lines) => {
+                current.problems = lines.into_iter().map(Problem::Editor).collect();
+                return;
+            }
+            Gate::Ask(question) if !confirmed => {
+                self.confirm = Some(Confirm::Proceed(Proceed::Save, question));
+                return;
+            }
+            Gate::Ask(_) => {}
+        }
         match env.store.save_validated(&profile, E::validator()) {
             Ok(()) => {
                 current.name = profile.name().to_owned();
                 current.editor.mark_saved(&profile);
+                self.changes.push(StoredChange::Saved(profile.id()));
                 current.base = profile;
                 current.is_new = false;
-                self.stored_change = true;
                 self.notice = Some(Notice::Saved);
             }
             Err(SaveError::Name(problem)) => current.problems = vec![problem.into()],
@@ -584,9 +835,11 @@ impl<E: ProfileEditor> Shell<E> {
         self.refresh(env);
     }
 
-    fn toggle_default(&mut self, env: &mut Env<E::Profile>) {
+    /// Makes the open profile the default or removes it as the default; `confirmed` once the
+    /// user said yes to the question the editor's check asked.
+    fn toggle_default(&mut self, env: &mut Env<E::Profile>, confirmed: bool) {
         self.notice = None;
-        let Some(current) = self.current.as_ref().filter(|current| !current.is_new) else {
+        let Some(current) = self.current.as_mut().filter(|current| !current.is_new) else {
             return;
         };
         let id = current.base.id();
@@ -595,10 +848,23 @@ impl<E: ProfileEditor> Shell<E> {
         } else {
             (Some(id), Notice::DefaultSet)
         };
+        current.problems.clear();
+        match current.editor.check_default(&current.base, next.is_some()) {
+            Gate::Pass => {}
+            Gate::Refuse(lines) => {
+                current.problems = lines.into_iter().map(Problem::Editor).collect();
+                return;
+            }
+            Gate::Ask(question) if !confirmed => {
+                self.confirm = Some(Confirm::Proceed(Proceed::ToggleDefault, question));
+                return;
+            }
+            Gate::Ask(_) => {}
+        }
         match env.defaults.set(next) {
             Ok(()) => {
                 self.default = next;
-                self.stored_change = true;
+                self.changes.push(StoredChange::Default(next));
                 self.notice = Some(notice);
             }
             Err(err) => self.notice = Some(Notice::Error(strings::profile_defaults_error(&err))),
@@ -646,7 +912,10 @@ impl<E: ProfileEditor> Shell<E> {
             Ok(outcome) => {
                 self.confirm = None;
                 self.current = None;
-                self.stored_change = true;
+                self.changes.push(StoredChange::Deleted(id));
+                if let DefaultChange::Cleared = &outcome.default {
+                    self.changes.push(StoredChange::Default(None));
+                }
                 self.notice = Some(Notice::Deleted);
                 if let DefaultChange::Failed(err) = &outcome.default {
                     self.notice = Some(Notice::Error(strings::profile_defaults_error(err)));
@@ -842,7 +1111,28 @@ impl<E: ProfileEditor> Shell<E> {
     pub fn question(&self) -> Option<Popup<'_, MessageOf<E>>> {
         let keep =
             || PopupButton::new(strings::EDITOR_KEEP_EDITING, ShellMessage::KeepEditing).safe();
-        Some(match self.confirm.as_ref()? {
+        let Some(confirm) = self.confirm.as_ref() else {
+            let editor = &self.current.as_ref()?.editor;
+            return editor.question().map(|popup| popup.map(ShellMessage::Edit));
+        };
+        Some(match confirm {
+            Confirm::Proceed(action, question) => {
+                let (title, label) = match action {
+                    Proceed::Save => (strings::PROTOCOL_PROFILE_SAVE_TITLE, strings::EDITOR_SAVE),
+                    Proceed::ToggleDefault if self.default == self.current_id() => (
+                        strings::PROTOCOL_PROFILE_DEFAULT_TITLE,
+                        strings::PROFILES_CLEAR_DEFAULT,
+                    ),
+                    Proceed::ToggleDefault => (
+                        strings::PROTOCOL_PROFILE_DEFAULT_TITLE,
+                        strings::PROFILES_SET_DEFAULT,
+                    ),
+                };
+                Popup::new(QUESTION_POPUP, title, ShellMessage::KeepEditing)
+                    .text(question.clone())
+                    .button(keep())
+                    .button(PopupButton::new(label, ShellMessage::Proceed).danger())
+            }
             Confirm::Discard(_) => Popup::new(
                 QUESTION_POPUP,
                 strings::EDITOR_DISCARD_TITLE,
@@ -908,6 +1198,10 @@ impl<E: ProfileEditor> Shell<E> {
                 ]
                 .spacing(12),
             );
+            let note = (ask.replacement == Some(None))
+                .then(|| E::delete_note(ask.referrers.len(), self.default == Some(ask.id)))
+                .flatten();
+            content = content.extend(note.map(|note| text(note).into()));
         }
         content.into()
     }

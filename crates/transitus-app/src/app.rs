@@ -3212,12 +3212,18 @@ impl App {
     }
 
     /// Gives the open profile editors the script library and the vault's credentials as they are
-    /// now, so a button bar editor does not offer what it saw when it opened.
+    /// now, so a button bar editor does not offer what it saw when it opened, and the session
+    /// fields the administrator locks for the protocol profile forms.
     fn refresh_profile_editor_offers(&mut self) {
         self.profile_editors
             .refresh_scripts(self.automation.script_names());
         self.profile_editors
             .refresh_credentials(self.session_lock.credential_names());
+        self.profile_editors
+            .set_field_policy(FieldPolicy::from_settings(
+                self.settings.locked(),
+                SessionLogPolicy::from_settings(self.settings.effective(), self.settings.locked()),
+            ));
     }
 
     /// Gives every open session editor and the open profile editors the vault's credentials

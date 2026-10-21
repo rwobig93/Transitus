@@ -791,12 +791,15 @@ pub fn view<'a>(
         content =
             content.push(text(strings::EDITOR_NO_CREDENTIALS).style(crate::theme::secondary_text));
     }
-    content = content.push(
-        key_button(text(strings::EDITOR_MANAGE_CREDENTIALS))
-            .id(ids.manage_credentials.clone())
-            .style(style::button_secondary)
-            .on_press(Message::ManageCredentials),
-    );
+    // The profile window has no way to the credential manager.
+    if form.mode() == EditorMode::Session {
+        content = content.push(
+            key_button(text(strings::EDITOR_MANAGE_CREDENTIALS))
+                .id(ids.manage_credentials.clone())
+                .style(style::button_secondary)
+                .on_press(Message::ManageCredentials),
+        );
+    }
 
     if is_network {
         content = content.push(connect_through(fields, context, jump_filter));

@@ -375,6 +375,9 @@ async fn a_second_shell_run_is_refused_and_a_dropped_run_leaves_no_capture() {
     hold.mode = RunMode::Shell;
     let first = ui.start(hold, CallOrigin::new("run.lua", true));
     ui.until(|ui| ui.h.sessions.capturing(tab)).await;
+    // The grid holds all of `hold`'s output: no prompt on the cursor row to learn, yet the
+    // second run is refused as busy and not for the missing prompt.
+    ui.until(|ui| ui.screen(tab).contains("partial")).await;
 
     let second = ui.run(command(tab, "echo late")).await;
     first.abort();

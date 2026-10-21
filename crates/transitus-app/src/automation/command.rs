@@ -103,6 +103,11 @@ impl Live<'_> {
     /// prompt is learned from the cursor row as it reads now.
     pub fn capture_start(&mut self, start: CaptureStart) -> Result<(), ApiError> {
         let id = self.terminal(start.tab)?;
+        // A busy tab is refused as busy whatever its grid shows: the row the grid would teach
+        // a prompt from is the running command's output, not a prompt.
+        self.sessions
+            .check_capture_free(id)
+            .map_err(capture_refusal)?;
         let row = self.cursor_row(start.tab)?;
         let (machine, typed) = ShellCapture::start(start.spec, &row, start.nonce, Instant::now())
             .map_err(|err| match err {
@@ -117,16 +122,7 @@ impl Live<'_> {
         let capture = CommandCapture::new(start.id, machine, &row, &typed, start.secret);
         self.sessions
             .start_capture(id, capture, &typed)
-            .map_err(|refusal| match refusal {
-                CaptureRefusal::NoTab | CaptureRefusal::NotConnected => not_connected(),
-                CaptureRefusal::Busy => ApiError::new(
-                    ErrorKind::Unavailable,
-                    "another command is already running on this tab",
-                ),
-                CaptureRefusal::InputFull => {
-                    ApiError::new(ErrorKind::Unavailable, "the tab's input is full")
-                }
-            })
+            .map_err(capture_refusal)
     }
 
     /// Looks at capture `id` of `tab`: its output once the command finished.
@@ -162,6 +158,19 @@ impl Live<'_> {
             line.push_text(0, cursor.col, &mut row);
         }
         Ok(row)
+    }
+}
+
+fn capture_refusal(refusal: CaptureRefusal) -> ApiError {
+    match refusal {
+        CaptureRefusal::NoTab | CaptureRefusal::NotConnected => not_connected(),
+        CaptureRefusal::Busy => ApiError::new(
+            ErrorKind::Unavailable,
+            "another command is already running on this tab",
+        ),
+        CaptureRefusal::InputFull => {
+            ApiError::new(ErrorKind::Unavailable, "the tab's input is full")
+        }
     }
 }
 

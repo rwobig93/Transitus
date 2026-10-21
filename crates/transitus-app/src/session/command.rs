@@ -180,6 +180,19 @@ impl Sessions {
         Some(exec)
     }
 
+    /// Whether `tab` could take a new capture now: it exists, is connected and holds none. Asked
+    /// before anything is learned from the tab's grid, so a busy tab is refused as busy.
+    pub fn check_capture_free(&self, tab: TabId) -> Result<(), CaptureRefusal> {
+        let entry = self.entries.get(&tab).ok_or(CaptureRefusal::NoTab)?;
+        if entry.live.is_none() || !entry.connection.state().is_connected() {
+            return Err(CaptureRefusal::NotConnected);
+        }
+        if entry.capture.is_some() {
+            return Err(CaptureRefusal::Busy);
+        }
+        Ok(())
+    }
+
     /// Types `typed` into `tab` and watches its output with `capture` from now on.
     pub fn start_capture(
         &mut self,
@@ -187,13 +200,8 @@ impl Sessions {
         mut capture: CommandCapture,
         typed: &[u8],
     ) -> Result<(), CaptureRefusal> {
+        self.check_capture_free(tab)?;
         let entry = self.entries.get_mut(&tab).ok_or(CaptureRefusal::NoTab)?;
-        if entry.live.is_none() || !entry.connection.state().is_connected() {
-            return Err(CaptureRefusal::NotConnected);
-        }
-        if entry.capture.is_some() {
-            return Err(CaptureRefusal::Busy);
-        }
         if !entry.input.push(typed) {
             return Err(CaptureRefusal::InputFull);
         }

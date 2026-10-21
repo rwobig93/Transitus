@@ -1,5 +1,24 @@
 // transitus:capabilities
 // api = ["sessions:read", "sessions:write"]
+// transitus:parameters
+// [[parameter]]
+// name = "jump"
+// type = "string"
+// label = "Jump host"
+// description = "Name of the session to use as the jump host"
+// required = true
+// [[parameter]]
+// name = "match"
+// type = "string"
+// label = "Name contains"
+// description = "Text the names of the sessions to change must contain"
+// required = true
+// [[parameter]]
+// name = "apply"
+// type = "boolean"
+// label = "Save the changes"
+// description = "Without it the script only lists what it would change"
+// default = false
 
 // Points every SSH session whose name contains a filter at a jump host (another saved
 // session), changing nothing unless `apply=true` is passed. It reads and saves sessions through

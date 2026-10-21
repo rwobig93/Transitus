@@ -263,6 +263,44 @@ end
 
 When `sudo` still has cached credentials it does not ask, the prompt never appears and nothing is typed. With `-S` on a terminal tab `sudo` still switches echo off, so the password does not show. The command line holds the question's text too: anchor `prompt` with `^` so only the line `sudo` prints matches
 
+### Script parameters
+
+A script can declare the values it takes in a `transitus:parameters` block at the top, next to its [manifest](#capabilities-what-a-script-may-touch). Transitus checks the values before the script starts, fills in the defaults and, with `transitus-cli run-script --ask`, shows the ones that are missing as a form. The Scripts panel lists the declared names under the script. The block is TOML in comment lines, started by a `transitus:parameters` line, with one `[[parameter]]` table per value:
+
+```lua
+-- transitus:capabilities
+-- api = ["sessions:read"]
+-- transitus:parameters
+-- [[parameter]]
+-- name = "folder"
+-- type = "string"
+-- label = "Folder"
+-- required = true
+-- [[parameter]]
+-- name = "mode"
+-- type = "choice"
+-- choices = ["fast", "safe"]
+-- default = "safe"
+-- [[parameter]]
+-- name = "retries"
+-- type = "integer"
+-- default = 2
+-- min = 0
+-- max = 10
+
+print(transitus.args.folder, transitus.args.mode, transitus.args.retries)
+```
+
+- The comment prefix is `--` in Lua, `//` in JavaScript and `#` in Python, as for the manifest. The block ends at the first line that is not a comment, which includes a blank line, or where the manifest starts. The manifest and the parameters can come in either order, each once, and both must stand before any code. `/* */` comments are not read
+- `name` is required: 1 to 64 letters, digits, `_` or `-`, starting with a letter or `_`. `type` is required: `string`, `integer`, `number`, `boolean`, `choice`, `multichoice` or `secret`
+- The other keys are `label` and `description` (shown in the form), `default`, `required`, `choices` (texts, or tables with `value` and `label`), `min`, `max`, `pattern` (a regular expression a text value must match), `max_length` and `multiline`. They mean what they mean in a [`ui.form` field](#ask-the-user). A secret takes only `label`, `description`, `required` and `max_length`
+- An `ask = "..."` line before the first `[[parameter]]` says when `--ask` shows the form: `"missing"` (the default: when a required value has neither a value nor a default), `"always"` or `"never"`. With `"never"` a required value that is missing fails the run
+- The values reach the script in `transitus.args` (`sys.argv` for Python) as text: `true` or `false` for a boolean, the digits of a number, the choices joined with `,` for a `multichoice`. A script converts them itself, for example with `tonumber(transitus.args.retries)`. A value from `--arg` wins over the form's answer, which wins over the `default`. An argument the script does not declare passes through unchanged
+- A value that does not fit its declaration (not a number, not one of the `choices`, too long, not matching `pattern`) ends a `transitus-cli` run with exit code 2 and names the parameter, before the script starts. A mistake in the block itself, such as an unknown `type` or key, does the same
+- A name that looks like a credential (`password`, `token`, `pin` and so on) is refused for every type but `secret`. A `secret` parameter is typed into the form and reaches the script as a [secret handle](#scrollback-and-secrets), never as text, and is never given with `--arg`
+
+See [Script parameters](../cli-scheduling.md#script-parameters) for the exit codes and `--ask`. The scripts in [Script examples and the Python client](../scripting-examples.md) declare their parameters this way
+
 ## Capabilities: what a script may touch
 
 A script gets nothing but `transitus.api.version` unless its manifest asks for more. The manifest is a comment block at the top of the script, right after a `transitus:capabilities` line, written in TOML:

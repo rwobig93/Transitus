@@ -2,6 +2,11 @@
 //! `RpcServer` over a fake GUI host, a throwaway store with one folder and two sessions, and a
 //! temporary endpoint. It prints one JSON line (endpoint, tokens, ids) and serves until stdin
 //! reaches end of file.
+//!
+//! The host answers every `ui.*` question as a user who accepts what is offered would, runs
+//! `tabs.run_command` by echoing the command, and has two open terminal tabs (1 and 2). Besides
+//! the owner and a read-only token the line holds scoped tokens for a run bound to tab 1, a run
+//! that may act on any tab, an unattended run and a run that only asks questions.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -13,18 +18,87 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::LockedFields;
 use transitus_script::api::{
-    Api, ApiError, ErrorKind, Host, HostFuture, ScreenText, TabId, TabInfo, WaitMatch, WaitPattern,
+    Api, ApiError, CallOrigin, CommandMode, CommandOutput, CompletedBy, ErrorKind, FormFieldType,
+    Host, HostFuture, RunCommandSpec, ScreenText, SecretValue, TabId, TabInfo, TabKind, TabState,
+    UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_script::rpc::{
     Authenticator, BearerToken, Endpoint, LocalApiState, RpcClient, RpcServer, Scope,
 };
 
-/// A host with no GUI: nothing is open and nothing can connect.
-struct NoGui;
+/// What every `ui.secret` and `secret` form field of the fixture "types"; the Python tests know
+/// its length and check that the text itself never comes back.
+const TYPED_SECRET: &str = "fixture-secret";
 
-impl Host for NoGui {
+/// A host with two open terminal tabs and no way to connect: it answers prompts with what they
+/// offer and runs commands by echoing them.
+struct FakeGui;
+
+impl FakeGui {
+    fn tab(id: u64, title: &str) -> TabInfo {
+        TabInfo {
+            id: TabId(id),
+            session: None,
+            title: title.to_owned(),
+            kind: TabKind::Terminal,
+            state: TabState::Connected,
+        }
+    }
+
+    /// The answer of a user who accepts the first enabled choice, the checked options and the
+    /// field defaults.
+    fn answer(prompt: UiPrompt) -> UiAnswer {
+        match prompt {
+            UiPrompt::Confirm(_) => UiAnswer::Confirm(true),
+            UiPrompt::Select(request) => request
+                .options
+                .into_iter()
+                .find(|option| option.disabled != Some(true))
+                .map_or(UiAnswer::Dismissed, |option| UiAnswer::Select(option.value)),
+            UiPrompt::Choose(request) => request
+                .buttons
+                .into_iter()
+                .next()
+                .map_or(UiAnswer::Dismissed, |button| UiAnswer::Choose(button.value)),
+            UiPrompt::Checklist(request) => UiAnswer::Checklist(
+                request
+                    .options
+                    .into_iter()
+                    .filter(|option| option.checked == Some(true) && option.disabled != Some(true))
+                    .map(|option| option.value)
+                    .collect(),
+            ),
+            UiPrompt::Input(request) => {
+                UiAnswer::Input(request.default.unwrap_or_else(|| "typed".to_owned()))
+            }
+            UiPrompt::Form(request) => {
+                let (secret_fields, plain): (Vec<_>, Vec<_>) = request
+                    .fields
+                    .into_iter()
+                    .partition(|field| field.field_type == FormFieldType::Secret);
+                UiAnswer::Form {
+                    values: plain
+                        .into_iter()
+                        .filter_map(|field| field.default.map(|value| (field.name, value)))
+                        .collect(),
+                    secrets: secret_fields
+                        .into_iter()
+                        .map(|field| (field.name, Self::typed_secret()))
+                        .collect(),
+                }
+            }
+            UiPrompt::Secret(_) => UiAnswer::Secret(Self::typed_secret()),
+        }
+    }
+
+    fn typed_secret() -> SecretValue {
+        SecretValue::new(Secret::new(TYPED_SECRET.to_owned()))
+    }
+}
+
+impl Host for FakeGui {
     fn tabs(&self) -> HostFuture<'_, Vec<TabInfo>> {
-        Box::pin(async { Ok(Vec::new()) })
+        Box::pin(async { Ok(vec![Self::tab(1, "core-sw1"), Self::tab(2, "core-sw2")]) })
     }
 
     fn connect(&self, _session: SessionId) -> HostFuture<'_, TabInfo> {
@@ -73,6 +147,42 @@ impl Host for NoGui {
     fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
         Box::pin(async { Err(ApiError::denied("never over RPC")) })
     }
+
+    fn ui(&self, _origin: CallOrigin, prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
+        Box::pin(async move { Ok(Self::answer(prompt)) })
+    }
+
+    fn run_command(
+        &self,
+        _origin: CallOrigin,
+        spec: RunCommandSpec,
+    ) -> HostFuture<'_, CommandOutput> {
+        Box::pin(async move {
+            let mode = spec.fixed_mode().unwrap_or(CommandMode::Exec);
+            spec.check_resolved(mode)?;
+            let mut stdout = format!("ran: {}", spec.command());
+            if let Some(typing) = spec.secret_input() {
+                stdout.push_str(&format!(
+                    " [typed {} bytes after {}]",
+                    typing.value().expose_secret().len(),
+                    typing.prompt()
+                ));
+            }
+            let (exit_status, completed_by) = match mode {
+                CommandMode::Exec => (Some(0), CompletedBy::Exit),
+                CommandMode::Shell => (None, CompletedBy::Prompt),
+            };
+            Ok(CommandOutput {
+                mode,
+                stdout,
+                stderr: String::new(),
+                exit_status,
+                signal: None,
+                truncated: false,
+                completed_by,
+            })
+        })
+    }
 }
 
 #[cfg(windows)]
@@ -97,12 +207,19 @@ fn ssh_session(folder: &Value, name: &str) -> Value {
     })
 }
 
+/// A token for the run `params` describe (`rpc.issue_token` without the lifetime), valid for an hour.
+async fn issue_token(owner: &mut RpcClient, mut params: Value) -> String {
+    params["ttl_secs"] = json!(3600);
+    let issued = owner.call("rpc.issue_token", params).await.expect("token");
+    issued["token"].as_str().expect("token text").to_owned()
+}
+
 #[tokio::main(flavor = "multi_thread")]
 async fn main() {
     let data = tempfile::tempdir().expect("data dir");
     let runtime = tempfile::tempdir().expect("runtime dir");
     let api = Arc::new(
-        Api::open(data.path(), LockedFields::default(), Arc::new(NoGui)).expect("open the store"),
+        Api::open(data.path(), LockedFields::default(), Arc::new(FakeGui)).expect("open the store"),
     );
     let owner = BearerToken::generate().expect("owner token");
     let owner_text = owner.expose().to_owned();
@@ -129,13 +246,47 @@ async fn main() {
         .issue_scoped(&[Scope::SessionsRead], Duration::from_secs(3600))
         .expect("scoped token");
 
+    let tab_scopes = ["tabs:read", "tabs:write", "tabs:exec", "ui:prompt"];
+    let any_scopes = [
+        "tabs:read",
+        "tabs:write",
+        "tabs:exec",
+        "ui:prompt",
+        "tabs:any",
+    ];
+    let bound = issue_token(
+        &mut owner_client,
+        json!({ "scopes": tab_scopes, "label": "bound.py", "tab": 1 }),
+    )
+    .await;
+    let any_tab = issue_token(
+        &mut owner_client,
+        json!({ "scopes": any_scopes, "label": "any.py" }),
+    )
+    .await;
+    let unattended = issue_token(
+        &mut owner_client,
+        json!({ "scopes": ["ui:prompt"], "label": "unattended.py", "attended": false }),
+    )
+    .await;
+    let prompt = issue_token(
+        &mut owner_client,
+        json!({ "scopes": ["ui:prompt"], "label": "example_prompt.py" }),
+    )
+    .await;
+
     println!(
         "{}",
         json!({
             "endpoint": endpoint.path().to_string_lossy(),
             "owner_token": owner_text,
             "read_only_token": read_only.expose(),
+            "bound_token": bound,
+            "any_tab_token": any_tab,
+            "unattended_token": unattended,
+            "prompt_token": prompt,
             "folder": folder["id"],
+            "typed_secret_len": TYPED_SECRET.len(),
         })
     );
 

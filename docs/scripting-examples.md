@@ -120,15 +120,19 @@ Python scripts are not sandboxed. A Python script can do anything your user can 
 | File | Language | What it does | Capability manifest | Runs in CI |
 | --- | --- | --- | --- | --- |
 | `examples/lua/bulk-create-from-csv.lua` | Lua | Creates a session per row of `data/hosts.csv` in a folder, skipping ones that exist | `api = ["sessions:read", "sessions:write"]`, `filesystem = ["data"]` | Yes, through `transitus-cli` |
-| `examples/lua/run-command-on-folder.lua` | Lua | Runs a command on every session of a folder, waits for the prompt with a timeout, writes the output to `output/<folder>.txt` | `api = ["sessions:read", "tabs:read", "tabs:write"]`, `filesystem = ["output"]` | No, manual only: it needs live SSH targets |
+| `examples/lua/run-command-on-folder.lua` | Lua | Opens a tab for every session of a folder that has none, runs a command on each in exec mode and writes the output and exit status to `output/<folder>.txt` | `api = ["sessions:read", "tabs:read", "tabs:write", "tabs:exec", "tabs:any"]`, `filesystem = ["output"]` | No, manual only: it needs live SSH targets |
+| `examples/lua/run-command-on-tab.lua` | Lua | Runs one command on a terminal tab (`tabs.run_command`, mode `auto`) and prints the output and exit status; acts only on the tab the run is bound to | `api = ["tabs:exec"]` | Parameters are parsed in the example test; running it needs a live tab |
+| `examples/lua/ui-secret-sudo.lua` | Lua | Asks for the sudo password with `ui.secret`, runs a command as root with `secret_input`, then `sudo -k` | `api = ["ui:prompt", "tabs:exec"]` | No, manual only: it needs a dialog answer and a host with sudo |
+| `examples/js/pick-and-confirm.js` | JavaScript | Asks where to release with `ui.select` and for confirmation with `ui.confirm`; every question has a default so it also runs unattended | `api = ["ui:prompt"]` | Yes, unattended through `transitus-cli` and in the example test |
 | `examples/js/update-jump-host.js` | JavaScript | Sets a jump host on the SSH sessions whose name contains a text; lists the changes unless `apply=true` | `api = ["sessions:read", "sessions:write"]` | Yes, through `transitus-cli` |
 | `examples/lua/ensure-keepalive-profile.lua` | Lua | Creates a keepalive profile unless one with that name exists | `api = ["sessions:read", "profiles:write"]` | Yes, through `transitus-cli` and in the example test |
 | `examples/js/ensure-keepalive-profile.js` | JavaScript | The same in JavaScript | `api = ["sessions:read", "profiles:write"]` | Yes, through `transitus-cli` and in the example test |
 | `examples/python/example_list_sessions.py` | Python | Prints the saved sessions | `api = ["sessions:read"]` | Yes, standalone against the test server |
+| `examples/python/example_prompt.py` | Python | Asks which checks to run (`ui.checklist`) and for a few settings (`ui.form`), then prints the answers | `api = ["ui:prompt"]` | Yes, standalone against the test server |
 
-Each manifest is the comment block at the top of the script, after the `transitus:capabilities` line. It requests only what that script uses: no example asks for `exec`, `network`, `vault` or `vault:list`, only the folder runner may type into tabs, and the filesystem grants are single folders next to the script
+Each manifest is the comment block at the top of the script, after the `transitus:capabilities` line. It requests only what that script uses: no example asks for `exec`, `network`, `vault` or `vault:list`, only the folder runner opens tabs and so asks for `tabs:any`, and the filesystem grants are single folders next to the script
 
-Arguments are passed to a script as `transitus.args`, for example `folder=Lab` (`--arg folder=Lab` with `transitus-cli`). Every `wait_for` call needs `timeout_ms`; a call without it is rejected
+Arguments are passed to a script as `transitus.args`, for example `folder=Lab` (`--arg folder=Lab` with `transitus-cli`). The Lua and JavaScript examples that take arguments declare them in a `transitus:parameters` block after the manifest ([Script parameters](user/scripting.md#script-parameters)), so `transitus-cli` checks a value, fills in a default and names a required one that is missing before the script starts. Every `wait_for` and `run_command` call needs `timeout_ms`; a call without it is rejected
 
 ### Bulk-create sessions from a CSV file
 
@@ -136,7 +140,40 @@ The CSV has the header `name,host,port,profile`. `profile` is the name of an SSH
 
 ### Run a command on every session of a folder
 
-The script connects each session that has no connected tab, waits for the prompt, sends the command followed by an `echo` of a marker, and waits for the marker so it reads the output of the command rather than the previous prompt. A session that fails is recorded in the report and the others continue. Use it on hosts you control: it types into live terminals
+The script connects each session that has no connected tab, waits for the shell prompt so the connection is up, then runs the command with `tabs.run_command` in exec mode: on the tab's own SSH connection, nothing typed into the tab, with the output, the error output and the exit status returned separately. A session that fails is recorded in the report and the others continue. It opens tabs other than the one it was started from, so its manifest lists `tabs:any`. Use it on hosts you control: it runs commands on live servers
+
+### Run a command on one tab
+
+`run-command-on-tab.lua` takes the id of a terminal tab (`tab`, as `tabs.list` reports it), a `command` and a `timeout` in seconds, and prints how the command ran and what it printed. Its manifest has `tabs:exec` but not `tabs:any`, so it acts only on the tab it was started from: start it from that tab in the Scripts panel, or pass `--tab` with the same id to `transitus-cli run-script`. Naming any other tab fails with `tab_out_of_scope`
+
+### Ask the user a question
+
+`pick-and-confirm.js` asks where a release should go and then for a confirmation. Both questions carry a `default`, so a run that nobody can answer (`transitus-cli run-script --non-interactive`, a scheduled run) takes the defaults and prints `confirmed lab`. `example_prompt.py` does the same from Python with a checklist and a form; it needs a running Transitus to show them
+
+### Run a command as root with sudo
+
+`ui-secret-sudo.lua` asks for the sudo password in a masked dialog. The script never sees the password: `ui.secret` returns a handle that only `tabs.run_command` accepts as `secret_input`, which types the password when the line `sudo password: ` appears. `sudo -k` at the end drops sudo's cached credentials. It needs somebody to answer the dialog, so it fails in an unattended run. See [Scrollback and secrets](user/scripting.md#scrollback-and-secrets)
+
+### Run the new examples
+
+```bash
+# a question with defaults, answered by nobody
+transitus-cli run-script examples/js/pick-and-confirm.js --non-interactive
+
+# a command on the tab with id 3 (the tab the run is bound to)
+transitus-cli run-script examples/lua/run-command-on-tab.lua --tab 3 --arg tab=3 --arg command="uptime"
+
+# sudo on tab 3: Transitus shows the password dialog
+transitus-cli run-script examples/lua/ui-secret-sudo.lua --tab 3 --arg tab=3 --arg command="systemctl status ssh"
+
+# every session of the folder Lab, output in examples/lua/output/Lab.txt
+transitus-cli run-script examples/lua/run-command-on-folder.lua --arg folder=Lab
+
+# the Python prompt example, through the Python runner
+transitus-cli run-script examples/python/example_prompt.py
+```
+
+The commands that use tabs and dialogs need a running Transitus with a connected SSH tab, which CI does not have, so only `pick-and-confirm.js` and the parameter declarations are part of the smoke tests
 
 ### Update the jump host in bulk
 

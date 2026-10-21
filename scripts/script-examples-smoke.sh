@@ -3,7 +3,9 @@
 # throwaway data directory, and checks what they left in the store: the folder `Imported`
 # holds core-sw1, core-sw2 and edge-rtr1 (examples/lua/data/hosts.csv), and edge-rtr1 uses the
 # session core-sw1 as its jump host. The keepalive examples leave exactly the profiles Keepalive
-# (Lua) and Other (JavaScript). CI runs it in ci/script-examples.yml.
+# (Lua) and Other (JavaScript). It also checks that a missing or misfitting parameter ends a run
+# with a usage error naming it, and that a script with questions takes its defaults when nobody
+# can answer (pick-and-confirm.js). CI runs it in ci/script-examples.yml.
 #
 # Usage: scripts/script-examples-smoke.sh
 #   TRANSITUS_CLI   a prebuilt transitus-cli binary; without it the script builds one with cargo
@@ -37,6 +39,20 @@ expect_last() {
     echo "ok: $2"
 }
 
+# Fails unless running script $1 with the remaining arguments ends with a usage error (exit
+# code 2) whose message contains $2.
+expect_usage_error() {
+    local script="$1" fragment="$2" output status=0
+    shift 2
+    output="$(run "$script" "$@" 2>&1)" || status=$?
+    if [ "$status" != 2 ] || [[ "$output" != *"$fragment"* ]]; then
+        echo "expected exit code 2 and a message with \"$fragment\", got $status:" >&2
+        printf '%s\n' "$output" >&2
+        exit 1
+    fi
+    echo "ok: usage error naming $fragment"
+}
+
 output="$(run examples/lua/bulk-create-from-csv.lua)"
 expect_last "$output" "done: 3 created in folder Imported"
 output="$(run examples/lua/bulk-create-from-csv.lua)"
@@ -47,6 +63,15 @@ output="$(run examples/js/update-jump-host.js "${jump[@]}")"
 expect_last "$output" "done: 1 to update (pass apply=true to save)"
 output="$(run examples/js/update-jump-host.js "${jump[@]}" --arg apply=true)"
 expect_last "$output" "done: 1 updated"
+
+# A required parameter that is missing, or a value that does not fit, ends the run before the
+# script starts and names the parameter.
+expect_usage_error examples/js/update-jump-host.js '`jump`' --arg match=edge
+expect_usage_error examples/js/update-jump-host.js '`apply`' "${jump[@]}" --arg apply=maybe
+
+# Nobody can answer headless, so every question takes its default and the script goes on.
+output="$(run examples/js/pick-and-confirm.js --non-interactive)"
+expect_last "$output" "confirmed lab"
 
 output="$(run examples/lua/ensure-keepalive-profile.lua)"
 expect_last "$output" "created Keepalive"

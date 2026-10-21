@@ -53,7 +53,7 @@ class FixtureServer:
 	def __init__(self, binary: str) -> None:
 		self.__process = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 		assert self.__process.stdout is not None
-		self.info: dict[str, str] = json.loads(self.__process.stdout.readline())
+		self.info: dict[str, Any] = json.loads(self.__process.stdout.readline())
 
 	def stop(self) -> None:
 		assert self.__process.stdin is not None
@@ -81,6 +81,19 @@ class ServerTestCase(unittest.TestCase):
 		client = TransitusClient.connect(self.server.info["endpoint"], self.server.info[token_key])
 		self.addCleanup(client.close)
 		return client
+
+	def run_example(self, script: str, token_key: str) -> "subprocess.CompletedProcess[str]":
+		"""Runs an example script as a child process that reaches the fixture with the token `token_key` through a token file."""
+		with tempfile.TemporaryDirectory() as directory:
+			token_file = Path(directory) / "token"
+			token_file.write_text(self.server.info[token_key], encoding="utf-8")
+			if sys.platform != "win32":
+				token_file.chmod(0o600)
+			environment = {**os.environ, transitus.ENDPOINT_ENV: self.server.info["endpoint"], transitus.TOKEN_FILE_ENV: str(token_file)}
+			installed_in = str(Path(transitus.__file__).resolve().parent.parent)
+			environment["PYTHONPATH"] = os.pathsep.join(filter(None, [installed_in, environment.get("PYTHONPATH")]))
+
+			return subprocess.run([sys.executable, str(PYTHON_DIR / script)], env=environment, capture_output=True, text=True, timeout=60, check=False)
 
 
 class ApiRoundTripTests(ServerTestCase):
@@ -157,16 +170,29 @@ class ApiRoundTripTests(ServerTestCase):
 
 		self.assertEqual(raised.exception.kind, "invalid_request")
 
-	def test_run_command_requires_a_timeout_and_a_host_that_runs_commands(self) -> None:
+	def test_run_command_requires_a_timeout_and_returns_the_full_result(self) -> None:
 		client = self.connect()
 
 		with self.assertRaises(RpcError) as missing:
 			client.tabs.run_command(tab=1, command="uptime")
-		with self.assertRaises(RpcError) as headless:
-			client.tabs.run_command(tab=1, command="uptime", timeout_ms=1000)
+		with self.assertRaises(RpcError) as exec_with_shell:
+			client.tabs.run_command(tab=1, command="uptime", timeout_ms=1000, mode="exec", shell={"completion": "idle"})
+		result = client.tabs.run_command(tab=1, command="uptime", timeout_ms=1000)
+		shell = client.tabs.run_command(tab=2, command="uptime", timeout_ms=1000, mode="shell")
 
 		self.assertEqual(missing.exception.kind, "invalid_request")
-		self.assertEqual(headless.exception.kind, "unavailable")
+		self.assertEqual(exec_with_shell.exception.kind, "invalid_request")
+		self.assertEqual(result, {"mode": "exec", "stdout": "ran: uptime", "stderr": "", "exit_status": 0, "signal": None, "truncated": False, "completed_by": "exit"})
+		self.assertEqual(shell["mode"], "shell")
+		self.assertIsNone(shell["exit_status"])
+		self.assertEqual(shell["completed_by"], "prompt")
+
+	def test_the_fixture_has_two_open_terminal_tabs(self) -> None:
+		client = self.connect()
+
+		tabs = client.tabs.list()
+
+		self.assertEqual([(tab["id"], tab["kind"], tab["state"]["state"]) for tab in tabs], [(1, "terminal", "connected"), (2, "terminal", "connected")])
 
 	def test_read_text_checks_its_limits_and_needs_a_host_that_reads_tabs(self) -> None:
 		client = self.connect()
@@ -211,19 +237,30 @@ class ScopeAndAuthTests(ServerTestCase):
 		self.assertIn("tabs:read", raised.exception.message)
 
 	def test_a_token_bound_to_a_tab_is_refused_every_other_tab(self) -> None:
-		owner = self.connect()
-		issued = owner.call("rpc.issue_token", {"scopes": ["tabs:write"], "ttl_secs": 60, "label": "bound.py", "tab": 1})
-		client = TransitusClient.connect(self.server.info["endpoint"], issued["token"])
-		self.addCleanup(client.close)
+		client = self.connect("bound_token")
 
 		with self.assertRaises(RpcError) as other:
 			client.tabs.send_text(tab=2, text="x")
+		with self.assertRaises(RpcError) as other_command:
+			client.tabs.run_command(tab=2, command="uptime", timeout_ms=1000)
 		with self.assertRaises(RpcError) as current:
 			client.broadcast.send(target={"kind": "current_tab"}, text="x")
+		own = client.tabs.run_command(tab=1, command="uptime", timeout_ms=1000)
 
 		self.assertEqual((other.exception.code, other.exception.kind), (-32014, "tab_out_of_scope"))
 		self.assertIn("tabs:any", other.exception.message)
+		self.assertEqual(other_command.exception.kind, "tab_out_of_scope")
 		self.assertEqual(current.exception.kind, "tab_out_of_scope")
+		self.assertEqual(own["stdout"], "ran: uptime", "its own tab is reachable")
+
+	def test_a_token_with_the_any_tab_scope_reaches_every_tab(self) -> None:
+		client = self.connect("any_tab_token")
+
+		client.tabs.send_text(tab=2, text="x")
+		output = client.tabs.run_command(tab=2, command="uptime", timeout_ms=1000)
+
+		self.assertIn("tabs:any", client.scopes)
+		self.assertEqual(output["stdout"], "ran: uptime")
 
 	def test_a_read_only_token_is_refused_a_profile_write_by_the_server(self) -> None:
 		client = self.connect("read_only_token")
@@ -279,19 +316,116 @@ class ScopeAndAuthTests(ServerTestCase):
 		self.assertIn("owner-only", str(raised.exception))
 
 	def test_the_list_sessions_example_prints_the_fixture_sessions(self) -> None:
-		with tempfile.TemporaryDirectory() as directory:
-			token_file = Path(directory) / "token"
-			token_file.write_text(self.server.info["read_only_token"], encoding="utf-8")
-			if sys.platform != "win32":
-				token_file.chmod(0o600)
-			environment = {**os.environ, transitus.ENDPOINT_ENV: self.server.info["endpoint"], transitus.TOKEN_FILE_ENV: str(token_file)}
-			installed_in = str(Path(transitus.__file__).resolve().parent.parent)
-			environment["PYTHONPATH"] = os.pathsep.join(filter(None, [installed_in, environment.get("PYTHONPATH")]))
-
-			result = subprocess.run([sys.executable, str(PYTHON_DIR / "example_list_sessions.py")], env=environment, capture_output=True, text=True, timeout=60, check=False)
+		result = self.run_example("example_list_sessions.py", "read_only_token")
 
 		self.assertEqual(result.returncode, 0, result.stderr)
 		self.assertEqual(sorted(line.split("\t")[0] for line in result.stdout.splitlines()), ["core-sw1", "core-sw2"])
+
+	def test_the_prompt_example_prints_the_checked_options_and_the_field_defaults(self) -> None:
+		result = self.run_example("example_prompt.py", "prompt_token")
+
+		self.assertEqual(result.returncode, 0, result.stderr)
+		self.assertEqual(result.stdout.splitlines(), ["checks: disk, load", "folder=Lab dry_run=True"])
+
+
+class PromptTests(ServerTestCase):
+	def test_a_confirm_and_a_select_round_trip_to_the_host_that_answers(self) -> None:
+		client = self.connect()
+		options = [{"value": "off", "label": "Off", "disabled": True}, {"value": "lab", "label": "Lab"}, {"value": "prod"}]
+
+		confirmed = client.ui.confirm(message="ok?")
+		picked = client.ui.select(options=options)
+
+		self.assertEqual(confirmed, {"confirmed": True})
+		self.assertEqual(picked, {"submitted": True, "value": "lab"}, "the first option that is not disabled")
+
+	def test_a_form_and_a_checklist_return_what_the_host_accepted(self) -> None:
+		client = self.connect()
+
+		checked = client.ui.checklist(options=[{"value": "a", "checked": True}, {"value": "b"}])
+		form = client.ui.form(fields=[{"name": "dry_run", "type": "boolean", "default": True}, {"name": "note", "type": "string", "default": "x"}])
+
+		self.assertEqual(checked, {"submitted": True, "values": ["a"]})
+		self.assertEqual(form, {"submitted": True, "values": {"dry_run": True, "note": "x"}})
+
+	def test_an_unattended_token_gets_the_default_or_an_unavailable_error(self) -> None:
+		client = self.connect("unattended_token")
+
+		with self.assertRaises(RpcError) as without_default:
+			client.ui.confirm(message="ok?")
+		with self.assertRaises(RpcError) as secret:
+			client.ui.secret(label="password")
+		defaulted = client.ui.confirm(message="ok?", default=True)
+		selected = client.ui.select(options=[{"value": "a"}, {"value": "b"}], default="b")
+
+		self.assertEqual(without_default.exception.kind, "unavailable")
+		self.assertEqual(secret.exception.kind, "unavailable")
+		self.assertEqual(defaulted, {"confirmed": True})
+		self.assertEqual(selected, {"submitted": True, "value": "b"})
+
+	def test_an_invalid_question_is_refused_before_the_host_sees_it(self) -> None:
+		client = self.connect()
+
+		with self.assertRaises(RpcError) as raised:
+			client.ui.select(options=[{"value": "a"}], default="missing")
+
+		self.assertEqual(raised.exception.kind, "invalid_request")
+
+	def test_a_token_without_the_prompt_scope_is_refused_ui(self) -> None:
+		client = self.connect("read_only_token")
+
+		with self.assertRaises(RpcError) as raised:
+			client.ui.confirm(message="ok?")
+
+		self.assertEqual(raised.exception.kind, "permission_denied")
+		self.assertIn("ui:prompt", raised.exception.message)
+
+
+class SecretRoundTripTests(ServerTestCase):
+	def test_ui_secret_returns_a_handle_that_never_shows_and_reaches_run_command_only_by_the_server(self) -> None:
+		client = self.connect("any_tab_token")
+
+		answer = client.ui.secret(label="sudo password")
+		handle = answer["handle"]
+		output = client.tabs.run_command(tab=1, mode="shell", timeout_ms=1000, command="sudo -S true", secret_input={"handle": handle, "prompt": "^pw: $"})
+
+		self.assertTrue(answer["submitted"])
+		self.assertIsInstance(handle, SecretHandle)
+		for shown in [str(handle), repr(handle), f"{handle}", repr(answer), str(answer)]:
+			self.assertIn("<secret>", shown)
+			self.assertNotIn("sec_", shown)
+		with self.assertRaises(TypeError):
+			pickle.dumps(handle)
+		self.assertTrue(json.loads(json.dumps({"handle": handle}))["handle"].startswith("sec_"))
+		self.assertEqual(output["stdout"], f"ran: sudo -S true [typed {self.server.info['typed_secret_len']} bytes after ^pw: $]")
+
+	def test_a_secret_form_field_is_a_handle_too(self) -> None:
+		client = self.connect("any_tab_token")
+
+		answer = client.ui.form(fields=[{"name": "user", "type": "string", "default": "root"}, {"name": "pw", "type": "secret"}])
+
+		self.assertEqual(answer["values"]["user"], "root")
+		self.assertIsInstance(answer["values"]["pw"], SecretHandle)
+
+	def test_a_handle_of_another_run_is_unknown(self) -> None:
+		first = self.connect("any_tab_token")
+		second = self.connect("bound_token")
+		handle = first.ui.secret(label="password")["handle"]
+
+		with self.assertRaises(RpcError) as raised:
+			second.tabs.run_command(tab=1, mode="shell", timeout_ms=1000, command="sudo -S true", secret_input={"handle": handle, "prompt": "^pw: $"})
+
+		self.assertEqual(raised.exception.kind, "invalid_request")
+		self.assertIn("unknown secret handle", raised.exception.message)
+
+	def test_a_handle_is_refused_as_text_to_type(self) -> None:
+		client = self.connect("any_tab_token")
+		handle = client.ui.secret(label="password")["handle"]
+
+		with self.assertRaises(RpcError) as raised:
+			client.tabs.send_text(tab=1, text=handle)
+
+		self.assertEqual(raised.exception.kind, "invalid_request")
 
 
 class EndpointTrustTests(unittest.TestCase):

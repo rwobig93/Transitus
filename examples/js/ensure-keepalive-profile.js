@@ -1,5 +1,18 @@
 // transitus:capabilities
 // api = ["sessions:read", "profiles:write"]
+// transitus:parameters
+// [[parameter]]
+// name = "name"
+// type = "string"
+// label = "Profile name"
+// default = "Keepalive"
+// [[parameter]]
+// name = "seconds"
+// type = "integer"
+// label = "Seconds between probes"
+// default = 30
+// min = 1
+// max = 86400
 
 // Creates a keepalive profile that probes the SSH connection every few seconds, unless a
 // keepalive profile with that name exists, so running it twice changes nothing. It is granted

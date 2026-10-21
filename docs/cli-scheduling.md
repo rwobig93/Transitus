@@ -87,7 +87,6 @@ transitus-cli run-script show-version.lua --tab "core-sw1"
 - A scheduled job passes `--tab` on the scheduler's command line like any other option. Tab ids change every time Transitus starts, so a scheduled job is better off naming a session
 
 ## Script parameters
-## Script parameters
 
 A script can declare the values it takes in a `transitus:parameters` comment block next to its capability manifest. The comment starts with `--` in Lua, `//` in JavaScript and `#` in Python
 
@@ -102,6 +101,8 @@ A script can declare the values it takes in a `transitus:parameters` comment blo
 -- type = "string"
 -- required = true
 ```
+
+Every key a declaration takes is described in [Script parameters](user/scripting.md#script-parameters).
 
 Before the script starts, the CLI checks every `--arg` that names a declared parameter against its declaration: the type, the choices, the length and the pattern. A value that does not fit ends the run with exit code 2 and names the parameter, and the script prints nothing. Arguments the script does not declare pass through unchanged. A declared `default` fills in a parameter that `--arg` did not give; an explicit `--arg` always wins over it
 

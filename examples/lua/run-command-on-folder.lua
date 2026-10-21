@@ -1,9 +1,40 @@
 -- transitus:capabilities
--- api = ["sessions:read", "tabs:read", "tabs:write"]
+-- api = ["sessions:read", "tabs:read", "tabs:write", "tabs:exec", "tabs:any"]
 -- filesystem = ["output"]
+-- transitus:parameters
+-- [[parameter]]
+-- name = "folder"
+-- type = "string"
+-- label = "Folder"
+-- description = "Name of the folder whose sessions to use"
+-- required = true
+-- [[parameter]]
+-- name = "command"
+-- type = "string"
+-- label = "Command"
+-- default = "uname -a"
+-- [[parameter]]
+-- name = "prompt"
+-- type = "string"
+-- label = "Shell prompt"
+-- description = "Regular expression for the shell prompt at the line end"
+-- default = "[$#>] $"
+-- [[parameter]]
+-- name = "timeout"
+-- type = "integer"
+-- label = "Timeout in seconds"
+-- default = 30
+-- min = 1
+-- max = 3600
 
 -- Runs one command on every session of a folder and saves what each printed to a file. It
 -- needs live SSH targets and the GUI, so it is run by hand and is not part of the CI smoke tests.
+--
+-- The script opens a tab for every session that has none, so it acts on tabs other than the one
+-- it was started from and its manifest lists `tabs:any`. It runs the command in exec mode, on the
+-- tab's own SSH connection: nothing is typed into the tab, and the output, the error output and
+-- the exit status come back separately. The shell prompt is only waited for, so a tab that has
+-- just been opened is connected and logged in before the command runs.
 --
 -- Arguments (transitus.args):
 --   folder   name of the folder whose sessions to use                 (required)
@@ -17,11 +48,6 @@ local folder_name = transitus.args.folder or error("pass folder=<name of a folde
 local command = transitus.args.command or "uname -a"
 local prompt = transitus.args.prompt or "[$#>] $"
 local timeout_ms = (tonumber(transitus.args.timeout) or 30) * 1000
-local scrollback_lines = 200
-
--- The echoed command line contains `$((1+1))` literally while the output has `2`, so this
--- marker appears only once the command has finished.
-local done_marker = "__transitus_done_2__"
 
 local function find_by_name(items, name)
 	for _, item in ipairs(items) do
@@ -45,9 +71,15 @@ local function run_on(session)
 	local tab = open_tab(session)
 	-- Every wait-for needs an explicit timeout; it fails the call instead of waiting forever.
 	transitus.tabs.wait_for{ tab = tab.id, pattern = prompt, regex = true, timeout_ms = timeout_ms }
-	transitus.tabs.send_text{ tab = tab.id, text = command .. "; echo __transitus_done_$((1+1))__\r" }
-	transitus.tabs.wait_for{ tab = tab.id, pattern = done_marker, timeout_ms = timeout_ms }
-	return transitus.tabs.read_scrollback{ tab = tab.id, lines = scrollback_lines }
+	return transitus.tabs.run_command{ tab = tab.id, command = command, mode = "exec", timeout_ms = timeout_ms }
+end
+
+local function describe(out)
+	local lines = { "exit status: " .. tostring(out.exit_status or out.signal or "unknown"), out.stdout }
+	if out.stderr ~= "" then
+		table.insert(lines, "stderr: " .. out.stderr)
+	end
+	return table.concat(lines, "\n")
 end
 
 local folder = find_by_name(transitus.folders.list(), folder_name) or error("no folder named " .. folder_name)
@@ -57,7 +89,7 @@ for _, session in ipairs(transitus.sessions.list{ folder = folder.id }) do
 	table.insert(report, "== " .. session.name)
 	local ok, result = pcall(run_on, session)
 	if ok then
-		table.insert(report, table.concat(result, "\n"))
+		table.insert(report, describe(result))
 		print("ok " .. session.name)
 	else
 		table.insert(report, "failed: " .. tostring(result))

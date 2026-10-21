@@ -15,7 +15,9 @@ use transitus_script::api::{
     Api, ApiError, CancelToken, ErrorKind, Host, HostFuture, Request, ScreenText, TabId, TabInfo,
     WaitMatch, WaitPattern,
 };
-use transitus_script::host::{EngineRegistry, MemoryLog, RunOrigin, RunRequest, ScriptHost};
+use transitus_script::host::{
+    EngineRegistry, Manifest, MemoryLog, Parameters, RunOrigin, RunRequest, ScriptHost,
+};
 
 /// A host with no GUI: nothing is open and nothing can connect.
 struct NoGui;
@@ -96,6 +98,11 @@ impl Lab {
 
     /// Runs an example with `key=value` arguments and returns what it printed.
     fn run(&self, example: &str, args: &[&str]) -> Vec<String> {
+        self.run_as(example, args, RunOrigin::default())
+    }
+
+    /// [`Lab::run`] for a run that starts as `origin`.
+    fn run_as(&self, example: &str, args: &[&str], origin: RunOrigin) -> Vec<String> {
         let log = Arc::new(MemoryLog::default());
         let args: BTreeMap<String, String> = args
             .iter()
@@ -108,7 +115,7 @@ impl Lab {
             args,
             cancel: CancelToken::new(),
             log: log.clone(),
-            origin: RunOrigin::default(),
+            origin,
         })
         .unwrap_or_else(|err| panic!("{example}: {err:?}"));
         log.lines().into_iter().map(|(_, line)| line).collect()
@@ -237,4 +244,168 @@ fn the_lua_and_javascript_examples_work_on_one_store() {
         &["jump=core-sw1", "match=edge", "apply=true"],
     );
     assert_eq!(repeated, ["unchanged edge-rtr1", "done: 0 updated"]);
+}
+
+#[test]
+fn pick_and_confirm_takes_its_defaults_when_nobody_can_answer() {
+    let lab = Lab::new();
+
+    let lines = lab.run_as("js/pick-and-confirm.js", &[], RunOrigin::unattended());
+
+    assert_eq!(lines, ["confirmed lab"]);
+}
+
+/// What an example declares: its path below `examples/`, its comment prefix, the API scopes of
+/// its manifest and the names of its parameters.
+struct Shipped {
+    file: &'static str,
+    comment: &'static str,
+    scopes: &'static [&'static str],
+    parameters: &'static [&'static str],
+}
+
+const SHIPPED: [Shipped; 9] = [
+    Shipped {
+        file: "lua/bulk-create-from-csv.lua",
+        comment: "--",
+        scopes: &["sessions:read", "sessions:write"],
+        parameters: &["csv", "folder"],
+    },
+    Shipped {
+        file: "lua/ensure-keepalive-profile.lua",
+        comment: "--",
+        scopes: &["sessions:read", "profiles:write"],
+        parameters: &["name", "seconds"],
+    },
+    Shipped {
+        file: "lua/run-command-on-folder.lua",
+        comment: "--",
+        scopes: &[
+            "sessions:read",
+            "tabs:read",
+            "tabs:write",
+            "tabs:exec",
+            "tabs:any",
+        ],
+        parameters: &["folder", "command", "prompt", "timeout"],
+    },
+    Shipped {
+        file: "lua/run-command-on-tab.lua",
+        comment: "--",
+        scopes: &["tabs:exec"],
+        parameters: &["tab", "command", "timeout"],
+    },
+    Shipped {
+        file: "lua/ui-secret-sudo.lua",
+        comment: "--",
+        scopes: &["ui:prompt", "tabs:exec"],
+        parameters: &["tab", "command", "timeout"],
+    },
+    Shipped {
+        file: "js/ensure-keepalive-profile.js",
+        comment: "//",
+        scopes: &["sessions:read", "profiles:write"],
+        parameters: &["name", "seconds"],
+    },
+    Shipped {
+        file: "js/pick-and-confirm.js",
+        comment: "//",
+        scopes: &["ui:prompt"],
+        parameters: &[],
+    },
+    Shipped {
+        file: "js/update-jump-host.js",
+        comment: "//",
+        scopes: &["sessions:read", "sessions:write"],
+        parameters: &["jump", "match", "apply"],
+    },
+    Shipped {
+        file: "python/example_prompt.py",
+        comment: "#",
+        scopes: &["ui:prompt"],
+        parameters: &[],
+    },
+];
+
+#[test]
+fn every_example_opens_with_the_manifest_and_the_parameters_it_documents() {
+    for shipped in &SHIPPED {
+        let source = std::fs::read_to_string(example_path(shipped.file)).expect("read");
+
+        let manifest = Manifest::parse_if_present(&source, shipped.comment)
+            .unwrap_or_else(|err| panic!("{}: {}", shipped.file, err.message))
+            .unwrap_or_else(|| panic!("{} has no manifest", shipped.file));
+        let parameters = Parameters::parse(&source, shipped.comment)
+            .unwrap_or_else(|err| panic!("{}: {}", shipped.file, err.message));
+
+        let scopes: Vec<_> = manifest.api.iter().map(|scope| scope.as_str()).collect();
+        assert_eq!(scopes, shipped.scopes, "{}", shipped.file);
+        assert_eq!(
+            parameters.names().collect::<Vec<_>>(),
+            shipped.parameters,
+            "{}",
+            shipped.file
+        );
+    }
+}
+
+#[test]
+fn every_example_file_is_listed_above() {
+    let mut on_disk: Vec<String> = ["lua", "js", "python"]
+        .iter()
+        .flat_map(|folder| {
+            std::fs::read_dir(example_path(folder))
+                .expect("read the examples folder")
+                .map(move |entry| (folder, entry.expect("entry").file_name()))
+        })
+        .map(|(folder, name)| format!("{folder}/{}", name.to_string_lossy()))
+        .filter(|path| [".lua", ".js", ".py"].iter().any(|ext| path.ends_with(ext)))
+        .collect();
+    on_disk.sort();
+
+    let mut listed: Vec<&str> = SHIPPED.iter().map(|shipped| shipped.file).collect();
+    listed.push("python/example_list_sessions.py");
+    listed.sort_unstable();
+
+    assert_eq!(on_disk, listed);
+}
+
+#[test]
+fn only_the_folder_runner_acts_on_tabs_it_does_not_run_from() {
+    for shipped in &SHIPPED {
+        assert_eq!(
+            shipped.scopes.contains(&"tabs:any"),
+            shipped.file == "lua/run-command-on-folder.lua",
+            "{}",
+            shipped.file
+        );
+    }
+}
+
+#[test]
+fn update_jump_host_declares_what_the_command_line_checks() {
+    let source = std::fs::read_to_string(example_path("js/update-jump-host.js")).expect("read");
+    let parameters = Parameters::parse(&source, "//").expect("parameters");
+    let given = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    };
+
+    let without_jump = parameters
+        .resolve(&given(&[("match", "edge")]), None)
+        .expect("resolve");
+    let complete = parameters
+        .resolve(&given(&[("jump", "core-sw1"), ("match", "edge")]), None)
+        .expect("resolve");
+    let wrong_flag = parameters.resolve(
+        &given(&[("jump", "core-sw1"), ("match", "edge"), ("apply", "yes")]),
+        None,
+    );
+
+    assert_eq!(without_jump.missing, ["jump"]);
+    assert!(complete.missing.is_empty());
+    assert_eq!(complete.args["apply"], "false", "the default is filled in");
+    assert!(wrong_flag.is_err(), "apply is a boolean");
 }

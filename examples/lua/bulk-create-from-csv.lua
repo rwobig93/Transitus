@@ -1,6 +1,19 @@
 -- transitus:capabilities
 -- api = ["sessions:read", "sessions:write"]
 -- filesystem = ["data"]
+-- transitus:parameters
+-- [[parameter]]
+-- name = "csv"
+-- type = "string"
+-- label = "CSV file"
+-- description = "Path of the CSV file, relative to this script"
+-- default = "data/hosts.csv"
+-- [[parameter]]
+-- name = "folder"
+-- type = "string"
+-- label = "Folder"
+-- description = "Name of the target folder, created when absent"
+-- default = "Imported"
 
 -- Creates one SSH session per row of a CSV file (name,host,port,profile) in a folder, and
 -- skips rows whose session already exists, so running it twice changes nothing.

@@ -1,6 +1,6 @@
 # Lint and type-check settings of the built-in sysadmin scripts and their helper package (lib/transitus_sysadmin).
 # The helper is shipped next to the `transitus` client (examples/python), which it imports; the Python floor is 3.11.
-# mypy is pinned in scripts/python-client-tests.sh (`mypy_version`); run it from this folder: `mypy lib/transitus_sysadmin tests`.
+# mypy and ruff are pinned in scripts/python-pins.sh and scripts/builtin-scripts-tests.sh; run all checks with `scripts/builtin-scripts-tests.sh --typecheck --lint`.
 
 [tool.ruff]
 line-length = 180

@@ -11,6 +11,9 @@
 # (Ubuntu 22.04) ships Python 3.10 and the package needs 3.11+ (the generated stubs use
 # typing.NotRequired).
 #
+# The built-in sysadmin scripts have their own job at the end (`builtin-scripts:python`, scripts/builtin-scripts-tests.sh):
+# it uses the Python image pinned below too, but needs neither the rpc_fixture nor the Rust image.
+#
 # The Lua and JavaScript examples run through the headless CLI (8-4) against a throwaway data
 # directory: `scripts/script-examples-smoke.sh` runs bulk-create-from-csv.lua (twice, the second
 # run must change nothing) and update-jump-host.js (a dry run, then apply=true), then checks the
@@ -53,3 +56,16 @@ script-examples:python:
   script:
     - bash scripts/python-client-tests.sh --typecheck
     - bash scripts/python-client-tests.sh
+
+# The built-in sysadmin scripts (builtin-scripts/) and their helper package: mypy --strict and ruff (pinned in
+# scripts/python-pins.sh and scripts/builtin-scripts-tests.sh), then the unit tests of the helper, the test harness
+# and the script lint over every script. No Transitus build and no SSH host is needed, so it has no `needs`.
+builtin-scripts:python:
+  extends: .mr_job
+  image: $CI_PYTHON_IMAGE
+  tags:
+    - general
+  stage: test
+  script:
+    - bash scripts/builtin-scripts-tests.sh --typecheck --lint
+    - bash scripts/builtin-scripts-tests.sh

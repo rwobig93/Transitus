@@ -42,6 +42,7 @@ HOSTILE_ARGS = [
 	"caf\xe9 \N{CHECK MARK}",
 ]
 SHELLS = [name for name in ("sh", "bash", "dash", "zsh") if shutil.which(name)]
+SELINUX = bool(shutil.which("chcon") and shutil.which("selinuxenabled") and subprocess.run(["selinuxenabled"], check=False).returncode == 0)
 
 # endregion
 
@@ -204,6 +205,54 @@ class RealShellTests(unittest.TestCase):
 		done = subprocess.run([SHELLS[0], "-c", command.render(PrivilegeMode.NONE)], cwd=self.work, capture_output=True, text=True, encoding="utf-8", timeout=30, check=False)
 		self.assertNotEqual(done.returncode, 0)
 		self.assertEqual(os.listdir(self.work), [])
+
+	def write(self, target: Path, mode: str | None) -> None:
+		self.run_line(SHELLS[0], Command.write_file(str(target), ["# managed", "value = 1"], mode, needs_root=False).render(PrivilegeMode.NONE))
+
+	def test_write_file_keeps_the_permissions_of_an_existing_file_unless_a_mode_is_given(self) -> None:
+		target = self.work / "app.conf"
+		target.write_text("old\n")
+		target.chmod(0o640)
+		self.write(target, None)
+		self.assertEqual(target.read_text(), "# managed\nvalue = 1\n")
+		self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+		self.write(target, "0600")
+		self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+	def test_write_file_gives_a_new_file_the_default_or_the_given_mode(self) -> None:
+		first, second = self.work / "first.conf", self.work / "second.conf"
+		self.write(first, None)
+		self.write(second, "0600")
+		self.assertEqual((stat.S_IMODE(first.stat().st_mode), stat.S_IMODE(second.stat().st_mode)), (0o644, 0o600))
+		self.assertEqual(sorted(os.listdir(self.work)), ["first.conf", "second.conf"])
+
+	def test_write_file_keeps_extended_attributes_like_a_security_label(self) -> None:
+		target = self.work / "labelled.conf"
+		target.write_text("old\n")
+		try:
+			os.setxattr(target, "user.transitus.test", b"kept")
+		except (AttributeError, OSError):
+			self.skipTest("this filesystem has no user extended attributes")
+		self.write(target, None)
+		self.assertEqual(os.getxattr(target, "user.transitus.test"), b"kept")
+
+	@unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0, "needs root to give a file to another user")
+	def test_write_file_keeps_the_owner_and_group_of_an_existing_file(self) -> None:
+		target = self.work / "owned.conf"
+		target.write_text("old\n")
+		os.chown(target, 65534, 65533)
+		self.write(target, None)
+		self.assertEqual((target.stat().st_uid, target.stat().st_gid), (65534, 65533))
+		self.assertEqual(target.read_text(), "# managed\nvalue = 1\n")
+
+	@unittest.skipUnless(SELINUX, "SELinux is not enabled here")
+	def test_write_file_keeps_the_selinux_context_of_an_existing_file(self) -> None:
+		target = self.work / "labelled.conf"
+		target.write_text("old\n")
+		subprocess.run(["chcon", "-t", "user_home_t", str(target)], check=True)
+		before = subprocess.run(["stat", "-c", "%C", str(target)], capture_output=True, text=True, check=True).stdout
+		self.write(target, None)
+		self.assertEqual(subprocess.run(["stat", "-c", "%C", str(target)], capture_output=True, text=True, check=True).stdout, before)
 
 
 # endregion

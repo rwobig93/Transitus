@@ -125,13 +125,15 @@ class Command:
 		return cls(("sh", "-c", script, SH_NAME, *args), mutates, timeout_s, needs_root, refresh, max_output_bytes)
 
 	@classmethod
-	def write_file(cls, path: str, lines: Iterable[str], mode: str, *, needs_root: bool = True, timeout_s: int = DEFAULT_TIMEOUT_S) -> "Command":
-		"""Writes `lines` to `path` with permissions `mode` (octal, such as `0644`): a private temporary file next to it
-		(umask 077), then chmod and an atomic rename. At most 2 KiB of content; every line travels as one argument."""
+	def write_file(cls, path: str, lines: Iterable[str], mode: str | None = None, *, needs_root: bool = True, timeout_s: int = DEFAULT_TIMEOUT_S) -> "Command":
+		"""Writes `lines` to `path`: a private temporary file next to it (umask 077), then an atomic rename. A file that
+		already exists keeps its owner, group, SELinux context and (without `mode`) its permissions, because the temporary
+		file starts as a copy of it; a new file gets `mode` (octal, such as `0644`; default `0644`). With `mode`, the
+		permissions are always set to it. At most 2 KiB of content; every line travels as one argument."""
 		Validators.abs_path(path)
 		if path == "/" or path.endswith("/"):
 			raise ValidationError(f"write_file: `{TerminalText.preview(path)}` is not a file path")
-		if _FILE_MODE.fullmatch(mode) is None:
+		if mode is not None and _FILE_MODE.fullmatch(mode) is None:
 			raise ValidationError(f"write_file: mode `{TerminalText.preview(mode)}` is not an octal mode")
 		content = list(lines)
 		if not content:
@@ -143,9 +145,10 @@ class Command:
 			raise ValidationError(f"write_file: the content is larger than {MAX_FILE_BYTES} bytes")
 		return cls.sh(
 			'umask 077; t=$(mktemp "$1.transitus.XXXXXX") || exit 1; f=$1; m=$2; shift 2; '
-			'{ printf "%s\\n" "$@" > "$t" && chmod "$m" "$t" && mv -f "$t" "$f"; } || { rm -f "$t"; exit 1; }',
+			'{ if [ -e "$f" ]; then cp --preserve=all "$f" "$t"; elif [ -z "$m" ]; then m=0644; fi '
+			'&& printf "%s\\n" "$@" > "$t" && { [ -z "$m" ] || chmod "$m" "$t"; } && mv -f "$t" "$f"; } || { rm -f "$t"; exit 1; }',
 			path,
-			mode,
+			mode or "",
 			*content,
 			mutates=True,
 			needs_root=needs_root,

@@ -917,6 +917,13 @@ pub struct Harness {
     pub prompts_answered: usize,
     /// Every auth prompt request asked so far.
     pub auth_asked: Vec<PromptRequest>,
+    /// Every FTPS certificate question asked so far.
+    pub certificates_asked: Vec<super::prompt::CertificateRequest>,
+    /// The sign-in line of every host key question asked so far.
+    pub host_keys_asked: Vec<Option<String>>,
+    /// Every notice a connection sent through the hub, kept here instead of shown so it does
+    /// not hold up the questions behind it.
+    pub notices: Vec<String>,
     pub dir: tempfile::TempDir,
 }
 
@@ -948,6 +955,9 @@ impl Harness {
             auth_answers: VecDeque::new(),
             prompts_answered: 0,
             auth_asked: Vec::new(),
+            certificates_asked: Vec::new(),
+            host_keys_asked: Vec::new(),
+            notices: Vec::new(),
             dir,
         }
     }
@@ -982,11 +992,18 @@ impl Harness {
             }
         }
         for event in events {
-            if let HubEvent::TrustedX11 { request, .. } = &event {
-                self.x11_asked.push((**request).clone());
-            }
-            if let HubEvent::Auth { request, .. } = &event {
-                self.auth_asked.push((**request).clone());
+            match &event {
+                HubEvent::TrustedX11 { request, .. } => self.x11_asked.push((**request).clone()),
+                HubEvent::Auth { request, .. } => self.auth_asked.push((**request).clone()),
+                HubEvent::Certificate { request, .. } => {
+                    self.certificates_asked.push((**request).clone());
+                }
+                HubEvent::HostKey { sign_in, .. } => self.host_keys_asked.push(sign_in.clone()),
+                HubEvent::Notice(text) => {
+                    self.notices.push(text.clone());
+                    continue;
+                }
+                HubEvent::HostKeyChanged(_) | HubEvent::Withdrawn(_) => {}
             }
             self.hub(event);
         }

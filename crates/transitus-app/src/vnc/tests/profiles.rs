@@ -10,6 +10,8 @@ use transitus_core::profiles::Profiles;
 use transitus_core::profiles::protocol::FieldSource;
 use transitus_core::settings::{ProxyConfig, ProxyKind};
 
+use crate::credential_origin::Verdict;
+
 use super::*;
 
 /// A VNC session that sets nothing but its host.
@@ -335,13 +337,14 @@ fn the_cleartext_opt_in_gives_a_quick_connect_the_profile_login_marked_as_inheri
     let allowed = quick(&data, &quick_request(None, 5900), true, &ProxyMode::System);
     assert_eq!(allowed.credential, Some(credential));
     assert_eq!(allowed.settings.username.as_deref(), Some("viewer"));
+    let inherited = allowed.inherited_login.as_ref().expect("inherited");
     assert!(
-        matches!(
-            allowed.inherited_login,
-            Some(FieldSource::DefaultProfile { .. })
-        ),
-        "{:?}",
-        allowed.inherited_login
+        matches!(inherited.login.from, FieldSource::DefaultProfile { .. }),
+        "{inherited:?}"
+    );
+    assert!(
+        matches!(inherited.verdict, Verdict::UseUnencrypted { .. }),
+        "Auto may negotiate a type that does not check the server: {inherited:?}"
     );
 
     let typed = quick(
@@ -388,4 +391,139 @@ fn an_action_bar_flag_a_session_or_profile_sets_belongs_to_the_tab() {
 
     let target = quick(&data, &quick_request(None, 5900), false, &ProxyMode::System);
     assert_eq!(target.action_bar, Some(false));
+}
+
+#[test]
+fn a_profile_credential_is_withheld_from_security_that_does_not_check_the_server() {
+    let data = Data::new();
+    let set = |profile: &mut VncProtocolProfile, security, opt_in| {
+        profile.login.credential = Some(data.credential.into());
+        profile.login.user_name = Some("viewer".into());
+        profile.vnc.security = Some(security);
+        profile.cleartext.allow_cleartext_credential = opt_in;
+    };
+    let session = bare("kvm.lan");
+    data.save_bare(&session);
+    let target = || {
+        data.target(&session, false, &ProxyMode::System)
+            .expect("connectable")
+    };
+
+    data.default_profile(|profile| set(profile, VncSecurityPreference::Auto, None));
+    let withheld = target();
+    assert_eq!(withheld.credential, None);
+    assert_eq!(withheld.settings.username, None);
+    let inherited = withheld.inherited_login.as_ref().expect("inherited");
+    assert_eq!(inherited.verdict, Verdict::Withhold);
+    assert_eq!(
+        inherited.notice().map(|notice| notice.text()),
+        Some(strings::inherited_login_withheld("Default (Lab)"))
+    );
+
+    data.default_profile(|profile| set(profile, VncSecurityPreference::Auto, Some(true)));
+    let opted = target();
+    assert_eq!(opted.credential, Some(data.credential));
+    assert_eq!(opted.settings.username.as_deref(), Some("viewer"));
+    let inherited = opted.inherited_login.as_ref().expect("inherited");
+    assert!(matches!(inherited.verdict, Verdict::UseUnencrypted { .. }));
+
+    // The session turning the opt-in off overrides the profile, and on overrides it the other
+    // way.
+    let mut off = bare("kvm.lan");
+    if let ProtocolConfig::Vnc(config) = &mut off.protocol {
+        config.allow_cleartext_credential = Some(false);
+    }
+    data.save_bare(&off);
+    let off_target = data
+        .target(&off, false, &ProxyMode::System)
+        .expect("connectable");
+    assert_eq!(off_target.credential, None);
+    data.default_profile(|profile| set(profile, VncSecurityPreference::Auto, None));
+    let mut on = bare("kvm.lan");
+    if let ProtocolConfig::Vnc(config) = &mut on.protocol {
+        config.allow_cleartext_credential = Some(true);
+    }
+    data.save_bare(&on);
+    let on_target = data
+        .target(&on, false, &ProxyMode::System)
+        .expect("connectable");
+    assert_eq!(on_target.credential, Some(data.credential));
+    assert!(matches!(
+        on_target.inherited_login.as_ref().map(|used| &used.verdict),
+        Some(Verdict::UseUnencrypted {
+            allowed_by: FieldSource::Session
+        })
+    ));
+
+    for security in [VncSecurityPreference::VeNCrypt, VncSecurityPreference::Ra2] {
+        data.default_profile(|profile| set(profile, security, None));
+        let checked = target();
+        assert_eq!(checked.credential, Some(data.credential), "{security:?}");
+        assert_eq!(
+            checked.inherited_login.as_ref().map(|used| &used.verdict),
+            Some(&Verdict::Use),
+            "{security:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connect_says_once_why_an_inherited_credential_was_withheld() {
+    let data = Data::new();
+    let (server, _closed) = fake_vnc_server().await;
+    data.default_profile(|profile| {
+        profile.endpoint.port = Some(server.port());
+        profile.login.credential = Some(data.credential.into());
+    });
+    let session = bare("127.0.0.1");
+    data.save_bare(&session);
+    let no_chains = |_: &str, _| None;
+    let env = data.env(&no_chains);
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let _hub = vnc.take_hub();
+
+    let _ = vnc
+        .connect_saved(session.id, &env, &mut windows)
+        .expect("VNC");
+
+    assert_eq!(
+        vnc.prompts.notices(),
+        [strings::inherited_login_withheld("Default (Lab)").as_str()]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_identity_question_names_the_inherited_credential_it_will_sign_in_with() {
+    let data = Data::new();
+    let closed = ClosedPort::reserve();
+    data.default_profile(|profile| {
+        profile.endpoint.port = Some(closed.port());
+        profile.login.credential = Some(data.credential.into());
+        profile.vnc.security = Some(VncSecurityPreference::VeNCrypt);
+    });
+    let session = bare("127.0.0.1");
+    data.save_bare(&session);
+    let no_chains = |_: &str, _| None;
+    let env = data.env(&no_chains);
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let _hub = vnc.take_hub();
+    let _ = vnc
+        .connect_saved(session.id, &env, &mut windows)
+        .expect("VNC");
+    let tab = only_tab(&windows);
+    assert!(
+        vnc.prompts.notices().is_empty(),
+        "the server is checked first"
+    );
+
+    let (_, _answer) = ask_identity(&mut vnc, &mut windows, tab, 1, None);
+
+    assert_eq!(
+        vnc.prompts.identity_sign_ins(),
+        [Some(
+            strings::inherited_sign_in_note(true, "Default (Lab)").as_str()
+        )]
+    );
 }

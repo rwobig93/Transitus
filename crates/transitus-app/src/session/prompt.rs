@@ -40,6 +40,7 @@
 
 mod certificate;
 mod origin;
+mod sign_in;
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -64,6 +65,8 @@ use zeroize::Zeroizing;
 pub use self::certificate::CertificateRequest;
 use self::origin::PromptOrigin;
 pub use self::origin::{TabPrompter, TabVerifier};
+pub use self::sign_in::NotedVerifier;
+use self::sign_in::SignInNote;
 use super::spec::ConnectSpec;
 use super::status_bar::clean_remote_text;
 use crate::dialogs::ModalKeys;
@@ -136,6 +139,9 @@ pub enum HubEvent {
         id: PromptId,
         request: Box<HostKeyPromptRequest>,
         tab: Option<TabId>,
+        /// The login inherited from a profile the connection signs in with once the key is
+        /// trusted ([`NotedVerifier`]).
+        sign_in: Option<String>,
         reply: Reply<HostKeyPromptResponse>,
     },
     /// May the connection to this host forward trusted X11 (`true` allows)?
@@ -153,6 +159,8 @@ pub enum HubEvent {
     },
     /// A connection was refused because the host key changed (a notice; nothing waits).
     HostKeyChanged(Box<ChangedHostKey>),
+    /// Something a connection tells the user (a notice; nothing waits).
+    Notice(String),
     /// The asking task stopped waiting for prompt `id`.
     Withdrawn(PromptId),
 }
@@ -239,6 +247,11 @@ impl PromptHub {
         )
         .await
     }
+
+    /// Shows `text` in a notice dialog; the connection does not wait for it.
+    pub fn notice(&self, text: String) {
+        let _ = self.tx.send(HubEvent::Notice(text));
+    }
 }
 
 impl AuthPrompter for PromptHub {
@@ -277,6 +290,7 @@ impl HostKeyPrompter for PromptHub {
                 id,
                 request: Box::new(request.clone()),
                 tab,
+                sign_in: SignInNote::current(),
                 reply,
             },
             HostKeyPromptResponse::Reject,
@@ -308,6 +322,7 @@ enum Pending {
         id: PromptId,
         request: Box<HostKeyPromptRequest>,
         tab: Option<TabId>,
+        sign_in: Option<String>,
         reply: Reply<HostKeyPromptResponse>,
     },
     TrustedX11 {
@@ -554,12 +569,14 @@ impl PromptQueue {
                 id,
                 request,
                 tab,
+                sign_in,
                 reply,
             } => {
                 self.push(Pending::HostKey {
                     id,
                     request,
                     tab,
+                    sign_in,
                     reply,
                 });
             }
@@ -592,6 +609,7 @@ impl PromptQueue {
                     busy: false,
                 });
             }
+            HubEvent::Notice(text) => self.notice(text),
             HubEvent::Withdrawn(id) => self.items.retain(|(_, item)| item.id() != Some(id)),
         }
         self.prune();
@@ -790,7 +808,9 @@ impl PromptQueue {
             Pending::Auth {
                 request, answers, ..
             } => auth_view(request, answers),
-            Pending::HostKey { request, .. } => host_key_view(request),
+            Pending::HostKey {
+                request, sign_in, ..
+            } => host_key_view(request, sign_in.as_deref()),
             Pending::TrustedX11 { request, .. } => trusted_x11_view(request),
             Pending::Certificate { request, .. } => {
                 certificate::view(request, self.forbid_changed_update)
@@ -928,7 +948,10 @@ fn auth_view<'a>(
     content.push(buttons).into()
 }
 
-fn host_key_view(request: &HostKeyPromptRequest) -> Element<'_, Message> {
+fn host_key_view<'a>(
+    request: &'a HostKeyPromptRequest,
+    sign_in: Option<&'a str>,
+) -> Element<'a, Message> {
     let mut content = column![
         text(strings::HOSTKEY_UNKNOWN_TITLE).size(18),
         text(strings::hostkey_unknown_intro(
@@ -947,6 +970,9 @@ fn host_key_view(request: &HostKeyPromptRequest) -> Element<'_, Message> {
     .spacing(8);
     if request.presented_as_certificate {
         content = content.push(text(strings::HOSTKEY_UNTRUSTED_CERTIFICATE));
+    }
+    if let Some(sign_in) = sign_in {
+        content = content.push(text(sign_in).size(13));
     }
     content = content.push(text(strings::HOSTKEY_VERIFY_ADVICE).size(13));
     content
@@ -2056,5 +2082,51 @@ mod tests {
             "the notice's OK button starts unfocused until the app focuses it"
         );
         assert!(ui.tap(Named::Space).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_host_key_dialog_names_an_inherited_login_and_only_then() {
+        let note = "This connection will sign in with a stored credential inherited from Ops";
+        for sign_in in [None, Some(note.to_owned())] {
+            let (event, _decision) = unknown_key().await;
+            let HubEvent::HostKey {
+                id,
+                request,
+                tab,
+                sign_in: none,
+                reply,
+            } = event
+            else {
+                panic!("not a host key question");
+            };
+            assert_eq!(none, None, "asked outside a noted verifier");
+            let mut queue = PromptQueue::default();
+            queue.on_hub(HubEvent::HostKey {
+                id,
+                request,
+                tab,
+                sign_in: sign_in.clone(),
+                reply,
+            });
+            let texts = crate::credential_origin::probe::texts(queue.view().expect("dialog shown"));
+            assert_eq!(
+                texts.iter().any(|line| line == note),
+                sign_in.is_some(),
+                "{texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_notice_from_a_connection_is_shown_and_waits_for_nobody() {
+        let (hub, mut rx) = PromptHub::new();
+        hub.notice("the credential was not used".into());
+        let mut queue = PromptQueue::default();
+        queue.on_hub(rx.try_recv().expect("a notice"));
+        assert_eq!(queue.showing(), Some(Showing::Other));
+        assert_eq!(queue.front_owner(), Some(FrontOwner::Unbound));
+        assert_eq!(queue.askers().count(), 0);
+        queue.update(Message::Dismiss);
+        assert!(queue.is_empty());
     }
 }

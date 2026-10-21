@@ -1342,6 +1342,7 @@ fn trust_ask(tab: TabId) -> (TrustAsk, tokio::sync::oneshot::Receiver<TrustDecis
         },
         reply: TrustReply::new(tx),
         tab,
+        sign_in: None,
     };
     (ask, rx)
 }

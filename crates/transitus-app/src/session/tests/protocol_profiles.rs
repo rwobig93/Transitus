@@ -37,7 +37,7 @@ use crate::panels::session_tree::parse_quick_connect;
 use crate::session::test_support::wait_until;
 
 /// Saves `profile` under `dir`; `default` makes it the default profile of its protocol.
-fn store_profile<P: ProfileKind>(dir: &Path, profile: &P, default: bool) {
+pub(super) fn store_profile<P: ProfileKind>(dir: &Path, profile: &P, default: bool) {
     let mut profiles = Profiles::<P>::open(dir).expect("profiles");
     profiles.store.save(profile).expect("save the profile");
     if default {
@@ -50,7 +50,7 @@ fn store_profile<P: ProfileKind>(dir: &Path, profile: &P, default: bool) {
 /// Stores `session` under `dir` as a file without the `keys` it leaves unset. A save still writes
 /// the standard value of some unset units (the version 1 file shape), which a file written before
 /// they existed, and every file once sessions store inheritance, leaves out.
-fn store_unpinned(dir: &Path, session: &Session, keys: &[&str]) {
+pub(super) fn store_unpinned(dir: &Path, session: &Session, keys: &[&str]) {
     let store = TypedStore::<Session>::open(dir, 5).expect("session store");
     store.save(session).expect("save");
     let file = store.dir().join(format!("{}.toml", session.id.0));
@@ -68,7 +68,7 @@ fn store_unpinned(dir: &Path, session: &Session, keys: &[&str]) {
 }
 
 /// An SSH session to `<name>.lan` that sets nothing else.
-fn bare_ssh(name: &str) -> SshSessionConfig {
+pub(super) fn bare_ssh(name: &str) -> SshSessionConfig {
     SshSessionConfig {
         host: format!("{name}.lan"),
         port: None,
@@ -82,7 +82,7 @@ fn bare_ssh(name: &str) -> SshSessionConfig {
     }
 }
 
-fn bare_telnet(host: &str) -> TelnetSessionConfig {
+pub(super) fn bare_telnet(host: &str) -> TelnetSessionConfig {
     TelnetSessionConfig {
         host: host.into(),
         port: None,
@@ -93,7 +93,7 @@ fn bare_telnet(host: &str) -> TelnetSessionConfig {
     }
 }
 
-fn bare_ftp(host: &str) -> FtpSessionConfig {
+pub(super) fn bare_ftp(host: &str) -> FtpSessionConfig {
     FtpSessionConfig {
         host: host.into(),
         port: None,
@@ -139,18 +139,18 @@ fn spec_in(
     ConnectSpec::from_session(session, &profiles_in(dir), &lookup, proxy, locked_proxy)
 }
 
-fn spec_of(dir: &Path, session: &Session) -> ConnectSpec {
+pub(super) fn spec_of(dir: &Path, session: &Session) -> ConnectSpec {
     spec_in(dir, session, &[], &ProxyMode::System, false).expect("spec")
 }
 
-fn ssh_target(spec: &ConnectSpec) -> &SshTarget {
+pub(super) fn ssh_target(spec: &ConnectSpec) -> &SshTarget {
     let Target::Ssh(ssh) = &spec.target else {
         panic!("not SSH: {spec:?}");
     };
     ssh
 }
 
-fn quick_in(dir: &Path, protocol: QuickProtocol, entry: &str) -> ConnectSpec {
+pub(super) fn quick_in(dir: &Path, protocol: QuickProtocol, entry: &str) -> ConnectSpec {
     let request = parse_quick_connect(protocol, entry).expect("entry");
     ConnectSpec::quick(&request, &profiles_in(dir), &ProxyMode::System).expect("spec")
 }

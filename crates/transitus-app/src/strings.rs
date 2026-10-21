@@ -5329,6 +5329,47 @@ pub const fn key_combo_tip(combo: transitus_display::KeyCombo) -> &'static str {
     }
 }
 
+// Inherited credentials at connect
+pub const INHERITED_ALLOWED_BY_SESSION: &str = "this session";
+
+/// The line a trust question adds when the connection signs in with what `from` (a profile)
+/// gives: its stored credential, else its user name.
+pub fn inherited_sign_in_note(credential: bool, from: &str) -> String {
+    let what = if credential {
+        "a stored credential"
+    } else {
+        "a user name"
+    };
+    format!("This connection will sign in with {what} inherited from {from}")
+}
+
+pub fn inherited_login_withheld(from: &str) -> String {
+    format!(
+        "The credential inherited from {from} was not used because this connection does not \
+         verify the server. \"Allow sending this credential over an unencrypted connection\" is \
+         off for this session and its profile"
+    )
+}
+
+pub fn inherited_login_unencrypted(from: &str, allowed_by: &str) -> String {
+    format!(
+        "The credential inherited from {from} is sent over an unencrypted connection (allowed by \
+         {allowed_by})"
+    )
+}
+
+/// Who turned on sending an inherited credential unencrypted: the session or a profile.
+pub fn inherited_login_allowed_by(
+    source: &transitus_core::profiles::protocol::FieldSource,
+) -> String {
+    match source {
+        transitus_core::profiles::protocol::FieldSource::Session => {
+            INHERITED_ALLOWED_BY_SESSION.to_owned()
+        }
+        other => editor_inherited_source(other),
+    }
+}
+
 // Standalone GUI (18-1)
 #[cfg(windows)]
 pub const STARTUP_TITLE: &str = "Transitus";

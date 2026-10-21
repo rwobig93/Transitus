@@ -9,7 +9,7 @@
 //! offers Close only. Certificate names come from the server and are shown as plain text with
 //! control characters removed.
 
-use iced::widget::{column, row, space, text};
+use iced::widget::{Column, column, row, space, text};
 use iced::{Element, Font, Length};
 use transitus_ftp::{TrustDecision, TrustProblem, UntrustedCertificate};
 
@@ -29,6 +29,9 @@ pub struct CertificateRequest {
     pub host: String,
     pub port: u16,
     pub certificate: UntrustedCertificate,
+    /// The login inherited from a profile the session signs in with once the certificate is
+    /// trusted; the question names it.
+    pub sign_in: Option<String>,
 }
 
 impl CertificateRequest {
@@ -68,8 +71,12 @@ pub fn view(request: &CertificateRequest, forbidden: bool) -> Element<'_, Messag
         text(strings::rdp_cert_expires(&clean(&info.not_after))).size(13),
     ]
     .spacing(4);
+    let with_sign_in = |content: Column<'static, Message>| match request.sign_in.clone() {
+        Some(sign_in) => content.push(text(sign_in).size(13)),
+        None => content,
+    };
     let content = match &request.certificate.problem {
-        TrustProblem::Unknown { reason } => column![
+        TrustProblem::Unknown { reason } => with_sign_in(column![
             text(strings::RDP_CERT_UNKNOWN_TITLE).size(18),
             text(strings::rdp_cert_unknown_intro(
                 &clean(&info.endpoint),
@@ -79,8 +86,8 @@ pub fn view(request: &CertificateRequest, forbidden: bool) -> Element<'_, Messag
             text(strings::rdp_cert_fingerprint(&info.fingerprint.colon_hex()))
                 .font(Font::MONOSPACE)
                 .size(12),
-            text(strings::RDP_CERT_VERIFY_ADVICE).size(13),
-        ],
+        ])
+        .push(text(strings::RDP_CERT_VERIFY_ADVICE).size(13)),
         TrustProblem::Changed { pinned } => {
             let fingerprint = |label: &'static str, value: String| {
                 column![
@@ -90,7 +97,7 @@ pub fn view(request: &CertificateRequest, forbidden: bool) -> Element<'_, Messag
                 .spacing(4)
                 .width(Length::FillPortion(1))
             };
-            let mut changed = column![
+            let mut changed = with_sign_in(column![
                 text(strings::rdp_cert_changed_title(&clean(&info.endpoint)))
                     .size(18)
                     .style(text::danger),
@@ -106,7 +113,7 @@ pub fn view(request: &CertificateRequest, forbidden: bool) -> Element<'_, Messag
                 ]
                 .spacing(16),
                 details,
-            ];
+            ]);
             if forbidden {
                 changed = changed.push(text(strings::CHANGED_IDENTITY_FORBIDDEN).size(13));
             }
@@ -168,6 +175,7 @@ mod tests {
                 },
                 problem,
             },
+            sign_in: None,
         }
     }
 
@@ -259,6 +267,22 @@ mod tests {
         asking.abort();
         queue.on_hub(bounded(rx.recv()).await.expect("withdrawn"));
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn the_question_names_an_inherited_login_and_only_then() {
+        let texts = |request: &CertificateRequest| {
+            crate::credential_origin::probe::texts(view(request, false))
+        };
+        let note = "This connection will sign in with a stored credential inherited from Ops";
+        for plain in [unknown(), changed()] {
+            assert!(!texts(&plain).iter().any(|line| line.contains("inherited")));
+            let noted = CertificateRequest {
+                sign_in: Some(note.to_owned()),
+                ..plain
+            };
+            assert!(texts(&noted).iter().any(|line| line == note));
+        }
     }
 
     #[test]

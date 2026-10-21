@@ -49,6 +49,9 @@ pub struct IdentityAsk {
     pub previous_display: Option<String>,
     /// Admin policy (7-16): a changed identity cannot be accepted.
     pub forbid_update: bool,
+    /// The login inherited from a profile the connection signs in with once the identity is
+    /// trusted; the question names it.
+    pub sign_in: Option<String>,
     pub reply: Reply<TrustDecision>,
 }
 
@@ -67,6 +70,7 @@ impl IdentityAsk {
                     .as_deref()
                     .map(strings::vnc_identity_chain_error)
                     .into_iter()
+                    .chain(self.sign_in.clone())
                     .chain([strings::VNC_IDENTITY_CHECK.to_owned()])
                     .collect(),
                 labels: Labels {
@@ -83,9 +87,11 @@ impl IdentityAsk {
                     .as_deref()
                     .map(strings::vnc_changed_previous_display),
                 current: identity.fingerprint.to_string(),
-                details: vec![strings::vnc_changed_display_fingerprint(
+                details: std::iter::once(strings::vnc_changed_display_fingerprint(
                     &identity.display_fingerprint,
-                )],
+                ))
+                .chain(self.sign_in.clone())
+                .collect(),
             }),
         };
         IdentityQuestion::new(presented, self.forbid_update)
@@ -106,6 +112,8 @@ struct PasswordAsk {
 enum Pending {
     Identity(IdentityAsk),
     Password(PasswordAsk),
+    /// Something a connect tells the user; nobody waits for it.
+    Notice(String),
 }
 
 /// What a question is about, for deciding whether it still applies.
@@ -116,24 +124,24 @@ pub enum Asked {
 }
 
 impl Pending {
-    fn tab(&self) -> TabId {
+    /// The tab a question is for; `None` for a notice.
+    fn tab(&self) -> Option<TabId> {
         match self {
-            Self::Identity(ask) => ask.tab,
-            Self::Password(ask) => ask.tab,
+            Self::Identity(ask) => Some(ask.tab),
+            Self::Password(ask) => Some(ask.tab),
+            Self::Notice(_) => None,
         }
     }
 
-    fn generation(&self) -> u64 {
+    /// Whether the question still applies: `current` says so for its tab's connection; a
+    /// notice stays until it is dismissed.
+    fn applies(&self, current: &impl Fn(TabId, u64, Asked) -> bool) -> bool {
         match self {
-            Self::Identity(ask) => ask.generation,
-            Self::Password(ask) => ask.generation,
-        }
-    }
-
-    fn asked(&self) -> Asked {
-        match self {
-            Self::Identity(_) => Asked::Identity,
-            Self::Password(_) => Asked::Password,
+            Self::Identity(ask) => {
+                !ask.reply.is_closed() && current(ask.tab, ask.generation, Asked::Identity)
+            }
+            Self::Password(ask) => current(ask.tab, ask.generation, Asked::Password),
+            Self::Notice(_) => true,
         }
     }
 
@@ -141,7 +149,7 @@ impl Pending {
     fn withdrawn(&self) -> bool {
         match self {
             Self::Identity(ask) => ask.reply.is_closed(),
-            Self::Password(_) => false,
+            Self::Password(_) | Self::Notice(_) => false,
         }
     }
 }
@@ -215,6 +223,35 @@ impl PromptQueue {
         self.items.push_back(Pending::Identity(ask));
     }
 
+    /// Shows `text` in a notice dialog.
+    pub fn notice(&mut self, text: String) {
+        self.items.push_back(Pending::Notice(text));
+    }
+
+    /// Tests: the notices waiting, in order.
+    #[cfg(test)]
+    pub fn notices(&self) -> Vec<&str> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                Pending::Notice(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Tests: the sign-in line of each identity question waiting, in order.
+    #[cfg(test)]
+    pub fn identity_sign_ins(&self) -> Vec<Option<&str>> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                Pending::Identity(ask) => Some(ask.sign_in.as_deref()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Asks for the password of `tab`, whose connection number `generation` ended needing one;
     /// a tab asking already keeps its question (and draft), now for `generation`.
     pub fn ask_password(&mut self, tab: TabId, generation: u64, title: String, summary: String) {
@@ -237,9 +274,14 @@ impl PromptQueue {
         }
     }
 
-    /// Who the question on screen is for: always its tab.
+    /// Who the dialog on screen is for: a question's tab, anybody for a notice.
     pub fn front_owner(&self) -> Option<DialogOwner> {
-        Some(DialogOwner::Tab(self.items.front()?.tab()))
+        Some(
+            self.items
+                .front()?
+                .tab()
+                .map_or(DialogOwner::Recent, DialogOwner::Tab),
+        )
     }
 
     /// The tabs a question waits on.
@@ -247,15 +289,13 @@ impl PromptQueue {
         self.items
             .iter()
             .filter(|item| !item.withdrawn())
-            .map(Pending::tab)
+            .filter_map(Pending::tab)
     }
 
     /// Drops the questions nobody waits for: withdrawn by their connection, or no longer
     /// `current` (the tab closed, or another connection replaced the asking one).
     pub fn prune(&mut self, current: impl Fn(TabId, u64, Asked) -> bool) {
-        self.items.retain(|item| {
-            !item.withdrawn() && current(item.tab(), item.generation(), item.asked())
-        });
+        self.items.retain(|item| item.applies(&current));
     }
 
     pub fn update(&mut self, message: Message) -> Outcome {
@@ -289,6 +329,9 @@ impl PromptQueue {
                 // Dropping the question wipes its draft; the tab stays closed with Reconnect.
                 self.items.pop_front();
             }
+            (Pending::Notice(_), Message::Submit | Message::Cancel) => {
+                self.items.pop_front();
+            }
             _ => {}
         }
         if self.items.len() < waiting && !self.items.is_empty() {
@@ -304,6 +347,9 @@ impl PromptQueue {
             Pending::Password(_) => ModalKeys::new("vnc-password")
                 .cancel(Message::Cancel)
                 .default_action(Message::Submit),
+            Pending::Notice(_) => ModalKeys::new("notice")
+                .cancel(Message::Cancel)
+                .default_action(Message::Submit),
         })
     }
 
@@ -311,6 +357,17 @@ impl PromptQueue {
         let body = match self.items.front()? {
             Pending::Identity(ask) => ask.question().view(INPUT_ID, Message::Trust),
             Pending::Password(ask) => password_view(ask),
+            Pending::Notice(notice) => column![
+                text(notice.as_str()),
+                row![
+                    space::horizontal(),
+                    key_button(text(strings::PROMPT_OK))
+                        .id(INPUT_ID)
+                        .on_press(Message::Submit)
+                ]
+            ]
+            .spacing(12)
+            .into(),
         };
         let keys = self.front_keys()?;
         Some(remote_prompt::dialog(body, self.items.len() - 1, keys))
@@ -382,6 +439,7 @@ mod tests {
             previous,
             previous_display: previous.map(|_| "aa-bb".to_owned()),
             forbid_update,
+            sign_in: None,
             reply: Reply::new(tx),
         };
         (ask, rx)
@@ -611,6 +669,43 @@ mod tests {
                 )),
                 ["Trust(Reject)"]
             );
+        }
+    }
+
+    #[test]
+    fn the_identity_question_names_an_inherited_login_and_only_then() {
+        let note = "This connection will sign in with a stored credential inherited from Lab";
+        for previous in [None, Some(Fingerprint::of(b"old"))] {
+            let (plain, _rx) = identity(1, previous, false);
+            let shown = |ask: &IdentityAsk| {
+                crate::credential_origin::probe::texts(
+                    ask.question().view(INPUT_ID, Message::Trust),
+                )
+            };
+            assert!(!shown(&plain).iter().any(|line| line.contains("inherited")));
+            let noted = IdentityAsk {
+                sign_in: Some(note.to_owned()),
+                ..plain
+            };
+            assert!(
+                shown(&noted).iter().any(|line| line == note),
+                "{previous:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_notice_is_for_anybody_waits_on_no_tab_and_goes_with_ok_or_escape() {
+        for close in [Message::Submit, Message::Cancel] {
+            let mut queue = PromptQueue::default();
+            queue.notice("not used".into());
+            assert_eq!(queue.front_owner(), Some(DialogOwner::Recent));
+            assert_eq!(queue.tabs_waiting().count(), 0);
+            queue.prune(|_, _, _| false);
+            assert_eq!(queue.notices(), ["not used"], "no connection holds it");
+            drop(queue.view().expect("dialog"));
+            queue.update(close);
+            assert!(queue.is_empty());
         }
     }
 }

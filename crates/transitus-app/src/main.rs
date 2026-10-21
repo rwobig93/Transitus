@@ -15,6 +15,7 @@ mod child_window;
 mod chrome_keys;
 mod console;
 mod contrast;
+mod credential_origin;
 mod dialogs;
 mod failure_detail;
 mod file_browser;

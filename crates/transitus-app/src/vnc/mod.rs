@@ -84,6 +84,7 @@ use self::multimonitor::{Request, Resync, SplitPlan, SplitSource, VncSplits, fit
 use self::pins::FilePinStore;
 use self::prompt::{IdentityAsk, Outcome, PromptQueue};
 use self::tab::VncTab;
+use crate::credential_origin::InheritedUse;
 use crate::dialogs::{self, home::DialogOwner};
 use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
@@ -232,6 +233,9 @@ pub struct VncSessions {
     prompts: PromptQueue,
     /// The tabs last told a question waits on them.
     asking: HashSet<TabId>,
+    /// The identity question line of each session key whose connection signs in with a login
+    /// inherited from a profile.
+    sign_in_notes: HashMap<String, String>,
 }
 
 impl Default for VncSessions {
@@ -246,6 +250,7 @@ impl Default for VncSessions {
             monitor_source: crate::monitors::local_monitors,
             prompts: PromptQueue::default(),
             asking: HashSet::new(),
+            sign_in_notes: HashMap::new(),
         }
     }
 }
@@ -297,8 +302,7 @@ impl VncSessions {
         let dir = env.data_dir?;
         let resolved = env.profiles.resolve(dir, SavedSession::found(dir, id)?);
         let session = &resolved.saved.session;
-        let mut target =
-            VncTarget::from_session(session, &resolved.lookup(), env.proxy, env.locked_proxy)?;
+        let mut target = VncTarget::from_resolved(&resolved, env.proxy, env.locked_proxy)?;
         if let Ok(target) = &mut target {
             target.folder = folder_for_title(dir, session, env.tab_title);
             target.action_bar = resolved.action_bar;
@@ -391,6 +395,11 @@ impl VncSessions {
     /// How to connect `target`, with the chain it needs opened through `env` for `tab`; a tab
     /// not open yet binds its chain later (`VncTab::bind_chains`).
     fn recipe(&mut self, target: VncTarget, env: &ConnectEnv<'_>, tab: Option<TabId>) -> Recipe {
+        self.note_login(&target);
+        // Each connect a user starts says once what happens to an inherited login.
+        if let Some(notice) = InheritedUse::notice_of(target.inherited_login.as_ref()) {
+            self.prompts.notice(notice);
+        }
         let mut recipe = Recipe {
             vault: env.vault.clone(),
             pins: self.pins(env.data_dir),
@@ -412,6 +421,30 @@ impl VncSessions {
             recipe.chains = Self::chains(&recipe, env, tab);
         }
         recipe
+    }
+
+    /// Keeps the identity question line of `target`'s inherited login for its session key.
+    fn note_login(&mut self, target: &VncTarget) {
+        let key = target.key.to_string();
+        match InheritedUse::note_of(target.inherited_login.as_ref()) {
+            Some(note) => {
+                self.sign_in_notes.insert(key, note);
+            }
+            None => {
+                self.sign_in_notes.remove(&key);
+            }
+        }
+    }
+
+    /// The identity question line of the connection of `tab`, if it signs in with a login
+    /// inherited from a profile.
+    fn sign_in_note(&self, windows: &WindowModes, tab: TabId) -> Option<String> {
+        let key = windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .find(|candidate| candidate.id() == tab)?
+            .session()?;
+        self.sign_in_notes.get(key).cloned()
     }
 
     /// The connector of `recipe`'s jump chain, whose prompts are asked for `tab`; `None`
@@ -824,6 +857,7 @@ impl VncSessions {
             generation,
             previous_display: vnc.previous_display(&identity, previous),
             forbid_update: vnc.forbids_changed_update(),
+            sign_in: self.sign_in_note(windows, tab),
             identity,
             previous,
             reply,
@@ -964,6 +998,7 @@ impl VncSessions {
                 ..
             } => {
                 if vnc.is_current(generation) {
+                    self.note_login(&recipe.target);
                     vnc.use_recipe(recipe, display);
                     windows.set_tab_title_rule(tab, *rule);
                 }

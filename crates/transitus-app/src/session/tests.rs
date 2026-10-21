@@ -52,6 +52,7 @@ use crate::workspace::{self, Content, TabId};
 
 mod credential_username;
 mod forward_policy;
+mod inherited_credentials;
 mod keepalive;
 mod policy_refresh;
 mod prompt_origin;

@@ -569,3 +569,49 @@ fn an_action_bar_flag_a_session_or_profile_sets_belongs_to_the_tab_and_the_setti
         .expect("resolves");
     assert_eq!(quick.action_bar, Some(false));
 }
+
+#[test]
+fn a_profile_credential_is_used_and_named_and_a_session_set_one_is_not_marked() {
+    use crate::credential_origin::Verdict;
+
+    let desk = Desk::new();
+    let credential = CredentialRef::random();
+    desk.default_profile(|profile| profile.login.credential = Some(credential.into()));
+    let session = bare("win.lan");
+    desk.save_bare(&session);
+
+    let target = desk.target(&session);
+    assert_eq!(
+        target.credential,
+        Some(credential),
+        "the certificate comes first"
+    );
+    let inherited = target.inherited_login.as_ref().expect("inherited");
+    assert_eq!(inherited.verdict, Verdict::Use);
+    assert_eq!(
+        target.sign_in_note(),
+        Some(strings::inherited_sign_in_note(true, "Default (Lab)"))
+    );
+
+    let mut own = bare("win.lan");
+    let own_credential = CredentialRef::random();
+    set_rdp(&mut own, |config| {
+        config.credential = Some(own_credential.into());
+    });
+    desk.save(&own);
+    let own_target = desk.target(&own);
+    assert_eq!(own_target.credential, Some(own_credential));
+    assert_eq!(own_target.inherited_login, None);
+    assert_eq!(own_target.sign_in_note(), None);
+
+    let profiles = ProfileInputs::default().load(Some(desk.dir.path()));
+    let defaults = QuickProfile::new(&profiles, ProfileProtocol::Rdp, false);
+    let quick = RdpTarget::quick(&quick_request(3389), &defaults, &ProxyMode::System)
+        .expect("RDP")
+        .expect("resolves");
+    assert_eq!(
+        (quick.credential, quick.inherited_login),
+        (None, None),
+        "a quick connect never takes the profile's credential"
+    );
+}

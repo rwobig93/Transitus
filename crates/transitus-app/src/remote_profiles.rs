@@ -8,12 +8,13 @@ use transitus_core::model::{
     CredentialRef, ProfileProtocol, RdpSettings, RemoteDesktopUiSettings, RemoteDesktopUiSources,
     Session, Source, VncSettings,
 };
-use transitus_core::profiles::protocol::{Effective, FieldSource, Resolved};
+use transitus_core::profiles::protocol::{Effective, Resolved};
 use transitus_core::profiles::{LegacyTier, PolicyBaseline, ProfileDefaults, ProtocolProfileSet};
 use transitus_core::settings::EffectiveSettings;
 use transitus_core::storage::TypedStore;
 use transitus_core::tab_title::TabTitle;
 
+use crate::credential_origin::InheritedLogin;
 use crate::session::spec::{ResolvingLookup, SavedSession};
 
 /// What a protocol profile set is built from besides the profiles on disk. Cheap to keep and
@@ -55,12 +56,14 @@ impl ProfileInputs {
         if !from_profile(effective.tab_title.sources.tab_title) {
             session.terminal.tab_title = saved.session.terminal.tab_title.clone();
         }
+        let inherited_login = InheritedLogin::of(&effective);
         ResolvedSession {
             saved: SavedSession {
                 session,
                 store: saved.store,
             },
             action_bar,
+            inherited_login,
             profiles,
         }
     }
@@ -92,6 +95,9 @@ pub struct ResolvedSession {
     pub saved: SavedSession,
     /// The remote action bar flag the tab owns; `None` follows the Settings.
     pub action_bar: Option<bool>,
+    /// What of the session's login a protocol profile gave, read before the session was
+    /// materialised (which makes every unit look like the session's own).
+    pub inherited_login: Option<InheritedLogin>,
     profiles: ProtocolProfileSet,
 }
 
@@ -104,10 +110,11 @@ impl ResolvedSession {
 
 /// A login a quick connect takes from its default profile.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InheritedLogin {
+pub struct QuickLogin {
     pub credential: Option<CredentialRef>,
     pub user_name: Option<String>,
-    pub from: FieldSource,
+    /// Where it came from and who allowed sending it unencrypted.
+    pub inherited: InheritedLogin,
 }
 
 /// What a quick connect takes from the default profile of its protocol: the behaviour units and
@@ -175,27 +182,18 @@ impl QuickProfile {
 
     /// The profile's credential and user name when the default profile allows sending them
     /// over a connection that does not encrypt them (a quick connect has no session to opt in).
-    pub fn cleartext_login(&self) -> Option<InheritedLogin> {
-        let opted_in = self
-            .effective
-            .cleartext
-            .as_ref()
-            .is_some_and(|cleartext| cleartext.settings.allow_cleartext_credential);
-        let login = &self.effective.login;
-        let credential = login.settings.credential.id();
-        let user_name = login.settings.name().map(str::to_owned);
-        let source = if credential.is_some() {
-            login.sources.credential
-        } else {
-            login.sources.user_name
-        };
-        (opted_in && from_profile(source) && (credential.is_some() || user_name.is_some())).then(
-            || InheritedLogin {
-                credential,
-                user_name,
-                from: self.effective.source(source),
-            },
-        )
+    pub fn cleartext_login(&self) -> Option<QuickLogin> {
+        let inherited = InheritedLogin::of(&self.effective)?;
+        inherited.cleartext_allowed_by.as_ref()?;
+        let login = &self.effective.login.settings;
+        Some(QuickLogin {
+            credential: login.credential.id().filter(|_| inherited.credential),
+            user_name: login
+                .name()
+                .map(str::to_owned)
+                .filter(|_| inherited.user_name),
+            inherited,
+        })
     }
 }
 

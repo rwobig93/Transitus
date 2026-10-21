@@ -57,6 +57,9 @@ pub struct TrustAsk {
     pub reply: TrustReply,
     /// The tab whose session asks.
     pub tab: TabId,
+    /// The credential inherited from a profile the session signs in with once the certificate
+    /// is trusted; the question names it.
+    pub sign_in: Option<String>,
 }
 
 /// What the account dialog completes: connect `target`, into `tab` when it exists already.
@@ -73,7 +76,7 @@ pub struct AccountRequest {
 
 enum Pending {
     Account {
-        request: AccountRequest,
+        request: Box<AccountRequest>,
         username: String,
         /// Wiped when the dialog ends (12-4).
         password: Zeroizing<String>,
@@ -167,7 +170,7 @@ impl PromptQueue {
         monitors: MonitorPicker,
     ) {
         self.items.push_back(Pending::Account {
-            request,
+            request: Box::new(request),
             username,
             password: Zeroizing::new(String::new()),
             monitors,
@@ -178,7 +181,7 @@ impl PromptQueue {
     #[cfg(test)]
     pub fn account_request(&self) -> Option<&AccountRequest> {
         match self.items.front()? {
-            Pending::Account { request, .. } => Some(request),
+            Pending::Account { request, .. } => Some(request.as_ref()),
             _ => None,
         }
     }
@@ -267,7 +270,7 @@ impl PromptQueue {
                 },
                 Message::Submit,
             ) => {
-                let request = Box::new(request.clone());
+                let request = request.clone();
                 let username = username.trim().to_owned();
                 let password = request
                     .needs_password
@@ -285,7 +288,11 @@ impl PromptQueue {
             (Pending::Trust { ask }, Message::Trust(decision)) => {
                 // Accept-once is not allowed for a changed certificate (the TLS layer refuses
                 // it too), nor an update under the admin policy (7-16); answer what it counts as.
-                let question = question(&ask.certificate, self.forbid_changed_update);
+                let question = question(
+                    &ask.certificate,
+                    ask.sign_in.as_deref(),
+                    self.forbid_changed_update,
+                );
                 ask.reply.send(question.answer(decision));
                 self.items.pop_front();
             }
@@ -297,9 +304,7 @@ impl PromptQueue {
                 if let Some(Pending::Account { request, .. }) = self.items.pop_front()
                     && request.tab.is_some()
                 {
-                    return Outcome::Cancelled {
-                        request: Box::new(request),
-                    };
+                    return Outcome::Cancelled { request };
                 }
             }
             (_, Message::Cancel | Message::Dismiss) => {
@@ -326,9 +331,12 @@ impl PromptQueue {
             Pending::Account { .. } => ModalKeys::new("account")
                 .cancel(Message::Cancel)
                 .default_action(Message::Submit),
-            Pending::Trust { ask } => {
-                question(&ask.certificate, self.forbid_changed_update).keys(Message::Trust)
-            }
+            Pending::Trust { ask } => question(
+                &ask.certificate,
+                ask.sign_in.as_deref(),
+                self.forbid_changed_update,
+            )
+            .keys(Message::Trust),
             Pending::Notice(_) => ModalKeys::new("notice")
                 .cancel(Message::Dismiss)
                 .default_action(Message::Dismiss),
@@ -343,8 +351,12 @@ impl PromptQueue {
                 password,
                 monitors,
             } => account_view(request, username, password, monitors),
-            Pending::Trust { ask } => question(&ask.certificate, self.forbid_changed_update)
-                .view(INPUT_ID, Message::Trust),
+            Pending::Trust { ask } => question(
+                &ask.certificate,
+                ask.sign_in.as_deref(),
+                self.forbid_changed_update,
+            )
+            .view(INPUT_ID, Message::Trust),
             Pending::Notice(notice) => column![
                 text(notice.as_str()),
                 row![
@@ -412,15 +424,21 @@ fn account_view<'a>(
 }
 
 /// The certificate question `certificate` asks, as every remote desktop identity question is
-/// shown (`remote_prompt`); `forbid_update` is the admin policy of 7-16. Server text is cleaned.
-fn question(certificate: &UntrustedCertificate, forbid_update: bool) -> IdentityQuestion {
+/// shown (`remote_prompt`), with the `sign_in` line of an inherited credential; `forbid_update`
+/// is the admin policy of 7-16. Server text is cleaned.
+fn question(
+    certificate: &UntrustedCertificate,
+    sign_in: Option<&str>,
+    forbid_update: bool,
+) -> IdentityQuestion {
     let info = &certificate.info;
     let clean = |value: &str| clean_remote_text(value, MAX_NAME);
-    let details = vec![
+    let mut details = vec![
         strings::rdp_cert_subject(&clean(&info.subject)),
         strings::rdp_cert_issuer(&clean(&info.issuer)),
         strings::rdp_cert_expires(&clean(&info.not_after)),
     ];
+    details.extend(sign_in.map(str::to_owned));
     let presented = match &certificate.problem {
         TrustProblem::Unknown { reason } => {
             let intro = strings::rdp_cert_unknown_intro(&clean(&info.endpoint), &clean(reason));
@@ -474,6 +492,7 @@ mod tests {
             tab_title: Default::default(),
             folder: None,
             action_bar: None,
+            inherited_login: None,
         }
     }
 
@@ -497,6 +516,7 @@ mod tests {
                 certificate: certificate(problem),
                 reply: TrustReply::new(tx),
                 tab: TabId::test(1),
+                sign_in: None,
             },
             rx,
         )
@@ -656,7 +676,7 @@ mod tests {
     fn the_changed_certificate_prompt_shows_both_fingerprints_and_maps_its_buttons() {
         let previous = Fingerprint::of(b"old");
         let changed = certificate(TrustProblem::Changed { pinned: previous });
-        let Presented::Changed(shown) = question(&changed, false).presented else {
+        let Presented::Changed(shown) = question(&changed, None, false).presented else {
             panic!("a changed certificate gets the changed prompt");
         };
         assert_eq!(shown.previous, previous.colon_hex());
@@ -672,7 +692,7 @@ mod tests {
         // Close first (the primary) answers Reject; only Update answers AcceptAndRemember;
         // there is no trust-once.
         assert_eq!(
-            question(&changed, false).choices(),
+            question(&changed, None, false).choices(),
             [
                 (strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject),
                 (
@@ -686,14 +706,14 @@ mod tests {
         let unknown = certificate(TrustProblem::Unknown {
             reason: "self\x1b[0m-signed".into(),
         });
-        let Presented::Unknown(shown) = question(&unknown, false).presented else {
+        let Presented::Unknown(shown) = question(&unknown, None, false).presented else {
             panic!("an unknown certificate gets the unknown prompt");
         };
         assert_eq!(shown.title, strings::RDP_CERT_UNKNOWN_TITLE);
         assert!(shown.lines.iter().all(|line| !line.contains('\x1b')));
         assert!(shown.lines[0].contains("win:3389"));
         assert_eq!(
-            question(&unknown, false).choices(),
+            question(&unknown, None, false).choices(),
             [
                 (strings::RDP_CERT_REJECT, TrustDecision::Reject),
                 (strings::RDP_CERT_ACCEPT_ONCE, TrustDecision::AcceptOnce),
@@ -703,11 +723,30 @@ mod tests {
     }
 
     #[test]
+    fn the_certificate_question_names_an_inherited_credential_and_only_then() {
+        let note = "This connection will sign in with a stored credential inherited from Lab";
+        let unknown = certificate(TrustProblem::Unknown {
+            reason: "self-signed".into(),
+        });
+        let changed = certificate(TrustProblem::Changed {
+            pinned: Fingerprint::of(b"old"),
+        });
+        for certificate in [&unknown, &changed] {
+            let lines = |sign_in| match question(certificate, sign_in, false).presented {
+                Presented::Unknown(shown) => shown.lines,
+                Presented::Changed(shown) => shown.details,
+            };
+            assert!(!lines(None).iter().any(|line| line.contains("inherited")));
+            assert_eq!(lines(Some(note)).last().map(String::as_str), Some(note));
+        }
+    }
+
+    #[test]
     fn the_policy_leaves_the_changed_certificate_prompt_with_close_and_the_policy_message() {
         let changed = certificate(TrustProblem::Changed {
             pinned: Fingerprint::of(b"old"),
         });
-        let forbidden = question(&changed, true);
+        let forbidden = question(&changed, None, true);
         assert!(forbidden.forbid_update);
         assert_eq!(
             forbidden.choices(),
@@ -716,7 +755,12 @@ mod tests {
         );
         // The unknown certificate prompt is unaffected.
         let unknown = certificate(TrustProblem::Unknown { reason: "x".into() });
-        assert_eq!(question(&unknown, true).choices::<TrustDecision>().len(), 3);
+        assert_eq!(
+            question(&unknown, None, true)
+                .choices::<TrustDecision>()
+                .len(),
+            3
+        );
     }
 
     #[test]

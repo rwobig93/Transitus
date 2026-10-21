@@ -77,10 +77,11 @@ use transitus_telnet::{TelnetConfig, TelnetTransport, connect_target};
 use transitus_vault::{EntryKind, Vault};
 
 use super::forwards::{SessionForwards, SocksLogins};
-use super::prompt::{TabPrompter, TabVerifier};
+use super::prompt::{NotedVerifier, TabPrompter, TabVerifier};
 use super::pump::PumpSources;
 use super::spec::{ConnectSpec, SavedResolver, SessionKey, SshTarget, Target};
 use super::status_bar::Warning;
+use crate::credential_origin::InheritedUse;
 use crate::session_lock::{UnlockHub, VaultSlot};
 use crate::workspace::TabId;
 
@@ -932,6 +933,14 @@ struct SshShared {
 }
 
 impl SshShared {
+    /// These settings with the host key question of `ssh`'s destination naming the login it
+    /// inherits from a profile, if any; its jump hosts' questions stay as they are.
+    fn noting(mut self, ssh: &SshTarget) -> Self {
+        let note = InheritedUse::note_of(ssh.inherited_login.as_ref());
+        self.verifier = NotedVerifier::wrap(self.verifier, &ssh.host, ssh.port, note);
+        self
+    }
+
     fn config(
         &self,
         host: &str,
@@ -1375,7 +1384,7 @@ impl SystemConnector {
         let legacy = profiles
             .algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref())?
             .legacy_report();
-        let shared = self.shared(&username, profiles, Some(tab));
+        let shared = self.shared(&username, profiles, Some(tab)).noting(ssh);
         let registry = self.env.auth.registry(
             &ssh.auth_method,
             ssh.credential,
@@ -1501,7 +1510,7 @@ impl SystemConnector {
         let legacy = profiles
             .algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref())?
             .legacy_report();
-        let shared = self.shared(&username, profiles, None);
+        let shared = self.shared(&username, profiles, None).noting(ssh);
         let registry = self.env.auth.registry(
             &ssh.auth_method,
             ssh.credential,
@@ -2261,6 +2270,7 @@ mod tests {
                 ..SshOptionSettings::default()
             },
             forward_policy: ForwardPolicy::LOOPBACK_ONLY,
+            inherited_login: None,
         }
     }
 
@@ -2745,6 +2755,131 @@ mod tests {
         let success = dial_without_prompts(&server.host_key, vault, &target).await;
         let tried: Vec<AuthMethodKind> = success.attempts.iter().map(|a| a.method).collect();
         assert_eq!(tried, [AuthMethodKind::None, AuthMethodKind::Password]);
+    }
+
+    // ---- Credentials inherited from a protocol profile ----
+
+    /// A credential inherited from the default profile "Servers", used: the host key is checked
+    /// first.
+    fn inherited() -> crate::credential_origin::InheritedUse {
+        crate::credential_origin::InheritedCredentialPolicy::decide(
+            crate::credential_origin::Transport::Ssh,
+            Some(crate::credential_origin::InheritedLogin {
+                from: transitus_core::profiles::protocol::FieldSource::DefaultProfile {
+                    id: transitus_core::model::ProtocolProfileId::random(),
+                    name: "Servers".into(),
+                },
+                credential: true,
+                user_name: false,
+                cleartext_allowed_by: None,
+            }),
+        )
+        .expect("inherited")
+    }
+
+    /// The sign-ins `server` saw so far.
+    fn auths(server: &super::super::test_support::SshServer) -> usize {
+        server
+            .log()
+            .iter()
+            .filter(|entry| entry.starts_with("auth:"))
+            .count()
+    }
+
+    /// Dials `target` on `server` through a connector whose host key questions go to a hub;
+    /// answers the one question with `answer` and returns its sign-in line and whether the dial
+    /// signed in.
+    async fn dial_answering(
+        server: &super::super::test_support::SshServer,
+        vault: Arc<Mutex<Vault>>,
+        target: &SshTarget,
+        answer: transitus_ssh::hostkey::HostKeyPromptResponse,
+    ) -> (Option<String>, bool) {
+        let known = tempfile::tempdir().expect("known hosts");
+        let store = Arc::new(transitus_ssh::known_hosts::KnownHostsStore::new(
+            transitus_ssh::known_hosts::KnownHostsStore::default_path(known.path()),
+        ));
+        let (hub, mut rx) = PromptHub::new();
+        let mut connector = connector(false, AlgorithmPolicy::default());
+        connector.env.verifier = Arc::new(transitus_ssh::hostkey::KnownHostsVerifier::new(
+            store,
+            Arc::new(hub.clone()),
+        ));
+        connector.env.prompter = Arc::new(hub);
+        connector.env.auth.vault = VaultSlot::filled(vault);
+        let dialer = connector
+            .ssh_dialer(target, None)
+            .unwrap_or_else(|err| panic!("{err}"));
+        let signed_in_before = auths(server);
+        let dialing = tokio::spawn(dialer.dial());
+        let event = super::super::test_support::bounded(rx.recv())
+            .await
+            .expect("a host key question");
+        let super::super::prompt::HubEvent::HostKey { sign_in, reply, .. } = event else {
+            panic!("not a host key question: {event:?}");
+        };
+        assert_eq!(
+            auths(server),
+            signed_in_before,
+            "nothing is sent while the question is open"
+        );
+        reply.send(answer);
+        let dialed = super::super::test_support::bounded(dialing)
+            .await
+            .expect("dial task");
+        (sign_in, dialed.is_ok())
+    }
+
+    #[tokio::test]
+    async fn an_inherited_credential_waits_for_the_host_key_and_the_question_names_it() {
+        use transitus_ssh::hostkey::HostKeyPromptResponse;
+
+        let server = super::super::test_support::SshServer::start().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (vault, ids) = vault_with(
+            dir.path(),
+            vec![stored_password(super::super::test_support::SSH_PASSWORD)],
+        );
+        let target = SshTarget {
+            port: server.addr.port(),
+            credential: Some(ids[0]),
+            inherited_login: Some(inherited()),
+            ..direct_target(false)
+        };
+        let note = crate::strings::inherited_sign_in_note(true, "Default (Servers)");
+
+        let (sign_in, signed_in) = dial_answering(
+            &server,
+            vault.clone(),
+            &target,
+            HostKeyPromptResponse::Reject,
+        )
+        .await;
+        assert_eq!(sign_in.as_deref(), Some(note.as_str()));
+        assert!(!signed_in);
+        assert_eq!(
+            auths(&server),
+            0,
+            "a rejected host key sends no user name, password or signature"
+        );
+
+        let (_, signed_in) = dial_answering(
+            &server,
+            vault.clone(),
+            &target,
+            HostKeyPromptResponse::AcceptOnce,
+        )
+        .await;
+        assert!(signed_in, "accepting changes nothing about the sign-in");
+        assert!(server.log().contains(&"auth:alice".to_owned()));
+
+        let session_set = SshTarget {
+            inherited_login: None,
+            ..target
+        };
+        let (sign_in, _) =
+            dial_answering(&server, vault, &session_set, HostKeyPromptResponse::Reject).await;
+        assert_eq!(sign_in, None, "a session-set credential is not named");
     }
 
     // ---- Proxy hop credentials ----

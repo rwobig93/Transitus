@@ -4,6 +4,7 @@ use std::fmt;
 
 use ironrdp_connector::{BitmapConfig, DesktopSize};
 use ironrdp_pdu::gcc::KeyboardType;
+use ironrdp_pdu::nego::NegoRequestData;
 use ironrdp_pdu::rdp::capability_sets::{MajorPlatformType, client_codecs_capabilities};
 use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
 use transitus_core::logging::Secret;
@@ -68,6 +69,17 @@ impl fmt::Debug for Credentials {
     }
 }
 
+/// What the routing cookie (`mstshash`) of the X.224 Connection Request carries. It is sent in
+/// the clear, before the TLS handshake checks the server's certificate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RoutingCookie {
+    /// The user name, as mstsc and FreeRDP send it (some load balancers route on it).
+    #[default]
+    UserName,
+    /// An empty one: the user name leaves nothing before the server is checked.
+    Empty,
+}
+
 /// One RDP connection's settings. Build per connection; nothing here is persisted.
 #[derive(Debug)]
 pub struct RdpConfig {
@@ -88,6 +100,8 @@ pub struct RdpConfig {
     pub monitors: Option<MultiMonitor>,
     /// Clipboard and drive redirection (7-4); nothing is shared by default.
     pub channels: ChannelConfig,
+    /// What the routing cookie sent before the TLS handshake carries.
+    pub routing_cookie: RoutingCookie,
 }
 
 impl RdpConfig {
@@ -102,6 +116,7 @@ impl RdpConfig {
             client_name: default_client_name(),
             monitors: None,
             channels: ChannelConfig::default(),
+            routing_cookie: RoutingCookie::default(),
         }
     }
 
@@ -215,7 +230,11 @@ impl RdpConfig {
             work_dir: String::new(),
             platform: platform(),
             hardware_id: None,
-            request_data: None,
+            // Without request data IronRDP sends the user name as the cookie.
+            request_data: match self.routing_cookie {
+                RoutingCookie::UserName => None,
+                RoutingCookie::Empty => Some(NegoRequestData::cookie(String::new())),
+            },
             autologon: !nla && !card && !self.credentials.password().is_empty(),
             enable_audio_playback: false,
             performance_flags: PerformanceFlags::default(),
@@ -273,6 +292,29 @@ mod tests {
     fn debug_output_never_contains_the_password() {
         let config = RdpConfig::new("h", 3389, Credentials::new("u", secret("hunter2")));
         assert!(!format!("{config:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn the_routing_cookie_carries_the_user_name_unless_it_is_kept_back() {
+        let mut config = RdpConfig::new("h", 3389, Credentials::new("alice", secret("pw")));
+        // The X.224 Connection Request, the first bytes on the wire.
+        let sent = |config: &RdpConfig| {
+            use ironrdp_connector::{ClientConnector, Sequence as _};
+            let config = config.connector_config(DesktopLayout::default(), None);
+            let mut connector =
+                ClientConnector::new(config, "127.0.0.1:3389".parse().expect("addr"));
+            let mut out = ironrdp_core::WriteBuf::new();
+            connector.step(&[], &mut out).expect("connection request");
+            String::from_utf8_lossy(out.filled()).into_owned()
+        };
+        assert!(
+            sent(&config).contains("mstshash=alice"),
+            "as mstsc sends it"
+        );
+        config.routing_cookie = RoutingCookie::Empty;
+        let request = sent(&config);
+        assert!(!request.contains("alice"), "{request:?}");
+        assert!(request.contains("mstshash=\r\n"), "{request:?}");
     }
 
     #[test]

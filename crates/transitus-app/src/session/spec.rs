@@ -15,6 +15,10 @@
 //! the proxy lock apply to the resolved values. A quick connect resolves over the protocol's
 //! default profile and inherits no credential, jump host or forwards ([`ConnectSpec::quick`]).
 //!
+//! A credential or user name the session inherits from a profile is marked on the target
+//! (`inherited_login`, `crate::credential_origin`): SSH uses it (the host key prompt names it),
+//! FTP only over FTPS or with the cleartext opt-in, and the Telnet path reads no credential.
+//!
 //! # Model gaps
 //!
 //! The model stores no Telnet or RDP username; SSH, SFTP, SCP, VNC and FTP sessions store one.
@@ -68,6 +72,9 @@ use transitus_ssh::jump::{
 use transitus_vault::{Vault, VaultError};
 
 use super::status_bar::Protocol;
+use crate::credential_origin::{
+    InheritedCredentialPolicy, InheritedLogin, InheritedUse, Transport,
+};
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
 use crate::rdp_session::RdpKey;
 use crate::remote_profiles::decided_by_tab;
@@ -97,6 +104,9 @@ pub struct SshTarget {
     /// What the admin policy took out of [`Self::options`] when the connect path applied it
     /// ([`ConnectSpec::with_forwarding_gate`]); each is shown as a standing notice.
     pub denied: Vec<ForwardingFeature>,
+    /// The credential or user name a protocol profile gave, always used (the host key is
+    /// checked first); the host key prompt names it.
+    pub inherited_login: Option<InheritedUse>,
 }
 
 /// FTP or FTPS settings of a connection (always a file session, `files`).
@@ -106,6 +116,10 @@ pub struct FtpTarget {
     pub config: FtpSessionConfig,
     /// Jump hosts and proxies before the server; `None` connects directly.
     pub chain: Option<ProxyChain>,
+    /// The credential or user name a protocol profile gave and what this connection does with
+    /// it: used over FTPS (the certificate prompt names it), over plain FTP only when the
+    /// session or its profile allows sending it unencrypted (`crate::credential_origin`).
+    pub inherited_login: Option<InheritedUse>,
 }
 
 /// The protocol-specific part of a [`ConnectSpec`].
@@ -147,11 +161,38 @@ impl SshTarget {
             options: ssh.options.effective(),
             forward_policy: ForwardPolicy::LOOPBACK_ONLY,
             denied: Vec::new(),
+            inherited_login: None,
         }
     }
 }
 
 impl FtpTarget {
+    /// The target of the resolved `ftp` through `chain`. `inherited` is what of its login a
+    /// profile gave: withheld over plain FTP unless the opt-in allows it, so the sign-in goes
+    /// on as if the session had none (anonymous, then the prompt).
+    fn new(
+        ftp: &FtpSessionConfig,
+        chain: Option<ProxyChain>,
+        inherited: Option<InheritedLogin>,
+    ) -> Self {
+        let mut config = Self::config(ftp);
+        let transport = Transport::Ftp(config.settings().security);
+        let inherited_login = InheritedCredentialPolicy::decide(transport, inherited);
+        if let Some(withheld) = inherited_login.as_ref().filter(|used| used.withheld()) {
+            if withheld.login.credential {
+                config.credential = Some(CredentialChoice::None);
+            }
+            if withheld.login.user_name {
+                config.username = None;
+            }
+        }
+        Self {
+            config,
+            chain,
+            inherited_login,
+        }
+    }
+
     /// `ftp` with every setting at its value; a user name left empty (explicitly none) is no
     /// name, so the credential's or `anonymous` signs in.
     fn config(ftp: &FtpSessionConfig) -> FtpSessionConfig {
@@ -217,10 +258,11 @@ impl ConnectSpec {
     }
 
     /// A saved session, connected with its effective settings: each unit the session leaves
-    /// unset comes from its protocol profile ([`ProtocolProfileSet::materialise`]). `lookup`
-    /// finds jump-host sessions, which resolve the same way; `proxy` is the app-wide proxy;
-    /// `locked_proxy` (the policy locks the proxy) ignores the jump host the session sets or
-    /// inherits.
+    /// unset comes from its protocol profile ([`ProtocolProfileSet::materialise`]). `session` is
+    /// the session as stored, never materialised, so the connect knows which credential and user
+    /// name a profile gave (`crate::credential_origin`). `lookup` finds jump-host sessions,
+    /// which resolve the same way; `proxy` is the app-wide proxy; `locked_proxy` (the policy
+    /// locks the proxy) ignores the jump host the session sets or inherits.
     pub fn from_session<L: SessionLookup + ?Sized>(
         session: &Session,
         profiles: &ProtocolProfileSet,
@@ -228,7 +270,9 @@ impl ConnectSpec {
         proxy: &ProxyMode,
         locked_proxy: bool,
     ) -> Result<Self, SpecError> {
-        let input = own_input(&profiles.resolve(session));
+        let effective = profiles.resolve(session);
+        let input = own_input(&effective);
+        let inherited = InheritedLogin::of(&effective);
         let session = &profiles.materialise(session);
         let lookup = ResolvingLookup::new(lookup, profiles);
         let chain = || resolve_chain(session, &lookup, proxy, locked_proxy);
@@ -241,22 +285,21 @@ impl ConnectSpec {
         };
         let target = match &session.protocol {
             ProtocolConfig::Ssh(ssh) | ProtocolConfig::Sftp(ssh) | ProtocolConfig::Scp(ssh) => {
-                Target::Ssh(SshTarget::of(
-                    ssh,
-                    connection.login.credential.id(),
-                    chain()?,
-                ))
+                // The host key is checked before any sign-in: an inherited login is used.
+                Target::Ssh(SshTarget {
+                    inherited_login: InheritedCredentialPolicy::decide(Transport::Ssh, inherited),
+                    ..SshTarget::of(ssh, connection.login.credential.id(), chain()?)
+                })
             }
+            // The Telnet path never reads the session's credential or a user name of it: the
+            // login happens in the terminal, so an inherited one is never sent either.
             ProtocolConfig::Telnet(telnet) => Target::Telnet {
                 config: telnet.with_settings(telnet.settings()),
                 chain: chain()?,
                 username: None,
             },
             ProtocolConfig::Serial(serial) => Target::Serial(serial.with_line(serial.line())),
-            ProtocolConfig::Ftp(ftp) => Target::Ftp(FtpTarget {
-                config: FtpTarget::config(ftp),
-                chain: chain()?,
-            }),
+            ProtocolConfig::Ftp(ftp) => Target::Ftp(FtpTarget::new(ftp, chain()?, inherited)),
             ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) => {
                 return Err(SpecError::Unsupported(session.protocol.kind_label()));
             }
@@ -284,7 +327,7 @@ impl ConnectSpec {
         profiles: &ProtocolProfileSet,
         proxy: &ProxyMode,
     ) -> Result<Self, SpecError> {
-        let session = quick_session(request, profiles)?;
+        let QuickSession { session, inherited } = quick_session(request, profiles)?;
         let input = own_input(&profiles.resolve_new(ProfileProtocol::of(&session.protocol)));
         let port = session
             .protocol
@@ -311,10 +354,7 @@ impl ConnectSpec {
                 None,
             ),
             ProtocolConfig::Ftp(ftp) => (
-                Target::Ftp(FtpTarget {
-                    config: FtpTarget::config(ftp),
-                    chain,
-                }),
+                Target::Ftp(FtpTarget::new(ftp, chain, inherited)),
                 Some(FileProtocol::Ftp),
             ),
             other => return Err(SpecError::Unsupported(other.kind_label())),
@@ -634,6 +674,13 @@ fn own_input(effective: &Effective<'_>) -> Option<InputConfig> {
     })
 }
 
+/// The session a quick connect stands for, and the login it takes from the default profile.
+struct QuickSession {
+    session: Session,
+    /// What of the login the default profile gave: only over FTP with its opt-in.
+    inherited: Option<InheritedLogin>,
+}
+
 /// The session a quick connect stands for: what was typed (host, the port when typed, `user@`)
 /// over the protocol's default profile, with every unit at its effective value. A quick connect
 /// takes the profile's behaviour, port and user name, never its jump host or proxy (the
@@ -644,7 +691,7 @@ fn own_input(effective: &Effective<'_>) -> Option<InputConfig> {
 fn quick_session(
     request: &QuickConnect,
     profiles: &ProtocolProfileSet,
-) -> Result<Session, SpecError> {
+) -> Result<QuickSession, SpecError> {
     let host = request.host.clone();
     let port = request.port_typed.then_some(request.port);
     let ssh = || SshSessionConfig {
@@ -695,10 +742,12 @@ fn quick_session(
         notes: String::new(),
         protocol_profile: None,
     };
-    let cleartext = profiles
-        .resolve(&typed)
+    let effective = profiles.resolve(&typed);
+    let cleartext = effective
         .cleartext
+        .as_ref()
         .is_some_and(|cleartext| cleartext.settings.allow_cleartext_credential);
+    let mut inherited = None;
     let mut session = profiles.materialise(&typed);
     if let Some(proxy) = session.protocol.proxy_mut() {
         *proxy = Some(ProxyChoice::Direct);
@@ -715,9 +764,11 @@ fn quick_session(
             ftp.credential = Some(CredentialChoice::None);
             ftp.username.clone_from(&request.username);
         }
+        // A Telnet connect never reads its credential, so only FTP keeps the mark.
+        ProtocolConfig::Ftp(_) => inherited = InheritedLogin::of(&effective),
         _ => {}
     }
-    Ok(session)
+    Ok(QuickSession { session, inherited })
 }
 
 /// The protocol profiles a connect resolves sessions over, read now: the profiles and default
@@ -1194,7 +1245,7 @@ impl SessionKey {
             }
             Self::Quick(request) => quick_session(request, profiles)
                 .ok()
-                .map(|session| session.terminal),
+                .map(|quick| quick.session.terminal),
         }
     }
 }
@@ -1941,6 +1992,7 @@ mod tests {
                 tab_title: TabTitle::default(),
                 folder: None,
                 action_bar: None,
+                inherited_login: None,
             };
         let cases = [
             (

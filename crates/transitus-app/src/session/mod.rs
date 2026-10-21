@@ -844,7 +844,7 @@ impl Sessions {
         let dir = self.data_dir.as_deref().ok_or(SpecError::NotFound)?;
         let profiles = self.protocol_profiles(effective, locked);
         // The spec resolves the session itself, from the stored units, to learn which of them
-        // the session or its profile decides.
+        // the session or its profile decides and what of the login is inherited.
         let SavedSession { store, session } = SavedSession::read(dir, id)?;
         let mut spec =
             ConnectSpec::from_session(&session, &profiles, &store, &effective.proxy, locked.proxy)?;

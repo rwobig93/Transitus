@@ -2,7 +2,9 @@
 //! 5-4 proxy chain), the credentials (vault reference, or a password typed into the password
 //! dialog), the security types the session's preference allows, the server identity trust (pins
 //! on disk, questions as dialogs over the tab's window) and the framebuffer the session decodes
-//! into.
+//! into. A credential or user name inherited from a protocol profile is used only when every
+//! security type the session may negotiate checks the server first, or with the cleartext
+//! opt-in ([`VncTarget::inheriting`]).
 
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,7 +14,6 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use transitus_core::model::{
     CredentialRef, ProtocolConfig, Session, VncDisplaySettings, VncSecurityPreference,
 };
-use transitus_core::profiles::protocol::FieldSource;
 use transitus_core::settings::ProxyMode;
 use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{Framebuffer, Rect, SharedFramebuffer};
@@ -20,8 +21,8 @@ use transitus_rfb::RfbError;
 use transitus_rfb::security::BoxFuture;
 use transitus_rfb::security::{
     ArdSecurity, Credentials, IdentityPrompter, NoneSecurity, PinStore, Ra2Security, Ra2Variant,
-    SecurityNegotiator, SecurityRegistry, ServerTrust, TightSecurity, VencryptSecurity,
-    VncAuthSecurity,
+    SecurityNegotiator, SecurityRegistry, ServerTrust, TightSecurity, VENCRYPT_ID,
+    VencryptSecurity, VncAuthSecurity,
 };
 use transitus_rfb::session::{
     Connect, ConnectionTask, DrawOp, FramebufferSink, ReconnectPolicy, RfbConnection, SessionEvent,
@@ -34,8 +35,11 @@ use zeroize::Zeroizing;
 use super::VncKey;
 use super::multimonitor::{MonitorSplit, SplitSink};
 use super::retry::{Retargets, SavedRetry};
+use crate::credential_origin::{
+    InheritedCredentialPolicy, InheritedLogin, InheritedUse, Transport,
+};
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
-use crate::remote_profiles::{ProfileInputs, QuickProfile};
+use crate::remote_profiles::{ProfileInputs, QuickProfile, ResolvedSession};
 use crate::session::spec::{
     CredentialUsername, SavedResolver, endpoint, local_username, quick_chain, session_chain,
 };
@@ -62,8 +66,9 @@ pub struct VncTarget {
     pub tab_title: TabTitle,
     /// The name of the saved session's folder, read only when the tab title shows it.
     pub folder: Option<String>,
-    /// Where the credential or user name came from when a profile gave it to a quick connect.
-    pub inherited_login: Option<FieldSource>,
+    /// The credential or user name a protocol profile gave and what this connection does with
+    /// it ([`Self::inheriting`]); the identity question names one that is used.
+    pub inherited_login: Option<InheritedUse>,
     /// The remote action bar flag a session or profile sets for the tab; `None` follows the
     /// Settings.
     pub action_bar: Option<bool>,
@@ -116,6 +121,57 @@ impl VncTarget {
         }))
     }
 
+    /// The target of `resolved`, its inherited login decided ([`Self::inheriting`]); `None`
+    /// when it is not a VNC session.
+    pub fn from_resolved(
+        resolved: &ResolvedSession,
+        proxy: &ProxyMode,
+        locked_proxy: bool,
+    ) -> Option<Result<Self, String>> {
+        let target = Self::from_session(
+            &resolved.saved.session,
+            &resolved.lookup(),
+            proxy,
+            locked_proxy,
+        )?;
+        Some(target.map(|target| target.inheriting(resolved.inherited_login.clone())))
+    }
+
+    /// This target with `inherited` (what of its login a profile gave) decided: used when every
+    /// security type the session may negotiate checks the server's identity first, or when the
+    /// session or its profile allows sending it unencrypted; otherwise taken out, so the
+    /// connection goes on as if the session had none (the password question asks).
+    pub fn inheriting(mut self, inherited: Option<InheritedLogin>) -> Self {
+        let transport = Transport::Vnc {
+            authenticates_server: self.authenticates_server(),
+        };
+        let decided = InheritedCredentialPolicy::decide(transport, inherited);
+        if let Some(withheld) = decided.as_ref().filter(|used| used.withheld()) {
+            if withheld.login.credential {
+                self.credential = None;
+            }
+            if withheld.login.user_name {
+                self.settings.username = None;
+            }
+        }
+        self.inherited_login = decided;
+        self
+    }
+
+    /// Whether every security type the session may negotiate checks the server's identity
+    /// before credentials cross: VeNCrypt over TLS (its certificate) and RA2 (its key). VeNCrypt
+    /// Plain, allowed by `allow_plaintext_credentials`, does not.
+    pub fn authenticates_server(&self) -> bool {
+        let registry = self.registry();
+        let authenticates = |id: u8| match id {
+            VENCRYPT_ID => !self.settings.allow_plaintext_credentials,
+            id => Ra2Variant::from_id(id).is_some(),
+        };
+        (0..=u8::MAX)
+            .filter(|id| registry.contains(*id))
+            .all(authenticates)
+    }
+
     /// `None` when the request is not VNC. The behaviour and port of the default profile
     /// (`defaults`); no jump host, and no credential or profile user name unless the default
     /// profile allows sending them unencrypted. The app-wide proxy applies. A typed `user@` is
@@ -141,6 +197,11 @@ impl VncTarget {
             .username
             .clone()
             .or_else(|| login.as_ref().and_then(|login| login.user_name.clone()));
+        // A typed `user@` wins over the profile's user name, which is then not inherited.
+        let inherited = login.as_ref().map(|login| InheritedLogin {
+            user_name: login.inherited.user_name && request.username.is_none(),
+            ..login.inherited.clone()
+        });
         let title = QuickConnect {
             port,
             ..request.clone()
@@ -167,9 +228,10 @@ impl VncTarget {
             chain,
             tab_title: defaults.tab_title(),
             folder: None,
-            inherited_login: login.map(|login| login.from),
+            inherited_login: None,
             action_bar: defaults.action_bar(),
-        }))
+        }
+        .inheriting(inherited)))
     }
 
     /// What the tab shows, with the account the session or its credential signs in with as the
@@ -874,5 +936,95 @@ mod tests {
         assert_eq!(login(&recipe), None);
         assert!(!recipe.has_stored_password());
         assert_eq!(hop(&recipe), local_username());
+    }
+
+    /// A login the default profile "Lab" gives (its credential and user name), sent unencrypted
+    /// when `allowed_by` opted in.
+    fn lab_login(
+        allowed_by: Option<transitus_core::profiles::protocol::FieldSource>,
+    ) -> InheritedLogin {
+        InheritedLogin {
+            from: transitus_core::profiles::protocol::FieldSource::DefaultProfile {
+                id: transitus_core::model::ProtocolProfileId::random(),
+                name: "Lab".into(),
+            },
+            credential: true,
+            user_name: true,
+            cleartext_allowed_by: allowed_by,
+        }
+    }
+
+    #[test]
+    fn an_inherited_password_reaches_the_negotiator_only_where_every_type_checks_the_server() {
+        use crate::credential_origin::Verdict;
+        use VncSecurityPreference as Preference;
+        use transitus_core::profiles::protocol::FieldSource;
+
+        let password = |recipe: &Recipe| recipe.credentials(None).password().map(<[u8]>::to_vec);
+        let stored = Some(b"alice-pw".to_vec());
+        for (security, plaintext, checks) in [
+            (Preference::Auto, false, false),
+            (Preference::None, false, false),
+            (Preference::VncAuth, false, false),
+            (Preference::Tight, false, false),
+            (Preference::Ard, false, false),
+            (Preference::VeNCrypt, false, true),
+            (Preference::VeNCrypt, true, false),
+            (Preference::Ra2, false, true),
+        ] {
+            let case = format!("{security:?}, plaintext {plaintext}");
+            let (recipe, _dir) = recipe_with_credential(None);
+            let mut target = recipe.target.clone();
+            target.settings.security = security;
+            target.settings.allow_plaintext_credentials = plaintext;
+            assert_eq!(target.authenticates_server(), checks, "{case}");
+
+            let own = recipe.with_target(target.clone().inheriting(None));
+            assert_eq!(
+                password(&own),
+                stored,
+                "{case}: a session-set credential as before"
+            );
+            assert_eq!(own.target.inherited_login, None);
+
+            let inherited = recipe.with_target(target.clone().inheriting(Some(lab_login(None))));
+            let verdict = &inherited
+                .target
+                .inherited_login
+                .as_ref()
+                .expect("inherited")
+                .verdict;
+            if checks {
+                assert_eq!(password(&inherited), stored, "{case}");
+                assert_eq!(*verdict, Verdict::Use, "{case}");
+            } else {
+                assert_eq!(
+                    password(&inherited),
+                    None,
+                    "{case}: the negotiator gets no password"
+                );
+                assert_eq!(inherited.credentials(None).username(), None, "{case}");
+                assert!(
+                    !inherited.has_stored_password(),
+                    "{case}: the password question asks"
+                );
+                assert_eq!(*verdict, Verdict::Withhold, "{case}");
+            }
+
+            let opted =
+                recipe.with_target(target.inheriting(Some(lab_login(Some(FieldSource::Session)))));
+            assert_eq!(password(&opted), stored, "{case}: the opt-in sends it");
+            let verdict = &opted
+                .target
+                .inherited_login
+                .as_ref()
+                .expect("inherited")
+                .verdict;
+            assert_eq!(
+                matches!(verdict, Verdict::UseUnencrypted { .. }),
+                !checks,
+                "{case}: {verdict:?}"
+            );
+        }
     }
 }

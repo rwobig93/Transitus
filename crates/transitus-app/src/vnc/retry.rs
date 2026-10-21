@@ -74,18 +74,13 @@ impl SavedRetry {
         let follow = &self.follow;
         let resolved = follow.profiles.resolve(follow.saved.dir(), saved);
         let saved = &resolved.saved;
-        let mut target = VncTarget::from_session(
-            &saved.session,
-            &resolved.lookup(),
-            &follow.proxy,
-            follow.locked_proxy,
-        )
-        .ok_or_else(|| {
-            stopped(SavedStop::ProtocolChanged(
-                saved.session.protocol.kind_label(),
-            ))
-        })?
-        .map_err(|reason| strings::vnc_retry_stop_route(&reason))?;
+        let mut target = VncTarget::from_resolved(&resolved, &follow.proxy, follow.locked_proxy)
+            .ok_or_else(|| {
+                stopped(SavedStop::ProtocolChanged(
+                    saved.session.protocol.kind_label(),
+                ))
+            })?
+            .map_err(|reason| strings::vnc_retry_stop_route(&reason))?;
         target.folder = folder_for_title(follow.saved.dir(), &saved.session, &follow.tab_title);
         target.action_bar = resolved.action_bar;
         let running = &self.running.target;

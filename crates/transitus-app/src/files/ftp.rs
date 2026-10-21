@@ -13,6 +13,11 @@
 //!   closes); any other certificate is asked about in the prompt dialogs
 //!   (`session::prompt::certificate`).
 //! - Plain FTP shows the unencrypted warning in the tab for the whole connection.
+//! - A credential or user name inherited from a protocol profile is used over FTPS, where the
+//!   certificate question names it, and over plain FTP only when the session or its profile
+//!   allows sending it unencrypted; otherwise the session signs in as if it had none. Each
+//!   connect that withholds one, or sends one unencrypted, says so in a notice
+//!   (`crate::credential_origin`).
 //! - Connections go direct or through the session's proxy or jump chain; SSH hops without a
 //!   user name of their own log in as the local user, like RDP.
 //!
@@ -39,6 +44,7 @@ use transitus_ssh::transfer::{TransferProtocol, TransferQueue};
 use transitus_vault::{EntryKind, Vault, VaultEntry, VaultError};
 
 use super::{FileConnect, FileSessions, Link};
+use crate::credential_origin::InheritedUse;
 use crate::file_browser::RemoteSide;
 use crate::session::Sessions;
 use crate::session::prompt::{CertificateRequest, PromptHub};
@@ -137,11 +143,13 @@ impl Read {
     }
 }
 
-/// Asks the prompt dialogs about an FTPS certificate of the server at `host`:`port`.
+/// Asks the prompt dialogs about an FTPS certificate of the server at `host`:`port`, naming
+/// the inherited login the session signs in with (`sign_in`).
 struct HubTrust {
     hub: PromptHub,
     host: String,
     port: u16,
+    sign_in: Option<String>,
 }
 
 impl TrustPrompter for HubTrust {
@@ -151,6 +159,7 @@ impl TrustPrompter for HubTrust {
             host: self.host.clone(),
             port: self.port,
             certificate,
+            sign_in: self.sign_in.clone(),
         };
         Box::pin(async move { hub.ask_certificate(request).await })
     }
@@ -169,6 +178,10 @@ struct Inner {
     vault: Option<Arc<Mutex<Vault>>>,
     unlock: Option<UnlockHub>,
     typed: TypedLogin,
+    /// The certificate question's line about the inherited login the session signs in with.
+    sign_in: Option<String>,
+    /// Shown at each connect: an inherited login was withheld or is sent unencrypted.
+    notice: Option<String>,
 }
 
 impl FtpFiles {
@@ -202,6 +215,8 @@ impl FtpFiles {
                 vault,
                 unlock,
                 typed,
+                sign_in: InheritedUse::note_of(target.inherited_login.as_ref()),
+                notice: InheritedUse::notice_of(target.inherited_login.as_ref()),
             }),
         })
     }
@@ -225,6 +240,9 @@ impl FileConnect for FtpFiles {
 
 impl Inner {
     async fn connect(&self, queue: Option<TransferQueue>) -> Result<Link, String> {
+        if let (Some(hub), Some(notice)) = (&self.hub, &self.notice) {
+            hub.notice(notice.clone());
+        }
         let fs = self.sign_in().await?;
         let queue = queue.unwrap_or_else(TransferQueue::current);
         fs.register_transfers(&queue);
@@ -430,6 +448,7 @@ impl Inner {
                 hub: hub.clone(),
                 host: self.config.host.clone(),
                 port: self.config.dial_port(),
+                sign_in: self.sign_in.clone(),
             }),
             None => Arc::new(RejectUntrusted),
         }

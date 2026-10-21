@@ -58,7 +58,7 @@ pub mod stream;
 pub mod tls;
 
 pub use channels::{ChannelConfig, ClipboardFailure, DriveShare, DriveShareError, SmartCardShare};
-pub use config::{Credentials, DEFAULT_KEYBOARD_LAYOUT, RdpConfig};
+pub use config::{Credentials, DEFAULT_KEYBOARD_LAYOUT, RdpConfig, RoutingCookie};
 pub use display::{DesktopLayout, ResizeNegotiator};
 pub use error::RdpError;
 pub use multimonitor::MultiMonitor;

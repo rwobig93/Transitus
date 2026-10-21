@@ -74,18 +74,13 @@ impl SavedRetry {
         if !self.gate.permits(settings.security) {
             return Err(strings::RDP_TLS_ONLY_FORBIDDEN.to_owned());
         }
-        let target = RdpTarget::from_session(
-            &saved.session,
-            &resolved.lookup(),
-            &self.proxy,
-            self.locked_proxy,
-        )
-        .ok_or_else(|| {
-            stopped(SavedStop::ProtocolChanged(
-                saved.session.protocol.kind_label(),
-            ))
-        })?
-        .map_err(|reason| strings::rdp_retry_stop_route(&reason))?;
+        let target = RdpTarget::from_resolved(&resolved, &self.proxy, self.locked_proxy)
+            .ok_or_else(|| {
+                stopped(SavedStop::ProtocolChanged(
+                    saved.session.protocol.kind_label(),
+                ))
+            })?
+            .map_err(|reason| strings::rdp_retry_stop_route(&reason))?;
         if target.connects_like(&self.running) {
             return Ok(None);
         }

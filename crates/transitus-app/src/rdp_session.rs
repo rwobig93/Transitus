@@ -32,7 +32,9 @@
 //! the admin policy turns it off; the shared folder is off unless the session turns it on and
 //! the policy allows it, and is a standing warning. Smart card sign-in (7-12, [`channels`])
 //! turns NLA off for that session alone, asks for and sends no password, and adds its own
-//! standing warning.
+//! standing warning. A credential the session inherits from a protocol profile is used (the
+//! certificate is checked before CredSSP or the logon), named in the certificate question, and
+//! keeps its user name out of the routing cookie sent before the TLS handshake.
 //!
 //! # Multi-monitor (7-3)
 //!
@@ -73,8 +75,8 @@ use transitus_display::{
 };
 use transitus_rdp::{
     BoxFuture, CertificateTrust, Connection, Credentials, DesktopLayout, Dialer, FilePinStore,
-    MultiMonitor, RdpConfig, RdpEvent, RdpSession, Reconnector, SessionEnv, TrustDecision,
-    TrustPrompter, UntrustedCertificate, sync_stream,
+    MultiMonitor, RdpConfig, RdpEvent, RdpSession, Reconnector, RoutingCookie, SessionEnv,
+    TrustDecision, TrustPrompter, UntrustedCertificate, sync_stream,
 };
 use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
 use transitus_vault::EntryKind;
@@ -84,12 +86,13 @@ use self::monitor_picker::{MonitorPicker, MonitorSetup};
 use self::prompt::{AccountRequest, Outcome, PromptQueue, TrustAsk, TrustReply};
 use self::retry::{Retargeted, SavedRetry};
 use self::tab::{RdpTab, SharedSnapshot, Snapshot, TabAction};
+use crate::credential_origin::{InheritedCredentialPolicy, InheritedUse, Transport};
 use crate::dialogs;
 use crate::dialogs::home::DialogOwner;
 use crate::keyboard_layout::KeyboardLayoutChoice;
 use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
-use crate::remote_profiles::{ProfileInputs, QuickProfile};
+use crate::remote_profiles::{ProfileInputs, QuickProfile, ResolvedSession};
 use crate::session::ChainSource;
 use crate::session::connect::{ConnectionState, DisconnectReason, SessionConnection};
 use crate::session::spec::{
@@ -188,6 +191,10 @@ pub struct RdpTarget {
     /// The remote action bar flag a session or profile sets for the tab; `None` follows the
     /// Settings.
     pub action_bar: Option<bool>,
+    /// The credential a protocol profile gave, always used (the certificate is checked before
+    /// CredSSP or the logon); the certificate question names it and the user name stays out of
+    /// the routing cookie sent before the TLS handshake.
+    pub inherited_login: Option<InheritedUse>,
 }
 
 impl RdpTarget {
@@ -224,7 +231,34 @@ impl RdpTarget {
             tab_title: session.terminal.tab_title.clone(),
             folder: None,
             action_bar: None,
+            inherited_login: None,
         }))
+    }
+
+    /// The target of `resolved`, with what of its login a protocol profile gave; `None` when it
+    /// is not an RDP session.
+    pub fn from_resolved(
+        resolved: &ResolvedSession,
+        proxy: &ProxyMode,
+        locked_proxy: bool,
+    ) -> Option<Result<Self, String>> {
+        let target = Self::from_session(
+            &resolved.saved.session,
+            &resolved.lookup(),
+            proxy,
+            locked_proxy,
+        )?;
+        let inherited =
+            InheritedCredentialPolicy::decide(Transport::Rdp, resolved.inherited_login.clone());
+        Some(target.map(|target| Self {
+            inherited_login: inherited,
+            ..target
+        }))
+    }
+
+    /// The question line about the inherited credential this target signs in with.
+    fn sign_in_note(&self) -> Option<String> {
+        InheritedUse::note_of(self.inherited_login.as_ref())
     }
 
     /// A quick connect: the behaviour and port of the default profile (`defaults`), no
@@ -266,6 +300,7 @@ impl RdpTarget {
             tab_title: defaults.tab_title(),
             folder: None,
             action_bar: defaults.action_bar(),
+            inherited_login: None,
         }))
     }
 
@@ -333,7 +368,8 @@ impl RdpTarget {
     }
 
     /// Takes `other`'s endpoint, security mode, route and reconnect count (what an automatic
-    /// reconnect applies); the names, the credential and the display scale stay.
+    /// reconnect applies); the names, the credential, where it came from and the display scale
+    /// stay.
     pub fn follow(&mut self, other: &Self) {
         self.host.clone_from(&other.host);
         self.port = other.port;
@@ -424,10 +460,12 @@ impl Effects {
     }
 }
 
-/// Sends the certificate questions of one tab's session threads to the UI.
+/// Sends the certificate questions of one tab's session threads to the UI, naming the inherited
+/// credential the session signs in with (`sign_in`).
 struct AppPrompter {
     asks: mpsc::UnboundedSender<TrustAsk>,
     tab: TabId,
+    sign_in: Option<String>,
 }
 
 impl TrustPrompter for AppPrompter {
@@ -437,6 +475,7 @@ impl TrustPrompter for AppPrompter {
             certificate,
             reply: TrustReply::new(tx),
             tab: self.tab,
+            sign_in: self.sign_in.clone(),
         });
         Box::pin(async move {
             match sent {
@@ -724,7 +763,7 @@ impl RdpSessions {
         let dir = self.data_dir.as_deref()?;
         let resolved = self.profiles.resolve(dir, SavedSession::found(dir, id)?);
         let session = &resolved.saved.session;
-        let mut target = RdpTarget::from_session(session, &resolved.lookup(), proxy, locked_proxy)?;
+        let mut target = RdpTarget::from_resolved(&resolved, proxy, locked_proxy)?;
         if let Ok(target) = &mut target {
             target.folder = folder_for_title(dir, session, &self.tab_title_default.get());
             target.action_bar = resolved.action_bar;
@@ -1028,6 +1067,9 @@ impl RdpSessions {
         let target = &entry.target;
         let mut config = RdpConfig::new(target.host.clone(), target.port, credentials);
         config.security = target.security;
+        if target.inherited_login.is_some() {
+            config.routing_cookie = RoutingCookie::Empty;
+        }
         let keyboard_layout = entry.keyboard_layout;
         config.keyboard_layout = keyboard_layout;
         if let Some(request) = entry.request {
@@ -1052,6 +1094,7 @@ impl RdpSessions {
             prompter: Arc::new(AppPrompter {
                 asks: self.trust_asks.clone(),
                 tab,
+                sign_in: target.sign_in_note(),
             }),
             reconnect: Reconnector::policy(target.reconnect_attempts),
             scale_override: target.scale_percent,

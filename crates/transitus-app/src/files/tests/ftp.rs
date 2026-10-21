@@ -1,13 +1,15 @@
 //! FTP and FTPS file-manager tabs against transitus-ftp's scripted test server: sign-in from
 //! the vault, the password prompt and a refused sign-in, the plain-FTP warning, the certificate
 //! question (reject, trust once, remember, changed), a quick connect that never signs in
-//! unencrypted and a transfer that resumes after its data connection dropped.
+//! unencrypted, a transfer that resumes after its data connection dropped, and a credential
+//! inherited from a profile that waits for the certificate or the cleartext opt-in.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use transitus_core::logging::Secret;
-use transitus_core::model::{CredentialRef, FtpSecurity, FtpSessionConfig};
+use transitus_core::model::{CredentialRef, FtpProtocolProfile, FtpSecurity, FtpSessionConfig};
+use transitus_core::profiles::Profiles;
 use transitus_ftp::{
     CertificateTrust, Fingerprint, MemoryPinStore, PinStore, TrustDecision, UNENCRYPTED_WARNING,
 };
@@ -403,4 +405,188 @@ async fn a_server_that_vanishes_takes_the_tab_down_with_a_reconnect() {
         rig.down_reason(tab).await.contains("cannot connect"),
         "the server is still gone"
     );
+}
+
+// ---- Credentials inherited from a protocol profile ----
+
+/// A vault holding the test server's login as one credential (user name and password).
+fn stored_login() -> (tempfile::TempDir, Arc<Mutex<Vault>>, CredentialRef) {
+    let dir = tempfile::tempdir().expect("vault folder");
+    let kek = MasterPasswordKek::for_tests(Secret::new("pw".to_owned())).expect("kek");
+    let mut vault = Vault::create(dir.path(), &kek).expect("vault");
+    let entry = VaultEntry::new(EntryKind::Password(Secret::new(PASSWORD.to_owned())))
+        .with_username(USER)
+        .expect("username");
+    vault.put_entry(&entry).expect("credential");
+    (dir, Arc::new(Mutex::new(vault)), entry.id)
+}
+
+/// The default FTP profile "Uploads", giving `credential` to the sessions that set none.
+fn uploads(credential: CredentialRef, opt_in: Option<bool>) -> FtpProtocolProfile {
+    let mut profile = FtpProtocolProfile::empty("Uploads".into());
+    profile.login.credential = Some(credential.into());
+    profile.cleartext.allow_cleartext_credential = opt_in;
+    profile
+}
+
+/// A saved FTP session of `server` that sets only its `security`, over `profile` stored as the
+/// default FTP profile under `dir`.
+fn inheriting(
+    dir: &std::path::Path,
+    server: &FtpServer,
+    security: FtpSecurity,
+    profile: &FtpProtocolProfile,
+) -> ConnectSpec {
+    let mut profiles = Profiles::<FtpProtocolProfile>::open(dir).expect("profiles");
+    profiles.store.save(profile).expect("save the profile");
+    profiles.set_default(Some(profile.id)).expect("default");
+    let session = Session {
+        id: SessionId::random(),
+        name: "files".into(),
+        folder: None,
+        tags: Vec::new(),
+        protocol: ProtocolConfig::Ftp(FtpSessionConfig {
+            host: "127.0.0.1".into(),
+            port: Some(server.addr.port()),
+            security: Some(security),
+            ..Default::default()
+        }),
+        schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
+        protocol_profile: None,
+        terminal: TerminalSettings::default(),
+        order: None,
+    };
+    ConnectSpec::from_session(
+        &session,
+        &crate::session::spec::profiles_in(dir),
+        &HashMap::<SessionId, Session>::new(),
+        &ProxyMode::System,
+        false,
+    )
+    .expect("ftp spec")
+}
+
+/// The user names the server was sent, in order.
+fn users(server: &FtpServer) -> Vec<String> {
+    server
+        .log()
+        .into_iter()
+        .filter(|line| line.starts_with("USER"))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_inherited_credential_is_not_sent_over_plain_ftp_until_the_user_types_one() {
+    let server = FtpServer::start(Options::plain()).await;
+    let (_vault_dir, vault, credential) = stored_login();
+    let data = tempfile::tempdir().expect("data");
+    let mut rig = ftp_rig(None, &Arc::default());
+    rig.h.sessions.set_vault(vault, None);
+    rig.h.auth_answers = VecDeque::from([vec![USER.to_owned(), PASSWORD.to_owned()]]);
+
+    let spec = inheriting(
+        data.path(),
+        &server,
+        FtpSecurity::Plain,
+        &uploads(credential, None),
+    );
+    let tab = rig.open(spec, None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+
+    assert_eq!(rig.h.prompts_answered, 1, "the sign-in was typed");
+    assert_eq!(
+        users(&server),
+        ["USER anonymous", "USER alice"],
+        "neither the stored user name nor its password left before the prompt"
+    );
+    assert_eq!(
+        rig.h.notices,
+        [strings::inherited_login_withheld("Default (Uploads)")]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_opt_in_sends_an_inherited_credential_over_plain_ftp_and_says_so() {
+    let server = FtpServer::start(Options::plain()).await;
+    let (_vault_dir, vault, credential) = stored_login();
+    let data = tempfile::tempdir().expect("data");
+    let mut rig = ftp_rig(None, &Arc::default());
+    rig.h.sessions.set_vault(vault, None);
+
+    let spec = inheriting(
+        data.path(),
+        &server,
+        FtpSecurity::Plain,
+        &uploads(credential, Some(true)),
+    );
+    let tab = rig.open(spec, None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+
+    assert_eq!(rig.h.prompts_answered, 0);
+    assert_eq!(users(&server), ["USER alice"]);
+    assert_eq!(server.count("PASS"), 1);
+    assert_eq!(
+        rig.h.notices,
+        [strings::inherited_login_unencrypted(
+            "Default (Uploads)",
+            "Default (Uploads)"
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_inherited_credential_waits_for_the_certificate_and_the_question_names_it() {
+    for (security, tls) in [
+        (Security::Explicit, FtpSecurity::ExplicitTls),
+        (Security::Implicit, FtpSecurity::ImplicitTls),
+    ] {
+        let cert = TestCert::generate();
+        let server = FtpServer::start(Options::tls(security, &cert)).await;
+        let (_vault_dir, vault, credential) = stored_login();
+        let data = tempfile::tempdir().expect("data");
+        let mut rig = ftp_rig(None, &Arc::default());
+        rig.h.sessions.set_vault(vault, None);
+        rig.h.certificate_answer = Some(TrustDecision::Reject);
+
+        let tab = rig.open(
+            inheriting(data.path(), &server, tls, &uploads(credential, None)),
+            None,
+        );
+        assert!(rig.down_reason(tab).await.contains("rejected"));
+        assert_eq!(
+            server.count("USER") + server.count("PASS"),
+            0,
+            "{tls:?}: nothing signs in before the certificate is trusted"
+        );
+        let asked = rig.h.certificates_asked.first().expect("asked");
+        assert_eq!(
+            asked.sign_in.as_deref(),
+            Some(strings::inherited_sign_in_note(true, "Default (Uploads)").as_str())
+        );
+        assert!(rig.h.notices.is_empty(), "{tls:?}: FTPS needs no opt-in");
+
+        rig.h.certificate_answer = Some(TrustDecision::AcceptOnce);
+        rig.reconnect(tab);
+        rig.until(tab, |status| *status == Status::Connected).await;
+        assert_eq!(users(&server), ["USER alice"], "{tls:?}");
+        assert_eq!(rig.h.prompts_answered, 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_certificate_question_of_a_session_set_credential_names_nothing() {
+    let cert = TestCert::generate();
+    let server = FtpServer::start(Options::tls(Security::Explicit, &cert)).await;
+    let mut rig = ftp_rig(Some(PASSWORD), &Arc::default());
+    rig.h.certificate_answer = Some(TrustDecision::Reject);
+
+    let tab = rig.open(
+        saved(&server, FtpSecurity::ExplicitTls, Some(USER), None),
+        None,
+    );
+    assert!(rig.down_reason(tab).await.contains("rejected"));
+    assert_eq!(rig.h.certificates_asked.len(), 1);
+    assert_eq!(rig.h.certificates_asked[0].sign_in, None);
 }

@@ -1,0 +1,897 @@
+"""Tests of `linux/01-lvm-expand.py` and of the shared `transitus_sysadmin.lvm` module on the simulated LVM host and on authored
+per-distribution fixtures. The simulator has no `parted`, `/proc/mdstat`, `test -s` or `partx`, so `ScriptHost` answers those from the
+simulator's own sizes."""
+
+# region Imports
+
+# Python native packages
+import json
+import unittest
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+from typing import Any, cast
+
+# Non-native packages
+from transitus import TransitusClient
+
+# Local packages
+from transitus_sysadmin import Command, CommandResult, ExitCode, SysadminRunner, ValidationError
+from transitus_sysadmin._binding import SdkBinding
+from transitus_sysadmin.lvm import BlockTree, GrowBy, LvmCommands, PartedDisk
+from transitus_sysadmin.testing import (
+	FIRST_START,
+	GIB,
+	GPT_TAIL,
+	MIB,
+	SSH_TAB,
+	Answer,
+	CommandTable,
+	FakeRemote,
+	FakeTransitusClient,
+	FakeUi,
+	FixtureSet,
+	Harness,
+	Invocation,
+	ProbeOutput,
+	ScriptLoader,
+	SimulatedLvmHost,
+)
+
+# endregion
+
+# region Globals
+
+MODULE = ScriptLoader.load("lvm-expand")
+LvmExpandTask = MODULE.LvmExpandTask
+STAMP = "20261021-120000"
+BACKUP = f"/root/transitus-vg-rhel-{STAMP}.vg"
+RESCAN = f"sh -c '{SimulatedLvmHost.RESCAN_SCRIPT}' transitus-sh sda"
+ROOT_LV = "/dev/rhel/root"
+FIXED_NOW = datetime(2026, 10, 21, 12, 0, 0, tzinfo=UTC)
+
+# endregion
+
+
+# region Classes
+
+
+class ScriptHost:
+	"""What the simulator lacks for this script: `parted` (from the simulator's disk and partition sizes), `/proc/mdstat`, `test -s` for
+	the metadata backup and `partx`. Register it before the simulator."""
+
+	MDSTAT_OK = "Personalities :\nunused devices: <none>\n"
+
+	def __init__(self, sim: SimulatedLvmHost, *, disk: str = "sda", numbers: Sequence[int] = (1, 2), label: str = "gpt") -> None:
+		self.sim = sim
+		self.disk = disk
+		self.numbers = tuple(numbers)
+		self.label = label
+		self.mdstat = self.MDSTAT_OK
+		self.backups: set[str] = set()
+		self.install: dict[str, str] = {}
+
+	def kname(self, number: int) -> str:
+		return f"{self.disk}p{number}" if self.disk[-1].isdigit() else f"{self.disk}{number}"
+
+	def parted(self) -> str:
+		size = self.sim.disk_size(self.disk)
+		lines = ["BYT;", f"/dev/{self.disk}:{size}B:scsi:512:512:{self.label}:QEMU HARDDISK:;"]
+		start = FIRST_START
+		for number in self.numbers:
+			length = self.sim.partition_size(self.kname(number))
+			lines.append(f"{number}:{start}B:{start + length - 1}B:{length}B:::;")
+			start += length
+		usable_end = size - GPT_TAIL - 1
+		if usable_end > start:
+			lines.append(f"1:{start}B:{usable_end}B:{usable_end - start + 1}B:free;")
+		return "\n".join(lines) + "\n"
+
+	def __call__(self, invocation: Invocation) -> Answer | None:
+		words = invocation.words
+		if words == ("parted", "-s", "-m", f"/dev/{self.disk}", "unit", "B", "print", "free"):
+			return Answer(CommandResult(0, self.parted()), mutates=False)
+		if words == ("cat", "/proc/mdstat"):
+			return Answer(CommandResult(0, self.mdstat), mutates=False)
+		if words[:2] == ("test", "-s") and len(words) == 3:
+			return Answer(CommandResult(0 if words[2] in self.backups else 1, ""), mutates=False)
+		if words[:2] == ("vgcfgbackup", "-f") and len(words) == 4:
+			self.backups.add(words[2])
+			return None
+		if words[:2] == ("partx", "-u"):
+			return Answer(CommandResult(0, ""), mutates=True)
+		if words[:4] == ("parted", "-s", f"/dev/{self.disk}", "resizepart") and len(words) == 6:
+			grown = self.sim(Invocation(f"growpart /dev/{self.disk} {words[4]}", ("growpart", f"/dev/{self.disk}", words[4])))
+			return Answer(CommandResult(0, ""), mutates=True) if grown is not None and grown.result.ok else grown
+		if words in self.install_commands():
+			self.sim.tools.add("growpart")
+			return Answer(CommandResult(0, "Complete!\n"), mutates=True)
+		return None
+
+	@staticmethod
+	def install_commands() -> list[tuple[str, ...]]:
+		return [
+			("dnf", "install", "-y", "cloud-utils-growpart"),
+			("dnf5", "install", "-y", "cloud-utils-growpart"),
+			("apt-get", "install", "-y", "cloud-guest-utils"),
+		]
+
+
+class Rig:
+	"""A simulated host plus the host answers; `session()` builds a fresh harness over it, so one host can be run twice."""
+
+	def __init__(self, sim: SimulatedLvmHost | None = None, *, distro: str = "rhel9", numbers: Sequence[int] = (1, 2), label: str = "gpt", disk: str = "sda") -> None:
+		self.sim = sim or SimulatedLvmHost.single_disk(20 * GIB)
+		self.sim.tools |= {"fsadm", "parted"}
+		self.distro = distro
+		self.host = ScriptHost(self.sim, disk=disk, numbers=numbers, label=label)
+
+	def session(self, *, uid: int = 1000, password: bool = False, overrides: Sequence[Callable[[Invocation], Answer | None]] = ()) -> Harness:
+		harness = Harness(distro=self.distro, uid=uid)
+		for override in overrides:
+			harness.table.add_handler(override)
+		harness.table.add_handler(self.host).add_handler(self.sim)
+		if password:
+			harness.table.with_sudo_password()
+		else:
+			harness.table.with_sudo_cached()
+		return harness
+
+	@staticmethod
+	def confirmed(harness: Harness, typed: str | None = "/dev/sda") -> Harness:
+		harness.ui.answer("confirm", True)
+		if typed is not None:
+			harness.ui.answer("text", typed)
+		return harness
+
+	def run(self, *argv: str, harness: Harness | None = None, answers: bool = True) -> tuple[ExitCode, Harness]:
+		session = harness or self.session()
+		if answers and harness is None:
+			self.confirmed(session)
+		return session.run(LvmExpandTask(lambda: FIXED_NOW), argv), session
+
+
+def mutating(harness: Harness) -> list[str]:
+	return [event.text for event in harness.log.runs() if event.mutates]
+
+
+def log_text(harness: Harness) -> str:
+	return "\n".join(harness.output)
+
+
+class LvmExpandCase(unittest.TestCase):
+	def assertRefused(self, harness: Harness, code: ExitCode, cause: str) -> None:
+		self.assertEqual(code, ExitCode.REFUSED, log_text(harness))
+		self.assertEqual(mutating(harness), [])
+		self.assertIn(cause, log_text(harness))
+		harness.log.assert_pure_before_confirm()
+		self.assertEqual(harness.log.prompts("confirm"), [])
+
+
+class GrowTests(LvmExpandCase):
+	def test_a_grown_disk_is_grown_layer_by_layer_and_a_second_run_does_nothing(self) -> None:
+		rig = Rig()
+		lv, df = rig.sim.lv_size("rhel", "root"), rig.sim.df_size("/")
+		rig.sim.grow_disk("sda", 10 * GIB)
+		code, first = rig.run()
+		self.assertEqual(code, ExitCode.OK, log_text(first))
+		self.assertEqual(
+			mutating(first),
+			[RESCAN, "growpart /dev/sda 2", "partprobe /dev/sda", "pvresize /dev/sda2", f"vgcfgbackup -f {BACKUP} rhel", f"lvextend -r -l +100%FREE {ROOT_LV}"],
+		)
+		self.assertEqual(rig.sim.lv_size("rhel", "root"), lv + 10 * GIB)
+		self.assertEqual(rig.sim.df_size("/"), df + 10 * GIB)
+		first.log.assert_pure_before_confirm()
+		text = log_text(first)
+		titles = [
+			"Rescan /dev/sda",
+			"Grow partition /dev/sda2",
+			"Resize physical volume /dev/sda2",
+			"Back up the metadata",
+			"Grow logical volume /dev/rhel/root and its filesystem",
+		]
+		positions = [text.index(title) for title in titles]
+		self.assertEqual(positions, sorted(positions))
+		self.assertIn("-- dry run of Grow partition /dev/sda2", text)
+		self.assertIn("CHANGE: partition=2", text)
+		self.assertIn(f"LVM metadata backup: {BACKUP}", text)
+		self.assertIn("Sizes before and after:", text)
+		self.assertIn("Outcome: applied", text)
+		self.assertEqual(first.ui.prompts[-1].pattern, "^/dev/sda$")
+		self.assertEqual(len(first.log.prompts("text")), 1)
+		first.ui.assert_all_used()
+		code, second = rig.run()
+		self.assertEqual(code, ExitCode.OK)
+		self.assertEqual(mutating(second), [])
+		second.log.assert_pure_before_confirm()
+		again = log_text(second)
+		self.assertIn("Outcome: nothing to do", again)
+		self.assertIn("skipped", again)
+		self.assertNotIn("applied", again.replace("nothing to do", ""))
+
+	def test_nothing_to_grow_plans_no_change_and_says_so(self) -> None:
+		rig = Rig()
+		code, harness = rig.run(answers=False)
+		self.assertEqual(code, ExitCode.OK)
+		self.assertEqual(harness.log.prompts(), [])
+		self.assertEqual(mutating(harness), [])
+		text = log_text(harness)
+		self.assertIn("Outcome: nothing to do", text)
+		self.assertIn("Sizes now:", text)
+		self.assertIn("force_rescan=true", text)
+
+	def test_growth_the_kernel_has_not_seen_needs_force_rescan_and_a_second_run(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB, visible=False)
+		code, quiet = rig.run(answers=False)
+		self.assertEqual((code, mutating(quiet)), (ExitCode.OK, []))
+		self.assertIn("force_rescan=true", log_text(quiet))
+		harness = rig.session()
+		harness.ui.answer("confirm", True)
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), ["force_rescan=true"])
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(mutating(harness), [RESCAN])
+		self.assertEqual(harness.log.prompts("text"), [])
+		self.assertIn("run this script again", log_text(harness))
+		code, grown = rig.run()
+		self.assertEqual(code, ExitCode.OK, log_text(grown))
+		self.assertEqual(mutating(grown)[1:3], ["growpart /dev/sda 2", "partprobe /dev/sda"])
+		self.assertEqual(rig.sim.vg_free("rhel"), 0)
+
+	def test_force_rescan_with_rescan_off_contradicts_itself(self) -> None:
+		code, harness = Rig().run("rescan=false", "force_rescan=true", answers=False)
+		self.assertRefused(harness, code, "contradict")
+
+	def test_rescan_off_skips_the_rescan_step(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+		code, harness = rig.run("rescan=false")
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertNotIn(RESCAN, mutating(harness))
+		self.assertEqual(rig.sim.vg_free("rhel"), 0)
+
+	def test_a_sized_grow_adds_exactly_that_much_and_all_takes_the_rest(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+		lv = rig.sim.lv_size("rhel", "root")
+		code, harness = rig.run("grow_by=3G")
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertIn(f"lvextend -r -L +3072m {ROOT_LV}", mutating(harness))
+		self.assertEqual(rig.sim.lv_size("rhel", "root"), lv + 3 * GIB)
+		self.assertEqual(rig.sim.vg_free("rhel"), 7 * GIB)
+		# The volume group has no free extent before the physical volume grows, so `lvextend -t` has nothing to preview yet.
+		self.assertFalse([event for event in harness.log.runs() if event.text.startswith("lvextend -t")])
+		code, rest = rig.run()
+		self.assertEqual(code, ExitCode.OK, log_text(rest))
+		self.assertEqual(rig.sim.vg_free("rhel"), 0)
+		self.assertEqual(rig.sim.lv_size("rhel", "root"), lv + 10 * GIB)
+
+	def test_a_size_the_volume_group_will_not_have_is_refused(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+		code, harness = rig.run("grow_by=20G", answers=False)
+		self.assertRefused(harness, code, "asks for more than the volume group will have free")
+
+	def test_a_logical_volume_with_free_space_in_its_group_grows_without_touching_the_disk(self) -> None:
+		sim = SimulatedLvmHost().add_disk("sda", 20 * GIB)
+		sim.add_partition("sda", GIB, fstype="xfs", mountpoint="/boot")
+		sim.add_pv(sim.add_partition("sda")).add_vg("rhel", "sda2").add_lv("rhel", "root", 10 * GIB, fstype="xfs", mountpoint="/")
+		rig = Rig(sim)
+		code, harness = rig.run()
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(mutating(harness), [f"vgcfgbackup -f {BACKUP} rhel", f"lvextend -r -l +100%FREE {ROOT_LV}"])
+		self.assertIn(f"lvextend -t -l +100%FREE {ROOT_LV}", [event.text for event in harness.log.runs()])
+		self.assertEqual(sim.vg_free("rhel"), 0)
+		self.assertEqual(harness.log.prompts("text")[0].text.splitlines()[0], "Grow logical volume /dev/rhel/root and its filesystem")
+
+	def test_a_whole_disk_physical_volume_has_no_partition_step(self) -> None:
+		sim = SimulatedLvmHost().add_disk("sdb", 20 * GIB)
+		sim.add_pv("sdb").add_vg("data", "sdb").add_lv("data", "vol", fstype="xfs", mountpoint="/data")
+		sim.grow_disk("sdb", 5 * GIB)
+		rig = Rig(sim, numbers=(), disk="sdb")
+		harness = rig.session()
+		harness.ui.answer("confirm", True).answer("text", "/dev/sdb")
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), ["target=/data"])
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(
+			mutating(harness),
+			[RESCAN.replace("sda", "sdb"), "pvresize /dev/sdb", f"vgcfgbackup -f /root/transitus-vg-data-{STAMP}.vg data", "lvextend -r -l +100%FREE /dev/data/vol"],
+		)
+		self.assertEqual(sim.vg_free("data"), 0)
+
+	def test_the_filesystem_on_a_plain_partition_grows_after_the_partition(self) -> None:
+		for fstype, grow in (("ext4", "resize2fs /dev/sda2"), ("xfs", "xfs_growfs /")):
+			with self.subTest(fstype=fstype):
+				sim = SimulatedLvmHost().add_disk("sda", 20 * GIB)
+				sim.add_partition("sda", GIB, fstype="xfs", mountpoint="/boot")
+				sim.add_partition("sda", fstype=fstype, mountpoint="/")
+				sim.grow_disk("sda", 10 * GIB)
+				df = sim.df_size("/")
+				rig = Rig(sim)
+				code, harness = rig.run()
+				self.assertEqual(code, ExitCode.OK, log_text(harness))
+				self.assertEqual(mutating(harness), [RESCAN, "growpart /dev/sda 2", "partprobe /dev/sda", grow])
+				self.assertEqual(sim.df_size("/"), df + 10 * GIB)
+				code, again = rig.run(answers=False)
+				self.assertEqual((code, mutating(again)), (ExitCode.OK, []))
+
+	def test_a_nvme_partition_name_works_through_the_whole_flow(self) -> None:
+		sim = SimulatedLvmHost().add_disk("nvme0n1", 20 * GIB)
+		sim.add_partition("nvme0n1", GIB, fstype="xfs", mountpoint="/boot")
+		sim.add_pv(sim.add_partition("nvme0n1")).add_vg("rhel", "nvme0n1p2").add_lv("rhel", "root", fstype="xfs", mountpoint="/")
+		sim.grow_disk("nvme0n1", 10 * GIB)
+		rig = Rig(sim, disk="nvme0n1")
+		harness = rig.session()
+		harness.ui.answer("confirm", True).answer("text", "/dev/nvme0n1")
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(mutating(harness)[1:4], ["growpart /dev/nvme0n1 2", "partprobe /dev/nvme0n1", "pvresize /dev/nvme0n1p2"])
+		self.assertEqual(sim.vg_free("rhel"), 0)
+
+	def test_two_physical_volumes_on_one_disk_grow_only_where_there_is_room(self) -> None:
+		sim = SimulatedLvmHost().add_disk("sda", 20 * GIB)
+		sim.add_partition("sda", GIB, fstype="xfs", mountpoint="/boot")
+		first, second = sim.add_partition("sda", 9 * GIB), sim.add_partition("sda")
+		sim.add_pv(first).add_pv(second).add_vg("rhel", first, second).add_lv("rhel", "root", fstype="xfs", mountpoint="/")
+		sim.grow_disk("sda", 10 * GIB)
+		rig = Rig(sim, numbers=(1, 2, 3))
+		code, harness = rig.run()
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(mutating(harness)[1:4], ["growpart /dev/sda 3", "partprobe /dev/sda", "pvresize /dev/sda3"])
+		self.assertEqual(sim.vg_free("rhel"), 0)
+
+
+class FilesystemFallbackTests(LvmExpandCase):
+	def grown(self, fstype: str, *, fsadm: bool) -> tuple[Rig, ExitCode, Harness]:
+		rig = Rig(SimulatedLvmHost.single_disk(20 * GIB, fstype=fstype))
+		if not fsadm:
+			rig.sim.tools.discard("fsadm")
+		rig.sim.grow_disk("sda", 10 * GIB)
+		code, harness = rig.run()
+		return rig, code, harness
+
+	def test_each_filesystem_without_fsadm_has_its_own_step(self) -> None:
+		for fstype, grow in (("xfs", "xfs_growfs /"), ("ext4", f"resize2fs {ROOT_LV}"), ("btrfs", "btrfs filesystem resize max /")):
+			with self.subTest(fstype=fstype):
+				rig, code, harness = self.grown(fstype, fsadm=False)
+				self.assertEqual(code, ExitCode.OK, log_text(harness))
+				commands = mutating(harness)
+				self.assertEqual(commands[-2:], [f"lvextend -l +100%FREE {ROOT_LV}", grow])
+				self.assertEqual(rig.sim.fs_size("rhel", "root"), rig.sim.lv_size("rhel", "root"))
+				self.assertEqual(len(harness.log.prompts("text")), 1)
+
+	def test_btrfs_gets_its_own_step_even_with_fsadm(self) -> None:
+		rig, code, harness = self.grown("btrfs", fsadm=True)
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(mutating(harness)[-2:], [f"lvextend -l +100%FREE {ROOT_LV}", "btrfs filesystem resize max /"])
+		self.assertEqual(rig.sim.fs_size("rhel", "root"), rig.sim.lv_size("rhel", "root"))
+
+	def test_a_filesystem_left_behind_by_an_earlier_lvextend_is_grown_alone(self) -> None:
+		rig = Rig(SimulatedLvmHost.single_disk(20 * GIB))
+		rig.sim.grow_disk("sda", 10 * GIB)
+		for words in (("growpart", "/dev/sda", "2"), ("pvresize", "/dev/sda2"), ("lvextend", "-l", "+100%FREE", ROOT_LV)):
+			rig.sim(Invocation(" ".join(words), words))
+		self.assertLess(rig.sim.fs_size("rhel", "root"), rig.sim.lv_size("rhel", "root"))
+		code, harness = rig.run()
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(mutating(harness), ["xfs_growfs /"])
+		self.assertEqual(rig.sim.fs_size("rhel", "root"), rig.sim.lv_size("rhel", "root"))
+
+	def test_a_missing_filesystem_tool_is_refused(self) -> None:
+		rig = Rig()
+		rig.sim.tools.discard("xfs_growfs")
+		rig.sim.grow_disk("sda", 10 * GIB)
+		code, harness = rig.run(answers=False)
+		self.assertRefused(harness, code, "`xfs_growfs` is not installed")
+
+	def test_a_missing_vgcfgbackup_is_refused(self) -> None:
+		rig = Rig()
+		rig.sim.tools.discard("vgcfgbackup")
+		rig.sim.grow_disk("sda", 10 * GIB)
+		code, harness = rig.run(answers=False)
+		self.assertRefused(harness, code, "`vgcfgbackup` is not installed")
+
+
+class RefusalTests(LvmExpandCase):
+	@staticmethod
+	def retyped(sim: SimulatedLvmHost, kind: str) -> Callable[[Invocation], Answer | None]:
+		"""Answers `lsblk` like the simulator, with the physical volume's partition shown as another kind of device."""
+
+		def override(invocation: Invocation) -> Answer | None:
+			if invocation.words != SimulatedLvmHost.LSBLK:
+				return None
+			answer = sim(invocation)
+			assert answer is not None
+			tree = json.loads(answer.result.output)
+			tree["blockdevices"][0]["children"][1]["type"] = kind
+			return Answer(CommandResult(0, json.dumps(tree)), mutates=False)
+
+		return override
+
+	def refused(self, cause: str, *, kind: str | None = None, mdstat: str | None = None, rig: Rig | None = None, argv: Sequence[str] = ()) -> None:
+		rig = rig or Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+		overrides = []
+		if kind is not None:
+			overrides.append(self.retyped(rig.sim, kind))
+		if mdstat is not None:
+			rig.host.mdstat = mdstat
+		harness = rig.session(overrides=overrides)
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), argv)
+		self.assertRefused(harness, code, cause)
+
+	def test_an_encrypted_volume_is_refused_with_instructions(self) -> None:
+		self.refused("encrypted (LUKS)", kind="crypt")
+
+	def test_software_raid_is_refused(self) -> None:
+		for kind in ("raid1", "raid5", "md"):
+			with self.subTest(kind=kind):
+				self.refused("software RAID (md)", kind=kind)
+
+	def test_multipath_is_refused(self) -> None:
+		self.refused("multipath", kind="mpath")
+
+	def test_an_unknown_layer_is_refused(self) -> None:
+		self.refused("`dm` device", kind="dm")
+
+	def test_a_degraded_md_array_is_refused_even_when_the_root_is_not_on_it(self) -> None:
+		self.refused("degraded software RAID", mdstat="Personalities : [raid1]\nmd0 : active raid1 sdb1[1] sdc1[0]\n      1046528 blocks super 1.2 [2/1] [U_]\n")
+
+	def test_a_healthy_md_array_does_not_stop_a_plain_disk(self) -> None:
+		rig = Rig()
+		rig.host.mdstat = "Personalities : [raid1]\nmd0 : active raid1 sdb1[1] sdc1[0]\n      1046528 blocks super 1.2 [2/2] [UU]\n"
+		rig.sim.grow_disk("sda", 10 * GIB)
+		code, harness = rig.run()
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+
+	def test_a_missing_physical_volume_is_refused(self) -> None:
+		rig = Rig()
+		rig.sim.set_missing_pvs("rhel", 1)
+		self.refused("reports 1 missing physical volume", rig=rig)
+
+	def test_a_logical_mbr_partition_is_refused(self) -> None:
+		sim = SimulatedLvmHost().add_disk("sda", 20 * GIB)
+		for _ in range(4):
+			sim.add_partition("sda", GIB)
+		sim.add_pv(sim.add_partition("sda")).add_vg("rhel", "sda5").add_lv("rhel", "root", fstype="xfs", mountpoint="/")
+		self.refused("logical partition inside an extended partition", rig=Rig(sim, numbers=(1, 2, 3, 4, 5), label="msdos"))
+
+	def test_the_same_layout_on_gpt_is_not_a_logical_partition(self) -> None:
+		sim = SimulatedLvmHost().add_disk("sda", 20 * GIB)
+		for _ in range(4):
+			sim.add_partition("sda", GIB)
+		sim.add_pv(sim.add_partition("sda")).add_vg("rhel", "sda5").add_lv("rhel", "root", fstype="xfs", mountpoint="/")
+		sim.grow_disk("sda", GIB)
+		code, harness = Rig(sim, numbers=(1, 2, 3, 4, 5)).run()
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+
+	def test_btrfs_on_a_plain_partition_is_refused(self) -> None:
+		sim = SimulatedLvmHost().add_disk("sda", 20 * GIB)
+		sim.add_partition("sda", GIB, fstype="xfs", mountpoint="/boot")
+		sim.add_partition("sda", fstype="btrfs", mountpoint="/")
+		self.refused("btrfs directly on a partition", rig=Rig(sim))
+
+	def test_zfs_is_refused(self) -> None:
+		def zfs(invocation: Invocation) -> Answer | None:
+			if invocation.words[:1] == ("findmnt",):
+				return Answer(CommandResult(0, "rpool/ROOT zfs /\n"), mutates=False)
+			return None
+
+		rig = Rig()
+		harness = rig.session(overrides=[zfs])
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		self.assertRefused(harness, code, "ZFS")
+
+	def test_a_volume_over_two_disks_is_refused(self) -> None:
+		sim = SimulatedLvmHost().add_disk("sda", 20 * GIB).add_disk("sdb", 10 * GIB)
+		sim.add_partition("sda", GIB, fstype="xfs", mountpoint="/boot")
+		first, second = sim.add_partition("sda"), sim.add_partition("sdb")
+		sim.add_pv(first).add_pv(second).add_vg("rhel", first, second).add_lv("rhel", "root", fstype="xfs", mountpoint="/")
+		self.refused("spans more than one disk (/dev/sda, /dev/sdb)", rig=Rig(sim))
+
+	def test_a_thin_or_stacked_volume_is_refused(self) -> None:
+		def stacked(invocation: Invocation) -> Answer | None:
+			if invocation.words != SimulatedLvmHost.LSBLK:
+				return None
+			tree = json.loads(rig.sim(invocation).result.output)  # type: ignore[union-attr]
+			partition = tree["blockdevices"][0]["children"][1]
+			partition["children"] = [
+				{"name": "rhel-pool", "kname": "dm-1", "type": "lvm", "size": 1, "fstype": None, "mountpoint": None, "pkname": "sda2", "children": partition["children"]}
+			]
+			return Answer(CommandResult(0, json.dumps(tree)), mutates=False)
+
+		rig = Rig()
+		harness = rig.session(overrides=[stacked])
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		self.assertRefused(harness, code, "thin or stacked LVM")
+
+	def test_something_that_is_not_a_mount_point_is_refused(self) -> None:
+		self.refused("is not a mount point", argv=["target=/nowhere"])
+
+	def test_a_directory_inside_a_mount_is_refused(self) -> None:
+		def inside(invocation: Invocation) -> Answer | None:
+			if invocation.words[:1] == ("findmnt",):
+				return Answer(CommandResult(0, "/dev/mapper/rhel-root xfs /\n"), mutates=False)
+			return None
+
+		harness = Rig().session(overrides=[inside])
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), ["target=/var/log"])
+		self.assertRefused(harness, code, "it is inside the mount /")
+
+	def test_a_mount_that_is_not_a_block_device_is_refused(self) -> None:
+		def nfs(invocation: Invocation) -> Answer | None:
+			if invocation.words[:1] == ("findmnt",):
+				return Answer(CommandResult(0, "server:/export nfs4 /\n"), mutates=False)
+			return None
+
+		harness = Rig().session(overrides=[nfs])
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		self.assertRefused(harness, code, "not from a local block device")
+
+	def test_an_unsupported_filesystem_is_refused(self) -> None:
+		sim = SimulatedLvmHost.single_disk(20 * GIB, fstype="reiserfs")
+		self.refused("reiserfs filesystem", rig=Rig(sim))
+
+
+class ParameterTests(LvmExpandCase):
+	def test_a_hostile_target_is_rejected_before_it_can_reach_a_command(self) -> None:
+		rig = Rig()
+		harness = rig.session()
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), ["target=/; rm"])
+		self.assertEqual(code, ExitCode.REFUSED)
+		self.assertEqual(mutating(harness), [])
+		self.assertTrue(all("rm" not in line.split() and "; rm" not in line for line in harness.remote.lines()))
+		self.assertEqual([event.text.split()[0] for event in harness.log.runs()], ["sh"])
+		self.assertIn("abs_path", log_text(harness))
+
+	def test_bad_sizes_and_unknown_parameters_are_refused(self) -> None:
+		for argv, cause in (
+			(["grow_by=-5G"], "starts with `-`"),
+			(["grow_by=banana"], "not allowed characters"),
+			(["grow_by=1M"], "smaller than"),
+			(["grow_by=10G; rm"], "not allowed characters"),
+			(["colour=red"], "unknown parameter"),
+			(["target=/var/../etc"], "contains `..`"),
+		):
+			with self.subTest(argv=argv):
+				harness = Rig().session()
+				code = harness.run(LvmExpandTask(lambda: FIXED_NOW), argv)
+				self.assertRefused(harness, code, cause)
+
+	def test_a_size_with_a_plain_partition_is_refused(self) -> None:
+		sim = SimulatedLvmHost().add_disk("sda", 20 * GIB)
+		sim.add_partition("sda", GIB, fstype="xfs", mountpoint="/boot")
+		sim.add_partition("sda", fstype="ext4", mountpoint="/")
+		harness = Rig(sim).session()
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), ["grow_by=3G"])
+		self.assertRefused(harness, code, "needs a logical volume")
+
+
+class ConfirmationTests(LvmExpandCase):
+	def grown_rig(self) -> Rig:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+		return rig
+
+	def test_a_declined_confirm_applies_nothing(self) -> None:
+		rig = self.grown_rig()
+		harness = rig.session()
+		harness.ui.answer("confirm", False)
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		self.assertEqual(code, ExitCode.OK)
+		self.assertEqual(mutating(harness), [])
+		harness.log.assert_nothing_applied_after_decline()
+		self.assertIn("Outcome: declined", log_text(harness))
+		self.assertEqual(rig.sim.vg_free("rhel"), 0)
+		self.assertLess(rig.sim.partition_size("sda2"), 20 * GIB)
+
+	def test_a_dismissed_typed_disk_path_applies_nothing(self) -> None:
+		rig = self.grown_rig()
+		harness = rig.session()
+		harness.ui.answer("confirm", True).answer("text", None)
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		self.assertEqual(code, ExitCode.OK)
+		self.assertEqual(mutating(harness), [])
+		harness.log.assert_nothing_applied_after_decline()
+		(typed,) = harness.ui.prompts[-1:]
+		self.assertEqual((typed.dialog, typed.pattern), ("text", "^/dev/sda$"))
+		self.assertIn("Type /dev/sda", typed.text)
+
+	def test_the_confirmation_dialog_names_the_layers_and_the_size_change(self) -> None:
+		rig = self.grown_rig()
+		harness = rig.session()
+		Rig.confirmed(harness)
+		harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		confirm = harness.ui.prompts[0]
+		self.assertTrue(confirm.danger)
+		for text in ("/dev/sda2", "/dev/rhel/root", "xfs filesystem on /", "[destructive]", "30.0 GiB", "disk /dev/sda"):
+			self.assertIn(text, confirm.text)
+
+	def test_a_plan_with_nothing_but_a_rescan_is_not_destructive(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB, visible=False)
+		harness = rig.session()
+		harness.ui.answer("confirm", True)
+		harness.run(LvmExpandTask(lambda: FIXED_NOW), ["force_rescan=true"])
+		self.assertFalse(harness.ui.prompts[0].danger)
+
+	def test_dry_run_only_stops_after_the_plan(self) -> None:
+		rig = self.grown_rig()
+		harness = rig.session()
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), ["dry_run_only=true"])
+		self.assertEqual((code, mutating(harness), harness.log.prompts()), (ExitCode.OK, [], []))
+		text = log_text(harness)
+		self.assertIn("Outcome: dry run only, nothing was changed", text)
+		self.assertIn("will change", text)
+		self.assertIn("not run", text)
+
+	def test_the_sudo_password_never_reaches_a_command_a_dialog_or_the_log(self) -> None:
+		rig = self.grown_rig()
+		harness = rig.session(password=True)
+		harness.ui.answer("secret", True)
+		Rig.confirmed(harness)
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		harness.assert_no_secret_leaks()
+		self.assertEqual(harness.remote.secret_feeds, 1)
+		self.assertEqual(rig.sim.vg_free("rhel"), 0)
+
+
+class FailureTests(LvmExpandCase):
+	def test_a_growpart_that_changes_nothing_stops_the_run_before_the_next_layer(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+
+		def liar(invocation: Invocation) -> Answer | None:
+			if invocation.words == ("growpart", "/dev/sda", "2"):
+				return Answer(CommandResult(0, "CHANGED: partition=2\n"), mutates=True)
+			return None
+
+		harness = rig.session(overrides=[liar])
+		Rig.confirmed(harness)
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		self.assertEqual(code, ExitCode.FAILED)
+		self.assertEqual(mutating(harness), [RESCAN, "growpart /dev/sda 2", "partprobe /dev/sda"])
+		text = log_text(harness)
+		self.assertIn("a reboot may be needed", text)
+		self.assertIn("not run", text)
+		self.assertIn("failed", text)
+
+	def test_a_failing_partprobe_falls_back_to_partx(self) -> None:
+		rig = Rig()
+		rig.sim.tools.add("partx")
+		rig.sim.grow_disk("sda", 10 * GIB)
+
+		def busy(invocation: Invocation) -> Answer | None:
+			if invocation.words == ("partprobe", "/dev/sda"):
+				return Answer(CommandResult(1, "Error: partition(s) 2 on /dev/sda have been written, but we have been unable to inform the kernel\n"), mutates=True)
+			return None
+
+		harness = rig.session(overrides=[busy])
+		Rig.confirmed(harness)
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(mutating(harness)[1:4], ["growpart /dev/sda 2", "partprobe /dev/sda", "partx -u /dev/sda"])
+
+	def test_a_disk_without_a_rescan_file_is_not_an_error(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+
+		def virtio(invocation: Invocation) -> Answer | None:
+			if invocation.words[:1] == ("sh",) and SimulatedLvmHost.RESCAN_SCRIPT in invocation.words:
+				return Answer(CommandResult(1, "sh: 1: cannot create /sys/class/block/sda/device/rescan: Directory nonexistent\n"), mutates=True)
+			return None
+
+		harness = rig.session(overrides=[virtio])
+		Rig.confirmed(harness)
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertIn("has no rescan file", log_text(harness))
+		self.assertEqual(rig.sim.vg_free("rhel"), 0)
+
+	def test_another_rescan_failure_stops_the_run(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+
+		def denied(invocation: Invocation) -> Answer | None:
+			if invocation.words[:1] == ("sh",) and SimulatedLvmHost.RESCAN_SCRIPT in invocation.words:
+				return Answer(CommandResult(1, "sh: 1: Permission denied\n"), mutates=True)
+			return None
+
+		harness = rig.session(overrides=[denied])
+		Rig.confirmed(harness)
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		self.assertEqual(code, ExitCode.FAILED)
+		self.assertEqual(mutating(harness), [RESCAN])
+
+
+class GrowpartMissingTests(LvmExpandCase):
+	def fixture_session(self, distro: str, fixtures: str) -> Harness:
+		harness = Harness(distro=distro, uid=1000)
+		harness.table.with_sudo_cached()
+		FixtureSet.load(fixtures, "lvm-expand").install(harness.table)
+		return harness
+
+	def test_each_family_offers_its_install_as_a_separate_confirm_and_declining_changes_nothing(self) -> None:
+		for distro, fixtures, command, package in (
+			("rhel9", "rhel9", "dnf install -y cloud-utils-growpart", "cloud-utils-growpart"),
+			("fedora41", "rhel9", "dnf5 install -y cloud-utils-growpart", "cloud-utils-growpart"),
+			("ubuntu2404", "ubuntu2404", "apt-get install -y cloud-guest-utils", "cloud-guest-utils"),
+		):
+			with self.subTest(distro=distro):
+				harness = self.fixture_session(distro, fixtures)
+				harness.ui.answer("confirm", True, False).answer("text", "/dev/sda")
+				code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+				self.assertEqual(code, ExitCode.OK, log_text(harness))
+				self.assertEqual(mutating(harness), [])
+				harness.log.assert_nothing_applied_after_decline()
+				separate = harness.ui.prompts[-1].text
+				self.assertIn(command, separate)
+				self.assertIn(f"Install {package}", log_text(harness))
+				self.assertIn("declined", log_text(harness))
+				self.assertEqual(harness.ui.prompts[-1].dialog, "confirm")
+
+	def test_the_install_is_applied_first_and_then_growpart_runs(self) -> None:
+		rig = Rig(distro="ubuntu2404")
+		rig.sim.tools.discard("growpart")
+		rig.sim.grow_disk("sda", 10 * GIB)
+		harness = rig.session()
+		harness.ui.answer("confirm", True, True).answer("text", "/dev/sda")
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(mutating(harness)[:3], ["apt-get install -y cloud-guest-utils", RESCAN, "growpart /dev/sda 2"])
+		self.assertEqual(rig.sim.vg_free("rhel"), 0)
+
+	def test_suse_uses_parted_instead_of_installing_anything(self) -> None:
+		harness = self.fixture_session("sles15", "sles15")
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), ["dry_run_only=true"])
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(mutating(harness), [])
+		text = log_text(harness)
+		self.assertIn("Grow partition /dev/sda2", text)
+		self.assertNotIn("Install", text)
+		self.assertFalse([call for call in harness.remote.calls if call.display.startswith("growpart")])
+
+	def test_suse_grows_the_partition_with_parted_resizepart(self) -> None:
+		rig = Rig(distro="sles15")
+		rig.sim.tools.discard("growpart")
+		rig.sim.grow_disk("sda", 10 * GIB)
+		code, harness = rig.run()
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(mutating(harness)[:3], [RESCAN, "parted -s /dev/sda resizepart 2 100%", "partprobe /dev/sda"])
+		self.assertEqual(rig.sim.vg_free("rhel"), 0)
+
+	def test_a_host_with_neither_growpart_nor_parted_is_refused(self) -> None:
+		rig = Rig(distro="sles15")
+		rig.sim.tools.discard("growpart")
+		rig.sim.tools.discard("parted")
+		rig.sim.grow_disk("sda", 10 * GIB)
+		harness = rig.session()
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		self.assertRefused(harness, code, "neither `growpart` nor `parted`")
+
+	def test_the_fixture_plans_show_the_distribution_layouts(self) -> None:
+		for distro, vg, lv in (("rhel9", "rl", "/dev/rl/root"), ("ubuntu2404", "ubuntu-vg", "/dev/ubuntu-vg/ubuntu-lv"), ("sles15", "system", "/dev/system/root")):
+			with self.subTest(distro=distro):
+				harness = self.fixture_session(distro, distro)
+				code = harness.run(LvmExpandTask(lambda: FIXED_NOW), ["dry_run_only=true"])
+				self.assertEqual(code, ExitCode.OK, log_text(harness))
+				text = log_text(harness)
+				self.assertIn(f"volume group {vg}", text)
+				self.assertIn(f"logical volume {lv}", text)
+				self.assertIn("30.0 GiB", text)
+				self.assertEqual(mutating(harness), [])
+
+
+class SdkRouteTests(unittest.TestCase):
+	def test_the_whole_flow_runs_through_the_fake_sdk_client_and_the_real_binding(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+		df = rig.sim.df_size("/")
+		table = CommandTable().with_sudo_cached().add_handler(rig.host).add_handler(rig.sim)
+		ui = FakeUi().answer("confirm", True).answer("text", "/dev/sda")
+		client = FakeTransitusClient(table, ui, probe=ProbeOutput("rhel9", 1000))
+		lines: list[str] = []
+		binding = SdkBinding(cast(TransitusClient, client), SSH_TAB.tab)
+		code = SysadminRunner(binding, argv=[], out=lines.append).run(LvmExpandTask(lambda: FIXED_NOW))
+		self.assertEqual(code, ExitCode.OK, "\n".join(lines))
+		client.log.assert_pure_before_confirm()
+		self.assertEqual(rig.sim.df_size("/"), df + 10 * GIB)
+		self.assertEqual([call.display for call in client.terminal.calls if call.mutates][-1], f"lvextend -r -l +100%FREE {ROOT_LV}")
+		self.assertEqual(client.terminal.interrupts, 0)
+		self.assertTrue(client.closed)
+
+
+class ParserTests(unittest.TestCase):
+	PARTED = (
+		"Warning: Not all of the space available to /dev/sda appears to be used, you can fix the GPT to use all of the space (an extra 20971520 blocks) or continue with the current setting?\n"
+		"BYT;\n"
+		"/dev/sda:32212254720B:scsi:512:512:gpt:QEMU HARDDISK:;\n"
+		"1:17408B:1048575B:1031168B:free;\n"
+		"1:1048576B:2097151B:1048576B::bios_grub:bios_grub;\n"
+		"2:2097152B:21473787903B:21471690752B:ext4::;\n"
+		"1:21473787904B:32211206143B:10737418240B:free;\n"
+	)
+
+	def test_parted_machine_output_with_a_warning_line_and_free_rows(self) -> None:
+		disk = PartedDisk.parse(self.PARTED)
+		self.assertEqual((disk.path, disk.size, disk.label), ("/dev/sda", 32212254720, "gpt"))
+		self.assertEqual([row.number for row in disk.rows if not row.free], [1, 2])
+		self.assertEqual(disk.free_after(2), 10737418240)
+		self.assertEqual(disk.free_after(1), 0)
+		self.assertEqual(disk.free_after(9), 0)
+		partition = disk.partition(2)
+		assert partition is not None
+		self.assertEqual((partition.start, partition.fstype), (2097152, "ext4"))
+
+	def test_parted_output_without_the_header_is_refused(self) -> None:
+		for text in ("", "Error: /dev/sda: unrecognised disk label\n", "BYT;\n", "BYT;\n/dev/sda:12:x\n"):
+			with self.subTest(text=text), self.assertRaises(ValueError):
+				PartedDisk.parse(text)
+
+	def test_lsblk_sizes_may_be_text_in_older_versions(self) -> None:
+		host = SimulatedLvmHost.single_disk(8 * GIB)
+		host.quoted_sizes = True
+		table = CommandTable().add_handler(host)
+		output = FakeRemote(table).run(LvmCommands.lsblk()).output
+		tree = BlockTree.parse(output)
+		node = tree.find("dm-0")
+		assert node is not None
+		self.assertEqual((node.name, node.kind, node.size > GIB), ("rhel-root", "lvm", True))
+
+	def test_commands_refuse_values_that_are_not_devices_or_paths(self) -> None:
+		builds: list[Callable[[], Command]] = [
+			lambda: LvmCommands.growpart("/dev/sda; rm", 2),
+			lambda: LvmCommands.pvresize("sda"),
+			lambda: LvmCommands.findmnt("relative"),
+			lambda: LvmCommands.vgcfgbackup("/root/x.vg", "-f"),
+			lambda: LvmCommands.rescan("sda; x"),
+			lambda: LvmCommands.filesystem_grow("xfs", "/dev/sda", "/a b"),
+		]
+		for build in builds:
+			with self.assertRaises(ValidationError):
+				build()
+
+	def test_grow_by_arguments(self) -> None:
+		self.assertEqual(GrowBy().arguments(), ("-l", "+100%FREE"))
+		self.assertEqual(GrowBy(3 * GIB).arguments(), ("-L", "+3072m"))
+		self.assertEqual(GrowBy(MIB // 2).arguments(), ("-L", "+1m"))
+
+	def test_the_canonical_rescan_line_is_the_simulators(self) -> None:
+		command = LvmCommands.rescan("sda")
+		self.assertEqual(command.words, ("sh", "-c", SimulatedLvmHost.RESCAN_SCRIPT, "transitus-sh", "sda"))
+		self.assertTrue(command.mutates and command.needs_root)
+
+	def test_every_probe_command_is_read_only_and_every_change_is_marked(self) -> None:
+		reads: list[Command] = [
+			LvmCommands.findmnt("/"),
+			LvmCommands.lsblk(),
+			LvmCommands.partition_number("sda2"),
+			LvmCommands.report("pvs"),
+			LvmCommands.report("vgs"),
+			LvmCommands.report("lvs"),
+			LvmCommands.parted_print("/dev/sda"),
+			LvmCommands.mdstat(),
+			LvmCommands.tool("growpart"),
+			LvmCommands.df("/"),
+			LvmCommands.growpart("/dev/sda", 2, dry_run=True),
+			LvmCommands.pvresize("/dev/sda2", test=True),
+			LvmCommands.lvextend("/dev/rhel/root", GrowBy(), test=True),
+			LvmCommands.backup_exists("/root/x.vg"),
+		]
+		self.assertTrue(all(not command.mutates for command in reads))
+		changes: list[Any] = [
+			LvmCommands.rescan("sda"),
+			LvmCommands.growpart("/dev/sda", 2),
+			LvmCommands.parted_resize("/dev/sda", 2),
+			LvmCommands.partprobe("/dev/sda"),
+			LvmCommands.partx_update("/dev/sda"),
+			LvmCommands.pvresize("/dev/sda2"),
+			LvmCommands.vgcfgbackup("/root/x.vg", "rhel"),
+			LvmCommands.lvextend("/dev/rhel/root", GrowBy(), resize_fs=True),
+			LvmCommands.filesystem_grow("ext4", "/dev/rhel/root", "/"),
+			LvmCommands.install_package("dnf", "cloud-utils-growpart"),
+		]
+		self.assertTrue(all(command.mutates and command.needs_root for command in changes))
+
+
+# endregion

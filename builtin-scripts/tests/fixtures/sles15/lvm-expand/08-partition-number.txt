@@ -1,0 +1,5 @@
+command: cat /sys/class/block/sda2/partition
+exit: 0
+source: authored
+
+2

@@ -1,0 +1,6 @@
+command: df -B1 --output=size,avail /
+exit: 0
+source: authored
+
+      1B-blocks           Avail
+    19256049664     18182307840

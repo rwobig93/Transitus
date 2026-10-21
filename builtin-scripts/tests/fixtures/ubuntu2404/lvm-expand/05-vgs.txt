@@ -1,0 +1,5 @@
+command: vgs --noheadings --separator '|' --units b --nosuffix -o vg_name,vg_size,vg_free,vg_missing_pv_count
+exit: 0
+source: authored
+
+  ubuntu-vg|19323158528|0|0

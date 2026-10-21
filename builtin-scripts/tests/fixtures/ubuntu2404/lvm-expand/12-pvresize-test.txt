@@ -1,0 +1,7 @@
+command: pvresize --test /dev/sda3
+exit: 0
+source: authored
+
+  TEST MODE: Metadata will not be updated and volume group will not be modified.
+  Physical volume "/dev/sda3" changed
+  1 physical volume(s) resized or updated / 0 physical volume(s) not resized

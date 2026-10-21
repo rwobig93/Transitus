@@ -1,0 +1,19 @@
+command: lsblk -J -b -o NAME,KNAME,TYPE,SIZE,FSTYPE,MOUNTPOINT,PKNAME
+exit: 0
+source: authored
+
+{
+   "blockdevices": [
+      {"name":"sda", "kname":"sda", "type":"disk", "size":32212254720, "fstype":null, "mountpoint":null, "pkname":null,
+         "children": [
+            {"name":"sda1", "kname":"sda1", "type":"part", "size":1048576, "fstype":null, "mountpoint":null, "pkname":"sda"},
+            {"name":"sda2", "kname":"sda2", "type":"part", "size":2147483648, "fstype":"ext4", "mountpoint":"/boot", "pkname":"sda"},
+            {"name":"sda3", "kname":"sda3", "type":"part", "size":19324207104, "fstype":"LVM2_member", "mountpoint":null, "pkname":"sda",
+               "children": [
+                  {"name":"ubuntu--vg-ubuntu--lv", "kname":"dm-0", "type":"lvm", "size":19323158528, "fstype":"ext4", "mountpoint":"/", "pkname":"sda3"}
+               ]
+            }
+         ]
+      }
+   ]
+}

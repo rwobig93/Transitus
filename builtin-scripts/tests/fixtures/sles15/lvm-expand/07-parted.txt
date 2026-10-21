@@ -1,0 +1,10 @@
+command: parted -s -m /dev/sda unit B print free
+exit: 0
+source: authored
+
+BYT;
+/dev/sda:32212254720B:scsi:512:512:gpt:VMware Virtual disk:;
+1:17408B:1048575B:1031168B:free;
+1:1048576B:538968063B:537919488B:vfat:primary:boot, esp;
+2:538968064B:21473787903B:20934819840B::primary:lvm;
+1:21473787904B:32211206143B:10737418240B:free;

@@ -14,7 +14,12 @@ Contents:
                           script runner (8-7); not needed to run either
                           binary above on its own
   python-client/          the `transitus` package Python scripts import to
-                          drive Transitus; used by the same runner
+                          drive Transitus, and the `transitus_sysadmin`
+                          helper of the built-in scripts; used by the
+                          same runner
+  builtin-scripts/        the built-in scripts listed in the Scripts panel
+                          as Built-in (read-only; delete the folder to
+                          remove them)
   LICENSE                 Transitus's own license (MIT)
   THIRD-PARTY-NOTICES      licenses of every bundled third-party component
 

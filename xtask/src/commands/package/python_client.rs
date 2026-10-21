@@ -1,66 +1,86 @@
-//! Stages 8-5's `transitus` Python client package (`examples/python/transitus/`) next to the
-//! bundled interpreter as `python-client/transitus/`, where 8-7's Python runner looks for it
-//! (`PythonConfig::installed` in crates/transitus-script: next to the binaries, or in
-//! `lib/transitus/` for the deb and the AppImage). Pure Python and MIT like the rest of
-//! Transitus, so it needs no THIRD-PARTY-NOTICES entry.
+//! Stages the Python packages scripts import, next to the bundled interpreter as
+//! `python-client/` (`PythonConfig::installed` in crates/transitus-script: next to the
+//! binaries, or in `lib/transitus/` for the deb and the AppImage), where 8-7's Python runner
+//! puts it on `sys.path`: 8-5's `transitus` client (`examples/python/transitus/`) and the
+//! built-in scripts' `transitus_sysadmin` helper (`builtin-scripts/lib/transitus_sysadmin/`,
+//! without its test fakes). Pure Python and MIT like the rest of Transitus, so neither needs a
+//! THIRD-PARTY-NOTICES entry.
 
+use super::stage_tree::StageTree;
 use anyhow::{Context, Result, bail};
 use std::fs;
-use std::path::Path;
-use walkdir::WalkDir;
+use std::path::{Path, PathBuf};
 
-/// The staged directory holding the package directory, next to `python-runtime/`.
+/// The staged directory holding the package directories, next to `python-runtime/`.
 pub const DIR: &str = "python-client";
 
-/// The package's name, and so its directory inside [`DIR`].
-const PACKAGE: &str = "transitus";
+/// One importable package: its directory inside [`DIR`], where it lives in the workspace and the
+/// top-level files that stay out of the package.
+struct Package {
+    name: &'static str,
+    source: &'static [&'static str],
+    excluded: &'static [&'static str],
+}
 
-/// Copies the client package into `staging_dir/python-client/transitus/`, replacing any prior
+impl Package {
+    fn source_in(&self, workspace_root: &Path) -> PathBuf {
+        self.source
+            .iter()
+            .fold(workspace_root.to_owned(), |path, part| path.join(part))
+    }
+}
+
+const PACKAGES: [Package; 2] = [
+    Package {
+        name: "transitus",
+        source: &["examples", "python", "transitus"],
+        excluded: &[],
+    },
+    Package {
+        name: "transitus_sysadmin",
+        source: &["builtin-scripts", "lib", "transitus_sysadmin"],
+        // The fakes the scripts' tests run against.
+        excluded: &["testing.py"],
+    },
+];
+
+/// Copies the packages into `staging_dir/python-client/<package>/`, replacing any prior
 /// contents, without the bytecode caches a local test run leaves behind.
 pub fn stage(workspace_root: &Path, staging_dir: &Path) -> Result<()> {
-    let source = workspace_root.join("examples").join("python").join(PACKAGE);
-    if !source.join("__init__.py").is_file() {
-        bail!(
-            "`{}` is not the Python client package (no __init__.py)",
-            source.display()
-        );
+    let sources: Vec<_> = PACKAGES
+        .iter()
+        .map(|package| (package, package.source_in(workspace_root)))
+        .collect();
+    for (_, source) in &sources {
+        if !source.join("__init__.py").is_file() {
+            bail!(
+                "`{}` is not a Python package (no __init__.py)",
+                source.display()
+            );
+        }
     }
     let dest = staging_dir.join(DIR);
     if dest.exists() {
         fs::remove_dir_all(&dest)
             .with_context(|| format!("failed to clear stale `{}`", dest.display()))?;
     }
-    let dest = dest.join(PACKAGE);
-    let walk = WalkDir::new(&source)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|entry| !is_cache(entry.path()));
-    for entry in walk {
-        let entry = entry.with_context(|| format!("failed to walk `{}`", source.display()))?;
-        let relative = entry
-            .path()
-            .strip_prefix(&source)
-            .expect("WalkDir yields paths under its own root");
-        let target = dest.join(relative);
-        if entry.file_type().is_dir() {
-            fs::create_dir_all(&target)
-                .with_context(|| format!("failed to create `{}`", target.display()))?;
-        } else {
-            fs::copy(entry.path(), &target)
-                .with_context(|| format!("failed to copy `{}`", entry.path().display()))?;
-        }
+    for (package, source) in &sources {
+        StageTree::new(source)
+            .only(|relative| {
+                !package
+                    .excluded
+                    .iter()
+                    .any(|name| relative == Path::new(name))
+            })
+            .copy_to(&dest.join(package.name))?;
     }
     Ok(())
-}
-
-fn is_cache(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| name == "__pycache__")
-        || path.extension().is_some_and(|ext| ext == "pyc")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use walkdir::WalkDir;
 
     fn files(dir: &Path) -> Vec<String> {
         let mut files: Vec<String> = WalkDir::new(dir)
@@ -80,15 +100,27 @@ mod tests {
         files
     }
 
+    fn write(root: &Path, relative: &str) {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "").unwrap();
+    }
+
     #[test]
-    fn the_package_is_staged_without_bytecode_caches_and_replaces_a_stale_copy() {
+    fn the_packages_are_staged_without_caches_and_test_fakes_and_replace_a_stale_copy() {
         let workspace = tempfile::tempdir().unwrap();
-        let package = workspace.path().join("examples/python/transitus");
-        fs::create_dir_all(package.join("__pycache__")).unwrap();
-        fs::write(package.join("__init__.py"), "").unwrap();
-        fs::write(package.join("client.py"), "").unwrap();
-        fs::write(package.join("stale.pyc"), "").unwrap();
-        fs::write(package.join("__pycache__/client.cpython-312.pyc"), "").unwrap();
+        for file in [
+            "examples/python/transitus/__init__.py",
+            "examples/python/transitus/client.py",
+            "examples/python/transitus/stale.pyc",
+            "examples/python/transitus/__pycache__/client.cpython-312.pyc",
+            "builtin-scripts/lib/transitus_sysadmin/__init__.py",
+            "builtin-scripts/lib/transitus_sysadmin/task.py",
+            "builtin-scripts/lib/transitus_sysadmin/testing.py",
+            "builtin-scripts/lib/transitus_sysadmin/__pycache__/task.cpython-312.pyc",
+        ] {
+            write(workspace.path(), file);
+        }
         let stage_dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(stage_dir.path().join("python-client/old")).unwrap();
 
@@ -96,7 +128,12 @@ mod tests {
 
         assert_eq!(
             files(&stage_dir.path().join(DIR)),
-            ["transitus/__init__.py", "transitus/client.py"]
+            [
+                "transitus/__init__.py",
+                "transitus/client.py",
+                "transitus_sysadmin/__init__.py",
+                "transitus_sysadmin/task.py",
+            ]
         );
     }
 
@@ -104,12 +141,17 @@ mod tests {
     fn a_missing_package_fails_instead_of_staging_nothing() {
         let workspace = tempfile::tempdir().unwrap();
         let stage_dir = tempfile::tempdir().unwrap();
-
         assert!(stage(workspace.path(), stage_dir.path()).is_err());
+
+        write(workspace.path(), "examples/python/transitus/__init__.py");
+        assert!(
+            stage(workspace.path(), stage_dir.path()).is_err(),
+            "the helper package is required too"
+        );
     }
 
     #[test]
-    fn the_repository_package_stages_with_its_typing_files() {
+    fn the_repository_packages_stage_with_their_typing_files() {
         let stage_dir = tempfile::tempdir().unwrap();
 
         stage(&crate::commands::workspace_root(), stage_dir.path()).unwrap();
@@ -120,10 +162,13 @@ mod tests {
             "transitus/client.py",
             "transitus/api.pyi",
             "transitus/py.typed",
+            "transitus_sysadmin/__init__.py",
+            "transitus_sysadmin/task.py",
         ] {
             assert!(staged.iter().any(|f| f == file), "{file} in {staged:?}");
         }
         assert!(staged.iter().all(|f| !f.contains("__pycache__")));
+        assert!(!staged.iter().any(|f| f == "transitus_sysadmin/testing.py"));
     }
 
     /// The installers that do not ship the staging directory as a whole list the package

@@ -68,7 +68,7 @@ Standard Windows Installer switches work as usual: `/qn` for silent, `/norestart
 
 ### What the MSI installs
 
-Into the install folder: `transitus.exe`, `transitus-cli.exe`, `LICENSE`, `THIRD-PARTY-NOTICES`, and the `python-runtime` and `python-client` folders the Python script runner uses. It does not add the folder to `PATH`
+Into the install folder: `transitus.exe`, `transitus-cli.exe`, `LICENSE`, `THIRD-PARTY-NOTICES`, and the `python-runtime`, `python-client` and `builtin-scripts` folders the script runner and the Scripts panel use (see [Built-in scripts](#built-in-scripts)). It does not add the folder to `PATH`
 
 Depending on the choices above it adds a `Transitus` shortcut to the Start menu and to the desktop (the user's own for a per-user install, the shared ones for a per-machine install) and the `Run` value for the sign-in start
 
@@ -94,7 +94,7 @@ Extract the zip anywhere writable and run `transitus.exe`. The empty `portable` 
 sudo apt install ./transitus-<version>-linux-x86_64.deb
 ```
 
-`sudo dpkg -i` also works but does not fetch dependencies. The package installs `/usr/bin/transitus`, `/usr/bin/transitus-cli`, the notices under `/usr/share/doc/transitus/`, the application launcher entry and icon under `/usr/share/applications/` and `/usr/share/icons/hicolor/`, and the Python runner support under `/usr/lib/transitus/`. It does not create `/etc/transitus/policy.d/`
+`sudo dpkg -i` also works but does not fetch dependencies. The package installs `/usr/bin/transitus`, `/usr/bin/transitus-cli`, the notices under `/usr/share/doc/transitus/`, the application launcher entry and icon under `/usr/share/applications/` and `/usr/share/icons/hicolor/`, and the Python runner support and the built-in scripts under `/usr/lib/transitus/`. It does not create `/etc/transitus/policy.d/`
 
 The package declares its shared-library dependencies automatically (cargo-deb `$auto`, plus `libudev1` and `libcrypt1` explicitly; the bundled Python runtime links only glibc and `libcrypt1`, everything else it needs ships inside it) and recommends `libgssapi-krb5-2`, `pcscd` and `xdg-desktop-portal | zenity` (a file-chooser provider for the open and save dialogs), which `apt install` pulls in unless recommends are disabled. Everything else is a runtime requirement you set up yourself where you use the feature
 
@@ -116,6 +116,19 @@ chmod +x transitus-<version>-linux-x86_64.AppImage
 The tarball is extracted and run in place, with the same `portable` marker as the Windows zip. Both read policy from `/etc/transitus/policy.d/` like every other Linux install. An AppImage that updates itself replaces the `.AppImage` file and keeps the old one next to it as `<file>.previous`
 
 An AppImage cannot declare dependencies and the tarball is not installed by a package manager, so neither pulls in a file-chooser provider. The host needs an XDG desktop portal for file choosers (for example `xdg-desktop-portal-gtk`) or `zenity`, otherwise the open and save dialogs do not appear
+
+## Built-in scripts
+
+Every package carries a read-only `builtin-scripts` folder with the scripts the Scripts panel lists as Built-in (the `linux` scripts, run through the bundled Python runtime), plus the `transitus_sysadmin` helper they import inside `python-client`. Where the folders land:
+
+| Package | Location |
+| --- | --- |
+| MSI | the install folder, next to `transitus.exe` |
+| Windows zip, Linux tarball | next to the executable in the extracted folder |
+| Debian package | `/usr/lib/transitus/builtin-scripts` |
+| AppImage | `usr/lib/transitus/builtin-scripts` inside the image |
+
+The tests and fixtures of the scripts are not shipped. The folder is replaced with the application on every upgrade and the updater does not copy it anywhere. There is no policy for it: deleting the folder removes the built-in scripts from the panel and nothing else changes, and a per-machine install keeps it read-only for standard users
 
 ## Apply policy and check it
 

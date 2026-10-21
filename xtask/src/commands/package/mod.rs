@@ -15,6 +15,7 @@
 
 mod appimage;
 mod artifact_size;
+mod builtin_scripts;
 mod deb;
 mod hooks_guard;
 mod layout;
@@ -23,6 +24,7 @@ pub(super) mod naming;
 mod python_client;
 mod python_runtime;
 pub(super) mod sha256sums;
+mod stage_tree;
 mod tarball;
 mod zip;
 

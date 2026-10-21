@@ -8,7 +8,7 @@
 //! step 1).
 
 use super::hooks_guard::BuildFlavor;
-use super::{python_client, python_runtime, sha256sums::hash_file};
+use super::{builtin_scripts, python_client, python_runtime, sha256sums::hash_file};
 use crate::commands::ThirdPartyNoticesCommand;
 use anyhow::{Context, Result, bail};
 use std::fs;
@@ -55,8 +55,8 @@ impl TargetOs {
 pub const PORTABLE_MARKER_FILE_NAME: &str = "portable";
 
 /// A staged, format-agnostic package directory: both binaries, the license,
-/// `THIRD-PARTY-NOTICES`, `python-runtime/` and `python-client/` already in
-/// place. Kind-specific packagers (`MsiPackager`, `ZipPackager`, …) read from
+/// `THIRD-PARTY-NOTICES`, `python-runtime/`, `python-client/` and `builtin-scripts/` already
+/// in place. Kind-specific packagers (`MsiPackager`, `ZipPackager`, …) read from
 /// `dir` and assemble their own archive/installer format around it.
 pub struct PackageLayout {
     pub dir: PathBuf,
@@ -98,8 +98,8 @@ impl PackageLayout {
 
     /// Builds `transitus`/`transitus-cli` in release mode, then stages both
     /// binaries, `LICENSE`, a freshly generated `THIRD-PARTY-NOTICES`, and
-    /// the pinned python-build-standalone runtime and the `transitus` Python
-    /// client package (`python-client/transitus/`, next to the runtime) into
+    /// the pinned python-build-standalone runtime, the Python packages scripts import
+    /// (`python-client/`, next to the runtime) and the built-in scripts (`builtin-scripts/`) into
     /// `target/package/stage/<kind_name>/`, replacing any prior contents of
     /// that directory. `kind_name` is a short, stable label (e.g. `"zip"`,
     /// `"deb"`) used only to keep concurrently-tested package kinds' staging
@@ -161,6 +161,8 @@ impl PackageLayout {
         .context("failed to stage the bundled python-runtime")?;
         python_client::stage(&workspace_root, &dir)
             .context("failed to stage the Python client package")?;
+        builtin_scripts::stage(&workspace_root, &dir)
+            .context("failed to stage the built-in scripts")?;
 
         Ok(Self {
             dir,
@@ -197,10 +199,16 @@ impl PackageLayout {
         self.dir.join("python-runtime")
     }
 
-    /// The staged `python-client/` directory (holding the `transitus` package),
-    /// for packagers that place it next to `python-runtime/` themselves.
+    /// The staged `python-client/` directory (holding the `transitus` and `transitus_sysadmin`
+    /// packages), for packagers that place it next to `python-runtime/` themselves.
     pub fn python_client_dir(&self) -> PathBuf {
         self.dir.join(python_client::DIR)
+    }
+
+    /// The staged `builtin-scripts/` directory, for packagers that place it next to
+    /// `python-runtime/` themselves.
+    pub fn builtin_scripts_dir(&self) -> PathBuf {
+        self.dir.join(builtin_scripts::DIR)
     }
 
     /// Writes the zero-byte [`PORTABLE_MARKER_FILE_NAME`] file into `dir`,

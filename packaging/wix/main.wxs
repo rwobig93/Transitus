@@ -20,7 +20,7 @@
                pre-release/build suffix, msi.rs MsiPackager::product_version).
     StageDir - absolute path to this run's PackageLayout staging directory
                (transitus.exe, transitus-cli.exe, LICENSE,
-               THIRD-PARTY-NOTICES, python-runtime\, python-client\).
+               THIRD-PARTY-NOTICES, python-runtime\, python-client\, builtin-scripts\).
 
   No explicit <Feature> is authored: when a WiX v5 <Package> has zero
   authored Features, the compiler auto-creates one ("WixDefaultFeature")
@@ -229,9 +229,13 @@
                   `Subdirectory` and the enclosing <Directory> combine.
                 -->
                 <Files Include="$(var.StageDir)\python-runtime\**" Subdirectory="python-runtime" />
-                <!-- The `transitus` client package Python scripts import, next to the
-                     runtime where the Python runner looks for it. -->
+                <!-- The `transitus` client and `transitus_sysadmin` helper packages Python
+                     scripts import, next to the runtime where the Python runner looks for
+                     them. -->
                 <Files Include="$(var.StageDir)\python-client\**" Subdirectory="python-client" />
+                <!-- The built-in scripts, next to the binary where the script library looks
+                     for them. -->
+                <Files Include="$(var.StageDir)\builtin-scripts\**" Subdirectory="builtin-scripts" />
             </Directory>
         </StandardDirectory>
 

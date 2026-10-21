@@ -71,9 +71,12 @@ assets = [
     # per-subdirectory entries that would silently go stale as
     # python-build-standalone's own layout changes across releases.
     ["../../target/package/stage/deb/python-runtime/**/*", "usr/lib/transitus/python-runtime/", "755"],
-    # The `transitus` client package Python scripts import (8-5), next to the runtime where
-    # the runner (8-7) looks for it.
+    # The `transitus` client and `transitus_sysadmin` helper packages Python scripts import (8-5),
+    # next to the runtime where the runner (8-7) looks for them.
     ["../../target/package/stage/deb/python-client/**/*", "usr/lib/transitus/python-client/", "644"],
+    # The built-in scripts, next to the runtime where the script library looks for them.
+    # They run through the interpreter, so 644 is enough.
+    ["../../target/package/stage/deb/builtin-scripts/**/*", "usr/lib/transitus/builtin-scripts/", "644"],
 ]
 
 [dependencies]

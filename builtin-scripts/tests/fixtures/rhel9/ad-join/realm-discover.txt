@@ -1,0 +1,16 @@
+command: realm discover corp.example.com
+exit: 0
+source: authored
+
+corp.example.com
+  type: kerberos
+  realm-name: CORP.EXAMPLE.COM
+  domain-name: corp.example.com
+  configured: no
+  server-software: active-directory
+  client-software: sssd
+  required-package: oddjob
+  required-package: oddjob-mkhomedir
+  required-package: sssd
+  required-package: adcli
+  required-package: samba-common-tools

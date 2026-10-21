@@ -1,0 +1,6 @@
+command: host -t SRV _ldap._tcp.dc._msdcs.corp.example.com
+exit: 0
+source: authored
+
+_ldap._tcp.dc._msdcs.corp.example.com has SRV record 0 100 389 dc1.corp.example.com.
+_ldap._tcp.dc._msdcs.corp.example.com has SRV record 0 100 389 dc2.corp.example.com.

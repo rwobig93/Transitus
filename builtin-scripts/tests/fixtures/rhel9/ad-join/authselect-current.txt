@@ -1,0 +1,7 @@
+command: authselect current
+exit: 0
+source: authored
+
+Profile ID: sssd
+Enabled features:
+- with-silent-lastlog

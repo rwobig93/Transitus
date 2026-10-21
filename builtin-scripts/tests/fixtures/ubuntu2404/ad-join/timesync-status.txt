@@ -1,0 +1,17 @@
+command: timedatectl timesync-status
+exit: 0
+source: authored
+
+       Server: 10.0.0.10 (dc1.corp.example.com)
+Poll interval: 34min 8s (min: 32s; max 34min 8s)
+         Leap: normal
+      Version: 4
+      Stratum: 3
+    Reference: 0A00000A
+    Precision: 1us (-25)
+Root distance: 1.234ms (max: 5s)
+       Offset: -1.234ms
+        Delay: 1.025ms
+       Jitter: 512us
+ Packet count: 42
+    Frequency: +12.345ppm

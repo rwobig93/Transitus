@@ -1,0 +1,19 @@
+command: realm list
+exit: 0
+source: authored
+
+corp.example.com
+  type: kerberos
+  realm-name: CORP.EXAMPLE.COM
+  domain-name: corp.example.com
+  configured: kerberos-member
+  server-software: active-directory
+  client-software: sssd
+  required-package: sssd-tools
+  required-package: sssd
+  required-package: libnss-sss
+  required-package: libpam-sss
+  required-package: adcli
+  required-package: samba-common-bin
+  login-formats: %U@corp.example.com
+  login-policy: allow-realm-logins

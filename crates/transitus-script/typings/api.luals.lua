@@ -627,7 +627,7 @@
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
 ---@field channels? RdpChannelOverrides # Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
----@field display RdpDisplayOverrides
+---@field display? RdpDisplayOverrides # Scale and monitors; a unit left out, or the whole table, inherits.
 ---@field host string
 ---@field port? integer # The port; absent inherits (3389).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
@@ -639,7 +639,7 @@
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
 ---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over a connection that does not authenticate and encrypt it; absent inherits (off).
 ---@field credential? CredentialChoice # The vault entry holding the password; absent inherits (none).
----@field display VncDisplayOverrides
+---@field display? VncDisplayOverrides # Security and display; a unit left out, or the whole table, inherits.
 ---@field host string
 ---@field port? integer # The port; absent inherits (5900).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
@@ -751,7 +751,7 @@
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
 ---@field channels? RdpChannelOverrides # Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
----@field display RdpDisplayOverrides
+---@field display? RdpDisplayOverrides # Scale and monitors; a unit left out, or the whole table, inherits.
 ---@field host string
 ---@field port? integer # The port; absent inherits (3389).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
@@ -1024,7 +1024,7 @@
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
 ---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over a connection that does not authenticate and encrypt it; absent inherits (off).
 ---@field credential? CredentialChoice # The vault entry holding the password; absent inherits (none).
----@field display VncDisplayOverrides
+---@field display? VncDisplayOverrides # Security and display; a unit left out, or the whole table, inherits.
 ---@field host string
 ---@field port? integer # The port; absent inherits (5900).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).

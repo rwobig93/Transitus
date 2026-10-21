@@ -995,7 +995,8 @@ mod v1_tests {
         "ssh-blank-user",
     ];
 
-    /// A frozen session file of the shape the previous build writes, and the session it holds.
+    /// A frozen session file of the shape the build before schema 2 wrote, and the session it
+    /// holds.
     fn v1_fixture(stem: &str) -> (String, Session) {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../transitus-core/tests/fixtures/sessions_v1");
@@ -1008,18 +1009,23 @@ mod v1_tests {
         toml::to_string_pretty(session).expect("toml")
     }
 
+    /// The form changes nothing it was not asked to: an untouched v1 session saves the values
+    /// it was read with, each still set on the session.
     #[test]
-    fn saving_an_untouched_v1_session_writes_the_same_bytes() {
+    fn saving_an_untouched_v1_session_keeps_every_value() {
         for stem in STEMS {
-            let (text, session) = v1_fixture(stem);
+            let (_, session) = v1_fixture(stem);
             let form = SessionForm::from_session(&session, FieldPolicy::default());
             let mut saved = session.clone();
             form.apply_to(&mut saved);
             assert_eq!(saved, session, "{stem}");
-            assert_eq!(file(&saved), file(&session), "{stem}");
-            if stem != "ftp-implicit-no-port" {
-                assert_eq!(file(&saved), text, "{stem}");
-            }
+            let text = file(&saved);
+            assert_eq!(text, file(&session), "{stem}");
+            assert_eq!(
+                toml::from_str::<Session>(&text).expect("reads back"),
+                session,
+                "{stem}"
+            );
         }
     }
 }

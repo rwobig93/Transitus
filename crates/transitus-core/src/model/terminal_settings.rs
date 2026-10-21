@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use crate::model::inherit::v1_wire;
 use crate::model::{ColorProfileId, HighlightProfileId, KeepaliveProfileId, ProfileChoice};
 use crate::tab_title::TabTitle;
 
@@ -27,11 +26,11 @@ pub enum SessionLogging {
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct TerminalSettings {
-    #[serde(serialize_with = "v1_wire::profile")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub color_profile: Option<ProfileChoice<ColorProfileId>>,
-    #[serde(serialize_with = "v1_wire::profile")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_profile: Option<ProfileChoice<HighlightProfileId>>,
-    #[serde(serialize_with = "v1_wire::profile")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub keepalive_profile: Option<ProfileChoice<KeepaliveProfileId>>,
     pub logging: SessionLogging,
     /// Copy a selection to the clipboard as soon as it is made.

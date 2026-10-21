@@ -1230,7 +1230,11 @@ mod tests {
             panic!("serial config");
         };
         assert_eq!(config.port, "COM5");
-        assert_eq!(config.baud_rate, Some(115_200));
+        assert_eq!(
+            config.baud_rate, None,
+            "a new session inherits its line settings"
+        );
+        assert_eq!(config.line().baud_rate, 115_200);
     }
 
     // ---- keyboard (12-42) ----

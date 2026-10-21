@@ -604,8 +604,8 @@ export type ProtocolConfig =
 	| { protocol: "Ssh"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
 	| { protocol: "Telnet"; allow_cleartext_credential?: boolean | null; credential?: CredentialChoice | null; host: string; port?: number | null; proxy?: ProxyChoice | null; terminal_type?: string | null }
 	| { protocol: "Serial"; baud_rate?: number | null; credential?: CredentialChoice | null; data_bits?: DataBits | null; flow_control?: FlowControl | null; parity?: Parity | null; port: string; stop_bits?: StopBits | null }
-	| { protocol: "Rdp"; action_bar?: boolean | null; channels?: RdpChannelOverrides; credential?: CredentialChoice | null; display: RdpDisplayOverrides; host: string; port?: number | null; proxy?: ProxyChoice | null; reconnect_attempts?: number | null; security?: RdpSecurity | null }
-	| { protocol: "Vnc"; action_bar?: boolean | null; allow_cleartext_credential?: boolean | null; credential?: CredentialChoice | null; display: VncDisplayOverrides; host: string; port?: number | null; proxy?: ProxyChoice | null }
+	| { protocol: "Rdp"; action_bar?: boolean | null; channels?: RdpChannelOverrides; credential?: CredentialChoice | null; display?: RdpDisplayOverrides; host: string; port?: number | null; proxy?: ProxyChoice | null; reconnect_attempts?: number | null; security?: RdpSecurity | null }
+	| { protocol: "Vnc"; action_bar?: boolean | null; allow_cleartext_credential?: boolean | null; credential?: CredentialChoice | null; display?: VncDisplayOverrides; host: string; port?: number | null; proxy?: ProxyChoice | null }
 	/** A file session over SFTP. It connects like [`Self::Ssh`] (same settings, jump hosts and admin locks); the terminal-only settings and `transfer_mode` are not used. */
 	| { protocol: "Sftp"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
 	/** A file session over legacy SCP, otherwise like [`Self::Sftp`]. */
@@ -692,7 +692,8 @@ export interface RdpSessionConfig {
 	channels?: RdpChannelOverrides;
 	/** The vault entry the session signs in with; absent inherits (none). */
 	credential?: CredentialChoice | null;
-	display: RdpDisplayOverrides;
+	/** Scale and monitors; a unit left out, or the whole table, inherits. */
+	display?: RdpDisplayOverrides;
 	host: string;
 	/** The port; absent inherits (3389). */
 	port?: number | null;
@@ -1069,7 +1070,8 @@ export interface VncSessionConfig {
 	allow_cleartext_credential?: boolean | null;
 	/** The vault entry holding the password; absent inherits (none). */
 	credential?: CredentialChoice | null;
-	display: VncDisplayOverrides;
+	/** Security and display; a unit left out, or the whole table, inherits. */
+	display?: VncDisplayOverrides;
 	host: string;
 	/** The port; absent inherits (5900). */
 	port?: number | null;

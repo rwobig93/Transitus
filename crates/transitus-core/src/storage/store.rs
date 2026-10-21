@@ -44,6 +44,12 @@ pub trait StoredEntity: Versioned {
     fn id(&self) -> Self::Id;
     fn id_uuid(id: Self::Id) -> Uuid;
     fn id_from_uuid(uuid: Uuid) -> Self::Id;
+
+    /// The steps that bring an older file of this type up to [`Versioned::SCHEMA_VERSION`] as
+    /// it loads; every [`TypedStore`] of the type applies them, whoever opens it.
+    fn migrator() -> Migrator<Self> {
+        Migrator::new()
+    }
 }
 
 /// The result of a successful load: either the primary file parsed cleanly,
@@ -260,7 +266,7 @@ impl<T: StoredEntity> TypedStore<T> {
         Ok(Self {
             dir,
             rotator: BackupRotator::new(backup_dir, max_backups),
-            migrator: Migrator::new(),
+            migrator: T::migrator(),
         })
     }
 
@@ -443,7 +449,7 @@ impl<T: Versioned> SingletonStore<T> {
 /// types. Kept here rather than in `model/` per that module's "pure data,
 /// no storage I/O" convention.
 macro_rules! impl_stored_entity {
-    ($ty:ty, $id:ident, $kind_dir:literal) => {
+    ($ty:ty, $id:ident, $kind_dir:literal $(, migrator = $migrator:expr)?) => {
         impl Versioned for $ty {
             const SCHEMA_VERSION: u32 = <$ty>::SCHEMA_VERSION;
 
@@ -467,8 +473,28 @@ macro_rules! impl_stored_entity {
             fn id_from_uuid(uuid: Uuid) -> Self::Id {
                 $id(uuid)
             }
+
+            $(
+                fn migrator() -> Migrator<Self> {
+                    $migrator
+                }
+            )?
         }
     };
+}
+
+/// A migration step that reads the older value as `T` (whose reader accepts the older shape),
+/// lets `upgrade` change it and writes it back.
+fn typed_step<T: Versioned + 'static>(
+    upgrade: fn(&mut T) -> bool,
+) -> impl Fn(toml::Value) -> Result<toml::Value, String> + Send + Sync + 'static {
+    move |value| {
+        let mut typed: T = value
+            .try_into()
+            .map_err(|err: toml::de::Error| err.to_string())?;
+        upgrade(&mut typed);
+        toml::Value::try_from(&typed).map_err(|err| err.to_string())
+    }
 }
 
 use crate::model::{
@@ -479,7 +505,12 @@ use crate::model::{
     SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 
-impl_stored_entity!(Session, SessionId, "sessions");
+impl_stored_entity!(
+    Session,
+    SessionId,
+    "sessions",
+    migrator = Migrator::new().register(1, typed_step(Session::upgrade))
+);
 impl_stored_entity!(Folder, FolderId, "folders");
 impl_stored_entity!(ColorProfile, ColorProfileId, "profiles/color");
 impl_stored_entity!(HighlightProfile, HighlightProfileId, "profiles/highlight");

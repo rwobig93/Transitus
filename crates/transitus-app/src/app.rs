@@ -320,6 +320,8 @@ impl App {
     pub fn boot(paths: &AppPaths, vault: VaultAtStart) -> (Self, Task<Message>) {
         #[cfg(feature = "screenshots")]
         let (screenshots, vault) = dev_screenshots::begin(paths, vault);
+        // Before any store opens: moves an older install to protocol profiles, once.
+        let migration = transitus_core::profiles::protocol::MigrationRunner::for_paths(paths).run();
         let settings = SettingsModel::load(paths.config_dir());
         let themes = ThemeCatalog::load(paths.config_dir());
         // Read before the main window opens, which reopens where it was.
@@ -333,6 +335,18 @@ impl App {
         }
         if let Some(problem) = vault.problem {
             app.sessions.notify(strings::vault_open_failed(&problem));
+        }
+        if let Some(failure) = &migration.failure {
+            app.sessions
+                .notify(strings::protocol_profiles_upgrade_failed(
+                    &failure.reason,
+                    failure.snapshot.as_deref(),
+                ));
+        } else if migration.sessions_rewritten > 0
+            && let Some(snapshot) = &migration.snapshot
+        {
+            app.sessions
+                .notify(strings::protocol_profiles_upgraded(snapshot));
         }
         // Read once: a change of the folder applies on the next start.
         let library_root = app.settings.effective().script_library_root(paths);

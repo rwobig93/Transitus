@@ -1068,7 +1068,7 @@ mod tests {
             "\tleft_out?: string[];",
             "\tread_only?: boolean;",
             // VNC and the other protocols.
-            "{ protocol: \"Vnc\"; action_bar?: boolean | null; allow_cleartext_credential?: boolean | null; credential?: CredentialChoice | null; display: VncDisplayOverrides;",
+            "{ protocol: \"Vnc\"; action_bar?: boolean | null; allow_cleartext_credential?: boolean | null; credential?: CredentialChoice | null; display?: VncDisplayOverrides;",
             "\tview_only?: boolean | null;",
             "export type VncSecurityPreference =",
             "{ protocol: \"Serial\"; baud_rate?: number | null;",

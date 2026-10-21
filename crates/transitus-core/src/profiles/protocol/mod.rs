@@ -2,6 +2,8 @@
 //! [`ProfileKind`](super::ProfileKind)s.
 //!
 //! - [`kinds`] implements `ProfileKind` for the eight structs of `model::protocol_profile`.
+//! - [`migrate`] is [`MigrationRunner`], the one-time steps that move an install to protocol
+//!   profiles.
 //! - [`defaults`] keeps the default of each protocol in `profiles/protocol/defaults.toml`.
 //! - [`validate`] is the check made before a profile is saved.
 //! - [`references`] lists the vault entries the stored profiles hold ([`ProtocolProfileUses`]).
@@ -13,6 +15,7 @@
 pub mod chain;
 pub mod defaults;
 pub mod kinds;
+pub mod migrate;
 pub mod references;
 pub mod resolve;
 pub mod validate;
@@ -29,6 +32,7 @@ pub use chain::{
 };
 pub use defaults::{ProtocolDefaults, ProtocolDefaultsStore};
 pub use kinds::ProtocolKind;
+pub use migrate::{MigrationOutcome, MigrationRunner, StepFailure};
 pub use references::{ProfileHolder, ProtocolProfileUses};
 pub use resolve::{
     Effective, FieldSource, LegacyTier, Parent, PolicyBaseline, ProfileLayer, ProtocolProfileSet,

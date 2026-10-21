@@ -47,24 +47,17 @@ pub(super) fn store_profile<P: ProfileKind>(dir: &Path, profile: &P, default: bo
     }
 }
 
-/// Stores `session` under `dir` as a file without the `keys` it leaves unset. A save still writes
-/// the standard value of some unset units (the version 1 file shape), which a file written before
-/// they existed, and every file once sessions store inheritance, leaves out.
+/// Stores `session` under `dir`; the file leaves out the `keys` of the units it leaves unset.
 pub(super) fn store_unpinned(dir: &Path, session: &Session, keys: &[&str]) {
     let store = TypedStore::<Session>::open(dir, 5).expect("session store");
     store.save(session).expect("save");
     let file = store.dir().join(format!("{}.toml", session.id.0));
     let text = std::fs::read_to_string(&file).expect("read the file");
-    let kept: Vec<&str> = text
-        .lines()
-        .filter(|line| {
-            !keys
-                .iter()
-                .any(|key| line.trim_start().starts_with(&format!("{key} =")))
-        })
-        .collect();
-    assert!(kept.len() < text.lines().count(), "{keys:?} were written");
-    std::fs::write(&file, kept.join("\n")).expect("write the file");
+    let written = text.lines().any(|line| {
+        keys.iter()
+            .any(|key| line.trim_start().starts_with(&format!("{key} =")))
+    });
+    assert!(!written, "{keys:?} are written: {text}");
 }
 
 /// An SSH session to `<name>.lan` that sets nothing else.

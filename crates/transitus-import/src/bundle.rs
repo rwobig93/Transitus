@@ -88,6 +88,15 @@ pub struct ImportBundle {
 }
 
 impl ImportBundle {
+    /// Brings the sessions an older build exported to the current schema, keeping every value
+    /// they store ([`Session::upgrade`]); [`Self::validate`] then refuses only a version this
+    /// build cannot read.
+    pub fn upgrade_older_sessions(&mut self) {
+        for session in &mut self.entities.sessions {
+            session.upgrade();
+        }
+    }
+
     /// Structural checks on untrusted data: per-kind counts, unique ids and current schema
     /// versions. References to items outside the bundle are allowed; the store tolerates them.
     pub fn validate(&self) -> Result<()> {

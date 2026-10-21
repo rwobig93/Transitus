@@ -754,7 +754,8 @@ class ProtocolConfigRdp(TypedDict):
 	"""Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry the session signs in with; absent inherits (none)."""
-	display: RdpDisplayOverrides
+	display: NotRequired[RdpDisplayOverrides]
+	"""Scale and monitors; a unit left out, or the whole table, inherits."""
 	host: str
 	port: NotRequired[int | None]
 	"""The port; absent inherits (3389)."""
@@ -773,7 +774,8 @@ class ProtocolConfigVnc(TypedDict):
 	"""Whether a credential inherited from a profile may be sent over a connection that does not authenticate and encrypt it; absent inherits (off)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry holding the password; absent inherits (none)."""
-	display: VncDisplayOverrides
+	display: NotRequired[VncDisplayOverrides]
+	"""Security and display; a unit left out, or the whole table, inherits."""
 	host: str
 	port: NotRequired[int | None]
 	"""The port; absent inherits (5900)."""
@@ -930,7 +932,8 @@ class RdpSessionConfig(TypedDict):
 	"""Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry the session signs in with; absent inherits (none)."""
-	display: RdpDisplayOverrides
+	display: NotRequired[RdpDisplayOverrides]
+	"""Scale and monitors; a unit left out, or the whole table, inherits."""
 	host: str
 	port: NotRequired[int | None]
 	"""The port; absent inherits (3389)."""
@@ -1260,7 +1263,8 @@ class VncSessionConfig(TypedDict):
 	"""Whether a credential inherited from a profile may be sent over a connection that does not authenticate and encrypt it; absent inherits (off)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry holding the password; absent inherits (none)."""
-	display: VncDisplayOverrides
+	display: NotRequired[VncDisplayOverrides]
+	"""Security and display; a unit left out, or the whole table, inherits."""
 	host: str
 	port: NotRequired[int | None]
 	"""The port; absent inherits (5900)."""

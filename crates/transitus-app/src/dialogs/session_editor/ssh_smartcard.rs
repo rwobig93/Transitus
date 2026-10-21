@@ -17,8 +17,9 @@ use std::path::{Path, PathBuf};
 
 use iced::widget::{column, row, text};
 use iced::{Alignment, Element, Length};
-use transitus_core::model::{SmartCardKeyChoice, SmartCardKeyId, SmartCardKeyIdError};
-use transitus_core::profiles::protocol::FieldSource;
+use transitus_core::model::{
+    SmartCardKey, SmartCardKeyChoice, SmartCardKeyId, SmartCardKeyIdError,
+};
 use transitus_ssh::smartcard::{
     CardKeyInfo, KeyFilter, MAX_LISTED_KEYS, SmartCardError, SmartCardSigner,
 };
@@ -27,6 +28,7 @@ use super::Message;
 use super::fields::{Choice, FieldView, ROW_GAP, UnitState};
 use super::form::{Edit, FieldId};
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
+use super::unit::Unit;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::widgets::key_button::key_button;
@@ -171,19 +173,17 @@ fn describe(choice: &SmartCardKeyChoice) -> String {
 }
 
 /// The row: the picker with its "Choose key..." button, and what the last reading found. While
-/// the session sets no key the row shows the key it inherits and where that comes from.
+/// the session sets no key the row shows the key it inherits and where that comes from; "Any
+/// key" picked over an inherited key is the session's own choice.
 pub fn view<'a>(
     fields: &FieldView<'_>,
-    current: &Option<SmartCardKeyChoice>,
+    current: &Unit<SmartCardKey>,
     listing: &KeyListing,
 ) -> Element<'a, Message> {
     let inherited = fields.form.resolution().smartcard_key();
-    let set = fields.is_bulk()
-        || inherited
-            .as_ref()
-            .is_none_or(|inherited| inherited.source == FieldSource::Session);
+    let set = fields.is_bulk() || current.is_set() || inherited.is_none();
     let shown_choice = if set {
-        current.clone()
+        current.get().and_then(SmartCardKey::choice).cloned()
     } else {
         inherited
             .as_ref()

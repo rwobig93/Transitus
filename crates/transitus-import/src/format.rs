@@ -250,8 +250,9 @@ impl ImportBundle {
         Ok(out)
     }
 
-    /// Decodes and validates a decrypted native payload. Pure and bounded, so it is the
-    /// second fuzz entry point next to [`Envelope::parse`].
+    /// Decodes and validates a decrypted native payload; sessions an older build exported are
+    /// brought to the current schema first. Pure and bounded, so it is the second fuzz entry
+    /// point next to [`Envelope::parse`].
     pub fn from_payload(bytes: &[u8]) -> Result<Self> {
         let truncated = || ImportError::Malformed("truncated payload");
         let mut r = Reader::new(bytes);
@@ -279,11 +280,12 @@ impl ImportBundle {
         if !r.is_empty() {
             return Err(ImportError::Malformed("trailing bytes after payload"));
         }
-        let bundle = Self {
+        let mut bundle = Self {
             entities,
             credentials,
             unmapped: Vec::new(),
         };
+        bundle.upgrade_older_sessions();
         bundle.validate()?;
         Ok(bundle)
     }

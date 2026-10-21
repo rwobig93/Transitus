@@ -1557,7 +1557,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "The vault entry the session signs in with; absent inherits (none)."
         },
         "host": {
@@ -1571,7 +1570,6 @@
           ]
         },
         "port": {
-          "default": null,
           "description": "The port; absent inherits (the default port of the security).",
           "format": "uint16",
           "maximum": 65535,
@@ -1590,7 +1588,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "The jump host or proxy the session connects through; absent inherits (direct)."
         },
         "security": {
@@ -2879,7 +2876,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "The one local folder the server may use as a drive; absent inherits (none)."
         },
         "smartcard": {
@@ -2891,7 +2887,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "The one local smart card reader the server may use (7-11); absent inherits (none)."
         }
       },
@@ -2920,7 +2915,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "Desktop scale factor to ask the server for, in percent (100-500), overriding the OS\nscale of the window (known-issues.md, HiDPI blur); absent inherits (follow the OS scale)."
         }
       },
@@ -3017,10 +3011,6 @@
         },
         "channels": {
           "$ref": "#/$defs/RdpChannelOverrides",
-          "default": {
-            "drive": null,
-            "smartcard": null
-          },
           "description": "Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."
         },
         "credential": {
@@ -3032,17 +3022,16 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "The vault entry the session signs in with; absent inherits (none)."
         },
         "display": {
-          "$ref": "#/$defs/RdpDisplayOverrides"
+          "$ref": "#/$defs/RdpDisplayOverrides",
+          "description": "Scale and monitors; a unit left out, or the whole table, inherits."
         },
         "host": {
           "type": "string"
         },
         "port": {
-          "default": 3389,
           "description": "The port; absent inherits (3389).",
           "format": "uint16",
           "maximum": 65535,
@@ -3061,7 +3050,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "The jump host or proxy the session connects through; absent inherits (direct)."
         },
         "reconnect_attempts": {
@@ -3086,8 +3074,7 @@
         }
       },
       "required": [
-        "host",
-        "display"
+        "host"
       ],
       "type": "object"
     },
@@ -3451,7 +3438,6 @@
     "SerialSessionConfig": {
       "properties": {
         "baud_rate": {
-          "default": 115200,
           "description": "The line settings; absent ones inherit (115200 baud, 8 data bits, no parity, 1 stop bit,\nno flow control).",
           "format": "uint32",
           "minimum": 0,
@@ -3469,7 +3455,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "No proxy field: a serial port is a local device, not reachable via\nan HTTP/SOCKS/session proxy. Absent inherits (none)."
         },
         "data_bits": {
@@ -3480,8 +3465,7 @@
             {
               "type": "null"
             }
-          ],
-          "default": "Eight"
+          ]
         },
         "flow_control": {
           "anyOf": [
@@ -3491,8 +3475,7 @@
             {
               "type": "null"
             }
-          ],
-          "default": "None"
+          ]
         },
         "parity": {
           "anyOf": [
@@ -3502,8 +3485,7 @@
             {
               "type": "null"
             }
-          ],
-          "default": "None"
+          ]
         },
         "port": {
           "type": "string"
@@ -3516,8 +3498,7 @@
             {
               "type": "null"
             }
-          ],
-          "default": "One"
+          ]
         }
       },
       "required": [
@@ -3824,7 +3805,6 @@
               "type": "null"
             }
           ],
-          "default": "PublicKey",
           "description": "How the session signs in; absent inherits (public key)."
         },
         "credential": {
@@ -3836,7 +3816,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "The vault entry the session signs in with; absent inherits (none)."
         },
         "host": {
@@ -3847,7 +3826,6 @@
           "description": "Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card\nkey; absent in sessions saved before they existed."
         },
         "port": {
-          "default": 22,
           "description": "The port; absent inherits (22).",
           "format": "uint16",
           "maximum": 65535,
@@ -3866,7 +3844,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "The jump host or proxy the session connects through; absent inherits (direct)."
         },
         "transfer_mode": {
@@ -3952,7 +3929,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "Which smart card key to sign with."
         },
         "x11": {
@@ -4123,14 +4099,12 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "The vault entry of the device login; absent inherits (none)."
         },
         "host": {
           "type": "string"
         },
         "port": {
-          "default": 23,
           "description": "The port; absent inherits (23).",
           "format": "uint16",
           "maximum": 65535,
@@ -4149,11 +4123,9 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "The jump host or proxy the session connects through; absent inherits (direct)."
         },
         "terminal_type": {
-          "default": "xterm-256color",
           "description": "The terminal type sent to the server; absent inherits (`xterm-256color`).",
           "type": [
             "string",
@@ -4386,17 +4358,16 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "The vault entry holding the password; absent inherits (none)."
         },
         "display": {
-          "$ref": "#/$defs/VncDisplayOverrides"
+          "$ref": "#/$defs/VncDisplayOverrides",
+          "description": "Security and display; a unit left out, or the whole table, inherits."
         },
         "host": {
           "type": "string"
         },
         "port": {
-          "default": 5900,
           "description": "The port; absent inherits (5900).",
           "format": "uint16",
           "maximum": 65535,
@@ -4415,13 +4386,11 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "The jump host or proxy the session connects through; absent inherits (direct)."
         }
       },
       "required": [
-        "host",
-        "display"
+        "host"
       ],
       "type": "object"
     },

@@ -296,8 +296,7 @@ impl<Id: Copy> ProfileChoice<Id> {
     }
 }
 
-// Wire: "off" or the id string; a v1 session stores a bare id here, which reads as `Use`. A
-// session file written before protocol profiles must stay readable by the previous build.
+// Wire: "off" or the id string; a v1 session stores a bare id here, which reads as `Use`.
 impl<Id: Serialize> Serialize for ProfileChoice<Id> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -341,8 +340,8 @@ pub enum RdpScale {
     Percent(u32),
 }
 
-// Wire: "follow_os" or the integer; v1 stores the integer as `display.scale_percent`. A session
-// file written before protocol profiles must stay readable by the previous build.
+// Wire: "follow_os" or the integer under `display.scale_percent`; v1 stores no key for "follow
+// the OS scale".
 impl Serialize for RdpScale {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -402,8 +401,7 @@ impl<T> From<Option<T>> for RdpShare<T> {
     }
 }
 
-// Wire: "off" or the share's table; v1 stores the table, or no key for "nothing shared". A
-// session file written before protocol profiles must stay readable by the previous build.
+// Wire: "off" or the share's table; v1 stores the table, or no key for "nothing shared".
 impl<T: Serialize> Serialize for RdpShare<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -448,8 +446,7 @@ pub enum CredentialChoice {
     Use(CredentialRef),
 }
 
-// Wire: "none" or the vault id; v1 stores a bare id, or no key for "none". A session file written
-// before protocol profiles must stay readable by the previous build.
+// Wire: "none" or the vault id; v1 stores a bare id, or no key for "none".
 impl Serialize for CredentialChoice {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -515,8 +512,7 @@ pub enum SmartCardKey {
     Key(SmartCardKeyChoice),
 }
 
-// Wire: "auto" or the filter table; v1 stores the table, or no key for "auto". A session file
-// written before protocol profiles must stay readable by the previous build.
+// Wire: "auto" or the filter table; v1 stores the table, or no key for "auto".
 impl Serialize for SmartCardKey {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -562,9 +558,8 @@ impl AlgorithmChoice {
     }
 }
 
-// Wire: the profile id or the inline table; v1 stores them under `algorithm_profile` and
-// `options.algorithm_override`. A session file written before protocol profiles must stay
-// readable by the previous build.
+// Wire: the profile id or the inline table; sessions store them under `algorithm_profile` and
+// `options.algorithm_override`.
 impl Serialize for AlgorithmChoice {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -591,221 +586,6 @@ impl<'de> Deserialize<'de> for AlgorithmChoice {
 }
 
 wire_json_schema!(AlgorithmChoice, None, SshConfigProfileId, InlineAlgorithms);
-
-/// The session serialisers that keep every file this build writes readable by the build before
-/// field-level inheritance ("v1"): a unit v1 requires is written as its built-in baseline while
-/// unset, and a value v1 has no form for is written as v1's equivalent. They go when sessions
-/// move to schema 2.
-pub(crate) mod v1_wire {
-    use serde::{Serialize, Serializer};
-
-    use crate::model::{
-        CredentialChoice, DataBits, FlowControl, FtpSecurity, FtpSessionConfig, Parity,
-        ProfileChoice, ProxyChoice, RDP_PORT, RdpScale, RdpShare, SSH_PORT, SerialLineSettings,
-        SmartCardKey, SshAuthMethod, SshConnectionSettings, StopBits, TELNET_PORT, TelnetSettings,
-        VNC_PORT,
-    };
-
-    /// `unit`, or `baseline` while it is unset.
-    fn required<T: Serialize, S: Serializer>(
-        unit: &Option<T>,
-        baseline: impl FnOnce() -> T,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        match unit {
-            Some(value) => value.serialize(serializer),
-            None => baseline().serialize(serializer),
-        }
-    }
-
-    pub(crate) fn auth_method<S: Serializer>(
-        unit: &Option<SshAuthMethod>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        required(
-            unit,
-            || SshConnectionSettings::builtin().auth_method,
-            serializer,
-        )
-    }
-
-    pub(crate) fn terminal_type<S: Serializer>(
-        unit: &Option<String>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        required(unit, || TelnetSettings::builtin().terminal_type, serializer)
-    }
-
-    pub(crate) fn baud_rate<S: Serializer>(
-        unit: &Option<u32>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        required(unit, || SerialLineSettings::builtin().baud_rate, serializer)
-    }
-
-    pub(crate) fn data_bits<S: Serializer>(
-        unit: &Option<DataBits>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        required(unit, || SerialLineSettings::builtin().data_bits, serializer)
-    }
-
-    pub(crate) fn parity<S: Serializer>(
-        unit: &Option<Parity>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        required(unit, || SerialLineSettings::builtin().parity, serializer)
-    }
-
-    pub(crate) fn stop_bits<S: Serializer>(
-        unit: &Option<StopBits>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        required(unit, || SerialLineSettings::builtin().stop_bits, serializer)
-    }
-
-    pub(crate) fn flow_control<S: Serializer>(
-        unit: &Option<FlowControl>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        required(
-            unit,
-            || SerialLineSettings::builtin().flow_control,
-            serializer,
-        )
-    }
-
-    /// The RDP scale: v1 stores the percentage, or nothing for "follow the OS scale".
-    pub(crate) fn rdp_scale<S: Serializer>(
-        unit: &Option<RdpScale>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        match unit {
-            Some(RdpScale::Percent(percent)) => serializer.serialize_some(percent),
-            Some(RdpScale::FollowOs) | None => serializer.serialize_none(),
-        }
-    }
-
-    /// An RDP share: v1 stores the share's table, or nothing for "nothing shared".
-    pub(crate) fn rdp_share<T: Serialize, S: Serializer>(
-        unit: &Option<RdpShare<T>>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        match unit {
-            Some(RdpShare::On(share)) => serializer.serialize_some(share),
-            Some(RdpShare::Off) | None => serializer.serialize_none(),
-        }
-    }
-
-    /// The port of an SSH, SFTP or SCP session, required by v1.
-    pub(crate) fn ssh_port<S: Serializer>(
-        unit: &Option<u16>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        required(unit, || SSH_PORT, serializer)
-    }
-
-    pub(crate) fn telnet_port<S: Serializer>(
-        unit: &Option<u16>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        required(unit, || TELNET_PORT, serializer)
-    }
-
-    pub(crate) fn rdp_port<S: Serializer>(
-        unit: &Option<u16>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        required(unit, || RDP_PORT, serializer)
-    }
-
-    pub(crate) fn vnc_port<S: Serializer>(
-        unit: &Option<u16>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        required(unit, || VNC_PORT, serializer)
-    }
-
-    /// An FTP session as v1 writes it: the required port is the session's own, else the default
-    /// port of its resolved security.
-    #[derive(Serialize)]
-    pub(crate) struct FtpSessionWire {
-        host: String,
-        port: u16,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        security: Option<FtpSecurity>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        username: Option<String>,
-        #[serde(serialize_with = "credential")]
-        credential: Option<CredentialChoice>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        passive: Option<bool>,
-        #[serde(serialize_with = "proxy")]
-        proxy: Option<ProxyChoice>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        allow_cleartext_credential: Option<bool>,
-    }
-
-    impl From<&FtpSessionConfig> for FtpSessionWire {
-        fn from(config: &FtpSessionConfig) -> Self {
-            Self {
-                host: config.host.clone(),
-                port: config.dial_port(),
-                security: config.security,
-                username: config.username.clone(),
-                credential: config.credential,
-                passive: config.passive,
-                proxy: config.proxy.clone(),
-                allow_cleartext_credential: config.allow_cleartext_credential,
-            }
-        }
-    }
-
-    /// The credential: v1 stores the vault id, or nothing for "no stored credential".
-    pub(crate) fn credential<S: Serializer>(
-        unit: &Option<CredentialChoice>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        match unit {
-            Some(CredentialChoice::Use(credential)) => serializer.serialize_some(credential),
-            Some(CredentialChoice::None) | None => serializer.serialize_none(),
-        }
-    }
-
-    /// The connect-through hop: v1 stores the proxy table, or nothing for "direct".
-    pub(crate) fn proxy<S: Serializer>(
-        unit: &Option<ProxyChoice>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        match unit {
-            Some(ProxyChoice::Via(proxy)) => serializer.serialize_some(proxy),
-            Some(ProxyChoice::Direct) | None => serializer.serialize_none(),
-        }
-    }
-
-    /// The SSH smart card key: v1 stores the filter table, or nothing for "the signer chooses".
-    pub(crate) fn smartcard_key<S: Serializer>(
-        unit: &Option<SmartCardKey>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        match unit {
-            Some(SmartCardKey::Key(choice)) => serializer.serialize_some(choice),
-            Some(SmartCardKey::Auto) | None => serializer.serialize_none(),
-        }
-    }
-
-    /// A profile unit: v1 stores the id, or nothing for "the default profile". "No profile" has
-    /// no v1 form and is written as nothing.
-    pub(crate) fn profile<Id: Serialize, S: Serializer>(
-        unit: &Option<ProfileChoice<Id>>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        match unit {
-            Some(ProfileChoice::Use(id)) => serializer.serialize_some(id),
-            Some(ProfileChoice::Off) | None => serializer.serialize_none(),
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {

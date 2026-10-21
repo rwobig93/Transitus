@@ -2,16 +2,16 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::inherit::v1_wire;
 use crate::model::{
-    AlgorithmChoice, CleartextOverrides, ConnectThroughOverrides, CredentialChoice,
-    EndpointOverrides, EndpointSettings, FtpOverrides, FtpSettings, LoginOverrides, LoginSettings,
-    ProtocolProfileId, ProxyChoice, RDP_PORT, RdpOverrides, RdpScale, RdpSettings, RdpShare,
-    RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SSH_PORT, SerialLineOverrides,
-    SerialLineSettings, SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides,
-    SshExtrasSettings, TELNET_PORT, TelnetOverrides, TelnetSettings, VNC_PORT, VncOverrides,
-    VncSettings, credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef,
-    ssh_options::SshSessionOptions, terminal_settings::TerminalSettings,
+    AlgorithmChoice, CleartextOverrides, CleartextSettings, ConnectThroughOverrides,
+    ConnectThroughSettings, CredentialChoice, EndpointOverrides, EndpointSettings, FtpOverrides,
+    FtpSettings, LoginOverrides, LoginSettings, ProtocolProfileId, ProxyChoice, RDP_PORT,
+    RdpOverrides, RdpScale, RdpSettings, RdpShare, RemoteDesktopUiOverrides,
+    RemoteDesktopUiSettings, SSH_PORT, SerialLineOverrides, SerialLineSettings,
+    SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides, SshExtrasSettings,
+    TELNET_PORT, TelnetOverrides, TelnetSettings, VNC_PORT, VncOverrides, VncSettings,
+    credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef, ssh_options::SshSessionOptions,
+    terminal_settings::TerminalSettings,
 };
 
 id_type!(SessionId, "Unique id of a [`Session`].");
@@ -67,10 +67,138 @@ pub struct Session {
     pub protocol_profile: Option<ProtocolProfileId>,
 }
 
+/// The units [`Session::clear_baseline_equal`] may unset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Units {
+    /// How the session negotiates and behaves; the port, credential, connect-through hop and
+    /// port forwards stay as stored.
+    Behaviour,
+    /// [`Self::Behaviour`] and the port, credential, connect-through hop and port forwards.
+    All,
+}
+
 impl Session {
-    /// Current schema version for [`Session`], consumed by storage
-    /// migrations (2-2).
-    pub const SCHEMA_VERSION: u32 = 1;
+    /// Current schema version for [`Session`], consumed by storage migrations (2-2). Schema 2
+    /// writes a unit only while the session sets it; schema 1 wrote the built-in value of every
+    /// unit it required.
+    pub const SCHEMA_VERSION: u32 = 2;
+
+    /// Brings a session read from an older schema to [`Self::SCHEMA_VERSION`], keeping every
+    /// value it stores: schema 1 has no "inherit" form, so what a v1 file holds stays set on the
+    /// session and resolves as before whatever the protocol profiles set. Returns whether the
+    /// version changed; any other older version is left for the caller to refuse.
+    pub fn upgrade(&mut self) -> bool {
+        let older = self.schema_version == 1;
+        if older {
+            self.schema_version = 2;
+        }
+        older
+    }
+
+    /// Unsets every unit of `units` that holds the built-in baseline of the session's protocol
+    /// (FTP: the port of the session's security), so it inherits; any other value stays set.
+    ///
+    /// Never unset: the user names (an empty one is a choice), and the units an app setting or
+    /// an older per-kind default profile also decides (terminal profiles, logging and input, tab
+    /// title, keepalive, SSH algorithms, the remote action bar). For those a value equal to the
+    /// built-in baseline may differ from the user's own default.
+    pub fn clear_baseline_equal(&mut self, units: Units) {
+        let connection = units == Units::All;
+        if connection {
+            clear_if(
+                self.protocol.credential_mut(),
+                &LoginSettings::builtin().credential,
+            );
+            if let Some(proxy) = self.protocol.proxy_mut() {
+                clear_if(proxy, &ConnectThroughSettings::builtin().connect_through);
+            }
+        }
+        match &mut self.protocol {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                let ssh = SshConnectionSettings::builtin();
+                let extras = SshExtrasSettings::builtin();
+                let options = &mut c.options;
+                if connection {
+                    clear_if(&mut c.port, &SSH_PORT);
+                    clear_if(&mut options.forwards, &extras.forwards);
+                }
+                clear_if(&mut c.auth_method, &ssh.auth_method);
+                clear_if(&mut options.delegate_credentials, &ssh.delegate_credentials);
+                clear_if(&mut options.smartcard_key, &ssh.smartcard_key);
+                clear_if(&mut options.knock, &ssh.knock);
+                clear_if(&mut c.transfer_mode, &extras.transfer_mode);
+                clear_if(&mut options.agent_forwarding, &extras.agent_forwarding);
+                clear_if(&mut options.x11, &extras.x11);
+            }
+            ProtocolConfig::Telnet(c) => {
+                if connection {
+                    clear_if(&mut c.port, &TELNET_PORT);
+                }
+                clear_if(
+                    &mut c.terminal_type,
+                    &TelnetSettings::builtin().terminal_type,
+                );
+                clear_if(
+                    &mut c.allow_cleartext_credential,
+                    &CleartextSettings::builtin().allow_cleartext_credential,
+                );
+            }
+            ProtocolConfig::Serial(c) => {
+                let line = SerialLineSettings::builtin();
+                clear_if(&mut c.baud_rate, &line.baud_rate);
+                clear_if(&mut c.data_bits, &line.data_bits);
+                clear_if(&mut c.parity, &line.parity);
+                clear_if(&mut c.stop_bits, &line.stop_bits);
+                clear_if(&mut c.flow_control, &line.flow_control);
+            }
+            ProtocolConfig::Rdp(c) => {
+                let rdp = RdpSettings::builtin();
+                if connection {
+                    clear_if(&mut c.port, &RDP_PORT);
+                }
+                clear_if(&mut c.security, &rdp.security);
+                clear_if(&mut c.reconnect_attempts, &rdp.reconnect_attempts);
+                clear_if(&mut c.display.scale_percent, &rdp.scale);
+                clear_if(&mut c.display.monitors, &rdp.monitors);
+                clear_if(&mut c.channels.clipboard, &rdp.clipboard);
+                clear_if(&mut c.channels.drive, &rdp.drive);
+                clear_if(&mut c.channels.smartcard, &rdp.smartcard);
+            }
+            ProtocolConfig::Vnc(c) => {
+                let vnc = VncSettings::builtin();
+                let display = &mut c.display;
+                if connection {
+                    clear_if(&mut c.port, &VNC_PORT);
+                }
+                clear_if(&mut display.security, &vnc.security);
+                clear_if(
+                    &mut display.allow_plaintext_credentials,
+                    &vnc.allow_plaintext_credentials,
+                );
+                clear_if(&mut display.view_only, &vnc.view_only);
+                clear_if(&mut display.scale, &vnc.scale);
+                clear_if(&mut display.clipboard, &vnc.clipboard);
+                clear_if(
+                    &mut c.allow_cleartext_credential,
+                    &CleartextSettings::builtin().allow_cleartext_credential,
+                );
+            }
+            ProtocolConfig::Ftp(c) => {
+                let ftp = FtpSettings::builtin();
+                if connection {
+                    // The security still holds its value here, so this is the port it dials.
+                    let port = c.settings().security.default_port();
+                    clear_if(&mut c.port, &port);
+                }
+                clear_if(&mut c.security, &ftp.security);
+                clear_if(&mut c.passive, &ftp.passive);
+                clear_if(
+                    &mut c.allow_cleartext_credential,
+                    &CleartextSettings::builtin().allow_cleartext_credential,
+                );
+            }
+        }
+    }
 
     /// Sets the one-line description: line breaks become single spaces and the ends are trimmed.
     pub fn set_description(&mut self, text: &str) {
@@ -81,6 +209,18 @@ impl Session {
             .collect();
         self.description = lines.join(" ");
     }
+}
+
+/// `unit` becomes unset when it holds `baseline`.
+fn clear_if<T: PartialEq>(unit: &mut Option<T>, baseline: &T) {
+    if unit.as_ref() == Some(baseline) {
+        *unit = None;
+    }
+}
+
+/// Whether `value` is its type's default: a table whose units are all unset is not written.
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 /// Per-protocol session configuration. Every variant carries a [`CredentialChoice`] unit;
@@ -392,10 +532,10 @@ pub enum TransferMode {
 pub struct SshSessionConfig {
     pub host: String,
     /// The port; absent inherits (22).
-    #[serde(default, serialize_with = "v1_wire::ssh_port")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
     /// How the session signs in; absent inherits (public key).
-    #[serde(default, serialize_with = "v1_wire::auth_method")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_method: Option<SshAuthMethod>,
     /// Reference to the [`crate::model::SshConfigProfile`] governing
     /// KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out,
@@ -403,10 +543,10 @@ pub struct SshSessionConfig {
     /// algorithms unit ([`Self::algorithms`]).
     pub algorithm_profile: Option<crate::model::SshConfigProfileId>,
     /// The vault entry the session signs in with; absent inherits (none).
-    #[serde(default, serialize_with = "v1_wire::credential")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<CredentialChoice>,
     /// The jump host or proxy the session connects through; absent inherits (direct).
-    #[serde(default, serialize_with = "v1_wire::proxy")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<ProxyChoice>,
     /// The login name; used before the credential's name and the prompt, also when this session
     /// is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at
@@ -506,16 +646,16 @@ impl SshSessionConfig {
 pub struct TelnetSessionConfig {
     pub host: String,
     /// The port; absent inherits (23).
-    #[serde(default, serialize_with = "v1_wire::telnet_port")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
     /// The terminal type sent to the server; absent inherits (`xterm-256color`).
-    #[serde(default, serialize_with = "v1_wire::terminal_type")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_type: Option<String>,
     /// The vault entry of the device login; absent inherits (none).
-    #[serde(default, serialize_with = "v1_wire::credential")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<CredentialChoice>,
     /// The jump host or proxy the session connects through; absent inherits (direct).
-    #[serde(default, serialize_with = "v1_wire::proxy")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<ProxyChoice>,
     /// Whether a credential inherited from a profile may be sent over Telnet, which encrypts
     /// nothing; absent inherits (off).
@@ -587,19 +727,19 @@ pub struct SerialSessionConfig {
     pub port: String,
     /// The line settings; absent ones inherit (115200 baud, 8 data bits, no parity, 1 stop bit,
     /// no flow control).
-    #[serde(default, serialize_with = "v1_wire::baud_rate")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baud_rate: Option<u32>,
-    #[serde(default, serialize_with = "v1_wire::data_bits")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_bits: Option<DataBits>,
-    #[serde(default, serialize_with = "v1_wire::parity")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parity: Option<Parity>,
-    #[serde(default, serialize_with = "v1_wire::stop_bits")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_bits: Option<StopBits>,
-    #[serde(default, serialize_with = "v1_wire::flow_control")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_control: Option<FlowControl>,
     /// No proxy field: a serial port is a local device, not reachable via
     /// an HTTP/SOCKS/session proxy. Absent inherits (none).
-    #[serde(default, serialize_with = "v1_wire::credential")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<CredentialChoice>,
 }
 
@@ -639,7 +779,7 @@ impl SerialSessionConfig {
 pub struct RdpDisplayOverrides {
     /// Desktop scale factor to ask the server for, in percent (100-500), overriding the OS
     /// scale of the window (known-issues.md, HiDPI blur); absent inherits (follow the OS scale).
-    #[serde(default, serialize_with = "v1_wire::rdp_scale")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale_percent: Option<RdpScale>,
     /// Which local monitors the session uses; absent inherits (a window, the tab).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -720,14 +860,16 @@ pub const RDP_DEFAULT_RECONNECT_ATTEMPTS: u32 = 5;
 pub struct RdpSessionConfig {
     pub host: String,
     /// The port; absent inherits (3389).
-    #[serde(default, serialize_with = "v1_wire::rdp_port")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// Scale and monitors; a unit left out, or the whole table, inherits.
+    #[serde(default, skip_serializing_if = "is_default")]
     pub display: RdpDisplayOverrides,
     /// The vault entry the session signs in with; absent inherits (none).
-    #[serde(default, serialize_with = "v1_wire::credential")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<CredentialChoice>,
     /// The jump host or proxy the session connects through; absent inherits (direct).
-    #[serde(default, serialize_with = "v1_wire::proxy")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<ProxyChoice>,
     /// How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -737,7 +879,7 @@ pub struct RdpSessionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconnect_attempts: Option<u32>,
     /// Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub channels: RdpChannelOverrides,
     /// Show the action bar over the remote desktop; absent inherits (shown).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -785,10 +927,10 @@ pub struct RdpChannelOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clipboard: Option<ClipboardSharing>,
     /// The one local folder the server may use as a drive; absent inherits (none).
-    #[serde(default, serialize_with = "v1_wire::rdp_share")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive: Option<RdpShare<RdpDriveShare>>,
     /// The one local smart card reader the server may use (7-11); absent inherits (none).
-    #[serde(default, serialize_with = "v1_wire::rdp_share")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smartcard: Option<RdpShare<RdpSmartCardShare>>,
 }
 
@@ -1046,14 +1188,16 @@ impl VncClipboard {
 pub struct VncSessionConfig {
     pub host: String,
     /// The port; absent inherits (5900).
-    #[serde(default, serialize_with = "v1_wire::vnc_port")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// Security and display; a unit left out, or the whole table, inherits.
+    #[serde(default, skip_serializing_if = "is_default")]
     pub display: VncDisplayOverrides,
     /// The vault entry holding the password; absent inherits (none).
-    #[serde(default, serialize_with = "v1_wire::credential")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<CredentialChoice>,
     /// The jump host or proxy the session connects through; absent inherits (direct).
-    #[serde(default, serialize_with = "v1_wire::proxy")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<ProxyChoice>,
     /// Show the action bar over the remote desktop; absent inherits (shown).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1156,12 +1300,12 @@ pub enum FtpConfigError {
 
 /// FTP and FTPS session settings. A port left out of a file or an API call inherits: the default
 /// port of the security (21, or 990 for implicit TLS).
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct FtpSessionConfig {
     pub host: String,
     /// The port; absent inherits (the default port of the security).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
     /// How the connections are protected; absent inherits (explicit TLS).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1171,26 +1315,19 @@ pub struct FtpSessionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     /// The vault entry the session signs in with; absent inherits (none).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<CredentialChoice>,
     /// Passive mode (the client opens the data connections), which works through NAT and
     /// firewalls; absent inherits (on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passive: Option<bool>,
     /// The jump host or proxy the session connects through; absent inherits (direct).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<ProxyChoice>,
     /// Whether a credential inherited from a profile may be sent over plain FTP, which encrypts
     /// nothing; absent inherits (off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_cleartext_credential: Option<bool>,
-}
-
-// Written in the v1 shape: the port v1 requires is filled in from the security while unset.
-impl Serialize for FtpSessionConfig {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        v1_wire::FtpSessionWire::from(self).serialize(serializer)
-    }
 }
 
 impl Default for FtpSessionConfig {
@@ -2169,6 +2306,137 @@ mod tests {
         assert_eq!(connection.port, None);
         assert_eq!(connection.connect_through, ProxyChoice::Direct);
         assert!(serial.endpoint_overrides().is_none() && serial.cleartext_overrides().is_none());
+    }
+
+    /// An SSH session that sets every unit to its built-in baseline.
+    fn baseline_ssh() -> Session {
+        let mut session = sample_session();
+        let ssh = ssh_mut(&mut session);
+        ssh.port = Some(SSH_PORT);
+        ssh.credential = Some(CredentialChoice::None);
+        ssh.proxy = Some(ProxyChoice::Direct);
+        ssh.username = Some(String::new());
+        ssh.options = SshSessionOptions {
+            forwards: Some(Vec::new()),
+            agent_forwarding: Some(false),
+            x11: Some(X11Settings::default()),
+            delegate_credentials: Some(false),
+            smartcard_key: Some(crate::model::SmartCardKey::Auto),
+            knock: Some(crate::model::KnockSequence::default()),
+            ..SshSessionOptions::default()
+        };
+        session.terminal = TerminalSettings {
+            color_profile: Some(ProfileChoice::Off),
+            logging: SessionLogging::Off,
+            copy_on_select: Some(false),
+            tab_title: TabTitle::app_default(),
+            ..TerminalSettings::default()
+        };
+        session
+    }
+
+    #[test]
+    fn behaviour_units_holding_the_baseline_inherit_and_connection_units_stay() {
+        let mut session = baseline_ssh();
+        session.clear_baseline_equal(Units::Behaviour);
+
+        let ssh = session.protocol.ssh().expect("ssh");
+        assert_eq!((ssh.auth_method.clone(), ssh.transfer_mode), (None, None));
+        let options = &ssh.options;
+        assert_eq!(
+            (
+                options.agent_forwarding,
+                options.delegate_credentials,
+                options.x11.clone()
+            ),
+            (None, None, None)
+        );
+        assert_eq!(
+            (options.smartcard_key.clone(), options.knock.clone()),
+            (None, None)
+        );
+        assert_eq!(ssh.port, Some(SSH_PORT));
+        assert_eq!(ssh.credential, Some(CredentialChoice::None));
+        assert_eq!(ssh.proxy, Some(ProxyChoice::Direct));
+        assert_eq!(options.forwards, Some(Vec::new()));
+        assert_eq!(ssh.username.as_deref(), Some(""), "a user name is a choice");
+        assert_eq!(
+            session.terminal,
+            baseline_ssh().terminal,
+            "units an app setting also decides stay"
+        );
+    }
+
+    #[test]
+    fn all_units_holding_the_baseline_inherit_and_any_other_value_stays() {
+        let mut session = baseline_ssh();
+        session.clear_baseline_equal(Units::All);
+        let ssh = session.protocol.ssh().expect("ssh");
+        assert_eq!(
+            (ssh.port, ssh.credential, ssh.proxy.clone()),
+            (None, None, None)
+        );
+        assert_eq!(ssh.options.forwards, None);
+        assert_eq!(ssh.username.as_deref(), Some(""));
+
+        let mut custom = sample_session();
+        let ssh = ssh_mut(&mut custom);
+        ssh.port = Some(2222);
+        ssh.auth_method = Some(SshAuthMethod::Password);
+        let before = custom.clone();
+        custom.clear_baseline_equal(Units::All);
+        let ssh = custom.protocol.ssh().expect("ssh");
+        assert_eq!(ssh.port, Some(2222));
+        assert_eq!(ssh.auth_method, Some(SshAuthMethod::Password));
+        assert_eq!(
+            ssh.credential,
+            before.protocol.ssh().expect("ssh").credential
+        );
+
+        for (security, port, kept) in [
+            (FtpSecurity::Plain, 21, None),
+            (FtpSecurity::ImplicitTls, 990, None),
+            (FtpSecurity::ImplicitTls, 21, Some(21)),
+        ] {
+            let mut ftp = Session {
+                protocol: ProtocolConfig::Ftp(FtpSessionConfig {
+                    port: Some(port),
+                    security: Some(security),
+                    ..Default::default()
+                }),
+                ..sample_session()
+            };
+            ftp.clear_baseline_equal(Units::All);
+            let ProtocolConfig::Ftp(c) = ftp.protocol else {
+                panic!("ftp");
+            };
+            assert_eq!((c.port, c.passive), (kept, None), "{security:?} {port}");
+        }
+    }
+
+    #[test]
+    fn upgrade_takes_a_v1_session_to_schema_2_and_keeps_every_value() {
+        let mut session = Session {
+            schema_version: 1,
+            ..baseline_ssh()
+        };
+        let before = session.clone();
+        assert!(session.upgrade());
+        assert_eq!(session.schema_version, 2);
+        assert_eq!(
+            Session {
+                schema_version: 1,
+                ..session.clone()
+            },
+            before
+        );
+        assert!(!session.upgrade(), "a schema 2 session stays as it is");
+        let mut unknown = Session {
+            schema_version: 0,
+            ..baseline_ssh()
+        };
+        assert!(!unknown.upgrade());
+        assert_eq!(unknown.schema_version, 0);
     }
 
     #[test]

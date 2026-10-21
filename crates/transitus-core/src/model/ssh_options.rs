@@ -3,7 +3,6 @@ use std::net::IpAddr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::credential_ref::CredentialRef;
-use super::inherit::v1_wire;
 use super::{KnockSequence, SmartCardKey, SshConnectionSettings, SshExtrasSettings};
 
 /// Longest host name a forward endpoint may carry.
@@ -43,7 +42,7 @@ pub struct SshSessionOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegate_credentials: Option<bool>,
     /// Which smart card key to sign with.
-    #[serde(default, serialize_with = "v1_wire::smartcard_key")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smartcard_key: Option<SmartCardKey>,
     /// The port knock sent before the server is dialled; an empty one is "explicitly no
     /// knock".

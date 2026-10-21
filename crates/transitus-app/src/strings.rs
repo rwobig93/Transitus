@@ -4761,6 +4761,26 @@ pub fn vault_open_failed(reason: &str) -> String {
     format!("The credential vault could not be opened, so Transitus runs without it: {reason}")
 }
 
+// Upgrade notice: sessions moved to protocol profiles
+pub fn protocol_profiles_upgraded(snapshot: &std::path::Path) -> String {
+    format!(
+        "Sessions now take the settings they do not set themselves from protocol profiles;          nothing they connect with has changed. A copy of the sessions, profiles and settings          from before is in {}",
+        snapshot.display()
+    )
+}
+
+pub fn protocol_profiles_upgrade_failed(
+    reason: &str,
+    snapshot: Option<&std::path::Path>,
+) -> String {
+    let copy = snapshot.map_or_else(String::new, |path| {
+        format!(". A copy of the files from before is in {}", path.display())
+    });
+    format!(
+        "Sessions could not be moved to protocol profiles and work as before; Transitus tries          again at the next start ({reason}){copy}"
+    )
+}
+
 // Vault creation and the credential manager
 pub const VAULT_CREATE_BUTTON: &str = "Create vault";
 pub const VAULT_MANAGE_BUTTON: &str = "Credentials";

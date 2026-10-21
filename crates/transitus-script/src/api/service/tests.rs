@@ -273,24 +273,21 @@ async fn plain_tables_with_every_protocol_setting_are_stored_and_read_back_uncha
 }
 
 #[tokio::test]
-async fn a_script_created_session_without_inheritable_settings_is_stored_with_the_baselines() {
+async fn a_script_created_session_without_inheritable_settings_is_stored_inheriting_them() {
     let f = fixture();
     let folder = f.folder("Lab", None).await;
     let protocols = [
         (
             json!({ "protocol": "Ssh", "host": "h", "port": 22 }),
-            "auth_method = \"PublicKey\"",
+            "auth_method",
         ),
         (
             json!({ "protocol": "Telnet", "host": "h", "port": 23 }),
-            "terminal_type = \"xterm-256color\"",
+            "terminal_type",
         ),
-        (
-            json!({ "protocol": "Serial", "port": "COM1" }),
-            "baud_rate = 115200",
-        ),
+        (json!({ "protocol": "Serial", "port": "COM1" }), "baud_rate"),
     ];
-    for (protocol, line) in protocols {
+    for (protocol, key) in protocols {
         let created = f
             .call(
                 "sessions.create",
@@ -301,7 +298,8 @@ async fn a_script_created_session_without_inheritable_settings_is_stored_with_th
         let id: SessionId = serde_json::from_value(created["id"].clone()).expect("id");
         let file = f.dir.path().join("sessions").join(format!("{}.toml", id.0));
         let text = std::fs::read_to_string(file).expect("stored file");
-        assert!(text.contains(line), "{line} in {text}");
+        assert!(!text.contains(&format!("{key} =")), "{key} in {text}");
+        assert!(text.contains("port = "), "a port sent is kept: {text}");
     }
 }
 

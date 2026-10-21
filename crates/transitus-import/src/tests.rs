@@ -1620,3 +1620,52 @@ fn built_in_highlight_profiles_are_never_exported() {
     };
     assert!(Exporter::new(&source.stores).bundle(&asked).is_err());
 }
+
+/// A schema 1 build exported this session JSON for an SSH session; a bundle that holds it still
+/// imports, as schema 2 with every value it stores kept on the session.
+#[test]
+fn a_session_an_older_build_exported_imports_with_its_values() {
+    let id = SessionId::random();
+    let json = format!(
+        r#"{{"folders":[],"sessions":[{{"id":"{}","name":"old","tags":[],"protocol":{{"protocol":"Ssh","host":"old.example","port":22,"auth_method":"PublicKey","algorithm_profile":null,"credential":null,"proxy":null,"transfer_mode":"Sftp"}},"schema_version":1,"terminal":{{"color_profile":null,"highlight_profile":null,"keepalive_profile":null,"logging":"inherit"}}}}],"color_profiles":[],"highlight_profiles":[],"keepalive_profiles":[],"ssh_config_profiles":[],"button_bars":[]}}"#,
+        id.0
+    );
+    let mut payload = (json.len() as u32).to_be_bytes().to_vec();
+    payload.extend_from_slice(json.as_bytes());
+    payload.extend_from_slice(&0u32.to_be_bytes());
+
+    let bundle = ImportBundle::from_payload(&payload).expect("an older bundle reads");
+    let [session] = bundle.entities.sessions.as_slice() else {
+        panic!("one session");
+    };
+    assert_eq!(session.schema_version, Session::SCHEMA_VERSION);
+    let ssh = session.protocol.ssh().expect("ssh");
+    assert_eq!(
+        (ssh.port, ssh.auth_method.clone(), ssh.transfer_mode),
+        (
+            Some(22),
+            Some(SshAuthMethod::PublicKey),
+            Some(TransferMode::Sftp)
+        )
+    );
+
+    let file = bundle.seal(&passphrase(PASSPHRASE)).expect("seal");
+    let mut target = Install::new();
+    target.import(&file, &Resolutions::new()).expect("import");
+    assert_eq!(target.load(session).as_ref(), Some(session));
+
+    let mut unknown = session.clone();
+    unknown.schema_version = 0;
+    let json = serde_json::to_string(&Entities {
+        sessions: vec![unknown],
+        ..Entities::default()
+    })
+    .expect("json");
+    let mut payload = (json.len() as u32).to_be_bytes().to_vec();
+    payload.extend_from_slice(json.as_bytes());
+    payload.extend_from_slice(&0u32.to_be_bytes());
+    assert!(matches!(
+        ImportBundle::from_payload(&payload),
+        Err(ImportError::SchemaVersion { found: 0, .. })
+    ));
+}

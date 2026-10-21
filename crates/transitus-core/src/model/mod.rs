@@ -70,7 +70,7 @@ pub use session::{
     ConnectionSettings, DataBits, FlowControl, Folder, FolderId, FtpConfigError, FtpSecurity,
     FtpSessionConfig, MAX_FTP_USERNAME_LEN, Parity, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS,
     RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SerialSessionConfig, Session, SessionId,
-    SshAuthMethod, SshSessionConfig, StopBits, TelnetSessionConfig, TransferMode,
+    SshAuthMethod, SshSessionConfig, StopBits, TelnetSessionConfig, TransferMode, Units,
     VncDisplayOverrides, VncDisplaySettings, VncSessionConfig,
 };
 pub use session::{VncClipboard, VncScaleMode, VncSecurityPreference};

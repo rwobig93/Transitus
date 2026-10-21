@@ -196,7 +196,7 @@ impl Layer {
     }
 
     /// Every unit of the groups `effective` resolved, set to its effective value.
-    fn complete(effective: &Effective<'_>) -> Self {
+    pub(super) fn complete(effective: &Effective<'_>) -> Self {
         fn group<S, R, O: Default>(resolved: Option<&Resolved<S, R>>, complete: fn(&S) -> O) -> O {
             resolved.map_or_else(O::default, |resolved| complete(&resolved.settings))
         }

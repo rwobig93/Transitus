@@ -6,12 +6,14 @@ use transitus_core::button_bar::{ButtonAction, EscapedString};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     Button, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, CredentialRef, Folder, FolderId,
-    HighlightProfile, HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProtocolConfig,
-    Rgb, Session, SessionId, SshAuthMethod, SshConfigProfile, SshConfigProfileId, SshSessionConfig,
-    TerminalSettings,
+    HighlightProfile, HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProfileProtocol,
+    ProtocolConfig, ProtocolProfileId, Rgb, Session, SessionId, SshAuthMethod, SshConfigProfile,
+    SshConfigProfileId, SshProtocolProfile, SshSessionConfig, TerminalSettings,
 };
 use transitus_core::storage::{StoredEntity, TypedStore};
-use transitus_import::{ImportBundle, Importer, ItemKind, NativeImporter, Passphrase, Selection};
+use transitus_import::{
+    ImportBundle, Importer, ItemKind, NativeImporter, Passphrase, ProfileRef, Selection,
+};
 use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
 
 use super::export_view::{self, ExportState};
@@ -110,7 +112,9 @@ impl Data {
             ..root.clone()
         };
         let used = ssh_profile("Modern");
+        let prod = SshProtocolProfile::empty("Prod".into());
         let mut web = ssh_session("web", Some(child.id));
+        web.protocol_profile = Some(prod.id);
         if let ProtocolConfig::Ssh(ssh) = &mut web.protocol {
             ssh.credential = Some(session_credential.into());
             ssh.algorithm_profile = Some(used.id);
@@ -136,6 +140,8 @@ impl Data {
             save(&data, session);
         }
         save(&data, &used);
+        save(&data, &prod);
+        save(&data, &SshProtocolProfile::empty("Spare".into()));
         save(&data, &ssh_profile("Spare"));
         save(
             &data,
@@ -253,6 +259,10 @@ fn counts(bundle: &ImportBundle) -> Vec<(ItemKind, usize)> {
             ItemKind::SshConfigProfile,
             entities.ssh_config_profiles.len(),
         ),
+        (
+            ItemKind::ProtocolProfile,
+            entities.protocol_profile_labels().len(),
+        ),
         (ItemKind::ButtonBar, entities.button_bars.len()),
         (ItemKind::Credential, bundle.credentials.len()),
     ]
@@ -278,6 +288,13 @@ fn every_category_starts_ticked_and_unticking_one_empties_only_its_part_of_the_s
         highlight_profiles: ids(1).into_iter().map(HighlightProfileId).collect(),
         keepalive_profiles: ids(1).into_iter().map(KeepaliveProfileId).collect(),
         ssh_config_profiles: ids(2).into_iter().map(SshConfigProfileId).collect(),
+        protocol_profiles: ids(2)
+            .into_iter()
+            .map(|id| ProfileRef {
+                protocol: ProfileProtocol::Ssh,
+                id: ProtocolProfileId(id),
+            })
+            .collect(),
         button_bars: ids(1).into_iter().map(ButtonBarId).collect(),
         include_credentials: false,
     };
@@ -289,10 +306,11 @@ fn every_category_starts_ticked_and_unticking_one_empties_only_its_part_of_the_s
             s.highlight_profiles.len(),
             s.keepalive_profiles.len(),
             s.ssh_config_profiles.len(),
+            s.protocol_profiles.len(),
             s.button_bars.len(),
         ]
     };
-    let all = [2, 3, 1, 1, 1, 2, 1];
+    let all = [2, 3, 1, 1, 1, 2, 2, 1];
     let defaults = Categories::default();
     for category in Category::ALL {
         assert!(defaults.contains(category), "{category:?} starts ticked");
@@ -301,13 +319,14 @@ fn every_category_starts_ticked_and_unticking_one_empties_only_its_part_of_the_s
     assert_eq!(sizes(&full), all);
     assert!(full.include_credentials);
 
-    let emptied: [(Category, &[usize]); 6] = [
+    let emptied: [(Category, &[usize]); 7] = [
         (Category::FoldersAndSessions, &[0, 1]),
         (Category::ColorProfiles, &[2]),
         (Category::HighlightProfiles, &[3]),
         (Category::KeepaliveProfiles, &[4]),
         (Category::SshConfigProfiles, &[5]),
-        (Category::ButtonBars, &[6]),
+        (Category::ProtocolProfiles, &[6]),
+        (Category::ButtonBars, &[7]),
     ];
     for (category, parts) in emptied {
         let picked = without(&[category]).selection(everything.clone(), true);
@@ -364,6 +383,7 @@ fn unticking_categories_leaves_them_out_of_the_file_and_the_counts_match_the_pre
             (ItemKind::HighlightProfile, 1),
             (ItemKind::KeepaliveProfile, 1),
             (ItemKind::SshConfigProfile, 2),
+            (ItemKind::ProtocolProfile, 2),
             (ItemKind::ButtonBar, 0),
             (ItemKind::Credential, 0),
         ]
@@ -376,7 +396,7 @@ fn unticking_categories_leaves_them_out_of_the_file_and_the_counts_match_the_pre
 #[test]
 fn every_combination_of_categories_previews_exactly_what_the_exporter_bundles() {
     let data = Data::new();
-    let toggled = &Category::ALL[..6];
+    let toggled = &Category::ALL[..7];
     for mask in 0u32..(1 << toggled.len()) {
         let mut categories = without(&[Category::Credentials]);
         for (bit, category) in toggled.iter().enumerate() {
@@ -411,6 +431,13 @@ fn every_combination_of_categories_previews_exactly_what_the_exporter_bundles() 
             (false, false) => 0,
         };
         assert_eq!(count(ItemKind::SshConfigProfile), ssh, "mask {mask:b}");
+        // The profile the web session names comes along even when its category is unticked.
+        let protocol = match (on(Category::ProtocolProfiles), sessions) {
+            (true, _) => 2,
+            (false, true) => 1,
+            (false, false) => 0,
+        };
+        assert_eq!(count(ItemKind::ProtocolProfile), protocol, "mask {mask:b}");
         let group = |kind| {
             preview
                 .groups()
@@ -422,6 +449,11 @@ fn every_combination_of_categories_previews_exactly_what_the_exporter_bundles() 
             group(ItemKind::SshConfigProfile).referenced,
             ssh == 1,
             "a profile only references bring is marked"
+        );
+        assert_eq!(
+            group(ItemKind::ProtocolProfile).referenced,
+            protocol == 1,
+            "a protocol profile only a session names is marked"
         );
         assert!(!group(ItemKind::Session).referenced);
         assert_eq!(count(ItemKind::Credential), 0);
@@ -822,9 +854,9 @@ fn the_export_mode_draws_its_controls_for_every_vault_state() {
                 .any(|(id, _)| *id == named(export_view::FIRST_ID)),
             "{vault:?}: {focusables:?}"
         );
-        // Two mode tabs, six checkboxes, two passphrase fields, Show, Close and Export, plus
+        // Two mode tabs, seven checkboxes, two passphrase fields, Show, Close and Export, plus
         // the credentials box when the vault is unlocked or Unlock when it is locked.
-        let expected = if vault == VaultState::Missing { 13 } else { 14 };
+        let expected = if vault == VaultState::Missing { 14 } else { 15 };
         assert_eq!(focusables.len(), expected, "{vault:?}: {focusables:?}");
     }
 }

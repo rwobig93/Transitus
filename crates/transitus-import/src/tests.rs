@@ -1669,3 +1669,5 @@ fn a_session_an_older_build_exported_imports_with_its_values() {
         Err(ImportError::SchemaVersion { found: 0, .. })
     ));
 }
+
+mod protocol_profiles;

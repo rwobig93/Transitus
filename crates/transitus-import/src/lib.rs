@@ -23,6 +23,7 @@ mod ids;
 mod importer;
 mod login;
 mod native;
+mod protocol;
 mod putty;
 mod remmina;
 mod securecrt;
@@ -35,7 +36,7 @@ mod tests;
 pub use apply::ImportTarget;
 pub use bundle::{Entities, ImportBundle, ItemKind, ItemRef, MAX_ITEMS_PER_KIND, RENAMED_SUFFIX};
 pub use error::{ImportError, Result};
-pub use export::{Exporter, Selection};
+pub use export::{Exporter, ProfileRef, Selection};
 pub use format::{Envelope, Passphrase};
 pub use importer::{
     ConflictResolution, ImportPreview, ImportReport, Importer, ItemStatus, PreviewItem, Renamed,

@@ -107,6 +107,7 @@ pub struct ImportReport {
 pub struct ImportPreview {
     pub(crate) bundle: ImportBundle,
     items: Vec<PreviewItem>,
+    pub(crate) make_defaults: bool,
 }
 
 impl ImportPreview {
@@ -114,7 +115,11 @@ impl ImportPreview {
     /// and classifies every item against `target`.
     pub fn new(bundle: ImportBundle, target: &ImportTarget<'_>) -> Result<Self> {
         let items = target.classify(&bundle)?;
-        Ok(Self { bundle, items })
+        Ok(Self {
+            bundle,
+            items,
+            make_defaults: false,
+        })
     }
 
     /// Every item in write order.
@@ -130,5 +135,19 @@ impl ImportPreview {
 
     pub fn unmapped(&self) -> &[UnmappedField] {
         &self.bundle.unmapped
+    }
+
+    /// Whether the source names the profile that was the default of some protocol where it was
+    /// made, which [`Self::make_imported_defaults`] can adopt.
+    pub fn has_default_profiles(&self) -> bool {
+        !self.bundle.entities.default_pointers().is_empty()
+    }
+
+    /// Whether [`Self::apply`] makes the imported default profiles the defaults of their
+    /// protocols here. Off unless set: they are then ordinary profiles and the defaults stay as
+    /// they are.
+    pub fn make_imported_defaults(&mut self, on: bool) -> &mut Self {
+        self.make_defaults = on;
+        self
     }
 }

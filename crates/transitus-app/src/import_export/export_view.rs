@@ -422,6 +422,13 @@ impl ExportState {
                 check
             };
             card = card.push(check);
+            if category == Category::ProtocolProfiles && !self.categories.contains(category) {
+                card = card.push(
+                    text(strings::EXPORT_PROTOCOL_PROFILES_NOTE)
+                        .size(style::TEXT_SM)
+                        .style(secondary_text),
+                );
+            }
         }
         card.into_element()
     }

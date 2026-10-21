@@ -3,21 +3,35 @@ use std::io;
 
 use transitus_core::button_bar::ButtonAction;
 use transitus_core::model::{
-    ButtonBar, ButtonBarId, ColorProfileId, CredentialRef, Folder, FolderId, HighlightProfileId,
-    KeepaliveProfileId, ProxyRef, Session, SessionId, SshConfigProfile, SshConfigProfileId,
+    ButtonBarId, ColorProfileId, CredentialRef, Folder, FolderId, HighlightProfileId,
+    KeepaliveProfileId, ProfileProtocol, ProtocolProfileId, ProxyRef, Session, SessionId,
+    SshConfigProfileId,
 };
+use transitus_core::profiles::protocol::ProtocolDefaults;
 use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
 use transitus_vault::{KdfParams, Vault, VaultEntry, VaultError};
 
-use crate::bundle::{Entities, ImportBundle};
+use crate::bundle::{DefaultPointer, Entities, ImportBundle};
 use crate::error::{ImportError, Result};
 use crate::format::Passphrase;
+use crate::protocol::{ProfileLinks, ProfileRefs, protocol_kinds};
 use crate::stores::Stores;
 
+/// A stored protocol profile: its protocol picks the store, since the ids of the eight kinds
+/// share one type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ProfileRef {
+    pub protocol: ProfileProtocol,
+    pub id: ProtocolProfileId,
+}
+
 /// Which items to export. A folder brings its whole subtree; every exported folder and
-/// session brings its ancestor folders, and every session its jump-host sessions and SSH
-/// config profile, so the set imports into an empty store intact. References to items that
-/// no longer exist are exported as they are.
+/// session brings its ancestor folders, its jump-host sessions, its protocol profile and the
+/// color, highlight, keepalive and SSH config profiles it uses. A protocol profile brings the
+/// same, its jump-host session (with that session's own closure) and its credential, so the set
+/// imports into an empty store intact. With any protocol profile selected, a session that
+/// names none brings the default profile of its protocol. References to items that no longer
+/// exist (and the built-in profiles, which every install has) are exported as they are.
 #[derive(Clone, Debug, Default)]
 pub struct Selection {
     pub folders: Vec<FolderId>,
@@ -26,15 +40,29 @@ pub struct Selection {
     pub highlight_profiles: Vec<HighlightProfileId>,
     pub keepalive_profiles: Vec<KeepaliveProfileId>,
     pub ssh_config_profiles: Vec<SshConfigProfileId>,
+    pub protocol_profiles: Vec<ProfileRef>,
     pub button_bars: Vec<ButtonBarId>,
-    /// Off unless explicitly requested: then every credential the exported sessions,
-    /// proxies and button strings refer to is included, still only inside the encrypted file.
+    /// Off unless explicitly requested: then every credential the exported sessions, protocol
+    /// profiles, proxies and button strings refer to is included, still only inside the
+    /// encrypted file.
     pub include_credentials: bool,
 }
 
 impl Selection {
     /// Every stored item, without credentials: a full backup.
     pub fn everything(stores: &Stores) -> io::Result<Self> {
+        let mut protocol_profiles = Vec::new();
+        macro_rules! list {
+            ($($field:ident: $ty:ident = $protocol:ident,)*) => {
+                $(protocol_profiles.extend(stores.$field.list()?.into_iter().map(|id| {
+                    ProfileRef {
+                        protocol: ProfileProtocol::$protocol,
+                        id,
+                    }
+                }));)*
+            };
+        }
+        protocol_kinds!(list);
         Ok(Self {
             folders: stores.folders.list()?,
             sessions: stores.sessions.list()?,
@@ -42,6 +70,7 @@ impl Selection {
             highlight_profiles: stores.highlight_profiles.list()?,
             keepalive_profiles: stores.keepalive_profiles.list()?,
             ssh_config_profiles: stores.ssh_config_profiles.list()?,
+            protocol_profiles,
             button_bars: stores.button_bars.list()?,
             include_credentials: false,
         })
@@ -89,62 +118,82 @@ impl<'a> Exporter<'a> {
         let stores = self.stores;
         let tree = Tree::load(stores)?;
         let subtree = tree.subtree(&selection.folders)?;
-        let sessions = tree.sessions(&subtree, &selection.sessions)?;
-        let folders = tree.folders(subtree, &sessions);
-        let ssh_config_profiles = self.ssh_config_profiles(selection, &sessions)?;
-        let button_bars = load(&stores.button_bars, &selection.button_bars)?;
+        let mut closure = Closure::new(stores, &tree, !selection.protocol_profiles.is_empty());
+        for &profile in &selection.protocol_profiles {
+            closure.add_profile(profile, true)?;
+        }
+        for id in tree.session_ids(&subtree, &selection.sessions)? {
+            closure.add_session(id)?;
+        }
+        let (sessions, mut entities) = closure.finish()?;
+        entities.folders = tree.folders(subtree, &sessions);
+        entities.button_bars = load(&stores.button_bars, &selection.button_bars)?;
+
+        let refs: Vec<ProfileRefs> = sessions
+            .iter()
+            .map(ProfileRefs::of_session)
+            .chain(
+                entities
+                    .protocol_profiles()
+                    .into_iter()
+                    .map(ProfileRefs::of_profile),
+            )
+            .collect();
+        entities.color_profiles = with_referenced(
+            &stores.color_profiles,
+            &selection.color_profiles,
+            refs.iter().filter_map(|refs| refs.color),
+        )?;
+        entities.highlight_profiles = with_referenced(
+            &stores.highlight_profiles,
+            &selection.highlight_profiles,
+            refs.iter().filter_map(|refs| refs.highlight),
+        )?;
+        entities.keepalive_profiles = with_referenced(
+            &stores.keepalive_profiles,
+            &selection.keepalive_profiles,
+            refs.iter().filter_map(|refs| refs.keepalive),
+        )?;
+        entities.ssh_config_profiles = with_referenced(
+            &stores.ssh_config_profiles,
+            &selection.ssh_config_profiles,
+            refs.iter().filter_map(|refs| refs.algorithm),
+        )?;
+        entities.protocol_defaults = self.protocol_defaults(&entities)?;
         let credentials = if selection.include_credentials {
-            self.credentials(&sessions, &button_bars)?
+            self.credentials(&sessions, &entities)?
         } else {
             Vec::new()
         };
+        entities.sessions = sessions;
         Ok(ImportBundle {
-            entities: Entities {
-                folders,
-                sessions,
-                color_profiles: load(&stores.color_profiles, &selection.color_profiles)?,
-                highlight_profiles: load(
-                    &stores.highlight_profiles,
-                    &selection.highlight_profiles,
-                )?,
-                keepalive_profiles: load(
-                    &stores.keepalive_profiles,
-                    &selection.keepalive_profiles,
-                )?,
-                ssh_config_profiles,
-                button_bars,
-            },
+            entities,
             credentials,
             unmapped: Vec::new(),
         })
     }
 
-    /// The selected profiles plus those the exported sessions use and that still exist.
-    fn ssh_config_profiles(
-        &self,
-        selection: &Selection,
-        sessions: &[Session],
-    ) -> Result<Vec<SshConfigProfile>> {
-        let store = &self.stores.ssh_config_profiles;
-        let mut profiles = load(store, &selection.ssh_config_profiles)?;
-        let selected: HashSet<SshConfigProfileId> = profiles.iter().map(|p| p.id).collect();
-        let used: HashSet<SshConfigProfileId> = sessions
-            .iter()
-            .filter_map(|session| session.protocol.ssh()?.algorithm_profile)
-            .filter(|id| !selected.contains(id))
+    /// The default profile of each protocol, for the protocols whose default is exported.
+    fn protocol_defaults(&self, entities: &Entities) -> Result<Option<ProtocolDefaults>> {
+        let held: HashSet<DefaultPointer> = entities
+            .protocol_profiles()
+            .into_iter()
+            .map(|profile| (profile.protocol(), profile.profile_id()))
             .collect();
-        for id in used {
-            match store.load(id) {
-                Ok(profile) => profiles.push(profile.into_value()),
-                Err(LoadError::NotFound(_)) => {}
-                Err(err) => return Err(err.into()),
+        let mut defaults = ProtocolDefaults::default();
+        let mut any = false;
+        for protocol in ProfileProtocol::ALL {
+            if let Some(id) = self.stores.default_profile(protocol)?
+                && held.contains(&(protocol, id))
+            {
+                defaults.set(protocol, Some(id));
+                any = true;
             }
         }
-        profiles.sort_by_key(|profile| profile.id.0);
-        Ok(profiles)
+        Ok(any.then_some(defaults))
     }
 
-    fn credentials(&self, sessions: &[Session], bars: &[ButtonBar]) -> Result<Vec<VaultEntry>> {
+    fn credentials(&self, sessions: &[Session], entities: &Entities) -> Result<Vec<VaultEntry>> {
         let vault = self
             .vault
             .filter(|vault| vault.is_unlocked())
@@ -158,7 +207,10 @@ impl<'a> Exporter<'a> {
                 refs.extend(*credential);
             }
         }
-        for button in bars.iter().flat_map(|bar| &bar.buttons) {
+        for profile in entities.protocol_profiles() {
+            refs.extend(profile.credentials());
+        }
+        for button in entities.button_bars.iter().flat_map(|bar| &bar.buttons) {
             if let ButtonAction::SendString(text) = &button.action {
                 refs.extend(text.credentials());
             }
@@ -187,6 +239,131 @@ fn load<T: StoredEntity>(store: &TypedStore<T>, ids: &[T::Id]) -> Result<Vec<T>>
         .collect::<Result<Vec<T>>>()?;
     items.sort_by_key(|item| T::id_uuid(item.id()));
     Ok(items)
+}
+
+/// The `selected` items plus those of `used` that still exist, sorted by id.
+fn with_referenced<T: StoredEntity>(
+    store: &TypedStore<T>,
+    selected: &[T::Id],
+    used: impl Iterator<Item = T::Id>,
+) -> Result<Vec<T>> {
+    let mut items = load(store, selected)?;
+    let mut held: HashSet<T::Id> = selected.iter().copied().collect();
+    for id in used {
+        if !held.insert(id) {
+            continue;
+        }
+        match store.load(id) {
+            Ok(item) => items.push(item.into_value()),
+            Err(LoadError::NotFound(_)) => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    items.sort_by_key(|item| T::id_uuid(item.id()));
+    Ok(items)
+}
+
+/// The sessions and protocol profiles an export holds: the selection and everything each of
+/// them reaches. A session reaches its jump-host session and its protocol profile; a profile
+/// reaches its jump-host session.
+struct Closure<'a> {
+    stores: &'a Stores,
+    tree: &'a Tree,
+    /// A session that names no profile also reaches the default profile of its protocol.
+    with_defaults: bool,
+    sessions: HashSet<SessionId>,
+    profiles: HashSet<ProfileRef>,
+    /// The profiles loaded so far, in the vectors of `Entities`.
+    entities: Entities,
+    pending: Vec<SessionId>,
+}
+
+impl<'a> Closure<'a> {
+    fn new(stores: &'a Stores, tree: &'a Tree, with_defaults: bool) -> Self {
+        Self {
+            stores,
+            tree,
+            with_defaults,
+            sessions: HashSet::new(),
+            profiles: HashSet::new(),
+            entities: Entities::default(),
+            pending: Vec::new(),
+        }
+    }
+
+    /// Adds the session and, once it is in, everything it reaches.
+    fn add_session(&mut self, id: SessionId) -> Result<()> {
+        self.pending.push(id);
+        while let Some(id) = self.pending.pop() {
+            let tree = self.tree;
+            let Some(session) = tree.sessions.get(&id) else {
+                continue;
+            };
+            if !self.sessions.insert(id) {
+                continue;
+            }
+            if let Some(ProxyRef::Session(jump)) = session.protocol.proxy() {
+                self.pending.push(*jump);
+            }
+            let protocol = ProfileProtocol::of(&session.protocol);
+            let named = match session.protocol_profile {
+                Some(id) => Some(id),
+                None if self.with_defaults => self.stores.default_profile(protocol)?,
+                None => None,
+            };
+            if let Some(id) = named {
+                self.add_profile(ProfileRef { protocol, id }, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds the profile and, once it is in, its jump-host session. A profile that is not stored
+    /// (a built-in one, or deleted) is left out unless `required`.
+    fn add_profile(&mut self, profile: ProfileRef, required: bool) -> Result<()> {
+        if !self.profiles.insert(profile) {
+            return Ok(());
+        }
+        let mut jump = None;
+        macro_rules! load_kind {
+            ($($field:ident: $ty:ident = $protocol:ident,)*) => {
+                match profile.protocol {$(
+                    ProfileProtocol::$protocol => match self.stores.$field.load(profile.id) {
+                        Ok(loaded) => {
+                            let loaded = loaded.into_value();
+                            jump = ProfileLinks::jump(&loaded);
+                            self.entities.$field.push(loaded);
+                        }
+                        Err(LoadError::NotFound(_)) if !required => {}
+                        Err(err) => return Err(err.into()),
+                    },
+                )*}
+            };
+        }
+        protocol_kinds!(load_kind);
+        if let Some(jump) = jump {
+            self.add_session(jump)?;
+        }
+        Ok(())
+    }
+
+    /// The exported sessions and the entities holding the exported profiles, sorted by id.
+    fn finish(self) -> Result<(Vec<Session>, Entities)> {
+        let mut entities = self.entities;
+        macro_rules! sort_kind {
+            ($($field:ident: $ty:ident = $protocol:ident,)*) => {
+                $(entities.$field.sort_by_key(|profile| profile.id.0);)*
+            };
+        }
+        protocol_kinds!(sort_kind);
+        let mut sessions: Vec<Session> = self
+            .sessions
+            .iter()
+            .map(|id| self.tree.sessions[id].clone())
+            .collect();
+        sessions.sort_by_key(|session| session.id.0);
+        Ok((sessions, entities))
+    }
 }
 
 /// Every stored folder and session, for subtree and ancestor resolution.
@@ -229,13 +406,13 @@ impl Tree {
         Ok(subtree)
     }
 
-    /// Selected sessions, sessions in `subtree`, and their jump hosts, transitively.
-    fn sessions(
+    /// The selected sessions and the sessions in `subtree`.
+    fn session_ids(
         &self,
         subtree: &HashSet<FolderId>,
         selected: &[SessionId],
-    ) -> Result<Vec<Session>> {
-        let mut stack: Vec<SessionId> = self
+    ) -> Result<Vec<SessionId>> {
+        let mut ids: Vec<SessionId> = self
             .sessions
             .values()
             .filter(|session| {
@@ -249,23 +426,9 @@ impl Tree {
             if !self.sessions.contains_key(&id) {
                 return Err(LoadError::NotFound(id.0.to_string()).into());
             }
-            stack.push(id);
+            ids.push(id);
         }
-        let mut picked = HashSet::new();
-        while let Some(id) = stack.pop() {
-            let Some(session) = self.sessions.get(&id) else {
-                continue;
-            };
-            if picked.insert(id)
-                && let Some(ProxyRef::Session(jump)) = session.protocol.proxy()
-            {
-                stack.push(*jump);
-            }
-        }
-        let mut sessions: Vec<Session> =
-            picked.iter().map(|id| self.sessions[id].clone()).collect();
-        sessions.sort_by_key(|session| session.id.0);
-        Ok(sessions)
+        Ok(ids)
     }
 
     /// `subtree` plus the ancestor chain of every exported folder and session.

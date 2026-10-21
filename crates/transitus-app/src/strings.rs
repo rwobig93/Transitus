@@ -280,6 +280,7 @@ pub const EXPORT_PREVIEW: &str = "In the file";
 pub const EXPORT_PREVIEW_LOADING: &str = "Reading what will be exported...";
 pub const EXPORT_PREVIEW_EMPTY: &str = "Nothing to export";
 pub const EXPORT_REFERENCED: &str = "Unticked, but included because exported sessions use them";
+pub const EXPORT_PROTOCOL_PROFILES_NOTE: &str = "Unticked: a session that uses no profile of its own takes the default profile of the computer that imports the file, which may use another credential or jump host";
 pub const EXPORT_UNNAMED: &str = "(no name)";
 pub const EXPORT_PASSPHRASE: &str = "Passphrase";
 pub const EXPORT_PASSPHRASE_NOTE: &str =
@@ -321,6 +322,7 @@ pub const fn export_category(category: crate::import_export::service::Category) 
         Category::HighlightProfiles => "Highlight profiles",
         Category::KeepaliveProfiles => "Keepalive profiles",
         Category::SshConfigProfiles => "SSH config profiles",
+        Category::ProtocolProfiles => "Protocol profiles",
         Category::ButtonBars => "Button bars",
         Category::Credentials => "Credentials",
     }
@@ -335,6 +337,7 @@ const fn item_kind_plural(kind: transitus_import::ItemKind) -> &'static str {
         ItemKind::HighlightProfile => "Highlight profiles",
         ItemKind::KeepaliveProfile => "Keepalive profiles",
         ItemKind::SshConfigProfile => "SSH config profiles",
+        ItemKind::ProtocolProfile => "Protocol profiles",
         ItemKind::ButtonBar => "Button bars",
         ItemKind::Credential => "Credentials",
     }
@@ -388,6 +391,10 @@ pub const IMPORT_UNMAPPED_NOTE: &str =
     "Fields Transitus has no place for. Only their names are listed, never their values";
 pub const IMPORT_HOST_KEYS: &str = "PuTTY host keys";
 pub const IMPORT_HOST_KEYS_NOTE: &str = "Host keys PuTTY trusts are not imported. Transitus asks about each host when you first connect";
+pub const IMPORT_DEFAULTS: &str = "Default profiles";
+pub const IMPORT_DEFAULTS_OPTION: &str =
+    "Make the imported default profiles the defaults on this computer";
+pub const IMPORT_DEFAULTS_NOTE: &str = "The file names the profile that was the default of a protocol where it was exported. Left unticked, they are imported as ordinary profiles and the defaults here stay as they are";
 pub const IMPORT_CREDENTIALS: &str = "Credentials";
 pub const IMPORT_CREDENTIALS_LOCKED: &str =
     "The vault is locked. Unlock it to check and import them, or import without them";
@@ -512,6 +519,7 @@ const fn item_kind_singular(kind: transitus_import::ItemKind) -> &'static str {
         ItemKind::HighlightProfile => "Highlight profile",
         ItemKind::KeepaliveProfile => "Keepalive profile",
         ItemKind::SshConfigProfile => "SSH config profile",
+        ItemKind::ProtocolProfile => "Protocol profile",
         ItemKind::ButtonBar => "Button bar",
         ItemKind::Credential => "Credential",
     }

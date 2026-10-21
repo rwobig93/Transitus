@@ -6,9 +6,9 @@ use iced::{Alignment, Element, Length};
 use transitus_import::ImportReport;
 
 use super::import_wizard::{
-    ALL_ID, BACK_ID, CLOSE_ID, Choice, FIRST_ID, Field, Group, IMPORT_ID, ImportWizard, MAX_LISTED,
-    Message, ORIGIN_ID, Origin, OriginChoice, PASSPHRASE_ID, PATH_ID, PREF_ID, Review, SourceKind,
-    Step,
+    ALL_ID, BACK_ID, CLOSE_ID, Choice, DEFAULTS_ID, FIRST_ID, Field, Group, IMPORT_ID,
+    ImportWizard, MAX_LISTED, Message, ORIGIN_ID, Origin, OriginChoice, PASSPHRASE_ID, PATH_ID,
+    PREF_ID, Review, SourceKind, Step,
 };
 use crate::session_lock::VaultState;
 use crate::strings;
@@ -181,6 +181,9 @@ impl ImportWizard {
         if review.waiting_credentials() > 0 {
             parts = parts.push(self.credentials_card(review.waiting_credentials()));
         }
+        if review.has_defaults {
+            parts = parts.push(defaults_card(review));
+        }
         if !review.conflicts.is_empty() {
             parts = parts.push(conflicts_card(review));
         }
@@ -317,6 +320,19 @@ impl ImportWizard {
             count,
         ))
     }
+}
+
+/// The default profiles the source names, adopted only when ticked.
+fn defaults_card(review: &Review) -> Element<'_, Message> {
+    SectionCard::new(strings::IMPORT_DEFAULTS)
+        .push(
+            key_check(review.make_defaults)
+                .label(strings::IMPORT_DEFAULTS_OPTION)
+                .id(DEFAULTS_ID)
+                .on_toggle(Message::MakeDefaults),
+        )
+        .push(note(strings::IMPORT_DEFAULTS_NOTE))
+        .into_element()
 }
 
 /// The conflicts: Apply to all, then each listed conflict with its own resolution.

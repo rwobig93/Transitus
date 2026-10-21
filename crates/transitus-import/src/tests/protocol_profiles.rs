@@ -1,0 +1,704 @@
+//! Export and import of the protocol profiles: closure, renames, default pointers, credentials.
+
+use transitus_core::model::{
+    AlgorithmChoice, CredentialChoice, FtpProtocolProfile, PortForwardSpec, ProfileChoice,
+    ProfileProtocol, ProtocolProfileId, ProxyChoice, RdpProtocolProfile, ScpProtocolProfile,
+    SerialProtocolProfile, SftpProtocolProfile, SshProtocolProfile, TelnetProtocolProfile,
+    VncProtocolProfile,
+};
+use transitus_core::profiles::protocol::ProtocolDefaults;
+
+use super::*;
+use crate::bundle::DefaultPointer;
+
+/// The sample plus an SSH profile that names every kind of item a profile can (the three
+/// terminal-side profiles, an algorithm profile, a credential and a jump host with a profile of
+/// its own), a top-level session that uses it, and one that names none.
+struct Linked {
+    sample: Sample,
+    profile: SshProtocolProfile,
+    jump_profile: SshProtocolProfile,
+    app: Session,
+    bare: Session,
+    login: CredentialRef,
+    hop: CredentialRef,
+}
+
+impl Linked {
+    fn seed(install: &mut Install) -> Self {
+        let sample = Sample::seed(install);
+        let put = |vault: &mut Vault, text: &str| {
+            let entry = VaultEntry::new(EntryKind::Password(Secret::new(text.to_owned())));
+            vault.put_entry(&entry).expect("put entry");
+            entry.id
+        };
+        let login = put(&mut install.vault, "profile login");
+        let hop = put(&mut install.vault, "hop password");
+
+        let mut jump_profile = SshProtocolProfile::empty("Jump".into());
+        jump_profile.connect_through.connect_through = Some(ProxyChoice::Via(ProxyRef::http(
+            "hop.example",
+            3128,
+            Some(hop),
+        )));
+        let mut jump = sample.jump.clone();
+        jump.protocol_profile = Some(jump_profile.id);
+        install.save(&jump);
+
+        let mut profile = SshProtocolProfile::empty("Prod SSH".into());
+        profile.terminal.color_profile = Some(ProfileChoice::Use(sample.color.id));
+        profile.terminal.highlight_profile = Some(ProfileChoice::Use(sample.highlight.id));
+        profile.keepalive.keepalive = Some(ProfileChoice::Use(sample.keepalive.id));
+        profile.ssh.algorithms = Some(AlgorithmChoice::Profile(sample.ssh_profile.id));
+        profile.login.credential = Some(CredentialChoice::Use(login));
+        profile.connect_through.connect_through =
+            Some(ProxyChoice::Via(ProxyRef::Session(jump.id)));
+        install.save(&profile);
+        install.save(&jump_profile);
+
+        let mut app = ssh_session("app", None);
+        app.protocol_profile = Some(profile.id);
+        app.terminal.color_profile = Some(ProfileChoice::Use(sample.color.id));
+        install.save(&app);
+        let bare = ssh_session("bare", None);
+        install.save(&bare);
+        Self {
+            sample: Sample { jump, ..sample },
+            profile,
+            jump_profile,
+            app,
+            bare,
+            login,
+            hop,
+        }
+    }
+
+    fn only(&self, session: &Session) -> Selection {
+        Selection {
+            sessions: vec![session.id],
+            ..Selection::default()
+        }
+    }
+}
+
+fn ids<T: Entity>(items: &[T]) -> HashSet<Uuid> {
+    items.iter().map(|item| item.item().id).collect()
+}
+
+#[test]
+fn a_session_brings_its_profile_and_everything_the_profile_reaches() {
+    let mut source = Install::new();
+    let linked = Linked::seed(&mut source);
+    let selection = Selection {
+        include_credentials: true,
+        ..linked.only(&linked.app)
+    };
+
+    let bundle = Exporter::new(&source.stores)
+        .with_vault(&source.vault)
+        .bundle(&selection)
+        .expect("bundle");
+
+    let entities = &bundle.entities;
+    assert_eq!(
+        ids(&entities.sessions),
+        HashSet::from([linked.app.id.0, linked.sample.jump.id.0]),
+        "the jump host of the profile comes with its own closure"
+    );
+    assert_eq!(
+        ids(&entities.ssh_protocol_profiles),
+        HashSet::from([linked.profile.id.0, linked.jump_profile.id.0])
+    );
+    assert_eq!(
+        ids(&entities.color_profiles),
+        HashSet::from([linked.sample.color.id.0])
+    );
+    assert_eq!(
+        ids(&entities.highlight_profiles),
+        HashSet::from([linked.sample.highlight.id.0])
+    );
+    assert_eq!(
+        ids(&entities.keepalive_profiles),
+        HashSet::from([linked.sample.keepalive.id.0])
+    );
+    assert_eq!(
+        ids(&entities.ssh_config_profiles),
+        HashSet::from([linked.sample.ssh_profile.id.0])
+    );
+    assert!(entities.button_bars.is_empty() && entities.protocol_defaults.is_none());
+    let credentials: HashSet<CredentialRef> =
+        bundle.credentials.iter().map(|entry| entry.id).collect();
+    assert_eq!(
+        credentials,
+        HashSet::from([linked.login, linked.hop, linked.sample.proxy_credential]),
+        "the login of the profile, the hop of the jump profile and the proxy of the jump session"
+    );
+}
+
+#[test]
+fn profile_credentials_are_exported_only_on_request() {
+    let mut source = Install::new();
+    let linked = Linked::seed(&mut source);
+
+    let bundle = Exporter::new(&source.stores)
+        .bundle(&linked.only(&linked.app))
+        .expect("bundle");
+
+    assert!(bundle.credentials.is_empty());
+    let exported = bundle
+        .entities
+        .ssh_protocol_profiles
+        .iter()
+        .find(|profile| profile.id == linked.profile.id)
+        .expect("profile");
+    assert_eq!(
+        exported.login.credential,
+        Some(CredentialChoice::Use(linked.login)),
+        "the reference stays, the secret does not"
+    );
+}
+
+#[test]
+fn a_round_trip_with_renames_keeps_every_reference_consistent() {
+    let mut source = Install::new();
+    let linked = Linked::seed(&mut source);
+    let file = source.export(&Selection {
+        include_credentials: true,
+        ..linked.only(&linked.app)
+    });
+
+    let mut target = Install::new();
+    // The same ids with other content: each of these is a conflict that gets a copy.
+    target.save(&SshProtocolProfile {
+        name: "local profile".into(),
+        ..linked.profile.clone()
+    });
+    target.save(&SshProtocolProfile {
+        name: "local jump profile".into(),
+        ..linked.jump_profile.clone()
+    });
+    target.save(&ColorProfile {
+        name: "local color".into(),
+        ..linked.sample.color.clone()
+    });
+    target.save(&SshConfigProfile {
+        name: "local algorithms".into(),
+        ..linked.sample.ssh_profile.clone()
+    });
+    target.save(&Session {
+        name: "local jump".into(),
+        ..linked.sample.jump.clone()
+    });
+
+    let report = target
+        .import(&file, &Resolutions::all(ConflictResolution::Rename))
+        .expect("import");
+
+    assert_eq!(report.renamed.len(), 5);
+    let new_id = |item: ItemRef| {
+        report
+            .renamed
+            .iter()
+            .find(|renamed| renamed.from == item)
+            .map(|renamed| renamed.to.id)
+            .expect("renamed")
+    };
+    let profile_id = new_id(linked.profile.item());
+    let jump_profile_id = new_id(linked.jump_profile.item());
+    let color_id = new_id(linked.sample.color.item());
+    let algorithm_id = new_id(linked.sample.ssh_profile.item());
+    let jump_id = new_id(linked.sample.jump.item());
+
+    let copy = target
+        .stores
+        .ssh_protocol_profiles
+        .load(ProtocolProfileId(profile_id))
+        .expect("profile copy")
+        .into_value();
+    assert_eq!(copy.name, format!("Prod SSH{RENAMED_SUFFIX}"));
+    assert_eq!(
+        copy.terminal.color_profile,
+        Some(ProfileChoice::Use(ColorProfileId(color_id)))
+    );
+    assert_eq!(
+        copy.terminal.highlight_profile,
+        Some(ProfileChoice::Use(linked.sample.highlight.id)),
+        "a profile that was not renamed keeps its id"
+    );
+    assert_eq!(
+        copy.keepalive.keepalive,
+        Some(ProfileChoice::Use(linked.sample.keepalive.id))
+    );
+    assert_eq!(
+        copy.ssh.algorithms,
+        Some(AlgorithmChoice::Profile(SshConfigProfileId(algorithm_id)))
+    );
+    assert_eq!(
+        copy.connect_through.connect_through,
+        Some(ProxyChoice::Via(ProxyRef::Session(SessionId(jump_id))))
+    );
+    assert_eq!(
+        copy.login.credential,
+        Some(CredentialChoice::Use(linked.login))
+    );
+
+    let app = target.load(&linked.app).expect("app");
+    assert_eq!(app.protocol_profile, Some(ProtocolProfileId(profile_id)));
+    assert_eq!(
+        app.terminal.color_profile,
+        Some(ProfileChoice::Use(ColorProfileId(color_id))),
+        "the terminal reference of a session is remapped too"
+    );
+    let jump = target
+        .stores
+        .sessions
+        .load(SessionId(jump_id))
+        .expect("jump copy")
+        .into_value();
+    assert_eq!(
+        jump.protocol_profile,
+        Some(ProtocolProfileId(jump_profile_id))
+    );
+    assert_eq!(password(&target.vault, linked.login), "profile login");
+    assert_eq!(password(&target.vault, linked.hop), "hop password");
+}
+
+#[test]
+fn an_unticked_category_still_brings_the_profile_a_session_uses() {
+    let mut source = Install::new();
+    let linked = Linked::seed(&mut source);
+    let other = SshProtocolProfile::empty("Unused".into());
+    source.save(&other);
+
+    let used = Exporter::new(&source.stores)
+        .bundle(&linked.only(&linked.app))
+        .expect("bundle");
+    assert!(!ids(&used.entities.ssh_protocol_profiles).contains(&other.id.0));
+
+    let everything = Selection::everything(&source.stores).expect("everything");
+    let backup = Exporter::new(&source.stores)
+        .bundle(&everything)
+        .expect("backup");
+    assert_eq!(
+        ids(&backup.entities.ssh_protocol_profiles),
+        HashSet::from([linked.profile.id.0, linked.jump_profile.id.0, other.id.0])
+    );
+}
+
+#[test]
+fn a_full_backup_holds_every_kind_of_protocol_profile() {
+    let source = Install::new();
+    let ssh = SshProtocolProfile::empty("a".into());
+    let sftp = SftpProtocolProfile::empty("b".into());
+    let scp = ScpProtocolProfile::empty("c".into());
+    let telnet = TelnetProtocolProfile::empty("d".into());
+    let serial = SerialProtocolProfile::empty("e".into());
+    let rdp = RdpProtocolProfile::empty("f".into());
+    let vnc = VncProtocolProfile::empty("g".into());
+    let ftp = FtpProtocolProfile::empty("h".into());
+    source.save(&ssh);
+    source.save(&sftp);
+    source.save(&scp);
+    source.save(&telnet);
+    source.save(&serial);
+    source.save(&rdp);
+    source.save(&vnc);
+    source.save(&ftp);
+    let file = source.export(&Selection::everything(&source.stores).expect("everything"));
+
+    let mut target = Install::new();
+    let report = target.import(&file, &Resolutions::new()).expect("import");
+
+    assert_eq!(report.added.len(), 8);
+    assert!(
+        report
+            .added
+            .iter()
+            .all(|item| item.kind == ItemKind::ProtocolProfile)
+    );
+    assert_eq!(target.load(&ssh), Some(ssh));
+    assert_eq!(target.load(&serial), Some(serial));
+    assert_eq!(target.load(&ftp), Some(ftp));
+    let everything = Selection::everything(&target.stores).expect("everything");
+    let bundle = Exporter::new(&target.stores)
+        .bundle(&everything)
+        .expect("bundle");
+    let mut labels = bundle.entities.protocol_profile_labels();
+    labels.sort();
+    assert_eq!(
+        labels,
+        [
+            "FTP: h",
+            "RDP: f",
+            "SCP: c",
+            "SFTP: b",
+            "SSH: a",
+            "Serial: e",
+            "Telnet: d",
+            "VNC: g"
+        ]
+    );
+}
+
+#[test]
+fn a_session_that_names_no_profile_brings_the_default_when_profiles_are_selected() {
+    let mut source = Install::new();
+    let linked = Linked::seed(&mut source);
+    let default = SshProtocolProfile::empty("Default".into());
+    source.save(&default);
+    source
+        .stores
+        .set_default_profile(ProfileProtocol::Ssh, Some(default.id))
+        .expect("default");
+    let with_profiles = Selection {
+        protocol_profiles: vec![ProfileRef {
+            protocol: ProfileProtocol::Ssh,
+            id: linked.jump_profile.id,
+        }],
+        ..linked.only(&linked.bare)
+    };
+
+    let bundle = Exporter::new(&source.stores)
+        .bundle(&with_profiles)
+        .expect("bundle");
+    assert_eq!(
+        ids(&bundle.entities.ssh_protocol_profiles),
+        HashSet::from([default.id.0, linked.jump_profile.id.0])
+    );
+
+    let without = Exporter::new(&source.stores)
+        .bundle(&linked.only(&linked.bare))
+        .expect("bundle");
+    assert!(without.entities.ssh_protocol_profiles.is_empty());
+    assert!(without.entities.protocol_defaults.is_none());
+}
+
+#[test]
+fn a_built_in_or_deleted_profile_a_session_names_is_left_out() {
+    let source = Install::new();
+    let mut builtin = ssh_session("builtin", None);
+    builtin.protocol_profile = Some(ProfileProtocol::Ssh.builtin_id());
+    let mut gone = ssh_session("gone", None);
+    gone.protocol_profile = Some(ProtocolProfileId::random());
+    source.save(&builtin);
+    source.save(&gone);
+    let everything = Selection::everything(&source.stores).expect("everything");
+
+    let bundle = Exporter::new(&source.stores)
+        .bundle(&everything)
+        .expect("bundle");
+
+    assert_eq!(bundle.entities.sessions.len(), 2);
+    assert!(bundle.entities.protocol_profiles().is_empty());
+    let asked = Selection {
+        protocol_profiles: vec![ProfileRef {
+            protocol: ProfileProtocol::Ssh,
+            id: ProfileProtocol::Ssh.builtin_id(),
+        }],
+        ..Selection::default()
+    };
+    assert!(Exporter::new(&source.stores).bundle(&asked).is_err());
+}
+
+fn defaults_source() -> (Install, Linked, RdpProtocolProfile) {
+    let mut source = Install::new();
+    let linked = Linked::seed(&mut source);
+    let rdp = RdpProtocolProfile::empty("Office RDP".into());
+    source.save(&rdp);
+    for (protocol, id) in [
+        (ProfileProtocol::Ssh, linked.profile.id),
+        (ProfileProtocol::Rdp, rdp.id),
+    ] {
+        source
+            .stores
+            .set_default_profile(protocol, Some(id))
+            .expect("default");
+    }
+    (source, linked, rdp)
+}
+
+fn defaults_of(install: &Install) -> [Option<ProtocolProfileId>; 2] {
+    [ProfileProtocol::Ssh, ProfileProtocol::Rdp]
+        .map(|protocol| install.stores.default_profile(protocol).expect("default"))
+}
+
+#[test]
+fn default_pointers_apply_only_when_the_user_opts_in() {
+    let (source, linked, rdp) = defaults_source();
+    let file = source.export(&Selection::everything(&source.stores).expect("everything"));
+
+    let mut plain = Install::new();
+    let kept = SshProtocolProfile::empty("Mine".into());
+    plain.save(&kept);
+    plain
+        .stores
+        .set_default_profile(ProfileProtocol::Ssh, Some(kept.id))
+        .expect("default");
+    let preview = plain.preview(&file).expect("preview");
+    assert!(preview.has_default_profiles());
+    preview
+        .apply(&Resolutions::new(), &mut plain.target())
+        .expect("import");
+    assert_eq!(defaults_of(&plain), [Some(kept.id), None]);
+    assert_eq!(
+        plain.load(&linked.profile),
+        Some(linked.profile.clone()),
+        "without the option the imported default is a normal profile"
+    );
+
+    let mut adopting = Install::new();
+    let mut preview = adopting.preview(&file).expect("preview");
+    preview.make_imported_defaults(true);
+    preview
+        .apply(&Resolutions::new(), &mut adopting.target())
+        .expect("import");
+    assert_eq!(
+        defaults_of(&adopting),
+        [Some(linked.profile.id), Some(rdp.id)]
+    );
+}
+
+#[test]
+fn a_renamed_default_profile_becomes_the_default_under_its_new_id() {
+    let (source, linked, rdp) = defaults_source();
+    let file = source.export(&Selection::everything(&source.stores).expect("everything"));
+    let mut target = Install::new();
+    target.save(&SshProtocolProfile {
+        name: "local".into(),
+        ..linked.profile.clone()
+    });
+
+    let mut preview = target.preview(&file).expect("preview");
+    preview.make_imported_defaults(true);
+    let report = preview
+        .apply(
+            &Resolutions::all(ConflictResolution::Rename),
+            &mut target.target(),
+        )
+        .expect("import");
+
+    let copy = report
+        .renamed
+        .iter()
+        .find(|renamed| renamed.from == linked.profile.item())
+        .expect("renamed")
+        .to
+        .id;
+    assert_eq!(
+        defaults_of(&target),
+        [Some(ProtocolProfileId(copy)), Some(rdp.id)]
+    );
+}
+
+#[test]
+fn a_default_pointer_must_name_a_profile_of_its_protocol_in_the_file() {
+    let (source, linked, _) = defaults_source();
+    let file = source.export(&linked.only(&linked.bare));
+    let mut bundle = NativeImporter::new(passphrase(PASSPHRASE))
+        .parse(&file)
+        .expect("parse");
+    assert!(bundle.entities.protocol_defaults.is_none());
+    let mut defaults = ProtocolDefaults::default();
+    defaults.set(ProfileProtocol::Ssh, Some(ProtocolProfileId::random()));
+    defaults.set(ProfileProtocol::Rdp, Some(linked.profile.id));
+    bundle.entities.protocol_defaults = Some(defaults);
+    bundle
+        .entities
+        .ssh_protocol_profiles
+        .push(linked.profile.clone());
+
+    let pointers: Vec<DefaultPointer> = bundle.entities.default_pointers();
+
+    assert!(
+        pointers.is_empty(),
+        "an unknown profile and a profile of another protocol are ignored"
+    );
+}
+
+#[test]
+fn a_bundle_without_protocol_profiles_is_written_without_their_keys() {
+    let mut source = Install::new();
+    let sample = Sample::seed(&mut source);
+
+    let bundle = Exporter::new(&source.stores)
+        .bundle(&sample.selection())
+        .expect("bundle");
+    let json = serde_json::to_string(&bundle.entities).expect("json");
+
+    assert!(!json.contains("protocol_profiles") && !json.contains("protocol_defaults"));
+    assert_eq!(
+        serde_json::to_string(&Entities::default()).expect("json"),
+        r#"{"folders":[],"sessions":[],"color_profiles":[],"highlight_profiles":[],"keepalive_profiles":[],"ssh_config_profiles":[],"button_bars":[]}"#
+    );
+}
+
+#[test]
+fn a_profile_id_may_not_repeat_across_kinds_or_be_a_built_in_one() {
+    let shared = SshProtocolProfile::empty("ssh".into());
+    let mut duplicate = RdpProtocolProfile::empty("rdp".into());
+    duplicate.id = shared.id;
+    let bundle = ImportBundle {
+        entities: Entities {
+            ssh_protocol_profiles: vec![shared.clone()],
+            rdp_protocol_profiles: vec![duplicate],
+            ..Entities::default()
+        },
+        ..ImportBundle::default()
+    };
+    assert!(matches!(
+        bundle.validate(),
+        Err(ImportError::DuplicateId(item))
+            if item == ItemRef { kind: ItemKind::ProtocolProfile, id: shared.id.0 }
+    ));
+
+    let mut shadow = SshProtocolProfile::empty("shadow".into());
+    shadow.id = ProfileProtocol::Ssh.builtin_id();
+    let bundle = ImportBundle {
+        entities: Entities {
+            ssh_protocol_profiles: vec![shadow],
+            ..Entities::default()
+        },
+        ..ImportBundle::default()
+    };
+    assert!(matches!(bundle.validate(), Err(ImportError::Invalid(_))));
+
+    let mut old = SshProtocolProfile::empty("old".into());
+    old.schema_version = 0;
+    let bundle = ImportBundle {
+        entities: Entities {
+            ssh_protocol_profiles: vec![old],
+            ..Entities::default()
+        },
+        ..ImportBundle::default()
+    };
+    assert!(matches!(
+        bundle.validate(),
+        Err(ImportError::SchemaVersion { found: 0, .. })
+    ));
+}
+
+fn dynamic_forward(port: u16, credential: CredentialRef) -> PortForwardSpec {
+    PortForwardSpec::Dynamic {
+        bind_addr: "127.0.0.1".into(),
+        bind_port: port,
+        allow_non_loopback_bind: false,
+        socks_auth_required: true,
+        credential: Some(credential),
+    }
+}
+
+#[test]
+fn credential_references_in_profiles_are_cleared_and_listed() {
+    let (left_out, kept) = (CredentialRef::random(), CredentialRef::random());
+    let mut ssh = SshProtocolProfile::empty("Prod".into());
+    ssh.login.credential = Some(CredentialChoice::Use(left_out));
+    ssh.connect_through.connect_through = Some(ProxyChoice::Via(ProxyRef::socks(
+        "proxy.example",
+        1080,
+        Some(left_out),
+    )));
+    ssh.ssh_extras.forwards = Some(vec![
+        dynamic_forward(1080, left_out),
+        dynamic_forward(1081, kept),
+    ]);
+    let mut rdp = RdpProtocolProfile::empty("Office".into());
+    rdp.login.credential = Some(CredentialChoice::Use(kept));
+    let mut serial = SerialProtocolProfile::empty("Console".into());
+    serial.login.credential = Some(CredentialChoice::Use(left_out));
+    let mut bundle = ImportBundle {
+        entities: Entities {
+            ssh_protocol_profiles: vec![ssh],
+            rdp_protocol_profiles: vec![rdp],
+            serial_protocol_profiles: vec![serial],
+            ..Entities::default()
+        },
+        ..ImportBundle::default()
+    };
+
+    let unmapped = bundle.without_credential_refs(&HashSet::from([left_out]));
+
+    let entities = &bundle.entities;
+    let ssh = &entities.ssh_protocol_profiles[0];
+    assert_eq!(ssh.login.credential, Some(CredentialChoice::None));
+    assert_eq!(
+        ssh.connect_through.connect_through,
+        Some(ProxyChoice::Via(ProxyRef::socks(
+            "proxy.example",
+            1080,
+            None
+        )))
+    );
+    let forwards = ssh.ssh_extras.forwards.as_ref().expect("forwards");
+    assert_eq!(forwards[0].socks_credential(), None);
+    assert_eq!(forwards[1].socks_credential(), Some(kept));
+    assert_eq!(
+        entities.rdp_protocol_profiles[0].login.credential,
+        Some(CredentialChoice::Use(kept))
+    );
+    assert_eq!(
+        entities.serial_protocol_profiles[0].login.credential,
+        Some(CredentialChoice::None)
+    );
+    let listed: Vec<&str> = unmapped.iter().map(|field| field.item.as_str()).collect();
+    assert_eq!(
+        listed,
+        ["SSH: Prod", "SSH: Prod", "SSH: Prod", "Serial: Console"]
+    );
+}
+
+/// A kind that gains a place for a credential must be cleared there too: whatever a profile
+/// reports as its credentials, leaving the entry out empties.
+#[test]
+fn every_credential_a_profile_reports_can_be_cleared() {
+    let held = CredentialRef::random();
+    macro_rules! profile_of {
+        ($ty:ident) => {{
+            let mut profile = $ty::empty("p".into());
+            profile.login.credential = Some(CredentialChoice::Use(held));
+            profile
+        }};
+    }
+    let hop = || Some(ProxyChoice::Via(ProxyRef::http("h", 1, Some(held))));
+    let mut ssh = profile_of!(SshProtocolProfile);
+    ssh.connect_through.connect_through = hop();
+    ssh.ssh_extras.forwards = Some(vec![dynamic_forward(1080, held)]);
+    let mut sftp = profile_of!(SftpProtocolProfile);
+    sftp.connect_through.connect_through = hop();
+    let mut scp = profile_of!(ScpProtocolProfile);
+    scp.connect_through.connect_through = hop();
+    let mut telnet = profile_of!(TelnetProtocolProfile);
+    telnet.connect_through.connect_through = hop();
+    let mut rdp = profile_of!(RdpProtocolProfile);
+    rdp.connect_through.connect_through = hop();
+    let mut vnc = profile_of!(VncProtocolProfile);
+    vnc.connect_through.connect_through = hop();
+    let mut ftp = profile_of!(FtpProtocolProfile);
+    ftp.connect_through.connect_through = hop();
+    let mut bundle = ImportBundle {
+        entities: Entities {
+            ssh_protocol_profiles: vec![ssh],
+            sftp_protocol_profiles: vec![sftp],
+            scp_protocol_profiles: vec![scp],
+            telnet_protocol_profiles: vec![telnet],
+            serial_protocol_profiles: vec![profile_of!(SerialProtocolProfile)],
+            rdp_protocol_profiles: vec![rdp],
+            vnc_protocol_profiles: vec![vnc],
+            ftp_protocol_profiles: vec![ftp],
+            ..Entities::default()
+        },
+        ..ImportBundle::default()
+    };
+    let profiles = bundle.entities.protocol_profiles();
+    assert_eq!(profiles.len(), ProfileProtocol::ALL.len());
+    assert!(
+        profiles
+            .iter()
+            .all(|profile| profile.credentials().contains(&held))
+    );
+
+    bundle.without_credential_refs(&HashSet::from([held]));
+
+    for profile in bundle.entities.protocol_profiles() {
+        assert!(profile.credentials().is_empty(), "{:?}", profile.protocol());
+    }
+}

@@ -4,16 +4,21 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use transitus_core::button_bar::ButtonAction;
 use transitus_core::model::{
-    ButtonBar, ColorProfile, CredentialChoice, CredentialRef, Folder, HighlightProfile,
-    KeepaliveProfile, ProxyChoice, ProxyRef, Session, SessionId, SshConfigProfile,
-    SshConfigProfileId,
+    AlgorithmChoice, ButtonBar, ColorProfile, ColorProfileId, CredentialChoice, CredentialRef,
+    Folder, FtpProtocolProfile, HighlightProfile, HighlightProfileId, KeepaliveProfile,
+    KeepaliveProfileId, ProfileChoice, ProfileProtocol, ProtocolProfileId, ProxyChoice, ProxyRef,
+    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, Session, SessionId,
+    SftpProtocolProfile, SshConfigProfile, SshConfigProfileId, SshProtocolProfile,
+    TelnetProtocolProfile, VncProtocolProfile,
 };
+use transitus_core::profiles::protocol::ProtocolDefaults;
 use transitus_core::storage::{StoredEntity, TypedStore};
 use transitus_vault::{EntryKind, VaultEntry};
 use uuid::Uuid;
 
 use crate::error::{ImportError, Result};
 use crate::importer::UnmappedField;
+use crate::protocol::{ProfileLinks, protocol_kinds};
 use crate::stores::Stores;
 
 /// Upper bound on items of one kind in a bundle, checked before any storage access.
@@ -30,6 +35,7 @@ pub enum ItemKind {
     HighlightProfile,
     KeepaliveProfile,
     SshConfigProfile,
+    ProtocolProfile,
     ButtonBar,
     Credential,
 }
@@ -43,6 +49,7 @@ impl fmt::Display for ItemKind {
             Self::HighlightProfile => "highlight profile",
             Self::KeepaliveProfile => "keepalive profile",
             Self::SshConfigProfile => "SSH config profile",
+            Self::ProtocolProfile => "protocol profile",
             Self::ButtonBar => "button bar",
             Self::Credential => "credential",
         })
@@ -74,6 +81,29 @@ pub struct Entities {
     pub keepalive_profiles: Vec<KeepaliveProfile>,
     pub ssh_config_profiles: Vec<SshConfigProfile>,
     pub button_bars: Vec<ButtonBar>,
+    // The protocol profile kinds and the default pointers are written only when present, so a
+    // bundle without them is byte for byte what builds before protocol profiles write; a build
+    // without these keys refuses a bundle that has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssh_protocol_profiles: Vec<SshProtocolProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sftp_protocol_profiles: Vec<SftpProtocolProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scp_protocol_profiles: Vec<ScpProtocolProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub telnet_protocol_profiles: Vec<TelnetProtocolProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub serial_protocol_profiles: Vec<SerialProtocolProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rdp_protocol_profiles: Vec<RdpProtocolProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vnc_protocol_profiles: Vec<VncProtocolProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ftp_protocol_profiles: Vec<FtpProtocolProfile>,
+    /// Which exported profile was the default of its protocol where the file was made. Applied
+    /// only when the user asks ([`crate::ImportPreview::make_imported_defaults`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_defaults: Option<ProtocolDefaults>,
 }
 
 /// Everything one import brings in, produced by an [`crate::Importer`] or an export without
@@ -98,9 +128,22 @@ impl ImportBundle {
     }
 
     /// Structural checks on untrusted data: per-kind counts, unique ids and current schema
-    /// versions. References to items outside the bundle are allowed; the store tolerates them.
+    /// versions; a protocol profile id is unique across the eight kinds and never a built-in
+    /// profile's. References to items outside the bundle are allowed; the store tolerates them.
     pub fn validate(&self) -> Result<()> {
-        Entities::visit_kinds(&mut Validator(&self.entities))?;
+        Entities::visit_kinds(&mut Validator::new(&self.entities))?;
+        if let Some(profile) = self
+            .entities
+            .protocol_profiles()
+            .into_iter()
+            .find(|profile| ProfileProtocol::of_builtin(profile.profile_id()).is_some())
+        {
+            return Err(ImportError::Invalid(format!(
+                "the {} profile `{}` uses the id of a built-in profile",
+                profile.protocol().label(),
+                profile.profile_name()
+            )));
+        }
         if self.credentials.len() > MAX_ITEMS_PER_KIND {
             return Err(ImportError::TooMany(ItemKind::Credential));
         }
@@ -127,6 +170,11 @@ impl ImportBundle {
                 count += usize::from(clear(credential, ids));
             }
             cleared.extend((0..count).map(|_| credential_field(session.name.clone())));
+        }
+        for profile in self.entities.protocol_profiles_mut() {
+            let count = profile.clear_credentials(ids);
+            let label = format!("{}: {}", profile.protocol().label(), profile.profile_name());
+            cleared.extend((0..count).map(|_| credential_field(label.clone())));
         }
         for bar in &self.entities.button_bars {
             for button in &bar.buttons {
@@ -192,7 +240,8 @@ pub(crate) fn credential_label(entry: &VaultEntry) -> String {
 pub(crate) trait Entity: StoredEntity + PartialEq + 'static {
     const KIND: ItemKind;
 
-    fn name(&self) -> &str;
+    /// The name a preview lists the item under; a protocol profile also names its protocol.
+    fn label(&self) -> String;
     /// Gives the item a new id and marks its name as imported.
     fn rename(&mut self, id: Uuid);
     fn all(entities: &Entities) -> &Vec<Self>;
@@ -208,11 +257,14 @@ pub(crate) trait Entity: StoredEntity + PartialEq + 'static {
 
 macro_rules! impl_entity {
     ($ty:ty, $kind:ident, $field:ident) => {
+        impl_entity!($ty, $kind, $field, |item: &$ty| item.name.clone());
+    };
+    ($ty:ty, $kind:ident, $field:ident, $label:expr) => {
         impl Entity for $ty {
             const KIND: ItemKind = ItemKind::$kind;
 
-            fn name(&self) -> &str {
-                &self.name
+            fn label(&self) -> String {
+                $label(self)
             }
 
             fn rename(&mut self, id: Uuid) {
@@ -239,22 +291,97 @@ impl_entity!(KeepaliveProfile, KeepaliveProfile, keepalive_profiles);
 impl_entity!(SshConfigProfile, SshConfigProfile, ssh_config_profiles);
 impl_entity!(ButtonBar, ButtonBar, button_bars);
 
+macro_rules! impl_protocol_entities {
+    ($($field:ident: $ty:ident = $protocol:ident,)*) => {
+        $(impl_entity!($ty, ProtocolProfile, $field, |item: &$ty| format!(
+            "{}: {}",
+            ProfileProtocol::$protocol.label(),
+            item.name
+        ));)*
+    };
+}
+
+protocol_kinds!(impl_protocol_entities);
+
 /// Runs once per entity kind.
 pub(crate) trait EntityVisitor {
     fn visit<T: Entity>(&mut self) -> Result<()>;
 }
 
+/// A protocol and the profile that is its default.
+pub(crate) type DefaultPointer = (ProfileProtocol, ProtocolProfileId);
+
 impl Entities {
     /// Visits every kind in write order: anything a later kind can reference comes first, so
-    /// a partially applied import never holds a session pointing at an unwritten folder.
+    /// a partially applied import never holds a session pointing at an unwritten folder or
+    /// profile. A profile's jump host is the one reference that points forward.
     pub(crate) fn visit_kinds(visitor: &mut impl EntityVisitor) -> Result<()> {
         visitor.visit::<SshConfigProfile>()?;
         visitor.visit::<ColorProfile>()?;
         visitor.visit::<HighlightProfile>()?;
         visitor.visit::<KeepaliveProfile>()?;
+        macro_rules! visit_protocol_kinds {
+            ($($field:ident: $ty:ident = $protocol:ident,)*) => {
+                $(visitor.visit::<$ty>()?;)*
+            };
+        }
+        protocol_kinds!(visit_protocol_kinds);
         visitor.visit::<Folder>()?;
         visitor.visit::<ButtonBar>()?;
         visitor.visit::<Session>()
+    }
+
+    /// Every protocol profile of the bundle, of all eight kinds.
+    pub(crate) fn protocol_profiles(&self) -> Vec<&dyn ProfileLinks> {
+        let mut all: Vec<&dyn ProfileLinks> = Vec::new();
+        macro_rules! collect {
+            ($($field:ident: $ty:ident = $protocol:ident,)*) => {
+                $(all.extend(self.$field.iter().map(|p| p as &dyn ProfileLinks));)*
+            };
+        }
+        protocol_kinds!(collect);
+        all
+    }
+
+    pub(crate) fn protocol_profiles_mut(&mut self) -> Vec<&mut dyn ProfileLinks> {
+        let mut all: Vec<&mut dyn ProfileLinks> = Vec::new();
+        macro_rules! collect {
+            ($($field:ident: $ty:ident = $protocol:ident,)*) => {
+                $(all.extend(self.$field.iter_mut().map(|p| p as &mut dyn ProfileLinks));)*
+            };
+        }
+        protocol_kinds!(collect);
+        all
+    }
+
+    /// The names a preview lists the protocol profiles under, each with its protocol.
+    pub fn protocol_profile_labels(&self) -> Vec<String> {
+        let mut labels = Vec::new();
+        macro_rules! collect {
+            ($($field:ident: $ty:ident = $protocol:ident,)*) => {
+                $(labels.extend(self.$field.iter().map(Entity::label));)*
+            };
+        }
+        protocol_kinds!(collect);
+        labels
+    }
+
+    /// The default pointers of the file that name a profile of the bundle, one per protocol at
+    /// most; a pointer to anything else is ignored.
+    pub(crate) fn default_pointers(&self) -> Vec<DefaultPointer> {
+        let Some(defaults) = &self.protocol_defaults else {
+            return Vec::new();
+        };
+        let held: HashSet<DefaultPointer> = self
+            .protocol_profiles()
+            .into_iter()
+            .map(|profile| (profile.protocol(), profile.profile_id()))
+            .collect();
+        ProfileProtocol::ALL
+            .into_iter()
+            .filter_map(|protocol| Some((protocol, defaults.get(protocol)?)))
+            .filter(|pointer| held.contains(pointer))
+            .collect()
     }
 
     /// Moves renamed items to their new ids and rewrites every reference to them inside the
@@ -267,6 +394,12 @@ impl Entities {
         renames.rename_all(&mut self.keepalive_profiles);
         renames.rename_all(&mut self.ssh_config_profiles);
         renames.rename_all(&mut self.button_bars);
+        macro_rules! rename_protocol_kinds {
+            ($($field:ident: $ty:ident = $protocol:ident,)*) => {
+                $(renames.rename_all(&mut self.$field);)*
+            };
+        }
+        protocol_kinds!(rename_protocol_kinds);
 
         for folder in &mut self.folders {
             if let Some(parent) = &mut folder.parent {
@@ -277,6 +410,12 @@ impl Entities {
             if let Some(folder) = &mut session.folder {
                 renames.remap(ItemKind::Folder, &mut folder.0);
             }
+            if let Some(ProtocolProfileId(profile)) = &mut session.protocol_profile {
+                renames.remap(ItemKind::ProtocolProfile, profile);
+            }
+            renames.remap_choice(&mut session.terminal.color_profile);
+            renames.remap_choice(&mut session.terminal.highlight_profile);
+            renames.remap_choice(&mut session.terminal.keepalive_profile);
             if let Some(ssh) = session.protocol.ssh_mut()
                 && let Some(SshConfigProfileId(profile)) = &mut ssh.algorithm_profile
             {
@@ -286,6 +425,35 @@ impl Entities {
                 session.protocol.proxy_mut()
             {
                 renames.remap(ItemKind::Session, jump);
+            }
+        }
+        for profile in self.protocol_profiles_mut() {
+            if let Some(terminal) = profile.terminal_mut() {
+                renames.remap_choice(&mut terminal.color_profile);
+                renames.remap_choice(&mut terminal.highlight_profile);
+            }
+            if let Some(keepalive) = profile.keepalive_mut() {
+                renames.remap_choice(&mut keepalive.keepalive);
+            }
+            if let Some(ssh) = profile.ssh_mut()
+                && let Some(AlgorithmChoice::Profile(SshConfigProfileId(algorithm))) =
+                    &mut ssh.algorithms
+            {
+                renames.remap(ItemKind::SshConfigProfile, algorithm);
+            }
+            if let Some(group) = profile.connect_through_mut()
+                && let Some(ProxyChoice::Via(ProxyRef::Session(SessionId(jump)))) =
+                    &mut group.connect_through
+            {
+                renames.remap(ItemKind::Session, jump);
+            }
+        }
+        if let Some(defaults) = &mut self.protocol_defaults {
+            for protocol in ProfileProtocol::ALL {
+                if let Some(ProtocolProfileId(mut id)) = defaults.get(protocol) {
+                    renames.remap(ItemKind::ProtocolProfile, &mut id);
+                    defaults.set(protocol, Some(ProtocolProfileId(id)));
+                }
             }
         }
     }
@@ -310,6 +478,13 @@ impl Renames {
         }
     }
 
+    /// Remaps the profile a unit chooses; an unset unit and `Off` name none.
+    fn remap_choice<Id: UnitProfile>(&self, unit: &mut Option<ProfileChoice<Id>>) {
+        if let Some(ProfileChoice::Use(id)) = unit {
+            self.remap(Id::KIND, id.uuid_mut());
+        }
+    }
+
     fn rename_all<T: Entity>(&self, items: &mut [T]) {
         for item in items {
             if let Some(new) = self.get(item.item()) {
@@ -319,15 +494,52 @@ impl Renames {
     }
 }
 
-struct Validator<'a>(&'a Entities);
+/// A profile id a unit can hold, so one remap serves the color, highlight and keepalive units.
+trait UnitProfile {
+    const KIND: ItemKind;
+
+    fn uuid_mut(&mut self) -> &mut Uuid;
+}
+
+macro_rules! unit_profiles {
+    ($($id:ident => $kind:ident),*) => {$(
+        impl UnitProfile for $id {
+            const KIND: ItemKind = ItemKind::$kind;
+
+            fn uuid_mut(&mut self) -> &mut Uuid {
+                &mut self.0
+            }
+        }
+    )*};
+}
+
+unit_profiles!(
+    ColorProfileId => ColorProfile,
+    HighlightProfileId => HighlightProfile,
+    KeepaliveProfileId => KeepaliveProfile
+);
+
+struct Validator<'a> {
+    entities: &'a Entities,
+    /// Every item seen so far, so a protocol profile id repeats across the eight kinds too.
+    seen: HashSet<ItemRef>,
+}
+
+impl<'a> Validator<'a> {
+    fn new(entities: &'a Entities) -> Self {
+        Self {
+            entities,
+            seen: HashSet::new(),
+        }
+    }
+}
 
 impl EntityVisitor for Validator<'_> {
     fn visit<T: Entity>(&mut self) -> Result<()> {
-        let items = T::all(self.0);
+        let items = T::all(self.entities);
         if items.len() > MAX_ITEMS_PER_KIND {
             return Err(ImportError::TooMany(T::KIND));
         }
-        let mut seen = HashSet::with_capacity(items.len());
         for item in items {
             if item.schema_version() != T::SCHEMA_VERSION {
                 return Err(ImportError::SchemaVersion {
@@ -336,7 +548,7 @@ impl EntityVisitor for Validator<'_> {
                     expected: T::SCHEMA_VERSION,
                 });
             }
-            if !seen.insert(item.item().id) {
+            if !self.seen.insert(item.item()) {
                 return Err(ImportError::DuplicateId(item.item()));
             }
         }

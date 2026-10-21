@@ -2,7 +2,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use transitus_core::logging::Secret;
-use transitus_core::model::{CredentialRef, ProtocolConfig, Session};
+use transitus_core::model::{
+    CredentialRef, ProtocolConfig, ProtocolProfileId, Session, SshProtocolProfile,
+};
+use transitus_core::profiles::DefaultFor;
+use transitus_core::profiles::protocol::ProtocolDefaultsStore;
 use transitus_core::storage::TypedStore;
 use transitus_import::{ConflictResolution, ItemKind, ItemRef, ItemStatus};
 use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
@@ -951,4 +955,96 @@ fn reading_passes_the_user_names_option_to_each_importer() {
             "{item}: {field} is imported with the option"
         );
     }
+}
+
+fn set_ssh_default(data_dir: &Path, id: Option<ProtocolProfileId>) {
+    let mut defaults =
+        <ProtocolDefaultsStore as DefaultFor<SshProtocolProfile>>::open_for(data_dir)
+            .expect("open defaults");
+    DefaultFor::<SshProtocolProfile>::set(&mut defaults, id).expect("set default");
+}
+
+fn ssh_default(data_dir: &Path) -> Option<ProtocolProfileId> {
+    let defaults = <ProtocolDefaultsStore as DefaultFor<SshProtocolProfile>>::open_for(data_dir)
+        .expect("open defaults");
+    DefaultFor::<SshProtocolProfile>::get(&defaults)
+}
+
+/// The id of the SSH profile named `name` in `data_dir`.
+fn ssh_profile_id(data_dir: &Path, name: &str) -> ProtocolProfileId {
+    let store = TypedStore::<SshProtocolProfile>::open(data_dir, STORE_BACKUPS).expect("store");
+    store
+        .list()
+        .expect("list")
+        .into_iter()
+        .map(|id| store.load(id).expect("load").into_value())
+        .find(|profile| profile.name == name)
+        .expect("profile")
+        .id
+}
+
+#[test]
+fn imported_default_profiles_become_the_defaults_only_when_the_option_is_ticked() {
+    let data = Data::new();
+    let data_dir = data.dir.path().join("data");
+    let prod = ssh_profile_id(&data_dir, "Prod");
+    set_ssh_default(&data_dir, Some(prod));
+    let file = export_file(&data, false);
+
+    let plain_dir = tempfile::tempdir().expect("tempdir");
+    let mut plain = Wizard::empty(plain_dir.path(), None, VaultState::Missing);
+    import_native(&mut plain, &file);
+    assert!(plain.wizard.offers_defaults());
+    plain.send(Import::Import);
+    let plain_data = plain_dir.path().join("target-data");
+    assert_eq!(ssh_profile_id(&plain_data, "Prod"), prod);
+    assert_eq!(ssh_default(&plain_data), None, "off unless ticked");
+
+    let adopting_dir = tempfile::tempdir().expect("tempdir");
+    let mut adopting = Wizard::empty(adopting_dir.path(), None, VaultState::Missing);
+    import_native(&mut adopting, &file);
+    adopting.send(Import::MakeDefaults(true));
+    adopting.send(Import::Import);
+    assert!(adopting.wizard.report().is_some());
+    assert_eq!(
+        ssh_default(&adopting_dir.path().join("target-data")),
+        Some(prod)
+    );
+}
+
+#[test]
+fn a_file_without_default_profiles_offers_no_option() {
+    let data = Data::new();
+    let file = export_file(&data, false);
+    let source = || ImportSource::Native {
+        path: file.clone(),
+        passphrase: passphrase(),
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut wizard = Wizard::empty(dir.path(), None, VaultState::Missing);
+    import_native(&mut wizard, &file);
+    assert!(!wizard.wizard.offers_defaults());
+    wizard.send(Import::MakeDefaults(true));
+    wizard.send(Import::Import);
+    assert_eq!(ssh_default(&dir.path().join("target-data")), None);
+
+    let named = Some(Ui::<Message>::named(import_wizard::DEFAULTS_ID));
+    let window = previewed(&data.service, &file, source());
+    let mut ui = Ui::new(window.view().expect("open"));
+    assert!(!ui.focusables().iter().any(|(id, _)| *id == named));
+    drop(ui);
+
+    let data_dir = data.dir.path().join("data");
+    set_ssh_default(&data_dir, Some(ssh_profile_id(&data_dir, "Prod")));
+    let with_default = export_file(&data, false);
+    let source = ImportSource::Native {
+        path: with_default.clone(),
+        passphrase: passphrase(),
+    };
+    let window = previewed(&data.service, &with_default, source);
+    let mut ui = Ui::new(window.view().expect("open"));
+    assert!(
+        ui.focusables().iter().any(|(id, _)| *id == named),
+        "the preview offers the option as a checkbox"
+    );
 }

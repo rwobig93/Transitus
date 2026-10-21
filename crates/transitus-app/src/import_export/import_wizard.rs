@@ -44,6 +44,7 @@ pub(super) const PATH_ID: &str = "import-path";
 pub(super) const PASSPHRASE_ID: &str = "import-passphrase";
 pub(super) const PREF_ID: &str = "import-pref";
 pub(super) const ALL_ID: &str = "import-all";
+pub(super) const DEFAULTS_ID: &str = "import-defaults";
 pub(super) const IMPORT_ID: &str = "import-start";
 pub(super) const BACK_ID: &str = "import-back";
 pub(super) const CLOSE_ID: &str = "import-close";
@@ -264,6 +265,8 @@ pub enum Message {
     Passwords(bool),
     /// "Import user names" (SecureCRT, PuTTY, Remmina and OpenSSH config).
     Usernames(bool),
+    /// "Make the imported default profiles the defaults on this computer".
+    MakeDefaults(bool),
     Pref(String),
     /// Reads and checks the source.
     Preview,
@@ -298,6 +301,7 @@ impl fmt::Debug for Message {
             Self::RevealExpired(generation) => write!(f, "RevealExpired({generation})"),
             Self::Passwords(on) => write!(f, "Passwords({on})"),
             Self::Usernames(on) => write!(f, "Usernames({on})"),
+            Self::MakeDefaults(on) => write!(f, "MakeDefaults({on})"),
             Self::Pref(path) => write!(f, "Pref({path:?})"),
             Self::Preview => f.write_str("Preview"),
             Self::Prepared(generation, result) => write!(f, "Prepared({generation}, {result:?})"),
@@ -399,6 +403,10 @@ pub(super) struct Review {
     /// Field names that were not imported, with how often each occurs.
     pub unmapped: Vec<(String, usize)>,
     pub host_keys: Vec<String>,
+    /// The source names default profiles, which the user may adopt.
+    pub has_defaults: bool,
+    /// The imported default profiles become the defaults on this computer; off until ticked.
+    pub make_defaults: bool,
 }
 
 impl Review {
@@ -433,6 +441,8 @@ impl Review {
             })
             .collect();
         Self {
+            has_defaults: prepared.has_default_profiles(),
+            make_defaults: false,
             prepared,
             choices: HashMap::new(),
             all: None,
@@ -663,6 +673,13 @@ impl ImportWizard {
                 self.usernames = on;
                 self.error = None;
             }
+            Message::MakeDefaults(on) => {
+                if let Step::Preview(review) = &mut self.step
+                    && review.has_defaults
+                {
+                    review.make_defaults = on;
+                }
+            }
             Message::Pref(path) if self.can_edit() => {
                 self.pref = path;
                 self.error = None;
@@ -791,8 +808,10 @@ impl ImportWizard {
             return None;
         };
         let resolutions = review.resolutions();
+        let mut preview = review.prepared.into_preview();
+        preview.make_imported_defaults(review.make_defaults);
         Some(Effect::Apply(ApplyJob {
-            preview: review.prepared.into_preview(),
+            preview,
             resolutions,
             cancel,
         }))
@@ -892,6 +911,12 @@ impl ImportWizard {
     #[cfg(test)]
     pub fn preview_items(&self) -> Option<&[PreviewItem]> {
         self.review().map(Review::items)
+    }
+
+    /// Whether the preview offers to adopt the default profiles the source names.
+    #[cfg(test)]
+    pub fn offers_defaults(&self) -> bool {
+        self.review().is_some_and(|review| review.has_defaults)
     }
 
     #[cfg(test)]

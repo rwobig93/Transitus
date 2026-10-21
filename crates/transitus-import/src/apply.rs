@@ -8,14 +8,14 @@ use std::collections::HashSet;
 
 use subtle::{Choice, ConstantTimeEq};
 use transitus_core::button_bar::{ButtonAction, ScriptHooks};
-use transitus_core::model::CredentialRef;
+use transitus_core::model::{CredentialRef, ProfileProtocol, ProtocolProfileId};
 use transitus_core::storage::LoadError;
 use transitus_vault::{EntryKind, Vault, VaultEntry, VaultError};
 use uuid::Uuid;
 
 use crate::bundle::{
-    Entities, Entity, EntityVisitor, ImportBundle, ItemKind, ItemRef, Renames, credential_label,
-    credential_ref,
+    DefaultPointer, Entities, Entity, EntityVisitor, ImportBundle, ItemKind, ItemRef, Renames,
+    credential_label, credential_ref,
 };
 use crate::error::{ImportError, Result};
 use crate::importer::{
@@ -168,7 +168,7 @@ impl EntityVisitor for Classifier<'_> {
             };
             self.items.push(PreviewItem {
                 item: item.item(),
-                name: item.name().to_owned(),
+                name: item.label(),
                 status,
             });
         }
@@ -186,6 +186,7 @@ impl ImportPreview {
         target: &mut ImportTarget<'_>,
     ) -> Result<ImportReport> {
         let mut bundle = self.bundle;
+        let make_defaults = self.make_defaults;
         let items = target.classify(&bundle)?;
         let mut report = ImportReport {
             unmapped: std::mem::take(&mut bundle.unmapped),
@@ -225,9 +226,14 @@ impl ImportPreview {
             }
         }
         bundle.entities.apply_renames(&renames);
+        let defaults = if make_defaults {
+            bundle.entities.default_pointers()
+        } else {
+            Vec::new()
+        };
 
         let mut journal = Journal::default();
-        match journal.write(&bundle, &writes, target) {
+        match journal.write(&bundle, &writes, &defaults, target) {
             Ok(()) => {
                 tracing::info!(
                     added = report.added.len(),
@@ -252,6 +258,11 @@ enum Undo {
         id: CredentialRef,
         previous: Option<VaultEntry>,
     },
+    /// The default pointer of a protocol before the import moved it.
+    Default {
+        protocol: ProfileProtocol,
+        previous: Option<ProtocolProfileId>,
+    },
 }
 
 /// Completed writes in order, each with its undo.
@@ -262,11 +273,12 @@ struct Journal {
 
 impl Journal {
     /// Credentials first, then entities in [`Entities::visit_kinds`] order, so nothing
-    /// written ever refers to an item not yet written.
+    /// written ever refers to an item not yet written, and last the default pointers.
     fn write(
         &mut self,
         bundle: &ImportBundle,
         writes: &HashSet<ItemRef>,
+        defaults: &[DefaultPointer],
         target: &mut ImportTarget<'_>,
     ) -> Result<()> {
         for entry in &bundle.credentials {
@@ -297,7 +309,17 @@ impl Journal {
             stores: target.stores,
             entities: &bundle.entities,
             writes,
-        })
+        })?;
+        for &(protocol, id) in defaults {
+            let previous = target.stores.default_profile(protocol)?;
+            target.stores.set_default_profile(protocol, Some(id))?;
+            let item = ItemRef {
+                kind: ItemKind::ProtocolProfile,
+                id: id.0,
+            };
+            self.done.push((item, Undo::Default { protocol, previous }));
+        }
+        Ok(())
     }
 
     /// Reverses every completed write, newest first, and reports what could not be undone.
@@ -314,6 +336,9 @@ impl Journal {
                     .map_err(ImportError::from),
                     None => Err(ImportError::VaultRequired),
                 },
+                Undo::Default { protocol, previous } => {
+                    target.stores.set_default_profile(protocol, previous)
+                }
             };
             if undone.is_err() {
                 remaining.push(item);

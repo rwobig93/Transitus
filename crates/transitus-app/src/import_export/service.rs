@@ -48,18 +48,20 @@ pub enum Category {
     HighlightProfiles,
     KeepaliveProfiles,
     SshConfigProfiles,
+    ProtocolProfiles,
     ButtonBars,
     Credentials,
 }
 
 impl Category {
     /// Every category in the order the window lists them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::FoldersAndSessions,
         Self::ColorProfiles,
         Self::HighlightProfiles,
         Self::KeepaliveProfiles,
         Self::SshConfigProfiles,
+        Self::ProtocolProfiles,
         Self::ButtonBars,
         Self::Credentials,
     ];
@@ -72,6 +74,7 @@ impl Category {
             ItemKind::HighlightProfile => Self::HighlightProfiles,
             ItemKind::KeepaliveProfile => Self::KeepaliveProfiles,
             ItemKind::SshConfigProfile => Self::SshConfigProfiles,
+            ItemKind::ProtocolProfile => Self::ProtocolProfiles,
             ItemKind::ButtonBar => Self::ButtonBars,
             ItemKind::Credential => Self::Credentials,
         }
@@ -115,6 +118,7 @@ impl Categories {
                 .pick(Category::KeepaliveProfiles, everything.keepalive_profiles),
             ssh_config_profiles: self
                 .pick(Category::SshConfigProfiles, everything.ssh_config_profiles),
+            protocol_profiles: self.pick(Category::ProtocolProfiles, everything.protocol_profiles),
             button_bars: self.pick(Category::ButtonBars, everything.button_bars),
             include_credentials: credentials_available && self.contains(Category::Credentials),
         }
@@ -163,19 +167,21 @@ pub struct Preview {
 
 impl Preview {
     /// Kinds in the order the window lists them.
-    const KINDS: [ItemKind; 8] = [
+    const KINDS: [ItemKind; 9] = [
         ItemKind::Folder,
         ItemKind::Session,
         ItemKind::ColorProfile,
         ItemKind::HighlightProfile,
         ItemKind::KeepaliveProfile,
         ItemKind::SshConfigProfile,
+        ItemKind::ProtocolProfile,
         ItemKind::ButtonBar,
         ItemKind::Credential,
     ];
 
     fn of(bundle: &ImportBundle, categories: Categories) -> Self {
         let entities = &bundle.entities;
+        let protocol_profiles = entities.protocol_profile_labels();
         let names = |kind: ItemKind| -> Vec<&str> {
             match kind {
                 ItemKind::Folder => entities.folders.iter().map(|i| i.name.as_str()).collect(),
@@ -200,6 +206,7 @@ impl Preview {
                     .iter()
                     .map(|i| i.name.as_str())
                     .collect(),
+                ItemKind::ProtocolProfile => protocol_profiles.iter().map(String::as_str).collect(),
                 ItemKind::ButtonBar => entities
                     .button_bars
                     .iter()
@@ -699,6 +706,12 @@ impl Prepared {
 
     pub fn host_keys(&self) -> &[PuttyHostKey] {
         &self.host_keys
+    }
+
+    /// Whether the source names the profile that was the default of a protocol, which the
+    /// user may adopt as the default here.
+    pub fn has_default_profiles(&self) -> bool {
+        self.preview.has_default_profiles()
     }
 
     /// The credentials waiting for an unlocked vault.

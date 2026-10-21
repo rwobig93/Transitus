@@ -106,6 +106,11 @@ impl PasteReview {
         review
     }
 
+    /// The tab whose terminal holds the paste.
+    pub fn tab(&self) -> TabId {
+        self.tab
+    }
+
     /// Whether the text can be edited (else it is shown and pasted as it is).
     pub fn is_editable(&self) -> bool {
         matches!(self.text, Text::Edit(_))

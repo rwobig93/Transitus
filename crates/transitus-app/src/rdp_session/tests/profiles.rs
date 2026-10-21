@@ -531,3 +531,41 @@ fn a_quick_tab_plans_its_channels_from_the_default_profile_and_a_restored_key_ke
         .expect("resolves");
     assert_eq!(restored.port, 3392, "a restored key counts as typed");
 }
+
+#[test]
+fn an_action_bar_flag_a_session_or_profile_sets_belongs_to_the_tab_and_the_settings_do_not() {
+    use crate::remote_profiles::ProfileInputs;
+    use transitus_core::settings::{AdminPolicy, UserSettings, resolve_settings};
+
+    let mut desk = Desk::new();
+    let session = bare("win.example");
+    desk.save_bare(&session);
+    assert_eq!(desk.target(&session).action_bar, None, "nothing sets it");
+
+    let user = UserSettings {
+        remote_action_bar: false,
+        ..UserSettings::default()
+    };
+    let (effective, _) = resolve_settings(&AdminPolicy::default(), None, &user);
+    desk.rdp.profiles = ProfileInputs::from_settings(&effective);
+    assert_eq!(
+        desk.target(&session).action_bar,
+        None,
+        "the Settings row is the legacy tier, which the tab follows live"
+    );
+
+    desk.default_profile(|profile| profile.remote_desktop.action_bar = Some(false));
+    assert_eq!(desk.target(&session).action_bar, Some(false));
+
+    let mut own = bare("own.example");
+    set_rdp(&mut own, |rdp| rdp.action_bar = Some(true));
+    desk.save_bare(&own);
+    assert_eq!(desk.target(&own).action_bar, Some(true), "the session wins");
+
+    let profiles = desk.rdp.profiles.load(Some(desk.dir.path()));
+    let defaults = QuickProfile::new(&profiles, ProfileProtocol::Rdp, false);
+    let quick = RdpTarget::quick(&quick_request(3389), &defaults, &ProxyMode::System)
+        .expect("RDP")
+        .expect("resolves");
+    assert_eq!(quick.action_bar, Some(false));
+}

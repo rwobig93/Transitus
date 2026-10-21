@@ -204,6 +204,8 @@ pub struct RdpTab {
     snapshot: SharedSnapshot,
     actions: mpsc::UnboundedSender<(TabId, TabAction)>,
     bar: TabBar,
+    /// The action bar flag the tab's session or profile sets; `None` follows the Settings.
+    action_bar: Option<bool>,
 }
 
 impl RdpTab {
@@ -218,7 +220,17 @@ impl RdpTab {
             snapshot: SharedSnapshot::default(),
             actions,
             bar: TabBar::collapsed(&KeyCombo::ALL),
+            action_bar: None,
         }
+    }
+
+    pub fn with_action_bar(mut self, action_bar: Option<bool>) -> Self {
+        self.action_bar = action_bar;
+        self
+    }
+
+    pub fn set_action_bar(&mut self, action_bar: Option<bool>) {
+        self.action_bar = action_bar;
     }
 
     /// The snapshot `RdpSessions` writes into.
@@ -277,7 +289,7 @@ impl Chrome for RdpTab {
     fn view<'a>(&'a self, display: &'a RemoteDisplay) -> Element<'a, workspace::Message> {
         let snapshot = self.snapshot();
         if snapshot.body() == Body::Display {
-            let chords = ActionBarSetting::shown() && snapshot.sends_keys();
+            let chords = ActionBarSetting::shown_for(self.action_bar) && snapshot.sends_keys();
             let display = display.view().map(workspace::Message::RemoteDisplay);
             return self.bar.over_tab(display, self.display, chords);
         }
@@ -511,6 +523,36 @@ mod action_bar_tests {
         let hovered = BarMessage::Hovered(true);
         let _ = chrome.update(&ChromeMessage::new(display.id(), hovered));
         assert!(receiver.try_recv().is_err(), "hovering sends nothing");
+    }
+
+    #[test]
+    fn a_tabs_own_flag_decides_its_bar_and_the_rest_follow_the_setting() {
+        let connected = Snapshot {
+            state: ConnectionState::Connected,
+            first_frame: true,
+            awaiting_start: false,
+            ..Snapshot::default()
+        };
+        let tab_with = |action_bar: Option<bool>| {
+            let (sender, _receiver) = mpsc::unbounded_channel();
+            let display = RemoteDisplay::blank();
+            let chrome =
+                RdpTab::new(TabId::test(1), display.id(), sender).with_action_bar(action_bar);
+            *chrome.shared().lock().expect("snapshot") = connected.clone();
+            (chrome, display)
+        };
+        let (hidden, hidden_display) = tab_with(Some(false));
+        let (shown, shown_display) = tab_with(Some(true));
+        let (following, following_display) = tab_with(None);
+
+        ActionBarSetting::set_global(true);
+        assert!(!bar_shown(&hidden, &hidden_display));
+        assert!(bar_shown(&following, &following_display));
+
+        ActionBarSetting::set_global(false);
+        assert!(!bar_shown(&following, &following_display));
+        assert!(bar_shown(&shown, &shown_display), "its own flag wins");
+        ActionBarSetting::set_global(true);
     }
 
     fn labels(chrome: &RdpTab, display: &RemoteDisplay) -> Vec<String> {

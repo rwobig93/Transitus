@@ -363,3 +363,29 @@ fn the_cleartext_opt_in_gives_a_quick_connect_the_profile_login_marked_as_inheri
     assert_eq!(withheld.settings.username, None);
     assert_eq!(withheld.inherited_login, None);
 }
+
+#[test]
+fn an_action_bar_flag_a_session_or_profile_sets_belongs_to_the_tab() {
+    let data = Data::new();
+    let session = bare("kvm.lan");
+    data.save_bare(&session);
+    let flag = |data: &Data, session: &Session| {
+        data.target(session, false, &ProxyMode::System)
+            .expect("connectable")
+            .action_bar
+    };
+    assert_eq!(flag(&data, &session), None, "nothing sets it");
+
+    data.default_profile(|profile| profile.remote_desktop.action_bar = Some(false));
+    assert_eq!(flag(&data, &session), Some(false));
+
+    let mut own = bare("own.lan");
+    if let ProtocolConfig::Vnc(vnc) = &mut own.protocol {
+        vnc.action_bar = Some(true);
+    }
+    data.save_bare(&own);
+    assert_eq!(flag(&data, &own), Some(true), "the session wins");
+
+    let target = quick(&data, &quick_request(None, 5900), false, &ProxyMode::System);
+    assert_eq!(target.action_bar, Some(false));
+}

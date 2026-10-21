@@ -32,7 +32,8 @@
 //! - the bar has a fixed width and the display keeps its full size under it, so showing or
 //!   folding the bar never resizes the remote desktop
 //!
-//! The "Remote action bar" setting hides the chords everywhere ([`ActionBarSetting`]). The
+//! The "Remote action bar" setting hides the chords of every tab that follows it, and a tab
+//! whose session or profile sets the flag keeps its own ([`ActionBarSetting`]). The
 //! leading buttons stay: a full-screen window has no other visible way out, so with the setting
 //! off its bar holds Exit full screen alone, while a tab's folded bar (no leading button) is
 //! gone.
@@ -77,6 +78,12 @@ impl ActionBarSetting {
 
     pub fn shown() -> bool {
         SHOWN.load(Ordering::Relaxed)
+    }
+
+    /// Whether the bar of a tab shows its chords: the flag its session or profile set (`own`),
+    /// else the setting as it is now.
+    pub fn shown_for(own: Option<bool>) -> bool {
+        own.unwrap_or_else(Self::shown)
     }
 }
 

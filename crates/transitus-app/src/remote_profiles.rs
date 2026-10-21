@@ -5,9 +5,10 @@
 use std::path::Path;
 
 use transitus_core::model::{
-    CredentialRef, ProfileProtocol, RdpSettings, Session, Source, VncSettings,
+    CredentialRef, ProfileProtocol, RdpSettings, RemoteDesktopUiSettings, RemoteDesktopUiSources,
+    Session, Source, VncSettings,
 };
-use transitus_core::profiles::protocol::{Effective, FieldSource};
+use transitus_core::profiles::protocol::{Effective, FieldSource, Resolved};
 use transitus_core::profiles::{LegacyTier, PolicyBaseline, ProfileDefaults, ProtocolProfileSet};
 use transitus_core::settings::EffectiveSettings;
 use transitus_core::storage::TypedStore;
@@ -47,9 +48,11 @@ impl ProfileInputs {
     /// `saved` resolved against the profiles under `dir` as they are now.
     pub fn resolve(&self, dir: &Path, saved: SavedSession) -> ResolvedSession {
         let profiles = self.load(Some(dir));
+        let effective = profiles.resolve(&saved.session);
+        let action_bar = own_action_bar(effective.remote_desktop.as_ref());
         let mut session = profiles.materialise(&saved.session);
         // A title no profile sets keeps following the app-wide choice while the tab lives.
-        if !from_profile(profiles.resolve(&saved.session).tab_title.sources.tab_title) {
+        if !from_profile(effective.tab_title.sources.tab_title) {
             session.terminal.tab_title = saved.session.terminal.tab_title.clone();
         }
         ResolvedSession {
@@ -57,6 +60,7 @@ impl ProfileInputs {
                 session,
                 store: saved.store,
             },
+            action_bar,
             profiles,
         }
     }
@@ -67,11 +71,27 @@ fn from_profile(source: Source) -> bool {
     matches!(source, Source::Profile | Source::DefaultProfile)
 }
 
+/// Whether a session or a profile decided a unit: the tab then keeps that value, where a unit
+/// from the legacy tier follows the Settings rows it still comes from.
+pub fn decided_by_tab(source: Source) -> bool {
+    source == Source::Session || from_profile(source)
+}
+
+/// The remote action bar flag a tab owns: `Some` when a session or a profile decided it.
+fn own_action_bar(
+    unit: Option<&Resolved<RemoteDesktopUiSettings, RemoteDesktopUiSources>>,
+) -> Option<bool> {
+    let unit = unit?;
+    decided_by_tab(unit.sources.action_bar).then_some(unit.settings.action_bar)
+}
+
 /// A saved session with every unit at its effective value, and what resolves the sessions it
 /// jumps through.
 pub struct ResolvedSession {
     /// The session with every unit at its effective value, and the store it was read from.
     pub saved: SavedSession,
+    /// The remote action bar flag the tab owns; `None` follows the Settings.
+    pub action_bar: Option<bool>,
     profiles: ProtocolProfileSet,
 }
 
@@ -136,6 +156,11 @@ impl QuickProfile {
             .vnc
             .as_ref()
             .map_or_else(VncSettings::builtin, |vnc| vnc.settings.clone())
+    }
+
+    /// The remote action bar flag the default profile gives the tab; `None` follows the Settings.
+    pub fn action_bar(&self) -> Option<bool> {
+        own_action_bar(self.effective.remote_desktop.as_ref())
     }
 
     /// The title a profile sets; otherwise the sentinel that follows the app-wide choice.

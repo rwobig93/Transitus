@@ -64,6 +64,9 @@ pub struct VncTarget {
     pub folder: Option<String>,
     /// Where the credential or user name came from when a profile gave it to a quick connect.
     pub inherited_login: Option<FieldSource>,
+    /// The remote action bar flag a session or profile sets for the tab; `None` follows the
+    /// Settings.
+    pub action_bar: Option<bool>,
 }
 
 impl VncTarget {
@@ -109,6 +112,7 @@ impl VncTarget {
             tab_title: session.terminal.tab_title.clone(),
             folder: None,
             inherited_login: None,
+            action_bar: None,
         }))
     }
 
@@ -164,6 +168,7 @@ impl VncTarget {
             tab_title: defaults.tab_title(),
             folder: None,
             inherited_login: login.map(|login| login.from),
+            action_bar: defaults.action_bar(),
         }))
     }
 
@@ -825,6 +830,7 @@ mod tests {
                 chain: None,
                 tab_title: TabTitle::default(),
                 folder: None,
+                action_bar: None,
                 inherited_login: None,
             },
             vault: Some(Arc::new(Mutex::new(vault))),

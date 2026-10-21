@@ -227,6 +227,11 @@ impl VncTab {
         scale_mode(self.recipe.target.settings.scale)
     }
 
+    /// The action bar flag the tab's session or profile sets; `None` follows the Settings.
+    pub fn action_bar(&self) -> Option<bool> {
+        self.recipe.target.action_bar
+    }
+
     /// Draws into `targets` from now on (empty: spanning again), shown as a split from `source`.
     pub fn set_split(&mut self, source: SplitSource, targets: Vec<MonitorTarget>) {
         self.split_shown = (!targets.is_empty()).then_some((source, targets.len()));
@@ -864,7 +869,7 @@ impl VncTab {
                 .center(Length::Fill)
                 .into()
             } else if self.shows_display() {
-                let chords = ActionBarSetting::shown() && self.can_send_keys();
+                let chords = ActionBarSetting::shown_for(self.action_bar()) && self.can_send_keys();
                 let display = display.view().map(workspace::Message::RemoteDisplay);
                 self.bar.over_tab(display, id, chords)
             } else if let Some((report, tab)) = self.failure_shown().zip(self.tab) {
@@ -1204,6 +1209,7 @@ mod tests {
                 chain: None,
                 tab_title: Default::default(),
                 folder: None,
+                action_bar: None,
                 inherited_login: None,
             },
             vault: None,

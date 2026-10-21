@@ -87,6 +87,7 @@ impl SavedRetry {
         })?
         .map_err(|reason| strings::vnc_retry_stop_route(&reason))?;
         target.folder = folder_for_title(follow.saved.dir(), &saved.session, &follow.tab_title);
+        target.action_bar = resolved.action_bar;
         let running = &self.running.target;
         if target.credential != running.credential {
             return Err(strings::VNC_RETRY_STOP_CREDENTIAL.to_owned());

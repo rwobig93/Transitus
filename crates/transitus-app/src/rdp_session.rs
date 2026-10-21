@@ -185,6 +185,9 @@ pub struct RdpTarget {
     pub tab_title: TabTitle,
     /// The name of the saved session's folder, read only when the tab title shows it.
     pub folder: Option<String>,
+    /// The remote action bar flag a session or profile sets for the tab; `None` follows the
+    /// Settings.
+    pub action_bar: Option<bool>,
 }
 
 impl RdpTarget {
@@ -220,6 +223,7 @@ impl RdpTarget {
             chain: chain.map(Box::new),
             tab_title: session.terminal.tab_title.clone(),
             folder: None,
+            action_bar: None,
         }))
     }
 
@@ -261,6 +265,7 @@ impl RdpTarget {
             chain: chain.map(Box::new),
             tab_title: defaults.tab_title(),
             folder: None,
+            action_bar: defaults.action_bar(),
         }))
     }
 
@@ -722,6 +727,7 @@ impl RdpSessions {
         let mut target = RdpTarget::from_session(session, &resolved.lookup(), proxy, locked_proxy)?;
         if let Ok(target) = &mut target {
             target.folder = folder_for_title(dir, session, &self.tab_title_default.get());
+            target.action_bar = resolved.action_bar;
         }
         Some(target)
     }
@@ -920,7 +926,7 @@ impl RdpSessions {
                 target.title_context(&username),
             ),
         );
-        let chrome = self.chrome(windows, tab);
+        let chrome = self.chrome(windows, tab, target.action_bar);
         // Read once per session; the server keeps the layout it is told until the next connect.
         let keyboard_layout = KeyboardLayoutChoice::detect().klid;
         if let Some(display) = display(windows, tab) {
@@ -1077,6 +1083,7 @@ impl RdpSessions {
                         .input_mut()
                         .set_keyboard_layout(Some(KeyboardLayout(keyboard_layout)));
                 }
+                windows.set_monitor_action_bar(group, entry.target.action_bar);
                 entry.group = Some(group);
                 task
             }
@@ -1143,7 +1150,7 @@ impl RdpSessions {
         if self.entries.contains_key(&tab) || display(windows, tab).is_none() {
             return;
         }
-        let chrome = self.chrome(windows, tab);
+        let chrome = self.chrome(windows, tab, request.target.action_bar);
         let mut entry = Entry::new(
             request.target,
             chrome,
@@ -1169,14 +1176,21 @@ impl RdpSessions {
     }
 
     /// The snapshot of `tab`'s body, putting an [`RdpTab`] on the tab first when it has none.
-    fn chrome(&self, windows: &mut WindowModes, tab: TabId) -> SharedSnapshot {
+    fn chrome(
+        &self,
+        windows: &mut WindowModes,
+        tab: TabId,
+        action_bar: Option<bool>,
+    ) -> SharedSnapshot {
         if let Some((_, chrome)) = windows.display_tab_mut::<RdpTab>(tab) {
+            chrome.set_action_bar(action_bar);
             return chrome.shared();
         }
         let Some(display) = display(windows, tab).map(|display| display.id()) else {
             return SharedSnapshot::default();
         };
-        let chrome = RdpTab::new(tab, display, self.tab_actions.clone());
+        let chrome =
+            RdpTab::new(tab, display, self.tab_actions.clone()).with_action_bar(action_bar);
         let shared = chrome.shared();
         windows.attach_chrome(tab, Box::new(chrome));
         shared

@@ -473,6 +473,7 @@ mod tests {
             chain: None,
             tab_title: Default::default(),
             folder: None,
+            action_bar: None,
         }
     }
 

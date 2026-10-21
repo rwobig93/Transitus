@@ -843,10 +843,13 @@ impl Sessions {
     ) -> Result<ConnectSpec, SpecError> {
         let dir = self.data_dir.as_deref().ok_or(SpecError::NotFound)?;
         let profiles = self.protocol_profiles(effective, locked);
-        let SavedSession { store, session } = SavedSession::read(dir, id)?.resolved(&profiles);
+        // The spec resolves the session itself, from the stored units, to learn which of them
+        // the session or its profile decides.
+        let SavedSession { store, session } = SavedSession::read(dir, id)?;
         let mut spec =
             ConnectSpec::from_session(&session, &profiles, &store, &effective.proxy, locked.proxy)?;
-        spec.folder = spec::folder_for_title(dir, &session, &self.tab_title_default.get());
+        let resolved = profiles.materialise(&session);
+        spec.folder = spec::folder_for_title(dir, &resolved, &self.tab_title_default.get());
         Ok(spec)
     }
 
@@ -961,6 +964,9 @@ impl Sessions {
     /// A fresh terminal for `spec`, in the colors and with the highlight rules of its profiles.
     fn terminal_for(&self, input: &InputQueue, spec: &ConnectSpec) -> Terminal {
         let mut terminal = self.terminal(input);
+        if let Some(config) = spec.input {
+            terminal.share_input_config(SharedInputConfig::new(config));
+        }
         self.apply_profiles(&mut terminal, &spec.terminal);
         terminal
     }

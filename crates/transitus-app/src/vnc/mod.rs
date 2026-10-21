@@ -301,6 +301,7 @@ impl VncSessions {
             VncTarget::from_session(session, &resolved.lookup(), env.proxy, env.locked_proxy)?;
         if let Ok(target) = &mut target {
             target.folder = folder_for_title(dir, session, env.tab_title);
+            target.action_bar = resolved.action_bar;
         }
         Some(target)
     }
@@ -660,11 +661,15 @@ impl VncSessions {
                     return Task::none();
                 };
                 let scale = vnc.scale_mode();
+                let action_bar = vnc.action_bar();
                 let cursor = vnc.last_cursor().cloned();
                 let monitors = (self.monitor_source)();
                 let (targets, task) = self
                     .monitors
                     .open(tab, &plan, size, scale, &monitors, windows);
+                if let Some(group) = self.monitors.group_of(tab) {
+                    windows.set_monitor_action_bar(group, action_bar);
+                }
                 // The new windows show the pointer shape now, not at the server's next change.
                 if let (Some(image), Some(group)) = (cursor, self.monitors.group_of(tab)) {
                     for display in windows.monitor_displays_mut(group) {

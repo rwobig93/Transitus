@@ -874,3 +874,127 @@ async fn a_replugged_serial_port_reopens_with_the_line_settings_of_its_profile_n
     close_tab(&mut h, tab);
     wait_until(|| h.windows.live_tracker().live() == 0).await;
 }
+
+#[test]
+fn a_tab_owns_the_input_options_its_session_or_profile_decides() {
+    use crate::widgets::terminal::InputConfig;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let router = saved("router", ProtocolConfig::Ssh(bare_ssh("router")));
+    assert_eq!(
+        spec_of(dir.path(), &router).input,
+        None,
+        "no profile: the tab follows the Settings"
+    );
+
+    let mut profile = SshProtocolProfile::empty("Lab".into());
+    profile.terminal.copy_on_select = Some(true);
+    store_profile(dir.path(), &profile, true);
+
+    let owned = InputConfig {
+        copy_on_select: true,
+        ..InputConfig::default()
+    };
+    assert_eq!(spec_of(dir.path(), &router).input, Some(owned));
+    let telnet = saved(
+        "console",
+        ProtocolConfig::Telnet(bare_telnet("console.lan")),
+    );
+    assert_eq!(
+        spec_of(dir.path(), &telnet).input,
+        None,
+        "the SSH profile does not reach a Telnet session"
+    );
+    assert_eq!(
+        quick_in(dir.path(), QuickProtocol::Ssh, "box.lan").input,
+        Some(owned),
+        "a quick connect takes the default profile"
+    );
+
+    let mut own = saved("own", ProtocolConfig::Telnet(bare_telnet("own.lan")));
+    own.terminal.alternate_scroll = Some(false);
+    assert_eq!(
+        spec_of(dir.path(), &own).input,
+        Some(InputConfig {
+            alternate_scroll: false,
+            ..InputConfig::default()
+        }),
+        "a unit the session sets is its own, the others come from below"
+    );
+}
+
+#[test]
+fn a_saved_connect_reads_which_input_options_the_stored_session_decides() {
+    use transitus_core::settings::{AdminPolicy, UserSettings, resolve_settings};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut profile = SshProtocolProfile::empty("Lab".into());
+    profile.terminal.confirm_multiline_paste = Some(false);
+    store_profile(dir.path(), &profile, true);
+    let router = saved("router", ProtocolConfig::Ssh(bare_ssh("router")));
+    let telnet = saved(
+        "console",
+        ProtocolConfig::Telnet(bare_telnet("console.lan")),
+    );
+    let store = TypedStore::<Session>::open(dir.path(), 5).expect("session store");
+    store.save(&router).expect("save");
+    store.save(&telnet).expect("save");
+    let mut sessions = super::Sessions::new(super::policy());
+    sessions.set_data_dir(dir.path());
+    let (effective, locked) =
+        resolve_settings(&AdminPolicy::default(), None, &UserSettings::default());
+
+    let owner = sessions
+        .saved_spec(router.id, &effective, &locked)
+        .expect("spec");
+    let follower = sessions
+        .saved_spec(telnet.id, &effective, &locked)
+        .expect("spec");
+
+    assert!(
+        owner
+            .input
+            .is_some_and(|input| !input.confirm_multiline_paste)
+    );
+    assert_eq!(follower.input, None);
+}
+
+#[test]
+fn a_tab_with_its_own_input_options_ignores_the_shared_ones_and_the_rest_follow_them() {
+    use crate::widgets::terminal::{InputConfig, SharedInputConfig};
+
+    let owned = InputConfig {
+        copy_on_select: true,
+        ..InputConfig::default()
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let spec = |input| {
+        let mut spec = spec_of(
+            dir.path(),
+            &saved("router", ProtocolConfig::Ssh(bare_ssh("router"))),
+        );
+        spec.input = input;
+        spec
+    };
+    let shared = SharedInputConfig::default();
+    let mut sessions = super::Sessions::new(super::policy());
+    sessions.set_input_config(shared.clone());
+    let queue = super::super::pump::InputQueue::default();
+    let own = sessions.terminal_for(&queue, &spec(Some(owned)));
+    let following = sessions.terminal_for(&queue, &spec(None));
+    assert_eq!(own.input_config(), owned);
+    assert_eq!(following.input_config(), InputConfig::default());
+
+    shared.set(InputConfig {
+        confirm_multiline_paste: false,
+        alternate_scroll: false,
+        ..InputConfig::default()
+    });
+
+    assert!(!following.input_config().confirm_multiline_paste);
+    assert_eq!(
+        own.input_config(),
+        owned,
+        "a Settings change stops at the owner"
+    );
+}

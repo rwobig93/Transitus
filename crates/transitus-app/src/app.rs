@@ -2228,15 +2228,29 @@ impl App {
     ) -> Element<'a, Message> {
         match self.paste_review_in(window) {
             Some(review) => {
-                let ask = self
-                    .settings
-                    .effective()
-                    .terminal_input
-                    .confirm_multiline_paste;
+                let ask = self.confirms_multiline_paste(window, review.tab());
                 popup::over(base, review.popup(ask).map(Message::PasteReview))
             }
             None => base,
         }
+    }
+
+    /// Whether the terminal of `tab` in `window` asks before a multi-line paste: its own input
+    /// options, which are the Settings unless its session or profile sets them.
+    fn confirms_multiline_paste(&self, window: window::Id, tab: TabId) -> bool {
+        self.windows
+            .workspace(window)
+            .and_then(|workspace| workspace.tabs().find(|candidate| candidate.id() == tab))
+            .and_then(|tab| tab.content().terminal())
+            .map_or_else(
+                || {
+                    self.settings
+                        .effective()
+                        .terminal_input
+                        .confirm_multiline_paste
+                },
+                |terminal| terminal.input_config().confirm_multiline_paste,
+            )
     }
 
     fn main_view(&self, theme: TerminalTheme) -> Element<'_, Message> {
@@ -4109,6 +4123,45 @@ mod tests {
             .terminal_mut(tab)
             .expect("terminal")
             .paste("three\nfour");
+        assert_eq!(received.take(), b"three\rfour".to_vec());
+    }
+
+    #[test]
+    fn a_tab_with_its_own_input_options_decides_its_paste_review_whatever_the_settings_say() {
+        use crate::widgets::terminal::InputConfig;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let (tab, received) = main_terminal(&mut app);
+        let main = app.windows.main_window();
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::ConfirmMultilinePasteToggled(false),
+        ));
+        assert!(
+            !app.confirms_multiline_paste(main, tab),
+            "a tab on the Settings follows them"
+        );
+
+        let own = |confirm_multiline_paste| InputConfig {
+            confirm_multiline_paste,
+            ..InputConfig::default()
+        };
+        let terminal = app.windows.terminal_mut(tab).expect("terminal");
+        terminal.set_input_config(own(true));
+        terminal.paste("one\ntwo");
+        settle(&mut app);
+        assert!(app.confirms_multiline_paste(main, tab), "its own options");
+        assert!(
+            app.paste_reviews.is_open(),
+            "the Settings are off, the tab asks"
+        );
+        assert!(received.take().is_empty());
+
+        let _ = app.update(Message::PasteReview(paste_review::Message::Cancel(tab)));
+        let terminal = app.windows.terminal_mut(tab).expect("terminal");
+        terminal.set_input_config(own(false));
+        terminal.paste("three\nfour");
+        assert!(!app.paste_reviews.is_open(), "the tab does not ask");
         assert_eq!(received.take(), b"three\rfour".to_vec());
     }
 

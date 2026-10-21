@@ -580,6 +580,12 @@ impl WindowModes {
         self.monitors.displays_mut(group)
     }
 
+    /// Gives every window of `group` the action bar flag of its tab (`None` follows the
+    /// Settings).
+    pub fn set_monitor_action_bar(&mut self, group: MonitorGroup, action_bar: Option<bool>) {
+        self.monitors.set_action_bar(group, action_bar);
+    }
+
     /// Monitor window groups that closed since the last call.
     pub fn take_closed_monitor_groups(&mut self) -> Vec<MonitorGroup> {
         self.monitors.take_closed()

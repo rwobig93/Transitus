@@ -47,11 +47,12 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use transitus_core::model::{
     ColorProfile, CredentialChoice, CredentialRef, Folder, ForwardingFeature, FtpSessionConfig,
-    HighlightProfile, KeepaliveProfile, ProtocolConfig, ProxyChoice, RdpSessionConfig,
-    SerialSessionConfig, Session, SessionId, SshAuthMethod, SshConfigProfile, SshConfigProfileId,
-    SshForwardingGate, SshOptionSettings, SshSessionConfig, SshSessionOptions, TelnetSessionConfig,
-    TerminalSettings, TransferMode,
+    HighlightProfile, KeepaliveProfile, ProfileProtocol, ProtocolConfig, ProxyChoice,
+    RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshConfigProfile,
+    SshConfigProfileId, SshForwardingGate, SshOptionSettings, SshSessionConfig, SshSessionOptions,
+    TelnetSessionConfig, TerminalSettings, TransferMode,
 };
+use transitus_core::profiles::protocol::Effective;
 use transitus_core::profiles::{
     DefaultProfiles, FileDefaults, LegacyTier, PolicyBaseline, ProfileDefaults, ProtocolProfileSet,
 };
@@ -69,7 +70,9 @@ use transitus_vault::{Vault, VaultError};
 use super::status_bar::Protocol;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
 use crate::rdp_session::RdpKey;
+use crate::remote_profiles::decided_by_tab;
 use crate::vnc::VncKey;
+use crate::widgets::terminal::InputConfig;
 
 /// SSH settings of a connection.
 #[derive(Clone, Debug, PartialEq)]
@@ -179,6 +182,9 @@ pub struct ConnectSpec {
     /// The session's terminal profile and logging choices, resolved; a quick connect's come from
     /// its protocol's default profile.
     pub terminal: TerminalSettings,
+    /// The input options of a tab whose session or profile decides at least one of them,
+    /// fixed for the tab's life; `None` follows the Settings ([`own_input`]).
+    pub input: Option<InputConfig>,
     /// Started by a script or the local API: it never opens the vault unlock dialog, so a
     /// stored credential behind a locked vault falls back to the password prompt.
     pub unattended: bool,
@@ -222,6 +228,7 @@ impl ConnectSpec {
         proxy: &ProxyMode,
         locked_proxy: bool,
     ) -> Result<Self, SpecError> {
+        let input = own_input(&profiles.resolve(session));
         let session = &profiles.materialise(session);
         let lookup = ResolvingLookup::new(lookup, profiles);
         let chain = || resolve_chain(session, &lookup, proxy, locked_proxy);
@@ -259,6 +266,7 @@ impl ConnectSpec {
             title: session.name.clone(),
             target,
             terminal: session.terminal.clone(),
+            input,
             unattended: false,
             folder: None,
             files,
@@ -277,6 +285,7 @@ impl ConnectSpec {
         proxy: &ProxyMode,
     ) -> Result<Self, SpecError> {
         let session = quick_session(request, profiles)?;
+        let input = own_input(&profiles.resolve_new(ProfileProtocol::of(&session.protocol)));
         let port = session
             .protocol
             .endpoint()
@@ -315,6 +324,7 @@ impl ConnectSpec {
             title: request.title(),
             target,
             terminal: session.terminal,
+            input,
             unattended: false,
             folder: None,
             files,
@@ -602,6 +612,26 @@ pub fn quick_chain(
             )
         })
         .transpose()
+}
+
+/// The terminal input options a session or a profile decides for a tab: all three at their
+/// effective value when at least one of them comes from there, `None` when they all come from
+/// the Settings or the built-in baseline and the tab follows the Settings.
+fn own_input(effective: &Effective<'_>) -> Option<InputConfig> {
+    let terminal = effective.terminal.as_ref()?;
+    let (units, sources) = (&terminal.settings, &terminal.sources);
+    [
+        sources.copy_on_select,
+        sources.confirm_multiline_paste,
+        sources.alternate_scroll,
+    ]
+    .into_iter()
+    .any(decided_by_tab)
+    .then_some(InputConfig {
+        copy_on_select: units.copy_on_select,
+        confirm_multiline_paste: units.confirm_multiline_paste,
+        alternate_scroll: units.alternate_scroll,
+    })
 }
 
 /// The session a quick connect stands for: what was typed (host, the port when typed, `user@`)
@@ -1910,6 +1940,7 @@ mod tests {
                 chain: None,
                 tab_title: TabTitle::default(),
                 folder: None,
+                action_bar: None,
             };
         let cases = [
             (
@@ -2037,6 +2068,7 @@ mod tests {
             chain: None,
             tab_title: TabTitle::default(),
             folder: None,
+            action_bar: None,
             inherited_login: None,
         };
         let mut cases = vec![

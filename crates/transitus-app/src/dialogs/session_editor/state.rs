@@ -60,7 +60,8 @@ pub struct EditorState {
 }
 
 impl EditorState {
-    pub fn new(form: SessionForm, context: EditorContext) -> Self {
+    pub fn new(mut form: SessionForm, context: EditorContext) -> Self {
+        form.set_parents(context.parents.clone());
         Self {
             notes: text_editor::Content::with_text(&form.general().notes),
             form,

@@ -12,7 +12,7 @@
 
 use transitus_core::model::{
     ColorProfile, ColorProfileId, HighlightProfile, HighlightProfileId, KeepaliveProfile,
-    KeepaliveProfileId, SshConfigProfile, SshConfigProfileId,
+    KeepaliveProfileId, ProfileChoice, SshConfigProfile, SshConfigProfileId,
 };
 
 use super::fields::Choice;
@@ -48,6 +48,28 @@ impl DefaultIds {
     }
 }
 
+/// The first entry of a picker whose value can be left to the default: the text without a
+/// default profile to name, and the text naming it.
+#[derive(Clone, Copy)]
+pub struct DefaultEntry {
+    plain: &'static str,
+    named: fn(&str) -> String,
+}
+
+impl DefaultEntry {
+    /// "Use default" of the per-session profile fields.
+    pub const USE_DEFAULT: Self = Self {
+        plain: strings::EDITOR_USE_DEFAULT,
+        named: strings::editor_use_default_named,
+    };
+
+    /// "Default" of the protocol profile picker.
+    pub const PROTOCOL_PROFILE: Self = Self {
+        plain: strings::EDITOR_PROTOCOL_PROFILE_DEFAULT,
+        named: strings::editor_protocol_profile_default_named,
+    };
+}
+
 /// The choices for a selector whose current value is `selected`. The first entry, "Use default",
 /// names the profile `default` when it is among `profiles`.
 ///
@@ -59,32 +81,78 @@ pub fn profile_options<Id: Copy + PartialEq>(
     selected: Option<Id>,
     default: Option<Id>,
 ) -> Vec<Choice<Option<Id>>> {
-    let use_default = default
+    options_with(DefaultEntry::USE_DEFAULT, profiles, selected, default)
+}
+
+/// [`profile_options`] with the first entry worded as `entry`.
+pub fn options_with<Id: Copy + PartialEq>(
+    entry: DefaultEntry,
+    profiles: &[ProfileInfo<Id>],
+    selected: Option<Id>,
+    default: Option<Id>,
+) -> Vec<Choice<Option<Id>>> {
+    let first = default
         .and_then(|id| profiles.iter().find(|profile| profile.id == id))
         .map_or_else(
-            || strings::EDITOR_USE_DEFAULT.to_owned(),
-            |profile| strings::editor_use_default_named(&profile.name),
+            || entry.plain.to_owned(),
+            |profile| (entry.named)(&profile.name),
         );
     let mut options = vec![Choice {
         value: None,
-        label: use_default,
+        label: first,
     }];
-    options.extend(profiles.iter().map(|profile| Choice {
-        value: Some(profile.id),
-        label: if profile.builtin {
-            strings::profile_builtin_name(&profile.name)
-        } else {
-            profile.name.clone()
-        },
-    }));
+    options.extend(profile_entries(profiles, selected));
+    options
+}
+
+/// One entry per profile, then the `selected` one labelled as missing when it is not among
+/// them.
+fn profile_entries<Id: Copy + PartialEq>(
+    profiles: &[ProfileInfo<Id>],
+    selected: Option<Id>,
+) -> Vec<Choice<Option<Id>>> {
+    let mut entries: Vec<Choice<Option<Id>>> = profiles
+        .iter()
+        .map(|profile| Choice {
+            value: Some(profile.id),
+            label: if profile.builtin {
+                strings::profile_builtin_name(&profile.name)
+            } else {
+                profile.name.clone()
+            },
+        })
+        .collect();
     if let Some(id) = selected
         && !profiles.iter().any(|profile| profile.id == id)
     {
-        options.push(Choice {
+        entries.push(Choice {
             value: Some(id),
             label: strings::EDITOR_PROFILE_MISSING.to_owned(),
         });
     }
+    entries
+}
+
+/// The choices of a profile unit that is set: no profile, or one of the profiles. Leaving the
+/// unit to what it inherits is the row's reset button, not a choice.
+pub fn unit_options<Id: Copy + PartialEq>(
+    profiles: &[ProfileInfo<Id>],
+    selected: Option<Id>,
+) -> Vec<Choice<ProfileChoice<Id>>> {
+    let mut options = vec![Choice {
+        value: ProfileChoice::Off,
+        label: strings::EDITOR_NO_PROFILE.to_owned(),
+    }];
+    options.extend(
+        profile_entries(profiles, selected)
+            .into_iter()
+            .filter_map(|entry| {
+                Some(Choice {
+                    value: ProfileChoice::Use(entry.value?),
+                    label: entry.label,
+                })
+            }),
+    );
     options
 }
 

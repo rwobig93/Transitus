@@ -11,13 +11,16 @@
 //! ([`SessionForm::apply_to`]): the stored value stays, so a locked field is not part of what
 //! a save changes.
 
-use transitus_core::model::{CredentialRef, FolderId, Session, SessionId, TerminalSettings};
+use transitus_core::model::{
+    CredentialRef, FolderId, ProtocolProfileId, Session, SessionId, TerminalSettings,
+};
 use transitus_core::settings::{LockedFields, LockedSessionField, locked_fields};
 use transitus_core::tab_title::TemplateProblem;
 use transitus_ssh::algorithms::AlgorithmKind;
 use transitus_term::session_log::SessionLogPolicy;
 
 use super::general::{GeneralForm, JumpDraft};
+use super::inherit::{ParentProfiles, Resolution};
 use super::protocol_tabs::{
     DriveProblem, FtpEdit, ProtocolEdit, ProtocolForms, ProtocolKind, blank_config,
 };
@@ -38,6 +41,8 @@ pub enum FieldId {
     Notes,
     Folder,
     Protocol,
+    /// The protocol profile the session inherits from.
+    ProtocolProfile,
     Host,
     Port,
     Credential,
@@ -52,6 +57,9 @@ pub enum FieldId {
     TerminalHighlight,
     TerminalKeepalive,
     SessionLogging,
+    TerminalCopyOnSelect,
+    TerminalConfirmPaste,
+    TerminalAlternateScroll,
     TabTitle,
     TabTitleTemplate,
     // SSH tab
@@ -112,6 +120,7 @@ impl FieldId {
                 | Self::Notes
                 | Self::Folder
                 | Self::Protocol
+                | Self::ProtocolProfile
                 | Self::Host
                 | Self::Port
                 | Self::Credential
@@ -126,6 +135,9 @@ impl FieldId {
                 | Self::TerminalHighlight
                 | Self::TerminalKeepalive
                 | Self::SessionLogging
+                | Self::TerminalCopyOnSelect
+                | Self::TerminalConfirmPaste
+                | Self::TerminalAlternateScroll
                 | Self::TabTitle
                 | Self::TabTitleTemplate
         )
@@ -147,6 +159,33 @@ impl FieldId {
     }
 }
 
+/// What the form edits: a session, or the units of a protocol profile (whose only parent is the
+/// built-in baseline).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EditorMode {
+    #[default]
+    Session,
+    Profile,
+}
+
+impl EditorMode {
+    /// The rows a profile has no use for: it names no host, device, folder or notes of its own,
+    /// and the profile shell supplies its name. (A profile has no tags either.)
+    pub const PROFILE_HIDDEN: [FieldId; 6] = [
+        FieldId::Name,
+        FieldId::Description,
+        FieldId::Notes,
+        FieldId::Folder,
+        FieldId::Host,
+        FieldId::SerialDevice,
+    ];
+
+    /// Whether the mode shows no row for `field`.
+    pub fn hides(self, field: FieldId) -> bool {
+        self == Self::Profile && Self::PROFILE_HIDDEN.contains(&field)
+    }
+}
+
 /// The fields an administrator policy locks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FieldPolicy {
@@ -154,6 +193,15 @@ pub struct FieldPolicy {
 }
 
 impl FieldPolicy {
+    /// This policy for a form in `mode`: the rows the mode hides are neither validated nor
+    /// written.
+    pub fn in_mode(mut self, mode: EditorMode) -> Self {
+        if mode == EditorMode::Profile {
+            self.locked.extend(EditorMode::PROFILE_HIDDEN);
+        }
+        self
+    }
+
     /// The locks that follow from the admin-managed settings. The policy manages the app-wide
     /// proxy (`proxy`), so a per-session jump host, which would route around it, is locked with
     /// it. The per-session logging choice is locked only when the policy forces logging off; a
@@ -258,6 +306,10 @@ pub enum Edit {
     Folder(Option<FolderId>),
     /// The session's protocol (new sessions only).
     Kind(ProtocolKind),
+    /// The protocol profile the session inherits from; `None` is the protocol's default.
+    ProtocolProfile(Option<ProtocolProfileId>),
+    /// A row goes back to the value it inherits (its unit is removed).
+    Inherit(FieldId),
     Host(String),
     Port(String),
     Credential(Option<CredentialRef>),
@@ -283,6 +335,8 @@ impl Edit {
             Self::Notes(_) => FieldId::Notes,
             Self::Folder(_) => FieldId::Folder,
             Self::Kind(_) => FieldId::Protocol,
+            Self::ProtocolProfile(_) => FieldId::ProtocolProfile,
+            Self::Inherit(field) => *field,
             Self::Host(_) => FieldId::Host,
             Self::Port(_) => FieldId::Port,
             Self::Credential(_) => FieldId::Credential,
@@ -320,11 +374,18 @@ impl<T: PartialEq> UnitWrite<T> for Option<T> {
 pub struct SessionForm {
     id: SessionId,
     is_new: bool,
+    mode: EditorMode,
     general: GeneralForm,
     protocols: ProtocolForms,
     policy: FieldPolicy,
     /// The drafts as opened, to tell whether anything changed.
     initial: (GeneralForm, ProtocolForms),
+    /// The stored session the drafts are written into to resolve them; none for a new session.
+    base: Option<Session>,
+    /// The profiles the session inherits from.
+    parents: ParentProfiles,
+    /// The draft's inherited values, in step with the last edit.
+    resolution: Resolution,
 }
 
 impl SessionForm {
@@ -333,9 +394,11 @@ impl SessionForm {
         Self::build(
             SessionId::random(),
             true,
+            EditorMode::Session,
             GeneralForm::new_session(folder),
             ProtocolForms::default(),
             policy,
+            None,
         )
     }
 
@@ -344,27 +407,39 @@ impl SessionForm {
         Self::build(
             session.id,
             false,
+            EditorMode::Session,
             GeneralForm::from_session(session),
             ProtocolForms::from_config(&session.protocol),
             policy,
+            Some(session.clone()),
         )
     }
 
-    fn build(
+    pub(super) fn build(
         id: SessionId,
         is_new: bool,
+        mode: EditorMode,
         general: GeneralForm,
         protocols: ProtocolForms,
         policy: FieldPolicy,
+        base: Option<Session>,
     ) -> Self {
-        Self {
+        let parents = ParentProfiles::default();
+        let resolution = Resolution::of(&parents, &blank_record(id, general.protocol));
+        let mut form = Self {
             id,
             is_new,
+            mode,
             initial: (general.clone(), protocols.clone()),
             general,
             protocols,
-            policy,
-        }
+            policy: policy.in_mode(mode),
+            base,
+            parents,
+            resolution,
+        };
+        form.refresh();
+        form
     }
 
     pub fn id(&self) -> SessionId {
@@ -373,6 +448,10 @@ impl SessionForm {
 
     pub fn is_new(&self) -> bool {
         self.is_new
+    }
+
+    pub fn mode(&self) -> EditorMode {
+        self.mode
     }
 
     pub fn general(&self) -> &GeneralForm {
@@ -387,6 +466,38 @@ impl SessionForm {
         self.general.protocol
     }
 
+    /// The draft's inherited values and where they come from.
+    pub fn resolution(&self) -> &Resolution {
+        &self.resolution
+    }
+
+    /// Takes the profiles the session inherits from and resolves the draft against them.
+    pub fn set_parents(&mut self, parents: ParentProfiles) {
+        self.parents = parents;
+        self.refresh();
+    }
+
+    /// The draft as a session: the stored one (or a blank one) with every editable field written.
+    pub(super) fn draft(&self) -> Session {
+        match &self.base {
+            Some(base) => {
+                let mut session = base.clone();
+                self.apply_to(&mut session);
+                session
+            }
+            None => self.new_session_record(),
+        }
+    }
+
+    /// Resolves the draft again. A profile mode form inherits from the built-in baseline only.
+    fn refresh(&mut self) {
+        let parents = match self.mode {
+            EditorMode::Session => self.parents.clone(),
+            EditorMode::Profile => ParentProfiles::built_in(),
+        };
+        self.resolution = Resolution::of(&parents, &self.draft());
+    }
+
     /// Both drafts, for a bulk edit that copies fields over from another form. This skips the
     /// lock check of [`SessionForm::edit`]; [`SessionForm::apply_to`] still writes no locked
     /// field.
@@ -399,12 +510,12 @@ impl SessionForm {
         self.general != self.initial.0 || self.protocols != self.initial.1
     }
 
-    /// Whether `field` can be edited. The protocol of an existing session is fixed (its
-    /// protocol settings would not carry over), which shows as [`RowState::Fixed`].
+    /// Whether `field` can be edited. The protocol of an existing session or a profile is fixed
+    /// (its protocol settings would not carry over), which shows as [`RowState::Fixed`].
     pub fn field_state(&self, field: FieldId) -> RowState {
         if !self.policy.allows(field) {
             RowState::AdminLocked
-        } else if field == FieldId::Protocol && !self.is_new {
+        } else if field == FieldId::Protocol && (!self.is_new || self.mode == EditorMode::Profile) {
             RowState::Fixed
         } else {
             RowState::Editable
@@ -417,6 +528,20 @@ impl SessionForm {
         if self.field_state(field) != RowState::Editable {
             return Err(Rejected(field));
         }
+        self.apply_edit(edit);
+        self.refresh();
+        Ok(())
+    }
+
+    /// Takes a unit back to the value it inherits.
+    fn reset_unit(&mut self, field: FieldId) {
+        match field {
+            FieldId::TabTitle => self.general.tab_title.reset(),
+            other => self.general.terminal.reset(other),
+        }
+    }
+
+    fn apply_edit(&mut self, edit: Edit) {
         match edit {
             Edit::Name(value) => self.general.name = value,
             Edit::Description(value) => {
@@ -428,6 +553,8 @@ impl SessionForm {
             Edit::Notes(value) => self.general.notes = value,
             Edit::Folder(folder) => self.general.folder = folder,
             Edit::Kind(kind) => self.general.set_protocol(kind),
+            Edit::ProtocolProfile(profile) => self.general.protocol_profile = profile,
+            Edit::Inherit(field) => self.reset_unit(field),
             Edit::Host(value) => self.general.host = value,
             Edit::Port(value) => self.general.port = value,
             Edit::Credential(credential) => self.general.credential = credential,
@@ -447,7 +574,6 @@ impl SessionForm {
             }
             Edit::Protocol(edit) => self.protocols.edit(edit),
         }
-        Ok(())
     }
 
     /// Everything wrong with the form, in tab and field order: the General tab first.
@@ -473,20 +599,28 @@ impl SessionForm {
     /// session.
     pub fn new_session_record(&self) -> Session {
         let mut session = Session {
-            id: self.id,
-            name: String::new(),
             folder: self.general.folder,
-            tags: Vec::new(),
-            protocol: blank_config(self.kind()),
-            schema_version: Session::SCHEMA_VERSION,
-            description: String::new(),
-            notes: String::new(),
-            protocol_profile: None,
-            terminal: TerminalSettings::default(),
-            order: None,
+            ..blank_record(self.id, self.kind())
         };
         self.apply_to(&mut session);
         session
+    }
+}
+
+/// A session of `kind` that sets nothing yet.
+pub(super) fn blank_record(id: SessionId, kind: ProtocolKind) -> Session {
+    Session {
+        id,
+        name: String::new(),
+        folder: None,
+        tags: Vec::new(),
+        protocol: blank_config(kind),
+        schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
+        protocol_profile: None,
+        terminal: TerminalSettings::default(),
+        order: None,
     }
 }
 

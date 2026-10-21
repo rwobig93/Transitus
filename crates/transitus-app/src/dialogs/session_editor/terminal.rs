@@ -1,35 +1,41 @@
 //! The Terminal group of the General tab: the color, highlight and keepalive profile of a
-//! session and whether it is logged, for the protocols that have a terminal (SSH, Telnet and
-//! serial).
+//! session, whether it is logged and how its terminal takes input, for the protocols that have a
+//! terminal (SSH, Telnet and serial).
 //!
-//! [`TerminalForm`] is the draft of `Session::terminal`. A profile choice of `None` is "use
-//! default" and stores no override (a stored "no profile" is shown as the default too, nothing
-//! here creates one); the logging choice is "use the app setting", off or on. An
-//! RDP or VNC session neither shows nor changes these values, and a locked logging choice
-//! (the administrator manages the session logging default) is never written.
+//! [`TerminalForm`] is the draft of `Session::terminal`. Every choice is an inheritable unit: a
+//! unit that is not set (`None`, or logging `Inherit`) takes the value of the profile the session
+//! inherits from, a set one overrides it, and "Reset to inherited" unsets it. A profile unit can
+//! also be set to "No profile", which is not the same as inheriting. A locked logging choice
+//! (the administrator manages the session logging default) is never written. An RDP or VNC
+//! session neither shows nor changes these values.
 
 use iced::Element;
 use iced::widget::{column, text};
 use transitus_core::model::{
     ColorProfileId, HighlightProfileId, KeepaliveProfileId, ProfileChoice, Session, SessionLogging,
-    TerminalSettings,
+    TerminalGroupSettings, TerminalSettings,
 };
+use transitus_core::profiles::protocol::FieldSource;
 
 use super::Message;
-use super::fields::{Choice, FieldView, ROW_GAP};
+use super::fields::{Choice, FieldView, ROW_GAP, UnitState};
 use super::form::{Edit, FieldId, FieldPolicy};
-use super::profiles::{ProfileInfo, profile_options};
+use super::inherit::Inherited;
+use super::profiles::{ProfileInfo, profile_options, unit_options};
 use super::protocol_tabs::ProtocolKind;
 use super::store::EditorContext;
 use crate::strings;
 
-/// One edit of the terminal choices; a profile choice of `None` is "use default".
+/// One edit of the terminal choices. `None` unsets the unit, so it inherits.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TerminalEdit {
     ColorProfile(Option<ProfileChoice<ColorProfileId>>),
     HighlightProfile(Option<ProfileChoice<HighlightProfileId>>),
     KeepaliveProfile(Option<ProfileChoice<KeepaliveProfileId>>),
     Logging(SessionLogging),
+    CopyOnSelect(Option<bool>),
+    ConfirmMultilinePaste(Option<bool>),
+    AlternateScroll(Option<bool>),
 }
 
 impl TerminalEdit {
@@ -39,6 +45,9 @@ impl TerminalEdit {
             Self::HighlightProfile(_) => FieldId::TerminalHighlight,
             Self::KeepaliveProfile(_) => FieldId::TerminalKeepalive,
             Self::Logging(_) => FieldId::SessionLogging,
+            Self::CopyOnSelect(_) => FieldId::TerminalCopyOnSelect,
+            Self::ConfirmMultilinePaste(_) => FieldId::TerminalConfirmPaste,
+            Self::AlternateScroll(_) => FieldId::TerminalAlternateScroll,
         }
     }
 }
@@ -74,7 +83,26 @@ impl TerminalForm {
             TerminalEdit::HighlightProfile(id) => self.settings.highlight_profile = id,
             TerminalEdit::KeepaliveProfile(id) => self.settings.keepalive_profile = id,
             TerminalEdit::Logging(logging) => self.settings.logging = logging,
+            TerminalEdit::CopyOnSelect(on) => self.settings.copy_on_select = on,
+            TerminalEdit::ConfirmMultilinePaste(on) => self.settings.confirm_multiline_paste = on,
+            TerminalEdit::AlternateScroll(on) => self.settings.alternate_scroll = on,
         }
+    }
+
+    /// Unsets the unit of `field`, so it inherits; a field that is no terminal unit is left
+    /// alone.
+    pub fn reset(&mut self, field: FieldId) {
+        let edit = match field {
+            FieldId::TerminalColor => TerminalEdit::ColorProfile(None),
+            FieldId::TerminalHighlight => TerminalEdit::HighlightProfile(None),
+            FieldId::TerminalKeepalive => TerminalEdit::KeepaliveProfile(None),
+            FieldId::SessionLogging => TerminalEdit::Logging(SessionLogging::Inherit),
+            FieldId::TerminalCopyOnSelect => TerminalEdit::CopyOnSelect(None),
+            FieldId::TerminalConfirmPaste => TerminalEdit::ConfirmMultilinePaste(None),
+            FieldId::TerminalAlternateScroll => TerminalEdit::AlternateScroll(None),
+            _ => return,
+        };
+        self.edit(edit);
     }
 
     /// Writes the editable choices into `session`; nothing for a protocol without a terminal,
@@ -96,10 +124,19 @@ impl TerminalForm {
         if policy.allows(FieldId::SessionLogging) {
             stored.logging = self.settings.logging;
         }
+        if policy.allows(FieldId::TerminalCopyOnSelect) {
+            stored.copy_on_select = self.settings.copy_on_select;
+        }
+        if policy.allows(FieldId::TerminalConfirmPaste) {
+            stored.confirm_multiline_paste = self.settings.confirm_multiline_paste;
+        }
+        if policy.allows(FieldId::TerminalAlternateScroll) {
+            stored.alternate_scroll = self.settings.alternate_scroll;
+        }
     }
 }
 
-/// The three logging choices.
+/// The three logging choices of a bulk edit, which can also leave the app setting in charge.
 pub fn logging_options() -> Vec<Choice<SessionLogging>> {
     [
         SessionLogging::Inherit,
@@ -113,76 +150,245 @@ pub fn logging_options() -> Vec<Choice<SessionLogging>> {
     .to_vec()
 }
 
+/// The two logging choices of a session or profile, whose third is the reset button.
+fn set_logging_options() -> Vec<Choice<SessionLogging>> {
+    logging_options().split_off(1)
+}
+
 pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, Message> {
     let settings = fields.form.general().terminal.settings();
+    let resolution = fields.form.resolution();
+    let builtin = TerminalGroupSettings::builtin();
     let defaults = context.defaults;
     let logging = settings.logging;
     column![
         text(strings::EDITOR_GROUP_TERMINAL),
-        profile_row(
+        ProfileRow {
+            field: FieldId::TerminalColor,
+            label: strings::EDITOR_LABEL_COLOR_PROFILE,
+            profiles: &context.color_profiles,
+            unit: settings.color_profile,
+            default: defaults.color,
+            inherited: resolution.color(),
+            edit: TerminalEdit::ColorProfile,
+        }
+        .view(fields),
+        ProfileRow {
+            field: FieldId::TerminalHighlight,
+            label: strings::EDITOR_LABEL_HIGHLIGHT_PROFILE,
+            profiles: &context.highlight_profiles,
+            unit: settings.highlight_profile,
+            default: defaults.highlight,
+            inherited: resolution.highlight(),
+            edit: TerminalEdit::HighlightProfile,
+        }
+        .view(fields),
+        ProfileRow {
+            field: FieldId::TerminalKeepalive,
+            label: strings::EDITOR_LABEL_KEEPALIVE_PROFILE,
+            profiles: &context.keepalive_profiles,
+            unit: settings.keepalive_profile,
+            default: defaults.keepalive,
+            inherited: resolution.keepalive(),
+            edit: TerminalEdit::KeepaliveProfile,
+        }
+        .view(fields),
+        logging_row(
             fields,
-            FieldId::TerminalColor,
-            strings::EDITOR_LABEL_COLOR_PROFILE,
-            &context.color_profiles,
-            settings.color_profile,
-            defaults.color,
-            TerminalEdit::ColorProfile,
+            logging,
+            inherited_or(resolution.logging(), builtin.logging)
         ),
-        profile_row(
+        input_row(
             fields,
-            FieldId::TerminalHighlight,
-            strings::EDITOR_LABEL_HIGHLIGHT_PROFILE,
-            &context.highlight_profiles,
-            settings.highlight_profile,
-            defaults.highlight,
-            TerminalEdit::HighlightProfile,
+            FieldId::TerminalCopyOnSelect,
+            strings::EDITOR_LABEL_COPY_ON_SELECT,
+            settings.copy_on_select,
+            inherited_or(resolution.copy_on_select(), builtin.copy_on_select),
+            TerminalEdit::CopyOnSelect,
         ),
-        profile_row(
+        input_row(
             fields,
-            FieldId::TerminalKeepalive,
-            strings::EDITOR_LABEL_KEEPALIVE_PROFILE,
-            &context.keepalive_profiles,
-            settings.keepalive_profile,
-            defaults.keepalive,
-            TerminalEdit::KeepaliveProfile,
-        ),
-        fields.row(
-            FieldId::SessionLogging,
-            strings::EDITOR_LABEL_SESSION_LOGGING,
-            strings::session_logging_label(logging).to_owned(),
-            move || fields.choice(
-                FieldId::SessionLogging,
-                logging_options(),
-                Some(&logging),
-                |value| { Message::Edit(Edit::Terminal(TerminalEdit::Logging(value))) }
+            FieldId::TerminalConfirmPaste,
+            strings::EDITOR_LABEL_CONFIRM_MULTILINE_PASTE,
+            settings.confirm_multiline_paste,
+            inherited_or(
+                resolution.confirm_multiline_paste(),
+                builtin.confirm_multiline_paste
             ),
+            TerminalEdit::ConfirmMultilinePaste,
+        ),
+        input_row(
+            fields,
+            FieldId::TerminalAlternateScroll,
+            strings::EDITOR_LABEL_ALTERNATE_SCROLL,
+            settings.alternate_scroll,
+            inherited_or(resolution.alternate_scroll(), builtin.alternate_scroll),
+            TerminalEdit::AlternateScroll,
         ),
     ]
     .spacing(ROW_GAP)
     .into()
 }
 
-fn profile_row<'a, Id: Copy + PartialEq + 'a>(
+/// `inherited`, or `value` from the built-in baseline for a protocol that does not resolve the
+/// unit.
+fn inherited_or<T>(inherited: Option<Inherited<T>>, value: T) -> Inherited<T> {
+    inherited.unwrap_or(Inherited {
+        value,
+        source: FieldSource::BuiltIn,
+    })
+}
+
+/// The logging row. A session or profile chooses on or off; leaving it to the app setting is the
+/// reset button. A bulk edit keeps the three-way list.
+fn logging_row<'a>(
+    fields: &FieldView<'_>,
+    unit: SessionLogging,
+    inherited: Inherited<SessionLogging>,
+) -> Element<'a, Message> {
+    let edit = |value| Message::Edit(Edit::Terminal(TerminalEdit::Logging(value)));
+    if fields.is_bulk() {
+        return fields.row(
+            FieldId::SessionLogging,
+            strings::EDITOR_LABEL_SESSION_LOGGING,
+            strings::session_logging_label(unit).to_owned(),
+            move || {
+                fields.choice(
+                    FieldId::SessionLogging,
+                    logging_options(),
+                    Some(&unit),
+                    edit,
+                )
+            },
+        );
+    }
+    let resolved = match inherited.value {
+        SessionLogging::Inherit => SessionLogging::Off,
+        other => other,
+    };
+    let current = match unit {
+        SessionLogging::Inherit => resolved,
+        set => set,
+    };
+    let state = UnitState::new(unit != SessionLogging::Inherit, || {
+        strings::editor_inherited_caption(
+            strings::editor_on_off(resolved == SessionLogging::On),
+            &inherited.source,
+        )
+    });
+    fields.unit_row(
+        FieldId::SessionLogging,
+        strings::EDITOR_LABEL_SESSION_LOGGING,
+        &state,
+        strings::session_logging_label(current).to_owned(),
+        move || {
+            fields.choice(
+                FieldId::SessionLogging,
+                set_logging_options(),
+                Some(&current),
+                edit,
+            )
+        },
+    )
+}
+
+/// An input option: a box showing what the unit resolves to until it is set.
+fn input_row<'a>(
     fields: &FieldView<'_>,
     field: FieldId,
     label: &'static str,
-    profiles: &[ProfileInfo<Id>],
+    unit: Option<bool>,
+    inherited: Inherited<bool>,
+    edit: fn(Option<bool>) -> TerminalEdit,
+) -> Element<'a, Message> {
+    let on = unit.unwrap_or(inherited.value);
+    let state = UnitState::new(unit.is_some(), || {
+        strings::editor_inherited_caption(
+            strings::editor_on_off(inherited.value),
+            &inherited.source,
+        )
+    });
+    fields.unit_toggle_row(
+        field,
+        label,
+        &state,
+        strings::editor_on_off(on).to_owned(),
+        on,
+        move |value| Message::Edit(Edit::Terminal(edit(Some(value)))),
+    )
+}
+
+/// A profile picker row of the Terminal group.
+struct ProfileRow<'p, Id> {
+    field: FieldId,
+    label: &'static str,
+    profiles: &'p [ProfileInfo<Id>],
     unit: Option<ProfileChoice<Id>>,
     default: Option<Id>,
+    inherited: Option<Inherited<ProfileChoice<Id>>>,
     edit: fn(Option<ProfileChoice<Id>>) -> TerminalEdit,
-) -> Element<'a, Message> {
-    let selected = unit.and_then(ProfileChoice::id);
-    let options = profile_options(profiles, selected, default);
-    let shown = options
-        .iter()
-        .find(|choice| choice.value == selected)
-        .map(|choice| choice.label.clone())
-        .unwrap_or_default();
-    fields.row(field, label, shown, move || {
-        fields.choice(field, options, Some(&selected), move |id: Option<Id>| {
-            Message::Edit(Edit::Terminal(edit(id.map(ProfileChoice::Use))))
+}
+
+impl<Id: Copy + PartialEq> ProfileRow<'_, Id> {
+    fn view<'a>(self, fields: &FieldView<'_>) -> Element<'a, Message>
+    where
+        Id: 'a,
+    {
+        if fields.is_bulk() {
+            return self.bulk_view(fields);
+        }
+        let Self {
+            field,
+            label,
+            profiles,
+            unit,
+            inherited,
+            edit,
+            ..
+        } = self;
+        let inherited = inherited.unwrap_or(Inherited {
+            value: ProfileChoice::Off,
+            source: FieldSource::BuiltIn,
+        });
+        let current = unit.unwrap_or(inherited.value);
+        let options = unit_options(profiles, current.id());
+        let name_of = |choice: ProfileChoice<Id>| {
+            options
+                .iter()
+                .find(|option| option.value == choice)
+                .map(|option| option.label.clone())
+                .unwrap_or_default()
+        };
+        let state = UnitState::new(unit.is_some(), || {
+            strings::editor_inherited_caption(&name_of(inherited.value), &inherited.source)
+        });
+        let shown = name_of(current);
+        fields.unit_row(field, label, &state, shown, move || {
+            fields.choice(field, options, Some(&current), move |choice| {
+                Message::Edit(Edit::Terminal(edit(Some(choice))))
+            })
         })
-    })
+    }
+
+    /// The row of a bulk edit: "Use default" first, no way to say "No profile".
+    fn bulk_view<'a>(self, fields: &FieldView<'_>) -> Element<'a, Message>
+    where
+        Id: 'a,
+    {
+        let selected = self.unit.and_then(ProfileChoice::id);
+        let options = profile_options(self.profiles, selected, self.default);
+        let shown = options
+            .iter()
+            .find(|choice| choice.value == selected)
+            .map(|choice| choice.label.clone())
+            .unwrap_or_default();
+        let (field, edit) = (self.field, self.edit);
+        fields.row(field, self.label, shown, move || {
+            fields.choice(field, options, Some(&selected), move |id: Option<Id>| {
+                Message::Edit(Edit::Terminal(edit(id.map(ProfileChoice::Use))))
+            })
+        })
+    }
 }
 
 #[cfg(test)]

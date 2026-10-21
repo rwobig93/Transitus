@@ -1,10 +1,11 @@
 //! The Tab text group of the General tab: what the session's tab shows (its name, its name and
 //! the title the host sets, the host title, or a template), for every protocol.
 //!
-//! [`TabTitleForm`] is the draft of `Session::terminal.tab_title`. "App default" stores
-//! no override, and the template is kept while another mode is chosen. RDP and VNC have no host
-//! title, so they offer the app setting, the session name and a template only. A template that
-//! does not parse blocks Save; no administrator policy governs the choice.
+//! [`TabTitleForm`] is the draft of `Session::terminal.tab_title`, an inheritable unit: while its
+//! mode is `Inherit` nothing is stored and the row shows what the session inherits; a mode set
+//! here keeps its template while another mode is chosen, and "Reset to inherited" takes the unit
+//! back. RDP and VNC have no host title, so they offer the session name and a template only. A
+//! template that does not parse blocks Save; no administrator policy governs the choice.
 
 use iced::Element;
 use iced::widget::{column, text};
@@ -12,7 +13,7 @@ use transitus_core::model::{Session, TabTitle, TabTitleMode};
 use transitus_core::tab_title::{MAX_TEMPLATE_CHARS, TabTitleTemplate, TemplateError};
 
 use super::Message;
-use super::fields::{Choice, FieldView, ROW_GAP};
+use super::fields::{Choice, FieldView, ROW_GAP, UnitState};
 use super::form::{Edit, FieldId};
 use super::protocol_tabs::ProtocolKind;
 use super::store::EditorContext;
@@ -84,9 +85,18 @@ impl TabTitleForm {
             .flatten()
     }
 
+    /// Takes the choice back to inheriting, which also drops the template kept for it.
+    pub fn reset(&mut self) {
+        self.choice = TabTitle::default();
+    }
+
     /// Writes the choice into `session`. A mode the protocol cannot offer (chosen before the
-    /// protocol of a new session changed) is stored as the session name.
+    /// protocol of a new session changed) is stored as the session name; a choice the session
+    /// already has is left as it is.
     pub fn apply(&self, session: &mut Session, kind: ProtocolKind) {
+        if session.terminal.tab_title == self.choice {
+            return;
+        }
         let mut choice = self.choice.clone();
         if !Self::modes(kind).contains(&choice.mode) {
             choice.mode = TabTitleMode::Name;
@@ -124,30 +134,71 @@ pub fn shared_mode_options(kinds: &[ProtocolKind], app: &TabTitle) -> Vec<Choice
     options
 }
 
+/// The modes a session of `kind` can set; leaving the choice to what it inherits is the row's
+/// reset button.
+pub fn set_mode_options(kind: ProtocolKind) -> Vec<Choice<TabTitleMode>> {
+    TabTitleForm::modes(kind)
+        .iter()
+        .filter(|&&mode| mode != TabTitleMode::Inherit)
+        .map(|&value| Choice {
+            value,
+            label: strings::tab_title_mode_label(value).to_owned(),
+        })
+        .collect()
+}
+
 pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, Message> {
     let form = &fields.form.general().tab_title;
     let mode = form.choice().mode;
-    let options = match fields.bulk {
-        Some(bulk) => shared_mode_options(bulk.kinds(), &context.app_tab_title),
-        None => mode_options(fields.form.kind(), &context.app_tab_title),
+    let on_mode = |value| Message::Edit(Edit::TabTitle(TabTitleEdit::Mode(value)));
+    let mode_row = match fields.bulk {
+        Some(bulk) => {
+            let options = shared_mode_options(bulk.kinds(), &context.app_tab_title);
+            let shown = options
+                .iter()
+                .find(|choice| choice.value == mode)
+                .map(|choice| choice.label.clone())
+                .unwrap_or_default();
+            fields.row(
+                FieldId::TabTitle,
+                strings::EDITOR_LABEL_TAB_TITLE,
+                shown,
+                move || fields.choice(FieldId::TabTitle, options, Some(&mode), on_mode),
+            )
+        }
+        None => {
+            let inherited = fields.form.resolution().tab_title();
+            let current = if mode == TabTitleMode::Inherit {
+                inherited.value.mode
+            } else {
+                mode
+            };
+            let state = UnitState::new(mode != TabTitleMode::Inherit, || {
+                strings::editor_inherited_caption(
+                    &strings::editor_tab_title_value(
+                        inherited.value.mode,
+                        &inherited.value.template,
+                    ),
+                    &inherited.source,
+                )
+            });
+            fields.unit_row(
+                FieldId::TabTitle,
+                strings::EDITOR_LABEL_TAB_TITLE,
+                &state,
+                strings::tab_title_mode_label(current).to_owned(),
+                move || {
+                    fields.choice(
+                        FieldId::TabTitle,
+                        set_mode_options(fields.form.kind()),
+                        Some(&current),
+                        on_mode,
+                    )
+                },
+            )
+        }
     };
-    let shown = options
-        .iter()
-        .find(|choice| choice.value == mode)
-        .map(|choice| choice.label.clone())
-        .unwrap_or_default();
-    let mut group = column![
-        text(strings::EDITOR_GROUP_TAB_TITLE),
-        fields.row(
-            FieldId::TabTitle,
-            strings::EDITOR_LABEL_TAB_TITLE,
-            shown,
-            move || fields.choice(FieldId::TabTitle, options, Some(&mode), |value| {
-                Message::Edit(Edit::TabTitle(TabTitleEdit::Mode(value)))
-            }),
-        ),
-    ]
-    .spacing(ROW_GAP);
+    let mut group = column![text(strings::EDITOR_GROUP_TAB_TITLE), mode_row].spacing(ROW_GAP);
     if mode == TabTitleMode::Template && !fields.unchanged(FieldId::TabTitle) {
         let template = form.choice().template.clone();
         group = group.push(fields.noted_row(
@@ -482,17 +533,21 @@ mod tests {
             form.edit(Edit::Kind(kind)).ok();
             form.edit(Edit::TabTitle(TabTitleEdit::Mode(TabTitleMode::Name)))
                 .expect("mode");
-            assert_eq!(tab_stops(&form), 1, "{kind:?}: the mode list only");
+            assert_eq!(
+                tab_stops(&form),
+                2,
+                "{kind:?}: the mode list and its reset button"
+            );
 
             form.edit(Edit::TabTitle(TabTitleEdit::Mode(TabTitleMode::Template)))
                 .expect("mode");
-            assert_eq!(tab_stops(&form), 2, "{kind:?}: and the template field");
+            assert_eq!(tab_stops(&form), 3, "{kind:?}: and the template field");
 
             form.edit(Edit::TabTitle(TabTitleEdit::Template(
                 "{vault:x}".to_owned(),
             )))
             .expect("template");
-            assert_eq!(tab_stops(&form), 2, "{kind:?}: the error adds no stop");
+            assert_eq!(tab_stops(&form), 3, "{kind:?}: the error adds no stop");
         }
     }
 

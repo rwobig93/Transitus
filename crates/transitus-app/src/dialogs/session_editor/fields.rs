@@ -14,7 +14,7 @@ use iced::{Alignment, Element, Length};
 
 use super::Message;
 use super::bulk::BulkForm;
-use super::form::{FieldId, FormError, SessionForm};
+use super::form::{Edit, FieldId, FormError, SessionForm};
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
@@ -127,6 +127,26 @@ pub fn check_block<'a>(
     framed(block)
 }
 
+/// How an inheritable unit stands in its row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UnitState {
+    /// The session (or profile) sets the unit: the row offers "Reset to inherited".
+    Set,
+    /// The unit is not set: the row shows what it resolves to, with this caption.
+    Inherited(String),
+}
+
+impl UnitState {
+    /// `Set` when `set`, else `Inherited` with the caption `inherited` builds.
+    pub fn new(set: bool, inherited: impl FnOnce() -> String) -> Self {
+        if set {
+            Self::Set
+        } else {
+            Self::Inherited(inherited())
+        }
+    }
+}
+
 /// Reported by the block of a bulk row that is still `<unchanged>`, for tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unchanged(pub FieldId);
@@ -164,9 +184,9 @@ impl<'f> FieldView<'f> {
     }
 
     /// Whether `field` is drawn: always, except in a bulk edit of sessions that do not all have
-    /// it.
+    /// it and in a profile, which has no row for a host or a name.
     pub fn applies(&self, field: FieldId) -> bool {
-        self.bulk.is_none_or(|bulk| bulk.applies_to_all(field))
+        !self.form.mode().hides(field) && self.bulk.is_none_or(|bulk| bulk.applies_to_all(field))
     }
 
     pub fn is_bulk(&self) -> bool {
@@ -265,7 +285,66 @@ impl<'f> FieldView<'f> {
             container(control).width(Length::Fill)
         ]
         .spacing(LABEL_GAP);
-        self.block(field, state, line, notes)
+        self.block(field, state, line, notes, None)
+    }
+
+    /// A [`Self::row`] for an inheritable unit: while the unit is not set the control shows what
+    /// it resolves to and the row says where that comes from; a set unit gets a button that
+    /// takes it back to inheriting. A bulk edit draws the plain row.
+    pub fn unit_row<'a>(
+        &self,
+        field: FieldId,
+        label: &'static str,
+        unit: &UnitState,
+        shown: String,
+        control: impl FnOnce() -> Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        if self.is_bulk() {
+            return self.row(field, label, shown, control);
+        }
+        if !self.applies(field) {
+            return space().into();
+        }
+        let state = self.form.field_state(field);
+        let control = if state == RowState::Editable {
+            control()
+        } else {
+            text(shown).into()
+        };
+        let line = row![
+            text(label).width(LABEL_WIDTH),
+            container(control).width(Length::Fill)
+        ]
+        .spacing(LABEL_GAP);
+        self.block(field, state, line, &[], Some(unit))
+    }
+
+    /// A [`Self::toggle_row`] for an inheritable unit, as [`Self::unit_row`] is for a row.
+    pub fn unit_toggle_row<'a>(
+        &self,
+        field: FieldId,
+        label: &'static str,
+        unit: &UnitState,
+        shown_on: String,
+        on: bool,
+        on_toggle: impl Fn(bool) -> Message + 'a,
+    ) -> Element<'a, Message> {
+        if self.is_bulk() {
+            return self.toggle_row(field, label, &[], shown_on, on, Some(on_toggle));
+        }
+        if !self.applies(field) {
+            return space().into();
+        }
+        let state = self.form.field_state(field);
+        let line = row![text(label).width(Length::Fill)]
+            .spacing(LABEL_GAP)
+            .align_y(Alignment::Center);
+        let line = if state == RowState::Editable {
+            line.push(key_check(on).on_toggle(on_toggle))
+        } else {
+            line.push(text(shown_on))
+        };
+        self.block(field, state, line, &[], Some(unit))
     }
 
     /// A row for an on/off setting: `label` on the left and the checkbox at the far right. A
@@ -300,7 +379,7 @@ impl<'f> FieldView<'f> {
             }
             _ => line.push(text(self.fixed_text(shown_on))),
         };
-        self.block(field, state, line, notes)
+        self.block(field, state, line, notes, None)
     }
 
     /// What a locked or fixed field shows: its value, or `<unchanged>` in a bulk edit, which
@@ -330,14 +409,15 @@ impl<'f> FieldView<'f> {
     }
 
     /// The framed block of one field: its `line` (with the lock badge when an administrator
-    /// locked it, or the reset button of a changed bulk field), the `notes`, the lock note and
-    /// the field's error.
+    /// locked it, the reset button of a changed bulk field or that of a unit set here), the
+    /// `notes`, the caption of an inherited `unit`, the lock note and the field's error.
     fn block<'a>(
         &self,
         field: FieldId,
         state: RowState,
         mut line: Row<'a, Message>,
         notes: &[&'static str],
+        unit: Option<&UnitState>,
     ) -> Element<'a, Message> {
         if state == RowState::AdminLocked {
             line = line.push(text(strings::LOCKED_BADGE).style(text::warning));
@@ -349,9 +429,19 @@ impl<'f> FieldView<'f> {
                     .on_press(Message::Reset(field)),
             );
         }
+        if state == RowState::Editable && unit == Some(&UnitState::Set) {
+            line = line.push(
+                key_button(text(strings::EDITOR_RESET_INHERITED))
+                    .style(style::button_secondary)
+                    .on_press(Message::Edit(Edit::Inherit(field))),
+            );
+        }
         let mut cell: Column<'a, Message> = column![line].spacing(2);
         for line in notes {
             cell = cell.push(note(*line));
+        }
+        if let Some(UnitState::Inherited(caption)) = unit {
+            cell = cell.push(note(caption.clone()));
         }
         if state == RowState::AdminLocked {
             cell = cell.push(

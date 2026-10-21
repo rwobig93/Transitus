@@ -2361,6 +2361,65 @@ pub const fn session_logging_label(logging: transitus_core::model::SessionLoggin
     }
 }
 
+// Session editor: inherited values
+pub const EDITOR_NO_PROFILE: &str = "No profile";
+pub const EDITOR_RESET_INHERITED: &str = "Reset to inherited";
+pub const EDITOR_LABEL_PROTOCOL_PROFILE: &str = "Protocol profile";
+pub const EDITOR_PROTOCOL_PROFILE_DEFAULT: &str = "Default";
+pub const EDITOR_PROTOCOL_PROFILE_MISSING: &str =
+    "The protocol profile was not found, using the default";
+pub const EDITOR_LABEL_COPY_ON_SELECT: &str = "Copy on select";
+pub const EDITOR_LABEL_CONFIRM_MULTILINE_PASTE: &str = "Confirm multiline paste";
+pub const EDITOR_LABEL_ALTERNATE_SCROLL: &str = "Wheel as arrows";
+pub const EDITOR_SOURCE_BUILTIN: &str = "Built-in";
+pub const EDITOR_SOURCE_LEGACY: &str = "App settings";
+pub const EDITOR_SOURCE_POLICY: &str = "Administrator policy";
+pub const EDITOR_SOURCE_SESSION: &str = "This session";
+
+/// The first entry of the protocol profile picker, naming the profile that is the default.
+pub fn editor_protocol_profile_default_named(name: &str) -> String {
+    format!("Default ({name})")
+}
+
+/// Where an inherited value comes from: a profile by name, the default profile, or a baseline.
+pub fn editor_inherited_source(source: &transitus_core::profiles::protocol::FieldSource) -> String {
+    use transitus_core::profiles::protocol::FieldSource;
+    match source {
+        FieldSource::Session => EDITOR_SOURCE_SESSION.to_owned(),
+        FieldSource::Profile { name, .. } => name.clone(),
+        FieldSource::DefaultProfile { name, .. } => editor_protocol_profile_default_named(name),
+        FieldSource::Legacy => EDITOR_SOURCE_LEGACY.to_owned(),
+        FieldSource::Policy => EDITOR_SOURCE_POLICY.to_owned(),
+        FieldSource::BuiltIn => EDITOR_SOURCE_BUILTIN.to_owned(),
+    }
+}
+
+/// The line under a row whose value is not set here.
+pub fn editor_inherited_caption(
+    value: &str,
+    source: &transitus_core::profiles::protocol::FieldSource,
+) -> String {
+    format!(
+        "Inherited: {value} (from {})",
+        editor_inherited_source(source)
+    )
+}
+
+pub const fn editor_on_off(on: bool) -> &'static str {
+    if on { "On" } else { "Off" }
+}
+
+/// A tab text choice as the caption of an inherited one names it: the mode, and the template
+/// when that is the mode.
+pub fn editor_tab_title_value(mode: transitus_core::model::TabTitleMode, template: &str) -> String {
+    let label = tab_title_mode_label(mode);
+    if mode == transitus_core::model::TabTitleMode::Template && !template.is_empty() {
+        format!("{label} ({template})")
+    } else {
+        label.to_owned()
+    }
+}
+
 // Tab title options (18-26)
 pub const EDITOR_GROUP_TAB_TITLE: &str = "Tab text";
 pub const EDITOR_LABEL_TAB_TITLE: &str = "Show in tab";

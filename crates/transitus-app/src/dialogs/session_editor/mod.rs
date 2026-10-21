@@ -57,6 +57,8 @@ mod bulk_state;
 mod fields;
 mod form;
 mod general;
+mod inherit;
+mod profile_mode;
 mod profiles;
 mod protocol_tabs;
 mod proxy_hop;
@@ -79,7 +81,7 @@ use transitus_core::model::{FolderId, SessionId, TabTitle};
 use transitus_ssh::smartcard::CardKeyInfo;
 
 use self::fields::FieldView;
-use self::form::{Edit, SessionForm};
+use self::form::Edit;
 use self::ssh_smartcard::{KeyLister, KeyListing};
 use self::state::{CancelOutcome, EditorState, SaveOutcome, Tab};
 use self::store::{EditorData, EditorStore};
@@ -94,12 +96,15 @@ use crate::widgets::tab_strip::{tab_pane, tab_strip};
 
 pub use self::bulk_editor::BulkEditors;
 pub use self::fields::Choice;
-pub use self::form::{ErrorKind, FieldId, FieldPolicy, FormError};
+pub use self::form::{ErrorKind, FieldId, FieldPolicy, FormError, SessionForm};
 pub use self::general::credential_choices;
+// The protocol profile editor's way in.
 pub use self::protocol_tabs::ProtocolKind;
 pub use self::proxy_hop::{JumpKind, ProxyDraft, ProxyEdit};
 pub use self::ssh_forwarding::{ForwardKind, ForwardProblem};
-pub use self::store::{EditorError, SessionInfo};
+pub use self::store::{EditorContext, EditorError, SessionInfo};
+#[allow(unused_imports)]
+pub use self::{form::EditorMode, profile_mode::ProfileUnits};
 
 const PADDING: f32 = 16.0;
 
@@ -125,7 +130,7 @@ pub struct EditorIds {
 }
 
 impl EditorIds {
-    fn numbered(number: u64) -> Self {
+    pub fn numbered(number: u64) -> Self {
         let id = |control: &str| Id::from(format!("session-editor-{control}-{number}"));
         Self {
             name: id("name"),
@@ -340,11 +345,13 @@ impl SessionEditor {
             Target::New(_) => None,
             Target::Edit(id) => Some(id),
         };
+        let app_tab_title = self.app_tab_title.clone();
         // The read runs on the runtime's worker threads, not the UI thread.
         let load = Task::perform(
             async move {
                 Arc::new(
                     EditorStore::open(&dir)
+                        .map(|store| store.with_app_tab_title(app_tab_title))
                         .map_err(EditorError::from)
                         .and_then(|store| store.load_data(edit, index))
                         .map(|mut data| {
@@ -914,6 +921,25 @@ fn ready_view<'a>(
     }
 }
 
+/// The General tab of a profile mode form, for the protocol profile editor. The rows send the
+/// editor's `Message::Edit`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn profile_view<'a>(
+    form: &SessionForm,
+    errors: &[FormError],
+    context: &EditorContext,
+    jump_filter: &str,
+    ids: &EditorIds,
+) -> Element<'a, Message> {
+    general::view(
+        &FieldView::new(form, errors),
+        context,
+        jump_filter,
+        ids,
+        None,
+    )
+}
+
 /// The discard question, over the form. "Keep editing" is its safe answer: focused first and
 /// what Enter and Escape do.
 fn discard_question() -> Popup<'static, Message> {
@@ -1410,7 +1436,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_reaches_the_four_terminal_choices_of_a_terminal_protocol_only() {
+    fn tab_reaches_the_terminal_choices_of_a_terminal_protocol_only() {
         let lab = folder("Lab", None);
         let (_dir, mut editor) = ready_editor(&lab);
         let ssh = view(&editor).focusables().len();
@@ -1423,8 +1449,8 @@ mod tests {
 
         assert_eq!(
             ssh,
-            rdp + 4,
-            "profiles x3 and logging come after the connect-through choice"
+            rdp + 7,
+            "profiles x3, logging and the input options x3 come after the connect-through choice"
         );
         assert_eq!(telnet, ssh);
         assert_eq!(

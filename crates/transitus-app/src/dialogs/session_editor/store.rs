@@ -15,14 +15,20 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use transitus_core::model::{
-    ColorProfile, ColorProfileId, Folder, FolderId, HighlightProfile, HighlightProfileId,
-    InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, ProxyRef, Session, SessionId,
-    SshConfigProfile, SshConfigProfileId, TabTitle,
+    ColorProfile, ColorProfileId, Folder, FolderId, FtpProtocolProfile, HighlightProfile,
+    HighlightProfileId, InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, ProfileProtocol,
+    ProtocolProfileId, ProxyRef, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile,
+    Session, SessionId, SftpProtocolProfile, SshConfigProfile, SshConfigProfileId,
+    SshProtocolProfile, TabTitle, TelnetProtocolProfile, VncProtocolProfile,
 };
+use transitus_core::profiles::protocol::ProtocolKind as ProfileKindOf;
+use transitus_core::profiles::{LegacyTier, PolicyBaseline, ProtocolProfileSet};
+use transitus_core::settings::TerminalInputSettings;
 use transitus_core::storage::{LoadError, StoreError, TypedStore};
 use transitus_ssh::profile::AlgorithmProfile;
 
 use super::form::{FormError, SessionForm};
+use super::inherit::ParentProfiles;
 use super::profiles::{DefaultIds, ProfileInfo};
 use super::protocol_tabs::ProtocolKind;
 use super::ssh_algorithms::AlgorithmsForm;
@@ -116,11 +122,22 @@ pub fn jump_loops(start: SessionId, jump: SessionId, refs: &dyn References) -> b
     }
 }
 
+/// A protocol profile as the protocol profile picker needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProtocolProfileInfo {
+    pub protocol: ProfileProtocol,
+    pub profile: ProfileInfo<ProtocolProfileId>,
+}
+
 /// Everything the dialog's pickers offer, read once when the dialog opens.
 #[derive(Clone, Default)]
 pub struct EditorContext {
     pub folders: Vec<FolderInfo>,
     pub sessions: Vec<SessionInfo>,
+    /// Every protocol profile of every protocol, built-ins included.
+    pub protocol_profiles: Vec<ProtocolProfileInfo>,
+    /// The protocol profiles a session inherits from, resolved with the legacy defaults.
+    pub parents: ParentProfiles,
     pub ssh_profiles: Vec<ProfileInfo<SshConfigProfileId>>,
     /// The algorithm set of each readable SSH profile, which a session's custom set starts from.
     pub ssh_algorithms: Vec<(SshConfigProfileId, InlineAlgorithms)>,
@@ -155,6 +172,18 @@ impl fmt::Debug for EditorContext {
 }
 
 impl EditorContext {
+    /// The profiles of `protocol` the protocol profile picker offers.
+    pub fn protocol_profiles_of(
+        &self,
+        protocol: ProfileProtocol,
+    ) -> Vec<ProfileInfo<ProtocolProfileId>> {
+        self.protocol_profiles
+            .iter()
+            .filter(|info| info.protocol == protocol)
+            .map(|info| info.profile.clone())
+            .collect()
+    }
+
     /// The set a session's custom algorithms start from: the selected SSH profile's, else the
     /// default profile's, else the built-in Modern set.
     pub fn start_algorithms(&self, selected: Option<SshConfigProfileId>) -> InlineAlgorithms {
@@ -262,6 +291,8 @@ pub struct EditorStore {
     folders: TypedStore<Folder>,
     sessions: TypedStore<Session>,
     ssh_profiles: TypedStore<SshConfigProfile>,
+    /// The app-wide tab text choice, which a session without one inherits.
+    app_tab_title: TabTitle,
 }
 
 impl EditorStore {
@@ -272,7 +303,63 @@ impl EditorStore {
             folders: TypedStore::open(data_root, MAX_BACKUPS)?,
             sessions: TypedStore::open(data_root, MAX_BACKUPS)?,
             ssh_profiles: TypedStore::open(data_root, MAX_BACKUPS)?,
+            app_tab_title: TabTitle::default(),
         })
+    }
+
+    /// Resolves what sessions inherit with `tab_title` as the app-wide tab text choice.
+    pub fn with_app_tab_title(mut self, tab_title: TabTitle) -> Self {
+        self.app_tab_title = tab_title;
+        self
+    }
+
+    /// The protocol profiles, their defaults and the values that predate them, as a session
+    /// inherits them.
+    fn parent_profiles(&self, defaults: &DefaultIds) -> ParentProfiles {
+        let legacy = LegacyTier {
+            color: defaults.color,
+            highlight: defaults.highlight,
+            keepalive: defaults.keepalive,
+            ssh_config: defaults.ssh_config,
+            terminal_input: TerminalInputSettings::default(),
+            tab_title: self.app_tab_title.clone(),
+            remote_action_bar: true,
+            session_logging_default: false,
+        };
+        ParentProfiles::new(ProtocolProfileSet::load(
+            &self.data_root,
+            &PolicyBaseline::default(),
+            Some(&legacy),
+        ))
+    }
+
+    /// The readable protocol profiles of every protocol.
+    fn protocol_profile_infos(&self) -> io::Result<Vec<ProtocolProfileInfo>> {
+        let mut infos = Vec::new();
+        self.collect_protocol_profiles::<SshProtocolProfile>(&mut infos)?;
+        self.collect_protocol_profiles::<SftpProtocolProfile>(&mut infos)?;
+        self.collect_protocol_profiles::<ScpProtocolProfile>(&mut infos)?;
+        self.collect_protocol_profiles::<TelnetProtocolProfile>(&mut infos)?;
+        self.collect_protocol_profiles::<SerialProtocolProfile>(&mut infos)?;
+        self.collect_protocol_profiles::<RdpProtocolProfile>(&mut infos)?;
+        self.collect_protocol_profiles::<VncProtocolProfile>(&mut infos)?;
+        self.collect_protocol_profiles::<FtpProtocolProfile>(&mut infos)?;
+        Ok(infos)
+    }
+
+    fn collect_protocol_profiles<P: ProfileKindOf>(
+        &self,
+        infos: &mut Vec<ProtocolProfileInfo>,
+    ) -> io::Result<()> {
+        infos.extend(
+            self.profile_infos::<P>()?
+                .into_iter()
+                .map(|profile| ProtocolProfileInfo {
+                    protocol: P::PROTOCOL,
+                    profile,
+                }),
+        );
+        Ok(())
     }
 
     /// Reads what the pickers offer and, when `edit` names a session, that session. A file that
@@ -331,6 +418,8 @@ impl EditorStore {
             context: EditorContext {
                 folders: folder_infos(&folders),
                 sessions,
+                protocol_profiles: self.protocol_profile_infos()?,
+                parents: self.parent_profiles(&defaults),
                 ssh_profiles,
                 ssh_algorithms,
                 color_profiles: self.profile_infos::<ColorProfile>()?,

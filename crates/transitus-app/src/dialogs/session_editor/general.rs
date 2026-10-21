@@ -27,12 +27,14 @@ use std::net::Ipv6Addr;
 use iced::widget::{column, text, text_editor};
 use iced::{Element, Length};
 use transitus_core::model::{
-    CredentialChoice, CredentialRef, FolderId, ProtocolConfig, ProxyChoice, ProxyRef, Session,
-    SessionId, SocksVersion,
+    CredentialChoice, CredentialRef, FolderId, ProtocolConfig, ProtocolProfileId, ProxyChoice,
+    ProxyRef, Session, SessionId, SocksVersion,
 };
 
 use super::fields::{Choice, FieldView, ROW_GAP, choice_list, framed, note};
-use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError, UnitWrite};
+use super::form::{Edit, EditorMode, ErrorKind, FieldId, FieldPolicy, FormError, UnitWrite};
+use super::inherit::profile_protocol;
+use super::profiles::{DefaultEntry, options_with};
 use super::protocol_tabs::ProtocolKind;
 use super::proxy_hop::{self, JumpKind, ProxyDraft, ProxyEdit};
 use super::store::{EditorContext, References, SessionInfo, jump_loops};
@@ -144,6 +146,9 @@ pub struct GeneralForm {
     pub notes: String,
     pub folder: Option<FolderId>,
     pub protocol: ProtocolKind,
+    /// The protocol profile the session inherits from; `None` is the protocol's default. Kept as
+    /// stored even when the profile is gone, until the user chooses another.
+    pub protocol_profile: Option<ProtocolProfileId>,
     pub host: String,
     /// Kept as typed; parsed when validated and saved.
     pub port: String,
@@ -165,6 +170,7 @@ impl GeneralForm {
             notes: String::new(),
             folder,
             protocol,
+            protocol_profile: None,
             host: String::new(),
             port: port_text(protocol.default_port()),
             credential: None,
@@ -184,6 +190,7 @@ impl GeneralForm {
             notes: session.notes.clone(),
             folder: session.folder,
             protocol,
+            protocol_profile: session.protocol_profile,
             host,
             port,
             credential: session.protocol.credential(),
@@ -222,7 +229,7 @@ impl GeneralForm {
 
     /// Changes the protocol. A port still at the old protocol's default follows to the new
     /// one's default, so switching SSH to Telnet does not leave port 22 behind; a port the user
-    /// typed is left alone.
+    /// typed is left alone. The protocol profile is cleared: a profile serves one protocol.
     pub fn set_protocol(&mut self, protocol: ProtocolKind) {
         let old = self.protocol;
         if old == protocol {
@@ -232,6 +239,7 @@ impl GeneralForm {
             self.port = port_text(protocol.default_port());
         }
         self.protocol = protocol;
+        self.protocol_profile = None;
     }
 
     /// The port as a number, when it is one in 1 to 65535.
@@ -365,6 +373,9 @@ impl GeneralForm {
         }
         if policy.allows(FieldId::Folder) {
             session.folder = self.folder;
+        }
+        if policy.allows(FieldId::ProtocolProfile) {
+            session.protocol_profile = self.protocol_profile;
         }
         let endpoint = endpoint(&mut session.protocol);
         if policy.allows(FieldId::Host)
@@ -597,7 +608,10 @@ pub fn view<'a>(
     let form = fields.form;
     let general = form.general();
     // In a bulk edit, only when every selected session has a host.
-    let is_network = general.protocol.is_network() && fields.applies(FieldId::Host);
+    let is_network = general.protocol.is_network()
+        && fields
+            .bulk
+            .is_none_or(|bulk| bulk.applies_to_all(FieldId::Host));
 
     let name = general.name.clone();
     let top_level = Choice {
@@ -682,7 +696,8 @@ pub fn view<'a>(
                 })
             },
         ))
-        .extend(protocol_row);
+        .extend(protocol_row)
+        .extend(protocol_profile_row(fields, context));
 
     if is_network {
         let host = general.host.clone();
@@ -770,6 +785,47 @@ pub fn view<'a>(
     }));
 
     content.into()
+}
+
+/// The protocol profile picker: the first entry is the protocol's default profile, then the
+/// profiles of the protocol. A profile that is gone or serves another protocol stays chosen and
+/// the row says the default is used instead. Not in a profile, whose only parent is the
+/// built-in baseline, nor in a bulk edit.
+fn protocol_profile_row<'a>(
+    fields: &FieldView<'_>,
+    context: &EditorContext,
+) -> Option<Element<'a, Message>> {
+    let form = fields.form;
+    if form.mode() == EditorMode::Profile || !fields.applies(FieldId::ProtocolProfile) {
+        return None;
+    }
+    let general = form.general();
+    let protocol = profile_protocol(general.protocol);
+    let current = general.protocol_profile;
+    let profiles = context.protocol_profiles_of(protocol);
+    let default = context.parents.set().default_id(protocol);
+    let options = options_with(DefaultEntry::PROTOCOL_PROFILE, &profiles, current, default);
+    let shown = options
+        .iter()
+        .find(|choice| choice.value == current)
+        .map(|choice| choice.label.clone())
+        .unwrap_or_default();
+    let notes: &[&'static str] = if form.resolution().profile_missing() {
+        &[strings::EDITOR_PROTOCOL_PROFILE_MISSING]
+    } else {
+        &[]
+    };
+    Some(fields.noted_row(
+        FieldId::ProtocolProfile,
+        strings::EDITOR_LABEL_PROTOCOL_PROFILE,
+        shown,
+        notes,
+        move || {
+            fields.choice(FieldId::ProtocolProfile, options, Some(&current), |value| {
+                Message::Edit(Edit::ProtocolProfile(value))
+            })
+        },
+    ))
 }
 
 /// The "connect through" choice and, below it, the fields of the chosen kind. A locked choice

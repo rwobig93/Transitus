@@ -138,7 +138,14 @@ impl BulkForm {
         let every = |has: fn(ProtocolKind) -> bool| self.kinds.iter().all(|&kind| has(kind));
         let only = |kind: ProtocolKind| self.kinds == [kind];
         match field {
-            FieldId::Name | FieldId::Notes | FieldId::Protocol | FieldId::ForwardBinds => false,
+            FieldId::Name
+            | FieldId::Notes
+            | FieldId::Protocol
+            | FieldId::ProtocolProfile
+            | FieldId::TerminalCopyOnSelect
+            | FieldId::TerminalConfirmPaste
+            | FieldId::TerminalAlternateScroll
+            | FieldId::ForwardBinds => false,
             FieldId::Description
             | FieldId::Folder
             | FieldId::Credential
@@ -448,7 +455,11 @@ impl BulkForm {
                 | FieldId::ProxyPort
                 | FieldId::ProxyUser
                 | FieldId::ProxyCredential
-                | FieldId::ProxyVersion => {}
+                | FieldId::ProxyVersion
+                | FieldId::ProtocolProfile
+                | FieldId::TerminalCopyOnSelect
+                | FieldId::TerminalConfirmPaste
+                | FieldId::TerminalAlternateScroll => {}
             }
         }
     }

@@ -14,8 +14,8 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::{AdminPolicy, LockedFields, UserSettings, resolve_settings};
 use transitus_script::api::{
-    Api, ApiError, ApiVersion, CallOrigin, ErrorKind, Host, HostFuture, RunKey, ScreenText, TabId,
-    TabInfo, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    Api, ApiError, ApiVersion, CallOrigin, ErrorKind, Host, HostFuture, RunKey, ScreenText,
+    TabAccess, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_script::rpc::{
     Authenticator, BearerToken, Clock, Endpoint, LocalApiState, RateLimit, RpcClient, RpcConfig,
@@ -35,6 +35,8 @@ impl Drop for DropFlag {
 #[derive(Default)]
 struct FakeHost {
     sends: AtomicUsize,
+    /// The tab of every send, in order.
+    sent_to: Mutex<Vec<u64>>,
     wait_started: AtomicBool,
     wait_dropped: Arc<AtomicBool>,
     /// The origin of every prompt that reached the host; each is confirmed.
@@ -54,8 +56,9 @@ impl Host for FakeHost {
         Box::pin(async { Ok(()) })
     }
 
-    fn send(&self, _tab: TabId, _bytes: Vec<u8>) -> HostFuture<'_, ()> {
+    fn send(&self, tab: TabId, _bytes: Vec<u8>) -> HostFuture<'_, ()> {
         self.sends.fetch_add(1, Ordering::SeqCst);
+        self.sent_to.lock().expect("lock").push(tab.0);
         Box::pin(async { Ok(()) })
     }
 
@@ -815,7 +818,12 @@ async fn a_token_issued_for_an_attended_run_asks_as_its_script_and_run() {
 
     let prompts = f.prompts();
     let key = RunKey::parse(RUN).expect("key");
-    assert_eq!(prompts[0], CallOrigin::new("deploy.py", true).with_run(key));
+    assert_eq!(
+        prompts[0],
+        CallOrigin::new("deploy.py", true)
+            .with_run(key)
+            .with_tab_access(TabAccess::Unbound)
+    );
     let generated = prompts[1].run().expect("a key is generated");
     let anonymous = prompts[2].run().expect("a key is generated");
     assert_eq!(prompts[1].label(), "deploy.py");
@@ -896,9 +904,114 @@ async fn only_the_owner_sets_the_origin_of_its_own_connection() {
         [
             CallOrigin::anonymous(),
             CallOrigin::anonymous(),
-            CallOrigin::new("cron.lua", true)
+            CallOrigin::new("cron.lua", true).with_tab_access(TabAccess::Unbound)
         ]
     );
+}
+
+fn send_to(tab: u64) -> Value {
+    json!({ "tab": tab, "text": "x" })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_bound_to_a_tab_acts_on_that_tab_only() {
+    let f = Fixture::start(RpcConfig::default());
+    let write = |extra: Value| {
+        let mut claims = json!({ "scopes": ["tabs:write"] });
+        claims
+            .as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("extra").clone());
+        claims
+    };
+    let mut a = f.issue(write(json!({ "tab": 1 }))).await;
+    let mut b = f.issue(write(json!({ "tab": 2 }))).await;
+    let mut any = f
+        .issue(json!({ "scopes": ["tabs:write", "tabs:any"], "tab": 1 }))
+        .await;
+    let mut unbound = f.issue(write(json!({}))).await;
+
+    a.call("tabs.send_text", send_to(1)).await.expect("own tab");
+    let cross = a.call("tabs.send_text", send_to(2)).await;
+    b.call("tabs.send_text", send_to(2)).await.expect("own tab");
+    let back = b.call("tabs.send_text", send_to(1)).await;
+    any.call("tabs.send_text", send_to(2))
+        .await
+        .expect("tabs:any");
+    let none = unbound.call("tabs.send_text", send_to(1)).await;
+    let current = a
+        .call(
+            "broadcast.send",
+            json!({ "target": { "kind": "current_tab" }, "text": "x" }),
+        )
+        .await;
+    let named = a
+        .call(
+            "broadcast.send",
+            json!({ "target": { "kind": "tabs", "tabs": [1] }, "text": "x" }),
+        )
+        .await;
+
+    assert_eq!(code(cross), RpcErrorCode::TabOutOfScope);
+    assert_eq!(code(back), RpcErrorCode::TabOutOfScope);
+    assert_eq!(code(none), RpcErrorCode::TabNotBound);
+    assert_eq!(code(current), RpcErrorCode::TabOutOfScope);
+    assert_eq!(named.expect("its own tab by name"), json!({ "tabs": [] }));
+    assert_eq!(*f.host.sent_to.lock().expect("lock"), [1, 2, 2]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_connection_reaches_every_tab_until_its_origin_binds_it() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut owner = f.owner().await;
+    let origin = |extra: Value| {
+        let mut params = json!({ "label": "cron.lua", "attended": false });
+        params
+            .as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("extra").clone());
+        params
+    };
+
+    owner
+        .call("tabs.send_text", send_to(5))
+        .await
+        .expect("never set an origin");
+    owner
+        .call("rpc.set_origin", origin(json!({ "tab": 3 })))
+        .await
+        .expect("bound");
+    let other = owner.call("tabs.send_text", send_to(5)).await;
+    owner
+        .call("tabs.send_text", send_to(3))
+        .await
+        .expect("its tab");
+    owner
+        .call("rpc.set_origin", origin(json!({})))
+        .await
+        .expect("unbound");
+    let none = owner.call("tabs.send_text", send_to(3)).await;
+    let listed = owner.call("sessions.list", Value::Null).await;
+    owner
+        .call("rpc.set_origin", origin(json!({ "any_tab": true })))
+        .await
+        .expect("any tab");
+    owner
+        .call("tabs.send_text", send_to(5))
+        .await
+        .expect("any tab");
+    let both = owner
+        .call(
+            "rpc.set_origin",
+            origin(json!({ "tab": 3, "any_tab": true })),
+        )
+        .await;
+
+    assert_eq!(code(other), RpcErrorCode::TabOutOfScope);
+    assert_eq!(code(none), RpcErrorCode::TabNotBound);
+    assert_eq!(listed.expect("metadata"), json!([]));
+    assert_eq!(code(both), RpcErrorCode::InvalidParams);
+    assert_eq!(*f.host.sent_to.lock().expect("lock"), [5, 3, 5]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

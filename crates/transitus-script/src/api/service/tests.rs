@@ -17,6 +17,7 @@ use crate::api::validators::ProfileValidators;
 mod locks;
 mod profiles;
 mod run_command;
+mod tab_binding;
 mod ui;
 
 /// A host that records what it was asked to do; `wait_for` never matches.
@@ -39,6 +40,8 @@ struct FakeHost {
     /// What `run_command` returns; it never finishes when absent.
     command_output: Option<CommandOutput>,
     commands: Mutex<Vec<(CallOrigin, RunCommandSpec)>>,
+    /// The open tabs `tabs` lists; reading the screen of any other tab is `NotFound`.
+    open: Vec<TabId>,
 }
 
 impl Host for FakeHost {
@@ -47,7 +50,18 @@ impl Host for FakeHost {
     }
 
     fn tabs(&self) -> HostFuture<'_, Vec<TabInfo>> {
-        Box::pin(async { Ok(Vec::new()) })
+        let tabs = self
+            .open
+            .iter()
+            .map(|tab| TabInfo {
+                id: *tab,
+                session: None,
+                title: format!("tab {}", tab.0),
+                kind: crate::api::TabKind::Terminal,
+                state: crate::api::TabState::Connected,
+            })
+            .collect();
+        Box::pin(async move { Ok(tabs) })
     }
 
     fn connect(&self, _session: SessionId) -> HostFuture<'_, TabInfo> {
@@ -63,8 +77,19 @@ impl Host for FakeHost {
         Box::pin(async { Ok(()) })
     }
 
-    fn read_screen(&self, _tab: TabId) -> HostFuture<'_, ScreenText> {
-        Box::pin(async { Err(ApiError::not_found("no tab")) })
+    fn read_screen(&self, tab: TabId) -> HostFuture<'_, ScreenText> {
+        let open = self.open.contains(&tab);
+        Box::pin(async move {
+            if open {
+                Ok(ScreenText {
+                    lines: vec!["$ ".into()],
+                    cursor_row: 0,
+                    cursor_column: 2,
+                })
+            } else {
+                Err(ApiError::not_found("no tab"))
+            }
+        })
     }
 
     fn read_scrollback(&self, _tab: TabId, _lines: u32) -> HostFuture<'_, Vec<String>> {

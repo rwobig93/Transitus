@@ -11,7 +11,7 @@ use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use super::error::{ApiError, ErrorKind};
 use super::model::{CommandOutput, ScreenText, TabId, TabInfo, WaitMatch};
 use super::prompt::{UiAnswer, UiPrompt};
-use super::request::{ButtonAnswers, RunCommandSpec, WaitPattern};
+use super::request::{ButtonAnswers, RunCommandSpec, TabTargets, WaitPattern};
 use super::validators::ProfileValidators;
 
 /// The future a [`Host`] operation returns.
@@ -57,22 +57,108 @@ impl fmt::Display for RunKey {
     }
 }
 
+/// Which tabs a caller may act on. A script run is bound to the tab it was started from
+/// unless its manifest holds the `tabs:any` scope; [`super::Api::call_as`] refuses every call
+/// that targets another tab ([`super::TabTargets`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabAccess {
+    /// Every tab: the owner, anonymous callers and runs holding `tabs:any`.
+    Any,
+    /// Only this tab.
+    Bound(TabId),
+    /// No tab: a run started without one (a CLI run without `--tab`).
+    Unbound,
+}
+
+impl TabAccess {
+    /// The access of a script run: [`TabAccess::Any`] when its scopes include `tabs:any`,
+    /// otherwise bound to `tab`, or to none.
+    pub fn for_run(any_tab: bool, tab: Option<TabId>) -> Self {
+        match (any_tab, tab) {
+            (true, _) => Self::Any,
+            (false, Some(tab)) => Self::Bound(tab),
+            (false, None) => Self::Unbound,
+        }
+    }
+
+    /// The tab a bound caller is bound to.
+    pub fn bound_tab(self) -> Option<TabId> {
+        match self {
+            Self::Bound(tab) => Some(tab),
+            Self::Any | Self::Unbound => None,
+        }
+    }
+
+    /// Fails unless a call of `method` that targets `targets` stays within this access.
+    pub fn admit(self, method: &str, targets: &TabTargets) -> Result<(), ApiError> {
+        let bound = match (self, targets) {
+            (_, TabTargets::None) | (Self::Any, _) => return Ok(()),
+            (Self::Unbound, _) => {
+                return Err(ApiError::new(
+                    ErrorKind::TabNotBound,
+                    format!(
+                        "`{method}` acts on a tab, but this run is not bound to one; start it \
+                         from a tab, pass --tab to transitus-cli, or declare the `tabs:any` API \
+                         scope"
+                    ),
+                ));
+            }
+            (Self::Bound(bound), _) => bound,
+        };
+        let tabs: &[TabId] = match targets {
+            TabTargets::One(tab) => std::slice::from_ref(tab),
+            TabTargets::Many(tabs) => tabs,
+            TabTargets::None => &[],
+            TabTargets::Dynamic => {
+                return Err(ApiError::new(
+                    ErrorKind::TabOutOfScope,
+                    format!(
+                        "this run is bound to tab {} and `{method}` with this target may reach \
+                         other tabs; name tab {} instead, or declare the `tabs:any` API scope",
+                        bound.0, bound.0
+                    ),
+                ));
+            }
+        };
+        let others: Vec<String> = tabs
+            .iter()
+            .filter(|tab| **tab != bound)
+            .map(|tab| tab.0.to_string())
+            .collect();
+        if others.is_empty() {
+            return Ok(());
+        }
+        Err(ApiError::new(
+            ErrorKind::TabOutOfScope,
+            format!(
+                "this run is bound to tab {} and may not act on tab {}; declare the `tabs:any` \
+                 API scope to act on other tabs",
+                bound.0,
+                others.join(", ")
+            ),
+        ))
+    }
+}
+
 /// Who makes an API call, as the caller's trusted side knows it (the script host, a token's
 /// claims), never as a request says: a label that names the caller to the user, whether
-/// anyone is there to answer a dialog, and the run it belongs to.
+/// anyone is there to answer a dialog, the run it belongs to and the tabs it may act on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallOrigin {
     label: String,
     attended: bool,
     run: Option<RunKey>,
+    tab: TabAccess,
 }
 
 impl CallOrigin {
+    /// A caller that may act on every tab until [`CallOrigin::with_tab_access`] says otherwise.
     pub fn new(label: impl Into<String>, attended: bool) -> Self {
         Self {
             label: label.into(),
             attended,
             run: None,
+            tab: TabAccess::Any,
         }
     }
 
@@ -102,6 +188,18 @@ impl CallOrigin {
     /// The run the call belongs to; `None` for a caller that is not a script run.
     pub fn run(&self) -> Option<&RunKey> {
         self.run.as_ref()
+    }
+
+    /// The same caller limited to the tabs `access` allows.
+    #[must_use]
+    pub fn with_tab_access(mut self, access: TabAccess) -> Self {
+        self.tab = access;
+        self
+    }
+
+    /// The tabs the caller may act on.
+    pub fn tab_access(&self) -> TabAccess {
+        self.tab
     }
 }
 

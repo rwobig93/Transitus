@@ -1301,6 +1301,89 @@ impl Request {
     pub fn is_serial(name: &str) -> bool {
         Self::method_info(name).is_some_and(|info| info.serial)
     }
+
+    /// The tabs this request acts on, which a bound run's [`super::TabAccess`] is checked
+    /// against. Exhaustive on purpose: a new method does not compile until it is classified
+    /// here. Listing tabs and saved sessions is metadata; `sessions.connect` opens a tab but
+    /// acts on none, and the tab it opens is not added to a run's binding.
+    pub fn tab_targets(&self) -> TabTargets {
+        use Request as R;
+        match self {
+            R::Version(_)
+            | R::ListSessions(_)
+            | R::GetSession(_)
+            | R::CreateSession(_)
+            | R::UpdateSession(_)
+            | R::MoveSession(_)
+            | R::DeleteSession(_)
+            | R::Connect(_)
+            | R::ListFolders(_)
+            | R::CreateFolder(_)
+            | R::RenameFolder(_)
+            | R::MoveFolder(_)
+            | R::DeleteFolder(_)
+            | R::ListProfiles(_)
+            | R::GetDefaultProfile(_)
+            | R::GetProfile(_)
+            | R::CreateProfile(_)
+            | R::UpdateProfile(_)
+            | R::DeleteProfile(_)
+            | R::SetDefaultProfile(_)
+            | R::ListTabs(_)
+            | R::ListButtonBars(_)
+            | R::ListVault(_) => TabTargets::None,
+            R::Disconnect(p) | R::ReadScreen(p) => TabTargets::One(p.tab),
+            R::SendText(p) => TabTargets::One(p.tab),
+            R::SendKeys(p) => TabTargets::One(p.tab),
+            R::ReadScrollback(p) => TabTargets::One(p.tab),
+            R::WaitFor(p) => TabTargets::One(p.tab()),
+            R::RunCommand(p) => TabTargets::One(p.spec().tab()),
+            R::InvokeButton(p) => TabTargets::One(p.tab),
+            R::Broadcast(p) => match &p.target {
+                BroadcastTarget::Tabs { tabs } => TabTargets::Many(tabs.clone()),
+                BroadcastTarget::CurrentTab
+                | BroadcastTarget::AllTabsInWindow
+                | BroadcastTarget::AllTilesInView
+                | BroadcastTarget::Group { .. } => TabTargets::Dynamic,
+            },
+            R::Confirm(ConfirmRequest { tab, .. })
+            | R::Select(SelectRequest { tab, .. })
+            | R::Choose(ChooseRequest { tab, .. })
+            | R::Checklist(ChecklistRequest { tab, .. })
+            | R::Input(InputRequest { tab, .. })
+            | R::Form(FormRequest { tab, .. }) => tab.map_or(TabTargets::None, TabTargets::One),
+        }
+    }
+
+    /// The same request with `tab` filled in where a `ui.*` question names no tab, so a bound
+    /// run's dialogs open in the window of its tab. Every other request is unchanged.
+    #[must_use]
+    pub fn with_default_tab(mut self, bound: TabId) -> Self {
+        use Request as R;
+        if let R::Confirm(ConfirmRequest { tab, .. })
+        | R::Select(SelectRequest { tab, .. })
+        | R::Choose(ChooseRequest { tab, .. })
+        | R::Checklist(ChecklistRequest { tab, .. })
+        | R::Input(InputRequest { tab, .. })
+        | R::Form(FormRequest { tab, .. }) = &mut self
+        {
+            tab.get_or_insert(bound);
+        }
+        self
+    }
+}
+
+/// The tabs one request acts on ([`Request::tab_targets`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabTargets {
+    /// No tab: metadata, the store, or a question shown in no particular tab's window.
+    None,
+    One(TabId),
+    /// The tabs a request lists.
+    Many(Vec<TabId>),
+    /// Tabs resolved when the request runs (the current tab, a window, a group), so a bound
+    /// run cannot know them in advance.
+    Dynamic,
 }
 
 impl Request {
@@ -1850,5 +1933,123 @@ mod tests {
             assert!(info.name.contains('.'), "{}", info.name);
             assert!(!info.description().is_empty(), "{}", info.name);
         }
+    }
+
+    /// What [`Request::tab_targets`] says of a method called on tab 1 (`ui.*` without a tab).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Reach {
+        NoTab,
+        Tab1,
+        Tabs1,
+    }
+
+    /// Every method and the tabs it acts on. A method missing here fails the test below, so a
+    /// new method is classified on purpose, never by default.
+    const REACH: &[(&str, Reach)] = &[
+        ("api.version", Reach::NoTab),
+        ("sessions.list", Reach::NoTab),
+        ("sessions.get", Reach::NoTab),
+        ("sessions.create", Reach::NoTab),
+        ("sessions.update", Reach::NoTab),
+        ("sessions.move", Reach::NoTab),
+        ("sessions.delete", Reach::NoTab),
+        ("sessions.connect", Reach::NoTab),
+        ("folders.list", Reach::NoTab),
+        ("folders.create", Reach::NoTab),
+        ("folders.rename", Reach::NoTab),
+        ("folders.move", Reach::NoTab),
+        ("folders.delete", Reach::NoTab),
+        ("profiles.list", Reach::NoTab),
+        ("profiles.get_default", Reach::NoTab),
+        ("profiles.get", Reach::NoTab),
+        ("profiles.create", Reach::NoTab),
+        ("profiles.update", Reach::NoTab),
+        ("profiles.delete", Reach::NoTab),
+        ("profiles.set_default", Reach::NoTab),
+        ("tabs.list", Reach::NoTab),
+        ("tabs.disconnect", Reach::Tab1),
+        ("tabs.send_text", Reach::Tab1),
+        ("tabs.send_keys", Reach::Tab1),
+        ("tabs.read_screen", Reach::Tab1),
+        ("tabs.read_scrollback", Reach::Tab1),
+        ("tabs.wait_for", Reach::Tab1),
+        ("tabs.run_command", Reach::Tab1),
+        ("broadcast.send", Reach::Tabs1),
+        ("button_bars.list", Reach::NoTab),
+        ("button_bars.invoke", Reach::Tab1),
+        ("vault.list", Reach::NoTab),
+        ("ui.confirm", Reach::NoTab),
+        ("ui.select", Reach::NoTab),
+        ("ui.choose", Reach::NoTab),
+        ("ui.checklist", Reach::NoTab),
+        ("ui.input", Reach::NoTab),
+        ("ui.form", Reach::NoTab),
+    ];
+
+    #[test]
+    fn every_method_is_classified_by_the_tabs_it_acts_on() {
+        let mut classified: Vec<&str> = REACH.iter().map(|(name, _)| *name).collect();
+        let mut all: Vec<&str> = Request::METHODS.iter().map(|info| info.name).collect();
+        classified.sort_unstable();
+        all.sort_unstable();
+        assert_eq!(classified, all, "every method needs a row in REACH");
+
+        let cases = crate::host::test_support::api_cases(
+            FolderId(Uuid::new_v4()),
+            transitus_core::model::SessionId(Uuid::new_v4()),
+        );
+        let cases = cases
+            .iter()
+            .map(|(name, params, _)| (*name, params.clone()))
+            .chain([("api.version", Value::Null)]);
+        for (name, params) in cases {
+            let request = Request::from_json(name, params).expect(name);
+            let expected = match REACH.iter().find(|(method, _)| *method == name) {
+                Some((_, Reach::NoTab)) => TabTargets::None,
+                Some((_, Reach::Tab1)) => TabTargets::One(TabId(1)),
+                Some((_, Reach::Tabs1)) => TabTargets::Many(vec![TabId(1)]),
+                None => unreachable!("checked above"),
+            };
+            assert_eq!(request.tab_targets(), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_question_with_a_tab_and_every_open_ended_broadcast_target_are_classified_too() {
+        for (method, mut params) in ui_requests() {
+            params["tab"] = json!(4);
+            let request = Request::from_json(method, params).expect(method);
+            assert_eq!(request.tab_targets(), TabTargets::One(TabId(4)), "{method}");
+        }
+        for target in [
+            json!({ "kind": "current_tab" }),
+            json!({ "kind": "all_tabs_in_window" }),
+            json!({ "kind": "all_tiles_in_view" }),
+            json!({ "kind": "group", "group": Uuid::new_v4() }),
+        ] {
+            let request =
+                Request::from_json("broadcast.send", json!({ "target": target, "text": "x" }))
+                    .expect("broadcast");
+            assert_eq!(request.tab_targets(), TabTargets::Dynamic, "{target}");
+        }
+    }
+
+    #[test]
+    fn a_bound_tab_fills_in_only_a_question_that_names_no_tab() {
+        let ask = |params: Value| Request::from_json("ui.confirm", params).expect("ui");
+        let send =
+            Request::from_json("tabs.send_text", json!({ "tab": 2, "text": "x" })).expect("send");
+
+        assert_eq!(
+            ask(json!({})).with_default_tab(TabId(3)).tab_targets(),
+            TabTargets::One(TabId(3))
+        );
+        assert_eq!(
+            ask(json!({ "tab": 5 }))
+                .with_default_tab(TabId(3))
+                .tab_targets(),
+            TabTargets::One(TabId(5))
+        );
+        assert_eq!(send.clone().with_default_tab(TabId(3)), send);
     }
 }

@@ -21,7 +21,7 @@ use super::auth::{
 };
 use super::protocol::{self, Frame, Incoming, RpcErrorCode, RpcFault};
 use super::{Endpoint, Listener, RpcError};
-use crate::api::{Api, CallOrigin, CancelToken, Request, RunKey};
+use crate::api::{Api, CallOrigin, CancelToken, Request, RunKey, TabAccess, TabId};
 
 /// Whether the local API may run, from the effective settings: the admin policy's
 /// `local_api_enabled` wins over the user's (decision D7: on by default).
@@ -359,6 +359,9 @@ where
             #[serde(default = "attended_by_default")]
             attended: bool,
             run: Option<String>,
+            /// The tab the token's run is bound to; without it the run is bound to no tab
+            /// unless `scopes` holds `tabs:any`.
+            tab: Option<TabId>,
         }
 
         owner_only(principal, "scoped tokens")?;
@@ -369,7 +372,7 @@ where
             Some(text) => parse_run(&text)?,
             None => RunKey::generate(),
         };
-        let claims = RunClaims::new(&params.label, params.attended, run);
+        let claims = RunClaims::new(&params.label, params.attended, run).with_tab(params.tab);
         let token = self
             .shared
             .auth
@@ -402,12 +405,25 @@ where
             label: String,
             attended: bool,
             run: Option<String>,
+            /// The tab the run is bound to.
+            tab: Option<TabId>,
+            /// The run may act on every tab (its manifest holds `tabs:any`); without it and
+            /// without `tab` the run is bound to no tab.
+            #[serde(default)]
+            any_tab: bool,
         }
 
         owner_only(principal, "the origin of a connection")?;
         let params: Params = from_params(params)?;
         check_label(&params.label)?;
-        let mut origin = CallOrigin::new(params.label, params.attended);
+        if params.any_tab && params.tab.is_some() {
+            return Err(RpcFault::new(
+                RpcErrorCode::InvalidParams,
+                "tab and any_tab cannot be combined",
+            ));
+        }
+        let mut origin = CallOrigin::new(params.label, params.attended)
+            .with_tab_access(TabAccess::for_run(params.any_tab, params.tab));
         if let Some(text) = params.run {
             origin = origin.with_run(parse_run(&text)?);
         }

@@ -16,7 +16,9 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
-use transitus_script::api::{ApiError, CallOrigin, CancelToken, ErrorKind, Request, SecretGrant};
+use transitus_script::api::{
+    ApiError, CallOrigin, CancelToken, ErrorKind, Request, SecretGrant, TabAccess,
+};
 use transitus_script::host::{ApiBackend, BackendFuture};
 use transitus_script::python::{IssuedToken, TokenIssuer};
 use transitus_script::rpc::protocol::{ISSUE_TOKEN, REVOKE_TOKEN, SET_ORIGIN};
@@ -79,6 +81,11 @@ impl Link {
         });
         if let Some(run) = origin.run() {
             params["run"] = json!(run.as_str());
+        }
+        match origin.tab_access() {
+            TabAccess::Any => params["any_tab"] = json!(true),
+            TabAccess::Bound(tab) => params["tab"] = json!(tab),
+            TabAccess::Unbound => {}
         }
         params
     }
@@ -215,8 +222,9 @@ impl GuiConnection {
             .block_on(self.call_until_cancelled(method, params, origin, cancel))
     }
 
-    /// Runs `call` on the runtime and waits for it from a plain (non-async) thread.
-    fn call_blocking(
+    /// Runs `method` as the owner, unrestricted, and waits for it from a plain (non-async)
+    /// thread.
+    pub(crate) fn call_blocking(
         self: &Arc<Self>,
         method: &'static str,
         params: Value,
@@ -319,13 +327,16 @@ impl TokenIssuer for RemoteIssuer {
         ttl: Duration,
         claims: &RunClaims,
     ) -> Result<IssuedToken, ApiError> {
-        let params = json!({
+        let mut params = json!({
             "scopes": scopes,
             "ttl_secs": ttl.as_secs().max(1),
             "label": claims.label,
             "attended": claims.attended,
             "run": claims.run.as_str(),
         });
+        if let Some(tab) = claims.tab {
+            params["tab"] = json!(tab);
+        }
         let mut issued = self.0.call_blocking(ISSUE_TOKEN, params)?;
         let malformed = || ApiError::new(ErrorKind::Unavailable, "the issued token is malformed");
         let id: TokenId = serde_json::from_value(issued["id"].take()).map_err(|_| malformed())?;
@@ -514,5 +525,83 @@ mod tests {
         assert!(RunClaims::label_is_valid(label), "{label:?}");
         assert_eq!(params["attended"], json!(false));
         assert!(params.get("run").is_none());
+    }
+
+    impl Served {
+        /// `tabs.send_text` on `tab` as `origin` through the backend.
+        fn send(&self, tab: u64, origin: &CallOrigin) -> Result<Value, ApiError> {
+            let request = Request::from_json("tabs.send_text", json!({ "tab": tab, "text": "x" }))
+                .expect("send");
+            let cancel = CancelToken::new();
+            self.runtime
+                .block_on(RemoteApi(self.gui.clone()).call_as(request, origin, &cancel))
+        }
+    }
+
+    #[test]
+    fn a_forwarded_run_reaches_only_the_tab_its_origin_is_bound_to() {
+        let served = Served::start();
+        let run = transitus_script::api::RunKey::generate();
+        let origin = |access: TabAccess| {
+            CallOrigin::new("nightly.lua", false)
+                .with_run(run.clone())
+                .with_tab_access(access)
+        };
+        let bound = origin(TabAccess::Bound(transitus_script::api::TabId(3)));
+        let kind = |result: Result<Value, ApiError>| result.expect_err("refused").kind;
+
+        // The headless host has no tabs: reaching it is `NotFound`, `TabGone` for the bound tab.
+        assert_eq!(kind(served.send(4, &bound)), ErrorKind::TabOutOfScope);
+        assert_eq!(kind(served.send(3, &bound)), ErrorKind::TabGone);
+        assert_eq!(
+            kind(served.send(3, &origin(TabAccess::Unbound))),
+            ErrorKind::TabNotBound
+        );
+        assert_eq!(
+            kind(served.send(4, &origin(TabAccess::Any))),
+            ErrorKind::NotFound
+        );
+        assert_eq!(kind(served.send(4, &bound)), ErrorKind::TabOutOfScope);
+        assert!(!served.gui.was_lost());
+    }
+
+    #[test]
+    fn an_issued_token_carries_the_runs_tab_to_the_gui() {
+        let served = Served::start();
+        let issuer = RemoteIssuer(served.gui.clone());
+        let claims = RunClaims::new("job.py", false, transitus_script::api::RunKey::generate())
+            .with_tab(Some(transitus_script::api::TabId(3)));
+        let token = issuer
+            .issue(&[Scope::TabsWrite], Duration::from_secs(60), &claims)
+            .expect("issued");
+        let send = |tab: u64| {
+            served.runtime.block_on(async {
+                RpcClient::connect(&served.endpoint, token.expose())
+                    .await?
+                    .call("tabs.send_text", json!({ "tab": tab, "text": "x" }))
+                    .await
+            })
+        };
+
+        let other = send(4).expect_err("another tab");
+        let own = send(3).expect_err("the headless host has no tabs");
+
+        assert_eq!(other.code(), Some(RpcErrorCode::TabOutOfScope));
+        assert_eq!(own.code(), Some(RpcErrorCode::TabGone));
+    }
+
+    #[test]
+    fn the_wire_origin_says_which_tabs_the_run_may_reach() {
+        let params = |access: TabAccess| {
+            Link::origin_params(&CallOrigin::new("job.lua", false).with_tab_access(access))
+        };
+
+        let bound = params(TabAccess::Bound(transitus_script::api::TabId(7)));
+        let any = params(TabAccess::Any);
+        let unbound = params(TabAccess::Unbound);
+
+        assert_eq!((&bound["tab"], bound.get("any_tab")), (&json!(7), None));
+        assert_eq!((any.get("tab"), &any["any_tab"]), (None, &json!(true)));
+        assert!(unbound.get("tab").is_none() && unbound.get("any_tab").is_none());
     }
 }

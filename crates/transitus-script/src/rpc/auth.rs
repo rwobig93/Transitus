@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use transitus_core::logging::Secret;
 
-use crate::api::{CallOrigin, Request, RunKey};
+use crate::api::{CallOrigin, Request, RunKey, TabAccess, TabId};
 
 /// Random bytes in the bearer token and in a scoped token's secret part.
 const SECRET_BYTES: usize = 32;
@@ -75,10 +75,14 @@ pub enum Scope {
     /// Ask the user questions in dialogs (`ui.*`); reaches nothing else.
     #[serde(rename = "ui:prompt")]
     UiPrompt,
+    /// Act on any tab, not only the one the run was started from. A modifier: no method needs
+    /// it, it widens what the tab scopes reach (see [`crate::api::TabAccess`]).
+    #[serde(rename = "tabs:any")]
+    TabsAny,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 8] = [
+    pub const ALL: [Scope; 9] = [
         Scope::SessionsRead,
         Scope::SessionsWrite,
         Scope::ProfilesWrite,
@@ -87,10 +91,12 @@ impl Scope {
         Scope::TabsExec,
         Scope::VaultList,
         Scope::UiPrompt,
+        Scope::TabsAny,
     ];
 
     /// The scope a request needs. Exhaustive on purpose: a new API method does not compile until
-    /// it is given a scope here.
+    /// it is given a scope here. [`Scope::TabsAny`] is never the answer: it is checked by the
+    /// tab binding instead.
     pub fn required_for(request: &Request) -> Option<Scope> {
         use Request as R;
         match request {
@@ -144,6 +150,7 @@ impl Scope {
             Scope::TabsExec => "tabs:exec",
             Scope::VaultList => "vault:list",
             Scope::UiPrompt => "ui:prompt",
+            Scope::TabsAny => "tabs:any",
         }
     }
 }
@@ -242,24 +249,36 @@ impl fmt::Display for TokenId {
 }
 
 /// Who a scoped token's run is, as its issuer states it: the script's name, whether anyone
-/// attends it and its key. Every call the token makes carries them as its [`CallOrigin`].
+/// attends it, its key and the tab it was started from. Every call the token makes carries them
+/// as its [`CallOrigin`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunClaims {
     /// At most [`MAX_LABEL_CHARS`] characters of plain text.
     pub label: String,
     pub attended: bool,
     pub run: RunKey,
+    /// The tab the run is bound to; `None` binds it to no tab. A token holding
+    /// [`Scope::TabsAny`] may act on every tab whatever this says.
+    pub tab: Option<TabId>,
 }
 
 impl RunClaims {
-    /// Claims for the run `run` of `label`; a label that is too long is cut and its control
-    /// characters become spaces.
+    /// Claims for the run `run` of `label`, bound to no tab; a label that is too long is cut and
+    /// its control characters become spaces.
     pub fn new(label: &str, attended: bool, run: RunKey) -> Self {
         Self {
             label: Self::clean_label(label),
             attended,
             run,
+            tab: None,
         }
+    }
+
+    /// The same claims for a run bound to `tab` (to none for `None`).
+    #[must_use]
+    pub fn with_tab(mut self, tab: Option<TabId>) -> Self {
+        self.tab = tab;
+        self
     }
 
     /// `label` cut to [`MAX_LABEL_CHARS`] characters with its control characters replaced by
@@ -282,8 +301,12 @@ impl RunClaims {
         label.chars().count() <= MAX_LABEL_CHARS && !label.chars().any(char::is_control)
     }
 
-    fn origin(&self) -> CallOrigin {
-        CallOrigin::new(self.label.clone(), self.attended).with_run(self.run.clone())
+    /// The origin of a call made with a token holding `scopes`.
+    fn origin(&self, scopes: &[Scope]) -> CallOrigin {
+        let access = TabAccess::for_run(scopes.contains(&Scope::TabsAny), self.tab);
+        CallOrigin::new(self.label.clone(), self.attended)
+            .with_run(self.run.clone())
+            .with_tab_access(access)
     }
 }
 
@@ -438,7 +461,7 @@ impl Authenticator {
                 .grants()
                 .get(id)
                 .filter(|grant| grant.expires_at > Instant::now())
-                .map(|grant| grant.claims.origin()),
+                .map(|grant| grant.claims.origin(&grant.scopes)),
         }
     }
 
@@ -732,7 +755,8 @@ mod tests {
                 "tabs:write",
                 "tabs:exec",
                 "vault:list",
-                "ui:prompt"
+                "ui:prompt",
+                "tabs:any"
             ])
         );
     }
@@ -776,7 +800,7 @@ mod tests {
 
     #[test]
     fn every_scope_round_trips_through_its_wire_name() {
-        assert_eq!(Scope::ALL.len(), 8);
+        assert_eq!(Scope::ALL.len(), 9);
         for scope in Scope::ALL {
             let json = serde_json::to_value(scope).expect("json");
             assert_eq!(json, scope.as_str());
@@ -819,7 +843,11 @@ mod tests {
 
         assert_eq!(
             auth.origin_of(&principal),
-            Some(CallOrigin::new("job.py", false).with_run(run))
+            Some(
+                CallOrigin::new("job.py", false)
+                    .with_run(run)
+                    .with_tab_access(TabAccess::Unbound)
+            )
         );
         auth.revoke(token.id());
         assert_eq!(auth.origin_of(&principal), None);
@@ -840,6 +868,56 @@ mod tests {
         assert_eq!((first.label(), first.attended()), ("", true));
         assert!(first.run().is_some() && second.run().is_some());
         assert_ne!(first.run(), second.run());
+        assert_eq!(first.tab_access(), TabAccess::Unbound);
+    }
+
+    #[test]
+    fn a_tokens_tab_binding_lives_on_the_server_side_grant() {
+        let auth = Authenticator::new(BearerToken::generate().expect("token"));
+        let bound = |tab: u64, scopes: &[Scope]| {
+            let claims =
+                RunClaims::new("job.py", false, RunKey::generate()).with_tab(Some(TabId(tab)));
+            auth.issue_scoped_for(scopes, Duration::from_secs(60), claims)
+                .expect("issue")
+        };
+        let (a, b) = (bound(1, &[Scope::TabsWrite]), bound(2, &[Scope::TabsWrite]));
+        let any = bound(1, &[Scope::TabsWrite, Scope::TabsAny]);
+        let (pa, pb, pany) = (
+            principal_of(&auth, &a),
+            principal_of(&auth, &b),
+            principal_of(&auth, &any),
+        );
+        let access =
+            |principal: &Principal| auth.origin_of(principal).map(|origin| origin.tab_access());
+
+        assert_eq!(access(&pa), Some(TabAccess::Bound(TabId(1))));
+        assert_eq!(access(&pb), Some(TabAccess::Bound(TabId(2))));
+        assert_eq!(access(&pany), Some(TabAccess::Any));
+        auth.revoke(a.id());
+        assert_eq!(access(&pa), None, "a revoked token has no origin");
+        assert_eq!(access(&pb), Some(TabAccess::Bound(TabId(2))));
+    }
+
+    #[test]
+    fn the_owner_holds_tabs_any_and_no_method_needs_it() {
+        let auth = Authenticator::new(BearerToken::generate().expect("token"));
+
+        assert!(auth.scopes(&Principal::Owner).contains(&Scope::TabsAny));
+        assert_eq!(
+            auth.origin_of(&Principal::Owner).map(|o| o.tab_access()),
+            Some(TabAccess::Any)
+        );
+        for info in Request::METHODS {
+            let Ok(request) = Request::from_json(info.name, serde_json::Value::Null) else {
+                continue;
+            };
+            assert_ne!(
+                Scope::required_for(&request),
+                Some(Scope::TabsAny),
+                "{}",
+                info.name
+            );
+        }
     }
 
     #[test]

@@ -8,6 +8,8 @@ use transitus_core::build_info::RELEASE_VERSION_TEXT;
 use transitus_core::button_bar::HookArg;
 use transitus_ssh::known_hosts::KnownHostsStore;
 
+use crate::tab_choice::TabChoice;
+
 /// Run Transitus scripts from a terminal, cron or Windows Task Scheduler
 #[derive(Debug, Parser)]
 #[command(name = "transitus-cli", version = RELEASE_VERSION_TEXT)]
@@ -87,6 +89,17 @@ pub struct RunScriptArgs {
     /// the answers for the values --arg did not give. Needs a terminal and a running Transitus
     #[arg(long, conflicts_with_all = ["detach", "headless", "data_dir", "non_interactive"])]
     pub ask: bool,
+
+    /// Bind the run to one open tab of the running Transitus: a tab id, or the exact name of
+    /// a saved session with exactly one open tab. Without it the script may act on no tab
+    /// unless its manifest declares the tabs:any scope. Needs a running Transitus
+    #[arg(
+        long,
+        value_name = "TAB",
+        value_parser = TabChoice::parse,
+        conflicts_with_all = ["headless", "data_dir"]
+    )]
+    pub tab: Option<TabChoice>,
 }
 
 impl RunScriptArgs {
@@ -136,6 +149,13 @@ impl RunScriptArgs {
         if let Some(dir) = &self.data_dir {
             out.push("--data-dir".into());
             out.push(absolute(dir).into());
+        }
+        if let Some(tab) = &self.tab {
+            out.push("--tab".into());
+            out.push(match tab {
+                TabChoice::Id(id) => id.to_string().into(),
+                TabChoice::Session(name) => name.into(),
+            });
         }
         out.push("--timeout".into());
         out.push(self.timeout.to_string().into());
@@ -466,6 +486,48 @@ mod tests {
 
             assert!(reparsed.non_interactive, "{line:?}");
             assert!(!reparsed.attended(true, true), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn tab_names_an_id_or_a_session_and_needs_a_running_transitus() {
+        assert_eq!(
+            parse(&["job.lua", "--tab", "12"]).expect("id").tab,
+            Some(TabChoice::Id(12))
+        );
+        assert_eq!(
+            parse(&["job.lua", "--tab", "core sw1"]).expect("name").tab,
+            Some(TabChoice::Session("core sw1".into()))
+        );
+        assert_eq!(parse(&["job.lua"]).expect("none").tab, None);
+        for line in [
+            &["job.lua", "--tab", ""][..],
+            &["job.lua", "--tab", "3", "--headless"],
+            &["job.lua", "--tab", "3", "--data-dir", "d"],
+        ] {
+            assert_eq!(parse(line).expect_err("usage").exit_code(), 2, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_detached_child_keeps_the_tab() {
+        for tab in ["12", "core sw1"] {
+            let child = parse(&["job.lua", "--tab", tab, "--detach"])
+                .expect("ok")
+                .detached_child(Path::new("run.log"));
+            let reparsed = parse(
+                &child
+                    .iter()
+                    .map(|arg| arg.to_str().expect("utf-8"))
+                    .collect::<Vec<_>>(),
+            )
+            .expect("child args parse");
+
+            assert_eq!(
+                reparsed.tab,
+                Some(TabChoice::parse(tab).expect("tab")),
+                "{tab}"
+            );
         }
     }
 }

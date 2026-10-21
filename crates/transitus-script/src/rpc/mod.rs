@@ -14,9 +14,10 @@
 //! limit, a request size limit, a connection limit, and no tokens or params in logs.
 //!
 //! Who calls: a scoped token carries the script name, whether anyone attends the run and the
-//! run's key from the owner that issued it ([`RunClaims`]); an owner connection is anonymous and
-//! attended until it says otherwise with [`protocol::SET_ORIGIN`]. Every call reaches
-//! [`crate::api::Api::call_as`] with that origin, so an unattended run never shows a dialog.
+//! run's key and the tab it is bound to from the owner that issued it ([`RunClaims`]); an owner
+//! connection is anonymous, attended and reaches every tab until it says otherwise with
+//! [`protocol::SET_ORIGIN`]. Every call reaches [`crate::api::Api::call_as`] with that origin, so
+//! an unattended run never shows a dialog and a bound run never acts on another tab.
 //!
 //! Embedding: resolve [`LocalApiState`] from the effective settings, build an [`Authenticator`]
 //! from [`BearerToken::load_or_create`] over [`KeyringTokenStore`], then

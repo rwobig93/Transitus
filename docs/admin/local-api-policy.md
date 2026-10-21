@@ -9,7 +9,7 @@ Transitus serves a local automation API (JSON-RPC) that scripts and command-line
 - Windows: a named pipe `\\.\pipe\transitus-api-<user SID>` whose access list allows only that user, with remote clients refused
 - Linux: a socket at `$XDG_RUNTIME_DIR/transitus/api.sock`, the directory readable only by the user (mode 0700) and the socket mode 0600. Without `XDG_RUNTIME_DIR` the API does not start; it never uses `/tmp`
 
-Every connection must also present a per-install token kept in the OS keyring (Windows Credential Manager, the Secret Service on Linux), or a short-lived token with limited scopes that Transitus issues to a script it runs. The scopes are `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list` and `ui:prompt`
+Every connection must also present a per-install token kept in the OS keyring (Windows Credential Manager, the Secret Service on Linux), or a short-lived token with limited scopes that Transitus issues to a script it runs. The scopes are `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `ui:prompt` and `tabs:any`. A script's token reaches only the tab its run was started from, kept with the token inside Transitus, unless it holds `tabs:any` ([tab binding](../user/scripting.md#tab-binding)); the per-install token reaches every tab
 
 A client with `profiles:write` can create, change and delete color, highlight, keepalive, SSH algorithm and button bar profiles and set their defaults, under the same checks as the profile editors. The administrator's SSH algorithm policy and locked session fields are not applied when a profile is saved, by the API or in the window: they apply when a session connects and when a session is saved
 

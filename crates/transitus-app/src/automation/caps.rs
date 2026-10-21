@@ -287,6 +287,23 @@ mod tests {
     }
 
     #[test]
+    fn a_script_that_reaches_beyond_its_tab_says_so_in_either_language() {
+        for (engine, comment) in [(EngineId::Python, "#"), (EngineId::Lua, "--")] {
+            let source = format!(
+                "{comment} transitus:capabilities\n{comment} api = [\"tabs:any\", \"tabs:write\"]\n"
+            );
+
+            let caps = ScriptCaps::from_source(engine, &source, Path::new("."));
+
+            assert_eq!(
+                caps.lines(),
+                ["Asks for: tabs:write, tabs:any (can act on any tab)"],
+                "{engine}"
+            );
+        }
+    }
+
+    #[test]
     fn a_python_script_without_a_manifest_asks_for_no_api_access() {
         let caps = ScriptCaps::from_source(EngineId::Python, "print('x')\n", Path::new("."));
 

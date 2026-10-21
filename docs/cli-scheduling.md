@@ -68,6 +68,25 @@ Scripts can ask you questions with `transitus.ui` (the `ui:prompt` scope). A que
 
 The CLI never asks on its own terminal. A scheduled script that has to ask something should give every question a `default`. Python scripts follow the same rule: the token the run gets carries whether it is attended, and the script cannot change it
 
+## Bind a run to a tab
+
+A script acts only on the tab its run is bound to (see [Tab binding](user/scripting.md#tab-binding)). A run from the command line has no tab unless `--tab` names one of the open tabs of the running Transitus:
+
+```bash
+transitus-cli run-script show-version.lua --tab 12
+```
+
+```bash
+transitus-cli run-script show-version.lua --tab "core-sw1"
+```
+
+- A number is a tab id, as `tabs.list` reports it. Any other text is the exact name of a saved session, and exactly one open tab may show that session
+- The tab is looked up once, when the run starts. A tab id that is not open, a session name no open tab shows or one several tabs show ends the run with exit code 2 before the script starts, naming the tabs that matched, for example `--tab "edge": 2 open tabs match (tabs 3, 4); pass one tab id instead`
+- `--tab` needs a running Transitus: without one, and with `--headless` or `--data-dir`, the run ends with exit code 2 (`--tab needs a running Transitus to find the tab in`)
+- Without `--tab` the run still runs, but every call that acts on a tab fails with `tab_not_bound`; `tabs.list`, `sessions.list` and the other calls that act on no tab work. A script whose manifest lists `tabs:any` may act on every tab with or without `--tab`
+- A scheduled job passes `--tab` on the scheduler's command line like any other option. Tab ids change every time Transitus starts, so a scheduled job is better off naming a session
+
+## Script parameters
 ## Script parameters
 
 A script can declare the values it takes in a `transitus:parameters` comment block next to its capability manifest. The comment starts with `--` in Lua, `//` in JavaScript and `#` in Python
@@ -117,6 +136,7 @@ transitus-cli run-script backup.lua --ask --arg retries=5
 | `--detach` | off | Starts the run in the background and returns at once; see [Run in the background](#run-in-the-background) |
 | `--non-interactive` | off | Never asks the user: a script question gets its default answer, or the call fails when it has none; see [When a run asks questions](#when-a-run-asks-questions). Implied by `--detach` |
 | `--ask` | off | Shows the declared parameters that `--arg` did not give as a form in the running Transitus window; see [Ask for the values](#ask-for-the-values). Cannot be combined with `--detach`, `--headless`, `--data-dir` or `--non-interactive` |
+| `--tab TAB` | none | Binds the run to one open tab of the running Transitus, by tab id or by the exact name of a saved session; see [Bind a run to a tab](#bind-a-run-to-a-tab). Cannot be combined with `--headless` or `--data-dir` |
 
 Run `transitus-cli run-script --help` for the same list
 
@@ -126,7 +146,7 @@ Run `transitus-cli run-script --help` for the same list
 | --- | --- | --- |
 | `0` | Success | |
 | `1` | The script failed | An uncaught error, an API error the script did not handle, a memory or instruction limit |
-| `2` | Usage error | An unknown option, a script file that cannot be read, an extension no engine runs, an `--arg` that looks like a credential, an `--arg` that does not fit a declared parameter, a required parameter without a value |
+| `2` | Usage error | An unknown option, a script file that cannot be read, an extension no engine runs, an `--arg` that looks like a credential, an `--arg` that does not fit a declared parameter, a required parameter without a value, a `--tab` that matches no open tab or several, `--tab` without a running Transitus |
 | `3` | Timed out | The run took longer than `--timeout` |
 | `4` | Store busy | Another headless run is using the store |
 | `5` | Connection failed | Transitus is running but the CLI could not authenticate to it, or the connection broke during the run |
@@ -267,3 +287,5 @@ Scripts reference vault entries by id instead of carrying secrets. A run against
 | Exit code 3 although the script is quick | The script waits for something that never comes, such as `wait_for` on a tab | Give `wait_for` a shorter `timeout_ms`, or raise `--timeout` |
 | A Python run fails with `no Python interpreter` | A build without the bundled interpreter (`python-runtime` next to the program) | Use an installed package of Transitus |
 | A headless run fails with `needs a running Transitus` | The script uses tabs, connects or reads the vault | Start Transitus first, or remove those calls from scheduled scripts |
+| A run fails with `tab_not_bound` | The run was started without `--tab`, so it may act on no tab | Pass `--tab` with a tab id or session name, or add `tabs:any` to the script's manifest |
+| Exit code 2, `open tabs match` | The session `--tab` names is open in several tabs | Close the extra tabs, or pass the tab id |

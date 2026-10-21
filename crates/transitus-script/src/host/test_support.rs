@@ -110,6 +110,8 @@ pub struct Fixture {
     pub dir: tempfile::TempDir,
     pub host: Arc<FakeHost>,
     pub api: Arc<Api>,
+    /// The tab the runs of [`Fixture::request`] are bound to; none by default.
+    pub tab: Option<TabId>,
 }
 
 impl Fixture {
@@ -126,6 +128,7 @@ impl Fixture {
             dir,
             host,
             api: Arc::new(api),
+            tab: None,
         }
     }
 
@@ -135,7 +138,7 @@ impl Fixture {
             args: BTreeMap::new(),
             cancel: CancelToken::new(),
             log,
-            origin: RunOrigin::default(),
+            origin: RunOrigin::default().with_tab(self.tab),
         }
     }
 
@@ -528,6 +531,90 @@ impl Lang {
         }
 
         fixture.assert_untouched(session);
+    }
+
+    /// A run bound to tab 1 holding every tab scope: each tab method on tab 2 (and a broadcast
+    /// to tabs it cannot name) is `TabOutOfScope` before the host sees it, the same calls on tab
+    /// 1 reach the host, `tabs.list` works, `tabs:any` reaches tab 2 and an unbound run is
+    /// `TabNotBound`.
+    pub fn assert_a_bound_run_acts_on_its_tab_only(&self) {
+        let mut fixture = Fixture::new();
+        fixture.tab = Some(TabId(1));
+        let bar = ButtonBarId::random().0.to_string();
+        let scopes = [Scope::TabsRead, Scope::TabsWrite, Scope::TabsExec];
+        let calls = |tab: u64| {
+            [
+                ("tabs.send_text", json!({ "tab": tab, "text": "x" })),
+                ("tabs.send_keys", json!({ "tab": tab, "keys": ["enter"] })),
+                ("tabs.read_screen", json!({ "tab": tab })),
+                ("tabs.read_scrollback", json!({ "tab": tab, "lines": 5 })),
+                (
+                    "tabs.wait_for",
+                    json!({ "tab": tab, "pattern": "$ ", "timeout_ms": 50 }),
+                ),
+                (
+                    "tabs.run_command",
+                    json!({ "tab": tab, "command": "uptime", "timeout_ms": 50 }),
+                ),
+                ("tabs.disconnect", json!({ "tab": tab })),
+                (
+                    "button_bars.invoke",
+                    json!({ "tab": tab, "bar": bar, "button": 0 }),
+                ),
+                (
+                    "broadcast.send",
+                    json!({ "target": { "kind": "tabs", "tabs": [tab] }, "text": "x" }),
+                ),
+            ]
+        };
+        let script = |scopes: &[Scope], method: &str, params: &Value| {
+            format!(
+                "{}{}",
+                self.manifest(scopes, &[]),
+                (self.call)(method, params)
+            )
+        };
+        let current = json!({ "target": { "kind": "current_tab" }, "text": "x" });
+
+        for (method, params) in calls(2).into_iter().chain([("broadcast.send", current)]) {
+            let source = script(&scopes, method, &params);
+            let err = (self.run)(&fixture, &source).expect_err(method);
+            assert_eq!(err.kind, ErrorKind::TabOutOfScope, "{source}: {err}");
+            assert!(err.message.contains("tab 1"), "{source}: {err}");
+            assert!(err.message.contains("tabs:any"), "{source}: {err}");
+        }
+        assert!(fixture.sent_text().is_empty());
+
+        for (method, params) in calls(1) {
+            let source = script(&scopes, method, &params);
+            if let Err(err) = (self.run)(&fixture, &source) {
+                assert!(
+                    !matches!(err.kind, ErrorKind::TabOutOfScope | ErrorKind::TabNotBound),
+                    "{source}: {err}"
+                );
+            }
+        }
+        let sent: Vec<TabId> = fixture
+            .host
+            .sent
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|(tab, _)| *tab)
+            .collect();
+        assert_eq!(sent, [TabId(1), TabId(1)], "send_text and send_keys");
+        (self.run)(&fixture, &script(&scopes, "tabs.list", &Value::Null)).expect("tabs.list");
+
+        let mut any = scopes.to_vec();
+        any.push(Scope::TabsAny);
+        let other = json!({ "tab": 2, "text": "y" });
+        (self.run)(&fixture, &script(&any, "tabs.send_text", &other)).expect("tabs:any");
+        fixture.tab = None;
+        let err =
+            (self.run)(&fixture, &script(&scopes, "tabs.send_text", &other)).expect_err("unbound");
+        assert_eq!(err.kind, ErrorKind::TabNotBound, "{err}");
+        assert!(err.message.contains("--tab"), "{err}");
+        assert_eq!(fixture.sent_text(), ["x", "\r", "y"]);
     }
 
     /// S-02's filesystem bypass: an RDP drive share a script saves must be an absolute folder

@@ -29,6 +29,14 @@ pub enum ErrorKind {
     Storage,
     /// The script itself failed: syntax error, uncaught exception, non-zero exit.
     Script,
+    /// The run is bound to no tab, so it may not act on one: start it from a tab, pass
+    /// `--tab` to the CLI, or declare the `tabs:any` scope.
+    TabNotBound,
+    /// The run is bound to one tab and the call acts on another, or on tabs it cannot name in
+    /// advance; acting on other tabs needs the `tabs:any` scope.
+    TabOutOfScope,
+    /// The tab the run is bound to was closed.
+    TabGone,
 }
 
 /// An error from one API operation, the same for every language and transport.
@@ -186,5 +194,16 @@ mod tests {
 
         assert_eq!(missing.kind, ErrorKind::NotFound);
         assert_eq!(corrupt.kind, ErrorKind::Storage);
+    }
+
+    #[test]
+    fn the_tab_binding_kinds_have_their_wire_names() {
+        for (kind, wire) in [
+            (ErrorKind::TabNotBound, "tab_not_bound"),
+            (ErrorKind::TabOutOfScope, "tab_out_of_scope"),
+            (ErrorKind::TabGone, "tab_gone"),
+        ] {
+            assert_eq!(serde_json::to_value(kind).expect("json"), wire);
+        }
     }
 }

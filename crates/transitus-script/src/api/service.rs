@@ -14,11 +14,11 @@ use super::cancel::CancelToken;
 use super::error::{ApiError, ErrorKind};
 use super::events::Events;
 use super::host::{CallOrigin, Host, HostFuture, SecretGrant};
-use super::model::{BroadcastResult, CommandOutput, VaultRef, WaitMatch};
+use super::model::{BroadcastResult, CommandOutput, TabId, VaultRef, WaitMatch};
 use super::policy::SessionPolicy;
 use super::prompt::UiPrompt;
 use super::request::{
-    ButtonAnswers, MAX_SCROLLBACK_LINES, Request, RunCommandRequest, WaitForRequest,
+    ButtonAnswers, MAX_SCROLLBACK_LINES, Request, RunCommandRequest, TabTargets, WaitForRequest,
 };
 use super::store::ApiStore;
 use super::version::ApiVersion;
@@ -62,7 +62,11 @@ impl Api {
     }
 
     /// Runs one request for `origin`, which decides whether a `ui.*` request may show a
-    /// dialog: an unattended one gets the request's defaults or fails `Unavailable`.
+    /// dialog (an unattended one gets the request's defaults or fails `Unavailable`) and which
+    /// tabs it may act on. Every method passes the tab check before it reaches the host: a
+    /// bound run's call on another tab is `TabOutOfScope`, an unbound run's call on any tab
+    /// `TabNotBound`, and a call that fails `NotFound` once the bound tab is closed `TabGone`.
+    /// A bound run's `ui.*` question without a tab is asked in the bound tab's window.
     pub async fn call_as(
         &self,
         request: Request,
@@ -72,6 +76,41 @@ impl Api {
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
+        let access = origin.tab_access();
+        let request = match access.bound_tab() {
+            Some(bound) => request.with_default_tab(bound),
+            None => request,
+        };
+        let targets = request.tab_targets();
+        access.admit(request.method(), &targets)?;
+        let result = self.dispatch(request, origin, cancel).await;
+        match (result, access.bound_tab()) {
+            (Err(err), Some(bound))
+                if err.kind == ErrorKind::NotFound && targets != TabTargets::None =>
+            {
+                Err(self.tab_gone(bound, cancel).await.unwrap_or(err))
+            }
+            (result, _) => result,
+        }
+    }
+
+    /// `TabGone` when the host no longer lists `bound`.
+    async fn tab_gone(&self, bound: TabId, cancel: &CancelToken) -> Option<ApiError> {
+        let tabs = live(cancel, self.host.tabs()).await.ok()?;
+        (!tabs.iter().any(|tab| tab.id == bound)).then(|| {
+            ApiError::new(
+                ErrorKind::TabGone,
+                format!("tab {}, which this run is bound to, was closed", bound.0),
+            )
+        })
+    }
+
+    async fn dispatch(
+        &self,
+        request: Request,
+        origin: &CallOrigin,
+        cancel: &CancelToken,
+    ) -> Result<Value, ApiError> {
         let host = self.host.as_ref();
         match request {
             Request::Version(_) => to_json(ApiVersion::CURRENT),

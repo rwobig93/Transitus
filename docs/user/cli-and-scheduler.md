@@ -49,12 +49,23 @@ transitus-cli run-script backup.lua --ask --arg retries=5
 
 It needs a terminal and a running Transitus, so it cannot be used for scheduled runs. See [Script parameters](../cli-scheduling.md#script-parameters)
 
+## Bind a run to a tab
+
+A script acts only on the tab its run is bound to. From the command line that is the tab `--tab` names, by tab id or by the exact name of a saved session open in one tab; without `--tab` the script can act on no tab, unless its manifest lists `tabs:any`. A scheduled job passes `--tab` on its command line too
+
+```bash
+transitus-cli run-script show-version.lua --tab "core-sw1"
+```
+
+See [Bind a run to a tab](../cli-scheduling.md#bind-a-run-to-a-tab) and [Tab binding](scripting.md#tab-binding)
+
 ## Options and exit codes
 
 | Option | What it does |
 | --- | --- |
 | `--arg KEY=VALUE` | Passes an argument to the script (`transitus.args.KEY`). Names that look like credentials are refused |
 | `--ask` | Ask for the declared parameters `--arg` did not give, in a form in the running Transitus window |
+| `--tab TAB` | Bind the run to one open tab of the running Transitus, by tab id or session name |
 | `--headless`, `--data-dir DIR` | Run headless, optionally on another store |
 | `--timeout SECONDS` | Stop the run after this long. Default 3600, at most 86400 |
 | `--lock-wait SECONDS` | Wait for another headless run to finish with the store |

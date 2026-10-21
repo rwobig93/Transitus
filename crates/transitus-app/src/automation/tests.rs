@@ -208,7 +208,7 @@ async fn the_host_lists_file_manager_tabs_with_their_state_and_refuses_text_on_t
 /// through [`GuiHost`], while this test plays the UI thread answering its calls.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_script_drives_a_terminal_tab_through_the_gui_host() {
-    let (mut h, _tab, transport) = connected().await;
+    let (mut h, tab, transport) = connected().await;
     let (events, mut rx) = mpsc::unbounded_channel();
     let api = Api::open(
         h.dir.path(),
@@ -239,7 +239,7 @@ async fn a_script_drives_a_terminal_tab_through_the_gui_host() {
         args: BTreeMap::new(),
         cancel: CancelToken::new(),
         log: log.clone(),
-        origin: RunOrigin::default(),
+        origin: RunOrigin::default().with_tab(Some(api::TabId(tab.get()))),
     };
     let run = std::thread::spawn(move || scripts.run(request));
     let mut rdp = RdpSessions::default();
@@ -282,7 +282,7 @@ async fn a_script_invokes_a_bar_button_on_a_tab_through_the_button_bar_panel() {
 
     use crate::panels::Slot;
 
-    let (mut h, _tab, transport) = connected().await;
+    let (mut h, tab, transport) = connected().await;
     let (events, mut rx) = mpsc::unbounded_channel();
     let api = Api::open(
         h.dir.path(),
@@ -341,7 +341,7 @@ async fn a_script_invokes_a_bar_button_on_a_tab_through_the_button_bar_panel() {
         args: BTreeMap::new(),
         cancel: CancelToken::new(),
         log: log.clone(),
-        origin: RunOrigin::default(),
+        origin: RunOrigin::default().with_tab(Some(api::TabId(tab.get()))),
     };
     let run = std::thread::spawn(move || scripts.run(request));
     let mut automation = Automation::default();
@@ -1309,6 +1309,88 @@ async fn a_hook_event_runs_the_script_with_the_arguments_of_the_button() {
 
     assert_eq!(hooked, ["quick|a=b"]);
     assert_eq!(listed, ["nil|nil"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_is_bound_to_the_active_tab_of_the_window_used_last() {
+    let empty = Harness::new(OneTransport(Mutex::new(VecDeque::new())));
+    let (mut h, tab, _transport) = connected().await;
+
+    assert_eq!(invoking_tab(&empty.windows), None, "no tab open");
+    assert_eq!(invoking_tab(&h.windows), Some(api::TabId(tab.get())));
+    let main = h.windows.main_window();
+    let display = h
+        .windows
+        .workspace_mut(main)
+        .expect("main workspace")
+        .open_content(
+            "desk",
+            None,
+            Content::RemoteDisplay(Box::new(RemoteDisplay::blank())),
+        );
+    assert_eq!(invoking_tab(&h.windows), Some(api::TabId(display.get())));
+}
+
+/// A run from the Scripts panel cannot type into a tab other than the one active when Run was
+/// pressed; the refusal names the bound tab and the scope that would allow it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_from_the_scripts_panel_reaches_only_its_tab() {
+    let (mut h, tab, transport) = connected().await;
+    let mut automation = Automation::default();
+    let mut panels = Panels::<crate::app::Message>::default();
+    panels
+        .register(ScriptsPanel::default(), crate::panels::Slot::Bottom)
+        .expect("register");
+    let _ = automation.open(
+        h.dir.path(),
+        h.dir.path(),
+        &h.dir.path().join(ScriptLibrary::DIR_NAME),
+        LockedFields::default(),
+        VaultSlot::default(),
+        &mut panels,
+    );
+    let library = automation.library.clone().expect("library");
+    std::fs::write(
+        library.root().join("other.lua"),
+        format!(
+            "-- transitus:capabilities\n-- api = [\"tabs:write\"]\n\
+             transitus.tabs.send_text{{ tab = {}, text = 'reboot\\r' }}",
+            tab.get() + 1000
+        ),
+    )
+    .expect("script");
+    let (events, mut rx) = mpsc::unbounded_channel();
+    automation.events = events;
+    let mut rdp = RdpSessions::default();
+
+    let _ = automation.update(
+        Message::Panel(panel::Message::Run("other.lua".to_owned())),
+        &mut h.sessions,
+        &mut rdp,
+        &mut h.windows,
+        &mut panels,
+    );
+    let mut lines = Vec::new();
+    let succeeded = loop {
+        match tokio::time::timeout(Duration::from_secs(20), rx.recv())
+            .await
+            .expect("the run reports")
+            .expect("open")
+        {
+            Event::Run(_, RunEvent::Line(_, line)) => lines.push(line),
+            Event::Run(_, RunEvent::Finished { succeeded }) => break succeeded,
+            _ => {}
+        }
+    };
+
+    assert!(!succeeded, "{lines:?}");
+    let error = lines.last().expect("an error line");
+    assert!(
+        error.contains(&format!("bound to tab {}", tab.get())),
+        "{error}"
+    );
+    assert!(error.contains("tabs:any"), "{error}");
+    assert!(!transport.written().ends_with(b"reboot\r"));
 }
 
 // ---- Script dialogs ----

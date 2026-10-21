@@ -4,10 +4,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
 use transitus_core::paths::SCRIPTS_DIR_NAME;
 use transitus_core::settings::{self, EffectiveSettings, ScriptLibrarySetting};
 use transitus_script::api::{
-    Api, ApiError, CallOrigin, CancelToken, FormAnswer, RunKey, ScriptError,
+    Api, ApiError, CallOrigin, CancelToken, FormAnswer, RunKey, ScriptError, Session, TabAccess,
+    TabId, TabInfo,
 };
 use transitus_script::host::{
     Dispatch, EngineRegistry, Limits, RunOrigin, RunRequest, Script, ScriptGrants, ScriptHost,
@@ -22,6 +24,7 @@ use crate::headless::{HeadlessHost, StoreLock, TransientApi, refused};
 use crate::output::Output;
 use crate::parameters::RunParameters;
 use crate::remote::{GuiConnection, RemoteApi, RemoteIssuer};
+use crate::tab_choice::TabChoice;
 
 /// What starts a line comment in a Python script.
 const PYTHON_COMMENT: &str = "#";
@@ -125,14 +128,19 @@ impl<'a> ScriptRun<'a> {
         if self.args.ask {
             self.check_can_ask(gui.is_some())?;
         }
+        let tab = self.bound_tab(gui.as_ref())?;
         let prepared = match gui {
             Some(gui) => self.live(gui),
             None => self.headless(python)?,
         };
         self.output.mark(&prepared.mode);
+        if let Some(tab) = tab {
+            self.output.mark(&format!("bound to tab {}", tab.0));
+        }
         let origin = RunOrigin {
             attended: self.args.attended(self.terminal, prepared.gui.is_some()),
             run: RunKey::generate(),
+            tab,
         };
         let args = match prepared.gui.as_ref().filter(|_| self.args.ask) {
             Some(gui) => self.ask(gui, &script, parameters, &origin)?,
@@ -199,7 +207,9 @@ impl<'a> ScriptRun<'a> {
         let Some(form) = parameters.form(&script.name()) else {
             return parameters.args();
         };
-        let asker = CallOrigin::new(script.name(), origin.attended).with_run(origin.run.clone());
+        let asker = CallOrigin::new(script.name(), origin.attended)
+            .with_run(origin.run.clone())
+            .with_tab_access(TabAccess::for_run(false, origin.tab));
         let answer = gui
             .ask_blocking(UI_FORM, form, asker, &self.cancel)
             .map_err(|err| self.ask_failure(gui, &err))?;
@@ -220,6 +230,24 @@ impl<'a> ScriptRun<'a> {
                 format!("the parameter form could not be shown: {}", err.message),
             )
         }
+    }
+
+    /// The tab `--tab` names among the open tabs of the running Transitus `gui`, looked up once
+    /// now; `None` without `--tab`. Without a running Transitus there is no tab to bind to.
+    fn bound_tab(&self, gui: Option<&Arc<GuiConnection>>) -> Result<Option<TabId>, Failure> {
+        let Some(choice) = &self.args.tab else {
+            return Ok(None);
+        };
+        let gui = gui
+            .ok_or_else(|| Failure::usage("--tab needs a running Transitus to find the tab in"))?;
+        let tabs: Vec<TabInfo> =
+            serde_json::from_value(listed(gui, "tabs.list")?).map_err(|err| malformed(&err))?;
+        let sessions: Vec<Session> = match choice {
+            TabChoice::Id(_) => Vec::new(),
+            TabChoice::Session(_) => serde_json::from_value(listed(gui, "sessions.list")?)
+                .map_err(|err| malformed(&err))?,
+        };
+        choice.resolve(&tabs, &sessions).map(Some)
     }
 
     /// The running Transitus to forward to, unless the run is headless.
@@ -338,6 +366,18 @@ impl<'a> ScriptRun<'a> {
             elapsed,
         }
     }
+}
+
+/// What list method `method` of the running Transitus answers.
+fn listed(gui: &Arc<GuiConnection>, method: &'static str) -> Result<Value, Failure> {
+    gui.call_blocking(method, Value::Null)
+        .map_err(|err| Failure::connection(format!("--tab: {method} failed: {}", err.message)))
+}
+
+fn malformed(err: &serde_json::Error) -> Failure {
+    Failure::connection(format!(
+        "--tab: the running Transitus answered with a malformed list: {err}"
+    ))
 }
 
 /// The grants file of the config folder, for scripts of the library folder the settings name

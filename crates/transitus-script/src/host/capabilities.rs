@@ -35,9 +35,12 @@ const BLOCK_MARKERS: [&str; 2] = [MANIFEST_MARKER, PARAMETERS_MARKER];
 ///
 /// `api` lists the automation API scopes of the run, in the vocabulary of the local API's
 /// scoped tokens and of Python manifests ([`Scope`]: `sessions:read`, `sessions:write`,
-/// `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `ui:prompt`); every method but `api.version` needs the scope
-/// [`Scope::required_for`] names. No `api` key grants no scope. The decision, and what the
-/// scopes do not contain:
+/// `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `ui:prompt`,
+/// `tabs:any`); every method but `api.version` needs the scope [`Scope::required_for`] names.
+/// No `api` key grants no scope. The decision, and what the scopes do not contain:
+/// - The tab scopes reach only the tab the run was started from (the tab binding,
+///   [`crate::api::TabAccess`]); `tabs:any` lets them reach every tab, including tabs the run
+///   opens itself with `sessions.connect`.
 /// - Default none, like Python: an API call is reach (`sessions.create` plus `sessions.connect`
 ///   of a Telnet session is a TCP client; `tabs.send_text` types into the user's SSH tabs), so
 ///   it must be declared like `network` or `filesystem` is.
@@ -46,8 +49,9 @@ const BLOCK_MARKERS: [&str; 2] = [MANIFEST_MARKER, PARAMETERS_MARKER];
 ///   server; this holds on top of `sessions:write` and of the admin `SessionPolicy` lock.
 /// - `sessions.connect` is not matched against `network`: saved sessions are endpoints the
 ///   user (or a script holding `sessions:write`) chose, and a folder-wide run must reach them.
-///   So `sessions:write` with `tabs:write` amounts to network reach through saved sessions,
-///   and `tabs:write` alone to typing into every open tab; the manifest is where that shows.
+///   So `sessions:write` with `tabs:write` amounts to network reach through saved sessions
+///   (typing into the tab it opens also needs `tabs:any`), and `tabs:write` with `tabs:any`
+///   to typing into every open tab; the manifest is where that shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {

@@ -28,9 +28,12 @@
 //! # Security
 //!
 //! Scripts get only what their manifest grants (`transitus_script::host`), or for a script
-//! without one, a hash-pinned grant in `script-grants.toml` in the config folder. Script
-//! output goes to the panel only, never to the application log, and secrets reach a script as
-//! opaque values that print as `<secret>`. A run's log is capped in lines and line length.
+//! without one, a hash-pinned grant in `script-grants.toml` in the config folder. A run is
+//! bound to the tab that was active when it started (the tab binding, `TabAccess`): its tab
+//! calls reach only that tab unless the manifest holds `tabs:any`, and with no tab open it
+//! reaches none. Script output goes to the panel only, never to the application log, and
+//! secrets reach a script as opaque values that print as `<secret>`. A run's log is capped in
+//! lines and line length.
 
 pub mod caps;
 pub mod host;
@@ -49,7 +52,7 @@ use tokio::sync::mpsc;
 use transitus_core::button_bar::{HookArgs, HookError, ScriptHookId, ScriptHooks};
 use transitus_core::model::SessionId;
 use transitus_core::settings::{EffectiveSettings, LockedFields};
-use transitus_script::api::{Api, ApiError, CancelToken, ErrorKind, Host};
+use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host};
 use transitus_script::host::{
     EngineRegistry, LogSink, LogStream, RunOrigin, RunRequest, ScriptGrants, ScriptHost,
     ScriptLibrary,
@@ -389,7 +392,7 @@ impl Automation {
             }
             Message::Event(Event::Hook(name, args)) => {
                 if let Some(panel) = panel {
-                    self.start(&name, args.to_map(), panel);
+                    self.start(&name, args.to_map(), invoking_tab(windows), panel);
                 }
             }
             Message::Event(Event::Run(id, event)) => {
@@ -399,7 +402,7 @@ impl Automation {
             }
             Message::Panel(panel::Message::Run(name)) => {
                 if let Some(panel) = panel {
-                    self.start(&name, BTreeMap::new(), panel);
+                    self.start(&name, BTreeMap::new(), invoking_tab(windows), panel);
                 }
             }
             Message::Panel(panel::Message::Refresh) => {
@@ -545,8 +548,15 @@ impl Automation {
         }
     }
 
-    /// Starts library script `name` with `args` on a thread of its own.
-    fn start(&mut self, name: &str, args: BTreeMap<String, String>, panel: &mut ScriptsPanel) {
+    /// Starts library script `name` with `args` on a thread of its own, bound to `tab` (to no
+    /// tab for `None`) unless its manifest holds `tabs:any`.
+    fn start(
+        &mut self,
+        name: &str,
+        args: BTreeMap<String, String>,
+        tab: Option<api::TabId>,
+        panel: &mut ScriptsPanel,
+    ) {
         let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
             panel.set_notice(strings::SCRIPTS_UNAVAILABLE.to_owned());
             return;
@@ -570,7 +580,7 @@ impl Automation {
                 events: self.events.clone(),
                 lines: AtomicUsize::new(0),
             }),
-            origin: RunOrigin::default(),
+            origin: RunOrigin::default().with_tab(tab),
         };
         let scripts = scripts.clone();
         let events = self.events.clone();
@@ -585,6 +595,19 @@ impl Automation {
             Err(err) => panel.set_notice(strings::scripts_start_error(&err)),
         }
     }
+}
+
+/// The tab a run started now is bound to: the active tab of the window used last that shows
+/// tabs (a button press or the scripts panel's Run button happens there), or `None` when no
+/// tab is open.
+fn invoking_tab(windows: &WindowModes) -> Option<api::TabId> {
+    windows
+        .registry()
+        .recent_first()
+        .into_iter()
+        .filter_map(|window| windows.workspace(window))
+        .find_map(|workspace| workspace.active_tab())
+        .map(|tab| api::TabId(tab.id().get()))
 }
 
 /// Sends a run's log lines to the panel: printed lines up to a cap, the host's error lines

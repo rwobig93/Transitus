@@ -24,7 +24,7 @@ class RpcError(TransitusError):
 		super().__init__(f"{message} (code {code})")
 		self.code = code
 		self.message = message
-		# The shared API error kind (`not_found`, `permission_denied`, `timeout`, ...) from `error.data.kind`.
+		# The shared API error kind (`not_found`, `permission_denied`, `timeout`, `tab_out_of_scope`, ...) from `error.data.kind`.
 		self.kind = kind
 
 

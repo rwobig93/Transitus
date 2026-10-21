@@ -46,6 +46,8 @@ struct GuiTabs {
     form_answer: Mutex<Option<UiAnswer>>,
     /// Forms the caller gave up on while they were open.
     withdrawn: Arc<AtomicUsize>,
+    /// The tabs `tabs.list` reports.
+    open: Mutex<Vec<TabInfo>>,
 }
 
 /// Counts a form that stopped being shown without an answer.
@@ -59,7 +61,8 @@ impl Drop for Withdrawal {
 
 impl Host for GuiTabs {
     fn tabs(&self) -> HostFuture<'_, Vec<TabInfo>> {
-        Box::pin(async { Ok(Vec::new()) })
+        let open = self.open.lock().expect("lock").clone();
+        Box::pin(async move { Ok(open) })
     }
 
     fn connect(&self, _session: SessionId) -> HostFuture<'_, TabInfo> {
@@ -415,7 +418,7 @@ fn a_headless_run_has_no_tabs_and_no_vault() {
         "live.lua",
         r#"
         -- transitus:capabilities
-        -- api = ["tabs:read", "tabs:write", "vault:list"]
+        -- api = ["tabs:read", "tabs:write", "tabs:any", "vault:list"]
         print(#transitus.tabs.list())
         local ok, err = pcall(transitus.tabs.send_text, { tab = 1, text = "x" })
         print(ok, string.find(tostring(err), "no tab 1 is open", 1, true) ~= nil)
@@ -518,10 +521,13 @@ fn against_a_running_gui_every_call_goes_to_its_api_and_shows_up_at_once() {
         "#,
     );
 
-    let (exit, log) = lab.run(&[&script.to_string_lossy()]);
+    gui.open_tab(7, None);
+
+    let (exit, log) = lab.run(&[&script.to_string_lossy(), "--tab", "7"]);
 
     assert_eq!(exit, Exit::Success, "{log}");
     assert!(log.contains("against the running Transitus"), "{log}");
+    assert!(log.contains("bound to tab 7"), "{log}");
     assert_eq!(output_lines(&log), ["from-cli\tfalse"]);
     assert_eq!(names(&gui.call("sessions.list", Value::Null)), ["from-cli"]);
     assert_eq!(
@@ -535,6 +541,115 @@ fn against_a_running_gui_every_call_goes_to_its_api_and_shows_up_at_once() {
         created = matches!(events.try_recv(), Ok(Event::SessionCreated { .. }));
     }
     assert!(created, "the GUI published the new session");
+}
+
+impl Gui {
+    /// Opens tab `id` showing saved session `session`, if any.
+    fn open_tab(&self, id: u64, session: Option<&Value>) {
+        let session = session.map(|saved| saved["id"].clone());
+        let tab = serde_json::from_value(serde_json::json!({
+            "id": id, "session": session, "title": format!("tab {id}"), "kind": "terminal",
+            "state": { "state": "connected" },
+        }))
+        .expect("tab");
+        self.tabs.open.lock().expect("lock").push(tab);
+    }
+
+    /// Saves a Telnet session named `name` in the stand-in GUI's store.
+    fn saved(&self, name: &str) -> Value {
+        self.call(
+            "sessions.create",
+            serde_json::json!({
+                "name": name,
+                "protocol": { "protocol": "Telnet", "host": "10.0.0.1", "port": 23,
+                              "terminal_type": "xterm" },
+            }),
+        )
+    }
+
+    fn sent_to(&self) -> Vec<u64> {
+        let sent = self.tabs.sent.lock().expect("lock");
+        sent.iter().map(|(tab, _)| *tab).collect()
+    }
+}
+
+/// Types into tabs 3 and 9 and reports how each went, then counts the saved sessions.
+const SEND_TWO: &str = r#"
+// transitus:capabilities
+// api = ["sessions:read", "tabs:write"]
+for (const tab of [3, 9]) {
+    try {
+        await transitus.tabs.send_text({ tab, text: "x" });
+        console.log(tab, "sent");
+    } catch (err) {
+        console.log(tab, err.kind);
+    }
+}
+console.log((await transitus.sessions.list()).length);
+"#;
+
+#[test]
+fn tab_binds_a_forwarded_run_to_a_tab_id_or_a_session_name() {
+    let gui = Gui::start();
+    let lab = Lab::next_to(&gui);
+    let core = gui.saved("core-sw1");
+    gui.open_tab(3, Some(&core));
+    gui.open_tab(9, None);
+    let script = lab.script("send.js", SEND_TWO);
+    let script = script.to_string_lossy();
+
+    let (by_id, id_log) = lab.run(&[&script, "--tab", "3"]);
+    let (by_name, name_log) = lab.run(&[&script, "--tab", "core-sw1"]);
+    let (unbound, unbound_log) = lab.run(&[&script]);
+
+    assert_eq!(by_id, Exit::Success, "{id_log}");
+    assert_eq!(by_name, Exit::Success, "{name_log}");
+    assert_eq!(unbound, Exit::Success, "{unbound_log}");
+    for log in [&id_log, &name_log] {
+        assert_eq!(
+            output_lines(log),
+            ["3 sent", "9 tab_out_of_scope", "1"],
+            "{log}"
+        );
+    }
+    assert_eq!(
+        output_lines(&unbound_log),
+        ["3 tab_not_bound", "9 tab_not_bound", "1"]
+    );
+    assert_eq!(gui.sent_to(), [3, 3]);
+}
+
+#[test]
+fn tab_refuses_to_start_when_it_names_no_open_tab_or_several() {
+    let gui = Gui::start();
+    let lab = Lab::next_to(&gui);
+    let edge = gui.saved("edge");
+    gui.open_tab(3, Some(&edge));
+    gui.open_tab(4, Some(&edge));
+    let script = lab.script("send.js", SEND_TWO);
+    let script = script.to_string_lossy();
+
+    let (ambiguous, ambiguous_log) = lab.run(&[&script, "--tab", "edge"]);
+    let (missing, missing_log) = lab.run(&[&script, "--tab", "5"]);
+    let (headless, headless_log) = Lab::new().run(&[&script, "--tab", "3"]);
+
+    assert_eq!(ambiguous, Exit::Usage, "{ambiguous_log}");
+    assert!(ambiguous_log.contains("tabs 3, 4"), "{ambiguous_log}");
+    assert_eq!(missing, Exit::Usage, "{missing_log}");
+    assert_eq!(headless, Exit::Usage, "{headless_log}");
+    assert!(
+        headless_log.contains("--tab needs a running Transitus"),
+        "{headless_log}"
+    );
+    for log in [&ambiguous_log, &missing_log, &headless_log] {
+        assert!(
+            output_lines(log)
+                .iter()
+                .all(|line| line.starts_with("transitus-cli:")),
+            "the script never started: {log}"
+        );
+    }
+    assert!(gui.sent_to().is_empty());
 }
 
 #[test]
@@ -581,7 +696,7 @@ fn the_run_timeout_abandons_a_call_the_gui_is_still_waiting_on() {
     let lab = Lab::next_to(&gui);
     let script = lab.script(
         "wait.lua",
-        "-- transitus:capabilities\n-- api = [\"tabs:read\"]\n\
+        "-- transitus:capabilities\n-- api = [\"tabs:read\", \"tabs:any\"]\n\
          transitus.tabs.wait_for{ tab = 1, pattern = 'never', timeout_ms = 600000 }",
     );
     let started = Instant::now();

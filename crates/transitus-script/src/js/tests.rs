@@ -134,7 +134,7 @@ fn a_script_cannot_await_its_way_past_a_stop() {
     };
     let source = r#"
         // transitus:capabilities
-        // api = ["tabs:read"]
+        // api = ["tabs:read", "tabs:any"]
         while (true) {
             try { await transitus.tabs.wait_for({ tab: 1, pattern: '$ ', timeout_ms: 60000 }); }
             catch (err) {}
@@ -208,7 +208,7 @@ fn the_wall_clock_limit_ends_a_blocked_api_call() {
     let started = Instant::now();
 
     let (result, _) = fixture.run_js(
-        "// transitus:capabilities\n// api = [\"tabs:read\"]\n\
+        "// transitus:capabilities\n// api = [\"tabs:read\", \"tabs:any\"]\n\
          await transitus.tabs.wait_for({ tab: 1, pattern: \"$ \", timeout_ms: 60000 })",
         limits,
         CancelToken::new(),
@@ -224,7 +224,7 @@ fn the_api_is_callable_with_objects_and_returns_objects() {
     let fixture = Fixture::new();
     let source = r#"
         // transitus:capabilities
-        // api = ["sessions:read", "sessions:write", "tabs:write"]
+        // api = ["sessions:read", "sessions:write", "tabs:write", "tabs:any"]
         const folder = await transitus.folders.create({ name: "lab" });
         const session = await transitus.sessions.create({
             name: "core-sw1", folder: folder.id,
@@ -377,7 +377,7 @@ fn a_vault_secret_needs_its_capability_and_never_reaches_the_log() {
         "#
     );
     let granted = format!(
-        "// transitus:capabilities\n// api = [\"tabs:write\"]\n// vault = [\"{id}\"]\n{use_secret}"
+        "// transitus:capabilities\n// api = [\"tabs:write\", \"tabs:any\"]\n// vault = [\"{id}\"]\n{use_secret}"
     );
 
     let denied = run(&fixture, &use_secret).expect_err("no capability");
@@ -435,7 +435,7 @@ fn a_wait_for_rejects_at_its_timeout_and_never_stays_pending() {
     let fixture = Fixture::new();
     let source = r#"
         // transitus:capabilities
-        // api = ["tabs:read"]
+        // api = ["tabs:read", "tabs:any"]
         const started = Date.now();
         try {
             await transitus.tabs.wait_for({ tab: 1, pattern: "$ ", timeout_ms: 100 });
@@ -479,7 +479,7 @@ fn calls_made_without_await_still_run_in_order() {
     let fixture = Fixture::new();
 
     let (result, _) = fixture.run_js(
-        "// transitus:capabilities\n// api = [\"tabs:write\"]\n\
+        "// transitus:capabilities\n// api = [\"tabs:write\", \"tabs:any\"]\n\
          transitus.tabs.send_text({ tab: 1, text: 'a' }); transitus.tabs.send_text({ tab: 1, text: 'b' });",
         Limits::default(),
         CancelToken::new(),
@@ -507,6 +507,11 @@ const JS: Lang = Lang {
 #[test]
 fn every_api_method_needs_its_scope() {
     JS.assert_every_method_needs_its_scope();
+}
+
+#[test]
+fn a_bound_run_acts_on_its_tab_only() {
+    JS.assert_a_bound_run_acts_on_its_tab_only();
 }
 
 #[test]

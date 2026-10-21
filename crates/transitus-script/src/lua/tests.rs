@@ -146,7 +146,7 @@ fn the_wall_clock_limit_ends_a_blocked_api_call() {
     let started = Instant::now();
 
     let (result, _) = fixture.run_lua(
-        "-- transitus:capabilities\n-- api = [\"tabs:read\"]\n\
+        "-- transitus:capabilities\n-- api = [\"tabs:read\", \"tabs:any\"]\n\
          transitus.tabs.wait_for{ tab = 1, pattern = \"$ \", timeout_ms = 60000 }",
         limits,
         CancelToken::new(),
@@ -162,7 +162,7 @@ fn the_api_is_callable_with_tables_and_returns_tables() {
     let fixture = Fixture::new();
     let source = r#"
         -- transitus:capabilities
-        -- api = ["sessions:read", "sessions:write", "tabs:write"]
+        -- api = ["sessions:read", "sessions:write", "tabs:write", "tabs:any"]
         local folder = transitus.folders.create{ name = "lab" }
         local session = transitus.sessions.create{
             name = "core-sw1", folder = folder.id,
@@ -230,7 +230,7 @@ fn a_vault_secret_needs_its_capability_and_never_reaches_the_log() {
         "#
     );
     let granted = format!(
-        "-- transitus:capabilities\n-- api = [\"tabs:write\"]\n-- vault = [\"{id}\"]\n{use_secret}"
+        "-- transitus:capabilities\n-- api = [\"tabs:write\", \"tabs:any\"]\n-- vault = [\"{id}\"]\n{use_secret}"
     );
 
     let denied = run(&fixture, &use_secret).expect_err("no capability");
@@ -330,6 +330,11 @@ const LUA: Lang = Lang {
 #[test]
 fn every_api_method_needs_its_scope() {
     LUA.assert_every_method_needs_its_scope();
+}
+
+#[test]
+fn a_bound_run_acts_on_its_tab_only() {
+    LUA.assert_a_bound_run_acts_on_its_tab_only();
 }
 
 #[test]

@@ -4689,6 +4689,7 @@ pub fn scripts_scope_hint(scope: transitus_script::rpc::Scope) -> Option<&'stati
     match scope {
         Scope::TabsExec => Some("can run commands on tabs"),
         Scope::TabsRead => Some("can read terminal output"),
+        Scope::TabsAny => Some("can act on any tab"),
         _ => None,
     }
 }

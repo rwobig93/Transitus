@@ -121,7 +121,8 @@ impl PythonRunner {
                 &run.script.name(),
                 run.origin.attended,
                 run.origin.run.clone(),
-            );
+            )
+            .with_tab(run.origin.tab);
             Some(
                 Grant::issue(
                     self.issuer.as_ref(),

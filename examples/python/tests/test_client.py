@@ -86,7 +86,7 @@ class ApiRoundTripTests(ServerTestCase):
 	def test_the_owner_token_reports_every_scope_and_the_version_matches(self) -> None:
 		client = self.connect()
 
-		self.assertEqual(client.scopes, ["sessions:read", "sessions:write", "profiles:write", "tabs:read", "tabs:write", "tabs:exec", "vault:list", "ui:prompt"])
+		self.assertEqual(client.scopes, ["sessions:read", "sessions:write", "profiles:write", "tabs:read", "tabs:write", "tabs:exec", "vault:list", "ui:prompt", "tabs:any"])
 		self.assertEqual(client.api.version(), {"major": 1, "minor": 1})
 
 	def test_list_sessions_returns_the_fixture_sessions(self) -> None:
@@ -186,6 +186,21 @@ class ScopeAndAuthTests(ServerTestCase):
 
 		self.assertEqual((raised.exception.code, raised.exception.kind), (-32002, "permission_denied"))
 		self.assertIn("tabs:exec", raised.exception.message)
+
+	def test_a_token_bound_to_a_tab_is_refused_every_other_tab(self) -> None:
+		owner = self.connect()
+		issued = owner.call("rpc.issue_token", {"scopes": ["tabs:write"], "ttl_secs": 60, "label": "bound.py", "tab": 1})
+		client = TransitusClient.connect(self.server.info["endpoint"], issued["token"])
+		self.addCleanup(client.close)
+
+		with self.assertRaises(RpcError) as other:
+			client.tabs.send_text(tab=2, text="x")
+		with self.assertRaises(RpcError) as current:
+			client.broadcast.send(target={"kind": "current_tab"}, text="x")
+
+		self.assertEqual((other.exception.code, other.exception.kind), (-32014, "tab_out_of_scope"))
+		self.assertIn("tabs:any", other.exception.message)
+		self.assertEqual(current.exception.kind, "tab_out_of_scope")
 
 	def test_a_read_only_token_is_refused_a_profile_write_by_the_server(self) -> None:
 		client = self.connect("read_only_token")

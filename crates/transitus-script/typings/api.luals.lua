@@ -214,6 +214,9 @@
 ---| "unavailable" # The operation needs something that is not there right now (no GUI, tab not connected).
 ---| "storage" # Reading or writing the session store failed.
 ---| "script" # The script itself failed: syntax error, uncaught exception, non-zero exit.
+---| "tab_not_bound" # The run is bound to no tab, so it may not act on one: start it from a tab, pass `--tab` to the CLI, or declare the `tabs:any` scope.
+---| "tab_out_of_scope" # The run is bound to one tab and the call acts on another, or on tabs it cannot name in advance; acting on other tabs needs the `tabs:any` scope.
+---| "tab_gone" # The tab the run is bound to was closed.
 
 ---@class EventSessionCreated
 ---@field event "session_created"

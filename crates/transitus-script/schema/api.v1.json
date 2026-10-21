@@ -991,6 +991,21 @@
           "const": "script",
           "description": "The script itself failed: syntax error, uncaught exception, non-zero exit.",
           "type": "string"
+        },
+        {
+          "const": "tab_not_bound",
+          "description": "The run is bound to no tab, so it may not act on one: start it from a tab, pass\n`--tab` to the CLI, or declare the `tabs:any` scope.",
+          "type": "string"
+        },
+        {
+          "const": "tab_out_of_scope",
+          "description": "The run is bound to one tab and the call acts on another, or on tabs it cannot name in\nadvance; acting on other tabs needs the `tabs:any` scope.",
+          "type": "string"
+        },
+        {
+          "const": "tab_gone",
+          "description": "The tab the run is bound to was closed.",
+          "type": "string"
         }
       ]
     },

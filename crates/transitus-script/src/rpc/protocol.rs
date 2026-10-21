@@ -16,15 +16,18 @@ use crate::api::{ApiError, ErrorKind};
 pub const AUTHENTICATE: &str = "rpc.authenticate";
 /// Owner only: params `{"scopes": [...], "ttl_secs": n}` and optionally `"label"` (the script's
 /// name, plain text of up to 120 characters), `"attended"` (default true) and `"run"` (32 hex
-/// digits, generated when absent) that every call of the token is made as; result
+/// digits, generated when absent) that every call of the token is made as, and `"tab"` (the tab
+/// id the run is bound to; without it the run is bound to no tab unless `scopes` holds
+/// `tabs:any`), kept on the server side, never in the token text; result
 /// `{"id": "...", "token": "...", "expires_in_secs": n}`.
 pub const ISSUE_TOKEN: &str = "rpc.issue_token";
 /// Owner only: params `{"id": "..."}`.
 pub const REVOKE_TOKEN: &str = "rpc.revoke_token";
-/// Owner only: params `{"label": "...", "attended": bool}` and optionally `"run"`; the later
-/// calls of this connection are made as that caller (a script run, attended or not) instead of
-/// the nameless, attended one every connection starts as. A scoped token cannot change its
-/// origin.
+/// Owner only: params `{"label": "...", "attended": bool}` and optionally `"run"` and either
+/// `"tab"` (the tab id the run is bound to) or `"any_tab": true` (its manifest holds
+/// `tabs:any`); without either the run is bound to no tab. The later calls of this connection are
+/// made as that caller (a script run, attended or not) instead of the nameless, attended,
+/// unrestricted one every connection starts as. A scoped token cannot change its origin.
 pub const SET_ORIGIN: &str = "rpc.set_origin";
 
 const VERSION: &str = "2.0";
@@ -54,10 +57,13 @@ pub enum RpcErrorCode {
     RequestTooLarge,
     /// The server is at its connection limit; the connection is closed.
     ServerBusy,
+    TabNotBound,
+    TabOutOfScope,
+    TabGone,
 }
 
 impl RpcErrorCode {
-    const ALL: [RpcErrorCode; 17] = [
+    const ALL: [RpcErrorCode; 20] = [
         Self::ParseError,
         Self::InvalidRequest,
         Self::MethodNotFound,
@@ -75,6 +81,9 @@ impl RpcErrorCode {
         Self::RateLimited,
         Self::RequestTooLarge,
         Self::ServerBusy,
+        Self::TabNotBound,
+        Self::TabOutOfScope,
+        Self::TabGone,
     ];
 
     pub const fn code(self) -> i64 {
@@ -96,6 +105,9 @@ impl RpcErrorCode {
             Self::RateLimited => -32010,
             Self::RequestTooLarge => -32011,
             Self::ServerBusy => -32012,
+            Self::TabNotBound => -32013,
+            Self::TabOutOfScope => -32014,
+            Self::TabGone => -32015,
         }
     }
 
@@ -116,6 +128,9 @@ impl RpcErrorCode {
             ErrorKind::Unavailable => Self::Unavailable,
             ErrorKind::Storage => Self::Storage,
             ErrorKind::Script => Self::Script,
+            ErrorKind::TabNotBound => Self::TabNotBound,
+            ErrorKind::TabOutOfScope => Self::TabOutOfScope,
+            ErrorKind::TabGone => Self::TabGone,
         }
     }
 
@@ -136,6 +151,9 @@ impl RpcErrorCode {
             Self::InternalError | Self::Unavailable | Self::ServerBusy => ErrorKind::Unavailable,
             Self::Storage => ErrorKind::Storage,
             Self::Script => ErrorKind::Script,
+            Self::TabNotBound => ErrorKind::TabNotBound,
+            Self::TabOutOfScope => ErrorKind::TabOutOfScope,
+            Self::TabGone => ErrorKind::TabGone,
         }
     }
 }
@@ -357,6 +375,24 @@ mod tests {
         );
         let unknown = RpcFault::from(ApiError::new(ErrorKind::UnknownMethod, "no method"));
         assert_eq!(unknown.code, -32601);
+    }
+
+    #[test]
+    fn the_tab_binding_kinds_travel_with_their_own_codes() {
+        for (kind, code, wire) in [
+            (ErrorKind::TabNotBound, -32013, "tab_not_bound"),
+            (ErrorKind::TabOutOfScope, -32014, "tab_out_of_scope"),
+            (ErrorKind::TabGone, -32015, "tab_gone"),
+        ] {
+            let fault = RpcFault::from(ApiError::new(kind, "bound"));
+            assert_eq!(fault.code, code);
+            assert_eq!(fault.kind(), Some(kind));
+            assert_eq!(fault.error_code().map(RpcErrorCode::kind), Some(kind));
+            assert_eq!(
+                serde_json::to_value(&fault).expect("json")["data"]["kind"],
+                wire
+            );
+        }
     }
 
     #[test]

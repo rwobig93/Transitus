@@ -23,6 +23,10 @@
 //! starts ([`parameters`]); `--ask` puts the ones not given to the user as a form in the running
 //! Transitus, only from a terminal, never for an unattended run.
 //!
+//! A run acts only on the tab `--tab` names ([`tab_choice`], resolved once at the start against
+//! the running Transitus), or on no tab without it, unless the script declares `tabs:any`; the
+//! binding travels with the origin and in the Python token like attendance does.
+//!
 //! [`ScriptRun`] does one run and maps its end to a stable [`Exit`] code; [`Cli`] is the entry
 //! of both the `transitus-cli` binary and the GUI binary's `transitus --run-script` shim.
 //!
@@ -45,6 +49,7 @@ mod output;
 mod parameters;
 mod remote;
 mod run;
+mod tab_choice;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -63,6 +68,7 @@ pub use forget::{ForgetHost, Report};
 pub use headless::{HeadlessHost, StoreLock};
 pub use output::Output;
 pub use run::ScriptRun;
+pub use tab_choice::TabChoice;
 
 /// The default log file of a detached run, in the log folder.
 pub const DETACHED_LOG: &str = "transitus-cli.log";

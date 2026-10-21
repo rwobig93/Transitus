@@ -9,19 +9,26 @@ use super::grants::{GrantLookup, ScriptGrants};
 use super::limits::{Budget, Limits};
 use super::log::{LogSink, RunLog};
 use super::registry::{Dispatch, EngineRegistry, ExternalRun};
-use crate::api::{Api, CallOrigin, CancelToken, EngineId, ErrorKind, RunKey, ScriptError};
+use crate::api::{
+    Api, CallOrigin, CancelToken, EngineId, ErrorKind, RunKey, ScriptError, TabAccess, TabId,
+};
+use crate::rpc::Scope;
 
-/// Who a run is for: whether a person is there to answer its dialogs, and the key that names
-/// the run. A caller that has to ask the user before the run starts (a form for secret values)
-/// sets `run` first and passes the same key on.
+/// Who a run is for: whether a person is there to answer its dialogs, the key that names the
+/// run and the tab it was started from. A caller that has to ask the user before the run starts
+/// (a form for secret values) sets `run` first and passes the same key on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunOrigin {
     pub attended: bool,
     pub run: RunKey,
+    /// The tab the run is bound to; `None` binds it to no tab. A run whose manifest holds the
+    /// `tabs:any` scope may act on every tab whatever this says.
+    pub tab: Option<TabId>,
 }
 
 impl RunOrigin {
-    /// An unattended run with a new key: its dialogs are answered from their defaults or fail.
+    /// An unattended run with a new key, bound to no tab: its dialogs are answered from their
+    /// defaults or fail.
     pub fn unattended() -> Self {
         Self {
             attended: false,
@@ -29,18 +36,29 @@ impl RunOrigin {
         }
     }
 
-    /// What the API sees of the run of `script`.
-    pub fn call_origin(&self, script: &Script) -> CallOrigin {
-        CallOrigin::new(script.name(), self.attended).with_run(self.run.clone())
+    /// The same run bound to `tab` (to none for `None`).
+    #[must_use]
+    pub fn with_tab(mut self, tab: Option<TabId>) -> Self {
+        self.tab = tab;
+        self
+    }
+
+    /// What the API sees of the run of `script` holding `scopes`.
+    pub fn call_origin(&self, script: &Script, scopes: &[Scope]) -> CallOrigin {
+        let access = TabAccess::for_run(scopes.contains(&Scope::TabsAny), self.tab);
+        CallOrigin::new(script.name(), self.attended)
+            .with_run(self.run.clone())
+            .with_tab_access(access)
     }
 }
 
 impl Default for RunOrigin {
-    /// An attended run with a new key.
+    /// An attended run with a new key, bound to no tab.
     fn default() -> Self {
         Self {
             attended: true,
             run: RunKey::generate(),
+            tab: None,
         }
     }
 }
@@ -174,7 +192,7 @@ impl ScriptHost {
             .map_err(|err| ScriptError::new(id, ErrorKind::Unavailable, err.to_string()))?;
         let budget = Budget::start(self.limits, request.cancel.clone());
         let module_root = script.module_root(self.module_root.as_deref());
-        let origin = request.origin.call_origin(script);
+        let origin = request.origin.call_origin(script, capabilities.scopes());
         let context = RunContext::new(
             script,
             &request.args,
@@ -391,8 +409,40 @@ mod tests {
 
         assert_eq!(
             *backend.1.lock().expect("lock"),
-            [CallOrigin::new("remote.lua", false).with_run(origin.run)]
+            [CallOrigin::new("remote.lua", false)
+                .with_run(origin.run)
+                .with_tab_access(TabAccess::Unbound)]
         );
+    }
+
+    #[test]
+    fn a_run_is_bound_to_its_tab_unless_its_manifest_holds_tabs_any() {
+        let fixture = Fixture::new();
+        let backend = Arc::new(ForwardingBackend::default());
+        let host = ScriptHost::with_backend(backend.clone(), EngineRegistry::builtin());
+        let bound = write_script(fixture.dir.path(), "bound.lua", "transitus.api.version()");
+        let any = write_script(
+            fixture.dir.path(),
+            "any.lua",
+            "-- transitus:capabilities
+-- api = [\"tabs:any\"]
+transitus.api.version()",
+        );
+
+        for script in [&bound, &any] {
+            let mut request = fixture.request(script, Arc::new(MemoryLog::default()));
+            request.origin = RunOrigin::default().with_tab(Some(TabId(4)));
+            host.run(request).expect("run");
+        }
+
+        let access: Vec<_> = backend
+            .1
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(CallOrigin::tab_access)
+            .collect();
+        assert_eq!(access, [TabAccess::Bound(TabId(4)), TabAccess::Any]);
     }
 
     #[test]
@@ -465,7 +515,9 @@ mod tests {
 
         assert_eq!(
             *fixture.host.prompts.lock().expect("lock"),
-            [CallOrigin::new("ask.lua", true).with_run(origin.run)]
+            [CallOrigin::new("ask.lua", true)
+                .with_run(origin.run)
+                .with_tab_access(TabAccess::Unbound)]
         );
     }
 

@@ -927,11 +927,55 @@ fn an_attended_run_asks_as_its_script_through_its_token() {
 
     let lines = output(&log);
     assert!(lines.contains(&"asked True".to_owned()), "{lines:?}");
+    let asked = crate::api::CallOrigin::new("deploy.py", true)
+        .with_run(origin.run)
+        .with_tab_access(crate::api::TabAccess::Unbound);
     assert_eq!(
         *server.fixture.host.prompts.lock().expect("lock"),
-        [
-            crate::api::CallOrigin::new("deploy.py", true).with_run(origin.run.clone()),
-            crate::api::CallOrigin::new("deploy.py", true).with_run(origin.run)
-        ]
+        [asked.clone(), asked]
+    );
+}
+
+/// Tries `send_text` on tabs 1 and 2 and prints how each went.
+const SEND: &str = r#"from transitus import TransitusClient
+from transitus.errors import RpcError
+with TransitusClient.connect() as client:
+    for tab in (1, 2):
+        try:
+            client.tabs.send_text(tab=tab, text="x")
+            print(tab, "sent")
+        except RpcError as error:
+            print(tab, error.kind)
+    print("listed", len(client.tabs.list()))
+"#;
+
+#[test]
+fn a_python_run_reaches_only_the_tab_its_token_is_bound_to() {
+    let Some(python) = test_python("a_python_run_reaches_only_the_tab_its_token_is_bound_to")
+    else {
+        return;
+    };
+    let server = Server::start();
+    let run = |scopes: &str, tab: Option<u64>| {
+        let log = Arc::new(MemoryLog::default());
+        let source = format!("# transitus:capabilities\n# api = [{scopes}]\n{SEND}");
+        let origin = RunOrigin::default().with_tab(tab.map(crate::api::TabId));
+        server
+            .run_as(&python, "send.py", &source, origin, log.clone())
+            .expect("ran");
+        output(&log)
+    };
+
+    let bound = run(r#""tabs:read", "tabs:write""#, Some(1));
+    let unbound = run(r#""tabs:read", "tabs:write""#, None);
+    let any = run(r#""tabs:read", "tabs:write", "tabs:any""#, Some(1));
+
+    assert_eq!(bound, ["1 sent", "2 tab_out_of_scope", "listed 0"]);
+    assert_eq!(unbound, ["1 tab_not_bound", "2 tab_not_bound", "listed 0"]);
+    assert_eq!(any, ["1 sent", "2 sent", "listed 0"]);
+    let claims = server.claims();
+    assert_eq!(
+        claims.iter().map(|claims| claims.tab).collect::<Vec<_>>(),
+        [Some(crate::api::TabId(1)), None, Some(crate::api::TabId(1))]
     );
 }

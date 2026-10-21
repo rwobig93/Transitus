@@ -168,6 +168,26 @@ class ColorProfile(TypedDict):
 	"""Exactly 16 colors: the ANSI palette, black first."""
 	schema_version: int
 
+# How `tabs.run_command` ran a command.
+CommandMode: TypeAlias = Literal["exec", "shell"]
+
+class CommandOutput(TypedDict):
+	"""What a command run by `tabs.run_command` printed. In shell mode `stdout` is the one terminal stream and `stderr` is empty."""
+
+	completed_by: CompletedBy
+	exit_status: NotRequired[int | None]
+	"""The exit status: set in exec mode when the command exited with one, and in shell mode only when the marker ended the command."""
+	mode: CommandMode
+	signal: NotRequired[str | None]
+	"""Exec mode: the name of the signal that ended the command, such as `TERM`."""
+	stderr: str
+	stdout: str
+	truncated: bool
+	"""Output beyond `max_output_bytes` was dropped."""
+
+# What told `tabs.run_command` that the command had finished.
+CompletedBy: TypeAlias = Literal["exit", "marker", "prompt", "idle"]
+
 class ConfirmRequest(TypedDict):
 	"""Asks a yes/no question. Every `ui.*` request takes the optional `title` (at most 120 characters), `message` (at most 4000), `tab` (opens the dialog in the window showing that tab; the most recently used window when absent) and `timeout_ms` (1 to 86 400 000; without it only the run's own limit bounds the wait). All text is shown as plain text."""
 
@@ -946,6 +966,29 @@ class Rgb(TypedDict):
 	g: int
 	r: int
 
+class RunCommandRequest(TypedDict):
+	"""Runs `command` on a terminal tab and returns what it printed, failing after `timeout_ms`, which is required."""
+
+	command: str
+	"""1 to 16384 bytes without NUL; a single line in shell mode."""
+	max_output_bytes: NotRequired[int]
+	"""The most output kept per stream, 1 to 8388608 bytes; `truncated` tells when more came."""
+	mode: NotRequired[RunMode]
+	"""`auto` (default): exec on SSH tabs, shell on the others. Giving `shell` picks shell mode."""
+	secret_input: NotRequired[SecretInput | None]
+	"""A secret to type when the command asks for it."""
+	shell: NotRequired[ShellOptions | None]
+	"""Shell mode settings; refused with `mode = "exec"`."""
+	strip_ansi: NotRequired[bool]
+	"""Remove terminal escape sequences from the output."""
+	tab: TabId
+	"""A terminal tab; remote display and file manager tabs are refused."""
+	timeout_ms: int
+	"""Required: give up after this many milliseconds (at most one day). Output is not returned on timeout; read the scrollback instead."""
+
+# The mode a `tabs.run_command` caller asks for.
+RunMode: TypeAlias = Literal["auto", "exec", "shell"]
+
 class ScreenText(TypedDict):
 	"""The visible screen of a terminal tab as text, one string per row."""
 
@@ -961,6 +1004,14 @@ class ScriptError(TypedDict):
 	"""Innermost frame first; empty when the engine has no stack to report."""
 	kind: ErrorKind
 	message: str
+
+class SecretInput(TypedDict):
+	"""A secret `tabs.run_command` types when the command asks for it."""
+
+	handle: str
+	"""A secret handle: `sec_` and 32 lowercase hex digits."""
+	prompt: str
+	"""A regex for the question the secret answers, matched against the last output line."""
 
 class SelectRequest(TypedDict):
 	"""Asks for one entry of a list; takes the common `ui.*` fields (see `ui.confirm`)."""
@@ -1023,6 +1074,18 @@ class SetDefaultProfileRequest(TypedDict):
 	id: NotRequired[ProfileId | None]
 	"""The new default; there is none when absent."""
 	kind: ProfileKind
+
+# How shell mode tells that the command has finished.
+ShellCompletion: TypeAlias = Literal["prompt", "marker", "idle"]
+
+class ShellOptions(TypedDict):
+	"""Shell mode settings of `tabs.run_command`."""
+
+	completion: NotRequired[ShellCompletion]
+	idle_ms: NotRequired[int | None]
+	"""With `completion = "idle"` only: the quiet time that ends the command, 200 to 60000 ms (default 1000)."""
+	prompt: NotRequired[str | None]
+	"""With `completion = "prompt"` only: a regex matched against the last output line, used instead of the prompt shown when the command is typed."""
 
 SmartCardKey: TypeAlias = Literal["auto"] | SmartCardKeyChoice
 
@@ -1295,6 +1358,8 @@ class TransitusTabs:
 		"""The newest scrollback lines of a terminal tab, oldest first."""
 	def wait_for(self, *, pattern: str, regex: bool = ..., tab: TabId, timeout_ms: int) -> WaitMatch:
 		"""Waits until a terminal tab shows a pattern, failing after the mandatory timeout."""
+	def run_command(self, *, command: str, max_output_bytes: int = ..., mode: RunMode = ..., secret_input: SecretInput | None = ..., shell: ShellOptions | None = ..., strip_ansi: bool = ..., tab: TabId, timeout_ms: int) -> CommandOutput:
+		"""Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused."""
 
 class TransitusBroadcast:
 	def send(self, *, keys: bool = ..., line_ending: LineEnding | None = ..., target: BroadcastTarget, text: str) -> BroadcastResult:

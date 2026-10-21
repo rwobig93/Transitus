@@ -48,13 +48,13 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 | `transitus.sessions` | `list`, `get`, `create`, `update`, `move`, `delete`, `connect` |
 | `transitus.folders` | `list`, `create`, `rename`, `move`, `delete` (empty folders only) |
 | `transitus.profiles` | `list`, `get`, `get_default`, `create`, `update`, `delete`, `set_default`, each for one `kind`: `color`, `highlight`, `keepalive`, `ssh_config` or `button_bar` |
-| `transitus.tabs` | `list`, `disconnect`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `wait_for` |
+| `transitus.tabs` | `list`, `disconnect`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `wait_for`, `run_command` (run a command and get what it printed, see [Run a command on a tab](#run-a-command-on-a-tab)) |
 | `transitus.broadcast` | `send`, the same as [Send to several sessions](broadcast.md); `send` takes `keys: true` to read `{key:NAME}` tokens as the send panel does (not together with `line_ending`) |
 | `transitus.button_bars` | `list`, `invoke` (`tab`, `bar`, `button`; `answers` gives the values of the button's `{prompt:Label}` questions by label and `use_defaults = true` lets the rest take their defaults, see [Button bars](button-bars.md)) |
 | `transitus.vault` | `list` entry ids, plus the user name of the entries the manifest `vault` key lists while the vault is unlocked (a locked vault gives ids only). Secrets are never returned by the API |
 | `transitus.ui` | `confirm`, `select`, `choose`, `checklist`, `input`, `form`: ask the user a question in a dialog, see [Ask the user](#ask-the-user) |
 
-`tabs.list` reports each open tab with a `kind` of `terminal` (SSH, Telnet and serial), `remote_display` (RDP and VNC) or `files` (SFTP, SCP and FTP file managers), and its connection state. Only terminal tabs take `send_text`, `send_keys`, `read_screen`, `read_scrollback` and `wait_for`; on the other kinds they fail with `invalid_request`. `tabs.disconnect` works on every kind. A script that switches on `kind` should handle values it does not know
+`tabs.list` reports each open tab with a `kind` of `terminal` (SSH, Telnet and serial), `remote_display` (RDP and VNC) or `files` (SFTP, SCP and FTP file managers), and its connection state. Only terminal tabs take `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `wait_for` and `run_command`; on the other kinds they fail with `invalid_request`. `tabs.disconnect` works on every kind. A script that switches on `kind` should handle values it does not know
 
 `tabs.wait_for` always needs `timeout_ms`; a call without it is rejected. A write that changes a field an administrator locks is rejected with an error that names the field, instead of being ignored. Scripts receive their arguments as `transitus.args`. The Scripts panel starts scripts without arguments. Arguments come from `transitus-cli run-script --arg KEY=VALUE` or from a [button bar](button-bars.md#script-arguments) button that runs the script, which sets up to 8 fixed `name=value` pairs (names of letters, digits, `_` and `-`, values of at most 256 bytes). Neither accepts a name that looks like a credential; secrets belong in the vault and are read with `transitus.vault.resolve`, not passed as arguments
 
@@ -137,6 +137,48 @@ with TransitusClient.connect() as transitus:
         print(answer["values"]["folder"])
 ```
 
+### Run a command on a tab
+
+`tabs.run_command` runs a command on an open terminal tab and returns what it printed. It needs the `tabs:exec` scope, which `tabs:write` does not include. Transitus does not run commands on tabs yet: until it does, every call fails with `unavailable`
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `tab` | Required | A terminal tab |
+| `command` | Required | 1 to 16384 bytes, no NUL character; a single line in shell mode |
+| `timeout_ms` | Required | 1 to 86400000. When it runs out the call fails with `timeout` and returns no output; read the scrollback to see what was printed |
+| `mode` | `auto` | `exec`, `shell`, or `auto`: exec on SSH tabs, shell on Telnet and serial tabs. Giving `shell` settings picks shell mode |
+| `max_output_bytes` | 1048576 | 1 to 8388608, per output stream; `truncated` tells when more came |
+| `strip_ansi` | `true` | Remove terminal escape sequences (colors, cursor movement) from the output |
+| `shell.completion` | `prompt` | How shell mode tells the command finished: `prompt` (the prompt comes back), `marker` (a status line printed after the command) or `idle` (no output for `idle_ms`) |
+| `shell.prompt` | The prompt on screen | With `prompt` only: a regex for the last output line, instead of the prompt shown when the command was typed |
+| `shell.idle_ms` | 1000 | With `idle` only: 200 to 60000 |
+| `secret_input` | None | `{ handle, prompt }`: a secret to type when the command asks for it. Not available yet; a call with it fails with `unavailable` |
+
+The result is `{ mode, stdout, stderr, exit_status, signal, truncated, completed_by }`:
+
+- Exec mode: `{ "mode": "exec", "stdout": "...", "stderr": "...", "exit_status": 0, "signal": null, "truncated": false, "completed_by": "exit" }`. `signal` names the signal that ended the command, such as `TERM`
+- Shell mode: `{ "mode": "shell", "stdout": "...", "stderr": "", "exit_status": null, "signal": null, "truncated": false, "completed_by": "prompt" }`. The terminal has one stream, so everything is in `stdout`; `exit_status` is set only when `completed_by` is `marker`
+- `completed_by` is `exit`, `marker`, `prompt` or `idle`
+
+The two modes behave differently:
+
+- Exec mode runs the command as its own shell invocation on the tab's SSH connection, not in the shell you see. It does not share that shell's working folder, environment or `sudo` state, a `cd` does not carry over to the next call, and nothing appears in the tab. A server may refuse it, and network devices often have no exec at all: use `mode = "shell"` for them
+- Shell mode types the command into the tab, where you see it run, and reads the answer from the terminal. Anything typed into the tab at the same time ends up in the output. The prompt is learned from the line the cursor is on when the command is typed, so a prompt that changes from command to command (for example one showing the folder) needs `shell.prompt`
+- The `marker` completion adds `; printf ...` after the command to print a status line with the exit status, so it needs a POSIX shell (not network devices or Windows `cmd`). A command with a `#` comment or an open quote, or one that ends in `&`, `|`, `;` or `\`, is refused with `invalid_request` because the status line would not run. The remote side can print the same line itself, so do not rely on the exit status of a host you do not trust
+- Remote display and file manager tabs are refused. Telnet and serial tabs have no exec, so `auto` uses shell mode there and `exec` fails
+- A JavaScript script's `run_command` calls run one at a time in the order it made them, like the `ui` calls
+
+```lua
+-- transitus:capabilities
+-- api = ["tabs:read", "tabs:exec"]
+for _, tab in ipairs(transitus.tabs.list()) do
+  if tab.kind == "terminal" then
+    local out = transitus.tabs.run_command{ tab = tab.id, command = "uptime", timeout_ms = 30000 }
+    print(tab.title .. ": " .. out.stdout)
+  end
+end
+```
+
 ## Capabilities: what a script may touch
 
 A script gets nothing but `transitus.api.version` unless its manifest asks for more. The manifest is a comment block at the top of the script, right after a `transitus:capabilities` line, written in TOML:
@@ -152,7 +194,7 @@ A script gets nothing but `transitus.api.version` unless its manifest asks for m
 
 | Key | Grants | Through |
 | --- | --- | --- |
-| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `vault:list`, `ui:prompt` | The [API](#the-api) groups |
+| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `ui:prompt` | The [API](#the-api) groups |
 | `filesystem` | Read and write below the listed folders or files. Relative entries start at the script's folder | `transitus.fs.read`, `write`, `list` |
 | `exec` | Run exactly the listed programs | `transitus.process.exec` |
 | `network` | Open TCP connections to the listed `host:port` endpoints | `transitus.net.tcp_exchange` |
@@ -160,7 +202,7 @@ A script gets nothing but `transitus.api.version` unless its manifest asks for m
 
 Everything is denied unless listed, and asking for anything else is an error rather than a prompt. An unknown key in the manifest is an error, so a typo cannot widen what a script may do. Paths are resolved before the check, so `..` and symbolic links cannot reach outside the granted folders. Reads, command output and network replies are capped at 4 MiB. A program started with `transitus.process.exec` is ended together with every process it started when the run is cancelled or out of time, and anything it leaves running after it exits is ended too, so a command cannot start a background job that outlives the call (a process that deliberately leaves its process group or job, such as one started with `setsid`, is not caught). A vault secret reaches the script as an opaque value that prints as `<secret>` and never reaches the log. Resolving one needs an unlocked vault (see [Vault](vault.md))
 
-The API scopes are reach, so grant them as carefully as `network` or `filesystem`. `tabs:write` types into every open tab, including SSH sessions you are logged in to, and connects saved sessions; with `sessions:write` as well, a script can save a session to any host and connect it. A script that shares a folder in an RDP session it saves needs that folder in its `filesystem` grant, as an absolute path. What each scope allows and what the sandbox does not contain is in [API scopes and the sandbox](../scripting-examples.md#api-scopes-and-the-sandbox)
+The API scopes are reach, so grant them as carefully as `network` or `filesystem`. `tabs:write` types into every open tab, including SSH sessions you are logged in to, and connects saved sessions; with `sessions:write` as well, a script can save a session to any host and connect it. `tabs:exec` is the strongest tab scope: it runs commands on every open terminal tab and reads what they print, and in exec mode nothing shows in the tab. A script that shares a folder in an RDP session it saves needs that folder in its `filesystem` grant, as an absolute path. What each scope allows and what the sandbox does not contain is in [API scopes and the sandbox](../scripting-examples.md#api-scopes-and-the-sandbox)
 
 Python scripts cannot be held to `filesystem`, `exec`, `network` or `vault` grants, so their manifest lists only API scopes, for example `# api = ["sessions:read"]`. See [Script examples and the Python client](../scripting-examples.md#the-python-client). A Python script runs with the full rights of your user, so its operating system limits guard against accidents, not against a script out to do harm; on Linux a program it starts that calls `setsid` also escapes the kill at the end of the run (its CPU limit still ends it eventually)
 

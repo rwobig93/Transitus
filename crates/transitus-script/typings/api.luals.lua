@@ -126,6 +126,28 @@
 ---@field palette Rgb[] # Exactly 16 colors: the ANSI palette, black first.
 ---@field schema_version integer
 
+--- How `tabs.run_command` ran a command.
+---@alias CommandMode
+---| "exec" # On its own SSH exec channel beside the tab's shell: separate output streams and an exit status, but not the shell's directory, environment or sudo state.
+---| "shell" # Typed into the tab's terminal, as a user would; the one terminal stream is `stdout`.
+
+--- What a command run by `tabs.run_command` printed. In shell mode `stdout` is the one terminal stream and `stderr` is empty.
+---@class CommandOutput
+---@field completed_by CompletedBy
+---@field exit_status? integer # The exit status: set in exec mode when the command exited with one, and in shell mode only when the marker ended the command.
+---@field mode CommandMode
+---@field signal? string # Exec mode: the name of the signal that ended the command, such as `TERM`.
+---@field stderr string
+---@field stdout string
+---@field truncated boolean # Output beyond `max_output_bytes` was dropped.
+
+--- What told `tabs.run_command` that the command had finished.
+---@alias CompletedBy
+---| "exit" # Exec mode: the command exited.
+---| "marker" # Shell mode: the status line printed after the command.
+---| "prompt" # Shell mode: the prompt came back.
+---| "idle" # Shell mode: the tab printed nothing for `idle_ms`.
+
 --- Asks a yes/no question. Every `ui.*` request takes the optional `title` (at most 120 characters), `message` (at most 4000), `tab` (opens the dialog in the window showing that tab; the most recently used window when absent) and `timeout_ms` (1 to 86 400 000; without it only the run's own limit bounds the wait). All text is shown as plain text.
 ---@class ConfirmRequest
 ---@field danger? boolean # Yes is a destructive action: it is styled as one and No has the initial focus.
@@ -757,6 +779,23 @@
 ---@field g integer
 ---@field r integer
 
+--- Runs `command` on a terminal tab and returns what it printed, failing after `timeout_ms`, which is required.
+---@class RunCommandRequest
+---@field command string # 1 to 16384 bytes without NUL; a single line in shell mode.
+---@field max_output_bytes? integer # The most output kept per stream, 1 to 8388608 bytes; `truncated` tells when more came.
+---@field mode? RunMode # `auto` (default): exec on SSH tabs, shell on the others. Giving `shell` picks shell mode.
+---@field secret_input? SecretInput # A secret to type when the command asks for it.
+---@field shell? ShellOptions # Shell mode settings; refused with `mode = "exec"`.
+---@field strip_ansi? boolean # Remove terminal escape sequences from the output.
+---@field tab TabId # A terminal tab; remote display and file manager tabs are refused.
+---@field timeout_ms integer # Required: give up after this many milliseconds (at most one day). Output is not returned on timeout; read the scrollback instead.
+
+--- The mode a `tabs.run_command` caller asks for.
+---@alias RunMode
+---| "auto" # Exec on SSH tabs, shell on the other terminal tabs.
+---| "exec" # A separate SSH exec channel; SSH tabs only.
+---| "shell" # Typed into the tab's terminal.
+
 --- The visible screen of a terminal tab as text, one string per row.
 ---@class ScreenText
 ---@field cursor_column integer
@@ -769,6 +808,11 @@
 ---@field frames Frame[] # Innermost frame first; empty when the engine has no stack to report.
 ---@field kind ErrorKind
 ---@field message string
+
+--- A secret `tabs.run_command` types when the command asks for it.
+---@class SecretInput
+---@field handle string # A secret handle: `sec_` and 32 lowercase hex digits.
+---@field prompt string # A regex for the question the secret answers, matched against the last output line.
 
 --- Asks for one entry of a list; takes the common `ui.*` fields (see `ui.confirm`).
 ---@class SelectRequest
@@ -816,6 +860,18 @@
 ---@class SetDefaultProfileRequest
 ---@field id? ProfileId # The new default; there is none when absent.
 ---@field kind ProfileKind
+
+--- How shell mode tells that the command has finished.
+---@alias ShellCompletion
+---| "prompt" # The prompt comes back: the prompt shown when the command is typed, or `prompt`.
+---| "marker" # A status line printed after the command (`; printf ...` is appended), which also gives the exit status. Needs a POSIX shell; a command with a `#` comment or an open quote, or one ending in `&`, `|`, `;` or `\`, is refused because the status line would not run.
+---| "idle" # The tab prints nothing for `idle_ms`.
+
+--- Shell mode settings of `tabs.run_command`.
+---@class ShellOptions
+---@field completion? ShellCompletion
+---@field idle_ms? integer # With `completion = "idle"` only: the quiet time that ends the command, 200 to 60000 ms (default 1000).
+---@field prompt? string # With `completion = "prompt"` only: a regex matched against the last output line, used instead of the prompt shown when the command is typed.
 
 ---@alias SmartCardKey "auto"|SmartCardKeyChoice
 
@@ -884,8 +940,8 @@
 --- What an open tab shows.
 ---@alias TabKind
 ---| "terminal" # SSH, Telnet or serial terminal.
----| "remote_display" # RDP or VNC desktop; read and wait-for do not apply, and text send works on VNC tabs only.
----| "files" # SFTP, SCP or FTP file manager; text send, read and wait-for do not apply.
+---| "remote_display" # RDP or VNC desktop; read, wait-for and run-command do not apply, and text send works on VNC tabs only.
+---| "files" # SFTP, SCP or FTP file manager; text send, read, wait-for and run-command do not apply.
 
 ---@class TabRequest
 ---@field tab TabId
@@ -1066,6 +1122,7 @@
 ---@field read_screen fun(params: TabRequest): ScreenText # The visible screen of a terminal tab.
 ---@field read_scrollback fun(params: ReadScrollbackRequest): string[] # The newest scrollback lines of a terminal tab, oldest first.
 ---@field wait_for fun(params: WaitForRequest): WaitMatch # Waits until a terminal tab shows a pattern, failing after the mandatory timeout.
+---@field run_command fun(params: RunCommandRequest): CommandOutput # Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused.
 
 ---@class TransitusBroadcast
 ---@field send fun(params: BroadcastRequest): BroadcastResult # Sends text to several tabs at once (multi-session send); a VNC tab is typed as key presses, and one that cannot take the text is left out of the result.

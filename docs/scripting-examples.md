@@ -82,6 +82,7 @@ Every script, in any of the three languages, reaches the automation API only wit
 | `profiles:write` | Create, change and delete profiles (color, highlight, keepalive, SSH algorithm, button bar) and set their defaults |
 | `tabs:read` | List tabs, read their screen and scrollback, wait for text |
 | `tabs:write` | Connect saved sessions, disconnect and type into tabs, broadcast, run buttons |
+| `tabs:exec` | Run commands on terminal tabs and read what they print (`tabs.run_command`); not part of `tabs:write` |
 | `vault:list` | List vault entry ids (never secrets) |
 | `ui:prompt` | Asks you questions, reaches nothing else |
 
@@ -102,6 +103,7 @@ What the Lua and JavaScript sandbox contains:
 What the API scopes hand over, so grant them like `network` or `filesystem`:
 
 - `tabs:write` types into every open tab, including SSH sessions you are logged in to, and connects any saved session
+- `tabs:exec` is the strongest tab scope: it runs commands on every open terminal tab and returns their output. In exec mode the command runs on the tab's SSH connection without anything showing in the tab; in shell mode it is typed into the tab like `tabs:write` text, and the output is read back
 - `sessions:write` with `tabs:write` reaches any host: a script can save a session to a host of its choosing and connect it. The `network` grant is not checked on `sessions.connect`, because saved sessions are endpoints you chose and a run over a folder must reach them
 - `sessions:write` can turn on clipboard or smart card redirection in an RDP session it saves, unless an administrator locks them
 - `profiles:write` changes how sessions that use a profile look and keep alive, and can allow legacy SSH algorithms in an SSH algorithm profile; deleting a profile points the sessions that use it at another one. A button bar it saves sends its text to a terminal when someone clicks one of its buttons

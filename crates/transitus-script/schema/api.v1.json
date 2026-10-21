@@ -569,6 +569,90 @@
       ],
       "type": "object"
     },
+    "CommandMode": {
+      "description": "How `tabs.run_command` ran a command.",
+      "oneOf": [
+        {
+          "const": "exec",
+          "description": "On its own SSH exec channel beside the tab's shell: separate output streams and an exit\nstatus, but not the shell's directory, environment or sudo state.",
+          "type": "string"
+        },
+        {
+          "const": "shell",
+          "description": "Typed into the tab's terminal, as a user would; the one terminal stream is `stdout`.",
+          "type": "string"
+        }
+      ]
+    },
+    "CommandOutput": {
+      "description": "What a command run by `tabs.run_command` printed. In shell mode `stdout` is the one terminal\nstream and `stderr` is empty.",
+      "properties": {
+        "completed_by": {
+          "$ref": "#/$defs/CompletedBy"
+        },
+        "exit_status": {
+          "description": "The exit status: set in exec mode when the command exited with one, and in shell mode\nonly when the marker ended the command.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/CommandMode"
+        },
+        "signal": {
+          "description": "Exec mode: the name of the signal that ended the command, such as `TERM`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stderr": {
+          "type": "string"
+        },
+        "stdout": {
+          "type": "string"
+        },
+        "truncated": {
+          "description": "Output beyond `max_output_bytes` was dropped.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "mode",
+        "stdout",
+        "stderr",
+        "truncated",
+        "completed_by"
+      ],
+      "type": "object"
+    },
+    "CompletedBy": {
+      "description": "What told `tabs.run_command` that the command had finished.",
+      "oneOf": [
+        {
+          "const": "exit",
+          "description": "Exec mode: the command exited.",
+          "type": "string"
+        },
+        {
+          "const": "marker",
+          "description": "Shell mode: the status line printed after the command.",
+          "type": "string"
+        },
+        {
+          "const": "prompt",
+          "description": "Shell mode: the prompt came back.",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "Shell mode: the tab printed nothing for `idle_ms`.",
+          "type": "string"
+        }
+      ]
+    },
     "ConfirmRequest": {
       "additionalProperties": false,
       "description": "Asks a yes/no question. Every `ui.*` request takes the optional `title` (at most 120\ncharacters), `message` (at most 4000), `tab` (opens the dialog in the window showing that\ntab; the most recently used window when absent) and `timeout_ms` (1 to 86 400 000; without\nit only the run's own limit bounds the wait). All text is shown as plain text.",
@@ -3100,6 +3184,93 @@
       ],
       "type": "object"
     },
+    "RunCommandRequest": {
+      "additionalProperties": false,
+      "description": "Runs `command` on a terminal tab and returns what it printed, failing after `timeout_ms`,\nwhich is required.",
+      "properties": {
+        "command": {
+          "description": "1 to 16384 bytes without NUL; a single line in shell mode.",
+          "type": "string"
+        },
+        "max_output_bytes": {
+          "default": 1048576,
+          "description": "The most output kept per stream, 1 to 8388608 bytes; `truncated` tells when more came.",
+          "format": "uint64",
+          "maximum": 8388608,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mode": {
+          "$ref": "#/$defs/RunMode",
+          "default": "auto",
+          "description": "`auto` (default): exec on SSH tabs, shell on the others. Giving `shell` picks shell mode."
+        },
+        "secret_input": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A secret to type when the command asks for it."
+        },
+        "shell": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShellOptions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Shell mode settings; refused with `mode = \"exec\"`."
+        },
+        "strip_ansi": {
+          "default": true,
+          "description": "Remove terminal escape sequences from the output.",
+          "type": "boolean"
+        },
+        "tab": {
+          "$ref": "#/$defs/TabId",
+          "description": "A terminal tab; remote display and file manager tabs are refused."
+        },
+        "timeout_ms": {
+          "description": "Required: give up after this many milliseconds (at most one day). Output is not returned\non timeout; read the scrollback instead.",
+          "format": "uint64",
+          "maximum": 86400000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tab",
+        "command",
+        "timeout_ms"
+      ],
+      "type": "object"
+    },
+    "RunMode": {
+      "description": "The mode a `tabs.run_command` caller asks for.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Exec on SSH tabs, shell on the other terminal tabs.",
+          "type": "string"
+        },
+        {
+          "const": "exec",
+          "description": "A separate SSH exec channel; SSH tabs only.",
+          "type": "string"
+        },
+        {
+          "const": "shell",
+          "description": "Typed into the tab's terminal.",
+          "type": "string"
+        }
+      ]
+    },
     "ScreenText": {
       "description": "The visible screen of a terminal tab as text, one string per row.",
       "properties": {
@@ -3152,6 +3323,25 @@
         "kind",
         "message",
         "frames"
+      ],
+      "type": "object"
+    },
+    "SecretInput": {
+      "additionalProperties": false,
+      "description": "A secret `tabs.run_command` types when the command asks for it.",
+      "properties": {
+        "handle": {
+          "description": "A secret handle: `sec_` and 32 lowercase hex digits.",
+          "type": "string"
+        },
+        "prompt": {
+          "description": "A regex for the question the secret answers, matched against the last output line.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "handle",
+        "prompt"
       ],
       "type": "object"
     },
@@ -3424,6 +3614,54 @@
       "required": [
         "kind"
       ],
+      "type": "object"
+    },
+    "ShellCompletion": {
+      "description": "How shell mode tells that the command has finished.",
+      "oneOf": [
+        {
+          "const": "prompt",
+          "description": "The prompt comes back: the prompt shown when the command is typed, or `prompt`.",
+          "type": "string"
+        },
+        {
+          "const": "marker",
+          "description": "A status line printed after the command (`; printf ...` is appended), which also gives\nthe exit status. Needs a POSIX shell; a command with a `#` comment or an open quote, or\none ending in `&`, `|`, `;` or `\\`, is refused because the status line would not run.",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "The tab prints nothing for `idle_ms`.",
+          "type": "string"
+        }
+      ]
+    },
+    "ShellOptions": {
+      "additionalProperties": false,
+      "description": "Shell mode settings of `tabs.run_command`.",
+      "properties": {
+        "completion": {
+          "$ref": "#/$defs/ShellCompletion",
+          "default": "prompt"
+        },
+        "idle_ms": {
+          "description": "With `completion = \"idle\"` only: the quiet time that ends the command, 200 to 60000 ms\n(default 1000).",
+          "format": "uint64",
+          "maximum": 60000,
+          "minimum": 200,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "prompt": {
+          "description": "With `completion = \"prompt\"` only: a regex matched against the last output line, used\ninstead of the prompt shown when the command is typed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "SmartCardKey": {
@@ -3788,12 +4026,12 @@
         },
         {
           "const": "remote_display",
-          "description": "RDP or VNC desktop; read and wait-for do not apply, and text send works on VNC tabs only.",
+          "description": "RDP or VNC desktop; read, wait-for and run-command do not apply, and text send works on\nVNC tabs only.",
           "type": "string"
         },
         {
           "const": "files",
-          "description": "SFTP, SCP or FTP file manager; text send, read and wait-for do not apply.",
+          "description": "SFTP, SCP or FTP file manager; text send, read, wait-for and run-command do not apply.",
           "type": "string"
         }
       ]
@@ -4586,6 +4824,16 @@
       },
       "result": {
         "$ref": "#/$defs/WaitMatch"
+      }
+    },
+    {
+      "description": "Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused.",
+      "name": "tabs.run_command",
+      "params": {
+        "$ref": "#/$defs/RunCommandRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/CommandOutput"
       }
     },
     {

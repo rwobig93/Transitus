@@ -287,6 +287,11 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
             Scope::TabsRead,
         ),
         (
+            "tabs.run_command",
+            json!({ "tab": 1, "command": "uptime", "timeout_ms": 50 }),
+            Scope::TabsExec,
+        ),
+        (
             "tabs.wait_for",
             json!({ "tab": 1, "pattern": "$ ", "timeout_ms": 50 }),
             Scope::TabsRead,

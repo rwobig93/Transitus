@@ -86,7 +86,7 @@ class ApiRoundTripTests(ServerTestCase):
 	def test_the_owner_token_reports_every_scope_and_the_version_matches(self) -> None:
 		client = self.connect()
 
-		self.assertEqual(client.scopes, ["sessions:read", "sessions:write", "profiles:write", "tabs:read", "tabs:write", "vault:list", "ui:prompt"])
+		self.assertEqual(client.scopes, ["sessions:read", "sessions:write", "profiles:write", "tabs:read", "tabs:write", "tabs:exec", "vault:list", "ui:prompt"])
 		self.assertEqual(client.api.version(), {"major": 1, "minor": 1})
 
 	def test_list_sessions_returns_the_fixture_sessions(self) -> None:
@@ -154,6 +154,17 @@ class ApiRoundTripTests(ServerTestCase):
 
 		self.assertEqual(raised.exception.kind, "invalid_request")
 
+	def test_run_command_requires_a_timeout_and_a_host_that_runs_commands(self) -> None:
+		client = self.connect()
+
+		with self.assertRaises(RpcError) as missing:
+			client.tabs.run_command(tab=1, command="uptime")
+		with self.assertRaises(RpcError) as headless:
+			client.tabs.run_command(tab=1, command="uptime", timeout_ms=1000)
+
+		self.assertEqual(missing.exception.kind, "invalid_request")
+		self.assertEqual(headless.exception.kind, "unavailable")
+
 
 class ScopeAndAuthTests(ServerTestCase):
 	def test_a_read_only_token_is_refused_a_write_by_the_server(self) -> None:
@@ -166,6 +177,15 @@ class ScopeAndAuthTests(ServerTestCase):
 
 		self.assertEqual((raised.exception.code, raised.exception.kind), (-32002, "permission_denied"))
 		self.assertEqual(len(client.sessions.list()), 2, "nothing was created")
+
+	def test_a_read_only_token_is_refused_run_command_by_the_server(self) -> None:
+		client = self.connect("read_only_token")
+
+		with self.assertRaises(RpcError) as raised:
+			client.tabs.run_command(tab=1, command="uptime", timeout_ms=1000)
+
+		self.assertEqual((raised.exception.code, raised.exception.kind), (-32002, "permission_denied"))
+		self.assertIn("tabs:exec", raised.exception.message)
 
 	def test_a_read_only_token_is_refused_a_profile_write_by_the_server(self) -> None:
 		client = self.connect("read_only_token")

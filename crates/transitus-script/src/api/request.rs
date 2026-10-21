@@ -17,13 +17,14 @@ use zeroize::Zeroizing;
 
 use super::error::{ApiError, ErrorKind};
 use super::model::{
-    BroadcastResult, BroadcastTarget, ButtonBarIdSchema, ButtonBarSummary, Folder, FolderIdSchema,
-    LineEnding, NewProfile, Profile, ProfileDeleted, ProfileIdSchema, ProfileKind, ProfileSummary,
-    ScreenText, Session, SessionIdSchema, TabId, TabInfo, VaultRef, WaitMatch,
+    BroadcastResult, BroadcastTarget, ButtonBarIdSchema, ButtonBarSummary, CommandMode,
+    CommandOutput, Folder, FolderIdSchema, LineEnding, NewProfile, Profile, ProfileDeleted,
+    ProfileIdSchema, ProfileKind, ProfileSummary, ScreenText, Session, SessionIdSchema, TabId,
+    TabInfo, VaultRef, WaitMatch,
 };
 use super::ui::{
     CheckOption, ChoiceOption, ChooseButton, FormField, FormFieldType, FormValue, MAX_TIMEOUT_MS,
-    PlainText,
+    PlainText, SecretHandle,
 };
 use super::version::ApiVersion;
 
@@ -378,6 +379,419 @@ impl JsonSchema for WaitForRequest {
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         WaitForParams::json_schema(generator)
     }
+}
+
+/// The mode a `tabs.run_command` caller asks for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunMode {
+    /// Exec on SSH tabs, shell on the other terminal tabs.
+    #[default]
+    Auto,
+    /// A separate SSH exec channel; SSH tabs only.
+    Exec,
+    /// Typed into the tab's terminal.
+    Shell,
+}
+
+/// How shell mode tells that the command has finished.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellCompletion {
+    /// The prompt comes back: the prompt shown when the command is typed, or `prompt`.
+    #[default]
+    Prompt,
+    /// A status line printed after the command (`; printf ...` is appended), which also gives
+    /// the exit status. Needs a POSIX shell; a command with a `#` comment or an open quote, or
+    /// one ending in `&`, `|`, `;` or `\`, is refused because the status line would not run.
+    Marker,
+    /// The tab prints nothing for `idle_ms`.
+    Idle,
+}
+
+/// Shell mode settings of `tabs.run_command`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShellOptions {
+    #[serde(default)]
+    pub completion: ShellCompletion,
+    /// With `completion = "prompt"` only: a regex matched against the last output line, used
+    /// instead of the prompt shown when the command is typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// With `completion = "idle"` only: the quiet time that ends the command, 200 to 60000 ms
+    /// (default 1000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 200, max = 60_000))]
+    pub idle_ms: Option<u64>,
+}
+
+/// A secret `tabs.run_command` types when the command asks for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SecretInput {
+    /// A secret handle: `sec_` and 32 lowercase hex digits.
+    #[schemars(with = "String")]
+    pub handle: SecretHandle,
+    /// A regex for the question the secret answers, matched against the last output line.
+    pub prompt: String,
+}
+
+/// Runs `command` on a terminal tab and returns what it printed, failing after `timeout_ms`,
+/// which is required.
+// The wire form; `RunCommandRequest::try_from` checks it.
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunCommandParams {
+    /// A terminal tab; remote display and file manager tabs are refused.
+    pub tab: TabId,
+    /// 1 to 16384 bytes without NUL; a single line in shell mode.
+    pub command: String,
+    /// Required: give up after this many milliseconds (at most one day). Output is not returned
+    /// on timeout; read the scrollback instead.
+    #[schemars(range(min = 1, max = 86_400_000))]
+    pub timeout_ms: u64,
+    /// `auto` (default): exec on SSH tabs, shell on the others. Giving `shell` picks shell mode.
+    #[serde(default)]
+    pub mode: RunMode,
+    /// The most output kept per stream, 1 to 8388608 bytes; `truncated` tells when more came.
+    #[serde(default = "RunCommandParams::default_max_output_bytes")]
+    #[schemars(range(min = 1, max = 8_388_608))]
+    pub max_output_bytes: u64,
+    /// Remove terminal escape sequences from the output.
+    #[serde(default = "RunCommandParams::default_strip_ansi")]
+    pub strip_ansi: bool,
+    /// Shell mode settings; refused with `mode = "exec"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<ShellOptions>,
+    /// A secret to type when the command asks for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_input: Option<SecretInput>,
+}
+
+impl RunCommandParams {
+    /// `command` on `tab` with every default, giving up after `timeout`.
+    pub fn new(tab: TabId, command: impl Into<String>, timeout: Duration) -> Self {
+        Self {
+            tab,
+            command: command.into(),
+            timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            mode: RunMode::default(),
+            max_output_bytes: Self::default_max_output_bytes(),
+            strip_ansi: true,
+            shell: None,
+            secret_input: None,
+        }
+    }
+
+    fn default_max_output_bytes() -> u64 {
+        RunCommandSpec::DEFAULT_OUTPUT_BYTES as u64
+    }
+
+    fn default_strip_ansi() -> bool {
+        true
+    }
+}
+
+/// What `tabs.run_command` runs, checked: the command, the mode asked for, the output limits
+/// and the shell settings. `Debug` shows the command's length, never its text.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RunCommandSpec {
+    tab: TabId,
+    command: String,
+    mode: RunMode,
+    max_output_bytes: usize,
+    strip_ansi: bool,
+    shell: Option<ShellOptions>,
+}
+
+impl RunCommandSpec {
+    pub const MAX_COMMAND_BYTES: usize = 16 * 1024;
+    pub const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+    pub const DEFAULT_OUTPUT_BYTES: usize = 1024 * 1024;
+    pub const MIN_IDLE: Duration = Duration::from_millis(200);
+    pub const MAX_IDLE: Duration = Duration::from_secs(60);
+    pub const DEFAULT_IDLE: Duration = Duration::from_secs(1);
+
+    fn new(params: &RunCommandParams) -> Result<Self, ApiError> {
+        let command = &params.command;
+        if command.is_empty() || command.len() > Self::MAX_COMMAND_BYTES {
+            return Err(ApiError::invalid(format!(
+                "the command must be 1 to {} bytes",
+                Self::MAX_COMMAND_BYTES
+            )));
+        }
+        if command.contains('\0') {
+            return Err(ApiError::invalid("the command contains a NUL character"));
+        }
+        let max_output_bytes = usize::try_from(params.max_output_bytes)
+            .ok()
+            .filter(|bytes| (1..=Self::MAX_OUTPUT_BYTES).contains(bytes))
+            .ok_or_else(|| {
+                ApiError::invalid(format!(
+                    "max_output_bytes must be between 1 and {}",
+                    Self::MAX_OUTPUT_BYTES
+                ))
+            })?;
+        if let Some(shell) = &params.shell {
+            if params.mode == RunMode::Exec {
+                return Err(ApiError::invalid(
+                    "shell settings cannot be combined with mode `exec`",
+                ));
+            }
+            Self::check_shell(shell)?;
+        }
+        let spec = Self {
+            tab: params.tab,
+            command: command.clone(),
+            mode: params.mode,
+            max_output_bytes,
+            strip_ansi: params.strip_ansi,
+            shell: params.shell.clone(),
+        };
+        if let Some(mode) = spec.fixed_mode() {
+            spec.check_resolved(mode)?;
+        }
+        Ok(spec)
+    }
+
+    fn check_shell(shell: &ShellOptions) -> Result<(), ApiError> {
+        if shell.prompt.is_some() && shell.completion != ShellCompletion::Prompt {
+            return Err(ApiError::invalid(
+                "shell.prompt needs shell.completion `prompt`",
+            ));
+        }
+        if let Some(prompt) = &shell.prompt {
+            compile_regex("shell.prompt", prompt)?;
+        }
+        match shell.idle_ms {
+            Some(_) if shell.completion != ShellCompletion::Idle => Err(ApiError::invalid(
+                "shell.idle_ms needs shell.completion `idle`",
+            )),
+            Some(ms) if !(Self::MIN_IDLE..=Self::MAX_IDLE).contains(&Duration::from_millis(ms)) => {
+                Err(ApiError::invalid(format!(
+                    "shell.idle_ms must be between {} and {}",
+                    Self::MIN_IDLE.as_millis(),
+                    Self::MAX_IDLE.as_millis()
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Fails unless the spec can run in `mode`, the mode the host picked (for `auto`) or the one
+    /// asked for: a mode other than the one asked for, and shell mode for a command with a line
+    /// break or (with the marker) with an ending the marker breaks on, are `InvalidRequest`.
+    /// The request checked this for a fixed mode; a host checks again after resolving `auto`.
+    pub fn check_resolved(&self, mode: CommandMode) -> Result<(), ApiError> {
+        if let Some(fixed) = self.fixed_mode()
+            && fixed != mode
+        {
+            return Err(ApiError::invalid(format!(
+                "the command asked for {} mode, not {}",
+                fixed.as_str(),
+                mode.as_str()
+            )));
+        }
+        if mode == CommandMode::Exec {
+            return Ok(());
+        }
+        if self.command.contains(['\r', '\n']) {
+            return Err(ApiError::invalid(
+                "a command typed into a shell must be a single line",
+            ));
+        }
+        if self.completion() == ShellCompletion::Marker && !Self::marker_can_follow(&self.command) {
+            return Err(ApiError::invalid(
+                "the marker cannot follow this command: it has a `#` comment or an open quote, \
+                 or ends in `&`, `|`, `;` or `\\`",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether a POSIX shell still runs the status line appended as `<command>; printf ...`:
+    /// not when a comment swallows it, an open quote or a trailing `\` takes it in, or a
+    /// trailing `&`, `|` or `;` makes the `;` a syntax error.
+    fn marker_can_follow(command: &str) -> bool {
+        let mut quote = None;
+        let mut escaped = false;
+        let mut word_start = true;
+        for c in command.chars() {
+            if escaped {
+                escaped = false;
+                word_start = false;
+                continue;
+            }
+            match (quote, c) {
+                (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+                (Some('"') | None, '\\') => escaped = true,
+                (None, '\'' | '"') => quote = Some(c),
+                (None, '#') if word_start => return false,
+                _ => {}
+            }
+            word_start = quote.is_none() && (c.is_whitespace() || ";&|()".contains(c));
+        }
+        quote.is_none() && !escaped && !command.trim_end().ends_with(['&', '|', ';'])
+    }
+
+    pub fn tab(&self) -> TabId {
+        self.tab
+    }
+
+    /// The command as given; never log it.
+    pub fn command(&self) -> &str {
+        &self.command
+    }
+
+    /// The mode as asked for, `auto` included.
+    pub fn mode(&self) -> RunMode {
+        self.mode
+    }
+
+    /// The mode the caller fixed: exec or shell as asked for, shell when shell settings were
+    /// given with `auto`, and `None` for the host to pick.
+    pub fn fixed_mode(&self) -> Option<CommandMode> {
+        match (self.mode, &self.shell) {
+            (RunMode::Exec, _) => Some(CommandMode::Exec),
+            (RunMode::Shell, _) | (RunMode::Auto, Some(_)) => Some(CommandMode::Shell),
+            (RunMode::Auto, None) => None,
+        }
+    }
+
+    /// The most output bytes kept per stream.
+    pub fn max_output_bytes(&self) -> usize {
+        self.max_output_bytes
+    }
+
+    pub fn strip_ansi(&self) -> bool {
+        self.strip_ansi
+    }
+
+    /// How shell mode tells the command finished; `prompt` when no shell settings were given.
+    pub fn completion(&self) -> ShellCompletion {
+        self.shell
+            .as_ref()
+            .map_or(ShellCompletion::Prompt, |shell| shell.completion)
+    }
+
+    /// The prompt regex that replaces the learned prompt, if one was given; it compiles under
+    /// the wait-for size limit.
+    pub fn prompt(&self) -> Option<&str> {
+        self.shell
+            .as_ref()
+            .and_then(|shell| shell.prompt.as_deref())
+    }
+
+    /// The quiet time of the `idle` completion.
+    pub fn idle(&self) -> Duration {
+        self.shell
+            .as_ref()
+            .and_then(|shell| shell.idle_ms)
+            .map_or(Self::DEFAULT_IDLE, Duration::from_millis)
+    }
+}
+
+impl fmt::Debug for RunCommandSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunCommandSpec")
+            .field("tab", &self.tab)
+            .field("command_bytes", &self.command.len())
+            .field("mode", &self.mode)
+            .field("max_output_bytes", &self.max_output_bytes)
+            .field("strip_ansi", &self.strip_ansi)
+            .field("shell", &self.shell)
+            .finish()
+    }
+}
+
+/// Runs a command on a terminal tab and returns what it printed. Like [`WaitForRequest`] the
+/// timeout is mandatory: there is no constructor or wire form without one, and it is bounded
+/// by [`MAX_WAIT`]. Built from [`RunCommandParams`] with `try_from`, which checks everything
+/// that does not depend on the tab.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RunCommandParams", into = "RunCommandParams")]
+pub struct RunCommandRequest {
+    spec: RunCommandSpec,
+    timeout: Duration,
+    secret_input: Option<SecretInput>,
+}
+
+impl RunCommandRequest {
+    pub fn spec(&self) -> &RunCommandSpec {
+        &self.spec
+    }
+
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    pub fn secret_input(&self) -> Option<&SecretInput> {
+        self.secret_input.as_ref()
+    }
+
+    pub fn into_parts(self) -> (RunCommandSpec, Duration, Option<SecretInput>) {
+        (self.spec, self.timeout, self.secret_input)
+    }
+}
+
+impl TryFrom<RunCommandParams> for RunCommandRequest {
+    type Error = ApiError;
+
+    fn try_from(params: RunCommandParams) -> Result<Self, Self::Error> {
+        let timeout = Duration::from_millis(params.timeout_ms);
+        if timeout.is_zero() || timeout > MAX_WAIT {
+            return Err(ApiError::invalid(format!(
+                "the run-command timeout must be between 1 ms and {} s",
+                MAX_WAIT.as_secs()
+            )));
+        }
+        if let Some(secret) = &params.secret_input {
+            compile_regex("secret_input.prompt", &secret.prompt)?;
+        }
+        Ok(Self {
+            spec: RunCommandSpec::new(&params)?,
+            timeout,
+            secret_input: params.secret_input,
+        })
+    }
+}
+
+impl From<RunCommandRequest> for RunCommandParams {
+    fn from(request: RunCommandRequest) -> Self {
+        let spec = request.spec;
+        Self {
+            tab: spec.tab,
+            command: spec.command,
+            timeout_ms: u64::try_from(request.timeout.as_millis()).unwrap_or(u64::MAX),
+            mode: spec.mode,
+            max_output_bytes: spec.max_output_bytes as u64,
+            strip_ansi: spec.strip_ansi,
+            shell: spec.shell,
+            secret_input: request.secret_input,
+        }
+    }
+}
+
+impl JsonSchema for RunCommandRequest {
+    fn schema_name() -> Cow<'static, str> {
+        "RunCommandRequest".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        RunCommandParams::json_schema(generator)
+    }
+}
+
+/// Compiles `pattern` under [`REGEX_SIZE_LIMIT`]; `what` names the field in the error.
+fn compile_regex(what: &str, pattern: &str) -> Result<Regex, ApiError> {
+    if pattern.is_empty() {
+        return Err(ApiError::invalid(format!("{what} is empty")));
+    }
+    RegexBuilder::new(pattern)
+        .size_limit(REGEX_SIZE_LIMIT)
+        .build()
+        .map_err(|err| ApiError::invalid(format!("invalid {what} regex: {err}")))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -852,6 +1266,8 @@ methods! {
     ReadScrollback = "tabs.read_scrollback", ReadScrollbackRequest => Vec<String>;
     /// Waits until a terminal tab shows a pattern, failing after the mandatory timeout.
     WaitFor = "tabs.wait_for", WaitForRequest => WaitMatch;
+    /// Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused.
+    RunCommand = "tabs.run_command", RunCommandRequest => CommandOutput, serial;
     /// Sends text to several tabs at once (multi-session send); a VNC tab is typed as key presses, and one that cannot take the text is left out of the result.
     Broadcast = "broadcast.send", BroadcastRequest => BroadcastResult;
     /// Every button bar with its button labels.
@@ -963,6 +1379,218 @@ mod tests {
             wire,
             json!({ "method": "tabs.wait_for", "params": { "tab": 7, "pattern": "[#$] $", "regex": true, "timeout_ms": 1500 } })
         );
+    }
+
+    const HANDLE: &str = "sec_0123456789abcdef0123456789abcdef";
+
+    fn run(params: Value) -> Result<RunCommandRequest, ApiError> {
+        match Request::from_json("tabs.run_command", params)? {
+            Request::RunCommand(request) => Ok(request),
+            other => panic!("not a run-command: {other:?}"),
+        }
+    }
+
+    /// `tabs.run_command` params: `uptime` on tab 1 within a second, with `extra` merged in.
+    fn run_with(extra: Value) -> Result<RunCommandRequest, ApiError> {
+        let mut params = json!({ "tab": 1, "command": "uptime", "timeout_ms": 1000 });
+        for (key, value) in extra.as_object().expect("object") {
+            params[key] = value.clone();
+        }
+        run(params)
+    }
+
+    fn refused(extra: Value) -> String {
+        let err = run_with(extra.clone()).expect_err(&extra.to_string());
+        assert_eq!(err.kind, ErrorKind::InvalidRequest, "{extra}: {err}");
+        err.message
+    }
+
+    #[test]
+    fn a_run_command_round_trips_through_its_wire_form() {
+        let params = json!({
+            "tab": 12, "command": "show version", "timeout_ms": 30000, "mode": "auto",
+            "max_output_bytes": 1_048_576, "strip_ansi": true,
+            "shell": { "completion": "prompt", "prompt": "[#>$] ?$" },
+            "secret_input": { "handle": HANDLE, "prompt": "(?i)password.*: ?$" }
+        });
+
+        let request = run(params.clone()).expect("valid");
+
+        let spec = request.spec();
+        assert_eq!(
+            (spec.tab(), spec.command(), spec.mode(), spec.fixed_mode()),
+            (
+                TabId(12),
+                "show version",
+                RunMode::Auto,
+                Some(CommandMode::Shell)
+            )
+        );
+        assert_eq!(spec.prompt(), Some("[#>$] ?$"));
+        assert_eq!(request.timeout(), Duration::from_secs(30));
+        let wire = serde_json::to_value(Request::RunCommand(request.clone())).expect("serialize");
+        assert_eq!(
+            wire,
+            json!({ "method": "tabs.run_command", "params": params })
+        );
+        assert_eq!(run(wire["params"].clone()).expect("again"), request);
+    }
+
+    #[test]
+    fn a_run_command_takes_its_defaults() {
+        let request = run_with(json!({})).expect("valid");
+
+        let spec = request.spec();
+        assert_eq!(spec.mode(), RunMode::Auto);
+        assert_eq!(spec.fixed_mode(), None);
+        assert_eq!(
+            spec.max_output_bytes(),
+            RunCommandSpec::DEFAULT_OUTPUT_BYTES
+        );
+        assert!(spec.strip_ansi());
+        assert_eq!(spec.completion(), ShellCompletion::Prompt);
+        assert_eq!(spec.prompt(), None);
+        assert_eq!(spec.idle(), Duration::from_secs(1));
+        assert!(request.secret_input().is_none());
+        let idle = run_with(json!({ "shell": { "completion": "idle", "idle_ms": 200 } }));
+        assert_eq!(
+            idle.expect("idle").spec().idle(),
+            Duration::from_millis(200)
+        );
+        let built = RunCommandRequest::try_from(RunCommandParams::new(
+            TabId(1),
+            "uptime",
+            Duration::from_secs(1),
+        ))
+        .expect("built");
+        assert_eq!(built, request);
+    }
+
+    #[test]
+    fn a_run_command_without_a_bounded_timeout_is_rejected() {
+        let missing = run(json!({ "tab": 1, "command": "uptime" })).expect_err("missing");
+
+        assert_eq!(missing.kind, ErrorKind::InvalidRequest);
+        assert!(
+            missing.message.contains("timeout_ms"),
+            "{}",
+            missing.message
+        );
+        refused(json!({ "timeout_ms": 0 }));
+        refused(json!({ "timeout_ms": 86_400_001 }));
+        assert!(run_with(json!({ "timeout_ms": 86_400_000 })).is_ok());
+    }
+
+    #[test]
+    fn the_output_cap_is_1_to_8_mib() {
+        refused(json!({ "max_output_bytes": 0 }));
+        refused(json!({ "max_output_bytes": 8_388_609 }));
+        let most = run_with(json!({ "max_output_bytes": 8_388_608 })).expect("8 MiB");
+        assert_eq!(most.spec().max_output_bytes(), 8 * 1024 * 1024);
+        assert!(run_with(json!({ "max_output_bytes": 1 })).is_ok());
+    }
+
+    #[test]
+    fn the_command_is_1_to_16384_bytes_without_nul() {
+        refused(json!({ "command": "" }));
+        refused(json!({ "command": "x".repeat(16_385) }));
+        refused(json!({ "command": "ls\u{0}rm" }));
+        assert!(run_with(json!({ "command": "x".repeat(16_384) })).is_ok());
+    }
+
+    #[test]
+    fn invalid_run_command_combinations_are_refused() {
+        let exec_with_shell = refused(json!({ "mode": "exec", "shell": {} }));
+        assert!(exec_with_shell.contains("exec"), "{exec_with_shell}");
+        refused(json!({ "command": "a\nb", "shell": { "completion": "marker" } }));
+        refused(json!({ "command": "a\rb", "mode": "shell" }));
+        refused(json!({ "command": "a\nb", "shell": {} }));
+        refused(json!({ "shell": { "completion": "prompt", "idle_ms": 1000 } }));
+        refused(json!({ "shell": { "completion": "idle", "prompt": "\\$ $" } }));
+        refused(json!({ "shell": { "completion": "marker", "prompt": "\\$ $" } }));
+        refused(json!({ "shell": { "completion": "idle", "idle_ms": 199 } }));
+        refused(json!({ "shell": { "completion": "idle", "idle_ms": 60_001 } }));
+        refused(json!({ "shell": { "prompt": "(unclosed" } }));
+        refused(json!({ "shell": { "prompt": "" } }));
+        refused(json!({ "secret_input": { "handle": HANDLE, "prompt": "(unclosed" } }));
+        refused(json!({ "secret_input": { "handle": "sec_x", "prompt": "word:" } }));
+        refused(json!({ "mode": "fork" }));
+        refused(json!({ "shell": { "completion": "marker", "nonce": "x" } }));
+        assert!(run_with(json!({ "command": "a\nb", "mode": "exec" })).is_ok());
+        assert!(
+            run_with(json!({ "command": "a\nb" })).is_ok(),
+            "auto is checked later"
+        );
+    }
+
+    #[test]
+    fn a_marker_command_cannot_end_with_what_breaks_the_appended_status_line() {
+        let marker = |command: &str| {
+            run_with(json!({ "command": command, "shell": { "completion": "marker" } }))
+        };
+
+        for command in [
+            "sleep 9 &",
+            "ls;",
+            "ls ;  ",
+            "ls |",
+            "ls # list",
+            "#",
+            "ls;#x",
+            "make \\",
+            "echo 'open",
+            "echo \"a\\\"",
+        ] {
+            let err = marker(command).expect_err(command);
+            assert_eq!(err.kind, ErrorKind::InvalidRequest, "{command}");
+            assert!(err.message.contains("marker"), "{command}: {err}");
+        }
+        for command in [
+            "ls -l /etc && echo done",
+            "echo a#b",
+            "echo '# not a comment' \"#\" \\#",
+            "echo 'a\\' b",
+            "make \\ ",
+        ] {
+            assert!(marker(command).is_ok(), "{command}");
+        }
+        assert!(
+            run_with(json!({ "command": "sleep 9 &", "mode": "shell" })).is_ok(),
+            "only the marker appends to the command"
+        );
+    }
+
+    #[test]
+    fn the_host_checks_the_mode_it_resolved() {
+        let auto = run_with(json!({ "command": "a\nb" })).expect("auto");
+        let marker = run_with(json!({ "command": "ls;", "mode": "auto" })).expect("auto");
+        let exec = run_with(json!({ "mode": "exec" })).expect("exec");
+        let shell = run_with(json!({ "shell": { "completion": "idle" } })).expect("shell");
+
+        assert!(auto.spec().check_resolved(CommandMode::Exec).is_ok());
+        let err = auto
+            .spec()
+            .check_resolved(CommandMode::Shell)
+            .expect_err("two lines in a shell");
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert!(marker.spec().check_resolved(CommandMode::Shell).is_ok());
+        assert!(exec.spec().check_resolved(CommandMode::Shell).is_err());
+        assert!(shell.spec().check_resolved(CommandMode::Exec).is_err());
+        assert!(shell.spec().check_resolved(CommandMode::Shell).is_ok());
+    }
+
+    #[test]
+    fn a_run_command_never_shows_its_command_in_debug() {
+        let request = run_with(json!({
+            "command": "mysql -phunter2",
+            "secret_input": { "handle": HANDLE, "prompt": "word:" }
+        }))
+        .expect("valid");
+
+        let debug = format!("{request:?}");
+        assert!(!debug.contains("hunter2"), "{debug}");
+        assert!(!debug.contains(HANDLE), "{debug}");
+        assert!(debug.contains("command_bytes: 15"), "{debug}");
     }
 
     #[test]
@@ -1195,19 +1823,18 @@ mod tests {
     }
 
     #[test]
-    fn exactly_the_ui_methods_run_alone() {
+    fn exactly_the_ui_methods_and_run_command_run_alone() {
         let serial: Vec<&str> = Request::METHODS
             .iter()
             .filter(|info| info.serial)
             .map(|info| info.name)
             .collect();
 
-        assert_eq!(
-            serial,
-            ui_requests().map(|(method, _)| method).to_vec(),
-            "serial methods"
-        );
+        let mut expected = vec!["tabs.run_command"];
+        expected.extend(ui_requests().map(|(method, _)| method));
+        assert_eq!(serial, expected, "serial methods");
         assert!(Request::is_serial("ui.form"));
+        assert!(Request::is_serial("tabs.run_command"));
         assert!(!Request::is_serial("tabs.read_screen"));
         assert!(!Request::is_serial("fs.read"));
     }

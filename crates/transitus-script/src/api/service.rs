@@ -14,10 +14,12 @@ use super::cancel::CancelToken;
 use super::error::{ApiError, ErrorKind};
 use super::events::Events;
 use super::host::{CallOrigin, Host, HostFuture, SecretGrant};
-use super::model::{BroadcastResult, VaultRef, WaitMatch};
+use super::model::{BroadcastResult, CommandOutput, VaultRef, WaitMatch};
 use super::policy::SessionPolicy;
 use super::prompt::UiPrompt;
-use super::request::{ButtonAnswers, MAX_SCROLLBACK_LINES, Request, WaitForRequest};
+use super::request::{
+    ButtonAnswers, MAX_SCROLLBACK_LINES, Request, RunCommandRequest, WaitForRequest,
+};
 use super::store::ApiStore;
 use super::version::ApiVersion;
 
@@ -121,6 +123,7 @@ impl Api {
                 to_json(live(cancel, host.read_scrollback(p.tab, p.lines)).await?)
             }
             Request::WaitFor(p) => to_json(self.wait_for(p, cancel).await?),
+            Request::RunCommand(p) => to_json(self.run_command(p, origin, cancel).await?),
             Request::Broadcast(p) => {
                 let bytes = match (p.keys, p.line_ending) {
                     (true, Some(_)) => {
@@ -233,6 +236,34 @@ impl Api {
                 format!(
                     "the pattern did not appear within {} ms",
                     request.timeout().as_millis()
+                ),
+            )),
+        }
+    }
+
+    /// `tabs.run_command`: refused `Unavailable` with a secret to type until handles resolve,
+    /// otherwise run by the host until it finishes, the caller's cancel or the timeout.
+    async fn run_command(
+        &self,
+        request: RunCommandRequest,
+        origin: &CallOrigin,
+        cancel: &CancelToken,
+    ) -> Result<CommandOutput, ApiError> {
+        let (spec, timeout, secret_input) = request.into_parts();
+        if secret_input.is_some() {
+            return Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "secret input needs the secret handles feature",
+            ));
+        }
+        let run = self.host.run_command(origin.clone(), spec);
+        match tokio::time::timeout(timeout, live(cancel, run)).await {
+            Ok(result) => result,
+            Err(_) => Err(ApiError::new(
+                ErrorKind::Timeout,
+                format!(
+                    "the command did not finish within {} ms",
+                    timeout.as_millis()
                 ),
             )),
         }

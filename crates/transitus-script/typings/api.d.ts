@@ -149,6 +149,38 @@ export interface ColorProfile {
 	schema_version: number;
 }
 
+/** How `tabs.run_command` ran a command. */
+export type CommandMode =
+	/** On its own SSH exec channel beside the tab's shell: separate output streams and an exit status, but not the shell's directory, environment or sudo state. */
+	| "exec"
+	/** Typed into the tab's terminal, as a user would; the one terminal stream is `stdout`. */
+	| "shell";
+
+/** What a command run by `tabs.run_command` printed. In shell mode `stdout` is the one terminal stream and `stderr` is empty. */
+export interface CommandOutput {
+	completed_by: CompletedBy;
+	/** The exit status: set in exec mode when the command exited with one, and in shell mode only when the marker ended the command. */
+	exit_status?: number | null;
+	mode: CommandMode;
+	/** Exec mode: the name of the signal that ended the command, such as `TERM`. */
+	signal?: string | null;
+	stderr: string;
+	stdout: string;
+	/** Output beyond `max_output_bytes` was dropped. */
+	truncated: boolean;
+}
+
+/** What told `tabs.run_command` that the command had finished. */
+export type CompletedBy =
+	/** Exec mode: the command exited. */
+	| "exit"
+	/** Shell mode: the status line printed after the command. */
+	| "marker"
+	/** Shell mode: the prompt came back. */
+	| "prompt"
+	/** Shell mode: the tab printed nothing for `idle_ms`. */
+	| "idle";
+
 /** Asks a yes/no question. Every `ui.*` request takes the optional `title` (at most 120 characters), `message` (at most 4000), `tab` (opens the dialog in the window showing that tab; the most recently used window when absent) and `timeout_ms` (1 to 86 400 000; without it only the run's own limit bounds the wait). All text is shown as plain text. */
 export interface ConfirmRequest {
 	/** Yes is a destructive action: it is styled as one and No has the initial focus. */
@@ -699,6 +731,35 @@ export interface Rgb {
 	r: number;
 }
 
+/** Runs `command` on a terminal tab and returns what it printed, failing after `timeout_ms`, which is required. */
+export interface RunCommandRequest {
+	/** 1 to 16384 bytes without NUL; a single line in shell mode. */
+	command: string;
+	/** The most output kept per stream, 1 to 8388608 bytes; `truncated` tells when more came. */
+	max_output_bytes?: number;
+	/** `auto` (default): exec on SSH tabs, shell on the others. Giving `shell` picks shell mode. */
+	mode?: RunMode;
+	/** A secret to type when the command asks for it. */
+	secret_input?: SecretInput | null;
+	/** Shell mode settings; refused with `mode = "exec"`. */
+	shell?: ShellOptions | null;
+	/** Remove terminal escape sequences from the output. */
+	strip_ansi?: boolean;
+	/** A terminal tab; remote display and file manager tabs are refused. */
+	tab: TabId;
+	/** Required: give up after this many milliseconds (at most one day). Output is not returned on timeout; read the scrollback instead. */
+	timeout_ms: number;
+}
+
+/** The mode a `tabs.run_command` caller asks for. */
+export type RunMode =
+	/** Exec on SSH tabs, shell on the other terminal tabs. */
+	| "auto"
+	/** A separate SSH exec channel; SSH tabs only. */
+	| "exec"
+	/** Typed into the tab's terminal. */
+	| "shell";
+
 /** The visible screen of a terminal tab as text, one string per row. */
 export interface ScreenText {
 	cursor_column: number;
@@ -713,6 +774,14 @@ export interface ScriptError {
 	frames: Frame[];
 	kind: ErrorKind;
 	message: string;
+}
+
+/** A secret `tabs.run_command` types when the command asks for it. */
+export interface SecretInput {
+	/** A secret handle: `sec_` and 32 lowercase hex digits. */
+	handle: string;
+	/** A regex for the question the secret answers, matched against the last output line. */
+	prompt: string;
 }
 
 /** Asks for one entry of a list; takes the common `ui.*` fields (see `ui.confirm`). */
@@ -780,6 +849,24 @@ export interface SetDefaultProfileRequest {
 	/** The new default; there is none when absent. */
 	id?: ProfileId | null;
 	kind: ProfileKind;
+}
+
+/** How shell mode tells that the command has finished. */
+export type ShellCompletion =
+	/** The prompt comes back: the prompt shown when the command is typed, or `prompt`. */
+	| "prompt"
+	/** A status line printed after the command (`; printf ...` is appended), which also gives the exit status. Needs a POSIX shell; a command with a `#` comment or an open quote, or one ending in `&`, `|`, `;` or `\`, is refused because the status line would not run. */
+	| "marker"
+	/** The tab prints nothing for `idle_ms`. */
+	| "idle";
+
+/** Shell mode settings of `tabs.run_command`. */
+export interface ShellOptions {
+	completion?: ShellCompletion;
+	/** With `completion = "idle"` only: the quiet time that ends the command, 200 to 60000 ms (default 1000). */
+	idle_ms?: number | null;
+	/** With `completion = "prompt"` only: a regex matched against the last output line, used instead of the prompt shown when the command is typed. */
+	prompt?: string | null;
 }
 
 export type SmartCardKey = "auto" | SmartCardKeyChoice;
@@ -875,9 +962,9 @@ export interface TabInfo {
 export type TabKind =
 	/** SSH, Telnet or serial terminal. */
 	| "terminal"
-	/** RDP or VNC desktop; read and wait-for do not apply, and text send works on VNC tabs only. */
+	/** RDP or VNC desktop; read, wait-for and run-command do not apply, and text send works on VNC tabs only. */
 	| "remote_display"
-	/** SFTP, SCP or FTP file manager; text send, read and wait-for do not apply. */
+	/** SFTP, SCP or FTP file manager; text send, read, wait-for and run-command do not apply. */
 	| "files";
 
 export interface TabRequest {
@@ -1140,6 +1227,8 @@ export interface Transitus {
 		read_scrollback(params: ReadScrollbackRequest): Promise<string[]>;
 		/** Waits until a terminal tab shows a pattern, failing after the mandatory timeout. */
 		wait_for(params: WaitForRequest): Promise<WaitMatch>;
+		/** Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused. */
+		run_command(params: RunCommandRequest): Promise<CommandOutput>;
 	};
 	broadcast: {
 		/** Sends text to several tabs at once (multi-session send); a VNC tab is typed as key presses, and one that cannot take the text is left out of the result. */

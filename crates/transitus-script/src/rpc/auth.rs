@@ -64,6 +64,11 @@ pub enum Scope {
     /// Open, disconnect and type into tabs, broadcast and run buttons.
     #[serde(rename = "tabs:write")]
     TabsWrite,
+    /// Run commands on terminal tabs and read what they print (`tabs.run_command`). The
+    /// strongest tab scope and not part of `tabs:write`: in exec mode a command runs on an
+    /// existing connection without anything appearing in the tab.
+    #[serde(rename = "tabs:exec")]
+    TabsExec,
     /// List vault entry ids (never secrets).
     #[serde(rename = "vault:list")]
     VaultList,
@@ -73,12 +78,13 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 7] = [
+    pub const ALL: [Scope; 8] = [
         Scope::SessionsRead,
         Scope::SessionsWrite,
         Scope::ProfilesWrite,
         Scope::TabsRead,
         Scope::TabsWrite,
+        Scope::TabsExec,
         Scope::VaultList,
         Scope::UiPrompt,
     ];
@@ -117,6 +123,7 @@ impl Scope {
             | R::SendKeys(_)
             | R::Broadcast(_)
             | R::InvokeButton(_) => Some(Scope::TabsWrite),
+            R::RunCommand(_) => Some(Scope::TabsExec),
             R::ListVault(_) => Some(Scope::VaultList),
             R::Confirm(_)
             | R::Select(_)
@@ -134,6 +141,7 @@ impl Scope {
             Scope::ProfilesWrite => "profiles:write",
             Scope::TabsRead => "tabs:read",
             Scope::TabsWrite => "tabs:write",
+            Scope::TabsExec => "tabs:exec",
             Scope::VaultList => "vault:list",
             Scope::UiPrompt => "ui:prompt",
         }
@@ -722,10 +730,23 @@ mod tests {
                 "profiles:write",
                 "tabs:read",
                 "tabs:write",
+                "tabs:exec",
                 "vault:list",
                 "ui:prompt"
             ])
         );
+    }
+
+    #[test]
+    fn running_a_command_needs_tabs_exec_not_tabs_write() {
+        let request = Request::from_json(
+            "tabs.run_command",
+            serde_json::json!({ "tab": 1, "command": "uptime", "timeout_ms": 1000 }),
+        )
+        .expect("request");
+
+        assert_eq!(Scope::required_for(&request), Some(Scope::TabsExec));
+        assert_eq!(Scope::TabsExec.as_str(), "tabs:exec");
     }
 
     #[test]
@@ -755,7 +776,7 @@ mod tests {
 
     #[test]
     fn every_scope_round_trips_through_its_wire_name() {
-        assert_eq!(Scope::ALL.len(), 7);
+        assert_eq!(Scope::ALL.len(), 8);
         for scope in Scope::ALL {
             let json = serde_json::to_value(scope).expect("json");
             assert_eq!(json, scope.as_str());

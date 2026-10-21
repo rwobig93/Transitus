@@ -3,6 +3,7 @@
 //! API writes is exactly what the GUI reads from the same store.
 
 use std::borrow::Cow;
+use std::fmt;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
@@ -303,9 +304,10 @@ impl VaultRef {
 pub enum TabKind {
     /// SSH, Telnet or serial terminal.
     Terminal,
-    /// RDP or VNC desktop; read and wait-for do not apply, and text send works on VNC tabs only.
+    /// RDP or VNC desktop; read, wait-for and run-command do not apply, and text send works on
+    /// VNC tabs only.
     RemoteDisplay,
-    /// SFTP, SCP or FTP file manager; text send, read and wait-for do not apply.
+    /// SFTP, SCP or FTP file manager; text send, read, wait-for and run-command do not apply.
     Files,
 }
 
@@ -343,6 +345,73 @@ pub struct ScreenText {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WaitMatch {
     pub text: String,
+}
+
+/// How `tabs.run_command` ran a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandMode {
+    /// On its own SSH exec channel beside the tab's shell: separate output streams and an exit
+    /// status, but not the shell's directory, environment or sudo state.
+    Exec,
+    /// Typed into the tab's terminal, as a user would; the one terminal stream is `stdout`.
+    Shell,
+}
+
+impl CommandMode {
+    /// The name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Exec => "exec",
+            Self::Shell => "shell",
+        }
+    }
+}
+
+/// What told `tabs.run_command` that the command had finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CompletedBy {
+    /// Exec mode: the command exited.
+    Exit,
+    /// Shell mode: the status line printed after the command.
+    Marker,
+    /// Shell mode: the prompt came back.
+    Prompt,
+    /// Shell mode: the tab printed nothing for `idle_ms`.
+    Idle,
+}
+
+/// What a command run by `tabs.run_command` printed. In shell mode `stdout` is the one terminal
+/// stream and `stderr` is empty.
+// `Debug` shows the sizes of the output, never the text.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CommandOutput {
+    pub mode: CommandMode,
+    pub stdout: String,
+    pub stderr: String,
+    /// The exit status: set in exec mode when the command exited with one, and in shell mode
+    /// only when the marker ended the command.
+    pub exit_status: Option<i32>,
+    /// Exec mode: the name of the signal that ended the command, such as `TERM`.
+    pub signal: Option<String>,
+    /// Output beyond `max_output_bytes` was dropped.
+    pub truncated: bool,
+    pub completed_by: CompletedBy,
+}
+
+impl fmt::Debug for CommandOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CommandOutput")
+            .field("mode", &self.mode)
+            .field("stdout_bytes", &self.stdout.len())
+            .field("stderr_bytes", &self.stderr.len())
+            .field("exit_status", &self.exit_status)
+            .field("signal", &self.signal)
+            .field("truncated", &self.truncated)
+            .field("completed_by", &self.completed_by)
+            .finish()
+    }
 }
 
 /// The line terminator a broadcast line ends with.
@@ -538,6 +607,36 @@ mod tests {
         assert_eq!(back, vault_ref);
         let keys: Vec<&String> = json.as_object().expect("object").keys().collect();
         assert_eq!(keys, ["id", "username"]);
+    }
+
+    #[test]
+    fn both_command_output_shapes_round_trip_and_debug_hides_the_text() {
+        let exec = serde_json::json!({
+            "mode": "exec", "stdout": "Cisco IOS", "stderr": "warn", "exit_status": 0,
+            "signal": null, "truncated": false, "completed_by": "exit"
+        });
+        let shell = serde_json::json!({
+            "mode": "shell", "stdout": "up 3 days", "stderr": "", "exit_status": null,
+            "signal": null, "truncated": true, "completed_by": "prompt"
+        });
+
+        for wire in [exec, shell] {
+            let output: CommandOutput = serde_json::from_value(wire.clone()).expect("parse");
+            assert_eq!(serde_json::to_value(&output).expect("serialize"), wire);
+            let debug = format!("{output:?}");
+            let stdout = wire["stdout"].as_str().expect("stdout");
+            assert!(!debug.contains(stdout), "{debug}");
+            assert!(debug.contains(&format!("stdout_bytes: {}", stdout.len())));
+        }
+        let marker: CommandOutput = serde_json::from_value(serde_json::json!({
+            "mode": "shell", "stdout": "", "stderr": "", "exit_status": 2, "signal": null,
+            "truncated": false, "completed_by": "marker"
+        }))
+        .expect("marker");
+        assert_eq!(
+            (marker.mode, marker.completed_by, marker.exit_status),
+            (CommandMode::Shell, CompletedBy::Marker, Some(2))
+        );
     }
 
     #[test]

@@ -4545,12 +4545,28 @@ pub const SCRIPTS_ALSO_FILES: &str = "reads and writes files";
 pub const SCRIPTS_ALSO_NETWORK: &str = "opens network connections";
 pub const SCRIPTS_ALSO_VAULT: &str = "reads vault entries";
 
-/// The API scopes a script's manifest declares, or that it declares none.
+/// What a scope lets a script do, for the scopes whose name does not say it plainly enough.
+pub fn scripts_scope_hint(scope: transitus_script::rpc::Scope) -> Option<&'static str> {
+    use transitus_script::rpc::Scope;
+    match scope {
+        Scope::TabsExec => Some("can run commands on tabs"),
+        Scope::TabsRead => Some("can read terminal output"),
+        _ => None,
+    }
+}
+
+/// The API scopes a script's manifest declares, each with its hint, or that it declares none.
 pub fn scripts_declared(scopes: &[transitus_script::rpc::Scope]) -> String {
     if scopes.is_empty() {
         return SCRIPTS_NO_API.to_owned();
     }
-    let scopes: Vec<&str> = scopes.iter().map(|scope| scope.as_str()).collect();
+    let scopes: Vec<String> = scopes
+        .iter()
+        .map(|scope| match scripts_scope_hint(*scope) {
+            Some(hint) => format!("{scope} ({hint})"),
+            None => scope.as_str().to_owned(),
+        })
+        .collect();
     format!("Asks for: {}", scopes.join(", "))
 }
 

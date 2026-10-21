@@ -35,7 +35,7 @@ const BLOCK_MARKERS: [&str; 2] = [MANIFEST_MARKER, PARAMETERS_MARKER];
 ///
 /// `api` lists the automation API scopes of the run, in the vocabulary of the local API's
 /// scoped tokens and of Python manifests ([`Scope`]: `sessions:read`, `sessions:write`,
-/// `profiles:write`, `tabs:read`, `tabs:write`, `vault:list`, `ui:prompt`); every method but `api.version` needs the scope
+/// `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `ui:prompt`); every method but `api.version` needs the scope
 /// [`Scope::required_for`] names. No `api` key grants no scope. The decision, and what the
 /// scopes do not contain:
 /// - Default none, like Python: an API call is reach (`sessions.create` plus `sessions.connect`
@@ -377,6 +377,7 @@ fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
         | R::ReadScreen(_)
         | R::ReadScrollback(_)
         | R::WaitFor(_)
+        | R::RunCommand(_)
         | R::Broadcast(_)
         | R::ListButtonBars(_)
         | R::InvokeButton(_)
@@ -429,6 +430,27 @@ mod tests {
         let err = caps.check_request(&list).expect_err("no scope");
         assert_eq!(err.kind, ErrorKind::PermissionDenied);
         assert!(err.message.contains("tabs:read"), "{err}");
+    }
+
+    #[test]
+    fn running_a_command_is_denied_with_tabs_write_and_allowed_with_tabs_exec() {
+        let run = Request::from_json(
+            "tabs.run_command",
+            serde_json::json!({ "tab": 1, "command": "uptime", "timeout_ms": 1000 }),
+        )
+        .expect("request");
+        let caps = |api: &str| {
+            let source = format!("-- {MANIFEST_MARKER}\n-- api = [{api}]\n");
+            let manifest = Manifest::parse(&source, "--").expect("parsed");
+            Capabilities::grant(&manifest, Path::new(".")).expect("granted")
+        };
+
+        let err = caps("\"tabs:write\", \"tabs:read\"")
+            .check_request(&run)
+            .expect_err("tabs:write is not enough");
+        assert_eq!(err.kind, ErrorKind::PermissionDenied);
+        assert!(err.message.contains("tabs:exec"), "{err}");
+        assert!(caps("\"tabs:exec\"").check_request(&run).is_ok());
     }
 
     #[test]

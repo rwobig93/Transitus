@@ -9,13 +9,14 @@ use transitus_core::model::{self as domain, ButtonBarId, FolderId, SessionId};
 use transitus_core::storage::TypedStore;
 
 use super::*;
-use crate::api::model::{Event, ScreenText, Session, TabId, TabInfo};
+use crate::api::model::{CommandOutput, Event, ScreenText, Session, TabId, TabInfo};
 use crate::api::prompt::UiAnswer;
-use crate::api::request::WaitPattern;
+use crate::api::request::{RunCommandSpec, WaitPattern};
 use crate::api::validators::ProfileValidators;
 
 mod locks;
 mod profiles;
+mod run_command;
 mod ui;
 
 /// A host that records what it was asked to do; `wait_for` never matches.
@@ -35,6 +36,9 @@ struct FakeHost {
     cancel_on_ask: Option<CancelToken>,
     /// `ui` futures dropped before they answered.
     withdrawn: Arc<AtomicUsize>,
+    /// What `run_command` returns; it never finishes when absent.
+    command_output: Option<CommandOutput>,
+    commands: Mutex<Vec<(CallOrigin, RunCommandSpec)>>,
 }
 
 impl Host for FakeHost {
@@ -110,6 +114,21 @@ impl Host for FakeHost {
             let _dialog = dialog;
             match answer {
                 Some(answer) => Ok(answer),
+                None => std::future::pending().await,
+            }
+        })
+    }
+
+    fn run_command(
+        &self,
+        origin: CallOrigin,
+        spec: RunCommandSpec,
+    ) -> HostFuture<'_, CommandOutput> {
+        self.commands.lock().expect("lock").push((origin, spec));
+        let output = self.command_output.clone();
+        Box::pin(async move {
+            match output {
+                Some(output) => Ok(output),
                 None => std::future::pending().await,
             }
         })

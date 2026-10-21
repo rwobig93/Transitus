@@ -271,6 +271,22 @@ mod tests {
     }
 
     #[test]
+    fn the_scopes_that_run_commands_and_read_output_say_so() {
+        let source = "# transitus:capabilities\n\
+            # api = [\"tabs:exec\", \"tabs:read\", \"tabs:write\"]\n";
+
+        let caps = ScriptCaps::from_source(EngineId::Python, source, Path::new("."));
+
+        assert_eq!(
+            caps.lines(),
+            [
+                "Asks for: tabs:read (can read terminal output), tabs:write, \
+                 tabs:exec (can run commands on tabs)"
+            ]
+        );
+    }
+
+    #[test]
     fn a_python_script_without_a_manifest_asks_for_no_api_access() {
         let caps = ScriptCaps::from_source(EngineId::Python, "print('x')\n", Path::new("."));
 
@@ -310,7 +326,13 @@ mod tests {
 
         let lines = lua_lines(source, Path::new("."));
 
-        assert_eq!(lines, ["Asks for: tabs:read", "Prompts for: folder, mode"]);
+        assert_eq!(
+            lines,
+            [
+                "Asks for: tabs:read (can read terminal output)",
+                "Prompts for: folder, mode"
+            ]
+        );
     }
 
     #[test]
@@ -498,7 +520,10 @@ mod tests {
         let script = lab.script("own.lua", EngineId::Lua, source);
         lab.grant(&script, source, "api = [\"sessions:write\"]");
 
-        assert_eq!(lab.lines(&script), ["Asks for: tabs:read"]);
+        assert_eq!(
+            lab.lines(&script),
+            ["Asks for: tabs:read (can read terminal output)"]
+        );
     }
 
     #[test]

@@ -894,15 +894,14 @@ mod tests {
         let typings = typings();
 
         let py = typings.render(TypingsTarget::Python).expect("py");
-        for absent in [
-            "ExecParams",
-            "tcp_exchange",
-            "Secret",
-            "def resolve(",
-            "console",
-        ] {
+        for absent in ["ExecParams", "tcp_exchange", "def resolve(", "console"] {
             assert!(!py.contains(absent), "api.pyi mentions {absent}");
         }
+        let secret = regex::Regex::new(r"\bSecret\b").expect("regex");
+        assert!(
+            !secret.is_match(&py),
+            "api.pyi mentions the engine-only Secret"
+        );
     }
 
     #[test]
@@ -1111,6 +1110,34 @@ mod tests {
             py.contains("timeout_ms: int,") || py.contains("timeout_ms: int)"),
             "{py}"
         );
+    }
+
+    #[test]
+    fn run_command_is_typed_with_a_required_timeout_in_every_language() {
+        let typings = typings();
+
+        let ts = typings.render(TypingsTarget::TypeScript).expect("ts");
+        let lua = typings.render(TypingsTarget::LuaLs).expect("lua");
+        let py = typings.render(TypingsTarget::Python).expect("py");
+        assert!(
+            ts.contains("\t\trun_command(params: RunCommandRequest): Promise<CommandOutput>;"),
+            "{ts}"
+        );
+        assert!(
+            block(&ts, "export interface RunCommandRequest {").contains("\ttimeout_ms: number;"),
+            "{ts}"
+        );
+        assert!(
+            lua.contains("---@field run_command fun(params: RunCommandRequest): CommandOutput"),
+            "{lua}"
+        );
+        assert!(
+            block(&lua, "---@class RunCommandRequest").contains("---@field timeout_ms integer #"),
+            "{lua}"
+        );
+        assert!(py.contains("\tdef run_command(self, *,"), "{py}");
+        assert!(py.contains("timeout_ms: int"), "{py}");
+        assert!(py.contains(") -> CommandOutput:"), "{py}");
     }
 
     #[test]

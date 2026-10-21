@@ -9,9 +9,9 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 
 use super::error::{ApiError, ErrorKind};
-use super::model::{ScreenText, TabId, TabInfo, WaitMatch};
+use super::model::{CommandOutput, ScreenText, TabId, TabInfo, WaitMatch};
 use super::prompt::{UiAnswer, UiPrompt};
-use super::request::{ButtonAnswers, WaitPattern};
+use super::request::{ButtonAnswers, RunCommandSpec, WaitPattern};
 use super::validators::ProfileValidators;
 
 /// The future a [`Host`] operation returns.
@@ -189,6 +189,26 @@ pub trait Host: Send + Sync {
     /// this default.
     fn ui(&self, _origin: CallOrigin, _prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
         Box::pin(async { Err(ApiError::new(ErrorKind::Unavailable, "no window to ask in")) })
+    }
+
+    /// Runs `spec` on its terminal tab for `origin` and resolves with what the command printed.
+    /// The host resolves an `auto` mode (exec on SSH tabs, shell on the others) and calls
+    /// [`RunCommandSpec::check_resolved`] with the mode it picked before running anything.
+    /// Remote display and file manager tabs are `InvalidRequest`, exec on a tab without SSH is
+    /// `Unavailable`. [`super::Api`] adds the timeout; dropping the future must stop the command
+    /// or stop watching it. The command and its output are never logged. A host that cannot run
+    /// commands keeps this default.
+    fn run_command(
+        &self,
+        _origin: CallOrigin,
+        _spec: RunCommandSpec,
+    ) -> HostFuture<'_, CommandOutput> {
+        Box::pin(async {
+            Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "this host cannot run commands on tabs",
+            ))
+        })
     }
 }
 

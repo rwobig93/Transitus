@@ -19,7 +19,7 @@ use crate::host::{
     ApiBackend, BackendFuture, EngineRegistry, Limits, LogSink, LogStream, RunRequest, ScriptHost,
 };
 
-const MANIFEST: &str = "// transitus:capabilities\n// api = [\"tabs:read\"]\n";
+const MANIFEST: &str = "// transitus:capabilities\n// api = [\"tabs:read\", \"ui:prompt\"]\n";
 
 /// Holds every `tabs.read_screen` call until `gate` calls have started (`usize::MAX`: for
 /// ever), then answers with the call's tab number; tab `failing` fails at once with
@@ -65,7 +65,8 @@ impl GateBackend {
         self
     }
 
-    /// Runs `source` (after a manifest granting `tabs:read`) as `script.js` against this backend.
+    /// Runs `source` (after a manifest granting `tabs:read` and `ui:prompt`) as `script.js`
+    /// against this backend.
     fn run(
         self: &Arc<Self>,
         source: &str,
@@ -237,6 +238,60 @@ fn calls_awaited_one_by_one_still_run_one_after_the_other() {
         ])
     );
     assert_eq!(backend.peak(), 1);
+}
+
+fn confirm(tabs: &[u64]) -> String {
+    tabs.iter()
+        .map(|tab| format!("transitus.ui.confirm({{ tab: {tab} }})"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[test]
+fn prompts_under_promise_all_reach_the_host_one_after_the_other_in_order() {
+    let backend = Arc::new(GateBackend::new(1));
+
+    let result = backend.run(
+        &format!("await Promise.all([{}]);", confirm(&[1, 2])),
+        limits(),
+        CancelToken::new(),
+    );
+
+    result.expect("ran");
+    assert_eq!(
+        backend.timeline(),
+        events(&["start 1", "end 1", "start 2", "end 2"])
+    );
+    assert_eq!(backend.peak(), 1);
+}
+
+#[test]
+fn a_prompt_waits_for_the_calls_before_it_and_holds_back_the_calls_after_it() {
+    let backend = Arc::new(GateBackend::new(1));
+
+    let result = backend.run(
+        &format!(
+            "await Promise.all([{}, {}, {}]);",
+            read(&[1]),
+            confirm(&[2]),
+            read(&[3, 4])
+        ),
+        limits(),
+        CancelToken::new(),
+    );
+
+    result.expect("ran");
+    let timeline = backend.timeline();
+    assert_eq!(
+        timeline[..4],
+        events(&["start 1", "end 1", "start 2", "end 2"]),
+        "{timeline:?}"
+    );
+    assert_eq!(
+        timeline[4..6],
+        events(&["start 3", "start 4"]),
+        "{timeline:?}"
+    );
 }
 
 #[test]

@@ -5,7 +5,8 @@
 //! API calls run concurrently: the calls at the head of the queue, up to
 //! [`EventLoop::MAX_IN_FLIGHT`], are started in the order the script made them and settled as
 //! each finishes, so `Promise.all` over them takes about as long as the slowest. Every other
-//! operation (output, the gated `fs`/`process`/`net` methods, `vault.resolve`) waits for the
+//! operation (output, the gated `fs`/`process`/`net` methods, `vault.resolve`, and the API's
+//! [`serial`](crate::api::MethodInfo::serial) methods such as `ui.confirm`) waits for the
 //! calls started before it and runs alone, in queue order.
 
 use rquickjs::{Class, Context, Ctx, Runtime, Value};
@@ -14,7 +15,7 @@ use super::convert::{self, JsSecret};
 use super::error;
 use super::queue::{Op, Queue, Request, Settle};
 use super::rejections::Rejections;
-use crate::api::{ApiError, EngineId, ScriptError};
+use crate::api::{ApiError, EngineId, Request as ApiRequest, ScriptError};
 use crate::host::{CallSet, RunContext};
 
 pub struct EventLoop<'a> {
@@ -74,9 +75,9 @@ impl<'a> EventLoop<'a> {
                 return Err(err);
             }
             if calls.len() < limit
-                && let Some((method, params, settle)) = self
-                    .queue
-                    .pop_method(|method| !RunContext::runs_alone(method))
+                && let Some((method, params, settle)) = self.queue.pop_method(|method| {
+                    !RunContext::runs_alone(method) && !ApiRequest::is_serial(method)
+                })
             {
                 self.check_budget()?;
                 match self.context.start(method, params) {

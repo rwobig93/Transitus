@@ -13,17 +13,18 @@ use transitus_core::settings::LockedFields;
 use super::cancel::CancelToken;
 use super::error::{ApiError, ErrorKind};
 use super::events::Events;
-use super::host::{Host, HostFuture, SecretGrant};
+use super::host::{CallOrigin, Host, HostFuture, SecretGrant};
 use super::model::{BroadcastResult, VaultRef, WaitMatch};
 use super::policy::SessionPolicy;
+use super::prompt::UiPrompt;
 use super::request::{MAX_SCROLLBACK_LINES, Request, WaitForRequest};
 use super::store::ApiStore;
 use super::version::ApiVersion;
 
-/// The automation API: one entry point, [`Api::call`], that the Lua and JavaScript engines
-/// (8-2, 8-6) and the JSON-RPC server (8-3) all dispatch through. Store operations go to
-/// [`ApiStore`]; live operations go to the [`Host`], bounded by the caller's [`CancelToken`]
-/// (and, for wait-for, its timeout).
+/// The automation API: one entry point, [`Api::call_as`] ([`Api::call`] for an anonymous
+/// caller), that the Lua and JavaScript engines (8-2, 8-6) and the JSON-RPC server (8-3) all
+/// dispatch through. Store operations go to [`ApiStore`]; live operations go to the [`Host`],
+/// bounded by the caller's [`CancelToken`] (and, for wait-for and prompts, their timeout).
 pub struct Api {
     store: ApiStore,
     host: Arc<dyn Host>,
@@ -51,8 +52,21 @@ impl Api {
         self.store.events()
     }
 
-    /// Runs one request and returns its result as JSON (`null` for methods without one).
+    /// Runs one request for an anonymous, attended caller and returns its result as JSON
+    /// (`null` for methods without one).
     pub async fn call(&self, request: Request, cancel: &CancelToken) -> Result<Value, ApiError> {
+        self.call_as(request, &CallOrigin::anonymous(), cancel)
+            .await
+    }
+
+    /// Runs one request for `origin`, which decides whether a `ui.*` request may show a
+    /// dialog: an unattended one gets the request's defaults or fails `Unavailable`.
+    pub async fn call_as(
+        &self,
+        request: Request,
+        origin: &CallOrigin,
+        cancel: &CancelToken,
+    ) -> Result<Value, ApiError> {
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
@@ -129,6 +143,12 @@ impl Api {
                 let ids = live(cancel, host.vault_entries()).await?;
                 to_json(ids.into_iter().map(VaultRef::bare).collect::<Vec<_>>())
             }
+            Request::Confirm(p) => self.ask(UiPrompt::Confirm(p), origin, cancel).await,
+            Request::Select(p) => self.ask(UiPrompt::Select(p), origin, cancel).await,
+            Request::Choose(p) => self.ask(UiPrompt::Choose(p), origin, cancel).await,
+            Request::Checklist(p) => self.ask(UiPrompt::Checklist(p), origin, cancel).await,
+            Request::Input(p) => self.ask(UiPrompt::Input(p), origin, cancel).await,
+            Request::Form(p) => self.ask(UiPrompt::Form(p), origin, cancel).await,
         }
     }
 
@@ -170,6 +190,32 @@ impl Api {
             return Err(ApiError::denied("no capability to read this vault entry"));
         }
         live(cancel, self.host.resolve_password(id)).await
+    }
+
+    /// A `ui.*` request: validated first, answered from its defaults without a dialog when
+    /// nobody attends the caller, otherwise asked through the host until the answer, the
+    /// caller's cancel or the request's `timeout_ms`, whichever comes first.
+    async fn ask(
+        &self,
+        prompt: UiPrompt,
+        origin: &CallOrigin,
+        cancel: &CancelToken,
+    ) -> Result<Value, ApiError> {
+        prompt.validate()?;
+        if !origin.attended() {
+            return prompt.unattended_answer();
+        }
+        let asked = live(cancel, self.host.ui(origin.clone(), prompt.clone()));
+        let answer = match prompt.timeout() {
+            None => asked.await?,
+            Some(timeout) => tokio::time::timeout(timeout, asked).await.map_err(|_| {
+                ApiError::new(
+                    ErrorKind::Timeout,
+                    format!("no answer within {} ms", timeout.as_millis()),
+                )
+            })??,
+        };
+        prompt.answer(answer)
     }
 
     async fn wait_for(

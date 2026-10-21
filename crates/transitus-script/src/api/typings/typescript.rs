@@ -35,12 +35,13 @@ pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
                     out.line(format!("\t| {}{end}", quote(&choice.value)));
                 }
             }
-            Body::Alias(Ty::Union(members)) if members.len() > LONG_UNION => {
+            Body::Alias(Ty::Union(members)) if union_members(members).len() > LONG_UNION => {
                 out.line(format!("export type {} =", def.name));
+                let members = union_members(members);
                 let last = members.len() - 1;
                 for (index, member) in members.iter().enumerate() {
                     let end = if index == last { ";" } else { "" };
-                    out.line(format!("\t| {}{end}", expr(member)));
+                    out.line(format!("\t| {member}{end}"));
                 }
             }
             Body::Alias(ty) => out.line(format!("export type {} = {};", def.name, expr(ty))),
@@ -141,8 +142,20 @@ fn expr(ty: &Ty) -> String {
             Ty::Union(_) => format!("({})[]", expr(item)),
             _ => format!("{}[]", expr(item)),
         },
-        Ty::Union(members) => members.iter().map(expr).collect::<Vec<_>>().join(" | "),
+        Ty::Union(members) => union_members(members).join(" | "),
         Ty::Map(value) => format!("Record<string, {}>", expr(value)),
         Ty::Unknown => "unknown".to_owned(),
     }
+}
+
+/// The members of a union as TypeScript prints them, each once: `integer` and `number` are
+/// both `number`.
+fn union_members(members: &[Ty]) -> Vec<String> {
+    let mut printed: Vec<String> = Vec::with_capacity(members.len());
+    for member in members.iter().map(expr) {
+        if !printed.contains(&member) {
+            printed.push(member);
+        }
+    }
+    printed
 }

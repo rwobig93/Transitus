@@ -1,5 +1,5 @@
 ---@meta
--- Transitus automation API 1.0 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+-- Transitus automation API 1.1 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 --- An error from one API operation, the same for every language and transport.
 ---@class ApiError
@@ -71,6 +71,51 @@
 ---@field id ButtonBarId
 ---@field name string
 
+--- One entry of a check/uncheck list.
+---@class CheckOption
+---@field checked? boolean # Starts checked.
+---@field description? string
+---@field disabled? boolean
+---@field label? string # What the dialog shows; the value when absent.
+---@field value string # What the script receives when this entry is checked.
+
+--- The answer to `ui.checklist`; `values` (in option order) is present only when `submitted`.
+---@class Checked
+---@field submitted boolean # False when the user dismissed the dialog.
+---@field values? string[]
+
+--- Asks the user to check entries of a list; takes the common `ui.*` fields (see `ui.confirm`).
+---@class ChecklistRequest
+---@field max? integer # The most entries to check.
+---@field message? string
+---@field min? integer # The fewest entries to check.
+---@field options CheckOption[] # 1 to 200 entries with unique values; those `checked` start checked and are the answer of an unattended run.
+---@field tab? TabId
+---@field timeout_ms? integer # Give up after this many milliseconds (at most one day).
+---@field title? string
+
+--- One entry of a single-selection list.
+---@class ChoiceOption
+---@field description? string
+---@field disabled? boolean # Shown but not pickable.
+---@field label? string # What the dialog shows; the value when absent.
+---@field value string # What the script receives when this entry is picked.
+
+--- One button of a choose dialog.
+---@class ChooseButton
+---@field danger? boolean # Styled as a destructive action.
+---@field label? string # What the button shows; the value when absent.
+---@field value string # What the script receives when this button is pressed.
+
+--- Asks the user to press one of 2 to 6 buttons; takes the common `ui.*` fields (see `ui.confirm`).
+---@class ChooseRequest
+---@field buttons ChooseButton[] # 2 to 6 buttons with unique values.
+---@field default? string # The answer of an unattended run.
+---@field message? string
+---@field tab? TabId
+---@field timeout_ms? integer # Give up after this many milliseconds (at most one day).
+---@field title? string
+
 --- A terminal color scheme: the 16-color ANSI palette plus the standalone background/foreground/cursor colors.
 ---@class ColorProfile
 ---@field background Rgb
@@ -80,6 +125,21 @@
 ---@field name string
 ---@field palette Rgb[] # Exactly 16 colors: the ANSI palette, black first.
 ---@field schema_version integer
+
+--- Asks a yes/no question. Every `ui.*` request takes the optional `title` (at most 120 characters), `message` (at most 4000), `tab` (opens the dialog in the window showing that tab; the most recently used window when absent) and `timeout_ms` (1 to 86 400 000; without it only the run's own limit bounds the wait). All text is shown as plain text.
+---@class ConfirmRequest
+---@field danger? boolean # Yes is a destructive action: it is styled as one and No has the initial focus.
+---@field default? boolean # The answer of an unattended run.
+---@field message? string
+---@field no_label? string # The No button's text.
+---@field tab? TabId
+---@field timeout_ms? integer # Give up after this many milliseconds (at most one day).
+---@field title? string
+---@field yes_label? string # The Yes button's text.
+
+--- The answer to `ui.confirm`; No, Escape and closing the dialog are `false`.
+---@class Confirmed
+---@field confirmed boolean
 
 ---@class CreateFolderRequest
 ---@field name string
@@ -198,6 +258,45 @@
 ---@class FolderRequest
 ---@field id FolderId
 
+--- The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per field that has a value, in the field's type.
+---@class FormAnswer
+---@field submitted boolean # False when the user dismissed the dialog.
+---@field values? table<string, FormValue>
+
+--- One entry of a `choice` or `multichoice` form field.
+---@class FormChoice
+---@field label? string # What the form shows; the value when absent.
+---@field value string
+
+--- One field of a form or one declared script parameter.
+---@class FormField
+---@field choices? FormChoice[] # The entries of a `choice` or `multichoice` field; refused on other types.
+---@field default? FormValue # Must have the field's type and satisfy its other rules.
+---@field description? string
+---@field label? string # What the form shows; the name when absent.
+---@field max? number # Upper bound of an `integer` or `number` field.
+---@field max_length? integer # Longest `string` answer, in characters.
+---@field min? number # Lower bound of an `integer` or `number` field.
+---@field multiline? boolean # A `string` field takes several lines.
+---@field name string # `[A-Za-z_][A-Za-z0-9_-]{0,63}`; the key of the answer.
+---@field pattern? string # A regex a non-empty `string` answer must match somewhere (anchor it with `^` and `$`).
+---@field required? boolean # An empty answer is refused; not allowed on `boolean`.
+---@field type FormFieldType
+
+---@alias FormFieldType "string"|"integer"|"number"|"boolean"|"choice"|"multichoice"
+
+--- Asks for several typed values in one dialog; takes the common `ui.*` fields (see `ui.confirm`).
+---@class FormRequest
+---@field fields FormField[] # 1 to 32 fields with unique names; their defaults are the answer of an unattended run.
+---@field message? string
+---@field submit_label? string # The submit button's text.
+---@field tab? TabId
+---@field timeout_ms? integer # Give up after this many milliseconds (at most one day).
+---@field title? string
+
+--- A form value, as a default or an answer. The variant order is the order JSON is tried in, so `3` is an integer and `3.5` a number.
+---@alias FormValue boolean|integer|number|string|string[]
+
 --- One stack frame of a script error, as far as the engine reports it.
 ---@class Frame
 ---@field column? integer
@@ -251,6 +350,19 @@
 
 --- `false` offers none, `true` offers `zlib@openssh.com` and `zlib`, `"zlib"` offers `zlib` only.
 ---@alias InlineCompression boolean|"zlib"
+
+--- Asks for a line or more of text; takes the common `ui.*` fields (see `ui.confirm`). For a password use a secret field, never this.
+---@class InputRequest
+---@field default? string # The text the field starts with and the answer of an unattended run.
+---@field label? string # The text field's label.
+---@field max_length? integer # Longest answer, in characters (1 to 4096).
+---@field message? string
+---@field multiline? boolean # The field takes several lines.
+---@field pattern? string # A regex a non-empty answer must match somewhere (anchor it with `^` and `$`).
+---@field placeholder? string # Shown in the empty field.
+---@field tab? TabId
+---@field timeout_ms? integer # Give up after this many milliseconds (at most one day).
+---@field title? string
 
 ---@class InvokeButtonRequest
 ---@field bar ButtonBarId
@@ -351,6 +463,11 @@
 ---@class NoParams
 
 ---@alias Parity "None"|"Odd"|"Even"
+
+--- The answer to `ui.select`, `ui.choose` and `ui.input`; `value` is present only when `submitted`.
+---@class Picked
+---@field submitted boolean # False when the user dismissed the dialog.
+---@field value? string
 
 --- `-L`: listen locally on `bind_addr:bind_port` (port 0 picks a free one) and tunnel each connection to `remote_host:remote_port` as seen from the server.
 ---@class PortForwardSpecLocal
@@ -651,6 +768,16 @@
 ---@field kind ErrorKind
 ---@field message string
 
+--- Asks for one entry of a list; takes the common `ui.*` fields (see `ui.confirm`).
+---@class SelectRequest
+---@field default? string # The value selected first and the answer of an unattended run.
+---@field filter? boolean # Show a filter box (always shown for long lists).
+---@field message? string
+---@field options ChoiceOption[] # 1 to 200 entries with unique values.
+---@field tab? TabId
+---@field timeout_ms? integer # Give up after this many milliseconds (at most one day).
+---@field title? string
+
 ---@class SendKeysRequest
 ---@field keys string[] # Key names as in a button bar's `{key:...}`: `enter`, `ctrl-c`, `f5`, `up`.
 ---@field tab TabId
@@ -949,6 +1076,14 @@
 ---@field list fun(): VaultRef[] # Vault entries by id; an in-app script also gets the user name of the entries its manifest `vault` list names while the vault is unlocked. No password is ever returned.
 ---@field resolve fun(params: ResolveParams): Secret # Reads the secret of a vault entry. The secret is opaque: it prints as `<secret>` and is accepted only as the `text` of `tabs.send_text`. Needs a matching `vault` entry in the script's manifest; fails with `permission_denied` without one.
 
+---@class TransitusUi
+---@field confirm fun(params?: ConfirmRequest): Confirmed # Asks the user a yes/no question in a dialog; an unattended run gets `default` or fails.
+---@field select fun(params: SelectRequest): Picked # Asks the user to pick one entry of a list; an unattended run gets `default` or fails.
+---@field choose fun(params: ChooseRequest): Picked # Asks the user to press one of a few buttons; an unattended run gets `default` or fails.
+---@field checklist fun(params: ChecklistRequest): Checked # Asks the user to check entries of a list; an unattended run gets the `checked` entries or fails when none is.
+---@field input fun(params?: InputRequest): Picked # Asks the user for text; an unattended run gets `default` or fails.
+---@field form fun(params: FormRequest): FormAnswer # Asks the user to fill in a form; an unattended run gets the field defaults or fails when a required field has none.
+
 ---@class TransitusFs
 ---@field read fun(params: PathParams): string # Reads a UTF-8 text file of up to 4 MiB. Needs a matching `filesystem` entry in the script's manifest; fails with `permission_denied` without one.
 ---@field write fun(params: WriteParams) # Writes text to a file, replacing its content. Needs a matching `filesystem` entry in the script's manifest; fails with `permission_denied` without one.
@@ -971,6 +1106,7 @@
 ---@field broadcast TransitusBroadcast
 ---@field button_bars TransitusButtonBars
 ---@field vault TransitusVault
+---@field ui TransitusUi
 ---@field fs TransitusFs
 ---@field process TransitusProcess
 ---@field net TransitusNet

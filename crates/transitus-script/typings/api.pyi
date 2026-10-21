@@ -1,4 +1,4 @@
-# Transitus automation API 1.0 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+# Transitus automation API 1.1 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 import builtins
 from typing import Any, Literal, NotRequired, TypeAlias, TypedDict
@@ -88,6 +88,74 @@ class ButtonBarSummary(TypedDict):
 	id: ButtonBarId
 	name: str
 
+class CheckOption(TypedDict):
+	"""One entry of a check/uncheck list."""
+
+	checked: NotRequired[bool | None]
+	"""Starts checked."""
+	description: NotRequired[str | None]
+	disabled: NotRequired[bool | None]
+	label: NotRequired[str | None]
+	"""What the dialog shows; the value when absent."""
+	value: str
+	"""What the script receives when this entry is checked."""
+
+class Checked(TypedDict):
+	"""The answer to `ui.checklist`; `values` (in option order) is present only when `submitted`."""
+
+	submitted: bool
+	"""False when the user dismissed the dialog."""
+	values: NotRequired[list[str] | None]
+
+class ChecklistRequest(TypedDict):
+	"""Asks the user to check entries of a list; takes the common `ui.*` fields (see `ui.confirm`)."""
+
+	max: NotRequired[int | None]
+	"""The most entries to check."""
+	message: NotRequired[str | None]
+	min: NotRequired[int | None]
+	"""The fewest entries to check."""
+	options: list[CheckOption]
+	"""1 to 200 entries with unique values; those `checked` start checked and are the answer of an unattended run."""
+	tab: NotRequired[TabId | None]
+	timeout_ms: NotRequired[int | None]
+	"""Give up after this many milliseconds (at most one day)."""
+	title: NotRequired[str | None]
+
+class ChoiceOption(TypedDict):
+	"""One entry of a single-selection list."""
+
+	description: NotRequired[str | None]
+	disabled: NotRequired[bool | None]
+	"""Shown but not pickable."""
+	label: NotRequired[str | None]
+	"""What the dialog shows; the value when absent."""
+	value: str
+	"""What the script receives when this entry is picked."""
+
+class ChooseButton(TypedDict):
+	"""One button of a choose dialog."""
+
+	danger: NotRequired[bool | None]
+	"""Styled as a destructive action."""
+	label: NotRequired[str | None]
+	"""What the button shows; the value when absent."""
+	value: str
+	"""What the script receives when this button is pressed."""
+
+class ChooseRequest(TypedDict):
+	"""Asks the user to press one of 2 to 6 buttons; takes the common `ui.*` fields (see `ui.confirm`)."""
+
+	buttons: list[ChooseButton]
+	"""2 to 6 buttons with unique values."""
+	default: NotRequired[str | None]
+	"""The answer of an unattended run."""
+	message: NotRequired[str | None]
+	tab: NotRequired[TabId | None]
+	timeout_ms: NotRequired[int | None]
+	"""Give up after this many milliseconds (at most one day)."""
+	title: NotRequired[str | None]
+
 class ColorProfile(TypedDict):
 	"""A terminal color scheme: the 16-color ANSI palette plus the standalone background/foreground/cursor colors."""
 
@@ -99,6 +167,28 @@ class ColorProfile(TypedDict):
 	palette: list[Rgb]
 	"""Exactly 16 colors: the ANSI palette, black first."""
 	schema_version: int
+
+class ConfirmRequest(TypedDict):
+	"""Asks a yes/no question. Every `ui.*` request takes the optional `title` (at most 120 characters), `message` (at most 4000), `tab` (opens the dialog in the window showing that tab; the most recently used window when absent) and `timeout_ms` (1 to 86 400 000; without it only the run's own limit bounds the wait). All text is shown as plain text."""
+
+	danger: NotRequired[bool]
+	"""Yes is a destructive action: it is styled as one and No has the initial focus."""
+	default: NotRequired[bool | None]
+	"""The answer of an unattended run."""
+	message: NotRequired[str | None]
+	no_label: NotRequired[str | None]
+	"""The No button's text."""
+	tab: NotRequired[TabId | None]
+	timeout_ms: NotRequired[int | None]
+	"""Give up after this many milliseconds (at most one day)."""
+	title: NotRequired[str | None]
+	yes_label: NotRequired[str | None]
+	"""The Yes button's text."""
+
+class Confirmed(TypedDict):
+	"""The answer to `ui.confirm`; No, Escape and closing the dialog are `false`."""
+
+	confirmed: bool
 
 class CreateFolderRequest(TypedDict):
 	name: str
@@ -219,6 +309,64 @@ FolderId: TypeAlias = str
 class FolderRequest(TypedDict):
 	id: FolderId
 
+class FormAnswer(TypedDict):
+	"""The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per field that has a value, in the field's type."""
+
+	submitted: bool
+	"""False when the user dismissed the dialog."""
+	values: NotRequired[dict[str, FormValue] | None]
+
+class FormChoice(TypedDict):
+	"""One entry of a `choice` or `multichoice` form field."""
+
+	label: NotRequired[str | None]
+	"""What the form shows; the value when absent."""
+	value: str
+
+class FormField(TypedDict):
+	"""One field of a form or one declared script parameter."""
+
+	choices: NotRequired[list[FormChoice] | None]
+	"""The entries of a `choice` or `multichoice` field; refused on other types."""
+	default: NotRequired[FormValue | None]
+	"""Must have the field's type and satisfy its other rules."""
+	description: NotRequired[str | None]
+	label: NotRequired[str | None]
+	"""What the form shows; the name when absent."""
+	max: NotRequired[float | None]
+	"""Upper bound of an `integer` or `number` field."""
+	max_length: NotRequired[int | None]
+	"""Longest `string` answer, in characters."""
+	min: NotRequired[float | None]
+	"""Lower bound of an `integer` or `number` field."""
+	multiline: NotRequired[bool | None]
+	"""A `string` field takes several lines."""
+	name: str
+	"""`[A-Za-z_][A-Za-z0-9_-]{0,63}`; the key of the answer."""
+	pattern: NotRequired[str | None]
+	"""A regex a non-empty `string` answer must match somewhere (anchor it with `^` and `$`)."""
+	required: NotRequired[bool | None]
+	"""An empty answer is refused; not allowed on `boolean`."""
+	type: FormFieldType
+
+FormFieldType: TypeAlias = Literal["string", "integer", "number", "boolean", "choice", "multichoice"]
+
+class FormRequest(TypedDict):
+	"""Asks for several typed values in one dialog; takes the common `ui.*` fields (see `ui.confirm`)."""
+
+	fields: list[FormField]
+	"""1 to 32 fields with unique names; their defaults are the answer of an unattended run."""
+	message: NotRequired[str | None]
+	submit_label: NotRequired[str | None]
+	"""The submit button's text."""
+	tab: NotRequired[TabId | None]
+	timeout_ms: NotRequired[int | None]
+	"""Give up after this many milliseconds (at most one day)."""
+	title: NotRequired[str | None]
+
+# A form value, as a default or an answer. The variant order is the order JSON is tried in, so `3` is an integer and `3.5` a number.
+FormValue: TypeAlias = bool | int | float | str | list[str]
+
 class Frame(TypedDict):
 	"""One stack frame of a script error, as far as the engine reports it."""
 
@@ -283,6 +431,27 @@ class InlineAlgorithms(TypedDict):
 
 # `false` offers none, `true` offers `zlib@openssh.com` and `zlib`, `"zlib"` offers `zlib` only.
 InlineCompression: TypeAlias = bool | Literal["zlib"]
+
+class InputRequest(TypedDict):
+	"""Asks for a line or more of text; takes the common `ui.*` fields (see `ui.confirm`). For a password use a secret field, never this."""
+
+	default: NotRequired[str | None]
+	"""The text the field starts with and the answer of an unattended run."""
+	label: NotRequired[str | None]
+	"""The text field's label."""
+	max_length: NotRequired[int | None]
+	"""Longest answer, in characters (1 to 4096)."""
+	message: NotRequired[str | None]
+	multiline: NotRequired[bool]
+	"""The field takes several lines."""
+	pattern: NotRequired[str | None]
+	"""A regex a non-empty answer must match somewhere (anchor it with `^` and `$`)."""
+	placeholder: NotRequired[str | None]
+	"""Shown in the empty field."""
+	tab: NotRequired[TabId | None]
+	timeout_ms: NotRequired[int | None]
+	"""Give up after this many milliseconds (at most one day)."""
+	title: NotRequired[str | None]
 
 class InvokeButtonRequest(TypedDict):
 	bar: ButtonBarId
@@ -391,6 +560,13 @@ class NoParams(TypedDict):
 	"""Parameters of a method that takes none."""
 
 Parity: TypeAlias = Literal["None", "Odd", "Even"]
+
+class Picked(TypedDict):
+	"""The answer to `ui.select`, `ui.choose` and `ui.input`; `value` is present only when `submitted`."""
+
+	submitted: bool
+	"""False when the user dismissed the dialog."""
+	value: NotRequired[str | None]
 
 class PortForwardSpecLocal(TypedDict):
 	"""`-L`: listen locally on `bind_addr:bind_port` (port 0 picks a free one) and tunnel each connection to `remote_host:remote_port` as seen from the server."""
@@ -782,6 +958,21 @@ class ScriptError(TypedDict):
 	kind: ErrorKind
 	message: str
 
+class SelectRequest(TypedDict):
+	"""Asks for one entry of a list; takes the common `ui.*` fields (see `ui.confirm`)."""
+
+	default: NotRequired[str | None]
+	"""The value selected first and the answer of an unattended run."""
+	filter: NotRequired[bool]
+	"""Show a filter box (always shown for long lists)."""
+	message: NotRequired[str | None]
+	options: list[ChoiceOption]
+	"""1 to 200 entries with unique values."""
+	tab: NotRequired[TabId | None]
+	timeout_ms: NotRequired[int | None]
+	"""Give up after this many milliseconds (at most one day)."""
+	title: NotRequired[str | None]
+
 class SendKeysRequest(TypedDict):
 	keys: list[str]
 	"""Key names as in a button bar's `{key:...}`: `enter`, `ctrl-c`, `f5`, `up`."""
@@ -1115,6 +1306,20 @@ class TransitusVault:
 	def list(self) -> builtins.list[VaultRef]:
 		"""Vault entries by id; an in-app script also gets the user name of the entries its manifest `vault` list names while the vault is unlocked. No password is ever returned."""
 
+class TransitusUi:
+	def confirm(self, *, danger: bool = ..., default: bool | None = ..., message: str | None = ..., no_label: str | None = ..., tab: TabId | None = ..., timeout_ms: int | None = ..., title: str | None = ..., yes_label: str | None = ...) -> Confirmed:
+		"""Asks the user a yes/no question in a dialog; an unattended run gets `default` or fails."""
+	def select(self, *, default: str | None = ..., filter: bool = ..., message: str | None = ..., options: builtins.list[ChoiceOption], tab: TabId | None = ..., timeout_ms: int | None = ..., title: str | None = ...) -> Picked:
+		"""Asks the user to pick one entry of a list; an unattended run gets `default` or fails."""
+	def choose(self, *, buttons: builtins.list[ChooseButton], default: str | None = ..., message: str | None = ..., tab: TabId | None = ..., timeout_ms: int | None = ..., title: str | None = ...) -> Picked:
+		"""Asks the user to press one of a few buttons; an unattended run gets `default` or fails."""
+	def checklist(self, *, max: int | None = ..., message: str | None = ..., min: int | None = ..., options: builtins.list[CheckOption], tab: TabId | None = ..., timeout_ms: int | None = ..., title: str | None = ...) -> Checked:
+		"""Asks the user to check entries of a list; an unattended run gets the `checked` entries or fails when none is."""
+	def input(self, *, default: str | None = ..., label: str | None = ..., max_length: int | None = ..., message: str | None = ..., multiline: bool = ..., pattern: str | None = ..., placeholder: str | None = ..., tab: TabId | None = ..., timeout_ms: int | None = ..., title: str | None = ...) -> Picked:
+		"""Asks the user for text; an unattended run gets `default` or fails."""
+	def form(self, *, fields: builtins.list[FormField], message: str | None = ..., submit_label: str | None = ..., tab: TabId | None = ..., timeout_ms: int | None = ..., title: str | None = ...) -> FormAnswer:
+		"""Asks the user to fill in a form; an unattended run gets the field defaults or fails when a required field has none."""
+
 class Transitus:
 	"""The client object scripts call; one attribute per namespace."""
 
@@ -1126,3 +1331,4 @@ class Transitus:
 	broadcast: TransitusBroadcast
 	button_bars: TransitusButtonBars
 	vault: TransitusVault
+	ui: TransitusUi

@@ -7,6 +7,8 @@
 //!   form, [`Request::METHODS`] lists the names to register.
 //! - [`Api::call`] runs a request: store operations through [`ApiStore`] (the GUI's own 2-2
 //!   stores), live ones through the GUI's [`Host`], bounded by a [`CancelToken`].
+//! - `ui.*` requests become a validated [`UiPrompt`] the [`Host`] shows; the caller's
+//!   [`CallOrigin`] ([`Api::call_as`]) decides whether a dialog may appear at all.
 //! - Secrets never travel through a request: [`Api::resolve_secret`] needs a [`SecretGrant`].
 //! - [`ApiSchema`] and [`Typings`] generate the checked-in `schema/` and `typings/` files;
 //!   regenerate them with `scripts/regenerate-api.sh` after changing the model.
@@ -18,6 +20,7 @@ mod events;
 mod host;
 mod model;
 mod policy;
+mod prompt;
 mod request;
 mod schema;
 mod service;
@@ -31,21 +34,23 @@ pub use cancel::CancelToken;
 pub(crate) use engine_surface::EngineSurface;
 pub use error::{ApiError, EngineId, ErrorKind, Frame, ScriptError};
 pub use events::Events;
-pub use host::{Host, HostFuture, SecretGrant};
+pub use host::{CallOrigin, Host, HostFuture, SecretGrant};
 pub use model::{
     BroadcastResult, BroadcastTarget, ButtonBarSummary, Event, Folder, LineEnding, NewProfile,
     Profile, ProfileDeleted, ProfileKind, ProfileSummary, ScreenText, Session, TabId, TabInfo,
     TabKind, TabState, VaultRef, WaitMatch,
 };
 pub use policy::SessionPolicy;
+pub use prompt::{UiAnswer, UiPrompt};
 pub use request::{
-    BroadcastRequest, CreateFolderRequest, CreateProfileRequest, CreateSessionRequest,
-    DeleteProfileRequest, FolderRequest, GetDefaultProfileRequest, InvokeButtonRequest,
-    ListProfilesRequest, ListSessionsRequest, MAX_SCROLLBACK_LINES, MAX_WAIT, MethodInfo,
-    MoveFolderRequest, MoveSessionRequest, NoParams, ProfileRequest, ReadScrollbackRequest,
-    RenameFolderRequest, Request, SendKeysRequest, SendTextRequest, SessionRequest,
-    SetDefaultProfileRequest, TabRequest, UpdateProfileRequest, UpdateSessionRequest,
-    WaitForRequest, WaitPattern,
+    BroadcastRequest, Checked, ChecklistRequest, ChooseRequest, ConfirmRequest, Confirmed,
+    CreateFolderRequest, CreateProfileRequest, CreateSessionRequest, DeleteProfileRequest,
+    FolderRequest, FormAnswer, FormRequest, GetDefaultProfileRequest, InputRequest,
+    InvokeButtonRequest, ListProfilesRequest, ListSessionsRequest, MAX_SCROLLBACK_LINES, MAX_WAIT,
+    MethodInfo, MoveFolderRequest, MoveSessionRequest, NoParams, Picked, ProfileRequest,
+    ReadScrollbackRequest, RenameFolderRequest, Request, SelectRequest, SendKeysRequest,
+    SendTextRequest, SessionRequest, SetDefaultProfileRequest, TabRequest, UpdateProfileRequest,
+    UpdateSessionRequest, WaitForRequest, WaitPattern,
 };
 pub use schema::ApiSchema;
 pub use service::Api;

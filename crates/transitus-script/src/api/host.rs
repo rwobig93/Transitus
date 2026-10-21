@@ -6,13 +6,48 @@ use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 
-use super::error::ApiError;
+use super::error::{ApiError, ErrorKind};
 use super::model::{ScreenText, TabId, TabInfo, WaitMatch};
+use super::prompt::{UiAnswer, UiPrompt};
 use super::request::WaitPattern;
 use super::validators::ProfileValidators;
 
 /// The future a [`Host`] operation returns.
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ApiError>> + Send + 'a>>;
+
+/// Who makes an API call, as the caller's trusted side knows it (the script host, a token's
+/// claims), never as a request says: a label that names the caller to the user, and whether
+/// anyone is there to answer a dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallOrigin {
+    label: String,
+    attended: bool,
+}
+
+impl CallOrigin {
+    pub fn new(label: impl Into<String>, attended: bool) -> Self {
+        Self {
+            label: label.into(),
+            attended,
+        }
+    }
+
+    /// A caller without a name that someone attends: every call until its caller says
+    /// otherwise.
+    pub fn anonymous() -> Self {
+        Self::new(String::new(), true)
+    }
+
+    /// The caller's name, such as the script's file name; empty when unknown.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// Whether a user can answer a dialog; an unattended call never reaches [`Host::ui`].
+    pub fn attended(&self) -> bool {
+        self.attended
+    }
+}
 
 /// The live side of the API, implemented by the GUI over its existing session machinery
 /// (5-11's `Sessions`, 6-1's send, 6-2's button execution, the unlocked vault), so a scripted
@@ -68,6 +103,14 @@ pub trait Host: Send + Sync {
     /// The password of a vault entry. Only [`super::Api::resolve_secret`] calls this, after
     /// the caller's [`SecretGrant`] allowed it.
     fn resolve_password(&self, id: CredentialRef) -> HostFuture<'_, Secret<String>>;
+
+    /// Shows `prompt` to the user for an attended `origin` and resolves with the answer.
+    /// [`super::Api`] has validated the prompt and checks the answer against it; dropping the
+    /// future (cancel, `timeout_ms`) must withdraw the dialog. A host without a window keeps
+    /// this default.
+    fn ui(&self, _origin: CallOrigin, _prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
+        Box::pin(async { Err(ApiError::new(ErrorKind::Unavailable, "no window to ask in")) })
+    }
 }
 
 /// The capability-check hook for secrets. 8-2 implements it from a script's capability

@@ -135,6 +135,16 @@ mod tests {
     }
 
     #[test]
+    fn the_ui_prompt_scope_is_accepted() {
+        let source = "# transitus:capabilities\n# api = [\"ui:prompt\"]\nimport transitus\n";
+
+        assert_eq!(
+            PythonManifest::parse(source).expect("manifest").scopes,
+            [Scope::UiPrompt]
+        );
+    }
+
+    #[test]
     fn a_grant_supplies_api_scopes_and_refuses_in_process_keys() {
         let granted =
             |manifest: Manifest| PythonManifest::from_grant(&GrantLookup::Granted(manifest));

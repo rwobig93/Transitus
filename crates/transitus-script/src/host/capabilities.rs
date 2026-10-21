@@ -35,7 +35,7 @@ const BLOCK_MARKERS: [&str; 2] = [MANIFEST_MARKER, PARAMETERS_MARKER];
 ///
 /// `api` lists the automation API scopes of the run, in the vocabulary of the local API's
 /// scoped tokens and of Python manifests ([`Scope`]: `sessions:read`, `sessions:write`,
-/// `profiles:write`, `tabs:read`, `tabs:write`, `vault:list`); every method but `api.version` needs the scope
+/// `profiles:write`, `tabs:read`, `tabs:write`, `vault:list`, `ui:prompt`); every method but `api.version` needs the scope
 /// [`Scope::required_for`] names. No `api` key grants no scope. The decision, and what the
 /// scopes do not contain:
 /// - Default none, like Python: an API call is reach (`sessions.create` plus `sessions.connect`
@@ -380,7 +380,13 @@ fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
         | R::Broadcast(_)
         | R::ListButtonBars(_)
         | R::InvokeButton(_)
-        | R::ListVault(_) => None,
+        | R::ListVault(_)
+        | R::Confirm(_)
+        | R::Select(_)
+        | R::Choose(_)
+        | R::Checklist(_)
+        | R::Input(_)
+        | R::Form(_) => None,
     }
 }
 

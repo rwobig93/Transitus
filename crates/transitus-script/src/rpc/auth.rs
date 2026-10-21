@@ -64,16 +64,20 @@ pub enum Scope {
     /// List vault entry ids (never secrets).
     #[serde(rename = "vault:list")]
     VaultList,
+    /// Ask the user questions in dialogs (`ui.*`); reaches nothing else.
+    #[serde(rename = "ui:prompt")]
+    UiPrompt,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 6] = [
+    pub const ALL: [Scope; 7] = [
         Scope::SessionsRead,
         Scope::SessionsWrite,
         Scope::ProfilesWrite,
         Scope::TabsRead,
         Scope::TabsWrite,
         Scope::VaultList,
+        Scope::UiPrompt,
     ];
 
     /// The scope a request needs. Exhaustive on purpose: a new API method does not compile until
@@ -111,6 +115,12 @@ impl Scope {
             | R::Broadcast(_)
             | R::InvokeButton(_) => Some(Scope::TabsWrite),
             R::ListVault(_) => Some(Scope::VaultList),
+            R::Confirm(_)
+            | R::Select(_)
+            | R::Choose(_)
+            | R::Checklist(_)
+            | R::Input(_)
+            | R::Form(_) => Some(Scope::UiPrompt),
         }
     }
 
@@ -122,6 +132,7 @@ impl Scope {
             Scope::TabsRead => "tabs:read",
             Scope::TabsWrite => "tabs:write",
             Scope::VaultList => "vault:list",
+            Scope::UiPrompt => "ui:prompt",
         }
     }
 }
@@ -634,9 +645,45 @@ mod tests {
                 "profiles:write",
                 "tabs:read",
                 "tabs:write",
-                "vault:list"
+                "vault:list",
+                "ui:prompt"
             ])
         );
+    }
+
+    #[test]
+    fn every_ui_method_needs_ui_prompt() {
+        let mut ui_methods = 0;
+        for info in Request::METHODS
+            .iter()
+            .filter(|info| info.namespace() == "ui")
+        {
+            let params = match info.function() {
+                "select" | "checklist" => serde_json::json!({ "options": [{ "value": "a" }] }),
+                "choose" => serde_json::json!({ "buttons": [{ "value": "a" }, { "value": "b" }] }),
+                "form" => serde_json::json!({ "fields": [{ "name": "a", "type": "string" }] }),
+                _ => serde_json::Value::Null,
+            };
+            let request = Request::from_json(info.name, params).expect(info.name);
+            assert_eq!(
+                Scope::required_for(&request),
+                Some(Scope::UiPrompt),
+                "{}",
+                info.name
+            );
+            ui_methods += 1;
+        }
+        assert_eq!(ui_methods, 6);
+    }
+
+    #[test]
+    fn every_scope_round_trips_through_its_wire_name() {
+        assert_eq!(Scope::ALL.len(), 7);
+        for scope in Scope::ALL {
+            let json = serde_json::to_value(scope).expect("json");
+            assert_eq!(json, scope.as_str());
+            assert_eq!(serde_json::from_value::<Scope>(json).expect("parse"), scope);
+        }
     }
 
     #[test]

@@ -1112,6 +1112,31 @@ mod tests {
             "{py}"
         );
     }
+
+    #[test]
+    fn the_ui_namespace_and_the_form_value_union_are_typed_in_every_language() {
+        let typings = typings();
+
+        let ts = typings.render(TypingsTarget::TypeScript).expect("ts");
+        let lua = typings.render(TypingsTarget::LuaLs).expect("lua");
+        let py = typings.render(TypingsTarget::Python).expect("py");
+        assert!(ts.contains("\tui: {"), "{ts}");
+        assert!(
+            ts.contains("export type FormValue = boolean | number | string | string[];"),
+            "{ts}"
+        );
+        assert!(lua.contains("---@class TransitusUi"), "{lua}");
+        assert!(
+            lua.contains("---@alias FormValue boolean|integer|number|string|string[]"),
+            "{lua}"
+        );
+        assert!(py.contains("class TransitusUi:"), "{py}");
+        assert!(
+            py.contains("FormValue: TypeAlias = bool | int | float | str | list[str]"),
+            "{py}"
+        );
+    }
+
     /// The text from `start` to the next blank line: one generated interface or class.
     fn block<'a>(text: &'a str, start: &str) -> &'a str {
         let from = text.find(start).unwrap_or_else(|| panic!("no `{start}`"));

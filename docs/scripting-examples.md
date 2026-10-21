@@ -83,6 +83,7 @@ Every script, in any of the three languages, reaches the automation API only wit
 | `tabs:read` | List tabs, read their screen and scrollback, wait for text |
 | `tabs:write` | Connect saved sessions, disconnect and type into tabs, broadcast, run buttons |
 | `vault:list` | List vault entry ids (never secrets) |
+| `ui:prompt` | Asks you questions, reaches nothing else |
 
 `api.version` needs no scope. A script without an `api` key gets no scope, and a call it makes without the scope fails with `permission_denied` naming the missing scope. An unknown scope is a manifest error, so a typo never widens what a script may do
 
@@ -104,6 +105,7 @@ What the API scopes hand over, so grant them like `network` or `filesystem`:
 - `sessions:write` with `tabs:write` reaches any host: a script can save a session to a host of its choosing and connect it. The `network` grant is not checked on `sessions.connect`, because saved sessions are endpoints you chose and a run over a folder must reach them
 - `sessions:write` can turn on clipboard or smart card redirection in an RDP session it saves, unless an administrator locks them
 - `profiles:write` changes how sessions that use a profile look and keep alive, and can allow legacy SSH algorithms in an SSH algorithm profile; deleting a profile points the sessions that use it at another one. A button bar it saves sends its text to a terminal when someone clicks one of its buttons
+- `ui:prompt` shows questions whose text the script writes, so a dialog can claim to be anything; never type a password into a script's text field
 
 Python scripts are not sandboxed. A Python script can do anything your user can do: read and write files, run programs, open connections. The only limit on what it can do to Transitus is the scopes of its token, which the server checks. So its manifest may only list API scopes, for example `# api = ["sessions:read"]`; the `filesystem`, `exec`, `network` and `vault` grants of Lua and JavaScript are rejected, since nothing could enforce them
 

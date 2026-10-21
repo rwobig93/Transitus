@@ -307,6 +307,28 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
             Scope::TabsWrite,
         ),
         ("vault.list", Value::Null, Scope::VaultList),
+        ("ui.confirm", json!({ "title": "Go?" }), Scope::UiPrompt),
+        (
+            "ui.select",
+            json!({ "options": [{ "value": "a" }] }),
+            Scope::UiPrompt,
+        ),
+        (
+            "ui.choose",
+            json!({ "buttons": [{ "value": "a" }, { "value": "b" }] }),
+            Scope::UiPrompt,
+        ),
+        (
+            "ui.checklist",
+            json!({ "options": [{ "value": "a" }] }),
+            Scope::UiPrompt,
+        ),
+        ("ui.input", json!({ "label": "Name" }), Scope::UiPrompt),
+        (
+            "ui.form",
+            json!({ "fields": [{ "name": "a", "type": "string" }] }),
+            Scope::UiPrompt,
+        ),
         // Deletes last, so the granted runs reach the session and folder first.
         (
             "sessions.delete",

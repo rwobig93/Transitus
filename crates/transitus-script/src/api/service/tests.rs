@@ -10,11 +10,13 @@ use transitus_core::storage::TypedStore;
 
 use super::*;
 use crate::api::model::{Event, ScreenText, Session, TabId, TabInfo};
+use crate::api::prompt::UiAnswer;
 use crate::api::request::WaitPattern;
 use crate::api::validators::ProfileValidators;
 
 mod locks;
 mod profiles;
+mod ui;
 
 /// A host that records what it was asked to do; `wait_for` never matches.
 #[derive(Default)]
@@ -26,6 +28,13 @@ struct FakeHost {
     name_lookups: Mutex<Vec<CredentialRef>>,
     secret_reads: AtomicUsize,
     validators: ProfileValidators,
+    /// What `ui` answers; it never answers when absent.
+    ui_answer: Option<UiAnswer>,
+    prompts: Mutex<Vec<(CallOrigin, UiPrompt)>>,
+    /// Fired by `ui` once the prompt is recorded.
+    cancel_on_ask: Option<CancelToken>,
+    /// `ui` futures dropped before they answered.
+    withdrawn: Arc<AtomicUsize>,
 }
 
 impl Host for FakeHost {
@@ -88,6 +97,31 @@ impl Host for FakeHost {
     fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
         self.secret_reads.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(Secret::new("hunter2".to_owned())) })
+    }
+
+    fn ui(&self, origin: CallOrigin, prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
+        self.prompts.lock().expect("lock").push((origin, prompt));
+        if let Some(cancel) = &self.cancel_on_ask {
+            cancel.cancel();
+        }
+        let answer = self.ui_answer.clone();
+        let dialog = answer.is_none().then(|| Dialog(self.withdrawn.clone()));
+        Box::pin(async move {
+            let _dialog = dialog;
+            match answer {
+                Some(answer) => Ok(answer),
+                None => std::future::pending().await,
+            }
+        })
+    }
+}
+
+/// A dialog [`FakeHost::ui`] never answers; dropping it counts as withdrawn.
+struct Dialog(Arc<AtomicUsize>);
+
+impl Drop for Dialog {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
 

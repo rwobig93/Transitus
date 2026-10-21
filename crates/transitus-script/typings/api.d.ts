@@ -1,4 +1,4 @@
-// Transitus automation API 1.0 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+// Transitus automation API 1.1 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 /** An error from one API operation, the same for every language and transport. */
 export interface ApiError {
@@ -69,6 +69,74 @@ export interface ButtonBarSummary {
 	name: string;
 }
 
+/** One entry of a check/uncheck list. */
+export interface CheckOption {
+	/** Starts checked. */
+	checked?: boolean | null;
+	description?: string | null;
+	disabled?: boolean | null;
+	/** What the dialog shows; the value when absent. */
+	label?: string | null;
+	/** What the script receives when this entry is checked. */
+	value: string;
+}
+
+/** The answer to `ui.checklist`; `values` (in option order) is present only when `submitted`. */
+export interface Checked {
+	/** False when the user dismissed the dialog. */
+	submitted: boolean;
+	values?: string[] | null;
+}
+
+/** Asks the user to check entries of a list; takes the common `ui.*` fields (see `ui.confirm`). */
+export interface ChecklistRequest {
+	/** The most entries to check. */
+	max?: number | null;
+	message?: string | null;
+	/** The fewest entries to check. */
+	min?: number | null;
+	/** 1 to 200 entries with unique values; those `checked` start checked and are the answer of an unattended run. */
+	options: CheckOption[];
+	tab?: TabId | null;
+	/** Give up after this many milliseconds (at most one day). */
+	timeout_ms?: number | null;
+	title?: string | null;
+}
+
+/** One entry of a single-selection list. */
+export interface ChoiceOption {
+	description?: string | null;
+	/** Shown but not pickable. */
+	disabled?: boolean | null;
+	/** What the dialog shows; the value when absent. */
+	label?: string | null;
+	/** What the script receives when this entry is picked. */
+	value: string;
+}
+
+/** One button of a choose dialog. */
+export interface ChooseButton {
+	/** Styled as a destructive action. */
+	danger?: boolean | null;
+	/** What the button shows; the value when absent. */
+	label?: string | null;
+	/** What the script receives when this button is pressed. */
+	value: string;
+}
+
+/** Asks the user to press one of 2 to 6 buttons; takes the common `ui.*` fields (see `ui.confirm`). */
+export interface ChooseRequest {
+	/** 2 to 6 buttons with unique values. */
+	buttons: ChooseButton[];
+	/** The answer of an unattended run. */
+	default?: string | null;
+	message?: string | null;
+	tab?: TabId | null;
+	/** Give up after this many milliseconds (at most one day). */
+	timeout_ms?: number | null;
+	title?: string | null;
+}
+
 /** A terminal color scheme: the 16-color ANSI palette plus the standalone background/foreground/cursor colors. */
 export interface ColorProfile {
 	background: Rgb;
@@ -79,6 +147,28 @@ export interface ColorProfile {
 	/** Exactly 16 colors: the ANSI palette, black first. */
 	palette: Rgb[];
 	schema_version: number;
+}
+
+/** Asks a yes/no question. Every `ui.*` request takes the optional `title` (at most 120 characters), `message` (at most 4000), `tab` (opens the dialog in the window showing that tab; the most recently used window when absent) and `timeout_ms` (1 to 86 400 000; without it only the run's own limit bounds the wait). All text is shown as plain text. */
+export interface ConfirmRequest {
+	/** Yes is a destructive action: it is styled as one and No has the initial focus. */
+	danger?: boolean;
+	/** The answer of an unattended run. */
+	default?: boolean | null;
+	message?: string | null;
+	/** The No button's text. */
+	no_label?: string | null;
+	tab?: TabId | null;
+	/** Give up after this many milliseconds (at most one day). */
+	timeout_ms?: number | null;
+	title?: string | null;
+	/** The Yes button's text. */
+	yes_label?: string | null;
+}
+
+/** The answer to `ui.confirm`; No, Escape and closing the dialog are `false`. */
+export interface Confirmed {
+	confirmed: boolean;
 }
 
 export interface CreateFolderRequest {
@@ -189,6 +279,70 @@ export interface FolderRequest {
 	id: FolderId;
 }
 
+/** The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per field that has a value, in the field's type. */
+export interface FormAnswer {
+	/** False when the user dismissed the dialog. */
+	submitted: boolean;
+	values?: Record<string, FormValue> | null;
+}
+
+/** One entry of a `choice` or `multichoice` form field. */
+export interface FormChoice {
+	/** What the form shows; the value when absent. */
+	label?: string | null;
+	value: string;
+}
+
+/** One field of a form or one declared script parameter. */
+export interface FormField {
+	/** The entries of a `choice` or `multichoice` field; refused on other types. */
+	choices?: FormChoice[] | null;
+	/** Must have the field's type and satisfy its other rules. */
+	default?: FormValue | null;
+	description?: string | null;
+	/** What the form shows; the name when absent. */
+	label?: string | null;
+	/** Upper bound of an `integer` or `number` field. */
+	max?: number | null;
+	/** Longest `string` answer, in characters. */
+	max_length?: number | null;
+	/** Lower bound of an `integer` or `number` field. */
+	min?: number | null;
+	/** A `string` field takes several lines. */
+	multiline?: boolean | null;
+	/** `[A-Za-z_][A-Za-z0-9_-]{0,63}`; the key of the answer. */
+	name: string;
+	/** A regex a non-empty `string` answer must match somewhere (anchor it with `^` and `$`). */
+	pattern?: string | null;
+	/** An empty answer is refused; not allowed on `boolean`. */
+	required?: boolean | null;
+	type: FormFieldType;
+}
+
+export type FormFieldType =
+	| "string"
+	| "integer"
+	| "number"
+	| "boolean"
+	| "choice"
+	| "multichoice";
+
+/** Asks for several typed values in one dialog; takes the common `ui.*` fields (see `ui.confirm`). */
+export interface FormRequest {
+	/** 1 to 32 fields with unique names; their defaults are the answer of an unattended run. */
+	fields: FormField[];
+	message?: string | null;
+	/** The submit button's text. */
+	submit_label?: string | null;
+	tab?: TabId | null;
+	/** Give up after this many milliseconds (at most one day). */
+	timeout_ms?: number | null;
+	title?: string | null;
+}
+
+/** A form value, as a default or an answer. The variant order is the order JSON is tried in, so `3` is an integer and `3.5` a number. */
+export type FormValue = boolean | number | string | string[];
+
 /** One stack frame of a script error, as far as the engine reports it. */
 export interface Frame {
 	column?: number | null;
@@ -260,6 +414,27 @@ export interface InlineAlgorithms {
 
 /** `false` offers none, `true` offers `zlib@openssh.com` and `zlib`, `"zlib"` offers `zlib` only. */
 export type InlineCompression = boolean | "zlib";
+
+/** Asks for a line or more of text; takes the common `ui.*` fields (see `ui.confirm`). For a password use a secret field, never this. */
+export interface InputRequest {
+	/** The text the field starts with and the answer of an unattended run. */
+	default?: string | null;
+	/** The text field's label. */
+	label?: string | null;
+	/** Longest answer, in characters (1 to 4096). */
+	max_length?: number | null;
+	message?: string | null;
+	/** The field takes several lines. */
+	multiline?: boolean;
+	/** A regex a non-empty answer must match somewhere (anchor it with `^` and `$`). */
+	pattern?: string | null;
+	/** Shown in the empty field. */
+	placeholder?: string | null;
+	tab?: TabId | null;
+	/** Give up after this many milliseconds (at most one day). */
+	timeout_ms?: number | null;
+	title?: string | null;
+}
 
 export interface InvokeButtonRequest {
 	bar: ButtonBarId;
@@ -335,6 +510,13 @@ export interface NoParams {
 }
 
 export type Parity = "None" | "Odd" | "Even";
+
+/** The answer to `ui.select`, `ui.choose` and `ui.input`; `value` is present only when `submitted`. */
+export interface Picked {
+	/** False when the user dismissed the dialog. */
+	submitted: boolean;
+	value?: string | null;
+}
 
 /** A stored port forward, mirroring the engine's forward kinds with string addresses. A bind beyond loopback needs `allow_non_loopback_bind`; the engine still checks the admin policy before anything is bound. */
 export type PortForwardSpec =
@@ -527,6 +709,21 @@ export interface ScriptError {
 	frames: Frame[];
 	kind: ErrorKind;
 	message: string;
+}
+
+/** Asks for one entry of a list; takes the common `ui.*` fields (see `ui.confirm`). */
+export interface SelectRequest {
+	/** The value selected first and the answer of an unattended run. */
+	default?: string | null;
+	/** Show a filter box (always shown for long lists). */
+	filter?: boolean;
+	message?: string | null;
+	/** 1 to 200 entries with unique values. */
+	options: ChoiceOption[];
+	tab?: TabId | null;
+	/** Give up after this many milliseconds (at most one day). */
+	timeout_ms?: number | null;
+	title?: string | null;
 }
 
 export interface SendKeysRequest {
@@ -955,6 +1152,20 @@ export interface Transitus {
 		list(): Promise<VaultRef[]>;
 		/** Reads the secret of a vault entry. The secret is opaque: it prints as `<secret>` and is accepted only as the `text` of `tabs.send_text`. Needs a matching `vault` entry in the script's manifest; fails with `permission_denied` without one. */
 		resolve(params: ResolveParams): Promise<Secret>;
+	};
+	ui: {
+		/** Asks the user a yes/no question in a dialog; an unattended run gets `default` or fails. */
+		confirm(params?: ConfirmRequest): Promise<Confirmed>;
+		/** Asks the user to pick one entry of a list; an unattended run gets `default` or fails. */
+		select(params: SelectRequest): Promise<Picked>;
+		/** Asks the user to press one of a few buttons; an unattended run gets `default` or fails. */
+		choose(params: ChooseRequest): Promise<Picked>;
+		/** Asks the user to check entries of a list; an unattended run gets the `checked` entries or fails when none is. */
+		checklist(params: ChecklistRequest): Promise<Checked>;
+		/** Asks the user for text; an unattended run gets `default` or fails. */
+		input(params?: InputRequest): Promise<Picked>;
+		/** Asks the user to fill in a form; an unattended run gets the field defaults or fails when a required field has none. */
+		form(params: FormRequest): Promise<FormAnswer>;
 	};
 	fs: {
 		/** Reads a UTF-8 text file of up to 4 MiB. Needs a matching `filesystem` entry in the script's manifest; fails with `permission_denied` without one. */

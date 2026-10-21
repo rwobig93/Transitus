@@ -14,7 +14,8 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::{AdminPolicy, LockedFields, UserSettings, resolve_settings};
 use transitus_script::api::{
-    Api, ApiError, ErrorKind, Host, HostFuture, ScreenText, TabId, TabInfo, WaitMatch, WaitPattern,
+    Api, ApiError, ApiVersion, ErrorKind, Host, HostFuture, ScreenText, TabId, TabInfo, WaitMatch,
+    WaitPattern,
 };
 use transitus_script::rpc::{
     Authenticator, BearerToken, Clock, Endpoint, LocalApiState, RateLimit, RpcClient, RpcConfig,
@@ -225,7 +226,7 @@ async fn the_owner_drives_the_api_over_the_real_transport() {
         .expect("list");
 
     assert_eq!(scopes, Scope::ALL.to_vec());
-    assert_eq!(version, json!({ "major": 1, "minor": 0 }));
+    assert_eq!(version, json!(ApiVersion::CURRENT));
     assert_eq!(sessions[0]["name"], "core-sw1");
     assert_eq!(
         f.api.store().sessions(None).expect("store").len(),

@@ -14,7 +14,7 @@ pub struct ApiVersion {
 
 impl ApiVersion {
     /// The version this build serves.
-    pub const CURRENT: Self = Self { major: 1, minor: 0 };
+    pub const CURRENT: Self = Self { major: 1, minor: 1 };
 
     /// Whether a client written against `required` can use this version: same major, and
     /// nothing newer than this version's minor.

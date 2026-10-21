@@ -3,6 +3,7 @@
 //! names engines register cannot disagree.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use regex::{Regex, RegexBuilder};
@@ -16,6 +17,9 @@ use super::model::{
     BroadcastResult, BroadcastTarget, ButtonBarIdSchema, ButtonBarSummary, Folder, FolderIdSchema,
     LineEnding, NewProfile, Profile, ProfileDeleted, ProfileIdSchema, ProfileKind, ProfileSummary,
     ScreenText, Session, SessionIdSchema, TabId, TabInfo, VaultRef, WaitMatch,
+};
+use super::ui::{
+    CheckOption, ChoiceOption, ChooseButton, FormField, FormFieldType, FormValue, MAX_TIMEOUT_MS,
 };
 use super::version::ApiVersion;
 
@@ -397,12 +401,230 @@ pub struct InvokeButtonRequest {
     pub button: u32,
 }
 
+/// Asks a yes/no question. Every `ui.*` request takes the optional `title` (at most 120
+/// characters), `message` (at most 4000), `tab` (opens the dialog in the window showing that
+/// tab; the most recently used window when absent) and `timeout_ms` (1 to 86 400 000; without
+/// it only the run's own limit bounds the wait). All text is shown as plain text.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub tab: Option<TabId>,
+    /// Give up after this many milliseconds (at most one day).
+    #[serde(default)]
+    #[schemars(range(min = 1, max = MAX_TIMEOUT_MS))]
+    pub timeout_ms: Option<u64>,
+    /// The Yes button's text.
+    #[serde(default)]
+    pub yes_label: Option<String>,
+    /// The No button's text.
+    #[serde(default)]
+    pub no_label: Option<String>,
+    /// Yes is a destructive action: it is styled as one and No has the initial focus.
+    #[serde(default)]
+    pub danger: bool,
+    /// The answer of an unattended run.
+    #[serde(default)]
+    pub default: Option<bool>,
+}
+
+/// Asks for one entry of a list; takes the common `ui.*` fields (see `ui.confirm`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SelectRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub tab: Option<TabId>,
+    /// Give up after this many milliseconds (at most one day).
+    #[serde(default)]
+    #[schemars(range(min = 1, max = MAX_TIMEOUT_MS))]
+    pub timeout_ms: Option<u64>,
+    /// 1 to 200 entries with unique values.
+    pub options: Vec<ChoiceOption>,
+    /// The value selected first and the answer of an unattended run.
+    #[serde(default)]
+    pub default: Option<String>,
+    /// Show a filter box (always shown for long lists).
+    #[serde(default)]
+    pub filter: bool,
+}
+
+/// Asks the user to press one of 2 to 6 buttons; takes the common `ui.*` fields (see
+/// `ui.confirm`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChooseRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub tab: Option<TabId>,
+    /// Give up after this many milliseconds (at most one day).
+    #[serde(default)]
+    #[schemars(range(min = 1, max = MAX_TIMEOUT_MS))]
+    pub timeout_ms: Option<u64>,
+    /// 2 to 6 buttons with unique values.
+    pub buttons: Vec<ChooseButton>,
+    /// The answer of an unattended run.
+    #[serde(default)]
+    pub default: Option<String>,
+}
+
+/// Asks the user to check entries of a list; takes the common `ui.*` fields (see
+/// `ui.confirm`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChecklistRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub tab: Option<TabId>,
+    /// Give up after this many milliseconds (at most one day).
+    #[serde(default)]
+    #[schemars(range(min = 1, max = MAX_TIMEOUT_MS))]
+    pub timeout_ms: Option<u64>,
+    /// 1 to 200 entries with unique values; those `checked` start checked and are the answer
+    /// of an unattended run.
+    pub options: Vec<CheckOption>,
+    /// The fewest entries to check.
+    #[serde(default)]
+    pub min: Option<u32>,
+    /// The most entries to check.
+    #[serde(default)]
+    pub max: Option<u32>,
+}
+
+/// Asks for a line or more of text; takes the common `ui.*` fields (see `ui.confirm`). For a
+/// password use a secret field, never this.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InputRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub tab: Option<TabId>,
+    /// Give up after this many milliseconds (at most one day).
+    #[serde(default)]
+    #[schemars(range(min = 1, max = MAX_TIMEOUT_MS))]
+    pub timeout_ms: Option<u64>,
+    /// The text field's label.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// The text the field starts with and the answer of an unattended run.
+    #[serde(default)]
+    pub default: Option<String>,
+    /// Shown in the empty field.
+    #[serde(default)]
+    pub placeholder: Option<String>,
+    /// The field takes several lines.
+    #[serde(default)]
+    pub multiline: bool,
+    /// A regex a non-empty answer must match somewhere (anchor it with `^` and `$`).
+    #[serde(default)]
+    pub pattern: Option<String>,
+    /// Longest answer, in characters (1 to 4096).
+    #[serde(default)]
+    pub max_length: Option<usize>,
+}
+
+impl InputRequest {
+    /// The answer rules as one string form field, so input and form answers follow one set.
+    pub(crate) fn as_field(&self) -> FormField {
+        FormField {
+            name: "value".into(),
+            field_type: FormFieldType::String,
+            label: None,
+            description: None,
+            default: self.default.clone().map(FormValue::Text),
+            required: None,
+            choices: None,
+            min: None,
+            max: None,
+            pattern: self.pattern.clone(),
+            max_length: self.max_length,
+            multiline: self.multiline.then_some(true),
+        }
+    }
+}
+
+/// Asks for several typed values in one dialog; takes the common `ui.*` fields (see
+/// `ui.confirm`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FormRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub tab: Option<TabId>,
+    /// Give up after this many milliseconds (at most one day).
+    #[serde(default)]
+    #[schemars(range(min = 1, max = MAX_TIMEOUT_MS))]
+    pub timeout_ms: Option<u64>,
+    /// 1 to 32 fields with unique names; their defaults are the answer of an unattended run.
+    pub fields: Vec<FormField>,
+    /// The submit button's text.
+    #[serde(default)]
+    pub submit_label: Option<String>,
+}
+
+/// The answer to `ui.confirm`; No, Escape and closing the dialog are `false`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Confirmed {
+    pub confirmed: bool,
+}
+
+/// The answer to `ui.select`, `ui.choose` and `ui.input`; `value` is present only when
+/// `submitted`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Picked {
+    /// False when the user dismissed the dialog.
+    pub submitted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
+/// The answer to `ui.checklist`; `values` (in option order) is present only when `submitted`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Checked {
+    /// False when the user dismissed the dialog.
+    pub submitted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<String>>,
+}
+
+/// The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per
+/// field that has a value, in the field's type.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FormAnswer {
+    /// False when the user dismissed the dialog.
+    pub submitted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<BTreeMap<String, FormValue>>,
+}
+
 /// One entry of [`Request::METHODS`].
 #[derive(Clone, Copy, Debug)]
 pub struct MethodInfo {
     /// Dotted name, `<namespace>.<function>`, e.g. `sessions.create`.
     pub name: &'static str,
     description: &'static str,
+    /// The call runs alone: an engine finishes the calls started before it first and starts
+    /// none until it ends, so a script's dialogs appear one at a time in the order it asked.
+    pub serial: bool,
     pub(crate) params: fn(&mut SchemaGenerator) -> Schema,
     pub(crate) result: fn(&mut SchemaGenerator) -> Schema,
 }
@@ -424,7 +646,8 @@ impl MethodInfo {
 }
 
 macro_rules! methods {
-    ($( #[doc = $doc:literal] $variant:ident = $name:literal, $params:ty => $result:ty; )+) => {
+    (@serial serial) => { true };
+    ($( #[doc = $doc:literal] $variant:ident = $name:literal, $params:ty => $result:ty $(, $flag:ident)?; )+) => {
         /// One API call. Its JSON form, `{"method": "...", "params": {...}}`, is the method and
         /// params of a JSON-RPC request.
         #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -439,6 +662,7 @@ macro_rules! methods {
                 $( MethodInfo {
                     name: $name,
                     description: $doc,
+                    serial: false $( || methods!(@serial $flag) )?,
                     params: SchemaGenerator::subschema_for::<$params>,
                     result: SchemaGenerator::subschema_for::<$result>,
                 }, )+
@@ -516,6 +740,31 @@ methods! {
     InvokeButton = "button_bars.invoke", InvokeButtonRequest => ();
     /// Vault entries by id; an in-app script also gets the user name of the entries its manifest `vault` list names while the vault is unlocked. No password is ever returned.
     ListVault = "vault.list", NoParams => Vec<VaultRef>;
+    /// Asks the user a yes/no question in a dialog; an unattended run gets `default` or fails.
+    Confirm = "ui.confirm", ConfirmRequest => Confirmed, serial;
+    /// Asks the user to pick one entry of a list; an unattended run gets `default` or fails.
+    Select = "ui.select", SelectRequest => Picked, serial;
+    /// Asks the user to press one of a few buttons; an unattended run gets `default` or fails.
+    Choose = "ui.choose", ChooseRequest => Picked, serial;
+    /// Asks the user to check entries of a list; an unattended run gets the `checked` entries or fails when none is.
+    Checklist = "ui.checklist", ChecklistRequest => Checked, serial;
+    /// Asks the user for text; an unattended run gets `default` or fails.
+    Input = "ui.input", InputRequest => Picked, serial;
+    /// Asks the user to fill in a form; an unattended run gets the field defaults or fails when a required field has none.
+    Form = "ui.form", FormRequest => FormAnswer, serial;
+}
+
+impl Request {
+    /// The entry of [`Request::METHODS`] named `name`.
+    pub fn method_info(name: &str) -> Option<&'static MethodInfo> {
+        Self::METHODS.iter().find(|info| info.name == name)
+    }
+
+    /// Whether method `name` is [`MethodInfo::serial`]; false for names that are not API
+    /// methods.
+    pub fn is_serial(name: &str) -> bool {
+        Self::method_info(name).is_some_and(|info| info.serial)
+    }
 }
 
 impl Request {
@@ -540,7 +789,7 @@ impl Request {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
 
@@ -629,6 +878,120 @@ mod tests {
 
         assert_eq!(request, Request::ListTabs(NoParams {}));
         assert_eq!(request.method(), "tabs.list");
+    }
+
+    fn ui_requests() -> [(&'static str, Value); 6] {
+        [
+            (
+                "ui.confirm",
+                json!({ "title": "Reboot", "message": "Reboot core-sw1?", "tab": 2, "timeout_ms": 60000,
+                        "yes_label": "Reboot", "no_label": "Keep", "danger": true, "default": false }),
+            ),
+            (
+                "ui.select",
+                json!({ "options": [
+                    { "value": "lab", "label": "Lab", "description": "test gear", "disabled": false },
+                    { "value": "prod" },
+                ], "default": "lab", "filter": true }),
+            ),
+            (
+                "ui.choose",
+                json!({ "buttons": [
+                    { "value": "retry", "label": "Retry" }, { "value": "abort", "danger": true },
+                ], "default": "retry" }),
+            ),
+            (
+                "ui.checklist",
+                json!({ "options": [
+                    { "value": "a", "checked": true }, { "value": "b", "disabled": true },
+                    { "value": "c", "label": "C", "description": "d" },
+                ], "min": 1, "max": 2 }),
+            ),
+            (
+                "ui.input",
+                json!({ "label": "Folder", "default": "Lab", "placeholder": "name",
+                        "multiline": false, "pattern": "^[A-Za-z]+$", "max_length": 40 }),
+            ),
+            (
+                "ui.form",
+                json!({ "fields": [
+                    { "name": "folder", "type": "string", "default": "Lab", "required": true },
+                    { "name": "dry_run", "type": "boolean", "default": true },
+                    { "name": "retries", "type": "integer", "min": 0.0, "max": 9.0, "default": 3 },
+                    { "name": "targets", "type": "multichoice",
+                      "choices": [{ "value": "a" }, { "value": "b" }] },
+                ], "submit_label": "Run" }),
+            ),
+        ]
+    }
+
+    /// `value` without the `null` members absent optional fields serialize as.
+    fn without_nulls(value: Value) -> Value {
+        match value {
+            Value::Object(map) => Value::Object(
+                map.into_iter()
+                    .filter(|(_, v)| !v.is_null())
+                    .map(|(k, v)| (k, without_nulls(v)))
+                    .collect(),
+            ),
+            Value::Array(items) => Value::Array(items.into_iter().map(without_nulls).collect()),
+            other => other,
+        }
+    }
+
+    #[test]
+    fn every_ui_request_round_trips_through_its_wire_form() {
+        for (method, params) in ui_requests() {
+            let request = Request::from_json(method, params.clone()).expect(method);
+
+            assert_eq!(request.method(), method);
+            let wire = serde_json::to_value(&request).expect("serialize");
+            assert_eq!(wire["method"], method);
+            assert_eq!(without_nulls(wire["params"].clone()), params, "{method}");
+            let again = Request::from_json(method, wire["params"].clone()).expect("again");
+            assert_eq!(again, request, "{method}");
+        }
+    }
+
+    #[test]
+    fn ui_requests_refuse_unknown_fields_and_need_their_lists() {
+        for (method, params) in ui_requests() {
+            let mut typo = params.clone();
+            typo["secret"] = json!(true);
+            let err = Request::from_json(method, typo).expect_err(method);
+            assert_eq!(err.kind, ErrorKind::InvalidRequest, "{method}");
+        }
+        for (method, list) in [
+            ("ui.select", "options"),
+            ("ui.choose", "buttons"),
+            ("ui.checklist", "options"),
+            ("ui.form", "fields"),
+        ] {
+            let err = Request::from_json(method, json!({ "title": "t" })).expect_err(method);
+            assert_eq!(err.kind, ErrorKind::InvalidRequest, "{method}");
+            assert!(err.message.contains(list), "{method}: {}", err.message);
+        }
+        let option_typo = json!({ "options": [{ "value": "a", "checked": true }] });
+        assert!(Request::from_json("ui.select", option_typo).is_err());
+        assert!(Request::from_json("ui.confirm", Value::Null).is_ok());
+    }
+
+    #[test]
+    fn exactly_the_ui_methods_run_alone() {
+        let serial: Vec<&str> = Request::METHODS
+            .iter()
+            .filter(|info| info.serial)
+            .map(|info| info.name)
+            .collect();
+
+        assert_eq!(
+            serial,
+            ui_requests().map(|(method, _)| method).to_vec(),
+            "serial methods"
+        );
+        assert!(Request::is_serial("ui.form"));
+        assert!(!Request::is_serial("tabs.read_screen"));
+        assert!(!Request::is_serial("fs.read"));
     }
 
     #[test]

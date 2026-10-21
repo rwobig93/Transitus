@@ -52,6 +52,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 | `transitus.broadcast` | `send`, the same as [Send to several sessions](broadcast.md); `send` takes `keys: true` to read `{key:NAME}` tokens as the send panel does (not together with `line_ending`) |
 | `transitus.button_bars` | `list`, `invoke` |
 | `transitus.vault` | `list` entry ids, plus the user name of the entries the manifest `vault` key lists while the vault is unlocked (a locked vault gives ids only). Secrets are never returned by the API |
+| `transitus.ui` | `confirm`, `select`, `choose`, `checklist`, `input`, `form`: ask the user a question in a dialog, see [Ask the user](#ask-the-user) |
 
 `tabs.list` reports each open tab with a `kind` of `terminal` (SSH, Telnet and serial), `remote_display` (RDP and VNC) or `files` (SFTP, SCP and FTP file managers), and its connection state. Only terminal tabs take `send_text`, `send_keys`, `read_screen`, `read_scrollback` and `wait_for`; on the other kinds they fail with `invalid_request`. `tabs.disconnect` works on every kind. A script that switches on `kind` should handle values it does not know
 
@@ -77,6 +78,65 @@ The API's event stream carries `session_created`, `session_updated`, `session_de
 
 Profile writes made through the API send `profile_changed` (for a create, an update and a delete) with the kind and id, and `profile_default_changed` with the kind. Edits made in the profile editors are not announced
 
+### Ask the user
+
+The `transitus.ui` calls ask the user a question and return the answer. They need the `ui:prompt` scope, which reaches nothing else. Transitus does not draw these dialogs yet: until it does, every `ui` call fails with `unavailable` (`no window to ask in`), except where `default` answers it as described below
+
+| Call | Takes | Returns |
+| --- | --- | --- |
+| `confirm` | `yes_label`, `no_label`, `danger` (Yes is destructive, No gets the focus), `default` (`true` or `false`) | `{ confirmed }`; No, Esc and closing the dialog are `false` |
+| `select` | `options`: 1 to 200 `{ value, label, description, disabled }`, `default` (a value), `filter` (show a filter box) | `{ submitted: true, value }` or `{ submitted: false }` |
+| `choose` | `buttons`: 2 to 6 `{ value, label, danger }`, `default` (a value) | `{ submitted: true, value }` or `{ submitted: false }` |
+| `checklist` | `options`: 1 to 200 `{ value, label, description, checked, disabled }`, `min`, `max` | `{ submitted: true, values }` in option order, or `{ submitted: false }` |
+| `input` | `label`, `default`, `placeholder`, `multiline`, `pattern` (a regex a non-empty answer must match), `max_length` (1 to 4096) | `{ submitted: true, value }` or `{ submitted: false }` |
+| `form` | `fields`: 1 to 32 fields with `name`, `type` (`string`, `integer`, `number`, `boolean`, `choice`, `multichoice`), `label`, `description`, `default`, `required`, `choices`, `min`, `max`, `pattern`, `max_length`, `multiline`; `submit_label` | `{ submitted: true, values }` with one typed value per field that has one, or `{ submitted: false }` |
+
+Every call also takes `title` (at most 120 characters), `message` (at most 4000), `tab` (open the dialog in the window that shows this tab) and `timeout_ms` (1 to 86400000). All text is shown as plain text. Only `value` is required in an option or button; the dialog shows the value when `label` is missing, and values must be unique
+
+- Closing a dialog without answering is not an error: the result says `submitted: false`, or `confirmed: false` for `confirm`
+- A call with `timeout_ms` fails with `timeout` when nobody answers in time; without it the wait counts towards the run's one-hour limit like any other wait. Cancelling the run closes the dialog
+- An invalid question fails with `invalid_request` before anything is shown: no options, a value used twice, a `default` that is not one of the enabled options, `min` above `max`, or `min` or `max` above the number of options
+- When nobody can answer, Transitus does not show the dialog and uses the defaults instead: `default` for `confirm`, `select`, `choose` and `input`, the `checked` options for `checklist` and each field's `default` for `form`. Without one the call fails with `unavailable` and a message saying the run is unattended
+- A JavaScript script's `ui` calls run one at a time in the order it made them, even under `Promise.all`, and wait for the API calls it started before them
+
+Lua:
+
+```lua
+-- transitus:capabilities
+-- api = ["ui:prompt"]
+local answer = transitus.ui.select{
+  title = "Deploy",
+  options = { { value = "lab", label = "Lab" }, { value = "prod", label = "Production" } },
+  default = "lab",
+}
+if answer.submitted then print("deploying to " .. answer.value) end
+```
+
+JavaScript:
+
+```js
+// transitus:capabilities
+// api = ["ui:prompt"]
+const { confirmed } = await transitus.ui.confirm({ message: "Reboot core-sw1?", danger: true, default: false });
+console.log(confirmed ? "rebooting" : "skipped");
+```
+
+Python:
+
+```python
+# transitus:capabilities
+# api = ["ui:prompt"]
+from transitus import TransitusClient
+
+with TransitusClient.connect() as transitus:
+    answer = transitus.ui.form(fields=[
+        {"name": "folder", "type": "string", "required": True},
+        {"name": "dry_run", "type": "boolean", "default": True},
+    ])
+    if answer["submitted"]:
+        print(answer["values"]["folder"])
+```
+
 ## Capabilities: what a script may touch
 
 A script gets nothing but `transitus.api.version` unless its manifest asks for more. The manifest is a comment block at the top of the script, right after a `transitus:capabilities` line, written in TOML:
@@ -92,7 +152,7 @@ A script gets nothing but `transitus.api.version` unless its manifest asks for m
 
 | Key | Grants | Through |
 | --- | --- | --- |
-| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `vault:list` | The [API](#the-api) groups |
+| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `vault:list`, `ui:prompt` | The [API](#the-api) groups |
 | `filesystem` | Read and write below the listed folders or files. Relative entries start at the script's folder | `transitus.fs.read`, `write`, `list` |
 | `exec` | Run exactly the listed programs | `transitus.process.exec` |
 | `network` | Open TCP connections to the listed `host:port` endpoints | `transitus.net.tcp_exchange` |

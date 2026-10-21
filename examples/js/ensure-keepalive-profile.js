@@ -5,11 +5,11 @@
 // keepalive profile with that name exists, so running it twice changes nothing. It is granted
 // no files, programs, endpoints or tabs.
 // The API assigns the new profile's id and schema version, so the call leaves them out.
+// Sessions get it through a protocol profile that names it, the default one or another.
 //
 // Arguments (transitus.args, all optional):
 //   name     name of the profile                                  (default Keepalive)
 //   seconds  seconds between probes, 1 to 86400                   (default 30)
-//   default  "true" to make it the default keepalive profile
 
 (async () => {
 	const args = transitus.args;
@@ -17,23 +17,17 @@
 	const seconds = Number(args.seconds || "30");
 
 	const existing = await transitus.profiles.list({ kind: "keepalive" });
-	let profile = existing.find((entry) => entry.name === name);
-	if (profile) {
+	if (existing.some((entry) => entry.name === name)) {
 		console.log(`unchanged ${name}`);
-	} else {
-		profile = await transitus.profiles.create({
+		return;
+	}
+	await transitus.profiles.create({
+		kind: "keepalive",
+		profile: {
 			kind: "keepalive",
-			profile: {
-				kind: "keepalive",
-				name,
-				protocol_keepalive: { secs: seconds, nanos: 0 },
-			},
-		});
-		console.log(`created ${name}`);
-	}
-
-	if (args.default === "true") {
-		await transitus.profiles.set_default({ kind: "keepalive", id: profile.id });
-		console.log(`default: ${name}`);
-	}
+			name,
+			protocol_keepalive: { secs: seconds, nanos: 0 },
+		},
+	});
+	console.log(`created ${name}`);
 })();

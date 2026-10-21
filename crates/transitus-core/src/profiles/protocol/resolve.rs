@@ -3,31 +3,31 @@
 //! baseline, else the built-in baseline.
 //!
 //! The parent is the protocol profile the session names, or the protocol's default profile when
-//! it names none; exactly one profile is read. The legacy tier carries the per-kind default
-//! profiles and the Settings values that predate protocol profiles; it applies only when the
-//! parent is the default profile or there is none, so a named profile resolves the same once
-//! those values move into the default profiles.
+//! it names none; exactly one profile is read. The legacy tier carries the Settings values that
+//! predate protocol profiles; it applies only when the parent is the default profile or there is
+//! none, so a named profile resolves the same once those values move into the default profiles.
+//! The default color, highlight, keepalive and algorithm profiles are units of the protocol
+//! profiles themselves (moved there once by `migrate`), so no layer below the parent names one.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use crate::model::{
-    AlgorithmChoice, CleartextOverrides, CleartextSettings, CleartextSources, ColorProfileId,
+    AlgorithmChoice, CleartextOverrides, CleartextSettings, CleartextSources,
     ConnectThroughOverrides, ConnectThroughSettings, ConnectThroughSources, EndpointOverrides,
     EndpointSettings, EndpointSources, FtpOverrides, FtpProtocolProfile, FtpSettings, FtpSources,
-    HighlightProfileId, InheritUnit, KeepaliveOverrides, KeepaliveProfileId, KeepaliveSettings,
-    KeepaliveSources, LoginOverrides, LoginSettings, LoginSources, ProfileChoice, ProfileProtocol,
-    ProtocolConfig, ProtocolProfileId, ProxyChoice, RdpOverrides, RdpProtocolProfile, RdpSettings,
-    RdpSources, RemoteDesktopUiOverrides, RemoteDesktopUiSettings, RemoteDesktopUiSources,
-    ScpProtocolProfile, SerialLineOverrides, SerialLineSettings, SerialLineSources,
-    SerialProtocolProfile, Session, SessionLogging, SftpProtocolProfile, Source,
-    SshConfigProfileId, SshConnectionOverrides, SshConnectionSettings, SshConnectionSources,
-    SshExtrasOverrides, SshExtrasSettings, SshExtrasSources, SshProtocolProfile, TabTitle,
-    TabTitleOverrides, TabTitleSettings, TabTitleSources, TelnetOverrides, TelnetProtocolProfile,
-    TelnetSettings, TelnetSources, TerminalGroupSettings, TerminalOverrides, TerminalSources,
-    VncOverrides, VncProtocolProfile, VncSettings, VncSources,
+    InheritUnit, KeepaliveOverrides, KeepaliveSettings, KeepaliveSources, LoginOverrides,
+    LoginSettings, LoginSources, ProfileProtocol, ProtocolConfig, ProtocolProfileId, ProxyChoice,
+    RdpOverrides, RdpProtocolProfile, RdpSettings, RdpSources, RemoteDesktopUiOverrides,
+    RemoteDesktopUiSettings, RemoteDesktopUiSources, ScpProtocolProfile, SerialLineOverrides,
+    SerialLineSettings, SerialLineSources, SerialProtocolProfile, Session, SessionLogging,
+    SftpProtocolProfile, Source, SshConnectionOverrides, SshConnectionSettings,
+    SshConnectionSources, SshExtrasOverrides, SshExtrasSettings, SshExtrasSources,
+    SshProtocolProfile, TabTitle, TabTitleOverrides, TabTitleSettings, TabTitleSources,
+    TelnetOverrides, TelnetProtocolProfile, TelnetSettings, TelnetSources, TerminalGroupSettings,
+    TerminalOverrides, TerminalSources, VncOverrides, VncProtocolProfile, VncSettings, VncSources,
 };
-use crate::profiles::defaults::{DefaultFor, ProfileDefaults};
+use crate::profiles::defaults::DefaultFor;
 use crate::profiles::protocol::{ProtocolDefaults, ProtocolDefaultsStore, ProtocolKind};
 use crate::settings::{EffectiveSettings, LockedFields, TerminalInputSettings};
 use crate::storage::TypedStore;
@@ -63,14 +63,10 @@ impl PolicyBaseline {
     }
 }
 
-/// The values that decided these units before protocol profiles existed: the default profile of
-/// each older kind and the Settings values that move into protocol profiles.
+/// The Settings values that decided these units before protocol profiles existed and move into
+/// protocol profiles.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LegacyTier {
-    pub color: Option<ColorProfileId>,
-    pub highlight: Option<HighlightProfileId>,
-    pub keepalive: Option<KeepaliveProfileId>,
-    pub ssh_config: Option<SshConfigProfileId>,
     pub terminal_input: TerminalInputSettings,
     pub tab_title: TabTitle,
     pub remote_action_bar: bool,
@@ -78,12 +74,8 @@ pub struct LegacyTier {
 }
 
 impl LegacyTier {
-    pub fn from_settings(settings: &EffectiveSettings, defaults: &ProfileDefaults) -> Self {
+    pub fn from_settings(settings: &EffectiveSettings) -> Self {
         Self {
-            color: defaults.color,
-            highlight: defaults.highlight,
-            keepalive: defaults.keepalive,
-            ssh_config: defaults.ssh_config,
             terminal_input: settings.terminal_input,
             tab_title: settings.tab_title.clone(),
             remote_action_bar: settings.remote_action_bar,
@@ -94,21 +86,12 @@ impl LegacyTier {
     fn layer(&self) -> Layer {
         let input = &self.terminal_input;
         Layer {
-            ssh: SshConnectionOverrides {
-                algorithms: self.ssh_config.map(AlgorithmChoice::Profile),
-                ..SshConnectionOverrides::default()
-            },
             terminal: TerminalOverrides {
-                color_profile: self.color.map(ProfileChoice::Use),
-                highlight_profile: self.highlight.map(ProfileChoice::Use),
                 logging: logging(self.session_logging_default),
                 copy_on_select: Some(input.copy_on_select),
                 confirm_multiline_paste: Some(input.confirm_multiline_paste),
                 alternate_scroll: Some(input.alternate_scroll),
                 ..TerminalOverrides::default()
-            },
-            keepalive: KeepaliveOverrides {
-                keepalive: self.keepalive.map(ProfileChoice::Use),
             },
             tab_title: TabTitleOverrides {
                 tab_title: self.tab_title.clone(),

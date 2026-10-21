@@ -1,22 +1,16 @@
 //! Profile selectors: the choices offered for a per-session profile field.
 //!
-//! Every profile field on a session is an `Option<Id>`: `None` means "use default", so the
-//! effective profile is decided at connect time (`transitus_core::model::resolve`) and the
-//! session stores no override. A selector therefore always offers "Use default" first, then one
-//! entry per stored profile. It references profiles by id only; creating and editing profiles
-//! is 4-9's job.
+//! Every profile field on a session is an `Option<Id>`: `None` stores no override, so the
+//! session inherits the value of its protocol profile (`transitus_core::profiles::protocol`). A
+//! selector therefore offers "Inherit" first, then one entry per stored profile. It references
+//! profiles by id only; creating and editing profiles is the profile editors' job.
 //!
-//! One generic function serves every profile type: the SSH algorithm profile and the color,
-//! highlight and keepalive profiles of the terminal settings each call [`profile_options`] with
-//! their own id type.
+//! One generic function serves the SSH algorithm profile ([`profile_options`]); the protocol
+//! profile picker words its first entry as the protocol's default profile ([`options_with`]).
 
-use transitus_core::model::{
-    ColorProfile, ColorProfileId, HighlightProfile, HighlightProfileId, KeepaliveProfile,
-    KeepaliveProfileId, ProfileChoice, SshConfigProfile, SshConfigProfileId,
-};
+use transitus_core::model::ProfileChoice;
 
 use super::fields::Choice;
-use crate::dialogs::profile_editors::defaults::DefaultProfiles;
 use crate::strings;
 
 /// A profile as the selector needs it: its id, the name to show and whether it is a built-in.
@@ -28,26 +22,6 @@ pub struct ProfileInfo<Id> {
     pub builtin: bool,
 }
 
-/// The default profile of each type, as saved by the profile editors.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DefaultIds {
-    pub color: Option<ColorProfileId>,
-    pub highlight: Option<HighlightProfileId>,
-    pub keepalive: Option<KeepaliveProfileId>,
-    pub ssh_config: Option<SshConfigProfileId>,
-}
-
-impl DefaultIds {
-    pub fn read(defaults: &impl DefaultProfiles) -> Self {
-        Self {
-            color: defaults.default_id::<ColorProfile>(),
-            highlight: defaults.default_id::<HighlightProfile>(),
-            keepalive: defaults.default_id::<KeepaliveProfile>(),
-            ssh_config: defaults.default_id::<SshConfigProfile>(),
-        }
-    }
-}
-
 /// The first entry of a picker whose value can be left to the default: the text without a
 /// default profile to name, and the text naming it.
 #[derive(Clone, Copy)]
@@ -57,12 +31,6 @@ pub struct DefaultEntry {
 }
 
 impl DefaultEntry {
-    /// "Use default" of the per-session profile fields.
-    pub const USE_DEFAULT: Self = Self {
-        plain: strings::EDITOR_USE_DEFAULT,
-        named: strings::editor_use_default_named,
-    };
-
     /// "Default" of the protocol profile picker.
     pub const PROTOCOL_PROFILE: Self = Self {
         plain: strings::EDITOR_PROTOCOL_PROFILE_DEFAULT,
@@ -70,8 +38,7 @@ impl DefaultEntry {
     };
 }
 
-/// The choices for a selector whose current value is `selected`. The first entry, "Use default",
-/// names the profile `default` when it is among `profiles`.
+/// The choices for a selector whose current value is `selected`: "Inherit", then the profiles.
 ///
 /// A `selected` profile that is not among `profiles` (it was deleted, or its file cannot be
 /// read) stays a choice, labelled as missing, so opening and saving the session does not
@@ -79,12 +46,17 @@ impl DefaultEntry {
 pub fn profile_options<Id: Copy + PartialEq>(
     profiles: &[ProfileInfo<Id>],
     selected: Option<Id>,
-    default: Option<Id>,
 ) -> Vec<Choice<Option<Id>>> {
-    options_with(DefaultEntry::USE_DEFAULT, profiles, selected, default)
+    let mut options = vec![Choice {
+        value: None,
+        label: strings::EDITOR_INHERIT.to_owned(),
+    }];
+    options.extend(profile_entries(profiles, selected));
+    options
 }
 
-/// [`profile_options`] with the first entry worded as `entry`.
+/// The choices for a selector whose first entry, worded as `entry`, names the profile `default`
+/// when it is among `profiles`.
 pub fn options_with<Id: Copy + PartialEq>(
     entry: DefaultEntry,
     profiles: &[ProfileInfo<Id>],
@@ -171,13 +143,13 @@ mod tests {
     }
 
     #[test]
-    fn use_default_comes_first_and_stores_no_profile() {
+    fn inherit_comes_first_and_stores_no_profile() {
         let profiles = [info("Modern"), info("Legacy")];
 
-        let options = profile_options(&profiles, None, None);
+        let options = profile_options(&profiles, None);
 
         assert_eq!(options[0].value, None);
-        assert_eq!(options[0].label, strings::EDITOR_USE_DEFAULT);
+        assert_eq!(options[0].label, strings::EDITOR_INHERIT);
         let names: Vec<&str> = options.iter().skip(1).map(|o| o.label.as_str()).collect();
         assert_eq!(names, ["Modern", "Legacy"]);
     }
@@ -187,7 +159,7 @@ mod tests {
         let profiles = [info("Modern")];
         let gone = SshConfigProfileId::random();
 
-        let options = profile_options(&profiles, Some(gone), None);
+        let options = profile_options(&profiles, Some(gone));
 
         let missing = options.last().expect("an option");
         assert_eq!(missing.value, Some(gone));
@@ -198,31 +170,26 @@ mod tests {
     fn a_present_selected_profile_is_not_duplicated() {
         let profiles = [info("Modern")];
 
-        let options = profile_options(&profiles, Some(profiles[0].id), None);
+        let options = profile_options(&profiles, Some(profiles[0].id));
 
         assert_eq!(options.len(), 2);
     }
 
     #[test]
-    fn use_default_names_the_default_profile_when_there_is_one() {
+    fn the_protocol_profile_entry_names_the_default_profile_when_it_is_listed() {
         let profiles = [info("Legacy"), info("Modern")];
+        let entry = DefaultEntry::PROTOCOL_PROFILE;
 
-        let options = profile_options(&profiles, None, Some(profiles[1].id));
+        let named = options_with(entry, &profiles, None, Some(profiles[1].id));
+        let unlisted = options_with(entry, &profiles, None, Some(SshConfigProfileId::random()));
 
-        assert_eq!(options[0].value, None);
-        assert_eq!(options[0].label, "Use default (Modern)");
-        assert_eq!(options.len(), 3, "the entry is not an extra choice");
-    }
-
-    #[test]
-    fn use_default_stays_plain_without_a_default_or_when_it_is_not_listed() {
-        let profiles = [info("Modern")];
-
-        let none = profile_options(&profiles, None, None);
-        let unlisted = profile_options(&profiles, None, Some(SshConfigProfileId::random()));
-
-        assert_eq!(none[0].label, strings::EDITOR_USE_DEFAULT);
-        assert_eq!(unlisted[0].label, strings::EDITOR_USE_DEFAULT);
+        assert_eq!(named[0].value, None);
+        assert_eq!(
+            named[0].label,
+            strings::editor_protocol_profile_default_named("Modern")
+        );
+        assert_eq!(named.len(), 3, "the entry is not an extra choice");
+        assert_eq!(unlisted[0].label, strings::EDITOR_PROTOCOL_PROFILE_DEFAULT);
     }
 
     #[test]
@@ -232,13 +199,10 @@ mod tests {
         let profiles = [info("Mine"), common];
         let built_in = profiles[1].id;
 
-        let options = profile_options(&profiles, Some(built_in), Some(built_in));
+        let options = profile_options(&profiles, Some(built_in));
 
         let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
-        assert_eq!(
-            labels,
-            ["Use default (Common)", "Mine", "Common (built-in)"]
-        );
+        assert_eq!(labels, ["Inherit", "Mine", "Common (built-in)"]);
         assert_eq!(options[2].value, Some(built_in));
     }
 }

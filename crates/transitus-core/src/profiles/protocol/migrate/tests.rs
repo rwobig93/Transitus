@@ -4,8 +4,8 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::model::{
-    CredentialChoice, CredentialRef, FtpSecurity, ProtocolConfig, ProtocolProfileId, SessionId,
-    SshAuthMethod, TransferMode,
+    CredentialChoice, CredentialRef, FtpSecurity, ProfileProtocol, ProtocolConfig,
+    ProtocolProfileId, SessionId, SshAuthMethod, TransferMode,
 };
 
 /// A data folder, a config folder and a backup folder of one install.
@@ -182,7 +182,7 @@ fn a_v1_install_moves_to_schema_2_once_after_a_snapshot() {
     let outcome = install.runner().run();
 
     assert_eq!(outcome.failure, None);
-    assert_eq!(outcome.applied, vec![SESSIONS_TO_SCHEMA_2]);
+    assert_eq!(outcome.applied, STEPS.to_vec());
     assert_eq!(outcome.sessions_rewritten, fixtures.len());
     let snapshot = outcome.snapshot.clone().expect("a snapshot");
     assert_eq!(install.snapshots(), vec![snapshot.clone()]);
@@ -222,7 +222,7 @@ fn a_v1_install_moves_to_schema_2_once_after_a_snapshot() {
             "the standard port inherits, any other stays: {text}"
         );
     }
-    assert_eq!(install.applied(), vec![SESSIONS_TO_SCHEMA_2]);
+    assert_eq!(install.applied(), STEPS.to_vec());
 
     let texts: Vec<String> = ids.iter().map(|id| install.session_text(*id)).collect();
     let again = install.runner().run();
@@ -439,7 +439,7 @@ fn a_failed_copy_leaves_the_files_and_the_step_unrecorded() {
     fs::remove_file(install.backups()).expect("unblock");
     let retried = install.runner().run();
     assert_eq!(retried.failure, None);
-    assert_eq!(retried.applied, vec![SESSIONS_TO_SCHEMA_2]);
+    assert_eq!(retried.applied, STEPS.to_vec());
     assert_eq!(install.stored(id).protocol.ssh().expect("ssh").port, None);
 }
 
@@ -475,5 +475,319 @@ fn the_record_lists_the_applied_steps() {
             .join(RECORD_FILE),
     )
     .expect("record");
-    assert!(text.contains("applied = [1]"), "{text}");
+    assert!(text.contains("applied = ["), "{text}");
+    let record: Record = toml::from_str(&text).expect("a record");
+    assert_eq!(record.applied, STEPS.to_vec(), "{text}");
+}
+
+/// The four older default profiles: a stored color, keepalive and SSH algorithm profile and a
+/// built-in highlight profile, named in `profiles/defaults.toml` as an older build wrote it.
+struct OlderDefaults {
+    color: ColorProfileId,
+    highlight: HighlightProfileId,
+    keepalive: KeepaliveProfileId,
+    algorithms: SshConfigProfileId,
+    file: PathBuf,
+    text: String,
+}
+
+impl OlderDefaults {
+    fn write(install: &Install) -> Self {
+        let root = install.data();
+        let color = ColorProfile::blank("Solarized".to_owned());
+        ProfileStore::<ColorProfile>::open(&root)
+            .expect("open")
+            .save(&color)
+            .expect("save");
+        let keepalive = KeepaliveProfile::blank("Probe".to_owned());
+        ProfileStore::<KeepaliveProfile>::open(&root)
+            .expect("open")
+            .save(&keepalive)
+            .expect("save");
+        let algorithms = SshConfigProfile::blank("Gear".to_owned());
+        ProfileStore::<SshConfigProfile>::open(&root)
+            .expect("open")
+            .save(&algorithms)
+            .expect("save");
+        let highlight = crate::profiles::builtin::all()[0].profile.id;
+        let text = format!(
+            "color = \"{}\"\nhighlight = \"{}\"\nkeepalive = \"{}\"\nssh_config = \"{}\"\n\
+             schema_version = 1\n",
+            color.id.0, highlight.0, keepalive.id.0, algorithms.id.0
+        );
+        let file = root.join("profiles").join("defaults.toml");
+        fs::write(&file, &text).expect("defaults");
+        Self {
+            color: color.id,
+            highlight,
+            keepalive: keepalive.id,
+            algorithms: algorithms.id,
+            file,
+            text,
+        }
+    }
+
+    /// What `session` got from these defaults before: each of the four units it leaves unset
+    /// and its protocol has, set to the default.
+    fn applied_to(&self, session: &Session, mut layer: Layer) -> Layer {
+        let protocol = ProfileProtocol::of(&session.protocol);
+        let terminal = &session.terminal;
+        if ColorProfile::DEFAULT_IN.contains(&protocol) {
+            if terminal.color_profile.is_none() {
+                layer.terminal.color_profile = Some(ProfileChoice::Use(self.color));
+            }
+            if terminal.highlight_profile.is_none() {
+                layer.terminal.highlight_profile = Some(ProfileChoice::Use(self.highlight));
+            }
+        }
+        if KeepaliveProfile::DEFAULT_IN.contains(&protocol) && terminal.keepalive_profile.is_none()
+        {
+            layer.keepalive.keepalive = Some(ProfileChoice::Use(self.keepalive));
+        }
+        if let Some(ssh) = session.protocol.ssh()
+            && ssh.algorithm_profile.is_none()
+            && ssh.options.algorithm_override.is_none()
+        {
+            layer.ssh.algorithms = Some(AlgorithmChoice::Profile(self.algorithms));
+        }
+        layer
+    }
+
+    fn assert_untouched(&self) {
+        assert_eq!(fs::read_to_string(&self.file).expect("read"), self.text);
+    }
+}
+
+/// Records step 1 as applied, as an install that ran it at an earlier start.
+fn at_step_1(install: &Install) {
+    let dir = install.data().join("profiles").join("protocol");
+    fs::create_dir_all(&dir).expect("mkdir");
+    fs::write(dir.join(RECORD_FILE), "applied = [1]\nschema_version = 1\n").expect("record");
+}
+
+fn save<P: ProtocolKind>(install: &Install, profile: &P) {
+    ProfileStore::<P>::open(&install.data())
+        .expect("open")
+        .save(profile)
+        .expect("save");
+}
+
+fn stored<P: ProtocolKind>(install: &Install, id: ProtocolProfileId) -> P {
+    ProfileStore::<P>::open(&install.data())
+        .expect("open")
+        .load(id)
+        .expect("stored")
+}
+
+#[test]
+fn a_v1_install_keeps_its_default_profiles_through_both_steps() {
+    let install = Install::new();
+    let before_set = install.profile_set();
+    let fixtures = v1_fixtures();
+    let ids: Vec<SessionId> = fixtures
+        .iter()
+        .map(|text| install.write_session(text))
+        .collect();
+    let older = OlderDefaults::write(&install);
+
+    let outcome = install.runner().run();
+
+    assert_eq!(outcome.failure, None);
+    assert_eq!(outcome.applied, STEPS.to_vec());
+    assert_eq!(install.snapshots().len(), 1, "one copy covers both steps");
+    let snapshot = outcome.snapshot.clone().expect("a snapshot");
+    assert_eq!(
+        fs::read_to_string(snapshot.join("profiles").join("defaults.toml")).expect("copied"),
+        older.text
+    );
+    assert_eq!(
+        outcome.profiles_filled, 5,
+        "the SSH, SFTP, SCP, Telnet and serial default profiles"
+    );
+    older.assert_untouched();
+    let after_set = install.profile_set();
+    for (text, id) in fixtures.iter().zip(&ids) {
+        let before: Session = toml::from_str(text).expect("v1");
+        let (host, device, layer) = effective(&before_set, &before);
+        let wanted = (host, device, older.applied_to(&before, layer));
+        assert_eq!(
+            effective(&after_set, &install.stored(*id)),
+            wanted,
+            "{text}"
+        );
+    }
+    let rdp = install
+        .default_of::<RdpProtocolProfile>()
+        .expect("a default");
+    assert_eq!(
+        rdp,
+        RdpProtocolProfile {
+            id: rdp.id,
+            ..RdpProtocolProfile::empty(DEFAULT_PROFILE_NAME.to_owned())
+        }
+    );
+
+    assert_eq!(install.runner().run(), MigrationOutcome::default());
+}
+
+#[test]
+fn an_install_at_step_1_runs_only_step_2_and_fills_only_unset_units() {
+    let install = Install::new();
+    install.runner().run();
+    let v1 = install.write_session(SSH_V1);
+    let mut ssh_default = install
+        .default_of::<SshProtocolProfile>()
+        .expect("a default");
+    ssh_default.terminal.color_profile = Some(ProfileChoice::Off);
+    save(&install, &ssh_default);
+    let mut named = SshProtocolProfile::empty("Gear".to_owned());
+    let inline = AlgorithmChoice::Inline(crate::model::InlineAlgorithms::default());
+    named.ssh.algorithms = Some(inline.clone());
+    save(&install, &named);
+    let mut lab = TelnetProtocolProfile::empty("Lab".to_owned());
+    let own = ProfileChoice::Use(KeepaliveProfileId::random());
+    lab.keepalive.keepalive = Some(own);
+    save(&install, &lab);
+    let older = OlderDefaults::write(&install);
+    at_step_1(&install);
+
+    let outcome = install.runner().run();
+
+    assert_eq!(outcome.failure, None);
+    assert_eq!(outcome.applied, vec![KIND_DEFAULTS_TO_PROFILES]);
+    assert_eq!(outcome.sessions_rewritten, 0);
+    assert!(outcome.snapshot.is_some(), "step 2 copies the files first");
+    assert_eq!(
+        install.session_text(v1),
+        SSH_V1,
+        "step 1 does not run again"
+    );
+    assert_eq!(install.applied(), STEPS.to_vec());
+    older.assert_untouched();
+    let ssh = stored::<SshProtocolProfile>(&install, ssh_default.id);
+    assert_eq!(ssh.terminal.color_profile, Some(ProfileChoice::Off), "kept");
+    assert_eq!(
+        (ssh.terminal.highlight_profile, ssh.keepalive.keepalive),
+        (
+            Some(ProfileChoice::Use(older.highlight)),
+            Some(ProfileChoice::Use(older.keepalive))
+        )
+    );
+    assert_eq!(
+        ssh.ssh.algorithms,
+        Some(AlgorithmChoice::Profile(older.algorithms))
+    );
+    let named = stored::<SshProtocolProfile>(&install, named.id);
+    assert_eq!(named.ssh.algorithms, Some(inline), "kept");
+    assert_eq!(
+        named.terminal.color_profile,
+        Some(ProfileChoice::Use(older.color)),
+        "a named profile gets the default too"
+    );
+    let lab = stored::<TelnetProtocolProfile>(&install, lab.id);
+    assert_eq!(lab.keepalive.keepalive, Some(own), "kept");
+    let sftp = install
+        .default_of::<SftpProtocolProfile>()
+        .expect("a default");
+    assert_eq!(
+        (sftp.keepalive.keepalive, sftp.ssh.algorithms),
+        (
+            Some(ProfileChoice::Use(older.keepalive)),
+            Some(AlgorithmChoice::Profile(older.algorithms))
+        )
+    );
+
+    let files = || {
+        let mut found = Vec::new();
+        collect_files(&install.data().join("profiles"), Path::new(""), &mut found).expect("list");
+        found
+            .into_iter()
+            .map(|(path, _)| (fs::read(&path).expect("read"), path))
+            .collect::<Vec<_>>()
+    };
+    let before = files();
+    assert_eq!(install.runner().run(), MigrationOutcome::default());
+    assert_eq!(files(), before, "a second run changes nothing");
+}
+
+#[test]
+fn a_session_on_a_named_profile_gets_the_same_default_profiles_after_step_2() {
+    let install = Install::new();
+    let named = SshProtocolProfile::empty("Named".to_owned());
+    save(&install, &named);
+    let older = OlderDefaults::write(&install);
+    let on_default = install.write_session(SSH_V1);
+    let on_named = install.write_session(
+        &SSH_V1
+            .replace(
+                "11111111-0000-4000-8000-000000000001",
+                "11111111-0000-4000-8000-000000000003",
+            )
+            .replace(
+                "schema_version = 1\n",
+                &format!(
+                    "schema_version = 1\nprotocol_profile = \"{}\"\n",
+                    named.id.0
+                ),
+            ),
+    );
+
+    install.runner().run();
+
+    let set = install.profile_set();
+    let units = |id| {
+        let session = install.stored(id);
+        let resolved = set.resolve(&session);
+        let terminal = resolved.terminal.expect("terminal").settings;
+        (
+            terminal.color_profile,
+            terminal.highlight_profile,
+            resolved.keepalive.expect("keepalive").settings.keepalive,
+            resolved.ssh.expect("ssh").settings.algorithms,
+        )
+    };
+    let wanted = (
+        ProfileChoice::Use(older.color),
+        ProfileChoice::Use(older.highlight),
+        ProfileChoice::Use(older.keepalive),
+        Some(AlgorithmChoice::Profile(older.algorithms)),
+    );
+    assert_eq!(units(on_default), wanted);
+    assert_eq!(units(on_named), wanted);
+}
+
+#[test]
+fn a_default_whose_profile_is_gone_is_left_out() {
+    let install = Install::new();
+    install.runner().run();
+    let file = install.data().join("profiles").join("defaults.toml");
+    let gone = ColorProfileId::random();
+    fs::write(
+        &file,
+        format!("color = \"{}\"\nschema_version = 1\n", gone.0),
+    )
+    .expect("defaults");
+    at_step_1(&install);
+
+    let outcome = install.runner().run();
+
+    assert_eq!(outcome.failure, None);
+    assert_eq!(outcome.applied, vec![KIND_DEFAULTS_TO_PROFILES]);
+    assert_eq!(outcome.profiles_filled, 0);
+    let ssh = install
+        .default_of::<SshProtocolProfile>()
+        .expect("a default");
+    assert_eq!(ssh.terminal.color_profile, None);
+}
+
+#[test]
+fn a_new_install_has_nothing_to_fold_and_no_snapshot() {
+    let install = Install::new();
+
+    let outcome = install.runner().run();
+
+    assert_eq!(outcome.failure, None);
+    assert_eq!(outcome.applied, STEPS.to_vec());
+    assert_eq!((outcome.snapshot, outcome.profiles_filled), (None, 0));
+    assert!(install.snapshots().is_empty());
 }

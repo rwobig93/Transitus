@@ -6,12 +6,12 @@
 use std::fmt::Debug;
 
 use super::builtin;
-use super::defaults::{BarDefaults, DefaultFor, FileDefaults, ProfileDefaults};
+use super::defaults::{BarDefaults, DefaultFor, InProtocolProfiles};
 use super::usage::{BarUsage, ProtocolReferences, ReferencedUsage, Usage};
 use crate::model::{
     AlgorithmChoice, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, HighlightProfile,
-    HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProfileChoice, ProtocolProfile, Rgb,
-    Session, SshConfigProfile, SshConfigProfileId,
+    HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProfileChoice, ProfileProtocol,
+    ProtocolProfile, Rgb, Session, SshConfigProfile, SshConfigProfileId,
 };
 use crate::storage::StoredEntity;
 
@@ -25,6 +25,10 @@ pub trait ProfileKind: StoredEntity<Id: Debug + Send + Sync> + 'static {
 
     /// Whether an editor offers "Duplicate" (the kind then implements [`Self::duplicate`]).
     const DUPLICABLE: bool = false;
+
+    /// The protocols whose default profiles hold the default of this kind in a unit of theirs,
+    /// for a kind with no default of its own ([`InProtocolProfiles`]); empty for the others.
+    const DEFAULT_IN: &'static [ProfileProtocol] = &[];
 
     /// The name shown in lists.
     fn name(&self) -> &str;
@@ -41,7 +45,7 @@ pub trait ProfileKind: StoredEntity<Id: Debug + Send + Sync> + 'static {
         None
     }
 
-    /// Points `session` at `to` (`None` is "use default") instead of the profile it uses now;
+    /// Points `session` at `to` (`None` inherits) instead of the profile it uses now;
     /// returns whether anything changed.
     fn reassign(session: &mut Session, to: Option<Self::Id>) -> bool {
         let _ = (session, to);
@@ -70,22 +74,20 @@ pub trait ProfileKind: StoredEntity<Id: Debug + Send + Sync> + 'static {
     fn is_builtin(id: Self::Id) -> bool {
         Self::builtin(id).is_some()
     }
-
-    /// The default of this kind in `defaults.toml`. A kind whose [`Self::Defaults`] is not
-    /// [`FileDefaults`] keeps this answer.
-    fn default_of(defaults: &ProfileDefaults) -> Option<Self::Id> {
-        let _ = defaults;
-        None
-    }
-
-    fn set_default_of(defaults: &mut ProfileDefaults, id: Option<Self::Id>) {
-        let _ = (defaults, id);
-    }
 }
 
+/// The protocols whose profiles have a terminal group: SSH, Telnet and serial.
+const TERMINAL_PROTOCOLS: &[ProfileProtocol] = &[
+    ProfileProtocol::Ssh,
+    ProfileProtocol::Telnet,
+    ProfileProtocol::Serial,
+];
+
 impl ProfileKind for ColorProfile {
-    type Defaults = FileDefaults;
+    type Defaults = InProtocolProfiles;
     type Usage = ReferencedUsage<Self>;
+
+    const DEFAULT_IN: &'static [ProfileProtocol] = TERMINAL_PROTOCOLS;
 
     fn name(&self) -> &str {
         &self.name
@@ -137,21 +139,14 @@ impl ProfileKind for ColorProfile {
         session.terminal.color_profile = to;
         changed
     }
-
-    fn default_of(defaults: &ProfileDefaults) -> Option<Self::Id> {
-        defaults.color
-    }
-
-    fn set_default_of(defaults: &mut ProfileDefaults, id: Option<Self::Id>) {
-        defaults.color = id;
-    }
 }
 
 impl ProfileKind for HighlightProfile {
-    type Defaults = FileDefaults;
+    type Defaults = InProtocolProfiles;
     type Usage = ReferencedUsage<Self>;
 
     const DUPLICABLE: bool = true;
+    const DEFAULT_IN: &'static [ProfileProtocol] = TERMINAL_PROTOCOLS;
 
     fn name(&self) -> &str {
         &self.name
@@ -203,19 +198,18 @@ impl ProfileKind for HighlightProfile {
         session.terminal.highlight_profile = to;
         changed
     }
-
-    fn default_of(defaults: &ProfileDefaults) -> Option<Self::Id> {
-        defaults.highlight
-    }
-
-    fn set_default_of(defaults: &mut ProfileDefaults, id: Option<Self::Id>) {
-        defaults.highlight = id;
-    }
 }
 
 impl ProfileKind for KeepaliveProfile {
-    type Defaults = FileDefaults;
+    type Defaults = InProtocolProfiles;
     type Usage = ReferencedUsage<Self>;
+
+    const DEFAULT_IN: &'static [ProfileProtocol] = &[
+        ProfileProtocol::Ssh,
+        ProfileProtocol::Sftp,
+        ProfileProtocol::Scp,
+        ProfileProtocol::Telnet,
+    ];
 
     fn name(&self) -> &str {
         &self.name
@@ -249,14 +243,6 @@ impl ProfileKind for KeepaliveProfile {
         let changed = session.terminal.keepalive_profile != to;
         session.terminal.keepalive_profile = to;
         changed
-    }
-
-    fn default_of(defaults: &ProfileDefaults) -> Option<Self::Id> {
-        defaults.keepalive
-    }
-
-    fn set_default_of(defaults: &mut ProfileDefaults, id: Option<Self::Id>) {
-        defaults.keepalive = id;
     }
 }
 
@@ -316,8 +302,14 @@ pub const MODERN: ModernAlgorithms = ModernAlgorithms {
 /// starts from the built-in "Modern" lists ([`MODERN`], which a test in `transitus-ssh` pins
 /// against its catalog), so it validates as it is.
 impl ProfileKind for SshConfigProfile {
-    type Defaults = FileDefaults;
+    type Defaults = InProtocolProfiles;
     type Usage = ReferencedUsage<Self>;
+
+    const DEFAULT_IN: &'static [ProfileProtocol] = &[
+        ProfileProtocol::Ssh,
+        ProfileProtocol::Sftp,
+        ProfileProtocol::Scp,
+    ];
 
     fn name(&self) -> &str {
         &self.name
@@ -356,14 +348,6 @@ impl ProfileKind for SshConfigProfile {
             }
             _ => false,
         }
-    }
-
-    fn default_of(defaults: &ProfileDefaults) -> Option<Self::Id> {
-        defaults.ssh_config
-    }
-
-    fn set_default_of(defaults: &mut ProfileDefaults, id: Option<Self::Id>) {
-        defaults.ssh_config = id;
     }
 }
 

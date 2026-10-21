@@ -1060,19 +1060,17 @@ mod tests {
         }
 
         #[test]
-        fn set_as_default_and_delete_work_for_the_ssh_type() {
+        fn delete_works_for_the_ssh_type_which_has_no_default_of_its_own() {
             let mut f = fixture();
             f.send(ShellMessage::New);
             f.send(ShellMessage::Save);
             f.send(ShellMessage::ToggleDefault);
-            let id = f.stored()[0].id;
-            assert_eq!(f.shell.default_id(), Some(id));
+            assert_eq!(f.shell.default_id(), None);
 
             f.send(ShellMessage::Delete);
             f.send(ShellMessage::ConfirmDelete);
 
             assert!(f.stored().is_empty());
-            assert_eq!(f.shell.default_id(), None);
         }
     }
 }

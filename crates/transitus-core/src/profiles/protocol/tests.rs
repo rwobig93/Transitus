@@ -538,16 +538,20 @@ fn the_existing_defaults_file_is_not_touched() {
     let data = Data::new();
     let mut colors = data.profiles::<ColorProfile>();
     let color = add(&colors, "C");
-    colors.set_default(Some(color.id)).expect("set");
     let file = data.root().join("profiles").join("defaults.toml");
-    let before = std::fs::read(&file).expect("read");
+    let before = format!("color = \"{}\"\nschema_version = 1\n", color.id.0);
+    std::fs::write(&file, &before).expect("an older build's file");
 
+    assert!(colors.set_default(None).is_err(), "no color default to set");
+    colors
+        .delete(color.id, None)
+        .expect("delete the color profile");
     let mut ssh = data.profiles::<SshProtocolProfile>();
     let profile = add(&ssh, "S");
     ssh.set_default(Some(profile.id)).expect("set");
     ssh.delete(profile.id, None).expect("delete");
 
-    assert_eq!(std::fs::read(&file).expect("read"), before);
+    assert_eq!(std::fs::read_to_string(&file).expect("read"), before);
 }
 
 #[test]

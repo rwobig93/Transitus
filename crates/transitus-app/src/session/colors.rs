@@ -2,11 +2,10 @@
 //! and again when it reconnects.
 //!
 //! The choice comes resolved with the connect (the session's own, else its protocol profile's,
-//! else the default color profile, see `spec`); a choice that no longer exists falls back to the
-//! default color profile, and without one the terminal keeps following the app theme. A choice
-//! of no profile follows the app theme whatever the default is. A profile saved later
-//! reaches the tabs opened afterwards and a tab when it reconnects; the profile editors also
-//! recolour the open tabs on a save (`Sessions::reapply_profiles`).
+//! see `spec`); a choice of no profile, or of one that no longer exists, keeps the terminal
+//! following the app theme. A profile saved later reaches the tabs opened afterwards and a tab
+//! when it reconnects; the profile editors also recolour the open tabs on a save
+//! (`Sessions::reapply_profiles`).
 
 use std::path::Path;
 
@@ -27,31 +26,23 @@ impl<'a> ColorProfiles<'a> {
         Self { data_dir }
     }
 
-    /// The profile `settings` selects, else the default one when it is gone; none when it
-    /// selects no profile or none is resolved.
+    /// The profile `settings` selects; none when it selects no profile, none is resolved or the
+    /// one it names is gone.
     pub fn for_session(&self, settings: &TerminalSettings) -> Option<ColorProfile> {
         let dir = self.data_dir?;
         let Some(ProfileChoice::Use(chosen)) = settings.color_profile else {
             return None;
         };
-        if let Some(profile) = Self::load(dir, chosen) {
-            return Some(profile);
-        }
-        tracing::debug!(
-            id = ?chosen,
-            "the session's color profile is gone, using the default"
-        );
-        let default = Profiles::<ColorProfile>::open(dir)
-            .ok()?
-            .default_id()
-            .filter(|id| *id != chosen)?;
-        Self::load(dir, default)
+        Self::load(dir, chosen)
     }
 
     fn load(dir: &Path, id: ColorProfileId) -> Option<ColorProfile> {
         match Profiles::<ColorProfile>::open(dir).ok()?.store.load(id) {
             Ok(profile) => Some(profile),
-            Err(LoadError::NotFound(_)) => None,
+            Err(LoadError::NotFound(_)) => {
+                tracing::debug!(?id, "the session's color profile is gone");
+                None
+            }
             Err(err) => {
                 tracing::warn!(?id, error = %err, "color profile unreadable");
                 None
@@ -110,11 +101,15 @@ mod tests {
             .expect("save");
     }
 
+    /// Makes `id` the color of the Telnet default profile, where the default color lives.
     fn make_default(dir: &Path, id: ColorProfileId) {
-        Profiles::<ColorProfile>::open(dir)
-            .expect("open")
-            .set_default(Some(id))
-            .expect("set");
+        use transitus_core::model::TelnetProtocolProfile;
+
+        let mut telnet = TelnetProtocolProfile::empty("Default".to_owned());
+        telnet.terminal.color_profile = Some(ProfileChoice::Use(id));
+        let mut profiles = Profiles::<TelnetProtocolProfile>::open(dir).expect("open");
+        profiles.store.save(&telnet).expect("save");
+        profiles.set_default(Some(telnet.id)).expect("set");
     }
 
     fn choosing(id: Option<ColorProfileId>) -> TerminalSettings {
@@ -253,20 +248,16 @@ mod tests {
     }
 
     #[test]
-    fn a_deleted_profile_falls_back_to_the_default_and_then_to_the_app_theme() {
+    fn a_deleted_profile_leaves_the_app_theme() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let gone = choosing(Some(ColorProfileId::random()));
-        assert_eq!(
-            ColorProfiles::new(Some(dir.path())).for_session(&gone),
-            None
-        );
         let default = profile(33, 10);
         store(dir.path(), &default);
         make_default(dir.path(), default.id);
+        let gone = choosing(Some(ColorProfileId::random()));
 
         let found = ColorProfiles::new(Some(dir.path())).for_session(&gone);
 
-        assert_eq!(found.map(|p| p.id), Some(default.id));
+        assert_eq!(found, None);
     }
 
     #[test]

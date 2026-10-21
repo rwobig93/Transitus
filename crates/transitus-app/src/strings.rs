@@ -1879,6 +1879,8 @@ pub const EDITOR_PLACEHOLDER_TERMINAL_TYPE: &str = "xterm";
 pub const EDITOR_PLACEHOLDER_SERIAL_DEVICE: &str = "COM3 or /dev/ttyUSB0";
 pub const EDITOR_PLACEHOLDER_BAUD: &str = "115200";
 pub const EDITOR_USE_DEFAULT: &str = "Use default";
+/// The choice that leaves a profile unit to what the session inherits from its protocol profile.
+pub const EDITOR_INHERIT: &str = "Inherit";
 pub const EDITOR_PROFILE_MISSING: &str = "Profile not found (kept)";
 pub const EDITOR_NO_CREDENTIAL: &str = "None";
 pub const EDITOR_JUMP_MISSING: &str = "Session not found (kept)";
@@ -2495,11 +2497,6 @@ pub const EDITOR_LABEL_SCROLLBACK: &str = "Scrollback lines";
 pub const EDITOR_NOTE_SCROLLBACK: &str = "0 keeps no history. Applies when the tab connects or reconnects. A smaller value removes the oldest history on Reconnect.";
 pub const EDITOR_SCROLLBACK_PLACEHOLDER: &str = "Lines of history";
 
-/// The "Use default" entry of a profile picker, naming the profile that is the default.
-pub fn editor_use_default_named(name: &str) -> String {
-    format!("Use default ({name})")
-}
-
 pub const fn session_logging_label(logging: transitus_core::model::SessionLogging) -> &'static str {
     use transitus_core::model::SessionLogging;
     match logging {
@@ -2830,9 +2827,17 @@ pub const PROFILE_BUILTIN_READ_ONLY: &str = "Built-in profiles cannot be changed
 pub const PROFILES_BUILTIN_BANNER: &str = "Built-in profile. Duplicate it to change it";
 pub const HIGHLIGHT_CHIP_TEXT: &str = "Sample";
 
-/// A built-in profile's name in lists and pickers.
+/// A built-in profile's name in lists and pickers; the built-in protocol profiles already say so
+/// in their names ("Built-in (SSH)").
 pub fn profile_builtin_name(name: &str) -> String {
-    format!("{name} (built-in)")
+    let says_so = transitus_core::model::ProfileProtocol::ALL
+        .iter()
+        .any(|protocol| protocol.builtin_name() == name);
+    if says_so {
+        name.to_owned()
+    } else {
+        format!("{name} (built-in)")
+    }
 }
 
 /// The on/off marker of a rule that cannot be toggled.

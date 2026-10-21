@@ -4,8 +4,10 @@
 //! - [`kind`] is [`ProfileKind`], what a profile type has to say about itself.
 //! - [`usage`] is who uses a profile ([`Usage`]), which the delete guard follows.
 //! - [`store`] is [`ProfileStore`] (list, load, save, delete) and the name rules.
-//! - [`defaults`] is which profile of a type is the default, kept in `profiles/defaults.toml`
-//!   ([`FileDefaults`]) or, for button bars, in the bar assignments ([`BarDefaults`]).
+//! - [`defaults`] is which profile of a type is the default: for button bars the one in the bar
+//!   assignments ([`BarDefaults`]), for the protocol profile kinds the protocol default pointers;
+//!   the color, highlight, keepalive and SSH algorithm profiles have none of their own, the
+//!   protocol default profiles name theirs ([`InProtocolProfiles`]).
 //! - [`validate`] is the check of what a keepalive profile holds ([`KeepaliveValidator`]).
 //! - [`protocol`] is the eight protocol profile kinds, the resolver of a session's effective
 //!   settings ([`ProtocolProfileSet`]) and the save-time connect-through loop check.
@@ -26,9 +28,7 @@ mod tests;
 use std::io;
 use std::path::Path;
 
-pub use defaults::{
-    BarDefaults, DefaultFor, DefaultProfiles, DefaultsError, FileDefaults, ProfileDefaults,
-};
+pub use defaults::{BarDefaults, DefaultFor, DefaultsError, InProtocolProfiles};
 pub use kind::ProfileKind;
 pub use protocol::{
     ConnectChange, ConnectLoop, Effective, LegacyTier, PolicyBaseline, ProfileLayer,
@@ -54,6 +54,9 @@ pub struct Profiles<P: ProfileKind> {
 }
 
 impl<P: ProfileKind> Profiles<P> {
+    /// Whether this type has a default of its own ([`DefaultFor::KEPT`]).
+    pub const KEEPS_DEFAULT: bool = <P::Defaults as DefaultFor<P>>::KEPT;
+
     /// Opens (creating if needed) the stores under `data_root`. The default source is the
     /// kind's own ([`ProfileKind::Defaults`]).
     pub fn open(data_root: &Path) -> io::Result<Self> {

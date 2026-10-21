@@ -1,5 +1,6 @@
-//! Profile writes: create, update, delete and the default of the five profile kinds, over
-//! `transitus_core::profiles` so the name rules, the validators and the delete guard are the
+//! Profile writes: create, update and delete of the five profile kinds and the default of the
+//! button bar (the others have none of their own: the protocol default profiles name theirs),
+//! over `transitus_core::profiles` so the name rules, the validators and the delete guard are the
 //! ones the profile editors use.
 
 use transitus_core::model::{
@@ -127,7 +128,8 @@ impl ApiStore {
     }
 
     /// Deletes profile `id`. Sessions that use it are pointed at `replacement`, or at the
-    /// default when `use_default`; with neither, the delete is refused while any use it.
+    /// default when `use_default` (for a kind without one of its own, at what they inherit);
+    /// with neither, the delete is refused while any use it.
     pub fn delete_profile(
         &self,
         kind: ProfileKind,
@@ -143,17 +145,38 @@ impl ApiStore {
         by_kind!(kind, P => self.remove::<P>(id, replacement, use_default))
     }
 
-    /// Makes profile `id` the default of `kind`; `None` leaves no default.
+    /// Makes profile `id` the default of `kind`; `None` leaves no default. Refused for a kind
+    /// whose default is a unit of the protocol default profiles.
     pub fn set_default_profile(&self, kind: ProfileKind, id: Option<Uuid>) -> Result<(), ApiError> {
         by_kind!(kind, P => self.default_to::<P>(id))
     }
 
     /// The default profile of `kind` by id and name; an id that no longer loads reads as none.
+    /// Refused for a kind whose default is a unit of the protocol default profiles.
     pub fn default_profile(&self, kind: ProfileKind) -> Result<Option<ProfileSummary>, ApiError> {
         by_kind!(kind, P => self.default_summary::<P>())
     }
 
+    /// Refuses a kind without a default of its own, naming the protocol profile kinds that hold
+    /// it now.
+    fn keeps_default<P: ApiProfile>() -> Result<(), ApiError> {
+        if Profiles::<P>::KEEPS_DEFAULT {
+            return Ok(());
+        }
+        let protocols: Vec<&str> = P::DEFAULT_IN
+            .iter()
+            .map(|protocol| protocol.slug())
+            .collect();
+        Err(ApiError::invalid(format!(
+            "`{}` profiles have no default of their own: defaults moved to protocol profiles; \
+             set the profile on the default profile of the protocol kinds {}",
+            P::KIND.as_str(),
+            protocols.join(", ")
+        )))
+    }
+
     fn default_summary<P: ApiProfile>(&self) -> Result<Option<ProfileSummary>, ApiError> {
+        Self::keeps_default::<P>()?;
         let profiles = self.open_profiles::<P>()?;
         let Some(id) = profiles.default_id() else {
             return Ok(None);
@@ -247,6 +270,7 @@ impl ApiStore {
     }
 
     fn default_to<P: ApiProfile>(&self, id: Option<Uuid>) -> Result<(), ApiError> {
+        Self::keeps_default::<P>()?;
         let mut profiles = self.open_profiles::<P>()?;
         if let Some(id) = id {
             profiles

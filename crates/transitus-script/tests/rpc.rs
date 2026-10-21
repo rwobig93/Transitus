@@ -506,7 +506,7 @@ async fn profile_writes_need_the_profiles_write_scope() {
         .expect("reading profiles needs sessions:read only");
     assert_eq!(listed, json!([]));
     let default = client
-        .call("profiles.get_default", json!({ "kind": "color" }))
+        .call("profiles.get_default", json!({ "kind": "button_bar" }))
         .await
         .expect("reading the default needs sessions:read only");
     assert_eq!(default, Value::Null);

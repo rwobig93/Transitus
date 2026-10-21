@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 
 use transitus_core::model::{
     CustomKeepalive, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence, ProfileChoice,
-    ProxyRef, Session, SessionId,
+    ProxyRef, Session, SessionId, SshProtocolProfile, TelnetProtocolProfile,
 };
+use transitus_core::profiles::Profiles as Stores;
+use transitus_core::profiles::protocol::ProtocolKind;
 use transitus_core::settings::ProxyMode;
 use transitus_core::storage::TypedStore;
 use transitus_serial::fake::FakeBackend;
@@ -21,7 +23,6 @@ use super::{
     ConnectSpec, Harness, SSH_PASSWORD, SshServer, TabId, TelnetServer, connect, is_connected,
     quick_over, saved, screen, ssh_config, states_until, system, wait_for_screen,
 };
-use crate::dialogs::profile_editors::defaults::{DefaultProfiles, FileDefaults};
 use crate::panels::session_tree::QuickProtocol;
 use crate::session::prompt::PromptHub;
 use crate::session::spec::profiles_in;
@@ -66,11 +67,22 @@ impl Profiles {
         profile
     }
 
+    /// Makes `profile` the keepalive of the SSH and Telnet default profiles, where the default
+    /// keepalive lives.
     fn make_default(&self, profile: &KeepaliveProfile) {
-        FileDefaults::open(self.path())
-            .expect("defaults")
-            .set_default::<KeepaliveProfile>(Some(profile.id))
-            .expect("set default");
+        let keepalive = Some(ProfileChoice::Use(profile.id));
+        let mut ssh = SshProtocolProfile::empty("Default".to_owned());
+        ssh.keepalive.keepalive = keepalive;
+        self.default_profile(&ssh);
+        let mut telnet = TelnetProtocolProfile::empty("Default".to_owned());
+        telnet.keepalive.keepalive = keepalive;
+        self.default_profile(&telnet);
+    }
+
+    fn default_profile<P: ProtocolKind>(&self, profile: &P) {
+        let mut profiles = Stores::<P>::open(self.path()).expect("open");
+        profiles.store.save(profile).expect("save");
+        profiles.set_default(Some(profile.id())).expect("default");
     }
 
     fn harness(&self, ssh: Option<&SshServer>) -> Harness {

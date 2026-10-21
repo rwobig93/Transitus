@@ -122,6 +122,65 @@ fn a_saved_highlight_profile_reaches_the_open_tabs_that_use_it() {
     assert_eq!(rule_count(&mut f), 1);
 }
 
+/// The name of the highlight profile `tab` highlights with.
+fn highlight_of(f: &mut Recolour, tab: TabId) -> Option<String> {
+    f.windows
+        .terminal_mut(tab)
+        .expect("terminal")
+        .highlight_mut()
+        .active_profile()
+        .map(|profile| profile.name().to_owned())
+}
+
+/// A highlight profile named `name` with one rule, so a terminal has something to highlight.
+fn with_rule(name: &str) -> transitus_core::model::HighlightProfile {
+    use transitus_core::model::{HighlightProfile, HighlightRule, TextStyle};
+
+    let mut profile = HighlightProfile::blank(name.to_owned());
+    profile.rules.push(HighlightRule {
+        regex: "ERROR".to_owned(),
+        enabled: true,
+        fg: None,
+        bg: None,
+        style: TextStyle::BOLD,
+    });
+    profile
+}
+
+#[test]
+fn the_highlight_of_the_telnet_default_profile_reaches_the_open_tabs_that_inherit_it() {
+    let mut f = Recolour::new();
+    let own_rules = with_rule("own");
+    store_profile(f.dir.path(), &own_rules, false);
+    let mut own = telnet_session("own");
+    own.terminal.highlight_profile = Some(ProfileChoice::Use(own_rules.id));
+    let inheriting = f.open_saved(&telnet_session("switch"));
+    let owner = f.open_saved(&own);
+    let ssh = f.open_saved(&ssh_session("router"));
+    let quick = f.open(quick_in(f.dir.path(), QuickProtocol::Telnet, "box.lan"));
+    assert_eq!(highlight_of(&mut f, inheriting), None, "starts off");
+
+    // The default highlight is a unit of the protocol default profile, not a highlight default.
+    let rules = with_rule("errors");
+    store_profile(f.dir.path(), &rules, false);
+    let mut profile = TelnetProtocolProfile::empty("Lab".into());
+    profile.terminal.highlight_profile = Some(ProfileChoice::Use(rules.id));
+    store_profile(f.dir.path(), &profile, true);
+    f.reapply();
+
+    assert_eq!(highlight_of(&mut f, inheriting).as_deref(), Some("errors"));
+    assert_eq!(highlight_of(&mut f, quick).as_deref(), Some("errors"));
+    assert_eq!(highlight_of(&mut f, owner).as_deref(), Some("own"));
+    assert_eq!(highlight_of(&mut f, ssh), None, "not a Telnet tab");
+
+    profile.terminal.highlight_profile = None;
+    store_profile(f.dir.path(), &profile, true);
+    f.reapply();
+    assert_eq!(highlight_of(&mut f, inheriting), None, "the unit unset");
+    assert_eq!(highlight_of(&mut f, quick), None);
+    assert_eq!(highlight_of(&mut f, owner).as_deref(), Some("own"));
+}
+
 #[test]
 fn the_telnet_default_changes_only_the_input_of_telnet_tabs_and_not_those_with_their_own() {
     let mut f = Recolour::new();

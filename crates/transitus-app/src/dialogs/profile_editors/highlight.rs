@@ -1134,19 +1134,18 @@ mod tests {
         }
 
         #[test]
-        fn a_builtin_can_be_made_default_and_cleared_and_it_persists() {
+        fn a_builtin_is_not_made_the_default_here() {
             let mut f = fixture();
-            let id = f.common.profile.id;
 
             f.send(ShellMessage::ToggleDefault);
-            assert_eq!(f.shell.default_id(), Some(id));
-            let reopened = Env::<HighlightProfile>::open(f.dir.path()).expect("env");
-            assert_eq!(reopened.default_id(), Some(id));
 
-            f.send(ShellMessage::ToggleDefault);
             assert_eq!(f.shell.default_id(), None);
             let reopened = Env::<HighlightProfile>::open(f.dir.path()).expect("env");
-            assert_eq!(reopened.default_id(), None);
+            assert_eq!(
+                reopened.default_id(),
+                None,
+                "the protocol profiles name the default highlight profile"
+            );
         }
 
         #[test]

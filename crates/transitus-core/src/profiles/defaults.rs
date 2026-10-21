@@ -1,14 +1,16 @@
-//! Which profile of each type is the default, the one a session that says "use default" gets.
+//! Which profile of each type is the default.
 //!
 //! # Where the defaults are kept
 //!
-//! `UserSettings` has no default-profile fields, and the design record keeps the choice in
-//! `profiles/defaults.toml` ([`FileDefaults`], through 2-2's `SingletonStore`). Whatever reads
-//! "use default" at connect time (`model::resolve` callers) has to read the same file.
+//! The editors and the API name [`DefaultFor`], the default of one type, which
+//! [`ProfileKind::Defaults`] picks per type: [`BarDefaults`] for button bars, whose default is
+//! `BarAssignments::default_bar`, the protocol default pointers for the protocol profile kinds
+//! (`protocol::ProtocolDefaultsStore`), and [`InProtocolProfiles`] for the color, highlight,
+//! keepalive and SSH algorithm profiles, whose default is a unit of the protocol default profiles.
 //!
-//! The editors and the API do not name [`DefaultProfiles`] but [`DefaultFor`], the default of one
-//! type, which [`ProfileKind::Defaults`] picks per type: [`FileDefaults`] for the profiles above,
-//! and [`BarDefaults`] for button bars, whose default is `BarAssignments::default_bar`.
+//! Older builds kept those four defaults in `profiles/defaults.toml` ([`ProfileDefaults`]). The
+//! file stays as it is for them; only the one-time migration reads it, to carry the ids into the
+//! protocol default profiles.
 
 use std::io;
 use std::path::Path;
@@ -26,7 +28,7 @@ use crate::storage::{LoadError, Loaded, SingletonStore, StoreError, Versioned};
 
 const FILE_NAME: &str = "defaults.toml";
 
-/// The saved defaults, one optional profile id per type.
+/// `profiles/defaults.toml` as older builds wrote it: one optional profile id per type.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProfileDefaults {
@@ -39,6 +41,22 @@ pub struct ProfileDefaults {
 
 impl ProfileDefaults {
     pub const SCHEMA_VERSION: u32 = 1;
+
+    /// The file under `data_root`, read and never written. A missing file means no defaults, and
+    /// so does one that cannot be read and has no usable backup (logged), as it did for the
+    /// builds that wrote it.
+    pub(crate) fn read(data_root: &Path) -> io::Result<Self> {
+        let store =
+            SingletonStore::<Self>::open(&data_root.join("profiles"), FILE_NAME, MAX_BACKUPS)?;
+        Ok(match store.load() {
+            Ok(loaded) => loaded.into_value(),
+            Err(LoadError::NotFound(_)) => Self::default(),
+            Err(err) => {
+                tracing::warn!(error = %err, "the older default profiles could not be read");
+                Self::default()
+            }
+        })
+    }
 }
 
 impl Default for ProfileDefaults {
@@ -61,15 +79,6 @@ impl Versioned for ProfileDefaults {
     }
 }
 
-/// Where the default of each profile type is read and written.
-pub trait DefaultProfiles {
-    /// The default profile of type `P`, if one is set.
-    fn default_id<P: ProfileKind>(&self) -> Option<P::Id>;
-
-    /// Makes `id` the default of type `P`; `None` leaves no default.
-    fn set_default<P: ProfileKind>(&mut self, id: Option<P::Id>) -> Result<(), DefaultsError>;
-}
-
 /// Why a default could not be saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DefaultsError(pub String);
@@ -86,60 +95,12 @@ impl From<LoadError> for DefaultsError {
     }
 }
 
-/// [`DefaultProfiles`] over `<data dir>/profiles/defaults.toml`.
-pub struct FileDefaults {
-    store: SingletonStore<ProfileDefaults>,
-    current: ProfileDefaults,
-}
-
-impl FileDefaults {
-    /// Opens the file and reads it. A missing file means no defaults; one that cannot be read
-    /// (and has no usable backup) is logged and treated the same, and the next change replaces it.
-    pub fn open(data_root: &Path) -> io::Result<Self> {
-        let store = SingletonStore::open(&data_root.join("profiles"), FILE_NAME, MAX_BACKUPS)?;
-        let current = match store.load() {
-            Ok(loaded) => loaded.into_value(),
-            Err(LoadError::NotFound(_)) => ProfileDefaults::default(),
-            Err(err) => {
-                tracing::warn!(error = %err, "the default profiles file could not be read");
-                ProfileDefaults::default()
-            }
-        };
-        Ok(Self { store, current })
-    }
-}
-
-impl DefaultProfiles for FileDefaults {
-    fn default_id<P: ProfileKind>(&self) -> Option<P::Id> {
-        P::default_of(&self.current)
-    }
-
-    fn set_default<P: ProfileKind>(&mut self, id: Option<P::Id>) -> Result<(), DefaultsError> {
-        // Re-read under the store's lock, so a change another process made to a different type
-        // is kept.
-        let next = self.store.update(|stored| {
-            let mut next = stored.map(Loaded::into_value).unwrap_or_default();
-            P::set_default_of(&mut next, id);
-            Ok::<_, DefaultsError>((next.clone(), next))
-        });
-        self.current = match next {
-            Ok(next) => next,
-            // A damaged file with no backup cannot be merged with; write over it.
-            Err(_) => {
-                let mut next = self.current.clone();
-                P::set_default_of(&mut next, id);
-                self.store.save(&next)?;
-                next
-            }
-        };
-        Ok(())
-    }
-}
-
-/// The default of one profile type, as the shell reads and writes it. [`FileDefaults`] serves
-/// every type that keeps its default in `defaults.toml`; a type that keeps it elsewhere has its
-/// own source ([`BarDefaults`]), chosen by [`ProfileKind::Defaults`].
+/// The default of one profile type, as the shell reads and writes it, chosen by
+/// [`ProfileKind::Defaults`].
 pub trait DefaultFor<P: ProfileKind>: Sized {
+    /// Whether the type has a default of its own; the editors and the API offer one only then.
+    const KEPT: bool = true;
+
     fn open_for(data_root: &Path) -> io::Result<Self>;
 
     fn get(&self) -> Option<P::Id>;
@@ -148,22 +109,31 @@ pub trait DefaultFor<P: ProfileKind>: Sized {
     fn set(&mut self, id: Option<P::Id>) -> Result<(), DefaultsError>;
 }
 
-impl<P: ProfileKind> DefaultFor<P> for FileDefaults {
-    fn open_for(data_root: &Path) -> io::Result<Self> {
-        Self::open(data_root)
+/// The default of a type that has none of its own: the protocol default profiles name a profile
+/// of the type in one of their units ([`ProfileKind::DEFAULT_IN`]). Reads no default and refuses
+/// to set one.
+pub struct InProtocolProfiles;
+
+impl<P: ProfileKind> DefaultFor<P> for InProtocolProfiles {
+    const KEPT: bool = false;
+
+    fn open_for(_: &Path) -> io::Result<Self> {
+        Ok(Self)
     }
 
     fn get(&self) -> Option<P::Id> {
-        self.default_id::<P>()
+        None
     }
 
-    fn set(&mut self, id: Option<P::Id>) -> Result<(), DefaultsError> {
-        self.set_default::<P>(id)
+    fn set(&mut self, _: Option<P::Id>) -> Result<(), DefaultsError> {
+        Err(DefaultsError(
+            "the default moved to the protocol default profiles".to_owned(),
+        ))
     }
 }
 
 /// The default button bar, which lives in the bar assignments next to the per-session overrides
-/// (the button bar panel reads it from there), not in `defaults.toml`.
+/// (the button bar panel reads it from there).
 pub struct BarDefaults {
     store: SingletonStore<BarAssignments>,
 }
@@ -201,7 +171,7 @@ impl DefaultFor<ButtonBar> for BarDefaults {
 
 #[cfg(test)]
 mod tests {
-    use crate::model::{ColorProfile, KeepaliveProfile};
+    use crate::model::ColorProfile;
 
     use super::*;
 
@@ -209,75 +179,57 @@ mod tests {
     fn no_file_means_no_defaults() {
         let dir = tempfile::tempdir().expect("tempdir");
 
-        let defaults = FileDefaults::open(dir.path()).expect("open");
-
-        assert_eq!(defaults.default_id::<ColorProfile>(), None);
+        assert_eq!(
+            ProfileDefaults::read(dir.path()).expect("read"),
+            ProfileDefaults::default()
+        );
     }
 
     #[test]
-    fn a_default_is_saved_and_read_back_by_a_new_instance() {
+    fn the_file_of_an_older_build_is_read_and_left_as_it_is() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let id = ColorProfileId::random();
-        let mut defaults = FileDefaults::open(dir.path()).expect("open");
-
-        defaults.set_default::<ColorProfile>(Some(id)).expect("set");
-
-        assert_eq!(defaults.default_id::<ColorProfile>(), Some(id));
-        let again = FileDefaults::open(dir.path()).expect("reopen");
-        assert_eq!(again.default_id::<ColorProfile>(), Some(id));
-        assert_eq!(again.default_id::<KeepaliveProfile>(), None, "per type");
-    }
-
-    #[test]
-    fn clearing_a_default_leaves_the_others() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let profiles = dir.path().join("profiles");
+        std::fs::create_dir_all(&profiles).expect("mkdir");
         let (color, keepalive) = (ColorProfileId::random(), KeepaliveProfileId::random());
-        let mut defaults = FileDefaults::open(dir.path()).expect("open");
-        defaults
-            .set_default::<ColorProfile>(Some(color))
-            .expect("set");
-        defaults
-            .set_default::<KeepaliveProfile>(Some(keepalive))
-            .expect("set");
+        let text = format!(
+            "color = \"{}\"\nkeepalive = \"{}\"\nschema_version = 1\n",
+            color.0, keepalive.0
+        );
+        std::fs::write(profiles.join(FILE_NAME), &text).expect("write");
 
-        defaults.set_default::<ColorProfile>(None).expect("clear");
+        let read = ProfileDefaults::read(dir.path()).expect("read");
 
-        let again = FileDefaults::open(dir.path()).expect("reopen");
-        assert_eq!(again.default_id::<ColorProfile>(), None);
-        assert_eq!(again.default_id::<KeepaliveProfile>(), Some(keepalive));
+        assert_eq!((read.color, read.keepalive), (Some(color), Some(keepalive)));
+        assert_eq!((read.highlight, read.ssh_config), (None, None));
+        let after = std::fs::read_to_string(profiles.join(FILE_NAME)).expect("read back");
+        assert_eq!(after, text);
     }
 
     #[test]
-    fn a_change_from_another_instance_to_another_type_is_not_lost() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut first = FileDefaults::open(dir.path()).expect("open");
-        let mut second = FileDefaults::open(dir.path()).expect("open");
-        let keepalive = KeepaliveProfileId::random();
-        second
-            .set_default::<KeepaliveProfile>(Some(keepalive))
-            .expect("set");
-
-        first
-            .set_default::<ColorProfile>(Some(ColorProfileId::random()))
-            .expect("set");
-
-        let again = FileDefaults::open(dir.path()).expect("reopen");
-        assert_eq!(again.default_id::<KeepaliveProfile>(), Some(keepalive));
-    }
-
-    #[test]
-    fn a_damaged_file_is_replaced_by_the_next_change() {
+    fn a_damaged_file_means_no_defaults() {
         let dir = tempfile::tempdir().expect("tempdir");
         let profiles = dir.path().join("profiles");
         std::fs::create_dir_all(&profiles).expect("mkdir");
         std::fs::write(profiles.join(FILE_NAME), "{{ broken").expect("write");
-        let mut defaults = FileDefaults::open(dir.path()).expect("open");
-        assert_eq!(defaults.default_id::<ColorProfile>(), None);
-        let id = ColorProfileId::random();
 
-        defaults.set_default::<ColorProfile>(Some(id)).expect("set");
+        assert_eq!(
+            ProfileDefaults::read(dir.path()).expect("read"),
+            ProfileDefaults::default()
+        );
+    }
 
-        let again = FileDefaults::open(dir.path()).expect("reopen");
-        assert_eq!(again.default_id::<ColorProfile>(), Some(id));
+    #[test]
+    fn a_kind_whose_default_is_in_the_protocol_profiles_reads_none_and_refuses_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut defaults =
+            <InProtocolProfiles as DefaultFor<ColorProfile>>::open_for(dir.path()).expect("open");
+
+        let set = DefaultFor::<ColorProfile>::set(&mut defaults, Some(ColorProfileId::random()));
+
+        assert!(set.is_err());
+        assert_eq!(DefaultFor::<ColorProfile>::get(&defaults), None);
+        const { assert!(!<InProtocolProfiles as DefaultFor<ColorProfile>>::KEPT) };
+        const { assert!(<BarDefaults as DefaultFor<ButtonBar>>::KEPT) };
+        assert!(!dir.path().join("profiles").exists(), "nothing is written");
     }
 }

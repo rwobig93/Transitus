@@ -9,8 +9,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
-use transitus_core::model::{ButtonBarId, CredentialRef, KeepaliveProfile, SessionId};
-use transitus_core::profiles::Profiles;
+use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::LockedFields;
 use transitus_script::api::{
     Api, ApiError, CancelToken, ErrorKind, Host, HostFuture, Request, ScreenText, TabId, TabInfo,
@@ -76,7 +75,8 @@ impl Host for NoGui {
 
 /// A store in a temp folder and the host that runs scripts against it.
 struct Lab {
-    dir: TempDir,
+    /// Kept for the store's lifetime; removed on drop.
+    _dir: TempDir,
     api: Arc<Api>,
     runtime: tokio::runtime::Runtime,
 }
@@ -86,7 +86,7 @@ impl Lab {
         let dir = tempfile::tempdir().expect("tempdir");
         let api = Api::open(dir.path(), LockedFields::default(), Arc::new(NoGui)).expect("api");
         Self {
-            dir,
+            _dir: dir,
             api: Arc::new(api),
             runtime: tokio::runtime::Builder::new_current_thread()
                 .build()
@@ -150,7 +150,7 @@ fn example_path(example: &str) -> PathBuf {
 }
 
 #[test]
-fn the_keepalive_examples_create_a_profile_once_and_can_make_it_the_default() {
+fn the_keepalive_examples_create_a_profile_once() {
     let lab = Lab::new();
 
     let lua = lab.run(
@@ -161,15 +161,12 @@ fn the_keepalive_examples_create_a_profile_once_and_can_make_it_the_default() {
         "lua/ensure-keepalive-profile.lua",
         &["name=Idle", "seconds=45"],
     );
-    let js = lab.run(
-        "js/ensure-keepalive-profile.js",
-        &["name=Probe", "default=true"],
-    );
+    let js = lab.run("js/ensure-keepalive-profile.js", &["name=Probe"]);
     let js_again = lab.run("js/ensure-keepalive-profile.js", &["name=Probe"]);
 
     assert_eq!(lua, ["created Idle"]);
     assert_eq!(lua_again, ["unchanged Idle"]);
-    assert_eq!(js, ["created Probe", "default: Probe"]);
+    assert_eq!(js, ["created Probe"]);
     assert_eq!(js_again, ["unchanged Probe"]);
     let listed = lab.call("profiles.list", json!({ "kind": "keepalive" }));
     let profile = |name: &str| {
@@ -186,15 +183,9 @@ fn the_keepalive_examples_create_a_profile_once_and_can_make_it_the_default() {
         profile("Idle")["protocol_keepalive"],
         json!({ "secs": 45, "nanos": 0 })
     );
-    let probe = profile("Probe");
     assert_eq!(
-        probe["protocol_keepalive"],
+        profile("Probe")["protocol_keepalive"],
         json!({ "secs": 30, "nanos": 0 })
-    );
-    let defaults = Profiles::<KeepaliveProfile>::open(lab.dir.path()).expect("profiles");
-    assert_eq!(
-        defaults.default_id().map(|id| id.0.to_string()).as_deref(),
-        probe["id"].as_str()
     );
 }
 

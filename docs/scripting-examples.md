@@ -79,7 +79,7 @@ Every script, in any of the three languages, reaches the automation API only wit
 | --- | --- |
 | `sessions:read` | List and read saved sessions, folders, profiles and button bars |
 | `sessions:write` | Create, change, move and delete saved sessions and folders |
-| `profiles:write` | Create, change and delete profiles (color, highlight, keepalive, SSH algorithm, button bar) and set their defaults |
+| `profiles:write` | Create, change and delete profiles (color, highlight, keepalive, SSH algorithm, button bar) and set the default button bar |
 | `tabs:read` | List tabs, read their screen and scrollback, wait for text |
 | `tabs:write` | Connect saved sessions, disconnect and type into tabs, broadcast, run buttons |
 | `tabs:exec` | Run commands on terminal tabs and read what they print (`tabs.run_command`); not part of `tabs:write` |
@@ -122,8 +122,8 @@ Python scripts are not sandboxed. A Python script can do anything your user can 
 | `examples/lua/bulk-create-from-csv.lua` | Lua | Creates a session per row of `data/hosts.csv` in a folder, skipping ones that exist | `api = ["sessions:read", "sessions:write"]`, `filesystem = ["data"]` | Yes, through `transitus-cli` |
 | `examples/lua/run-command-on-folder.lua` | Lua | Runs a command on every session of a folder, waits for the prompt with a timeout, writes the output to `output/<folder>.txt` | `api = ["sessions:read", "tabs:read", "tabs:write"]`, `filesystem = ["output"]` | No, manual only: it needs live SSH targets |
 | `examples/js/update-jump-host.js` | JavaScript | Sets a jump host on the SSH sessions whose name contains a text; lists the changes unless `apply=true` | `api = ["sessions:read", "sessions:write"]` | Yes, through `transitus-cli` |
-| `examples/lua/ensure-keepalive-profile.lua` | Lua | Creates a keepalive profile unless one with that name exists; `default=true` makes it the default | `api = ["sessions:read", "profiles:write"]` | In the example test, not through `transitus-cli` |
-| `examples/js/ensure-keepalive-profile.js` | JavaScript | The same in JavaScript | `api = ["sessions:read", "profiles:write"]` | In the example test, not through `transitus-cli` |
+| `examples/lua/ensure-keepalive-profile.lua` | Lua | Creates a keepalive profile unless one with that name exists | `api = ["sessions:read", "profiles:write"]` | Yes, through `transitus-cli` and in the example test |
+| `examples/js/ensure-keepalive-profile.js` | JavaScript | The same in JavaScript | `api = ["sessions:read", "profiles:write"]` | Yes, through `transitus-cli` and in the example test |
 | `examples/python/example_list_sessions.py` | Python | Prints the saved sessions | `api = ["sessions:read"]` | Yes, standalone against the test server |
 
 Each manifest is the comment block at the top of the script, after the `transitus:capabilities` line. It requests only what that script uses: no example asks for `exec`, `network`, `vault` or `vault:list`, only the folder runner may type into tabs, and the filesystem grants are single folders next to the script

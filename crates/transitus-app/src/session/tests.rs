@@ -1569,6 +1569,22 @@ impl Recolour {
         profile
     }
 
+    /// Makes `id` the color unit of the Telnet default profile, where the default color lives;
+    /// `None` leaves the unit unset.
+    fn default_color(&self, id: Option<transitus_core::model::ColorProfileId>) {
+        use transitus_core::model::{ProfileChoice, TelnetProtocolProfile};
+        use transitus_core::profiles::Profiles;
+
+        let mut profiles = Profiles::<TelnetProtocolProfile>::open(self.dir.path()).expect("open");
+        let mut telnet = match profiles.default_id() {
+            Some(current) => profiles.store.load(current).expect("load"),
+            None => TelnetProtocolProfile::empty("Default".to_owned()),
+        };
+        telnet.terminal.color_profile = id.map(ProfileChoice::Use);
+        profiles.store.save(&telnet).expect("save");
+        profiles.set_default(Some(telnet.id)).expect("default");
+    }
+
     fn open(&mut self, spec: ConnectSpec) -> TabId {
         let (effective, locked, _) =
             transitus_core::settings::load_effective(self.dir.path()).expect("settings");
@@ -1665,15 +1681,15 @@ fn a_quick_connect_terminal_follows_the_default_color_profile_when_it_changes() 
     let second = f.store(None, 70);
     let shade = |value: u8| transitus_term::osc::Rgb::new(value, value, value);
 
-    f.profiles().set_default(Some(first.id)).expect("default");
+    f.default_color(Some(first.id));
     f.reapply();
     assert_eq!(f.background(tab), shade(10));
 
-    f.profiles().set_default(Some(second.id)).expect("default");
+    f.default_color(Some(second.id));
     f.reapply();
     assert_eq!(f.background(tab), shade(70));
 
-    f.profiles().set_default(None).expect("clear");
+    f.default_color(None);
     f.reapply();
     assert_eq!(f.background(tab), f.app_background());
 }

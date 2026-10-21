@@ -1,7 +1,8 @@
 //! The shared shell around every profile editor: the list of profiles of one type, create,
-//! rename, save, delete (with the reference guard), "set as default", and the unsaved-changes
-//! prompt. It is generic over [`ProfileEditor`], the per-type part, so a new type adds one
-//! editor and one registry line (see the module docs of `profile_editors`).
+//! rename, save, delete (with the reference guard), "set as default" for a type that has a default
+//! of its own ([`Profiles::KEEPS_DEFAULT`]), and the unsaved-changes prompt. It is generic over
+//! [`ProfileEditor`], the per-type part, so a new type adds one editor and one registry line (see
+//! the module docs of `profile_editors`).
 //!
 //! [`Shell`] is plain state: every operation takes the [`Env`] (stores and defaults) it works
 //! on, so the tests run against a temp dir without a window. [`Shell::view`] only draws it.
@@ -440,8 +441,9 @@ struct DeleteAsk<Id> {
     id: Id,
     name: String,
     referrers: Vec<Referrer>,
-    /// What those sessions get instead; `None` until the user chooses (`Some(None)` is
-    /// "use default"). Deleting a used profile stays blocked until then.
+    /// What those sessions get instead; `None` until the user chooses (`Some(None)` is the
+    /// default, or for a type without one what the session inherits). Deleting a used profile
+    /// stays blocked until then.
     replacement: Option<Option<Id>>,
 }
 
@@ -838,6 +840,9 @@ impl<E: ProfileEditor> Shell<E> {
     /// Makes the open profile the default or removes it as the default; `confirmed` once the
     /// user said yes to the question the editor's check asked.
     fn toggle_default(&mut self, env: &mut Env<E::Profile>, confirmed: bool) {
+        if !Env::<E::Profile>::KEEPS_DEFAULT {
+            return;
+        }
         self.notice = None;
         let Some(current) = self.current.as_mut().filter(|current| !current.is_new) else {
             return;
@@ -1083,11 +1088,13 @@ impl<E: ProfileEditor> Shell<E> {
                     .on_press(ShellMessage::Save),
             );
         }
-        actions = actions.push(
-            key_button(text(default_label))
-                .on_press_maybe((!current.is_new).then_some(ShellMessage::ToggleDefault))
-                .style(style::button_secondary),
-        );
+        if Env::<E::Profile>::KEEPS_DEFAULT {
+            actions = actions.push(
+                key_button(text(default_label))
+                    .on_press_maybe((!current.is_new).then_some(ShellMessage::ToggleDefault))
+                    .style(style::button_secondary),
+            );
+        }
         if E::Profile::DUPLICABLE {
             actions = actions.push(
                 key_button(text(strings::PROFILES_DUPLICATE))
@@ -1171,19 +1178,7 @@ impl<E: ProfileEditor> Shell<E> {
         if !ask.referrers.is_empty() {
             let names: Vec<&str> = ask.referrers.iter().map(|r| r.name.as_str()).collect();
             content = content.push(text(strings::profile_in_use(&names)).style(text::warning));
-            let mut choices = vec![Choice {
-                value: None,
-                label: strings::EDITOR_USE_DEFAULT.to_owned(),
-            }];
-            choices.extend(
-                self.entries
-                    .iter()
-                    .filter(|entry| entry.id != ask.id)
-                    .map(|entry| Choice {
-                        value: Some(entry.id),
-                        label: entry_label(entry),
-                    }),
-            );
+            let choices = self.replacements(ask.id);
             let selected = ask
                 .replacement
                 .and_then(|value| choices.iter().find(|c| c.value == value).cloned());
@@ -1204,6 +1199,30 @@ impl<E: ProfileEditor> Shell<E> {
             content = content.extend(note.map(|note| text(note).into()));
         }
         content.into()
+    }
+
+    /// What the sessions that use profile `deleted` may get instead: the default of the type
+    /// (for a type without one, what they inherit), or any other profile.
+    fn replacements(&self, deleted: IdOf<E>) -> Vec<Choice<Option<IdOf<E>>>> {
+        let none = if Env::<E::Profile>::KEEPS_DEFAULT {
+            strings::EDITOR_USE_DEFAULT
+        } else {
+            strings::EDITOR_INHERIT
+        };
+        let mut choices = vec![Choice {
+            value: None,
+            label: none.to_owned(),
+        }];
+        choices.extend(
+            self.entries
+                .iter()
+                .filter(|entry| entry.id != deleted)
+                .map(|entry| Choice {
+                    value: Some(entry.id),
+                    label: entry_label(entry),
+                }),
+        );
+        choices
     }
 }
 
@@ -1229,8 +1248,8 @@ impl<T> std::fmt::Display for Choice<T> {
 #[cfg(test)]
 mod tests {
     use transitus_core::model::{
-        FolderId, KeepaliveProfile, ProtocolConfig, Session, SessionId, SshAuthMethod,
-        SshConfigProfile, SshSessionConfig, TerminalSettings,
+        ButtonBar, ButtonBarId, FolderId, KeepaliveProfile, ProtocolConfig, Session, SessionId,
+        SshAuthMethod, SshConfigProfile, SshSessionConfig, TerminalSettings,
     };
     use transitus_core::profiles::{AcceptAll, ProfileStore};
     use transitus_core::storage::TypedStore;
@@ -1535,17 +1554,105 @@ mod tests {
         assert!(f.shell.is_dirty(), "and an edit dirties it again");
     }
 
+    /// A minimal editor over button bars, a type with a default of its own.
+    struct Bars;
+
+    impl ProfileEditor for Bars {
+        type Profile = ButtonBar;
+        type Edit = ();
+
+        fn new_profile_name() -> &'static str {
+            "New"
+        }
+        fn open(_: &ButtonBar) -> Self {
+            Self
+        }
+        fn edit(&mut self, (): ()) {}
+        fn build(&self, base: &ButtonBar) -> Result<ButtonBar, Vec<String>> {
+            Ok(base.clone())
+        }
+        fn validator() -> &'static dyn ProfileValidator<ButtonBar> {
+            &AcceptAll
+        }
+        fn is_dirty(&self) -> bool {
+            false
+        }
+        fn mark_saved(&mut self, _: &ButtonBar) {}
+        fn view(&self) -> Element<'_, ()> {
+            space::horizontal().into()
+        }
+    }
+
+    type BarMsg = ShellMessage<ButtonBarId, ()>;
+
+    struct BarFixture {
+        dir: tempfile::TempDir,
+        env: Env<ButtonBar>,
+        shell: Shell<Bars>,
+    }
+
+    impl BarFixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let env = Env::open(dir.path()).expect("env");
+            let shell = Shell::open(&env);
+            Self { dir, env, shell }
+        }
+
+        fn send(&mut self, message: BarMsg) {
+            self.shell.update(message, &mut self.env);
+        }
+
+        fn create(&mut self, name: &str) -> ButtonBarId {
+            self.send(ShellMessage::New);
+            self.send(ShellMessage::Name(name.to_owned()));
+            self.send(ShellMessage::Save);
+            self.shell
+                .entries()
+                .iter()
+                .find(|entry| entry.name == name)
+                .expect("listed")
+                .id
+        }
+    }
+
+    /// The texts `view` shows.
+    fn texts<M>(view: Element<'_, M>) -> Vec<String> {
+        struct Texts(Vec<String>);
+
+        impl iced::advanced::widget::Operation for Texts {
+            fn text(&mut self, _: Option<&Id>, _: iced::Rectangle, text: &str) {
+                self.0.push(text.to_owned());
+            }
+
+            fn traverse(
+                &mut self,
+                operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+            ) {
+                operate(self);
+            }
+        }
+
+        let mut texts = Texts(Vec::new());
+        crate::panels::focus_probe::Probe::new(view).operate(&mut texts);
+        texts.0
+    }
+
     #[test]
     fn set_as_default_is_saved_toggles_and_marks_the_entry() {
-        let mut f = fixture();
+        let mut f = BarFixture::new();
         let id = f.create("A");
+        let footer =
+            |shell: &Shell<Bars>| texts(shell.footer_view(shell.current.as_ref().expect("open")));
+        assert!(footer(&f.shell).contains(&strings::PROFILES_SET_DEFAULT.to_owned()));
 
         f.send(ShellMessage::ToggleDefault);
         assert_eq!(f.shell.default_id(), Some(id));
         assert_eq!(f.shell.notice(), Some(&Notice::DefaultSet));
-        let reopened = Env::<KeepaliveProfile>::open(f.dir.path()).expect("env");
+        assert!(footer(&f.shell).contains(&strings::PROFILES_CLEAR_DEFAULT.to_owned()));
+        let reopened = Env::<ButtonBar>::open(f.dir.path()).expect("env");
         assert_eq!(
-            Shell::<Counting>::open(&reopened).default_id(),
+            Shell::<Bars>::open(&reopened).default_id(),
             Some(id),
             "read back through the same source the selectors will use"
         );
@@ -1557,7 +1664,7 @@ mod tests {
 
     #[test]
     fn a_profile_that_is_not_saved_yet_cannot_be_the_default() {
-        let mut f = fixture();
+        let mut f = BarFixture::new();
         f.send(ShellMessage::New);
 
         f.send(ShellMessage::ToggleDefault);
@@ -1567,7 +1674,7 @@ mod tests {
 
     #[test]
     fn deleting_the_default_clears_it() {
-        let mut f = fixture();
+        let mut f = BarFixture::new();
         f.create("A");
         f.send(ShellMessage::ToggleDefault);
 
@@ -1579,8 +1686,35 @@ mod tests {
         assert_eq!(f.shell.default_id(), None);
         assert_eq!(f.shell.notice(), Some(&Notice::Deleted));
         assert!(f.shell.name().is_none());
-        let reopened = Env::<KeepaliveProfile>::open(f.dir.path()).expect("env");
-        assert_eq!(Shell::<Counting>::open(&reopened).default_id(), None);
+        let reopened = Env::<ButtonBar>::open(f.dir.path()).expect("env");
+        assert_eq!(Shell::<Bars>::open(&reopened).default_id(), None);
+    }
+
+    #[test]
+    fn a_type_without_a_default_of_its_own_offers_none_and_its_sessions_inherit() {
+        let mut f = fixture();
+        let id = f.create("A");
+        let _ = f.shell.take_changes();
+
+        let footer = texts(f.shell.footer_view(f.shell.current.as_ref().expect("open")));
+        assert!(
+            !footer.contains(&strings::PROFILES_SET_DEFAULT.to_owned()),
+            "{footer:?}"
+        );
+        f.send(ShellMessage::ToggleDefault);
+        assert_eq!(f.shell.default_id(), None);
+        assert_eq!(f.shell.notice(), Some(&Notice::Saved), "nothing happened");
+        assert!(f.shell.take_changes().is_empty(), "nothing is written");
+
+        fn labels<T>(choices: Vec<Choice<T>>) -> Vec<String> {
+            choices.into_iter().map(|choice| choice.label).collect()
+        }
+        assert_eq!(labels(f.shell.replacements(id)), [strings::EDITOR_INHERIT]);
+        let bars = BarFixture::new();
+        assert_eq!(
+            labels(bars.shell.replacements(ButtonBarId::random())),
+            [strings::EDITOR_USE_DEFAULT]
+        );
     }
 
     #[test]
@@ -1748,5 +1882,15 @@ mod tests {
 
         assert_eq!(entry_label(&entry(true)), "Common (built-in)");
         assert_eq!(entry_label(&entry(false)), "Common");
+        let protocol = ProfileEntry {
+            id: 1,
+            name: transitus_core::model::ProfileProtocol::Ssh.builtin_name(),
+            builtin: true,
+        };
+        assert_eq!(
+            entry_label(&protocol),
+            "Built-in (SSH)",
+            "a name that says it is built in is not labelled twice"
+        );
     }
 }

@@ -304,7 +304,7 @@ pub struct ProfileEditors {
     picker: Arc<dyn FilePicker>,
     /// The window the editors are drawn in, which owns those dialogs.
     window: Option<window::Id>,
-    /// A color or highlight profile was saved or deleted, or its default changed, since the last
+    /// A color or highlight profile was saved or deleted since the last
     /// [`Self::take_changes`].
     appearance_changed: bool,
     /// The session fields the administrator locks, for the protocol profile forms opened from
@@ -317,7 +317,8 @@ pub struct ProfileEditors {
 /// What the editors wrote that open tabs show: the app applies the profiles to them again.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ProfileChanges {
-    /// A color or highlight profile was saved or deleted, or its default changed.
+    /// A color or highlight profile was saved or deleted (their defaults are units of the
+    /// protocol default profiles, reported in `protocols`).
     pub appearance: bool,
     /// The protocol profiles and defaults the Protocols tab wrote, oldest first.
     pub protocols: Vec<ProtocolChange>,
@@ -692,7 +693,6 @@ mod tests {
     use transitus_core::model::{ButtonBar, ColorProfile, HighlightProfile, KeepaliveProfile};
 
     use super::color::{self as color_editor, Slot};
-    use super::defaults::{DefaultProfiles, FileDefaults};
     use super::kind::ProfileStore;
     use super::shell::{MessageOf, ShellMessage};
     use super::*;
@@ -758,7 +758,7 @@ mod tests {
         let _ = editors.update(Message::Highlight(ShellMessage::Save));
         assert!(editors.take_changes().appearance, "the highlight save");
         let _ = editors.update(Message::Highlight(ShellMessage::ToggleDefault));
-        assert!(editors.take_changes().appearance, "the highlight default");
+        assert!(editors.take_changes().is_empty(), "no highlight default");
 
         let _ = editors.update(Message::Open(ProfileType::Color));
         send_color(&mut editors, ShellMessage::New);
@@ -768,7 +768,7 @@ mod tests {
         assert!(editors.take_changes().is_empty(), "reported once");
 
         send_color(&mut editors, ShellMessage::ToggleDefault);
-        assert!(editors.take_changes().appearance, "the default moved");
+        assert!(editors.take_changes().is_empty(), "no color default");
         send_color(&mut editors, ShellMessage::Delete);
         assert!(editors.take_changes().is_empty(), "asking changes nothing");
         send_color(&mut editors, ShellMessage::ConfirmDelete);
@@ -776,7 +776,7 @@ mod tests {
     }
 
     #[test]
-    fn set_as_default_is_read_back_from_the_defaults_source() {
+    fn a_keepalive_profile_has_no_default_of_its_own() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut editors = dialog(&dir);
         let _ = editors.update(Message::Open(ProfileType::Keepalive));
@@ -784,11 +784,9 @@ mod tests {
         let _ = editors.update(Message::Keepalive(ShellMessage::Save));
         let _ = editors.update(Message::Keepalive(ShellMessage::ToggleDefault));
 
-        let store = ProfileStore::<KeepaliveProfile>::open(dir.path()).expect("open");
-        let id = store.list().expect("list")[0].id;
-        let defaults = FileDefaults::open(dir.path()).expect("defaults");
-        assert_eq!(defaults.default_id::<KeepaliveProfile>(), Some(id));
-        assert_eq!(defaults.default_id::<ColorProfile>(), None);
+        let profiles = transitus_core::profiles::Profiles::<KeepaliveProfile>::open(dir.path());
+        assert_eq!(profiles.expect("open").default_id(), None);
+        assert!(!dir.path().join("profiles").join("defaults.toml").exists());
     }
 
     #[test]

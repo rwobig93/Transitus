@@ -3,8 +3,7 @@
 # throwaway data directory, and checks what they left in the store: the folder `Imported`
 # holds core-sw1, core-sw2 and edge-rtr1 (examples/lua/data/hosts.csv), and edge-rtr1 uses the
 # session core-sw1 as its jump host. The keepalive examples leave exactly the profiles Keepalive
-# (Lua) and Other (JavaScript), and profiles/defaults.toml names Other as the default keepalive
-# profile. CI runs it in ci/script-examples.yml.
+# (Lua) and Other (JavaScript). CI runs it in ci/script-examples.yml.
 #
 # Usage: scripts/script-examples-smoke.sh
 #   TRANSITUS_CLI   a prebuilt transitus-cli binary; without it the script builds one with cargo
@@ -53,8 +52,8 @@ output="$(run examples/lua/ensure-keepalive-profile.lua)"
 expect_last "$output" "created Keepalive"
 output="$(run examples/lua/ensure-keepalive-profile.lua)"
 expect_last "$output" "unchanged Keepalive"
-output="$(run examples/js/ensure-keepalive-profile.js --arg name=Other --arg default=true)"
-expect_last "$output" "default: Other"
+output="$(run examples/js/ensure-keepalive-profile.js --arg name=Other)"
+expect_last "$output" "created Other"
 
 cat >"$work/check-store.lua" <<'LUA'
 -- transitus:capabilities
@@ -93,21 +92,12 @@ cat >"$work/check-profiles.lua" <<'LUA'
 
 local profiles = transitus.profiles.list{ kind = "keepalive" }
 local counts = {}
-local ids = {}
 for _, profile in ipairs(profiles) do
 	counts[profile.name] = (counts[profile.name] or 0) + 1
-	ids[profile.name] = profile.id
 end
 assert(#profiles == 2 and counts.Keepalive == 1 and counts.Other == 1,
 	"keepalive profiles: " .. #profiles)
-print("other " .. ids.Other)
 print("profiles ok")
 LUA
 output="$(run "$work/check-profiles.lua")"
 expect_last "$output" "profiles ok"
-other="$(printf '%s\n' "$output" | sed -n 's/^other //p')"
-if ! grep -q "^keepalive = \"$other\"" "$data/profiles/defaults.toml"; then
-    echo "profiles/defaults.toml does not name $other as the keepalive default" >&2
-    exit 1
-fi
-echo "ok: profiles/defaults.toml names $other as the keepalive default"

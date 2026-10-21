@@ -41,6 +41,12 @@ use std::fmt;
 use iced::Element;
 use iced::widget::{column, row, text};
 use transitus_core::model::{
+    AlgorithmChoice, FtpSettings, InlineAlgorithms, LoginSettings, RDP_MAX_SCALE_PERCENT,
+    RDP_MIN_SCALE_PERCENT, RdpSettings, RemoteDesktopUiSettings, SerialLineSettings, SmartCardKey,
+    SmartCardKeyChoice, SshConnectionSettings, SshExtrasSettings, SshSessionOptions,
+    TelnetSettings, VncClipboard, VncScaleMode, VncSecurityPreference, VncSettings,
+};
+use transitus_core::model::{
     ClipboardSharing, RdpChannelOverrides, RdpDriveShare, RdpMonitorChoice, RdpScale, RdpShare,
     RdpSmartCardShare,
 };
@@ -49,12 +55,6 @@ use transitus_core::model::{
     RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SerialSessionConfig, SshAuthMethod,
     SshConfigProfileId, SshSessionConfig, StopBits, TelnetSessionConfig, TransferMode,
     VncDisplayOverrides, VncSessionConfig,
-};
-use transitus_core::model::{
-    FtpSettings, InlineAlgorithms, LoginSettings, RDP_MAX_SCALE_PERCENT, RDP_MIN_SCALE_PERCENT,
-    RdpSettings, RemoteDesktopUiSettings, SerialLineSettings, SmartCardKey, SmartCardKeyChoice,
-    SshConnectionSettings, SshExtrasSettings, SshSessionOptions, TelnetSettings, VncClipboard,
-    VncScaleMode, VncSecurityPreference, VncSettings,
 };
 use transitus_display::Monitor;
 
@@ -1608,11 +1608,7 @@ fn ssh_view<'a>(
         SshAuthMethod::Agent,
         SshAuthMethod::KeyboardInteractive,
     ];
-    let profiles = profile_options(
-        &context.ssh_profiles,
-        form.algorithm_profile,
-        context.defaults.ssh_config,
-    );
+    let profiles = profile_options(&context.ssh_profiles, form.algorithm_profile);
     let shown_profile = profiles
         .iter()
         .find(|choice| choice.value == form.algorithm_profile)
@@ -1620,7 +1616,11 @@ fn ssh_view<'a>(
         .unwrap_or_default();
     let current_profile = form.algorithm_profile;
     let start = if form.algorithms.needs_start() {
-        context.start_algorithms(form.algorithm_profile)
+        let inherited = connection.and_then(|c| match &c.settings.algorithms {
+            Some(AlgorithmChoice::Profile(id)) => Some(*id),
+            _ => None,
+        });
+        context.start_algorithms(form.algorithm_profile.or(inherited))
     } else {
         InlineAlgorithms::default()
     };

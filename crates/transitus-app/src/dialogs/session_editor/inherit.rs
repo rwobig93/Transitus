@@ -613,11 +613,7 @@ mod tests {
         let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
         assert_eq!(
             labels,
-            [
-                "Default (Lab default)",
-                "Built-in (SSH) (built-in)",
-                "Lab default"
-            ]
+            ["Default (Lab default)", "Built-in (SSH)", "Lab default"]
         );
         assert_eq!(options[0].value, None);
         let serial = context.protocol_profiles_of(ProfileProtocol::Serial);

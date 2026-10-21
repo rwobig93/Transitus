@@ -1,7 +1,7 @@
 //! Which profile of each protocol is its default, kept in `profiles/protocol/defaults.toml`.
 //!
-//! A file of its own, not a table of `profiles/defaults.toml`: `FileDefaults` rewrites that whole
-//! struct, so a build that does not know the table would drop it.
+//! A file of its own, not a table of `profiles/defaults.toml`: older builds rewrite that whole
+//! file, so a build that does not know the table would drop it.
 
 use std::io;
 use std::path::Path;

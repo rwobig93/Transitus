@@ -4,9 +4,10 @@ use uuid::Uuid;
 
 use super::*;
 use crate::model::{
-    CredentialChoice, CredentialRef, FtpSecurity, FtpSessionConfig, InlineAlgorithms,
-    PortForwardSpec, ProxyRef, RdpSessionConfig, SerialSessionConfig, SessionId, SocksVersion,
-    SshAuthMethod, SshSessionConfig, TabTitleMode, TelnetSessionConfig, TerminalSettings,
+    ColorProfileId, CredentialChoice, CredentialRef, FtpSecurity, FtpSessionConfig,
+    HighlightProfileId, InlineAlgorithms, KeepaliveProfileId, PortForwardSpec, ProfileChoice,
+    ProxyRef, RdpSessionConfig, SerialSessionConfig, SessionId, SocksVersion, SshAuthMethod,
+    SshConfigProfileId, SshSessionConfig, TabTitleMode, TelnetSessionConfig, TerminalSettings,
     VncSecurityPreference, VncSessionConfig,
 };
 use crate::settings::{AdminPolicy, UserSettings, resolve_settings};
@@ -418,10 +419,6 @@ fn set_without_profiles() -> ProtocolProfileSet {
 /// A legacy tier whose values are value 4 of each unit it has.
 fn legacy() -> LegacyTier {
     LegacyTier {
-        color: Some(ColorProfileId(id(4))),
-        highlight: Some(HighlightProfileId(id(4))),
-        keepalive: Some(KeepaliveProfileId(id(4))),
-        ssh_config: Some(SshConfigProfileId(id(4))),
         terminal_input: TerminalInputSettings {
             copy_on_select: true,
             confirm_multiline_paste: false,
@@ -538,8 +535,7 @@ fn the_default_profile_decides_when_the_session_names_none() {
 
 #[test]
 fn the_legacy_tier_applies_on_the_default_path_only() {
-    let with_legacy = [Unit::TabTitle, Unit::Keepalive, Unit::Colour];
-    for (protocol, unit) in cases().filter(|(_, unit)| with_legacy.contains(unit)) {
+    for (protocol, unit) in cases().filter(|(_, unit)| *unit == Unit::TabTitle) {
         let mut set = ProtocolProfileSet::new(&PolicyBaseline::default(), Some(&legacy()));
         let named = profile_of(protocol, "Named", &Layer::default());
         let default = profile_of(protocol, "Default", &Layer::default());
@@ -566,6 +562,27 @@ fn the_legacy_tier_applies_on_the_default_path_only() {
         };
         assert_eq!(unit.read(&without.resolve(&blank(protocol))), builtin);
         assert_eq!(unit.read(&without.resolve(&on_named)), builtin);
+    }
+}
+
+#[test]
+fn no_layer_below_the_parent_names_a_keepalive_color_or_algorithm_profile() {
+    let set = ProtocolProfileSet::new(&PolicyBaseline::default(), Some(&legacy()));
+    let profile_units =
+        |(_, unit): &(ProfileProtocol, Unit)| matches!(unit, Unit::Keepalive | Unit::Colour);
+    for (protocol, unit) in cases().filter(profile_units) {
+        assert_eq!(
+            unit.read(&set.resolve(&blank(protocol))),
+            (unit.builtin(protocol), Source::BuiltIn),
+            "{protocol:?} {unit:?}"
+        );
+    }
+    for protocol in [Ssh, Sftp, Scp] {
+        let ssh = set.resolve(&blank(protocol)).ssh.expect("ssh");
+        assert_eq!(
+            (ssh.settings.algorithms, ssh.sources.algorithms),
+            (None, Source::BuiltIn)
+        );
     }
 }
 
@@ -921,13 +938,18 @@ fn materialise_sets_every_connection_unit_to_its_effective_value() {
 #[test]
 fn materialise_writes_the_algorithm_unit_as_one_pair() {
     let mut set = ProtocolProfileSet::new(&PolicyBaseline::default(), Some(&legacy()));
+    let mut algorithms = Layer::default();
+    algorithms.ssh.algorithms = Some(AlgorithmChoice::Profile(SshConfigProfileId(id(4))));
+    let default = profile_of(Ssh, "Default", &algorithms);
+    set.set_default(Ssh, Some(default.id()));
+    set.insert(default);
     let ssh_of = |session: &Session| session.protocol.ssh().expect("ssh").clone();
 
-    let from_legacy = ssh_of(&set.materialise(&blank(Ssh)));
+    let from_default = ssh_of(&set.materialise(&blank(Ssh)));
     assert_eq!(
         (
-            from_legacy.algorithm_profile,
-            from_legacy.options.algorithm_override
+            from_default.algorithm_profile,
+            from_default.options.algorithm_override
         ),
         (Some(SshConfigProfileId(id(4))), None)
     );
@@ -945,7 +967,7 @@ fn materialise_writes_the_algorithm_unit_as_one_pair() {
         (None, Some(InlineAlgorithms::default()))
     );
 
-    set.legacy = None;
+    set.set_default(Ssh, None);
     let unset = ssh_of(&set.materialise(&blank(Ssh)));
     assert_eq!(
         (unset.algorithm_profile, unset.options.algorithm_override),
@@ -1108,7 +1130,7 @@ fn v1_fixtures() -> Vec<(String, Session)> {
 /// units over the built-in baseline, with the per-kind defaults and moved Settings values where
 /// it leaves a unit unset.
 #[test]
-fn without_protocol_profiles_every_v1_session_resolves_as_before() {
+fn over_the_folded_default_profiles_every_v1_session_resolves_as_before() {
     let user = UserSettings {
         session_logging_default: true,
         terminal_input: TerminalInputSettings {
@@ -1124,18 +1146,23 @@ fn without_protocol_profiles_every_v1_session_resolves_as_before() {
         ..UserSettings::default()
     };
     let (app, locked) = resolve_settings(&AdminPolicy::default(), Some(&user), &user);
-    let defaults = ProfileDefaults {
-        color: Some(ColorProfileId(id(11))),
-        highlight: Some(HighlightProfileId(id(12))),
-        keepalive: Some(KeepaliveProfileId(id(13))),
-        ssh_config: Some(SshConfigProfileId(id(14))),
-        ..ProfileDefaults::default()
-    };
+    // The default color, highlight, keepalive and algorithm profiles as the migration leaves
+    // them: units of the protocol default profiles.
+    let algorithms = AlgorithmChoice::Profile(SshConfigProfileId(id(14)));
+    let mut folded = Layer::default();
+    folded.terminal.color_profile = Some(ProfileChoice::Use(ColorProfileId(id(11))));
+    folded.terminal.highlight_profile = Some(ProfileChoice::Use(HighlightProfileId(id(12))));
+    folded.keepalive.keepalive = Some(ProfileChoice::Use(KeepaliveProfileId(id(13))));
+    folded.ssh.algorithms = Some(algorithms.clone());
     let dir = tempfile::tempdir().expect("tempdir");
+    for protocol in ProfileProtocol::ALL {
+        let profile = save_profile(dir.path(), protocol, "Default", &folded);
+        save_default(dir.path(), protocol, Some(profile));
+    }
     let set = ProtocolProfileSet::load(
         dir.path(),
         &PolicyBaseline::from_settings(&app, &locked),
-        Some(&LegacyTier::from_settings(&app, &defaults)),
+        Some(&LegacyTier::from_settings(&app)),
     );
     let mut protocols: Vec<ProfileProtocol> = Vec::new();
 
@@ -1167,9 +1194,7 @@ fn without_protocol_profiles_every_v1_session_resolves_as_before() {
         assert_eq!(
             e.ssh.as_ref().map(|g| g.settings.clone()),
             config.ssh_connection().map(|mut ssh| {
-                ssh.algorithms = ssh
-                    .algorithms
-                    .or(defaults.ssh_config.map(AlgorithmChoice::Profile));
+                ssh.algorithms = ssh.algorithms.or(Some(algorithms.clone()));
                 ssh
             }),
             "{stem}"

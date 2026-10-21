@@ -6,8 +6,9 @@ use super::*;
 use crate::button_bar::BarAssignments;
 use crate::model::{
     ButtonBar, ButtonBarId, ColorProfile, FolderId, HighlightProfile, HighlightProfileId,
-    KeepaliveProfile, ProfileChoice, ProtocolConfig, Session, SessionId, SshAuthMethod,
-    SshConfigProfile, SshConfigProfileId, SshSessionConfig, TelnetSessionConfig, TerminalSettings,
+    KeepaliveProfile, ProfileChoice, ProfileProtocol, ProtocolConfig, Session, SessionId,
+    SshAuthMethod, SshConfigProfile, SshConfigProfileId, SshProtocolProfile, SshSessionConfig,
+    TelnetSessionConfig, TerminalSettings,
 };
 use crate::storage::{SingletonStore, TypedStore};
 
@@ -378,34 +379,104 @@ fn the_usage_dry_run_changes_nothing() {
 #[test]
 fn deleting_the_default_profile_clears_the_default() {
     let data = Data::new();
-    let mut colors = data.profiles::<ColorProfile>();
-    let default = add(&colors, "default");
-    let other = add(&colors, "other");
-    colors.set_default(Some(default.id)).expect("set");
+    let mut ssh = data.profiles::<SshProtocolProfile>();
+    let default = add(&ssh, "default");
+    let other = add(&ssh, "other");
+    ssh.set_default(Some(default.id)).expect("set");
 
-    let outcome = colors.delete(default.id, None).expect("delete");
+    let outcome = ssh.delete(default.id, None).expect("delete");
 
     assert_eq!(outcome.default, DefaultChange::Cleared);
     assert_eq!(
-        data.profiles::<ColorProfile>().default_id(),
+        data.profiles::<SshProtocolProfile>().default_id(),
         None,
         "the file is cleared too"
     );
-    assert!(colors.store.load(other.id).is_ok());
+    assert!(ssh.store.load(other.id).is_ok());
 }
 
 #[test]
 fn deleting_another_profile_keeps_the_default() {
     let data = Data::new();
-    let mut colors = data.profiles::<ColorProfile>();
-    let default = add(&colors, "default");
-    let other = add(&colors, "other");
-    colors.set_default(Some(default.id)).expect("set");
+    let mut ssh = data.profiles::<SshProtocolProfile>();
+    let default = add(&ssh, "default");
+    let other = add(&ssh, "other");
+    ssh.set_default(Some(default.id)).expect("set");
 
-    let outcome = colors.delete(other.id, None).expect("delete");
+    let outcome = ssh.delete(other.id, None).expect("delete");
 
     assert_eq!(outcome.default, DefaultChange::Kept);
-    assert_eq!(colors.default_id(), Some(default.id));
+    assert_eq!(ssh.default_id(), Some(default.id));
+}
+
+#[test]
+fn the_color_highlight_keepalive_and_algorithm_profiles_have_no_default_of_their_own() {
+    fn none_of_its_own<P: ProfileKind>(data: &Data) {
+        let mut profiles = data.profiles::<P>();
+        let profile = add(&profiles, "only");
+
+        assert!(!Profiles::<P>::KEEPS_DEFAULT);
+        assert!(profiles.set_default(Some(profile.id())).is_err());
+        assert_eq!(profiles.default_id(), None);
+        assert!(!P::DEFAULT_IN.is_empty());
+        let outcome = profiles.delete(profile.id(), None).expect("delete");
+        assert_eq!(outcome.default, DefaultChange::Kept);
+    }
+    let data = Data::new();
+    none_of_its_own::<ColorProfile>(&data);
+    none_of_its_own::<HighlightProfile>(&data);
+    none_of_its_own::<KeepaliveProfile>(&data);
+    none_of_its_own::<SshConfigProfile>(&data);
+    const { assert!(Profiles::<ButtonBar>::KEEPS_DEFAULT) };
+    const { assert!(Profiles::<SshProtocolProfile>::KEEPS_DEFAULT) };
+    assert!(ButtonBar::DEFAULT_IN.is_empty());
+    assert!(
+        !data
+            .dir
+            .path()
+            .join("profiles")
+            .join("defaults.toml")
+            .exists(),
+        "nothing writes the file of older builds"
+    );
+}
+
+#[test]
+fn the_default_of_a_kind_is_in_the_protocols_whose_profiles_have_its_unit() {
+    fn protocols(has_unit: fn(&dyn crate::model::ProtocolProfile) -> bool) -> Vec<ProfileProtocol> {
+        ProfileProtocol::ALL
+            .into_iter()
+            .filter(|protocol| has_unit(&*builtin_of(*protocol)))
+            .collect()
+    }
+    fn builtin_of(protocol: ProfileProtocol) -> Box<dyn crate::model::ProtocolProfile> {
+        use crate::model::{
+            FtpProtocolProfile, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile,
+            SftpProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
+        };
+        match protocol {
+            ProfileProtocol::Ssh => Box::new(SshProtocolProfile::builtin_profile()),
+            ProfileProtocol::Sftp => Box::new(SftpProtocolProfile::builtin_profile()),
+            ProfileProtocol::Scp => Box::new(ScpProtocolProfile::builtin_profile()),
+            ProfileProtocol::Telnet => Box::new(TelnetProtocolProfile::builtin_profile()),
+            ProfileProtocol::Serial => Box::new(SerialProtocolProfile::builtin_profile()),
+            ProfileProtocol::Rdp => Box::new(RdpProtocolProfile::builtin_profile()),
+            ProfileProtocol::Vnc => Box::new(VncProtocolProfile::builtin_profile()),
+            ProfileProtocol::Ftp => Box::new(FtpProtocolProfile::builtin_profile()),
+        }
+    }
+
+    let terminal = protocols(|profile| profile.terminal().is_some());
+    assert_eq!(ColorProfile::DEFAULT_IN, terminal.as_slice());
+    assert_eq!(HighlightProfile::DEFAULT_IN, terminal.as_slice());
+    assert_eq!(
+        KeepaliveProfile::DEFAULT_IN,
+        protocols(|profile| profile.keepalive().is_some()).as_slice()
+    );
+    assert_eq!(
+        SshConfigProfile::DEFAULT_IN,
+        protocols(|profile| profile.ssh().is_some()).as_slice()
+    );
 }
 
 #[test]
@@ -438,9 +509,11 @@ fn deleting_the_default_bar_clears_it_and_keeps_the_overrides_of_others() {
 #[test]
 fn a_refused_delete_leaves_the_default_alone() {
     let data = Data::new();
-    let mut ssh = data.profiles::<SshConfigProfile>();
+    let mut ssh = data.profiles::<SshProtocolProfile>();
     let used = add(&ssh, "used");
-    data.save(&ssh_session("core-sw", Some(used.id)));
+    let mut user = ssh_session("core-sw", None);
+    user.protocol_profile = Some(used.id);
+    data.save(&user);
     ssh.set_default(Some(used.id)).expect("set");
 
     assert!(matches!(
@@ -697,24 +770,22 @@ fn a_user_profile_may_reuse_a_builtin_name_but_not_another_user_name() {
 #[test]
 fn a_builtin_can_be_the_default_and_outlives_unrelated_deletes() {
     let data = Data::new();
-    let mut highlights = data.profiles::<HighlightProfile>();
-    let other = add(&highlights, "other");
-    highlights.set_default(Some(common().id)).expect("set");
+    let mut ssh = data.profiles::<SshProtocolProfile>();
+    let other = add(&ssh, "other");
+    let builtin = ProfileProtocol::Ssh.builtin_id();
+    ssh.set_default(Some(builtin)).expect("set");
 
     assert_eq!(
-        data.profiles::<HighlightProfile>().default_id(),
-        Some(common().id)
+        data.profiles::<SshProtocolProfile>().default_id(),
+        Some(builtin)
     );
-    let outcome = highlights.delete(other.id, None).expect("delete");
+    let outcome = ssh.delete(other.id, None).expect("delete");
     assert_eq!(outcome.default, DefaultChange::Kept);
-    assert_eq!(highlights.default_id(), Some(common().id));
+    assert_eq!(ssh.default_id(), Some(builtin));
+    assert_eq!(ssh.delete(builtin, None), Err(DeleteError::BuiltIn));
     assert_eq!(
-        highlights.delete(common().id, None),
-        Err(DeleteError::BuiltIn)
-    );
-    assert_eq!(
-        data.profiles::<HighlightProfile>().default_id(),
-        Some(common().id)
+        data.profiles::<SshProtocolProfile>().default_id(),
+        Some(builtin)
     );
 }
 

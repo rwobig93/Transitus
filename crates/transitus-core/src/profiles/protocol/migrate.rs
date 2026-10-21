@@ -8,6 +8,13 @@
 //! value as it was. A step that fails stays unrecorded and runs again at the next start; the
 //! files it did not rewrite still load (as schema 2, every value kept set) through the session
 //! migrator of the store.
+//!
+//! Step 2 moves the default color, highlight, keepalive and SSH algorithm profiles of
+//! `profiles/defaults.toml` into the protocol profiles: each id goes into the matching unit of
+//! every stored profile of the protocols that have it ([`ProfileKind::DEFAULT_IN`]) where that
+//! unit is still unset, the default profiles and the named ones alike, so a session inherits the
+//! same profile whichever protocol profile it uses. `defaults.toml` stays as it is for older
+//! builds. Every run copies the files first, once, before the first step it applies.
 
 use std::fs;
 use std::io;
@@ -18,11 +25,18 @@ use serde::{Deserialize, Serialize};
 use super::kinds::ProtocolKind;
 use super::resolve::Layer;
 use crate::model::{
-    FtpProtocolProfile, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, Session,
-    SftpProtocolProfile, SshProtocolProfile, TelnetProtocolProfile, Units, VncProtocolProfile,
+    AlgorithmChoice, ColorProfile, ColorProfileId, FtpProtocolProfile, HighlightProfile,
+    HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProfileChoice, ProtocolProfile,
+    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, Session, SftpProtocolProfile,
+    SshConfigProfile, SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile, Units,
+    VncProtocolProfile,
 };
 use crate::paths::AppPaths;
-use crate::profiles::{MAX_BACKUPS, PolicyBaseline, Profiles, ProtocolProfileSet, check_name};
+use crate::profiles::defaults::ProfileDefaults;
+use crate::profiles::{
+    MAX_BACKUPS, PolicyBaseline, ProfileKind, ProfileStore, Profiles, ProtocolProfileSet,
+    check_name,
+};
 use crate::settings::SETTINGS_FILE_NAME;
 use crate::storage::{
     LoadError, SingletonStore, StoredEntity, TypedStore, Versioned, ensure_private_dir,
@@ -31,6 +45,12 @@ use crate::variables::DateTime;
 
 /// Step 1: the snapshot, schema 2 sessions and an empty default profile per protocol.
 pub const SESSIONS_TO_SCHEMA_2: u32 = 1;
+/// Step 2: the default color, highlight, keepalive and SSH algorithm profiles move into the
+/// protocol profiles.
+pub const KIND_DEFAULTS_TO_PROFILES: u32 = 2;
+
+/// Every step, in the order they apply.
+const STEPS: [u32; 2] = [SESSIONS_TO_SCHEMA_2, KIND_DEFAULTS_TO_PROFILES];
 
 const RECORD_FILE: &str = "migrations.toml";
 const SNAPSHOT_PREFIX: &str = "pre-protocol-profiles-";
@@ -84,6 +104,9 @@ pub struct MigrationOutcome {
     pub snapshot: Option<PathBuf>,
     /// How many session files this run rewrote as schema 2.
     pub sessions_rewritten: usize,
+    /// How many protocol profiles this run gave the default color, highlight, keepalive or SSH
+    /// algorithm profile.
+    pub profiles_filled: usize,
     pub failure: Option<StepFailure>,
 }
 
@@ -109,8 +132,8 @@ impl MigrationRunner {
         Self::new(paths.data_dir(), paths.config_dir(), paths.backup_dir())
     }
 
-    /// Applies every step not recorded yet. A failed step is logged, left unrecorded and stops
-    /// the run, since a later step builds on it.
+    /// Applies every step not recorded yet, in order, after one copy of the files. A failed step
+    /// is logged, left unrecorded and stops the run, since a later step builds on it.
     pub fn run(&self) -> MigrationOutcome {
         let mut outcome = MigrationOutcome::default();
         let record = match self.record_store() {
@@ -121,40 +144,56 @@ impl MigrationRunner {
             }
         };
         let mut applied = read_record(&record);
-        if applied.applied.contains(&SESSIONS_TO_SCHEMA_2) {
-            return outcome;
-        }
-        let snapshot = match self.snapshot() {
-            Ok(snapshot) => snapshot,
-            Err(err) => {
-                let reason = format!("the files could not be copied first: {err}");
-                outcome.failure = Some(self.failed(SESSIONS_TO_SCHEMA_2, reason, None));
+        let mut copied = false;
+        for step in STEPS {
+            if applied.applied.contains(&step) {
+                continue;
+            }
+            // The copy from before the first step this run applies covers the later ones too.
+            if !copied {
+                match self.snapshot() {
+                    Ok(snapshot) => outcome.snapshot = snapshot,
+                    Err(err) => {
+                        let reason = format!("the files could not be copied first: {err}");
+                        outcome.failure = Some(self.failed(step, reason, None));
+                        return outcome;
+                    }
+                }
+                copied = true;
+            }
+            if let Err(err) = self.apply(step, &mut outcome) {
+                outcome.failure = Some(self.failed(step, err, outcome.snapshot.clone()));
                 return outcome;
             }
-        };
-        outcome.snapshot.clone_from(&snapshot);
-        let rewritten = self
-            .ensure_default_profiles()
-            .and_then(|()| self.rewrite_sessions());
-        match rewritten {
-            Ok(count) => outcome.sessions_rewritten = count,
-            Err(err) => {
-                outcome.failure = Some(self.failed(SESSIONS_TO_SCHEMA_2, err, snapshot));
-                return outcome;
+            applied.applied.push(step);
+            if let Err(err) = record.save(&applied) {
+                // The step is done and safe to repeat; it runs again at the next start.
+                tracing::warn!(error = %err, "the protocol profile migration could not be recorded");
             }
+            outcome.applied.push(step);
         }
-        applied.applied.push(SESSIONS_TO_SCHEMA_2);
-        if let Err(err) = record.save(&applied) {
-            // The step is done and safe to repeat; it runs again at the next start.
-            tracing::warn!(error = %err, "the protocol profile migration could not be recorded");
-        }
-        outcome.applied.push(SESSIONS_TO_SCHEMA_2);
-        tracing::info!(
-            snapshot = ?outcome.snapshot,
-            sessions = outcome.sessions_rewritten,
-            "sessions moved to protocol profiles"
-        );
         outcome
+    }
+
+    /// Applies `step` and notes what it did in `outcome`.
+    fn apply(&self, step: u32, outcome: &mut MigrationOutcome) -> Result<(), String> {
+        if step == SESSIONS_TO_SCHEMA_2 {
+            self.ensure_default_profiles()?;
+            outcome.sessions_rewritten = self.rewrite_sessions()?;
+            tracing::info!(
+                snapshot = ?outcome.snapshot,
+                sessions = outcome.sessions_rewritten,
+                "sessions moved to protocol profiles"
+            );
+        } else {
+            outcome.profiles_filled = self.fold_kind_defaults()?;
+            tracing::info!(
+                snapshot = ?outcome.snapshot,
+                profiles = outcome.profiles_filled,
+                "the default profiles moved into the protocol profiles"
+            );
+        }
+        Ok(())
     }
 
     fn failed(&self, step: u32, reason: String, snapshot: Option<PathBuf>) -> StepFailure {
@@ -189,7 +228,7 @@ impl MigrationRunner {
         ]
     }
 
-    /// Copies the files step 1 changes into a new snapshot folder and checks that every one
+    /// Copies the files the steps change into a new snapshot folder and checks that every one
     /// arrived unchanged. `None` when there is nothing to copy (a new install).
     fn snapshot(&self) -> io::Result<Option<PathBuf>> {
         let mut files = Vec::new();
@@ -290,6 +329,121 @@ impl MigrationRunner {
         }
         Ok(rewritten)
     }
+
+    /// Writes the default color, highlight, keepalive and SSH algorithm profiles of
+    /// `defaults.toml` into the unset units of every stored profile of the protocols that have
+    /// them; returns how many profiles it rewrote. An id whose profile is gone is left out, and
+    /// a profile file that cannot be read is left as it is.
+    fn fold_kind_defaults(&self) -> Result<usize, String> {
+        let root = self.data_dir.as_path();
+        let read = ProfileDefaults::read(root)
+            .map_err(|err| format!("the default profiles could not be read: {err}"))?;
+        let defaults = KindDefaults {
+            color: existing::<ColorProfile>(root, read.color),
+            highlight: existing::<HighlightProfile>(root, read.highlight),
+            keepalive: existing::<KeepaliveProfile>(root, read.keepalive),
+            algorithms: existing::<SshConfigProfile>(root, read.ssh_config),
+        };
+        if defaults == KindDefaults::default() {
+            return Ok(0);
+        }
+        Ok(defaults.fill_stored::<SshProtocolProfile>(root)?
+            + defaults.fill_stored::<SftpProtocolProfile>(root)?
+            + defaults.fill_stored::<ScpProtocolProfile>(root)?
+            + defaults.fill_stored::<TelnetProtocolProfile>(root)?
+            + defaults.fill_stored::<SerialProtocolProfile>(root)?)
+    }
+}
+
+/// `id` when the profile of kind `P` it names still exists (stored, or built in).
+fn existing<P: ProfileKind>(data_root: &Path, id: Option<P::Id>) -> Option<P::Id> {
+    let id = id?;
+    let store = ProfileStore::<P>::open(data_root).ok()?;
+    match store.load(id) {
+        Err(LoadError::NotFound(_)) => {
+            tracing::warn!(?id, "a default profile that no longer exists is left out");
+            None
+        }
+        _ => Some(id),
+    }
+}
+
+/// The default profiles of the older kinds, as the units of a protocol profile name them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct KindDefaults {
+    color: Option<ColorProfileId>,
+    highlight: Option<HighlightProfileId>,
+    keepalive: Option<KeepaliveProfileId>,
+    algorithms: Option<SshConfigProfileId>,
+}
+
+impl KindDefaults {
+    /// Sets each unset unit of `profile` this has a default for; returns whether it changed.
+    fn fill(&self, profile: &mut dyn ProtocolProfile) -> bool {
+        let mut changed = false;
+        if let Some(terminal) = profile.terminal_mut() {
+            changed |= fill(
+                &mut terminal.color_profile,
+                self.color.map(ProfileChoice::Use),
+            );
+            changed |= fill(
+                &mut terminal.highlight_profile,
+                self.highlight.map(ProfileChoice::Use),
+            );
+        }
+        if let Some(keepalive) = profile.keepalive_mut() {
+            changed |= fill(
+                &mut keepalive.keepalive,
+                self.keepalive.map(ProfileChoice::Use),
+            );
+        }
+        if let Some(ssh) = profile.ssh_mut() {
+            changed |= fill(
+                &mut ssh.algorithms,
+                self.algorithms.map(AlgorithmChoice::Profile),
+            );
+        }
+        changed
+    }
+
+    /// [`Self::fill`] over every readable stored profile of kind `P`, saving the ones it
+    /// changed; returns how many.
+    fn fill_stored<P: ProtocolKind + ProtocolProfile>(
+        &self,
+        data_root: &Path,
+    ) -> Result<usize, String> {
+        let failed = |err: &dyn std::fmt::Display| {
+            format!(
+                "the {} profiles could not be updated: {err}",
+                P::PROTOCOL.label()
+            )
+        };
+        let store = TypedStore::<P>::open(data_root, MAX_BACKUPS).map_err(|err| failed(&err))?;
+        let mut filled = 0;
+        for id in store.list().map_err(|err| failed(&err))? {
+            let mut profile = match store.load(id) {
+                Ok(loaded) => loaded.into_value(),
+                Err(err) => {
+                    tracing::warn!(?id, error = %err, "a protocol profile file is not readable");
+                    continue;
+                }
+            };
+            if self.fill(&mut profile) {
+                store.save(&profile).map_err(|err| failed(&err))?;
+                filled += 1;
+            }
+        }
+        Ok(filled)
+    }
+}
+
+/// `unit` takes `value` when it is unset; returns whether it changed.
+fn fill<T>(unit: &mut Option<T>, value: Option<T>) -> bool {
+    if unit.is_some() || value.is_none() {
+        return false;
+    }
+    *unit = value;
+    true
 }
 
 /// The steps applied so far; an unreadable record counts as none, since every step is safe to

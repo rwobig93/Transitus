@@ -34,11 +34,10 @@ use transitus_ssh::profile::AlgorithmProfile;
 
 use super::form::{FormError, SessionForm};
 use super::inherit::ParentProfiles;
-use super::profiles::{DefaultIds, ProfileInfo};
+use super::profiles::ProfileInfo;
 use super::protocol_tabs::ProtocolKind;
 use super::ssh_algorithms::AlgorithmsForm;
 use super::ssh_smartcard::KeyListing;
-use crate::dialogs::profile_editors::defaults::FileDefaults;
 use crate::dialogs::profile_editors::kind::{ProfileKind, ProfileStore};
 use crate::panels::session_tree::host_of;
 use crate::session_lock::CredentialName;
@@ -110,7 +109,7 @@ pub struct EditorContext {
     pub sessions: Vec<SessionInfo>,
     /// Every protocol profile of every protocol, built-ins included.
     pub protocol_profiles: Vec<ProtocolProfileInfo>,
-    /// The protocol profiles a session inherits from, resolved with the legacy defaults.
+    /// The protocol profiles a session inherits from, resolved with the legacy Settings values.
     pub parents: ParentProfiles,
     pub ssh_profiles: Vec<ProfileInfo<SshConfigProfileId>>,
     /// The algorithm set of each readable SSH profile, which a session's custom set starts from.
@@ -118,8 +117,6 @@ pub struct EditorContext {
     pub color_profiles: Vec<ProfileInfo<ColorProfileId>>,
     pub highlight_profiles: Vec<ProfileInfo<HighlightProfileId>>,
     pub keepalive_profiles: Vec<ProfileInfo<KeepaliveProfileId>>,
-    /// The default profile of each type, which the "Use default" entries name.
-    pub defaults: DefaultIds,
     /// The vault's credentials (with their labels while the vault is unlocked), set by the
     /// caller; the vault is not read from here.
     pub credentials: Vec<CredentialName>,
@@ -156,12 +153,10 @@ impl EditorContext {
             .collect()
     }
 
-    /// The set a session's custom algorithms start from: the selected SSH profile's, else the
-    /// default profile's, else the built-in Modern set.
-    pub fn start_algorithms(&self, selected: Option<SshConfigProfileId>) -> InlineAlgorithms {
-        selected
-            .or(self.defaults.ssh_config)
-            .and_then(|id| self.ssh_algorithms.iter().find(|(known, _)| *known == id))
+    /// The set a session's custom algorithms start from: the SSH profile `from`'s (the one it
+    /// selects or inherits), else the built-in Modern set.
+    pub fn start_algorithms(&self, from: Option<SshConfigProfileId>) -> InlineAlgorithms {
+        from.and_then(|id| self.ssh_algorithms.iter().find(|(known, _)| *known == id))
             .map(|(_, algorithms)| algorithms.clone())
             .unwrap_or_else(|| AlgorithmsForm::preset(&AlgorithmProfile::modern().to_core()))
     }
@@ -282,26 +277,10 @@ impl EditorStore {
         self
     }
 
-    /// The default profile of each type, which the "Use default" entries and the legacy tier
-    /// name.
-    fn default_ids(&self) -> DefaultIds {
-        match FileDefaults::open(&self.data_root) {
-            Ok(defaults) => DefaultIds::read(&defaults),
-            Err(err) => {
-                tracing::warn!(error = %err, "the default profiles could not be read");
-                DefaultIds::default()
-            }
-        }
-    }
-
     /// The protocol profiles, their defaults and the values that predate them, as a session
     /// inherits them.
-    fn parent_profiles(&self, defaults: &DefaultIds) -> ParentProfiles {
+    fn parent_profiles(&self) -> ParentProfiles {
         let legacy = LegacyTier {
-            color: defaults.color,
-            highlight: defaults.highlight,
-            keepalive: defaults.keepalive,
-            ssh_config: defaults.ssh_config,
             terminal_input: TerminalInputSettings::default(),
             tab_title: self.app_tab_title.clone(),
             remote_action_bar: true,
@@ -387,20 +366,18 @@ impl EditorStore {
             }
         }
         ssh_profiles.sort_by_cached_key(|info| info.name.to_lowercase());
-        let defaults = self.default_ids();
 
         Ok(EditorData {
             context: EditorContext {
                 folders: folder_infos(&folders),
                 sessions,
                 protocol_profiles: self.protocol_profile_infos()?,
-                parents: self.parent_profiles(&defaults),
+                parents: self.parent_profiles(),
                 ssh_profiles,
                 ssh_algorithms,
                 color_profiles: self.profile_infos::<ColorProfile>()?,
                 highlight_profiles: self.profile_infos::<HighlightProfile>()?,
                 keepalive_profiles: self.profile_infos::<KeepaliveProfile>()?,
-                defaults,
                 credentials: Vec::new(),
                 smartcard_readers: transitus_rdp::SmartCardShare::local_readers(),
                 smartcard_keys: KeyListing::default(),
@@ -486,7 +463,7 @@ impl EditorStore {
 
     /// The profiles a save resolves connect through against, read as they are now.
     fn loop_check_profiles(&self) -> ParentProfiles {
-        self.parent_profiles(&self.default_ids())
+        self.parent_profiles()
     }
 
     /// Refuses `session` when, saved, it would take part in a loop or an overlong chain of
@@ -906,47 +883,29 @@ mod tests {
     }
 
     #[test]
-    fn a_custom_set_starts_from_the_selected_then_the_default_profile_then_modern() {
-        use crate::dialogs::profile_editors::defaults::DefaultProfiles;
-
-        let (dir, store) = store_with(&[], &[]);
-        let profile = |name: &str, cipher: &str, compression: bool| SshConfigProfile {
-            ciphers: vec![cipher.to_owned()],
-            compression: SshConfigProfile::compression_for(compression),
-            ..SshConfigProfile::blank(name.to_owned())
+    fn a_custom_set_starts_from_the_given_profile_then_modern() {
+        let (_dir, store) = store_with(&[], &[]);
+        let chosen = SshConfigProfile {
+            ciphers: vec!["aes256-gcm@openssh.com".to_owned()],
+            compression: SshConfigProfile::compression_for(true),
+            ..SshConfigProfile::blank("Chosen".to_owned())
         };
-        let (chosen, default) = (
-            profile("Chosen", "aes256-gcm@openssh.com", true),
-            profile("Default", "aes128-ctr", false),
-        );
         save_ssh_profile(&store, &chosen);
-        save_ssh_profile(&store, &default);
-        let none = store.load_data(None, None).expect("load").context;
+        let context = store.load_data(None, None).expect("load").context;
         let modern = AlgorithmsForm::preset(&AlgorithmProfile::modern().to_core());
-        assert_eq!(none.start_algorithms(None), modern);
+
+        assert_eq!(context.start_algorithms(None), modern);
         assert_eq!(
-            none.start_algorithms(Some(SshConfigProfileId::random())),
+            context.start_algorithms(Some(SshConfigProfileId::random())),
             modern
         );
-
-        FileDefaults::open(dir.path())
-            .expect("defaults")
-            .set_default::<SshConfigProfile>(Some(default.id))
-            .expect("set");
-        let context = store.load_data(None, None).expect("load").context;
-
         let started = context.start_algorithms(Some(chosen.id));
         assert_eq!(started.ciphers, ["aes256-gcm@openssh.com"]);
         assert_eq!(started.compression, InlineCompression::Both);
-        let started = context.start_algorithms(None);
-        assert_eq!(started.ciphers, ["aes128-ctr"]);
-        assert_eq!(started.compression, InlineCompression::None);
     }
 
     #[test]
-    fn the_terminal_profiles_and_the_saved_defaults_reach_the_context() {
-        use crate::dialogs::profile_editors::defaults::DefaultProfiles;
-
+    fn the_terminal_profiles_reach_the_context() {
         let (dir, store) = store_with(&[], &[]);
         let color = ColorProfile::blank("Solarized".to_owned());
         ProfileStore::<ColorProfile>::open(dir.path())
@@ -958,10 +917,6 @@ mod tests {
             .expect("open")
             .save(&keepalive)
             .expect("save");
-        let mut defaults = FileDefaults::open(dir.path()).expect("defaults");
-        defaults
-            .set_default::<ColorProfile>(Some(color.id))
-            .expect("set");
 
         let context = store.load_data(None, None).expect("load").context;
 
@@ -973,8 +928,6 @@ mod tests {
             "only the built-ins"
         );
         assert_eq!(context.keepalive_profiles[0].id, keepalive.id);
-        assert_eq!(context.defaults.color, Some(color.id));
-        assert_eq!(context.defaults.keepalive, None);
     }
 
     #[test]

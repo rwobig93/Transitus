@@ -335,7 +335,7 @@ async fn an_unknown_profile_is_not_found_by_every_method() {
         ("profiles.delete", json!({ "kind": "color", "id": missing })),
         (
             "profiles.set_default",
-            json!({ "kind": "color", "id": missing }),
+            json!({ "kind": "button_bar", "id": missing }),
         ),
     ] {
         let err = f.call(method, params).await.expect_err(method);
@@ -435,19 +435,58 @@ async fn use_default_points_sessions_at_the_default_and_an_unused_profile_delete
     assert!(f.names("keepalive").await.is_empty());
 }
 
+fn bar(name: &str) -> Value {
+    tagged("button_bar", &ButtonBar::blank(name.to_owned()))
+}
+
+#[tokio::test]
+async fn the_kinds_whose_default_moved_to_protocol_profiles_refuse_both_default_calls() {
+    let f = fixture();
+    let profile = f
+        .create("keepalive", keepalive("Probe"))
+        .await
+        .expect("create");
+    for (kind, protocols) in [
+        ("color", "ssh, telnet, serial"),
+        ("highlight", "ssh, telnet, serial"),
+        ("keepalive", "ssh, sftp, scp, telnet"),
+        ("ssh_config", "ssh, sftp, scp"),
+    ] {
+        let id = (kind == "keepalive").then(|| profile["id"].clone());
+        for (method, params) in [
+            ("profiles.set_default", json!({ "kind": kind, "id": id })),
+            ("profiles.set_default", json!({ "kind": kind })),
+            ("profiles.get_default", json!({ "kind": kind })),
+        ] {
+            let err = f.call(method, params).await.expect_err(method);
+            assert_eq!(
+                err.kind,
+                ErrorKind::InvalidRequest,
+                "{method} {kind}: {err}"
+            );
+            assert!(
+                err.message.contains("defaults moved to protocol profiles")
+                    && err.message.contains(protocols),
+                "{method} {kind}: {}",
+                err.message
+            );
+        }
+    }
+    assert_eq!(
+        Profiles::<KeepaliveProfile>::open(f.dir.path())
+            .expect("open")
+            .default_id(),
+        None
+    );
+}
+
 #[tokio::test]
 async fn the_default_is_set_cleared_and_dropped_with_its_profile() {
     let f = fixture();
-    let first = f
-        .create("keepalive", keepalive("First"))
-        .await
-        .expect("first");
-    let second = f
-        .create("keepalive", keepalive("Second"))
-        .await
-        .expect("second");
+    let first = f.create("button_bar", bar("First")).await.expect("first");
+    let second = f.create("button_bar", bar("Second")).await.expect("second");
     let default_id = || {
-        Profiles::<KeepaliveProfile>::open(f.dir.path())
+        Profiles::<ButtonBar>::open(f.dir.path())
             .expect("open")
             .default_id()
             .map(|id| id.0.to_string())
@@ -455,7 +494,7 @@ async fn the_default_is_set_cleared_and_dropped_with_its_profile() {
     let set = |id: &Value| {
         f.call(
             "profiles.set_default",
-            json!({ "kind": "keepalive", "id": id }),
+            json!({ "kind": "button_bar", "id": id }),
         )
     };
 
@@ -463,7 +502,7 @@ async fn the_default_is_set_cleared_and_dropped_with_its_profile() {
     assert_eq!(default_id().as_deref(), first["id"].as_str());
     set(&second["id"]).await.expect("replace");
     assert_eq!(default_id().as_deref(), second["id"].as_str());
-    f.call("profiles.set_default", json!({ "kind": "keepalive" }))
+    f.call("profiles.set_default", json!({ "kind": "button_bar" }))
         .await
         .expect("clear");
     assert_eq!(default_id(), None);
@@ -471,7 +510,7 @@ async fn the_default_is_set_cleared_and_dropped_with_its_profile() {
     set(&first["id"]).await.expect("set again");
     f.call(
         "profiles.delete",
-        json!({ "kind": "keepalive", "id": first["id"] }),
+        json!({ "kind": "button_bar", "id": first["id"] }),
     )
     .await
     .expect("delete the default");
@@ -481,13 +520,7 @@ async fn the_default_is_set_cleared_and_dropped_with_its_profile() {
 #[tokio::test]
 async fn a_button_bar_default_is_the_bar_assignments_default() {
     let f = fixture();
-    let bar = f
-        .create(
-            "button_bar",
-            tagged("button_bar", &ButtonBar::blank("Main".to_owned())),
-        )
-        .await
-        .expect("bar");
+    let bar = f.create("button_bar", bar("Main")).await.expect("bar");
 
     f.call(
         "profiles.set_default",
@@ -513,27 +546,27 @@ async fn profile_writes_publish_events_carrying_ids_only() {
     let f = fixture();
     let mut events = f.api.events().subscribe();
 
-    let created = f.create("color", color("Solarized")).await.expect("create");
+    let created = f.create("button_bar", bar("Main")).await.expect("create");
     f.call(
         "profiles.set_default",
-        json!({ "kind": "color", "id": created["id"] }),
+        json!({ "kind": "button_bar", "id": created["id"] }),
     )
     .await
     .expect("default");
     f.call(
         "profiles.delete",
-        json!({ "kind": "color", "id": created["id"] }),
+        json!({ "kind": "button_bar", "id": created["id"] }),
     )
     .await
     .expect("delete");
 
     let id: Uuid = created["id"].as_str().expect("id").parse().expect("uuid");
     let changed = Event::ProfileChanged {
-        kind: ProfileKind::Color,
+        kind: ProfileKind::ButtonBar,
         id,
     };
     let default_changed = Event::ProfileDefaultChanged {
-        kind: ProfileKind::Color,
+        kind: ProfileKind::ButtonBar,
     };
     let mut seen = Vec::new();
     while let Ok(event) = events.try_recv() {
@@ -552,85 +585,63 @@ async fn profile_writes_publish_events_carrying_ids_only() {
 }
 
 #[tokio::test]
-async fn get_default_reads_the_default_of_the_asked_kind() {
+async fn get_default_reads_the_default_bar() {
     let f = fixture();
-    let get = |kind: &str| f.call("profiles.get_default", json!({ "kind": kind }));
-    let first = f
-        .create("keepalive", keepalive("First"))
-        .await
-        .expect("first");
-    f.create("color", color("Dark")).await.expect("color");
+    let get = || f.call("profiles.get_default", json!({ "kind": "button_bar" }));
+    let first = f.create("button_bar", bar("First")).await.expect("first");
 
-    assert_eq!(get("keepalive").await.expect("none yet"), Value::Null);
+    assert_eq!(get().await.expect("none yet"), Value::Null);
 
     f.call(
         "profiles.set_default",
-        json!({ "kind": "keepalive", "id": first["id"] }),
+        json!({ "kind": "button_bar", "id": first["id"] }),
     )
     .await
     .expect("set");
     assert_eq!(
-        get("keepalive").await.expect("default"),
+        get().await.expect("default"),
         json!({ "id": first["id"], "name": "First" })
     );
-    assert_eq!(
-        get("color").await.expect("other kind"),
-        Value::Null,
-        "another kind has its own default"
-    );
 
-    f.call("profiles.set_default", json!({ "kind": "keepalive" }))
+    f.call("profiles.set_default", json!({ "kind": "button_bar" }))
         .await
         .expect("clear");
-    assert_eq!(get("keepalive").await.expect("cleared"), Value::Null);
+    assert_eq!(get().await.expect("cleared"), Value::Null);
 }
 
 #[tokio::test]
 async fn get_default_reads_none_once_the_default_profile_is_gone() {
     let f = fixture();
-    let profile = f
-        .create("keepalive", keepalive("Gone"))
-        .await
-        .expect("create");
+    let get = || f.call("profiles.get_default", json!({ "kind": "button_bar" }));
+    let profile = f.create("button_bar", bar("Gone")).await.expect("create");
     f.call(
         "profiles.set_default",
-        json!({ "kind": "keepalive", "id": profile["id"] }),
+        json!({ "kind": "button_bar", "id": profile["id"] }),
     )
     .await
     .expect("set");
     f.call(
         "profiles.delete",
-        json!({ "kind": "keepalive", "id": profile["id"] }),
+        json!({ "kind": "button_bar", "id": profile["id"] }),
     )
     .await
     .expect("delete");
-    assert_eq!(
-        f.call("profiles.get_default", json!({ "kind": "keepalive" }))
-            .await
-            .expect("after delete"),
-        Value::Null
-    );
+    assert_eq!(get().await.expect("after delete"), Value::Null);
 
     // A default whose file vanished behind the API's back reads as none as well.
-    let other = f
-        .create("keepalive", keepalive("Other"))
-        .await
-        .expect("create");
+    let other = f.create("button_bar", bar("Other")).await.expect("create");
     f.call(
         "profiles.set_default",
-        json!({ "kind": "keepalive", "id": other["id"] }),
+        json!({ "kind": "button_bar", "id": other["id"] }),
     )
     .await
     .expect("set");
-    let store = TypedStore::<KeepaliveProfile>::open(f.dir.path(), 1).expect("store");
+    let store = TypedStore::<ButtonBar>::open(f.dir.path(), 1).expect("store");
     let id: Uuid = other["id"].as_str().expect("id").parse().expect("uuid");
-    store.delete(KeepaliveProfileId(id)).expect("remove file");
-    assert_eq!(
-        f.call("profiles.get_default", json!({ "kind": "keepalive" }))
-            .await
-            .expect("dangling"),
-        Value::Null
-    );
+    store
+        .delete(transitus_core::model::ButtonBarId(id))
+        .expect("remove file");
+    assert_eq!(get().await.expect("dangling"), Value::Null);
 }
 
 #[tokio::test]
@@ -744,17 +755,4 @@ async fn built_in_highlight_profiles_are_listed_and_read_only() {
         .expect_err("delete");
     assert_eq!(delete.kind, ErrorKind::InvalidRequest);
     assert!(delete.message.contains("built-in"), "{}", delete.message);
-
-    f.call(
-        "profiles.set_default",
-        json!({ "kind": "highlight", "id": id }),
-    )
-    .await
-    .expect("set default");
-    assert_eq!(
-        Profiles::<HighlightProfile>::open(f.dir.path())
-            .expect("open")
-            .default_id(),
-        Some(builtin.id)
-    );
 }

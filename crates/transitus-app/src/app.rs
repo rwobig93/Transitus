@@ -7574,7 +7574,7 @@ mod tests {
         }
         assert_eq!(drawn(&mut app), app_theme);
 
-        // Quick connect follows the default color profile, which now exists.
+        // Quick connect follows the color profile the Telnet default profile names.
         let _ = app.update(Message::ProfileEditors(profile_editors::Message::Open(
             profile_editors::ProfileType::Color,
         )));
@@ -7584,18 +7584,37 @@ mod tests {
             )));
         }
         assert_eq!(drawn(&mut app), app_theme, "saved, but not the default yet");
+        default_telnet_color(dir.path());
         let _ = app.update(Message::ProfileEditors(profile_editors::Message::Color(
-            ShellMessage::ToggleDefault,
+            ShellMessage::Save,
         )));
         assert_ne!(drawn(&mut app), app_theme, "the new default is drawn");
 
-        // Deleting it, with no default left, hands the terminal back to the app theme.
-        for message in [ShellMessage::Delete, ShellMessage::ConfirmDelete] {
+        // Deleting it, the default profile inherits again: the terminal follows the app theme.
+        for message in [
+            ShellMessage::Delete,
+            ShellMessage::Replacement(None),
+            ShellMessage::ConfirmDelete,
+        ] {
             let _ = app.update(Message::ProfileEditors(profile_editors::Message::Color(
                 message,
             )));
         }
         assert_eq!(drawn(&mut app), app_theme);
+    }
+
+    /// Makes the one stored color profile under `dir` the color of the Telnet default profile.
+    fn default_telnet_color(dir: &std::path::Path) {
+        use transitus_core::model::{ColorProfile, ProfileChoice, TelnetProtocolProfile};
+        use transitus_core::profiles::{ProfileStore, Profiles};
+
+        let colors = ProfileStore::<ColorProfile>::open(dir).expect("open");
+        let color = colors.list().expect("list")[0].id;
+        let mut telnet = TelnetProtocolProfile::empty("Default".to_owned());
+        telnet.terminal.color_profile = Some(ProfileChoice::Use(color));
+        let mut profiles = Profiles::<TelnetProtocolProfile>::open(dir).expect("open");
+        profiles.store.save(&telnet).expect("save");
+        profiles.set_default(Some(telnet.id)).expect("default");
     }
 
     /// What the host allows: the four actions it decides. The workspace decides the bulk closes.

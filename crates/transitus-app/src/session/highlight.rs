@@ -2,12 +2,10 @@
 //! opens and again when it reconnects.
 //!
 //! The choice comes resolved with the connect (the session's own, else its protocol profile's,
-//! else the default highlight profile, see `spec`); a choice that no longer exists falls back to
-//! the default highlight profile, and without one the terminal highlights nothing. A profile
-//! saved later reaches the tabs opened afterwards, a tab when it reconnects, and the open tabs
-//! on a save in the profile editors (`Sessions::reapply_profiles`). Rules
-//! that do not compile are left out (and logged by position, never by pattern) and the others
-//! still apply.
+//! see `spec`); with no profile, or one that no longer exists, the terminal highlights nothing.
+//! A profile saved later reaches the tabs opened afterwards, a tab when it reconnects, and the
+//! open tabs on a save in the profile editors (`Sessions::reapply_profiles`). Rules that do not
+//! compile are left out (and logged by position, never by pattern) and the others still apply.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -33,23 +31,24 @@ impl<'a> HighlightProfiles<'a> {
         Self { data_dir }
     }
 
-    /// The profile `settings` selects, else the default one when it is gone; none when it
-    /// selects no profile or none is resolved.
+    /// The profile `settings` selects; none when it selects no profile, none is resolved or the
+    /// one it names is gone.
     pub fn for_session(&self, settings: &TerminalSettings) -> Option<HighlightProfile> {
         let Some(ProfileChoice::Use(id)) = settings.highlight_profile else {
             return None;
         };
         let profiles = Profiles::<HighlightProfile>::open(self.data_dir?).ok()?;
         match profiles.store.load(id) {
-            Ok(profile) => return Some(profile),
-            Err(LoadError::NotFound(_)) => tracing::debug!(
-                ?id,
-                "the session's highlight profile is gone, using the default"
-            ),
-            Err(err) => tracing::warn!(?id, error = %err, "highlight profile unreadable"),
+            Ok(profile) => Some(profile),
+            Err(LoadError::NotFound(_)) => {
+                tracing::debug!(?id, "the session's highlight profile is gone");
+                None
+            }
+            Err(err) => {
+                tracing::warn!(?id, error = %err, "highlight profile unreadable");
+                None
+            }
         }
-        let default = profiles.default_id().filter(|default| *default != id)?;
-        profiles.store.load(default).ok()
     }
 
     /// Gives `terminal` the highlight rules of the profile `settings` selects; with none, the
@@ -155,11 +154,15 @@ mod tests {
             .expect("save");
     }
 
+    /// Makes `id` the highlight profile of the SSH default profile, where the default lives.
     fn make_default(dir: &Path, id: HighlightProfileId) {
-        Profiles::<HighlightProfile>::open(dir)
-            .expect("open")
-            .set_default(Some(id))
-            .expect("set");
+        use transitus_core::model::SshProtocolProfile;
+
+        let mut ssh = SshProtocolProfile::empty("Default".to_owned());
+        ssh.terminal.highlight_profile = Some(ProfileChoice::Use(id));
+        let mut profiles = Profiles::<SshProtocolProfile>::open(dir).expect("open");
+        profiles.store.save(&ssh).expect("save");
+        profiles.set_default(Some(ssh.id)).expect("set");
     }
 
     fn choosing(id: Option<HighlightProfileId>) -> TerminalSettings {
@@ -276,20 +279,16 @@ mod tests {
     }
 
     #[test]
-    fn a_deleted_profile_falls_back_to_the_default_and_then_to_nothing() {
+    fn a_deleted_profile_highlights_nothing() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let gone = choosing(Some(HighlightProfileId::random()));
-        assert_eq!(
-            HighlightProfiles::new(Some(dir.path())).for_session(&gone),
-            None
-        );
         let default = profile("default", vec![rule("b")]);
         store(dir.path(), &default);
         make_default(dir.path(), default.id);
+        let gone = choosing(Some(HighlightProfileId::random()));
 
         let mut terminal = applied(dir.path(), &gone);
 
-        assert_eq!(active(&mut terminal), Some(("default".to_owned(), 1)));
+        assert_eq!(active(&mut terminal), None);
     }
 
     #[test]

@@ -5,26 +5,26 @@
 -- keepalive profile with that name exists, so running it twice changes nothing. It is granted
 -- no files, programs, endpoints or tabs.
 -- The API assigns the new profile's id and schema version, so the call leaves them out.
+-- Sessions get it through a protocol profile that names it, the default one or another.
 --
 -- Arguments (transitus.args, all optional):
 --   name     name of the profile                                  (default Keepalive)
 --   seconds  seconds between probes, 1 to 86400                   (default 30)
---   default  "true" to make it the default keepalive profile
 
 local name = transitus.args.name or "Keepalive"
 local seconds = tonumber(transitus.args.seconds or "30")
 
-local profile
+local exists = false
 for _, existing in ipairs(transitus.profiles.list{ kind = "keepalive" }) do
 	if existing.name == name then
-		profile = existing
+		exists = true
 	end
 end
 
-if profile then
+if exists then
 	print("unchanged " .. name)
 else
-	profile = transitus.profiles.create{
+	transitus.profiles.create{
 		kind = "keepalive",
 		profile = {
 			kind = "keepalive",
@@ -33,9 +33,4 @@ else
 		},
 	}
 	print("created " .. name)
-end
-
-if transitus.args.default == "true" then
-	transitus.profiles.set_default{ kind = "keepalive", id = profile.id }
-	print("default: " .. name)
 end

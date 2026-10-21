@@ -9,7 +9,7 @@ use transitus_core::model::{
     Session, SessionId, Source, VncSettings,
 };
 use transitus_core::profiles::protocol::{Effective, Resolved};
-use transitus_core::profiles::{LegacyTier, PolicyBaseline, ProfileDefaults, ProtocolProfileSet};
+use transitus_core::profiles::{LegacyTier, PolicyBaseline, ProtocolProfileSet};
 use transitus_core::settings::EffectiveSettings;
 use transitus_core::storage::TypedStore;
 use transitus_core::tab_title::TabTitle;
@@ -37,10 +37,7 @@ impl ProfileInputs {
     /// default, which RDP and VNC do not use.
     pub fn from_settings(effective: &EffectiveSettings) -> Self {
         Self {
-            legacy: Some(LegacyTier::from_settings(
-                effective,
-                &ProfileDefaults::default(),
-            )),
+            legacy: Some(LegacyTier::from_settings(effective)),
         }
     }
 

@@ -6,8 +6,8 @@
 //! A terminal or file connect resolves its session through the protocol profiles
 //! ([`protocol_profiles`], read again for every connect and reconnect): each unit is the
 //! session's own value, else its configured profile's (or the protocol default profile's), else
-//! the legacy tier (the default color, highlight, keepalive and algorithm profiles and the
-//! Settings values), else the admin policy baseline, else the built-in value. A spec holds
+//! the legacy tier (the Settings values protocol profiles take over), else the admin policy
+//! baseline, else the built-in value. A spec holds
 //! resolved values only: port, credential, user name, auth method, algorithms, options and
 //! forwards, connect through and the terminal settings. Jump hosts resolve the same way
 //! ([`ResolvingLookup`]), so a hop's port, credential and user name come from its own profile,
@@ -53,16 +53,13 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use transitus_core::model::{
-    ColorProfile, CredentialChoice, CredentialRef, Folder, ForwardingFeature, FtpSessionConfig,
-    HighlightProfile, KeepaliveProfile, KnockSequence, ProfileProtocol, ProtocolConfig,
-    ProxyChoice, RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod,
-    SshConfigProfile, SshConfigProfileId, SshForwardingGate, SshOptionSettings, SshSessionConfig,
-    SshSessionOptions, TelnetSessionConfig, TerminalSettings, TransferMode,
+    CredentialChoice, CredentialRef, Folder, ForwardingFeature, FtpSessionConfig, KnockSequence,
+    ProfileProtocol, ProtocolConfig, ProxyChoice, RdpSessionConfig, SerialSessionConfig, Session,
+    SessionId, SshAuthMethod, SshConfigProfileId, SshForwardingGate, SshOptionSettings,
+    SshSessionConfig, SshSessionOptions, TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_core::profiles::protocol::Effective;
-use transitus_core::profiles::{
-    DefaultProfiles, FileDefaults, LegacyTier, PolicyBaseline, ProfileDefaults, ProtocolProfileSet,
-};
+use transitus_core::profiles::{LegacyTier, PolicyBaseline, ProtocolProfileSet};
 use transitus_core::settings::{
     EffectiveSettings, LockedFields, ProxyConfig, ProxyMode, SystemProxy,
 };
@@ -794,10 +791,9 @@ fn quick_session(
 
 /// The protocol profiles a connect resolves sessions over, read now: the profiles and default
 /// profiles stored under `data_dir` (none without one), the admin policy baseline and the legacy
-/// tier (the default color, highlight, keepalive and algorithm profiles and the Settings values
-/// protocol profiles take over, with `app_tab_title` as the app-wide tab title: the handle the
-/// registries share, [`SharedTabTitle`]). Read per connect, so a profile edit reaches the next
-/// connect and reconnect.
+/// tier (the Settings values protocol profiles take over, with `app_tab_title` as the app-wide tab
+/// title: the handle the registries share, [`SharedTabTitle`]). Read per connect, so a profile
+/// edit reaches the next connect and reconnect.
 pub fn protocol_profiles(
     data_dir: Option<&Path>,
     effective: &EffectiveSettings,
@@ -805,30 +801,11 @@ pub fn protocol_profiles(
     app_tab_title: &TabTitle,
 ) -> ProtocolProfileSet {
     let policy = PolicyBaseline::from_settings(effective, locked);
-    let defaults = data_dir.map(kind_defaults).unwrap_or_default();
-    let mut legacy = LegacyTier::from_settings(effective, &defaults);
+    let mut legacy = LegacyTier::from_settings(effective);
     legacy.tab_title.clone_from(app_tab_title);
     match data_dir {
         Some(dir) => ProtocolProfileSet::load(dir, &policy, Some(&legacy)),
         None => ProtocolProfileSet::new(&policy, Some(&legacy)),
-    }
-}
-
-/// The default color, highlight, keepalive and algorithm profiles under `dir`; none when they
-/// cannot be read (logged).
-fn kind_defaults(dir: &Path) -> ProfileDefaults {
-    match FileDefaults::open(dir) {
-        Ok(defaults) => ProfileDefaults {
-            color: defaults.default_id::<ColorProfile>(),
-            highlight: defaults.default_id::<HighlightProfile>(),
-            keepalive: defaults.default_id::<KeepaliveProfile>(),
-            ssh_config: defaults.default_id::<SshConfigProfile>(),
-            ..ProfileDefaults::default()
-        },
-        Err(err) => {
-            tracing::warn!(error = %err, "the default profiles could not be read");
-            ProfileDefaults::default()
-        }
     }
 }
 

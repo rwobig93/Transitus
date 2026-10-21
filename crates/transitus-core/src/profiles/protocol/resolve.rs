@@ -668,6 +668,15 @@ impl ProtocolProfileSet {
         set
     }
 
+    /// This set resolved over `policy` instead of the baseline it was made with.
+    #[must_use]
+    pub fn with_policy(self, policy: &PolicyBaseline) -> Self {
+        Self {
+            policy: policy.layer(),
+            ..self
+        }
+    }
+
     /// The profile `id`, stored or built in.
     pub fn profile(&self, id: ProtocolProfileId) -> Option<&ProfileLayer> {
         self.profiles.get(&id)

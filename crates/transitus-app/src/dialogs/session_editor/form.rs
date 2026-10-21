@@ -14,7 +14,7 @@
 use transitus_core::model::{
     CredentialRef, FolderId, ProtocolProfileId, Session, SessionId, TerminalSettings,
 };
-use transitus_core::profiles::Effective;
+use transitus_core::profiles::{Effective, PolicyBaseline};
 use transitus_core::settings::{
     LockedFields, LockedSessionField, changed_locked_effective, locked_fields,
 };
@@ -207,9 +207,23 @@ pub struct FieldPolicy {
     locked: Vec<FieldId>,
     /// The settings the locks come from, which judge what a unit reset to inherited resolves to.
     locks: LockedFields,
+    /// The values the policy manages as defaults, which inherited values resolve over.
+    baseline: PolicyBaseline,
 }
 
 impl FieldPolicy {
+    /// This policy with the admin-managed defaults the connect path resolves over.
+    #[must_use]
+    pub fn with_baseline(mut self, baseline: PolicyBaseline) -> Self {
+        self.baseline = baseline;
+        self
+    }
+
+    /// The admin-managed defaults.
+    pub fn baseline(&self) -> &PolicyBaseline {
+        &self.baseline
+    }
+
     /// This policy for a form in `mode`: the rows the mode hides are neither validated nor
     /// written.
     pub fn in_mode(mut self, mode: EditorMode) -> Self {
@@ -246,6 +260,7 @@ impl FieldPolicy {
         Self {
             locked: fields,
             locks: *locked,
+            baseline: PolicyBaseline::default(),
         }
     }
 
@@ -255,6 +270,7 @@ impl FieldPolicy {
         Self {
             locked: fields.into_iter().collect(),
             locks: LockedFields::default(),
+            baseline: PolicyBaseline::default(),
         }
     }
 
@@ -468,7 +484,8 @@ impl SessionForm {
         policy: FieldPolicy,
         base: Option<Session>,
     ) -> Self {
-        let parents = ParentProfiles::default();
+        let policy = policy.in_mode(mode);
+        let parents = Self::over_policy(mode, &policy, &ParentProfiles::default());
         let resolution = Resolution::of(&parents, &blank_record(id, general.protocol));
         let mut form = Self {
             id,
@@ -477,7 +494,7 @@ impl SessionForm {
             initial: (general.clone(), protocols.clone()),
             general,
             protocols,
-            policy: policy.in_mode(mode),
+            policy,
             base,
             parents,
             resolution,
@@ -515,10 +532,24 @@ impl SessionForm {
         &self.resolution
     }
 
-    /// Takes the profiles the session inherits from and resolves the draft against them.
+    /// Takes the profiles the session inherits from and resolves the draft against them, over
+    /// the admin policy baseline as a connect does.
     pub fn set_parents(&mut self, parents: ParentProfiles) {
-        self.parents = parents;
+        self.parents = Self::over_policy(self.mode, &self.policy, &parents);
         self.refresh();
+    }
+
+    /// What a form in `mode` inherits from: the profiles `parents` and the policy baseline; a
+    /// profile mode form has no profile above it, only the baseline.
+    fn over_policy(
+        mode: EditorMode,
+        policy: &FieldPolicy,
+        parents: &ParentProfiles,
+    ) -> ParentProfiles {
+        match mode {
+            EditorMode::Session => parents.with_policy(policy.baseline()),
+            EditorMode::Profile => ParentProfiles::policy_only(policy.baseline()),
+        }
     }
 
     /// The draft as a session: the stored one (or a blank one) with every editable field written.
@@ -533,13 +564,9 @@ impl SessionForm {
         }
     }
 
-    /// Resolves the draft again. A profile mode form inherits from the built-in baseline only.
+    /// Resolves the draft again.
     fn refresh(&mut self) {
-        let parents = match self.mode {
-            EditorMode::Session => self.parents.clone(),
-            EditorMode::Profile => ParentProfiles::built_in(),
-        };
-        self.resolution = Resolution::of(&parents, &self.draft());
+        self.resolution = Resolution::of(&self.parents, &self.draft());
     }
 
     /// Both drafts, for a bulk edit that copies fields over from another form. This skips the
@@ -650,6 +677,23 @@ impl SessionForm {
         }
         self.general.apply(session, &self.policy);
         self.protocols.apply(&mut session.protocol, &self.policy);
+    }
+
+    /// Writes the form into `stored`, the session as the store holds it now. A unit the user
+    /// left as opened keeps what is stored, so a value another writer changed while the editor
+    /// was open (the paste review's "ask again") is not undone by the save.
+    pub fn apply_to_stored(&self, stored: &mut Session) {
+        let paste = stored.terminal.confirm_multiline_paste;
+        self.apply_to(stored);
+        if self.paste_question_untouched() {
+            stored.terminal.confirm_multiline_paste = paste;
+        }
+    }
+
+    /// Whether the multi-line paste question is as the form was opened with it.
+    pub(super) fn paste_question_untouched(&self) -> bool {
+        let paste = |form: &GeneralForm| form.terminal.settings().confirm_multiline_paste;
+        paste(&self.general) == paste(&self.initial.0)
     }
 
     /// The session a new form creates; validate first. A form without a folder makes a top-level

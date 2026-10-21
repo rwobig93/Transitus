@@ -208,23 +208,15 @@ impl TerminalForm {
     }
 }
 
-/// The three logging choices of a bulk edit, which can also leave the app setting in charge.
-pub fn logging_options() -> Vec<Choice<SessionLogging>> {
-    [
-        SessionLogging::Inherit,
-        SessionLogging::Off,
-        SessionLogging::On,
-    ]
-    .map(|value| Choice {
-        value,
-        label: strings::session_logging_label(value).to_owned(),
-    })
-    .to_vec()
-}
-
-/// The two logging choices of a session or profile, whose third is the reset button.
-fn set_logging_options() -> Vec<Choice<SessionLogging>> {
-    logging_options().split_off(1)
+/// The two logging choices of a session, profile or bulk edit; leaving the choice to what it
+/// inherits is the reset button.
+fn logging_options() -> Vec<Choice<SessionLogging>> {
+    [SessionLogging::Off, SessionLogging::On]
+        .map(|value| Choice {
+            value,
+            label: strings::session_logging_label(value).to_owned(),
+        })
+        .to_vec()
 }
 
 pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, Message> {
@@ -338,8 +330,8 @@ fn inherited_or<T>(inherited: Option<Inherited<T>>, value: T) -> Inherited<T> {
     })
 }
 
-/// The logging row. A session, profile or bulk edit chooses on or off; leaving it to the app
-/// setting is the reset button.
+/// The logging row. A session, profile or bulk edit chooses on or off; leaving it to what it
+/// inherits is the reset button.
 fn logging_row<'a>(
     fields: &FieldView<'_>,
     unit: SessionLogging,
@@ -368,7 +360,7 @@ fn logging_row<'a>(
         move || {
             fields.choice(
                 FieldId::SessionLogging,
-                set_logging_options(),
+                logging_options(),
                 Some(&current),
                 edit,
             )
@@ -762,13 +754,10 @@ mod tests {
     }
 
     #[test]
-    fn the_logging_choices_are_the_app_setting_off_and_on() {
+    fn the_logging_choices_are_off_and_on() {
         let labels: Vec<String> = logging_options().into_iter().map(|c| c.label).collect();
 
-        assert_eq!(
-            labels,
-            ["App default", "Off for this session", "On for this session"]
-        );
+        assert_eq!(labels, ["Off for this session", "On for this session"]);
     }
 
     #[test]

@@ -364,8 +364,9 @@ impl SessionForm {
         )
     }
 
-    /// Writes the edited units into `profile`; a group the profile's protocol does not have is
-    /// left alone.
+    /// Writes the edited units into `profile`, which is the profile as the store holds it now;
+    /// a group the profile's protocol does not have is left alone, and so is the multi-line
+    /// paste question the user did not touch (the paste review saves it while the editor is open).
     pub fn write_profile(&self, profile: &mut impl ProfileUnits) {
         let carrier = self.draft();
         let terminal = &carrier.terminal;
@@ -374,7 +375,9 @@ impl SessionForm {
             units.highlight_profile = terminal.highlight_profile;
             units.logging = terminal.logging;
             units.copy_on_select = terminal.copy_on_select;
-            units.confirm_multiline_paste = terminal.confirm_multiline_paste;
+            if !self.paste_question_untouched() {
+                units.confirm_multiline_paste = terminal.confirm_multiline_paste;
+            }
             units.alternate_scroll = terminal.alternate_scroll;
             units.cursor_blink = terminal.cursor_blink;
             units.scrollback_lines = terminal.scrollback_lines;

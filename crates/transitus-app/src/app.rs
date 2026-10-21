@@ -75,6 +75,7 @@ use iced::widget::{column, mouse_area, space};
 use iced::{Element, Length, Subscription, Task, system, window};
 use transitus_core::model::SessionId;
 use transitus_core::paths::AppPaths;
+use transitus_core::profiles::PolicyBaseline;
 use transitus_core::settings::WindowMode;
 use transitus_script::api::Event as StoreEvent;
 use transitus_ssh::jump::ChainConnector;
@@ -3208,10 +3209,15 @@ impl App {
         self.profile_editors
             .refresh_credentials(self.session_lock.credential_names());
         self.profile_editors
-            .set_field_policy(FieldPolicy::from_settings(
-                self.settings.locked(),
-                SessionLogPolicy::from_settings(self.settings.effective(), self.settings.locked()),
-            ));
+            .set_field_policy(self.session_field_policy());
+    }
+
+    /// The session fields the administrator policy locks and the defaults it manages, as the
+    /// editors and a connect read them.
+    fn session_field_policy(&self) -> FieldPolicy {
+        let (effective, locked) = (self.settings.effective(), self.settings.locked());
+        FieldPolicy::from_settings(locked, SessionLogPolicy::from_settings(effective, locked))
+            .with_baseline(PolicyBaseline::from_settings(effective, locked))
     }
 
     /// Gives every open session editor and the open profile editors the vault's credentials
@@ -3247,10 +3253,7 @@ impl App {
     ) {
         (
             self.session_lock.credential_names(),
-            FieldPolicy::from_settings(
-                self.settings.locked(),
-                SessionLogPolicy::from_settings(self.settings.effective(), self.settings.locked()),
-            ),
+            self.session_field_policy(),
             self.panels
                 .host::<SessionTree>(&SessionTree::panel_id())
                 .and_then(SessionTree::session_index),

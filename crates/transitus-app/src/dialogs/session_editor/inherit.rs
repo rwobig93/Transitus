@@ -5,7 +5,7 @@
 //! The form keeps only what the session stores (an unset unit is `None`); the rows draw the
 //! resolved value of an unset unit with its source, an edit stores an explicit value and
 //! "Reset to inherited" removes it again. In [`EditorMode::Profile`](super::form::EditorMode) the
-//! only parent is the built-in baseline.
+//! only parents are the admin policy baseline and the built-in one.
 
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -36,6 +36,21 @@ impl ParentProfiles {
         BUILT_IN
             .get_or_init(|| Self::new(ProtocolProfileSet::new(&PolicyBaseline::default())))
             .clone()
+    }
+
+    /// The same profiles resolved over the admin policy `baseline`, as a connect resolves them.
+    #[must_use]
+    pub fn with_policy(&self, baseline: &PolicyBaseline) -> Self {
+        Self::new(self.0.as_ref().clone().with_policy(baseline))
+    }
+
+    /// Only the admin policy baseline over the built-in one: what a protocol profile inherits.
+    pub fn policy_only(baseline: &PolicyBaseline) -> Self {
+        if *baseline == PolicyBaseline::default() {
+            Self::built_in()
+        } else {
+            Self::built_in().with_policy(baseline)
+        }
     }
 
     pub fn set(&self) -> &ProtocolProfileSet {
@@ -276,6 +291,7 @@ mod tests {
     use super::*;
     use crate::dialogs::keys::harness::Ui;
     use crate::panels::focus_probe::Probe;
+    use crate::session::spec::UnitHome;
     use crate::strings;
 
     struct Texts(Vec<String>);
@@ -466,6 +482,98 @@ mod tests {
             by_name.contains(&logging),
             "no layer below the profiles holds a Settings value"
         );
+    }
+
+    fn managed_logging(on: bool) -> FieldPolicy {
+        FieldPolicy::default().with_baseline(PolicyBaseline {
+            session_logging_default: Some(on),
+        })
+    }
+
+    #[test]
+    fn a_logging_default_the_administrator_manages_is_captioned_as_the_policy() {
+        let (dir, _store) = store_with(&[], &[]);
+        let context = context_in(dir.path());
+        let form = |policy: FieldPolicy| {
+            let mut form = SessionForm::new_session(None, policy);
+            form.edit(Edit::Name("core".to_owned())).expect("name");
+            form.edit(Edit::Host("10.0.0.1".to_owned())).expect("host");
+            form.set_parents(context.parents.clone());
+            form
+        };
+
+        let managed = general_texts(&form(managed_logging(true)), &context);
+        let own = general_texts(&form(FieldPolicy::default()), &context);
+
+        assert!(
+            managed.contains(&caption("On", strings::EDITOR_SOURCE_POLICY)),
+            "{managed:?}"
+        );
+        assert!(own.contains(&caption("Off", "Built-in")), "{own:?}");
+        let profile = SshProtocolProfile::empty("Lab".to_owned());
+        let in_profile = SessionForm::for_profile(&profile, managed_logging(true));
+        let logging = in_profile.resolution().logging().expect("a terminal");
+        assert_eq!(
+            (logging.value, logging.source),
+            (SessionLogging::On, FieldSource::Policy),
+            "a protocol profile inherits the managed default too"
+        );
+    }
+
+    #[test]
+    fn a_session_saved_from_an_editor_opened_before_the_paste_answer_keeps_the_answer() {
+        let lab = folder("Lab", None);
+        let mut stored = ssh_session("core", lab.id, "10.0.0.1");
+        stored.terminal.confirm_multiline_paste = Some(true);
+        let (dir, store) = store_with(&[lab], std::slice::from_ref(&stored));
+        let mut form = SessionForm::from_session(&stored, FieldPolicy::default());
+        let answered = |ask: bool| {
+            UnitHome::Session(stored.id)
+                .set_paste_question(dir.path(), ask)
+                .expect("saved")
+        };
+        let paste = || {
+            store
+                .load_data(Some(stored.id), None)
+                .expect("load")
+                .session
+                .expect("session")
+                .terminal
+                .confirm_multiline_paste
+        };
+
+        assert!(answered(false));
+        form.edit(Edit::Terminal(TerminalEdit::CopyOnSelect(Some(true))))
+            .expect("another unit");
+        store.save(&form).expect("save");
+        assert_eq!(paste(), Some(false), "the answer survives the save");
+
+        form.edit(Edit::Terminal(TerminalEdit::ConfirmMultilinePaste(None)))
+            .expect("touched");
+        store.save(&form).expect("save");
+        assert_eq!(paste(), None, "a unit the user edited is written");
+    }
+
+    #[test]
+    fn a_profile_saved_from_an_editor_opened_before_the_paste_answer_keeps_the_answer() {
+        let mut opened = SshProtocolProfile::empty("Lab".to_owned());
+        opened.terminal.confirm_multiline_paste = Some(true);
+        let mut form = SessionForm::for_profile(&opened, FieldPolicy::default());
+        let mut stored = opened.clone();
+        stored.terminal.confirm_multiline_paste = Some(false);
+        stored.terminal.copy_on_select = Some(true);
+
+        form.write_profile(&mut stored);
+        assert_eq!(stored.terminal.confirm_multiline_paste, Some(false));
+        assert_eq!(
+            stored.terminal.copy_on_select, None,
+            "a unit the form holds is still written"
+        );
+
+        form.edit(Edit::Terminal(TerminalEdit::ConfirmMultilinePaste(None)))
+            .expect("touched");
+        form.write_profile(&mut stored);
+        assert_eq!(stored.terminal.confirm_multiline_paste, None);
     }
 
     #[test]

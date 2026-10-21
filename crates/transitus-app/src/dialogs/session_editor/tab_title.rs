@@ -104,44 +104,23 @@ impl TabTitleForm {
     }
 }
 
-/// The modes a session of `kind` can pick, with their labels; "App default" names the
-/// app's choice.
-pub fn mode_options(kind: ProtocolKind, app: &TabTitle) -> Vec<Choice<TabTitleMode>> {
-    let app_mode = app.resolve(app).mode;
-    TabTitleForm::modes(kind)
-        .iter()
-        .map(|&value| Choice {
-            value,
-            label: match value {
-                TabTitleMode::Inherit => strings::tab_title_inherit_label(app_mode),
-                other => strings::tab_title_mode_label(other).to_owned(),
-            },
-        })
-        .collect()
-}
-
-/// The modes every one of `kinds` can pick: what a bulk edit of mixed protocols offers.
-pub fn shared_mode_options(kinds: &[ProtocolKind], app: &TabTitle) -> Vec<Choice<TabTitleMode>> {
-    let mut options = kinds
-        .first()
-        .map_or_else(Vec::new, |&kind| mode_options(kind, app));
-    options.retain(|option| {
-        kinds
-            .iter()
-            .all(|&kind| TabTitleForm::modes(kind).contains(&option.value))
-    });
-    options
-}
-
-/// The modes every one of `kinds` can set; leaving the choice to what it inherits is the row's
-/// reset button.
+/// The modes every one of `kinds` can set, with their labels; leaving the choice to what it
+/// inherits is the row's reset button.
 pub fn set_mode_options(kinds: &[ProtocolKind]) -> Vec<Choice<TabTitleMode>> {
-    shared_mode_options(kinds, &TabTitle::default())
+    let mut modes = kinds
+        .first()
+        .map_or_else(Vec::new, |&kind| TabTitleForm::modes(kind).to_vec());
+    modes.retain(|mode| {
+        *mode != TabTitleMode::Inherit
+            && kinds
+                .iter()
+                .all(|&kind| TabTitleForm::modes(kind).contains(mode))
+    });
+    modes
         .into_iter()
-        .filter(|choice| choice.value != TabTitleMode::Inherit)
-        .map(|choice| Choice {
-            label: strings::tab_title_mode_label(choice.value).to_owned(),
-            value: choice.value,
+        .map(|value| Choice {
+            value,
+            label: strings::tab_title_mode_label(value).to_owned(),
         })
         .collect()
 }
@@ -331,24 +310,16 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_desktop_offers_three_modes_and_a_terminal_five() {
-        let app = TabTitle::app_default();
-        let labels = |kind| -> Vec<String> {
-            mode_options(kind, &app)
+    fn a_remote_desktop_offers_two_modes_and_a_terminal_four() {
+        let labels = |kinds: &[ProtocolKind]| -> Vec<String> {
+            set_mode_options(kinds)
                 .into_iter()
                 .map(|choice| choice.label)
                 .collect()
         };
 
         for kind in [ProtocolKind::Rdp, ProtocolKind::Vnc] {
-            assert_eq!(
-                labels(kind),
-                [
-                    "App default (Name + host title)",
-                    "Session name",
-                    "Template"
-                ]
-            );
+            assert_eq!(labels(&[kind]), ["Session name", "Template"]);
         }
         for kind in [
             ProtocolKind::Ssh,
@@ -356,9 +327,8 @@ mod tests {
             ProtocolKind::Serial,
         ] {
             assert_eq!(
-                labels(kind),
+                labels(&[kind]),
                 [
-                    "App default (Name + host title)",
                     "Session name",
                     "Name + host title",
                     "Host title",
@@ -366,20 +336,29 @@ mod tests {
                 ]
             );
         }
+        assert_eq!(
+            labels(&[ProtocolKind::Ssh, ProtocolKind::Rdp]),
+            ["Session name", "Template"],
+            "a mixed selection offers the shared modes"
+        );
     }
 
     #[test]
-    fn the_app_setting_entry_names_the_app_choice() {
-        let app = TabTitle {
-            mode: TabTitleMode::Host,
-            template: String::new(),
-        };
+    fn no_tab_text_or_logging_label_names_an_app_default() {
+        use transitus_core::model::SessionLogging;
 
-        let options = mode_options(ProtocolKind::Ssh, &app);
-
-        assert_eq!(options[0].label, "App default (Host title)");
-        let unset = mode_options(ProtocolKind::Ssh, &TabTitle::default());
-        assert_eq!(unset[0].label, "App default (Name + host title)");
+        for mode in TabTitleMode::ALL {
+            let label = strings::tab_title_mode_label(mode);
+            assert!(!label.contains("App"), "{label}");
+        }
+        for logging in [
+            SessionLogging::Inherit,
+            SessionLogging::Off,
+            SessionLogging::On,
+        ] {
+            let label = strings::session_logging_label(logging);
+            assert!(!label.contains("App"), "{label}");
+        }
     }
 
     #[test]

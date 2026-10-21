@@ -777,6 +777,13 @@ impl<E: ProfileEditor> Shell<E> {
         let Some(current) = self.current.as_mut() else {
             return;
         };
+        // Built on what the store holds now, so a unit another writer changed while the
+        // editor was open stays unless the user edited it.
+        if !current.is_new
+            && let Ok(stored) = env.store.load(current.base.id())
+        {
+            current.base = stored;
+        }
         let mut profile = match current.editor.build(&current.base) {
             Ok(profile) => profile,
             Err(found) => {
@@ -1392,6 +1399,28 @@ mod tests {
         let stored: ProfileStore<KeepaliveProfile> =
             ProfileStore::open(f.dir.path()).expect("open");
         assert_eq!(stored.load(id).expect("stored").name, "Office");
+    }
+
+    #[test]
+    fn a_save_builds_on_what_the_store_holds_now_not_on_what_was_opened() {
+        let mut f = fixture();
+        let id = f.create("Office");
+        let stored: ProfileStore<KeepaliveProfile> =
+            ProfileStore::open(f.dir.path()).expect("open");
+        let mut changed = stored.load(id).expect("stored");
+        changed.tcp_keepalive = Some(std::time::Duration::from_secs(45));
+        stored.save(&changed).expect("another writer");
+
+        f.send(ShellMessage::Edit(Some(5)));
+        f.send(ShellMessage::Save);
+
+        let saved = stored.load(id).expect("stored");
+        assert_eq!(saved.protocol_keepalive_count_max, Some(5), "the edit");
+        assert_eq!(
+            saved.tcp_keepalive,
+            Some(std::time::Duration::from_secs(45)),
+            "the other writer's change is not undone"
+        );
     }
 
     #[test]

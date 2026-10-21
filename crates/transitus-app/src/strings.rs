@@ -2562,7 +2562,7 @@ pub const EDITOR_SCROLLBACK_PLACEHOLDER: &str = "Lines of history";
 pub const fn session_logging_label(logging: transitus_core::model::SessionLogging) -> &'static str {
     use transitus_core::model::SessionLogging;
     match logging {
-        SessionLogging::Inherit => "App default",
+        SessionLogging::Inherit => "Inherited",
         SessionLogging::Off => "Off for this session",
         SessionLogging::On => "On for this session",
     }
@@ -2635,17 +2635,12 @@ pub const TAB_TITLE_TEMPLATE_HELP: &str = "Placeholders: {session} {host} {port}
 pub const fn tab_title_mode_label(mode: transitus_core::model::TabTitleMode) -> &'static str {
     use transitus_core::model::TabTitleMode;
     match mode {
-        TabTitleMode::Inherit => "App default",
+        TabTitleMode::Inherit => "Inherited",
         TabTitleMode::Name => "Session name",
         TabTitleMode::NameAndHost => "Name + host title",
         TabTitleMode::Host => "Host title",
         TabTitleMode::Template => "Template",
     }
-}
-
-/// The "App default" entry of the session picker, naming the app's choice.
-pub fn tab_title_inherit_label(app: transitus_core::model::TabTitleMode) -> String {
-    format!("App default ({})", tab_title_mode_label(app))
 }
 
 pub const fn tab_title_problem(

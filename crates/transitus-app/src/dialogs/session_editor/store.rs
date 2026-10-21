@@ -109,7 +109,8 @@ pub struct EditorContext {
     pub sessions: Vec<SessionInfo>,
     /// Every protocol profile of every protocol, built-ins included.
     pub protocol_profiles: Vec<ProtocolProfileInfo>,
-    /// The protocol profiles a session inherits from, resolved with the legacy Settings values.
+    /// The protocol profiles a session inherits from, over the built-in baseline; the form adds
+    /// the admin policy baseline.
     pub parents: ParentProfiles,
     pub ssh_profiles: Vec<ProfileInfo<SshConfigProfileId>>,
     /// The algorithm set of each readable SSH profile, which a session's custom set starts from.
@@ -434,7 +435,7 @@ impl EditorStore {
                 return Err(EditorError::ProtocolChanged);
             }
             let before = stored.clone();
-            form.apply_to(&mut stored);
+            form.apply_to_stored(&mut stored);
             (Some(before), stored)
         };
         if leads_elsewhere(before.as_ref(), &session) {

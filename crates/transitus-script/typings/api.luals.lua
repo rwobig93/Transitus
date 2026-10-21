@@ -802,6 +802,13 @@
 ---@field tab TabId # A terminal tab; remote display and file manager tabs are refused.
 ---@field timeout_ms integer # Required: give up after this many milliseconds (at most one day). Output is not returned on timeout; read the scrollback instead.
 
+--- What the API knows of the run making a call: the tab it is bound to and how it may act.
+---@class RunInfo
+---@field any_tab boolean # Whether the run may act on every tab.
+---@field attended boolean # Whether a user can answer a dialog.
+---@field label? string # The run's name, such as the script's file name; null when unknown.
+---@field tab? TabId # The tab the run is bound to; null when it holds `tabs:any`, was started without a tab, or is not a script run.
+
 --- The mode a `tabs.run_command` caller asks for.
 ---@alias RunMode
 ---| "auto" # Exec on SSH tabs, shell on the other terminal tabs.
@@ -1129,6 +1136,9 @@
 ---@class TransitusApi
 ---@field version fun(): ApiVersion # The API version this build serves.
 
+---@class TransitusRun
+---@field info fun(): RunInfo # The calling run's own binding: its tab, whether it may act on every tab, whether a user is attending and its label. Needs no scope, as it reveals only the caller's own origin.
+
 ---@class TransitusSessions
 ---@field list fun(params?: ListSessionsRequest): Session[] # Saved sessions, optionally only those directly in one folder.
 ---@field get fun(params: SessionRequest): Session # One saved session.
@@ -1200,6 +1210,7 @@
 ---@class Transitus
 ---@field args table<string, string> # The run's arguments, the `KEY=VALUE` pairs of `transitus-cli run-script --arg`; empty when started from the Scripts panel.
 ---@field api TransitusApi
+---@field run TransitusRun
 ---@field sessions TransitusSessions
 ---@field folders TransitusFolders
 ---@field profiles TransitusProfiles

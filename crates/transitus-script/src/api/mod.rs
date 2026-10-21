@@ -44,7 +44,7 @@ pub use host::{CallOrigin, Host, HostFuture, RunKey, SecretGrant, TabAccess};
 pub use model::{
     BroadcastResult, BroadcastTarget, ButtonBarSummary, CommandMode, CommandOutput, CompletedBy,
     Event, Folder, LineEnding, NewProfile, Profile, ProfileDeleted, ProfileKind, ProfileSummary,
-    ScreenText, Session, TabId, TabInfo, TabKind, TabState, VaultRef, WaitMatch,
+    RunInfo, ScreenText, Session, TabId, TabInfo, TabKind, TabState, VaultRef, WaitMatch,
 };
 pub use policy::SessionPolicy;
 pub use prompt::{SecretKeeper, UiAnswer, UiPrompt};

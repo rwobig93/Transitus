@@ -340,7 +340,7 @@ pub fn manifest(comment: &str, scopes: &[Scope], extra: &[&str]) -> String {
     block
 }
 
-/// 12-2: one call of every API method but `api.version`, with valid params, and the scope it
+/// 12-2: one call of every API method but `api.version` and `run.info`, with valid params, and the scope it
 /// needs; `folder` and `session` name a saved folder and Telnet session. The engine tests check
 /// it covers [`Request::METHODS`], so a new method needs a case here.
 pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Value, Scope)> {
@@ -517,10 +517,10 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
     ]
 }
 
-/// Fails unless `cases` has one entry for every API method but `api.version`.
+/// Fails unless `cases` has one entry for every API method but `api.version` and `run.info`.
 pub fn assert_cases_cover_the_api(cases: &[(&'static str, Value, Scope)]) {
     let mut covered: Vec<_> = cases.iter().map(|(method, _, _)| *method).collect();
-    covered.push("api.version");
+    covered.extend(["api.version", "run.info"]);
     covered.sort_unstable();
     let mut all: Vec<_> = Request::METHODS.iter().map(|info| info.name).collect();
     all.sort_unstable();
@@ -624,16 +624,18 @@ impl Lang {
         err
     }
 
-    /// Every method but `api.version` is denied with no scope and with every scope but its
-    /// own, naming the missing scope, and leaves the store and tabs alone; its own scope lets
-    /// it through.
+    /// Every method but `api.version` and `run.info` is denied with no scope and with every scope
+    /// but its own, naming the missing scope, and leaves the store and tabs alone; its own scope
+    /// lets it through.
     pub fn assert_every_method_needs_its_scope(&self) {
         let fixture = Fixture::new();
         let (folder, session) = fixture.saved_telnet_session();
         let cases = api_cases(folder, session);
         assert_cases_cover_the_api(&cases);
 
-        (self.run)(&fixture, &(self.call)("api.version", &Value::Null)).expect("no scope");
+        for free in ["api.version", "run.info"] {
+            (self.run)(&fixture, &(self.call)(free, &Value::Null)).expect("no scope");
+        }
         for (method, params, scope) in &cases {
             let call = (self.call)(method, params);
             let others: Vec<_> = Scope::ALL

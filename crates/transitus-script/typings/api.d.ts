@@ -775,6 +775,18 @@ export interface RunCommandRequest {
 	timeout_ms: number;
 }
 
+/** What the API knows of the run making a call: the tab it is bound to and how it may act. */
+export interface RunInfo {
+	/** Whether the run may act on every tab. */
+	any_tab: boolean;
+	/** Whether a user can answer a dialog. */
+	attended: boolean;
+	/** The run's name, such as the script's file name; null when unknown. */
+	label?: string | null;
+	/** The tab the run is bound to; null when it holds `tabs:any`, was started without a tab, or is not a script run. */
+	tab?: TabId | null;
+}
+
 /** The mode a `tabs.run_command` caller asks for. */
 export type RunMode =
 	/** Exec on SSH tabs, shell on the other terminal tabs. */
@@ -1238,6 +1250,10 @@ export interface Transitus {
 	api: {
 		/** The API version this build serves. */
 		version(): Promise<ApiVersion>;
+	};
+	run: {
+		/** The calling run's own binding: its tab, whether it may act on every tab, whether a user is attending and its label. Needs no scope, as it reveals only the caller's own origin. */
+		info(): Promise<RunInfo>;
 	};
 	sessions: {
 		/** Saved sessions, optionally only those directly in one folder. */

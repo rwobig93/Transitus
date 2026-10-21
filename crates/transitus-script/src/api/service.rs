@@ -129,6 +129,7 @@ impl Api {
         let host = self.host.as_ref();
         match request {
             Request::Version(_) => to_json(ApiVersion::CURRENT),
+            Request::RunInfo(_) => to_json(origin.info()),
             Request::ListSessions(p) => to_json(self.store.sessions(p.folder)?),
             Request::GetSession(p) => to_json(self.store.session(p.id)?),
             Request::CreateSession(p) => to_json(self.store.create_session(p)?),

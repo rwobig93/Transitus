@@ -199,3 +199,44 @@ async fn an_owner_or_a_run_with_tabs_any_reaches_every_tab() {
 
     assert_eq!(f.sent_to(), [TabId(2), TabId(2)]);
 }
+
+#[tokio::test]
+async fn a_run_learns_its_own_binding_from_run_info() {
+    let f = open(&[1, 2]);
+    let any = CallOrigin::new("fleet.lua", false)
+        .with_tab_access(TabAccess::for_run(true, Some(TabId(1))));
+    let info = |origin: CallOrigin| {
+        let f = &f;
+        async move {
+            f.call_from(&origin, "run.info", Value::Null)
+                .await
+                .expect("run.info")
+        }
+    };
+
+    assert_eq!(
+        info(bound(2)).await,
+        json!({ "tab": 2, "any_tab": false, "attended": true, "label": "deploy.lua" })
+    );
+    assert_eq!(
+        info(unbound()).await,
+        json!({ "tab": null, "any_tab": false, "attended": false, "label": "nightly.lua" })
+    );
+    assert_eq!(
+        info(any).await,
+        json!({ "tab": null, "any_tab": true, "attended": false, "label": "fleet.lua" })
+    );
+    assert_eq!(
+        info(CallOrigin::anonymous()).await,
+        json!({ "tab": null, "any_tab": true, "attended": true, "label": null })
+    );
+}
+
+#[tokio::test]
+async fn run_info_needs_no_tab_even_for_an_unbound_run() {
+    let f = open(&[]);
+
+    let info = f.call_from(&unbound(), "run.info", Value::Null).await;
+
+    assert!(info.is_ok(), "{info:?}");
+}

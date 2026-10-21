@@ -262,6 +262,15 @@ class ScopeAndAuthTests(ServerTestCase):
 		self.assertIn("tabs:any", client.scopes)
 		self.assertEqual(output["stdout"], "ran: uptime")
 
+	def test_run_info_reports_the_binding_of_the_token_without_a_scope(self) -> None:
+		bound = self.connect("bound_token").run.info()
+		any_tab = self.connect("any_tab_token").run.info()
+		unattended = self.connect("unattended_token").run.info()
+
+		self.assertEqual(bound, {"tab": 1, "any_tab": False, "attended": True, "label": "bound.py"})
+		self.assertEqual(any_tab, {"tab": None, "any_tab": True, "attended": True, "label": "any.py"})
+		self.assertEqual(unattended, {"tab": None, "any_tab": False, "attended": False, "label": "unattended.py"})
+
 	def test_a_read_only_token_is_refused_a_profile_write_by_the_server(self) -> None:
 		client = self.connect("read_only_token")
 		profile = {"kind": "keepalive", "id": NIL_UUID, "name": "Blocked", "schema_version": 1}

@@ -45,6 +45,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 | Group | Calls |
 | --- | --- |
 | `transitus.api` | `version` |
+| `transitus.run` | `info`: the run's own binding, see [Tab binding](#tab-binding) |
 | `transitus.sessions` | `list`, `get`, `create`, `update`, `move`, `delete`, `connect` |
 | `transitus.folders` | `list`, `create`, `rename`, `move`, `delete` (empty folders only) |
 | `transitus.profiles` | `list`, `get`, `get_default`, `create`, `update`, `delete`, `set_default`, each for one `kind`: `color`, `highlight`, `keepalive`, `ssh_config` or `button_bar` |
@@ -247,8 +248,9 @@ To run one command as root, ask once, let `sudo` read the password with a prompt
 -- transitus:capabilities
 -- api = ["ui:prompt", "tabs:exec"]
 
--- Restarts nginx as root on `tab`, the tab the run is bound to.
-local function restart_nginx(tab)
+-- Restarts nginx as root on the tab the run is bound to.
+local function restart_nginx()
+  local tab = transitus.run.info().tab
   local answer = transitus.ui.secret{ title = "Restart nginx", label = "sudo password" }
   if not answer.submitted then return end
   local out = transitus.tabs.run_command{
@@ -344,6 +346,7 @@ A run acts on one tab only: the tab it was started from. Transitus enforces this
 - `tabs.list`, the `sessions`, `folders` and `profiles` groups and `vault.list` work as before, and a `ui` question without a `tab` opens in the window of the run's tab
 - A tab the script opens itself with `sessions.connect` is another tab: acting on it needs `tabs:any`
 - Once the run's tab is closed, its next tab call fails with `tab_gone`
+- A script learns its tab with `transitus.run.info()`, which needs no scope and returns `tab` (the tab id, or null), `any_tab` (true with `tabs:any`), `attended` (whether you can answer a dialog) and `label` (the script's name). Pass `tab` on to the tab calls: nothing fills it in for you. A script that works from the Scripts panel, a button or `transitus-cli run-script --tab` needs no tab argument of its own
 
 To let a script act on every tab, add `tabs:any` to its manifest. The Scripts panel shows it as `tabs:any (can act on any tab)`:
 

@@ -87,7 +87,7 @@ Every script, in any of the three languages, reaches the automation API only wit
 | `ui:prompt` | Asks you questions, reaches nothing else |
 | `tabs:any` | Lets the tab scopes reach every open tab instead of only the run's own tab; no call needs it on its own |
 
-`api.version` needs no scope. A script without an `api` key gets no scope, and a call it makes without the scope fails with `permission_denied` naming the missing scope. An unknown scope is a manifest error, so a typo never widens what a script may do
+`api.version` and `run.info` (the run's own tab binding) need no scope. A script without an `api` key gets no scope, and a call it makes without the scope fails with `permission_denied` naming the missing scope. An unknown scope is a manifest error, so a typo never widens what a script may do
 
 The tab scopes reach one tab: the tab the run was started from (the active tab when you press **Run** or a script button, or the tab `transitus-cli run-script --tab` names). A call on another tab fails with `tab_out_of_scope`, a run started without a tab fails every tab call with `tab_not_bound`, and a call after its tab closed fails with `tab_gone`. The binding is kept by Transitus, for a Python run with its token on the server side, so no API call can change it. `tabs:any` lifts it; see [Tab binding](user/scripting.md#tab-binding)
 
@@ -144,7 +144,7 @@ The script connects each session that has no connected tab, waits for the shell 
 
 ### Run a command on one tab
 
-`run-command-on-tab.lua` takes the id of a terminal tab (`tab`, as `tabs.list` reports it), a `command` and a `timeout` in seconds, and prints how the command ran and what it printed. Its manifest has `tabs:exec` but not `tabs:any`, so it acts only on the tab it was started from: start it from that tab in the Scripts panel, or pass `--tab` with the same id to `transitus-cli run-script`. Naming any other tab fails with `tab_out_of_scope`
+`run-command-on-tab.lua` takes a `command` and a `timeout` in seconds and prints how the command ran and what it printed. Its manifest has `tabs:exec` but not `tabs:any`, so it acts only on the tab it was started from: start it from that tab in the Scripts panel, or pass `--tab` to `transitus-cli run-script`. The script learns that tab from `transitus.run.info().tab`, so it needs no `tab` argument; the optional `tab` parameter is for a command line run that names the tab itself. Naming any other tab fails with `tab_out_of_scope`
 
 ### Ask the user a question
 
@@ -152,7 +152,7 @@ The script connects each session that has no connected tab, waits for the shell 
 
 ### Run a command as root with sudo
 
-`ui-secret-sudo.lua` asks for the sudo password in a masked dialog. The script never sees the password: `ui.secret` returns a handle that only `tabs.run_command` accepts as `secret_input`, which types the password when the line `sudo password: ` appears. `sudo -k` at the end drops sudo's cached credentials. It needs somebody to answer the dialog, so it fails in an unattended run. See [Scrollback and secrets](user/scripting.md#scrollback-and-secrets)
+`ui-secret-sudo.lua` asks for the sudo password in a masked dialog. It runs on the tab the run is bound to, which it learns from `transitus.run.info()`. The script never sees the password: `ui.secret` returns a handle that only `tabs.run_command` accepts as `secret_input`, which types the password when the line `sudo password: ` appears. `sudo -k` at the end drops sudo's cached credentials. It needs somebody to answer the dialog, so it fails in an unattended run. See [Scrollback and secrets](user/scripting.md#scrollback-and-secrets)
 
 ### Run the new examples
 
@@ -160,11 +160,11 @@ The script connects each session that has no connected tab, waits for the shell 
 # a question with defaults, answered by nobody
 transitus-cli run-script examples/js/pick-and-confirm.js --non-interactive
 
-# a command on the tab with id 3 (the tab the run is bound to)
-transitus-cli run-script examples/lua/run-command-on-tab.lua --tab 3 --arg tab=3 --arg command="uptime"
+# a command on the tab with id 3, the tab the run is bound to (the script reads it with run.info)
+transitus-cli run-script examples/lua/run-command-on-tab.lua --tab 3 --arg command="uptime"
 
 # sudo on tab 3: Transitus shows the password dialog
-transitus-cli run-script examples/lua/ui-secret-sudo.lua --tab 3 --arg tab=3 --arg command="systemctl status ssh"
+transitus-cli run-script examples/lua/ui-secret-sudo.lua --tab 3 --arg command="systemctl status ssh"
 
 # every session of the folder Lab, output in examples/lua/output/Lab.txt
 transitus-cli run-script examples/lua/run-command-on-folder.lua --arg folder=Lab

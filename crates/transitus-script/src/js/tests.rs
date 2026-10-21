@@ -623,3 +623,25 @@ fn a_telnet_session_is_no_tcp_client_without_write_scopes() {
 fn an_rdp_drive_share_needs_a_matching_filesystem_grant() {
     JS.assert_a_drive_share_needs_a_filesystem_grant();
 }
+
+#[test]
+fn run_info_tells_a_script_its_tab_without_any_scope() {
+    let mut fixture = Fixture::new();
+    fixture.tab = Some(TabId(4));
+
+    let bound = run(
+        &fixture,
+        r#"
+        const info = await transitus.run.info();
+        if (info.tab !== 4 || info.any_tab !== false || info.label !== "script.js") throw new Error(JSON.stringify(info));
+        "#,
+    );
+    fixture.tab = None;
+    let unbound = run(
+        &fixture,
+        "const info = await transitus.run.info(); if (info.tab !== null || info.any_tab) throw new Error('bound');",
+    );
+
+    bound.expect("bound run");
+    unbound.expect("unbound run");
+}

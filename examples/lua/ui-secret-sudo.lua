@@ -5,8 +5,7 @@
 -- name = "tab"
 -- type = "integer"
 -- label = "Tab id"
--- description = "The id of the SSH terminal tab, as tabs.list reports it; the tab this run is bound to"
--- required = true
+-- description = "The id of the SSH terminal tab, as tabs.list reports it; defaults to the tab this run is bound to"
 -- min = 1
 -- [[parameter]]
 -- name = "command"
@@ -33,11 +32,12 @@
 -- nothing is typed.
 --
 -- Arguments (transitus.args):
---   tab      id of the tab to run on                        (required)
+--   tab      id of the tab to run on                        (default: the tab the run is bound to)
 --   command  the command to run as root                     (default id -un)
 --   timeout  seconds to wait for the command to finish      (default 60)
 
-local tab = tonumber(transitus.args.tab) or error("pass tab=<id of the tab, as tabs.list reports it>")
+local tab = tonumber(transitus.args.tab) or transitus.run.info().tab
+	or error("this run is not bound to a tab; start it from a tab, or pass tab=<id of the tab, as tabs.list reports it>")
 local command = transitus.args.command or "id -un"
 local timeout_ms = (tonumber(transitus.args.timeout) or 60) * 1000
 

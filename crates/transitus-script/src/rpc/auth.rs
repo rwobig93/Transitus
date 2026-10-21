@@ -101,7 +101,7 @@ impl Scope {
     pub fn required_for(request: &Request) -> Option<Scope> {
         use Request as R;
         match request {
-            R::Version(_) => None,
+            R::Version(_) | R::RunInfo(_) => None,
             R::ListSessions(_)
             | R::GetSession(_)
             | R::ListFolders(_)

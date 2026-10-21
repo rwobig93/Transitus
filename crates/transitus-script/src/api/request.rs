@@ -19,8 +19,8 @@ use super::error::{ApiError, ErrorKind};
 use super::model::{
     BroadcastResult, BroadcastTarget, ButtonBarIdSchema, ButtonBarSummary, CommandMode,
     CommandOutput, Folder, FolderIdSchema, LineEnding, NewProfile, Profile, ProfileDeleted,
-    ProfileIdSchema, ProfileKind, ProfileSummary, ScreenText, Session, SessionIdSchema, TabId,
-    TabInfo, VaultRef, WaitMatch,
+    ProfileIdSchema, ProfileKind, ProfileSummary, RunInfo, ScreenText, Session, SessionIdSchema,
+    TabId, TabInfo, VaultRef, WaitMatch,
 };
 use super::text::{ReadTextRequest, TextPage};
 use super::ui::{
@@ -1330,6 +1330,8 @@ macro_rules! methods {
 methods! {
     /// The API version this build serves.
     Version = "api.version", NoParams => ApiVersion;
+    /// The calling run's own binding: its tab, whether it may act on every tab, whether a user is attending and its label. Needs no scope, as it reveals only the caller's own origin.
+    RunInfo = "run.info", NoParams => RunInfo;
     /// Saved sessions, optionally only those directly in one folder.
     ListSessions = "sessions.list", ListSessionsRequest => Vec<Session>;
     /// One saved session.
@@ -1430,6 +1432,7 @@ impl Request {
         use Request as R;
         match self {
             R::Version(_)
+            | R::RunInfo(_)
             | R::ListSessions(_)
             | R::GetSession(_)
             | R::CreateSession(_)
@@ -2080,6 +2083,7 @@ mod tests {
     /// new method is classified on purpose, never by default.
     const REACH: &[(&str, Reach)] = &[
         ("api.version", Reach::NoTab),
+        ("run.info", Reach::NoTab),
         ("sessions.list", Reach::NoTab),
         ("sessions.get", Reach::NoTab),
         ("sessions.create", Reach::NoTab),
@@ -2136,7 +2140,7 @@ mod tests {
         let cases = cases
             .iter()
             .map(|(name, params, _)| (*name, params.clone()))
-            .chain([("api.version", Value::Null)]);
+            .chain([("api.version", Value::Null), ("run.info", Value::Null)]);
         for (name, params) in cases {
             let request = Request::from_json(name, params).expect(name);
             let expected = match REACH.iter().find(|(method, _)| *method == name) {

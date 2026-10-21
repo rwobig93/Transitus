@@ -12,8 +12,9 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::LockedFields;
 use transitus_script::api::{
-    Api, ApiError, CancelToken, ErrorKind, Host, HostFuture, Request, ScreenText, TabId, TabInfo,
-    WaitMatch, WaitPattern,
+    Api, ApiError, CallOrigin, CancelToken, CommandMode, CommandOutput, CompletedBy, ErrorKind,
+    Host, HostFuture, Request, RunCommandSpec, ScreenText, ScriptError, TabId, TabInfo, WaitMatch,
+    WaitPattern,
 };
 use transitus_script::host::{
     EngineRegistry, Manifest, MemoryLog, Parameters, RunOrigin, RunRequest, ScriptHost,
@@ -57,6 +58,25 @@ impl Host for NoGui {
 
     fn invoke_button(&self, _tab: TabId, _bar: ButtonBarId, _index: u32) -> HostFuture<'_, ()> {
         Box::pin(async { Ok(()) })
+    }
+
+    fn run_command(
+        &self,
+        _origin: CallOrigin,
+        spec: RunCommandSpec,
+    ) -> HostFuture<'_, CommandOutput> {
+        let stdout = format!("ran on tab {}", spec.tab().0);
+        Box::pin(async move {
+            Ok(CommandOutput {
+                mode: CommandMode::Exec,
+                stdout,
+                stderr: String::new(),
+                exit_status: Some(0),
+                signal: None,
+                truncated: false,
+                completed_by: CompletedBy::Exit,
+            })
+        })
     }
 
     fn vault_entries(&self) -> HostFuture<'_, Vec<CredentialRef>> {
@@ -103,6 +123,17 @@ impl Lab {
 
     /// [`Lab::run`] for a run that starts as `origin`.
     fn run_as(&self, example: &str, args: &[&str], origin: RunOrigin) -> Vec<String> {
+        self.try_run_as(example, args, origin)
+            .unwrap_or_else(|err| panic!("{example}: {err:?}"))
+    }
+
+    /// [`Lab::run_as`] that returns the failure of the run.
+    fn try_run_as(
+        &self,
+        example: &str,
+        args: &[&str],
+        origin: RunOrigin,
+    ) -> Result<Vec<String>, ScriptError> {
         let log = Arc::new(MemoryLog::default());
         let args: BTreeMap<String, String> = args
             .iter()
@@ -116,9 +147,8 @@ impl Lab {
             cancel: CancelToken::new(),
             log: log.clone(),
             origin,
-        })
-        .unwrap_or_else(|err| panic!("{example}: {err:?}"));
-        log.lines().into_iter().map(|(_, line)| line).collect()
+        })?;
+        Ok(log.lines().into_iter().map(|(_, line)| line).collect())
     }
 
     fn call(&self, method: &str, params: Value) -> Value {
@@ -408,4 +438,48 @@ fn update_jump_host_declares_what_the_command_line_checks() {
     assert!(complete.missing.is_empty());
     assert_eq!(complete.args["apply"], "false", "the default is filled in");
     assert!(wrong_flag.is_err(), "apply is a boolean");
+}
+
+#[test]
+fn the_tab_examples_default_to_the_tab_the_run_is_bound_to() {
+    let lab = Lab::new();
+    let bound = || RunOrigin::default().with_tab(Some(TabId(7)));
+    let example = "lua/run-command-on-tab.lua";
+
+    let from_binding = lab.run_as(example, &[], bound());
+    let named = lab.run_as(example, &["tab=7"], bound());
+    let unbound = lab.try_run_as(example, &[], RunOrigin::default());
+    let elsewhere = lab.try_run_as(example, &["tab=8"], bound());
+
+    assert!(
+        from_binding.contains(&"ran on tab 7".to_owned()),
+        "{from_binding:?}"
+    );
+    assert_eq!(named, from_binding);
+    let unbound = unbound.expect_err("no tab to act on");
+    assert!(
+        unbound.message.contains("not bound to a tab"),
+        "{unbound:?}"
+    );
+    let elsewhere = elsewhere.expect_err("another tab");
+    assert_eq!(elsewhere.kind, ErrorKind::TabOutOfScope, "{elsewhere:?}");
+}
+
+#[test]
+fn the_tab_parameter_of_the_examples_is_optional() {
+    for file in ["lua/run-command-on-tab.lua", "lua/ui-secret-sudo.lua"] {
+        let source = std::fs::read_to_string(example_path(file)).expect("read");
+        let parameters = Parameters::parse(&source, "--").expect("parameters");
+
+        let resolved = parameters
+            .resolve(&BTreeMap::new(), None)
+            .unwrap_or_else(|err| panic!("{file}: {err:?}"));
+
+        assert!(
+            resolved.missing.is_empty(),
+            "{file}: {:?}",
+            resolved.missing
+        );
+        assert!(source.contains("transitus.run.info().tab"), "{file}");
+    }
 }

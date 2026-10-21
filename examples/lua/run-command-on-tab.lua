@@ -5,8 +5,7 @@
 -- name = "tab"
 -- type = "integer"
 -- label = "Tab id"
--- description = "The id of the terminal tab, as tabs.list reports it; the tab this run is bound to"
--- required = true
+-- description = "The id of the terminal tab, as tabs.list reports it; defaults to the tab this run is bound to"
 -- min = 1
 -- [[parameter]]
 -- name = "command"
@@ -31,11 +30,14 @@
 -- the tab, and the exit status is reported) and types it into the tab otherwise (Telnet, serial).
 --
 -- Arguments (transitus.args):
---   tab      id of the tab to run on                       (required)
+--   tab      id of the tab to run on                       (default: the tab the run is bound to)
 --   command  the command to run                            (default uname -a)
 --   timeout  seconds to wait for the command to finish     (default 30)
 
-local tab = tonumber(transitus.args.tab) or error("pass tab=<id of the tab, as tabs.list reports it>")
+-- run.info reports the tab this run was started from, so the tab argument is only needed on the
+-- command line without --tab.
+local tab = tonumber(transitus.args.tab) or transitus.run.info().tab
+	or error("this run is not bound to a tab; start it from a tab, or pass tab=<id of the tab, as tabs.list reports it>")
 local command = transitus.args.command or "uname -a"
 local timeout_ms = (tonumber(transitus.args.timeout) or 30) * 1000
 

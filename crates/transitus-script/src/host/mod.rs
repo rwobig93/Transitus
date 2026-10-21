@@ -15,8 +15,8 @@
 //!
 //! This is the sandbox boundary for Lua and JavaScript (security.md section 1, "script sandbox
 //! escape"); Python is outside it by design (8-7). Engines start with no filesystem, process,
-//! network or automation API access (only `api.version`). A manifest re-grants explicit
-//! allow-lists only - API scopes (12-2, the local API's [`crate::rpc::Scope`] vocabulary),
+//! network or automation API access (only `api.version` and `run.info`). A manifest re-grants
+//! explicit allow-lists only - API scopes (12-2, the local API's [`crate::rpc::Scope`] vocabulary),
 //! folders (canonicalized, so `..` and symlinks cannot leave them), programs, `host:port`
 //! endpoints and vault entries - and anything else fails with `PermissionDenied`. A grant in
 //! the grants file lists the same keys and is only used for a script without a manifest whose

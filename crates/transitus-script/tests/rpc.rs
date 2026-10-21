@@ -1136,3 +1136,42 @@ async fn a_revoked_token_makes_no_call_at_all() {
     assert_eq!(code(result), RpcErrorCode::Unauthorized);
     assert!(f.prompts().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_info_reports_the_binding_a_token_or_an_owner_origin_carries() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut scoped = f
+        .issue(json!({ "scopes": ["tabs:read"], "tab": 1, "label": "job.py", "attended": false }))
+        .await;
+    let mut any = f
+        .issue(json!({ "scopes": ["tabs:read", "tabs:any"], "label": "fleet.py" }))
+        .await;
+    let mut owner = f.owner().await;
+
+    let bound = scoped.call("run.info", Value::Null).await.expect("bound");
+    let widened = any.call("run.info", Value::Null).await.expect("any tab");
+    let fresh = owner.call("run.info", Value::Null).await.expect("owner");
+    owner
+        .call(
+            "rpc.set_origin",
+            json!({ "label": "cron.lua", "attended": false, "tab": 3 }),
+        )
+        .await
+        .expect("origin");
+    let set = owner.call("run.info", Value::Null).await.expect("set");
+
+    assert_eq!(
+        bound,
+        json!({ "tab": 1, "any_tab": false, "attended": false, "label": "job.py" })
+    );
+    assert_eq!(
+        widened,
+        json!({ "tab": null, "any_tab": true, "attended": true, "label": "fleet.py" })
+    );
+    assert_eq!(fresh["any_tab"], json!(true));
+    assert_eq!(fresh["tab"], Value::Null);
+    assert_eq!(
+        set,
+        json!({ "tab": 3, "any_tab": false, "attended": false, "label": "cron.lua" })
+    );
+}

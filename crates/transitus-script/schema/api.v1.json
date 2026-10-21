@@ -3303,6 +3303,42 @@
       ],
       "type": "object"
     },
+    "RunInfo": {
+      "description": "What the API knows of the run making a call: the tab it is bound to and how it may act.",
+      "properties": {
+        "any_tab": {
+          "description": "Whether the run may act on every tab.",
+          "type": "boolean"
+        },
+        "attended": {
+          "description": "Whether a user can answer a dialog.",
+          "type": "boolean"
+        },
+        "label": {
+          "description": "The run's name, such as the script's file name; null when unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tab": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TabId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tab the run is bound to; null when it holds `tabs:any`, was started without a tab,\nor is not a script run."
+        }
+      },
+      "required": [
+        "any_tab",
+        "attended"
+      ],
+      "type": "object"
+    },
     "RunMode": {
       "description": "The mode a `tabs.run_command` caller asks for.",
       "oneOf": [
@@ -4730,6 +4766,16 @@
       },
       "result": {
         "$ref": "#/$defs/ApiVersion"
+      }
+    },
+    {
+      "description": "The calling run's own binding: its tab, whether it may act on every tab, whether a user is attending and its label. Needs no scope, as it reveals only the caller's own origin.",
+      "name": "run.info",
+      "params": {
+        "$ref": "#/$defs/NoParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RunInfo"
       }
     },
     {

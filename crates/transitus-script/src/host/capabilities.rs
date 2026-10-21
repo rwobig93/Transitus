@@ -36,7 +36,8 @@ const BLOCK_MARKERS: [&str; 2] = [MANIFEST_MARKER, PARAMETERS_MARKER];
 /// `api` lists the automation API scopes of the run, in the vocabulary of the local API's
 /// scoped tokens and of Python manifests ([`Scope`]: `sessions:read`, `sessions:write`,
 /// `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `ui:prompt`,
-/// `tabs:any`); every method but `api.version` needs the scope [`Scope::required_for`] names.
+/// `tabs:any`); every method but `api.version` and `run.info` needs the scope
+/// [`Scope::required_for`] names.
 /// No `api` key grants no scope. The decision, and what the scopes do not contain:
 /// - The tab scopes reach only the tab the run was started from (the tab binding,
 ///   [`crate::api::TabAccess`]); `tabs:any` lets them reach every tab, including tabs the run
@@ -357,6 +358,7 @@ fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
         R::CreateSession(params) => Some(&params.protocol),
         R::UpdateSession(params) => Some(&params.session.protocol),
         R::Version(_)
+        | R::RunInfo(_)
         | R::ListSessions(_)
         | R::GetSession(_)
         | R::MoveSession(_)

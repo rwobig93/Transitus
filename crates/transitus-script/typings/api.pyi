@@ -1008,6 +1008,18 @@ class RunCommandRequest(TypedDict):
 	timeout_ms: int
 	"""Required: give up after this many milliseconds (at most one day). Output is not returned on timeout; read the scrollback instead."""
 
+class RunInfo(TypedDict):
+	"""What the API knows of the run making a call: the tab it is bound to and how it may act."""
+
+	any_tab: bool
+	"""Whether the run may act on every tab."""
+	attended: bool
+	"""Whether a user can answer a dialog."""
+	label: NotRequired[str | None]
+	"""The run's name, such as the script's file name; null when unknown."""
+	tab: NotRequired[TabId | None]
+	"""The tab the run is bound to; null when it holds `tabs:any`, was started without a tab, or is not a script run."""
+
 # The mode a `tabs.run_command` caller asks for.
 RunMode: TypeAlias = Literal["auto", "exec", "shell"]
 
@@ -1362,6 +1374,10 @@ class TransitusApi:
 	def version(self) -> ApiVersion:
 		"""The API version this build serves."""
 
+class TransitusRun:
+	def info(self) -> RunInfo:
+		"""The calling run's own binding: its tab, whether it may act on every tab, whether a user is attending and its label. Needs no scope, as it reveals only the caller's own origin."""
+
 class TransitusSessions:
 	def list(self, *, folder: FolderId | None = ...) -> builtins.list[Session]:
 		"""Saved sessions, optionally only those directly in one folder."""
@@ -1460,6 +1476,7 @@ class Transitus:
 	"""The client object scripts call; one attribute per namespace."""
 
 	api: TransitusApi
+	run: TransitusRun
 	sessions: TransitusSessions
 	folders: TransitusFolders
 	profiles: TransitusProfiles

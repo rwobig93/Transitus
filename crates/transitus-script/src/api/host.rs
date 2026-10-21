@@ -9,7 +9,7 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 
 use super::error::{ApiError, ErrorKind};
-use super::model::{CommandOutput, ScreenText, TabId, TabInfo, WaitMatch};
+use super::model::{CommandOutput, RunInfo, ScreenText, TabId, TabInfo, WaitMatch};
 use super::prompt::{UiAnswer, UiPrompt};
 use super::request::{ButtonAnswers, RunCommandSpec, TabTargets, WaitPattern};
 use super::text::{ReadTextSpec, TextPage};
@@ -201,6 +201,16 @@ impl CallOrigin {
     /// The tabs the caller may act on.
     pub fn tab_access(&self) -> TabAccess {
         self.tab
+    }
+
+    /// What `run.info` tells the caller about itself.
+    pub fn info(&self) -> RunInfo {
+        RunInfo {
+            tab: self.tab.bound_tab(),
+            any_tab: self.tab == TabAccess::Any,
+            attended: self.attended,
+            label: (!self.label.is_empty()).then(|| self.label.clone()),
+        }
     }
 }
 

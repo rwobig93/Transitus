@@ -333,6 +333,20 @@ pub struct TabInfo {
     pub state: TabState,
 }
 
+/// What the API knows of the run making a call: the tab it is bound to and how it may act.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunInfo {
+    /// The tab the run is bound to; null when it holds `tabs:any`, was started without a tab,
+    /// or is not a script run.
+    pub tab: Option<TabId>,
+    /// Whether the run may act on every tab.
+    pub any_tab: bool,
+    /// Whether a user can answer a dialog.
+    pub attended: bool,
+    /// The run's name, such as the script's file name; null when unknown.
+    pub label: Option<String>,
+}
+
 /// The visible screen of a terminal tab as text, one string per row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ScreenText {

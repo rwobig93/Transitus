@@ -43,7 +43,7 @@ use transitus_core::model::{
     DataBits, FlowControl, Folder, FolderId, FtpSecurity, FtpSessionConfig, Parity, ProtocolConfig,
     RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelSettings, RdpDisplayOverrides, RdpSecurity,
     RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig,
-    StopBits, TelnetSessionConfig, TerminalSettings, TransferMode,
+    StopBits, TelnetSessionConfig, TerminalSettings, TransferMode, Units,
 };
 use transitus_vault::{EntryKind, VaultEntry};
 
@@ -338,7 +338,7 @@ impl Collector {
         let folder = self.folder_for(folders);
         self.report(&label, mapped.unmapped)?;
         let entities = &mut self.bundle.entities;
-        entities.sessions.push(Session {
+        let mut session = Session {
             id: SessionId::random(),
             name,
             folder: Some(folder),
@@ -350,7 +350,9 @@ impl Collector {
             protocol_profile: None,
             terminal: TerminalSettings::default(),
             order: None,
-        });
+        };
+        session.clear_baseline_equal(Units::Behaviour);
+        entities.sessions.push(session);
         self.bundle.credentials.extend(mapped.key_file);
         Ok(())
     }

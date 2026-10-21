@@ -2,14 +2,16 @@ use std::path::{Path, PathBuf};
 
 use transitus_core::button_bar::NoScriptEngine;
 use transitus_core::model::{
-    DataBits, FlowControl, Folder, FtpSecurity, Parity, ProtocolConfig, Session, SshAuthMethod,
-    StopBits,
+    DataBits, FlowControl, Folder, Parity, ProtocolConfig, Session, SshAuthMethod, StopBits,
 };
 use transitus_import::{
     ImportBundle, ImportError, ImportPreview, ImportTarget, Importer, ItemStatus, Resolutions,
     SecureCrtImporter, Stores,
 };
 use transitus_vault::EntryKind;
+
+mod common;
+use common::ProtocolKeys;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/securecrt");
 const SENTINEL: &str = "SECRET-SENTINEL-4d2a";
@@ -98,7 +100,8 @@ fn an_ssh2_session_maps_host_port_and_its_key_file() {
     };
     assert_eq!(ssh.host, "core-sw-1.example.test");
     assert_eq!(ssh.port, Some(2222));
-    assert_eq!(ssh.auth_method, Some(SshAuthMethod::PublicKey));
+    // Public key authentication is the baseline, so it is left to inherit.
+    assert_eq!(ssh.auth_method, None);
     assert_eq!(ssh.proxy, None);
 
     let [key] = bundle.credentials.as_slice() else {
@@ -131,7 +134,8 @@ fn a_serial_session_maps_every_line_setting() {
         panic!("a serial session");
     };
     assert_eq!(serial.port, "COM7");
-    assert_eq!(serial.baud_rate, Some(115_200));
+    // The baseline baud rate is left to inherit; the other line settings differ from it.
+    assert_eq!(serial.baud_rate, None);
     assert_eq!(serial.data_bits, Some(DataBits::Seven));
     assert_eq!(serial.parity, Some(Parity::Even));
     assert_eq!(serial.stop_bits, Some(StopBits::Two));
@@ -161,7 +165,7 @@ fn an_sftp_session_maps_like_ssh2_into_an_sftp_session() {
         panic!("an SFTP session");
     };
     assert_eq!((sftp.host.as_str(), sftp.dial_port()), ("files.test", 22));
-    assert_eq!(sftp.auth_method, Some(SshAuthMethod::PublicKey));
+    assert_eq!(sftp.auth_method, None);
     let [key] = bundle.credentials.as_slice() else {
         panic!("exactly the key file reference");
     };
@@ -181,8 +185,9 @@ fn an_ftp_session_maps_host_port_and_user_and_asks_for_tls() {
     };
     assert_eq!((ftp.host.as_str(), ftp.dial_port()), ("ftp.test", 2069));
     assert_eq!(ftp.username.as_deref(), Some("ops"));
-    assert_eq!(ftp.security, Some(FtpSecurity::ExplicitTls), "fails closed");
-    assert_eq!(ftp.passive, Some(true));
+    // Explicit TLS and passive mode are the baseline, so they are left to inherit.
+    assert_eq!(ftp.security, None);
+    assert_eq!(ftp.passive, None);
     assert!(!unmapped(&bundle, &session.name).contains(&"Username".to_owned()));
 
     let defaulted = parse("S:\"Protocol Name\"=FTP\nS:\"Hostname\"=ftp.test\n").expect("parse");
@@ -350,11 +355,11 @@ fn serial_settings_transitus_lacks_keep_a_default_and_are_reported() {
     let ProtocolConfig::Serial(serial) = &bundle.entities.sessions[0].protocol else {
         panic!("a serial session");
     };
-    assert_eq!(serial.parity, Some(Parity::None));
-    assert_eq!(serial.stop_bits, Some(StopBits::One));
+    assert_eq!(serial.parity, None);
+    assert_eq!(serial.stop_bits, None);
     assert_eq!(serial.flow_control, Some(FlowControl::Software));
     assert_eq!(serial.baud_rate, Some(38_400));
-    assert_eq!(serial.data_bits, Some(DataBits::Eight));
+    assert_eq!(serial.data_bits, None);
     assert_eq!(
         unmapped(&bundle, "COM3"),
         ["Parity", "Stop Bits", "DTR Flow Control"]
@@ -804,4 +809,70 @@ fn the_option_leaves_ftp_names_and_other_sessions_alone() {
         "S:\"Protocol Name\"=Telnet\nS:\"Hostname\"=t.test\nS:\"Username\"=ops\n",
     );
     assert!(unmapped(&telnet, "t.test").contains(&"Username".to_owned()));
+}
+
+// --- inherited behaviour -------------------------------------------------------------
+
+fn only_session(text: &str) -> Session {
+    SecureCrtImporter::new()
+        .with_usernames(true)
+        .parse(text.as_bytes())
+        .expect("parse")
+        .entities
+        .sessions
+        .remove(0)
+}
+
+#[test]
+fn settings_equal_to_the_defaults_are_left_to_inherit_and_connection_values_stay() {
+    // Public key authentication and the transfer mode are the baseline; the port, user name and
+    // credential are what the file says, even at the standard port.
+    let ssh = only_session(concat!(
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=h.test\nD:\"[SSH2] Port\"=00000016\n",
+        "S:\"Username\"=deploy\nS:\"Identity Filename V2\"=/home/u/.ssh/id_ed25519\n",
+    ));
+    ProtocolKeys::of(&ssh).assert_exactly(&["protocol", "host", "port", "username", "credential"]);
+    let ProtocolConfig::Ssh(config) = &ssh.protocol else {
+        panic!("ssh session");
+    };
+    assert_eq!(config.port, Some(22));
+    assert_eq!(config.username.as_deref(), Some("deploy"));
+
+    let rdp = only_session("S:\"Protocol Name\"=RDP\nS:\"Hostname\"=h.test\n");
+    ProtocolKeys::of(&rdp).assert_exactly(&["protocol", "host", "port"]);
+
+    let ftp = only_session("S:\"Protocol Name\"=FTP\nS:\"Hostname\"=h.test\nS:\"Username\"=ops\n");
+    ProtocolKeys::of(&ftp).assert_exactly(&["protocol", "host", "port", "username"]);
+
+    let serial = only_session(concat!(
+        "S:\"Protocol Name\"=Serial\nS:\"Com Port\"=COM3\nD:\"Baud Rate\"=0001c200\n",
+        "D:\"Data Bits\"=00000008\nD:\"Parity\"=00000000\nD:\"Stop Bits\"=00000000\n",
+    ));
+    ProtocolKeys::of(&serial).assert_exactly(&["protocol", "port"]);
+}
+
+#[test]
+fn settings_that_differ_from_the_defaults_stay_explicit() {
+    let password = only_session("S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=h.test\n");
+    let ProtocolConfig::Ssh(config) = &password.protocol else {
+        panic!("ssh session");
+    };
+    assert_eq!(config.auth_method, Some(SshAuthMethod::Password));
+    assert_eq!(
+        config.port,
+        Some(22),
+        "the port stays even at the standard one"
+    );
+
+    let telnet = only_session("S:\"Protocol Name\"=Telnet\nS:\"Hostname\"=h.test\n");
+    let ProtocolConfig::Telnet(config) = &telnet.protocol else {
+        panic!("telnet session");
+    };
+    assert_eq!(config.terminal_type.as_deref(), Some("xterm"));
+
+    let serial = only_session("S:\"Protocol Name\"=Serial\nS:\"Com Port\"=COM3\n");
+    let ProtocolConfig::Serial(config) = &serial.protocol else {
+        panic!("serial session");
+    };
+    assert_eq!(config.baud_rate, Some(38_400));
 }

@@ -14,6 +14,9 @@ use transitus_import::{
 use transitus_vault::{EntryKind, KeyringKek, KeyringStore, Vault};
 use uuid::Uuid;
 
+mod common;
+use common::ProtocolKeys;
+
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/remmina");
 /// The throwaway passwords stored encrypted in the fixtures.
 const RDP_PASSWORD: &str = "Sample-Pw-Not-Real-1";
@@ -143,11 +146,9 @@ fn disableclipboard_turns_the_rdp_clipboard_off_and_its_absence_keeps_both() {
     };
 
     assert_eq!(clipboard("disableclipboard=1"), Some(ClipboardSharing::Off));
-    assert_eq!(
-        clipboard("disableclipboard=0"),
-        Some(ClipboardSharing::Both)
-    );
-    assert_eq!(clipboard(""), Some(ClipboardSharing::Both));
+    // Both directions is the baseline, so it is left to inherit.
+    assert_eq!(clipboard("disableclipboard=0"), None);
+    assert_eq!(clipboard(""), None);
 }
 
 #[test]
@@ -165,14 +166,14 @@ fn rdp_security_defaults_to_nla_and_legacy_modes_are_reported() {
     };
 
     for (value, expected, reported) in [
-        ("", RdpSecurity::Nla, false),
-        ("nla", RdpSecurity::Nla, false),
-        ("tls", RdpSecurity::TlsOnly, false),
-        ("rdp", RdpSecurity::Nla, true),
-        ("ext", RdpSecurity::Nla, true),
+        ("", None, false),
+        ("nla", None, false),
+        ("tls", Some(RdpSecurity::TlsOnly), false),
+        ("rdp", None, true),
+        ("ext", None, true),
     ] {
         let bundle = rdp(value);
-        assert_eq!(security(&bundle), Some(expected), "security={value}");
+        assert_eq!(security(&bundle), expected, "security={value}");
         assert_eq!(
             unmapped(&bundle, "p").contains(&"security".to_owned()),
             reported,
@@ -220,7 +221,8 @@ fn an_ssh_profile_maps_the_target_and_its_key_file() {
     };
     assert_eq!(ssh.host, "bastion.example.test");
     assert_eq!(ssh.port, Some(22));
-    assert_eq!(ssh.auth_method, Some(SshAuthMethod::PublicKey));
+    // Public key authentication is the baseline, so it is left to inherit.
+    assert_eq!(ssh.auth_method, None);
     let [key] = bundle
         .credentials
         .iter()
@@ -238,19 +240,19 @@ fn an_ssh_profile_maps_the_target_and_its_key_file() {
 #[test]
 fn ssh_authentication_numbers_map_to_methods() {
     for (auth, method) in [
-        ("0", SshAuthMethod::Password),
-        ("1", SshAuthMethod::PublicKey),
-        ("2", SshAuthMethod::Agent),
-        ("3", SshAuthMethod::PublicKey),
-        ("4", SshAuthMethod::Password),
-        ("5", SshAuthMethod::KeyboardInteractive),
+        ("0", Some(SshAuthMethod::Password)),
+        ("1", None),
+        ("2", Some(SshAuthMethod::Agent)),
+        ("3", None),
+        ("4", Some(SshAuthMethod::Password)),
+        ("5", Some(SshAuthMethod::KeyboardInteractive)),
     ] {
         let bundle =
             parse(&profile("SSH", &format!("server=h.test\nssh_auth={auth}"))).expect("parse");
         let ProtocolConfig::Ssh(ssh) = &bundle.entities.sessions[0].protocol else {
             panic!("an SSH session");
         };
-        assert_eq!(ssh.auth_method, Some(method), "ssh_auth={auth}");
+        assert_eq!(ssh.auth_method, method, "ssh_auth={auth}");
         assert_eq!(
             unmapped(&bundle, "p").contains(&"ssh_auth".to_owned()),
             auth == "4",
@@ -272,7 +274,7 @@ fn an_sftp_profile_maps_like_ssh_into_an_sftp_session() {
         panic!("an SFTP session");
     };
     assert_eq!((sftp.host.as_str(), sftp.dial_port()), ("files.test", 2200));
-    assert_eq!(sftp.auth_method, Some(SshAuthMethod::PublicKey));
+    assert_eq!(sftp.auth_method, None);
     let [key] = &bundle.credentials[..] else {
         panic!("exactly the identity file reference");
     };
@@ -1185,4 +1187,67 @@ fn the_option_leaves_rdp_and_vnc_names_alone() {
         panic!("a VNC session");
     };
     assert_eq!(vnc.display.username.as_deref(), Some("bob"));
+}
+
+// --- inherited behaviour -------------------------------------------------------------
+
+fn only_session(protocol: &str, lines: &str) -> Session {
+    RemminaImporter::new()
+        .with_usernames(true)
+        .parse(profile(protocol, lines).as_bytes())
+        .expect("parse")
+        .entities
+        .sessions
+        .remove(0)
+}
+
+#[test]
+fn settings_equal_to_the_defaults_are_left_to_inherit_and_connection_values_stay() {
+    // Public key authentication and the transfer mode are the baseline; the port, user name and
+    // credential are what the file says, even at the standard port.
+    let ssh = only_session(
+        "SSH",
+        "server=h.test:22\nusername=deploy\nssh_auth=1\nssh_privatekey=/home/u/.ssh/id_ed25519",
+    );
+    ProtocolKeys::of(&ssh).assert_exactly(&["protocol", "host", "port", "username", "credential"]);
+    let ProtocolConfig::Ssh(config) = &ssh.protocol else {
+        panic!("ssh session");
+    };
+    assert_eq!(config.port, Some(22));
+    assert_eq!(config.username.as_deref(), Some("deploy"));
+
+    // NLA, five reconnects and both clipboard directions are the RDP baseline.
+    let rdp = only_session("RDP", "server=h.test");
+    ProtocolKeys::of(&rdp).assert_exactly(&["protocol", "host", "port"]);
+
+    // The VNC user name is a connection value; the view-only switch is off by default.
+    let vnc = only_session("VNC", "server=h.test:5900\nusername=viewer");
+    ProtocolKeys::of(&vnc).assert_exactly(&["protocol", "host", "port", "display.username"]);
+}
+
+#[test]
+fn settings_that_differ_from_the_defaults_stay_explicit() {
+    let password = only_session("SSH", "server=h.test");
+    let ProtocolConfig::Ssh(config) = &password.protocol else {
+        panic!("ssh session");
+    };
+    assert_eq!(config.auth_method, Some(SshAuthMethod::Password));
+    assert_eq!(
+        config.port,
+        Some(22),
+        "the port stays even at the standard one"
+    );
+
+    let tls = only_session("RDP", "server=h.test\nsecurity=tls\ndisableclipboard=1");
+    let ProtocolConfig::Rdp(config) = &tls.protocol else {
+        panic!("rdp session");
+    };
+    assert_eq!(config.security, Some(RdpSecurity::TlsOnly));
+    assert_eq!(config.channels.clipboard, Some(ClipboardSharing::Off));
+
+    let view_only = only_session("VNC", "server=h.test\nviewonly=1");
+    let ProtocolConfig::Vnc(config) = &view_only.protocol else {
+        panic!("vnc session");
+    };
+    assert_eq!(config.display.view_only, Some(true));
 }

@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::error::{ImportError, Result};
 use crate::importer::UnmappedField;
-use crate::protocol::{ProfileLinks, protocol_kinds};
+use crate::protocol::{ProfileLinks, clear_forward_credentials, protocol_kinds};
 use crate::stores::Stores;
 
 /// Upper bound on items of one kind in a bundle, checked before any storage access.
@@ -168,6 +168,9 @@ impl ImportBundle {
             ))) = session.protocol.proxy_mut()
             {
                 count += usize::from(clear(credential, ids));
+            }
+            if let Some(ssh) = session.protocol.ssh_mut() {
+                count += clear_forward_credentials(ssh.options.forwards.iter_mut().flatten(), ids);
             }
             cleared.extend((0..count).map(|_| credential_field(session.name.clone())));
         }

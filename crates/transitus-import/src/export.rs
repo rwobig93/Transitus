@@ -4,8 +4,8 @@ use std::io;
 use transitus_core::button_bar::ButtonAction;
 use transitus_core::model::{
     ButtonBarId, ColorProfileId, CredentialRef, Folder, FolderId, HighlightProfileId,
-    KeepaliveProfileId, ProfileProtocol, ProtocolProfileId, ProxyRef, Session, SessionId,
-    SshConfigProfileId,
+    KeepaliveProfileId, PortForwardSpec, ProfileProtocol, ProtocolProfileId, ProxyRef, Session,
+    SessionId, SshConfigProfileId,
 };
 use transitus_core::profiles::protocol::ProtocolDefaults;
 use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
@@ -205,6 +205,15 @@ impl<'a> Exporter<'a> {
                 session.protocol.proxy()
             {
                 refs.extend(*credential);
+            }
+            if let Some(ssh) = session.protocol.ssh() {
+                refs.extend(
+                    ssh.options
+                        .forwards
+                        .iter()
+                        .flatten()
+                        .filter_map(PortForwardSpec::socks_credential),
+                );
             }
         }
         for profile in entities.protocol_profiles() {

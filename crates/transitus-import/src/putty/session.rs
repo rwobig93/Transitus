@@ -6,7 +6,7 @@ use transitus_core::model::{
     CredentialRef, DataBits, FlowControl, Folder, FolderId, KeepaliveProfile, KeepaliveProfileId,
     Parity, PortForwardSpec, ProfileChoice, ProtocolConfig, ProxyRef, SerialSessionConfig, Session,
     SessionId, SocksVersion, SshAuthMethod, SshSessionConfig, SshSessionOptions, StopBits,
-    TelnetSessionConfig, TerminalSettings, TransferMode,
+    TelnetSessionConfig, TerminalSettings, TransferMode, Units,
 };
 use transitus_vault::{EntryKind, EntryLabel, VaultEntry};
 
@@ -195,7 +195,7 @@ impl SessionMapper {
                 .or_insert_with(|| keepalive_profile(seconds));
             terminal.keepalive_profile = Some(ProfileChoice::Use(profile.id));
         }
-        self.bundle.entities.sessions.push(Session {
+        let mut session = Session {
             id: SessionId(IDS.id("session", name)),
             name: name.to_owned(),
             folder: Some(self.folder),
@@ -207,7 +207,9 @@ impl SessionMapper {
             protocol_profile: None,
             terminal,
             order: None,
-        });
+        };
+        session.clear_baseline_equal(Units::Behaviour);
+        self.bundle.entities.sessions.push(session);
         self.bundle.credentials.extend(credentials);
         Ok(extra)
     }

@@ -78,16 +78,26 @@ pub(crate) trait ProfileLinks: ProtocolProfile {
             *credential = None;
             cleared += 1;
         }
-        for forward in self.forwards_mut().into_iter().flatten() {
-            if let PortForwardSpec::Dynamic { credential, .. } = forward
-                && credential.is_some_and(held)
-            {
-                *credential = None;
-                cleared += 1;
-            }
-        }
-        cleared
+        cleared + clear_forward_credentials(self.forwards_mut().into_iter().flatten(), ids)
     }
+}
+
+/// Clears the login of every dynamic forward in `forwards` that names one of `ids` and returns how
+/// many it cleared; a session and a profile hold their forwards the same way.
+pub(crate) fn clear_forward_credentials<'a>(
+    forwards: impl IntoIterator<Item = &'a mut PortForwardSpec>,
+    ids: &HashSet<CredentialRef>,
+) -> usize {
+    let mut cleared = 0;
+    for forward in forwards {
+        if let PortForwardSpec::Dynamic { credential, .. } = forward
+            && credential.is_some_and(|id| ids.contains(&id))
+        {
+            *credential = None;
+            cleared += 1;
+        }
+    }
+    cleared
 }
 
 macro_rules! profile_links {

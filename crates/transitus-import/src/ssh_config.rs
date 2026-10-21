@@ -62,7 +62,7 @@ use std::rc::Rc;
 
 use transitus_core::model::{
     CredentialRef, Folder, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SshAuthMethod,
-    SshSessionConfig, TerminalSettings, TransferMode,
+    SshSessionConfig, TerminalSettings, TransferMode, Units,
 };
 use transitus_vault::{EntryKind, EntryLabel, VaultEntry};
 
@@ -172,7 +172,7 @@ impl SshConfigImporter {
             let Ok(proxy) = proxy else { continue };
             let (credential, entry) = Self::key_file(alias, &host);
             bundle.credentials.extend(entry);
-            bundle.entities.sessions.push(Session {
+            let mut session = Session {
                 id: alias.session_id(),
                 name: alias.name.clone(),
                 folder: Some(folder),
@@ -199,7 +199,9 @@ impl SshConfigImporter {
                 protocol_profile: None,
                 terminal: TerminalSettings::default(),
                 order: None,
-            });
+            };
+            session.clear_baseline_equal(Units::Behaviour);
+            bundle.entities.sessions.push(session);
         }
         if !bundle.entities.sessions.is_empty() {
             bundle.entities.folders.push(Folder {

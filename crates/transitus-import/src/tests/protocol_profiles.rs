@@ -702,3 +702,58 @@ fn every_credential_a_profile_reports_can_be_cleared() {
         assert!(profile.credentials().is_empty(), "{:?}", profile.protocol());
     }
 }
+
+#[test]
+fn a_session_exports_the_logins_of_its_dynamic_forwards() {
+    let mut source = Install::new();
+    let entry = VaultEntry::new(EntryKind::Password(Secret::new("socks secret".into())));
+    source.vault.put_entry(&entry).expect("put entry");
+    let mut session = ssh_session("tunnel", None);
+    ssh_config(&mut session).options.forwards = Some(vec![dynamic_forward(1080, entry.id)]);
+    source.save(&session);
+    let selection = Selection {
+        sessions: vec![session.id],
+        include_credentials: true,
+        ..Selection::default()
+    };
+
+    let bundle = Exporter::new(&source.stores)
+        .with_vault(&source.vault)
+        .bundle(&selection)
+        .expect("bundle");
+
+    let exported: Vec<_> = bundle.credentials.iter().map(|entry| entry.id).collect();
+    assert_eq!(exported, [entry.id]);
+}
+
+#[test]
+fn session_dynamic_forward_logins_are_cleared_and_listed() {
+    let (left_out, kept) = (CredentialRef::random(), CredentialRef::random());
+    let mut session = ssh_session("tunnel", None);
+    ssh_config(&mut session).options.forwards = Some(vec![
+        dynamic_forward(1080, left_out),
+        dynamic_forward(1081, kept),
+    ]);
+    let mut bundle = ImportBundle {
+        entities: Entities {
+            sessions: vec![session],
+            ..Entities::default()
+        },
+        ..ImportBundle::default()
+    };
+
+    let unmapped = bundle.without_credential_refs(&HashSet::from([left_out]));
+
+    let forwards = ssh_config(&mut bundle.entities.sessions[0])
+        .options
+        .forwards
+        .clone()
+        .expect("forwards");
+    assert_eq!(forwards[0].socks_credential(), None);
+    assert_eq!(forwards[1].socks_credential(), Some(kept));
+    let listed: Vec<(&str, &str)> = unmapped
+        .iter()
+        .map(|field| (field.item.as_str(), field.field.as_str()))
+        .collect();
+    assert_eq!(listed, [("tunnel", "credential")]);
+}

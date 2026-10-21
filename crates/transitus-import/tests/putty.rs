@@ -7,8 +7,8 @@ use tempfile::TempDir;
 use transitus_core::button_bar::NoScriptEngine;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    DataBits, FlowControl, Parity, PortForwardSpec, ProfileChoice, ProtocolConfig, ProxyRef,
-    Session, SocksVersion, SshAuthMethod, StopBits,
+    FlowControl, PortForwardSpec, ProfileChoice, ProtocolConfig, ProxyRef, Session, SocksVersion,
+    SshAuthMethod,
 };
 use transitus_import::{
     ConflictResolution, ForwardKind, ForwardPort, ImportBundle, ImportError, ImportPreview,
@@ -19,6 +19,9 @@ use transitus_import::{
 use transitus_ssh::known_hosts::{KnownHostsStore, parse_known_hosts};
 use transitus_vault::{EntryKind, KeyringKek, KeyringStore, Vault};
 use uuid::Uuid;
+
+mod common;
+use common::ProtocolKeys;
 
 const PROXY_PASSWORD: &str = "proxy-secret-sentinel";
 
@@ -89,7 +92,8 @@ fn a_registry_export_maps_ssh_telnet_and_serial_sessions() {
         (ssh.host.as_str(), ssh.dial_port()),
         ("web.example.invalid", 2222)
     );
-    assert_eq!(ssh.auth_method, Some(SshAuthMethod::PublicKey));
+    // A key file makes public key authentication, the baseline, so it is left to inherit.
+    assert_eq!(ssh.auth_method, None);
     assert_eq!(
         ssh.proxy,
         Some(
@@ -115,13 +119,10 @@ fn a_registry_export_maps_ssh_telnet_and_serial_sessions() {
     let ProtocolConfig::Serial(serial) = &session(bundle, "console").protocol else {
         panic!("serial session");
     };
-    assert_eq!(
-        (serial.port.as_str(), serial.baud_rate),
-        ("COM3", Some(115_200))
-    );
-    assert_eq!(serial.data_bits, Some(DataBits::Eight));
-    assert_eq!(serial.parity, Some(Parity::None));
-    assert_eq!(serial.stop_bits, Some(StopBits::One));
+    assert_eq!((serial.port.as_str(), serial.baud_rate), ("COM3", None));
+    assert_eq!(serial.data_bits, None);
+    assert_eq!(serial.parity, None);
+    assert_eq!(serial.stop_bits, None);
     assert_eq!(serial.flow_control, Some(FlowControl::Hardware));
 }
 
@@ -1357,5 +1358,88 @@ fn a_registry_export_and_a_directory_import_user_names_on_request() {
     assert_eq!(
         session(&from_dir, "web server"),
         session(&from_reg, "web server")
+    );
+}
+
+// --- inherited behaviour -------------------------------------------------------------
+
+fn import_session(text: &str) -> Session {
+    let bundle = PuttyImporter::session_file("s")
+        .with_usernames(true)
+        .parse(text.as_bytes())
+        .expect("imports");
+    bundle
+        .entities
+        .sessions
+        .into_iter()
+        .next()
+        .expect("one session")
+}
+
+#[test]
+fn settings_equal_to_the_defaults_are_left_to_inherit_and_connection_values_stay() {
+    let ssh = import_session(
+        "Protocol=ssh\nHostName=h.example.invalid\nPortNumber=22\nUserName=deploy\n\
+         PublicKeyFile=/home/u/.ssh/id_ed25519\nProxyMethod=3\nProxyHost=proxy.example.invalid\n\
+         PortForwardings=L8080=h:80\n",
+    );
+    // Public key authentication and the transfer mode are the baseline; the port, user name,
+    // credential, proxy and forwards are what the file says.
+    ProtocolKeys::of(&ssh).assert_exactly(&[
+        "protocol",
+        "host",
+        "port",
+        "username",
+        "credential",
+        "proxy.kind",
+        "proxy.value.host",
+        "proxy.value.port",
+        "options.forwards",
+    ]);
+    let ProtocolConfig::Ssh(config) = &ssh.protocol else {
+        panic!("ssh session");
+    };
+    assert_eq!(config.auth_method, None);
+    assert_eq!(config.port, Some(22));
+    assert_eq!(config.username.as_deref(), Some("deploy"));
+    assert!(config.proxy.is_some());
+    assert_eq!(config.options.forwards.as_ref().map(Vec::len), Some(1));
+
+    let serial = import_session(
+        "Protocol=serial\nSerialLine=COM3\nSerialSpeed=115200\nSerialDataBits=8\n\
+         SerialStopHalfbits=2\nSerialParity=0\nSerialFlowControl=0\n",
+    );
+    ProtocolKeys::of(&serial).assert_exactly(&["protocol", "port"]);
+}
+
+#[test]
+fn settings_that_differ_from_the_defaults_stay_explicit() {
+    let password = import_session("Protocol=ssh\nHostName=h.example.invalid\n");
+    let ProtocolConfig::Ssh(config) = &password.protocol else {
+        panic!("ssh session");
+    };
+    assert_eq!(config.auth_method, Some(SshAuthMethod::Password));
+    assert_eq!(
+        config.port,
+        Some(22),
+        "the port stays even at the standard one"
+    );
+
+    let telnet = import_session("Protocol=telnet\nHostName=h.example.invalid\n");
+    let ProtocolConfig::Telnet(config) = &telnet.protocol else {
+        panic!("telnet session");
+    };
+    assert_eq!(config.terminal_type.as_deref(), Some("xterm"));
+    assert_eq!(config.port, Some(23));
+
+    let serial = import_session("Protocol=serial\nSerialLine=COM3\nSerialSpeed=9600\n");
+    let ProtocolConfig::Serial(config) = &serial.protocol else {
+        panic!("serial session");
+    };
+    assert_eq!(config.baud_rate, Some(9600));
+    assert_eq!(config.flow_control, Some(FlowControl::Software));
+    assert_eq!(
+        (config.data_bits, config.parity, config.stop_bits),
+        (None, None, None)
     );
 }

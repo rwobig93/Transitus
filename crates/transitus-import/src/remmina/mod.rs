@@ -46,7 +46,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use transitus_core::model::{Folder, FolderId, Session, SessionId, TerminalSettings};
+use transitus_core::model::{Folder, FolderId, Session, SessionId, TerminalSettings, Units};
 
 use crate::bundle::ImportBundle;
 use crate::error::{ImportError, Result};
@@ -245,7 +245,7 @@ impl<'a> Collector<'a> {
             return Ok(());
         };
         let folder = self.folder_for(&mapped.group);
-        self.bundle.entities.sessions.push(Session {
+        let mut session = Session {
             id: SessionId(IDS.id("session", &mapped.key)),
             name: mapped.name,
             folder: Some(folder),
@@ -257,7 +257,9 @@ impl<'a> Collector<'a> {
             protocol_profile: None,
             terminal: TerminalSettings::default(),
             order: None,
-        });
+        };
+        session.clear_baseline_equal(Units::Behaviour);
+        self.bundle.entities.sessions.push(session);
         self.bundle.credentials.extend(config.credentials);
         Ok(())
     }

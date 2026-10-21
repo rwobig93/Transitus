@@ -8,6 +8,8 @@ use transitus_core::model::{
 use transitus_import::{ImportBundle, ImportError, Importer, SshConfigImporter};
 use transitus_vault::EntryKind;
 
+mod common;
+
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ssh_config");
 const HOME: &str = "/home/ops";
 const SENTINEL: &str = "SECRET-SENTINEL-4d7a";
@@ -136,7 +138,8 @@ fn a_realistic_config_becomes_one_session_per_named_host() {
     let bastion = ssh(&bundle, "bastion");
     assert_eq!(bastion.host, "bastion.example.com");
     assert_eq!(bastion.port, Some(2222));
-    assert_eq!(bastion.auth_method, Some(SshAuthMethod::PublicKey));
+    // Public key authentication is the baseline, so it is left to inherit.
+    assert_eq!(bastion.auth_method, None);
     assert_eq!(
         key_file(&bundle, bastion.credential.and_then(|choice| choice.id())),
         PathBuf::from("/home/ops/.ssh/id_ed25519")
@@ -881,4 +884,61 @@ fn the_first_user_wins_and_a_default_block_supplies_one() {
 
     assert_eq!(ssh(&on, "a").username.as_deref(), Some("first"));
     assert_eq!(ssh(&on, "b").username.as_deref(), Some("fallback"));
+}
+
+#[test]
+fn settings_equal_to_the_defaults_are_left_to_inherit_and_connection_values_stay() {
+    let bundle = importer()
+        .with_usernames(true)
+        .parse(
+            concat!(
+                "Host jump\n  HostName jump.example.com\n  IdentityFile ~/.ssh/id_ed25519\n",
+                "Host app\n  HostName app.example.com\n  Port 22\n  User deploy\n",
+                "  IdentityFile ~/.ssh/id_ed25519\n  ProxyJump jump\n",
+                "  LocalForward 8080 localhost:80\n",
+            )
+            .as_bytes(),
+        )
+        .expect("parses");
+
+    // Public key authentication and the transfer mode are the baseline, so a host with a key
+    // file stores neither; the port, user name, key file, jump host and forwards stay.
+    common::ProtocolKeys::of(session(&bundle, "jump")).assert_exactly(&[
+        "protocol",
+        "host",
+        "port",
+        "credential",
+    ]);
+    let app = ssh(&bundle, "app");
+    common::ProtocolKeys::of(session(&bundle, "app")).assert_exactly(&[
+        "protocol",
+        "host",
+        "port",
+        "username",
+        "credential",
+        "proxy.kind",
+        "proxy.value",
+        "options.forwards",
+    ]);
+    assert_eq!(
+        app.port,
+        Some(22),
+        "the port stays even at the standard one"
+    );
+    assert_eq!(app.username.as_deref(), Some("deploy"));
+    assert_eq!(proxy_target(&bundle, "app").as_deref(), Some("jump"));
+    assert_eq!(
+        app.options.forwards,
+        Some(vec![local(8080, "localhost", 80)])
+    );
+}
+
+#[test]
+fn a_host_without_a_key_file_keeps_password_authentication_explicit() {
+    let bundle = parse("Host plain\n  HostName plain.example.com\n");
+
+    assert_eq!(
+        ssh(&bundle, "plain").auth_method,
+        Some(SshAuthMethod::Password)
+    );
 }

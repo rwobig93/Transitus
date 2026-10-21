@@ -15,3 +15,6 @@ Colour0=187,187,187
 Font=Courier New
 FontHeight=10
 AgentFwd=1
+BlinkCur=0
+ScrollbackLines=3000
+CurType=2

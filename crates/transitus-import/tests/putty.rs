@@ -217,6 +217,80 @@ fn only_sessions_with_an_interval_link_a_keepalive_profile() {
     );
 }
 
+/// The terminal keys a session writes; a unit left to inherit has none.
+fn terminal_keys(session: &Session) -> BTreeSet<String> {
+    let value = serde_json::to_value(&session.terminal).expect("terminal settings serialise");
+    let keys = value.as_object().expect("an object").keys().cloned();
+    keys.filter(|key| key == "cursor_blink" || key == "scrollback_lines")
+        .collect()
+}
+
+fn look_of(session: &Session) -> (Option<bool>, Option<u32>) {
+    (
+        session.terminal.cursor_blink,
+        session.terminal.scrollback_lines,
+    )
+}
+
+#[test]
+fn blink_and_scrollback_are_imported_for_ssh_telnet_and_serial() {
+    let bundle = reg_import().bundle;
+
+    // Values off the baseline are stored on the session.
+    for name in ["web server", "router"] {
+        let session = session(&bundle, name);
+        assert_eq!(look_of(session), (Some(false), Some(3000)), "{name}");
+        assert_eq!(
+            terminal_keys(session),
+            BTreeSet::from(["cursor_blink".to_owned(), "scrollback_lines".to_owned()])
+        );
+    }
+    // Values equal to the baseline inherit, as does a session without the keys.
+    for name in ["console", "socks4 host"] {
+        let session = session(&bundle, name);
+        assert_eq!(look_of(session), (None, None), "{name}");
+        assert!(terminal_keys(session).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn each_blink_and_scrollback_value_inherits_only_at_the_baseline() {
+    let parse = |body: &str| {
+        let bundle = PuttyImporter::session_file("s")
+            .parse(format!("Protocol=telnet\nHostName=h.example.invalid\n{body}").as_bytes())
+            .expect("imports");
+        look_of(session(&bundle, "s"))
+    };
+    assert_eq!(parse(""), (None, None));
+    assert_eq!(parse("BlinkCur=1\nScrollbackLines=10000\n"), (None, None));
+    assert_eq!(parse("BlinkCur=0\n"), (Some(false), None));
+    // PuTTY's own default history is not the Transitus baseline.
+    assert_eq!(parse("ScrollbackLines=2000\n"), (None, Some(2000)));
+    assert_eq!(parse("BlinkCur=7\n"), (None, None));
+    // No history is a choice, not an absent value.
+    assert_eq!(parse("ScrollbackLines=0\n"), (None, Some(0)));
+    assert_eq!(parse("ScrollbackLines=100000\n"), (None, Some(100_000)));
+    assert_eq!(parse("ScrollbackLines=100001\n"), (None, Some(100_000)));
+    assert_eq!(parse("ScrollbackLines=4294967295\n"), (None, Some(100_000)));
+}
+
+#[test]
+fn a_bad_blink_or_scrollback_value_fails_the_import() {
+    for body in [
+        "BlinkCur=maybe",
+        "ScrollbackLines=lots",
+        "ScrollbackLines=-1",
+        "ScrollbackLines=4294967296",
+    ] {
+        let result = PuttyImporter::session_file("s")
+            .parse(format!("HostName=h.example.invalid\n{body}\n").as_bytes());
+        assert!(
+            matches!(result, Err(ImportError::Invalid(_))),
+            "{body} is refused"
+        );
+    }
+}
+
 #[test]
 fn what_is_not_mapped_is_reported_by_field_name() {
     let bundle = reg_import().bundle;
@@ -229,10 +303,13 @@ fn what_is_not_mapped_is_reported_by_field_name() {
         "Font",
         "FontHeight",
         "AgentFwd",
+        "CurType",
     ] {
         assert!(web.contains(field), "{field} is reported: {web:?}");
     }
     for field in [
+        "BlinkCur",
+        "ScrollbackLines",
         "HostName",
         "PortNumber",
         "PublicKeyFile",

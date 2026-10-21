@@ -15,6 +15,7 @@ use crate::error::{ImportError, Result};
 use crate::ids::IdNamespace;
 use crate::importer::UnmappedField;
 use crate::login::LoginNames;
+use crate::terminal::TerminalLook;
 
 use super::forward::{AcceptAll, PortForward};
 use super::records::{RawSession, SessionName};
@@ -186,6 +187,7 @@ impl SessionMapper {
             _ => return Err(Stop::Skip("Protocol")),
         };
         let mut terminal = TerminalSettings::default();
+        Self::look(fields)?.apply(&mut terminal);
         if let Some(seconds) = Self::keepalive(fields)?
             && !matches!(protocol, ProtocolConfig::Serial(_))
         {
@@ -446,6 +448,20 @@ impl SessionMapper {
         Ok(fields
             .take_number(key, 0, i64::from(u32::MAX))?
             .is_some_and(|value| value != 0))
+    }
+
+    /// The cursor blink and scrollback size, when the session stores them.
+    fn look(fields: &mut Fields<'_>) -> Step<TerminalLook> {
+        let cursor_blink = fields
+            .take_number("BlinkCur", 0, i64::from(u32::MAX))?
+            .map(|value| value != 0);
+        let scrollback_lines = fields
+            .take_number("ScrollbackLines", 0, i64::from(u32::MAX))?
+            .and_then(|lines| u32::try_from(lines).ok());
+        Ok(TerminalLook {
+            cursor_blink,
+            scrollback_lines,
+        })
     }
 
     /// The keepalive interval in seconds (PuTTY keeps minutes and seconds apart).

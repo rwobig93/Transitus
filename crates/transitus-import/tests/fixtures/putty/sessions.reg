@@ -29,12 +29,17 @@ Windows Registry Editor Version 5.00
 "Font"="Courier New"
 "FontHeight"=dword:0000000a
 "AgentFwd"=dword:00000001
+"BlinkCur"=dword:00000000
+"ScrollbackLines"=dword:00000bb8
+"CurType"=dword:00000002
 
 [HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\router]
 "HostName"="192.0.2.10"
 "Protocol"="telnet"
 "PortNumber"=dword:00000017
 "TerminalType"="vt100"
+"BlinkCur"=dword:00000000
+"ScrollbackLines"=dword:00000bb8
 
 [HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\console]
 "Protocol"="serial"
@@ -44,6 +49,8 @@ Windows Registry Editor Version 5.00
 "SerialStopHalfbits"=dword:00000002
 "SerialParity"=dword:00000000
 "SerialFlowControl"=dword:00000002
+"BlinkCur"=dword:00000001
+"ScrollbackLines"=dword:00002710
 
 [HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\legacy%20raw]
 "HostName"="198.51.100.7"

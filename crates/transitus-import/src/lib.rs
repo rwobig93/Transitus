@@ -29,6 +29,7 @@ mod remmina;
 mod securecrt;
 mod ssh_config;
 mod stores;
+mod terminal;
 
 #[cfg(test)]
 mod tests;

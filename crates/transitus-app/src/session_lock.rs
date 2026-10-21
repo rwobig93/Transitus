@@ -62,6 +62,7 @@
 //! reader decrypts one entry when it needs it and drops it after use. Connections that are
 //! already open keep running with what they signed in with.
 
+use std::cell::OnceCell;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -72,6 +73,7 @@ use iced::{Element, Subscription, Task, event, keyboard, mouse, time, touch, win
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
 use transitus_core::model::{CredentialRef, ProtocolConfig, Session, SessionId};
+use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
 use transitus_core::storage::TypedStore;
 use transitus_vault::{KeyringKek, MasterPasswordKek, VAULT_FILE, Vault};
 use uuid::Uuid;
@@ -873,7 +875,7 @@ impl SessionLock {
     }
 
     /// Holds back `deferred` when one of the saved sessions `ids` is an RDP or VNC session with
-    /// a stored credential while the vault is locked, and opens the unlock dialog; it goes on
+    /// a stored credential (its own or its protocol profile's) while the vault is locked, and opens the unlock dialog; it goes on
     /// when the dialog closes ([`SessionLock::dialog_update`]). `None` goes on now. SSH sessions
     /// ask through [`UnlockHub`] when they read the credential.
     pub fn defer(
@@ -885,12 +887,24 @@ impl SessionLock {
         if self.state != VaultState::Locked || self.method == UnlockMethod::Unavailable {
             return None;
         }
-        let store = TypedStore::<Session>::open(data_dir?, STORE_BACKUPS).ok()?;
+        let data_dir = data_dir?;
+        let store = TypedStore::<Session>::open(data_dir, STORE_BACKUPS).ok()?;
+        // Read only when a session needs it: the credential may come from its protocol profile.
+        let profiles = OnceCell::new();
         let waits = ids.into_iter().any(|id| {
             store.load(id).is_ok_and(|loaded| {
-                let protocol = &loaded.into_value().protocol;
-                matches!(protocol, ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_))
-                    && protocol.credential().is_some()
+                let session = loaded.into_value();
+                matches!(
+                    session.protocol,
+                    ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_)
+                ) && profiles
+                    .get_or_init(|| {
+                        ProtocolProfileSet::load(data_dir, &PolicyBaseline::default(), None)
+                    })
+                    .materialise(&session)
+                    .protocol
+                    .credential()
+                    .is_some()
             })
         });
         if !waits {

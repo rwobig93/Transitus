@@ -1,5 +1,6 @@
 //! Finds what still uses a vault entry before it is deleted: saved sessions (their credential or
-//! their proxy's), the app-wide default proxy, the administrator's policy proxy, button bars (`{vault:<id>}` in a send) and library
+//! their proxy's), protocol profiles (their credential, hop or forward login), the app-wide default
+//! proxy, the administrator's policy proxy, button bars (`{vault:<id>}` in a send) and library
 //! scripts (a `vault = [...]` permission in the manifest). A place that cannot be read is
 //! reported as not checked, never as unused.
 
@@ -7,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use transitus_core::button_bar::ButtonAction;
 use transitus_core::model::{ButtonBar, CredentialRef, ProxyRef, Session};
+use transitus_core::profiles::protocol::{ProfileHolder, ProtocolProfileUses};
 use transitus_core::settings::{self, AdminPolicy, PolicyIssue, ProxyMode};
 use transitus_core::storage::{LoadError, TypedStore};
 use transitus_script::api::EngineId;
@@ -28,9 +30,11 @@ pub struct Sources {
 }
 
 /// What uses a credential, per place; `None` for a place that could not be checked.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Uses {
     pub sessions: Option<usize>,
+    /// The quoted names of the protocol profiles that hold the entry, a default one marked.
+    pub protocol_profiles: Option<Vec<String>>,
     pub default_proxy: Option<bool>,
     pub policy_proxy: Option<bool>,
     pub button_bars: Option<usize>,
@@ -41,6 +45,7 @@ impl Uses {
     /// Nothing was checked (the folders are not known).
     pub const UNKNOWN: Self = Self {
         sessions: None,
+        protocol_profiles: None,
         default_proxy: None,
         policy_proxy: None,
         button_bars: None,
@@ -55,6 +60,11 @@ impl Uses {
             Some(0) => {}
             Some(count) => used.push(strings::vault_use_sessions(count)),
             None => unchecked.push(strings::VAULT_USE_SESSIONS_UNCHECKED),
+        }
+        match &self.protocol_profiles {
+            Some(names) if names.is_empty() => {}
+            Some(names) => used.push(strings::vault_use_protocol_profiles(names)),
+            None => unchecked.push(strings::VAULT_USE_PROFILES_UNCHECKED),
         }
         match self.default_proxy {
             Some(false) => {}
@@ -105,6 +115,7 @@ impl Sources {
     pub fn uses(&self, id: CredentialRef) -> Uses {
         Uses {
             sessions: self.sessions(id),
+            protocol_profiles: self.protocol_profiles(id),
             default_proxy: self.default_proxy(id),
             policy_proxy: self.policy_proxy(id),
             button_bars: self.button_bars(id),
@@ -117,12 +128,7 @@ impl Sources {
         let mut count = 0;
         for session in store.list().ok()? {
             let session = store.load(session).ok()?.into_value();
-            let proxy = match session.protocol.proxy() {
-                Some(ProxyRef::Http { credential, .. } | ProxyRef::Socks { credential, .. }) => {
-                    *credential
-                }
-                Some(ProxyRef::Session(_)) | None => None,
-            };
+            let proxy = session.protocol.proxy().and_then(ProxyRef::credential);
             let forward = session.protocol.ssh().is_some_and(|ssh| {
                 ssh.options
                     .forwards
@@ -135,6 +141,15 @@ impl Sources {
             }
         }
         Some(count)
+    }
+
+    /// The protocol profiles that hold `id`, sorted by name. Stored units only: a session that
+    /// inherits the entry is covered by the profile it inherits from.
+    fn protocol_profiles(&self, id: CredentialRef) -> Option<Vec<String>> {
+        let mut holders = ProtocolProfileUses::scan(&self.data_dir).ok()?;
+        holders.retain(|holder| holder.holds(id));
+        holders.sort_by_cached_key(|holder| holder.name.to_lowercase());
+        Some(holders.iter().map(ProfileHolder::quoted_name).collect())
     }
 
     fn default_proxy(&self, id: CredentialRef) -> Option<bool> {

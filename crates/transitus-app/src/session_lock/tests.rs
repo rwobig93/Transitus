@@ -3,16 +3,21 @@ use std::sync::{Arc, Mutex};
 
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    FolderId, RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SshSessionConfig,
-    TerminalSettings, VncDisplaySettings, VncSessionConfig,
+    CredentialChoice, FolderId, ProxyChoice, ProxyRef, RdpDisplayOverrides, RdpProtocolProfile,
+    RdpSecurity, RdpSessionConfig, SshProtocolProfile, SshSessionConfig, TerminalSettings,
+    VncDisplaySettings, VncSessionConfig,
 };
+use transitus_core::profiles::Profiles;
+use transitus_core::profiles::protocol::ProtocolKind;
 use transitus_ssh::credentials::{CredentialError, CredentialProvider};
+use transitus_ssh::jump::{JumpHop, ProxyChain};
 use transitus_ssh::prompt::AuthPause;
 use transitus_vault::{
     EntryKind, KeyringStore, MasterPasswordKek, Result as VaultResult, VaultEntry, VaultError,
 };
 
 use super::*;
+use crate::session::spec::ResolvingLookup;
 use crate::session::transports::UnlockingCredentials;
 
 const PASSWORD: &str = "correct horse battery";
@@ -1327,4 +1332,127 @@ fn secrets_and_names_typed_into_the_vault_dialogs_never_reach_the_log() {
     );
     assert!(logged.contains("vault entry deleted"), "{logged}");
     assert!(!logged.contains("SENTINEL"), "logged: {logged}");
+}
+
+/// Saves `profile` in the store under `dir`, as the default of its protocol when asked.
+fn save_profile<P: ProtocolKind>(dir: &Path, profile: &P, default: bool) {
+    let mut profiles = Profiles::<P>::open(dir).expect("profiles");
+    profiles.store.save(profile).expect("save profile");
+    if default {
+        profiles.set_default(Some(profile.id())).expect("default");
+    }
+}
+
+fn rdp_profile_holding(credential: CredentialRef) -> RdpProtocolProfile {
+    let mut profile = RdpProtocolProfile::empty("Prod RDP".to_owned());
+    profile.login.credential = Some(CredentialChoice::Use(credential));
+    profile
+}
+
+#[test]
+fn a_credential_from_a_protocol_profile_defers_the_connect_like_one_the_session_holds() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vault_dir = dir.path().join("vault");
+    let credential = password_vault(&vault_dir);
+    let profile = rdp_profile_holding(credential);
+    save_profile(dir.path(), &profile, false);
+    let mut named = rdp_session(None);
+    named.protocol_profile = Some(profile.id);
+    let plain = rdp_session(None);
+    let mut ssh = saved(ProtocolConfig::Ssh(SshSessionConfig::default()));
+    ssh.protocol_profile = Some(profile.id);
+    let vnc = vnc_session(None);
+    for session in [&named, &plain, &ssh, &vnc] {
+        save(dir.path(), session);
+    }
+    let mut lock = locked_at_start(&vault_dir);
+    let data = Some(dir.path());
+
+    assert!(
+        lock.defer_connect(data, named.id).is_some(),
+        "the named profile holds the credential"
+    );
+    assert_eq!(lock.dialog.opened_by(), Some(Opened::OnDemand));
+    assert!(
+        lock.defer_connect(data, plain.id).is_none(),
+        "a non-default profile does not reach a session that does not name it"
+    );
+    assert!(
+        lock.defer_connect(data, ssh.id).is_none(),
+        "SSH asks itself"
+    );
+    assert!(lock.defer_connect(data, vnc.id).is_none());
+
+    let (_, resumed) = unlock_with(&mut lock, PASSWORD);
+    assert_eq!(resumed, vec![Deferred::Connect(named.id)]);
+    assert!(
+        lock.defer_connect(data, named.id).is_none(),
+        "unlocked: connects at once"
+    );
+}
+
+#[test]
+fn the_default_profile_of_the_protocol_defers_a_session_that_names_none() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vault_dir = dir.path().join("vault");
+    let credential = password_vault(&vault_dir);
+    save_profile(dir.path(), &rdp_profile_holding(credential), true);
+    let rdp = rdp_session(None);
+    let vnc = vnc_session(None);
+    save(dir.path(), &rdp);
+    save(dir.path(), &vnc);
+    let mut lock = locked_at_start(&vault_dir);
+
+    assert!(lock.defer_connect(Some(dir.path()), rdp.id).is_some());
+    assert!(
+        lock.defer_connect(Some(dir.path()), vnc.id).is_none(),
+        "the RDP default is not the VNC one"
+    );
+}
+
+#[tokio::test]
+async fn a_jump_host_from_a_profile_reads_its_credential_through_the_unlock_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut lock, credential, mut requests) = hub_setup(&dir.path().join("vault"));
+    let jump = saved(ProtocolConfig::Ssh(SshSessionConfig {
+        host: "jump.lan".into(),
+        credential: Some(credential.into()),
+        proxy: Some(ProxyChoice::Direct),
+        ..SshSessionConfig::default()
+    }));
+    let target = saved(ProtocolConfig::Ssh(SshSessionConfig {
+        host: "target.lan".into(),
+        ..SshSessionConfig::default()
+    }));
+    let mut profile = SshProtocolProfile::empty("Through the jump".to_owned());
+    profile.connect_through.connect_through = Some(ProxyChoice::Via(ProxyRef::Session(jump.id)));
+    save_profile(dir.path(), &profile, true);
+    let sessions: HashMap<SessionId, Session> = [&jump, &target]
+        .into_iter()
+        .map(|session| (session.id, session.clone()))
+        .collect();
+    let profiles = ProtocolProfileSet::load(dir.path(), &PolicyBaseline::default(), None);
+
+    let chain = ProxyChain::resolve(target.id, &ResolvingLookup::new(&sessions, &profiles))
+        .expect("a chain through the profile's jump host");
+
+    let [JumpHop::Ssh(hop)] = chain.hops() else {
+        panic!("{chain:?}");
+    };
+    assert_eq!(hop.credential, Some(credential));
+    let provider = Arc::new(UnlockingCredentials::new(
+        lock.vault().expect("vault"),
+        lock.unlock_hub(),
+    ));
+    let reading = tokio::spawn({
+        let hop_credential = hop.credential.expect("hop credential");
+        async move { provider.resolve(hop_credential).await }
+    });
+    requests.recv().await.expect("an unlock request");
+    let _ = lock.update(Message::Requested);
+    assert!(lock.is_dialog_open());
+    let (result, _) = unlock_with(&mut lock, PASSWORD);
+    assert_eq!(result, Ok(()));
+    let entry = reading.await.expect("task").expect("read after the unlock");
+    assert_eq!(password_of(&entry), "hunter2");
 }

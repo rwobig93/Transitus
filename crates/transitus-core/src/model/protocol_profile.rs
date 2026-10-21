@@ -10,12 +10,13 @@ use uuid::Uuid;
 
 use crate::model::{
     CleartextOverrides, CleartextSettings, ConnectThroughOverrides, ConnectThroughSettings,
-    EndpointOverrides, EndpointSettings, FtpOverrides, FtpSettings, KeepaliveOverrides,
-    KeepaliveSettings, LoginOverrides, LoginSettings, ProtocolConfig, ProxyChoice, RdpOverrides,
-    RdpScale, RdpSettings, RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SerialLineOverrides,
-    SerialLineSettings, SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides,
-    SshExtrasSettings, TabTitleOverrides, TabTitleSettings, TelnetOverrides, TelnetSettings,
-    TerminalGroupSettings, TerminalOverrides, VncOverrides, VncSettings, id_type,
+    CredentialChoice, CredentialRef, EndpointOverrides, EndpointSettings, FtpOverrides,
+    FtpSettings, KeepaliveOverrides, KeepaliveSettings, LoginOverrides, LoginSettings,
+    PortForwardSpec, ProtocolConfig, ProxyChoice, RdpOverrides, RdpScale, RdpSettings,
+    RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SerialLineOverrides, SerialLineSettings,
+    SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides, SshExtrasSettings,
+    TabTitleOverrides, TabTitleSettings, TelnetOverrides, TelnetSettings, TerminalGroupSettings,
+    TerminalOverrides, VncOverrides, VncSettings, id_type,
 };
 
 id_type!(
@@ -139,6 +140,10 @@ pub trait ProtocolProfile {
     /// Every problem with the units this profile sets, worded for the user.
     fn problems(&self) -> Vec<String>;
 
+    /// The vault entries this profile holds: its credential, the credential of its connect-through
+    /// hop and the logins of its dynamic forwards.
+    fn credentials(&self) -> Vec<CredentialRef>;
+
     fn terminal(&self) -> Option<&TerminalOverrides> {
         None
     }
@@ -169,6 +174,13 @@ pub trait ProtocolProfile {
 pub trait OverlayCheck {
     fn check(&self, problems: &mut Vec<String>) {
         let _ = problems;
+    }
+}
+
+/// The vault entries one group holds. A group that holds none keeps the empty default.
+pub trait OverlayCredentials {
+    fn collect_credentials(&self, found: &mut Vec<CredentialRef>) {
+        let _ = found;
     }
 }
 
@@ -291,6 +303,50 @@ impl OverlayCheck for RdpOverrides {
         }
     }
 }
+
+impl OverlayCredentials for LoginOverrides {
+    fn collect_credentials(&self, found: &mut Vec<CredentialRef>) {
+        found.extend(self.credential.and_then(CredentialChoice::id));
+    }
+}
+
+impl OverlayCredentials for ConnectThroughOverrides {
+    fn collect_credentials(&self, found: &mut Vec<CredentialRef>) {
+        if let Some(ProxyChoice::Via(proxy)) = &self.connect_through {
+            found.extend(proxy.credential());
+        }
+    }
+}
+
+impl OverlayCredentials for SshExtrasOverrides {
+    fn collect_credentials(&self, found: &mut Vec<CredentialRef>) {
+        found.extend(
+            self.forwards
+                .iter()
+                .flatten()
+                .filter_map(PortForwardSpec::socks_credential),
+        );
+    }
+}
+
+macro_rules! no_credentials {
+    ($($group:ident),* $(,)?) => { $(impl OverlayCredentials for $group {})* };
+}
+
+no_credentials!(
+    EndpointOverrides,
+    SshConnectionOverrides,
+    CleartextOverrides,
+    TerminalOverrides,
+    KeepaliveOverrides,
+    TabTitleOverrides,
+    TelnetOverrides,
+    SerialLineOverrides,
+    RdpOverrides,
+    VncOverrides,
+    RemoteDesktopUiOverrides,
+    FtpOverrides,
+);
 
 macro_rules! no_checks {
     ($($group:ident),* $(,)?) => { $(impl OverlayCheck for $group {})* };
@@ -415,6 +471,12 @@ macro_rules! protocol_profile {
                 let mut problems = Vec::new();
                 $(OverlayCheck::check(&self.$field, &mut problems);)*
                 problems
+            }
+
+            fn credentials(&self) -> Vec<CredentialRef> {
+                let mut found = Vec::new();
+                $(OverlayCredentials::collect_credentials(&self.$field, &mut found);)*
+                found
             }
 
             $(group_accessors!($field);)*

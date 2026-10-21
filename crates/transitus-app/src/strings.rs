@@ -4701,6 +4701,26 @@ pub fn vault_use_scripts(count: usize) -> String {
     }
 }
 
+/// The protocol profiles that hold an entry; `names` are already quoted, a default one marked.
+/// Up to three are named, more end in a count.
+pub fn vault_use_protocol_profiles(names: &[String]) -> String {
+    const NAMED: usize = 3;
+    match names {
+        [] => String::new(),
+        [only] => format!("protocol profile {only}"),
+        [first, second] => format!("protocol profiles {first} and {second}"),
+        [first, second, third] => {
+            format!("protocol profiles {first}, {second} and {third}")
+        }
+        _ => format!(
+            "protocol profiles {} and {} more",
+            names[..NAMED].join(", "),
+            names.len() - NAMED
+        ),
+    }
+}
+
+pub const VAULT_USE_PROFILES_UNCHECKED: &str = "protocol profiles";
 pub const VAULT_USE_DEFAULT_PROXY: &str = "the default proxy";
 pub const VAULT_USE_SESSIONS_UNCHECKED: &str = "saved sessions";
 pub const VAULT_USE_DEFAULT_PROXY_UNCHECKED: &str = "the default proxy";

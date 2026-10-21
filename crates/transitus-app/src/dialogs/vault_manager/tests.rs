@@ -6,9 +6,12 @@ use iced::keyboard::key::Named;
 use tempfile::TempDir;
 use transitus_core::button_bar::{ButtonAction, EscapedString};
 use transitus_core::model::{
-    Button, ButtonBar, ButtonBarId, FolderId, PortForwardSpec, ProtocolConfig, ProxyRef, Session,
-    SessionId, SocksVersion, SshSessionConfig, TerminalSettings,
+    Button, ButtonBar, ButtonBarId, CredentialChoice, FolderId, PortForwardSpec, ProtocolConfig,
+    ProxyRef, Session, SessionId, SocksVersion, SshProtocolProfile, SshSessionConfig,
+    TerminalSettings,
 };
+use transitus_core::profiles::DefaultFor;
+use transitus_core::profiles::protocol::ProtocolDefaultsStore;
 use transitus_core::settings::{
     self, AdminPolicy, PolicyIssue, ProxyConfig, ProxyKind, ProxyMode, UserSettings,
     merge_policy_files,
@@ -583,12 +586,25 @@ fn delete_names_the_entry_counts_the_sessions_using_it_and_wipes_it() {
     assert_eq!(leftovers, 0);
 }
 
+/// Saves an SSH protocol profile called `name` whose credential is `id`.
+fn profile_holding(dir: &Path, id: CredentialRef, name: &str) -> SshProtocolProfile {
+    let mut profile = SshProtocolProfile::empty(name.to_owned());
+    profile.login.credential = Some(CredentialChoice::Use(id));
+    TypedStore::<SshProtocolProfile>::open(dir, STORE_BACKUPS)
+        .expect("store")
+        .save(&profile)
+        .expect("save");
+    profile
+}
+
 /// One place that names `id`, written under `dir`.
 #[derive(Clone, Copy, Debug)]
 enum Place {
     Session,
     /// A session whose only use is the login of a dynamic forward.
     SocksForward,
+    /// A protocol profile (not the default) whose credential is the entry.
+    ProtocolProfile,
     DefaultProxy,
     PolicyProxy,
     ButtonBar,
@@ -598,9 +614,10 @@ enum Place {
 }
 
 impl Place {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Session,
         Self::SocksForward,
+        Self::ProtocolProfile,
         Self::DefaultProxy,
         Self::PolicyProxy,
         Self::ButtonBar,
@@ -614,6 +631,9 @@ impl Place {
                 .expect("store")
                 .save(&session(Some(id), None))
                 .expect("save"),
+            Self::ProtocolProfile => {
+                profile_holding(dir, id, "Prod SSH");
+            }
             Self::SocksForward => {
                 let mut forwarded = session(None, None);
                 if let ProtocolConfig::Ssh(ssh) = &mut forwarded.protocol {
@@ -700,6 +720,11 @@ impl Place {
                 self,
                 Self::Session | Self::SocksForward
             ))),
+            protocol_profiles: Some(if matches!(self, Self::ProtocolProfile) {
+                vec!["\"Prod SSH\"".to_owned()]
+            } else {
+                Vec::new()
+            }),
             default_proxy: Some(matches!(self, Self::DefaultProxy)),
             policy_proxy: Some(matches!(self, Self::PolicyProxy)),
             button_bars: Some(usize::from(matches!(
@@ -723,6 +748,7 @@ fn every_place_that_names_an_entry_is_listed_in_the_delete_question() {
         assert!(
             Uses {
                 sessions: Some(0),
+                protocol_profiles: Some(Vec::new()),
                 default_proxy: Some(false),
                 policy_proxy: Some(false),
                 button_bars: Some(0),
@@ -754,6 +780,7 @@ fn a_place_that_cannot_be_read_is_named_not_counted_as_unused() {
     let id = CredentialRef::random();
     let broken = [
         (Place::Session, "saved sessions"),
+        (Place::ProtocolProfile, "protocol profiles"),
         (Place::DefaultProxy, "the default proxy"),
         (Place::PolicyProxy, "the administrator's proxy"),
         (Place::ButtonBar, "button bars"),
@@ -776,6 +803,7 @@ fn a_place_that_cannot_be_read_is_named_not_counted_as_unused() {
         match place {
             Place::Session
             | Place::SocksForward
+            | Place::ProtocolProfile
             | Place::ButtonBar
             | Place::ButtonBarUsername
             | Place::DefaultProxy => {
@@ -826,6 +854,103 @@ fn the_administrators_proxy_is_listed_only_for_the_entry_it_names() {
     assert_eq!(
         sources.uses(CredentialRef::random()).policy_proxy,
         Some(false)
+    );
+}
+
+#[test]
+fn a_profile_holding_the_entry_is_named_and_an_inheriting_session_is_not_counted_again() {
+    let dir = tempfile::tempdir().expect("dir");
+    let id = CredentialRef::random();
+    let profile = profile_holding(dir.path(), id, "Prod SSH");
+    profile_holding(dir.path(), CredentialRef::random(), "Other");
+    let mut inheriting = session(None, None);
+    inheriting.protocol_profile = Some(profile.id);
+    TypedStore::<Session>::open(dir.path(), STORE_BACKUPS)
+        .expect("store")
+        .save(&inheriting)
+        .expect("save");
+
+    let uses = sources(dir.path()).uses(id);
+
+    assert_eq!(
+        uses.protocol_profiles,
+        Some(vec!["\"Prod SSH\"".to_owned()])
+    );
+    assert_eq!(uses.sessions, Some(0));
+    let asked = strings::vault_delete_question("x", &uses);
+    assert!(asked.contains("protocol profile \"Prod SSH\""), "{asked}");
+    assert!(!asked.contains("saved session"), "{asked}");
+}
+
+#[test]
+fn a_default_profile_is_named_with_its_protocol() {
+    let dir = tempfile::tempdir().expect("dir");
+    let id = CredentialRef::random();
+    let profile = profile_holding(dir.path(), id, "Prod SSH");
+    let mut defaults =
+        <ProtocolDefaultsStore as DefaultFor<SshProtocolProfile>>::open_for(dir.path())
+            .expect("defaults");
+    DefaultFor::<SshProtocolProfile>::set(&mut defaults, Some(profile.id)).expect("default");
+
+    let uses = sources(dir.path()).uses(id);
+
+    let asked = strings::vault_delete_question("x", &uses);
+    assert!(asked.contains("\"Prod SSH\" (default for SSH)"), "{asked}");
+}
+
+#[test]
+fn a_profile_file_that_cannot_be_read_leaves_the_profiles_not_checked() {
+    let dir = tempfile::tempdir().expect("dir");
+    let id = CredentialRef::random();
+    let profile = profile_holding(dir.path(), id, "Prod SSH");
+    let file = dir
+        .path()
+        .join("profiles")
+        .join("protocol")
+        .join("ssh")
+        .join(format!("{}.toml", profile.id.0));
+    std::fs::write(&file, "= = broken").expect("corrupt");
+
+    let uses = sources(dir.path()).uses(id);
+
+    assert_eq!(uses.protocol_profiles, None);
+    let asked = strings::vault_delete_question("x", &uses);
+    assert!(
+        asked.contains("Not checked") && asked.contains("protocol profiles"),
+        "{asked}"
+    );
+    assert!(!asked.contains("Nothing uses it"), "{asked}");
+}
+
+#[test]
+fn profile_names_read_as_a_short_list() {
+    let names = |count: usize| -> Vec<String> {
+        [
+            "\"A\"",
+            "\"B\"",
+            "\"C\" (default for RDP)",
+            "\"D\"",
+            "\"E\"",
+        ][..count]
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect()
+    };
+    assert_eq!(
+        strings::vault_use_protocol_profiles(&names(1)),
+        "protocol profile \"A\""
+    );
+    assert_eq!(
+        strings::vault_use_protocol_profiles(&names(2)),
+        "protocol profiles \"A\" and \"B\""
+    );
+    assert_eq!(
+        strings::vault_use_protocol_profiles(&names(3)),
+        "protocol profiles \"A\", \"B\" and \"C\" (default for RDP)"
+    );
+    assert_eq!(
+        strings::vault_use_protocol_profiles(&names(5)),
+        "protocol profiles \"A\", \"B\", \"C\" (default for RDP) and 2 more"
     );
 }
 

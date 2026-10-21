@@ -166,6 +166,14 @@ impl ProxyRef {
         }
     }
 
+    /// The vault entry holding the proxy's password; a session hop has none.
+    pub fn credential(&self) -> Option<CredentialRef> {
+        match self {
+            Self::Session(_) => None,
+            Self::Http { credential, .. } | Self::Socks { credential, .. } => *credential,
+        }
+    }
+
     /// The proxy user name, if one is set.
     pub fn username(&self) -> Option<&str> {
         match self {

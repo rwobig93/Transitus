@@ -4,6 +4,7 @@
 //! - [`kinds`] implements `ProfileKind` for the eight structs of `model::protocol_profile`.
 //! - [`defaults`] keeps the default of each protocol in `profiles/protocol/defaults.toml`.
 //! - [`validate`] is the check made before a profile is saved.
+//! - [`references`] lists the vault entries the stored profiles hold ([`ProtocolProfileUses`]).
 //! - [`resolve`] is [`ProtocolProfileSet`], the one resolver of a session's effective settings.
 //! - [`chain`] is [`check_connect_through`], the save-time check for connect-through loops.
 //! - [`ProtocolStores`] reads and rewrites the stored profiles of every kind, which the delete
@@ -12,6 +13,7 @@
 pub mod chain;
 pub mod defaults;
 pub mod kinds;
+pub mod references;
 pub mod resolve;
 pub mod validate;
 
@@ -24,6 +26,7 @@ use std::path::Path;
 pub use chain::{ChainStep, ConnectChange, ConnectLoop, MAX_CHAIN_HOPS, check_connect_through};
 pub use defaults::{ProtocolDefaults, ProtocolDefaultsStore};
 pub use kinds::ProtocolKind;
+pub use references::{ProfileHolder, ProtocolProfileUses};
 pub use resolve::{
     Effective, FieldSource, LegacyTier, Parent, PolicyBaseline, ProfileLayer, ProtocolProfileSet,
     ResolveNotice, Resolved,

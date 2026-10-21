@@ -28,7 +28,8 @@
 //! Every write is one atomic vault write (`put_entry`, `set_label` for a rename, or
 //! `set_details` when only the name or username of an edited entry changed); one that fails
 //! leaves the entry as it was and the form as typed. Delete asks first, naming the
-//! entry and what still uses it, in a popup over the list: saved sessions (their credential or their proxy's), the default
+//! entry and what still uses it, in a popup over the list: saved sessions (their credential or their proxy's), protocol
+//! profiles (their credential, hop or forward login), the default
 //! proxy, button bars and library scripts (`references.rs`); a place that cannot be read is named
 //! as not checked, never counted as unused. Those keep the reference. Deleting removes the
 //! entry's temp files and backups, then its file, so a failure leaves it listed to delete again.

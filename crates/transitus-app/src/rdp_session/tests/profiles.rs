@@ -91,6 +91,7 @@ fn quick_request(port: u16) -> QuickConnect {
         username: None,
         host: "quick.example".into(),
         port,
+        port_typed: port != QuickProtocol::Rdp.default_port(),
     }
 }
 

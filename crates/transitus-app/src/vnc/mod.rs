@@ -315,10 +315,7 @@ impl VncSessions {
         if request.protocol != QuickProtocol::Vnc {
             return None;
         }
-        // The bar fills in the standard port when none was typed, so only another port counts
-        // as typed.
-        let port_typed = request.port != request.protocol.default_port();
-        let target = Self::quick_target(request, port_typed, env)?;
+        let target = Self::quick_target(request, request.port_typed, env)?;
         Some(self.open(target, env, windows))
     }
 

@@ -88,6 +88,7 @@ fn quick_request(username: Option<&str>, port: u16) -> QuickConnect {
         username: username.map(str::to_owned),
         host: "quick.example".into(),
         port,
+        port_typed: port != QuickProtocol::Vnc.default_port(),
     }
 }
 

@@ -692,10 +692,7 @@ impl RdpSessions {
         self.gate = effective.rdp_channels;
         self.proxy.clone_from(&effective.proxy);
         self.profiles = ProfileInputs::from_settings(effective);
-        // The bar fills in the standard port when none was typed, so only another port counts
-        // as typed.
-        let port_typed = request.port != request.protocol.default_port();
-        let target = self.quick_target(request, port_typed, &effective.proxy)?;
+        let target = self.quick_target(request, request.port_typed, &effective.proxy)?;
         Some(self.ask_account(target, None, false))
     }
 

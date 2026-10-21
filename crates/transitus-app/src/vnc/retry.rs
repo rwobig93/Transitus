@@ -72,9 +72,11 @@ impl SavedRetry {
         let stopped = |stop: SavedStop| strings::saved_stop(&stop);
         let saved = self.follow.saved.read().map_err(stopped)?;
         let follow = &self.follow;
+        let resolved = follow.profiles.resolve(follow.saved.dir(), saved);
+        let saved = &resolved.saved;
         let mut target = VncTarget::from_session(
             &saved.session,
-            &saved.store,
+            &resolved.lookup(),
             &follow.proxy,
             follow.locked_proxy,
         )
@@ -215,6 +217,7 @@ mod tests {
                     .expect("a saved key"),
                 proxy: ProxyMode::System,
                 locked_proxy: false,
+                profiles: crate::remote_profiles::ProfileInputs::default(),
                 tab_title: TabTitle::app_default(),
             };
             let recipe = Recipe {
@@ -272,6 +275,35 @@ mod tests {
         let mut fixture = Fixture::new();
         assert!(matches!(fixture.retry.respec(), Respec::Keep));
         assert!(fixture.ports().is_empty());
+    }
+
+    #[test]
+    fn an_edited_default_profile_replaces_the_connection_and_the_next_read_keeps_it() {
+        use transitus_core::model::VncProtocolProfile;
+        use transitus_core::profiles::Profiles;
+
+        let mut fixture = Fixture::new();
+        let mut inheriting = fixture.desktop.clone();
+        if let ProtocolConfig::Vnc(config) = &mut inheriting.protocol {
+            config.port = None;
+        }
+        let store = TypedStore::<Session>::open(fixture.dir.path(), 3).expect("store");
+        crate::remote_profiles::save_inheriting_port(&store, &inheriting);
+        assert!(
+            matches!(fixture.retry.respec(), Respec::Keep),
+            "the standard port"
+        );
+
+        let mut profile = VncProtocolProfile::empty("Lab".into());
+        profile.endpoint.port = Some(5902);
+        let mut profiles =
+            Profiles::<VncProtocolProfile>::open(fixture.dir.path()).expect("profiles");
+        profiles.store.save(&profile).expect("save the profile");
+        profiles.set_default(Some(profile.id)).expect("default");
+
+        assert!(matches!(fixture.retry.respec(), Respec::Replace { .. }));
+        assert_eq!(fixture.ports(), [5902]);
+        assert!(matches!(fixture.retry.respec(), Respec::Keep));
     }
 
     #[test]

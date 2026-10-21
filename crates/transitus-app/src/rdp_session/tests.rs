@@ -16,6 +16,7 @@ use super::*;
 use crate::session::spec::SessionKey;
 use crate::session::test_support::policy;
 
+mod profiles;
 mod retry;
 mod tunnel;
 
@@ -232,13 +233,21 @@ fn the_app_wide_proxy_applies_to_saved_and_quick_sessions() {
         port: 3389,
         port_typed: true,
     };
-    let proxied = RdpTarget::quick(&quick, &app_proxy)
-        .expect("RDP")
-        .expect("resolves");
+    let proxied = RdpTarget::quick(
+        &quick,
+        &QuickProfile::builtin(ProfileProtocol::Rdp),
+        &app_proxy,
+    )
+    .expect("RDP")
+    .expect("resolves");
     assert!(proxied.chain.is_some());
-    let direct = RdpTarget::quick(&quick, &ProxyMode::System)
-        .expect("RDP")
-        .expect("resolves");
+    let direct = RdpTarget::quick(
+        &quick,
+        &QuickProfile::builtin(ProfileProtocol::Rdp),
+        &ProxyMode::System,
+    )
+    .expect("RDP")
+    .expect("resolves");
     assert!(direct.chain.is_none());
 }
 
@@ -491,6 +500,7 @@ fn a_multi_monitor_session_opens_a_window_per_monitor_and_ends_with_them() {
             port: 1,
             port_typed: true,
         },
+        &QuickProfile::builtin(ProfileProtocol::Rdp),
         &ProxyMode::System,
     )
     .expect("RDP")
@@ -839,9 +849,13 @@ fn a_manual_reconnect_of_a_quick_tab_keeps_its_target_without_a_notice() {
         port: 3389,
         port_typed: true,
     };
-    let quick = RdpTarget::quick(&request, &ProxyMode::System)
-        .expect("RDP")
-        .expect("connectable");
+    let quick = RdpTarget::quick(
+        &request,
+        &QuickProfile::builtin(ProfileProtocol::Rdp),
+        &ProxyMode::System,
+    )
+    .expect("RDP")
+    .expect("connectable");
     let tab = connect(&mut rdp, &mut windows, quick);
 
     let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
@@ -956,9 +970,13 @@ fn a_quick_rdp_connect_and_an_inheriting_session_follow_the_app_setting() {
         port: 3389,
         port_typed: true,
     };
-    let quick = RdpTarget::quick(&request, &ProxyMode::System)
-        .expect("RDP")
-        .expect("connectable");
+    let quick = RdpTarget::quick(
+        &request,
+        &QuickProfile::builtin(ProfileProtocol::Rdp),
+        &ProxyMode::System,
+    )
+    .expect("RDP")
+    .expect("connectable");
     let quick_tab = connect(&mut rdp, &mut windows, quick);
     assert_eq!(label_of(&windows, quick_tab).0, "rdp://quick.example");
 
@@ -2059,9 +2077,13 @@ fn a_quick_connect_user_starts_the_account_dialog_and_names_the_tab() {
         port_typed: true,
     };
     let target = |username| {
-        RdpTarget::quick(&request(username), &ProxyMode::System)
-            .expect("RDP")
-            .expect("resolves")
+        RdpTarget::quick(
+            &request(username),
+            &QuickProfile::builtin(ProfileProtocol::Rdp),
+            &ProxyMode::System,
+        )
+        .expect("RDP")
+        .expect("resolves")
     };
 
     assert_eq!(target(Some("alice")).title, "alice@win:3389");

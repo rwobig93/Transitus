@@ -63,8 +63,8 @@ use iced::{Alignment, Element, Length, Task, window};
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    CredentialRef, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelGate,
-    RdpChannelSettings, RdpMonitorChoice, RdpSecurity, RdpSettings, Session, SessionId,
+    CredentialRef, ProfileProtocol, ProtocolConfig, RdpChannelGate, RdpChannelSettings,
+    RdpMonitorChoice, RdpSecurity, RdpSettings, Session, SessionId,
 };
 use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode};
 use transitus_core::tab_title::{TabTitle, TitleContext};
@@ -89,6 +89,7 @@ use crate::dialogs::home::DialogOwner;
 use crate::keyboard_layout::KeyboardLayoutChoice;
 use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
+use crate::remote_profiles::{ProfileInputs, QuickProfile};
 use crate::session::ChainSource;
 use crate::session::connect::{ConnectionState, DisconnectReason, SessionConnection};
 use crate::session::spec::{
@@ -188,9 +189,10 @@ pub struct RdpTarget {
 
 impl RdpTarget {
     /// The target of a saved session; `None` when it is not an RDP session, an error text when
-    /// it cannot be connected. `lookup` resolves jump-host sessions. While the admin policy
-    /// locks the proxy (`locked_proxy`) the session's own proxy is ignored and only the
-    /// app-wide `proxy` applies.
+    /// it cannot be connected. `session` is resolved (every unit at its effective value, see
+    /// [`ProfileInputs::resolve`]) and `lookup` resolves jump-host sessions the same way. While
+    /// the admin policy locks the proxy (`locked_proxy`) the session's own proxy, inherited or
+    /// not, is ignored and only the app-wide `proxy` applies.
     pub fn from_session<L: SessionLookup + ?Sized>(
         session: &Session,
         lookup: &L,
@@ -221,31 +223,43 @@ impl RdpTarget {
         }))
     }
 
-    /// A quick connect: NLA, no credential, the default reconnects; the app-wide proxy applies.
-    /// A typed `user@` starts the account dialog's user field.
-    pub fn quick(request: &QuickConnect, proxy: &ProxyMode) -> Option<Result<Self, String>> {
+    /// A quick connect: the behaviour and port of the default profile (`defaults`), no
+    /// credential or jump host; the app-wide proxy applies. A typed `user@` starts the account
+    /// dialog's user field.
+    pub fn quick(
+        request: &QuickConnect,
+        defaults: &QuickProfile,
+        proxy: &ProxyMode,
+    ) -> Option<Result<Self, String>> {
         if request.protocol != QuickProtocol::Rdp {
             return None;
         }
-        let chain = match quick_chain(&request.host, request.port, proxy) {
+        let port = defaults.port(request.port);
+        let chain = match quick_chain(&request.host, port, proxy) {
             Ok(chain) => chain,
             Err(err) => return Some(Err(err.to_string())),
         };
+        let settings = defaults.rdp();
+        let title = QuickConnect {
+            port,
+            ..request.clone()
+        }
+        .title();
         Some(Ok(Self {
             key: RdpKey::Quick {
                 host: request.host.clone(),
-                port: request.port,
+                port,
                 username: request.username.clone(),
             },
-            title: request.title(),
+            title,
             host: request.host.clone(),
-            port: request.port,
-            security: RdpSecurity::Nla,
+            port,
+            security: settings.security,
             credential: None,
-            scale_percent: None,
-            reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
+            scale_percent: settings.scale.percent(),
+            reconnect_attempts: settings.reconnect_attempts,
             chain: chain.map(Box::new),
-            tab_title: TabTitle::default(),
+            tab_title: defaults.tab_title(),
             folder: None,
         }))
     }
@@ -490,6 +504,8 @@ pub struct RdpSessions {
     /// The proxy settings as of the latest connect, to read a saved session again on reconnect.
     proxy: ProxyMode,
     locked_proxy: bool,
+    /// What protocol profiles resolve over, as of the latest connect.
+    profiles: ProfileInputs,
     /// The app-wide tab title, for sessions that follow it.
     tab_title_default: SharedTabTitle,
     /// Opens the chains of sessions behind jump hosts or proxies (set by the app).
@@ -526,6 +542,7 @@ impl Default for RdpSessions {
             gate: RdpChannelGate::default(),
             proxy: ProxyMode::default(),
             locked_proxy: false,
+            profiles: ProfileInputs::default(),
             tab_title_default: SharedTabTitle::default(),
             chains: None,
         }
@@ -660,6 +677,7 @@ impl RdpSessions {
         self.gate = effective.rdp_channels;
         self.proxy.clone_from(&effective.proxy);
         self.locked_proxy = locked.proxy;
+        self.profiles = ProfileInputs::from_settings(effective);
     }
 
     /// Connects a quick connect when it is RDP; `None` otherwise.
@@ -668,10 +686,29 @@ impl RdpSessions {
         request: &QuickConnect,
         effective: &EffectiveSettings,
     ) -> Option<Effects> {
-        let target = RdpTarget::quick(request, &effective.proxy)?;
+        if request.protocol != QuickProtocol::Rdp {
+            return None;
+        }
         self.gate = effective.rdp_channels;
         self.proxy.clone_from(&effective.proxy);
+        self.profiles = ProfileInputs::from_settings(effective);
+        // The bar fills in the standard port when none was typed, so only another port counts
+        // as typed.
+        let port_typed = request.port != request.protocol.default_port();
+        let target = self.quick_target(request, port_typed, &effective.proxy)?;
         Some(self.ask_account(target, None, false))
+    }
+
+    /// The target of a quick connect over the default profile as it is now.
+    fn quick_target(
+        &self,
+        request: &QuickConnect,
+        port_typed: bool,
+        proxy: &ProxyMode,
+    ) -> Option<Result<RdpTarget, String>> {
+        let profiles = self.profiles.load(self.data_dir.as_deref());
+        let defaults = QuickProfile::new(&profiles, ProfileProtocol::Rdp, port_typed);
+        RdpTarget::quick(request, &defaults, proxy)
     }
 
     /// The target of saved session `id` with its jump host sessions resolved from the store;
@@ -683,10 +720,11 @@ impl RdpSessions {
         locked_proxy: bool,
     ) -> Option<Result<RdpTarget, String>> {
         let dir = self.data_dir.as_deref()?;
-        let SavedSession { store, session } = SavedSession::found(dir, id)?;
-        let mut target = RdpTarget::from_session(&session, &store, proxy, locked_proxy)?;
+        let resolved = self.profiles.resolve(dir, SavedSession::found(dir, id)?);
+        let session = &resolved.saved.session;
+        let mut target = RdpTarget::from_session(session, &resolved.lookup(), proxy, locked_proxy)?;
         if let Ok(target) = &mut target {
-            target.folder = folder_for_title(dir, &session, &self.tab_title_default.get());
+            target.folder = folder_for_title(dir, session, &self.tab_title_default.get());
         }
         Some(target)
     }
@@ -707,35 +745,40 @@ impl RdpSessions {
             gate: self.gate,
             proxy: self.proxy.clone(),
             locked_proxy: self.locked_proxy,
+            profiles: self.profiles.clone(),
             chains: self.chains.clone(),
             retargeted: entry.retargeted.clone(),
         })
     }
 
-    fn load(&self, id: SessionId) -> Option<Session> {
-        SavedSession::found(self.data_dir.as_deref()?, id).map(|saved| saved.session)
+    /// The settings the session of `key` resolves to now: a saved session over its profile, a
+    /// quick connect over the default profile; `None` for a session that is gone or no longer
+    /// RDP.
+    fn resolved_settings(&self, key: &RdpKey) -> Option<RdpSettings> {
+        match key {
+            RdpKey::Saved(id) => {
+                let dir = self.data_dir.as_deref()?;
+                let resolved = self.profiles.resolve(dir, SavedSession::found(dir, *id)?);
+                resolved.saved.session.protocol.rdp()
+            }
+            RdpKey::Quick { .. } => {
+                let profiles = self.profiles.load(self.data_dir.as_deref());
+                Some(QuickProfile::new(&profiles, ProfileProtocol::Rdp, true).rdp())
+            }
+        }
     }
 
-    /// The settings the saved session of `key` resolves to now; `None` for a quick connect or a
-    /// session that is gone or no longer RDP.
-    fn saved_settings(&self, key: &RdpKey) -> Option<RdpSettings> {
-        let RdpKey::Saved(id) = key else {
-            return None;
-        };
-        self.load(*id).and_then(|session| session.protocol.rdp())
-    }
-
-    /// The channel settings the session of `key` resolves to now (7-4); a quick connect has the
-    /// defaults (the clipboard both ways, nothing else).
+    /// The channel settings the session of `key` resolves to now (7-4); the defaults (the
+    /// clipboard both ways, nothing else) when it is gone.
     fn channel_settings(&self, key: &RdpKey) -> RdpChannelSettings {
-        self.saved_settings(key)
+        self.resolved_settings(key)
             .map_or_else(RdpChannelSettings::default, |settings| settings.channels())
     }
 
     /// The monitors the session of `key` resolves to; the tab when none or when the choice is
     /// not valid.
     fn saved_monitors(&self, key: &RdpKey) -> RdpMonitorChoice {
-        self.saved_settings(key)
+        self.resolved_settings(key)
             .map(|settings| settings.monitors)
             .filter(|monitors| monitors.validate().is_ok())
             .unwrap_or_default()
@@ -1562,7 +1605,7 @@ impl RdpSessions {
                     host,
                     port,
                     username,
-                } => RdpTarget::quick(
+                } => self.quick_target(
                     &QuickConnect {
                         protocol: QuickProtocol::Rdp,
                         username,
@@ -1570,6 +1613,7 @@ impl RdpSessions {
                         port,
                         port_typed: true,
                     },
+                    true,
                     proxy,
                 ),
             };

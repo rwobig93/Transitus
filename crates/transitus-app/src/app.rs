@@ -108,6 +108,7 @@ use crate::panels::sftp_panel::{self, SftpHost};
 use crate::panels::{self, PanelHost, Panels, Slot};
 use crate::rdp_session::tab::TabAction as RdpTabAction;
 use crate::rdp_session::{self, RdpSessions};
+use crate::remote_profiles::ProfileInputs;
 use crate::session::bar_slot::BarSlot;
 use crate::session::connect::ConnectionState;
 use crate::session::sftp::SessionSftp;
@@ -3292,6 +3293,7 @@ impl App {
             proxy: &settings.effective().proxy,
             locked_proxy: settings.locked().proxy,
             forbid_changed_identity_update: settings.effective().forbid_changed_identity_update,
+            profiles: ProfileInputs::from_settings(settings.effective()),
             tab_title: &settings.effective().tab_title,
             chains,
         }

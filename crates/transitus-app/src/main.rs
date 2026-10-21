@@ -30,6 +30,7 @@ mod opener;
 mod os_contrast;
 mod panels;
 mod rdp_session;
+mod remote_profiles;
 mod remote_prompt;
 mod reserved_keys;
 mod run_script;

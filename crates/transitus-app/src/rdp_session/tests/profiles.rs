@@ -1,0 +1,532 @@
+//! RDP sessions resolve their settings through protocol profiles: a saved session over its
+//! profile, a quick connect over the default profile, every connect and reconnect reading the
+//! profiles on disk again.
+
+use tokio::net::TcpListener;
+use transitus_core::model::{
+    ClipboardSharing, CredentialRef, ProfileProtocol, ProxyChoice, RdpDriveShare, RdpMonitorChoice,
+    RdpProtocolProfile, RdpShare, RdpSmartCardShare,
+};
+use transitus_core::profiles::Profiles;
+use transitus_rdp::{Refreshed, RetryRefresh as _};
+
+use super::*;
+use crate::remote_profiles::{QuickProfile, save_inheriting_port};
+
+/// An RDP session that sets nothing but its host.
+fn bare(host: &str) -> Session {
+    saved(ProtocolConfig::Rdp(RdpSessionConfig {
+        host: host.into(),
+        port: None,
+        display: Default::default(),
+        credential: None,
+        proxy: None,
+        security: None,
+        reconnect_attempts: None,
+        channels: Default::default(),
+        action_bar: None,
+    }))
+}
+
+fn set_rdp(session: &mut Session, change: impl FnOnce(&mut RdpSessionConfig)) {
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        change(config);
+    }
+}
+
+/// A data directory with the saved sessions and the app's RDP sessions reading it.
+struct Desk {
+    dir: tempfile::TempDir,
+    store: TypedStore<Session>,
+    rdp: RdpSessions,
+}
+
+impl Desk {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = TypedStore::<Session>::open(dir.path(), STORE_BACKUPS).expect("store");
+        let mut rdp = RdpSessions::default();
+        rdp.open_system(dir.path(), VaultSlot::default(), false);
+        Self { dir, store, rdp }
+    }
+
+    fn save(&self, session: &Session) {
+        self.store.save(session).expect("save the session");
+    }
+
+    /// Saves `session` leaving its port to the profile.
+    fn save_bare(&self, session: &Session) {
+        save_inheriting_port(&self.store, session);
+    }
+
+    /// Makes the default RDP profile `edit` made to an empty one; replaces an earlier default.
+    fn default_profile(&self, edit: impl FnOnce(&mut RdpProtocolProfile)) {
+        let mut profile = RdpProtocolProfile::empty("Lab".into());
+        edit(&mut profile);
+        let mut profiles = Profiles::<RdpProtocolProfile>::open(self.dir.path()).expect("profiles");
+        profiles.store.save(&profile).expect("save the profile");
+        profiles.set_default(Some(profile.id)).expect("default");
+    }
+
+    fn target(&self, session: &Session) -> RdpTarget {
+        self.target_with(session, &ProxyMode::System, false)
+            .expect("connectable")
+    }
+
+    fn target_with(
+        &self,
+        session: &Session,
+        proxy: &ProxyMode,
+        locked_proxy: bool,
+    ) -> Result<RdpTarget, String> {
+        self.rdp
+            .saved_target(session.id, proxy, locked_proxy)
+            .expect("an RDP session")
+    }
+}
+
+fn quick_request(port: u16) -> QuickConnect {
+    QuickConnect {
+        protocol: QuickProtocol::Rdp,
+        username: None,
+        host: "quick.example".into(),
+        port,
+    }
+}
+
+fn app_proxy() -> ProxyMode {
+    ProxyMode::Custom(ProxyConfig {
+        kind: ProxyKind::Socks,
+        host: "app-proxy".into(),
+        port: 1080,
+        credential: None,
+        username: None,
+        socks_version: SocksVersion::V5,
+    })
+}
+
+#[test]
+fn a_profile_provides_what_the_session_leaves_unset() {
+    let desk = Desk::new();
+    let share = tempfile::tempdir().expect("share");
+    desk.default_profile(|profile| {
+        profile.endpoint.port = Some(3391);
+        profile.rdp.security = Some(RdpSecurity::TlsOnly);
+        profile.rdp.scale = Some(RdpScale::Percent(125));
+        profile.rdp.reconnect_attempts = Some(9);
+        profile.rdp.clipboard = Some(ClipboardSharing::Off);
+        profile.rdp.drive = Some(RdpShare::On(RdpDriveShare::new(share.path())));
+        profile.rdp.smartcard = Some(RdpShare::On(RdpSmartCardShare {
+            reader: "Reader".into(),
+            sign_in_without_nla: false,
+        }));
+        profile.rdp.monitors = Some(RdpMonitorChoice {
+            on_monitors: true,
+            span: true,
+            ..Default::default()
+        });
+    });
+    let session = bare("win.example");
+    desk.save_bare(&session);
+
+    let target = desk.target(&session);
+
+    assert_eq!(
+        (target.host.as_str(), target.port, target.security),
+        ("win.example", 3391, RdpSecurity::TlsOnly)
+    );
+    assert_eq!(target.endpoint(), "win.example:3391");
+    assert_eq!(target.scale_percent, Some(125));
+    assert_eq!(target.reconnect_attempts, 9);
+    let channels = desk.rdp.channel_settings(&target.key);
+    assert_eq!(channels.clipboard, ClipboardSharing::Off);
+    assert_eq!(
+        channels.drive.as_ref().map(|share| share.path.clone()),
+        Some(share.path().to_owned())
+    );
+    assert_eq!(
+        channels.smartcard.as_ref().map(|card| card.reader.as_str()),
+        Some("Reader")
+    );
+    let (_, planned, _) = TabChannels::plan(&channels, RdpChannelGate::default());
+    assert!(planned.shares_drive() && planned.shares_smartcard());
+    let monitors = desk.rdp.saved_monitors(&target.key);
+    assert!(monitors.on_monitors && monitors.span);
+}
+
+#[test]
+fn what_the_session_sets_wins_over_the_profile() {
+    let desk = Desk::new();
+    desk.default_profile(|profile| {
+        profile.endpoint.port = Some(3391);
+        profile.rdp.security = Some(RdpSecurity::TlsOnly);
+        profile.rdp.scale = Some(RdpScale::Percent(125));
+        profile.rdp.reconnect_attempts = Some(9);
+        profile.rdp.clipboard = Some(ClipboardSharing::Off);
+    });
+    let mut session = saved(rdp(RdpSecurity::Nla, None));
+    set_rdp(&mut session, |config| {
+        config.channels.clipboard = Some(ClipboardSharing::Both);
+    });
+    desk.save(&session);
+
+    let target = desk.target(&session);
+
+    assert_eq!((target.port, target.security), (3390, RdpSecurity::Nla));
+    assert_eq!(
+        (target.scale_percent, target.reconnect_attempts),
+        (Some(150), 3)
+    );
+    assert_eq!(
+        desk.rdp.channel_settings(&target.key).clipboard,
+        ClipboardSharing::Both
+    );
+}
+
+#[test]
+fn an_empty_profile_directory_changes_nothing() {
+    let desk = Desk::new();
+    let session = saved(rdp(RdpSecurity::TlsOnly, None));
+    desk.save(&session);
+
+    let resolved = desk.target(&session);
+    let raw = resolve(&session, &ProxyMode::System, false)
+        .expect("RDP")
+        .expect("resolves");
+
+    assert_eq!(
+        resolved,
+        RdpTarget {
+            folder: None,
+            ..raw
+        }
+    );
+    let bare = bare("win.example");
+    desk.save_bare(&bare);
+    let target = desk.target(&bare);
+    assert_eq!(
+        (target.port, target.security, target.reconnect_attempts),
+        (3389, RdpSecurity::Nla, 5)
+    );
+}
+
+fn gated(change: impl FnOnce(&mut RdpChannelGate)) -> RdpChannelGate {
+    let mut gate = RdpChannelGate::default();
+    change(&mut gate);
+    gate
+}
+
+#[test]
+fn the_gate_restricts_a_profile_clipboard_drive_and_smart_card_like_session_values() {
+    let desk = Desk::new();
+    let share = tempfile::tempdir().expect("share");
+    desk.default_profile(|profile| {
+        profile.rdp.clipboard = Some(ClipboardSharing::Both);
+        profile.rdp.drive = Some(RdpShare::On(RdpDriveShare::new(share.path())));
+        profile.rdp.smartcard = Some(RdpShare::On(RdpSmartCardShare {
+            reader: "Reader".into(),
+            sign_in_without_nla: true,
+        }));
+    });
+    let session = bare("win.example");
+    desk.save_bare(&session);
+    let key = desk.target(&session).key;
+    let channels = desk.rdp.channel_settings(&key);
+
+    let (config, open, _) = TabChannels::plan(&channels, RdpChannelGate::default());
+    assert!(open.shares_drive() && open.shares_smartcard());
+    assert_eq!(config.clipboard, ClipboardSharing::Both);
+
+    let (config, no_clipboard, _) =
+        TabChannels::plan(&channels, gated(|gate| gate.clipboard = false));
+    assert_eq!(config.clipboard, ClipboardSharing::Off);
+    assert!(no_clipboard.shares_drive() && no_clipboard.shares_smartcard());
+
+    let (_, no_drive, _) =
+        TabChannels::plan(&channels, gated(|gate| gate.drive_redirection = false));
+    assert!(!no_drive.shares_drive() && no_drive.shares_smartcard());
+
+    let (_, no_card, _) =
+        TabChannels::plan(&channels, gated(|gate| gate.smartcard_redirection = false));
+    assert!(!no_card.shares_smartcard() && no_card.shares_drive());
+
+    assert!(RdpChannelGate::default().signs_in_with_card(&channels));
+    assert!(!gated(|gate| gate.smartcard_nla_fallback = false).signs_in_with_card(&channels));
+    assert!(!gated(|gate| gate.smartcard_redirection = false).signs_in_with_card(&channels));
+}
+
+#[test]
+fn a_policy_forbidding_tls_only_refuses_a_session_whose_profile_asks_for_it() {
+    let mut desk = Desk::new();
+    desk.default_profile(|profile| profile.rdp.security = Some(RdpSecurity::TlsOnly));
+    let session = bare("win.example");
+    desk.save_bare(&session);
+    let target = desk.target(&session);
+    desk.rdp.gate = tls_only_forbidden();
+    let mut windows = windows();
+
+    assert!(!desk.rdp.gate.permits(target.security));
+    let _ = desk.rdp.ask_account(Ok(target), None, false);
+
+    assert!(desk.rdp.has_prompt(), "a notice, not an account dialog");
+    assert_eq!(
+        windows.main_workspace().map_or(0, |w| w.tabs().count()),
+        0,
+        "nothing was opened"
+    );
+    let _ = desk
+        .rdp
+        .update(Message::Prompt(prompt::Message::Dismiss), &mut windows);
+    assert!(!desk.rdp.has_prompt());
+}
+
+#[test]
+fn a_jump_host_from_the_profile_is_the_route_and_a_loop_through_it_fails_before_connecting() {
+    let desk = Desk::new();
+    let jump = jump_host("bastion", 22, None);
+    desk.save(&jump);
+    desk.default_profile(|profile| {
+        profile.connect_through.connect_through =
+            Some(ProxyChoice::Via(ProxyRef::Session(jump.id)));
+    });
+    let session = bare("win.example");
+    desk.save_bare(&session);
+
+    let target = desk.target(&session);
+
+    assert_eq!(target.route().as_deref(), Some("bastion -> win-desk"));
+    assert_eq!((target.host.as_str(), target.port), ("win.example", 3389));
+
+    desk.default_profile(|profile| {
+        profile.connect_through.connect_through =
+            Some(ProxyChoice::Via(ProxyRef::Session(session.id)));
+    });
+    let error = desk
+        .target_with(&session, &ProxyMode::System, false)
+        .expect_err("a session that jumps through itself");
+    assert!(error.contains("cycle"), "{error}");
+}
+
+#[test]
+fn a_locked_proxy_ignores_a_profile_jump_host_but_keeps_the_app_wide_proxy() {
+    let desk = Desk::new();
+    let jump = jump_host("bastion", 22, None);
+    desk.save(&jump);
+    desk.default_profile(|profile| {
+        profile.connect_through.connect_through =
+            Some(ProxyChoice::Via(ProxyRef::Session(jump.id)));
+    });
+    let session = bare("win.example");
+    desk.save_bare(&session);
+
+    let open = desk
+        .target_with(&session, &app_proxy(), false)
+        .expect("route");
+    let locked = desk
+        .target_with(&session, &app_proxy(), true)
+        .expect("route");
+    let direct = desk
+        .target_with(&session, &ProxyMode::System, true)
+        .expect("route");
+
+    assert!(open.route().expect("route").contains("bastion"));
+    let route = locked.route().expect("through the app-wide proxy");
+    assert!(
+        route.contains("app-proxy") && !route.contains("bastion"),
+        "{route}"
+    );
+    assert!(direct.chain.is_none(), "the profile jump is ignored");
+}
+
+#[tokio::test]
+async fn the_port_of_the_profile_is_dialled_and_the_port_of_the_session_wins() {
+    let server = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = server.local_addr().expect("addr").port();
+    let desk = Desk::new();
+    desk.default_profile(|profile| profile.endpoint.port = Some(port));
+    let session = bare("127.0.0.1");
+    desk.save_bare(&session);
+    let target = desk.target(&session);
+
+    let dialer = target.dialer(None, TabId::test(1)).expect("direct");
+    let dialed = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(dialer.dial(), server.accept())
+    })
+    .await
+    .expect("dialed in time");
+
+    assert_eq!(target.port, port);
+    assert!(
+        dialed.0.is_ok() && dialed.1.is_ok(),
+        "the profile port took the call"
+    );
+
+    let mut own = bare("127.0.0.1");
+    set_rdp(&mut own, |config| config.port = Some(3399));
+    desk.save(&own);
+    assert_eq!(desk.target(&own).port, 3399);
+}
+
+#[test]
+fn a_manual_reconnect_picks_up_an_edited_profile_and_the_monitor_picker_starts_from_it() {
+    let mut desk = Desk::new();
+    desk.default_profile(|profile| profile.endpoint.port = Some(3391));
+    let session = bare("win.example");
+    desk.save_bare(&session);
+    let mut windows = windows();
+    let target = desk.target(&session);
+    let tab = connect(&mut desk.rdp, &mut windows, target);
+    assert_eq!(desk.rdp.entries[&tab].target.endpoint(), "win.example:3391");
+
+    desk.default_profile(|profile| {
+        profile.endpoint.port = Some(3392);
+        profile.rdp.monitors = Some(RdpMonitorChoice {
+            on_monitors: true,
+            ..Default::default()
+        });
+    });
+    let _ = desk
+        .rdp
+        .update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
+    finish_reconnect(&mut desk.rdp, &mut windows);
+
+    assert_eq!(desk.rdp.entries[&tab].target.endpoint(), "win.example:3392");
+    assert!(
+        desk.rdp
+            .monitor_choice(&desk.rdp.entries[&tab].target.key)
+            .on_monitors
+    );
+}
+
+#[test]
+fn an_automatic_reconnect_follows_an_edited_profile() {
+    let mut desk = Desk::new();
+    let session = bare("win.example");
+    desk.save_bare(&session);
+    let mut windows = windows();
+    let target = desk.target(&session);
+    let tab = connect(&mut desk.rdp, &mut windows, target);
+    let mut hook = desk
+        .rdp
+        .saved_retry(tab, RdpChannelSettings::default())
+        .expect("a saved tab retries with the saved session");
+    assert!(matches!(hook.refresh(), Refreshed::Keep), "nothing edited");
+
+    desk.default_profile(|profile| {
+        profile.endpoint.port = Some(3392);
+        profile.rdp.reconnect_attempts = Some(8);
+        profile.rdp.security = Some(RdpSecurity::TlsOnly);
+    });
+    let Refreshed::Update(next) = hook.refresh() else {
+        panic!("the edited profile is a new target");
+    };
+
+    assert_eq!((next.host.as_str(), next.port), ("win.example", 3392));
+    assert_eq!(next.security, RdpSecurity::TlsOnly);
+    assert_eq!(next.reconnect.max_attempts, 8);
+    assert!(matches!(hook.refresh(), Refreshed::Keep), "applied once");
+
+    desk.default_profile(|profile| {
+        profile.rdp.clipboard = Some(ClipboardSharing::Off);
+    });
+    let Refreshed::Stop(reason) = hook.refresh() else {
+        panic!("other channels need the user");
+    };
+    assert_eq!(reason, strings::RDP_RETRY_STOP_CHANNELS);
+}
+
+#[test]
+fn a_quick_connect_takes_the_behaviour_and_port_of_the_default_profile() {
+    let desk = Desk::new();
+    desk.default_profile(|profile| {
+        profile.endpoint.port = Some(3391);
+        profile.rdp.security = Some(RdpSecurity::TlsOnly);
+        profile.rdp.scale = Some(RdpScale::Percent(125));
+        profile.rdp.reconnect_attempts = Some(9);
+    });
+    let profiles = desk.rdp.profiles.load(Some(desk.dir.path()));
+    let quick = |port_typed, request: &QuickConnect| {
+        let defaults = QuickProfile::new(&profiles, ProfileProtocol::Rdp, port_typed);
+        RdpTarget::quick(request, &defaults, &ProxyMode::System)
+            .expect("RDP")
+            .expect("resolves")
+    };
+
+    let untyped = quick(false, &quick_request(3389));
+    assert_eq!(
+        (untyped.port, untyped.security),
+        (3391, RdpSecurity::TlsOnly)
+    );
+    assert_eq!(
+        (untyped.scale_percent, untyped.reconnect_attempts),
+        (Some(125), 9)
+    );
+    assert_eq!(untyped.title, "quick.example:3391");
+    assert_eq!(
+        untyped.key,
+        RdpKey::Quick {
+            host: "quick.example".into(),
+            port: 3391,
+            username: None,
+        },
+        "the tab key stores the resolved port"
+    );
+    assert_eq!(
+        untyped.key.to_string().parse::<RdpKey>(),
+        Ok(untyped.key.clone())
+    );
+
+    let typed = quick(true, &quick_request(3400));
+    assert_eq!((typed.port, typed.security), (3400, RdpSecurity::TlsOnly));
+}
+
+#[test]
+fn a_quick_connect_never_takes_a_credential_or_jump_host_from_the_profile() {
+    let desk = Desk::new();
+    let jump = jump_host("bastion", 22, None);
+    desk.save(&jump);
+    desk.default_profile(|profile| {
+        profile.login.credential = Some(CredentialRef::random().into());
+        profile.login.user_name = Some("someone".into());
+        profile.connect_through.connect_through =
+            Some(ProxyChoice::Via(ProxyRef::Session(jump.id)));
+    });
+    let profiles = desk.rdp.profiles.load(Some(desk.dir.path()));
+    let defaults = QuickProfile::new(&profiles, ProfileProtocol::Rdp, true);
+
+    let target = RdpTarget::quick(&quick_request(3389), &defaults, &ProxyMode::System)
+        .expect("RDP")
+        .expect("resolves");
+
+    assert_eq!(target.credential, None);
+    assert!(target.chain.is_none(), "no jump host");
+    let proxied = RdpTarget::quick(&quick_request(3389), &defaults, &app_proxy())
+        .expect("RDP")
+        .expect("resolves");
+    assert!(proxied.route().expect("route").contains("app-proxy"));
+}
+
+#[test]
+fn a_quick_tab_plans_its_channels_from_the_default_profile_and_a_restored_key_keeps_its_port() {
+    let desk = Desk::new();
+    desk.default_profile(|profile| {
+        profile.endpoint.port = Some(3391);
+        profile.rdp.clipboard = Some(ClipboardSharing::Off);
+    });
+    let key = RdpKey::Quick {
+        host: "quick.example".into(),
+        port: 3392,
+        username: None,
+    };
+    assert_eq!(
+        desk.rdp.channel_settings(&key).clipboard,
+        ClipboardSharing::Off
+    );
+
+    let restored = desk
+        .rdp
+        .quick_target(&quick_request(3392), true, &ProxyMode::System)
+        .expect("RDP")
+        .expect("resolves");
+    assert_eq!(restored.port, 3392, "a restored key counts as typed");
+}

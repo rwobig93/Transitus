@@ -1,0 +1,364 @@
+//! VNC sessions resolve their settings through protocol profiles: a saved session over its
+//! profile, a quick connect over the default profile, every connect and reconnect reading the
+//! profiles on disk again.
+
+use transitus_core::model::{
+    CredentialRef, ProfileProtocol, ProxyChoice, ProxyRef, SocksVersion, VncClipboard,
+    VncProtocolProfile, VncScaleMode,
+};
+use transitus_core::profiles::Profiles;
+use transitus_core::profiles::protocol::FieldSource;
+use transitus_core::settings::{ProxyConfig, ProxyKind};
+
+use super::*;
+
+/// A VNC session that sets nothing but its host.
+fn bare(host: &str) -> Session {
+    session(
+        "desktop",
+        ProtocolConfig::Vnc(VncSessionConfig {
+            host: host.into(),
+            port: None,
+            display: Default::default(),
+            credential: None,
+            proxy: None,
+            action_bar: None,
+            allow_cleartext_credential: None,
+        }),
+    )
+}
+
+fn jump_host(name: &str) -> Session {
+    session(
+        name,
+        ProtocolConfig::Ssh(transitus_core::model::SshSessionConfig {
+            host: format!("{name}.lan"),
+            port: Some(22),
+            ..Default::default()
+        }),
+    )
+}
+
+impl Data {
+    /// Saves `session` leaving its port to the profile.
+    fn save_bare(&self, session: &Session) {
+        let store = TypedStore::<Session>::open(self.dir.path(), 3).expect("session store");
+        crate::remote_profiles::save_inheriting_port(&store, session);
+    }
+
+    /// Makes the default VNC profile `edit` made to an empty one; replaces an earlier default.
+    fn default_profile(&self, edit: impl FnOnce(&mut VncProtocolProfile)) {
+        let mut profile = VncProtocolProfile::empty("Lab".into());
+        edit(&mut profile);
+        let mut profiles = Profiles::<VncProtocolProfile>::open(self.dir.path()).expect("profiles");
+        profiles.store.save(&profile).expect("save the profile");
+        profiles.set_default(Some(profile.id)).expect("default");
+    }
+
+    fn target(
+        &self,
+        session: &Session,
+        locked_proxy: bool,
+        proxy: &ProxyMode,
+    ) -> Result<VncTarget, String> {
+        let no_chains = |_: &str, _| None;
+        let env = ConnectEnv {
+            proxy,
+            locked_proxy,
+            ..self.env(&no_chains)
+        };
+        VncSessions::saved_target(session.id, &env).expect("a VNC session")
+    }
+}
+
+fn app_proxy() -> ProxyMode {
+    ProxyMode::Custom(ProxyConfig {
+        kind: ProxyKind::Socks,
+        host: "app-proxy".into(),
+        port: 1080,
+        credential: None,
+        username: None,
+        socks_version: SocksVersion::V5,
+    })
+}
+
+fn quick_request(username: Option<&str>, port: u16) -> QuickConnect {
+    QuickConnect {
+        protocol: QuickProtocol::Vnc,
+        username: username.map(str::to_owned),
+        host: "quick.example".into(),
+        port,
+    }
+}
+
+fn quick(data: &Data, request: &QuickConnect, port_typed: bool, proxy: &ProxyMode) -> VncTarget {
+    let profiles = ProfileInputs::default().load(Some(data.dir.path()));
+    let defaults = QuickProfile::new(&profiles, ProfileProtocol::Vnc, port_typed);
+    VncTarget::quick(request, &defaults, proxy)
+        .expect("VNC")
+        .expect("resolves")
+}
+
+#[test]
+fn a_profile_provides_what_the_session_leaves_unset() {
+    let data = Data::new();
+    data.default_profile(|profile| {
+        profile.endpoint.port = Some(5901);
+        profile.vnc.security = Some(VncSecurityPreference::VeNCrypt);
+        profile.vnc.view_only = Some(true);
+        profile.vnc.scale = Some(VncScaleMode::Fit);
+        profile.vnc.clipboard = Some(VncClipboard::Both);
+        profile.login.user_name = Some("viewer".into());
+        profile.login.credential = Some(CredentialRef::random().into());
+    });
+    let session = bare("kvm.lan");
+    data.save_bare(&session);
+
+    let target = data
+        .target(&session, false, &ProxyMode::System)
+        .expect("connectable");
+
+    assert_eq!((target.host.as_str(), target.port), ("kvm.lan", 5901));
+    let settings = &target.settings;
+    assert_eq!(settings.security, VncSecurityPreference::VeNCrypt);
+    assert!(settings.view_only);
+    assert_eq!(settings.scale, VncScaleMode::Fit);
+    assert_eq!(settings.clipboard, VncClipboard::Both);
+    assert_eq!(settings.username.as_deref(), Some("viewer"));
+    assert!(target.credential.is_some());
+}
+
+#[test]
+fn what_the_session_sets_wins_over_the_profile() {
+    let data = Data::new();
+    data.default_profile(|profile| {
+        profile.endpoint.port = Some(5901);
+        profile.vnc.view_only = Some(true);
+        profile.login.user_name = Some("viewer".into());
+    });
+    let mut session = vnc_session("desktop", 5950, None);
+    if let ProtocolConfig::Vnc(config) = &mut session.protocol {
+        config.display.view_only = Some(false);
+        config.display.username = Some("admin".into());
+    }
+    data.save(&session);
+
+    let target = data
+        .target(&session, false, &ProxyMode::System)
+        .expect("connectable");
+
+    assert_eq!(target.port, 5950);
+    assert!(!target.settings.view_only);
+    assert_eq!(target.settings.username.as_deref(), Some("admin"));
+}
+
+#[test]
+fn an_empty_profile_directory_changes_nothing() {
+    let data = Data::new();
+    let session = bare("kvm.lan");
+    data.save_bare(&session);
+    let store = TypedStore::<Session>::open(data.dir.path(), 3).expect("store");
+
+    let resolved = data
+        .target(&session, false, &ProxyMode::System)
+        .expect("connectable");
+    let raw = VncTarget::from_session(&session, &store, &ProxyMode::System, false)
+        .expect("VNC")
+        .expect("resolves");
+
+    assert_eq!(resolved.port, 5900);
+    assert_eq!(resolved.settings.username, None);
+    assert_eq!(
+        VncTarget {
+            folder: None,
+            ..resolved
+        },
+        raw
+    );
+}
+
+#[test]
+fn a_jump_host_from_the_profile_is_the_route_and_a_loop_through_it_fails_before_connecting() {
+    let data = Data::new();
+    let jump = jump_host("bastion");
+    data.save(&jump);
+    data.default_profile(|profile| {
+        profile.connect_through.connect_through =
+            Some(ProxyChoice::Via(ProxyRef::Session(jump.id)));
+    });
+    let session = bare("kvm.lan");
+    data.save_bare(&session);
+
+    let target = data
+        .target(&session, false, &ProxyMode::System)
+        .expect("connectable");
+
+    assert_eq!(target.route(), "bastion -> desktop");
+
+    data.default_profile(|profile| {
+        profile.connect_through.connect_through =
+            Some(ProxyChoice::Via(ProxyRef::Session(session.id)));
+    });
+    let error = data
+        .target(&session, false, &ProxyMode::System)
+        .expect_err("a session that jumps through itself");
+    assert!(error.contains("cycle"), "{error}");
+}
+
+#[test]
+fn a_locked_proxy_ignores_a_profile_jump_host_but_keeps_the_app_wide_proxy() {
+    let data = Data::new();
+    let jump = jump_host("bastion");
+    data.save(&jump);
+    data.default_profile(|profile| {
+        profile.connect_through.connect_through =
+            Some(ProxyChoice::Via(ProxyRef::Session(jump.id)));
+    });
+    let session = bare("kvm.lan");
+    data.save_bare(&session);
+
+    let locked = data.target(&session, true, &app_proxy()).expect("route");
+    let direct = data
+        .target(&session, true, &ProxyMode::System)
+        .expect("route");
+
+    let route = locked.route();
+    assert!(
+        route.contains("app-proxy") && !route.contains("bastion"),
+        "{route}"
+    );
+    assert!(direct.chain.is_none(), "the profile jump is ignored");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reconnect_picks_up_an_edited_profile() {
+    let data = Data::new();
+    let (first, _first_closed) = fake_vnc_server().await;
+    let (second, _second_closed) = fake_vnc_server().await;
+    data.default_profile(|profile| profile.endpoint.port = Some(first.port()));
+    let mut session = bare("127.0.0.1");
+    if let ProtocolConfig::Vnc(config) = &mut session.protocol {
+        config.display.security = Some(VncSecurityPreference::VncAuth);
+        config.credential = Some(data.credential.into());
+    }
+    data.save_bare(&session);
+    let no_chains = |_: &str, _| None;
+    let env = data.env(&no_chains);
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let _hub = vnc.take_hub();
+    let _ = vnc
+        .connect_saved(session.id, &env, &mut windows)
+        .expect("VNC");
+    let tab = only_tab(&windows);
+    assert_eq!(host_port_of(&mut windows, tab), first.port());
+
+    data.default_profile(|profile| profile.endpoint.port = Some(second.port()));
+    assert_eq!(vnc.reconnect(tab, &env, &mut windows), None);
+
+    assert_eq!(host_port_of(&mut windows, tab), second.port());
+}
+
+#[test]
+fn a_quick_connect_takes_the_behaviour_and_port_of_the_default_profile() {
+    let data = Data::new();
+    data.default_profile(|profile| {
+        profile.endpoint.port = Some(5901);
+        profile.vnc.view_only = Some(true);
+        profile.vnc.scale = Some(VncScaleMode::Actual);
+        profile.vnc.clipboard = Some(VncClipboard::ToRemote);
+        profile.login.user_name = Some("viewer".into());
+    });
+
+    let untyped = quick(&data, &quick_request(None, 5900), false, &ProxyMode::System);
+    assert_eq!(untyped.port, 5901);
+    assert!(untyped.settings.view_only);
+    assert_eq!(untyped.settings.scale, VncScaleMode::Actual);
+    assert_eq!(untyped.settings.clipboard, VncClipboard::ToRemote);
+    assert_eq!(untyped.title, "quick.example:5901");
+    assert_eq!(
+        untyped.key,
+        VncKey::Quick {
+            host: "quick.example".into(),
+            port: 5901,
+            username: None,
+        },
+        "the tab key stores the resolved port"
+    );
+    assert_eq!(
+        untyped.settings.username, None,
+        "the profile user name is not applied without the opt-in"
+    );
+
+    let typed = quick(
+        &data,
+        &quick_request(Some("alice"), 5950),
+        true,
+        &ProxyMode::System,
+    );
+    assert_eq!(typed.port, 5950);
+    assert_eq!(typed.settings.username.as_deref(), Some("alice"));
+}
+
+#[test]
+fn a_quick_connect_never_takes_a_credential_or_jump_host_from_the_profile() {
+    let data = Data::new();
+    let jump = jump_host("bastion");
+    data.save(&jump);
+    data.default_profile(|profile| {
+        profile.login.credential = Some(CredentialRef::random().into());
+        profile.connect_through.connect_through =
+            Some(ProxyChoice::Via(ProxyRef::Session(jump.id)));
+    });
+
+    let target = quick(&data, &quick_request(None, 5900), true, &ProxyMode::System);
+
+    assert_eq!(target.credential, None);
+    assert_eq!(target.inherited_login, None);
+    assert!(target.chain.is_none(), "no jump host");
+    let proxied = quick(&data, &quick_request(None, 5900), true, &app_proxy());
+    assert!(proxied.route().contains("app-proxy"));
+}
+
+#[test]
+fn the_cleartext_opt_in_gives_a_quick_connect_the_profile_login_marked_as_inherited() {
+    let data = Data::new();
+    let credential = CredentialRef::random();
+    let set = |profile: &mut VncProtocolProfile, opt_in: bool| {
+        profile.login.credential = Some(credential.into());
+        profile.login.user_name = Some("viewer".into());
+        profile.cleartext.allow_cleartext_credential = Some(opt_in);
+    };
+
+    data.default_profile(|profile| set(profile, true));
+    let allowed = quick(&data, &quick_request(None, 5900), true, &ProxyMode::System);
+    assert_eq!(allowed.credential, Some(credential));
+    assert_eq!(allowed.settings.username.as_deref(), Some("viewer"));
+    assert!(
+        matches!(
+            allowed.inherited_login,
+            Some(FieldSource::DefaultProfile { .. })
+        ),
+        "{:?}",
+        allowed.inherited_login
+    );
+
+    let typed = quick(
+        &data,
+        &quick_request(Some("alice"), 5900),
+        true,
+        &ProxyMode::System,
+    );
+    assert_eq!(typed.credential, Some(credential));
+    assert_eq!(
+        typed.settings.username.as_deref(),
+        Some("alice"),
+        "a typed name wins"
+    );
+
+    data.default_profile(|profile| set(profile, false));
+    let withheld = quick(&data, &quick_request(None, 5900), true, &ProxyMode::System);
+    assert_eq!(withheld.credential, None);
+    assert_eq!(withheld.settings.username, None);
+    assert_eq!(withheld.inherited_login, None);
+}

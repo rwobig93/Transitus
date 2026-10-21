@@ -1204,6 +1204,7 @@ mod tests {
                 chain: None,
                 tab_title: Default::default(),
                 folder: None,
+                inherited_login: None,
             },
             vault: None,
             pins: Arc::new(MemoryPinStore::new()),

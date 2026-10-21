@@ -70,7 +70,7 @@ use std::sync::{Arc, Mutex};
 
 use iced::{Element, Task, window};
 use tokio::sync::mpsc;
-use transitus_core::model::SessionId;
+use transitus_core::model::{ProfileProtocol, SessionId};
 use transitus_core::settings::ProxyMode;
 use transitus_core::tab_title::TabTitle;
 use transitus_display::{ClipboardError, Monitor};
@@ -88,6 +88,7 @@ use crate::dialogs::{self, home::DialogOwner};
 use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
 use crate::rdp_session::START_FALLBACK;
+use crate::remote_profiles::{ProfileInputs, QuickProfile};
 pub use crate::remote_prompt::Reply;
 use crate::session::spec::{SavedResolver, SavedSession, folder_for_title};
 use crate::strings;
@@ -207,6 +208,8 @@ pub struct ConnectEnv<'a> {
     /// Admin policy (7-16): the trust layer refuses a changed server identity and the prompt
     /// offers no update.
     pub forbid_changed_identity_update: bool,
+    /// What protocol profiles resolve over.
+    pub profiles: ProfileInputs,
     /// The app-wide tab title, for sessions that follow it.
     pub tab_title: &'a TabTitle,
     /// Opens 5-4 chains with the terminal sessions' verifier and prompts, given the username
@@ -292,10 +295,12 @@ impl VncSessions {
     /// The target of saved session `id`; `None` when it is missing, unreadable or not VNC.
     fn saved_target(id: SessionId, env: &ConnectEnv<'_>) -> Option<Result<VncTarget, String>> {
         let dir = env.data_dir?;
-        let SavedSession { store, session } = SavedSession::found(dir, id)?;
-        let mut target = VncTarget::from_session(&session, &store, env.proxy, env.locked_proxy)?;
+        let resolved = env.profiles.resolve(dir, SavedSession::found(dir, id)?);
+        let session = &resolved.saved.session;
+        let mut target =
+            VncTarget::from_session(session, &resolved.lookup(), env.proxy, env.locked_proxy)?;
         if let Ok(target) = &mut target {
-            target.folder = folder_for_title(dir, &session, env.tab_title);
+            target.folder = folder_for_title(dir, session, env.tab_title);
         }
         Some(target)
     }
@@ -307,8 +312,25 @@ impl VncSessions {
         env: &ConnectEnv<'_>,
         windows: &mut WindowModes,
     ) -> Option<Opened> {
-        let target = VncTarget::quick(request, env.proxy)?;
+        if request.protocol != QuickProtocol::Vnc {
+            return None;
+        }
+        // The bar fills in the standard port when none was typed, so only another port counts
+        // as typed.
+        let port_typed = request.port != request.protocol.default_port();
+        let target = Self::quick_target(request, port_typed, env)?;
         Some(self.open(target, env, windows))
+    }
+
+    /// The target of a quick connect over the default profile as it is now.
+    fn quick_target(
+        request: &QuickConnect,
+        port_typed: bool,
+        env: &ConnectEnv<'_>,
+    ) -> Option<Result<VncTarget, String>> {
+        let profiles = env.profiles.load(env.data_dir);
+        let defaults = QuickProfile::new(&profiles, ProfileProtocol::Vnc, port_typed);
+        VncTarget::quick(request, &defaults, env.proxy)
     }
 
     fn pins(&mut self, data_dir: Option<&Path>) -> Arc<dyn PinStore> {
@@ -382,6 +404,7 @@ impl VncSessions {
                     saved,
                     proxy: env.proxy.clone(),
                     locked_proxy: env.locked_proxy,
+                    profiles: env.profiles.clone(),
                     tab_title: env.tab_title.clone(),
                 }
             }),
@@ -505,7 +528,7 @@ impl VncSessions {
                     host,
                     port,
                     username,
-                } => VncTarget::quick(
+                } => Self::quick_target(
                     &QuickConnect {
                         protocol: QuickProtocol::Vnc,
                         username,
@@ -513,7 +536,8 @@ impl VncSessions {
                         port,
                         port_typed: true,
                     },
-                    env.proxy,
+                    true,
+                    env,
                 ),
             };
             let target = match target {

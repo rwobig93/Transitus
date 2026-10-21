@@ -41,6 +41,7 @@ use super::{ConnectEnv, Message, Reply, VncKey, VncSessions, prompt};
 use crate::dialogs::home::DialogOwner;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::rdp_session::RdpKey;
+use crate::remote_profiles::{ProfileInputs, QuickProfile};
 use crate::session::spec::{SavedStop, SessionKey};
 use crate::session::test_support::{ClosedPort, PasswordDesk, SshServer, bounded, policy};
 use crate::session::transports::{
@@ -51,6 +52,9 @@ use crate::strings;
 use crate::widgets::remote_display;
 use crate::window_modes::WindowModes;
 use crate::workspace::{self, Content, TabId};
+use transitus_core::model::ProfileProtocol;
+
+mod profiles;
 
 const VNC_PASSWORD: &str = "hunter2";
 const CHALLENGE: [u8; 16] = [0x42; 16];
@@ -280,6 +284,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
+        profiles: ProfileInputs::default(),
         tab_title: &TabTitle::app_default(),
         chains: &chains,
     };
@@ -372,6 +377,7 @@ async fn a_missing_password_fails_closed_and_is_reported_in_the_tab() {
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
+        profiles: ProfileInputs::default(),
         tab_title: &TabTitle::app_default(),
         chains: &no_chains,
     };
@@ -424,6 +430,7 @@ async fn a_tight_server_asks_for_the_password_and_the_typed_one_connects_with_th
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
+        profiles: ProfileInputs::default(),
         tab_title: &TabTitle::app_default(),
         chains: &no_chains,
     };
@@ -488,6 +495,7 @@ fn connecting_tab(
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update,
+        profiles: ProfileInputs::default(),
         tab_title: &TabTitle::app_default(),
         chains: &no_chains,
     };
@@ -633,6 +641,7 @@ async fn open_focus_tab(
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
+        profiles: ProfileInputs::default(),
         tab_title: &TabTitle::app_default(),
         chains: &no_chains,
     };
@@ -835,6 +844,7 @@ pub(crate) async fn open_key_tab(
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
+        profiles: ProfileInputs::default(),
         tab_title: &TabTitle::app_default(),
         chains: &no_chains,
     };
@@ -951,6 +961,7 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
+        profiles: ProfileInputs::default(),
         tab_title: &TabTitle::app_default(),
         chains: &no_chains,
     };
@@ -1135,6 +1146,7 @@ impl Data {
             proxy: &self.proxy,
             locked_proxy: false,
             forbid_changed_identity_update: false,
+            profiles: ProfileInputs::default(),
             tab_title: &self.tab_title,
             chains,
         }
@@ -1252,6 +1264,7 @@ fn a_vnc_key_round_trips_and_malformed_keys_are_rejected() {
             port: 5901,
             port_typed: true,
         },
+        &QuickProfile::builtin(ProfileProtocol::Vnc),
         &ProxyMode::System,
     )
     .expect("VNC")
@@ -1799,6 +1812,7 @@ async fn two_restored_tabs_ask_for_their_passwords_separately() {
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
+        profiles: ProfileInputs::default(),
         tab_title: &TabTitle::app_default(),
         chains: &no_chains,
     };
@@ -1896,6 +1910,7 @@ async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_conn
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
+        profiles: ProfileInputs::default(),
         tab_title: &TabTitle::app_default(),
         chains: &no_chains,
     };
@@ -1997,6 +2012,7 @@ async fn ctrl_alt_del_from_the_action_bar_or_the_tab_menu_reaches_the_server() {
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
+        profiles: ProfileInputs::default(),
         tab_title: &TabTitle::app_default(),
         chains: &no_chains,
     };
@@ -2447,6 +2463,7 @@ async fn a_quick_tab_reconnects_by_itself_to_its_own_target() {
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
+        profiles: ProfileInputs::default(),
         tab_title: &TabTitle::app_default(),
         chains: &no_chains,
     };

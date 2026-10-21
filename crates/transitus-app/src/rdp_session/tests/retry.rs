@@ -214,6 +214,7 @@ fn a_quick_tab_has_no_hook_and_keeps_its_target() {
             port: 3389,
             port_typed: true,
         },
+        &QuickProfile::builtin(ProfileProtocol::Rdp),
         &ProxyMode::System,
     )
     .expect("RDP")

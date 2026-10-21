@@ -2037,6 +2037,7 @@ mod tests {
             chain: None,
             tab_title: TabTitle::default(),
             folder: None,
+            inherited_login: None,
         };
         let mut cases = vec![
             (
@@ -2896,10 +2897,11 @@ mod tests {
 
     /// The "System" proxy mode, with the operating system's settings injected.
     mod system_proxy {
-        use transitus_core::model::{RdpSessionConfig, VncSessionConfig};
+        use transitus_core::model::{ProfileProtocol, RdpSessionConfig, VncSessionConfig};
 
         use super::*;
         use crate::rdp_session::RdpTarget;
+        use crate::remote_profiles::QuickProfile;
         use crate::vnc::connect::VncTarget;
 
         use super::super::test_proxy::Injected;
@@ -3225,14 +3227,17 @@ mod tests {
             ));
             let quick_rdp = chain(RdpTarget::quick(
                 &quick(QuickProtocol::Rdp, "win.example", 3389),
+                &QuickProfile::builtin(ProfileProtocol::Rdp),
                 &ProxyMode::System,
             ));
             let bypassed = chain(RdpTarget::quick(
                 &quick(QuickProtocol::Rdp, "pc.lan.example", 3389),
+                &QuickProfile::builtin(ProfileProtocol::Rdp),
                 &ProxyMode::System,
             ));
             let loopback = chain(RdpTarget::quick(
                 &quick(QuickProtocol::Rdp, "127.0.0.1", 3389),
+                &QuickProfile::builtin(ProfileProtocol::Rdp),
                 &ProxyMode::System,
             ));
 
@@ -3265,14 +3270,17 @@ mod tests {
             ));
             let quick_vnc = chain(VncTarget::quick(
                 &quick(QuickProtocol::Vnc, "kvm.example", 5900),
+                &QuickProfile::builtin(ProfileProtocol::Vnc),
                 &ProxyMode::System,
             ));
             let bypassed = chain(VncTarget::quick(
                 &quick(QuickProtocol::Vnc, "kvm.lan.example", 5900),
+                &QuickProfile::builtin(ProfileProtocol::Vnc),
                 &ProxyMode::System,
             ));
             let loopback = chain(VncTarget::quick(
                 &quick(QuickProtocol::Vnc, "localhost", 5900),
+                &QuickProfile::builtin(ProfileProtocol::Vnc),
                 &ProxyMode::System,
             ));
 
@@ -3294,12 +3302,14 @@ mod tests {
 
             let rdp = RdpTarget::quick(
                 &quick(QuickProtocol::Rdp, "win.example", 3389),
+                &QuickProfile::builtin(ProfileProtocol::Rdp),
                 &ProxyMode::System,
             )
             .unwrap()
             .unwrap();
             let vnc = VncTarget::quick(
                 &quick(QuickProtocol::Vnc, "kvm.example", 5900),
+                &QuickProfile::builtin(ProfileProtocol::Vnc),
                 &ProxyMode::System,
             )
             .unwrap()

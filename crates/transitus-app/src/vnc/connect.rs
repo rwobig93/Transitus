@@ -12,6 +12,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use transitus_core::model::{
     CredentialRef, ProtocolConfig, Session, VncDisplaySettings, VncSecurityPreference,
 };
+use transitus_core::profiles::protocol::FieldSource;
 use transitus_core::settings::ProxyMode;
 use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{Framebuffer, Rect, SharedFramebuffer};
@@ -34,6 +35,7 @@ use super::VncKey;
 use super::multimonitor::{MonitorSplit, SplitSink};
 use super::retry::{Retargets, SavedRetry};
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
+use crate::remote_profiles::{ProfileInputs, QuickProfile};
 use crate::session::spec::{
     CredentialUsername, SavedResolver, endpoint, local_username, quick_chain, session_chain,
 };
@@ -60,11 +62,15 @@ pub struct VncTarget {
     pub tab_title: TabTitle,
     /// The name of the saved session's folder, read only when the tab title shows it.
     pub folder: Option<String>,
+    /// Where the credential or user name came from when a profile gave it to a quick connect.
+    pub inherited_login: Option<FieldSource>,
 }
 
 impl VncTarget {
-    /// `None` when `session` is not a VNC session. `lookup` resolves jump-host sessions;
-    /// `locked_proxy` (the policy locks the proxy) ignores the session's own jump host.
+    /// `None` when `session` is not a VNC session. `session` is resolved (every unit at its
+    /// effective value, see `ProfileInputs::resolve`) and `lookup` resolves jump-host sessions
+    /// the same way; `locked_proxy` (the policy locks the proxy) ignores the session's own jump
+    /// host, inherited or not.
     pub fn from_session<L: SessionLookup + ?Sized>(
         session: &Session,
         lookup: &L,
@@ -84,7 +90,15 @@ impl VncTarget {
             title: session.name.clone(),
             host: config.host.clone(),
             port: config.dial_port(),
-            settings: config.display_settings(),
+            settings: VncDisplaySettings {
+                // A resolved session with no user name carries an empty one.
+                username: config
+                    .display
+                    .username
+                    .clone()
+                    .filter(|name| !name.is_empty()),
+                ..config.display_settings()
+            },
             credential: session
                 .protocol
                 .effective_connection()
@@ -94,36 +108,62 @@ impl VncTarget {
             chain,
             tab_title: session.terminal.tab_title.clone(),
             folder: None,
+            inherited_login: None,
         }))
     }
 
-    /// `None` when the request is not VNC. No credential or jump host; the app-wide proxy
-    /// applies. A typed `user@` is the username, as a saved session's would be.
-    pub fn quick(request: &QuickConnect, proxy: &ProxyMode) -> Option<Result<Self, String>> {
+    /// `None` when the request is not VNC. The behaviour and port of the default profile
+    /// (`defaults`); no jump host, and no credential or profile user name unless the default
+    /// profile allows sending them unencrypted. The app-wide proxy applies. A typed `user@` is
+    /// the username, as a saved session's would be.
+    pub fn quick(
+        request: &QuickConnect,
+        defaults: &QuickProfile,
+        proxy: &ProxyMode,
+    ) -> Option<Result<Self, String>> {
         if request.protocol != QuickProtocol::Vnc {
             return None;
         }
-        let chain = match quick_chain(&request.host, request.port, proxy) {
+        let port = defaults.port(request.port);
+        let chain = match quick_chain(&request.host, port, proxy) {
             Ok(chain) => chain,
             Err(err) => return Some(Err(err.to_string())),
         };
+        let settings = defaults.vnc();
+        let login = defaults.cleartext_login().filter(|login| {
+            login.credential.is_some() || (request.username.is_none() && login.user_name.is_some())
+        });
+        let username = request
+            .username
+            .clone()
+            .or_else(|| login.as_ref().and_then(|login| login.user_name.clone()));
+        let title = QuickConnect {
+            port,
+            ..request.clone()
+        }
+        .title();
         Some(Ok(Self {
             key: VncKey::Quick {
                 host: request.host.clone(),
-                port: request.port,
+                port,
                 username: request.username.clone(),
             },
-            title: request.title(),
+            title,
             host: request.host.clone(),
-            port: request.port,
+            port,
             settings: VncDisplaySettings {
-                username: request.username.clone(),
-                ..VncDisplaySettings::default()
+                security: settings.security,
+                allow_plaintext_credentials: settings.allow_plaintext_credentials,
+                username,
+                view_only: settings.view_only,
+                scale: settings.scale,
+                clipboard: settings.clipboard,
             },
-            credential: None,
+            credential: login.as_ref().and_then(|login| login.credential),
             chain,
-            tab_title: TabTitle::default(),
+            tab_title: defaults.tab_title(),
             folder: None,
+            inherited_login: login.map(|login| login.from),
         }))
     }
 
@@ -250,6 +290,8 @@ pub struct Follow {
     pub proxy: ProxyMode,
     /// The admin policy locks the proxy: a session's own jump host is ignored.
     pub locked_proxy: bool,
+    /// What protocol profiles resolve over.
+    pub profiles: ProfileInputs,
     /// The app-wide tab title, for sessions that follow it.
     pub tab_title: TabTitle,
 }
@@ -783,6 +825,7 @@ mod tests {
                 chain: None,
                 tab_title: TabTitle::default(),
                 folder: None,
+                inherited_login: None,
             },
             vault: Some(Arc::new(Mutex::new(vault))),
             pins: Arc::new(MemoryPinStore::new()),

@@ -17,6 +17,7 @@ use transitus_core::settings::ProxyMode;
 use transitus_rdp::{Reconnector, Refreshed, RetryRefresh, RetryTarget};
 
 use super::RdpTarget;
+use crate::remote_profiles::ProfileInputs;
 use crate::session::ChainSource;
 use crate::session::spec::{SavedResolver, SavedStop};
 use crate::strings;
@@ -49,6 +50,7 @@ pub struct SavedRetry {
     pub gate: RdpChannelGate,
     pub proxy: ProxyMode,
     pub locked_proxy: bool,
+    pub profiles: ProfileInputs,
     pub chains: Option<ChainSource>,
     pub retargeted: Retargeted,
 }
@@ -59,6 +61,8 @@ impl SavedRetry {
     fn next(&mut self) -> Result<Option<RetryTarget>, String> {
         let stopped = |stop: SavedStop| strings::saved_stop(&stop);
         let saved = self.saved.read().map_err(stopped)?;
+        let resolved = self.profiles.resolve(self.saved.dir(), saved);
+        let saved = &resolved.saved;
         let rdp = saved.rdp().map_err(stopped)?;
         if saved.session.protocol.credential() != self.running.credential {
             return Err(strings::RDP_RETRY_STOP_CREDENTIAL.to_owned());
@@ -70,14 +74,18 @@ impl SavedRetry {
         if !self.gate.permits(settings.security) {
             return Err(strings::RDP_TLS_ONLY_FORBIDDEN.to_owned());
         }
-        let target =
-            RdpTarget::from_session(&saved.session, &saved.store, &self.proxy, self.locked_proxy)
-                .ok_or_else(|| {
-                    stopped(SavedStop::ProtocolChanged(
-                        saved.session.protocol.kind_label(),
-                    ))
-                })?
-                .map_err(|reason| strings::rdp_retry_stop_route(&reason))?;
+        let target = RdpTarget::from_session(
+            &saved.session,
+            &resolved.lookup(),
+            &self.proxy,
+            self.locked_proxy,
+        )
+        .ok_or_else(|| {
+            stopped(SavedStop::ProtocolChanged(
+                saved.session.protocol.kind_label(),
+            ))
+        })?
+        .map_err(|reason| strings::rdp_retry_stop_route(&reason))?;
         if target.connects_like(&self.running) {
             return Ok(None);
         }

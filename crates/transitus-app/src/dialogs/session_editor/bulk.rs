@@ -184,6 +184,8 @@ impl BulkForm {
                 | FieldId::TerminalHighlight
                 | FieldId::TerminalKeepalive
                 | FieldId::SessionLogging
+                | FieldId::TerminalCursorBlink
+                | FieldId::TerminalScrollback
                 | FieldId::TabTitle
                 | FieldId::Forwarding
                 | FieldId::X11
@@ -225,7 +227,9 @@ impl BulkForm {
             FieldId::TerminalColor
             | FieldId::TerminalHighlight
             | FieldId::TerminalKeepalive
-            | FieldId::SessionLogging => every(TerminalForm::applies_to),
+            | FieldId::SessionLogging
+            | FieldId::TerminalCursorBlink
+            | FieldId::TerminalScrollback => every(TerminalForm::applies_to),
             FieldId::SshUsername
             | FieldId::SshAuthMethod
             | FieldId::SshProfile
@@ -464,6 +468,10 @@ impl BulkForm {
                         .terminal
                         .edit(TerminalEdit::Logging(terminal.logging));
                 }
+                FieldId::TerminalCursorBlink => general
+                    .terminal
+                    .edit(TerminalEdit::CursorBlink(terminal.cursor_blink)),
+                FieldId::TerminalScrollback => general.terminal.copy_scrollback(&from.terminal),
                 FieldId::TabTitle => general.tab_title.edit(TabTitleEdit::Mode(tab_title.mode)),
                 FieldId::TabTitleTemplate => general
                     .tab_title
@@ -1365,6 +1373,127 @@ mod tests {
                 expected,
                 "the other profiles, credential, agent flag, ports and hosts are as they were"
             );
+        }
+    }
+
+    #[test]
+    fn touching_only_the_blink_changes_only_the_blink_of_a_mixed_ssh_and_telnet_selection() {
+        let lab = folder("Lab", None);
+        let mut ssh = ssh_session("ssh", lab.id, "10.0.0.1");
+        ssh.terminal.scrollback_lines = Some(3000);
+        let mut tel = telnet("tel", lab.id, "10.0.0.2");
+        tel.terminal.cursor_blink = Some(true);
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[ssh.clone(), tel.clone()]);
+        let mut bulk = form(&[ssh.clone(), tel.clone()]);
+        for field in [FieldId::TerminalCursorBlink, FieldId::TerminalScrollback] {
+            assert!(
+                bulk.applies_to_all(field) && bulk.offers_inherit(field),
+                "{field:?}"
+            );
+        }
+
+        bulk.edit(Edit::Terminal(TerminalEdit::CursorBlink(Some(false))))
+            .expect("blink");
+        assert!(bulk.is_set(FieldId::TerminalCursorBlink));
+        assert!(!bulk.is_touched(FieldId::TerminalScrollback));
+        let result = store.save_bulk(&bulk).expect("valid");
+
+        assert_eq!(result.saved, [ssh.id, tel.id]);
+        for before in [ssh, tel] {
+            let mut expected = before.clone();
+            expected.terminal.cursor_blink = Some(false);
+            assert_eq!(stored(dir.path(), before.id), expected);
+        }
+    }
+
+    #[test]
+    fn a_typed_scrollback_is_set_in_every_session_and_a_bad_one_writes_nothing() {
+        let lab = folder("Lab", None);
+        let ssh = ssh_session("ssh", lab.id, "10.0.0.1");
+        let mut serial = Session {
+            protocol: blank_config(ProtocolKind::Serial),
+            ..ssh_session("serial", lab.id, "h")
+        };
+        if let ProtocolConfig::Serial(config) = &mut serial.protocol {
+            config.port = "COM1".to_owned();
+        }
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[ssh.clone(), serial.clone()]);
+        let mut bulk = form(&[ssh.clone(), serial.clone()]);
+
+        bulk.edit(Edit::Terminal(TerminalEdit::Scrollback("many".to_owned())))
+            .expect("typed");
+        let errors = store.save_bulk(&bulk).err();
+        assert!(
+            format!("{errors:?}").contains("ScrollbackInvalid"),
+            "{errors:?}"
+        );
+        for before in [&ssh, &serial] {
+            assert_eq!(&stored(dir.path(), before.id), before, "nothing written");
+        }
+
+        bulk.edit(Edit::Terminal(TerminalEdit::Scrollback("0".to_owned())))
+            .expect("typed");
+        store.save_bulk(&bulk).expect("valid");
+
+        for before in [ssh, serial] {
+            let mut expected = before.clone();
+            expected.terminal.scrollback_lines = Some(0);
+            assert_eq!(stored(dir.path(), before.id), expected);
+        }
+    }
+
+    #[test]
+    fn a_remote_desktop_in_the_selection_removes_the_blink_and_scrollback_rows() {
+        let lab = folder("Lab", None);
+        let with = |kind| form(&[of_kind(ProtocolKind::Ssh, lab.id), of_kind(kind, lab.id)]);
+        for kind in [ProtocolKind::Rdp, ProtocolKind::Vnc, ProtocolKind::Ftp] {
+            let mixed = with(kind);
+            for field in [FieldId::TerminalCursorBlink, FieldId::TerminalScrollback] {
+                assert!(!mixed.applies_to_all(field), "{kind:?} {field:?}");
+            }
+        }
+        let mut rdp = with(ProtocolKind::Rdp);
+        assert_eq!(
+            rdp.edit(Edit::Terminal(TerminalEdit::CursorBlink(Some(true)))),
+            Err(Rejected(FieldId::TerminalCursorBlink))
+        );
+        assert!(with(ProtocolKind::Serial).applies_to_all(FieldId::TerminalScrollback));
+    }
+
+    #[test]
+    fn a_reset_of_the_blink_and_scrollback_clears_only_the_touched_units() {
+        let lab = folder("Lab", None);
+        let mut a = ssh_session("a", lab.id, "10.0.0.1");
+        let mut b = telnet("b", lab.id, "10.0.0.2");
+        for session in [&mut a, &mut b] {
+            session.terminal.cursor_blink = Some(false);
+            session.terminal.scrollback_lines = Some(500);
+            session.terminal.copy_on_select = Some(true);
+        }
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[a.clone(), b.clone()]);
+        let mut bulk = form(&[a.clone(), b.clone()]);
+
+        bulk.edit(reset(FieldId::TerminalScrollback))
+            .expect("scrollback");
+        assert!(bulk.inherits(FieldId::TerminalScrollback));
+        assert!(!bulk.is_touched(FieldId::TerminalCursorBlink));
+        store.save_bulk(&bulk).expect("valid");
+
+        for before in [&a, &b] {
+            let mut expected = before.clone();
+            expected.terminal.scrollback_lines = None;
+            assert_eq!(&stored(dir.path(), before.id), &expected, "the blink stays");
+        }
+
+        bulk.edit(reset(FieldId::TerminalCursorBlink))
+            .expect("blink");
+        store.save_bulk(&bulk).expect("valid");
+
+        for before in [&a, &b] {
+            let mut expected = before.clone();
+            expected.terminal.scrollback_lines = None;
+            expected.terminal.cursor_blink = None;
+            assert_eq!(&stored(dir.path(), before.id), &expected);
         }
     }
 

@@ -340,20 +340,7 @@ impl<'f> FieldView<'f> {
         self.block(field, state, line, notes, Some(unit))
     }
 
-    /// A [`Self::toggle_row`] for an inheritable unit, as [`Self::unit_row`] is for a row.
-    pub fn unit_toggle_row<'a>(
-        &self,
-        field: FieldId,
-        label: &'static str,
-        unit: &UnitState,
-        shown_on: String,
-        on: bool,
-        on_toggle: impl Fn(bool) -> Message + 'a,
-    ) -> Element<'a, Message> {
-        self.noted_unit_toggle_row(field, label, &[], unit, shown_on, on, on_toggle)
-    }
-
-    /// A [`Self::unit_toggle_row`] with `notes` inside its block, under the line.
+    /// A [`Self::toggle_row`] for an inheritable unit, as [`Self::noted_unit_row`] is for a row.
     #[allow(clippy::too_many_arguments)]
     pub fn noted_unit_toggle_row<'a>(
         &self,

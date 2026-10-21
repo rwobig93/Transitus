@@ -487,6 +487,8 @@ mod tests {
             TerminalEdit::CopyOnSelect(Some(true)),
             TerminalEdit::ConfirmMultilinePaste(Some(true)),
             TerminalEdit::AlternateScroll(Some(true)),
+            TerminalEdit::CursorBlink(Some(true)),
+            TerminalEdit::Scrollback("1000".to_owned()),
         ] {
             form.edit(Edit::Terminal(edit)).expect("edit");
         }
@@ -504,7 +506,7 @@ mod tests {
             .iter()
             .filter(|t| *t == strings::EDITOR_RESET_INHERITED)
             .count();
-        assert_eq!(resets, 11, "one per unit");
+        assert_eq!(resets, 13, "one per unit");
     }
 
     #[test]

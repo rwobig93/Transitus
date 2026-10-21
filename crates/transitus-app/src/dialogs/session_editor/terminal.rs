@@ -6,24 +6,26 @@
 //! unit that is not set (`None`, or logging `Inherit`) takes the value of the profile the session
 //! inherits from, a set one overrides it, and "Reset to inherited" unsets it. A profile unit can
 //! also be set to "No profile", which is not the same as inheriting. A locked logging choice
-//! (the administrator manages the session logging default) is never written. An RDP or VNC
+//! (the administrator manages the session logging default) is never written. The scrollback is
+//! held as typed, so text that is no number is shown and flagged rather than lost. An RDP or VNC
 //! session neither shows nor changes these values.
 
 use iced::Element;
 use iced::widget::{column, text};
 use transitus_core::model::{
-    ColorProfileId, HighlightProfileId, KeepaliveProfileId, ProfileChoice, Session, SessionLogging,
-    TerminalGroupSettings, TerminalSettings,
+    ColorProfileId, HighlightProfileId, KeepaliveProfileId, ProfileChoice, SCROLLBACK_MAX_LINES,
+    Session, SessionLogging, TerminalGroupSettings, TerminalSettings,
 };
 use transitus_core::profiles::protocol::FieldSource;
 
 use super::Message;
 use super::fields::{Choice, FieldView, ROW_GAP, UnitState};
-use super::form::{Edit, FieldId, FieldPolicy};
+use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::inherit::Inherited;
 use super::profiles::{ProfileInfo, unit_options};
 use super::protocol_tabs::ProtocolKind;
 use super::store::EditorContext;
+use super::unit::UnitRows;
 use crate::strings;
 
 /// One edit of the terminal choices. `None` unsets the unit, so it inherits.
@@ -36,6 +38,9 @@ pub enum TerminalEdit {
     CopyOnSelect(Option<bool>),
     ConfirmMultilinePaste(Option<bool>),
     AlternateScroll(Option<bool>),
+    CursorBlink(Option<bool>),
+    /// The scrollback lines as typed; kept even while it is not a number.
+    Scrollback(String),
 }
 
 impl TerminalEdit {
@@ -48,6 +53,8 @@ impl TerminalEdit {
             Self::CopyOnSelect(_) => FieldId::TerminalCopyOnSelect,
             Self::ConfirmMultilinePaste(_) => FieldId::TerminalConfirmPaste,
             Self::AlternateScroll(_) => FieldId::TerminalAlternateScroll,
+            Self::CursorBlink(_) => FieldId::TerminalCursorBlink,
+            Self::Scrollback(_) => FieldId::TerminalScrollback,
         }
     }
 }
@@ -55,13 +62,23 @@ impl TerminalEdit {
 /// The draft of a session's terminal settings.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TerminalForm {
+    /// Every unit but the scrollback lines, which `scrollback` holds.
     settings: TerminalSettings,
+    /// The scrollback lines as typed, parsed when validated and saved; `None` inherits.
+    scrollback: Option<String>,
 }
 
 impl TerminalForm {
     pub fn from_session(session: &Session) -> Self {
         Self {
-            settings: session.terminal.clone(),
+            settings: TerminalSettings {
+                scrollback_lines: None,
+                ..session.terminal.clone()
+            },
+            scrollback: session
+                .terminal
+                .scrollback_lines
+                .map(|lines| lines.to_string()),
         }
     }
 
@@ -73,8 +90,32 @@ impl TerminalForm {
         )
     }
 
+    /// The draft's units; its `scrollback_lines` is always unset, see [`Self::scrollback`].
     pub fn settings(&self) -> &TerminalSettings {
         &self.settings
+    }
+
+    /// The scrollback lines as typed; `None` while the unit inherits.
+    pub fn scrollback(&self) -> Option<&str> {
+        self.scrollback.as_deref()
+    }
+
+    /// The lines the typed text asks for: `Ok(None)` while the unit inherits, `Err` for text
+    /// that is no number from 0 to the maximum (an empty text included).
+    fn scrollback_lines(&self) -> Result<Option<u32>, ()> {
+        self.scrollback.as_deref().map_or(Ok(None), |text| {
+            text.trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|lines| *lines <= SCROLLBACK_MAX_LINES)
+                .map(Some)
+                .ok_or(())
+        })
+    }
+
+    /// Takes the scrollback unit of `from`, for a bulk edit that copies a field's draft over.
+    pub fn copy_scrollback(&mut self, from: &Self) {
+        self.scrollback.clone_from(&from.scrollback);
     }
 
     pub fn edit(&mut self, edit: TerminalEdit) {
@@ -86,6 +127,8 @@ impl TerminalForm {
             TerminalEdit::CopyOnSelect(on) => self.settings.copy_on_select = on,
             TerminalEdit::ConfirmMultilinePaste(on) => self.settings.confirm_multiline_paste = on,
             TerminalEdit::AlternateScroll(on) => self.settings.alternate_scroll = on,
+            TerminalEdit::CursorBlink(on) => self.settings.cursor_blink = on,
+            TerminalEdit::Scrollback(text) => self.scrollback = Some(text),
         }
     }
 
@@ -100,9 +143,29 @@ impl TerminalForm {
             FieldId::TerminalCopyOnSelect => TerminalEdit::CopyOnSelect(None),
             FieldId::TerminalConfirmPaste => TerminalEdit::ConfirmMultilinePaste(None),
             FieldId::TerminalAlternateScroll => TerminalEdit::AlternateScroll(None),
+            FieldId::TerminalCursorBlink => TerminalEdit::CursorBlink(None),
+            FieldId::TerminalScrollback => {
+                self.scrollback = None;
+                return;
+            }
             _ => return,
         };
         self.edit(edit);
+    }
+
+    /// What is wrong with the draft; a locked unit is skipped, as it is not written.
+    pub fn validate(&self, kind: ProtocolKind, policy: &FieldPolicy) -> Vec<FormError> {
+        let mut errors = Vec::new();
+        if Self::applies_to(kind)
+            && policy.allows(FieldId::TerminalScrollback)
+            && self.scrollback_lines().is_err()
+        {
+            errors.push(FormError::new(
+                FieldId::TerminalScrollback,
+                ErrorKind::ScrollbackInvalid,
+            ));
+        }
+        errors
     }
 
     /// Writes the editable choices into `session`; nothing for a protocol without a terminal,
@@ -133,6 +196,15 @@ impl TerminalForm {
         if policy.allows(FieldId::TerminalAlternateScroll) {
             stored.alternate_scroll = self.settings.alternate_scroll;
         }
+        if policy.allows(FieldId::TerminalCursorBlink) {
+            stored.cursor_blink = self.settings.cursor_blink;
+        }
+        // A text that is no number is skipped, as validation reports it.
+        if policy.allows(FieldId::TerminalScrollback)
+            && let Ok(lines) = self.scrollback_lines()
+        {
+            stored.scrollback_lines = lines;
+        }
     }
 }
 
@@ -156,8 +228,12 @@ fn set_logging_options() -> Vec<Choice<SessionLogging>> {
 }
 
 pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, Message> {
-    let settings = fields.form.general().terminal.settings();
+    let terminal = &fields.form.general().terminal;
+    let settings = terminal.settings();
+    let scrollback = terminal.scrollback();
     let resolution = fields.form.resolution();
+    let units = UnitRows::new(fields);
+    let group = resolution.effective().terminal.as_ref();
     let builtin = TerminalGroupSettings::builtin();
     let logging = settings.logging;
     column![
@@ -196,8 +272,33 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
         ),
         input_row(
             fields,
+            FieldId::TerminalCursorBlink,
+            strings::EDITOR_LABEL_CURSOR_BLINK,
+            &[strings::EDITOR_NOTE_CURSOR_BLINK],
+            settings.cursor_blink,
+            units.inherited(
+                group,
+                TerminalGroupSettings::builtin,
+                |s| &s.cursor_blink,
+                |r| r.cursor_blink,
+            ),
+            TerminalEdit::CursorBlink,
+        ),
+        scrollback_row(
+            fields,
+            scrollback,
+            units.inherited(
+                group,
+                TerminalGroupSettings::builtin,
+                |s| &s.scrollback_lines,
+                |r| r.scrollback_lines,
+            ),
+        ),
+        input_row(
+            fields,
             FieldId::TerminalCopyOnSelect,
             strings::EDITOR_LABEL_COPY_ON_SELECT,
+            &[],
             settings.copy_on_select,
             inherited_or(resolution.copy_on_select(), builtin.copy_on_select),
             TerminalEdit::CopyOnSelect,
@@ -206,6 +307,7 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
             fields,
             FieldId::TerminalConfirmPaste,
             strings::EDITOR_LABEL_CONFIRM_MULTILINE_PASTE,
+            &[],
             settings.confirm_multiline_paste,
             inherited_or(
                 resolution.confirm_multiline_paste(),
@@ -217,6 +319,7 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
             fields,
             FieldId::TerminalAlternateScroll,
             strings::EDITOR_LABEL_ALTERNATE_SCROLL,
+            &[],
             settings.alternate_scroll,
             inherited_or(resolution.alternate_scroll(), builtin.alternate_scroll),
             TerminalEdit::AlternateScroll,
@@ -273,11 +376,41 @@ fn logging_row<'a>(
     )
 }
 
+/// The scrollback row: a text field showing what the unit resolves to until it is set. The text
+/// stays as typed, so a draft that is no number is flagged by its error line.
+fn scrollback_row<'a>(
+    fields: &FieldView<'_>,
+    unit: Option<&str>,
+    inherited: Inherited<u32>,
+) -> Element<'a, Message> {
+    let field = FieldId::TerminalScrollback;
+    // What the terminal keeps: a stored value above the maximum is clamped when used.
+    let inherited_lines = inherited.value.min(SCROLLBACK_MAX_LINES).to_string();
+    let shown = unit.map_or_else(|| inherited_lines.clone(), str::to_owned);
+    let state = UnitState::new(unit.is_some(), || {
+        strings::editor_inherited_caption(&inherited_lines, &inherited.source)
+    });
+    fields.noted_unit_row(
+        field,
+        strings::EDITOR_LABEL_SCROLLBACK,
+        &[strings::EDITOR_NOTE_SCROLLBACK],
+        &state,
+        shown.clone(),
+        move || {
+            fields
+                .input(field, strings::EDITOR_SCROLLBACK_PLACEHOLDER, &shown)
+                .on_input(|text| Message::Edit(Edit::Terminal(TerminalEdit::Scrollback(text))))
+                .into()
+        },
+    )
+}
+
 /// An input option: a box showing what the unit resolves to until it is set.
 fn input_row<'a>(
     fields: &FieldView<'_>,
     field: FieldId,
     label: &'static str,
+    notes: &[&'static str],
     unit: Option<bool>,
     inherited: Inherited<bool>,
     edit: fn(Option<bool>) -> TerminalEdit,
@@ -289,9 +422,10 @@ fn input_row<'a>(
             &inherited.source,
         )
     });
-    fields.unit_toggle_row(
+    fields.noted_unit_toggle_row(
         field,
         label,
+        notes,
         &state,
         strings::editor_on_off(on).to_owned(),
         on,
@@ -350,14 +484,22 @@ impl<Id: Copy + PartialEq> ProfileRow<'_, Id> {
 
 #[cfg(test)]
 mod tests {
+    use iced::Rectangle;
+    use iced::advanced::widget::operation::text_input::TextInput;
+    use iced::advanced::widget::{Id, Operation};
     use transitus_core::model::{
-        FolderId, ProtocolConfig, SessionId, SshSessionConfig, TelnetSessionConfig,
+        FolderId, ProtocolConfig, ProtocolProfileId, SessionId, SshProtocolProfile,
+        SshSessionConfig, TelnetSessionConfig, TerminalOverrides,
     };
+    use transitus_core::profiles::{ProfileStore, Profiles};
     use transitus_term::session_log::SessionLogPolicy;
 
+    use super::super::EditorIds;
+    use super::super::store::EditorStore;
     use super::*;
     use crate::dialogs::session_editor::form::SessionForm;
     use crate::dialogs::session_editor::protocol_tabs::blank_config;
+    use crate::panels::focus_probe::Probe;
 
     fn session(protocol: ProtocolConfig, terminal: TerminalSettings) -> Session {
         Session {
@@ -381,6 +523,8 @@ mod tests {
             highlight_profile: Some(ProfileChoice::Use(HighlightProfileId::random())),
             keepalive_profile: Some(ProfileChoice::Use(KeepaliveProfileId::random())),
             logging: SessionLogging::On,
+            cursor_blink: Some(false),
+            scrollback_lines: Some(3000),
             ..TerminalSettings::default()
         }
     }
@@ -412,7 +556,15 @@ mod tests {
         for protocol in terminal_protocols() {
             let stored = session(protocol, chosen());
             let form = SessionForm::from_session(&stored, FieldPolicy::default());
-            assert_eq!(form.general().terminal.settings(), &stored.terminal);
+            let drafted = &form.general().terminal;
+            assert_eq!(drafted.scrollback(), Some("3000"));
+            assert_eq!(
+                drafted.settings(),
+                &TerminalSettings {
+                    scrollback_lines: None,
+                    ..stored.terminal.clone()
+                }
+            );
 
             let mut saved = session(stored.protocol.clone(), TerminalSettings::default());
             apply(&form, &mut saved);
@@ -431,9 +583,12 @@ mod tests {
                 TerminalEdit::HighlightProfile(None),
                 TerminalEdit::KeepaliveProfile(None),
                 TerminalEdit::Logging(SessionLogging::Inherit),
+                TerminalEdit::CursorBlink(None),
             ] {
                 form.edit(Edit::Terminal(edit)).expect("editable");
             }
+            form.edit(Edit::Inherit(FieldId::TerminalScrollback))
+                .expect("editable");
 
             apply(&form, &mut stored);
 
@@ -625,5 +780,401 @@ mod tests {
             &TerminalSettings::default()
         );
         assert!(!form.is_dirty());
+    }
+
+    struct NoRefs;
+
+    impl super::super::store::References for NoRefs {
+        fn has_folder(&self, _: FolderId) -> bool {
+            false
+        }
+
+        fn has_session(&self, _: SessionId) -> bool {
+            false
+        }
+    }
+
+    fn blank_session(kind: ProtocolKind) -> Session {
+        let mut stored = session(blank_config(kind), TerminalSettings::default());
+        stored.folder = None;
+        stored
+    }
+
+    fn scrollback_flagged(form: &SessionForm) -> bool {
+        form.validate(&NoRefs).contains(&FormError::new(
+            FieldId::TerminalScrollback,
+            ErrorKind::ScrollbackInvalid,
+        ))
+    }
+
+    fn edit_scrollback(form: &mut SessionForm, text: &str) {
+        form.edit(Edit::Terminal(TerminalEdit::Scrollback(text.to_owned())))
+            .expect("editable");
+    }
+
+    #[test]
+    fn an_untouched_session_stores_neither_unit_and_an_edit_then_a_reset_stores_nothing() {
+        for protocol in terminal_protocols() {
+            let untouched = session(protocol, TerminalSettings::default());
+            let mut form = SessionForm::from_session(&untouched, FieldPolicy::default());
+            let mut saved = untouched.clone();
+            apply(&form, &mut saved);
+            assert_eq!(saved, untouched);
+            assert!(!form.is_dirty());
+
+            form.edit(Edit::Terminal(TerminalEdit::CursorBlink(Some(true))))
+                .expect("blink");
+            edit_scrollback(&mut form, "10000");
+            apply(&form, &mut saved);
+            assert_eq!(saved.terminal.cursor_blink, Some(true), "an explicit value");
+            assert_eq!(saved.terminal.scrollback_lines, Some(10_000));
+            assert!(form.is_dirty());
+
+            form.edit(Edit::Inherit(FieldId::TerminalCursorBlink))
+                .expect("reset blink");
+            form.edit(Edit::Inherit(FieldId::TerminalScrollback))
+                .expect("reset scrollback");
+            apply(&form, &mut saved);
+
+            assert_eq!(saved, untouched, "{:?}", untouched.protocol);
+            assert!(!form.is_dirty());
+        }
+    }
+
+    #[test]
+    fn each_terminal_protocol_saves_both_values_and_reads_them_back() {
+        for kind in [
+            ProtocolKind::Ssh,
+            ProtocolKind::Telnet,
+            ProtocolKind::Serial,
+        ] {
+            let mut stored = blank_session(kind);
+            let mut form = SessionForm::from_session(&stored, FieldPolicy::default());
+            form.edit(Edit::Terminal(TerminalEdit::CursorBlink(Some(false))))
+                .expect("blink");
+            edit_scrollback(&mut form, " 25000 ");
+
+            apply(&form, &mut stored);
+
+            assert_eq!(stored.terminal.cursor_blink, Some(false), "{kind:?}");
+            assert_eq!(stored.terminal.scrollback_lines, Some(25_000), "{kind:?}");
+            let reopened = SessionForm::from_session(&stored, FieldPolicy::default());
+            assert_eq!(reopened.general().terminal.scrollback(), Some("25000"));
+            assert_eq!(
+                reopened.general().terminal.settings().cursor_blink,
+                Some(false)
+            );
+        }
+    }
+
+    #[test]
+    fn a_scrollback_that_is_no_number_in_range_is_a_form_error_and_zero_and_the_maximum_save() {
+        for kind in [
+            ProtocolKind::Ssh,
+            ProtocolKind::Telnet,
+            ProtocolKind::Serial,
+        ] {
+            for bad in ["12a", "", "  ", "-1", "100001", "4294967296", "1.5"] {
+                let mut form =
+                    SessionForm::from_session(&blank_session(kind), FieldPolicy::default());
+                edit_scrollback(&mut form, bad);
+
+                assert!(scrollback_flagged(&form), "{kind:?} {bad:?}");
+                let mut saved = blank_session(kind);
+                saved.terminal.scrollback_lines = Some(500);
+                apply(&form, &mut saved);
+                assert_eq!(
+                    saved.terminal.scrollback_lines,
+                    Some(500),
+                    "kept, not guessed"
+                );
+            }
+            for (good, lines) in [("0", 0), ("100000", SCROLLBACK_MAX_LINES)] {
+                let mut form =
+                    SessionForm::from_session(&blank_session(kind), FieldPolicy::default());
+                edit_scrollback(&mut form, good);
+                assert!(!scrollback_flagged(&form), "{kind:?} {good:?}");
+                let mut saved = blank_session(kind);
+                apply(&form, &mut saved);
+                assert_eq!(saved.terminal.scrollback_lines, Some(lines));
+            }
+        }
+    }
+
+    #[test]
+    fn a_stored_scrollback_above_the_maximum_is_flagged_until_it_is_fixed() {
+        let mut stored = blank_session(ProtocolKind::Ssh);
+        stored.terminal.scrollback_lines = Some(SCROLLBACK_MAX_LINES + 1);
+        let mut form = SessionForm::from_session(&stored, FieldPolicy::default());
+        let mut saved = stored.clone();
+        apply(&form, &mut saved);
+        assert_eq!(saved, stored, "an untouched value is kept as written");
+        assert!(scrollback_flagged(&form));
+
+        edit_scrollback(&mut form, "100000");
+
+        assert!(!scrollback_flagged(&form));
+    }
+
+    #[test]
+    fn the_error_text_names_the_range_the_editor_accepts() {
+        assert_eq!(
+            strings::form_error(ErrorKind::ScrollbackInvalid),
+            format!("Enter a number from 0 to {}", "100,000")
+        );
+        assert_eq!(SCROLLBACK_MAX_LINES, 100_000);
+    }
+
+    #[test]
+    fn the_other_protocols_neither_show_nor_change_the_rows() {
+        for kind in [
+            ProtocolKind::Rdp,
+            ProtocolKind::Vnc,
+            ProtocolKind::Ftp,
+            ProtocolKind::Sftp,
+            ProtocolKind::Scp,
+        ] {
+            assert!(!TerminalForm::applies_to(kind), "{kind:?}");
+            let mut stored = blank_session(kind);
+            let mut form = SessionForm::from_session(&stored, FieldPolicy::default());
+            form.edit(Edit::Terminal(TerminalEdit::CursorBlink(Some(false))))
+                .expect("the form takes the edit");
+            edit_scrollback(&mut form, "abc");
+
+            apply(&form, &mut stored);
+
+            assert_eq!(stored.terminal, TerminalSettings::default(), "{kind:?}");
+            assert!(
+                !scrollback_flagged(&form),
+                "{kind:?}: no error for a hidden row"
+            );
+            let shown = general_texts(&form, &context());
+            for label in [
+                strings::EDITOR_LABEL_CURSOR_BLINK,
+                strings::EDITOR_LABEL_SCROLLBACK,
+            ] {
+                assert!(!shown.contains(&label.to_owned()), "{kind:?} {label}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_terminal_protocols_show_both_rows_with_their_notes() {
+        for kind in [
+            ProtocolKind::Ssh,
+            ProtocolKind::Telnet,
+            ProtocolKind::Serial,
+        ] {
+            let form = SessionForm::from_session(&blank_session(kind), FieldPolicy::default());
+
+            let shown = general_texts(&form, &context());
+
+            for line in [
+                strings::EDITOR_LABEL_CURSOR_BLINK,
+                strings::EDITOR_NOTE_CURSOR_BLINK,
+                strings::EDITOR_LABEL_SCROLLBACK,
+                strings::EDITOR_NOTE_SCROLLBACK,
+            ] {
+                assert!(shown.contains(&line.to_owned()), "{kind:?} {line}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_rows_name_the_tier_their_inherited_value_comes_from() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let default_id = save_profile(dir.path(), "Lab default", Some(false), Some(5000));
+        Profiles::<SshProtocolProfile>::open(dir.path())
+            .expect("open")
+            .set_default(Some(default_id))
+            .expect("default");
+        let named = save_profile(dir.path(), "Quiet", None, Some(20_000));
+        let context = context_in(dir.path());
+        let texts = |profile: Option<ProtocolProfileId>| {
+            let mut form = SessionForm::from_session(
+                &blank_session(ProtocolKind::Ssh),
+                FieldPolicy::default(),
+            );
+            form.edit(Edit::ProtocolProfile(profile)).expect("profile");
+            form.set_parents(context.parents.clone());
+            general_texts(&form, &context)
+        };
+        let caption = |value: &str, source: &str| format!("Inherited: {value} (from {source})");
+
+        let by_default = texts(None);
+        assert!(
+            by_default.contains(&caption("Off", "Default (Lab default)")),
+            "{by_default:?}"
+        );
+        assert!(by_default.contains(&caption("5000", "Default (Lab default)")));
+        let by_name = texts(Some(named));
+        assert!(by_name.contains(&caption("20000", "Quiet")), "{by_name:?}");
+        assert!(
+            by_name.contains(&caption("On", "Built-in")),
+            "a unit the named profile leaves unset: {by_name:?}"
+        );
+        let own_dir = tempfile::tempdir().expect("tempdir");
+        let plain = {
+            let form = SessionForm::from_session(
+                &blank_session(ProtocolKind::Ssh),
+                FieldPolicy::default(),
+            );
+            general_texts(&form, &context_in(own_dir.path()))
+        };
+        assert!(plain.contains(&caption("10000", "Built-in")), "{plain:?}");
+    }
+
+    #[test]
+    fn a_set_unit_shows_its_value_and_a_reset_instead_of_the_caption() {
+        let mut stored = blank_session(ProtocolKind::Ssh);
+        stored.terminal.scrollback_lines = Some(42);
+        stored.terminal.cursor_blink = Some(false);
+        let form = SessionForm::from_session(&stored, FieldPolicy::default());
+
+        let context = context();
+        let mut texts = Texts::default();
+        Probe::new(view(&FieldView::new(&form, &[]), &context)).operate(&mut texts);
+        let shown = texts.0;
+
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|text| *text == strings::EDITOR_RESET_INHERITED)
+                .count(),
+            2,
+            "{shown:?}"
+        );
+        assert!(
+            !shown
+                .iter()
+                .any(|text| text.starts_with("Inherited:") && text.contains("42"))
+        );
+        let mut inputs = Inputs::default();
+        Probe::new(view(&FieldView::new(&form, &[]), &context)).operate(&mut inputs);
+        assert_eq!(inputs.0, ["42"]);
+    }
+
+    #[test]
+    fn the_keyboard_reaches_both_controls_and_the_box_toggles() {
+        let form =
+            SessionForm::from_session(&blank_session(ProtocolKind::Ssh), FieldPolicy::default());
+        let context = context();
+        let view = || view(&FieldView::new(&form, &[]), &context);
+        let mut inputs = Inputs::default();
+        Probe::new(view()).operate(&mut inputs);
+        assert_eq!(
+            inputs.0,
+            ["10000"],
+            "the scrollback field shows the inherited lines"
+        );
+
+        let taps = Probe::new(view()).activate_each(iced::keyboard::key::Named::Space);
+
+        let toggled = taps.iter().flatten().any(|message| {
+            matches!(
+                message,
+                Message::Edit(Edit::Terminal(TerminalEdit::CursorBlink(Some(false))))
+            )
+        });
+        assert!(toggled, "Space on the blink box turns it off");
+        let stops = Probe::new(view()).focusable_count();
+        let mut set = blank_session(ProtocolKind::Ssh);
+        set.terminal.cursor_blink = Some(true);
+        set.terminal.scrollback_lines = Some(1);
+        let set = SessionForm::from_session(&set, FieldPolicy::default());
+        let with_resets =
+            Probe::new(super::view(&FieldView::new(&set, &[]), &context)).focusable_count();
+        assert_eq!(with_resets, stops + 2, "a reset button per set unit");
+    }
+
+    #[test]
+    fn a_locked_scrollback_is_neither_edited_nor_validated_nor_written() {
+        let mut stored = blank_session(ProtocolKind::Ssh);
+        stored.terminal.scrollback_lines = Some(7);
+        let policy = FieldPolicy::locking([FieldId::TerminalScrollback]);
+        let mut form = SessionForm::from_session(&stored, policy);
+
+        let refused = form.edit(Edit::Terminal(TerminalEdit::Scrollback("9".to_owned())));
+        apply(&form, &mut stored);
+
+        assert_eq!(
+            refused,
+            Err(crate::dialogs::session_editor::form::Rejected(
+                FieldId::TerminalScrollback
+            ))
+        );
+        assert_eq!(stored.terminal.scrollback_lines, Some(7));
+        assert!(!scrollback_flagged(&form));
+    }
+
+    /// Saves an SSH profile with the given blink and scrollback units.
+    fn save_profile(
+        dir: &std::path::Path,
+        name: &str,
+        blink: Option<bool>,
+        scrollback: Option<u32>,
+    ) -> ProtocolProfileId {
+        let profile = SshProtocolProfile {
+            terminal: TerminalOverrides {
+                cursor_blink: blink,
+                scrollback_lines: scrollback,
+                ..TerminalOverrides::default()
+            },
+            ..SshProtocolProfile::empty(name.to_owned())
+        };
+        ProfileStore::<SshProtocolProfile>::open(dir)
+            .expect("open")
+            .save(&profile)
+            .expect("save");
+        profile.id
+    }
+
+    fn context_in(dir: &std::path::Path) -> EditorContext {
+        let store = EditorStore::open(dir).expect("open");
+        store.load_data(None, None).expect("load").context
+    }
+
+    fn context() -> EditorContext {
+        let dir = tempfile::tempdir().expect("tempdir");
+        context_in(dir.path())
+    }
+
+    fn general_texts(form: &SessionForm, context: &EditorContext) -> Vec<String> {
+        let view = super::super::general::view(
+            &FieldView::new(form, &[]),
+            context,
+            "",
+            &EditorIds::default(),
+            None,
+        );
+        let mut texts = Texts::default();
+        Probe::new(view).operate(&mut texts);
+        texts.0
+    }
+
+    #[derive(Default)]
+    struct Texts(Vec<String>);
+
+    impl Operation for Texts {
+        fn text(&mut self, _: Option<&Id>, _: Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+    }
+
+    #[derive(Default)]
+    struct Inputs(Vec<String>);
+
+    impl Operation for Inputs {
+        fn text_input(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn TextInput) {
+            self.0.push(state.text().to_owned());
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
     }
 }

@@ -616,13 +616,14 @@ mod tests {
     };
     use super::super::ssh_forwarding::ForwardingEdit;
     use super::super::store::test_support::{delete_session, folder, ssh_session, store_with};
+    use super::super::terminal::TerminalEdit;
     use super::*;
     use crate::dialogs::keys::harness::Ui;
     use crate::panels::focus_probe::Probe;
     use crate::widgets::annotated::probe::collect;
 
     /// What every drawn row of the General tab of SSH sessions is, in tree order.
-    const SSH_GENERAL: [FieldId; 12] = [
+    const SSH_GENERAL: [FieldId; 14] = [
         FieldId::Description,
         FieldId::Folder,
         FieldId::ProtocolProfile,
@@ -634,6 +635,8 @@ mod tests {
         FieldId::TerminalHighlight,
         FieldId::TerminalKeepalive,
         FieldId::SessionLogging,
+        FieldId::TerminalCursorBlink,
+        FieldId::TerminalScrollback,
         FieldId::TabTitle,
     ];
 
@@ -755,7 +758,11 @@ mod tests {
 
         assert_eq!(unchanged(&editors, window), SSH_GENERAL);
         let shown = inputs(editors.view(window));
-        assert_eq!(shown.len(), 3, "the description, host and port fields");
+        assert_eq!(
+            shown.len(),
+            4,
+            "the description, host, port and scrollback fields"
+        );
         assert!(
             shown.iter().all(|text| text == strings::BULK_UNCHANGED),
             "{shown:?}"
@@ -793,6 +800,40 @@ mod tests {
     }
 
     #[test]
+    fn the_blink_and_scrollback_rows_are_touched_by_an_edit_and_reset_to_unchanged() {
+        let (lab, sessions) = two_ssh();
+        let (_dir, mut editors, window) = opened(&[lab], &sessions);
+
+        send(
+            &mut editors,
+            window,
+            vec![
+                Message::Edit(Edit::Terminal(TerminalEdit::CursorBlink(Some(false)))),
+                Message::Edit(Edit::Terminal(TerminalEdit::Scrollback("5k".to_owned()))),
+            ],
+        );
+
+        let rest: Vec<FieldId> = SSH_GENERAL
+            .into_iter()
+            .filter(|field| {
+                ![FieldId::TerminalCursorBlink, FieldId::TerminalScrollback].contains(field)
+            })
+            .collect();
+        assert_eq!(unchanged(&editors, window), rest);
+        assert!(inputs(editors.view(window)).contains(&"5k".to_owned()));
+        assert!(state(&editors, window).form().is_dirty());
+
+        send(
+            &mut editors,
+            window,
+            vec![Message::Reset(FieldId::TerminalScrollback)],
+        );
+
+        assert!(unchanged(&editors, window).contains(&FieldId::TerminalScrollback));
+        assert!(!inputs(editors.view(window)).contains(&"5k".to_owned()));
+    }
+
+    #[test]
     fn mixed_protocols_have_no_protocol_tab_and_draw_only_the_rows_all_of_them_have() {
         let lab = folder("Lab", None);
         let ssh = of_kind(ProtocolKind::Ssh, "a", &lab);
@@ -812,6 +853,8 @@ mod tests {
                 FieldId::TerminalHighlight,
                 FieldId::TerminalKeepalive,
                 FieldId::SessionLogging,
+                FieldId::TerminalCursorBlink,
+                FieldId::TerminalScrollback,
                 FieldId::TabTitle,
             ],
             "no host, port or jump host (a serial line has none), and no name, notes or protocol"
@@ -1444,8 +1487,8 @@ mod tests {
         assert_eq!(count(&editors, strings::BULK_RESET), 1);
         assert_eq!(
             inputs(editors.view(window)).len(),
-            2,
-            "no port field while it is reset: the description and host remain"
+            3,
+            "no port field while it is reset: the description, host and scrollback remain"
         );
         assert!(state(&editors, window).form().is_dirty());
 

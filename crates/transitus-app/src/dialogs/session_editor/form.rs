@@ -63,6 +63,8 @@ pub enum FieldId {
     TerminalCopyOnSelect,
     TerminalConfirmPaste,
     TerminalAlternateScroll,
+    TerminalCursorBlink,
+    TerminalScrollback,
     TabTitle,
     TabTitleTemplate,
     // SSH tab
@@ -146,6 +148,8 @@ impl FieldId {
                 | Self::TerminalCopyOnSelect
                 | Self::TerminalConfirmPaste
                 | Self::TerminalAlternateScroll
+                | Self::TerminalCursorBlink
+                | Self::TerminalScrollback
                 | Self::TabTitle
                 | Self::TabTitleTemplate
         )
@@ -296,6 +300,8 @@ pub enum ErrorKind {
     TerminalTypeInvalid,
     DeviceInvalid,
     BaudRateInvalid,
+    /// The scrollback lines are no number from 0 to the maximum.
+    ScrollbackInvalid,
     RdpScaleInvalid,
     RdpReconnectsInvalid,
     RdpDrive(DriveProblem),
@@ -625,6 +631,7 @@ impl SessionForm {
     /// Everything wrong with the form, in tab and field order: the General tab first.
     pub fn validate(&self, refs: &dyn References) -> Vec<FormError> {
         let mut errors = self.general.validate(self.id, &self.policy, refs);
+        errors.extend(self.general.terminal.validate(self.kind(), &self.policy));
         errors.extend(self.protocols.validate(self.kind(), &self.policy));
         errors
     }

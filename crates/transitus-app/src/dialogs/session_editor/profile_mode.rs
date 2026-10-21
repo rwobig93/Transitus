@@ -341,6 +341,8 @@ impl SessionForm {
             terminal.copy_on_select = units.copy_on_select;
             terminal.confirm_multiline_paste = units.confirm_multiline_paste;
             terminal.alternate_scroll = units.alternate_scroll;
+            terminal.cursor_blink = units.cursor_blink;
+            terminal.scrollback_lines = units.scrollback_lines;
         }
         if let Some(units) = profile.keepalive() {
             carrier.terminal.keepalive_profile = units.keepalive;
@@ -374,6 +376,8 @@ impl SessionForm {
             units.copy_on_select = terminal.copy_on_select;
             units.confirm_multiline_paste = terminal.confirm_multiline_paste;
             units.alternate_scroll = terminal.alternate_scroll;
+            units.cursor_blink = terminal.cursor_blink;
+            units.scrollback_lines = terminal.scrollback_lines;
         }
         if let Some(units) = profile.keepalive_mut() {
             units.keepalive = terminal.keepalive_profile;

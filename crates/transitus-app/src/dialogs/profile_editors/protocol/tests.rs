@@ -860,3 +860,118 @@ fn the_census_counts_the_users_of_a_profile_and_who_inherits_each_unit() {
         "another protocol's sessions do not count"
     );
 }
+
+/// The text of every text field of a view.
+struct Inputs(Vec<String>);
+
+impl Operation for Inputs {
+    fn text_input(
+        &mut self,
+        _: Option<&WidgetId>,
+        _: Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::text_input::TextInput,
+    ) {
+        self.0.push(state.text().to_owned());
+    }
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+}
+
+fn inputs<M>(view: Element<'_, M>) -> Vec<String> {
+    let mut inputs = Inputs(Vec::new());
+    Probe::new(view).operate(&mut inputs);
+    inputs.0
+}
+
+const TERMINAL_ROWS: [&str; 2] = [
+    strings::EDITOR_LABEL_CURSOR_BLINK,
+    strings::EDITOR_LABEL_SCROLLBACK,
+];
+
+/// Opens a profile of `K` that sets the blink and scrollback units, resets the scrollback unit
+/// and saves: the rows show the stored values and the reset reaches the stored profile.
+fn blink_and_scrollback_round_trip<K: Kind>() {
+    let mut f = fixture();
+    let id = f.create::<K>("Quiet");
+    let mut profile = f.stored::<K>(id);
+    let units = profile.terminal_mut().expect("a terminal protocol");
+    units.cursor_blink = Some(false);
+    units.scrollback_lines = Some(500);
+    save_profile(&f.dir, &profile);
+    let mut f = fixture_in(f.dir, FieldPolicy::default());
+    f.send(ProtocolMessage::Protocol(K::PROTOCOL));
+    f.to::<K>(ShellMessage::Select(id));
+
+    let shown = texts(f.pane.view());
+    for label in TERMINAL_ROWS {
+        assert!(
+            shown.contains(&label.to_owned()),
+            "{:?} {label}",
+            K::PROTOCOL
+        );
+    }
+    assert!(
+        inputs(f.pane.view()).contains(&"500".to_owned()),
+        "{:?}: the stored lines",
+        K::PROTOCOL
+    );
+    let resets = shown
+        .iter()
+        .filter(|text| *text == strings::EDITOR_RESET_INHERITED)
+        .count();
+    assert!(resets >= 2, "{:?}: a reset per set unit", K::PROTOCOL);
+
+    f.edit::<K>(Edit::Inherit(FieldId::TerminalScrollback));
+    f.to::<K>(ShellMessage::Save);
+
+    assert!(
+        f.shell::<K>().problems().is_empty(),
+        "{:?}",
+        f.shell::<K>().problems()
+    );
+    let saved = f.stored::<K>(id);
+    let units = saved.terminal().expect("a terminal protocol");
+    assert_eq!(units.scrollback_lines, None, "{:?}", K::PROTOCOL);
+    assert_eq!(
+        units.cursor_blink,
+        Some(false),
+        "{:?}: untouched",
+        K::PROTOCOL
+    );
+}
+
+#[test]
+fn the_ssh_telnet_and_serial_profile_editors_show_the_blink_and_scrollback_rows() {
+    blink_and_scrollback_round_trip::<SshProtocolProfile>();
+    blink_and_scrollback_round_trip::<TelnetProtocolProfile>();
+    blink_and_scrollback_round_trip::<SerialProtocolProfile>();
+}
+
+#[test]
+fn the_other_protocol_profile_editors_have_no_blink_or_scrollback_row() {
+    fn rows_of<K: Kind>() -> Vec<String> {
+        let mut f = fixture();
+        f.send(ProtocolMessage::Protocol(K::PROTOCOL));
+        f.to::<K>(ShellMessage::New);
+        texts(f.pane.view())
+    }
+    let shown = [
+        rows_of::<RdpProtocolProfile>(),
+        rows_of::<VncProtocolProfile>(),
+        rows_of::<FtpProtocolProfile>(),
+        rows_of::<SftpProtocolProfile>(),
+        rows_of::<ScpProtocolProfile>(),
+    ];
+
+    for shown in shown {
+        for label in TERMINAL_ROWS {
+            assert!(!shown.contains(&label.to_owned()), "{label}");
+        }
+    }
+    let ssh = rows_of::<SshProtocolProfile>();
+    for label in TERMINAL_ROWS {
+        assert!(ssh.contains(&label.to_owned()), "{label}");
+    }
+}

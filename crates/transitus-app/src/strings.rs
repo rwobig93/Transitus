@@ -2019,6 +2019,7 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::TerminalTypeInvalid => "Use 1 to 40 letters, digits or symbols, without spaces",
         ErrorKind::DeviceInvalid => "Enter the serial device",
         ErrorKind::BaudRateInvalid => "The baud rate must be a positive number",
+        ErrorKind::ScrollbackInvalid => "Enter a number from 0 to 100,000",
         ErrorKind::RdpScaleInvalid => {
             "The desktop scale is a whole percentage from 100 to 500, or empty"
         }
@@ -2488,6 +2489,11 @@ pub const EDITOR_LABEL_COLOR_PROFILE: &str = "Color profile";
 pub const EDITOR_LABEL_HIGHLIGHT_PROFILE: &str = "Highlight profile";
 pub const EDITOR_LABEL_KEEPALIVE_PROFILE: &str = "Keepalive profile";
 pub const EDITOR_LABEL_SESSION_LOGGING: &str = "Logging";
+pub const EDITOR_LABEL_CURSOR_BLINK: &str = "Cursor blinks";
+pub const EDITOR_NOTE_CURSOR_BLINK: &str = "A program in the terminal can still change this";
+pub const EDITOR_LABEL_SCROLLBACK: &str = "Scrollback lines";
+pub const EDITOR_NOTE_SCROLLBACK: &str = "0 keeps no history. Applies when the tab connects or reconnects. A smaller value removes the oldest history on Reconnect.";
+pub const EDITOR_SCROLLBACK_PLACEHOLDER: &str = "Lines of history";
 
 /// The "Use default" entry of a profile picker, naming the profile that is the default.
 pub fn editor_use_default_named(name: &str) -> String {

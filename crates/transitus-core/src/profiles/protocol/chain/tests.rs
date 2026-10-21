@@ -76,14 +76,14 @@ fn a_session_inheriting_a_jump_to_itself_is_refused_and_named() {
     // In memory: until sessions move to schema 2 a stored "direct" reads back as unset.
     let mut direct = jump.clone();
     direct.protocol.ssh_mut().expect("ssh").proxy = Some(ProxyChoice::Direct);
-    let sessions = [direct, session("A", Ssh, None)]
+    let sessions: HashMap<_, _> = [direct, session("A", Ssh, None)]
         .into_iter()
         .map(|session| (session.id, session))
         .collect();
     assert_eq!(
         check_sessions(
             &profiles,
-            sessions,
+            &sessions,
             ConnectChange::Profile(&ProfileLayer::from(&profile)),
         ),
         Ok(())
@@ -249,4 +249,33 @@ fn a_profile_of_another_protocol_does_not_make_a_loop() {
             "{change:?}"
         );
     }
+}
+
+#[test]
+fn a_snapshot_is_read_once_and_sees_the_writes_recorded_in_it() {
+    let data = Data::new();
+    let mut a = session("A", Ssh, None);
+    let mut b = session("B", Ssh, None);
+    data.save(&a);
+    data.save(&b);
+    let mut snapshot = SessionSnapshot::read(&data.sessions);
+
+    a.protocol.ssh_mut().expect("ssh").proxy = via(&b);
+    assert_eq!(
+        check_connect_through_in(&set(), &snapshot, ConnectChange::Session(&a)),
+        Ok(())
+    );
+    snapshot.record(&a);
+    b.protocol.ssh_mut().expect("ssh").proxy = via(&a);
+
+    let refused = check_connect_through_in(&set(), &snapshot, ConnectChange::Session(&b));
+    let Err(ConnectLoop::Cycle { path, .. }) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(names(&path), ["B", "A", "B"]);
+    assert_eq!(
+        check_connect_through(&set(), &data.sessions, ConnectChange::Session(&b)),
+        Ok(()),
+        "the store was not written, only the snapshot knows of A"
+    );
 }

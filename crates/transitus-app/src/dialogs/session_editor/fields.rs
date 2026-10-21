@@ -15,7 +15,6 @@ use iced::{Alignment, Element, Length};
 use super::Message;
 use super::bulk::BulkForm;
 use super::form::{Edit, FieldId, FormError, SessionForm};
-use super::protocol_tabs::ProtocolEdit;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
@@ -194,9 +193,15 @@ impl<'f> FieldView<'f> {
         self.bulk.is_some()
     }
 
-    /// Whether a bulk edit leaves `field` as each session has it.
+    /// Whether a bulk edit leaves `field` as each session has it or resets it: either way the
+    /// row has no value of its own to show.
     pub fn unchanged(&self, field: FieldId) -> bool {
-        self.bulk.is_some_and(|bulk| !bulk.is_touched(field))
+        self.bulk.is_some_and(|bulk| !bulk.is_set(field))
+    }
+
+    /// Whether a bulk edit resets `field` to inherited in every session.
+    pub fn inherits(&self, field: FieldId) -> bool {
+        self.bulk.is_some_and(|bulk| bulk.inherits(field))
     }
 
     /// These rows without the bulk look and the reset button: for the rows below a field that
@@ -276,6 +281,8 @@ impl<'f> FieldView<'f> {
         let state = self.form.field_state(field);
         let control = if state != RowState::Editable {
             text(self.fixed_text(shown)).into()
+        } else if self.inherits(field) {
+            self.inherit_prompt()
         } else if self.unchanged(field) && edited_as_whole(field) {
             self.change_prompt(field)
         } else {
@@ -398,10 +405,14 @@ impl<'f> FieldView<'f> {
             .align_y(Alignment::Center);
         let line = match (state, self.bulk, on_toggle) {
             (RowState::Editable, Some(bulk), Some(on_toggle)) => {
-                let value = bulk.is_touched(field).then_some(on);
-                line.push(tri_state(value, move |next| {
-                    next.map_or(Message::Reset(field), &on_toggle)
-                }))
+                if bulk.inherits(field) {
+                    line.push(self.inherit_prompt())
+                } else {
+                    let value = bulk.is_set(field).then_some(on);
+                    line.push(tri_state(value, move |next| {
+                        next.map_or(Message::Reset(field), &on_toggle)
+                    }))
+                }
             }
             (RowState::Editable, None, on_toggle) => {
                 line.push(key_check(on).on_toggle_maybe(on_toggle))
@@ -421,6 +432,14 @@ impl<'f> FieldView<'f> {
         }
     }
 
+    /// The stand-in for the control of a bulk row that resets its unit to inherited.
+    fn inherit_prompt<'a>(&self) -> Element<'a, Message> {
+        text(strings::BULK_INHERITED)
+            .style(crate::theme::secondary_text)
+            .width(Length::Fill)
+            .into()
+    }
+
     /// The stand-in for the control of a field edited as a whole: `<unchanged>` and a button
     /// that starts changing it.
     fn change_prompt<'a>(&self, field: FieldId) -> Element<'a, Message> {
@@ -437,6 +456,14 @@ impl<'f> FieldView<'f> {
         .into()
     }
 
+    /// The button that takes the unit of `field` back to inheriting.
+    fn inherit_button<'a>(field: FieldId) -> Element<'a, Message> {
+        key_button(text(strings::EDITOR_RESET_INHERITED))
+            .style(style::button_secondary)
+            .on_press(Message::Edit(Edit::inherit(field)))
+            .into()
+    }
+
     /// The framed block of one field: its `line` (with the lock badge when an administrator
     /// locked it, the reset button of a changed bulk field or that of a unit set here), the
     /// `notes`, the caption of an inherited `unit`, the lock note and the field's error.
@@ -451,20 +478,22 @@ impl<'f> FieldView<'f> {
         if state == RowState::AdminLocked {
             line = line.push(text(strings::LOCKED_BADGE).style(text::warning));
         }
-        if state == RowState::Editable && self.bulk.is_some_and(|bulk| bulk.is_touched(field)) {
-            line = line.push(
-                key_button(text(strings::BULK_RESET))
-                    .style(style::button_secondary)
-                    .on_press(Message::Reset(field)),
-            );
+        if state == RowState::Editable
+            && let Some(bulk) = self.bulk
+        {
+            if bulk.is_touched(field) {
+                line = line.push(
+                    key_button(text(strings::BULK_RESET))
+                        .style(style::button_secondary)
+                        .on_press(Message::Reset(field)),
+                );
+            }
+            if bulk.offers_inherit(field) && !bulk.inherits(field) {
+                line = line.push(Self::inherit_button(field));
+            }
         }
         if state == RowState::Editable && unit == Some(&UnitState::Set) {
-            let reset = ProtocolEdit::reset(field).map_or(Edit::Inherit(field), Edit::Protocol);
-            line = line.push(
-                key_button(text(strings::EDITOR_RESET_INHERITED))
-                    .style(style::button_secondary)
-                    .on_press(Message::Edit(reset)),
-            );
+            line = line.push(Self::inherit_button(field));
         }
         let mut cell: Column<'a, Message> = column![line].spacing(2);
         for line in notes {

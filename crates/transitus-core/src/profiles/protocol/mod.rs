@@ -23,7 +23,10 @@ mod tests;
 use std::io;
 use std::path::Path;
 
-pub use chain::{ChainStep, ConnectChange, ConnectLoop, MAX_CHAIN_HOPS, check_connect_through};
+pub use chain::{
+    ChainStep, ConnectChange, ConnectLoop, MAX_CHAIN_HOPS, SessionSnapshot, check_connect_through,
+    check_connect_through_in,
+};
 pub use defaults::{ProtocolDefaults, ProtocolDefaultsStore};
 pub use kinds::ProtocolKind;
 pub use references::{ProfileHolder, ProtocolProfileUses};

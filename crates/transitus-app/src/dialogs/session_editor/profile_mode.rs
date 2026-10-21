@@ -371,4 +371,35 @@ mod tests {
             Some(ProxyChoice::Direct)
         );
     }
+
+    #[test]
+    fn the_remote_action_bar_of_an_rdp_or_vnc_profile_goes_through_the_form() {
+        use super::super::protocol_tabs::{ProtocolEdit, RdpEdit, VncEdit};
+
+        let mut rdp = RdpProtocolProfile::empty("Desks".to_owned());
+        rdp.remote_desktop.action_bar = Some(false);
+        let mut vnc = VncProtocolProfile::empty("Screens".to_owned());
+        let mut rdp_form = SessionForm::for_profile(&rdp, FieldPolicy::default());
+        let mut vnc_form = SessionForm::for_profile(&vnc, FieldPolicy::default());
+
+        vnc_form
+            .edit(Edit::Protocol(ProtocolEdit::Vnc(VncEdit::ActionBar(true))))
+            .expect("vnc");
+        vnc_form.write_profile(&mut vnc);
+        assert_eq!(vnc.remote_desktop.action_bar, Some(true));
+        let mut copy = rdp.clone();
+        rdp_form.write_profile(&mut copy);
+        assert_eq!(copy, rdp, "an untouched unit is written back as it was");
+
+        rdp_form
+            .edit(Edit::Protocol(ProtocolEdit::Rdp(RdpEdit::ActionBar(true))))
+            .expect("rdp");
+        rdp_form.write_profile(&mut rdp);
+        assert_eq!(rdp.remote_desktop.action_bar, Some(true));
+        rdp_form
+            .edit(Edit::inherit(FieldId::RdpActionBar))
+            .expect("reset");
+        rdp_form.write_profile(&mut rdp);
+        assert_eq!(rdp.remote_desktop.action_bar, None);
+    }
 }

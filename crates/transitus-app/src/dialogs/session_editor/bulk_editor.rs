@@ -99,10 +99,12 @@ impl BulkEditor {
         };
         let generation = self.generation;
         let ids: Vec<SessionId> = self.selection.iter().copied().collect();
+        let app_tab_title = self.app_tab_title.clone();
         let load = Task::perform(
             async move {
                 Arc::new(
                     EditorStore::open(&dir)
+                        .map(|store| store.with_app_tab_title(app_tab_title))
                         .map_err(EditorError::from)
                         .and_then(|store| store.load_bulk(&ids, index))
                         .map(|mut data| {
@@ -142,7 +144,6 @@ impl BulkEditor {
                 }
                 let mut context = data.context.clone();
                 context.credentials.clone_from(&self.credentials);
-                context.app_tab_title = self.app_tab_title.clone();
                 let form = BulkForm::from_sessions(&data.sessions, self.policy.clone());
                 State::Ready(Box::new(BulkState::new(form, context)))
             }
@@ -288,7 +289,9 @@ impl BulkEditor {
                 false
             }
             (State::Ready(state), Message::Save) => match self.data_dir.as_deref() {
-                Some(dir) => match EditorStore::open(dir) {
+                Some(dir) => match EditorStore::open(dir)
+                    .map(|store| store.with_app_tab_title(self.app_tab_title.clone()))
+                {
                     Ok(store) => state.save(&store) == SaveOutcome::Saved,
                     Err(err) => {
                         state.fail(&EditorError::from(err));
@@ -619,9 +622,10 @@ mod tests {
     use crate::widgets::annotated::probe::collect;
 
     /// What every drawn row of the General tab of SSH sessions is, in tree order.
-    const SSH_GENERAL: [FieldId; 11] = [
+    const SSH_GENERAL: [FieldId; 12] = [
         FieldId::Description,
         FieldId::Folder,
+        FieldId::ProtocolProfile,
         FieldId::Host,
         FieldId::Port,
         FieldId::Credential,
@@ -941,12 +945,18 @@ mod tests {
     fn enter_saves_and_tab_reaches_every_drawn_control() {
         let (lab, sessions) = two_ssh();
         let (_dir, editors, window) = opened(&[lab], &sessions);
-        let rows = unchanged(&editors, window).len();
+        let rows = unchanged(&editors, window);
+        let resets = rows
+            .iter()
+            .filter(|&&field| state(&editors, window).form().offers_inherit(field))
+            .count();
+        assert!(resets > 0, "the unit rows offer a reset to inherited");
         let mut ui = Ui::new(editors.view(window));
 
-        // A control for each row, the two tabs, "Manage credentials...", Cancel and Save.
+        // A control for each row and for each reset to inherited, the two tabs, "Manage
+        // credentials...", Cancel and Save.
         let controls = ui.focusables().len();
-        assert_eq!(controls, rows + 5);
+        assert_eq!(controls, rows.len() + resets + 5);
         for position in 0..controls {
             ui.tab();
             assert_eq!(ui.focused_position(), Some(position));
@@ -1386,13 +1396,10 @@ mod tests {
             let State::Ready(state) = &editors.editors[&window].state else {
                 panic!("ready");
             };
-            super::super::tab_title::shared_mode_options(
-                state.form().kinds(),
-                &state.context().app_tab_title,
-            )
-            .into_iter()
-            .map(|choice| choice.value)
-            .collect::<Vec<_>>()
+            super::super::tab_title::set_mode_options(state.form().kinds())
+                .into_iter()
+                .map(|choice| choice.value)
+                .collect::<Vec<_>>()
         };
 
         let shared = modes(&editors);
@@ -1402,5 +1409,71 @@ mod tests {
             "no host title on a remote desktop"
         );
         assert!(shared.contains(&TabTitleMode::Name) && shared.contains(&TabTitleMode::Template));
+    }
+
+    #[test]
+    fn a_unit_row_offers_a_reset_to_inherited_that_reads_as_a_reset_until_it_is_left_unchanged() {
+        let (lab, sessions) = two_ssh();
+        let (_dir, mut editors, window) = opened(&[lab], &sessions);
+        let count = |editors: &BulkEditors, wanted: &str| {
+            texts(editors.view(window))
+                .iter()
+                .filter(|shown| *shown == wanted)
+                .count()
+        };
+        let units = unchanged(&editors, window)
+            .into_iter()
+            .filter(|&field| state(&editors, window).form().offers_inherit(field))
+            .count();
+        assert!(units > 0);
+        assert_eq!(count(&editors, strings::EDITOR_RESET_INHERITED), units);
+        assert_eq!(count(&editors, strings::BULK_INHERITED), 0);
+
+        send(
+            &mut editors,
+            window,
+            vec![Message::Edit(Edit::inherit(FieldId::Port))],
+        );
+
+        assert_eq!(count(&editors, strings::BULK_INHERITED), 1);
+        assert_eq!(
+            count(&editors, strings::EDITOR_RESET_INHERITED),
+            units - 1,
+            "a reset row offers no second reset"
+        );
+        assert_eq!(count(&editors, strings::BULK_RESET), 1);
+        assert_eq!(
+            inputs(editors.view(window)).len(),
+            2,
+            "no port field while it is reset: the description and host remain"
+        );
+        assert!(state(&editors, window).form().is_dirty());
+
+        send(&mut editors, window, vec![Message::Reset(FieldId::Port)]);
+
+        assert_eq!(count(&editors, strings::BULK_INHERITED), 0);
+        assert_eq!(count(&editors, strings::EDITOR_RESET_INHERITED), units);
+        assert!(!state(&editors, window).form().is_dirty());
+    }
+
+    #[test]
+    fn the_remote_action_bar_row_is_on_the_rdp_and_vnc_tabs() {
+        for (kind, field) in [
+            (ProtocolKind::Rdp, FieldId::RdpActionBar),
+            (ProtocolKind::Vnc, FieldId::VncActionBar),
+        ] {
+            let lab = folder("Lab", None);
+            let sessions = [of_kind(kind, "a", &lab), of_kind(kind, "b", &lab)];
+            let (_dir, mut editors, window) = opened(std::slice::from_ref(&lab), &sessions);
+
+            send(
+                &mut editors,
+                window,
+                vec![Message::Tab(Tab::Protocol(kind))],
+            );
+
+            let fields = unchanged(&editors, window);
+            assert!(fields.contains(&field), "{field:?} in {fields:?}");
+        }
     }
 }

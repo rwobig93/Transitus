@@ -1,20 +1,25 @@
 //! Bulk properties: one edit applied to several saved sessions. Plain data, no iced.
 //!
-//! [`BulkForm`] keeps a scratch [`SessionForm`] that holds what the user typed, and the set of
-//! fields the user touched. A field nobody touched is "unchanged": it is shown as
-//! [`strings::BULK_UNCHANGED`] and every session keeps its own value. Saving builds each stored
-//! session's form, copies the touched fields over from the scratch form, validates and writes.
-//! Copying the field's draft (rather than replaying the edits) makes a list such as the port
-//! forwards replace each session's list instead of editing rows by position.
+//! [`BulkForm`] keeps a scratch [`SessionForm`] that holds what the user typed, and the fields
+//! the user changed, each [`BulkChange::Set`] to the typed value or [`BulkChange::Inherit`]
+//! (removed from every session, so it is inherited again). A field nobody changed is "unchanged":
+//! it is shown as [`strings::BULK_UNCHANGED`] and every session keeps its own value. Saving builds
+//! each stored session's form, copies the changed fields over from the scratch form, validates and
+//! writes. Copying the field's draft (rather than replaying the edits) makes a list such as the
+//! port forwards replace each session's list instead of editing rows by position. A unit that
+//! is reset to inherited is reset in each session's form, the algorithm profile and the inline set
+//! together.
 //!
 //! The name, the notes and the protocol are never bulk fields: names are unique among siblings,
 //! notes belong to one session and the protocol of a saved session is fixed. A General field is
 //! offered when every selected protocol has it, a protocol tab field only when all sessions
-//! share that protocol.
+//! share that protocol, and so is the protocol profile.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use transitus_core::model::{Session, SessionId};
+use transitus_core::profiles::ProtocolProfileSet;
+use transitus_core::settings::LockedSessionField;
 
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError, Rejected, SessionForm};
 use super::protocol_tabs::{ProtocolEdit, ProtocolKind, RdpEdit};
@@ -24,6 +29,15 @@ use super::terminal::{TerminalEdit, TerminalForm};
 use crate::settings_screen::RowState;
 use crate::strings;
 
+/// What a bulk edit does to one field of every selected session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BulkChange {
+    /// Writes the value typed in the scratch form.
+    Set,
+    /// Removes the value, so the session inherits it.
+    Inherit,
+}
+
 /// The draft of a bulk edit over the selected sessions as they were opened.
 #[derive(Clone, Debug)]
 pub struct BulkForm {
@@ -31,9 +45,9 @@ pub struct BulkForm {
     /// The protocols among the sessions, in [`ProtocolKind::ALL`] order.
     kinds: Vec<ProtocolKind>,
     policy: FieldPolicy,
-    /// Holds the values typed; only the touched fields are read from it.
+    /// Holds the values typed; only the changed fields are read from it.
     scratch: SessionForm,
-    touched: HashSet<FieldId>,
+    changes: HashMap<FieldId, BulkChange>,
 }
 
 /// What a bulk save did. Each session is written on its own, so a failed write leaves the
@@ -71,7 +85,7 @@ impl BulkForm {
             kinds,
             policy,
             scratch,
-            touched: HashSet::new(),
+            changes: HashMap::new(),
         }
     }
 
@@ -94,7 +108,7 @@ impl BulkForm {
 
     /// Drops `id` from the selection, for a session deleted elsewhere; the name it had.
     /// Fields that no longer apply to the rest (the protocol tab, when the odd one out left)
-    /// are untouched again.
+    /// are left unchanged again.
     pub fn remove(&mut self, id: SessionId) -> Option<String> {
         let at = self.sessions.iter().position(|session| session.id == id)?;
         let name = self.sessions.remove(at).name;
@@ -106,12 +120,12 @@ impl BulkForm {
             let _ = self.scratch.edit(Edit::Kind(kind));
         }
         let applies: HashSet<FieldId> = self
-            .touched
-            .iter()
+            .changes
+            .keys()
             .copied()
             .filter(|&field| self.applies_to_all(field))
             .collect();
-        self.touched = applies;
+        self.changes.retain(|field, _| applies.contains(field));
         Some(name)
     }
 
@@ -120,17 +134,63 @@ impl BulkForm {
         &self.scratch
     }
 
+    /// What the edit does to `field`; `None` while it is left unchanged.
+    pub fn change_of(&self, field: FieldId) -> Option<BulkChange> {
+        self.changes.get(&group(field)).copied()
+    }
+
+    /// Whether the edit sets or resets `field`.
     pub fn is_touched(&self, field: FieldId) -> bool {
-        self.touched.contains(&group(field))
+        self.change_of(field).is_some()
+    }
+
+    /// Whether the edit writes the typed value of `field`.
+    pub fn is_set(&self, field: FieldId) -> bool {
+        self.change_of(field) == Some(BulkChange::Set)
+    }
+
+    /// Whether the edit resets `field` to inherited.
+    pub fn inherits(&self, field: FieldId) -> bool {
+        self.change_of(field) == Some(BulkChange::Inherit)
     }
 
     pub fn is_dirty(&self) -> bool {
-        !self.touched.is_empty()
+        !self.changes.is_empty()
     }
 
     /// The placeholder of an untouched field.
     pub fn placeholder(&self, field: FieldId) -> Option<&'static str> {
         (!self.is_touched(field)).then_some(strings::BULK_UNCHANGED)
+    }
+
+    /// Whether `field` is a unit the edit can reset to inherited, which its row offers. The
+    /// algorithm profile and the inline set are one unit, reset from the profile row.
+    pub fn offers_inherit(&self, field: FieldId) -> bool {
+        field != FieldId::SshAlgorithms
+            && Self::inheritable(group(field))
+            && self.applies_to_all(field)
+            && self.scratch.field_state(field) == RowState::Editable
+    }
+
+    /// The fields that are inheritable units: those of the connection, the terminal, the tab
+    /// text and the protocol tabs.
+    fn inheritable(field: FieldId) -> bool {
+        matches!(
+            field,
+            FieldId::Port
+                | FieldId::Credential
+                | FieldId::Jump
+                | FieldId::TerminalColor
+                | FieldId::TerminalHighlight
+                | FieldId::TerminalKeepalive
+                | FieldId::SessionLogging
+                | FieldId::TabTitle
+                | FieldId::Forwarding
+                | FieldId::X11
+                | FieldId::SshProfile
+                | FieldId::SshAlgorithms
+                | FieldId::SshSmartCardKey
+        ) || ProtocolEdit::reset(field).is_some()
     }
 
     /// Whether `field` can be edited for the whole selection.
@@ -141,7 +201,6 @@ impl BulkForm {
             FieldId::Name
             | FieldId::Notes
             | FieldId::Protocol
-            | FieldId::ProtocolProfile
             | FieldId::TerminalCopyOnSelect
             | FieldId::TerminalConfirmPaste
             | FieldId::TerminalAlternateScroll
@@ -152,6 +211,8 @@ impl BulkForm {
             | FieldId::Credential
             | FieldId::TabTitle
             | FieldId::TabTitleTemplate => true,
+            // One protocol, so there is one list of profiles to pick from.
+            FieldId::ProtocolProfile => self.kinds.len() == 1,
             FieldId::Host
             | FieldId::Port
             | FieldId::Jump
@@ -192,7 +253,8 @@ impl BulkForm {
             | FieldId::VncPlaintext
             | FieldId::VncViewOnly
             | FieldId::VncScale
-            | FieldId::VncClipboard => only(ProtocolKind::Vnc),
+            | FieldId::VncClipboard
+            | FieldId::VncActionBar => only(ProtocolKind::Vnc),
             FieldId::RdpNla
             | FieldId::RdpScale
             | FieldId::RdpReconnects
@@ -201,32 +263,60 @@ impl BulkForm {
             | FieldId::RdpDrive
             | FieldId::RdpDriveReadOnly
             | FieldId::RdpSmartCard
-            | FieldId::RdpSmartCardSignIn => only(ProtocolKind::Rdp),
+            | FieldId::RdpSmartCardSignIn
+            | FieldId::RdpActionBar => only(ProtocolKind::Rdp),
         }
     }
 
-    /// Applies an edit to the scratch form and marks its field touched, unless the field does
-    /// not apply to the whole selection or is locked.
+    /// Applies an edit to the scratch form and records what it does to its field: sets it, or
+    /// for an edit that takes a unit back to inheriting, resets it. Refused when the field does
+    /// not apply to the whole selection or is locked, and a reset of a field that is no unit.
     pub fn edit(&mut self, edit: Edit) -> Result<(), Rejected> {
         let field = edit.field();
         if !self.applies_to_all(field) {
             return Err(Rejected(field));
         }
-        let touches = match &edit {
+        let change = match &edit {
+            _ if edit.inherited_field().is_some() => {
+                if !Self::inheritable(group(field)) {
+                    return Err(Rejected(field));
+                }
+                Some(BulkChange::Inherit)
+            }
             // Until the hop is a proxy, a proxy field edit changes nothing.
             Edit::Proxy(_) if self.scratch.general().jump.proxy().is_none() => None,
             // Accepting the drive warning goes with the drive change it accepts.
             Edit::Protocol(ProtocolEdit::Rdp(RdpEdit::DriveAccepted(_))) => None,
-            _ => Some(group(field)),
+            _ => Some(BulkChange::Set),
         };
         self.scratch.edit(edit)?;
-        self.touched.extend(touches);
+        if let Some(change) = change {
+            self.record(field, change);
+        }
         Ok(())
+    }
+
+    /// Notes `change` of `field`. Resetting a unit also settles the fields that belong to it: the
+    /// tab text template, the drive's access and the smart card's sign-in go with their unit, and
+    /// the algorithm profile and the inline set are reset together.
+    fn record(&mut self, field: FieldId, change: BulkChange) {
+        self.changes.insert(group(field), change);
+        if change == BulkChange::Set {
+            return;
+        }
+        match field {
+            FieldId::TabTitle => self.changes.remove(&FieldId::TabTitleTemplate),
+            FieldId::RdpDrive => self.changes.remove(&FieldId::RdpDriveReadOnly),
+            FieldId::RdpSmartCard => self.changes.remove(&FieldId::RdpSmartCardSignIn),
+            FieldId::SshProfile => self.changes.insert(FieldId::SshAlgorithms, change),
+            FieldId::SshAlgorithms => self.changes.insert(FieldId::SshProfile, change),
+            _ => None,
+        };
     }
 
     /// Makes `field` unchanged again.
     pub fn reset(&mut self, field: FieldId) {
-        self.touched.remove(&group(field));
+        self.changes.remove(&group(field));
     }
 
     /// Marks `field` changed without an edit, for a field that is edited as a whole: the
@@ -235,7 +325,7 @@ impl BulkForm {
         if !self.applies_to_all(field) || self.scratch.field_state(field) != RowState::Editable {
             return Err(Rejected(field));
         }
-        self.touched.insert(group(field));
+        self.changes.insert(group(field), BulkChange::Set);
         Ok(())
     }
 
@@ -251,6 +341,19 @@ impl BulkForm {
         self.sessions
             .iter()
             .map(|session| (session.id, ProtocolKind::of(&session.protocol)))
+    }
+
+    /// The locked feature `after` changes against `before`, both resolved with `profiles`. A unit
+    /// reset to inherited, or another protocol profile, can bring in a locked feature that the
+    /// policy refuses although no locked field was edited.
+    pub fn locked_change(
+        &self,
+        profiles: &ProtocolProfileSet,
+        before: &Session,
+        after: &Session,
+    ) -> Option<LockedSessionField> {
+        self.policy
+            .locked_change(&profiles.resolve(before), &profiles.resolve(after))
     }
 
     /// `stored` with the edits written into each, in order, or every problem the edits cause.
@@ -317,16 +420,29 @@ impl BulkForm {
         Ok(session)
     }
 
-    /// Copies the draft of every touched field from the scratch form into `form`. A locked
-    /// field is never touched, and `apply_to` would not write it anyway.
+    /// Writes the changes into `form`: the units reset to inherited first, then the draft of every
+    /// field set, copied from the scratch form (so a profile chosen after the algorithm unit was
+    /// reset stays). A locked field is never changed, and `apply_to` would not write it anyway.
     fn copy_touched(&self, form: &mut SessionForm) {
+        for (&field, _) in self
+            .changes
+            .iter()
+            .filter(|(_, change)| **change == BulkChange::Inherit)
+        {
+            form.inherit_unit(field);
+        }
         let (general, protocols) = form.drafts_mut();
         let from = self.scratch.general();
         let typed = self.scratch.protocols();
         let terminal = from.terminal.settings();
         let tab_title = from.tab_title.choice();
-        for &field in &self.touched {
+        for (&field, _) in self
+            .changes
+            .iter()
+            .filter(|(_, change)| **change == BulkChange::Set)
+        {
             match field {
+                FieldId::ProtocolProfile => general.protocol_profile = from.protocol_profile,
                 FieldId::Description => general.description.clone_from(&from.description),
                 FieldId::Folder => general.folder = from.folder,
                 FieldId::Host => general.host.clone_from(&from.host),
@@ -416,6 +532,7 @@ impl BulkForm {
                 FieldId::VncViewOnly => protocols.vnc.view_only = typed.vnc.view_only,
                 FieldId::VncScale => protocols.vnc.scale = typed.vnc.scale,
                 FieldId::VncClipboard => protocols.vnc.clipboard = typed.vnc.clipboard,
+                FieldId::VncActionBar => protocols.vnc.action_bar = typed.vnc.action_bar,
                 FieldId::RdpNla => protocols.rdp.nla = typed.rdp.nla,
                 FieldId::RdpScale => protocols.rdp.scale.clone_from(&typed.rdp.scale),
                 FieldId::RdpReconnects => {
@@ -423,6 +540,7 @@ impl BulkForm {
                 }
                 FieldId::RdpMonitors => protocols.rdp.monitors.clone_from(&typed.rdp.monitors),
                 FieldId::RdpClipboard => protocols.rdp.clipboard = typed.rdp.clipboard,
+                FieldId::RdpActionBar => protocols.rdp.action_bar = typed.rdp.action_bar,
                 // Each session checks the acceptance against its own stored share.
                 FieldId::RdpDrive => {
                     protocols
@@ -455,7 +573,6 @@ impl BulkForm {
                 | FieldId::ProxyUser
                 | FieldId::ProxyCredential
                 | FieldId::ProxyVersion
-                | FieldId::ProtocolProfile
                 | FieldId::TerminalCopyOnSelect
                 | FieldId::TerminalConfirmPaste
                 | FieldId::TerminalAlternateScroll => {}
@@ -495,10 +612,14 @@ mod tests {
     use std::path::Path;
 
     use transitus_core::model::{
-        FolderId, PortForwardSpec, ProtocolConfig, ProxyRef, SshAuthMethod, TabTitleMode,
+        ColorProfileId, CredentialChoice, CredentialRef, FolderId, HighlightProfileId,
+        PortForwardSpec, ProfileChoice, ProtocolConfig, ProxyChoice, ProxyRef, RdpProtocolProfile,
+        RdpShare, RdpSmartCardShare, SshAuthMethod, SshProtocolProfile, TabTitle, TabTitleMode,
         TelnetSessionConfig,
     };
+    use transitus_core::settings::LockedFields;
     use transitus_core::storage::TypedStore;
+    use transitus_term::session_log::SessionLogPolicy;
 
     use super::super::form::ErrorKind;
     use super::super::general::JumpDraft;
@@ -1179,5 +1300,468 @@ mod tests {
         moved.edit(Edit::Folder(Some(core.id))).expect("folder");
         assert_eq!(store.save_bulk(&moved).expect("saves").saved, [a.id]);
         assert_eq!(stored(dir.path(), a.id).folder, Some(core.id));
+    }
+
+    fn reset(field: FieldId) -> Edit {
+        Edit::inherit(field)
+    }
+
+    fn forward(port: u16) -> PortForwardSpec {
+        PortForwardSpec::Local {
+            bind_addr: "127.0.0.1".to_owned(),
+            bind_port: port,
+            remote_host: "web".to_owned(),
+            remote_port: 80,
+            allow_non_loopback_bind: false,
+        }
+    }
+
+    fn ssh_config(session: &mut Session) -> &mut transitus_core::model::SshSessionConfig {
+        session.protocol.ssh_mut().expect("ssh")
+    }
+
+    fn save_profile<P: transitus_core::profiles::ProfileKind>(dir: &Path, profile: &P) {
+        transitus_core::profiles::ProfileStore::<P>::open(dir)
+            .expect("open")
+            .save(profile)
+            .expect("save");
+    }
+
+    #[test]
+    fn a_reset_to_inherited_clears_exactly_the_changed_units_and_leaves_the_rest() {
+        let lab = folder("Lab", None);
+        let credential = CredentialRef::random();
+        let titled = TabTitle {
+            mode: TabTitleMode::Name,
+            template: String::new(),
+        };
+        let color = Some(ProfileChoice::Use(ColorProfileId::random()));
+        let highlight = Some(ProfileChoice::Use(HighlightProfileId::random()));
+        let mut a = with_port(ssh_session("a", lab.id, "10.0.0.1"), 2201);
+        let mut b = with_port(ssh_session("b", lab.id, "10.0.0.2"), 2202);
+        for session in [&mut a, &mut b] {
+            session.terminal.tab_title = titled.clone();
+            session.terminal.color_profile = color;
+            session.terminal.highlight_profile = highlight;
+            ssh_config(session).credential = Some(CredentialChoice::Use(credential));
+        }
+        ssh_config(&mut b).options.agent_forwarding = Some(true);
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[a.clone(), b.clone()]);
+        let mut bulk = form(&[a.clone(), b.clone()]);
+
+        bulk.edit(reset(FieldId::TerminalColor)).expect("color");
+        bulk.edit(reset(FieldId::TabTitle)).expect("tab text");
+        assert!(bulk.inherits(FieldId::TerminalColor) && !bulk.is_set(FieldId::TerminalColor));
+        assert!(!bulk.is_touched(FieldId::Credential));
+        let result = store.save_bulk(&bulk).expect("valid");
+
+        assert_eq!(result.saved, [a.id, b.id]);
+        for before in [a, b] {
+            let mut expected = before.clone();
+            expected.terminal.color_profile = None;
+            expected.terminal.tab_title = TabTitle::default();
+            assert_eq!(
+                stored(dir.path(), before.id),
+                expected,
+                "the other profiles, credential, agent flag, ports and hosts are as they were"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reset_connect_through_and_forwards_work_on_explicit_and_inheriting_sessions() {
+        let lab = folder("Lab", None);
+        let jump = ssh_session("jump", lab.id, "10.0.0.9");
+        let mut a = ssh_session("a", lab.id, "10.0.0.1");
+        ssh_config(&mut a).proxy = Some(ProxyRef::Session(jump.id).into());
+        ssh_config(&mut a).options.forwards = Some(vec![forward(8000)]);
+        let b = ssh_session("b", lab.id, "10.0.0.2");
+        let mut c = ssh_session("c", lab.id, "10.0.0.3");
+        ssh_config(&mut c).proxy = Some(ProxyChoice::Direct);
+        ssh_config(&mut c).options.forwards = Some(Vec::new());
+        let sessions = [a.clone(), b.clone(), c.clone()];
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[jump, a, b.clone(), c]);
+        let mut bulk = form(&sessions);
+
+        bulk.edit(reset(FieldId::Jump)).expect("connect through");
+        bulk.edit(reset(FieldId::Forwarding)).expect("forwards");
+        let result = store.save_bulk(&bulk).expect("valid");
+
+        assert_eq!(result.saved, [sessions[0].id, sessions[2].id]);
+        assert_eq!(result.unchanged, [b.id], "it inherited both already");
+        for session in &sessions {
+            let ProtocolConfig::Ssh(config) = stored(dir.path(), session.id).protocol else {
+                panic!("ssh");
+            };
+            assert_eq!(config.proxy, None);
+            assert_eq!(config.options.forwards, None);
+        }
+    }
+
+    #[test]
+    fn a_value_set_later_wins_over_a_reset_and_a_reset_wins_over_a_value_set_earlier() {
+        let lab = folder("Lab", None);
+        let mut a = ssh_session("a", lab.id, "10.0.0.1");
+        a.terminal.color_profile = Some(ProfileChoice::Use(ColorProfileId::random()));
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&a));
+        let mut bulk = form(std::slice::from_ref(&a));
+        let color = ColorProfileId::random();
+        let set = Edit::Terminal(TerminalEdit::ColorProfile(Some(ProfileChoice::Use(color))));
+
+        bulk.edit(set.clone()).expect("set");
+        bulk.edit(reset(FieldId::TerminalColor)).expect("reset");
+        assert_eq!(
+            bulk.change_of(FieldId::TerminalColor),
+            Some(BulkChange::Inherit)
+        );
+        store.save_bulk(&bulk).expect("valid");
+        assert_eq!(stored(dir.path(), a.id).terminal.color_profile, None);
+
+        bulk.edit(set).expect("set again");
+        assert_eq!(
+            bulk.change_of(FieldId::TerminalColor),
+            Some(BulkChange::Set)
+        );
+        store.save_bulk(&bulk).expect("valid");
+        assert_eq!(
+            stored(dir.path(), a.id).terminal.color_profile,
+            Some(ProfileChoice::Use(color))
+        );
+    }
+
+    #[test]
+    fn only_inheritable_units_can_be_reset_and_leaving_a_reset_makes_it_unchanged() {
+        let lab = folder("Lab", None);
+        let mut bulk = form(&[ssh_session("a", lab.id, "10.0.0.1")]);
+
+        for field in [FieldId::Host, FieldId::Description, FieldId::Folder] {
+            assert_eq!(bulk.edit(reset(field)), Err(Rejected(field)), "{field:?}");
+            assert!(!bulk.offers_inherit(field), "{field:?}");
+        }
+        assert!(!bulk.is_dirty());
+        for field in [
+            FieldId::Port,
+            FieldId::Jump,
+            FieldId::SshUsername,
+            FieldId::X11,
+        ] {
+            assert!(bulk.offers_inherit(field), "{field:?}");
+        }
+        assert!(
+            !bulk.offers_inherit(FieldId::SshAlgorithms),
+            "the profile row carries the reset of the algorithm unit"
+        );
+
+        bulk.edit(reset(FieldId::Port)).expect("port");
+        assert!(bulk.is_dirty());
+        bulk.reset(FieldId::Port);
+        assert!(!bulk.is_dirty() && bulk.change_of(FieldId::Port).is_none());
+    }
+
+    #[test]
+    fn resetting_the_algorithm_profile_resets_the_inline_set_too_and_a_profile_chosen_after_stays()
+    {
+        let lab = folder("Lab", None);
+        let first = transitus_core::model::SshConfigProfileId::random();
+        let later = transitus_core::model::SshConfigProfileId::random();
+        let mut a = ssh_session("a", lab.id, "10.0.0.1");
+        ssh_config(&mut a).algorithm_profile = Some(first);
+        ssh_config(&mut a).options.algorithm_override =
+            Some(transitus_core::model::InlineAlgorithms::default());
+        let b = ssh_session("b", lab.id, "10.0.0.2");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[a.clone(), b.clone()]);
+        let mut bulk = form(&[a.clone(), b.clone()]);
+
+        bulk.edit(reset(FieldId::SshProfile)).expect("profile");
+        assert!(bulk.inherits(FieldId::SshProfile) && bulk.inherits(FieldId::SshAlgorithms));
+        store.save_bulk(&bulk).expect("valid");
+        for id in [a.id, b.id] {
+            let mut session = stored(dir.path(), id);
+            assert_eq!(ssh_config(&mut session).algorithm_profile, None);
+            assert_eq!(ssh_config(&mut session).options.algorithm_override, None);
+        }
+
+        bulk.edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Profile(Some(
+            later,
+        )))))
+        .expect("profile");
+        assert!(bulk.is_set(FieldId::SshProfile) && bulk.inherits(FieldId::SshAlgorithms));
+        store.save_bulk(&bulk).expect("valid");
+        for id in [a.id, b.id] {
+            let mut session = stored(dir.path(), id);
+            assert_eq!(ssh_config(&mut session).algorithm_profile, Some(later));
+            assert_eq!(ssh_config(&mut session).options.algorithm_override, None);
+        }
+    }
+
+    #[test]
+    fn resetting_the_tab_text_drops_a_template_typed_for_it() {
+        let lab = folder("Lab", None);
+        let mut a = ssh_session("a", lab.id, "10.0.0.1");
+        a.terminal.tab_title = TabTitle {
+            mode: TabTitleMode::Name,
+            template: String::new(),
+        };
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&a));
+        let mut bulk = form(std::slice::from_ref(&a));
+        bulk.edit(Edit::TabTitle(TabTitleEdit::Mode(TabTitleMode::Template)))
+            .expect("mode");
+        bulk.edit(Edit::TabTitle(TabTitleEdit::Template("{host}".to_owned())))
+            .expect("template");
+        assert!(bulk.is_set(FieldId::TabTitleTemplate));
+
+        bulk.edit(reset(FieldId::TabTitle)).expect("reset");
+
+        assert!(!bulk.is_touched(FieldId::TabTitleTemplate));
+        store.save_bulk(&bulk).expect("valid");
+        assert_eq!(
+            stored(dir.path(), a.id).terminal.tab_title,
+            TabTitle::default()
+        );
+    }
+
+    #[test]
+    fn the_remote_action_bar_is_set_or_reset_on_rdp_or_vnc_selections_only() {
+        let lab = folder("Lab", None);
+        let mut off = of_kind(ProtocolKind::Rdp, lab.id);
+        off.name = "off".to_owned();
+        let mut inheriting = of_kind(ProtocolKind::Rdp, lab.id);
+        inheriting.id = SessionId::random();
+        inheriting.name = "inheriting".to_owned();
+        if let ProtocolConfig::Rdp(config) = &mut off.protocol {
+            config.action_bar = Some(false);
+        }
+        let (dir, store) = store_with(
+            std::slice::from_ref(&lab),
+            &[off.clone(), inheriting.clone()],
+        );
+        let mut bulk = form(&[off.clone(), inheriting.clone()]);
+        assert!(bulk.applies_to_all(FieldId::RdpActionBar));
+        assert!(!bulk.applies_to_all(FieldId::VncActionBar));
+        let action_bar = |dir: &Path, id| match stored(dir, id).protocol {
+            ProtocolConfig::Rdp(config) => config.action_bar,
+            other => panic!("rdp, found {other:?}"),
+        };
+
+        bulk.edit(Edit::Protocol(ProtocolEdit::Rdp(RdpEdit::ActionBar(true))))
+            .expect("action bar");
+        store.save_bulk(&bulk).expect("valid");
+        assert_eq!(action_bar(dir.path(), off.id), Some(true));
+        assert_eq!(action_bar(dir.path(), inheriting.id), Some(true));
+
+        bulk.edit(reset(FieldId::RdpActionBar)).expect("reset");
+        store.save_bulk(&bulk).expect("valid");
+        assert_eq!(action_bar(dir.path(), off.id), None);
+        assert_eq!(action_bar(dir.path(), inheriting.id), None);
+
+        let vnc = form(&[of_kind(ProtocolKind::Vnc, lab.id)]);
+        assert!(vnc.applies_to_all(FieldId::VncActionBar));
+        assert!(!vnc.applies_to_all(FieldId::RdpActionBar));
+        let mixed = form(&[
+            of_kind(ProtocolKind::Rdp, lab.id),
+            of_kind(ProtocolKind::Vnc, lab.id),
+        ]);
+        assert!(!mixed.applies_to_all(FieldId::RdpActionBar));
+        assert!(!mixed.applies_to_all(FieldId::VncActionBar));
+    }
+
+    #[test]
+    fn the_protocol_profile_is_offered_for_one_protocol_only_and_set_on_every_session() {
+        let lab = folder("Lab", None);
+        let a = ssh_session("a", lab.id, "10.0.0.1");
+        let b = ssh_session("b", lab.id, "10.0.0.2");
+        let tel = telnet("tel", lab.id, "10.0.0.3");
+        let (dir, store) = store_with(
+            std::slice::from_ref(&lab),
+            &[a.clone(), b.clone(), tel.clone()],
+        );
+        let profile = SshProtocolProfile::empty("Lab".to_owned());
+        save_profile(dir.path(), &profile);
+
+        let mut mixed = form(&[a.clone(), tel.clone()]);
+        assert!(!mixed.applies_to_all(FieldId::ProtocolProfile));
+        assert_eq!(
+            mixed.edit(Edit::ProtocolProfile(Some(profile.id))),
+            Err(Rejected(FieldId::ProtocolProfile))
+        );
+        let mut bulk = form(&[a.clone(), b.clone()]);
+        assert!(bulk.applies_to_all(FieldId::ProtocolProfile));
+
+        bulk.edit(Edit::ProtocolProfile(Some(profile.id)))
+            .expect("profile");
+        store.save_bulk(&bulk).expect("valid");
+        for id in [a.id, b.id] {
+            assert_eq!(stored(dir.path(), id).protocol_profile, Some(profile.id));
+        }
+
+        bulk.edit(Edit::ProtocolProfile(None)).expect("default");
+        store.save_bulk(&bulk).expect("valid");
+        for id in [a.id, b.id] {
+            assert_eq!(stored(dir.path(), id).protocol_profile, None);
+        }
+    }
+
+    #[test]
+    fn a_profile_that_closes_a_loop_for_one_session_fails_that_session_only() {
+        let lab = folder("Lab", None);
+        let a = ssh_session("a", lab.id, "10.0.0.1");
+        let b = ssh_session("b", lab.id, "10.0.0.2");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[a.clone(), b.clone()]);
+        let mut profile = SshProtocolProfile::empty("Via a".to_owned());
+        profile.connect_through.connect_through = Some(ProxyRef::Session(a.id).into());
+        save_profile(dir.path(), &profile);
+        let mut bulk = form(&[a.clone(), b.clone()]);
+
+        bulk.edit(Edit::ProtocolProfile(Some(profile.id)))
+            .expect("profile");
+        let result = store.save_bulk(&bulk).expect("valid");
+
+        assert_eq!(result.saved, [b.id]);
+        assert!(
+            matches!(
+                result.failed.as_slice(),
+                [(looped, EditorError::Loop(_))] if *looped == a.id
+            ),
+            "{:?}",
+            result.failed
+        );
+        assert_eq!(stored(dir.path(), a.id).protocol_profile, None);
+        assert_eq!(stored(dir.path(), b.id).protocol_profile, Some(profile.id));
+    }
+
+    #[test]
+    fn a_locked_unit_refuses_set_and_reset_and_the_rest_of_the_edit_is_saved() {
+        let lab = folder("Lab", None);
+        let jump = ssh_session("jump", lab.id, "10.0.0.9");
+        let mut a = ssh_session("a", lab.id, "10.0.0.1");
+        ssh_config(&mut a).proxy = Some(ProxyRef::Session(jump.id).into());
+        a.terminal.tab_title = TabTitle {
+            mode: TabTitleMode::Name,
+            template: String::new(),
+        };
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[jump, a.clone()]);
+        let mut bulk = BulkForm::from_sessions(
+            std::slice::from_ref(&a),
+            FieldPolicy::locking([FieldId::Jump]),
+        );
+
+        assert_eq!(
+            bulk.edit(reset(FieldId::Jump)),
+            Err(Rejected(FieldId::Jump))
+        );
+        assert_eq!(
+            bulk.edit(Edit::JumpKind(JumpKind::Direct)),
+            Err(Rejected(FieldId::Jump))
+        );
+        assert!(!bulk.offers_inherit(FieldId::Jump));
+        bulk.edit(reset(FieldId::TabTitle)).expect("tab text");
+        let result = store.save_bulk(&bulk).expect("valid");
+
+        assert_eq!((result.saved.len(), result.failed.len()), (1, 0));
+        let mut expected = a.clone();
+        expected.terminal.tab_title = TabTitle::default();
+        assert_eq!(stored(dir.path(), a.id), expected, "the hop is as stored");
+    }
+
+    #[test]
+    fn a_profile_that_turns_a_locked_feature_on_fails_the_session_it_changes_and_no_other() {
+        let lab = folder("Lab", None);
+        let mut changes = ssh_session("changes", lab.id, "10.0.0.1");
+        ssh_config(&mut changes).options.agent_forwarding = None;
+        let mut keeps = ssh_session("keeps", lab.id, "10.0.0.2");
+        ssh_config(&mut keeps).options.agent_forwarding = Some(false);
+        let (dir, store) = store_with(
+            std::slice::from_ref(&lab),
+            &[changes.clone(), keeps.clone()],
+        );
+        let mut profile = SshProtocolProfile::empty("Agent".to_owned());
+        profile.ssh_extras.agent_forwarding = Some(true);
+        save_profile(dir.path(), &profile);
+        let policy = FieldPolicy::from_settings(
+            &LockedFields {
+                ssh_agent_forwarding: true,
+                ..LockedFields::default()
+            },
+            SessionLogPolicy::unrestricted(),
+        );
+        let mut bulk = BulkForm::from_sessions(&[changes.clone(), keeps.clone()], policy);
+
+        bulk.edit(Edit::ProtocolProfile(Some(profile.id)))
+            .expect("profile");
+        let result = store.save_bulk(&bulk).expect("valid");
+
+        assert_eq!(result.saved, [keeps.id]);
+        assert!(
+            matches!(
+                result.failed.as_slice(),
+                [(id, EditorError::Locked(LockedSessionField::SshAgentForwarding))]
+                    if *id == changes.id
+            ),
+            "{:?}",
+            result.failed
+        );
+        assert_eq!(stored(dir.path(), changes.id), changes);
+        assert_eq!(
+            stored(dir.path(), keeps.id).protocol_profile,
+            Some(profile.id)
+        );
+    }
+
+    #[test]
+    fn a_reset_that_would_inherit_a_locked_feature_on_is_refused_per_session() {
+        let lab = folder("Lab", None);
+        let mut declined = of_kind(ProtocolKind::Rdp, lab.id);
+        declined.name = "declined".to_owned();
+        let mut already = of_kind(ProtocolKind::Rdp, lab.id);
+        already.id = SessionId::random();
+        already.name = "already".to_owned();
+        if let ProtocolConfig::Rdp(config) = &mut declined.protocol {
+            config.channels.smartcard = Some(RdpShare::On(RdpSmartCardShare {
+                reader: "Own".to_owned(),
+                sign_in_without_nla: false,
+            }));
+        }
+        let (dir, store) = store_with(
+            std::slice::from_ref(&lab),
+            &[declined.clone(), already.clone()],
+        );
+        let mut profile = RdpProtocolProfile::empty("Card".to_owned());
+        profile.rdp.smartcard = Some(RdpShare::On(RdpSmartCardShare {
+            reader: "Reader".to_owned(),
+            sign_in_without_nla: true,
+        }));
+        save_profile(dir.path(), &profile);
+        transitus_core::profiles::Profiles::<RdpProtocolProfile>::open(dir.path())
+            .expect("open")
+            .set_default(Some(profile.id))
+            .expect("default");
+        let policy = FieldPolicy::from_settings(
+            &LockedFields {
+                rdp_smartcard_nla_fallback: true,
+                ..LockedFields::default()
+            },
+            SessionLogPolicy::unrestricted(),
+        );
+        let mut bulk = BulkForm::from_sessions(&[declined.clone(), already.clone()], policy);
+
+        bulk.edit(reset(FieldId::RdpSmartCard)).expect("the reader");
+        let result = store.save_bulk(&bulk).expect("valid");
+
+        assert!(result.saved.is_empty());
+        assert_eq!(
+            result.unchanged,
+            [already.id],
+            "it inherited the card already"
+        );
+        assert!(
+            matches!(
+                result.failed.as_slice(),
+                [(id, EditorError::Locked(LockedSessionField::RdpSmartCardSignIn))]
+                    if *id == declined.id
+            ),
+            "{:?}",
+            result.failed
+        );
+        assert_eq!(stored(dir.path(), declined.id), declined);
     }
 }

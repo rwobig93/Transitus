@@ -2054,6 +2054,7 @@ pub fn editor_error(error: &EditorError) -> String {
             kind => form_error(kind).to_owned(),
         },
         EditorError::Loop(found) => editor_connect_loop(found),
+        EditorError::Locked(field) => editor_locked_change(*field),
         EditorError::Failed(reason) => format!("The session store reported an error: {reason}"),
     }
 }
@@ -2073,7 +2074,7 @@ pub const BULK_PROTOCOL_NOTE: &str =
 /// the field from `<unchanged>` into a value to type.
 pub const BULK_CHANGE: &str = "Change";
 /// Puts a changed field back to `<unchanged>`.
-pub const BULK_RESET: &str = "Reset";
+pub const BULK_RESET: &str = "Leave unchanged";
 pub const BULK_NOT_SAVED: &str = "These sessions were not saved:";
 
 /// One session the bulk save could not write, and why.
@@ -2117,6 +2118,31 @@ pub fn bulk_result(
         ));
     }
     parts.join(". ")
+}
+
+// Session editor: bulk editor inherit
+/// Shown in place of the control of a bulk row that removes its value from every session, so each
+/// one inherits it again.
+pub const BULK_INHERITED: &str = "<reset to inherited>";
+/// The remote action bar row of the RDP and VNC tabs.
+pub const EDITOR_LABEL_REMOTE_ACTION_BAR: &str = "Remote action bar";
+
+/// The locked feature a session's save would change, which the administrator policy forbids.
+pub fn editor_locked_change(field: transitus_core::settings::LockedSessionField) -> String {
+    use transitus_core::settings::LockedSessionField as Locked;
+    let name = match field {
+        Locked::Proxy => "the jump host or proxy",
+        Locked::RdpClipboard => "RDP clipboard sharing",
+        Locked::RdpDrive => "RDP drive redirection",
+        Locked::RdpSmartCard => "RDP smart card redirection",
+        Locked::RdpSmartCardSignIn => "RDP smart card sign-in without NLA",
+        Locked::RdpTlsOnly => "RDP without NLA",
+        Locked::SshPortForwarding => "SSH port forwarding",
+        Locked::SshNonLoopbackBinds => "SSH forwards beyond loopback",
+        Locked::SshAgentForwarding => "SSH agent forwarding",
+        Locked::SshX11Forwarding => "SSH X11 forwarding",
+    };
+    format!("The change would alter {name}, which the administrator policy locks")
 }
 
 // Session editor: jump host filter

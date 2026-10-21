@@ -21,7 +21,7 @@ use super::Message;
 use super::fields::{Choice, FieldView, ROW_GAP, UnitState};
 use super::form::{Edit, FieldId, FieldPolicy};
 use super::inherit::Inherited;
-use super::profiles::{ProfileInfo, profile_options, unit_options};
+use super::profiles::{ProfileInfo, unit_options};
 use super::protocol_tabs::ProtocolKind;
 use super::store::EditorContext;
 use crate::strings;
@@ -159,7 +159,6 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
     let settings = fields.form.general().terminal.settings();
     let resolution = fields.form.resolution();
     let builtin = TerminalGroupSettings::builtin();
-    let defaults = context.defaults;
     let logging = settings.logging;
     column![
         text(strings::EDITOR_GROUP_TERMINAL),
@@ -168,7 +167,6 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
             label: strings::EDITOR_LABEL_COLOR_PROFILE,
             profiles: &context.color_profiles,
             unit: settings.color_profile,
-            default: defaults.color,
             inherited: resolution.color(),
             edit: TerminalEdit::ColorProfile,
         }
@@ -178,7 +176,6 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
             label: strings::EDITOR_LABEL_HIGHLIGHT_PROFILE,
             profiles: &context.highlight_profiles,
             unit: settings.highlight_profile,
-            default: defaults.highlight,
             inherited: resolution.highlight(),
             edit: TerminalEdit::HighlightProfile,
         }
@@ -188,7 +185,6 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
             label: strings::EDITOR_LABEL_KEEPALIVE_PROFILE,
             profiles: &context.keepalive_profiles,
             unit: settings.keepalive_profile,
-            default: defaults.keepalive,
             inherited: resolution.keepalive(),
             edit: TerminalEdit::KeepaliveProfile,
         }
@@ -239,29 +235,14 @@ fn inherited_or<T>(inherited: Option<Inherited<T>>, value: T) -> Inherited<T> {
     })
 }
 
-/// The logging row. A session or profile chooses on or off; leaving it to the app setting is the
-/// reset button. A bulk edit keeps the three-way list.
+/// The logging row. A session, profile or bulk edit chooses on or off; leaving it to the app
+/// setting is the reset button.
 fn logging_row<'a>(
     fields: &FieldView<'_>,
     unit: SessionLogging,
     inherited: Inherited<SessionLogging>,
 ) -> Element<'a, Message> {
     let edit = |value| Message::Edit(Edit::Terminal(TerminalEdit::Logging(value)));
-    if fields.is_bulk() {
-        return fields.row(
-            FieldId::SessionLogging,
-            strings::EDITOR_LABEL_SESSION_LOGGING,
-            strings::session_logging_label(unit).to_owned(),
-            move || {
-                fields.choice(
-                    FieldId::SessionLogging,
-                    logging_options(),
-                    Some(&unit),
-                    edit,
-                )
-            },
-        );
-    }
     let resolved = match inherited.value {
         SessionLogging::Inherit => SessionLogging::Off,
         other => other,
@@ -324,7 +305,6 @@ struct ProfileRow<'p, Id> {
     label: &'static str,
     profiles: &'p [ProfileInfo<Id>],
     unit: Option<ProfileChoice<Id>>,
-    default: Option<Id>,
     inherited: Option<Inherited<ProfileChoice<Id>>>,
     edit: fn(Option<ProfileChoice<Id>>) -> TerminalEdit,
 }
@@ -334,9 +314,6 @@ impl<Id: Copy + PartialEq> ProfileRow<'_, Id> {
     where
         Id: 'a,
     {
-        if fields.is_bulk() {
-            return self.bulk_view(fields);
-        }
         let Self {
             field,
             label,
@@ -366,26 +343,6 @@ impl<Id: Copy + PartialEq> ProfileRow<'_, Id> {
         fields.unit_row(field, label, &state, shown, move || {
             fields.choice(field, options, Some(&current), move |choice| {
                 Message::Edit(Edit::Terminal(edit(Some(choice))))
-            })
-        })
-    }
-
-    /// The row of a bulk edit: "Use default" first, no way to say "No profile".
-    fn bulk_view<'a>(self, fields: &FieldView<'_>) -> Element<'a, Message>
-    where
-        Id: 'a,
-    {
-        let selected = self.unit.and_then(ProfileChoice::id);
-        let options = profile_options(self.profiles, selected, self.default);
-        let shown = options
-            .iter()
-            .find(|choice| choice.value == selected)
-            .map(|choice| choice.label.clone())
-            .unwrap_or_default();
-        let (field, edit) = (self.field, self.edit);
-        fields.row(field, self.label, shown, move || {
-            fields.choice(field, options, Some(&selected), move |id: Option<Id>| {
-                Message::Edit(Edit::Terminal(edit(id.map(ProfileChoice::Use))))
             })
         })
     }
@@ -637,11 +594,11 @@ mod tests {
             .settings()
             .color_profile
             .and_then(ProfileChoice::id);
-        let options = profile_options(&[], selected, None);
+        let options = unit_options(&[], selected);
         apply(&form, &mut stored);
 
         let kept = options.last().expect("an option");
-        assert_eq!(kept.value, Some(gone));
+        assert_eq!(kept.value, ProfileChoice::Use(gone));
         assert_eq!(kept.label, strings::EDITOR_PROFILE_MISSING);
         assert_eq!(
             stored.terminal.color_profile,

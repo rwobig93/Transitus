@@ -246,8 +246,6 @@ struct Dialog {
     generation: u64,
     target: Target,
     credentials: Vec<CredentialName>,
-    /// The app-wide tab text choice, which "App default" names.
-    app_tab_title: TabTitle,
     policy: FieldPolicy,
     state: DialogState,
     /// The edited session's stored name, once read (for the window title and notices).
@@ -341,7 +339,6 @@ impl SessionEditor {
             generation,
             target,
             credentials,
-            app_tab_title: self.app_tab_title.clone(),
             policy,
             state: DialogState::Loading,
             saved_name: None,
@@ -848,7 +845,6 @@ impl Dialog {
                     Some(form) => {
                         let mut context = data.context.clone();
                         context.credentials = self.credentials.clone();
-                        context.app_tab_title = self.app_tab_title.clone();
                         DialogState::Ready(Box::new(EditorState::new(form, context)))
                     }
                     None => DialogState::Failed(strings::editor_error(&EditorError::Gone)),

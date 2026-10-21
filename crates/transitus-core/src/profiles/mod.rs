@@ -32,7 +32,7 @@ pub use defaults::{
 pub use kind::ProfileKind;
 pub use protocol::{
     ConnectChange, ConnectLoop, Effective, LegacyTier, PolicyBaseline, ProfileLayer,
-    ProtocolProfileSet, check_connect_through,
+    ProtocolProfileSet, SessionSnapshot, check_connect_through, check_connect_through_in,
 };
 pub use store::{
     AcceptAll, DefaultChange, DeleteError, DeleteOutcome, MAX_NAME_CHARS, NameProblem,

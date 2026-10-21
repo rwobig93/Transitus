@@ -76,32 +76,66 @@ pub fn check_connect_through(
     sessions: &TypedStore<Session>,
     change: ConnectChange<'_>,
 ) -> Result<(), ConnectLoop> {
-    check_sessions(profiles, read_sessions(sessions), change)
+    check_connect_through_in(profiles, &SessionSnapshot::read(sessions), change)
+}
+
+/// [`check_connect_through`] over sessions read once, for a caller that checks several writes in a
+/// row and keeps the snapshot in step with the ones it makes ([`SessionSnapshot::record`]).
+pub fn check_connect_through_in(
+    profiles: &ProtocolProfileSet,
+    sessions: &SessionSnapshot,
+    change: ConnectChange<'_>,
+) -> Result<(), ConnectLoop> {
+    check_sessions(profiles, &sessions.0, change)
+}
+
+/// Every readable session as stored when it was read.
+#[derive(Clone, Debug, Default)]
+pub struct SessionSnapshot(HashMap<SessionId, Session>);
+
+impl SessionSnapshot {
+    /// Reads every session file of `sessions`; one that cannot be read is left out.
+    pub fn read(sessions: &TypedStore<Session>) -> Self {
+        Self(read_sessions(sessions))
+    }
+
+    /// Takes note of `session` as written, so the next check sees it.
+    pub fn record(&mut self, session: &Session) {
+        self.0.insert(session.id, session.clone());
+    }
 }
 
 /// [`check_connect_through`] over the sessions as they are now.
 fn check_sessions(
     profiles: &ProtocolProfileSet,
-    mut stored: HashMap<SessionId, Session>,
+    stored: &HashMap<SessionId, Session>,
     change: ConnectChange<'_>,
 ) -> Result<(), ConnectLoop> {
-    let before = Links::of(profiles, &stored);
+    let before = Links::of(profiles, stored);
     let mut changed_profiles = profiles.clone();
+    let mut changed_sessions = None;
     match change {
         ConnectChange::Session(session) => {
-            stored.insert(session.id, session.clone());
+            let mut sessions = stored.clone();
+            sessions.insert(session.id, session.clone());
+            changed_sessions = Some(sessions);
         }
         ConnectChange::Profile(profile) => changed_profiles.insert(profile.clone()),
         ConnectChange::Default { protocol, profile } => {
             changed_profiles.set_default(protocol, profile);
         }
         ConnectChange::SessionProfile { session, profile } => {
-            if let Some(session) = stored.get_mut(&session) {
+            let mut sessions = stored.clone();
+            if let Some(session) = sessions.get_mut(&session) {
                 session.protocol_profile = profile;
             }
+            changed_sessions = Some(sessions);
         }
     }
-    let after = Links::of(&changed_profiles, &stored);
+    let after = Links::of(
+        &changed_profiles,
+        changed_sessions.as_ref().unwrap_or(stored),
+    );
     let changed: HashSet<SessionId> = after
         .links
         .iter()

@@ -805,7 +805,7 @@ pub fn view<'a>(
     if TerminalForm::applies_to(general.protocol) && fields.applies(FieldId::TerminalColor) {
         content = content.push(terminal::view(fields, context));
     }
-    content = content.push(tab_title::view(fields, context));
+    content = content.push(tab_title::view(fields));
     content = content.extend(notes.map(|notes| {
         let notes_id = ids.notes.clone();
         fields.row(
@@ -830,7 +830,7 @@ pub fn view<'a>(
 /// The protocol profile picker: the first entry is the protocol's default profile, then the
 /// profiles of the protocol. A profile that is gone or serves another protocol stays chosen and
 /// the row says the default is used instead. Not in a profile, whose only parent is the
-/// built-in baseline, nor in a bulk edit.
+/// built-in baseline. A bulk edit offers it for sessions of one protocol.
 fn protocol_profile_row<'a>(
     fields: &FieldView<'_>,
     context: &EditorContext,
@@ -850,7 +850,7 @@ fn protocol_profile_row<'a>(
         .find(|choice| choice.value == current)
         .map(|choice| choice.label.clone())
         .unwrap_or_default();
-    let notes: &[&'static str] = if form.resolution().profile_missing() {
+    let notes: &[&'static str] = if !fields.is_bulk() && form.resolution().profile_missing() {
         &[strings::EDITOR_PROTOCOL_PROFILE_MISSING]
     } else {
         &[]

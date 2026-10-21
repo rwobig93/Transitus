@@ -52,9 +52,9 @@ use transitus_core::model::{
 };
 use transitus_core::model::{
     FtpSettings, InlineAlgorithms, LoginSettings, RDP_MAX_SCALE_PERCENT, RDP_MIN_SCALE_PERCENT,
-    RdpSettings, SerialLineSettings, SmartCardKey, SmartCardKeyChoice, SshConnectionSettings,
-    SshExtrasSettings, SshSessionOptions, TelnetSettings, VncClipboard, VncScaleMode,
-    VncSecurityPreference, VncSettings,
+    RdpSettings, RemoteDesktopUiSettings, SerialLineSettings, SmartCardKey, SmartCardKeyChoice,
+    SshConnectionSettings, SshExtrasSettings, SshSessionOptions, TelnetSettings, VncClipboard,
+    VncScaleMode, VncSecurityPreference, VncSettings,
 };
 use transitus_display::Monitor;
 
@@ -145,7 +145,7 @@ impl fmt::Display for ProtocolKind {
 /// takes back to the inherited value through [`ProtocolEdit::Reset`]. The other SSH tab units
 /// (the forwards, X11, the smart card key and the algorithms) keep drafts of their own shape and
 /// reset through `SshForm::reset` too.
-const UNIT_FIELDS: [FieldId; 27] = [
+const UNIT_FIELDS: [FieldId; 29] = [
     FieldId::SshUsername,
     FieldId::SshAuthMethod,
     FieldId::SshDelegation,
@@ -163,6 +163,7 @@ const UNIT_FIELDS: [FieldId; 27] = [
     FieldId::VncViewOnly,
     FieldId::VncScale,
     FieldId::VncClipboard,
+    FieldId::VncActionBar,
     FieldId::RdpNla,
     FieldId::RdpScale,
     FieldId::RdpReconnects,
@@ -170,6 +171,7 @@ const UNIT_FIELDS: [FieldId; 27] = [
     FieldId::RdpClipboard,
     FieldId::RdpDrive,
     FieldId::RdpSmartCard,
+    FieldId::RdpActionBar,
     FieldId::FtpSecurity,
     FieldId::FtpUsername,
     FieldId::FtpPassive,
@@ -637,6 +639,8 @@ pub enum RdpEdit {
     SmartCardReader(Option<String>),
     /// 7-12: sign in with the redirected card at the server's sign-in screen, NLA off.
     SmartCardSignIn(bool),
+    /// Show the action bar over the remote desktop.
+    ActionBar(bool),
 }
 
 impl RdpEdit {
@@ -651,6 +655,7 @@ impl RdpEdit {
             Self::DriveReadOnly(_) => FieldId::RdpDriveReadOnly,
             Self::SmartCardReader(_) => FieldId::RdpSmartCard,
             Self::SmartCardSignIn(_) => FieldId::RdpSmartCardSignIn,
+            Self::ActionBar(_) => FieldId::RdpActionBar,
         }
     }
 }
@@ -778,6 +783,8 @@ pub struct RdpForm {
     /// 7-12: sign in with that reader's card at the server's sign-in screen (NLA off for this
     /// session); off by default and only offered with a reader.
     pub smartcard_sign_in: bool,
+    /// The action bar over the remote desktop.
+    pub action_bar: Unit<bool>,
 }
 
 impl RdpForm {
@@ -808,6 +815,7 @@ impl RdpForm {
             drive: DriveForm::from_config(&channels.drive),
             smartcard: Unit::new(reader),
             smartcard_sign_in: sign_in,
+            action_bar: Unit::new(config.action_bar),
         }
     }
 
@@ -839,6 +847,7 @@ impl RdpForm {
             }
             RdpEdit::SmartCardReader(reader) => self.smartcard.set(reader),
             RdpEdit::SmartCardSignIn(on) => self.smartcard_sign_in = on,
+            RdpEdit::ActionBar(on) => self.action_bar.set(on),
         }
     }
 
@@ -854,6 +863,7 @@ impl RdpForm {
                 self.smartcard.reset();
                 self.smartcard_sign_in = false;
             }
+            FieldId::RdpActionBar => self.action_bar.reset(),
             _ => {}
         }
     }
@@ -947,6 +957,9 @@ impl RdpForm {
                 None => RdpShare::Off,
             });
         }
+        if policy.allows(FieldId::RdpActionBar) {
+            config.action_bar = self.action_bar.stored();
+        }
     }
 
     fn validate(&self, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
@@ -989,6 +1002,8 @@ pub enum VncEdit {
     ViewOnly(bool),
     Scale(VncScaleMode),
     Clipboard(VncClipboard),
+    /// Show the action bar over the remote desktop.
+    ActionBar(bool),
 }
 
 impl VncEdit {
@@ -1000,6 +1015,7 @@ impl VncEdit {
             Self::ViewOnly(_) => FieldId::VncViewOnly,
             Self::Scale(_) => FieldId::VncScale,
             Self::Clipboard(_) => FieldId::VncClipboard,
+            Self::ActionBar(_) => FieldId::VncActionBar,
         }
     }
 }
@@ -1015,6 +1031,8 @@ pub struct VncForm {
     pub view_only: Unit<bool>,
     pub scale: Unit<VncScaleMode>,
     pub clipboard: Unit<VncClipboard>,
+    /// The action bar over the remote desktop.
+    pub action_bar: Unit<bool>,
 }
 
 impl VncForm {
@@ -1027,6 +1045,7 @@ impl VncForm {
             view_only: Unit::new(display.view_only),
             scale: Unit::new(display.scale),
             clipboard: Unit::new(display.clipboard),
+            action_bar: Unit::new(config.action_bar),
         }
     }
 
@@ -1038,6 +1057,7 @@ impl VncForm {
             VncEdit::ViewOnly(value) => self.view_only.set(value),
             VncEdit::Scale(value) => self.scale.set(value),
             VncEdit::Clipboard(value) => self.clipboard.set(value),
+            VncEdit::ActionBar(value) => self.action_bar.set(value),
         }
     }
 
@@ -1049,6 +1069,7 @@ impl VncForm {
             FieldId::VncViewOnly => self.view_only.reset(),
             FieldId::VncScale => self.scale.reset(),
             FieldId::VncClipboard => self.clipboard.reset(),
+            FieldId::VncActionBar => self.action_bar.reset(),
             _ => {}
         }
     }
@@ -1078,6 +1099,9 @@ impl VncForm {
         }
         if policy.allows(FieldId::VncClipboard) {
             display.clipboard = self.clipboard.stored();
+        }
+        if policy.allows(FieldId::VncActionBar) {
+            config.action_bar = self.action_bar.stored();
         }
     }
 }
@@ -1523,6 +1547,9 @@ fn vnc_view<'a>(fields: &FieldView<'_>, form: &VncForm) -> Element<'a, Message> 
             |value| strings::vnc_clipboard_label(*value).to_owned(),
             |value| ProtocolEdit::Vnc(VncEdit::Clipboard(value)),
         ),
+        action_bar_row(fields, FieldId::VncActionBar, &form.action_bar, |on| {
+            ProtocolEdit::Vnc(VncEdit::ActionBar(on))
+        }),
     ]
     .spacing(ROW_GAP)
     .into()
@@ -1777,7 +1804,38 @@ fn rdp_view<'a>(
         .push(rdp_channel_rows(fields, form))
         .push(rdp_smartcard_rows(fields, form, &context.smartcard_readers))
         .push(rdp_smartcard_sign_in_rows(fields, form))
+        .push(action_bar_row(
+            fields,
+            FieldId::RdpActionBar,
+            &form.action_bar,
+            |on| ProtocolEdit::Rdp(RdpEdit::ActionBar(on)),
+        ))
         .into()
+}
+
+/// The remote action bar row, which the RDP and VNC tabs share.
+fn action_bar_row<'a>(
+    fields: &FieldView<'_>,
+    field: FieldId,
+    unit: &Unit<bool>,
+    edit: fn(bool) -> ProtocolEdit,
+) -> Element<'a, Message> {
+    let rows = UnitRows::new(fields);
+    let inherited = rows.inherited(
+        fields.form.resolution().effective().remote_desktop.as_ref(),
+        RemoteDesktopUiSettings::builtin,
+        |s| &s.action_bar,
+        |r| r.action_bar,
+    );
+    rows.flag(
+        field,
+        strings::EDITOR_LABEL_REMOTE_ACTION_BAR,
+        &[],
+        unit,
+        &inherited,
+        strings::on_off_label,
+        edit,
+    )
 }
 
 /// The display row of the RDP tab: the tab or the local monitors, as the account dialog offers
@@ -3798,6 +3856,7 @@ mod tests {
             (Vnc, vnc(VncEdit::ViewOnly(false))),
             (Vnc, vnc(VncEdit::Scale(VncScaleMode::Smart))),
             (Vnc, vnc(VncEdit::Clipboard(VncClipboard::Off))),
+            (Vnc, vnc(VncEdit::ActionBar(true))),
             (Rdp, rdp(RdpEdit::Nla(true))),
             (Rdp, rdp(RdpEdit::Scale(String::new()))),
             (Rdp, rdp(RdpEdit::Reconnects("5".into()))),
@@ -3808,6 +3867,7 @@ mod tests {
             (Rdp, rdp(RdpEdit::Clipboard(ClipboardSharing::Both))),
             (Rdp, rdp(RdpEdit::DriveFolder(String::new()))),
             (Rdp, rdp(RdpEdit::SmartCardReader(None))),
+            (Rdp, rdp(RdpEdit::ActionBar(true))),
             (
                 Ftp,
                 ProtocolEdit::Ftp(FtpEdit::Security(FtpSecurity::ExplicitTls)),

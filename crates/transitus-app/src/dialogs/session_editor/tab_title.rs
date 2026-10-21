@@ -16,7 +16,6 @@ use super::Message;
 use super::fields::{Choice, FieldView, ROW_GAP, UnitState};
 use super::form::{Edit, FieldId};
 use super::protocol_tabs::ProtocolKind;
-use super::store::EditorContext;
 use crate::strings;
 
 /// One edit of the tab text choice.
@@ -134,70 +133,53 @@ pub fn shared_mode_options(kinds: &[ProtocolKind], app: &TabTitle) -> Vec<Choice
     options
 }
 
-/// The modes a session of `kind` can set; leaving the choice to what it inherits is the row's
+/// The modes every one of `kinds` can set; leaving the choice to what it inherits is the row's
 /// reset button.
-pub fn set_mode_options(kind: ProtocolKind) -> Vec<Choice<TabTitleMode>> {
-    TabTitleForm::modes(kind)
-        .iter()
-        .filter(|&&mode| mode != TabTitleMode::Inherit)
-        .map(|&value| Choice {
-            value,
-            label: strings::tab_title_mode_label(value).to_owned(),
+pub fn set_mode_options(kinds: &[ProtocolKind]) -> Vec<Choice<TabTitleMode>> {
+    shared_mode_options(kinds, &TabTitle::default())
+        .into_iter()
+        .filter(|choice| choice.value != TabTitleMode::Inherit)
+        .map(|choice| Choice {
+            label: strings::tab_title_mode_label(choice.value).to_owned(),
+            value: choice.value,
         })
         .collect()
 }
 
-pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, Message> {
+pub fn view<'a>(fields: &FieldView<'_>) -> Element<'a, Message> {
     let form = &fields.form.general().tab_title;
     let mode = form.choice().mode;
     let on_mode = |value| Message::Edit(Edit::TabTitle(TabTitleEdit::Mode(value)));
-    let mode_row = match fields.bulk {
-        Some(bulk) => {
-            let options = shared_mode_options(bulk.kinds(), &context.app_tab_title);
-            let shown = options
-                .iter()
-                .find(|choice| choice.value == mode)
-                .map(|choice| choice.label.clone())
-                .unwrap_or_default();
-            fields.row(
-                FieldId::TabTitle,
-                strings::EDITOR_LABEL_TAB_TITLE,
-                shown,
-                move || fields.choice(FieldId::TabTitle, options, Some(&mode), on_mode),
-            )
-        }
-        None => {
-            let inherited = fields.form.resolution().tab_title();
-            let current = if mode == TabTitleMode::Inherit {
-                inherited.value.mode
-            } else {
-                mode
-            };
-            let state = UnitState::new(mode != TabTitleMode::Inherit, || {
-                strings::editor_inherited_caption(
-                    &strings::editor_tab_title_value(
-                        inherited.value.mode,
-                        &inherited.value.template,
-                    ),
-                    &inherited.source,
-                )
-            });
-            fields.unit_row(
-                FieldId::TabTitle,
-                strings::EDITOR_LABEL_TAB_TITLE,
-                &state,
-                strings::tab_title_mode_label(current).to_owned(),
-                move || {
-                    fields.choice(
-                        FieldId::TabTitle,
-                        set_mode_options(fields.form.kind()),
-                        Some(&current),
-                        on_mode,
-                    )
-                },
-            )
-        }
+    let inherited = fields.form.resolution().tab_title();
+    let current = if mode == TabTitleMode::Inherit {
+        inherited.value.mode
+    } else {
+        mode
     };
+    let state = UnitState::new(mode != TabTitleMode::Inherit, || {
+        strings::editor_inherited_caption(
+            &strings::editor_tab_title_value(inherited.value.mode, &inherited.value.template),
+            &inherited.source,
+        )
+    });
+    // A bulk edit offers the modes every selected protocol has.
+    let kinds = fields
+        .bulk
+        .map_or_else(|| vec![fields.form.kind()], |bulk| bulk.kinds().to_vec());
+    let mode_row = fields.unit_row(
+        FieldId::TabTitle,
+        strings::EDITOR_LABEL_TAB_TITLE,
+        &state,
+        strings::tab_title_mode_label(current).to_owned(),
+        move || {
+            fields.choice(
+                FieldId::TabTitle,
+                set_mode_options(&kinds),
+                Some(&current),
+                on_mode,
+            )
+        },
+    );
     let mut group = column![text(strings::EDITOR_GROUP_TAB_TITLE), mode_row].spacing(ROW_GAP);
     if mode == TabTitleMode::Template && !fields.unchanged(FieldId::TabTitle) {
         let template = form.choice().template.clone();
@@ -241,7 +223,7 @@ mod tests {
     use super::*;
     use crate::dialogs::session_editor::form::{ErrorKind, FieldPolicy, SessionForm};
     use crate::dialogs::session_editor::protocol_tabs::blank_config;
-    use crate::dialogs::session_editor::store::References;
+    use crate::dialogs::session_editor::store::{EditorContext, References};
 
     fn session(protocol: ProtocolConfig, tab_title: TabTitle) -> Session {
         Session {
@@ -518,9 +500,7 @@ mod tests {
 
         let errors = form.validate(&Refs(FolderId::random()));
         let fields = FieldView::new(form, &errors);
-        Ui::new(view(&fields, &EditorContext::default()))
-            .focusables()
-            .len()
+        Ui::new(view(&fields)).focusables().len()
     }
 
     #[test]

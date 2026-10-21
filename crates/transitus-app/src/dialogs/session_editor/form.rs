@@ -14,7 +14,10 @@
 use transitus_core::model::{
     CredentialRef, FolderId, ProtocolProfileId, Session, SessionId, TerminalSettings,
 };
-use transitus_core::settings::{LockedFields, LockedSessionField, locked_fields};
+use transitus_core::profiles::Effective;
+use transitus_core::settings::{
+    LockedFields, LockedSessionField, changed_locked_effective, locked_fields,
+};
 use transitus_core::tab_title::TemplateProblem;
 use transitus_ssh::algorithms::AlgorithmKind;
 use transitus_term::session_log::SessionLogPolicy;
@@ -91,6 +94,8 @@ pub enum FieldId {
     VncViewOnly,
     VncScale,
     VncClipboard,
+    /// The remote action bar over the display.
+    VncActionBar,
     // RDP tab (7-2)
     RdpNla,
     RdpScale,
@@ -104,6 +109,8 @@ pub enum FieldId {
     RdpSmartCard,
     // RDP smart card sign-in without NLA (7-12)
     RdpSmartCardSignIn,
+    /// The remote action bar over the display.
+    RdpActionBar,
     // FTP tab
     FtpSecurity,
     FtpUsername,
@@ -191,6 +198,8 @@ impl EditorMode {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FieldPolicy {
     locked: Vec<FieldId>,
+    /// The settings the locks come from, which judge what a unit reset to inherited resolves to.
+    locks: LockedFields,
 }
 
 impl FieldPolicy {
@@ -227,7 +236,10 @@ impl FieldPolicy {
         if logging.is_forced_off() {
             fields.push(FieldId::SessionLogging);
         }
-        Self { locked: fields }
+        Self {
+            locked: fields,
+            locks: *locked,
+        }
     }
 
     /// A policy locking exactly `fields`, for tests.
@@ -235,7 +247,21 @@ impl FieldPolicy {
     pub fn locking(fields: impl IntoIterator<Item = FieldId>) -> Self {
         Self {
             locked: fields.into_iter().collect(),
+            locks: LockedFields::default(),
         }
+    }
+
+    /// The first locked feature that `after` turns on or changes against `before`, both as the
+    /// session resolves them. A unit reset to inherited can bring one in from a profile although
+    /// the unit itself is not locked.
+    pub fn locked_change(
+        &self,
+        before: &Effective<'_>,
+        after: &Effective<'_>,
+    ) -> Option<LockedSessionField> {
+        changed_locked_effective(&self.locks, Some(before), after)
+            .into_iter()
+            .next()
     }
 
     /// Whether `field` may be edited, validated and written.
@@ -332,6 +358,19 @@ pub enum Edit {
 }
 
 impl Edit {
+    /// The edit that takes the unit of `field` back to the value it inherits.
+    pub fn inherit(field: FieldId) -> Self {
+        ProtocolEdit::reset(field).map_or(Self::Inherit(field), Self::Protocol)
+    }
+
+    /// The field this edit takes back to inheriting; `None` for an edit that sets a value.
+    pub const fn inherited_field(&self) -> Option<FieldId> {
+        match self {
+            Self::Inherit(field) | Self::Protocol(ProtocolEdit::Reset(field)) => Some(*field),
+            _ => None,
+        }
+    }
+
     pub fn field(&self) -> FieldId {
         match self {
             Self::Name(_) => FieldId::Name,
@@ -521,6 +560,13 @@ impl SessionForm {
         self.apply_edit(edit);
         self.refresh();
         Ok(())
+    }
+
+    /// Takes the unit of `field` back to the value it inherits, without the lock check of
+    /// [`SessionForm::edit`]: for a bulk edit, which checks it itself. [`SessionForm::apply_to`]
+    /// still writes no locked field.
+    pub(super) fn inherit_unit(&mut self, field: FieldId) {
+        self.apply_edit(Edit::inherit(field));
     }
 
     /// Takes a unit back to the value it inherits.

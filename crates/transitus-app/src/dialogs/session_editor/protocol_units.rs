@@ -2,8 +2,9 @@
 //! session a profile mode form edits (see [`profile_mode`](super::profile_mode)).
 //!
 //! Only the units the protocol tabs edit are moved: the SSH authentication method, Kerberos
-//! delegation, transfer mode and user name, the user name of VNC and FTP, and the Telnet, serial,
-//! RDP, VNC and FTP groups. Every other unit of the profile stays as it is.
+//! delegation, transfer mode and user name, the user name of VNC and FTP, the Telnet, serial,
+//! RDP, VNC and FTP groups and the remote action bar of RDP and VNC. Every other unit of the
+//! profile stays as it is.
 //!
 //! Like `profile_mode`, only tests use the items until the protocol profile editor exists.
 
@@ -146,12 +147,14 @@ impl ProtocolUnits for RdpProtocolProfile {
                 drive,
                 smartcard,
             };
+            config.action_bar = self.remote_desktop.action_bar;
         }
     }
 
     fn store_units(&mut self, config: &ProtocolConfig) {
         if let ProtocolConfig::Rdp(config) = config {
             self.rdp = config.overrides();
+            self.remote_desktop.action_bar = config.action_bar;
         }
     }
 }
@@ -174,6 +177,7 @@ impl ProtocolUnits for VncProtocolProfile {
                 scale,
                 clipboard,
             };
+            config.action_bar = self.remote_desktop.action_bar;
         }
     }
 
@@ -181,6 +185,7 @@ impl ProtocolUnits for VncProtocolProfile {
         if let ProtocolConfig::Vnc(config) = config {
             self.vnc = config.overrides();
             self.login.user_name.clone_from(&config.display.username);
+            self.remote_desktop.action_bar = config.action_bar;
         }
     }
 }

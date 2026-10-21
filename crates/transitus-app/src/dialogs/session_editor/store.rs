@@ -25,10 +25,10 @@ use transitus_core::model::{
 };
 use transitus_core::profiles::protocol::ProtocolKind as ProfileKindOf;
 use transitus_core::profiles::{
-    ConnectChange, ConnectLoop, LegacyTier, PolicyBaseline, ProtocolProfileSet,
-    check_connect_through,
+    ConnectChange, ConnectLoop, LegacyTier, PolicyBaseline, ProtocolProfileSet, SessionSnapshot,
+    check_connect_through_in,
 };
-use transitus_core::settings::TerminalInputSettings;
+use transitus_core::settings::{LockedSessionField, TerminalInputSettings};
 use transitus_core::storage::{LoadError, StoreError, TypedStore};
 use transitus_ssh::profile::AlgorithmProfile;
 
@@ -129,8 +129,6 @@ pub struct EditorContext {
     pub smartcard_keys: KeyListing,
     /// The local monitors an RDP session may use, listed when the dialog opens.
     pub monitors: Vec<transitus_display::Monitor>,
-    /// The app-wide tab text choice, set by the caller.
-    pub app_tab_title: TabTitle,
 }
 
 /// Counts only: a debug print must not list every session's name and host.
@@ -230,6 +228,8 @@ pub enum EditorError {
     Invalid(FormError),
     /// Saving would make sessions connect through each other, also through what they inherit.
     Loop(ConnectLoop),
+    /// Saving would change a feature the administrator policy locks.
+    Locked(LockedSessionField),
     Failed(String),
 }
 
@@ -405,7 +405,6 @@ impl EditorStore {
                 smartcard_readers: transitus_rdp::SmartCardShare::local_readers(),
                 smartcard_keys: KeyListing::default(),
                 monitors: Vec::new(),
-                app_tab_title: TabTitle::default(),
             },
             session,
         })
@@ -479,7 +478,7 @@ impl EditorStore {
             (Some(before), stored)
         };
         if leads_elsewhere(before.as_ref(), &session) {
-            self.check_loops(&self.loop_check_profiles(), &session)?;
+            self.check_loops(&self.loop_check_profiles(), &mut None, &session)?;
         }
         self.sessions.save(&session)?;
         Ok(session)
@@ -493,8 +492,15 @@ impl EditorStore {
     /// Refuses `session` when, saved, it would take part in a loop or an overlong chain of
     /// sessions connecting through each other, also through what they inherit. Only a session
     /// that then connects through another session can close one, so the others are not checked
-    /// (the check reads every session file).
-    fn check_loops(&self, parents: &ParentProfiles, session: &Session) -> Result<(), EditorError> {
+    /// (the check needs every session file). The files are read into `snapshot` the first time a
+    /// check needs them, so a caller that checks several sessions reads them once and records
+    /// what it writes in the snapshot.
+    fn check_loops(
+        &self,
+        parents: &ParentProfiles,
+        snapshot: &mut Option<SessionSnapshot>,
+        session: &Session,
+    ) -> Result<(), EditorError> {
         let jumps = matches!(
             parents.set().resolve(session).connect_through(),
             Some((ProxyChoice::Via(ProxyRef::Session(_)), _))
@@ -502,12 +508,9 @@ impl EditorStore {
         if !jumps {
             return Ok(());
         }
-        check_connect_through(
-            parents.set(),
-            &self.sessions,
-            ConnectChange::Session(session),
-        )
-        .map_err(EditorError::Loop)
+        let snapshot = snapshot.get_or_insert_with(|| SessionSnapshot::read(&self.sessions));
+        check_connect_through_in(parents.set(), snapshot, ConnectChange::Session(session))
+            .map_err(EditorError::Loop)
     }
 
     /// Saves a bulk edit into every session of `form` as stored now. Every session is checked
@@ -532,20 +535,31 @@ impl EditorStore {
         }
         let edited = form.prepare_all(&stored, self)?;
         let mut parents = None;
+        // Read when the first jumping session is checked, then kept in step with the writes.
+        let mut snapshot = None;
         for (before, session) in stored.iter().zip(edited) {
             if session == *before {
                 result.unchanged.push(session.id);
                 continue;
             }
-            if leads_elsewhere(Some(before), &session) {
-                let parents = parents.get_or_insert_with(|| self.loop_check_profiles());
-                if let Err(error) = self.check_loops(parents, &session) {
-                    result.failed.push((session.id, error));
-                    continue;
-                }
+            let parents = parents.get_or_insert_with(|| self.loop_check_profiles());
+            if let Some(field) = form.locked_change(parents.set(), before, &session) {
+                result.failed.push((session.id, EditorError::Locked(field)));
+                continue;
+            }
+            if leads_elsewhere(Some(before), &session)
+                && let Err(error) = self.check_loops(parents, &mut snapshot, &session)
+            {
+                result.failed.push((session.id, error));
+                continue;
             }
             match self.sessions.save(&session) {
-                Ok(()) => result.saved.push(session.id),
+                Ok(()) => {
+                    if let Some(snapshot) = &mut snapshot {
+                        snapshot.record(&session);
+                    }
+                    result.saved.push(session.id);
+                }
                 Err(err) => result.failed.push((session.id, err.into())),
             }
         }

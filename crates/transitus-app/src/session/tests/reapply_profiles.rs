@@ -437,3 +437,87 @@ fn shrinking_the_scrollback_of_an_open_tab_evicts_history_and_keeps_the_screen()
     );
     assert_eq!(terminal.history_lines(), 10);
 }
+
+fn text_blink_of(f: &mut Recolour, tab: TabId) -> bool {
+    f.windows
+        .terminal_mut(tab)
+        .expect("terminal")
+        .text_motion()
+        .0
+}
+
+#[test]
+fn a_tab_opens_with_the_blinking_text_switch_its_session_resolves_to() {
+    let mut f = Recolour::new();
+    let builtin = f.open_saved(&ssh_session("router"));
+    assert!(text_blink_of(&mut f, builtin), "the baseline is on");
+
+    let mut off = ssh_session("off");
+    off.terminal.text_blink = Some(false);
+    let off = f.open_saved(&off);
+    assert!(!text_blink_of(&mut f, off));
+
+    let quick = f.open(quick_in(f.dir.path(), QuickProtocol::Telnet, "box.lan"));
+    assert!(
+        text_blink_of(&mut f, quick),
+        "a quick connect uses the baseline"
+    );
+}
+
+#[test]
+fn the_blinking_text_switch_of_a_profile_reaches_new_and_open_tabs() {
+    let mut f = Recolour::new();
+    let inheriting = f.open_saved(&ssh_session("router"));
+    let mut own = ssh_session("own");
+    own.terminal.text_blink = Some(true);
+    let owner = f.open_saved(&own);
+    let quick = f.open(quick_in(f.dir.path(), QuickProtocol::Telnet, "box.lan"));
+
+    let mut profile = SshProtocolProfile::empty("Lab".into());
+    profile.terminal.text_blink = Some(false);
+    store_profile(f.dir.path(), &profile, true);
+    let mut telnet = TelnetProtocolProfile::empty("Lab".into());
+    telnet.terminal.text_blink = Some(false);
+    store_profile(f.dir.path(), &telnet, true);
+    let new = f.open_saved(&ssh_session("new"));
+    assert!(
+        !text_blink_of(&mut f, new),
+        "a profile value with no session value"
+    );
+    assert!(
+        text_blink_of(&mut f, inheriting),
+        "nothing until it is asked"
+    );
+
+    f.reapply();
+    assert!(!text_blink_of(&mut f, inheriting));
+    assert!(
+        !text_blink_of(&mut f, quick),
+        "the quick tab follows the default profile of its protocol"
+    );
+    assert!(text_blink_of(&mut f, owner), "its own value stays");
+
+    clear_default::<SshProtocolProfile>(f.dir.path());
+    f.reapply();
+    assert!(text_blink_of(&mut f, inheriting));
+}
+
+#[test]
+fn the_os_reduced_motion_reaches_open_and_later_tabs_and_leaves_the_switch_alone() {
+    let mut f = Recolour::new();
+    let open = f.open_saved(&ssh_session("router"));
+
+    f.sessions.set_reduced_motion(true, &mut f.windows);
+    let later = f.open_saved(&ssh_session("later"));
+    for tab in [open, later] {
+        let terminal = f.windows.terminal_mut(tab).expect("terminal");
+        assert_eq!(terminal.text_motion(), (true, true));
+    }
+
+    f.sessions.set_reduced_motion(false, &mut f.windows);
+    let terminal = f.windows.terminal_mut(open).expect("terminal");
+    assert_eq!(terminal.text_motion(), (true, false));
+    let reopened = f.open_saved(&ssh_session("again"));
+    let terminal = f.windows.terminal_mut(reopened).expect("terminal");
+    assert_eq!(terminal.text_motion(), (true, false));
+}

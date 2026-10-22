@@ -57,6 +57,9 @@ pub struct Globals {
     pub strike: [f32; 2],
     /// Target is an sRGB format: colors must be linearized in the shader.
     pub srgb: bool,
+    /// Off phase of blinking text: glyphs of BLINK cells are not drawn. A phase flip changes
+    /// only this uniform, so no cell row is uploaded again.
+    pub blink_off: bool,
 }
 
 impl Globals {
@@ -86,6 +89,7 @@ impl Globals {
                 f32::from(metrics.strike_thickness),
             ],
             srgb,
+            blink_off: false,
         }
     }
 
@@ -103,6 +107,7 @@ impl Globals {
             out[i * 4..i * 4 + 4].copy_from_slice(&value.to_le_bytes());
         }
         out[48..52].copy_from_slice(&u32::from(self.srgb).to_le_bytes());
+        out[52..56].copy_from_slice(&u32::from(self.blink_off).to_le_bytes());
         out
     }
 }
@@ -251,6 +256,8 @@ pub struct TerminalPrimitive {
     pub token: Weak<()>,
     pub shared: Arc<Mutex<SharedFrame>>,
     pub overlay: PackedOverlay,
+    /// The blinking text is in its off phase this frame.
+    pub blink_off: bool,
 }
 
 impl std::fmt::Debug for TerminalPrimitive {
@@ -278,14 +285,17 @@ impl shader::Primitive for TerminalPrimitive {
         let Some(metrics) = shared.metrics else {
             return;
         };
-        let globals = Globals::new(
-            *bounds,
-            scale,
-            &metrics,
-            shared.padding,
-            shared.atlas.size,
-            pipeline.srgb,
-        );
+        let globals = Globals {
+            blink_off: self.blink_off,
+            ..Globals::new(
+                *bounds,
+                scale,
+                &metrics,
+                shared.padding,
+                shared.atlas.size,
+                pipeline.srgb,
+            )
+        };
         let Pipeline {
             terminals,
             bind_layout,
@@ -895,6 +905,23 @@ mod tests {
         let plan = late.plan(&mut shared, 1, globals(1.0));
         assert!(shared.atlas.reset_requested);
         assert!(plan.atlas_uploads.is_empty());
+    }
+
+    #[test]
+    fn the_blink_phase_hides_only_the_glyph_stage() {
+        // Backgrounds, underline and strike stay in the off phase, as in xterm.
+        let source = include_str!("shader.wgsl");
+        let stage = |name: &str| {
+            let start = source.find(&format!("fn {name}(")).expect("stage");
+            let end = source[start..].find("\n}\n").expect("end") + start;
+            &source[start..end]
+        };
+        assert!(stage("vs_glyph").contains("globals.blink_off"));
+        for other in ["vs_background", "vs_decoration", "fs_decoration"] {
+            assert!(!stage(other).contains("blink_off"), "{other}");
+        }
+        assert!(source.contains("const BLINK: u32 = 32u;"));
+        assert_eq!(CellInstance::BLINK, 32);
     }
 
     #[test]

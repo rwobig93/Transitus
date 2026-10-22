@@ -78,6 +78,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Keepalive profile | SSH, Telnet | A saved [keepalive profile](profiles.md#keepalive-profiles), or **No profile**. Inherited from the protocol profile until you choose |
 | Logging | SSH, Telnet, Serial | **Off for this session** or **On for this session**, or inherited. See [Session logging](#session-logging) |
 | Cursor blinks | SSH, Telnet, Serial | On by default. Whether the cursor blinks while the program in the terminal has not chosen a cursor of its own. Inherited from the protocol profile until you set it, and **Reset to inherited** takes the value off the session again. See [Cursor and scrollback](#cursor-and-scrollback) |
+| Blinking text | SSH, Telnet, Serial | On by default. Whether text a program marks as blinking (SGR 5 and 6) and highlight rules that blink are shown and hidden about twice a second, or drawn steadily. Also steady while the operating system asks for reduced motion. Inherited from the protocol profile until you set it, and **Reset to inherited** takes the value off the session again. See [Blinking text](#blinking-text) |
 | Scrollback lines | SSH, Telnet, Serial | How many lines of history a tab keeps: 10,000 by default, at most 100,000, and 0 keeps none. Inherited from the protocol profile until you set it, and **Reset to inherited** takes the value off the session again. See [Cursor and scrollback](#cursor-and-scrollback) |
 | Copy on select, Confirm multiline paste, Wheel as arrows | SSH, Telnet, Serial | The terminal input options, inherited from the protocol profile until you set them. See [Keys and clipboard](#keys-and-clipboard) |
 | Remote action bar | RDP, VNC | Shows the key buttons on the left edge of the desktop. See [Remote desktop](remote-desktop.md#send-ctrlaltdel-and-other-keys-windows-keeps) |
@@ -306,16 +307,33 @@ On the alternate screen (full-screen programs such as `less` or `vim`) the mouse
 
 ### Cursor and scrollback
 
-The **Cursor blinks** and **Scrollback lines** rows are in the Terminal group of the session editor (SSH, Telnet and Serial sessions), next to **Logging**. Like those rows they inherit from the [protocol profile](profiles.md#protocol-profiles) of the session until you set them, and a row that is set has a **Reset to inherited** button. The bulk editor offers them when every selected session is an SSH, Telnet or Serial session
+The **Cursor blinks**, **Blinking text** and **Scrollback lines** rows are in the Terminal group of the session editor (SSH, Telnet and Serial sessions), next to **Logging**. Like those rows they inherit from the [protocol profile](profiles.md#protocol-profiles) of the session until you set them, and a row that is set has a **Reset to inherited** button. The bulk editor offers them when every selected session is an SSH, Telnet or Serial session
 
 | Setting | Built-in value | Range |
 | --- | --- | --- |
 | Cursor blinks | On | On or off |
+| Blinking text | On | On or off |
 | Scrollback lines | 10,000 | 0 to 100,000 |
 
 - **Cursor blinks**. A program in the terminal can still choose its own cursor style (an editor does, for example) and that choice wins while the program runs. `CSI 0 SP q` returns to the setting. The blinking redraws the terminal about twice a second while it has the focus and the cursor is visible, so switch it off where you want the window to stay idle. A session or profile that never set the row now blinks. To keep a steady cursor everywhere, turn **Cursor blinks** off in the default profile of each protocol
+- **Blinking text**. See [Blinking text](#blinking-text)
 - **Scrollback lines**. The number of lines of history a tab keeps above the screen. A line that wraps counts once. 0 keeps no history. The editor refuses a number above 100,000, and a value above it that comes from a file or a script is used as 100,000. A tab also keeps its history within a memory cap that grows with the line count: 32 MiB up to 10,000 lines, then more, up to 256 MiB at 100,000 lines. Whichever limit is reached first drops the oldest lines
 - **When a change applies**. A value the session sets applies when its tab connects or reconnects. A value saved in a protocol profile in the Profiles window also reaches the open tabs that inherit it at once; a change a script makes to a profile applies when a tab connects or reconnects. A smaller limit removes the oldest history, scrolls the view to the newest output and clears the selection
+
+### Blinking text
+
+Text a program marks as blinking (SGR 5 and 6, for example `printf '\e[5mblink\e[0m'`) is shown and hidden on the rhythm of the blinking cursor, about twice a second. Only the letters disappear: the cell background and an underline or strike-through stay. A highlight rule that sets the blink style blinks the same way, see [Highlighting](highlighting.md#rules). The terminal redraws on that rhythm only while a blinking cell is on screen; a terminal with none requests no extra redraws.
+
+Text is drawn steadily when **Blinking text** is off for the session (or its [protocol profile](profiles.md#protocol-profiles)), and while the operating system asks for reduced motion. The cursor blink is a separate setting and does not follow the system motion setting. A change to **Blinking text** applies like the other terminal rows: when the tab connects or reconnects, and at once for a value saved in a profile.
+
+Reduced motion is read when Transitus starts and whenever the system light or dark mode changes, never while drawing, so a change to the system setting shows up at the next of those events:
+
+| System | Where it is read | Reduced motion means |
+| --- | --- | --- |
+| Windows | The client area animations setting (Settings > Accessibility > Visual effects > Animation effects) | Animation effects are off |
+| Linux | The desktop portal key `org.freedesktop.appearance reduced-motion`, else GNOME `org.gnome.desktop.interface enable-animations` through `gdbus` and `gsettings` | The portal reports reduced motion, or GNOME animations are off. A missing tool, a missing session bus or an unreadable answer counts as motion allowed |
+
+Other systems are not detected; turn **Blinking text** off there.
 
 ### What the remote host may do to your terminal
 

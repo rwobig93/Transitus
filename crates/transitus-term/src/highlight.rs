@@ -139,6 +139,9 @@ pub struct Overlay {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    /// Matched text blinks like SGR 5, so it follows the terminal's blinking-text switch.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub blink: bool,
 }
 
 impl Overlay {
@@ -150,6 +153,7 @@ impl Overlay {
             (self.bold, AttrFlags::BOLD),
             (self.italic, AttrFlags::ITALIC),
             (self.underline, AttrFlags::UNDERLINE),
+            (self.blink, AttrFlags::BLINK),
         ] {
             if on {
                 flags.insert(flag);

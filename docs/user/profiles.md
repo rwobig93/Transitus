@@ -54,10 +54,10 @@ A protocol profile is the place where the settings of one protocol are chosen on
 
 | Protocol | What its profile can set |
 | --- | --- |
-| SSH | Port, credential and user name, connect through, authentication, algorithms, Kerberos delegation, smart card key, port knock, file transfer mode, port forwards, agent and X11 forwarding, color, highlight and keepalive profiles, logging, cursor blink, scrollback lines, copy on select, confirm multiline paste, wheel as arrows, tab text |
+| SSH | Port, credential and user name, connect through, authentication, algorithms, Kerberos delegation, smart card key, port knock, file transfer mode, port forwards, agent and X11 forwarding, color, highlight and keepalive profiles, logging, cursor blink, blinking text, scrollback lines, copy on select, confirm multiline paste, wheel as arrows, tab text |
 | SFTP, SCP | Port, credential and user name, connect through, authentication, algorithms, Kerberos delegation, smart card key, port knock, tab text. They are independent of the SSH profiles |
-| Telnet | Port, connect through, terminal type, color, highlight and keepalive profiles, logging, cursor blink, scrollback lines, copy on select, confirm multiline paste, wheel as arrows, tab text |
-| Serial | The line settings, color and highlight profiles, logging, cursor blink, scrollback lines, copy on select, confirm multiline paste, wheel as arrows, tab text |
+| Telnet | Port, connect through, terminal type, color, highlight and keepalive profiles, logging, cursor blink, blinking text, scrollback lines, copy on select, confirm multiline paste, wheel as arrows, tab text |
+| Serial | The line settings, color and highlight profiles, logging, cursor blink, blinking text, scrollback lines, copy on select, confirm multiline paste, wheel as arrows, tab text |
 | RDP | Port, credential, connect through, security, scale, reconnect attempts, display, clipboard, shared folder and smart card, remote action bar, tab text |
 | VNC | Port, credential and user name, connect through, security type, view only, scaling, clipboard, the opt-in to send a credential unencrypted, remote action bar, tab text |
 | FTP, FTPS | Port, credential and user name, connect through, encryption, passive mode, the opt-in to send a credential unencrypted, tab text |
@@ -106,7 +106,7 @@ An [administrator's locks](../admin/policy-reference.md#locks-and-protocol-profi
 
 ### Terminal settings
 
-An SSH, Telnet or Serial profile sets **Cursor blinks** (on unless a profile or session turns it off) and **Scrollback lines** (10,000, at most 100,000, 0 keeps no history) for its sessions, next to the color, highlight and keepalive profiles and **Logging**. A session that sets neither inherits them, and the default profile of a protocol decides for every session that names no other profile. A change saved in a profile reaches the open tabs that inherit it at once, and a smaller scrollback removes the oldest history of those tabs. The settings are explained in [Cursor and scrollback](sessions.md#cursor-and-scrollback)
+An SSH, Telnet or Serial profile sets **Cursor blinks** and **Blinking text** (both on unless a profile or session turns them off) and **Scrollback lines** (10,000, at most 100,000, 0 keeps no history) for its sessions, next to the color, highlight and keepalive profiles and **Logging**. A session that sets neither inherits them, and the default profile of a protocol decides for every session that names no other profile. A change saved in a profile reaches the open tabs that inherit it at once, and a smaller scrollback removes the oldest history of those tabs. The settings are explained in [Cursor and scrollback](sessions.md#cursor-and-scrollback) and [Blinking text](sessions.md#blinking-text)
 
 ## After upgrading
 

@@ -6,7 +6,7 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::{SystemContrast, parse_gsettings_bool, parse_portal_contrast};
+use super::{SystemContrast, parse_gsettings_bool, parse_portal_flag};
 
 /// Longest a single tool may run before it is killed and its answer ignored.
 const TIME_LIMIT: Duration = Duration::from_millis(750);
@@ -44,7 +44,7 @@ fn portal_contrast() -> Option<bool> {
                 "contrast",
             ],
         )?;
-        parse_portal_contrast(&output)
+        parse_portal_flag(&output)
     })
 }
 
@@ -58,7 +58,7 @@ fn gsettings_high_contrast() -> Option<bool> {
 }
 
 /// Runs `program` and returns its stdout when it exits successfully within [`TIME_LIMIT`].
-fn run(program: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn run(program: &str, args: &[&str]) -> Option<String> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())

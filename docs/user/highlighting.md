@@ -87,6 +87,8 @@ Rules are tried in list order. Where two rules match the same text, the earlier 
 
 A match never spans a line break: rules look at one line of output at a time
 
+A rule can also make its match blink: a stored rule whose style includes `BLINK` (from a script or an imported profile; the editor offers Bold, Italic and Underline only) is shown and hidden like text a program marks as blinking, and follows the same switches: the **Blinking text** row of the session or its [protocol profile](profiles.md#protocol-profiles), and the system reduced-motion setting. See [Blinking text](sessions.md#blinking-text)
+
 ## Limits and warnings
 
 | Limit | Value |

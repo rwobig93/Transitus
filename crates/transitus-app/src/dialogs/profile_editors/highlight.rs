@@ -46,8 +46,9 @@ pub const MAX_SAMPLE_LINE_BYTES: usize = 2048;
 const WARN_PERCENT: usize = 80;
 const SAMPLE_HEIGHT: f32 = 110.0;
 
-/// The styles the editor offers: the ones the engine draws. Strikethrough and blink (also in the
-/// saved model) are kept as they are.
+/// The styles the editor offers. Strikethrough and blink (also in the saved model) are kept as
+/// they are; the engine draws blink (with the terminal's blinking-text switch) but not
+/// strikethrough.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StyleFlag {
     Bold,

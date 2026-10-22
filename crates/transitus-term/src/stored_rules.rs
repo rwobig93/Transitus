@@ -130,6 +130,7 @@ fn overlay(rule: &HighlightRule) -> Overlay {
         bold: rule.style.contains(TextStyle::BOLD),
         italic: rule.style.contains(TextStyle::ITALIC),
         underline: rule.style.contains(TextStyle::UNDERLINE),
+        blink: rule.style.contains(TextStyle::BLINK),
     }
 }
 
@@ -273,6 +274,21 @@ mod tests {
 
         assert_eq!(overlay.fg, Some(CellColor::Rgb(1, 2, 3)));
         assert_eq!(overlay.bg, None);
-        assert!(overlay.bold && overlay.underline && !overlay.italic);
+        assert!(overlay.bold && overlay.underline && !overlay.italic && !overlay.blink);
+    }
+
+    #[test]
+    fn the_blink_style_reaches_the_overlay_and_its_attributes() {
+        let mut blinking = rule("x", true);
+        blinking.style = TextStyle::BLINK;
+
+        let compiled = CompiledRules::new("t", &[blinking])
+            .compiled
+            .expect("compiles");
+        let overlay = compiled.overlay(0).expect("rule 0");
+
+        assert!(overlay.blink && !overlay.bold);
+        let applied = overlay.apply_to(crate::cell::Attrs::default());
+        assert!(applied.flags.contains(crate::cell::AttrFlags::BLINK));
     }
 }

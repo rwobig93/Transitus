@@ -47,6 +47,9 @@ impl CellInstance {
     pub const STRIKE: u32 = 1 << 3;
     /// Part of an OSC 8 hyperlink: dotted underline.
     pub const LINK: u32 = 1 << 4;
+    /// Blinking text (SGR 5 or 6, or a highlight rule): the glyph is skipped while the blink
+    /// phase is off; the background and the decorations stay.
+    pub const BLINK: u32 = 1 << 5;
 
     /// Bytes per packed instance (matches the vertex layout in `cell_pipeline`).
     pub const STRIDE: usize = 28;
@@ -100,6 +103,9 @@ pub struct CellFrame {
     pub link_table: Vec<Hyperlink>,
     /// Absolute history row of visible row 0.
     pub top_abs: u64,
+    /// Some visible cell blinks (carries [`CellInstance::BLINK`]); decides whether blink
+    /// redraws are needed at all.
+    pub has_blink: bool,
 }
 
 impl CellFrame {
@@ -275,6 +281,7 @@ impl FrameBuilder {
         frame.link_table.clear();
 
         let mut stats = BuildStats::default();
+        let mut has_blink = false;
         for r in 0..rows {
             let abs = inputs.top_abs + r as u64;
             let row = grid.history_row(sb, abs);
@@ -301,7 +308,9 @@ impl FrameBuilder {
                 stats.rows_changed += 1;
             }
             frame.links[range].copy_from_slice(&self.links);
+            has_blink |= self.row.iter().any(|c| c.flags & CellInstance::BLINK != 0);
         }
+        frame.has_blink = has_blink;
         if stats.rows_changed > 0 {
             frame.revision = revision;
         }
@@ -375,6 +384,9 @@ impl FrameBuilder {
                     };
                     if instance.glyph.color {
                         instance.flags |= CellInstance::COLOR_GLYPH;
+                    }
+                    if !instance.glyph.is_empty() && attrs.flags.contains(AttrFlags::BLINK) {
+                        instance.flags |= CellInstance::BLINK;
                     }
                 }
                 if !cell.is_blank()
@@ -553,6 +565,49 @@ pub(crate) mod tests {
         assert_eq!(frame.cell(0, 6).expect("x").flags & CellInstance::LINK, 0);
         assert!(frame.link(0, 6).is_none());
         assert_eq!(frame.link_table.len(), 1);
+    }
+
+    #[test]
+    fn only_cells_with_the_blink_attribute_and_a_glyph_carry_the_blink_flag() {
+        // SGR 5 and SGR 6 both blink; a blinking space has no glyph to hide.
+        let parser = parser(1, 8, b"a\x1b[5mb\x1b[25mc\x1b[6md\x1b[0m\x1b[5m \x1b[0me");
+        let mut frame = CellFrame::default();
+        build(&parser, &mut frame, &mut GlyphAtlas::new(256));
+
+        let blinks: Vec<bool> = (0..6)
+            .map(|col| frame.cell(0, col).expect("cell").flags & CellInstance::BLINK != 0)
+            .collect();
+        assert_eq!(blinks, [false, true, false, true, false, false]);
+        assert!(frame.has_blink);
+    }
+
+    #[test]
+    fn a_blinking_cell_keeps_its_background_and_decorations_next_to_the_flag() {
+        let parser = parser(1, 4, b"\x1b[5;4;44mx");
+        let mut frame = CellFrame::default();
+        build(&parser, &mut frame, &mut GlyphAtlas::new(256));
+
+        let cell = frame.cell(0, 0).expect("x");
+        assert_ne!(cell.flags & CellInstance::BLINK, 0);
+        assert_ne!(cell.flags & CellInstance::UNDERLINE, 0);
+        assert!(!cell.glyph.is_empty());
+        assert_ne!(cell.bg[3], 0, "the blue background is drawn in both phases");
+    }
+
+    #[test]
+    fn a_frame_without_blinking_glyphs_reports_none_and_clears_when_they_go() {
+        let mut frame = CellFrame::default();
+        let plain = parser(1, 6, b"abc \x1b[5m ");
+        build(&plain, &mut frame, &mut GlyphAtlas::new(256));
+        assert!(!frame.has_blink);
+
+        let blinking = parser(1, 6, b"abc\x1b[5md");
+        build(&blinking, &mut frame, &mut GlyphAtlas::new(256));
+        assert!(frame.has_blink);
+
+        let erased = parser(1, 6, b"abc\x1b[5md\x1b[1;4H\x1b[0m!");
+        build(&erased, &mut frame, &mut GlyphAtlas::new(256));
+        assert!(!frame.has_blink, "the blinking glyph was overwritten");
     }
 
     #[test]

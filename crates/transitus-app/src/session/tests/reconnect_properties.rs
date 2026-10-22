@@ -284,3 +284,28 @@ async fn reconnect_reads_the_cursor_blink_and_scrollback_again() {
     assert_eq!(units(&mut h), (true, ScrollbackConfig::for_lines(5000)));
     states_until(&mut h, tab, is_connected).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnect_reads_the_blinking_text_switch_again() {
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let mut session = saved("switch", telnet_config("old.lan", 23));
+    session.terminal.text_blink = Some(false);
+    let tab = connect_saved(&mut h, &session).await;
+    let blink = |h: &mut Harness| {
+        h.windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .text_motion()
+            .0
+    };
+    assert!(!blink(&mut h), "a saved value of off opens the tab steady");
+
+    session.terminal.text_blink = Some(true);
+    save_session(&h, &session);
+    assert!(!blink(&mut h), "a connected tab keeps what it has");
+    bar(&mut h, tab, BarAction::Disconnect);
+    bar(&mut h, tab, BarAction::Reconnect);
+
+    assert!(blink(&mut h));
+    states_until(&mut h, tab, is_connected).await;
+}

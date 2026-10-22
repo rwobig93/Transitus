@@ -101,6 +101,7 @@ use crate::import_export::picker::{FilePicker, FileRequest, NativePicker, PickKi
 use crate::import_export::{self, ImportExportWindow};
 use crate::layout;
 use crate::os_contrast::SystemContrast;
+use crate::os_motion::SystemMotion;
 use crate::panels::button_bar_panel::{self, ActiveSession, ButtonBarPanel};
 use crate::panels::command_panel::{self, CommandPanel};
 use crate::panels::send_sink::SendTabs;
@@ -166,6 +167,8 @@ pub enum Message {
     FolderPicker(folder_picker::Message),
     /// The OS light/dark mode changed or was read.
     SystemThemeMode(Mode),
+    /// The OS reduced-motion setting was read; blinking terminal text follows it.
+    SystemMotion(SystemMotion),
     /// The session editor of a session properties window, and that window's close button.
     SessionProperties(window::Id, session_editor::Message),
     /// The bulk editor of a bulk properties window, and that window's close button.
@@ -431,6 +434,7 @@ impl App {
         let updates = app.start_updates(paths);
         // Read the OS light/dark mode once now; `subscription` reports later changes.
         let system_mode = system::theme().map(Message::SystemThemeMode);
+        let system_motion = Self::read_system_motion();
         #[cfg(debug_assertions)]
         let demo = Task::batch([
             app.windows.dev_demo().map(Message::Windows),
@@ -451,6 +455,7 @@ impl App {
             Task::batch([
                 open,
                 system_mode,
+                system_motion,
                 panels_ready,
                 session_tree_ready,
                 demo,
@@ -978,7 +983,11 @@ impl App {
             Message::SystemThemeMode(mode) => {
                 self.system_mode = mode;
                 self.refresh_system_contrast();
+                return Self::read_system_motion();
             }
+            Message::SystemMotion(motion) => self
+                .sessions
+                .set_reduced_motion(motion.is_reduced(), &mut self.windows),
             // A properties, credentials or profiles window's own close button asks about unsaved
             // changes first, as the OS close button does.
             Message::Windows(window_modes::Message::TitleBar(
@@ -3284,6 +3293,19 @@ impl App {
         self.themes.reload(self.settings.config_dir());
         self.settings.set_custom_themes(self.themes.custom_names());
         self.settings.set_broken_themes(self.themes.error_paths());
+    }
+
+    /// Reads the OS reduced-motion setting off the UI thread (the Linux tools may take their time
+    /// limit to answer).
+    fn read_system_motion() -> Task<Message> {
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(SystemMotion::detect)
+                    .await
+                    .unwrap_or_default()
+            },
+            Message::SystemMotion,
+        )
     }
 
     /// Re-reads the OS high-contrast setting if the chosen theme follows it.

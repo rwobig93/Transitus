@@ -305,6 +305,8 @@ pub struct Sessions {
     log: LogSettings,
     /// File sessions resolved since the app last took them ([`Self::take_file_opens`]).
     file_opens: Vec<FileOpen>,
+    /// The OS asks for reduced motion: terminals draw blinking text steadily.
+    reduced_motion: bool,
     /// Tests: pump receivers kept instead of iced tasks.
     #[cfg(test)]
     collected: Option<Vec<(TabId, u64, mpsc::Receiver<PumpEvent>)>>,
@@ -347,6 +349,7 @@ impl Sessions {
                 directory: None,
             },
             file_opens: Vec::new(),
+            reduced_motion: false,
             #[cfg(test)]
             collected: None,
             #[cfg(test)]
@@ -941,6 +944,7 @@ impl Sessions {
             input.reply(),
         );
         terminal.set_input_sink(input.sink());
+        terminal.set_reduced_motion(self.reduced_motion);
         terminal
     }
 
@@ -954,29 +958,43 @@ impl Sessions {
     }
 
     /// Reads the color and highlight profiles `settings` choose and gives them to `terminal`,
-    /// with its cursor blink and scrollback limit.
+    /// with its cursor blink, blinking text switch and scrollback limit.
     fn apply_profiles(&self, terminal: &mut Terminal, settings: &TerminalSettings) {
         ColorProfiles::new(self.data_dir.as_deref()).apply(terminal, settings);
         HighlightProfiles::new(self.data_dir.as_deref()).apply(terminal, settings);
         Self::apply_terminal_units(terminal, settings);
     }
 
-    /// Gives `terminal` the cursor blink and the history limit `settings` resolve to (a unit
-    /// the settings leave unset is the built-in value). Only a changed value touches the
-    /// terminal; a smaller history limit evicts the oldest history at once.
+    /// Gives `terminal` the cursor blink, the blinking text switch and the history limit
+    /// `settings` resolve to (a unit the settings leave unset is the built-in value). Only a
+    /// changed value touches the terminal; a smaller history limit evicts the oldest history at
+    /// once.
     fn apply_terminal_units(terminal: &mut Terminal, settings: &TerminalSettings) {
         let builtin = TerminalGroupSettings::builtin();
         let units = TerminalGroupSettings {
             cursor_blink: settings.cursor_blink.unwrap_or(builtin.cursor_blink),
+            text_blink: settings.text_blink.unwrap_or(builtin.text_blink),
             scrollback_lines: settings
                 .scrollback_lines
                 .unwrap_or(builtin.scrollback_lines),
             ..builtin
         };
         terminal.set_default_cursor_blink(units.cursor_blink);
+        terminal.set_text_blink(units.text_blink);
         terminal.set_scrollback(ScrollbackConfig::for_lines(
             units.scrollback_limit() as usize
         ));
+    }
+
+    /// The OS asks for reduced motion (or no longer does): every open terminal and every later one
+    /// draws blinking text steadily while it does. The cursor blink is not touched.
+    pub fn set_reduced_motion(&mut self, reduced: bool, windows: &mut WindowModes) {
+        self.reduced_motion = reduced;
+        for tab in self.entries.keys() {
+            if let Some(terminal) = windows.terminal_mut(*tab) {
+                terminal.set_reduced_motion(reduced);
+            }
+        }
     }
 
     /// Gives every open terminal what its profiles hold now (a color, highlight or protocol

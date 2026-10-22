@@ -14,7 +14,8 @@ struct Globals {
     underline: vec2<f32>,
     strike: vec2<f32>,
     srgb: u32,
-    pad0: u32,
+    // Non-zero in the off phase of blinking text: BLINK glyphs are skipped.
+    blink_off: u32,
     pad1: u32,
     pad2: u32,
 }
@@ -29,6 +30,7 @@ const COLOR_GLYPH: u32 = 2u;
 const UNDERLINE: u32 = 4u;
 const STRIKE: u32 = 8u;
 const LINK: u32 = 16u;
+const BLINK: u32 = 32u;
 
 // Overlay kinds (overlay.rs `OverlayInstance`).
 const KIND_MASK: u32 = 1u;
@@ -125,6 +127,9 @@ fn fs_solid(input: VertexOutput) -> @location(0) vec4<f32> {
 @vertex
 fn vs_glyph(input: CellInput) -> VertexOutput {
     if input.glyph_size.x == 0u || input.glyph_size.y == 0u {
+        return empty(input.fg, input.flags);
+    }
+    if globals.blink_off != 0u && (input.flags & BLINK) != 0u {
         return empty(input.fg, input.flags);
     }
     let size = vec2<f32>(input.glyph_size);

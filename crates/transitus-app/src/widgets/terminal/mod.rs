@@ -39,7 +39,9 @@
 //! iced only when a redraw was requested) rebuilds the cell instances lazily, only when the
 //! generation moved, diffing per row ([`frame`]). `prepare` uploads only what changed
 //! ([`cell_pipeline::SyncState`]). Cursor blink redraws on a timer and re-uploads only the
-//! overlay; a static screen with a steady cursor requests no redraws at all.
+//! overlay; blinking text (cells with the blink attribute) shares that rhythm and re-uploads
+//! only the uniforms. A static screen with a steady cursor and no visible blinking text
+//! requests no redraws at all.
 //!
 //! # Scale factor
 //!
@@ -434,6 +436,10 @@ pub struct Terminal {
     focused: bool,
     /// The cursor shown while the host has set none.
     default_cursor: CursorStyle,
+    /// Blinking text (SGR 5, 6 and highlight rules) blinks; off draws it steadily.
+    text_blink: bool,
+    /// The operating system asks for reduced motion: blinking text is drawn steadily.
+    reduced_motion: bool,
     /// Absolute history row at the top of a scrolled-back viewport; `None` follows output.
     scroll_anchor: Option<u64>,
     hovered: Option<Hyperlink>,
@@ -521,6 +527,8 @@ impl Terminal {
             theme_override: None,
             focused: true,
             default_cursor: DEFAULT_CURSOR,
+            text_blink: true,
+            reduced_motion: false,
             scroll_anchor: None,
             hovered: None,
             generation: 0,
@@ -976,6 +984,18 @@ impl Terminal {
         self.has_focus() && self.parser.modes().cursor_visible && self.cursor_style().blinking
     }
 
+    /// A blinking cell is on screen and nothing asks for steady text, so the text phase needs
+    /// redraws. Reads the frame as it will be drawn (building it when it is stale), so the
+    /// first frame with blinking text already schedules its timer; with the switch off or
+    /// reduced motion on the frame is not touched at all.
+    fn text_blinks(&self) -> bool {
+        if !self.text_blink || self.reduced_motion {
+            return false;
+        }
+        self.ensure_frame();
+        self.lock_shared().frame.has_blink
+    }
+
     fn lock_shared(&self) -> MutexGuard<'_, SharedFrame> {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -1185,13 +1205,20 @@ impl Terminal {
         shared.frame.link(row, col).map(|(_, link)| link.clone())
     }
 
+    /// The frame with the blinking text shown.
+    #[cfg(test)]
     fn primitive(&self, cursor_on: bool) -> TerminalPrimitive {
+        self.primitive_at(cursor_on, true)
+    }
+
+    fn primitive_at(&self, cursor_on: bool, text_on: bool) -> TerminalPrimitive {
         self.ensure_frame();
         TerminalPrimitive {
             id: self.id.0,
             token: Arc::downgrade(&self.token),
             shared: Arc::clone(&self.shared),
             overlay: self.overlay(cursor_on),
+            blink_off: !text_on,
         }
     }
 }
@@ -1413,6 +1440,23 @@ impl Terminal {
         }
     }
 
+    /// Whether blinking text (SGR 5 and 6, highlight rules that blink) blinks or stays drawn.
+    pub fn set_text_blink(&mut self, blinking: bool) {
+        if self.text_blink != blinking {
+            self.text_blink = blinking;
+            self.changed();
+        }
+    }
+
+    /// The operating system asks for reduced motion: blinking text stays drawn. The cursor
+    /// blink is a separate setting and is not touched.
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        if self.reduced_motion != reduced {
+            self.reduced_motion = reduced;
+            self.changed();
+        }
+    }
+
     /// Sets the history limits. A smaller limit evicts the oldest history at once, which
     /// renumbers rows, so the view follows the output again and the selection goes.
     pub fn set_scrollback(&mut self, config: ScrollbackConfig) {
@@ -1427,6 +1471,12 @@ impl Terminal {
     #[cfg(test)]
     pub(crate) fn default_cursor_blink(&self) -> bool {
         self.default_cursor.blinking
+    }
+
+    /// Whether blinking text blinks, and whether the OS asked for it to stay steady.
+    #[cfg(test)]
+    pub(crate) fn text_motion(&self) -> (bool, bool) {
+        (self.text_blink, self.reduced_motion)
     }
 
     /// Logical lines of history kept.
@@ -1953,6 +2003,7 @@ pub struct WidgetState {
     blink_epoch: Option<Instant>,
     blink_generation: u64,
     cursor_hidden: bool,
+    text_hidden: bool,
     scale_probes: u8,
 }
 
@@ -1998,21 +2049,28 @@ impl TerminalWidget<'_> {
             return Some(shader::Action::publish(self.message(Kind::Sync(sync))));
         }
 
+        // The cursor and blinking text share one epoch and rhythm; the timer runs only while
+        // one of them blinks, and what does not blink stays shown.
+        let cursor_blinks = terminal.cursor_blinks();
+        let text_blinks = terminal.text_blinks();
         let mut next_blink = None;
-        if terminal.cursor_blinks() {
+        if cursor_blinks || text_blinks {
             if state.blink_epoch.is_none() || state.blink_generation != terminal.generation {
-                // Output (or any change) restarts the blink with the cursor shown.
+                // Output (or any change) restarts the blink with everything shown.
                 state.blink_epoch = Some(now);
                 state.blink_generation = terminal.generation;
             }
             let epoch = state.blink_epoch.unwrap_or(now);
             let phases =
                 now.saturating_duration_since(epoch).as_millis() / BLINK_INTERVAL.as_millis();
-            state.cursor_hidden = phases % 2 == 1;
+            let off = phases % 2 == 1;
+            state.cursor_hidden = cursor_blinks && off;
+            state.text_hidden = text_blinks && off;
             let next = u32::try_from(phases + 1).unwrap_or(u32::MAX);
             next_blink = Some(epoch + BLINK_INTERVAL * next);
         } else {
             state.cursor_hidden = false;
+            state.text_hidden = false;
         }
 
         if observed.is_none() && state.scale_probes < SCALE_PROBES {
@@ -2070,7 +2128,8 @@ impl shader::Program<Message> for TerminalWidget<'_> {
         _cursor: mouse::Cursor,
         _bounds: Rectangle,
     ) -> TerminalPrimitive {
-        self.terminal.primitive(!state.cursor_hidden)
+        self.terminal
+            .primitive_at(!state.cursor_hidden, !state.text_hidden)
     }
 
     fn mouse_interaction(
@@ -2144,7 +2203,10 @@ mod tests {
         terminal: &Terminal,
         primitive: &TerminalPrimitive,
     ) -> cell_pipeline::UploadPlan {
-        let globals = globals(terminal);
+        let globals = Globals {
+            blink_off: primitive.blink_off,
+            ..globals(terminal)
+        };
         let mut shared = primitive.shared.lock().expect("lock");
         sync.plan(&mut shared, primitive.overlay.key, globals)
     }
@@ -3619,6 +3681,240 @@ mod tests {
             Some("three\nfour\nfive"),
             "history gone, abs rows still consistent"
         );
+    }
+
+    /// Runs the widget's redraw handling at `now` and returns the time it asked to be redrawn
+    /// at, if it asked for a timer.
+    fn blink_timer(
+        terminal: &mut Terminal,
+        state: &mut WidgetState,
+        now: Instant,
+    ) -> Option<Instant> {
+        if terminal.theme.is_none() {
+            terminal.apply_theme(TerminalTheme::default());
+        }
+        terminal.ensure_frame();
+        let size = {
+            let mut shared = terminal.lock_shared();
+            shared.observed_scale = Some(terminal.scale);
+            let metrics = shared.metrics.expect("built");
+            let pad = 2.0 * f32::from(shared.padding);
+            let (rows, cols) = terminal.grid_size();
+            Size::new(
+                cols as f32 * f32::from(metrics.width) + pad,
+                rows as f32 * f32::from(metrics.height) + pad,
+            )
+        };
+        let widget = TerminalWidget {
+            terminal,
+            theme: TerminalTheme::default(),
+        };
+        let action = widget.on_redraw(state, now, Rectangle::new(Point::ORIGIN, size));
+        match action.map(shader::Action::into_inner) {
+            Some((None, window::RedrawRequest::At(at), _)) => Some(at),
+            Some((message, request, _)) => panic!("unexpected {message:?} {request:?}"),
+            None => None,
+        }
+    }
+
+    #[test]
+    fn blink_redraws_run_only_while_a_blinking_cell_is_visible() {
+        let mut terminal = terminal(4, 20);
+        let mut state = WidgetState::default();
+        let start = Instant::now();
+
+        terminal.feed(b"plain text");
+        assert_eq!(
+            blink_timer(&mut terminal, &mut state, start),
+            None,
+            "nothing blinks: no timer"
+        );
+
+        terminal.feed(b"\r\n\x1b[5mblink\x1b[0m");
+        assert_eq!(
+            blink_timer(&mut terminal, &mut state, start),
+            Some(start + BLINK_INTERVAL)
+        );
+        assert!(!state.text_hidden, "output restarts the blink shown");
+
+        let off = start + BLINK_INTERVAL;
+        assert_eq!(
+            blink_timer(&mut terminal, &mut state, off),
+            Some(off + BLINK_INTERVAL)
+        );
+        assert!(state.text_hidden);
+        let on = off + BLINK_INTERVAL;
+        assert_eq!(
+            blink_timer(&mut terminal, &mut state, on),
+            Some(on + BLINK_INTERVAL)
+        );
+        assert!(!state.text_hidden);
+
+        terminal.feed(b"\x1b[2J\x1b[Hplain");
+        assert_eq!(
+            blink_timer(&mut terminal, &mut state, on),
+            None,
+            "the blinking cell was erased: the timer stops"
+        );
+    }
+
+    #[test]
+    fn blinking_text_stays_drawn_when_the_unit_is_off_or_the_os_asks_for_reduced_motion() {
+        let mut terminal = terminal(4, 20);
+        terminal.feed(b"\x1b[5mblink");
+        let mut state = WidgetState::default();
+        let start = Instant::now();
+        let off = start + BLINK_INTERVAL;
+        blink_timer(&mut terminal, &mut state, start);
+        assert!(blink_timer(&mut terminal, &mut state, off).is_some());
+        assert!(state.text_hidden);
+
+        terminal.set_text_blink(false);
+        assert_eq!(blink_timer(&mut terminal, &mut state, off), None);
+        assert!(!state.text_hidden, "steady");
+        terminal.set_text_blink(true);
+
+        terminal.set_reduced_motion(true);
+        let mut state = WidgetState::default();
+        assert_eq!(blink_timer(&mut terminal, &mut state, off), None);
+        assert!(!state.text_hidden);
+        let widget = TerminalWidget {
+            terminal: &terminal,
+            theme: TerminalTheme::default(),
+        };
+        let drawn = shader::Program::draw(
+            &widget,
+            &state,
+            mouse::Cursor::Unavailable,
+            Rectangle::default(),
+        );
+        assert!(!drawn.blink_off);
+
+        terminal.set_reduced_motion(false);
+        assert!(blink_timer(&mut terminal, &mut state, off).is_some());
+    }
+
+    #[test]
+    fn the_cursor_and_the_text_blink_together_and_independently() {
+        let mut terminal = terminal(4, 20);
+        terminal.set_focused(true);
+        terminal.set_default_cursor_blink(true);
+        terminal.feed(b"plain");
+        let mut state = WidgetState::default();
+        let start = Instant::now();
+        let off = start + BLINK_INTERVAL;
+
+        blink_timer(&mut terminal, &mut state, start);
+        assert!(blink_timer(&mut terminal, &mut state, off).is_some());
+        assert!(state.cursor_hidden, "the cursor blinks");
+        assert!(!state.text_hidden, "no blinking text on screen");
+
+        terminal.set_reduced_motion(true);
+        terminal.feed(b" \x1b[5mblink");
+        let mut state = WidgetState::default();
+        blink_timer(&mut terminal, &mut state, start);
+        assert!(blink_timer(&mut terminal, &mut state, off).is_some());
+        assert!(
+            state.cursor_hidden,
+            "reduced motion leaves the cursor blink alone"
+        );
+        assert!(!state.text_hidden);
+
+        terminal.set_reduced_motion(false);
+        terminal.set_default_cursor_blink(false);
+        let mut state = WidgetState::default();
+        blink_timer(&mut terminal, &mut state, start);
+        assert!(blink_timer(&mut terminal, &mut state, off).is_some());
+        assert!(!state.cursor_hidden, "the cursor stays steady");
+        assert!(state.text_hidden);
+    }
+
+    #[test]
+    fn output_restarts_the_text_phase_at_the_next_boundary() {
+        let mut terminal = terminal(4, 20);
+        terminal.feed(b"\x1b[5mblink");
+        let mut state = WidgetState::default();
+        let start = Instant::now();
+        blink_timer(&mut terminal, &mut state, start);
+        let off = start + BLINK_INTERVAL;
+        blink_timer(&mut terminal, &mut state, off);
+        assert!(state.text_hidden);
+
+        terminal.feed(b"!");
+        let later = off + Duration::from_millis(100);
+        assert_eq!(
+            blink_timer(&mut terminal, &mut state, later),
+            Some(later + BLINK_INTERVAL),
+            "the next redraw is a full interval after the output"
+        );
+        assert!(!state.text_hidden, "output shows the text again");
+    }
+
+    #[test]
+    fn the_off_phase_changes_only_the_uniforms() {
+        let mut terminal = terminal(4, 20);
+        terminal.feed(b"a\x1b[5mb");
+        let mut sync = SyncState::default();
+
+        let shown = terminal.primitive_at(true, true);
+        let first = plan(&mut sync, &terminal, &shown);
+        assert_eq!(first.cells, CellUpload::Full);
+        assert!(!shown.blink_off);
+        assert!(
+            terminal.lock_shared().frame.cell(0, 1).is_some_and(
+                |cell| cell.flags & CellInstance::BLINK != 0 && !cell.glyph.is_empty()
+            ),
+            "the instance keeps its glyph; the shader skips it"
+        );
+
+        let hidden = terminal.primitive_at(true, false);
+        assert!(hidden.blink_off);
+        let writes = plan(&mut sync, &terminal, &hidden);
+        assert_eq!(writes.cells, CellUpload::None);
+        assert!(!writes.overlay && writes.atlas_uploads.is_empty());
+        let globals = writes.globals.expect("the phase is a uniform");
+        assert!(globals.blink_off);
+        assert_eq!(&globals.pack()[52..56], &1_u32.to_le_bytes());
+        assert_eq!(terminal.render_stats().builds, 1, "no rebuild");
+
+        let shown_again = terminal.primitive_at(true, true);
+        let again = plan(&mut sync, &terminal, &shown_again);
+        assert!(again.globals.is_some_and(|g| !g.blink_off));
+        assert_eq!(again.cells, CellUpload::None);
+    }
+
+    #[test]
+    fn a_highlight_rule_with_the_blink_style_blinks_and_follows_the_switch() {
+        let mut terminal = terminal(2, 20);
+        let profile = HighlightProfile::from_toml(
+            "name = \"t\"\n[[rules]]\nname = \"warn\"\npattern = 'WARN'\nblink = true\n",
+        )
+        .expect("toml")
+        .compile()
+        .expect("compiles");
+        terminal
+            .highlight_mut()
+            .set_default_profile(Some(Arc::new(profile)));
+        terminal.feed(b"ok WARN ok");
+        let mut state = WidgetState::default();
+        let start = Instant::now();
+
+        assert!(blink_timer(&mut terminal, &mut state, start).is_some());
+        {
+            let shared = terminal.lock_shared();
+            let flagged: Vec<usize> = (0..10)
+                .filter(|&col| {
+                    shared
+                        .frame
+                        .cell(0, col)
+                        .is_some_and(|cell| cell.flags & CellInstance::BLINK != 0)
+                })
+                .collect();
+            assert_eq!(flagged, [3, 4, 5, 6], "only the matched text blinks");
+        }
+
+        terminal.set_text_blink(false);
+        assert_eq!(blink_timer(&mut terminal, &mut state, start), None);
     }
 
     #[test]

@@ -34,12 +34,22 @@
 //! as not checked, never counted as unused. Those keep the reference. Deleting removes the
 //! entry's temp files and backups, then its file, so a failure leaves it listed to delete again.
 //!
+//! # Unattended unlock
+//!
+//! A status row under the list's buttons reads the vault's key slots (`Vault::slots`) when the
+//! list opens and after each change: on (with **Turn off**), off, or unknown when the slots
+//! cannot be read. Turning it on is a `transitus-cli` command run as the scheduler account and
+//! is never offered here. **Turn off** asks first, then revokes the unattended slot and deletes
+//! this account's keyring entry for the vault, best effort since the account that turned it on
+//! is usually another one; a vault error changes nothing and is shown. Turning off is always
+//! allowed, whatever an administrator policy says about turning on.
+//!
 //! # Keyboard
 //!
 //! The dialog contract (`dialogs`): the list focuses its first entry (or New), a form its name
 //! field, each question (`dialogs::popup`) its safe button. Escape closes the list, leaves a form
 //! (asking first when something was typed, with "Keep editing" as Enter's answer) and answers the
-//! delete question with Keep; Enter saves a form. Tab stays inside the window.
+//! delete and turn off questions with Keep; Enter saves a form. Tab stays inside the window.
 //!
 //! # Security
 //!
@@ -54,7 +64,7 @@ mod references;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use iced::advanced::widget::Id;
 use iced::widget::{column, container, row, space, text};
@@ -62,7 +72,11 @@ use iced::{Element, Length, Task};
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 use transitus_ssh::keys::{KeyFormat, detect_format, key_text};
-use transitus_vault::{EntryKind, EntryLabel, EntryUsername, Vault, VaultEntry};
+use transitus_vault::{
+    EntryKind, EntryLabel, EntryUsername, KekProvider, Slot, UnattendedKeyringKek, Vault,
+    VaultEntry,
+};
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use self::key_file::{KeyFile, KeyFileError};
@@ -96,9 +110,11 @@ pub const FILE_PATH_ID: &str = "vault-manager-file-path";
 pub const SHOW_ID: &str = "vault-manager-show";
 pub const BACK_ID: &str = "vault-manager-back";
 pub const SAVE_ID: &str = "vault-manager-save";
-/// The popup scopes of the discard and delete questions.
+pub const TURN_OFF_ID: &str = "vault-manager-turn-off";
+/// The popup scopes of the discard, delete and turn off questions.
 pub const DISCARD_POPUP: &str = "vault-manager-discard";
 pub const DELETE_POPUP: &str = "vault-manager-delete-question";
+pub const TURN_OFF_POPUP: &str = "vault-manager-turn-off-question";
 
 const PADDING: f32 = 16.0;
 
@@ -167,6 +183,9 @@ pub enum Message {
     KeepEditing,
     Discard,
     ConfirmDelete,
+    /// Ask whether to turn unattended unlock off.
+    TurnOff,
+    ConfirmTurnOff,
 }
 
 impl fmt::Debug for Message {
@@ -196,6 +215,8 @@ impl fmt::Debug for Message {
             Self::KeepEditing => "KeepEditing",
             Self::Discard => "Discard",
             Self::ConfirmDelete => "ConfirmDelete",
+            Self::TurnOff => "TurnOff",
+            Self::ConfirmTurnOff => "ConfirmTurnOff",
         };
         f.write_str(name)
     }
@@ -471,6 +492,8 @@ enum View {
         original: String,
     },
     Delete(DeleteQuestion),
+    /// The question before the unattended key slot is removed.
+    TurnOff,
 }
 
 impl View {
@@ -478,8 +501,38 @@ impl View {
         match self {
             Self::Form(form) => form.is_dirty(),
             Self::Rename { name, original, .. } => name != original,
-            Self::List | Self::Delete(_) => false,
+            Self::List | Self::Delete(_) | Self::TurnOff => false,
         }
+    }
+}
+
+/// Whether the vault has an unattended key slot, as the list's status row shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unattended {
+    On,
+    Off,
+    /// The key slots could not be read.
+    Unknown,
+}
+
+impl Unattended {
+    fn of(vault: &Vault) -> Self {
+        match vault.slots() {
+            Ok(slots) if slots.contains(&Slot::Unattended) => Self::On,
+            Ok(_) => Self::Off,
+            Err(_) => Self::Unknown,
+        }
+    }
+}
+
+/// Deletes the unattended keyring entry of the vault with the given id from this account's
+/// keyring; a missing entry is not an error.
+#[derive(Clone)]
+struct Retire(Arc<dyn Fn(Uuid) -> transitus_vault::Result<()> + Send + Sync>);
+
+impl Retire {
+    fn keyring() -> Self {
+        Self(Arc::new(|id| UnattendedKeyringKek::new(id).retire()))
     }
 }
 
@@ -487,6 +540,8 @@ impl View {
 struct Open {
     entries: Vec<CredentialName>,
     selected: Option<CredentialRef>,
+    unattended: Unattended,
+    retire: Retire,
     view: View,
     /// The discard question over a form.
     asking_discard: bool,
@@ -494,6 +549,8 @@ struct Open {
     /// instead of going back to the list.
     closing: bool,
     error: Option<String>,
+    /// What the last change did, when it is worth saying.
+    notice: Option<&'static str>,
 }
 
 fn guard(vault: &Mutex<Vault>) -> MutexGuard<'_, Vault> {
@@ -505,14 +562,17 @@ fn focus(id: impl Into<Id>) -> Task<Message> {
 }
 
 impl Open {
-    fn new(vault: &Vault) -> Self {
+    fn new(vault: &Vault, retire: Retire) -> Self {
         let mut open = Self {
             entries: Vec::new(),
             selected: None,
+            unattended: Unattended::Unknown,
+            retire,
             view: View::List,
             asking_discard: false,
             closing: false,
             error: None,
+            notice: None,
         };
         open.refresh(vault);
         open
@@ -532,8 +592,10 @@ impl Open {
         popup::focus(DISCARD_POPUP)
     }
 
-    /// Reads the list again; keeps the selection while the entry exists.
+    /// Reads the list and the unattended key slot again; keeps the selection while the entry
+    /// exists.
     fn refresh(&mut self, vault: &Vault) {
+        self.unattended = Unattended::of(vault);
         match CredentialName::list(vault) {
             Ok(entries) => self.entries = entries,
             Err(err) => self.error = Some(strings::vault_list_failed(&err.to_string())),
@@ -620,9 +682,18 @@ impl Open {
                     return self.back_to_list();
                 }
             }
+            Message::TurnOff if in_list && self.unattended == Unattended::On => {
+                return self.show(View::TurnOff);
+            }
+            Message::ConfirmTurnOff => {
+                if matches!(self.view, View::TurnOff) {
+                    self.turn_off(&mut guard(vault));
+                    return self.back_to_list();
+                }
+            }
             Message::Back => match self.view {
                 View::List => {}
-                View::Delete(_) => return self.back_to_list(),
+                View::Delete(_) | View::TurnOff => return self.back_to_list(),
                 View::Form(_) | View::Rename { .. } if self.view.is_dirty() => {
                     return self.ask_discard(false);
                 }
@@ -644,19 +715,38 @@ impl Open {
                 }
                 Task::none()
             }
-            View::List | View::Delete(_) => {
+            View::List | View::Delete(_) | View::TurnOff => {
                 message.wipe();
                 Task::none()
             }
         }
     }
 
+    /// Removes the unattended key slot, then this account's keyring entry for it (best effort:
+    /// the account that turned it on is usually another one). A vault error changes nothing.
+    fn turn_off(&mut self, vault: &mut Vault) {
+        match vault.revoke(Slot::Unattended) {
+            Ok(()) => {
+                let vault_id = vault.id();
+                tracing::info!(%vault_id, "unattended unlock turned off in the credential manager");
+                if let Err(err) = (self.retire.0)(vault_id) {
+                    tracing::warn!(%vault_id, error = %err, "could not remove the unattended key from this account's keyring");
+                }
+                self.notice = Some(strings::VAULT_MANAGER_TURNED_OFF);
+            }
+            Err(err) => self.error = Some(strings::vault_change_failed(&err)),
+        }
+        self.refresh(vault);
+    }
+
     fn show(&mut self, view: View) -> Task<Message> {
         let first = match view {
             View::Delete(_) => popup::focus(DELETE_POPUP),
+            View::TurnOff => popup::focus(TURN_OFF_POPUP),
             View::List | View::Form(_) | View::Rename { .. } => focus(NAME_ID),
         };
         self.error = None;
+        self.notice = None;
         self.view = view;
         first
     }
@@ -688,7 +778,7 @@ impl Open {
                         .set_label(*id, Some(&label))
                         .map_err(|err| strings::vault_change_failed(&err))
                 }),
-            View::List | View::Delete(_) => return Task::none(),
+            View::List | View::Delete(_) | View::TurnOff => return Task::none(),
         };
         match result {
             Ok(()) => {
@@ -705,9 +795,18 @@ impl Open {
 }
 
 /// The dialog's state; closed by default.
-#[derive(Default)]
 pub struct VaultManager {
     open: Option<Open>,
+    retire: Retire,
+}
+
+impl Default for VaultManager {
+    fn default() -> Self {
+        Self {
+            open: None,
+            retire: Retire::keyring(),
+        }
+    }
 }
 
 impl fmt::Debug for VaultManager {
@@ -719,6 +818,18 @@ impl fmt::Debug for VaultManager {
 }
 
 impl VaultManager {
+    /// A closed dialog whose turning off of unattended unlock deletes keyring entries through
+    /// `retire` instead of the OS keyring.
+    #[cfg(test)]
+    fn with_retire(
+        retire: impl Fn(Uuid) -> transitus_vault::Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            open: None,
+            retire: Retire(Arc::new(retire)),
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
@@ -729,7 +840,7 @@ impl VaultManager {
         if self.open.is_some() {
             return Task::none();
         }
-        let open = Open::new(&guard(vault));
+        let open = Open::new(&guard(vault), self.retire.clone());
         let focus = open.focus_list();
         self.open = Some(open);
         focus
@@ -790,7 +901,7 @@ impl VaultManager {
                 Self::list_view(open),
                 ModalKeys::new("vault-manager").cancel(Message::Close),
             ),
-            View::Delete(_) => (
+            View::Delete(_) | View::TurnOff => (
                 Self::list_view(open),
                 ModalKeys::new("vault-manager").cancel(Message::Back),
             ),
@@ -807,13 +918,16 @@ impl VaultManager {
         if let Some(error) = &open.error {
             content = content.push(text(error.as_str()).style(text::danger));
         }
+        if let Some(notice) = open.notice {
+            content = content.push(text(notice));
+        }
         // A form can be taller than a window made small.
         let content: Element<'_, Message> = match &open.view {
             View::Form(_) => style::scroll(content)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into(),
-            View::List | View::Delete(_) | View::Rename { .. } => content.into(),
+            View::List | View::Delete(_) | View::TurnOff | View::Rename { .. } => content.into(),
         };
         let window: Element<'_, Message> = container(content)
             .padding(PADDING)
@@ -822,6 +936,7 @@ impl VaultManager {
             .into();
         let window = match (&open.view, open.asking_discard) {
             (View::Delete(question), _) => popup::over(window, Self::delete_question(question)),
+            (View::TurnOff, _) => popup::over(window, Self::turn_off_question()),
             (View::Form(_) | View::Rename { .. }, true) => {
                 popup::over(window, Self::discard_question())
             }
@@ -874,26 +989,52 @@ impl VaultManager {
                 .style(style::button_secondary)
                 .on_press_maybe(chosen.then_some(message))
         };
-        content.push(
-            row![
-                key_button(text(strings::VAULT_MANAGER_NEW))
-                    .id(NEW_ID)
-                    .on_press(Message::New),
-                pick(strings::VAULT_MANAGER_EDIT, EDIT_ID, Message::Edit),
-                pick(strings::VAULT_MANAGER_RENAME, RENAME_ID, Message::Rename),
-                pick(strings::VAULT_MANAGER_DELETE, DELETE_ID, Message::Delete),
-                space::horizontal(),
-                key_button(text(strings::VAULT_LOCK_BUTTON))
-                    .id(LOCK_ID)
+        content
+            .push(
+                row![
+                    key_button(text(strings::VAULT_MANAGER_NEW))
+                        .id(NEW_ID)
+                        .on_press(Message::New),
+                    pick(strings::VAULT_MANAGER_EDIT, EDIT_ID, Message::Edit),
+                    pick(strings::VAULT_MANAGER_RENAME, RENAME_ID, Message::Rename),
+                    pick(strings::VAULT_MANAGER_DELETE, DELETE_ID, Message::Delete),
+                    space::horizontal(),
+                    key_button(text(strings::VAULT_LOCK_BUTTON))
+                        .id(LOCK_ID)
+                        .style(style::button_secondary)
+                        .on_press(Message::Lock),
+                    key_button(text(strings::VAULT_UNLOCK_CLOSE))
+                        .id(CLOSE_ID)
+                        .style(style::button_secondary)
+                        .on_press(Message::Close),
+                ]
+                .spacing(8),
+            )
+            .push(Self::unattended_row(open.unattended))
+    }
+
+    /// The status of unattended unlock, with the way to turn it off. There is no way to turn it
+    /// on here: that runs as the scheduler account with `transitus-cli`.
+    fn unattended_row<'a>(unattended: Unattended) -> Element<'a, Message> {
+        match unattended {
+            Unattended::On => row![
+                text(strings::VAULT_MANAGER_UNATTENDED_ON).width(Length::Fill),
+                key_button(text(strings::VAULT_MANAGER_TURN_OFF))
+                    .id(TURN_OFF_ID)
                     .style(style::button_secondary)
-                    .on_press(Message::Lock),
-                key_button(text(strings::VAULT_UNLOCK_CLOSE))
-                    .id(CLOSE_ID)
-                    .style(style::button_secondary)
-                    .on_press(Message::Close),
+                    .on_press(Message::TurnOff),
             ]
-            .spacing(8),
-        )
+            .spacing(8)
+            .align_y(iced::Alignment::Center)
+            .into(),
+            Unattended::Off => column![
+                text(strings::VAULT_MANAGER_UNATTENDED_OFF),
+                Self::note(strings::VAULT_MANAGER_UNATTENDED_OFF_HINT),
+            ]
+            .spacing(2)
+            .into(),
+            Unattended::Unknown => text(strings::VAULT_MANAGER_UNATTENDED_UNKNOWN).into(),
+        }
     }
 
     fn labelled<'a>(
@@ -1066,6 +1207,18 @@ impl VaultManager {
         ]
         .spacing(8)
         .into()
+    }
+
+    /// The question before unattended unlock is turned off; "Keep" is the safe answer.
+    fn turn_off_question() -> Popup<'static, Message> {
+        Popup::new(
+            TURN_OFF_POPUP,
+            strings::VAULT_MANAGER_TURN_OFF_TITLE,
+            Message::Back,
+        )
+        .text(strings::VAULT_MANAGER_TURN_OFF_QUESTION)
+        .button(PopupButton::new(strings::VAULT_MANAGER_KEEP, Message::Back).safe())
+        .button(PopupButton::new(strings::VAULT_MANAGER_TURN_OFF, Message::ConfirmTurnOff).danger())
     }
 
     /// The delete question over the list, naming what still uses the entry; "Keep" is the safe

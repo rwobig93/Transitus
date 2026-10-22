@@ -33,6 +33,7 @@ The manager opens in a window of its own, centered over the main window and open
 | **Rename** | Changes only the name |
 | **Delete** | Asks first, naming the entry and what still uses it: saved sessions (as their credential, their proxy's or the SOCKS login of one of their dynamic forwards), protocol profiles (as their credential, hop or forward credential), the default proxy, the administrator's proxy, button bars (`{vault:...}` or `{vault-user:...}` in a button) and library scripts (a `vault` permission). A place Transitus could not read is named as not checked, never counted as unused. Those keep pointing at the entry and no longer find it. Deleting removes the entry's temporary files, its backups and then its file, so a failed delete leaves the entry in the list to try again |
 | **Lock vault** | Closes the manager window and locks the vault |
+| **Turn off** | In the status row under the buttons, shown only while [unattended unlock](#unattended-unlock) is on for this vault. The row reads `Unattended unlock: On` and says that scheduled runs of the account that turned it on can open the vault without the master password. **Turn off** asks first, with **Keep** as the safe answer (Escape keeps it too), then removes the unattended key slot and this account's key from its keyring, and the row reads `Off`. Your master password and the entries are not touched. When it is off the row says so and how to turn it on, without a button; when the key slots cannot be read it reads `unknown` |
 
 | Kind | What you give |
 | --- | --- |
@@ -151,6 +152,8 @@ Prerequisites: a vault in the data folder of that account (create it in the Tran
 | Linux | A reachable, unlocked Secret Service (GNOME Keyring, KWallet) on the D-Bus session bus of the account, for example a `systemd --user` timer while the account is signed in. Cron jobs and servers without a desktop session usually have neither: their runs end with exit code 8 and a message naming the Secret Service |
 
 ### Turn it off
+
+In the Transitus window, open **Credentials** and choose **Turn off** in the `Unattended unlock` row under the buttons, then confirm. Turning it on is possible only with `transitus-cli`, run as the scheduler account. The window removes the unattended key slot from the vault and the key from the keyring of the account that runs the window. That is often not the account that turned it on: its key then stays in its keyring, where it opens nothing. Copies of a vault folder share one key, so when the window does delete it, unattended runs stop opening the other copies too. The command does the same
 
 ```bash
 transitus-cli vault unattended disable

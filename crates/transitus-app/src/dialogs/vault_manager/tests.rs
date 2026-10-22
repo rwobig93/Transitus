@@ -1385,4 +1385,20 @@ mod keyboard {
         ui.focus(popup::focus_id(DELETE_POPUP));
         assert_eq!(pressed(&mut ui, Named::Enter), ["Back"]);
     }
+
+    #[test]
+    fn the_turn_off_question_focuses_keep_and_escape_and_enter_answer_keep() {
+        let (_dir, vault, keyring) = unattended::enrolled();
+        let (mut manager, _retired) = unattended::manager_over(&keyring);
+        let _ = manager.open(&vault);
+        send(&mut manager, &vault, Message::TurnOff);
+
+        let mut ui = Ui::new(manager.view().expect("dialog"));
+        assert_eq!(ui.focusables().len(), 2, "Keep and Turn off only");
+        ui.focus(popup::focus_id(TURN_OFF_POPUP));
+        assert_eq!(pressed(&mut ui, Named::Enter), ["Back"]);
+        assert_eq!(escape(&mut ui), ["Back"]);
+    }
 }
+
+mod unattended;

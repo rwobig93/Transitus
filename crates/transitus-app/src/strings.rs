@@ -5153,6 +5153,15 @@ pub const VAULT_MANAGER_KEEP: &str = "Keep";
 pub const VAULT_MANAGER_DISCARD_QUESTION: &str = "Discard what you typed?";
 pub const VAULT_MANAGER_DISCARD: &str = "Discard";
 pub const VAULT_MANAGER_KEEP_EDITING: &str = "Keep editing";
+pub const VAULT_MANAGER_UNATTENDED_ON: &str = "Unattended unlock: On - scheduled runs of the account that turned it on can open this vault without the master password";
+pub const VAULT_MANAGER_UNATTENDED_OFF: &str = "Unattended unlock: Off";
+pub const VAULT_MANAGER_UNATTENDED_OFF_HINT: &str =
+    "Turn it on with transitus-cli vault unattended enable, run as the scheduler account";
+pub const VAULT_MANAGER_UNATTENDED_UNKNOWN: &str = "Unattended unlock: unknown";
+pub const VAULT_MANAGER_TURN_OFF: &str = "Turn off";
+pub const VAULT_MANAGER_TURN_OFF_TITLE: &str = "Turn off unattended unlock?";
+pub const VAULT_MANAGER_TURN_OFF_QUESTION: &str = "Scheduled runs that read credentials from this vault fail until it is turned on again with transitus-cli. The key in the keyring of the account that turned it on no longer opens this vault. Copies of this vault folder share that key, so unattended runs stop opening them too";
+pub const VAULT_MANAGER_TURNED_OFF: &str = "Unattended unlock is off";
 pub const VAULT_ENTRY_NAME: &str = "Name";
 pub const VAULT_ENTRY_NAME_PLACEHOLDER: &str = "For example: prod bastion key";
 pub const VAULT_ENTRY_NAME_PROBLEM: &str =

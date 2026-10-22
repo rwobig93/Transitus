@@ -1,0 +1,5 @@
+command: sh -c 'command -v "$1"' transitus-sh ufw
+exit: 0
+source: authored
+
+/usr/sbin/ufw

@@ -1,0 +1,6 @@
+command: openssl x509 -noout -enddate -subject -in /etc/letsencrypt/live/example.com/fullchain.pem
+exit: 0
+source: authored
+
+notAfter=Jun  1 12:00:00 2026 GMT
+subject=CN = example.com

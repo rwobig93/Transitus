@@ -1,0 +1,5 @@
+command: sh -c 'command -v "$1"' transitus-sh SuSEfirewall2
+exit: 1
+source: authored
+
+

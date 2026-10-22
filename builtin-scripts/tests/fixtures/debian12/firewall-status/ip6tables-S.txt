@@ -1,0 +1,7 @@
+command: ip6tables -S
+exit: 0
+source: authored
+
+-P INPUT ACCEPT
+-P FORWARD ACCEPT
+-P OUTPUT ACCEPT

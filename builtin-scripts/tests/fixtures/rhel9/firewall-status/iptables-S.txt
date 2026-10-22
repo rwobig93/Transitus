@@ -1,0 +1,12 @@
+command: iptables -S
+exit: 0
+source: authored
+
+-P INPUT ACCEPT
+-P FORWARD DROP
+-P OUTPUT ACCEPT
+-N FORWARD_IN_ZT_public
+-A INPUT -i lo -j ACCEPT
+-A INPUT -p icmp -j ACCEPT
+-A INPUT -j INPUT_ZONES
+-A FORWARD -j DOCKER-USER

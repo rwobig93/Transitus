@@ -1,0 +1,7 @@
+command: re:^find /etc/pki/tls/certs -maxdepth 2 -type f
+exit: 0
+source: authored
+
+/etc/pki/tls/certs/ca-bundle.crt
+/etc/pki/tls/certs/internal.cer
+/etc/pki/tls/certs/corrupt.pem

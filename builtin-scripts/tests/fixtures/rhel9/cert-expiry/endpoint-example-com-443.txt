@@ -1,0 +1,6 @@
+command: re:transitus-sh example\.com:443 example\.com$
+exit: 0
+source: authored
+
+notAfter=Aug  4 12:00:00 2026 GMT
+subject=CN = www.example.com

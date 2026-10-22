@@ -1,0 +1,11 @@
+command: nft list ruleset
+exit: 0
+source: authored
+
+table inet firewalld {
+    chain filter_INPUT {
+        type filter hook input priority filter + 10; policy accept;
+        ct state established,related accept
+        tcp dport 22 accept
+    }
+}

@@ -1,0 +1,5 @@
+command: find /etc/letsencrypt/live -mindepth 2 -maxdepth 2 -name fullchain.pem
+exit: 1
+source: authored
+
+find: '/etc/letsencrypt/live': No such file or directory

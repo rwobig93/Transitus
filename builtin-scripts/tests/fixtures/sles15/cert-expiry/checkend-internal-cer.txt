@@ -1,0 +1,5 @@
+command: openssl x509 -noout -checkend 2592000 -in /etc/pki/tls/certs/internal.cer
+exit: 0
+source: authored
+
+Certificate will not expire

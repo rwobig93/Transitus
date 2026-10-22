@@ -1,0 +1,5 @@
+command: sh -c 'command -v "$1"' transitus-sh nft
+exit: 1
+source: authored
+
+

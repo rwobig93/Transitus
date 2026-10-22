@@ -1,0 +1,6 @@
+command: openssl x509 -noout -enddate -subject -in /etc/pki/tls/certs/corrupt.pem
+exit: 1
+source: authored
+
+unable to load certificate
+140234567890:error:0909006C:PEM routines:get_name:no start line:pem_lib.c:745:Expecting: TRUSTED CERTIFICATE

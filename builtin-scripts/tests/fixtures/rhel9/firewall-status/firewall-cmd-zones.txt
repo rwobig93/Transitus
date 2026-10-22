@@ -1,0 +1,6 @@
+command: firewall-cmd --get-active-zones
+exit: 0
+source: authored
+
+public
+  interfaces: eth0

@@ -1,0 +1,5 @@
+command: openssl x509 -noout -checkend 2592000 -in /etc/letsencrypt/live/example.com/fullchain.pem
+exit: 1
+source: authored
+
+Certificate will expire

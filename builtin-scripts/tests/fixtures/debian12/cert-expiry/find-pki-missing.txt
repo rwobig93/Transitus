@@ -1,0 +1,5 @@
+command: re:^find /etc/pki/tls/certs -maxdepth 2 -type f
+exit: 1
+source: authored
+
+find: '/etc/pki/tls/certs': No such file or directory

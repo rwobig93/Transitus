@@ -1,0 +1,5 @@
+command: find /etc/letsencrypt/live -mindepth 2 -maxdepth 2 -name fullchain.pem
+exit: 0
+source: authored
+
+/etc/letsencrypt/live/example.com/fullchain.pem

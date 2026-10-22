@@ -25,6 +25,8 @@ An empty library shows `No scripts yet: put .lua, .js, .mjs or .py files in the 
 
 The library is the `scripts` folder inside the data folder unless you choose another one in **Settings > Automation > Script folder**: type an absolute path or choose **Browse...**, then **Apply**. A relative path is not used; the default folder stays in effect and the settings problems list names the value. Empty or `Default` restores the default. The change applies after Transitus restarts, and the Scripts panel, the script buttons of [button bars](button-bars.md), the credential delete check and the import check all use the folder in effect. Transitus does not move scripts for you; copy the existing ones to the new folder yourself. On Linux a warning appears in the settings problems list when other users can write to the folder (group or other write permission), because scripts there run with your permissions; the folder is still used. Windows folder permissions are not checked.
 
+Transitus also ships ready-made sysadmin scripts for SSH tabs (disks, domain join, cleanup, updates, audits): see [Built-in scripts](builtin-scripts.md)
+
 ## Languages
 
 | Extension | Engine | Notes |
@@ -32,7 +34,7 @@ The library is the `scripts` folder inside the data folder unless you choose ano
 | `.lua`, `.luau` | Luau, in its sandbox mode | No `io`, `package`, `debug`, `require` or `loadstring`. `os` has only clock and date functions. `print` writes to the run's log |
 | `.js` | QuickJS | Every API call returns a Promise, so use `async` functions and `await`. `console.log` writes to the run's log. Calls under `Promise.all` run at the same time, up to 4 at once (one at a time when `transitus-cli` forwards the run to a running Transitus). The order in which calls you do not await one by one finish is not defined, so await writes that depend on each other one after the other |
 | `.mjs` | QuickJS, as an ES module | Like `.js`, with top-level `await` and `import` of other `.mjs` files by relative path (`./` or `../`). Imports stay inside the scripts folder, or the script's own folder when it runs from outside the library; URLs, package names, absolute paths and other file types are refused. A script's capability manifest, in its first comment lines, covers the modules it imports |
-| `.py` | Python, in a separate process | Needs Python 3.11 or newer: the interpreter bundled in the package, or one on your system. It reaches Transitus only through the local automation API. Not sandboxed |
+| `.py` | Python, in a separate process | Needs Python 3.11 or newer: the interpreter bundled in the package, or one on your system. It reaches Transitus only through the local automation API. Not sandboxed. The [built-in scripts](builtin-scripts.md) are Python scripts |
 
 Lua and JavaScript run inside Transitus under limits the same for both: 64 MiB of memory, one billion interpreter steps, and one hour of wall-clock time including waits. A script that passes a limit is stopped with an error. Python runs in its own process with an operating system limit on it instead
 

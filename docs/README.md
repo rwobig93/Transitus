@@ -23,6 +23,7 @@ Start with [Sessions](user/sessions.md) to connect, then the page for what you w
 | [Forwarding](user/forwarding.md), [X11 forwarding](user/x11-forwarding.md) | Port, X11 and agent forwarding, and their current status |
 | [Scripting](user/scripting.md) | Lua, JavaScript and Python scripts, capabilities, the API |
 | [Command line and scheduled runs](user/cli-and-scheduler.md) | `transitus-cli run-script`, exit codes, cron and Task Scheduler |
+| [Built-in scripts](user/builtin-scripts.md) | Ready-made sysadmin scripts for SSH tabs: disks, domain join, cleanup, updates, audits |
 | [Script examples and the Python client](scripting-examples.md) | Worked examples and the `transitus` Python package |
 | [Run scripts from the command line and on a schedule](cli-scheduling.md) | The full guide to the CLI |
 | [Import and export](user/import-export.md) | The engine, its formats and its status |
@@ -55,6 +56,7 @@ Policy comes from the registry key `HKLM\Software\Policies\Transitus` on Windows
 | [Security model](dev/security-model.md) | Threat model and the security rules the code relies on: vault, local API, escape sequences, policy, updates, supply chain |
 | [Design notes](dev/design-notes.md) | Reasoning behind the VNC client, SSH authentication, stack and packaging choices, and the RDP smart card NLA decision |
 | [Windows runner](dev/windows-runner.md) | Setting up the Windows GitLab runner |
+| [Built-in scripts developer guide](../builtin-scripts/README.md), [Docker e2e lanes](../builtin-scripts/tests/e2e/README.md) | Add a built-in script, run its tests, the fixtures and the container lanes |
 | [Update end-to-end test](../scripts/update-e2e/README.md) | Local release check: two real builds, a loopback release server, every install type and the failure cases |
 | [Linux runner](dev/linux-runner.md) | Pruning this project's stale volumes on the shared Linux docker runner |
 | [Smart card SSH manual checks](dev/smartcard-ssh-manual-checks.md) | Hardware verification steps |

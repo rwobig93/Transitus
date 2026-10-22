@@ -134,6 +134,8 @@ Each manifest is the comment block at the top of the script, after the `transitu
 
 Arguments are passed to a script as `transitus.args`, for example `folder=Lab` (`--arg folder=Lab` with `transitus-cli`). The Lua and JavaScript examples that take arguments declare them in a `transitus:parameters` block after the manifest ([Script parameters](user/scripting.md#script-parameters)), so `transitus-cli` checks a value, fills in a default and names a required one that is missing before the script starts. Every `wait_for` and `run_command` call needs `timeout_ms`; a call without it is rejected
 
+The built-in sysadmin scripts (disks, domain join, cleanup, updates, audits) are not examples: they ship with the package and are listed in the **Built-in** group of the Scripts panel, see [Built-in scripts](user/builtin-scripts.md). To write a script in their style, with a plan, a dry run and a confirmation, read [Writing a built-in style script](../builtin-scripts/README.md)
+
 ### Bulk-create sessions from a CSV file
 
 The CSV has the header `name,host,port,profile`. `profile` is the name of an SSH algorithm profile and may be empty. The script creates the target folder when it is missing, reports bad rows with the offending line, and skips names that already exist, so a second run changes nothing

@@ -130,6 +130,8 @@ Every package carries a read-only `builtin-scripts` folder with the scripts the 
 
 The tests and fixtures of the scripts are not shipped. The folder is replaced with the application on every upgrade and the updater does not copy it anywhere. There is no policy for it: deleting the folder removes the built-in scripts from the panel and nothing else changes, and a per-machine install keeps it read-only for standard users
 
+The scripts are Python scripts, so they need the local automation API: with `local_api_enabled` off ([local-api-policy.md](local-api-policy.md)) they do not run, from the Scripts panel or from `transitus-cli`. They declare the scopes `sessions:read tabs:read tabs:exec ui:prompt`, plus `tabs:write` for the scripts that can change a host, and never `tabs:any`, so a run reaches only the tab it was started from. They act on the host behind an SSH tab with that user's own rights and ask for `sudo` themselves. What each script runs is in [Built-in scripts](../user/builtin-scripts.md)
+
 ## Apply policy and check it
 
 The steps below turn update checks off and confirm that Transitus accepted the policy. With `UpdatesEnabled` = 0 the Updates section of the Settings window shows only "Updates are turned off by your administrator". To prove the policy file is being read, the steps pair it with `Theme`, which shows as locked in the Settings window

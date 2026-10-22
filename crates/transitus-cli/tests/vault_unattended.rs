@@ -6,6 +6,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use clap::Parser;
@@ -13,7 +14,7 @@ use tempfile::TempDir;
 use transitus_cli::{
     AuditEvent, CONFIRMATION, Command, CommandLine, Console, Environment, Exit, ExportCommand,
     Failure, KeySources, Output, Paths, ScriptRun, UnattendedAction, UnattendedUnlock,
-    UnattendedVault, VaultAction, VaultAudit,
+    UnattendedVault, UnlockPolicy, VaultAction, VaultAudit,
 };
 use transitus_core::logging::Secret;
 use transitus_core::model::{
@@ -48,6 +49,7 @@ type Entries = HashMap<(String, String), Vec<u8>>;
 struct MemoryKeyring {
     entries: Arc<Mutex<Entries>>,
     broken: Arc<Mutex<Option<String>>>,
+    reads: Arc<AtomicUsize>,
 }
 
 impl MemoryKeyring {
@@ -62,6 +64,11 @@ impl MemoryKeyring {
             .values()
             .cloned()
             .collect()
+    }
+
+    /// How many times the keyring was asked for an entry.
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
     }
 
     fn clear(&self) {
@@ -82,6 +89,7 @@ impl MemoryKeyring {
 
 impl KeyringStore for MemoryKeyring {
     fn get(&self, service: &str, account: &str) -> Result<Option<Secret<Vec<u8>>>, VaultError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
         self.check()?;
         let entries = self.entries.lock().expect("lock");
         Ok(entries
@@ -101,6 +109,16 @@ impl KeyringStore for MemoryKeyring {
         let mut entries = self.entries.lock().expect("lock");
         entries.remove(&(service.to_owned(), account.to_owned()));
         Ok(())
+    }
+}
+
+/// The admin policy of the test machine, switched while a test runs.
+#[derive(Clone, Default)]
+struct TogglePolicy(Arc<AtomicBool>);
+
+impl UnlockPolicy for TogglePolicy {
+    fn forbids_unattended_unlock(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
     }
 }
 
@@ -207,6 +225,7 @@ struct Lab {
     dir: TempDir,
     keyring: MemoryKeyring,
     console: ScriptedConsole,
+    policy: TogglePolicy,
 }
 
 impl Lab {
@@ -215,6 +234,7 @@ impl Lab {
             dir: tempfile::tempdir().expect("lab"),
             keyring: MemoryKeyring::default(),
             console: ScriptedConsole::default(),
+            policy: TogglePolicy::default(),
         }
     }
 
@@ -270,6 +290,11 @@ impl Lab {
         std::fs::read_to_string(self.data().join("logs").join(VaultAudit::FILE)).unwrap_or_default()
     }
 
+    /// The admin policy forbids unattended unlock from now on.
+    fn forbid(&self) {
+        self.policy.0.store(true, Ordering::SeqCst);
+    }
+
     fn keys(&self) -> MemoryKeys {
         MemoryKeys(self.keyring.clone())
     }
@@ -282,6 +307,7 @@ impl Lab {
             python: PythonConfig::installed(Path::new("no-such-install")),
             builtin: BuiltinLibrary::default(),
             keys: Arc::new(self.keys()),
+            policy: Arc::new(self.policy.clone()),
             console: Box::new(self.console.clone()),
             account: ACCOUNT.to_owned(),
         }
@@ -895,4 +921,160 @@ fn export_with_credentials_needs_unattended_unlock_and_then_includes_them() {
     let audit = lab.audit();
     assert!(audit.contains(" export-with-credentials vault="), "{audit}");
     assert_no_secret(&audit);
+}
+
+// ---- admin policy ------------------------------------------------------------------------
+
+const FORBIDDEN: &str = "your administrator does not allow unattended vault unlock";
+
+#[test]
+fn a_forbidding_policy_refuses_enable_before_any_prompt_or_keyring_access() {
+    let (lab, _) = Lab::with_vault();
+    lab.forbid();
+    lab.console.answer(true, &[CONFIRMATION], &[MASTER]);
+
+    let (exit, message) = exit_of(lab.enable());
+
+    assert_eq!(exit, Exit::Refused, "{message}");
+    assert_eq!(exit.code(), 6);
+    assert!(message.contains(FORBIDDEN), "{message}");
+    assert!(
+        lab.console.events().is_empty(),
+        "no warning and no prompt: {:?}",
+        lab.console.events()
+    );
+    assert_eq!(lab.slots(), [Slot::Interactive]);
+    assert_eq!(lab.keyring.len(), 0);
+    assert_eq!(lab.keyring.reads(), 0, "the keyring is never touched");
+    let audit = lab.audit();
+    assert!(
+        audit.contains(&format!(
+            " enable vault={} account=\"{ACCOUNT}\" result=forbidden-by-policy",
+            lab.vault_id()
+        )),
+        "{audit}"
+    );
+}
+
+#[test]
+fn a_forbidding_policy_refuses_enable_even_where_a_terminal_check_would_fail_first() {
+    let lab = Lab::new();
+    lab.forbid();
+    lab.console.answer(false, &[], &[]);
+
+    let (exit, message) = exit_of(lab.enable());
+
+    assert_eq!(exit, Exit::Refused, "{message}");
+    assert!(lab.audit().contains("result=forbidden-by-policy"));
+    assert!(lab.audit().contains(" enable vault=- "), "{}", lab.audit());
+}
+
+#[test]
+fn status_under_a_forbidding_policy_names_it_and_exits_8_without_the_keyring() {
+    let (lab, _) = Lab::enabled();
+    lab.forbid();
+    lab.console.answer(false, &[], &[]);
+    let reads = lab.keyring.reads();
+
+    let (exit, message) = exit_of(lab.status());
+
+    assert_eq!(exit, Exit::VaultUnavailable, "{message}");
+    assert!(message.contains(FORBIDDEN), "{message}");
+    let printed = lab.console.printed();
+    assert!(
+        printed.contains("forbidden by administrator policy"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("vault unattended disable"),
+        "an existing slot is pointed at disable: {printed}"
+    );
+    assert_eq!(lab.keyring.reads(), reads, "the key is not tried");
+}
+
+#[test]
+fn a_forbidding_policy_stops_a_headless_run_from_using_an_enabled_key() {
+    let (lab, id) = Lab::enabled();
+    lab.forbid();
+    let reads = lab.keyring.reads();
+    let source = format!(
+        r#"
+        -- transitus:capabilities
+        -- api = ["vault:list"]
+        -- vault = ["{id}"]
+        local ok, err = pcall(transitus.vault.list)
+        print(ok, string.find(tostring(err), "your administrator does not allow", 1, true) ~= nil)
+        ok, err = pcall(transitus.vault.resolve, {{ id = "{id}" }})
+        print(ok, string.find(tostring(err), "your administrator does not allow", 1, true) ~= nil)
+        "#,
+        id = id.0
+    );
+
+    let (exit, log) = lab.run_lua(&source);
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    let output: Vec<&str> = log.lines().filter(|line| !line.starts_with('[')).collect();
+    assert_eq!(output, ["false\ttrue", "false\ttrue"], "{log}");
+    assert!(!log.contains("vault opened"), "{log}");
+    assert_eq!(lab.keyring.reads(), reads, "the keyring is never read");
+    let audit = lab.audit();
+    assert!(
+        audit.contains(" unlock vault=- ") && audit.contains("result=forbidden-by-policy"),
+        "{audit}"
+    );
+    assert_no_secret(&log);
+    assert_no_secret(&audit);
+}
+
+#[test]
+fn a_forbidding_policy_stops_export_with_credentials_but_not_a_plain_export() {
+    let (lab, id) = Lab::enabled();
+    lab.plant_session(id);
+    lab.forbid();
+    let reads = lab.keyring.reads();
+    let file = lab.dir.path().join("backup.txexport");
+
+    let refused = lab
+        .export(&file, &["--with-credentials"])
+        .expect_err("forbidden");
+
+    assert_eq!(refused.exit, Exit::VaultUnavailable, "{}", refused.message);
+    assert!(refused.message.contains(FORBIDDEN), "{}", refused.message);
+    assert!(!file.exists(), "nothing is written");
+    assert_eq!(lab.keyring.reads(), reads, "the keyring is never read");
+    assert!(
+        lab.audit().contains(" export-with-credentials vault=- "),
+        "{}",
+        lab.audit()
+    );
+    assert!(lab.audit().contains("result=forbidden-by-policy"));
+
+    lab.export(&file, &[])
+        .expect("an export without credentials");
+    assert!(file.exists());
+}
+
+#[test]
+fn disable_stays_possible_under_a_forbidding_policy() {
+    let (lab, id) = Lab::enabled();
+    lab.forbid();
+    lab.console.answer(false, &[], &[]);
+
+    assert_eq!(lab.disable(&[]).expect("disable"), Exit::Success);
+
+    assert_eq!(lab.slots(), [Slot::Interactive]);
+    assert_eq!(lab.keyring.len(), 0);
+    assert!(!lab.unattended_reads(id));
+}
+
+#[test]
+fn without_the_policy_the_unattended_use_is_unchanged() {
+    let (lab, id) = Lab::enabled();
+    lab.policy.0.store(false, Ordering::SeqCst);
+
+    let (exit, log) = lab.run_lua(&vault_script(id));
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    assert!(log.contains("vault opened with this account's unattended key"));
+    assert!(!lab.audit().contains("forbidden-by-policy"));
 }

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use transitus_core::logging::Secret;
 use transitus_core::paths::AppPaths;
+use transitus_core::settings::{AdminPolicy, UserSettings, resolve_settings};
 use transitus_script::host::BuiltinLibrary;
 use transitus_script::python::PythonConfig;
 use transitus_script::rpc::{Endpoint, KeyringTokenStore, TokenStore};
@@ -66,6 +67,38 @@ impl KeySources for OsKeySources {
 
     fn interactive_keyring(&self, vault_id: Uuid) -> KeyringKek {
         KeyringKek::new(vault_id)
+    }
+}
+
+/// What the machine's admin policy says about unattended vault unlock. Asked at every use, so a
+/// policy set after unlock was turned on stops that use at once.
+pub trait UnlockPolicy: Send + Sync {
+    /// Whether unattended vault unlock is forbidden: it cannot be turned on and an existing key
+    /// is never used.
+    fn forbids_unattended_unlock(&self) -> bool;
+}
+
+/// The admin policy of this machine (`HKLM\Software\Policies\Transitus` or
+/// `/etc/transitus/policy.d`), read on each question and independent of the user's settings.
+pub struct SystemPolicy;
+
+impl UnlockPolicy for SystemPolicy {
+    fn forbids_unattended_unlock(&self) -> bool {
+        let (policy, _issues) = AdminPolicy::load();
+        resolve_settings(&policy, None, &UserSettings::default())
+            .0
+            .forbid_unattended_vault_unlock
+    }
+}
+
+/// A fixed answer, for tests that must not read the machine's policy.
+pub struct FixedPolicy {
+    pub forbidden: bool,
+}
+
+impl UnlockPolicy for FixedPolicy {
+    fn forbids_unattended_unlock(&self) -> bool {
+        self.forbidden
     }
 }
 
@@ -159,6 +192,8 @@ pub struct Environment {
     pub builtin: BuiltinLibrary,
     /// The keys of unattended vault unlock, and of a keyring vault for `vault unattended`.
     pub keys: Arc<dyn KeySources>,
+    /// The admin policy on unattended vault unlock.
+    pub policy: Arc<dyn UnlockPolicy>,
     /// The terminal `vault unattended` prints to and asks on.
     pub console: Box<dyn Console>,
     /// The name of the account the CLI runs as, for messages and the audit log only.
@@ -180,6 +215,7 @@ impl Environment {
             python: PythonConfig::installed(exe_dir),
             builtin: BuiltinLibrary::installed(exe_dir),
             keys: Arc::new(OsKeySources),
+            policy: Arc::new(SystemPolicy),
             console: Box::new(SystemConsole),
             account: current_account(),
         })

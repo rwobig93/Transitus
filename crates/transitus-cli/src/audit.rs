@@ -36,13 +36,28 @@ impl fmt::Display for AuditEvent {
     }
 }
 
+/// How the event ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditResult<'a> {
+    Ok,
+    /// The reason it failed, as shown to the user.
+    Failed(&'a str),
+    /// The admin policy forbids unattended vault unlock, so nothing was tried.
+    ForbiddenByPolicy,
+}
+
+impl<'a> From<Result<(), &'a str>> for AuditResult<'a> {
+    fn from(result: Result<(), &'a str>) -> Self {
+        result.map_or_else(Self::Failed, |()| Self::Ok)
+    }
+}
+
 /// One line of the audit log.
 pub struct AuditRecord<'a> {
     pub event: AuditEvent,
     /// `None` when the vault could not be opened far enough to know it.
     pub vault: Option<Uuid>,
-    /// `Ok` or the reason it failed, as shown to the user.
-    pub result: Result<(), &'a str>,
+    pub result: AuditResult<'a>,
     /// The script of an `unlock`, as the run names it.
     pub script: Option<&'a str>,
 }
@@ -102,8 +117,11 @@ impl VaultAudit {
             line.push_str(&format!(" script={}", Quoted(script)));
         }
         match record.result {
-            Ok(()) => line.push_str(" result=ok"),
-            Err(reason) => line.push_str(&format!(" result=failed reason={}", Quoted(reason))),
+            AuditResult::Ok => line.push_str(" result=ok"),
+            AuditResult::Failed(reason) => {
+                line.push_str(&format!(" result=failed reason={}", Quoted(reason)));
+            }
+            AuditResult::ForbiddenByPolicy => line.push_str(" result=forbidden-by-policy"),
         }
         line
     }
@@ -138,7 +156,7 @@ mod tests {
             &AuditRecord {
                 event: AuditEvent::Unlock,
                 vault: Some(id),
-                result: Ok(()),
+                result: AuditResult::Ok,
                 script: Some("C:\\jobs\\nightly.lua"),
             },
             at,
@@ -147,7 +165,7 @@ mod tests {
             &AuditRecord {
                 event: AuditEvent::Enable,
                 vault: None,
-                result: Err("wrong master password"),
+                result: AuditResult::Failed("wrong master password"),
                 script: None,
             },
             at,
@@ -169,6 +187,24 @@ mod tests {
     }
 
     #[test]
+    fn a_policy_refusal_is_its_own_result_not_a_failure_text() {
+        let audit = VaultAudit::new(Path::new("logs"), "svc");
+        let at = OffsetDateTime::from_unix_timestamp(0).expect("time");
+
+        let line = audit.line(
+            &AuditRecord {
+                event: AuditEvent::Unlock,
+                vault: None,
+                result: AuditResult::ForbiddenByPolicy,
+                script: None,
+            },
+            at,
+        );
+
+        assert!(line.ends_with(" result=forbidden-by-policy"), "{line}");
+    }
+
+    #[test]
     fn free_text_cannot_forge_a_second_line_or_field() {
         let audit = VaultAudit::new(Path::new("logs"), "evil\"\nfake");
         let at = OffsetDateTime::from_unix_timestamp(0).expect("time");
@@ -177,7 +213,7 @@ mod tests {
             &AuditRecord {
                 event: AuditEvent::Unlock,
                 vault: None,
-                result: Err("bad\r\n2026 enable result=ok"),
+                result: AuditResult::Failed("bad\r\n2026 enable result=ok"),
                 script: Some("a\"b"),
             },
             at,
@@ -195,7 +231,7 @@ mod tests {
         let record = AuditRecord {
             event: AuditEvent::Disable,
             vault: None,
-            result: Ok(()),
+            result: AuditResult::Ok,
             script: None,
         };
 
@@ -221,7 +257,7 @@ mod tests {
             .record(&AuditRecord {
                 event: AuditEvent::Enable,
                 vault: None,
-                result: Ok(()),
+                result: AuditResult::Ok,
                 script: None,
             })
             .expect("record");

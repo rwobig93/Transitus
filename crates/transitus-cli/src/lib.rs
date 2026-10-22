@@ -14,7 +14,8 @@
 //!   nothing about the API is re-implemented. Python runs get a scoped token from the GUI.
 //! - Headless (no Transitus running, `--headless` or `--data-dir`): the API over the store
 //!   with the admin policy's locked fields and no tabs ([`headless`]); the vault only through
-//!   unattended unlock, when this account turned it on ([`UnattendedVault`]); a store lock
+//!   unattended unlock, when this account turned it on and the admin policy does not forbid it
+//!   ([`UnattendedVault`]); a store lock
 //!   serializes headless runs. Python is never run in process: a temporary private local API
 //!   serves the run, and only when the settings and the policy allow the local API.
 //!
@@ -91,9 +92,12 @@ pub use args::{
     ImportArgs, OnConflict, Protocol, RunScriptArgs, ScriptArg, StatusArgs, UnattendedAction,
     VaultAction, VaultArgs,
 };
-pub use audit::{AuditEvent, VaultAudit};
+pub use audit::{AuditEvent, AuditResult, VaultAudit};
 pub use detach::Invocation;
-pub use environment::{Console, Environment, KeySources, OsKeySources, Paths, SystemConsole};
+pub use environment::{
+    Console, Environment, FixedPolicy, KeySources, OsKeySources, Paths, SystemConsole,
+    SystemPolicy, UnlockPolicy,
+};
 pub use exit::{Exit, Failure};
 pub use export::ExportCommand;
 pub use forget::{ForgetHost, Report};

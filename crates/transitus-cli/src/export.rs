@@ -106,11 +106,13 @@ impl<'a> ExportCommand<'a> {
         if !self.args.with_credentials {
             return exporter.bundle(&selection).map_err(|err| failure(&err));
         }
-        let vault = UnattendedVault::new(work.paths.vault(), self.env.keys.clone()).with_audit(
-            VaultAudit::new(&work.paths.logs, &self.env.account),
-            AuditEvent::ExportWithCredentials,
-            None,
-        );
+        let vault = UnattendedVault::new(work.paths.vault(), self.env.keys.clone())
+            .forbidden_by_policy(self.env.policy.forbids_unattended_unlock())
+            .with_audit(
+                VaultAudit::new(&work.paths.logs, &self.env.account),
+                AuditEvent::ExportWithCredentials,
+                None,
+            );
         let bundle = vault.with_unlocked(|vault| {
             exporter
                 .with_vault(vault)

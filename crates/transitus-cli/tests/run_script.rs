@@ -14,7 +14,7 @@ use clap::Parser;
 use serde_json::Value;
 use tempfile::TempDir;
 use transitus_cli::{
-    Command, CommandLine, Environment, Exit, HeadlessHost, KeySources, Output, Paths,
+    Command, CommandLine, Environment, Exit, FixedPolicy, HeadlessHost, KeySources, Output, Paths,
     RunScriptArgs, ScriptRun, StoreLock, SystemConsole,
 };
 use transitus_core::broadcast::SendTarget;
@@ -294,6 +294,7 @@ impl Lab {
             python: self.python.clone(),
             builtin: self.builtin.clone(),
             keys: Arc::new(NoKeys),
+            policy: Arc::new(FixedPolicy { forbidden: false }),
             console: Box::new(SystemConsole),
             account: "test-account".to_owned(),
         }

@@ -324,11 +324,13 @@ impl<'a> ScriptRun<'a> {
         }
         let lock = StoreLock::acquire(&paths.data, self.args.lock_wait())?;
         let vault = Arc::new(
-            UnattendedVault::new(paths.vault(), self.env.keys.clone()).with_audit(
-                VaultAudit::new(&paths.logs, &self.env.account),
-                AuditEvent::Unlock,
-                Some(self.args.script_label()),
-            ),
+            UnattendedVault::new(paths.vault(), self.env.keys.clone())
+                .forbidden_by_policy(self.env.policy.forbids_unattended_unlock())
+                .with_audit(
+                    VaultAudit::new(&paths.logs, &self.env.account),
+                    AuditEvent::Unlock,
+                    Some(self.args.script_label()),
+                ),
         );
         let host = HeadlessHost::with_vault(vault.clone());
         let api = Api::open(&paths.data, locked, Arc::new(host))

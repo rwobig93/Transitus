@@ -22,7 +22,7 @@ use transitus_vault::{
 use uuid::Uuid;
 
 use crate::args::{DisableArgs, EnableArgs, StatusArgs, UnattendedAction};
-use crate::audit::{AuditEvent, AuditRecord, VaultAudit};
+use crate::audit::{AuditEvent, AuditRecord, AuditResult, VaultAudit};
 use crate::environment::{Environment, KeySources, Paths};
 use crate::exit::{Exit, Failure};
 use crate::headless::StoreLock;
@@ -54,6 +54,9 @@ impl Unavailable {
     const NO_KEY: &'static str = "this account holds no unattended key for this vault (turned on \
                                   by another account, or the key was removed)";
 
+    const FORBIDDEN: &'static str =
+        "your administrator does not allow unattended vault unlock on this computer";
+
     /// The reason for `err` from the vault in `dir`, opened with this account's unattended key.
     pub fn of(err: &VaultError, dir: &Path) -> Self {
         Self(match err {
@@ -73,6 +76,11 @@ impl Unavailable {
             ),
             other => format!("the vault in {} cannot be opened: {other}", dir.display()),
         })
+    }
+
+    /// The admin policy forbids unattended vault unlock.
+    pub fn forbidden() -> Self {
+        Self(Self::FORBIDDEN.to_owned())
     }
 
     pub fn message(&self) -> &str {
@@ -126,6 +134,7 @@ pub struct UnattendedVault {
     dir: PathBuf,
     keys: Arc<dyn KeySources>,
     audit: Option<UnlockAudit>,
+    forbidden: bool,
     state: Mutex<State>,
 }
 
@@ -148,8 +157,17 @@ impl UnattendedVault {
             dir,
             keys,
             audit: None,
+            forbidden: false,
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// With `forbidden` set (the admin policy forbids unattended unlock) the vault is never
+    /// opened and the keyring never read: every call fails with the policy's reason.
+    #[must_use]
+    pub fn forbidden_by_policy(mut self, forbidden: bool) -> Self {
+        self.forbidden = forbidden;
+        self
     }
 
     /// Records every unlock attempt as `event` (with the run's `script`) in `log`. An unlock
@@ -167,6 +185,9 @@ impl UnattendedVault {
 
     /// The ids of the vault's entries; decrypts nothing and does not unlock.
     pub fn entries(&self) -> Result<Vec<CredentialRef>, Unavailable> {
+        if self.forbidden {
+            return Err(Unavailable::forbidden());
+        }
         let mut state = self.state();
         let vault = Self::opened(&self.dir, &mut state)?;
         vault
@@ -231,11 +252,16 @@ impl UnattendedVault {
     }
 
     fn unlock(&self, state: &mut State) -> Result<(), Unavailable> {
+        if self.forbidden {
+            // Nothing was opened, so a lost audit line hides no access.
+            let _ = self.record(None, AuditResult::ForbiddenByPolicy);
+            return Err(Unavailable::forbidden());
+        }
         let vault = match Self::opened(&self.dir, state) {
             Ok(vault) => vault,
             Err(reason) => {
                 // Nothing was opened, so a lost audit line hides no access.
-                let _ = self.audit(None, Err(reason.message()));
+                let _ = self.record(None, AuditResult::Failed(reason.message()));
                 return Err(reason);
             }
         };
@@ -243,8 +269,11 @@ impl UnattendedVault {
         let unlocked = vault
             .unlock(&self.keys.unattended(id))
             .map_err(|err| Unavailable::of(&err, &self.dir));
-        let reason = unlocked.as_ref().err().map(Unavailable::message);
-        match (self.audit(Some(id), reason.map_or(Ok(()), Err)), unlocked) {
+        let result = match &unlocked {
+            Ok(()) => AuditResult::Ok,
+            Err(reason) => AuditResult::Failed(reason.message()),
+        };
+        match (self.record(Some(id), result), unlocked) {
             (Err(err), Ok(())) => {
                 vault.lock();
                 Err(Unavailable(format!(
@@ -255,7 +284,7 @@ impl UnattendedVault {
         }
     }
 
-    fn audit(&self, vault: Option<Uuid>, result: Result<(), &str>) -> std::io::Result<()> {
+    fn record(&self, vault: Option<Uuid>, result: AuditResult<'_>) -> std::io::Result<()> {
         let Some(audit) = &self.audit else {
             return Ok(());
         };
@@ -311,6 +340,9 @@ impl<'a> UnattendedUnlock<'a> {
     }
 
     fn enable(&self, args: &EnableArgs) -> Result<Exit, Failure> {
+        if self.env.policy.forbids_unattended_unlock() {
+            return Err(self.refuse_enable(args));
+        }
         let console = self.env.console.as_ref();
         if !console.is_terminal() {
             return Err(Failure::usage(
@@ -389,6 +421,24 @@ impl<'a> UnattendedUnlock<'a> {
             Self::data_dir_option(args.data_dir.as_deref())
         ));
         Ok(Exit::Success)
+    }
+
+    /// The refusal of `enable` under the admin policy, before any prompt, lock or keyring access;
+    /// the vault is opened (locked) only to name it in the audit line.
+    fn refuse_enable(&self, args: &EnableArgs) -> Failure {
+        let paths = self.env.paths_for(args.data_dir.as_deref());
+        let id = open_vault(&paths.vault()).ok().map(|vault| vault.id());
+        let audit = VaultAudit::new(&paths.logs, &self.env.account);
+        self.write(
+            &audit,
+            AuditRecord {
+                event: AuditEvent::Enable,
+                vault: id,
+                result: AuditResult::ForbiddenByPolicy,
+                script: None,
+            },
+        );
+        Failure::new(Exit::Refused, Unavailable::forbidden().message())
     }
 
     /// Unlocks with the interactive key, then adds the unattended slot and checks that a fresh
@@ -518,6 +568,16 @@ impl<'a> UnattendedUnlock<'a> {
         let id = vault.id();
         self.say(&format!("vault id: {id}"));
         let on = has_unattended_slot(&vault, &dir)?;
+        if self.env.policy.forbids_unattended_unlock() {
+            self.say("unattended unlock: forbidden by administrator policy");
+            if on {
+                self.say(&format!(
+                    "a key from before the policy stays in the vault but is never used; run \
+                     {DISABLE} to remove it"
+                ));
+            }
+            return Err(Unavailable::forbidden().failure());
+        }
         self.say(&format!(
             "unattended unlock: {}",
             if on { "on" } else { "off" }
@@ -607,9 +667,13 @@ impl<'a> UnattendedUnlock<'a> {
         let record = AuditRecord {
             event,
             vault,
-            result,
+            result: result.into(),
             script: None,
         };
+        self.write(audit, record);
+    }
+
+    fn write(&self, audit: &VaultAudit, record: AuditRecord<'_>) {
         if let Err(err) = audit.record(&record) {
             self.say(&format!(
                 "warning: the vault audit log {} cannot be written: {err}",

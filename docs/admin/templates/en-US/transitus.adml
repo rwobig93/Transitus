@@ -105,6 +105,13 @@ If you disable this setting, users may update a changed identity.
 
 If you do not configure this setting, users may update a changed identity.</string>
 
+      <string id="ForbidUnattendedVaultUnlock">Unattended vault unlock</string>
+      <string id="ForbidUnattendedVaultUnlock_Help">Controls whether transitus-cli may open the credential vault without the master password. Unattended unlock stores a key that opens the whole vault in the Windows Credential Manager of the account that runs scheduled jobs, so any program running as that account can read every stored credential.
+
+If you enable this setting, "transitus-cli vault unattended enable" is refused, and headless runs and "transitus-cli export --with-credentials" never use an unattended key that was already turned on; they fail and say that the administrator does not allow it. Users can still turn unattended unlock off with "transitus-cli vault unattended disable", which also removes the stored key. Each refused use is written to the vault audit log.
+
+If you disable or do not configure this setting, users may turn unattended vault unlock on for their own account.</string>
+
       <string id="EscapeStrictMode">Terminal escape sequence strict mode</string>
       <string id="EscapeStrictMode_Help">Controls whether a program in a terminal may make Transitus answer it or touch the clipboard.
 

@@ -94,6 +94,10 @@ pub struct EffectiveSettings {
     /// unmanaged, so users may update as before.
     pub forbid_changed_identity_update: bool,
 
+    /// The admin policy forbids unattended vault unlock; `false` when unmanaged. Read by the CLI
+    /// before it enables or uses an unattended key.
+    pub forbid_unattended_vault_unlock: bool,
+
     /// Which SSH algorithm profiles sessions may use; unrestricted when unmanaged.
     pub ssh_algorithm_policy: SshAlgorithmPolicy,
 
@@ -162,6 +166,9 @@ pub struct LockedFields {
 
     /// The admin policy manages `forbid_changed_identity_update` (7-16).
     pub forbid_changed_identity_update: bool,
+
+    /// The admin policy manages `forbid_unattended_vault_unlock`.
+    pub forbid_unattended_vault_unlock: bool,
 
     /// The admin policy manages `ssh_forbid_legacy_algorithms` or `ssh_allowed_profiles`.
     pub ssh_algorithms: bool,
@@ -271,6 +278,7 @@ pub fn resolve_settings(
 
     // 7-16: only an explicit `true` restricts anything; the switch is not a user setting.
     let forbid_changed_identity_update = policy.forbid_changed_identity_update == Some(true);
+    let forbid_unattended_vault_unlock = policy.forbid_unattended_vault_unlock == Some(true);
 
     // Not a user setting: only a forbid switch set to `true` or an allow list restricts anything.
     let ssh_algorithm_policy = SshAlgorithmPolicy {
@@ -327,6 +335,7 @@ pub fn resolve_settings(
             ssh_forwarding_gate,
 
             forbid_changed_identity_update,
+            forbid_unattended_vault_unlock,
             ssh_algorithm_policy,
             updates_enabled,
             background_checks,
@@ -357,6 +366,7 @@ pub fn resolve_settings(
             ssh_x11_forwarding: ssh_x11_forwarding_off,
 
             forbid_changed_identity_update: policy.forbid_changed_identity_update.is_some(),
+            forbid_unattended_vault_unlock: policy.forbid_unattended_vault_unlock.is_some(),
             ssh_algorithms: ssh_algorithms_locked,
             updates_enabled: policy.updates_enabled.is_some(),
             background_checks: background_checks_locked,
@@ -848,6 +858,24 @@ mod tests {
             let (effective, locked) = resolve_settings(&policy, None, &default);
             assert_eq!(effective.forbid_changed_identity_update, forbidden);
             assert_eq!(locked.forbid_changed_identity_update, managed);
+        }
+    }
+
+    #[test]
+    fn the_unattended_vault_unlock_switch_is_off_unless_the_policy_forbids() {
+        let default = UserSettings::default();
+        for (value, forbidden, managed) in [
+            (None, false, false),
+            (Some(false), false, true),
+            (Some(true), true, true),
+        ] {
+            let policy = AdminPolicy {
+                forbid_unattended_vault_unlock: value,
+                ..AdminPolicy::default()
+            };
+            let (effective, locked) = resolve_settings(&policy, None, &default);
+            assert_eq!(effective.forbid_unattended_vault_unlock, forbidden);
+            assert_eq!(locked.forbid_unattended_vault_unlock, managed);
         }
     }
 

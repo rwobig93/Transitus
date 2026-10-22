@@ -170,9 +170,9 @@ Run `transitus-cli run-script --help` for the same list
 | `3` | Timed out | The run took longer than `--timeout` |
 | `4` | Store busy | Another headless run is using the store (`export` and `import` too, after `--lock-wait`) |
 | `5` | Connection failed | Transitus is running but the CLI could not authenticate to it, or the connection broke during the run |
-| `6` | Refused by policy | A Python script while the local API is turned off in the settings or by the administrator policy; `import --apply-settings` while Transitus is running; `vault unattended enable` as root |
+| `6` | Refused by policy | A Python script while the local API is turned off in the settings or by the administrator policy; `import --apply-settings` while Transitus is running; `vault unattended enable` as root, or when the administrator policy forbids unattended vault unlock |
 | `7` | Internal error | The Transitus folders, the settings or a background run could not be set up; a store that cannot be read or written |
-| `8` | Vault unavailable | The vault cannot be opened without a prompt: there is no vault, unattended unlock is off, the keyring of this account is not reachable or holds no key for the vault; for `vault unattended enable` and `disable` also a wrong master password. The message says which |
+| `8` | Vault unavailable | The vault cannot be opened without a prompt: there is no vault, unattended unlock is off or forbidden by the administrator policy, the keyring of this account is not reachable or holds no key for the vault; for `vault unattended enable` and `disable` also a wrong master password. The message says which |
 | `130` | Interrupted | Ctrl-C, or a termination signal on Linux. A second Ctrl-C ends the CLI at once. Also `vault unattended enable` answered with anything but the confirmation phrase |
 
 The codes are stable; wrapper scripts may branch on them
@@ -338,7 +338,7 @@ Exit codes are the ones in [Exit codes](#exit-codes): `0` for success (also a pr
 
 ## Unattended vault unlock
 
-Headless runs open the vault only when unattended unlock is turned on for the account they run as. It stores a key that opens the whole vault in the OS keyring of that account, so any program running as that account can read every credential: read [Unattended unlock](user/vault.md#unattended-unlock) for the risk, the dedicated account it calls for and what each scheduler needs before you turn it on
+Headless runs open the vault only when unattended unlock is turned on for the account they run as. It stores a key that opens the whole vault in the OS keyring of that account, so any program running as that account can read every credential: read [Unattended unlock](user/vault.md#unattended-unlock) for the risk, the dedicated account it calls for and what each scheduler needs before you turn it on. An administrator can forbid it with the `ForbidUnattendedVaultUnlock` policy (see [policy-reference.md](admin/policy-reference.md)): `enable` is then refused with exit code `6`, and a key that was turned on before is never used by a headless run or by `export --with-credentials`, which end with exit code `8` and say that your administrator does not allow it. `status` says so and `disable` keeps working
 
 | Command | What it does | Exit codes |
 | --- | --- | --- |

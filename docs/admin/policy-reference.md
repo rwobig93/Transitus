@@ -1,3 +1,5 @@
+| Unattended vault unlock | `1` refuses `transitus-cli vault unattended enable` (exit code 6) and stops headless runs and `transitus-cli export --with-credentials` from using a key that was turned on before (exit code 8, nothing read from the keyring); an administrator's `0` leaves it to the user. `vault unattended disable` keeps working, so a user can remove the key. There is no Settings window row | Yes, at the next `transitus-cli` run |
+| Unattended vault unlock | `ForbidUnattendedVaultUnlock` (DWORD) | `forbid_unattended_vault_unlock` | `0` or `1`, `false` or `true` | users may turn it on |
 # Admin policy reference
 
 Audience: administrators who lock down or pre-configure Transitus for a managed fleet (Windows registry or Linux policy files)
@@ -25,7 +27,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 
 ## Settings
 
-27 settings, 35 registry values. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
+28 settings, 36 registry values. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
 
 | Setting | Registry value | TOML key | Allowed values | Unmanaged default |
 | --- | --- | --- | --- | --- |

@@ -16,8 +16,8 @@ use std::sync::{Arc, OnceLock};
 use clap::Parser;
 use tempfile::TempDir;
 use transitus_cli::{
-    Command, CommandLine, Environment, Exit, ExportCommand, Failure, HeadlessHost, ImportCommand,
-    KeySources, Paths, StoreLock, SystemConsole,
+    Command, CommandLine, Environment, Exit, ExportCommand, Failure, FixedPolicy, HeadlessHost,
+    ImportCommand, KeySources, Paths, StoreLock, SystemConsole,
 };
 use transitus_core::button_bar::{BarAssignments, ButtonAction, EscapedString, SessionBar};
 use transitus_core::logging::Secret;
@@ -315,6 +315,7 @@ impl Lab {
             python: PythonConfig::installed(Path::new("no-such-install")),
             builtin: BuiltinLibrary::default(),
             keys: Arc::new(NoKeys),
+            policy: Arc::new(FixedPolicy { forbidden: false }),
             console: Box::new(SystemConsole),
             account: "test-account".to_owned(),
         }

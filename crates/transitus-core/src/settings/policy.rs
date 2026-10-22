@@ -179,6 +179,12 @@ pub struct AdminPolicy {
     /// to accept one; `Some(false)` or absent leaves the user free to update, as before.
     pub forbid_changed_identity_update: Option<bool>,
 
+    /// Unattended vault unlock: `Some(true)` stops `transitus-cli vault unattended enable` and
+    /// every headless use of an enabled unattended key (headless runs, `export
+    /// --with-credentials`); turning it off stays possible. `Some(false)` or absent leaves it to
+    /// the user.
+    pub forbid_unattended_vault_unlock: Option<bool>,
+
     /// SSH algorithm profiles: `Some(true)` refuses every profile that enables legacy
     /// algorithms, in every session; `Some(false)` or absent leaves that to the user.
     pub ssh_forbid_legacy_algorithms: Option<bool>,
@@ -293,6 +299,10 @@ fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
             base.forbid_changed_identity_update,
             overlay.forbid_changed_identity_update,
         ),
+        forbid_unattended_vault_unlock: merge_field(
+            base.forbid_unattended_vault_unlock,
+            overlay.forbid_unattended_vault_unlock,
+        ),
         ssh_forbid_legacy_algorithms: merge_field(
             base.ssh_forbid_legacy_algorithms,
             overlay.ssh_forbid_legacy_algorithms,
@@ -342,6 +352,7 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "ssh_agent_forwarding",
     "ssh_x11_forwarding",
     "forbid_changed_identity_update",
+    "forbid_unattended_vault_unlock",
     "ssh_forbid_legacy_algorithms",
     "ssh_allowed_profiles",
     "updates_enabled",
@@ -518,6 +529,12 @@ fn build_admin_policy_from_toml(
         source,
         "forbid_changed_identity_update",
     );
+    let forbid_unattended_vault_unlock = toml_field::<bool>(
+        &mut table,
+        &mut issues,
+        source,
+        "forbid_unattended_vault_unlock",
+    );
     let ssh_forbid_legacy_algorithms = toml_field::<bool>(
         &mut table,
         &mut issues,
@@ -594,6 +611,7 @@ fn build_admin_policy_from_toml(
             ssh_x11_forwarding,
 
             forbid_changed_identity_update,
+            forbid_unattended_vault_unlock,
             ssh_forbid_legacy_algorithms,
             ssh_allowed_profiles,
             updates_enabled,
@@ -1175,7 +1193,9 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// `SshPortForwarding`, `SshNonLoopbackBinds`, `SshAgentForwarding` and `SshX11Forwarding`
 /// (DWORDs, 0 forbids that SSH forwarding, 1 leaves it allowed; other values are rejected),
 /// `ForbidChangedIdentityUpdate` (DWORD, 1 forbids accepting a changed server identity, 0
-/// allows it; other values are rejected), `SshForbidLegacyAlgorithms` (DWORD, 1 refuses every SSH
+/// allows it; other values are rejected), `ForbidUnattendedVaultUnlock` (DWORD, 1 forbids
+/// unattended vault unlock for the CLI, 0 leaves it to the user; other values are rejected),
+/// `SshForbidLegacyAlgorithms` (DWORD, 1 refuses every SSH
 /// algorithm profile that enables legacy algorithms, 0 allows them; other values are rejected),
 /// `SshAllowedProfiles` (string of comma-separated profile ids; only those profiles may be used,
 /// a blank value allows none, one invalid id rejects the whole value), `UpdatesEnabled` (DWORD, 0 stops update checks, 1
@@ -1258,6 +1278,10 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
         registry_flag(source, &mut issues, "ForbidChangedIdentityUpdate");
 
     // Security switch: only DWORD 0 or 1 is understood.
+    let forbid_unattended_vault_unlock =
+        registry_flag(source, &mut issues, "ForbidUnattendedVaultUnlock");
+
+    // Security switch: only DWORD 0 or 1 is understood.
     let ssh_forbid_legacy_algorithms =
         registry_flag(source, &mut issues, "SshForbidLegacyAlgorithms");
     let ssh_allowed_profiles = registry_profile_list(source, &mut issues, "SshAllowedProfiles");
@@ -1317,6 +1341,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             ssh_x11_forwarding,
 
             forbid_changed_identity_update,
+            forbid_unattended_vault_unlock,
             ssh_forbid_legacy_algorithms,
             ssh_allowed_profiles,
             updates_enabled,
@@ -1780,6 +1805,7 @@ mod tests {
             "SshAgentForwarding",
             "SshX11Forwarding",
             "ForbidChangedIdentityUpdate",
+            "ForbidUnattendedVaultUnlock",
             "UpdatesEnabled",
             "UpdateCheckIntervalHours",
         ] {
@@ -1899,6 +1925,56 @@ mod tests {
         assert_eq!(policy.forbid_changed_identity_update, None);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].key, "forbid_changed_identity_update");
+    }
+
+    #[test]
+    fn forbid_unattended_vault_unlock_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        let registry = |value: Option<u32>| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: value
+                    .map(|v| HashMap::from([("ForbidUnattendedVaultUnlock", v)]))
+                    .unwrap_or_default(),
+            })
+        };
+        assert_eq!(
+            registry(Some(1)).0.forbid_unattended_vault_unlock,
+            Some(true)
+        );
+        assert_eq!(
+            registry(Some(0)).0.forbid_unattended_vault_unlock,
+            Some(false)
+        );
+        let (absent, issues) = registry(None);
+        assert_eq!(absent.forbid_unattended_vault_unlock, None);
+        assert!(issues.is_empty());
+        for invalid in [2, 3, u32::MAX] {
+            let (policy, issues) = registry(Some(invalid));
+            assert_eq!(
+                policy.forbid_unattended_vault_unlock, None,
+                "an invalid value stays unmanaged"
+            );
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].key, "ForbidUnattendedVaultUnlock");
+        }
+
+        for (text, expected) in [
+            ("forbid_unattended_vault_unlock = true\n", true),
+            ("forbid_unattended_vault_unlock = false\n", false),
+        ] {
+            let (policy, issues) = parse_policy_toml(text, "test.toml").expect("toml");
+            assert_eq!(policy.forbid_unattended_vault_unlock, Some(expected));
+            assert!(issues.is_empty());
+        }
+        for text in [
+            "forbid_unattended_vault_unlock = 1\n",
+            "forbid_unattended_vault_unlock = \"true\"\n",
+        ] {
+            let (policy, issues) = parse_policy_toml(text, "test.toml").expect("toml");
+            assert_eq!(policy.forbid_unattended_vault_unlock, None);
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].key, "forbid_unattended_vault_unlock");
+        }
     }
 
     #[test]

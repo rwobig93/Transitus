@@ -59,6 +59,16 @@ transitus-cli run-script show-version.lua --tab "core-sw1"
 
 See [Bind a run to a tab](../cli-scheduling.md#bind-a-run-to-a-tab) and [Tab binding](scripting.md#tab-binding)
 
+## Built-in scripts
+
+The scripts installed with Transitus run by name with the `builtin:` prefix, with the same `--arg`, `--tab` and `--non-interactive` options as any script
+
+```bash
+transitus-cli run-script builtin:linux/01-lvm-expand.py --tab "web01" --arg target=/var
+```
+
+See [Built-in scripts](../cli-scheduling.md#built-in-scripts)
+
 ## Options and exit codes
 
 | Option | What it does |

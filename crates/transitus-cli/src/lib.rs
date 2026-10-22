@@ -27,6 +27,10 @@
 //! the running Transitus), or on no tab without it, unless the script declares `tabs:any`; the
 //! binding travels with the origin and in the Python token like attendance does.
 //!
+//! A script named `builtin:<name>` is one of the read-only scripts installed with Transitus
+//! (`BuiltinLibrary`, the `builtin-scripts` folder next to the program); it runs like any script
+//! file, and a built-in script that acts on a tab needs `--tab` like every other.
+//!
 //! [`ScriptRun`] does one run and maps its end to a stable [`Exit`] code; [`Cli`] is the entry
 //! of both the `transitus-cli` binary and the GUI binary's `transitus --run-script` shim.
 //!
@@ -40,6 +44,7 @@
 //! cannot resolve them, and headless runs have no vault until the unattended unlock exists.
 
 mod args;
+mod builtin;
 mod detach;
 mod environment;
 mod exit;

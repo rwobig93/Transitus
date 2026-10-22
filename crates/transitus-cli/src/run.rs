@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -18,6 +19,7 @@ use transitus_script::python::PythonRunner;
 use transitus_script::rpc::LocalApiState;
 
 use crate::args::RunScriptArgs;
+use crate::builtin::BuiltinScripts;
 use crate::environment::{Environment, Paths};
 use crate::exit::{Exit, Failure};
 use crate::headless::{HeadlessHost, StoreLock, TransientApi, refused};
@@ -87,7 +89,7 @@ impl<'a> ScriptRun<'a> {
         let names: Vec<&str> = self.args.args.iter().map(|arg| arg.key.as_str()).collect();
         self.output.mark(&format!(
             "run-script {} (arguments: {})",
-            self.args.script.display(),
+            self.args.script_label(),
             if names.is_empty() {
                 "none".to_owned()
             } else {
@@ -107,7 +109,8 @@ impl<'a> ScriptRun<'a> {
     }
 
     fn run(&self) -> Result<Exit, Failure> {
-        let script = Script::load(&self.args.script).map_err(|err| Failure::usage(err.message))?;
+        let path = self.script_path()?;
+        let script = Script::load(&path).map_err(|err| Failure::usage(err.message))?;
         let python = script.extension().as_deref() == Some(PythonRunner::EXTENSION);
         let comment = if python {
             PYTHON_COMMENT
@@ -146,7 +149,7 @@ impl<'a> ScriptRun<'a> {
             Some(gui) => self.ask(gui, &script, parameters, &origin)?,
             None => parameters.args()?,
         };
-        let supervised = self.supervise(&prepared.host, args, origin);
+        let supervised = self.supervise(&prepared.host, path, args, origin);
         let gui_lost = prepared.gui.as_ref().is_some_and(|gui| gui.was_lost());
         if let Some(server) = prepared.server {
             server.stop(self.runtime);
@@ -169,6 +172,14 @@ impl<'a> ScriptRun<'a> {
             _ => {}
         }
         Ok(exit)
+    }
+
+    /// The script file: the argument itself, or the installed file a `builtin:<name>` names.
+    fn script_path(&self) -> Result<PathBuf, Failure> {
+        match self.args.builtin_name() {
+            Some(name) => BuiltinScripts::new(&self.env.builtin).resolve(name),
+            None => Ok(self.args.script.clone()),
+        }
     }
 
     /// `--ask` needs a running Transitus to show the form in and a person to answer it.
@@ -336,6 +347,7 @@ impl<'a> ScriptRun<'a> {
     fn supervise(
         &self,
         host: &ScriptHost,
+        path: PathBuf,
         args: BTreeMap<String, String>,
         origin: RunOrigin,
     ) -> Supervised {
@@ -352,7 +364,7 @@ impl<'a> ScriptRun<'a> {
         });
         let started = Instant::now();
         let result = host.run(RunRequest {
-            path: self.args.script.clone(),
+            path,
             args,
             cancel,
             log: self.output.clone(),

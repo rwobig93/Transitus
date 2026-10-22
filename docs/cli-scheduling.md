@@ -86,6 +86,25 @@ transitus-cli run-script show-version.lua --tab "core-sw1"
 - Without `--tab` the run still runs, but every call that acts on a tab fails with `tab_not_bound`; `tabs.list`, `sessions.list` and the other calls that act on no tab work. A script whose manifest lists `tabs:any` may act on every tab with or without `--tab`
 - A scheduled job passes `--tab` on the scheduler's command line like any other option. Tab ids change every time Transitus starts, so a scheduled job is better off naming a session
 
+## Built-in scripts
+
+Transitus installs a set of read-only scripts in a `builtin-scripts` folder: next to the program in the Windows installer, the portable zip and the tarball, in `../lib/transitus` relative to the program for the deb package and the AppImage. Name one with the `builtin:` prefix instead of a file path:
+
+```bash
+transitus-cli run-script builtin:linux/01-lvm-expand.py --tab "web01" --arg target=/var
+```
+
+- The run behaves like a run of any script file: `--arg` is checked against the script's [declared parameters](#script-parameters), `--tab` binds the run to a tab, and `--non-interactive`, `--detach`, `--headless`, `--timeout` and `--log` work as before. `transitus --run-script builtin:...` does the same
+- A built-in script that acts on a tab needs `--tab`, like every script: without it the run ends with `tab_not_bound`
+- The names are the paths below the `builtin-scripts` folder, for example `builtin:linux/30-health-report.py`. The run log names the script by that `builtin:` name, not by its install path
+- A name that is not installed, a name that leaves the folder (`builtin:../x.py`) and a run of a package without the folder end with exit code 2. The message lists up to ten installed names
+- A file that really starts with `builtin:` is given as `./builtin:x`
+- A scheduled job passes `--tab` and `--arg` like any script; add `--non-interactive` so a script question never waits for an answer
+
+```text
+0 3 * * 0 /usr/bin/transitus-cli run-script builtin:linux/21-docker-cleanup.py --tab "build01" --arg dry_run_only=true --non-interactive --log "$HOME/.local/share/Transitus/logs/docker-cleanup.log"
+```
+
 ## Script parameters
 
 A script can declare the values it takes in a `transitus:parameters` comment block next to its capability manifest. The comment starts with `--` in Lua, `//` in JavaScript and `#` in Python
@@ -147,7 +166,7 @@ Run `transitus-cli run-script --help` for the same list
 | --- | --- | --- |
 | `0` | Success | |
 | `1` | The script failed | An uncaught error, an API error the script did not handle, a memory or instruction limit |
-| `2` | Usage error | An unknown option, a script file that cannot be read, an extension no engine runs, an `--arg` that looks like a credential, an `--arg` that does not fit a declared parameter, a required parameter without a value, a `--tab` that matches no open tab or several, `--tab` without a running Transitus |
+| `2` | Usage error | An unknown option, a script file that cannot be read, an extension no engine runs, an `--arg` that looks like a credential, an `--arg` that does not fit a declared parameter, a required parameter without a value, a `--tab` that matches no open tab or several, `--tab` without a running Transitus, a `builtin:` name that is not installed |
 | `3` | Timed out | The run took longer than `--timeout` |
 | `4` | Store busy | Another headless run is using the store |
 | `5` | Connection failed | Transitus is running but the CLI could not authenticate to it, or the connection broke during the run |

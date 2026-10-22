@@ -26,6 +26,7 @@ use transitus_script::api::{
     Api, ApiError, CallOrigin, CancelToken, ErrorKind, Event, FormRequest, FormValue, Host,
     HostFuture, Request, ScreenText, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
+use transitus_script::host::BuiltinLibrary;
 use transitus_script::python::{Interpreter, InterpreterSource, PythonConfig};
 use transitus_script::rpc::{
     AuthError, Authenticator, BearerToken, Endpoint, LocalApiState, RpcHandle, RpcServer,
@@ -234,6 +235,7 @@ struct Lab {
     endpoint: Option<Endpoint>,
     owner: Option<String>,
     python: PythonConfig,
+    builtin: BuiltinLibrary,
 }
 
 impl Lab {
@@ -243,6 +245,7 @@ impl Lab {
             endpoint: None,
             owner: None,
             python: PythonConfig::installed(Path::new("no-such-install")),
+            builtin: BuiltinLibrary::default(),
         }
     }
 
@@ -275,6 +278,7 @@ impl Lab {
             endpoint: self.endpoint.clone(),
             tokens: Box::new(Keyring(self.owner.clone())),
             python: self.python.clone(),
+            builtin: self.builtin.clone(),
         }
     }
 
@@ -1318,4 +1322,169 @@ fn a_python_script_gets_the_declared_defaults() {
 
     assert_eq!(exit, Exit::Success, "{log}");
     assert_eq!(output_lines(&log), ["folder=Lab retries=2"]);
+}
+
+// ---- built-in scripts --------------------------------------------------------------------
+
+impl Lab {
+    /// Installs `files` (path below the folder, source) as this lab's `builtin-scripts` folder
+    /// and returns the folder.
+    fn install_builtin(&mut self, files: &[(&str, &str)]) -> PathBuf {
+        let root = self.dir.path().join(BuiltinLibrary::DIR_NAME);
+        for (name, source) in files {
+            let file = root.join(name);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("folder");
+            std::fs::write(file, source).expect("builtin script");
+        }
+        std::fs::create_dir_all(&root).expect("root");
+        self.builtin = BuiltinLibrary::new(root.clone());
+        root
+    }
+}
+
+const HELLO: &str = "print('hello', transitus.args.who)\n";
+
+#[test]
+fn a_builtin_name_runs_the_installed_file_with_its_arguments() {
+    let mut lab = Lab::new();
+    let root = lab.install_builtin(&[("linux/hello.lua", HELLO)]);
+    let data = lab.data().to_string_lossy().into_owned();
+
+    let (exit, log) = lab.run(&[
+        "builtin:linux/hello.lua",
+        "--data-dir",
+        &data,
+        "--arg",
+        "who=x",
+    ]);
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    assert_eq!(output_lines(&log), ["hello\tx"]);
+    assert!(log.contains("run-script builtin:linux/hello.lua"), "{log}");
+    assert!(
+        !log.contains(&*root.to_string_lossy()),
+        "the install path stays out of the log: {log}"
+    );
+}
+
+#[test]
+fn a_builtin_with_declared_parameters_is_checked_and_defaulted_like_any_script() {
+    let mut lab = Lab::new();
+    lab.install_builtin(&[
+        ("linux/params.lua", &lua_parameters()),
+        ("linux/params.py", &python_parameters("print('never runs')")),
+    ]);
+    let data = lab.data().to_string_lossy().into_owned();
+
+    let (bad, bad_log) = lab.run(&[
+        "builtin:linux/params.py",
+        "--arg",
+        "folder=Lab",
+        "--arg",
+        "retries=abc",
+    ]);
+    let (defaulted, defaulted_log) = lab.run(&[
+        "builtin:linux/params.lua",
+        "--data-dir",
+        &data,
+        "--arg",
+        "folder=Lab",
+    ]);
+
+    assert_eq!(bad, Exit::Usage, "{bad_log}");
+    assert!(bad_log.contains("`retries`"), "{bad_log}");
+    assert!(!bad_log.contains("never runs"), "{bad_log}");
+    assert_eq!(defaulted, Exit::Success, "{defaulted_log}");
+    assert_eq!(output_lines(&defaulted_log), ["2\tLab"]);
+}
+
+#[test]
+fn a_builtin_run_binds_to_the_tab_it_is_given_and_to_none_otherwise() {
+    let gui = Gui::start();
+    let mut lab = Lab::next_to(&gui);
+    lab.install_builtin(&[("linux/send.js", SEND_TWO)]);
+    let core = gui.saved("core-sw1");
+    gui.open_tab(3, Some(&core));
+    gui.open_tab(9, None);
+
+    let (bound, bound_log) = lab.run(&["builtin:linux/send.js", "--tab", "core-sw1"]);
+    let (unattended, unattended_log) =
+        lab.run(&["builtin:linux/send.js", "--tab", "3", "--non-interactive"]);
+    let (unbound, unbound_log) = lab.run(&["builtin:linux/send.js"]);
+
+    assert_eq!(bound, Exit::Success, "{bound_log}");
+    assert_eq!(unattended, Exit::Success, "{unattended_log}");
+    for log in [&bound_log, &unattended_log] {
+        assert_eq!(
+            output_lines(log),
+            ["3 sent", "9 tab_out_of_scope", "1"],
+            "{log}"
+        );
+    }
+    assert_eq!(unbound, Exit::Success, "{unbound_log}");
+    assert_eq!(
+        output_lines(&unbound_log),
+        ["3 tab_not_bound", "9 tab_not_bound", "1"]
+    );
+    assert_eq!(gui.sent_to(), [3, 3]);
+}
+
+#[test]
+fn a_name_that_leaves_the_folder_is_a_usage_error_and_nothing_runs() {
+    let mut lab = Lab::new();
+    lab.install_builtin(&[("linux/hello.lua", HELLO)]);
+    lab.script("escape.lua", "print('escaped')");
+    let outside = lab.dir.path().join("outside.lua");
+    std::fs::write(&outside, "print('escaped')").expect("outside");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        &outside,
+        lab.dir.path().join("builtin-scripts/linux/link.lua"),
+    )
+    .expect("link");
+    let data = lab.data().to_string_lossy().into_owned();
+
+    for name in [
+        "builtin:../escape.lua",
+        "builtin:/etc/passwd",
+        #[cfg(unix)]
+        "builtin:linux/link.lua",
+    ] {
+        let (exit, log) = lab.run(&[name, "--data-dir", &data]);
+
+        assert_eq!(exit, Exit::Usage, "{name}: {log}");
+        assert!(!log.contains("escaped"), "{name}: {log}");
+    }
+}
+
+#[test]
+fn an_unknown_name_lists_what_is_installed_and_no_folder_says_so() {
+    let mut lab = Lab::new();
+    let (none, none_log) = lab.run(&["builtin:linux/hello.lua"]);
+    lab.install_builtin(&[("linux/hello.lua", HELLO), ("linux/a.py", "")]);
+
+    let (unknown, unknown_log) = lab.run(&["builtin:linux/nope.lua"]);
+
+    assert_eq!(none, Exit::Usage, "{none_log}");
+    assert!(
+        none_log.contains("no built-in scripts are installed"),
+        "{none_log}"
+    );
+    assert_eq!(unknown, Exit::Usage, "{unknown_log}");
+    assert!(
+        unknown_log.contains("available: builtin:linux/a.py, builtin:linux/hello.lua"),
+        "{unknown_log}"
+    );
+}
+
+#[test]
+fn a_relative_path_that_looks_like_a_name_is_a_file() {
+    let mut lab = Lab::new();
+    lab.install_builtin(&[("x.lua", HELLO)]);
+
+    let (exit, log) = lab.run(&["./builtin:no-such-file.lua"]);
+
+    assert_eq!(exit, Exit::Usage, "{log}");
+    assert!(log.contains("could not be read"), "{log}");
+    assert!(!log.contains("built-in"), "{log}");
 }

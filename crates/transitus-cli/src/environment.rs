@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use transitus_core::paths::AppPaths;
+use transitus_script::host::BuiltinLibrary;
 use transitus_script::python::PythonConfig;
 use transitus_script::rpc::{Endpoint, KeyringTokenStore, TokenStore};
 
@@ -47,6 +48,8 @@ pub struct Environment {
     pub tokens: Box<dyn TokenStore + Send + Sync>,
     /// The Python interpreter and client package for `.py` scripts.
     pub python: PythonConfig,
+    /// The scripts installed with Transitus, run as `builtin:<name>`.
+    pub builtin: BuiltinLibrary,
 }
 
 impl Environment {
@@ -62,6 +65,7 @@ impl Environment {
             endpoint: Endpoint::for_current_user().ok(),
             tokens: Box::new(KeyringTokenStore),
             python: PythonConfig::installed(exe_dir),
+            builtin: BuiltinLibrary::installed(exe_dir),
         })
     }
 

@@ -6,6 +6,7 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use transitus_core::build_info::RELEASE_VERSION_TEXT;
 use transitus_core::button_bar::HookArg;
+use transitus_script::host::BuiltinLibrary;
 use transitus_ssh::known_hosts::KnownHostsStore;
 
 use crate::tab_choice::TabChoice;
@@ -36,7 +37,8 @@ pub enum Command {
 
 #[derive(Clone, Debug, Args)]
 pub struct RunScriptArgs {
-    /// The script file
+    /// The script file, or builtin:<name> for a script installed with Transitus (for example
+    /// builtin:linux/01-lvm-expand.py); a file really named builtin:x is given as ./builtin:x
     pub script: PathBuf,
 
     /// A script argument as KEY=VALUE (repeatable). Never pass passwords or tokens here: other
@@ -108,6 +110,19 @@ impl RunScriptArgs {
         self.headless || self.data_dir.is_some()
     }
 
+    /// The script argument when it names a built-in script (`builtin:<name>`, prefix included).
+    pub fn builtin_name(&self) -> Option<&str> {
+        self.script
+            .to_str()
+            .filter(|name| BuiltinLibrary::owns(name))
+    }
+
+    /// The script as the log and messages name it: the built-in name, else the path.
+    pub fn script_label(&self) -> String {
+        self.builtin_name()
+            .map_or_else(|| self.script.display().to_string(), str::to_owned)
+    }
+
     pub fn timeout(&self) -> Duration {
         Duration::from_secs(self.timeout)
     }
@@ -136,7 +151,12 @@ impl RunScriptArgs {
     /// The arguments of the same run without `--detach`, logging to `log`, with paths made
     /// absolute so the background process does not depend on the working directory.
     pub fn detached_child(&self, log: &Path) -> Vec<OsString> {
-        let mut out: Vec<OsString> = vec![absolute(&self.script).into()];
+        // A built-in name is resolved by the child against its own install.
+        let script = match self.builtin_name() {
+            Some(name) => name.into(),
+            None => absolute(&self.script).into(),
+        };
+        let mut out: Vec<OsString> = vec![script];
         for arg in &self.args {
             out.push("--arg".into());
             out.push(format!("{}={}", arg.key, arg.value).into());
@@ -507,6 +527,56 @@ mod tests {
         ] {
             assert_eq!(parse(line).expect_err("usage").exit_code(), 2, "{line:?}");
         }
+    }
+
+    #[test]
+    fn a_builtin_name_is_told_from_a_file_by_its_prefix() {
+        let builtin = parse(&["builtin:linux/hello.py"]).expect("builtin");
+
+        assert_eq!(builtin.builtin_name(), Some("builtin:linux/hello.py"));
+        assert_eq!(builtin.script_label(), "builtin:linux/hello.py");
+        for file in ["./builtin:x", "job.lua", "Builtin:x"] {
+            assert_eq!(parse(&[file]).expect(file).builtin_name(), None, "{file}");
+        }
+    }
+
+    #[test]
+    fn a_builtin_name_takes_the_run_options_like_a_file() {
+        let args = parse(&[
+            "builtin:linux/hello.py",
+            "--tab",
+            "web01",
+            "--non-interactive",
+            "--arg",
+            "who=x",
+        ])
+        .expect("ok");
+
+        assert_eq!(args.tab, Some(TabChoice::Session("web01".into())));
+        assert!(args.non_interactive);
+        assert_eq!(args.provided().get("who").map(String::as_str), Some("x"));
+    }
+
+    #[test]
+    fn a_detached_child_keeps_a_builtin_name_and_makes_a_file_absolute() {
+        let builtin = parse(&["builtin:linux/hello.py", "--detach", "--tab", "web01"])
+            .expect("ok")
+            .detached_child(Path::new("run.log"));
+        let file = parse(&["./builtin:x", "--detach"])
+            .expect("ok")
+            .detached_child(Path::new("run.log"));
+
+        assert_eq!(builtin[0], "builtin:linux/hello.py");
+        assert!(Path::new(&file[0]).is_absolute(), "{file:?}");
+        let reparsed = parse(
+            &builtin
+                .iter()
+                .map(|arg| arg.to_str().expect("utf-8"))
+                .collect::<Vec<_>>(),
+        )
+        .expect("child args parse");
+        assert_eq!(reparsed.builtin_name(), Some("builtin:linux/hello.py"));
+        assert_eq!(reparsed.tab, Some(TabChoice::Session("web01".into())));
     }
 
     #[test]

@@ -62,7 +62,7 @@ Docs live in `docs/`, one topic per file: `docs/user/` for end users, `docs/admi
 - Task-oriented headings in sentence case, one command per code block, tables for parallel facts
 - Use `-` instead of an em dash, and no emoji
 - Link to a fact that lives elsewhere instead of copying it
-- Add a new page to the index in [`docs/README.md`](../README.md)
+- Add a new page to the index in [`docs/README.md`](../README.md), then run [`scripts/docs-links.sh`](../../scripts/docs-links.sh): it fails on a broken link or anchor and on a page the index does not list
 
 ## Releases
 

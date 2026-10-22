@@ -8,9 +8,29 @@ Each setting with more to say has an **i** icon after its name. Point at it, or 
 
 Close the settings window when you are done. Ctrl+Shift+B brings the main window and its workspace forward from any window
 
-![The settings window on Appearance: the section list on the left and the theme, window mode, title bar and tooltip delay settings on the right](../assets/screenshots/settings.png)
+![The settings window on Appearance: the section list on the left and the theme, window mode, title bar, tooltip delay and connect bar shortcut settings on the right](../assets/screenshots/settings.png)
 
 ## Settings window
+
+The sections are listed in this order. **Administrator policy problems** and **Settings problems** appear only while there is something to report
+
+| Section | Holds |
+| --- | --- |
+| Administrator policy problems, Settings problems | Values that were not used, see below the table |
+| Appearance | Theme, window mode, title bar, tooltip delay, connect bar shortcut |
+| Terminal escape sequences | The clipboard, title report, terminal replies and hyperlink rows, and **Strict escapes** while an administrator manages it |
+| Smart cards | PKCS#11 module path |
+| Automation | Automation API, script folder |
+| Protocol defaults | The **Open protocol profiles** button, see [Protocol defaults](#protocol-defaults) |
+| Updates | See [Updates](#updates) |
+| Network | The app-wide proxy, see [Network](#network) |
+| Credential vault | Vault idle lock |
+| Panels and sending | Panel tab titles, send line ending, confirm send above |
+| Panel opening | What opens the session list and the Extensibility drawer, remember folder state |
+| SSH host keys | Confirm new hosts, strict KEX, legacy host keys |
+| Custom themes | See [Create, edit and delete a custom theme](#create-edit-and-delete-a-custom-theme) |
+| File system | See [File system](#file-system) |
+| Import and export | See [Import and export](#import-and-export) |
 
 | Setting | Choices | Default | Notes |
 | --- | --- | --- | --- |
@@ -23,6 +43,7 @@ Close the settings window when you are done. Ctrl+Shift+B brings the main window
 | Clipboard read | Deny | Fixed | Whether a program may read your clipboard (OSC 52). Shown for information, not configurable |
 | Title report | Deny | Fixed | Shown for information |
 | Terminal replies | Validated replies only | Fixed | How Transitus answers terminal queries such as DECRQSS and color queries. Shown for information |
+| Strict escapes | On, Off | Not shown | Appears only while an administrator manages it (**Managed by your administrator**). On denies every reply and every OSC 52 clipboard action a program in a terminal can ask for. See [policy](../admin/policy-reference.md#what-each-setting-does) |
 | Hyperlinks | Confirm | Fixed | What happens when a link a program drew is activated (OSC 8). Shown for information |
 | PKCS#11 module path | A file path, or empty | Auto-discover | The smart card module used for SSH authentication. Type a path and choose **Apply** |
 | Automation API | On, Off | On | Lets [scripts](scripting.md) and command-line tools drive Transitus. A running Transitus instance that already serves the API is reached instead of starting a second server |
@@ -44,7 +65,7 @@ If the settings file cannot be loaded, the screen says so and every field is rea
 
 ### Theme
 
-Transitus ships a dark theme (neutral near-black with grey text and one blue accent, the default) and a light theme and a high-contrast dark and light theme (white on black, black on white, every color at 7:1 or more against the page, an inverted active tab and a matching set of 16 terminal colors). **Follow system** follows only the operating system's light or dark mode. **Follow system including high contrast** does the same and switches to a high-contrast theme while the operating system's high-contrast setting is on; it is a separate choice so nobody gets high contrast unasked
+Transitus ships a dark theme (neutral near-black with grey text and one blue accent, the default) and a light theme and a high-contrast dark and light theme (white on black, black on white, every color at 7:1 or more against the page, an inverted active tab and a matching set of 16 terminal colors). **Follow system** follows only the operating system's light or dark mode. **System + contrast** does the same and switches to a high-contrast theme while the operating system's high-contrast setting is on; it is a separate choice so nobody gets high contrast unasked
 
 | System | How high contrast is detected | Not detected |
 | --- | --- | --- |
@@ -97,7 +118,7 @@ The **Protocol defaults** section has one button, **Open protocol profiles**, wh
 | Tab text and Template | **Show in tab** and **Template** of a session and of every protocol profile. See [Tab text](sessions.md#tab-text) |
 | `session_logging_default` in `settings.toml` | **Logging** of a session and of the SSH, Telnet and Serial profiles. See [Session logging](sessions.md#session-logging) |
 
-The first start after the upgrade moved the values you had set into the default profiles of the protocols ([After upgrading](profiles.md#after-upgrading)). The old keys stay in `settings.toml` so an older version finds them, and this version no longer reads them. No administrator policy governs these settings, except the logging default, see [policy](../admin/policy-reference.md#locks-and-protocol-profiles)
+The first start after the upgrade moved the values you had set into the default profiles of the protocols ([After upgrading](profiles.md#after-upgrading)). The old keys stay in `settings.toml` and this version no longer reads them; going back to an older version is covered under [After upgrading](profiles.md#after-upgrading). No administrator policy governs these settings, except the logging default, see [policy](../admin/policy-reference.md#locks-and-protocol-profiles)
 
 ### Updates
 

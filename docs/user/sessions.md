@@ -97,6 +97,7 @@ An administrator policy can lock the connect-through choice (when it manages the
 
 A session leaves most of its settings to its [protocol profile](profiles.md#protocol-profiles), so one change in a profile reaches every session that does not choose its own value. The profiles, and the order in which a value is looked up, are explained in [Protocol profiles](profiles.md#protocol-profiles)
 
+- The profiles are made and edited in the **Profiles** window, which **Open protocol profiles** under **Protocol defaults** in [Settings](settings.md#protocol-defaults) also opens
 - **Protocol profile** on the General tab chooses the profile. **Default (name)** is the default profile of the protocol, and follows it when you make another profile the default. Changing the protocol clears the choice. A profile that no longer exists shows "The protocol profile was not found, using the default"
 - A row that is not set shows the value the session will use, with a line under it that says where it comes from, for example `Inherited: 22 (from Default (Default))`. The source is the name of a profile, `Default (name)` for a default profile, **Built-in** or **Administrator policy**
 - Changing a row sets it on the session. A row that is set has a **Reset to inherited** button, which takes the value off the session again. A row that an administrator locks cannot be changed or reset
@@ -322,9 +323,9 @@ The **Cursor blinks**, **Blinking text** and **Scrollback lines** rows are in th
 
 ### Blinking text
 
-Text a program marks as blinking (SGR 5 and 6, for example `printf '\e[5mblink\e[0m'`) is shown and hidden on the rhythm of the blinking cursor, about twice a second. Only the letters disappear: the cell background and an underline or strike-through stay. A highlight rule that sets the blink style blinks the same way, see [Highlighting](highlighting.md#rules). The terminal redraws on that rhythm only while a blinking cell is on screen; a terminal with none requests no extra redraws.
+Text a program marks as blinking (SGR 5 and 6, for example `printf '\e[5mblink\e[0m'`) is shown and hidden on the rhythm of the blinking cursor, about twice a second. Only the letters disappear: the cell background and an underline or strike-through stay. A highlight rule that sets the blink style blinks the same way, see [Highlighting](highlighting.md#rules). The terminal redraws on that rhythm only while a blinking cell is on screen; a terminal with none requests no extra redraws
 
-Text is drawn steadily when **Blinking text** is off for the session (or its [protocol profile](profiles.md#protocol-profiles)), and while the operating system asks for reduced motion. The cursor blink is a separate setting and does not follow the system motion setting. A change to **Blinking text** applies like the other terminal rows: when the tab connects or reconnects, and at once for a value saved in a profile.
+Text is drawn steadily when **Blinking text** is off for the session (or its [protocol profile](profiles.md#protocol-profiles)), and while the operating system asks for reduced motion. The cursor blink is a separate setting and does not follow the system motion setting. A change to **Blinking text** applies like the other terminal rows: when the tab connects or reconnects, and at once for a value saved in a profile
 
 Reduced motion is read when Transitus starts and whenever the system light or dark mode changes, never while drawing, so a change to the system setting shows up at the next of those events:
 
@@ -333,7 +334,7 @@ Reduced motion is read when Transitus starts and whenever the system light or da
 | Windows | The client area animations setting (Settings > Accessibility > Visual effects > Animation effects) | Animation effects are off |
 | Linux | The desktop portal key `org.freedesktop.appearance reduced-motion`, else GNOME `org.gnome.desktop.interface enable-animations` through `gdbus` and `gsettings` | The portal reports reduced motion, or GNOME animations are off. A missing tool, a missing session bus or an unreadable answer counts as motion allowed |
 
-Other systems are not detected; turn **Blinking text** off there.
+Other systems are not detected; turn **Blinking text** off there
 
 ### What the remote host may do to your terminal
 
@@ -347,7 +348,7 @@ Programs on the remote side can send escape sequences. Transitus gates the ones 
 | Replies to terminal queries (DECRQSS, color queries) | Only validated, length-limited replies | No |
 | Open a hyperlink (OSC 8) | Asks first, shows the real target, only `http`, `https` and `mailto` | No |
 
-Clipboard write is allowed by default so remote editors can copy to your clipboard. If you work on hosts you do not trust, set it to **Ask** or **Deny** under [Settings](settings.md). An administrator can lock this setting
+Clipboard write is allowed by default so remote editors can copy to your clipboard. If you work on hosts you do not trust, set **Clipboard write** to **Ask** or **Deny** under **Terminal escape sequences** in [Settings](settings.md#settings-window). An administrator can lock this setting
 
 ### Session logging
 
@@ -355,7 +356,7 @@ Transcript logging is off by default. Each session chooses under **Logging** in 
 
 ### Tab text
 
-Each session chooses what its tab shows, under **Tab text** on the General tab. Until it chooses, it inherits the choice of its [protocol profile](profiles.md#protocol-profiles), which starts as **Name + host title**; **Reset to inherited** returns to it
+Each session chooses what its tab shows, with **Show in tab** in the **Tab text** group of the General tab. Until it chooses, it inherits the choice of its [protocol profile](profiles.md#protocol-profiles), which starts as **Name + host title**; **Reset to inherited** returns to it
 
 | Choice | The tab shows |
 | --- | --- |

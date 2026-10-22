@@ -1,8 +1,8 @@
 # IME review: manual runbook
 
-Audience: developers and QA checking CJK input (IME composition) in the terminal on real desktops. Unit tests cover the terminal's side of the contract; only a real input method shows where the candidate window lands and what the platform does when focus moves mid-composition.
+Audience: developers and QA checking CJK input (IME composition) in the terminal on real desktops. Unit tests cover the terminal's side of the contract; only a real input method shows where the candidate window lands and what the platform does when focus moves mid-composition
 
-Run it before a release that touches `crates/transitus-app/src/widgets/terminal/{ime,input}.rs`, the workspace focus handling, or the iced/winit versions. One run covers one platform and input method, in both a single pane and tiled panes.
+Run it before a release that touches `crates/transitus-app/src/widgets/terminal/{ime,input}.rs`, the workspace focus handling, or the iced/winit versions. One run covers one platform and input method, in both a single pane and tiled panes
 
 ## What you need
 
@@ -33,16 +33,16 @@ On Linux:
 scripts/ime-review/run.sh --platform "GNOME Wayland + IBus" --connect ssh:test-host:22
 ```
 
-2. The script prints the environment, writes it with a results template to a new folder under `target/ime-review/`, and starts the app with the IME trace on. `--connect`/`-Connect` opens the session at startup in debug builds (the default build); with a release binary, open the session from the session tree instead.
-3. Work through the steps below. After each step press **Ctrl+Shift+F12** in the terminal: the trace so far is appended to `ime-trace.txt` in the output folder as a numbered dump and the buffer starts over.
-4. Fill in `results.md` in the output folder: one row per step, with the dump number.
-5. Quit the app. Copy each row's result into the IME matrix for that platform.
+2. The script prints the environment, writes it with a results template to a new folder under `target/ime-review/`, and starts the app with the IME trace on. `--connect`/`-Connect` opens the session at startup in debug builds (the default build); with a release binary, open the session from the session tree instead
+3. Work through the steps below. After each step press **Ctrl+Shift+F12** in the terminal: the trace so far is appended to `ime-trace.txt` in the output folder as a numbered dump and the buffer starts over
+4. Fill in `results.md` in the output folder: one row per step, with the dump number
+5. Quit the app. Copy each row's result into the IME matrix for that platform
 
-To force X11 inside a Wayland session, run `run.sh --x11`: it starts the app with `WAYLAND_DISPLAY` and `WAYLAND_SOCKET` unset (winit picks Wayland whenever either is set). `XMODIFIERS` must name the input method or no IME events arrive on X11.
+To force X11 inside a Wayland session, run `run.sh --x11`: it starts the app with `WAYLAND_DISPLAY` and `WAYLAND_SOCKET` unset (winit picks Wayland whenever either is set). `XMODIFIERS` must name the input method or no IME events arrive on X11
 
 ## The IME trace
 
-With `TRANSITUS_DEBUG_IME=1` the terminal keeps the last 4096 IME events in memory. The scripts set it; without it nothing is recorded and Ctrl+Shift+F12 is an ordinary key sent to the session.
+With `TRANSITUS_DEBUG_IME=1` the terminal keeps the last 4096 IME events in memory. The scripts set it; without it nothing is recorded and Ctrl+Shift+F12 is an ordinary key sent to the session
 
 The trace never contains text. Each line has the time in milliseconds since the trace started, the terminal (`t<id>`, one per tab), the event and, where it applies, the IME area in window coordinates (logical pixels) or a length in characters:
 
@@ -66,13 +66,13 @@ The trace never contains text. Each line has the time in milliseconds since the 
 | `reset-armed`, `reset-skip` | The terminal that took focus from a composing one resets the platform IME: it asks for nothing in one redraw (`reset-skip`) and asks again in the next |
 | `window-focused`, `window-unfocused` | The window gained or lost focus |
 
-Window ids are not in the trace (the widget does not know its window); keep the review to one window.
+Window ids are not in the trace (the widget does not know its window); keep the review to one window
 
-`TRANSITUS_DEBUG_IME_OUT` sets the dump file; the default is `transitus-ime-trace.txt` in the per-user Transitus log directory (the folder the app log is written to).
+`TRANSITUS_DEBUG_IME_OUT` sets the dump file; the default is `transitus-ime-trace.txt` in the per-user Transitus log directory (the folder the app log is written to)
 
 ## Steps
 
-Do each step in a single pane first, then split the tab (Ctrl+Shift+E) and repeat in the right-hand pane. Type a two- or three-character word in the input method; never use real secrets.
+Do each step in a single pane first, then split the tab (Ctrl+Shift+E) and repeat in the right-hand pane. Type a two- or three-character word in the input method; never use real secrets
 
 | Step | Do | Expected |
 | --- | --- | --- |
@@ -85,7 +85,7 @@ Do each step in a single pane first, then split the tab (Ctrl+Shift+E) and repea
 | (d4) Pane switch by keyboard (tiled) | Start a composition in pane A, press Alt+Shift+Arrow towards B | As (d3), or the input method keeps the shortcut while composing and focus does not move; record which |
 | (e) Scrolled view | Fill the screen (`seq 200`), scroll back with Shift+PageUp, start a composition | The view snaps to the live screen; preedit and candidate window are at the real cursor |
 
-When a composition is abandoned by a focus move it is discarded, never committed: the platform may still report its text as a commit when the IME is turned off (Windows does on `WM_IME_ENDCOMPOSITION`); the trace shows that as `commit len=N dropped`.
+When a composition is abandoned by a focus move it is discarded, never committed: the platform may still report its text as a commit when the IME is turned off (Windows does on `WM_IME_ENDCOMPOSITION`); the trace shows that as `commit len=N dropped`
 
 ## Upstream precedents
 

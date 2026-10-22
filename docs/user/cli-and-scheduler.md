@@ -91,9 +91,9 @@ See [Built-in scripts](../cli-scheduling.md#built-in-scripts)
 | `3` | Timed out |
 | `4` | Store busy |
 | `5` | Connection to the running Transitus failed |
-| `6` | Refused by policy: a Python script while the local API is off |
+| `6` | Refused by policy: a Python script while the local API is off, `import --apply-settings` while Transitus runs, or `vault unattended enable` as root or when the administrator forbids it |
 | `7` | Internal error |
-| `8` | Vault unavailable: no vault, unattended unlock off or not usable by this account, or a wrong master password |
+| `8` | Vault unavailable: no vault, unattended unlock off, forbidden by the administrator or not usable by this account, or a wrong master password |
 | `130` | Interrupted |
 
 ## Forget a server's identity

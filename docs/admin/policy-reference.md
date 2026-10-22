@@ -1,5 +1,3 @@
-| Unattended vault unlock | `1` refuses `transitus-cli vault unattended enable` (exit code 6) and stops headless runs and `transitus-cli export --with-credentials` from using a key that was turned on before (exit code 8, nothing read from the keyring); an administrator's `0` leaves it to the user. `vault unattended disable` keeps working, so a user can remove the key. There is no Settings window row | Yes, at the next `transitus-cli` run |
-| Unattended vault unlock | `ForbidUnattendedVaultUnlock` (DWORD) | `forbid_unattended_vault_unlock` | `0` or `1`, `false` or `true` | users may turn it on |
 # Admin policy reference
 
 Audience: administrators who lock down or pre-configure Transitus for a managed fleet (Windows registry or Linux policy files)
@@ -27,7 +25,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 
 ## Settings
 
-28 settings, 36 registry values. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
+28 settings, 38 registry values. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
 
 | Setting | Registry value | TOML key | Allowed values | Unmanaged default |
 | --- | --- | --- | --- | --- |
@@ -58,6 +56,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | SSH legacy host key algorithms | `SshAllowLegacyHostKeyAlgorithms` (DWORD) | `ssh_allow_legacy_host_key_algorithms` | `0` or `1`, `false` or `true` | users choose, refused |
 | SSH legacy algorithm profiles | `SshForbidLegacyAlgorithms` (DWORD) | `ssh_forbid_legacy_algorithms` | `0` or `1`, `false` or `true` | legacy profiles allowed |
 | SSH allowed algorithm profiles | `SshAllowedProfiles` (string) | `ssh_allowed_profiles` | profile ids, comma-separated string on Windows, array of strings in TOML | every profile allowed |
+| Unattended vault unlock | `ForbidUnattendedVaultUnlock` (DWORD) | `forbid_unattended_vault_unlock` | `0` or `1`, `false` or `true` | users may turn it on |
 
 Every switch except `SessionLoggingDefault` is a security switch: a DWORD other than 0 or 1 is rejected, the setting stays unmanaged and the problem is listed. This includes the four older `Rdp*` values, which earlier builds read any non-zero DWORD as allowed: an `Rdp*` value of `2` or more is now reported and no longer locks anything. Only `SessionLoggingDefault` reads any non-zero DWORD as on, because it is a default and not a restriction. In TOML every boolean must be a real boolean, so `1` or `"no"` is rejected
 
@@ -86,6 +85,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | SSH legacy host key algorithms | `0` refuses DSA and short RSA host keys and SHA-1 `ssh-rsa` host key signatures. `1` accepts them and locks that | Yes, applies to the next connection |
 | SSH legacy algorithm profiles | `1` refuses to connect with any [algorithm profile](../user/profiles.md#ssh-algorithm-profiles) that has **Allow legacy algorithms** on, the built-in **Legacy network gear** profile and a session's own custom algorithm set included. The session fails with a message that the administrator forbids it and never falls back to another profile. `0` allows them and locks that | Yes, applies to the next connection |
 | SSH allowed algorithm profiles | Only the listed profiles may be used, see [Allowed SSH profiles](#allowed-ssh-profiles) | Yes, applies to the next connection |
+| Unattended vault unlock | `1` refuses `transitus-cli vault unattended enable` (exit code 6) and stops headless runs and `transitus-cli export --with-credentials` from using a key that was turned on before (exit code 8, nothing read from the keyring); an administrator's `0` leaves it to the user. `vault unattended disable` keeps working, so a user can remove the key. There is no Settings window row | Yes, at the next `transitus-cli` run |
 
 ### Locks and protocol profiles
 
@@ -137,7 +137,7 @@ A policy proxy carries no password: SOCKS4 and SOCKS4a send the user id and need
 | `UpdateInstallWindowEndHour`, `UpdateInstallWindowEndMinute` (DWORD) | `install_window.end_hour`, `end_minute` | Window end, exclusive |
 | `UpdateInstallWindowDays` (DWORD) | `install_window.days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]` | Days of the week the window applies to, default every day |
 
-The five window values are only read for `Auto`, and a missing one counts as 0 (one of the wrong registry type rejects `Auto` instead), except the days, which count as every day. The window repeats on the chosen days and may cross midnight; a window that crosses midnight belongs to the day it starts on, so a Saturday 23:00 to 02:00 window also covers Sunday until 02:00 even when Sunday is not chosen. Weekdays and times are the machine's local time. A start equal to the end means the whole day (on the chosen days).
+The five window values are only read for `Auto`, and a missing one counts as 0 (one of the wrong registry type rejects `Auto` instead), except the days, which count as every day. The window repeats on the chosen days and may cross midnight; a window that crosses midnight belongs to the day it starts on, so a Saturday 23:00 to 02:00 window also covers Sunday until 02:00 even when Sunday is not chosen. Weekdays and times are the machine's local time. A start equal to the end means the whole day (on the chosen days)
 
 `UpdateInstallWindowDays` is a bitmask: Monday 1, Tuesday 2, Wednesday 4, Thursday 8, Friday 16, Saturday 32, Sunday 64, added together. 127 is every day, 31 is Monday to Friday, 96 is the weekend. `0`, a value above 127 and a day list that is empty or names an unknown day (the names are `mon` to `sun`) are rejected and reported under **Administrator policy problems**, and the whole update mode stays unmanaged. Even in `Auto` mode an install is held back while any session is open, and a per-machine MSI or a deb is never installed without a person ([update details](../user/updates.md))
 
@@ -209,7 +209,7 @@ How the template maps to the registry values
 
 - Enabled or Disabled on a switch writes the DWORD 1 or 0 (for example Disabled on "Local automation API" writes `LocalApiEnabled` = 0). Not configured removes the value
 - A setting that picks a value (theme, proxy, update mode and so on) writes its value when Enabled. Disabled and Not configured both write nothing
-- The template follows Microsoft's ADMX schema ([MS-GPREG ADMX Policy Definition Schema](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpreg/81a89003-5121-4216-b788-fde8daa71c78)) and the structure of the templates Windows ships. All 24 registry value names, the enum names and the numeric ranges were checked against `policy.rs`, and every string and presentation reference was checked to resolve. It has not been loaded into the Group Policy editor, so open it once in a test environment before rolling it out. A unit test in `policy.rs` fails when the template's value names, the ADML string references or the names on this page drift from `policy.rs`, so change them together
+- The template follows Microsoft's ADMX schema ([MS-GPREG ADMX Policy Definition Schema](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpreg/81a89003-5121-4216-b788-fde8daa71c78)) and the structure of the templates Windows ships. Every registry value name, the enum names and the numeric ranges were checked against `policy.rs`, and every string and presentation reference was checked to resolve. It has not been loaded into the Group Policy editor, so open it once in a test environment before rolling it out. A unit test in `policy.rs` fails when the template's value names, the ADML string references or the names on this page drift from `policy.rs`, so change them together
 
 There is no ADMX for Linux, and no Intune or MDM policy mapping is shipped
 

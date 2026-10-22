@@ -12,7 +12,7 @@ Transitus is a Rust workspace: an [iced](https://iced.rs) 0.14 GUI (`transitus`)
 | `crates/transitus-vault` | Credential vault: random data key, key slots wrapped by an Argon2id master password or the OS keyring, XChaCha20-Poly1305 entries, crash-safe data key rotation. See the [vault page](../user/vault.md) |
 | `crates/transitus-smartcard` | Shared PC/SC and PKCS#11 service, module discovery, the PIN prompt trait |
 | `crates/transitus-term` | Terminal engine: grid, scrollback, reflow, Unicode width, VT parser, the escape-sequence security gate, session logging, the regex highlight engine |
-| `crates/transitus-proto` | The `Transport` trait, connection lifecycle and reconnect, the keepalive scheduler, a reusable `MockTransport` |
+| `crates/transitus-proto` | The `Transport` trait, connection lifecycle and reconnect, the keepalive scheduler, the port knock sender (`knock.rs`, which runs before a dial and is injected with a `KnockTransport` so tests need no sockets), a reusable `MockTransport` |
 | `crates/transitus-ssh` | russh client: pluggable authentication (agent, keys, FIDO, smart card, Kerberos), host key verification, algorithm profiles, jump and proxy chains, port and X11 forwarding, SFTP and SCP |
 | `crates/transitus-telnet`, `crates/transitus-serial` | Telnet with its own IAC handling, and serial over tokio-serial |
 | `crates/transitus-ftp` | Own FTP and FTPS client (plain, explicit and implicit TLS, passive or active, through the session proxy or jump chain) behind the SFTP `RemoteFs`, so the file browser and transfer queue work against it unchanged; FTPS certificate trust with pins and a prompt |
@@ -23,7 +23,7 @@ Transitus is a Rust workspace: an [iced](https://iced.rs) 0.14 GUI (`transitus`)
 | `crates/transitus-import` | Native encrypted export and import, and the SecureCRT, PuTTY, Remmina and OpenSSH config importers |
 | `crates/transitus-update` | Self-update: release feed client, signed manifest and minisign verification, resumable download, per install type install (MSI, portable, AppImage, deb download), rollback and health, `UpdateService` and its persisted state |
 | `crates/transitus-app` | The `transitus` GUI binary |
-| `crates/transitus-cli` | The `transitus-cli` binary and library: headless `run-script` |
+| `crates/transitus-cli` | The `transitus-cli` binary and library: `run-script` (headless or forwarded to a running app), `forget-host`, `export`, `import` and `vault unattended` |
 | `xtask/`, `scripts/` | Build, test, package, version and release logic, and thin shell wrappers |
 | `ci/`, `.gitlab-ci.yml` | CI image and per-concern job files |
 | `packaging/` | Per-format package assets, the pinned Python runtime manifest, the minisign public keys |
@@ -86,7 +86,7 @@ Two limits are accepted, not bugs. REP (`CSI n b`) repeats the last printed char
 
 ### Automation
 
-The API is one model (`transitus-script::api`): a `Request` enum, an `Api` dispatcher and a `Host` trait for what only the live GUI can answer (tabs, connecting). The GUI implements `Host` with `GuiHost`; the CLI implements an `ApiBackend` that is either local (headless stores) or a forward to a running GUI over the local JSON-RPC server. Lua and JavaScript engines run in process under limits and a capability manifest; Python runs out of process with a scoped token. The schema, editor typings and Python stubs are generated from the model; the stored types (`ProtocolConfig` and everything under it, profiles) derive `JsonSchema` in `transitus-core` behind its `jsonschema` feature, which only `transitus-script` enables, so a new field or type there reaches the typings with no second description. A type serde stores in a shape the typings generator cannot read (an externally tagged enum) gets a `schema_with` function next to it
+The API is one model (`transitus-script::api`): a `Request` enum, an `Api` dispatcher and a `Host` trait for what only the live GUI can answer (tabs, connecting). The GUI implements `Host` with `GuiHost`; the CLI implements an `ApiBackend` that is either local (headless stores) or a forward to a running GUI over the local JSON-RPC server. Lua and JavaScript engines run in process under limits and a capability manifest; Python runs out of process with a scoped token. The schema, editor typings and Python stubs are generated from the model; the stored types (`ProtocolConfig` and everything under it, profiles) derive `JsonSchema` in `transitus-core` behind its `jsonschema` feature, which only `transitus-script` enables, so a new field or type there reaches the typings with no second description. A type serde stores in a shape the typings generator cannot read (an externally tagged enum) gets a `schema_with` function next to it. Two rules of the model are enforced in the dispatcher, not in each method. Tab binding: a script run acts on the tab it started from unless its manifest holds `tabs:any`, and `TabAccess::admit` in [`api/host.rs`](../../crates/transitus-script/src/api/host.rs) checks every call against the tabs its method targets (`Request::tab_targets` classifies each method, so a new method must be classified). Secret handles: a secret typed for a run (`ui.secret`, a `secret` form field or parameter) lives in `RunSecrets` ([`host/secrets.rs`](../../crates/transitus-script/src/host/secrets.rs)) for that run only, a script holds an opaque `SecretHandle`, and only `tabs.run_command` accepts one, as `secret_input`
 
 ### Updates
 
@@ -121,7 +121,7 @@ Typed passwords, PINs, prompt answers and the RPC bearer token that Transitus co
 - ctap-hid-fido2 copies the FIDO PIN into unwiped buffers
 - the tokio `BufReader` that wraps each connection of the local API server keeps the `rpc.authenticate` line in its 8 KiB buffer until the connection is dropped and the buffer is freed, unwiped. The same user can read process memory, and the same bearer token sits in `BearerToken` and the keyring
 
-The local API's own frame buffer is not on this list: `FrameBuf` (`transitus-script/src/rpc/protocol.rs`, used by `read_frame`) grows by copying into a larger buffer and wiping the old one, so it never leaves an earlier copy of an `rpc.authenticate` line behind. That guarantee covers `FrameBuf` only, not the `BufReader` buffer above.
+The local API's own frame buffer is not on this list: `FrameBuf` (`transitus-script/src/rpc/protocol.rs`, used by `read_frame`) grows by copying into a larger buffer and wiping the old one, so it never leaves an earlier copy of an `rpc.authenticate` line behind. That guarantee covers `FrameBuf` only, not the `BufReader` buffer above
 
 ## Extension seams
 

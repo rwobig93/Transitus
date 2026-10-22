@@ -63,7 +63,7 @@ Settings shows your install type under **Updates** ([Settings](settings.md#updat
 | Debian package | Transitus downloads and verifies the package, then shows the command to install it with root rights: `sudo apt install <file>.deb`. It never runs `sudo` itself | Never installs on its own |
 | Anything else (a development build, a moved program) | Not possible. The update window offers the release page | Notify only |
 
-An update installs in the scope of the installed MSI, and no setting or policy changes that scope.
+An update installs in the scope of the installed MSI, and no setting or policy changes that scope
 
 If an install fails part way, Transitus undoes the change. If it cannot fully undo it, the message names the folder that holds the previous files
 

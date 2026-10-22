@@ -121,7 +121,7 @@ A script can declare the values it takes in a `transitus:parameters` comment blo
 -- required = true
 ```
 
-Every key a declaration takes is described in [Script parameters](user/scripting.md#script-parameters).
+Every key a declaration takes is described in [Script parameters](user/scripting.md#script-parameters)
 
 Before the script starts, the CLI checks every `--arg` that names a declared parameter against its declaration: the type, the choices, the length and the pattern. A value that does not fit ends the run with exit code 2 and names the parameter, and the script prints nothing. Arguments the script does not declare pass through unchanged. A declared `default` fills in a parameter that `--arg` did not give; an explicit `--arg` always wins over it
 

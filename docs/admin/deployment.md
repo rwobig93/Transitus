@@ -183,8 +183,9 @@ The steps below turn update checks off and confirm that Transitus accepted the p
 | Update checks | `UpdatesEnabled` = 0, or `updates_enabled = false` | [update-check-policy.md](update-check-policy.md) |
 | Local scripting API | `LocalApiEnabled` = 0, or `local_api_enabled = false` | [local-api-policy.md](local-api-policy.md) |
 | Terminal clipboard writes (OSC 52) | `Osc52Policy` = `Deny`, or `osc52_policy = "Deny"` | Prompt asks every time. The default is Allow |
-| Session transcript logging | `SessionLoggingDefault` = 0, or `session_logging_default = false` | Forbids it for every session |
+| Session transcript logging | `SessionLoggingDefault` = 0, or `session_logging_default = false` | Forbids it for every session. `1` only makes logging the starting point, see [Locks and protocol profiles](policy-reference.md#locks-and-protocol-profiles) |
 | Accepting changed server identities | `ForbidChangedIdentityUpdate` = 1 | [changed-identity-policy.md](changed-identity-policy.md) |
+| Unattended vault unlock for headless runs | `ForbidUnattendedVaultUnlock` = 1, or `forbid_unattended_vault_unlock = true` | Refuses `transitus-cli vault unattended enable` and stops a key turned on earlier from being used, see [policy-reference.md](policy-reference.md#what-each-setting-does) |
 | RDP clipboard, drives, smart cards | `RdpClipboard`, `RdpDriveRedirection`, `RdpSmartCardRedirection` = 0 | [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) |
 | Legacy SSH algorithms | not available | No policy key exists, see [policy-reference.md](policy-reference.md#controls-that-have-no-policy-key) |
 | Diagnostic logging | not available | `LogLevel` has no off value |

@@ -116,6 +116,7 @@ Turning it on stores a key that opens the whole vault in the OS keyring of that 
 - Use a dedicated service account that runs only Transitus jobs and that nobody signs in to
 - Never turn it on for a shared account or an administrator account. On Linux `enable` refuses `root`; on Windows an administrator account is not detected, so the choice is yours
 - Python scripts and runs against a running Transitus never get a secret, with or without it: secrets never travel over the [local API](../admin/local-api-policy.md)
+- An administrator can forbid it with the `ForbidUnattendedVaultUnlock` policy ([policy reference](../admin/policy-reference.md#what-each-setting-does)). Then `enable` is refused with exit code 6, a key turned on earlier is not used and runs that need the vault end with exit code 8, and `disable` keeps working so you can remove the key. The window has no row for this policy
 
 ### Turn it on
 

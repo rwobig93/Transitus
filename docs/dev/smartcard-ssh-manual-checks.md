@@ -1,8 +1,8 @@
 # Smart card SSH auth: manual hardware checks
 
-Audience: developers and QA verifying the smart card signers (`crates/transitus-ssh/src/smartcard/`) on real hardware. CI covers the PKCS#11 path with SoftHSM2 and the Windows CNG path with a fake provider; only a real card proves PIN pad, retry-counter and driver behavior.
+Audience: developers and QA verifying the smart card signers (`crates/transitus-ssh/src/smartcard/`) on real hardware. CI covers the PKCS#11 path with SoftHSM2 and the Windows CNG path with a fake provider; only a real card proves PIN pad, retry-counter and driver behavior
 
-Run these before a release that touches `transitus-ssh/src/smartcard/` or `transitus-smartcard/`, on both Windows and Linux.
+Run these before a release that touches `transitus-ssh/src/smartcard/` or `transitus-smartcard/`, on both Windows and Linux
 
 ## What you need
 
@@ -12,11 +12,11 @@ Run these before a release that touches `transitus-ssh/src/smartcard/` or `trans
 - An SSH server you can reach with the card's key
 - Export the public keys for `authorized_keys`: `ssh-keygen -D <path to opensc-pkcs11>`; pick the line for slot 9a
 
-Slot 9c (Digital Signature) keys demand the PIN for every signature (`CKA_ALWAYS_AUTHENTICATE`) and are not supported over PKCS#11: expect a clear error, not a hang.
+Slot 9c (Digital Signature) keys demand the PIN for every signature (`CKA_ALWAYS_AUTHENTICATE`) and are not supported over PKCS#11: expect a clear error, not a hang
 
 ## Automated signature check against the card
 
-This signs with every usable key and verifies the signature locally; it does not need a server. The PIN is read from the environment, never printed.
+This signs with every usable key and verifies the signature locally; it does not need a server. The PIN is read from the environment, never printed
 
 PKCS#11 (Linux or Windows with OpenSC):
 
@@ -30,11 +30,11 @@ Windows CNG (no PKCS#11 middleware):
 TRANSITUS_HW_CNG_PIN=<pin> cargo test -p transitus-ssh --test smartcard -- --ignored hardware_cng --nocapture
 ```
 
-Expected: `signed with <token>: <key>` per key and `test ... ok`.
+Expected: `signed with <token>: <key>` per key and `test ... ok`
 
 ## Checklist
 
-Tick each item per platform and backend (PKCS#11, and CNG on Windows).
+Tick each item per platform and backend (PKCS#11, and CNG on Windows)
 
 ### PIN entry and signing
 

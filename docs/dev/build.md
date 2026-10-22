@@ -115,6 +115,21 @@ Always start xtask through the alias or the wrappers: they build it into `target
 
 To run clippy and tests of chosen packages on Linux from a Windows or macOS host, use [`scripts/linux-check.sh`](../../scripts/linux-check.sh) with Docker. It keeps `target/` in a Docker volume named per worktree path (`transitus-linux-target-<hash>`, so worktrees do not block each other or reuse stale artifacts) and shares one cargo cache volume (`transitus-linux-target-cargo`); `TRANSITUS_LINUX_TARGET_VOLUME` overrides the name. For the `xtask` package it installs the git-cliff version pinned in `ci/linux/Dockerfile`. CI jobs run as root in the container, so a test that depends on the user id must handle root, and plain `cargo test` (threads in one process) must pass as well as nextest
 
+### Helper scripts
+
+These are not part of `cargo xtask ci`. Each script documents its options in its header comment
+
+| Script | What it does |
+| --- | --- |
+| [`scripts/docs-links.sh`](../../scripts/docs-links.sh) | Checks that every relative Markdown link in `README.md`, `CONTRIBUTING.md` and `docs/` resolves, that every `#anchor` matches a heading of its page and that every `docs/**/*.md` page is linked from [`docs/README.md`](../README.md). Exits 1 on a finding. Run it after moving, renaming or adding a page |
+| [`scripts/builtin-scripts-tests.sh`](../../scripts/builtin-scripts-tests.sh) | Unit tests of the built-in sysadmin scripts and the `transitus_sysadmin` helper without SSH or a GUI; `--typecheck` runs mypy `--strict`, `--lint` runs ruff, `--docker` runs the same in the CI Python image for hosts without Python |
+| [`scripts/builtin-scripts-e2e.sh`](../../scripts/builtin-scripts-e2e.sh) | The Docker lanes of the same scripts, see the interop row above |
+| [`scripts/regenerate-api.sh`](../../scripts/regenerate-api.sh) | Regenerates the automation API schema, editor typings and Python stubs after a change to the model |
+| [`scripts/fuzz-docker.sh`](../../scripts/fuzz-docker.sh) | Builds, tests and runs the cargo-fuzz targets in the CI Rust container, for hosts without Linux, see [Fuzzing](../../fuzz/README.md) |
+| [`scripts/semgrep.sh`](../../scripts/semgrep.sh) | The Semgrep scan against its triaged baseline, see [CI security](ci-security.md) |
+| [`scripts/ci-lint.sh`](../../scripts/ci-lint.sh) | Validates the working tree's GitLab CI files with the project's CI lint API, which `glab ci lint` cannot do for unpushed changes under `ci/` |
+| [`scripts/mr-pipeline-watch.sh`](../../scripts/mr-pipeline-watch.sh), [`scripts/worktree-land.sh`](../../scripts/worktree-land.sh) | Orchestration helpers: wait for the pipeline of a merge request and list its failed jobs, and cherry-pick the commits of an agent worktree onto the current branch (a dry run without `--yes`) |
+
 To try the terminal widget without a connection, run the app with `TRANSITUS_DEV_TERMINAL_DEMO=1`. `TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1` opens a remote display demo panel
 
 Criterion benchmarks for the terminal engine are in [`crates/transitus-term/benches`](../../crates/transitus-term/benches); `cargo bench -p transitus-term` runs them

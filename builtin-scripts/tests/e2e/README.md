@@ -1,5 +1,7 @@
 # Built-in scripts: Docker e2e lanes
 
+Audience: developers who run or extend the Docker lanes that test the built-in sysadmin scripts
+
 The real task code of the built-in scripts (`builtin-scripts/linux/`) runs against real Linux containers. A `docker exec` implementation of `Remote` (`exec_remote.py`) replaces the SDK terminal, so command syntax, quoting and tool behaviour are checked on RHEL, Debian, Ubuntu and SUSE userlands. The SDK plumbing (terminal tabs, dialogs, secrets) is not covered here
 
 This is a local lane. It is not part of `cargo xtask ci` or any CI job; the unit tests of the lane code (`test_exec_remote.py`, `test_pins.py`) run with `scripts/builtin-scripts-tests.sh`

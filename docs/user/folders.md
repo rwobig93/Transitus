@@ -2,7 +2,7 @@
 
 Audience: end users who organise and find their saved sessions
 
-The Sessions panel, docked on the left, shows your saved sessions in nested folders and at the root. The panel also has a quick connect bar and a search box
+The Sessions panel, docked on the left, shows your saved sessions in nested folders and at the root. The panel also has a search box; the [connect bar](sessions.md#connect-bar) in the toolbar opens a connection that is not saved
 
 ## Quickstart: organise sessions
 
@@ -55,7 +55,7 @@ New and existing installs start pinned
 
 ### Keyboard
 
-Press F6 to move to the Sessions panel, then Tab to the list of rows (it is one Tab stop between the search box and the quick connect bar). A frame marks the current row, which is the row the keys act on and can differ from the selected rows. Tab and Shift+Tab always move on, the list never traps the keyboard. Every button takes Tab, and Enter or Space presses it
+Press F6 to move to the Sessions panel, then Tab to the list of rows (it is one Tab stop after the search box). A frame marks the current row, which is the row the keys act on and can differ from the selected rows. Tab and Shift+Tab always move on, the list never traps the keyboard. Every button takes Tab, and Enter or Space presses it
 
 | Key | Action |
 | --- | --- |
@@ -83,7 +83,7 @@ Names have at most 128 characters and no control characters. The tree shows each
 
 ### Quick connect
 
-The bar at the bottom of the panel opens an ad hoc connection without saving anything. Choose SSH, Telnet, RDP or VNC, type `host` or `host:port` (IPv6 as `[2001:db8::1]:2222`), and choose **Connect**. The default ports are 22, 23, 3389 and 5900. A quick connect that you want to keep has to be recreated as a saved session
+The [connect bar](sessions.md#connect-bar) in the toolbar opens an ad hoc connection without saving anything. Choose SSH, Telnet, RDP, VNC, SFTP or FTP, type `host`, `host:port` or `user@host:port` (IPv6 as `[2001:db8::1]:2222`), and choose **Connect**. The default ports are 22 (SSH, SFTP), 23 (Telnet), 3389 (RDP), 5900 (VNC) and 21 (FTP). A quick connect starts from the default profile of its protocol, see [Inherited settings](sessions.md#inherited-settings). A quick connect that you want to keep has to be recreated as a saved session
 
 ### Changes from outside
 

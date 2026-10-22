@@ -1,0 +1,5 @@
+command: ssh-keygen -lf /home/bob/.ssh/authorized_keys
+exit: 0
+source: authored
+
+3072 SHA256:mikH8nhGDvtAqOHkqhKWuEPwV1Hbdt7rsavJb08S93g bob@buildhost (RSA)

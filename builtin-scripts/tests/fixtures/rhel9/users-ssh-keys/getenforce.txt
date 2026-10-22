@@ -1,0 +1,5 @@
+command: getenforce
+exit: 0
+source: authored
+
+Enforcing

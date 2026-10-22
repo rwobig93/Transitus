@@ -1,0 +1,6 @@
+command: ssh-keygen -lf /home/alice/.ssh/authorized_keys
+exit: 0
+source: authored
+
+256 SHA256:f69wg9F24hdNYJMXFYfonAVp98nlqMNJgCilMrw5iOs alice@laptop (ED25519)
+256 SHA256:TQoS9neMk5C65swn6r4vcRAaYhuJ0RcwEcJ8BT9Iyb0 alice@workstation (ED25519)

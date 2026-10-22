@@ -1,0 +1,13 @@
+command: getent passwd
+exit: 0
+source: authored
+
+root:x:0:0:root:/root:/bin/bash
+bin:x:1:1:bin:/bin:/sbin/nologin
+daemon:x:2:2:daemon:/sbin:/sbin/nologin
+alice:x:1000:1000:Alice Admin:/home/alice:/bin/bash
+bob:x:1001:1001:Bob Builder:/home/bob:/bin/bash
+carol:x:1002:1002:Carol Ops:/home/carol:/bin/zsh
+svc-backup:x:1003:1003:Backup service:/var/backups:/bin/bash
+olduser:x:1004:1004:Left the company:/home/olduser:/sbin/nologin
+nobody:x:65534:65534:Kernel Overflow User:/:/sbin/nologin

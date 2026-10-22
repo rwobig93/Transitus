@@ -1,0 +1,5 @@
+command: passwd -S bob
+exit: 0
+source: authored
+
+bob L 2025-08-02 0 99999 7 -1

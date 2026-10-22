@@ -1,0 +1,5 @@
+command: passwd -S alice
+exit: 0
+source: authored
+
+alice P 2025-09-30 0 99999 7 -1

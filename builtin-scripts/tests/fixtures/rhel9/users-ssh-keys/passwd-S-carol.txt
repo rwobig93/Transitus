@@ -1,0 +1,5 @@
+command: passwd -S carol
+exit: 0
+source: authored
+
+carol PS 2025-10-01 0 99999 7 -1 (Password set, SHA512 crypt.)

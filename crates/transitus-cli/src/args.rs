@@ -37,8 +37,8 @@ pub enum Command {
 
     /// Export sessions, profiles, groups, bar assignments and settings to an encrypted file
     ///
-    /// The passphrase is read from standard input. Credentials are never exported; use the
-    /// Export window for those. See docs/cli-scheduling.md.
+    /// The passphrase is read from standard input. Credentials are exported only with
+    /// --with-credentials and unattended unlock turned on. See docs/cli-scheduling.md.
     Export(ExportArgs),
 
     /// Show or apply what an export file would add to this computer
@@ -46,6 +46,85 @@ pub enum Command {
     /// Shows the preview unless --apply is given. The passphrase is read from standard input.
     /// Credentials in the file are not imported. See docs/cli-scheduling.md.
     Import(ImportArgs),
+
+    /// Turn unattended vault unlock for headless runs of this account on or off, or show it
+    ///
+    /// Read docs/user/vault.md (Unattended unlock) first: while it is on, any program running
+    /// as this account can open every credential in the vault without the master password.
+    Vault(VaultArgs),
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct VaultArgs {
+    #[command(subcommand)]
+    pub command: VaultAction,
+}
+
+#[derive(Clone, Debug, Subcommand)]
+pub enum VaultAction {
+    /// Unattended unlock: a key in this account's OS keyring opens the vault without a prompt
+    Unattended {
+        #[command(subcommand)]
+        action: UnattendedAction,
+    },
+}
+
+#[derive(Clone, Debug, Subcommand)]
+pub enum UnattendedAction {
+    /// Turn it on for this account, after a warning and the master password; run it on a
+    /// terminal as the account the scheduler uses
+    Enable(EnableArgs),
+
+    /// Turn it off and remove this account's key; the master password is asked for only when
+    /// this account's key no longer opens the vault
+    Disable(DisableArgs),
+
+    /// Show whether it is on and whether this account can use it here; exits 0 only then
+    Status(StatusArgs),
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct EnableArgs {
+    /// Use the vault in DIR/vault, DIR being a data directory laid out like a portable install
+    #[arg(long, value_name = "DIR")]
+    pub data_dir: Option<PathBuf>,
+
+    /// Wait up to this many seconds for another headless run to release the store
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = 5,
+        value_parser = clap::value_parser!(u64).range(0..=3600)
+    )]
+    pub lock_wait: u64,
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct DisableArgs {
+    /// Use the vault in DIR/vault, DIR being a data directory laid out like a portable install
+    #[arg(long, value_name = "DIR")]
+    pub data_dir: Option<PathBuf>,
+
+    /// The id of the vault (as status prints it); with no vault in the folder any more, only
+    /// this account's key of that vault is removed
+    #[arg(long, value_name = "ID")]
+    pub vault_id: Option<uuid::Uuid>,
+
+    /// Wait up to this many seconds for another headless run to release the store
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = 5,
+        value_parser = clap::value_parser!(u64).range(0..=3600)
+    )]
+    pub lock_wait: u64,
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct StatusArgs {
+    /// Use the vault in DIR/vault, DIR being a data directory laid out like a portable install
+    #[arg(long, value_name = "DIR")]
+    pub data_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Args)]
@@ -315,7 +394,8 @@ impl ForgetHostArgs {
     }
 }
 
-/// A group of items an export can be limited to. Credentials are not one: the CLI has no vault.
+/// A group of items an export can be limited to. Credentials are not one: --with-credentials
+/// adds the ones the exported items use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum ExportCategory {
     FoldersAndSessions,
@@ -349,6 +429,12 @@ pub struct ExportArgs {
     /// Replace FILE when it exists; without it an existing file is an error
     #[arg(long)]
     pub force: bool,
+
+    /// Also export the credentials the exported items use, read from the vault with this
+    /// account's unattended key (transitus-cli vault unattended enable); exit code 8 when the
+    /// vault cannot be opened that way
+    #[arg(long)]
+    pub with_credentials: bool,
 
     /// Use DIR as the data directory instead of the Transitus one, laid out like a portable
     /// install

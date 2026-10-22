@@ -404,7 +404,7 @@ mod tests {
             let api = Api::open(
                 dir.path(),
                 transitus_core::settings::LockedFields::default(),
-                Arc::new(crate::HeadlessHost),
+                Arc::new(crate::HeadlessHost::default()),
             )
             .expect("api");
             let owner = BearerToken::generate().expect("owner");

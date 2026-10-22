@@ -4,7 +4,7 @@ Audience: users who run Transitus scripts from a terminal, cron or Windows Task 
 
 `transitus-cli run-script` runs a Lua (`.lua`, `.luau`), JavaScript (`.js`, `.mjs`) or Python (`.py`) script without opening the Transitus window. When Transitus is running, the script drives it and its changes show up at once; otherwise the script runs headless against your saved sessions. Exit codes and a log file make it fit for cron and Task Scheduler, which start the runs: Transitus has no scheduler of its own
 
-`transitus-cli forget-host` clears a server's stored identity, see [Forget a server's stored identity](#forget-a-servers-stored-identity). `transitus-cli export` and `transitus-cli import` write and read the encrypted export file, see [Export and import from the command line](#export-and-import-from-the-command-line)
+`transitus-cli forget-host` clears a server's stored identity, see [Forget a server's stored identity](#forget-a-servers-stored-identity). `transitus-cli export` and `transitus-cli import` write and read the encrypted export file, see [Export and import from the command line](#export-and-import-from-the-command-line). `transitus-cli vault unattended` turns the opt-in unattended vault unlock of headless runs on and off, see [Unattended vault unlock](#unattended-vault-unlock)
 
 The scripts themselves, their capability manifests and the API they call are described in [Script examples and the Python client](scripting-examples.md)
 
@@ -47,7 +47,7 @@ The GUI program accepts the same command line, for when only `transitus` is at h
 | Situation | Where it runs | What it can do |
 | --- | --- | --- |
 | Transitus is running for your user and its local API is on | Against the running Transitus: every API call goes to it over the local API, so new sessions appear in the session tree at once | Everything the API offers, including open tabs; vault entries can be listed but no secret is read |
-| Transitus is not running, its local API is off, `--headless`, or `--data-dir` | Headless, directly on the saved sessions | Sessions, folders, profiles and button bars; no tab is open, nothing can connect, and the vault is not available |
+| Transitus is not running, its local API is off, `--headless`, or `--data-dir` | Headless, directly on the saved sessions | Sessions, folders, profiles and button bars; no tab is open and nothing can connect. The vault only with [unattended unlock](#unattended-vault-unlock) turned on for the account, and a secret only for a Lua or JavaScript script |
 
 Headless runs apply the same administrator policy as the window: fields the policy locks cannot be changed. One headless run uses a store at a time; a second one ends with exit code 4 unless `--lock-wait` lets it wait. A running Transitus window is never blocked: each saved file is written whole under a lock both share, and the window picks up the changes
 
@@ -170,9 +170,10 @@ Run `transitus-cli run-script --help` for the same list
 | `3` | Timed out | The run took longer than `--timeout` |
 | `4` | Store busy | Another headless run is using the store (`export` and `import` too, after `--lock-wait`) |
 | `5` | Connection failed | Transitus is running but the CLI could not authenticate to it, or the connection broke during the run |
-| `6` | Refused by policy | A Python script while the local API is turned off in the settings or by the administrator policy; `import --apply-settings` while Transitus is running |
+| `6` | Refused by policy | A Python script while the local API is turned off in the settings or by the administrator policy; `import --apply-settings` while Transitus is running; `vault unattended enable` as root |
 | `7` | Internal error | The Transitus folders, the settings or a background run could not be set up; a store that cannot be read or written |
-| `130` | Interrupted | Ctrl-C, or a termination signal on Linux. A second Ctrl-C ends the CLI at once |
+| `8` | Vault unavailable | The vault cannot be opened without a prompt: there is no vault, unattended unlock is off, the keyring of this account is not reachable or holds no key for the vault; for `vault unattended enable` and `disable` also a wrong master password. The message says which |
+| `130` | Interrupted | Ctrl-C, or a termination signal on Linux. A second Ctrl-C ends the CLI at once. Also `vault unattended enable` answered with anything but the confirmation phrase |
 
 The codes are stable; wrapper scripts may branch on them
 
@@ -242,7 +243,7 @@ The job runs as your user, with your saved sessions. Use the full path of `trans
 
    `0` is success; any other value is one of the [exit codes](#exit-codes). `267009` means the task is still running
 
-A task that runs while you are not signed in (`S4U`) only has access to local resources and cannot rely on the Windows Credential Manager, so it passes `--headless` rather than trying to reach a Transitus window it may not be able to authenticate to. Keep `--timeout` below the task's execution time limit: Task Scheduler ends a task that runs too long without letting the CLI clean up
+A task that runs while you are not signed in (`S4U`) only has access to local resources and cannot rely on the Windows Credential Manager, so it passes `--headless` rather than trying to reach a Transitus window it may not be able to authenticate to. Keep `--timeout` below the task's execution time limit: Task Scheduler ends a task that runs too long without letting the CLI clean up. Such a task also cannot use [unattended vault unlock](#unattended-vault-unlock): a task that needs the vault stores the account's password (**Run whether user is logged on or not** without **Do not store password**)
 
 ## Run in the background
 
@@ -305,6 +306,7 @@ The passphrase is the first line of standard input, without its line break, and 
 | `--passphrase-stdin` | required | Reads the passphrase that encrypts the file |
 | `--category CATEGORY` | everything | Exports only this category; repeat it for more. One of `folders-and-sessions`, `color-profiles`, `highlight-profiles`, `keepalive-profiles`, `ssh-config-profiles`, `button-bars`, `protocol-profiles`, `broadcast-groups`, `bar-assignments`, `settings`. Items a chosen item uses come along, as in the window |
 | `--force` | off | Replaces `FILE` when it exists; without it an existing file is an error and nothing is read or written |
+| `--with-credentials` | off | Also exports the credentials the exported items use, read from the vault with the [unattended unlock](#unattended-vault-unlock) of this account. Exit code `8` when the vault cannot be opened that way |
 | `--data-dir DIR` | your Transitus folders | Uses `DIR` as the data folder, with settings in `DIR/config`, laid out like a portable install. A folder that does not exist is refused, so a mistyped path never makes an empty backup |
 | `--lock-wait SECONDS` | `5` | Waits up to this long for another process that is writing the store |
 
@@ -324,7 +326,7 @@ The file is written to a temporary file next to `FILE` and renamed, so a failed 
 
 An import is written all or nothing: if a write fails, what was written is rolled back. The command does not need Transitus to be closed, because every file is written whole under the lock the window shares and the window reads the change. Settings are the exception: Transitus writes its settings file from memory, which would undo the import, so `--apply-settings` ends with exit code `6` while a running Transitus answers on its local API (use the window then, or close Transitus). A Transitus whose local API is turned off cannot be found, so close it before importing settings
 
-Credentials are not part of the command line: a headless run has no vault, because the unattended unlock is not available. `export` never includes them, and an `import` of a file that holds some imports everything else, clears the credential references of the sessions, profiles and settings that used them, and lists the credentials as not imported with exit code `0`. Use the window for a file with credentials
+Credentials are exported only with `--with-credentials`, which opens the vault with the [unattended unlock](#unattended-vault-unlock) of the account the command runs as: the file then also holds the credentials the exported items use, like a window export with **Credentials** ticked, and the use is written to the vault audit log. Without unattended unlock the export ends with exit code `8` and writes nothing. `import` never imports credentials: an `import` of a file that holds some imports everything else, clears the credential references of the sessions, profiles and settings that used them, and lists the credentials as not imported with exit code `0`. Use the window for a file with credentials
 
 A scheduled backup that reads the passphrase from a file:
 
@@ -332,7 +334,27 @@ A scheduled backup that reads the passphrase from a file:
 30 1 * * * /usr/bin/transitus-cli export /backup/transitus.txexport --passphrase-stdin --force --lock-wait 60 < /home/me/.config/transitus-passphrase
 ```
 
-Exit codes are the ones in [Exit codes](#exit-codes): `0` for success (also a preview and skipped conflicts), `2` for bad arguments, an unreadable, foreign or damaged file, or a wrong or empty passphrase (the message never repeats the passphrase), `4` when the store stayed busy, `6` for `--apply-settings` beside a running Transitus and `7` when a store cannot be read or written
+Exit codes are the ones in [Exit codes](#exit-codes): `0` for success (also a preview and skipped conflicts), `2` for bad arguments, an unreadable, foreign or damaged file, or a wrong or empty passphrase (the message never repeats the passphrase), `4` when the store stayed busy, `6` for `--apply-settings` beside a running Transitus, `7` when a store cannot be read or written and `8` for `--with-credentials` without a usable unattended unlock
+
+## Unattended vault unlock
+
+Headless runs open the vault only when unattended unlock is turned on for the account they run as. It stores a key that opens the whole vault in the OS keyring of that account, so any program running as that account can read every credential: read [Unattended unlock](user/vault.md#unattended-unlock) for the risk, the dedicated account it calls for and what each scheduler needs before you turn it on
+
+| Command | What it does | Exit codes |
+| --- | --- | --- |
+| `transitus-cli vault unattended enable` | Prints the warning, asks for the phrase `enable unattended unlock` and the master password (never an argument), and turns it on for the account it runs as. Only on a terminal, never as `root` | `0` on, `2` not on a terminal, `6` as root, `8` no vault or a wrong password, `130` cancelled |
+| `transitus-cli vault unattended status` | Prints the vault folder and id, whether it is on and whether this account can use it here. Asks for nothing | `0` only when on and usable, else `8` |
+| `transitus-cli vault unattended disable` | Turns it off and removes the account's key. Asks for the master password only when the account's key no longer opens the vault. `--vault-id ID` removes the key of a vault folder that is gone | `0` off, `8` no vault or a wrong password |
+
+All three take `--data-dir DIR` like the other commands; `enable` and `disable` also `--lock-wait SECONDS` (default `5`). A run that uses the key notes `vault opened with this account's unattended key` in its output, and every use is written to `vault-audit.log` in the log folder
+
+A scheduled job can check first, so a missing key or an unreachable keyring shows up as exit code 8 before the job does anything. As the command of a `systemd --user` service of the account, for example:
+
+```bash
+/usr/bin/transitus-cli vault unattended status > /dev/null && /usr/bin/transitus-cli export /backup/transitus.txexport --passphrase-stdin --force --with-credentials < /home/svc-transitus/.config/transitus-passphrase
+```
+
+A cron job usually has no Secret Service, and a Windows task needs the account's password stored, see [Where it works](user/vault.md#where-it-works)
 
 ## Credentials
 
@@ -342,7 +364,7 @@ Never put a password, token or other secret on the command line, in a task defin
 - The local API token is read from the OS keyring of the user the run belongs to, and only after the running Transitus proved it runs as that same user
 - Python scripts get a short-lived token limited to their manifest's scopes, through a file only your user can read, revoked when the run ends
 
-Scripts reference vault entries by id instead of carrying secrets. A run against a running Transitus can list the entries but never read a secret: run scripts that type stored passwords from the Scripts panel. Headless runs have no vault access yet, because the unattended unlock (a vault key in the OS keyring of the scheduler account, revocable on its own) is not available yet
+Scripts reference vault entries by id instead of carrying secrets. A run against a running Transitus can list the entries but never read a secret: run scripts that type stored passwords from the Scripts panel. A headless Lua or JavaScript run reads a secret only with [unattended unlock](#unattended-vault-unlock) turned on for the account it runs as; it gets a handle that only `tabs.send_text` accepts, and a headless run has no tab, so today `export --with-credentials` is what uses it. Python scripts never get a secret: secrets never travel over the local API
 
 ## Troubleshooting
 
@@ -354,6 +376,8 @@ Scripts reference vault entries by id instead of carrying secrets. A run against
 | Exit code 6 | The local API is turned off, and the script is a Python script | Turn on Settings - Automation - Automation API, or ask your administrator ([policy](admin/local-api-policy.md)) |
 | Exit code 3 although the script is quick | The script waits for something that never comes, such as `wait_for` on a tab | Give `wait_for` a shorter `timeout_ms`, or raise `--timeout` |
 | A Python run fails with `no Python interpreter` | A build without the bundled interpreter (`python-runtime` next to the program) | Use an installed package of Transitus |
-| A headless run fails with `needs a running Transitus` | The script uses tabs, connects or reads the vault | Start Transitus first, or remove those calls from scheduled scripts |
+| A headless run fails with `needs a running Transitus` | The script uses tabs or connects | Start Transitus first, or remove those calls from scheduled scripts |
+| A headless run's vault call fails with `vault unattended enable` in the message | Unattended unlock is off for the account the run uses | Turn it on as that account, see [Unattended vault unlock](#unattended-vault-unlock) |
+| Exit code 8 | The vault cannot be opened without a prompt | Run `transitus-cli vault unattended status` as the account of the job; its message says why. See [troubleshooting in the vault guide](user/vault.md#troubleshooting) |
 | A run fails with `tab_not_bound` | The run was started without `--tab`, so it may act on no tab | Pass `--tab` with a tab id or session name, or add `tabs:any` to the script's manifest |
 | Exit code 2, `open tabs match` | The session `--tab` names is open in several tabs | Close the extra tabs, or pass the tab id |

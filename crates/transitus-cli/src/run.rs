@@ -19,6 +19,7 @@ use transitus_script::python::PythonRunner;
 use transitus_script::rpc::LocalApiState;
 
 use crate::args::RunScriptArgs;
+use crate::audit::{AuditEvent, VaultAudit};
 use crate::builtin::BuiltinScripts;
 use crate::environment::{Environment, Paths};
 use crate::exit::{Exit, Failure};
@@ -27,6 +28,7 @@ use crate::output::Output;
 use crate::parameters::RunParameters;
 use crate::remote::{GuiConnection, RemoteApi, RemoteIssuer};
 use crate::tab_choice::TabChoice;
+use crate::vault_cmd::UnattendedVault;
 
 /// What starts a line comment in a Python script.
 const PYTHON_COMMENT: &str = "#";
@@ -57,6 +59,8 @@ struct Prepared {
     mode: String,
     gui: Option<Arc<GuiConnection>>,
     server: Option<TransientApi>,
+    /// The vault of a headless run, locked when the run ends.
+    vault: Option<Arc<UnattendedVault>>,
     _lock: Option<StoreLock>,
 }
 
@@ -153,6 +157,11 @@ impl<'a> ScriptRun<'a> {
         let gui_lost = prepared.gui.as_ref().is_some_and(|gui| gui.was_lost());
         if let Some(server) = prepared.server {
             server.stop(self.runtime);
+        }
+        // Also after a timeout or a cancel: the engine has stopped by now.
+        if prepared.vault.as_ref().is_some_and(|vault| vault.lock()) {
+            self.output
+                .note("vault opened with this account's unattended key");
         }
         let exit = Outcome {
             failed: supervised.result.is_err(),
@@ -300,6 +309,7 @@ impl<'a> ScriptRun<'a> {
             mode: format!("against the running Transitus at {}", gui.endpoint()),
             gui: Some(gui),
             server: None,
+            vault: None,
             _lock: None,
         }
     }
@@ -313,7 +323,15 @@ impl<'a> ScriptRun<'a> {
             return Err(refused(state));
         }
         let lock = StoreLock::acquire(&paths.data, self.args.lock_wait())?;
-        let api = Api::open(&paths.data, locked, Arc::new(HeadlessHost))
+        let vault = Arc::new(
+            UnattendedVault::new(paths.vault(), self.env.keys.clone()).with_audit(
+                VaultAudit::new(&paths.logs, &self.env.account),
+                AuditEvent::Unlock,
+                Some(self.args.script_label()),
+            ),
+        );
+        let host = HeadlessHost::with_vault(vault.clone());
+        let api = Api::open(&paths.data, locked, Arc::new(host))
             .map_err(|err| Failure::internal(format!("the store cannot be opened: {err}")))?;
         let api = Arc::new(api);
         let mut registry = EngineRegistry::builtin();
@@ -332,6 +350,7 @@ impl<'a> ScriptRun<'a> {
             mode: format!("headless on {}", paths.data.display()),
             gui: None,
             server,
+            vault: Some(vault),
             _lock: Some(lock),
         })
     }

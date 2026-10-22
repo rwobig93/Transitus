@@ -17,7 +17,7 @@ use clap::Parser;
 use tempfile::TempDir;
 use transitus_cli::{
     Command, CommandLine, Environment, Exit, ExportCommand, Failure, HeadlessHost, ImportCommand,
-    Paths, StoreLock,
+    KeySources, Paths, StoreLock, SystemConsole,
 };
 use transitus_core::button_bar::{BarAssignments, ButtonAction, EscapedString, SessionBar};
 use transitus_core::logging::Secret;
@@ -38,13 +38,26 @@ use transitus_script::rpc::{
     AuthError, Authenticator, BearerToken, Endpoint, LocalApiState, RpcHandle, RpcServer,
     TokenStore,
 };
-use transitus_vault::{EntryKind, VaultEntry};
+use transitus_vault::{EntryKind, KeyringKek, UnattendedKeyringKek, VaultEntry};
 
 const CLI: &str = env!("CARGO_BIN_EXE_transitus-cli");
 const PASSPHRASE: &str = "correct horse battery staple";
 const BACKUPS: usize = 5;
 
 // ---- fixtures ----------------------------------------------------------------------------
+
+/// These tests never open a vault, so they never reach a keyring.
+struct NoKeys;
+
+impl KeySources for NoKeys {
+    fn unattended(&self, _vault_id: uuid::Uuid) -> UnattendedKeyringKek {
+        panic!("this test never opens the vault")
+    }
+
+    fn interactive_keyring(&self, _vault_id: uuid::Uuid) -> KeyringKek {
+        panic!("this test never opens the vault")
+    }
+}
 
 struct NoKeyring;
 
@@ -301,6 +314,9 @@ impl Lab {
             tokens: Box::new(NoKeyring),
             python: PythonConfig::installed(Path::new("no-such-install")),
             builtin: BuiltinLibrary::default(),
+            keys: Arc::new(NoKeys),
+            console: Box::new(SystemConsole),
+            account: "test-account".to_owned(),
         }
     }
 
@@ -999,7 +1015,7 @@ impl RunningApp {
         let api = Api::open(
             &dir.path().join("data"),
             LockedFields::default(),
-            Arc::new(HeadlessHost),
+            Arc::new(HeadlessHost::default()),
         )
         .expect("api");
         let endpoint = test_endpoint(dir.path());

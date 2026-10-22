@@ -90,7 +90,7 @@ fn open_log(path: &Path) -> io::Result<FileLog> {
     FileLog::append(path)
 }
 
-fn timestamp(at: OffsetDateTime) -> String {
+pub(crate) fn timestamp(at: OffsetDateTime) -> String {
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
         at.year(),

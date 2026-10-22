@@ -20,17 +20,21 @@ pub enum Exit {
     /// connection was lost during the run.
     Connection,
     /// The local API is turned off by the settings or the administrator policy, and the run
-    /// needs it (Python scripts); for `import`, settings asked for while Transitus is running.
+    /// needs it (Python scripts); for `import`, settings asked for while Transitus is running;
+    /// for `vault unattended enable`, a run as root.
     Refused,
     /// The CLI could not set itself up (directories, settings, runtime, background start), or a
     /// store could not be read or written.
     Internal,
-    /// Ctrl-C or a termination signal stopped the run.
+    /// The vault cannot be opened: there is none, the master password is wrong, unattended
+    /// unlock is off, or this account's keyring is unreachable or holds no key for it.
+    VaultUnavailable,
+    /// Ctrl-C or a termination signal stopped the run; `vault unattended enable` cancelled.
     Interrupted,
 }
 
 impl Exit {
-    pub const ALL: [Exit; 9] = [
+    pub const ALL: [Exit; 10] = [
         Exit::Success,
         Exit::ScriptFailed,
         Exit::Usage,
@@ -39,6 +43,7 @@ impl Exit {
         Exit::Connection,
         Exit::Refused,
         Exit::Internal,
+        Exit::VaultUnavailable,
         Exit::Interrupted,
     ];
 
@@ -52,6 +57,7 @@ impl Exit {
             Exit::Connection => 5,
             Exit::Refused => 6,
             Exit::Internal => 7,
+            Exit::VaultUnavailable => 8,
             Exit::Interrupted => 130,
         }
     }
@@ -66,6 +72,7 @@ impl Exit {
             Exit::Connection => "connection failed",
             Exit::Refused => "refused by policy",
             Exit::Internal => "internal error",
+            Exit::VaultUnavailable => "vault unavailable",
             Exit::Interrupted => "interrupted",
         }
     }
@@ -109,6 +116,10 @@ impl Failure {
     pub fn connection(message: impl Into<String>) -> Self {
         Self::new(Exit::Connection, message)
     }
+
+    pub fn vault(message: impl Into<String>) -> Self {
+        Self::new(Exit::VaultUnavailable, message)
+    }
 }
 
 #[cfg(test)]
@@ -124,5 +135,6 @@ mod tests {
         assert_eq!(codes.len(), Exit::ALL.len());
         assert_eq!(Exit::Success.code(), 0);
         assert_eq!(Exit::TimedOut.to_string(), "3 (timed out)");
+        assert_eq!(Exit::VaultUnavailable.to_string(), "8 (vault unavailable)");
     }
 }

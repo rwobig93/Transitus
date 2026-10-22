@@ -486,6 +486,83 @@ fn unattended_slot_is_enrolled_and_revoked_independently() {
     ));
 }
 
+/// A master-password change (any switch of the interactive key) turns unattended unlock off in
+/// the same write; the unattended keyring entry is left for its own account to remove.
+#[test]
+fn switching_the_interactive_key_drops_the_unattended_slot() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ids = vault_with_entries(dir.path(), 1);
+    let mut vault = Vault::open(dir.path()).expect("open");
+    let store = MemoryKeyring::default();
+    let unattended = UnattendedKeyringKek::with_store(Box::new(store.clone()), vault.id());
+    unattended.provision().expect("provision");
+    vault.unlock(&password_kek("master")).expect("unlock");
+    vault.enroll(&unattended).expect("enroll");
+
+    vault
+        .switch_kek(&password_kek("master"), &password_kek("changed"))
+        .expect("change the master password");
+
+    assert_eq!(vault.slots().expect("slots"), vec![Slot::Interactive]);
+    let mut headless = Vault::open(dir.path()).expect("open");
+    assert!(matches!(
+        headless.unlock(&unattended),
+        Err(VaultError::SlotMissing(Slot::Unattended))
+    ));
+    assert!(
+        !store.is_empty(),
+        "the keyring entry is the caller's to retire"
+    );
+    headless
+        .unlock(&password_kek("changed"))
+        .expect("new password");
+    assert_eq!(
+        password_of(headless.get_entry(ids[0]).expect("get").value()),
+        "secret-0"
+    );
+}
+
+#[test]
+fn switching_the_interactive_key_without_an_unattended_slot_keeps_the_slots() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    vault_with_entries(dir.path(), 0);
+    let mut vault = Vault::open(dir.path()).expect("open");
+    vault.unlock(&password_kek("master")).expect("unlock");
+    let keyring = memory_keyring_kek(vault.id());
+    keyring.provision().expect("provision");
+
+    vault
+        .switch_kek(&password_kek("master"), &keyring)
+        .expect("password to keyring");
+
+    assert_eq!(vault.slots().expect("slots"), vec![Slot::Interactive]);
+    assert!(!vault.slot_has_password(Slot::Interactive).expect("slot"));
+}
+
+/// A vault created after the old folder was removed by hand never inherits unattended unlock:
+/// the old unattended key belongs to the old vault id.
+#[test]
+fn a_new_vault_in_place_of_a_deleted_one_has_no_unattended_slot() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (old, _, unattended, _) = two_slot_vault(dir.path(), 1);
+    drop(old);
+    fs::remove_dir_all(dir.path()).expect("remove the old vault");
+
+    let mut fresh = Vault::create(dir.path(), &password_kek("new master")).expect("create");
+
+    assert_eq!(fresh.slots().expect("slots"), vec![Slot::Interactive]);
+    fresh.lock();
+    assert!(matches!(
+        fresh.unlock(&unattended),
+        Err(VaultError::SlotMissing(Slot::Unattended))
+    ));
+    fresh.unlock(&password_kek("new master")).expect("unlock");
+    assert!(matches!(
+        fresh.enroll(&unattended),
+        Err(VaultError::WrongVault)
+    ));
+}
+
 #[test]
 fn slot_has_password_tells_password_slots_from_keyring_slots_while_locked() {
     let dir = tempfile::tempdir().expect("tempdir");

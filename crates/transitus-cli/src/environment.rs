@@ -1,9 +1,14 @@
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use transitus_core::logging::Secret;
 use transitus_core::paths::AppPaths;
 use transitus_script::host::BuiltinLibrary;
 use transitus_script::python::PythonConfig;
 use transitus_script::rpc::{Endpoint, KeyringTokenStore, TokenStore};
+use transitus_vault::{KeyringKek, UnattendedKeyringKek};
+use uuid::Uuid;
 
 use crate::exit::Failure;
 
@@ -33,6 +38,108 @@ impl Paths {
             logs: paths.log_dir().to_owned(),
         }
     }
+
+    /// The credential vault's folder, where the window keeps it (`AppPaths::vault_dir`).
+    pub fn vault(&self) -> PathBuf {
+        self.data.join("vault")
+    }
+}
+
+/// Where the keys that open the vault without a window come from: the OS keyring of the account
+/// the CLI runs as ([`OsKeySources`]). Tests give in-memory keyrings instead.
+pub trait KeySources: Send + Sync {
+    /// The unattended key slot's key of vault `vault_id`.
+    fn unattended(&self, vault_id: Uuid) -> UnattendedKeyringKek;
+
+    /// The interactive key slot's key of vault `vault_id`, for a vault that opens with the
+    /// keyring instead of a master password.
+    fn interactive_keyring(&self, vault_id: Uuid) -> KeyringKek;
+}
+
+/// Windows Credential Manager or the Secret Service of the current account.
+pub struct OsKeySources;
+
+impl KeySources for OsKeySources {
+    fn unattended(&self, vault_id: Uuid) -> UnattendedKeyringKek {
+        UnattendedKeyringKek::new(vault_id)
+    }
+
+    fn interactive_keyring(&self, vault_id: Uuid) -> KeyringKek {
+        KeyringKek::new(vault_id)
+    }
+}
+
+/// The person at the terminal, for the commands that ask (`vault unattended`). Never a source
+/// of secrets for a script run.
+pub trait Console: Send + Sync {
+    /// Whether standard input is a terminal.
+    fn is_terminal(&self) -> bool;
+
+    /// Whether the process runs as root (Unix); never on Windows.
+    fn is_superuser(&self) -> bool;
+
+    /// Prints one line to standard output.
+    fn say(&self, line: &str);
+
+    /// One line of standard input without its line end.
+    fn read_line(&self) -> io::Result<Secret<String>>;
+
+    /// A password typed on the terminal after `prompt`, without echo.
+    fn read_password(&self, prompt: &str) -> io::Result<Secret<String>>;
+}
+
+/// The process's own standard streams and terminal.
+pub struct SystemConsole;
+
+impl SystemConsole {
+    /// The longest line read from standard input.
+    const MAX_LINE: u64 = 4096;
+}
+
+impl Console for SystemConsole {
+    fn is_terminal(&self) -> bool {
+        io::stdin().is_terminal()
+    }
+
+    fn is_superuser(&self) -> bool {
+        #[cfg(unix)]
+        {
+            rustix::process::geteuid().is_root()
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    fn say(&self, line: &str) {
+        let _ = writeln!(io::stdout().lock(), "{line}");
+    }
+
+    fn read_line(&self) -> io::Result<Secret<String>> {
+        let mut buffer = String::new();
+        let read = io::stdin()
+            .lock()
+            .take(Self::MAX_LINE + 1)
+            .read_line(&mut buffer);
+        // Moved at once, so a typed password is wiped with the secret.
+        let line = Secret::new(buffer);
+        if read? as u64 > Self::MAX_LINE {
+            return Err(io::Error::other(format!(
+                "the line on standard input is longer than {} bytes",
+                Self::MAX_LINE
+            )));
+        }
+        Ok(Secret::new(
+            line.expose_secret()
+                .trim_end_matches(['\r', '\n'])
+                .to_owned(),
+        ))
+    }
+
+    fn read_password(&self, prompt: &str) -> io::Result<Secret<String>> {
+        rpassword::prompt_password(prompt).map(Secret::new)
+    }
 }
 
 /// What a run takes from the machine. [`Environment::system`] is the installed one, resolved
@@ -50,6 +157,12 @@ pub struct Environment {
     pub python: PythonConfig,
     /// The scripts installed with Transitus, run as `builtin:<name>`.
     pub builtin: BuiltinLibrary,
+    /// The keys of unattended vault unlock, and of a keyring vault for `vault unattended`.
+    pub keys: Arc<dyn KeySources>,
+    /// The terminal `vault unattended` prints to and asks on.
+    pub console: Box<dyn Console>,
+    /// The name of the account the CLI runs as, for messages and the audit log only.
+    pub account: String,
 }
 
 impl Environment {
@@ -66,6 +179,9 @@ impl Environment {
             tokens: Box::new(KeyringTokenStore),
             python: PythonConfig::installed(exe_dir),
             builtin: BuiltinLibrary::installed(exe_dir),
+            keys: Arc::new(OsKeySources),
+            console: Box::new(SystemConsole),
+            account: current_account(),
         })
     }
 
@@ -73,6 +189,20 @@ impl Environment {
     pub fn paths_for(&self, data_dir: Option<&Path>) -> Paths {
         data_dir.map_or_else(|| self.paths.clone(), Paths::portable)
     }
+}
+
+/// The account name the environment gives (`USERNAME` on Windows, `USER` or `LOGNAME`
+/// elsewhere). Display only: nothing is decided by it.
+fn current_account() -> String {
+    let names: &[&str] = if cfg!(windows) {
+        &["USERNAME"]
+    } else {
+        &["USER", "LOGNAME"]
+    };
+    names
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        .unwrap_or_else(|| "this account".to_owned())
 }
 
 #[cfg(test)]
@@ -85,5 +215,6 @@ mod tests {
 
         assert_eq!(paths.config, Path::new("/srv/transitus/config"));
         assert_eq!(paths.logs, Path::new("/srv/transitus/logs"));
+        assert_eq!(paths.vault(), Path::new("/srv/transitus/vault"));
     }
 }

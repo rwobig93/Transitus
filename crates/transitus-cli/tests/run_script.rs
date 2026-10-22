@@ -14,8 +14,8 @@ use clap::Parser;
 use serde_json::Value;
 use tempfile::TempDir;
 use transitus_cli::{
-    Command, CommandLine, Environment, Exit, HeadlessHost, Output, Paths, RunScriptArgs, ScriptRun,
-    StoreLock,
+    Command, CommandLine, Environment, Exit, HeadlessHost, KeySources, Output, Paths,
+    RunScriptArgs, ScriptRun, StoreLock, SystemConsole,
 };
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
@@ -32,8 +32,22 @@ use transitus_script::rpc::{
     AuthError, Authenticator, BearerToken, Endpoint, LocalApiState, RpcHandle, RpcServer,
     TokenStore,
 };
+use transitus_vault::{KeyringKek, UnattendedKeyringKek};
 
 // ---- fixtures ----------------------------------------------------------------------------
+
+/// These tests never open a vault, so they never reach a keyring.
+struct NoKeys;
+
+impl KeySources for NoKeys {
+    fn unattended(&self, _vault_id: uuid::Uuid) -> UnattendedKeyringKek {
+        panic!("this test never opens the vault")
+    }
+
+    fn interactive_keyring(&self, _vault_id: uuid::Uuid) -> KeyringKek {
+        panic!("this test never opens the vault")
+    }
+}
 
 /// The live side of the stand-in GUI: records what scripts type into tabs.
 #[derive(Default)]
@@ -279,6 +293,9 @@ impl Lab {
             tokens: Box::new(Keyring(self.owner.clone())),
             python: self.python.clone(),
             builtin: self.builtin.clone(),
+            keys: Arc::new(NoKeys),
+            console: Box::new(SystemConsole),
+            account: "test-account".to_owned(),
         }
     }
 
@@ -307,7 +324,7 @@ impl Lab {
         Api::open(
             &self.data(),
             LockedFields::default(),
-            Arc::new(HeadlessHost),
+            Arc::new(HeadlessHost::default()),
         )
         .expect("api")
     }
@@ -427,7 +444,7 @@ fn a_headless_run_has_no_tabs_and_no_vault() {
         local ok, err = pcall(transitus.tabs.send_text, { tab = 1, text = "x" })
         print(ok, string.find(tostring(err), "no tab 1 is open", 1, true) ~= nil)
         ok, err = pcall(transitus.vault.list)
-        print(ok, string.find(tostring(err), "needs a running Transitus", 1, true) ~= nil)
+        print(ok, string.find(tostring(err), "there is no vault in", 1, true) ~= nil)
         "#,
     );
     let data = lab.data().to_string_lossy().into_owned();

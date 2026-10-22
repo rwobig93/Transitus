@@ -4,7 +4,7 @@ Audience: end users who move sessions between Transitus installs or bring them o
 
 ## Status
 
-Export and import work from **Settings > Import and export**, in one window with an **Export** and an **Import** tab. The Transitus-to-Transitus file also has a [command-line form](#command-line) for backups and moves from a script or a scheduler, without credentials. There is no script API call for either direction
+Export and import work from **Settings > Import and export**, in one window with an **Export** and an **Import** tab. The Transitus-to-Transitus file also has a [command-line form](#command-line) for backups and moves from a script or a scheduler, with credentials only through [unattended unlock](vault.md#unattended-unlock). There is no script API call for either direction
 
 | Goal | How |
 | --- | --- |
@@ -96,7 +96,7 @@ transitus-cli import backup.txexport --passphrase-stdin --apply --make-defaults 
 
 - `export` writes everything, or only the categories you name with `--category` (repeatable: `folders-and-sessions`, `color-profiles`, `highlight-profiles`, `keepalive-profiles`, `ssh-config-profiles`, `button-bars`, `protocol-profiles`, `broadcast-groups`, `bar-assignments`, `settings`). An existing file is only replaced with `--force`
 - `import` only shows the preview - counts per kind, the conflicts, the settings that would change - until you add `--apply`. `--on-conflict skip` (the default) keeps the item here, `rename` imports the file's item as a copy. `--make-defaults` makes the default protocol profiles of the file the defaults here. `--apply-settings` also applies the settings of the file, except the ones an administrator manages
-- Credentials are never exported or imported by the command line, because it has no [vault](vault.md). A file that holds credentials imports without them, the sessions that used them lose the reference, and the output lists them as not imported: import that file from the window to get them
+- Credentials are exported by the command line only with `--with-credentials`, which needs [unattended unlock](vault.md#unattended-unlock) turned on for the account, and never imported by it. A file that holds credentials imports without them, the sessions that used them lose the reference, and the output lists them as not imported: import that file from the window to get them
 - `--apply-settings` is refused (exit code `6`) while Transitus is running, because Transitus would overwrite the settings file from its memory; use the window then, or close Transitus. Everything else can run beside a running Transitus
 - Exit codes: `0` success (a preview and skipped conflicts too), `2` bad arguments, an unreadable or foreign file, a wrong or empty passphrase or an invalid file, `4` the store stayed busy longer than `--lock-wait`, `6` settings asked for while Transitus runs, `7` a store that cannot be read or written
 

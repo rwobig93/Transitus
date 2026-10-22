@@ -1,6 +1,7 @@
 //! Runs without a GUI: the API over the store directly, a lock that serializes headless runs on
 //! one store, and the temporary local API a headless Python run talks to.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,22 +20,91 @@ use transitus_script::rpc::{
 };
 use transitus_ssh::profile::AlgorithmValidator;
 use transitus_term::stored_rules::HighlightValidator;
+use transitus_vault::{EntryKind, VaultError};
 
 use crate::exit::{Exit, Failure};
+use crate::vault_cmd::{UnattendedVault, Unavailable};
 
 /// The live side of a headless run. There is no GUI: no tab is open (tab operations fail with
-/// `NotFound`, as for any closed tab), nothing can connect, and the vault is not open.
-pub struct HeadlessHost;
+/// `NotFound`, as for any closed tab) and nothing can connect. The vault is the one the run's
+/// account opens with its unattended key ([`UnattendedVault`]): listing entry ids only opens
+/// it, and the first password or username a script asks for unlocks it. Without unattended
+/// unlock every vault call fails with the reason; a host built without a vault has none.
+#[derive(Default)]
+pub struct HeadlessHost {
+    vault: Option<Arc<UnattendedVault>>,
+}
 
 impl HeadlessHost {
-    fn no_gui<T: Send + 'static>(what: &str) -> HostFuture<'static, T> {
-        let message = format!("{what} needs a running Transitus; this run is headless");
-        Box::pin(async move { Err(ApiError::new(ErrorKind::Unavailable, message)) })
+    /// A host whose vault calls go to `vault`.
+    pub fn with_vault(vault: Arc<UnattendedVault>) -> Self {
+        Self { vault: Some(vault) }
+    }
+
+    fn no_gui(what: &str) -> ApiError {
+        ApiError::new(
+            ErrorKind::Unavailable,
+            format!("{what} needs a running Transitus; this run is headless"),
+        )
+    }
+
+    fn failed<T: Send + 'static>(err: ApiError) -> HostFuture<'static, T> {
+        Box::pin(async move { Err(err) })
     }
 
     fn no_tab<T: Send + 'static>(tab: TabId) -> HostFuture<'static, T> {
-        let message = format!("no tab {} is open in a headless run", tab.0);
-        Box::pin(async move { Err(ApiError::not_found(message)) })
+        Self::failed(ApiError::not_found(format!(
+            "no tab {} is open in a headless run",
+            tab.0
+        )))
+    }
+
+    fn vault(&self) -> Result<&UnattendedVault, ApiError> {
+        self.vault
+            .as_deref()
+            .ok_or_else(|| Self::no_gui("the vault"))
+    }
+
+    fn unavailable(reason: &Unavailable) -> ApiError {
+        ApiError::new(ErrorKind::Unavailable, reason.message())
+    }
+
+    /// The password of entry `id`, mapped like the window's host maps it.
+    fn password(&self, id: CredentialRef) -> Result<Secret<String>, ApiError> {
+        self.vault()?
+            .with_unlocked(|vault| match vault.get_entry(id) {
+                Ok(loaded) => match &loaded.into_value().kind {
+                    EntryKind::Password(password) => {
+                        Ok(Secret::new(password.expose_secret().clone()))
+                    }
+                    EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => {
+                        Err(ApiError::invalid("the vault entry is not a password"))
+                    }
+                },
+                Err(VaultError::EntryNotFound(_)) => {
+                    Err(ApiError::not_found("the vault entry does not exist"))
+                }
+                Err(_) => Err(ApiError::new(
+                    ErrorKind::Unavailable,
+                    "the vault is locked or cannot be read",
+                )),
+            })
+            .map_err(|reason| Self::unavailable(&reason))?
+    }
+
+    /// The usernames of `ids`; none when the vault cannot be unlocked, like a locked vault in
+    /// the window.
+    fn usernames(&self, ids: &[CredentialRef]) -> HashMap<CredentialRef, String> {
+        let Ok(vault) = self.vault() else {
+            return HashMap::new();
+        };
+        vault
+            .with_unlocked(|vault| vault.list_summaries().unwrap_or_default())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|summary| ids.contains(&summary.id))
+            .filter_map(|summary| Some((summary.id, summary.username?)))
+            .collect()
     }
 }
 
@@ -50,7 +120,7 @@ impl Host for HeadlessHost {
     }
 
     fn connect(&self, _session: SessionId) -> HostFuture<'_, TabInfo> {
-        Self::no_gui("connecting a session")
+        Self::failed(Self::no_gui("connecting a session"))
     }
 
     fn disconnect(&self, tab: TabId) -> HostFuture<'_, ()> {
@@ -82,18 +152,23 @@ impl Host for HeadlessHost {
     }
 
     fn vault_entries(&self) -> HostFuture<'_, Vec<CredentialRef>> {
-        Self::no_gui("the vault")
+        let entries = self
+            .vault()
+            .and_then(|vault| vault.entries().map_err(|reason| Self::unavailable(&reason)));
+        Box::pin(async move { entries })
     }
 
     fn vault_usernames(
         &self,
-        _ids: Vec<CredentialRef>,
-    ) -> HostFuture<'_, std::collections::HashMap<CredentialRef, String>> {
-        Box::pin(async { Ok(Default::default()) })
+        ids: Vec<CredentialRef>,
+    ) -> HostFuture<'_, HashMap<CredentialRef, String>> {
+        let names = self.usernames(&ids);
+        Box::pin(async move { Ok(names) })
     }
 
-    fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
-        Self::no_gui("the vault")
+    fn resolve_password(&self, id: CredentialRef) -> HostFuture<'_, Secret<String>> {
+        let password = self.password(id);
+        Box::pin(async move { password })
     }
 }
 
@@ -255,7 +330,7 @@ mod tests {
             Api::open(
                 dir.path(),
                 transitus_core::settings::LockedFields::default(),
-                Arc::new(HeadlessHost),
+                Arc::new(HeadlessHost::default()),
             )
             .expect("api"),
         );
@@ -275,5 +350,89 @@ mod tests {
                 failure.message
             );
         }
+    }
+
+    /// One keyring entry in memory.
+    #[derive(Clone, Default)]
+    struct OneEntry(Arc<std::sync::Mutex<Option<Vec<u8>>>>);
+
+    impl transitus_vault::KeyringStore for OneEntry {
+        fn get(&self, _: &str, _: &str) -> transitus_vault::Result<Option<Secret<Vec<u8>>>> {
+            Ok(self.0.lock().expect("lock").clone().map(Secret::new))
+        }
+
+        fn set(&self, _: &str, _: &str, secret: &[u8]) -> transitus_vault::Result<()> {
+            *self.0.lock().expect("lock") = Some(secret.to_vec());
+            Ok(())
+        }
+
+        fn delete(&self, _: &str, _: &str) -> transitus_vault::Result<()> {
+            *self.0.lock().expect("lock") = None;
+            Ok(())
+        }
+    }
+
+    /// Fails the test if anything asks for a key, which only an unlock does.
+    struct NoUnlock;
+
+    impl crate::environment::KeySources for NoUnlock {
+        fn unattended(&self, _: uuid::Uuid) -> transitus_vault::UnattendedKeyringKek {
+            panic!("the vault was unlocked")
+        }
+
+        fn interactive_keyring(&self, _: uuid::Uuid) -> transitus_vault::KeyringKek {
+            panic!("the vault was unlocked")
+        }
+    }
+
+    /// A headless Python run reaches the vault only through this private local API, which has
+    /// no method that reads a secret: it can list entry ids, and nothing it serves unlocks.
+    #[test]
+    fn the_local_api_of_a_headless_python_run_never_unlocks_the_vault() {
+        use transitus_script::rpc::{RpcClient, Scope};
+        use transitus_vault::{MasterPasswordKek, UnattendedKeyringKek, Vault, VaultEntry};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data = dir.path().join("data");
+        let kek = MasterPasswordKek::for_tests(Secret::new("master".to_owned())).expect("kek");
+        let mut vault = Vault::create(&data.join("vault"), &kek).expect("create");
+        let entry = VaultEntry::new(EntryKind::Password(Secret::new("s3cret".to_owned())));
+        vault.put_entry(&entry).expect("put");
+        let key = UnattendedKeyringKek::with_store(Box::new(OneEntry::default()), vault.id());
+        key.provision().expect("provision");
+        vault.enroll(&key).expect("enroll");
+        vault.lock();
+        let unattended = Arc::new(UnattendedVault::new(data.join("vault"), Arc::new(NoUnlock)));
+        let api = Arc::new(
+            Api::open(
+                &data,
+                transitus_core::settings::LockedFields::default(),
+                Arc::new(HeadlessHost::with_vault(unattended.clone())),
+            )
+            .expect("api"),
+        );
+        let runtime = crate::runtime().expect("runtime");
+        let server = TransientApi::start(api, LocalApiState::Enabled, &runtime).expect("server");
+        let token = server
+            .auth
+            .issue_scoped(&Scope::ALL, Duration::from_secs(60))
+            .expect("token");
+
+        let (listed, resolved) = runtime.block_on(async {
+            let mut client = RpcClient::connect(&server.endpoint, token.expose())
+                .await
+                .expect("connect");
+            let listed = client.call("vault.list", serde_json::Value::Null).await;
+            let resolved = client
+                .call("vault.resolve", serde_json::json!({ "id": entry.id }))
+                .await;
+            (listed, resolved)
+        });
+        server.stop(&runtime);
+
+        let listed = listed.expect("ids are listed");
+        assert_eq!(listed[0]["id"], serde_json::json!(entry.id));
+        assert!(resolved.is_err(), "no secret method: {resolved:?}");
+        assert!(!unattended.lock(), "nothing unlocked the vault");
     }
 }

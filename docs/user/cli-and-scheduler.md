@@ -31,9 +31,9 @@ On Windows `transitus.exe` is a GUI program: starting it opens no console window
 | Situation | What happens |
 | --- | --- |
 | Transitus is running and its local API is on | The script drives the running app over the local API, including its open tabs. Vault entries can be listed but no secret is read |
-| Transitus is not running, the local API is off, or you pass `--headless` or `--data-dir` | The script runs headless on your saved sessions, folders, profiles and button bars. No tab can be opened and the vault is not available |
+| Transitus is not running, the local API is off, or you pass `--headless` or `--data-dir` | The script runs headless on your saved sessions, folders, profiles and button bars. No tab can be opened. The vault only with [unattended unlock](vault.md#unattended-unlock) turned on for the account |
 
-Headless runs apply the same administrator policy as the window, and take a lock on the store so that two headless runs never write at once. The vault is not available to headless runs yet, because the unattended unlock is not implemented, so a scheduled script cannot type a stored password
+Headless runs apply the same administrator policy as the window, and take a lock on the store so that two headless runs never write at once. A headless run opens the vault only when [unattended unlock](vault.md#unattended-unlock) is turned on for the account it runs as; a headless run has no tab to type a stored password into, so `export --with-credentials` is what uses it today
 
 ## Questions in scripts
 
@@ -93,6 +93,7 @@ See [Built-in scripts](../cli-scheduling.md#built-in-scripts)
 | `5` | Connection to the running Transitus failed |
 | `6` | Refused by policy: a Python script while the local API is off |
 | `7` | Internal error |
+| `8` | Vault unavailable: no vault, unattended unlock off or not usable by this account, or a wrong master password |
 | `130` | Interrupted |
 
 ## Forget a server's identity
@@ -101,11 +102,19 @@ See [Built-in scripts](../cli-scheduling.md#built-in-scripts)
 
 ## Export and import
 
-`transitus-cli export FILE --passphrase-stdin` writes the encrypted export file, and `transitus-cli import FILE --passphrase-stdin` shows what it would add (add `--apply` to import it). The passphrase is the first line of standard input, for example `< passphrase-file`, never an argument. Credentials are not exported or imported, and `--apply-settings` is refused while Transitus runs. Exit codes: `0` success, `2` usage error or a wrong passphrase, `4` store busy, `6` refused, `7` store error. See [Export and import from the command line](../cli-scheduling.md#export-and-import-from-the-command-line) and [Import and export](import-export.md#command-line)
+`transitus-cli export FILE --passphrase-stdin` writes the encrypted export file, and `transitus-cli import FILE --passphrase-stdin` shows what it would add (add `--apply` to import it). The passphrase is the first line of standard input, for example `< passphrase-file`, never an argument. Credentials are exported only with `--with-credentials` and [unattended unlock](vault.md#unattended-unlock) turned on, never imported, and `--apply-settings` is refused while Transitus runs. Exit codes: `0` success, `2` usage error or a wrong passphrase, `4` store busy, `6` refused, `7` store error, `8` vault unavailable. See [Export and import from the command line](../cli-scheduling.md#export-and-import-from-the-command-line) and [Import and export](import-export.md#command-line)
 
 ```bash
 transitus-cli export /backup/transitus.txexport --passphrase-stdin --force < ~/.config/transitus-passphrase
 transitus-cli import /backup/transitus.txexport --passphrase-stdin --apply < ~/.config/transitus-passphrase
+```
+
+## Unattended vault unlock
+
+`transitus-cli vault unattended enable` lets the headless runs of the account it runs as open the vault without a prompt, after a warning: any program running as that account can then read every credential, so use a dedicated account. `status` exits with `0` only when it is on and usable here, which makes it a check for a scheduled job, and `disable` turns it off. Changing the master password also turns it off. See [Unattended unlock](vault.md#unattended-unlock) and [Unattended vault unlock](../cli-scheduling.md#unattended-vault-unlock)
+
+```bash
+transitus-cli vault unattended status
 ```
 
 ## Schedule it

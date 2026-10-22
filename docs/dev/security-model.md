@@ -51,7 +51,7 @@ Implemented in `crates/transitus-script`
 - Two independent controls guard the local API:
   - the OS: a named pipe with an explicit DACL for the owner SID only (first instance, remote clients rejected), or a Unix socket with mode 0600 in a 0700 `XDG_RUNTIME_DIR` directory, never `/tmp`
   - a per-install random bearer token (kept in the OS keyring) as defense in depth
-- Headless and scheduled runs hold no plaintext secrets in scripts or task definitions. An unattended keyring entry is scoped to the scheduler account (DPAPI or Secret Service) and is revocable separately from interactive unlock
+- Headless and scheduled runs hold no plaintext secrets in scripts or task definitions. Unattended unlock (`transitus-cli vault unattended enable`) is opt-in and an accepted risk: its key, in the OS keyring of the scheduler account (Credential Manager or Secret Service) in its own key slot, opens the whole vault for any program running as that account. Mitigations: enable needs a terminal, a warning that names the risk, an exact confirmation phrase and the master password read without echo, and refuses root; a change of the interactive key (master password) drops the slot in the same write (`Vault::switch_kek`); the slot is revocable separately from interactive unlock; every unlock is written to `vault-audit.log`, and an unlock that cannot be audited does not happen. Secrets never cross the local API, by decision: forwarded runs and headless Python runs cannot resolve them
 - Output-driven automation (wait-for triggers) is high risk, because terminal output is attacker-controlled (see the iTerm2 entries below)
 
 ## Imported files

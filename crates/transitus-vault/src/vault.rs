@@ -572,6 +572,12 @@ impl Vault {
     /// the old secret (e.g. a leaked old master password) can still unwrap it from that copy
     /// and decrypt the current entries - the same limit as [`Vault::revoke`]. Follow with
     /// [`Vault::rotate_dek`] to cut that copy off.
+    ///
+    /// Switching the [`Slot::Interactive`] source (a master-password change, password to
+    /// keyring or back) also removes a [`Slot::Unattended`] slot in the same write, so any
+    /// such change turns unattended unlock off. Deleting that slot's keyring entry stays the
+    /// caller's job: it lives in the keyring of the account that turned unattended unlock on,
+    /// which is often not this one (`transitus-cli vault unattended disable --vault-id`).
     pub fn switch_kek(&mut self, old: &dyn KekProvider, new: &dyn KekProvider) -> Result<()> {
         let current = self.unlocked()?.current();
         if old.slot() != new.slot() {
@@ -581,16 +587,27 @@ impl Vault {
             return Err(VaultError::SameKekSource);
         }
         let slot = old.slot();
-        let rewrapped = self.update_slots(|file| {
+        let (rewrapped, dropped) = self.update_slots(|file| {
             let record = file.slot_mut(slot).ok_or(VaultError::SlotMissing(slot))?;
             let (rewrapped, unwrapped) = dek::rewrap_verified(old, new, &record.dek)?;
             if !unwrapped.same_as(current) {
                 return Err(VaultError::RewrapMismatch);
             }
             record.dek = rewrapped.clone();
-            Ok(rewrapped)
+            let before = file.slots.len();
+            if slot == Slot::Interactive {
+                file.slots.retain(|record| record.slot != Slot::Unattended);
+            }
+            Ok((rewrapped, file.slots.len() != before))
         })?;
         tracing::info!(vault_id = %self.id, %slot, "vault key source switched");
+        if dropped {
+            tracing::info!(
+                vault_id = %self.id,
+                slot = %Slot::Unattended,
+                "vault key slot revoked by a change of the interactive key"
+            );
+        }
         self.retire_if_persisted(old, slot, &rewrapped);
         Ok(())
     }
@@ -614,9 +631,9 @@ impl Vault {
         }
     }
 
-    /// Adds a key slot for `provider` (e.g. [`crate::UnattendedKeyringKek`] for the planned
-    /// headless CLI, 40-05, not wired yet) wrapping the unlocked DEK. Fails if the slot
-    /// already exists; use [`Vault::switch_kek`] to change an existing slot's source.
+    /// Adds a key slot for `provider` (e.g. [`crate::UnattendedKeyringKek`], which
+    /// `transitus-cli vault unattended enable` enrols) wrapping the unlocked DEK. Fails if the
+    /// slot already exists; use [`Vault::switch_kek`] to change an existing slot's source.
     pub fn enroll(&mut self, provider: &dyn KekProvider) -> Result<()> {
         let slot = provider.slot();
         let wrapped = Self::wrap_checked(provider, self.unlocked()?.current(), self.id)?;

@@ -1,0 +1,898 @@
+//! Unattended vault unlock end to end through the library: `vault unattended enable`, `disable`
+//! and `status` against a real vault in a temporary data folder, an in-memory keyring (never
+//! the OS keyring) and a scripted terminal; headless Lua runs and `export --with-credentials`
+//! using the slot; and that no secret reaches any output or the audit log.
+
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use clap::Parser;
+use tempfile::TempDir;
+use transitus_cli::{
+    AuditEvent, CONFIRMATION, Command, CommandLine, Console, Environment, Exit, ExportCommand,
+    Failure, KeySources, Output, Paths, ScriptRun, UnattendedAction, UnattendedUnlock,
+    UnattendedVault, VaultAction, VaultAudit,
+};
+use transitus_core::logging::Secret;
+use transitus_core::model::{
+    CredentialChoice, CredentialRef, ProtocolConfig, Session, SessionId, SshAuthMethod,
+    SshSessionConfig, TerminalSettings,
+};
+use transitus_core::storage::TypedStore;
+use transitus_import::{Importer, NativeImporter, Passphrase};
+use transitus_script::api::CancelToken;
+use transitus_script::host::BuiltinLibrary;
+use transitus_script::python::PythonConfig;
+use transitus_script::rpc::{AuthError, TokenStore};
+use transitus_vault::{
+    EntryKind, KeyringKek, KeyringStore, MasterPasswordKek, Slot, UnattendedKeyringKek, Vault,
+    VaultEntry, VaultError,
+};
+use uuid::Uuid;
+
+const MASTER: &str = "correct master password";
+const SECRET: &str = "hunter2-unattended-secret";
+const USERNAME: &str = "deploy";
+const ACCOUNT: &str = "svc-transitus";
+const PASSPHRASE: &str = "export file passphrase";
+
+// ---- fixtures ----------------------------------------------------------------------------
+
+type Entries = HashMap<(String, String), Vec<u8>>;
+
+/// The OS keyring of the test account, in memory; clones share it. `broken` makes every call
+/// fail as an unreachable Secret Service would.
+#[derive(Clone, Default)]
+struct MemoryKeyring {
+    entries: Arc<Mutex<Entries>>,
+    broken: Arc<Mutex<Option<String>>>,
+}
+
+impl MemoryKeyring {
+    fn len(&self) -> usize {
+        self.entries.lock().expect("lock").len()
+    }
+
+    fn values(&self) -> Vec<Vec<u8>> {
+        self.entries
+            .lock()
+            .expect("lock")
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    fn clear(&self) {
+        self.entries.lock().expect("lock").clear();
+    }
+
+    fn break_with(&self, text: &str) {
+        *self.broken.lock().expect("lock") = Some(text.to_owned());
+    }
+
+    fn check(&self) -> Result<(), VaultError> {
+        match self.broken.lock().expect("lock").clone() {
+            Some(text) => Err(VaultError::Keyring(text)),
+            None => Ok(()),
+        }
+    }
+}
+
+impl KeyringStore for MemoryKeyring {
+    fn get(&self, service: &str, account: &str) -> Result<Option<Secret<Vec<u8>>>, VaultError> {
+        self.check()?;
+        let entries = self.entries.lock().expect("lock");
+        Ok(entries
+            .get(&(service.to_owned(), account.to_owned()))
+            .map(|bytes| Secret::new(bytes.clone())))
+    }
+
+    fn set(&self, service: &str, account: &str, secret: &[u8]) -> Result<(), VaultError> {
+        self.check()?;
+        let mut entries = self.entries.lock().expect("lock");
+        entries.insert((service.to_owned(), account.to_owned()), secret.to_vec());
+        Ok(())
+    }
+
+    fn delete(&self, service: &str, account: &str) -> Result<(), VaultError> {
+        self.check()?;
+        let mut entries = self.entries.lock().expect("lock");
+        entries.remove(&(service.to_owned(), account.to_owned()));
+        Ok(())
+    }
+}
+
+struct MemoryKeys(MemoryKeyring);
+
+impl KeySources for MemoryKeys {
+    fn unattended(&self, vault_id: Uuid) -> UnattendedKeyringKek {
+        UnattendedKeyringKek::with_store(Box::new(self.0.clone()), vault_id)
+    }
+
+    fn interactive_keyring(&self, vault_id: Uuid) -> KeyringKek {
+        KeyringKek::with_store(Box::new(self.0.clone()), vault_id)
+    }
+}
+
+/// What the scripted terminal was given and what happened on it, in order: `> line` printed,
+/// `< line` and `< password` read.
+#[derive(Default)]
+struct Terminal {
+    terminal: bool,
+    superuser: bool,
+    lines: VecDeque<String>,
+    passwords: VecDeque<String>,
+    events: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+struct ScriptedConsole(Arc<Mutex<Terminal>>);
+
+impl ScriptedConsole {
+    fn events(&self) -> Vec<String> {
+        self.0.lock().expect("lock").events.clone()
+    }
+
+    fn printed(&self) -> String {
+        self.events()
+            .iter()
+            .filter_map(|event| event.strip_prefix("> "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn answer(&self, terminal: bool, lines: &[&str], passwords: &[&str]) {
+        let mut state = self.0.lock().expect("lock");
+        state.terminal = terminal;
+        state.lines = lines.iter().map(|line| (*line).to_owned()).collect();
+        state.passwords = passwords.iter().map(|line| (*line).to_owned()).collect();
+        state.events.clear();
+    }
+}
+
+impl Console for ScriptedConsole {
+    fn is_terminal(&self) -> bool {
+        self.0.lock().expect("lock").terminal
+    }
+
+    fn is_superuser(&self) -> bool {
+        self.0.lock().expect("lock").superuser
+    }
+
+    fn say(&self, line: &str) {
+        self.0
+            .lock()
+            .expect("lock")
+            .events
+            .push(format!("> {line}"));
+    }
+
+    fn read_line(&self) -> io::Result<Secret<String>> {
+        let mut state = self.0.lock().expect("lock");
+        state.events.push("< line".to_owned());
+        state
+            .lines
+            .pop_front()
+            .map(Secret::new)
+            .ok_or_else(|| io::Error::other("no more input"))
+    }
+
+    fn read_password(&self, _prompt: &str) -> io::Result<Secret<String>> {
+        let mut state = self.0.lock().expect("lock");
+        state.events.push("< password".to_owned());
+        state
+            .passwords
+            .pop_front()
+            .map(Secret::new)
+            .ok_or_else(|| io::Error::other("no more input"))
+    }
+}
+
+struct NoToken;
+
+impl TokenStore for NoToken {
+    fn load(&self) -> Result<Option<Secret<String>>, AuthError> {
+        Ok(None)
+    }
+
+    fn save(&self, _token: &str) -> Result<(), AuthError> {
+        panic!("never written")
+    }
+}
+
+/// One account's machine: a data folder, its keyring and its terminal.
+struct Lab {
+    dir: TempDir,
+    keyring: MemoryKeyring,
+    console: ScriptedConsole,
+}
+
+impl Lab {
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().expect("lab"),
+            keyring: MemoryKeyring::default(),
+            console: ScriptedConsole::default(),
+        }
+    }
+
+    /// A lab with a password vault holding one password entry with a username.
+    fn with_vault() -> (Self, CredentialRef) {
+        let lab = Self::new();
+        let id = lab.create_vault();
+        (lab, id)
+    }
+
+    /// A lab whose vault has unattended unlock turned on for its account.
+    fn enabled() -> (Self, CredentialRef) {
+        let (lab, id) = Self::with_vault();
+        lab.console.answer(true, &[CONFIRMATION], &[MASTER]);
+        assert_eq!(lab.enable().expect("enable"), Exit::Success);
+        (lab, id)
+    }
+
+    fn create_vault(&self) -> CredentialRef {
+        let kek = MasterPasswordKek::for_tests(Secret::new(MASTER.to_owned())).expect("kek");
+        let mut vault = Vault::create(&self.vault_dir(), &kek).expect("create");
+        let entry = VaultEntry::new(EntryKind::Password(Secret::new(SECRET.to_owned())))
+            .with_username(USERNAME)
+            .expect("username");
+        vault.put_entry(&entry).expect("put");
+        entry.id
+    }
+
+    fn data(&self) -> PathBuf {
+        self.dir.path().join("data")
+    }
+
+    fn data_arg(&self) -> String {
+        self.data().display().to_string()
+    }
+
+    fn vault_dir(&self) -> PathBuf {
+        self.data().join("vault")
+    }
+
+    fn vault_id(&self) -> Uuid {
+        Vault::open(&self.vault_dir()).expect("open").id()
+    }
+
+    fn slots(&self) -> Vec<Slot> {
+        Vault::open(&self.vault_dir())
+            .expect("open")
+            .slots()
+            .expect("slots")
+    }
+
+    fn audit(&self) -> String {
+        std::fs::read_to_string(self.data().join("logs").join(VaultAudit::FILE)).unwrap_or_default()
+    }
+
+    fn keys(&self) -> MemoryKeys {
+        MemoryKeys(self.keyring.clone())
+    }
+
+    fn environment(&self) -> Environment {
+        Environment {
+            paths: Paths::portable(&self.data()),
+            endpoint: None,
+            tokens: Box::new(NoToken),
+            python: PythonConfig::installed(Path::new("no-such-install")),
+            builtin: BuiltinLibrary::default(),
+            keys: Arc::new(self.keys()),
+            console: Box::new(self.console.clone()),
+            account: ACCOUNT.to_owned(),
+        }
+    }
+
+    /// `vault unattended <line...>`.
+    fn vault(&self, line: &[&str]) -> Result<Exit, Failure> {
+        let action = unattended(line);
+        UnattendedUnlock::new(&self.environment()).run(&action)
+    }
+
+    fn enable(&self) -> Result<Exit, Failure> {
+        self.vault(&["enable", "--data-dir", &self.data_arg()])
+    }
+
+    fn disable(&self, extra: &[&str]) -> Result<Exit, Failure> {
+        let data = self.data_arg();
+        let mut line = vec!["disable", "--data-dir", &data];
+        line.extend_from_slice(extra);
+        self.vault(&line)
+    }
+
+    fn status(&self) -> Result<Exit, Failure> {
+        self.vault(&["status", "--data-dir", &self.data_arg()])
+    }
+
+    /// Whether this account's unattended key opens the vault and reads the entry.
+    fn unattended_reads(&self, id: CredentialRef) -> bool {
+        let mut vault = Vault::open(&self.vault_dir()).expect("open");
+        let key = self.keys().unattended(vault.id());
+        vault.unlock(&key).is_ok()
+            && matches!(
+                &vault.get_entry(id).expect("entry").into_value().kind,
+                EntryKind::Password(password) if password.expose_secret() == SECRET
+            )
+    }
+
+    /// Runs a Lua script headless from no terminal and returns how it ended and its log.
+    fn run_lua(&self, source: &str) -> (Exit, String) {
+        let script = self.dir.path().join("job.lua");
+        std::fs::write(&script, source).expect("script");
+        let line = [
+            "transitus-cli",
+            "run-script",
+            &script.display().to_string(),
+            "--data-dir",
+            &self.data_arg(),
+        ];
+        let Command::RunScript(args) = CommandLine::try_parse_from(line).expect("args").command
+        else {
+            unreachable!("run-script was given")
+        };
+        let log = self.dir.path().join("run.log");
+        let output = Arc::new(Output::new(Some(&log)).expect("log"));
+        let runtime = transitus_cli::runtime().expect("runtime");
+        let env = self.environment();
+        let exit = ScriptRun::new(&args, &env, output, &runtime, CancelToken::new())
+            .with_terminal(false)
+            .execute();
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        std::fs::remove_file(&log).ok();
+        (exit, text)
+    }
+
+    /// `export <file> --passphrase-stdin --data-dir <data> <extra...>`.
+    fn export(&self, file: &Path, extra: &[&str]) -> Result<Vec<String>, Failure> {
+        let (file, data) = (file.display().to_string(), self.data_arg());
+        let mut line = vec![
+            "transitus-cli",
+            "export",
+            &file,
+            "--passphrase-stdin",
+            "--data-dir",
+            &data,
+        ];
+        line.extend_from_slice(extra);
+        let Command::Export(args) = CommandLine::try_parse_from(line).expect("args").command else {
+            unreachable!("export was given")
+        };
+        ExportCommand::new(&args, &self.environment())
+            .run(&mut format!("{PASSPHRASE}\n").as_bytes())
+    }
+
+    /// Saves an SSH session that signs in with credential `id`.
+    fn plant_session(&self, id: CredentialRef) {
+        let session = Session {
+            id: SessionId::random(),
+            name: "web".into(),
+            folder: None,
+            tags: Vec::new(),
+            protocol: ProtocolConfig::Ssh(SshSessionConfig {
+                host: "web.example".into(),
+                port: Some(22),
+                auth_method: Some(SshAuthMethod::Password),
+                credential: Some(CredentialChoice::Use(id)),
+                ..Default::default()
+            }),
+            schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
+            protocol_profile: None,
+            terminal: TerminalSettings::default(),
+            order: None,
+        };
+        TypedStore::<Session>::open(&self.data(), 5)
+            .expect("store")
+            .save(&session)
+            .expect("save");
+    }
+}
+
+fn unattended(line: &[&str]) -> UnattendedAction {
+    let full = ["transitus-cli", "vault", "unattended"].iter().chain(line);
+    match CommandLine::try_parse_from(full)
+        .expect("arguments")
+        .command
+    {
+        Command::Vault(args) => match args.command {
+            VaultAction::Unattended { action } => action,
+        },
+        _ => unreachable!("vault was given"),
+    }
+}
+
+fn exit_of(result: Result<Exit, Failure>) -> (Exit, String) {
+    match result {
+        Ok(exit) => (exit, String::new()),
+        Err(failure) => (failure.exit, failure.message),
+    }
+}
+
+fn assert_no_secret(text: &str) {
+    for secret in [MASTER, SECRET, PASSPHRASE] {
+        assert!(!text.contains(secret), "a secret leaked: {text}");
+    }
+}
+
+// ---- arguments ---------------------------------------------------------------------------
+
+#[test]
+fn the_vault_commands_parse_and_a_bad_vault_id_is_a_usage_error() {
+    let id = Uuid::new_v4().to_string();
+    assert!(matches!(
+        unattended(&["enable"]),
+        UnattendedAction::Enable(args) if args.lock_wait == 5 && args.data_dir.is_none()
+    ));
+    assert!(matches!(
+        unattended(&["disable", "--vault-id", &id]),
+        UnattendedAction::Disable(args) if args.vault_id.map(|v| v.to_string()) == Some(id.clone())
+    ));
+    assert!(matches!(
+        unattended(&["status", "--data-dir", "d"]),
+        UnattendedAction::Status(_)
+    ));
+    for bad in [
+        &["vault", "unattended", "disable", "--vault-id", "not-an-id"][..],
+        &["vault", "unattended", "enable", "--password", "x"],
+        &["vault", "unattended"],
+    ] {
+        let err = CommandLine::try_parse_from(["transitus-cli"].iter().chain(bad))
+            .expect_err(&format!("{bad:?}"));
+        assert_eq!(err.exit_code(), 2, "{bad:?}");
+    }
+}
+
+// ---- enable ------------------------------------------------------------------------------
+
+#[test]
+fn enable_refuses_a_non_terminal_and_root_before_printing_or_changing_anything() {
+    let (lab, _) = Lab::with_vault();
+
+    lab.console.answer(false, &[CONFIRMATION], &[MASTER]);
+    let (piped, message) = exit_of(lab.enable());
+    assert_eq!(piped, Exit::Usage, "{message}");
+    assert!(message.contains("interactively"), "{message}");
+
+    lab.console.answer(true, &[CONFIRMATION], &[MASTER]);
+    lab.console.0.lock().expect("lock").superuser = true;
+    let (root, message) = exit_of(lab.enable());
+    assert_eq!(root, Exit::Refused, "{message}");
+
+    assert!(
+        lab.console.events().is_empty(),
+        "{:?}",
+        lab.console.events()
+    );
+    assert_eq!(lab.slots(), [Slot::Interactive]);
+    assert_eq!(lab.keyring.len(), 0);
+}
+
+#[test]
+fn enable_with_another_answer_than_the_phrase_changes_nothing() {
+    let (lab, _) = Lab::with_vault();
+    lab.console.answer(true, &["yes"], &[MASTER]);
+
+    let (exit, message) = exit_of(lab.enable());
+
+    assert_eq!(exit, Exit::Interrupted, "{message}");
+    assert_eq!(exit.code(), 130);
+    let printed = lab.console.printed();
+    assert!(
+        printed.starts_with("WARNING: unattended vault unlock"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(&format!("Type {CONFIRMATION} to continue")),
+        "{printed}"
+    );
+    assert!(
+        !lab.console.events().contains(&"< password".to_owned()),
+        "no password is asked for after a cancel"
+    );
+    assert_eq!(lab.slots(), [Slot::Interactive]);
+    assert_eq!(lab.keyring.len(), 0);
+    assert!(
+        lab.audit().contains("reason=\"cancelled\""),
+        "{}",
+        lab.audit()
+    );
+}
+
+#[test]
+fn enable_with_a_wrong_master_password_exits_8_and_leaves_no_key() {
+    let (lab, _) = Lab::with_vault();
+    lab.console
+        .answer(true, &[CONFIRMATION], &["not the master password"]);
+
+    let (exit, message) = exit_of(lab.enable());
+
+    assert_eq!(exit, Exit::VaultUnavailable, "{message}");
+    assert!(message.contains("wrong master password"), "{message}");
+    assert_eq!(lab.slots(), [Slot::Interactive]);
+    assert_eq!(lab.keyring.len(), 0, "no key is made");
+    assert!(!lab.audit().contains("not the master password"));
+}
+
+#[test]
+fn enable_warns_first_turns_it_on_and_logs_no_secret() {
+    let (lab, id) = Lab::with_vault();
+    lab.console.answer(true, &[CONFIRMATION], &[MASTER]);
+
+    let exit = lab.enable().expect("enable");
+
+    assert_eq!(exit, Exit::Success);
+    let events = lab.console.events();
+    let at = |wanted: &str| {
+        events
+            .iter()
+            .position(|event| event.starts_with(wanted))
+            .unwrap_or_else(|| panic!("{wanted} missing from {events:?}"))
+    };
+    assert!(at("> WARNING") < at("< line"));
+    assert!(at("< line") < at("< password"));
+    assert!(at("< password") < at("> unattended unlock is on"));
+    let printed = lab.console.printed();
+    for named in [ACCOUNT, &lab.vault_dir().display().to_string()] {
+        assert!(printed.contains(named), "{named} not in {printed}");
+    }
+    assert!(printed.contains("vault unattended disable"), "{printed}");
+    assert_eq!(lab.slots(), [Slot::Interactive, Slot::Unattended]);
+    assert_eq!(lab.keyring.len(), 1);
+    assert!(lab.unattended_reads(id));
+    let audit = lab.audit();
+    assert!(
+        audit.contains(&format!(
+            " enable vault={} account=\"{ACCOUNT}\" result=ok",
+            lab.vault_id()
+        )),
+        "{audit}"
+    );
+    assert_no_secret(&audit);
+    assert_no_secret(&printed);
+}
+
+#[test]
+fn a_second_enable_says_already_on_without_asking() {
+    let (lab, _) = Lab::enabled();
+    lab.console.answer(true, &[], &[]);
+
+    assert_eq!(lab.enable().expect("again"), Exit::Success);
+
+    assert!(
+        lab.console.printed().contains("already on"),
+        "{}",
+        lab.console.printed()
+    );
+    assert!(
+        lab.console
+            .events()
+            .iter()
+            .all(|event| event.starts_with('>'))
+    );
+    assert_eq!(lab.keyring.len(), 1);
+}
+
+#[test]
+fn enable_with_the_slot_on_for_another_account_says_to_disable_first() {
+    let (lab, _) = Lab::enabled();
+    lab.keyring.clear();
+    lab.console.answer(true, &[], &[]);
+
+    let (exit, message) = exit_of(lab.enable());
+
+    assert_eq!(exit, Exit::VaultUnavailable, "{message}");
+    assert!(
+        message.contains("run transitus-cli vault unattended disable first"),
+        "{message}"
+    );
+}
+
+#[test]
+fn enable_reuses_an_existing_key_entry_and_never_overwrites_it() {
+    let (lab, id) = Lab::with_vault();
+    lab.keys()
+        .unattended(lab.vault_id())
+        .provision()
+        .expect("a copy of this vault folder made the entry");
+    let before = lab.keyring.values();
+    lab.console.answer(true, &[CONFIRMATION], &[MASTER]);
+
+    assert_eq!(lab.enable().expect("enable"), Exit::Success);
+
+    assert_eq!(lab.keyring.values(), before);
+    assert!(lab.unattended_reads(id));
+}
+
+#[test]
+fn enable_without_a_vault_exits_8_and_creates_nothing() {
+    let lab = Lab::new();
+    lab.console.answer(true, &[CONFIRMATION], &[MASTER]);
+
+    let (exit, message) = exit_of(lab.enable());
+
+    assert_eq!(exit, Exit::VaultUnavailable, "{message}");
+    assert!(message.contains("there is no vault in"), "{message}");
+    assert!(
+        !lab.data().exists(),
+        "nothing is created in a mistyped folder"
+    );
+}
+
+// ---- disable -----------------------------------------------------------------------------
+
+#[test]
+fn disable_revokes_the_slot_and_removes_the_key_without_asking() {
+    let (lab, id) = Lab::enabled();
+    lab.console.answer(false, &[], &[]);
+
+    assert_eq!(lab.disable(&[]).expect("disable"), Exit::Success);
+
+    assert_eq!(lab.slots(), [Slot::Interactive]);
+    assert_eq!(lab.keyring.len(), 0);
+    assert!(!lab.unattended_reads(id));
+    assert!(lab.console.printed().contains("unattended unlock is off"));
+    assert!(lab.audit().contains(" disable vault="), "{}", lab.audit());
+}
+
+#[test]
+fn disable_falls_back_to_the_master_password_on_standard_input() {
+    let (lab, _) = Lab::enabled();
+    // Turned on by another account: this one holds no key.
+    lab.keyring.clear();
+
+    lab.console.answer(false, &["wrong password"], &[]);
+    let (wrong, message) = exit_of(lab.disable(&[]));
+    assert_eq!(wrong, Exit::VaultUnavailable, "{message}");
+    assert_eq!(lab.slots(), [Slot::Interactive, Slot::Unattended]);
+
+    lab.console.answer(false, &[MASTER], &[]);
+    assert_eq!(lab.disable(&[]).expect("disable"), Exit::Success);
+
+    assert_eq!(lab.slots(), [Slot::Interactive]);
+    let printed = lab.console.printed();
+    assert!(printed.contains("account that turned it on"), "{printed}");
+    assert_no_secret(&printed);
+    assert_no_secret(&lab.audit());
+}
+
+#[test]
+fn disable_on_a_vault_without_the_slot_removes_a_stale_key() {
+    let (lab, _) = Lab::with_vault();
+    lab.keys()
+        .unattended(lab.vault_id())
+        .provision()
+        .expect("stale");
+    lab.console.answer(false, &[], &[]);
+
+    assert_eq!(lab.disable(&[]).expect("disable"), Exit::Success);
+
+    assert!(lab.console.printed().contains("was not on"));
+    assert_eq!(lab.keyring.len(), 0);
+}
+
+#[test]
+fn disable_with_a_vault_id_and_no_vault_only_removes_that_key() {
+    let lab = Lab::new();
+    let gone = Uuid::new_v4();
+    lab.keys()
+        .unattended(gone)
+        .provision()
+        .expect("left behind");
+    lab.console.answer(false, &[], &[]);
+
+    let (without, message) = exit_of(lab.disable(&[]));
+    assert_eq!(without, Exit::VaultUnavailable, "{message}");
+    assert!(message.contains("--vault-id"), "{message}");
+    assert_eq!(lab.keyring.len(), 1);
+
+    let id = gone.to_string();
+    assert_eq!(
+        lab.disable(&["--vault-id", &id]).expect("disable"),
+        Exit::Success
+    );
+    assert_eq!(lab.keyring.len(), 0);
+
+    let (lab, _) = Lab::enabled();
+    let (other, message) = exit_of(lab.disable(&["--vault-id", &id]));
+    assert_eq!(other, Exit::Usage, "{message}");
+    assert_eq!(lab.slots(), [Slot::Interactive, Slot::Unattended]);
+}
+
+// ---- status ------------------------------------------------------------------------------
+
+#[test]
+fn status_exits_0_only_when_on_and_usable_and_says_why_not() {
+    let lab = Lab::new();
+    let (none, message) = exit_of(lab.status());
+    assert_eq!(none, Exit::VaultUnavailable, "{message}");
+
+    lab.create_vault();
+    let (off, message) = exit_of(lab.status());
+    assert_eq!(off, Exit::VaultUnavailable);
+    assert!(message.contains("vault unattended enable"), "{message}");
+    assert!(lab.console.printed().contains("unattended unlock: off"));
+
+    lab.console.answer(true, &[CONFIRMATION], &[MASTER]);
+    lab.enable().expect("enable");
+    lab.console.answer(false, &[], &[]);
+    assert_eq!(lab.status().expect("on"), Exit::Success);
+    let printed = lab.console.printed();
+    assert!(printed.contains("unattended unlock: on"), "{printed}");
+    assert!(printed.contains(&format!("usable by the account {ACCOUNT} here: yes")));
+
+    let held = lab.keyring.values();
+    lab.keyring.clear();
+    let (no_key, message) = exit_of(lab.status());
+    assert_eq!(no_key, Exit::VaultUnavailable);
+    assert!(
+        message.contains("this account holds no unattended key for this vault"),
+        "{message}"
+    );
+    assert!(!held.is_empty());
+
+    lab.keyring.break_with("no D-Bus session bus");
+    let (unreachable, message) = exit_of(lab.status());
+    assert_eq!(unreachable, Exit::VaultUnavailable);
+    assert!(
+        message.contains("the OS keyring of this account is not reachable"),
+        "{message}"
+    );
+    assert!(message.contains("no D-Bus session bus"), "{message}");
+    if cfg!(windows) {
+        assert!(message.contains("S4U"), "{message}");
+    } else if cfg!(target_os = "linux") {
+        assert!(
+            message.contains("cron jobs usually have neither"),
+            "{message}"
+        );
+    }
+}
+
+// ---- headless runs -----------------------------------------------------------------------
+
+fn vault_script(id: CredentialRef) -> String {
+    format!(
+        r#"
+        -- transitus:capabilities
+        -- api = ["vault:list"]
+        -- vault = ["{id}"]
+        for _, entry in ipairs(transitus.vault.list()) do
+            print(entry.id, tostring(entry.username))
+        end
+        local secret = transitus.vault.resolve{{ id = "{id}" }}
+        print(tostring(secret))
+        "#,
+        id = id.0
+    )
+}
+
+#[test]
+fn a_headless_lua_run_lists_and_resolves_with_the_unattended_key() {
+    let (lab, id) = Lab::enabled();
+
+    let (exit, log) = lab.run_lua(&vault_script(id));
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    let output: Vec<&str> = log.lines().filter(|line| !line.starts_with('[')).collect();
+    assert_eq!(
+        output[..2],
+        [format!("{}\t{USERNAME}", id.0).as_str(), "<secret>"],
+        "{log}"
+    );
+    assert!(
+        log.contains("vault opened with this account's unattended key"),
+        "{log}"
+    );
+    assert_no_secret(&log);
+    let audit = lab.audit();
+    assert!(audit.contains(" unlock vault="), "{audit}");
+    assert!(audit.contains("job.lua\" result=ok"), "{audit}");
+    assert_no_secret(&audit);
+}
+
+#[test]
+fn with_unattended_unlock_off_a_headless_run_is_told_how_to_turn_it_on() {
+    let (lab, id) = Lab::with_vault();
+    let source = format!(
+        r#"
+        -- transitus:capabilities
+        -- api = ["vault:list"]
+        -- vault = ["{id}"]
+        local ok, err = pcall(transitus.vault.list)
+        print(ok, string.find(tostring(err), "vault unattended enable", 1, true) ~= nil)
+        ok, err = pcall(transitus.vault.resolve, {{ id = "{id}" }})
+        print(ok, string.find(tostring(err), "vault unattended enable", 1, true) ~= nil)
+        "#,
+        id = id.0
+    );
+
+    let (exit, log) = lab.run_lua(&source);
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    let output: Vec<&str> = log.lines().filter(|line| !line.starts_with('[')).collect();
+    assert_eq!(output, ["false\ttrue", "false\ttrue"], "{log}");
+    assert!(!log.contains("vault opened"), "{log}");
+}
+
+#[test]
+fn the_vault_of_a_run_is_locked_for_good_when_it_ends() {
+    let (lab, id) = Lab::enabled();
+    let vault = UnattendedVault::new(lab.vault_dir(), Arc::new(lab.keys())).with_audit(
+        VaultAudit::new(&lab.data().join("logs"), ACCOUNT),
+        AuditEvent::Unlock,
+        Some("job.lua".to_owned()),
+    );
+
+    assert_eq!(vault.entries().expect("entries"), [id]);
+    assert!(!vault.lock(), "listing ids does not unlock");
+    let vault = UnattendedVault::new(lab.vault_dir(), Arc::new(lab.keys()));
+    let unlocked = vault.with_unlocked(Vault::is_unlocked).expect("unlocks");
+
+    assert!(unlocked);
+    assert!(vault.lock(), "it had been unlocked");
+    let after = vault
+        .with_unlocked(Vault::is_unlocked)
+        .expect_err("locked for good");
+    assert!(after.message().contains("locked"), "{after}");
+}
+
+#[test]
+fn an_unlock_that_cannot_be_audited_does_not_happen() {
+    let (lab, _) = Lab::enabled();
+    // A file where the log folder should be.
+    let blocked = lab.dir.path().join("not-a-folder");
+    std::fs::write(&blocked, "x").expect("file");
+    let vault = UnattendedVault::new(lab.vault_dir(), Arc::new(lab.keys())).with_audit(
+        VaultAudit::new(&blocked, ACCOUNT),
+        AuditEvent::Unlock,
+        None,
+    );
+
+    let reason = vault
+        .with_unlocked(Vault::is_unlocked)
+        .expect_err("no audit, no unlock");
+
+    assert!(reason.message().contains("audit log"), "{reason}");
+    assert!(!vault.lock(), "the vault was never left unlocked");
+}
+
+// ---- export ------------------------------------------------------------------------------
+
+#[test]
+fn export_with_credentials_needs_unattended_unlock_and_then_includes_them() {
+    let (lab, id) = Lab::with_vault();
+    lab.plant_session(id);
+    let file = lab.dir.path().join("backup.txexport");
+
+    let off = lab.export(&file, &["--with-credentials"]).expect_err("off");
+    assert_eq!(off.exit, Exit::VaultUnavailable, "{}", off.message);
+    assert!(!file.exists(), "nothing is written");
+
+    lab.console.answer(true, &[CONFIRMATION], &[MASTER]);
+    lab.enable().expect("enable");
+    let lines = lab
+        .export(&file, &["--with-credentials"])
+        .expect("export with credentials");
+
+    let report = lines.join("\n");
+    assert!(report.contains("credential: 1"), "{report}");
+    assert_no_secret(&report);
+    let bundle = NativeImporter::new(
+        Passphrase::new(Secret::new(PASSPHRASE.to_owned())).expect("passphrase"),
+    )
+    .parse(&std::fs::read(&file).expect("file"))
+    .expect("opens");
+    assert_eq!(bundle.credentials.len(), 1);
+    assert!(matches!(
+        &bundle.credentials[0].kind,
+        EntryKind::Password(password) if password.expose_secret() == SECRET
+    ));
+    let audit = lab.audit();
+    assert!(audit.contains(" export-with-credentials vault="), "{audit}");
+    assert_no_secret(&audit);
+}

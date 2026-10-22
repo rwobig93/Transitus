@@ -1,16 +1,20 @@
 //! `transitus-cli export`: writes an encrypted Transitus export file from the store, so a
 //! backup or a move can be scripted or scheduled. A thin wrapper over [`Exporter`]; the file is
-//! the one the Export window writes. Credentials are not exported: a headless run has no vault.
+//! the one the Export window writes. Credentials are exported only with `--with-credentials`,
+//! read from the vault with this account's unattended key ([`UnattendedVault`]); the use is
+//! recorded in the vault audit log.
 
 use std::io::BufRead;
 
 use transitus_core::storage::AtomicWriter;
-use transitus_import::{Entities, Exporter, ImportBundle, ItemKind, Selection};
+use transitus_import::{Exporter, ImportBundle, ItemKind, Selection};
 
 use crate::args::{ExportArgs, ExportCategory};
+use crate::audit::{AuditEvent, VaultAudit};
 use crate::environment::Environment;
 use crate::exit::Failure;
 use crate::transfer::{PassphraseInput, Workspace, failure};
+use crate::vault_cmd::UnattendedVault;
 
 /// One `export` run.
 pub struct ExportCommand<'a> {
@@ -28,7 +32,7 @@ impl<'a> ExportCommand<'a> {
         self.check_target()?;
         let passphrase = PassphraseInput::read(input)?;
         let bundle = self.bundle()?;
-        let counts = Counts::of(&bundle.entities);
+        let counts = Counts::of(&bundle);
         // After the store lock is released: the key derivation is the slow part.
         let sealed = bundle.seal(&passphrase).map_err(|err| failure(&err))?;
         drop(bundle);
@@ -39,8 +43,13 @@ impl<'a> ExportCommand<'a> {
             ))
         })?;
         let mut lines = vec![format!(
-            "exported to {} (encrypted; credentials are not included)",
-            self.args.file.display()
+            "exported to {} (encrypted; {})",
+            self.args.file.display(),
+            if self.args.with_credentials {
+                "with the credentials the exported items use"
+            } else {
+                "credentials are not included"
+            }
         )];
         lines.extend(counts.lines());
         Ok(lines)
@@ -93,10 +102,23 @@ impl<'a> ExportCommand<'a> {
             Selection::everything(&work.stores)
                 .map_err(|err| Failure::internal(format!("the store cannot be read: {err}")))?,
         );
-        Exporter::new(&work.stores)
-            .with_settings(work.settings())
-            .bundle(&selection)
-            .map_err(|err| failure(&err))
+        let exporter = Exporter::new(&work.stores).with_settings(work.settings());
+        if !self.args.with_credentials {
+            return exporter.bundle(&selection).map_err(|err| failure(&err));
+        }
+        let vault = UnattendedVault::new(work.paths.vault(), self.env.keys.clone()).with_audit(
+            VaultAudit::new(&work.paths.logs, &self.env.account),
+            AuditEvent::ExportWithCredentials,
+            None,
+        );
+        let bundle = vault.with_unlocked(|vault| {
+            exporter
+                .with_vault(vault)
+                .bundle(&selection)
+                .map_err(|err| failure(&err))
+        });
+        vault.lock();
+        bundle.map_err(|reason| reason.failure())?
     }
 
     /// `everything` narrowed to the chosen categories: an unchosen category selects nothing,
@@ -128,7 +150,7 @@ impl<'a> ExportCommand<'a> {
                 .pick(ExportCategory::BroadcastGroups, everything.broadcast_groups),
             bar_assignments: chosen.has(ExportCategory::BarAssignments),
             settings: chosen.has(ExportCategory::Settings),
-            include_credentials: false,
+            include_credentials: self.args.with_credentials,
         }
     }
 }
@@ -137,7 +159,8 @@ impl<'a> ExportCommand<'a> {
 struct Counts(Vec<(ItemKind, usize)>);
 
 impl Counts {
-    fn of(entities: &Entities) -> Self {
+    fn of(bundle: &ImportBundle) -> Self {
+        let entities = &bundle.entities;
         let singleton = |present: bool| usize::from(present);
         Self(vec![
             (ItemKind::Folder, entities.folders.len()),
@@ -166,6 +189,7 @@ impl Counts {
                 singleton(entities.bar_assignments.is_some()),
             ),
             (ItemKind::Settings, singleton(entities.settings.is_some())),
+            (ItemKind::Credential, bundle.credentials.len()),
         ])
     }
 

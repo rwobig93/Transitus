@@ -18,7 +18,7 @@ The new vault is unlocked and in use at once: the credential manager, the sessio
 
 **Show** displays the typed passwords for 20 seconds, until you turn it off, or until you choose **Create**. If the `vault` folder already holds a vault, or the entries of one whose `vault.toml` is gone, the dialog says so and creates nothing: Transitus never replaces a vault
 
-SSH keys in `~/.ssh` and the SSH agent keep working as before, and are not part of the vault. Scheduled and headless runs have no vault: their unattended unlock is not yet implemented in the command line
+SSH keys in `~/.ssh` and the SSH agent keep working as before, and are not part of the vault. Scheduled and headless runs of `transitus-cli` open the vault only when [unattended unlock](#unattended-unlock) is turned on for the account they run as
 
 ## Manage credentials
 
@@ -78,7 +78,7 @@ If the vault cannot be opened, for example because `vault.toml` is damaged or co
 | Entry usernames | An entry can also carry a username (up to 256 characters, no control characters, spaces at the ends removed), for any kind of entry. It is encrypted like the name, in a block of its own, so listing entries or reading the username never decrypts a secret and no username is stored in plain text. A username that cannot be read is treated as none and does not affect the secret. While the vault is unlocked, the credential manager and the session dialog show it in brackets after the name. A native export carries usernames. The importers do not set usernames on the entries they create |
 | Decrypt on demand | Unlocking decrypts only the data key. An entry is decrypted when a connection needs it, never all at once |
 | Memory | Keys live in memory locked against swapping on a best-effort basis, and are wiped when the vault locks or the key is dropped. Decrypted secrets are redacted in logs and cannot be serialised |
-| Unattended slot | Not available yet, planned. A second key slot, held in the keyring of the account a scheduler runs as, lets headless runs open the vault without a prompt. It can be revoked on its own without touching your master password |
+| Unattended slot | Off unless you turn it on with `transitus-cli vault unattended enable`. A second key slot, held in the keyring of the account a scheduler runs as, lets headless runs of that account open the vault without a prompt. It can be turned off on its own without touching your master password, and changing the master password or switching between password and keyring turns it off. See [Unattended unlock](#unattended-unlock) |
 | Data key rotation | Replaces the data key: every entry is re-encrypted under a new one, wrapped again for every slot, and all entry backups and temporary files left by an interrupted save are deleted. It needs the password or keyring for every slot, so revoke a slot whose key source is gone first. An interrupted rotation loses nothing: the vault still opens with any slot, and running the rotation again finishes it. The app has no button for it yet |
 
 ### What it does not do
@@ -106,6 +106,73 @@ Reading a credential is not use: connections, reconnects, scripts, button bars a
 
 Locking wipes the data key from memory. Connections that are already open keep running; the next one that needs a stored credential asks to unlock the vault again
 
+## Unattended unlock
+
+Unattended unlock lets the scheduled and headless `transitus-cli` runs of one account open the vault without the master password: a headless Lua or JavaScript script can list the vault and read the credentials its manifest grants, and `transitus-cli export --with-credentials` can include credentials in a backup. It is off until you turn it on, and it is turned on for one account at a time
+
+Turning it on stores a key that opens the whole vault in the OS keyring of that account (Windows Credential Manager, or the Secret Service on Linux). Any program running as that account can then open every credential in the vault without the master password: scheduled jobs, scripts, other apps, malware, and anyone who can sign in or start tasks as that account
+
+- Use a dedicated service account that runs only Transitus jobs and that nobody signs in to
+- Never turn it on for a shared account or an administrator account. On Linux `enable` refuses `root`; on Windows an administrator account is not detected, so the choice is yours
+- Python scripts and runs against a running Transitus never get a secret, with or without it: secrets never travel over the [local API](../admin/local-api-policy.md)
+
+### Turn it on
+
+Prerequisites: a vault in the data folder of that account (create it in the Transitus window as that account, or give the folder with `--data-dir`), its master password, and a terminal signed in as the account the scheduler uses
+
+1. Run, as that account
+
+   ```bash
+   transitus-cli vault unattended enable
+   ```
+
+2. Read the warning, then type `enable unattended unlock` and press Enter. Any other answer cancels with exit code 130 and changes nothing
+3. Type the master password. It is not shown while you type. A vault that opens with the keyring uses the keyring of this account instead
+4. Check that the account can use it
+
+   ```bash
+   transitus-cli vault unattended status
+   ```
+
+   ```text
+   vault folder: /home/svc-transitus/.local/share/Transitus/vault
+   vault id: 6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10
+   unattended unlock: on
+   usable by the account svc-transitus here: yes
+   ```
+
+`status` asks for nothing and exits with `0` only when unattended unlock is on and the account that runs it can use it here, else with `8` and the reason, so a scheduled job can run it first as a check ([example](../cli-scheduling.md#unattended-vault-unlock)). Running `enable` again when it is on says so and changes nothing
+
+### Where it works
+
+| Scheduler | What it needs |
+| --- | --- |
+| Windows Task Scheduler | A task that runs as the account with **Run whether user is logged on or not** and the account's password stored. A task with **Do not store password** (S4U) cannot read Credential Manager: its runs end with exit code 8 and say so |
+| Linux | A reachable, unlocked Secret Service (GNOME Keyring, KWallet) on the D-Bus session bus of the account, for example a `systemd --user` timer while the account is signed in. Cron jobs and servers without a desktop session usually have neither: their runs end with exit code 8 and a message naming the Secret Service |
+
+### Turn it off
+
+```bash
+transitus-cli vault unattended disable
+```
+
+It removes the unattended slot from the vault and the account's key from its keyring, without asking for a confirmation. When the account's key no longer opens the vault, it asks for the master password instead (read from standard input when not on a terminal). When the vault folder is gone, `--vault-id ID` removes only the key that is left in the keyring
+
+It is also turned off when:
+
+- The master password changes, or the vault switches between master password and keyring: the vault drops the unattended slot. The key stays in the keyring of the account that turned it on, where it opens nothing; `transitus-cli vault unattended disable --vault-id ID` as that account removes it
+- The vault is replaced: a vault created after the old folder was moved away never has the slot
+
+A copy of the vault folder, such as a backup or a synced copy, shares the key with the original, because the key belongs to the vault id. Turning it on for a copy reuses the key that is there, and turning it off removes the key for every copy
+
+### Audit log
+
+Every `enable`, `disable`, unattended unlock of a run and `export --with-credentials` adds one line to `vault-audit.log` in the Transitus log folder (`DIR/logs` with `--data-dir DIR`): the time in UTC, the event, the vault id, the account name, the script of a run, and `ok` or the reason it failed. No secret, password or key is written. A run whose line cannot be written does not open the vault
+
+```text
+2026-10-21T02:00:01Z unlock vault=6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10 account="svc-transitus" script="/home/svc-transitus/jobs/rotate.lua" result=ok
+```
+
 ## Files
 
 The app's vault is the `vault` folder in the data folder (`data\vault` next to the program in portable mode). A vault is a folder with `vault.toml` (the vault id and one wrapped data key per slot, never the data key itself) and `entries/<id>.toml`, one encrypted entry per file with its own `.backups` folder. All changes are made under a lock shared by the window and the command line. While a rotation is unfinished, `vault.toml` also holds the new data key wrapped for every slot. Versions of Transitus from before rotation existed refuse to open a vault once a rotation has started, also after it finished. Entry files without a name read as before. Versions from before entry names existed refuse an entry file that has a name instead of reading it without the name, and fall back to the previous version of that entry if it has one, which they report as possibly outdated. Entry files without a username read as before, and versions from before entry usernames existed refuse an entry file that has a username in the same way
@@ -120,6 +187,10 @@ The app's vault is the `vault` folder in the data folder (`data\vault` next to t
 | `The vault is locked or not available` from a button or script | The vault is locked or does not exist, or you skipped the unlock a button asked for | Choose **Vault: locked** in the toolbar and unlock it, then click again. A button asks to unlock by itself; a script that clicks a button does not |
 | `The credential vault could not be opened, so Transitus runs without it: ...` | `vault.toml` is unreadable or from a newer version | Restore the vault folder from a backup, or use the newer version |
 | A keyring vault shows **Vault: locked** after start | The system keyring did not give the key (locked, not running, or the entry is gone) | Unlock the keyring and choose **Vault: locked**, then **Unlock** |
-| **Unlock the credential vault** says the vault has no key slot this window can open | The vault only has the headless slot used by scheduled runs | Not yet fixable in the window |
+| **Unlock the credential vault** says the vault has no key slot this window can open | The vault only has the [unattended slot](#unattended-unlock) used by headless runs | Not yet fixable in the window |
 | `A credential the button uses is not in the vault` | The `{vault:id}` or `{vault-user:id}` id is unknown | Pick the credential again in the button bar editor |
 | `A credential the button uses has no username` | A `{vault-user:id}` names a credential without a username | Add a **Username** to the credential |
+| Exit code 8, `the vault is not turned on for unattended use` | Unattended unlock is off, or the master password changed since it was turned on | Run `transitus-cli vault unattended enable` as the account the job runs as |
+| Exit code 8, `this account holds no unattended key for this vault` | Unattended unlock was turned on by another account, or its key was removed from the keyring | Run `transitus-cli vault unattended disable`, then `enable`, as the account the job runs as |
+| Exit code 8, `the OS keyring of this account is not reachable` | A Windows task without a stored password, or no unlocked Secret Service for a Linux job | See [Where it works](#where-it-works) |
+| Exit code 8, `wrong master password` from `enable` or `disable` | The master password was mistyped | Run the command again; nothing was changed |

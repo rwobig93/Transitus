@@ -2,7 +2,8 @@
 //! Windows Task Scheduler (8-4). User guide: `docs/cli-scheduling.md`. `transitus-cli
 //! forget-host` clears a server's stored SSH, RDP, FTPS or VNC identity, and `transitus-cli
 //! export` and `import` write and read the encrypted export file ([`ExportCommand`],
-//! [`ImportCommand`]).
+//! [`ImportCommand`]). `transitus-cli vault unattended enable|disable|status` turns the opt-in
+//! unattended vault unlock of headless runs on and off ([`UnattendedUnlock`]).
 //!
 //! # Where a script runs
 //!
@@ -12,7 +13,8 @@
 //!   store, admin policy, events and live tabs serve the run, so its changes show at once and
 //!   nothing about the API is re-implemented. Python runs get a scoped token from the GUI.
 //! - Headless (no Transitus running, `--headless` or `--data-dir`): the API over the store
-//!   with the admin policy's locked fields, no tabs and no vault ([`headless`]); a store lock
+//!   with the admin policy's locked fields and no tabs ([`headless`]); the vault only through
+//!   unattended unlock, when this account turned it on ([`UnattendedVault`]); a store lock
 //!   serializes headless runs. Python is never run in process: a temporary private local API
 //!   serves the run, and only when the settings and the policy allow the local API.
 //!
@@ -42,12 +44,22 @@
 //! that look like credentials, the owner token is read from the keyring only after the server
 //! proved it runs as the current user, and Python children get a short-lived scoped token
 //! through an owner-only file (8-7). The log file holds script output and argument names,
-//! never argument values or tokens. Vault secrets never travel to the CLI: forwarded runs
-//! cannot resolve them, and headless runs have no vault until the unattended unlock exists. The
-//! same holds for `export` and `import`: the passphrase of an export file is the first line of
-//! standard input only, and credentials are neither exported nor imported.
+//! never argument values or tokens. The passphrase of an export file is the first line of
+//! standard input only, and `import` never imports credentials.
+//!
+//! Vault secrets never cross the local API: forwarded runs cannot resolve them, and the private
+//! local API of a headless Python run has no secret method, so it can list entry ids at most.
+//! Headless Lua and JavaScript runs and `export --with-credentials` open the vault in process
+//! with unattended unlock only, an accepted risk the user opts into: `vault unattended enable`
+//! stores a key that opens the whole vault in the OS keyring of the account it runs as, so any
+//! program running as that account can then read every credential. Enabling needs a terminal,
+//! an exact confirmation phrase after a warning that says so, and the master password read
+//! without echo; it is refused for root. A change of the master password turns it off (the
+//! vault drops the slot), and every unlock is written to `vault-audit.log` in the log folder,
+//! without a secret; an unlock whose audit line cannot be written does not happen.
 
 mod args;
+mod audit;
 mod builtin;
 mod detach;
 mod environment;
@@ -62,6 +74,7 @@ mod remote;
 mod run;
 mod tab_choice;
 mod transfer;
+mod vault_cmd;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -74,11 +87,13 @@ use transitus_script::api::CancelToken;
 use transitus_script::host::{LogSink, LogStream};
 
 pub use args::{
-    Command, CommandLine, ExportArgs, ExportCategory, ForgetHostArgs, ImportArgs, OnConflict,
-    Protocol, RunScriptArgs, ScriptArg,
+    Command, CommandLine, DisableArgs, EnableArgs, ExportArgs, ExportCategory, ForgetHostArgs,
+    ImportArgs, OnConflict, Protocol, RunScriptArgs, ScriptArg, StatusArgs, UnattendedAction,
+    VaultAction, VaultArgs,
 };
+pub use audit::{AuditEvent, VaultAudit};
 pub use detach::Invocation;
-pub use environment::{Environment, Paths};
+pub use environment::{Console, Environment, KeySources, OsKeySources, Paths, SystemConsole};
 pub use exit::{Exit, Failure};
 pub use export::ExportCommand;
 pub use forget::{ForgetHost, Report};
@@ -87,6 +102,7 @@ pub use import::ImportCommand;
 pub use output::Output;
 pub use run::ScriptRun;
 pub use tab_choice::TabChoice;
+pub use vault_cmd::{CONFIRMATION, UnattendedUnlock, UnattendedVault, Unavailable};
 
 /// The default log file of a detached run, in the log folder.
 pub const DETACHED_LOG: &str = "transitus-cli.log";
@@ -134,6 +150,7 @@ impl Cli {
             Command::ForgetHost(args) => return forget_host(&args).unwrap_or_else(failed),
             Command::Export(args) => return export(&args).unwrap_or_else(failed),
             Command::Import(args) => return import(&args).unwrap_or_else(failed),
+            Command::Vault(args) => return vault(&args).unwrap_or_else(failed),
         };
         let env = match Environment::system() {
             Ok(env) => env,
@@ -193,6 +210,14 @@ fn import(args: &ImportArgs) -> Result<Exit, Failure> {
     let lines = ImportCommand::new(args, &env).run(&mut std::io::stdin().lock())?;
     print_lines(&lines);
     Ok(Exit::Success)
+}
+
+/// `vault unattended enable|disable|status`: prints as it goes, since `enable` asks.
+fn vault(args: &VaultArgs) -> Result<Exit, Failure> {
+    let env = Environment::system()?;
+    match &args.command {
+        VaultAction::Unattended { action } => UnattendedUnlock::new(&env).run(action),
+    }
 }
 
 fn print_lines(lines: &[String]) {

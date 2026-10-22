@@ -151,7 +151,8 @@ impl KekProvider for MasterPasswordKek {
 }
 
 /// Storage for raw KEK bytes in an OS keyring. [`OsKeyring`] is the production backend;
-/// the trait exists so tests (and 8-4's headless CLI tests) never touch the real keyring.
+/// the trait exists so tests (this crate's, and the `transitus-cli` unattended unlock tests over
+/// an in-memory store) never touch the real keyring.
 /// Providers over any other store can only be built by the `with_store` constructors, which
 /// need the `test-util` feature, so a production build cannot wrap a vault under a
 /// constant-key "keyring".
@@ -232,8 +233,8 @@ impl KeyringKek {
 
     /// [`KeyringKek::new`] over a caller-supplied store instead of the OS keyring. Only
     /// available with the `test-util` feature (and in this crate's own tests); downstream
-    /// crates (8-4's headless CLI tests) enable it under `[dev-dependencies]` only, never
-    /// under `[dependencies]`.
+    /// crates (the `transitus-cli` unattended unlock tests) enable it under
+    /// `[dev-dependencies]` only, never under `[dependencies]`.
     #[cfg(any(test, feature = "test-util"))]
     pub fn with_store(store: Box<dyn KeyringStore>, vault_id: Uuid) -> Self {
         Self::for_slot(store, INTERACTIVE_SERVICE, vault_id, Slot::Interactive)

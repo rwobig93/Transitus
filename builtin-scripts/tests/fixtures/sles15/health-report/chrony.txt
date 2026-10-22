@@ -1,12 +1,18 @@
 command: chronyc tracking
 exit: 0
-source: authored
+source: captured
+image: registry.opensuse.org/opensuse/leap:15.6@sha256:e4d84bbc5e0fa0df64381e95ad7ea8e3867cc34f3b1d174e9948d0f559d223e2
 
-Reference ID    : A9FEA97B (time.example.com)
+Reference ID    : 6BA156D2 (107.161.86.210)
 Stratum         : 3
-Ref time (UTC)  : Tue Oct 21 08:14:01 2025
-System time     : 0.000012345 seconds fast of NTP time
-Last offset     : +0.000008901 seconds
-RMS offset      : 0.000021000 seconds
-Frequency       : 12.345 ppm slow
+Ref time (UTC)  : Thu Oct 22 00:59:08 2026
+System time     : 0.010479521 seconds slow of NTP time
+Last offset     : -0.000895734 seconds
+RMS offset      : 0.000895734 seconds
+Frequency       : 0.000 ppm slow
+Residual freq   : -1657.438 ppm
+Skew            : 1000000.000 ppm
+Root delay      : 0.028410394 seconds
+Root dispersion : 18.534933090 seconds
+Update interval : 2.1 seconds
 Leap status     : Normal

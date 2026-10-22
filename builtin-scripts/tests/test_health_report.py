@@ -1,5 +1,5 @@
-"""Tests of `linux/30-health-report.py`: a read-only report, section by section and end to end, over the authored fixtures of every
-distribution (`tests/fixtures/<distro>/health-report`)."""
+"""Tests of `linux/30-health-report.py`: a read-only report, section by section and end to end, over the fixtures of every distribution
+(`tests/fixtures/<distro>/health-report`; the output of `free`, `df`, `ss`, `chronyc` and the zypper checks was captured on the e2e images)."""
 
 # region Imports
 
@@ -37,6 +37,20 @@ FIND = "find / -xdev -type f -size +500M -printf '%s %p\\n'"
 SUDO_DIALOG = "Use sudo"
 SCAN_DIALOG = "Scan /"
 MISSING = "env: '{}': No such file or directory"
+# What the reboot checks print when a reboot is needed (exit 1 for dnf, 102 for zypper), recorded on Rocky Linux 9.8 (dnf 4,
+# quay.io/rockylinux/rockylinux:9@sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f), Fedora 44 (dnf5,
+# public.ecr.aws/docker/library/fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80) and openSUSE Leap 15.6
+# (registry.opensuse.org/opensuse/leap:15.6@sha256:e4d84bbc5e0fa0df64381e95ad7ea8e3867cc34f3b1d174e9948d0f559d223e2); dnf5 starts with its progress lines.
+DNF4_REBOOT = (
+	"Core libraries or services have been updated since boot-up:\n  * dbus\n  * dbus-broker\n  * systemd\n\n"
+	"Reboot is required to fully utilize these updates.\nMore information: https://access.redhat.com/solutions/27943\n"
+)
+DNF5_REBOOT = (
+	"Updating and loading repositories:\n Fedora 44 openh264 (From Cisco) - x86_ 100% |   2.0 KiB/s |   7.3 KiB |  00m04s\n"
+	" Fedora 44 - x86_64 - Updates           100% |   1.7 MiB/s |  27.3 MiB |  00m16s\n Fedora 44 - x86_64                     100% |   1.2 MiB/s |  57.3 MiB |  00m46s\n"
+	"Repositories loaded.\n" + DNF4_REBOOT
+)
+ZYPPER_REBOOT = "Since the last system boot core libraries or services have been updated.\nReboot is suggested to ensure that your system benefits from these updates.\n"
 
 # endregion
 
@@ -154,7 +168,7 @@ class SectionTests(HealthCase):
 		harness = self.prepare()
 		self.assertEqual(self.report(harness, "sections=memory")[0], ExitCode.OK)
 		text = self.text(harness)
-		self.assertRegex(text, r"Mem\s+7\.6 GiB\s+2\.0 GiB\s+5\.3 GiB\s+30%")
+		self.assertRegex(text, r"Mem\s+15\.6 GiB\s+1\.5 GiB\s+14\.1 GiB\s+9%")
 		self.assertIn("Swap", text)
 		self.assertIn("Memory pressure some avg10=0.00 avg60=0.12 avg300=0.08", text)
 		bare = self.prepare(overrides={"cat /proc/pressure/memory": CommandResult(1, "cat: /proc/pressure/memory: No such file or directory")})
@@ -248,10 +262,13 @@ class RebootTests(HealthCase):
 		return any(finding.section == "reboot" for finding in task.findings)
 
 	def test_dnf4_exit_one_means_a_reboot_is_required_and_zero_means_none(self) -> None:
-		harness, task = self.reboot("rhel9", {"needs-restarting -r": CommandResult(1, "Core libraries or services have been updated since boot-up:\n  * kernel\n")})
+		harness, task = self.reboot("rhel9", {"needs-restarting -r": CommandResult(1, DNF4_REBOOT)})
 		self.assertTrue(self.required(task))
 		self.assertIn("Reboot needed: yes", harness.output[-1])
-		self.assertIn("WARN [reboot] a reboot is required (Core libraries or services have been updated since boot-up: | * kernel)", harness.output[-1])
+		self.assertIn(
+			"WARN [reboot] a reboot is required (Reboot is required to fully utilize these updates. | More information: https://access.redhat.com/solutions/27943)",
+			harness.output[-1],
+		)
 		self.assertIn("needs-restarting -r", self.displays(harness))
 		harness, task = self.reboot("rhel9")
 		self.assertFalse(self.required(task))
@@ -259,7 +276,7 @@ class RebootTests(HealthCase):
 		self.assertRegex(self.text(harness), r"not needed")
 
 	def test_dnf5_uses_dnf_needs_restarting_and_anything_unexpected_is_unknown(self) -> None:
-		harness, task = self.reboot("fedora41", {"dnf needs-restarting -r": CommandResult(1, "Reboot is required.\n")})
+		harness, task = self.reboot("fedora41", {"dnf needs-restarting -r": CommandResult(1, DNF5_REBOOT)})
 		self.assertTrue(self.required(task))
 		self.assertEqual([display for display in self.displays(harness) if "needs-restarting" in display], ["dnf needs-restarting -r"])
 		harness, task = self.reboot("fedora41")
@@ -284,15 +301,19 @@ class RebootTests(HealthCase):
 		self.assertRegex(self.text(harness), r"not needed")
 
 	def test_suse_uses_needs_rebooting_and_reads_exit_102_as_a_reboot(self) -> None:
-		_, task = self.reboot("sles15", {"zypper -n needs-rebooting": CommandResult(102, "Reboot is suggested.\n")})
+		harness, task = self.reboot("sles15", {"zypper -n needs-rebooting": CommandResult(102, ZYPPER_REBOOT)})
 		self.assertTrue(self.required(task))
+		self.assertIn(
+			"a reboot is required (Since the last system boot core libraries or services have been updated. | Reboot is suggested to ensure that your system benefits from these updates.)",
+			self.text(harness),
+		)
 		_, task = self.reboot("sles15")
 		self.assertFalse(self.required(task))
 
 	def test_suse_without_needs_rebooting_lists_services_with_deleted_files_and_says_unknown(self) -> None:
 		harness, task = self.reboot("sles15", {"zypper -n needs-rebooting": CommandResult(1, "zypper: unknown command 'needs-rebooting'")})
 		self.assertFalse(self.required(task))
-		self.assertRegex(self.text(harness), r"unknown\s+zypper needs-rebooting is not available; 1 processes use deleted files")
+		self.assertRegex(self.text(harness), r"unknown\s+zypper needs-rebooting is not available; 4 processes use deleted files")
 
 	def test_suse_with_neither_command_is_unknown(self) -> None:
 		overrides = {"zypper -n needs-rebooting": CommandResult(127, MISSING.format("zypper")), "zypper -n ps -s": CommandResult(127, MISSING.format("zypper"))}
@@ -367,7 +388,7 @@ class PrivilegeTests(HealthCase):
 		lines = [call.line for call in harness.remote.calls if call.display in ("ss -tulnHp", "journalctl -p err -b -n 50 --no-pager")]
 		self.assertEqual(len(lines), 2)
 		self.assertTrue(all(line.startswith("command sudo -n env ") for line in lines), lines)
-		self.assertIn('users:(("sshd",pid=701,fd=3))', self.text(harness))
+		self.assertIn('users:(("sshd",pid=389,fd=7))', self.text(harness))
 		self.assertEqual(len(harness.ui.texts("confirm")), 1)
 
 	def test_declining_sudo_runs_the_sections_as_the_login_user(self) -> None:

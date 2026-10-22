@@ -1,12 +1,18 @@
 command: chronyc tracking
 exit: 0
-source: authored
+source: captured
+image: quay.io/rockylinux/rockylinux:9@sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f
 
-Reference ID    : A9FEA97B (time.example.com)
+Reference ID    : C6B28AC3 (198.178.138.195)
 Stratum         : 3
-Ref time (UTC)  : Tue Oct 21 08:14:01 2025
-System time     : 0.000012345 seconds fast of NTP time
-Last offset     : +0.000008901 seconds
-RMS offset      : 0.000021000 seconds
-Frequency       : 12.345 ppm slow
+Ref time (UTC)  : Thu Oct 22 00:49:15 2026
+System time     : 0.004140662 seconds slow of NTP time
+Last offset     : -0.000358065 seconds
+RMS offset      : 0.000358065 seconds
+Frequency       : 0.000 ppm slow
+Residual freq   : +540.595 ppm
+Skew            : 1000000.000 ppm
+Root delay      : 0.054058313 seconds
+Root dispersion : 19.222221375 seconds
+Update interval : 1.4 seconds
 Leap status     : Normal

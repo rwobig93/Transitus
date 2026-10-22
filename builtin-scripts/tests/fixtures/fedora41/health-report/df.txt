@@ -1,9 +1,8 @@
 command: df -hT -x tmpfs -x devtmpfs
 exit: 0
-source: authored
+source: captured
+image: public.ecr.aws/docker/library/fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
 
-Filesystem     Type  Size  Used Avail Use% Mounted on
-/dev/vda3      btrfs   38G   11G   27G  29% /
-/dev/vda3      btrfs   38G   11G   27G  29% /home
-/dev/vda2      ext4   974M  271M  636M  30% /boot
-/dev/vda1      vfat   599M  7.1M  592M   2% /boot/efi
+Filesystem     Type     Size  Used Avail Use% Mounted on
+overlay        overlay 1007G  210G  747G  22% /
+/dev/sde       ext4    1007G  210G  747G  22% /etc/hosts

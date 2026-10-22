@@ -1,0 +1,7 @@
+command: re:^podman image prune -f -a( |$)
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+
+b61145c9e2a3b1da3e3c0e6b77e55d5e54f836738d703341a9d62a809c32e2e6
+948f26895ff8337ed8d1e5834b5e0716a85c972b533b93ff4ddfd1b698a74522

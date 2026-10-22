@@ -1,0 +1,9 @@
+command: docker system df --format '{{json .}}'
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/debian:12@sha256:854dd8ab51d62866dbd8f5431d15ce77b12983a2a4a1e1fe43a2395dc7ef9f61
+
+{"Active":"1","Reclaimable":"7.929MB (100%)","Size":"7.929MB","TotalCount":"4","Type":"Images"}
+{"Active":"1","Reclaimable":"0B","Size":"0B","TotalCount":"5","Type":"Containers"}
+{"Active":"0","Reclaimable":"0B","Size":"0B","TotalCount":"2","Type":"Local Volumes"}
+{"Active":"0","Reclaimable":"0B","Size":"0B","TotalCount":"0","Type":"Build Cache"}

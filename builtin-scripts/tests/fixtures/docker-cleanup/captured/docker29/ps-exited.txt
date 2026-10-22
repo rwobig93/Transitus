@@ -1,0 +1,9 @@
+command: docker ps -a --filter status=exited --filter status=created --format '{{.ID}} {{.Names}} {{.Status}}'
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+
+6002a8fb6bc2 e2e-created Created
+3dfaa5baa8ec e2e-local Exited (0) 11 seconds ago
+eed1fc37ca45 e2e-logger Exited (0) 14 seconds ago
+6933bbb7be4a e2e-exited Exited (0) 17 seconds ago

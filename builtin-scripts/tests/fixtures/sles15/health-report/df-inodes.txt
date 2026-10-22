@@ -1,8 +1,8 @@
 command: df -i -x tmpfs -x devtmpfs
 exit: 0
-source: authored
+source: captured
+image: registry.opensuse.org/opensuse/leap:15.6@sha256:e4d84bbc5e0fa0df64381e95ad7ea8e3867cc34f3b1d174e9948d0f559d223e2
 
-Filesystem     Inodes IUsed IFree IUse% Mounted on
-/dev/sda3           0     0     0     - /
-/dev/sda3           0     0     0     - /home
-/dev/sda2           0     0     0     - /boot/efi
+Filesystem       Inodes  IUsed    IFree IUse% Mounted on
+overlay        67108864 597644 66511220    1% /
+/dev/sde       67108864 597644 66511220    1% /etc/hosts

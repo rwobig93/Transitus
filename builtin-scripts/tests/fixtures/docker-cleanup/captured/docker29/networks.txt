@@ -1,0 +1,9 @@
+command: docker network ls --format '{{.ID}} {{.Name}}'
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+
+07aedf0cf89f bridge
+d72a961ef7bb e2e-unused
+6eead29e29db host
+c2473a48c935 none

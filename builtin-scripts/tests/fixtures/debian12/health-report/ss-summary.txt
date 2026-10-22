@@ -1,13 +1,14 @@
 command: ss -s
 exit: 0
-source: authored
+source: captured
+image: public.ecr.aws/docker/library/debian:12@sha256:854dd8ab51d62866dbd8f5431d15ce77b12983a2a4a1e1fe43a2395dc7ef9f61
 
-Total: 312
-TCP:   14 (estab 4, closed 3, orphaned 0, timewait 2)
+Total: 6
+TCP:   34 (estab 0, closed 32, orphaned 0, timewait 2)
 
 Transport Total     IP        IPv6
-RAW	  1         0         1
-UDP	  6         4         2
-TCP	  11        8         3
-INET	  18        12        6
-FRAG	  0         0         0
+RAW	  0         0         0        
+UDP	  2         1         1        
+TCP	  2         1         1        
+INET	  4         2         2        
+FRAG	  0         0         0        

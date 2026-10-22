@@ -1,0 +1,17 @@
+command: docker builder du
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+
+ID                           RECLAIMABLE   SIZE       LAST ACCESSED
+0nubjn19xrop3wh4lwwee45n9*   true          4.096kB    2 seconds ago
+jnej08uaqp43b8qwbf2ng8rga*   true          8.192kB    2 seconds ago
+jok5ld8ud2m7pd24u7ga0e0ud    true          16.51kB*   7 seconds ago
+i7hqv7gnesxarvet0q1842q2f*   true          2.13MB     2 seconds ago
+yeeboq06vm4rat094qsujhs4l    true          3.275MB*   7 seconds ago
+ji2rzapwynzmjbwpyn2hi83t2    true          3.275MB*   2 seconds ago
+p2u3tc4jspuw7t34cniaama79    true          3.275MB*   7 seconds ago
+Shared:		9.842MB
+Private:	2.142MB
+Reclaimable:	11.98MB
+Total:		11.98MB

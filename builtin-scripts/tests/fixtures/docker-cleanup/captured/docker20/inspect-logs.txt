@@ -1,0 +1,10 @@
+command: docker inspect --format '{{.Name}} {{.HostConfig.LogConfig.Type}} {{.LogPath}}' 96ad53e23b86 887417460b20 1b223e249d2a f8273b855da2 e4833ea8dea1
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/debian:12@sha256:854dd8ab51d62866dbd8f5431d15ce77b12983a2a4a1e1fe43a2395dc7ef9f61
+
+/e2e-created json-file 
+/e2e-local local 
+/e2e-logger json-file /var/lib/docker/containers/1b223e249d2ae1aa02c9672bc7c0ea09748f1ecd017a62e5acb795d7625d2819/1b223e249d2ae1aa02c9672bc7c0ea09748f1ecd017a62e5acb795d7625d2819-json.log
+/e2e-exited json-file /var/lib/docker/containers/f8273b855da22ff9eed80590e299f73479a5ecd2674c5169a39a84e4226a2b88/f8273b855da22ff9eed80590e299f73479a5ecd2674c5169a39a84e4226a2b88-json.log
+/e2e-running json-file /var/lib/docker/containers/e4833ea8dea101db2372c0d9017573c66b26317add6ccb2db3fcb207d8074763/e4833ea8dea101db2372c0d9017573c66b26317add6ccb2db3fcb207d8074763-json.log

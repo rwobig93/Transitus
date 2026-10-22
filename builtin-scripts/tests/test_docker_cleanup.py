@@ -57,21 +57,27 @@ KEEP = "'label!=transitus.keep'"
 
 class Fixtures:
 	"""Reads `tests/fixtures/docker-cleanup/*.txt` (no distro level) through `FixtureSet`, which wants `<distro>/<slug>/`: the files are
-	copied once into a temporary folder of that shape and kept in memory, by file name without `.txt`."""
+	copied once into a temporary folder of that shape and kept in memory, by file name without `.txt`. `folder` names a subfolder, such as
+	`captured/docker29` (output recorded from a real engine)."""
 
-	__loaded: ClassVar[dict[str, Fixture] | None] = None
+	__loaded: ClassVar[dict[str, dict[str, Fixture]]] = {}
 
-	@classmethod
-	def __all(cls) -> dict[str, Fixture]:
-		if cls.__loaded is None:
+	def __init__(self, folder: str = "") -> None:
+		self.__folder = folder
+
+	def __all(self) -> dict[str, Fixture]:
+		if self.__folder not in self.__loaded:
 			with tempfile.TemporaryDirectory(prefix="transitus-docker-fixtures-") as temp:
 				folder = Path(temp) / "rhel9" / SLUG
-				shutil.copytree(FIXTURE_ROOT, folder)
-				cls.__loaded = {fixture.path.stem: fixture for fixture in FixtureSet.load("rhel9", SLUG, Path(temp)).fixtures}
-		return cls.__loaded
+				shutil.copytree(FIXTURE_ROOT / self.__folder, folder)
+				self.__loaded[self.__folder] = {fixture.path.stem: fixture for fixture in FixtureSet.load("rhel9", SLUG, Path(temp)).fixtures}
+		return self.__loaded[self.__folder]
 
 	def output(self, stem: str) -> str:
 		return self.__all()[stem].output
+
+	def stems(self) -> tuple[str, ...]:
+		return tuple(self.__all())
 
 	def install(self, table: CommandTable, stems: tuple[str, ...], *, engine: str = "docker", mutates: bool = False) -> CommandTable:
 		for stem in stems:
@@ -573,6 +579,127 @@ class ReclaimedTests(DockerCase):
 		harness.ui.answer("checklist", ["logs"]).answer("confirm", True)
 		self.run_task(harness, "truncate_logs=true")
 		self.assertRegex(self.output(harness), r"logs\s+2\.8 GB\s+estimated from the log size at preview")
+
+
+class RecordedOutputTests(DockerCase):
+	"""The script's parsers and the whole task over output recorded from real engines: `tests/fixtures/docker-cleanup/captured/<engine>`,
+	each file naming the image it was recorded on (Docker 29.1.3 and Podman 4.9.3 on Ubuntu 24.04, Docker 20.10.24 and Podman 4.3.1 on
+	Debian 12, Podman 5.8.9 on Fedora 44)."""
+
+	# Folders that are not a preview or prune answer of their own.
+	SKIPPED = frozenset({"version-denied", "df-before", "df-after", "builder-du-after"})
+
+	def recorded(self, folder: str, *, builder_du: str | None = None) -> Harness:
+		"""A host that answers with the recorded output of `folder`; `builder_du` takes `docker builder du` from another recorded folder."""
+		fixtures = Fixtures(f"captured/{folder}")
+		engine = "podman" if folder.startswith("podman") else "docker"
+		harness = Harness(uid=1000)
+		table = harness.table.with_sudo_cached()
+		remote = harness.remote
+		before, after = fixtures.output("df-before"), fixtures.output("df-after")
+		table.add_exact(f"{engine} system df --format '{{{{json .}}}}'", lambda _: CommandResult(0, after if any(call.mutates for call in remote.calls) else before), mutates=False)
+		skipped = self.SKIPPED | ({"builder-du"} if builder_du else set())
+		if builder_du:
+			table.add_exact("docker builder du", CommandResult(0, Fixtures(f"captured/{builder_du}").output("builder-du")), mutates=False)
+		stems = tuple(stem for stem in fixtures.stems() if stem not in skipped)
+		fixtures.install(table, tuple(stem for stem in stems if not stem.startswith("prune-")), engine=engine)
+		fixtures.install(table, tuple(stem for stem in stems if stem.startswith("prune-")), engine=engine, mutates=True)
+		return harness
+
+	def rows(self, folder: str, stem: str) -> list[tuple[str, int, int, int, int]]:
+		snapshot = self.script.DfSnapshot.parse(Fixtures(f"captured/{folder}").output(stem))
+		return [(row.kind, row.total, row.active, row.size, row.reclaimable) for row in snapshot.rows]
+
+	def test_system_df_is_read_from_every_recorded_engine(self) -> None:
+		recorded = {
+			"docker29": [("Images", 4, 1, 13_270_000, 5_495), ("Containers", 5, 1, 20_480, 16_380), ("Local Volumes", 2, 0, 0, 0), ("Build Cache", 0, 0, 0, 0)],
+			"docker20": [("Images", 4, 1, 7_929_000, 7_929_000), ("Containers", 5, 1, 0, 0), ("Local Volumes", 2, 0, 0, 0), ("Build Cache", 0, 0, 0, 0)],
+			"docker29-buildkit": [("Images", 3, 0, 18_400_000, 9_536_000), ("Containers", 0, 0, 0, 0), ("Local Volumes", 0, 0, 0, 0), ("Build Cache", 7, 0, 11_980_000, 2_142_000)],
+			# Podman 4.3 prints the sizes as plain byte counts, later versions as text such as `6.385MB (100%)`.
+			"podman43": [("Images", 3, 1, 9_926_040, 7_940_544), ("Containers", 3, 1, 24, 12), ("Local Volumes", 1, 0, 0, 0)],
+			"podman49": [("Images", 3, 1, 6_385_000, 6_385_000), ("Containers", 3, 1, 21_200, 10_600), ("Local Volumes", 1, 0, 0, 0)],
+			"podman58": [("Images", 3, 1, 4_335_000, 4_333_000), ("Containers", 3, 1, 22_530, 11_260), ("Local Volumes", 1, 0, 0, 0)],
+		}
+		for folder, rows in recorded.items():
+			with self.subTest(engine=folder):
+				self.assertEqual(self.rows(folder, "df-before"), rows)
+
+	def test_everything_gone_reads_as_zero_rows(self) -> None:
+		self.assertTrue(all(row[1:] == (0, 0, 0, 0) for row in self.rows("docker29", "df-after")))
+		self.assertEqual(self.rows("docker29-buildkit", "df-after")[3], ("Build Cache", 4, 0, 9_842_000, 0))
+
+	def test_the_reclaimed_size_is_read_from_the_prune_output(self) -> None:
+		parse = self.script.ReclaimedParser.parse
+		recorded = {
+			("docker29", "prune-containers"): 16_380,
+			("docker29", "prune-images-dangling"): 1_148_000,
+			("docker29", "prune-images-unused"): 3_440_000,
+			("docker29", "prune-volumes"): 0,
+			("docker29", "prune-build-cache"): 0,
+			("docker29-buildkit", "prune-build-cache"): 2_142_000,
+			("docker20", "prune-images-unused"): 5_947_000,
+			# Docker prints no total for networks, Podman none for anything: the ids it removed are all it says.
+			("docker29", "prune-networks"): None,
+			("podman49", "prune-containers"): None,
+			("podman58", "prune-images-unused"): None,
+		}
+		for (folder, stem), size in recorded.items():
+			with self.subTest(engine=folder, prune=stem):
+				self.assertEqual(parse(Fixtures(f"captured/{folder}").output(stem)), size)
+
+	def test_a_recorded_docker_29_host_offers_what_it_has_and_prunes_it(self) -> None:
+		harness = self.recorded("docker29")
+		harness.ui.answer("checklist", ["containers", "dangling_images", "networks", "volumes"]).answer("confirm", True)
+		self.assertEqual(self.run_task(harness), ExitCode.OK)
+		self.assertEqual(self.offered(harness), ["containers", "dangling_images", "unused_images", "networks", "volumes"])
+		self.assertEqual(
+			self.mutating(harness),
+			[
+				f"docker volume prune -f --filter {KEEP}",
+				f"docker image prune -f --filter until=168h --filter {KEEP}",
+				f"docker network prune -f --filter {KEEP}",
+				f"docker container prune -f --filter until=168h --filter {KEEP}",
+			],
+		)
+		text = self.output(harness)
+		self.assertRegex(text, r"containers\s+16\.4 kB\s+from the prune output")
+		self.assertRegex(text, r"dangling_images\s+1\.1 MB\s+from the prune output")
+		self.assertRegex(text, r"networks\s+not reported")
+
+	def test_a_recorded_docker_20_host_never_offers_volumes(self) -> None:
+		harness = self.recorded("docker20")
+		harness.ui.answer("checklist", ["containers"]).answer("confirm", True)
+		self.assertEqual(self.run_task(harness), ExitCode.OK)
+		self.assertNotIn("volumes", self.offered(harness))
+		self.assertIn("Unused volumes are hidden", self.output(harness))
+		self.assertEqual(self.mutating(harness), [f"docker container prune -f --filter until=168h --filter {KEEP}"])
+
+	def test_a_recorded_host_without_buildkit_hides_the_build_cache(self) -> None:
+		# `docker builder du` does not exist on Docker 20.10 or on a Docker 29 without the buildx plugin: both exit 1.
+		for folder in ("docker20", "docker29"):
+			with self.subTest(engine=folder):
+				harness = self.recorded(folder)
+				harness.ui.answer("checklist", None)
+				self.run_task(harness)
+				self.assertNotIn("build_cache", self.offered(harness))
+
+	def test_the_buildkit_cache_of_a_recorded_host_is_offered_and_measured(self) -> None:
+		harness = self.recorded("docker29", builder_du="docker29-buildkit")
+		harness.ui.answer("checklist", ["build_cache"]).answer("confirm", True)
+		self.assertEqual(self.run_task(harness), ExitCode.OK)
+		self.assertIn("build_cache", self.offered(harness))
+		self.assertEqual(self.mutating(harness), ["docker builder prune -f --filter until=168h"])
+
+	def test_recorded_podman_hosts_offer_only_what_their_help_text_confirms(self) -> None:
+		# The help of Podman 4.3 to 5.8 names `--filter` and `label` but never `until`, so containers and images are not offered; volumes
+		# are not either, because Podman's `volume prune` cannot be limited to anonymous volumes.
+		for folder in ("podman43", "podman49", "podman58"):
+			with self.subTest(engine=folder):
+				harness = self.recorded(folder)
+				harness.ui.answer("checklist", None)
+				self.assertEqual(self.run_task(harness, "engine=podman"), ExitCode.OK)
+				self.assertEqual(self.offered(harness), ["networks"])
+				self.assertEqual(self.mutating(harness), [])
 
 
 # endregion

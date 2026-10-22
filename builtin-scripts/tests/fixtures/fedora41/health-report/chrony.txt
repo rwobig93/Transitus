@@ -1,12 +1,18 @@
 command: chronyc tracking
 exit: 0
-source: authored
+source: captured
+image: public.ecr.aws/docker/library/fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
 
-Reference ID    : A9FEA97B (time.example.com)
-Stratum         : 3
-Ref time (UTC)  : Tue Oct 21 08:14:01 2025
-System time     : 0.000012345 seconds fast of NTP time
-Last offset     : +0.000008901 seconds
-RMS offset      : 0.000021000 seconds
-Frequency       : 12.345 ppm slow
+Reference ID    : A29FC801 (162.159.200.1)
+Stratum         : 4
+Ref time (UTC)  : Thu Oct 22 00:52:46 2026
+System time     : 0.004471795 seconds slow of NTP time
+Last offset     : -0.001029705 seconds
+RMS offset      : 0.001029705 seconds
+Frequency       : 0.000 ppm slow
+Residual freq   : +597.541 ppm
+Skew            : 1000000.000 ppm
+Root delay      : 0.029629545 seconds
+Root dispersion : 18.278957367 seconds
+Update interval : 2.0 seconds
 Leap status     : Normal

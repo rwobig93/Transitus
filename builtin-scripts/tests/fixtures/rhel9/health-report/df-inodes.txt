@@ -1,7 +1,8 @@
 command: df -i -x tmpfs -x devtmpfs
 exit: 0
-source: authored
+source: captured
+image: quay.io/rockylinux/rockylinux:9@sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f
 
-Filesystem           Inodes IUsed   IFree IUse% Mounted on
-/dev/mapper/rl-root 8910848 90113 8820735    2% /
-/dev/sda1            524288   332  523956    1% /boot
+Filesystem       Inodes  IUsed    IFree IUse% Mounted on
+overlay        67108864 592156 66516708    1% /
+/dev/sde       67108864 592156 66516708    1% /etc/hosts

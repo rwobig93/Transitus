@@ -1,7 +1,8 @@
 command: free -b
 exit: 0
-source: authored
+source: captured
+image: quay.io/rockylinux/rockylinux:9@sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f
 
                total        used        free      shared  buff/cache   available
-Mem:      8201555968  2147483648  3221225472    41943040  2832846848  5700000000
-Swap:     2147479552   104857600  2042621952
+Mem:     16755875840  1621553152  5383622656    24305664 10030292992 15134322688
+Swap:     4294967296    32858112  4262109184

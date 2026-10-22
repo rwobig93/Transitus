@@ -1,7 +1,8 @@
 command: free -b
 exit: 0
-source: authored
+source: captured
+image: public.ecr.aws/docker/library/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
 
                total        used        free      shared  buff/cache   available
-Mem:      8201555968  2147483648  3221225472    41943040  2832846848  5700000000
-Swap:     2147479552   104857600  2042621952
+Mem:     16755875840  1682186240  4541714432    24440832 10811957248 15073689600
+Swap:     4294967296    32849920  4262117376

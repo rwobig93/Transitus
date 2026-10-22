@@ -835,14 +835,16 @@ class Fixture:
 	output: str
 	source: str
 	path: Path
+	image: str = ""
 
 
 class FixtureSet:
 	"""The fixtures of one script for one distribution, read from `tests/fixtures/<distro>/<script-slug>/*.txt`. A file has the header
-	lines `command: <display text or re:<regex>>`, `exit: <n>` and optionally `source: authored|captured`, then one blank line, then
-	the output verbatim. Fixtures are `authored` (written from documented output formats, not captured) until a real run replaces them."""
+	lines `command: <display text or re:<regex>>`, `exit: <n>` and optionally `source: authored|captured` and `image: <reference>`, then
+	one blank line, then the output verbatim. Fixtures are `authored` (written from documented output formats, not captured) until a
+	real run replaces them; a `captured` one names the image (with its `@sha256:` digest) the output was recorded on."""
 
-	HEADERS = frozenset({"command", "exit", "source"})
+	HEADERS = frozenset({"command", "exit", "source", "image"})
 	SOURCES = frozenset({"authored", "captured"})
 
 	def __init__(self, distro: str, slug: str, fixtures: Sequence[Fixture]) -> None:
@@ -879,7 +881,7 @@ class FixtureSet:
 				break
 			key, separator, value = line.partition(": ")
 			if not separator or key not in cls.HEADERS or key in header:
-				raise FixtureError(f"{path.name}: bad header line `{line[:60]}`; expected `command: ...`, `exit: <n>` or `source: authored|captured`")
+				raise FixtureError(f"{path.name}: bad header line `{line[:60]}`; expected `command: ...`, `exit: <n>`, `source: authored|captured` or `image: ...`")
 			header[key] = value
 		if body_start is None:
 			raise FixtureError(f"{path.name}: the header must end with a blank line")
@@ -892,7 +894,7 @@ class FixtureSet:
 			raise FixtureError(f"{path.name}: `source:` must be authored or captured")
 		command = header["command"]
 		is_regex = command.startswith("re:")
-		return Fixture(command[3:] if is_regex else command, is_regex, int(header["exit"]), "\n".join(lines[body_start:]), source, path)
+		return Fixture(command[3:] if is_regex else command, is_regex, int(header["exit"]), "\n".join(lines[body_start:]), source, path, header.get("image", ""))
 
 
 class ScriptLoader:

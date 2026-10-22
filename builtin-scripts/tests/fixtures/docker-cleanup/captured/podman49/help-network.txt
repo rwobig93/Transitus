@@ -1,0 +1,19 @@
+command: podman network prune --help
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+
+Prune unused networks
+
+Description:
+  Prune unused networks
+
+Usage:
+  podman network prune [options]
+
+Examples:
+  podman network prune
+
+Options:
+      --filter stringArray   Provide filter values (e.g. 'label=<key>=<value>')
+  -f, --force                do not prompt for confirmation

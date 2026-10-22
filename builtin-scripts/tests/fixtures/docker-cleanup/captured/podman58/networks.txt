@@ -1,0 +1,7 @@
+command: podman network ls --format '{{.ID}} {{.Name}}'
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
+
+d0ef77c6c19b e2e-unused
+2f259bab93aa podman

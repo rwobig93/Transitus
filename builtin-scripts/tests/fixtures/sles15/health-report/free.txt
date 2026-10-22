@@ -1,7 +1,8 @@
 command: free -b
 exit: 0
-source: authored
+source: captured
+image: registry.opensuse.org/opensuse/leap:15.6@sha256:e4d84bbc5e0fa0df64381e95ad7ea8e3867cc34f3b1d174e9948d0f559d223e2
 
                total        used        free      shared  buff/cache   available
-Mem:      8201555968  2147483648  3221225472    41943040  2832846848  5700000000
-Swap:     2147479552   104857600  2042621952
+Mem:     16755875840  1781043200  4084957184    24567808 11170152448 14974832640
+Swap:     4294967296    32825344  4262141952

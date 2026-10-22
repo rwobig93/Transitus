@@ -1,0 +1,6 @@
+command: re:^stat -c '%s %n' /var/lib/docker/containers/
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+
+84 /var/lib/docker/containers/eed1fc37ca45028ca5aaf1989ebf1410d760051cc48b3bb9dd06fed105b488f3/eed1fc37ca45028ca5aaf1989ebf1410d760051cc48b3bb9dd06fed105b488f3-json.log

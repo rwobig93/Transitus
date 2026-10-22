@@ -1,0 +1,12 @@
+command: re:^docker container prune -f( |$)
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/debian:12@sha256:854dd8ab51d62866dbd8f5431d15ce77b12983a2a4a1e1fe43a2395dc7ef9f61
+
+Deleted Containers:
+96ad53e23b863f1f72570eb9d2e030a5ec8b5775f0cf82d1f98777992752bd81
+887417460b200b961997af0ab2aefdd45c33507e14ff3b9eaa0bbab426c59d99
+1b223e249d2ae1aa02c9672bc7c0ea09748f1ecd017a62e5acb795d7625d2819
+f8273b855da22ff9eed80590e299f73479a5ecd2674c5169a39a84e4226a2b88
+
+Total reclaimed space: 0B

@@ -1,0 +1,12 @@
+command: re:^docker image prune -f --filter
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+
+Deleted Images:
+untagged: sha256:03210514bc75fae4b2ecea23b914380e7aaeb69eb5e79f0b17812b9ea5e07670
+deleted: sha256:03210514bc75fae4b2ecea23b914380e7aaeb69eb5e79f0b17812b9ea5e07670
+untagged: sha256:a6143c82328fdbe556abd98431ddde549916c641963f50dba1dfeddfdb929d47
+deleted: sha256:a6143c82328fdbe556abd98431ddde549916c641963f50dba1dfeddfdb929d47
+
+Total reclaimed space: 1.148MB

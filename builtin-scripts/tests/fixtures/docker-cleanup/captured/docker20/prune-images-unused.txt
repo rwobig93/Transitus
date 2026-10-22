@@ -1,0 +1,18 @@
+command: re:^docker image prune -f -a( |$)
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/debian:12@sha256:854dd8ab51d62866dbd8f5431d15ce77b12983a2a4a1e1fe43a2395dc7ef9f61
+
+Deleted Images:
+untagged: e2e/cached:latest
+deleted: sha256:5ef1de72c3eda9b3a1b7258dcf7569efe840dddeb8a7180f916ba2ca17ee2a7b
+deleted: sha256:e03df8590e4d0571e1d52aa0b63aa8c6f24a931b72adea26e26d78df011705b6
+deleted: sha256:26f5b1b9fc6c8b584081800df5ff0a0441e49d635a3baf060dbe9fd4beeb9fa3
+untagged: e2e/dangling:latest
+deleted: sha256:a84d76005fc97a9054117b24879460917a2f936a3b1216d620ae5fe22782390d
+deleted: sha256:6fc7e714336936498e17e71c325c14557f7c5a974ed350e1f70bf44c6c4b5549
+untagged: e2e/base:latest
+deleted: sha256:19cfd0b4f68c44fc445feca16d6cdd0882a792956d84faa212a2d843fa5b83f3
+deleted: sha256:1d21e564397d36d43a280696d46d467c4c98b2eabb1440e26997ef4645b0d13d
+
+Total reclaimed space: 5.947MB

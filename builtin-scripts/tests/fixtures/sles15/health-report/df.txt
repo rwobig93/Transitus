@@ -1,8 +1,8 @@
 command: df -hT -x tmpfs -x devtmpfs
 exit: 0
-source: authored
+source: captured
+image: registry.opensuse.org/opensuse/leap:15.6@sha256:e4d84bbc5e0fa0df64381e95ad7ea8e3867cc34f3b1d174e9948d0f559d223e2
 
-Filesystem     Type   Size  Used Avail Use% Mounted on
-/dev/sda3      btrfs   40G   14G   25G  36% /
-/dev/sda3      btrfs   40G   14G   25G  36% /home
-/dev/sda2      vfat   512M  3.1M  509M   1% /boot/efi
+Filesystem     Type     Size  Used Avail Use% Mounted on
+overlay        overlay 1007G  211G  746G  23% /
+/dev/sde       ext4    1007G  211G  746G  23% /etc/hosts

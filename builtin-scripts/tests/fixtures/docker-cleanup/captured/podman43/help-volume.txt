@@ -1,0 +1,19 @@
+command: podman volume prune --help
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/debian:12@sha256:854dd8ab51d62866dbd8f5431d15ce77b12983a2a4a1e1fe43a2395dc7ef9f61
+
+Remove all unused volumes
+
+Description:
+  Volumes that are not currently owned by a container will be removed.
+
+  The command prompts for confirmation which can be overridden with the --force flag.
+  Note all data will be destroyed.
+
+Usage:
+  podman volume prune [options]
+
+Options:
+      --filter stringArray   Provide filter values (e.g. 'label=<key>=<value>')
+  -f, --force                Do not prompt for confirmation

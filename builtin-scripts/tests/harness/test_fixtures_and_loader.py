@@ -8,7 +8,7 @@ from pathlib import Path
 
 # Local packages
 from transitus_sysadmin import Command, HostFacts, HostProbe
-from transitus_sysadmin.testing import DISTROS, CommandTable, FakeRemote, FixtureError, FixtureSet, Harness, ProbeOutput, ScriptLoader, UnexpectedCommand
+from transitus_sysadmin.testing import DISTROS, FIXTURE_ROOT, CommandTable, FakeRemote, FixtureError, FixtureSet, Harness, ProbeOutput, ScriptLoader, UnexpectedCommand
 
 # endregion
 
@@ -61,6 +61,22 @@ class FixtureSetTests(FixtureCase):
 	def test_the_source_defaults_to_authored_and_may_be_captured(self) -> None:
 		root = self.fixtures("rhel9", "x", a="command: a\nexit: 0\n\n", b="command: b\nexit: 0\nsource: captured\n\n")
 		self.assertEqual([fixture.source for fixture in FixtureSet.load("rhel9", "x", root).fixtures], ["authored", "captured"])
+
+	def test_the_image_header_is_read_and_defaults_to_empty(self) -> None:
+		root = self.fixtures("rhel9", "x", a="command: a\nexit: 0\n\n", b="command: b\nexit: 0\nsource: captured\nimage: registry.example/os:1@sha256:" + "a" * 64 + "\n\n")
+		self.assertEqual([fixture.image for fixture in FixtureSet.load("rhel9", "x", root).fixtures], ["", "registry.example/os:1@sha256:" + "a" * 64])
+
+	def test_every_captured_fixture_names_the_image_digest_it_was_recorded_on(self) -> None:
+		captured = 0
+		for path in sorted(FIXTURE_ROOT.rglob("*.txt")):
+			header = path.read_text(encoding="utf-8").split("\n\n", 1)[0]
+			if "source: captured" not in header.splitlines():
+				continue
+			captured += 1
+			images = [line for line in header.splitlines() if line.startswith("image: ")]
+			self.assertEqual(len(images), 1, f"{path.relative_to(FIXTURE_ROOT)} is captured but names no image")
+			self.assertRegex(images[0], r"@sha256:[0-9a-f]{64}$", str(path.relative_to(FIXTURE_ROOT)))
+		self.assertGreater(captured, 0)
 
 	def test_a_malformed_header_is_rejected(self) -> None:
 		for name, text in {

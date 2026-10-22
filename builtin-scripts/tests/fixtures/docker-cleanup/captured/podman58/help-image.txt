@@ -1,0 +1,22 @@
+command: podman image prune --help
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
+
+Remove unused images
+
+Description:
+  Removes dangling or unused images from local storage.
+
+Usage:
+  podman image prune [options]
+
+Examples:
+  podman image prune
+
+Options:
+  -a, --all                  Remove all images not in use by containers, not just dangling ones
+      --build-cache          Remove persistent build cache created by --mount=type=cache
+      --external             Remove images even when they are used by external containers (e.g., by build containers)
+      --filter stringArray   Provide filter values (e.g. 'label=<key>=<value>')
+  -f, --force                Do not prompt for confirmation

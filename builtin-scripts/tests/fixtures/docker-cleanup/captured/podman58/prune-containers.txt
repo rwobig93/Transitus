@@ -1,0 +1,7 @@
+command: re:^podman container prune -f( |$)
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
+
+7ab868250fe2218f2ae1dce7636388a69c5ef2253f99d95f8d1bbb3b3dd93e18
+5dd465de48d146d4f297fe03c4ea3ecac672049e89ea4e92f191b43089bdfd1f

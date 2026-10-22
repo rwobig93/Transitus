@@ -1,0 +1,10 @@
+command: docker builder du
+exit: 1
+source: captured
+image: public.ecr.aws/docker/library/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+
+docker: unknown command: docker builder du
+
+Usage:  docker builder
+
+Run 'docker builder --help' for more information

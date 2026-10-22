@@ -1,0 +1,12 @@
+command: re:^docker container prune -f( |$)
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+
+Deleted Containers:
+6002a8fb6bc2ea9ff821cea4fe42bb5b526324025e08193e458d208c3a8d6309
+3dfaa5baa8ec103418d2b4e0138a383e5e3eb8fd8edd6a85a4b34477590cf543
+eed1fc37ca45028ca5aaf1989ebf1410d760051cc48b3bb9dd06fed105b488f3
+6933bbb7be4add21d4b7c5aba1833363146ef5b186be576d6a6a923ba4cc3d71
+
+Total reclaimed space: 16.38kB

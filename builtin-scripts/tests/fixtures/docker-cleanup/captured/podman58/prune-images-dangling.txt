@@ -1,0 +1,6 @@
+command: re:^podman image prune -f --filter
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
+
+d18e9cca98f4d759b73779b15c46b0caaadcf5955f0a5c5a64b33446f4c17a41

@@ -1,9 +1,9 @@
 command: ss -tulnH
 exit: 0
-source: authored
+source: captured
+image: registry.opensuse.org/opensuse/leap:15.6@sha256:e4d84bbc5e0fa0df64381e95ad7ea8e3867cc34f3b1d174e9948d0f559d223e2
 
-udp   UNCONN 0      0            127.0.0.1:323        0.0.0.0:*
-udp   UNCONN 0      0                [::1]:323           [::]:*
-tcp   LISTEN 0      128            0.0.0.0:22         0.0.0.0:*
-tcp   LISTEN 0      511            0.0.0.0:80         0.0.0.0:*
-tcp   LISTEN 0      128               [::]:22            [::]:*
+udp UNCONN 0      0      127.0.0.1:323 0.0.0.0:*
+udp UNCONN 0      0          [::1]:323    [::]:*
+tcp LISTEN 0      128      0.0.0.0:22  0.0.0.0:*
+tcp LISTEN 0      128         [::]:22     [::]:*

@@ -1,0 +1,21 @@
+command: podman image prune --help
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+
+Remove unused images
+
+Description:
+  Removes dangling or unused images from local storage.
+
+Usage:
+  podman image prune [options]
+
+Examples:
+  podman image prune
+
+Options:
+  -a, --all                  Remove all images not in use by containers, not just dangling ones
+      --external             Remove images even when they are used by external containers (e.g., by build containers)
+      --filter stringArray   Provide filter values (e.g. 'label=<key>=<value>')
+  -f, --force                Do not prompt for confirmation

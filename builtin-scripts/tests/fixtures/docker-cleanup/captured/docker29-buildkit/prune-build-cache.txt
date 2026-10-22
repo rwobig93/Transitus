@@ -1,0 +1,10 @@
+command: re:^docker builder prune -f( |$)
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+
+ID						RECLAIMABLE	SIZE		LAST ACCESSED
+jnej08uaqp43b8qwbf2ng8rga*              	true 		8.192kB   	4 seconds ago
+0nubjn19xrop3wh4lwwee45n9*              	true 	4.096kB   	4 seconds ago
+i7hqv7gnesxarvet0q1842q2f*              	true 	2.13MB    	4 seconds ago
+Total:	2.142MB

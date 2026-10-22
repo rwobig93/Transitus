@@ -1,0 +1,8 @@
+command: podman system df --format '{{json .}}'
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/debian:12@sha256:854dd8ab51d62866dbd8f5431d15ce77b12983a2a4a1e1fe43a2395dc7ef9f61
+
+{"Type":"Images","Total":3,"Active":1,"Size":9926040,"Reclaimable":7940544}
+{"Type":"Containers","Total":3,"Active":1,"Size":24,"Reclaimable":12}
+{"Type":"Local Volumes","Total":1,"Active":0,"Size":0,"Reclaimable":0}

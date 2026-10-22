@@ -1,7 +1,8 @@
 command: free -b
 exit: 0
-source: authored
+source: captured
+image: public.ecr.aws/docker/library/debian:12@sha256:854dd8ab51d62866dbd8f5431d15ce77b12983a2a4a1e1fe43a2395dc7ef9f61
 
                total        used        free      shared  buff/cache   available
-Mem:      8201555968  2147483648  3221225472    41943040  2832846848  5700000000
-Swap:     2147479552   104857600  2042621952
+Mem:     16755875840  1671778304  5410222080    24301568  9953435648 15084097536
+Swap:     4294967296    32858112  4262109184

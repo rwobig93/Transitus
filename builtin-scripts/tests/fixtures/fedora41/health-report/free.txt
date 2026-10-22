@@ -1,7 +1,8 @@
 command: free -b
 exit: 0
-source: authored
+source: captured
+image: public.ecr.aws/docker/library/fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
 
                total        used        free      shared  buff/cache   available
-Mem:      8201555968  2147483648  3221225472    41943040  2832846848  5700000000
-Swap:     2147479552   104857600  2042621952
+Mem:     16755875840  1664090112  5160263680    24449024 10211508224 15091785728
+Swap:     4294967296    32858112  4262109184

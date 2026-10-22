@@ -1,13 +1,14 @@
 command: ss -s
 exit: 0
-source: authored
+source: captured
+image: public.ecr.aws/docker/library/fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
 
-Total: 312
-TCP:   14 (estab 4, closed 3, orphaned 0, timewait 2)
+Total: 6
+TCP:   43 (estab 0, closed 41, orphaned 0, timewait 6)
 
 Transport Total     IP        IPv6
-RAW	  1         0         1
-UDP	  6         4         2
-TCP	  11        8         3
-INET	  18        12        6
-FRAG	  0         0         0
+RAW	  0         0         0        
+UDP	  2         1         1        
+TCP	  2         1         1        
+INET	  4         2         2        
+FRAG	  0         0         0        

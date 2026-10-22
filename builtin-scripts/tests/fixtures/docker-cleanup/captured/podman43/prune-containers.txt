@@ -1,0 +1,7 @@
+command: re:^podman container prune -f( |$)
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/debian:12@sha256:854dd8ab51d62866dbd8f5431d15ce77b12983a2a4a1e1fe43a2395dc7ef9f61
+
+bd259fdb7d61885752f76026d88dab287be9f43378c8ec5a06281696fb9f5c36
+c1522a9380eefa1ddaabab6c1b3f7608607c7716aabedbe3d8503a2734cdfcaa

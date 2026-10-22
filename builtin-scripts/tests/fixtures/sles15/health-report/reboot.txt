@@ -1,5 +1,7 @@
 command: zypper -n needs-rebooting
 exit: 0
-source: authored
+source: captured
+image: registry.opensuse.org/opensuse/leap:15.6@sha256:e4d84bbc5e0fa0df64381e95ad7ea8e3867cc34f3b1d174e9948d0f559d223e2
 
+No core libraries or services have been updated since the last system boot.
 Reboot is probably not necessary.

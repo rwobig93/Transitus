@@ -1,13 +1,14 @@
 command: ss -s
 exit: 0
-source: authored
+source: captured
+image: registry.opensuse.org/opensuse/leap:15.6@sha256:e4d84bbc5e0fa0df64381e95ad7ea8e3867cc34f3b1d174e9948d0f559d223e2
 
-Total: 312
-TCP:   14 (estab 4, closed 3, orphaned 0, timewait 2)
+Total: 6
+TCP:   49 (estab 0, closed 47, orphaned 0, timewait 7)
 
 Transport Total     IP        IPv6
-RAW	  1         0         1
-UDP	  6         4         2
-TCP	  11        8         3
-INET	  18        12        6
-FRAG	  0         0         0
+RAW	  0         0         0        
+UDP	  2         1         1        
+TCP	  2         1         1        
+INET	  4         2         2        
+FRAG	  0         0         0        

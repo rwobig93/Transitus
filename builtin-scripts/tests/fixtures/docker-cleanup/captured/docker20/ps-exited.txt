@@ -1,0 +1,9 @@
+command: docker ps -a --filter status=exited --filter status=created --format '{{.ID}} {{.Names}} {{.Status}}'
+exit: 0
+source: captured
+image: public.ecr.aws/docker/library/debian:12@sha256:854dd8ab51d62866dbd8f5431d15ce77b12983a2a4a1e1fe43a2395dc7ef9f61
+
+96ad53e23b86 e2e-created Created
+887417460b20 e2e-local Exited (0) 7 seconds ago
+1b223e249d2a e2e-logger Exited (0) 9 seconds ago
+f8273b855da2 e2e-exited Exited (0) 12 seconds ago

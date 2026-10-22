@@ -4,7 +4,7 @@ Audience: users who run Transitus scripts from a terminal, cron or Windows Task 
 
 `transitus-cli run-script` runs a Lua (`.lua`, `.luau`), JavaScript (`.js`, `.mjs`) or Python (`.py`) script without opening the Transitus window. When Transitus is running, the script drives it and its changes show up at once; otherwise the script runs headless against your saved sessions. Exit codes and a log file make it fit for cron and Task Scheduler, which start the runs: Transitus has no scheduler of its own
 
-`transitus-cli forget-host` is the other command: it clears a server's stored identity, see [Forget a server's stored identity](#forget-a-servers-stored-identity)
+`transitus-cli forget-host` clears a server's stored identity, see [Forget a server's stored identity](#forget-a-servers-stored-identity). `transitus-cli export` and `transitus-cli import` write and read the encrypted export file, see [Export and import from the command line](#export-and-import-from-the-command-line)
 
 The scripts themselves, their capability manifests and the API they call are described in [Script examples and the Python client](scripting-examples.md)
 
@@ -166,12 +166,12 @@ Run `transitus-cli run-script --help` for the same list
 | --- | --- | --- |
 | `0` | Success | |
 | `1` | The script failed | An uncaught error, an API error the script did not handle, a memory or instruction limit |
-| `2` | Usage error | An unknown option, a script file that cannot be read, an extension no engine runs, an `--arg` that looks like a credential, an `--arg` that does not fit a declared parameter, a required parameter without a value, a `--tab` that matches no open tab or several, `--tab` without a running Transitus, a `builtin:` name that is not installed |
+| `2` | Usage error | An unknown option, a script file that cannot be read, an extension no engine runs, an `--arg` that looks like a credential, an `--arg` that does not fit a declared parameter, a required parameter without a value, a `--tab` that matches no open tab or several, `--tab` without a running Transitus, a `builtin:` name that is not installed; for `export` and `import` also an export file that cannot be read or is not a Transitus export, a wrong or empty passphrase, an existing file without `--force` |
 | `3` | Timed out | The run took longer than `--timeout` |
-| `4` | Store busy | Another headless run is using the store |
+| `4` | Store busy | Another headless run is using the store (`export` and `import` too, after `--lock-wait`) |
 | `5` | Connection failed | Transitus is running but the CLI could not authenticate to it, or the connection broke during the run |
-| `6` | Refused by policy | A Python script while the local API is turned off in the settings or by the administrator policy |
-| `7` | Internal error | The Transitus folders, the settings or a background run could not be set up |
+| `6` | Refused by policy | A Python script while the local API is turned off in the settings or by the administrator policy; `import --apply-settings` while Transitus is running |
+| `7` | Internal error | The Transitus folders, the settings or a background run could not be set up; a store that cannot be read or written |
 | `130` | Interrupted | Ctrl-C, or a termination signal on Linux. A second Ctrl-C ends the CLI at once |
 
 The codes are stable; wrapper scripts may branch on them
@@ -285,6 +285,54 @@ Only the lines of that host and port are removed (both kinds for VNC); other ser
 Your OpenSSH file `~/.ssh/known_hosts` is never changed. When it has an entry for the host, the command prints its line and the `ssh-keygen -R` command that removes it; Transitus reads that file too, so the host stays known while the entry is there
 
 The command prints one line per entry and a count, and `nothing to remove` (exit code `0`) when the file or the host is not there. Its exit codes are `0` success, `2` usage error (an unknown protocol, no host, a host name that cannot be an identity), `4` another process held the store longer than `--lock-wait`, and `7` a store that cannot be read (for instance larger than 1 MiB), which is then left unchanged
+
+## Export and import from the command line
+
+`transitus-cli export` and `transitus-cli import` write and read the encrypted file of **Settings > Import and export** ([the file and what it holds](user/import-export.md#native-export-file)), so a backup or a move can be scripted or scheduled. Both work on the saved files of Transitus, running or not, and take the store lock of headless runs
+
+```bash
+transitus-cli export /backup/transitus.txexport --passphrase-stdin --force < /root/transitus-passphrase
+transitus-cli import /backup/transitus.txexport --passphrase-stdin < /root/transitus-passphrase
+transitus-cli import /backup/transitus.txexport --passphrase-stdin --apply --on-conflict rename < /root/transitus-passphrase
+```
+
+The passphrase is the first line of standard input, without its line break, and is required: `--passphrase-stdin` has no alternative. There is no `--passphrase` option and no environment variable, because both can be read by other local users. An empty line is refused. Keep the passphrase file readable by you only. The file is always encrypted
+
+`export FILE` options:
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `--passphrase-stdin` | required | Reads the passphrase that encrypts the file |
+| `--category CATEGORY` | everything | Exports only this category; repeat it for more. One of `folders-and-sessions`, `color-profiles`, `highlight-profiles`, `keepalive-profiles`, `ssh-config-profiles`, `button-bars`, `protocol-profiles`, `broadcast-groups`, `bar-assignments`, `settings`. Items a chosen item uses come along, as in the window |
+| `--force` | off | Replaces `FILE` when it exists; without it an existing file is an error and nothing is read or written |
+| `--data-dir DIR` | your Transitus folders | Uses `DIR` as the data folder, with settings in `DIR/config`, laid out like a portable install. A folder that does not exist is refused, so a mistyped path never makes an empty backup |
+| `--lock-wait SECONDS` | `5` | Waits up to this long for another process that is writing the store |
+
+The file is written to a temporary file next to `FILE` and renamed, so a failed export leaves an earlier file as it was. The output lists how many items of each kind went in
+
+`import FILE` options:
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `--passphrase-stdin` | required | Reads the passphrase of the file |
+| `--apply` | off | Writes the import. Without it the command only prints the preview - items per kind as new, identical or in conflict, the conflicts, the fields that cannot be imported and the settings that would change - and changes nothing |
+| `--on-conflict skip\|rename` | `skip` | What to do with an item that exists here with other content: keep the one here, or import the file's item as a copy named "(imported)". A second import of the same file with `skip` changes nothing |
+| `--make-defaults` | off | Makes the protocol profiles that were the defaults where the file was made the defaults here. Needs `--apply` |
+| `--apply-settings` | off | Also applies the settings of the file, except the ones an administrator manages, which the output lists as left alone. Needs `--apply`, and is refused while Transitus is running |
+| `--data-dir DIR` | your Transitus folders | Imports into `DIR` instead. A running Transitus is not looked for then |
+| `--lock-wait SECONDS` | `5` | Waits up to this long for another process that is writing the store |
+
+An import is written all or nothing: if a write fails, what was written is rolled back. The command does not need Transitus to be closed, because every file is written whole under the lock the window shares and the window reads the change. Settings are the exception: Transitus writes its settings file from memory, which would undo the import, so `--apply-settings` ends with exit code `6` while a running Transitus answers on its local API (use the window then, or close Transitus). A Transitus whose local API is turned off cannot be found, so close it before importing settings
+
+Credentials are not part of the command line: a headless run has no vault, because the unattended unlock is not available. `export` never includes them, and an `import` of a file that holds some imports everything else, clears the credential references of the sessions, profiles and settings that used them, and lists the credentials as not imported with exit code `0`. Use the window for a file with credentials
+
+A scheduled backup that reads the passphrase from a file:
+
+```text
+30 1 * * * /usr/bin/transitus-cli export /backup/transitus.txexport --passphrase-stdin --force --lock-wait 60 < /home/me/.config/transitus-passphrase
+```
+
+Exit codes are the ones in [Exit codes](#exit-codes): `0` for success (also a preview and skipped conflicts), `2` for bad arguments, an unreadable, foreign or damaged file, or a wrong or empty passphrase (the message never repeats the passphrase), `4` when the store stayed busy, `6` for `--apply-settings` beside a running Transitus and `7` when a store cannot be read or written
 
 ## Credentials
 

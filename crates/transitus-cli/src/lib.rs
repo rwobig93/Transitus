@@ -1,6 +1,8 @@
 //! `transitus-cli run-script`: runs Lua, JavaScript and Python scripts from a terminal, cron or
 //! Windows Task Scheduler (8-4). User guide: `docs/cli-scheduling.md`. `transitus-cli
-//! forget-host` clears a server's stored SSH, RDP, FTPS or VNC identity.
+//! forget-host` clears a server's stored SSH, RDP, FTPS or VNC identity, and `transitus-cli
+//! export` and `import` write and read the encrypted export file ([`ExportCommand`],
+//! [`ImportCommand`]).
 //!
 //! # Where a script runs
 //!
@@ -41,20 +43,25 @@
 //! proved it runs as the current user, and Python children get a short-lived scoped token
 //! through an owner-only file (8-7). The log file holds script output and argument names,
 //! never argument values or tokens. Vault secrets never travel to the CLI: forwarded runs
-//! cannot resolve them, and headless runs have no vault until the unattended unlock exists.
+//! cannot resolve them, and headless runs have no vault until the unattended unlock exists. The
+//! same holds for `export` and `import`: the passphrase of an export file is the first line of
+//! standard input only, and credentials are neither exported nor imported.
 
 mod args;
 mod builtin;
 mod detach;
 mod environment;
 mod exit;
+mod export;
 mod forget;
 mod headless;
+mod import;
 mod output;
 mod parameters;
 mod remote;
 mod run;
 mod tab_choice;
+mod transfer;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -64,13 +71,19 @@ use clap::Parser;
 use transitus_core::build_info::VersionFlag;
 use transitus_core::storage::ensure_private_dir;
 use transitus_script::api::CancelToken;
+use transitus_script::host::{LogSink, LogStream};
 
-pub use args::{Command, CommandLine, ForgetHostArgs, Protocol, RunScriptArgs, ScriptArg};
+pub use args::{
+    Command, CommandLine, ExportArgs, ExportCategory, ForgetHostArgs, ImportArgs, OnConflict,
+    Protocol, RunScriptArgs, ScriptArg,
+};
 pub use detach::Invocation;
 pub use environment::{Environment, Paths};
 pub use exit::{Exit, Failure};
+pub use export::ExportCommand;
 pub use forget::{ForgetHost, Report};
 pub use headless::{HeadlessHost, StoreLock};
+pub use import::ImportCommand;
 pub use output::Output;
 pub use run::ScriptRun;
 pub use tab_choice::TabChoice;
@@ -119,6 +132,8 @@ impl Cli {
         let args = match command.command {
             Command::RunScript(args) => args,
             Command::ForgetHost(args) => return forget_host(&args).unwrap_or_else(failed),
+            Command::Export(args) => return export(&args).unwrap_or_else(failed),
+            Command::Import(args) => return import(&args).unwrap_or_else(failed),
         };
         let env = match Environment::system() {
             Ok(env) => env,
@@ -162,6 +177,29 @@ fn forget_host(args: &ForgetHostArgs) -> Result<Exit, Failure> {
         println!("{line}");
     }
     Ok(Exit::Success)
+}
+
+/// `export`: writes the file and prints what it holds.
+fn export(args: &ExportArgs) -> Result<Exit, Failure> {
+    let env = Environment::system()?;
+    let lines = ExportCommand::new(args, &env).run(&mut std::io::stdin().lock())?;
+    print_lines(&lines);
+    Ok(Exit::Success)
+}
+
+/// `import`: prints the preview, or what `--apply` did.
+fn import(args: &ImportArgs) -> Result<Exit, Failure> {
+    let env = Environment::system()?;
+    let lines = ImportCommand::new(args, &env).run(&mut std::io::stdin().lock())?;
+    print_lines(&lines);
+    Ok(Exit::Success)
+}
+
+fn print_lines(lines: &[String]) {
+    let output = Output::console();
+    for line in lines {
+        output.line(LogStream::Output, line);
+    }
 }
 
 fn detach(

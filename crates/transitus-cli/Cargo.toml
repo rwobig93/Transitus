@@ -27,6 +27,8 @@ time = { version = "0.3.55", default-features = false, features = ["std"] }
 # `signal`: Ctrl-C (and SIGTERM on Unix) cancel a run cleanly. Same version as the workspace.
 tokio = { version = "1.53.1", features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
+# Native export and import: the same Exporter and ImportPreview the Export and Import windows use.
+transitus-import = { version = "0.1.0", path = "../transitus-import" }
 transitus-script = { version = "0.1.0", path = "../transitus-script" }
 # The profile checks a headless run's API writes make: highlight regexes and SSH algorithm names.
 transitus-ssh = { version = "0.1.0", path = "../transitus-ssh" }
@@ -47,4 +49,6 @@ winresource = "0.1.31"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# Builds a file with a credential for the import test.
+transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
 uuid = { version = "1.26.1", features = ["v4"] }

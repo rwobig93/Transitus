@@ -6822,9 +6822,11 @@ dependencies = [
  "time",
  "tokio",
  "transitus-core",
+ "transitus-import",
  "transitus-script",
  "transitus-ssh",
  "transitus-term",
+ "transitus-vault",
  "uuid",
  "winresource",
 ]

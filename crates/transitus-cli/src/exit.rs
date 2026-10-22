@@ -1,26 +1,29 @@
 use std::fmt;
 use std::process::ExitCode;
 
-/// How a `run-script` ended, as its process exit code. The codes are stable: schedulers and
-/// wrapper scripts branch on them (docs/cli-scheduling.md lists them).
+/// How a command ended, as its process exit code. The codes are stable: schedulers and wrapper
+/// scripts branch on them (docs/cli-scheduling.md lists them).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
     Success,
     /// The script failed: an uncaught error, an API error, a memory or step limit.
     ScriptFailed,
-    /// Bad arguments, or a script file that cannot be read or has no engine.
+    /// Bad arguments, or a script file that cannot be read or has no engine; for `export` and
+    /// `import` also an export file that is unreadable, foreign, damaged or invalid, or a wrong
+    /// or missing passphrase.
     Usage,
     /// The run exceeded `--timeout` and was stopped.
     TimedOut,
-    /// Another headless run holds the store (after `--lock-wait`).
+    /// Another process holds the store (after `--lock-wait`).
     StoreBusy,
     /// A running Transitus was found but could not be reached or authenticated, or the
     /// connection was lost during the run.
     Connection,
     /// The local API is turned off by the settings or the administrator policy, and the run
-    /// needs it (Python scripts).
+    /// needs it (Python scripts); for `import`, settings asked for while Transitus is running.
     Refused,
-    /// The CLI could not set itself up (directories, settings, runtime, background start).
+    /// The CLI could not set itself up (directories, settings, runtime, background start), or a
+    /// store could not be read or written.
     Internal,
     /// Ctrl-C or a termination signal stopped the run.
     Interrupted,

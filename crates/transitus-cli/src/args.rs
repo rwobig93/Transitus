@@ -6,6 +6,7 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use transitus_core::build_info::RELEASE_VERSION_TEXT;
 use transitus_core::button_bar::HookArg;
+use transitus_import::ConflictResolution;
 use transitus_script::host::BuiltinLibrary;
 use transitus_ssh::known_hosts::KnownHostsStore;
 
@@ -33,6 +34,18 @@ pub enum Command {
     /// Clears an SSH known_hosts entry, or an RDP, FTPS or VNC certificate pin. Lists what
     /// matches unless --yes is given. See docs/cli-scheduling.md.
     ForgetHost(ForgetHostArgs),
+
+    /// Export sessions, profiles, groups, bar assignments and settings to an encrypted file
+    ///
+    /// The passphrase is read from standard input. Credentials are never exported; use the
+    /// Export window for those. See docs/cli-scheduling.md.
+    Export(ExportArgs),
+
+    /// Show or apply what an export file would add to this computer
+    ///
+    /// Shows the preview unless --apply is given. The passphrase is read from standard input.
+    /// Credentials in the file are not imported. See docs/cli-scheduling.md.
+    Import(ImportArgs),
 }
 
 #[derive(Clone, Debug, Args)]
@@ -302,6 +315,120 @@ impl ForgetHostArgs {
     }
 }
 
+/// A group of items an export can be limited to. Credentials are not one: the CLI has no vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum ExportCategory {
+    FoldersAndSessions,
+    ColorProfiles,
+    HighlightProfiles,
+    KeepaliveProfiles,
+    SshConfigProfiles,
+    ButtonBars,
+    ProtocolProfiles,
+    BroadcastGroups,
+    BarAssignments,
+    Settings,
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct ExportArgs {
+    /// The export file to write (conventionally .txexport)
+    pub file: PathBuf,
+
+    /// Export only this category (repeatable); items an exported item uses come along. Without
+    /// it everything is exported
+    #[arg(long, value_enum, value_name = "CATEGORY")]
+    pub category: Vec<ExportCategory>,
+
+    /// Read the passphrase that encrypts the file from the first line of standard input (for
+    /// example `< passphrase-file`). There is no way to give it on the command line or in the
+    /// environment
+    #[arg(long, required = true)]
+    pub passphrase_stdin: bool,
+
+    /// Replace FILE when it exists; without it an existing file is an error
+    #[arg(long)]
+    pub force: bool,
+
+    /// Use DIR as the data directory instead of the Transitus one, laid out like a portable
+    /// install
+    #[arg(long, value_name = "DIR")]
+    pub data_dir: Option<PathBuf>,
+
+    /// Wait up to this many seconds for another headless run to release the store
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = 5,
+        value_parser = clap::value_parser!(u64).range(0..=3600)
+    )]
+    pub lock_wait: u64,
+}
+
+/// What an import does with an item that exists here with other content.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum OnConflict {
+    /// Keep the item here
+    #[default]
+    Skip,
+    /// Import the file's item as a copy named "(imported)"
+    Rename,
+}
+
+impl From<OnConflict> for ConflictResolution {
+    fn from(choice: OnConflict) -> Self {
+        match choice {
+            OnConflict::Skip => Self::Skip,
+            OnConflict::Rename => Self::Rename,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct ImportArgs {
+    /// The export file to read
+    pub file: PathBuf,
+
+    /// Read the passphrase of the file from the first line of standard input (for example
+    /// `< passphrase-file`). There is no way to give it on the command line or in the
+    /// environment
+    #[arg(long, required = true)]
+    pub passphrase_stdin: bool,
+
+    /// Write the import; without it the preview is shown and nothing is changed
+    #[arg(long)]
+    pub apply: bool,
+
+    /// What to do with an item that exists here with other content
+    #[arg(long, value_enum, default_value_t)]
+    pub on_conflict: OnConflict,
+
+    /// Make the protocol profiles that were the defaults where the file was made the defaults
+    /// here; without it the defaults stay as they are
+    #[arg(long, requires = "apply")]
+    pub make_defaults: bool,
+
+    /// Also change the settings the file holds, except the ones an administrator manages;
+    /// without it the settings stay as they are. Refused while Transitus is running, because
+    /// it would overwrite the file from memory: use the Import window then
+    #[arg(long, requires = "apply")]
+    pub apply_settings: bool,
+
+    /// Use DIR as the data directory instead of the Transitus one, laid out like a portable
+    /// install. The running Transitus is not looked for then
+    #[arg(long, value_name = "DIR")]
+    pub data_dir: Option<PathBuf>,
+
+    /// Wait up to this many seconds for another headless run to release the store
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = 5,
+        value_parser = clap::value_parser!(u64).range(0..=3600)
+    )]
+    pub lock_wait: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,7 +437,7 @@ mod tests {
         let line = ["transitus-cli", "run-script"].iter().chain(args);
         CommandLine::try_parse_from(line).map(|cli| match cli.command {
             Command::RunScript(args) => args,
-            Command::ForgetHost(_) => unreachable!("run-script was given"),
+            _ => unreachable!("run-script was given"),
         })
     }
 
@@ -318,8 +445,78 @@ mod tests {
         let line = ["transitus-cli", "forget-host"].iter().chain(args);
         CommandLine::try_parse_from(line).map(|cli| match cli.command {
             Command::ForgetHost(args) => args,
-            Command::RunScript(_) => unreachable!("forget-host was given"),
+            _ => unreachable!("forget-host was given"),
         })
+    }
+
+    fn parse_export(args: &[&str]) -> Result<ExportArgs, clap::Error> {
+        let line = ["transitus-cli", "export"].iter().chain(args);
+        CommandLine::try_parse_from(line).map(|cli| match cli.command {
+            Command::Export(args) => args,
+            _ => unreachable!("export was given"),
+        })
+    }
+
+    fn parse_import(args: &[&str]) -> Result<ImportArgs, clap::Error> {
+        let line = ["transitus-cli", "import"].iter().chain(args);
+        CommandLine::try_parse_from(line).map(|cli| match cli.command {
+            Command::Import(args) => args,
+            _ => unreachable!("import was given"),
+        })
+    }
+
+    #[test]
+    fn export_and_import_need_the_passphrase_from_stdin_and_take_no_other_way() {
+        for refused in [
+            &["a.txexport"][..],
+            &["a.txexport", "--passphrase", "x"],
+            &["a.txexport", "--passphrase=x", "--passphrase-stdin"],
+        ] {
+            assert!(parse_export(refused).is_err(), "export {refused:?}");
+            assert!(parse_import(refused).is_err(), "import {refused:?}");
+        }
+        assert!(parse_export(&["a.txexport", "--passphrase-stdin"]).is_ok());
+        assert!(parse_import(&["a.txexport", "--passphrase-stdin"]).is_ok());
+    }
+
+    #[test]
+    fn export_takes_categories_and_import_defaults_to_a_preview_that_skips_conflicts() {
+        let export = parse_export(&[
+            "a.txexport",
+            "--passphrase-stdin",
+            "--category",
+            "button-bars",
+            "--category",
+            "folders-and-sessions",
+        ])
+        .expect("export");
+        assert_eq!(
+            export.category,
+            [
+                ExportCategory::ButtonBars,
+                ExportCategory::FoldersAndSessions
+            ]
+        );
+        assert!(parse_export(&["a", "--passphrase-stdin", "--category", "credentials"]).is_err());
+
+        let import = parse_import(&["a.txexport", "--passphrase-stdin"]).expect("import");
+        assert!(!import.apply && !import.make_defaults && !import.apply_settings);
+        assert_eq!(import.on_conflict, OnConflict::Skip);
+        assert_eq!(import.lock_wait, 5);
+    }
+
+    #[test]
+    fn make_defaults_and_apply_settings_need_apply() {
+        for flag in ["--make-defaults", "--apply-settings"] {
+            assert!(
+                parse_import(&["a", "--passphrase-stdin", flag]).is_err(),
+                "{flag}"
+            );
+            assert!(
+                parse_import(&["a", "--passphrase-stdin", "--apply", flag]).is_ok(),
+                "{flag}"
+            );
+        }
     }
 
     #[test]

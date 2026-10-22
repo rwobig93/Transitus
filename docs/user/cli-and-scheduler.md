@@ -99,6 +99,15 @@ See [Built-in scripts](../cli-scheduling.md#built-in-scripts)
 
 `transitus-cli forget-host --protocol ssh|rdp|vnc|ftps HOST [--port PORT]` lists the stored SSH host key, RDP or FTPS certificate pin or VNC identity of one server, and `--yes` removes it, so the next connection asks about the identity again. It works while Transitus runs. The port defaults to the protocol's own (22, 3389, 5900, 21); give `--port` when the session uses another one. Your OpenSSH `~/.ssh/known_hosts` is only reported, never edited. Exit codes: `0` success or nothing to remove, `2` usage error, `4` store busy, `7` unreadable store. See [Forget a server's stored identity](../cli-scheduling.md#forget-a-servers-stored-identity)
 
+## Export and import
+
+`transitus-cli export FILE --passphrase-stdin` writes the encrypted export file, and `transitus-cli import FILE --passphrase-stdin` shows what it would add (add `--apply` to import it). The passphrase is the first line of standard input, for example `< passphrase-file`, never an argument. Credentials are not exported or imported, and `--apply-settings` is refused while Transitus runs. Exit codes: `0` success, `2` usage error or a wrong passphrase, `4` store busy, `6` refused, `7` store error. See [Export and import from the command line](../cli-scheduling.md#export-and-import-from-the-command-line) and [Import and export](import-export.md#command-line)
+
+```bash
+transitus-cli export /backup/transitus.txexport --passphrase-stdin --force < ~/.config/transitus-passphrase
+transitus-cli import /backup/transitus.txexport --passphrase-stdin --apply < ~/.config/transitus-passphrase
+```
+
 ## Schedule it
 
 The guide has copy-paste setups: [cron on Linux](../cli-scheduling.md#schedule-a-run-with-cron-linux) and [Task Scheduler on Windows](../cli-scheduling.md#schedule-a-run-with-windows-task-scheduler). Never put a password, token or other secret on the command line or in a task definition

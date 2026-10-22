@@ -320,7 +320,7 @@ fn parse(line: &[&str]) -> RunScriptArgs {
         .command
     {
         Command::RunScript(args) => args,
-        Command::ForgetHost(_) => unreachable!("run-script was given"),
+        _ => unreachable!("run-script was given"),
     }
 }
 

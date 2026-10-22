@@ -1,0 +1,1109 @@
+//! `transitus-cli export` and `import` as a person or a scheduler runs them: the round trip
+//! through the stores, the dry run, the options that reach the importer, the passphrase rule,
+//! the refusal beside a running Transitus and every exit code. Commands run through the library
+//! with an environment of their own (so a running Transitus on the machine is never seen) or as
+//! the real binary on a temporary `--data-dir`.
+//!
+//! Every file takes a real key derivation, so the sample export is made once and shared.
+
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command as Process, Output as ProcessOutput, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use clap::Parser;
+use tempfile::TempDir;
+use transitus_cli::{
+    Command, CommandLine, Environment, Exit, ExportCommand, Failure, HeadlessHost, ImportCommand,
+    Paths, StoreLock,
+};
+use transitus_core::button_bar::{BarAssignments, ButtonAction, EscapedString, SessionBar};
+use transitus_core::logging::Secret;
+use transitus_core::model::{
+    BroadcastGroup, BroadcastGroupId, Button, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId,
+    CredentialChoice, Folder, FolderId, ProtocolConfig, Rgb, Session, SessionId, SshAuthMethod,
+    SshProtocolProfile, SshSessionConfig, TerminalSettings, TransferMode,
+};
+use transitus_core::profiles::DefaultFor;
+use transitus_core::profiles::protocol::ProtocolDefaultsStore;
+use transitus_core::settings::{LockedFields, ThemeChoice, UserSettings, open_store};
+use transitus_core::storage::{SingletonStore, TypedStore};
+use transitus_import::{ImportBundle, Importer, NativeImporter, Passphrase};
+use transitus_script::api::Api;
+use transitus_script::host::BuiltinLibrary;
+use transitus_script::python::PythonConfig;
+use transitus_script::rpc::{
+    AuthError, Authenticator, BearerToken, Endpoint, LocalApiState, RpcHandle, RpcServer,
+    TokenStore,
+};
+use transitus_vault::{EntryKind, VaultEntry};
+
+const CLI: &str = env!("CARGO_BIN_EXE_transitus-cli");
+const PASSPHRASE: &str = "correct horse battery staple";
+const BACKUPS: usize = 5;
+
+// ---- fixtures ----------------------------------------------------------------------------
+
+struct NoKeyring;
+
+impl TokenStore for NoKeyring {
+    fn load(&self) -> Result<Option<Secret<String>>, AuthError> {
+        Ok(None)
+    }
+
+    fn save(&self, _token: &str) -> Result<(), AuthError> {
+        panic!("export and import never write the token")
+    }
+}
+
+/// What a store holds, to compare two installs.
+#[derive(Debug, PartialEq)]
+struct Inventory {
+    folders: Vec<Folder>,
+    sessions: Vec<Session>,
+    colors: Vec<ColorProfile>,
+    bars: Vec<ButtonBar>,
+    groups: Vec<BroadcastGroup>,
+    profiles: Vec<SshProtocolProfile>,
+    assignments: Option<BarAssignments>,
+    default_ssh_profile: Option<transitus_core::model::ProtocolProfileId>,
+}
+
+impl Inventory {
+    fn of(data: &Path) -> Self {
+        fn all<T: transitus_core::storage::StoredEntity>(data: &Path) -> Vec<T> {
+            let store = TypedStore::<T>::open(data, BACKUPS).expect("store");
+            store
+                .list()
+                .expect("list")
+                .into_iter()
+                .map(|id| store.load(id).expect("load").into_value())
+                .collect()
+        }
+        let assignments =
+            SingletonStore::<BarAssignments>::open(data, BarAssignments::FILE_NAME, BACKUPS)
+                .expect("assignments store")
+                .load()
+                .ok()
+                .map(|loaded| loaded.into_value());
+        let defaults = <ProtocolDefaultsStore as DefaultFor<SshProtocolProfile>>::open_for(data)
+            .expect("defaults");
+        let mut inventory = Self {
+            folders: all(data),
+            sessions: all(data),
+            colors: all(data),
+            bars: all(data),
+            groups: all(data),
+            profiles: all(data),
+            assignments,
+            default_ssh_profile: DefaultFor::<SshProtocolProfile>::get(&defaults),
+        };
+        inventory.folders.sort_by(|a, b| a.name.cmp(&b.name));
+        inventory.sessions.sort_by(|a, b| a.name.cmp(&b.name));
+        inventory.colors.sort_by(|a, b| a.name.cmp(&b.name));
+        inventory.bars.sort_by(|a, b| a.name.cmp(&b.name));
+        inventory.groups.sort_by(|a, b| a.name.cmp(&b.name));
+        inventory.profiles.sort_by(|a, b| a.name.cmp(&b.name));
+        inventory
+    }
+
+    fn is_empty(&self) -> bool {
+        self.folders.is_empty()
+            && self.sessions.is_empty()
+            && self.colors.is_empty()
+            && self.bars.is_empty()
+            && self.groups.is_empty()
+            && self.profiles.is_empty()
+            && self.assignments.is_none()
+            && self.default_ssh_profile.is_none()
+    }
+}
+
+fn ssh_session(name: &str, folder: Option<FolderId>) -> Session {
+    Session {
+        id: SessionId::random(),
+        name: name.into(),
+        folder,
+        tags: vec!["core".into()],
+        protocol: ProtocolConfig::Ssh(SshSessionConfig {
+            host: format!("{name}.example"),
+            port: Some(22),
+            auth_method: Some(SshAuthMethod::Password),
+            algorithm_profile: None,
+            credential: None,
+            proxy: None,
+            transfer_mode: Some(TransferMode::default()),
+            ..Default::default()
+        }),
+        schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
+        protocol_profile: None,
+        terminal: TerminalSettings::default(),
+        order: None,
+    }
+}
+
+fn bar(name: &str) -> ButtonBar {
+    ButtonBar {
+        id: ButtonBarId::random(),
+        name: name.into(),
+        buttons: vec![Button {
+            label: "Send".into(),
+            action: ButtonAction::SendString(EscapedString::parse("uptime\\r").expect("string")),
+            hook_args: Default::default(),
+            hook_ask: false,
+        }],
+        schema_version: ButtonBar::SCHEMA_VERSION,
+    }
+}
+
+/// What `plant` stored.
+struct Planted {
+    web: Session,
+    profile: SshProtocolProfile,
+}
+
+/// Plants folders, sessions, a color profile, a bar, a group, bar assignments, an SSH protocol
+/// profile and its default pointer in `data`.
+fn plant(data: &Path) -> Planted {
+    fn save<T: transitus_core::storage::StoredEntity>(data: &Path, item: &T) {
+        TypedStore::<T>::open(data, BACKUPS)
+            .expect("store")
+            .save(item)
+            .expect("save");
+    }
+    let root = Folder {
+        id: FolderId::random(),
+        name: "Prod".into(),
+        parent: None,
+        schema_version: Folder::SCHEMA_VERSION,
+        order: None,
+    };
+    let web = ssh_session("web", Some(root.id));
+    let db = ssh_session("db", None);
+    let color = ColorProfile {
+        id: ColorProfileId::random(),
+        name: "Solar".into(),
+        palette: [Rgb { r: 1, g: 2, b: 3 }; 16],
+        background: Rgb::default(),
+        foreground: Rgb {
+            r: 255,
+            g: 255,
+            b: 255,
+        },
+        cursor: Rgb { r: 9, g: 9, b: 9 },
+        schema_version: ColorProfile::SCHEMA_VERSION,
+    };
+    let ops = bar("Ops");
+    let group = BroadcastGroup {
+        id: BroadcastGroupId::random(),
+        name: "Web tier".into(),
+        session_ids: vec![web.id, db.id],
+        schema_version: BroadcastGroup::SCHEMA_VERSION,
+    };
+    let profile = SshProtocolProfile::empty("Prod SSH".into());
+    save(data, &root);
+    save(data, &web);
+    save(data, &db);
+    save(data, &color);
+    save(data, &ops);
+    save(data, &group);
+    save(data, &profile);
+    SingletonStore::<BarAssignments>::open(data, BarAssignments::FILE_NAME, BACKUPS)
+        .expect("assignments")
+        .save(&BarAssignments {
+            default_bar: Some(ops.id),
+            overrides: vec![SessionBar {
+                session: db.id,
+                bar: ops.id,
+            }],
+            schema_version: BarAssignments::SCHEMA_VERSION,
+        })
+        .expect("save assignments");
+    let mut defaults = <ProtocolDefaultsStore as DefaultFor<SshProtocolProfile>>::open_for(data)
+        .expect("defaults");
+    DefaultFor::<SshProtocolProfile>::set(&mut defaults, Some(profile.id)).expect("default");
+    Planted { web, profile }
+}
+
+fn plant_settings(config: &Path) {
+    open_store(config)
+        .expect("settings")
+        .save(&UserSettings {
+            theme: ThemeChoice::Light,
+            tooltip_delay_ms: 2500,
+            ..UserSettings::default()
+        })
+        .expect("save settings");
+}
+
+fn settings_of(config: &Path) -> UserSettings {
+    open_store(config)
+        .expect("settings")
+        .load()
+        .map(|loaded| loaded.into_value())
+        .unwrap_or_default()
+}
+
+/// Every file under `dir` with its bytes, except the run lock's folder.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(dir: &Path, root: &Path, into: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|name| name != "cli") {
+                    walk(&path, root, into);
+                }
+            } else {
+                let relative = path.strip_prefix(root).expect("inside").to_owned();
+                into.insert(relative, std::fs::read(&path).expect("read"));
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    walk(dir, dir, &mut files);
+    files
+}
+
+/// A machine for one command: its own data directory under a temporary folder.
+struct Lab {
+    dir: TempDir,
+    endpoint: Option<Endpoint>,
+}
+
+impl Lab {
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().expect("lab"),
+            endpoint: None,
+        }
+    }
+
+    fn data(&self) -> PathBuf {
+        self.dir.path().join("data")
+    }
+
+    fn config(&self) -> PathBuf {
+        self.data().join("config")
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn environment(&self) -> Environment {
+        Environment {
+            paths: Paths::portable(&self.data()),
+            endpoint: self.endpoint.clone(),
+            tokens: Box::new(NoKeyring),
+            python: PythonConfig::installed(Path::new("no-such-install")),
+            builtin: BuiltinLibrary::default(),
+        }
+    }
+
+    /// `export <line...>` with `input` on standard input.
+    fn export(&self, line: &[&str], input: &str) -> Result<Vec<String>, Failure> {
+        let args = match CommandLine::try_parse_from(["transitus-cli", "export"].iter().chain(line))
+            .expect("arguments")
+            .command
+        {
+            Command::Export(args) => args,
+            _ => unreachable!("export was given"),
+        };
+        ExportCommand::new(&args, &self.environment()).run(&mut input.as_bytes())
+    }
+
+    /// `import <line...>` with `input` on standard input and no administrator policy.
+    fn import(&self, line: &[&str], input: &str) -> Result<Vec<String>, Failure> {
+        self.import_locked(line, input, LockedFields::default())
+    }
+
+    fn import_locked(
+        &self,
+        line: &[&str],
+        input: &str,
+        locked: LockedFields,
+    ) -> Result<Vec<String>, Failure> {
+        let args = match CommandLine::try_parse_from(["transitus-cli", "import"].iter().chain(line))
+            .expect("arguments")
+            .command
+        {
+            Command::Import(args) => args,
+            _ => unreachable!("import was given"),
+        };
+        ImportCommand::new(&args, &self.environment())
+            .with_locked(locked)
+            .run(&mut input.as_bytes())
+    }
+
+    /// Imports `file` into this lab's data directory.
+    fn import_file(&self, file: &Path, extra: &[&str]) -> Result<Vec<String>, Failure> {
+        let (data, file) = (self.data(), file.display().to_string());
+        let mut line = vec![file.as_str(), "--passphrase-stdin", "--data-dir"];
+        let data = data.display().to_string();
+        line.push(&data);
+        line.extend_from_slice(extra);
+        self.import(&line, PASSPHRASE)
+    }
+}
+
+fn pass(input: &str) -> String {
+    format!("{input}\n")
+}
+
+/// A source install and the export file of it, made once by the CLI itself.
+struct Sample {
+    dir: TempDir,
+    file: PathBuf,
+    lines: Vec<String>,
+    inventory: Inventory,
+    planted: Planted,
+}
+
+fn sample() -> &'static Sample {
+    static SAMPLE: OnceLock<Sample> = OnceLock::new();
+    SAMPLE.get_or_init(|| {
+        let source = Lab::new();
+        let planted = plant(&source.data());
+        plant_settings(&source.config());
+        let file = source.file("sample.txexport");
+        let lines = source
+            .export(
+                &[
+                    &file.display().to_string(),
+                    "--passphrase-stdin",
+                    "--data-dir",
+                    &source.data().display().to_string(),
+                ],
+                &pass(PASSPHRASE),
+            )
+            .expect("sample export");
+        Sample {
+            inventory: Inventory::of(&source.data()),
+            dir: source.dir,
+            file,
+            lines,
+            planted,
+        }
+    })
+}
+
+/// The sample export file, for a test that cannot change it.
+fn sample_file() -> PathBuf {
+    sample().file.clone()
+}
+
+fn text(lines: &[String]) -> String {
+    lines.join("\n")
+}
+
+fn passphrase(text: &str) -> Passphrase {
+    Passphrase::new(Secret::new(text.to_owned())).expect("passphrase")
+}
+
+// ---- export ------------------------------------------------------------------------------
+
+#[test]
+fn export_writes_an_encrypted_file_and_says_what_it_holds() {
+    let sample = sample();
+    let report = text(&sample.lines);
+
+    assert!(report.contains("credentials are not included"), "{report}");
+    for line in [
+        "folder: 1",
+        "session: 2",
+        "color profile: 1",
+        "protocol profile: 1",
+        "button bar: 1",
+        "broadcast group: 1",
+        "button bar assignments: 1",
+        "settings: 1",
+    ] {
+        assert!(report.contains(line), "{line} missing from {report}");
+    }
+    let bytes = std::fs::read(&sample.file).expect("file");
+    assert!(!String::from_utf8_lossy(&bytes).contains("web.example"));
+    let bundle = NativeImporter::new(passphrase(PASSPHRASE))
+        .parse(&bytes)
+        .expect("opens with the passphrase");
+    assert!(bundle.credentials.is_empty());
+}
+
+#[test]
+fn export_narrows_to_the_categories_and_still_brings_what_they_use() {
+    let source = Lab::new();
+    plant(&source.data());
+    let file = source.file("bars.txexport");
+
+    let lines = source
+        .export(
+            &[
+                &file.display().to_string(),
+                "--passphrase-stdin",
+                "--data-dir",
+                &source.data().display().to_string(),
+                "--category",
+                "button-bars",
+                "--category",
+                "broadcast-groups",
+            ],
+            &pass(PASSPHRASE),
+        )
+        .expect("export");
+
+    let report = text(&lines);
+    assert!(report.contains("button bar: 1"), "{report}");
+    assert!(report.contains("broadcast group: 1"), "{report}");
+    // The group's sessions come along; the unchosen profiles and settings do not.
+    assert!(report.contains("session: 2"), "{report}");
+    assert!(!report.contains("color profile"), "{report}");
+    assert!(!report.contains("settings"), "{report}");
+    assert!(!report.contains("button bar assignments"), "{report}");
+}
+
+#[test]
+fn export_refuses_an_existing_file_unless_forced_and_a_failed_export_keeps_it() {
+    let source = Lab::new();
+    plant(&source.data());
+    let target = source.file("backup.txexport");
+    std::fs::write(&target, b"old backup").expect("old");
+    let line = |force: bool, data: &Path| {
+        let mut line = vec![
+            target.display().to_string(),
+            "--passphrase-stdin".into(),
+            "--data-dir".into(),
+            data.display().to_string(),
+        ];
+        if force {
+            line.push("--force".into());
+        }
+        line
+    };
+    let run = |line: Vec<String>, input: &str| {
+        let line: Vec<&str> = line.iter().map(String::as_str).collect();
+        source.export(&line, input)
+    };
+
+    let refused = run(line(false, &source.data()), &pass(PASSPHRASE)).expect_err("exists");
+    assert_eq!(refused.exit, Exit::Usage);
+    assert!(refused.message.contains("--force"), "{}", refused.message);
+    for failing in [
+        // an empty passphrase, and a data folder that is not there
+        run(line(true, &source.data()), "\n"),
+        run(
+            line(true, &source.dir.path().join("nowhere")),
+            &pass(PASSPHRASE),
+        ),
+    ] {
+        assert_eq!(failing.expect_err("fails").exit, Exit::Usage);
+        assert_eq!(std::fs::read(&target).expect("kept"), b"old backup");
+    }
+
+    run(line(true, &source.data()), &pass(PASSPHRASE)).expect("forced");
+    assert_ne!(std::fs::read(&target).expect("replaced"), b"old backup");
+    let folder = run(
+        vec![
+            source.dir.path().display().to_string(),
+            "--passphrase-stdin".into(),
+            "--data-dir".into(),
+            source.data().display().to_string(),
+            "--force".into(),
+        ],
+        &pass(PASSPHRASE),
+    );
+    assert_eq!(folder.expect_err("a folder").exit, Exit::Usage);
+}
+
+// ---- import ------------------------------------------------------------------------------
+
+#[test]
+fn the_round_trip_brings_everything_and_a_second_import_changes_nothing() {
+    let sample = sample();
+    let target = Lab::new();
+
+    let lines = target
+        .import_file(&sample.file, &["--apply"])
+        .expect("import");
+
+    let inventory = Inventory::of(&target.data());
+    // The default pointer is an opt-in; everything else arrives as it was.
+    assert_eq!(
+        Inventory {
+            default_ssh_profile: None,
+            ..inventory
+        },
+        Inventory {
+            default_ssh_profile: None,
+            ..Inventory::of(&sample.dir.path().join("data"))
+        }
+    );
+    assert_eq!(sample.inventory.sessions.len(), 2);
+    assert!(text(&lines).contains("imported:"), "{}", text(&lines));
+    let before = snapshot(&target.data());
+
+    let again = target
+        .import_file(&sample.file, &["--apply"])
+        .expect("second import");
+
+    assert!(text(&again).contains("0 added"), "{}", text(&again));
+    assert_eq!(snapshot(&target.data()), before);
+}
+
+#[test]
+fn a_dry_run_changes_no_file_and_prints_the_counts_the_conflicts_and_the_settings() {
+    let sample = sample();
+    let target = Lab::new();
+    let mut local = sample.planted.web.clone();
+    local.description = "edited here".into();
+    TypedStore::<Session>::open(&target.data(), BACKUPS)
+        .expect("store")
+        .save(&local)
+        .expect("save");
+    plant_settings_default(&target.config());
+    let before = snapshot(&target.data());
+
+    let lines = target.import_file(&sample.file, &[]).expect("dry run");
+
+    let report = text(&lines);
+    assert!(report.contains("nothing was changed"), "{report}");
+    assert!(
+        report.contains("session: 1 new, 0 identical, 1 in conflict"),
+        "{report}"
+    );
+    assert!(report.contains("folder: 1 new"), "{report}");
+    assert!(
+        report.contains("conflicts, which --on-conflict skip"),
+        "{report}"
+    );
+    assert!(report.contains("theme: Dark -> Light"), "{report}");
+    assert!(
+        report.contains("tooltip_delay_ms: 1300 ms -> 2500 ms"),
+        "{report}"
+    );
+    assert!(report.contains("--make-defaults"), "{report}");
+    assert_eq!(snapshot(&target.data()), before);
+    assert_eq!(Inventory::of(&target.data()).sessions.len(), 1);
+}
+
+fn plant_settings_default(config: &Path) {
+    open_store(config)
+        .expect("settings")
+        .save(&UserSettings::default())
+        .expect("save settings");
+}
+
+#[test]
+fn make_defaults_and_apply_settings_reach_the_importer_only_when_asked() {
+    let sample = sample();
+    let target = Lab::new();
+    plant_settings_default(&target.config());
+
+    target
+        .import_file(&sample.file, &["--apply"])
+        .expect("plain import");
+    assert_eq!(Inventory::of(&target.data()).default_ssh_profile, None);
+    assert_eq!(settings_of(&target.config()), UserSettings::default());
+
+    let lines = target
+        .import_file(
+            &sample.file,
+            &["--apply", "--make-defaults", "--apply-settings"],
+        )
+        .expect("import with options");
+
+    assert_eq!(
+        Inventory::of(&target.data()).default_ssh_profile,
+        Some(sample.planted.profile.id)
+    );
+    let settings = settings_of(&target.config());
+    assert_eq!(settings.theme, ThemeChoice::Light);
+    assert_eq!(settings.tooltip_delay_ms, 2500);
+    assert!(
+        text(&lines).contains("settings applied: theme"),
+        "{}",
+        text(&lines)
+    );
+}
+
+#[test]
+fn a_setting_an_administrator_manages_is_left_alone() {
+    let sample = sample();
+    let target = Lab::new();
+    plant_settings_default(&target.config());
+    let (data, file) = (
+        target.data().display().to_string(),
+        sample.file.display().to_string(),
+    );
+    let locked = LockedFields {
+        theme: true,
+        ..LockedFields::default()
+    };
+
+    let lines = target
+        .import_locked(
+            &[
+                &file,
+                "--passphrase-stdin",
+                "--data-dir",
+                &data,
+                "--apply",
+                "--apply-settings",
+            ],
+            PASSPHRASE,
+            locked,
+        )
+        .expect("import");
+
+    let settings = settings_of(&target.config());
+    assert_eq!(settings.theme, ThemeChoice::Dark, "theme stays");
+    assert_eq!(settings.tooltip_delay_ms, 2500, "the rest is applied");
+    assert!(
+        text(&lines).contains("left as they are: theme"),
+        "{}",
+        text(&lines)
+    );
+}
+
+#[test]
+fn on_conflict_rename_imports_a_copy_and_skip_keeps_the_local_item() {
+    let sample = sample();
+    let target = Lab::new();
+    let mut local = sample.planted.web.clone();
+    local.description = "edited here".into();
+    TypedStore::<Session>::open(&target.data(), BACKUPS)
+        .expect("store")
+        .save(&local)
+        .expect("save");
+
+    target
+        .import_file(&sample.file, &["--apply", "--on-conflict", "rename"])
+        .expect("rename");
+
+    let names: Vec<String> = Inventory::of(&target.data())
+        .sessions
+        .into_iter()
+        .map(|session| session.name)
+        .collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert!(
+        names.iter().any(|name| name.ends_with("(imported)")),
+        "{names:?}"
+    );
+    let kept = TypedStore::<Session>::open(&target.data(), BACKUPS)
+        .expect("store")
+        .load(local.id)
+        .expect("load")
+        .into_value();
+    assert_eq!(kept.description, "edited here");
+}
+
+#[test]
+fn credentials_in_a_file_are_not_imported_and_their_references_are_cleared() {
+    let source = Lab::new();
+    let planted = plant(&source.data());
+    let login = VaultEntry::new(EntryKind::Password(Secret::new("hunter2".to_owned())));
+    let mut web = planted.web.clone();
+    if let Some(ssh) = web.protocol.ssh_mut() {
+        ssh.credential = Some(CredentialChoice::Use(login.id));
+    }
+    let bundle = ImportBundle {
+        entities: transitus_import::Entities {
+            sessions: vec![web.clone()],
+            ..Default::default()
+        },
+        credentials: vec![login],
+        unmapped: Vec::new(),
+    };
+    let file = source.file("with-credentials.txexport");
+    std::fs::write(&file, bundle.seal(&passphrase(PASSPHRASE)).expect("seal")).expect("write");
+    let target = Lab::new();
+
+    let lines = target
+        .import_file(&file, &["--apply"])
+        .expect("imports without them");
+
+    let report = text(&lines);
+    assert!(
+        report.contains("1 credential(s) in the file were not imported"),
+        "{report}"
+    );
+    assert!(!report.contains("hunter2"), "{report}");
+    let imported = Inventory::of(&target.data());
+    assert_eq!(imported.sessions.len(), 1);
+    let credential = match &imported.sessions[0].protocol {
+        ProtocolConfig::Ssh(ssh) => ssh.credential,
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        !matches!(credential, Some(CredentialChoice::Use(_))),
+        "the reference was cleared"
+    );
+}
+
+#[test]
+fn a_wrong_passphrase_a_foreign_file_and_a_missing_file_are_usage_errors_without_internals() {
+    let sample = sample();
+    let target = Lab::new();
+    let foreign = target.file("notes.txt");
+    std::fs::write(&foreign, b"just some text").expect("foreign");
+    let data = target.data().display().to_string();
+    let run = |file: &Path, input: &str| {
+        target.import(
+            &[
+                &file.display().to_string(),
+                "--passphrase-stdin",
+                "--data-dir",
+                &data,
+                "--apply",
+            ],
+            input,
+        )
+    };
+
+    let wrong = run(&sample.file, &pass("not the passphrase")).expect_err("wrong passphrase");
+    assert_eq!(wrong.exit, Exit::Usage);
+    assert!(
+        wrong.message.contains("wrong passphrase"),
+        "{}",
+        wrong.message
+    );
+    assert!(!wrong.message.contains("not the passphrase"));
+    for (file, input) in [
+        (foreign.as_path(), pass(PASSPHRASE)),
+        (target.file("missing.txexport").as_path(), pass(PASSPHRASE)),
+        (sample.file.as_path(), "\n".to_owned()),
+        (sample.file.as_path(), String::new()),
+    ] {
+        let failure = run(file, &input).expect_err("fails");
+        assert_eq!(failure.exit, Exit::Usage, "{}", failure.message);
+    }
+    assert!(Inventory::of(&target.data()).is_empty());
+}
+
+// ---- the real binary ---------------------------------------------------------------------
+
+fn binary(args: &[&str], stdin: &str, envs: &[(&str, &str)]) -> ProcessOutput {
+    let mut child = Process::new(CLI)
+        .args(args)
+        .envs(envs.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("transitus-cli runs");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stdin.as_bytes())
+        .expect("write stdin");
+    child.wait_with_output().expect("output")
+}
+
+fn stdout(output: &ProcessOutput) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &ProcessOutput) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn the_binary_exports_and_imports_with_the_passphrase_on_standard_input() {
+    let source = Lab::new();
+    plant(&source.data());
+    let file = source.file("moved.txexport");
+    let (source_data, file_text) = (
+        source.data().display().to_string(),
+        file.display().to_string(),
+    );
+
+    let exported = binary(
+        &[
+            "export",
+            &file_text,
+            "--passphrase-stdin",
+            "--data-dir",
+            &source_data,
+        ],
+        &pass(PASSPHRASE),
+        &[],
+    );
+
+    assert_eq!(exported.status.code(), Some(0), "{}", stderr(&exported));
+    assert!(
+        stdout(&exported).contains("session: 2"),
+        "{}",
+        stdout(&exported)
+    );
+    let target = Lab::new();
+    let target_data = target.data().display().to_string();
+
+    let imported = binary(
+        &[
+            "import",
+            &file_text,
+            "--passphrase-stdin",
+            "--data-dir",
+            &target_data,
+            "--apply",
+        ],
+        &pass(PASSPHRASE),
+        &[],
+    );
+
+    assert_eq!(imported.status.code(), Some(0), "{}", stderr(&imported));
+    assert_eq!(Inventory::of(&target.data()).sessions.len(), 2);
+}
+
+#[test]
+fn no_passphrase_argument_and_no_environment_variable_exists() {
+    let source = Lab::new();
+    let data = source.data();
+    std::fs::create_dir_all(&data).expect("data");
+    let (data, file) = (
+        data.display().to_string(),
+        source.file("x.txexport").display().to_string(),
+    );
+    let secret_env = [
+        ("TRANSITUS_PASSPHRASE", PASSPHRASE),
+        ("TRANSITUS_EXPORT_PASSPHRASE", PASSPHRASE),
+        ("PASSPHRASE", PASSPHRASE),
+    ];
+
+    let argument = binary(
+        &[
+            "export",
+            &file,
+            "--passphrase",
+            PASSPHRASE,
+            "--data-dir",
+            &data,
+        ],
+        "",
+        &[],
+    );
+    let without_flag = binary(
+        &["export", &file, "--data-dir", &data],
+        &pass(PASSPHRASE),
+        &[],
+    );
+    let environment = binary(
+        &["export", &file, "--passphrase-stdin", "--data-dir", &data],
+        "",
+        &secret_env,
+    );
+
+    for run in [&argument, &without_flag, &environment] {
+        assert_eq!(run.status.code(), Some(2), "{}", stderr(run));
+    }
+    assert!(!Path::new(&file).exists());
+}
+
+#[test]
+fn the_binary_reports_a_wrong_passphrase_with_exit_2() {
+    let target = Lab::new();
+    let (data, file) = (
+        target.data().display().to_string(),
+        sample_file().display().to_string(),
+    );
+
+    let run = binary(
+        &[
+            "import",
+            &file,
+            "--passphrase-stdin",
+            "--data-dir",
+            &data,
+            "--apply",
+        ],
+        &pass("nope"),
+        &[],
+    );
+
+    assert_eq!(run.status.code(), Some(2));
+    let error = stderr(&run);
+    assert!(error.contains("wrong passphrase"), "{error}");
+    assert!(
+        !error.contains("nope") && !error.contains("panicked"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_command_waits_for_the_store_lock_and_exits_4_when_it_stays_busy() {
+    let source = Lab::new();
+    plant(&source.data());
+    let (data, file) = (
+        source.data().display().to_string(),
+        source.file("busy.txexport").display().to_string(),
+    );
+    let held = StoreLock::acquire(&source.data(), std::time::Duration::ZERO).expect("lock");
+
+    let run = binary(
+        &[
+            "export",
+            &file,
+            "--passphrase-stdin",
+            "--data-dir",
+            &data,
+            "--lock-wait",
+            "0",
+        ],
+        &pass(PASSPHRASE),
+        &[],
+    );
+
+    assert_eq!(run.status.code(), Some(4), "{}", stderr(&run));
+    assert!(!Path::new(&file).exists());
+    drop(held);
+}
+
+// ---- beside a running Transitus ----------------------------------------------------------
+
+/// A private endpoint for one test.
+fn test_endpoint(dir: &Path) -> Endpoint {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    #[cfg(windows)]
+    {
+        let _ = dir;
+        Endpoint::pipe(format!(
+            r"\\.\pipe\transitus-cli-test-{}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst),
+            uuid::Uuid::new_v4().simple()
+        ))
+    }
+    #[cfg(unix)]
+    {
+        let unique = dir.join(format!("rt{}", NEXT.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir(&unique).expect("runtime dir");
+        Endpoint::in_runtime_dir(Some(unique.as_os_str())).expect("endpoint")
+    }
+}
+
+/// A local API server standing in for a running Transitus.
+struct RunningApp {
+    endpoint: Endpoint,
+    handle: Option<RpcHandle>,
+    runtime: tokio::runtime::Runtime,
+    _dir: TempDir,
+}
+
+impl RunningApp {
+    fn start() -> Self {
+        let dir = tempfile::tempdir().expect("app dir");
+        let api = Api::open(
+            &dir.path().join("data"),
+            LockedFields::default(),
+            Arc::new(HeadlessHost),
+        )
+        .expect("api");
+        let endpoint = test_endpoint(dir.path());
+        let runtime = transitus_cli::runtime().expect("runtime");
+        let owner = BearerToken::generate().expect("owner");
+        let handle = {
+            let _entered = runtime.enter();
+            RpcServer::new(Arc::new(api), Arc::new(Authenticator::new(owner)))
+                .start(LocalApiState::Enabled, &endpoint)
+                .expect("server")
+        };
+        Self {
+            endpoint,
+            handle: Some(handle),
+            runtime,
+            _dir: dir,
+        }
+    }
+}
+
+impl Drop for RunningApp {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            self.runtime.block_on(handle.shutdown());
+        }
+    }
+}
+
+#[test]
+fn apply_settings_is_refused_while_transitus_runs_and_nothing_is_read_or_written() {
+    let app = RunningApp::start();
+    let lab = Lab {
+        endpoint: Some(app.endpoint.clone()),
+        ..Lab::new()
+    };
+    let file = lab.file("any.txexport").display().to_string();
+
+    let refused = lab
+        .import(
+            &[&file, "--passphrase-stdin", "--apply", "--apply-settings"],
+            &pass(PASSPHRASE),
+        )
+        .expect_err("refused");
+
+    assert_eq!(refused.exit, Exit::Refused);
+    assert!(refused.message.contains("Import"), "{}", refused.message);
+    assert!(!lab.data().exists(), "nothing was created");
+}
+
+#[test]
+fn everything_but_settings_runs_beside_a_running_transitus_and_a_datadir_is_its_own_store() {
+    let app = RunningApp::start();
+    let lab = Lab {
+        endpoint: Some(app.endpoint.clone()),
+        ..Lab::new()
+    };
+    let missing = lab.file("missing.txexport").display().to_string();
+    let data = lab.data().display().to_string();
+
+    // Past the running-app check, these fail on the missing file only.
+    for line in [
+        vec![missing.as_str(), "--passphrase-stdin", "--apply"],
+        vec![missing.as_str(), "--passphrase-stdin"],
+        vec![
+            missing.as_str(),
+            "--passphrase-stdin",
+            "--apply",
+            "--apply-settings",
+            "--data-dir",
+            data.as_str(),
+        ],
+    ] {
+        let failure = lab
+            .import(&line, &pass(PASSPHRASE))
+            .expect_err("no such file");
+        assert_eq!(failure.exit, Exit::Usage, "{line:?}: {}", failure.message);
+        assert!(
+            failure.message.contains("cannot be read"),
+            "{}",
+            failure.message
+        );
+    }
+}
+
+#[test]
+fn an_endpoint_nothing_serves_does_not_count_as_a_running_transitus() {
+    let dir = tempfile::tempdir().expect("dir");
+    let lab = Lab {
+        endpoint: Some(test_endpoint(dir.path())),
+        ..Lab::new()
+    };
+    let missing = lab.file("missing.txexport").display().to_string();
+
+    let failure = lab
+        .import(
+            &[
+                &missing,
+                "--passphrase-stdin",
+                "--apply",
+                "--apply-settings",
+            ],
+            &pass(PASSPHRASE),
+        )
+        .expect_err("no such file");
+
+    assert_eq!(failure.exit, Exit::Usage, "{}", failure.message);
+}

@@ -26,6 +26,9 @@
 //! better and uses explicit stacks rather than recursion, so a very deep or very wide tree
 //! cannot overflow the stack or go quadratic. The filter marks each matching session's
 //! ancestors once and stops at the first ancestor already marked.
+//!
+//! Test builds count those steps (see [`work`]) so the cost claim is checked on operation
+//! counts, which a loaded machine cannot disturb, rather than on wall-clock time.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -35,6 +38,28 @@ use transitus_script::api::Event;
 
 use crate::dialogs::session_editor::SessionInfo;
 use crate::strings;
+
+/// Counts the unit steps of indexing and filtering (comparisons, matches, node visits, parent
+/// hops) in test builds; compiles to nothing otherwise.
+mod work {
+    #[cfg(test)]
+    thread_local! {
+        static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Records one unit step.
+    #[inline(always)]
+    pub(super) fn step() {
+        #[cfg(test)]
+        STEPS.with(|steps| steps.set(steps.get() + 1));
+    }
+
+    /// Returns the steps recorded on this thread since the last call and resets the count.
+    #[cfg(test)]
+    pub(super) fn take() -> u64 {
+        STEPS.with(|steps| steps.replace(0))
+    }
+}
 
 /// The longest name, in characters, that the UI accepts for a folder or session.
 pub const MAX_NAME_CHARS: usize = 128;
@@ -100,6 +125,7 @@ impl SessionEntry {
 
     /// How well the session matches the lower-cased `needle`; `None` when it does not.
     fn rank(&self, needle: &str) -> Option<MatchRank> {
+        work::step();
         if self.name_lc == needle {
             Some(MatchRank::Name)
         } else if self.name_lc.starts_with(needle) {
@@ -726,6 +752,7 @@ impl TreeModel {
             for id in &matching {
                 let mut current = self.parent_of(NodeId::Session(*id));
                 while let Some(folder) = current {
+                    work::step();
                     if !on_path.insert(folder) {
                         break;
                     }
@@ -738,6 +765,7 @@ impl TreeModel {
         let mut stack: Vec<(NodeId, usize)> = Vec::new();
         self.push_children(&mut stack, None, 0);
         while let Some((node, depth)) = stack.pop() {
+            work::step();
             match node {
                 NodeId::Session(id) => {
                     if !filtering || matching.contains(&id) {
@@ -1224,6 +1252,7 @@ impl TreeModel {
 
         for list in children.values_mut() {
             list.folders.sort_by(|a, b| {
+                work::step();
                 let (a, b) = (&self.folders[a], &self.folders[b]);
                 (
                     a.folder.order.unwrap_or(u32::MAX),
@@ -1237,6 +1266,7 @@ impl TreeModel {
                     ))
             });
             list.sessions.sort_by(|a, b| {
+                work::step();
                 let (a, b) = (&self.sessions[a], &self.sessions[b]);
                 (
                     a.session.order.unwrap_or(u32::MAX),
@@ -1301,6 +1331,7 @@ fn mark_reachable(
     reachable: &mut HashSet<FolderId>,
 ) {
     while let Some(folder) = stack.pop() {
+        work::step();
         if reachable.insert(folder)
             && let Some(below) = children.get(&Some(folder))
         {
@@ -2817,69 +2848,95 @@ mod tests {
         assert_eq!(visible_window(10, f32::NAN, 100.0, 20.0, 0), 0..6);
     }
 
+    /// The small and large session counts of the cost tests: 16x apart, so linear work grows
+    /// about 16-25x and quadratic work about 256x.
+    const SMALL_TREE: usize = 625;
+    const LARGE_TREE: usize = 10_000;
+
+    /// `count` sessions tagged `bulk` spread over `folder_count` top-level folders.
+    fn bulk_fixture(count: usize, folder_count: usize) -> (Vec<Folder>, Vec<Session>) {
+        let folders: Vec<Folder> = (0..folder_count)
+            .map(|i| folder(&format!("dc-{i:03}"), None))
+            .collect();
+        let sessions = (0..count)
+            .map(|i| {
+                session(
+                    &format!("host-{i:05}"),
+                    folders[i % folders.len()].id,
+                    &format!("10.{}.{}.{}", i / 65_536, (i / 256) % 256, i % 256),
+                    &["bulk"],
+                )
+            })
+            .collect();
+        (folders, sessions)
+    }
+
     /// Cost claims in the module docs: indexing and a broad filter scale linearly with the
-    /// session count. Compares 625 and 10 000 sessions in 100 folders (16x the sessions, so a
-    /// linear implementation lands near 16x and a quadratic one near 256x) using the best of
-    /// five runs per size, so the check holds on a loaded machine. Measured on the development
-    /// machine (Windows, debug build; run with `--nocapture`): indexing 10 000 sessions about
-    /// 105 ms, the selective filter (20 rows) 12-17 ms, the broad filter (all 10 100 rows)
-    /// 44-49 ms.
+    /// session count. Counts the unit steps (sort comparisons, filter matches, row visits,
+    /// ancestor hops; see [`work`]) for 625 and 10 000 sessions (16x the sessions) in two
+    /// shapes - many folders of 25 sessions, and four folders whose child lists grow with the
+    /// count - and asserts the step count grows by at most `STEP_RATIO_LIMIT` times. The counts
+    /// do not depend on the machine's speed or load, so the check cannot flake: linear work
+    /// lands near 16-25x and a quadratic implementation near 256x. It sees only the counted
+    /// steps; [`a_ten_thousand_session_tree_filters_in_linear_time_by_the_clock`] backs it up
+    /// for work that is not counted.
     #[test]
     fn a_ten_thousand_session_tree_filters_in_linear_time() {
-        /// Linear (or n log n) work gives about 16-22x and quadratic about 256x; 80 leaves 5x
-        /// headroom over linear and stays 3x below quadratic.
-        const RATIO_LIMIT: f64 = 80.0;
+        const SMALL: usize = SMALL_TREE;
+        const LARGE: usize = LARGE_TREE;
+        /// Linear work gives 16x and the n log n sorts a little more (about 25x with four
+        /// folders); 40 leaves headroom for that and stays 6x below the 256x a quadratic
+        /// implementation costs.
+        const STEP_RATIO_LIMIT: f64 = 40.0;
+        /// How many folders hold a given number of sessions.
+        type FoldersFor = fn(usize) -> usize;
+        /// The tree shapes to measure.
+        const SHAPES: [(&str, FoldersFor); 2] = [
+            ("many folders", |count| count / 25),
+            ("four folders", |_| 4),
+        ];
 
-        fn fixture(count: usize) -> (Vec<Folder>, Vec<Session>) {
-            let folders: Vec<Folder> = (0..100)
-                .map(|i| folder(&format!("dc-{i:03}"), None))
-                .collect();
-            let sessions = (0..count)
-                .map(|i| {
-                    session(
-                        &format!("host-{i:05}"),
-                        folders[i % folders.len()].id,
-                        &format!("10.{}.{}.{}", i / 65_536, (i / 256) % 256, i % 256),
-                        &["bulk"],
-                    )
-                })
-                .collect();
-            (folders, sessions)
-        }
+        /// Steps spent indexing `count` sessions in `folder_count` folders, and then showing
+        /// the broad filter's rows.
+        fn steps(count: usize, folder_count: usize) -> (u64, u64) {
+            let (folders, sessions) = bulk_fixture(count, folder_count);
+            let mut model = TreeModel::default();
 
-        /// Best indexing and broad-filter times over five fresh runs.
-        fn best_of_five(count: usize) -> (Duration, Duration) {
-            let (mut indexed, mut broad) = (Duration::MAX, Duration::MAX);
-            for _ in 0..5 {
-                let (folders, sessions) = fixture(count);
-                let mut model = TreeModel::default();
+            work::take();
+            model.replace_all(folders, sessions);
+            let indexed = work::take();
+            assert_eq!(model.rows().len(), count + folder_count);
 
-                let started = Instant::now();
-                model.replace_all(folders, sessions);
-                indexed = indexed.min(started.elapsed());
-                assert_eq!(model.rows().len(), count + 100);
-
-                let started = Instant::now();
-                model.set_filter("bulk");
-                let rows = model.rows();
-                broad = broad.min(started.elapsed());
-                assert_eq!(rows.len(), count + 100);
-            }
+            work::take();
+            model.set_filter("bulk");
+            let rows = model.rows();
+            let broad = work::take();
+            assert_eq!(rows.len(), count + folder_count);
             (indexed, broad)
         }
 
-        let ratio = |large: Duration, small: Duration| {
-            large.as_secs_f64() / small.max(Duration::from_millis(1)).as_secs_f64()
-        };
-        let (small_indexed, small_broad) = best_of_five(625);
-        let (large_indexed, large_broad) = best_of_five(10_000);
-        let index_ratio = ratio(large_indexed, small_indexed);
-        let broad_ratio = ratio(large_broad, small_broad);
-        println!(
-            "index {small_indexed:?} -> {large_indexed:?} ({index_ratio:.1}x), broad filter {small_broad:?} -> {large_broad:?} ({broad_ratio:.1}x)"
-        );
+        let ratio = |large: u64, small: u64| large as f64 / small.max(1) as f64;
+        let mut failures = Vec::new();
+        for (shape, folders_for) in SHAPES {
+            let (small_indexed, small_broad) = steps(SMALL, folders_for(SMALL));
+            let (large_indexed, large_broad) = steps(LARGE, folders_for(LARGE));
+            assert!(
+                small_indexed > 0 && small_broad > 0,
+                "the step counter is wired into indexing and filtering"
+            );
+            let index_ratio = ratio(large_indexed, small_indexed);
+            let broad_ratio = ratio(large_broad, small_broad);
+            println!(
+                "{shape}: index {small_indexed} -> {large_indexed} steps ({index_ratio:.1}x), broad filter {small_broad} -> {large_broad} steps ({broad_ratio:.1}x)"
+            );
+            if index_ratio >= STEP_RATIO_LIMIT || broad_ratio >= STEP_RATIO_LIMIT {
+                failures.push(format!(
+                    "{shape}: indexing {index_ratio:.1}x, broad filter {broad_ratio:.1}x"
+                ));
+            }
+        }
 
-        let (folders, sessions) = fixture(10_000);
+        let (folders, sessions) = bulk_fixture(LARGE_TREE, 100);
         let mut model = TreeModel::default();
         model.replace_all(folders, sessions);
         model.set_filter("host-0420");
@@ -2890,9 +2947,64 @@ mod tests {
         );
 
         assert!(
-            index_ratio < RATIO_LIMIT && broad_ratio < RATIO_LIMIT,
-            "16x the sessions cost far more than 16x the time: indexing {index_ratio:.1}x, broad filter {broad_ratio:.1}x"
+            failures.is_empty(),
+            "16x the sessions cost far more than 16x the steps: {}",
+            failures.join("; ")
         );
+    }
+
+    /// Backs up the step-count test for work it cannot see, such as a scan that is not counted.
+    /// A wall-clock ratio is noisy on a loaded machine, so this only catches a blow-up and is
+    /// built not to flake: small and large runs alternate (a load that lasts hits both), each
+    /// size keeps its best of seven runs, the limit is 100x for a 16x gap (a quadratic scan
+    /// costs about 256x), and the whole measurement may be retried twice before it fails.
+    #[test]
+    fn a_ten_thousand_session_tree_filters_in_linear_time_by_the_clock() {
+        const RATIO_LIMIT: f64 = 100.0;
+        const RUNS: usize = 7;
+        const ATTEMPTS: usize = 3;
+
+        fn timed(count: usize) -> (Duration, Duration) {
+            let (folders, sessions) = bulk_fixture(count, count / 25);
+            let mut model = TreeModel::default();
+
+            let started = Instant::now();
+            model.replace_all(folders, sessions);
+            let indexed = started.elapsed();
+
+            let started = Instant::now();
+            model.set_filter("bulk");
+            let rows = model.rows();
+            let broad = started.elapsed();
+            assert_eq!(rows.len(), count + count / 25);
+            (indexed, broad)
+        }
+
+        let ratio = |large: Duration, small: Duration| {
+            large.as_secs_f64() / small.max(Duration::from_millis(1)).as_secs_f64()
+        };
+        let mut last = String::new();
+        for _ in 0..ATTEMPTS {
+            let mut small = (Duration::MAX, Duration::MAX);
+            let mut large = (Duration::MAX, Duration::MAX);
+            for _ in 0..RUNS {
+                let run = timed(SMALL_TREE);
+                small = (small.0.min(run.0), small.1.min(run.1));
+                let run = timed(LARGE_TREE);
+                large = (large.0.min(run.0), large.1.min(run.1));
+            }
+            let index_ratio = ratio(large.0, small.0);
+            let broad_ratio = ratio(large.1, small.1);
+            last = format!(
+                "indexing {:?} -> {:?} ({index_ratio:.1}x), broad filter {:?} -> {:?} ({broad_ratio:.1}x)",
+                small.0, large.0, small.1, large.1
+            );
+            println!("{last}");
+            if index_ratio < RATIO_LIMIT && broad_ratio < RATIO_LIMIT {
+                return;
+            }
+        }
+        panic!("16x the sessions cost far more than 16x the time in {ATTEMPTS} attempts: {last}");
     }
 
     // ---- keyboard navigation ----

@@ -71,6 +71,7 @@ include:
   - local: ci/release.yml
   - local: ci/fuzz.yml
   - local: ci/vnc-interop.yml
+  - local: ci/linux-image.yml
   - local: ci/rdp-tests.yml
   - local: ci/ftp-interop.yml
   - local: ci/script-examples.yml

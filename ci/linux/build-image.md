@@ -2,6 +2,7 @@
 
 This image is built and pushed manually or on a schedule, separately from application CI
 It is not triggered by every commit
+On a merge request that changes `ci/linux`, the `ci-linux-image` job (`ci/linux-image.yml`) builds and pushes it with buildah and prints the digest to pin
 
 ## Prerequisites
 

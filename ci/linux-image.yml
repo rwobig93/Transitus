@@ -1,0 +1,33 @@
+# Builds the Linux CI image from ci/linux with buildah (same unprivileged setup as the VNC image
+# jobs in ci/vnc-interop.yml) and pushes it as `ci-linux:<short sha>`. Runs only on a merge request
+# that changes ci/linux, so a Dockerfile that no longer builds cannot merge. The tag is only a
+# label: pin the printed digest in CI_LINUX_IMAGE (.gitlab-ci.yml) in a follow-up commit.
+ci-linux-image:
+  stage: build
+  needs: []
+  interruptible: true
+  image:
+    name: $CI_VNC_BUILDAH_IMAGE
+    entrypoint: [""]
+  tags:
+    - general
+  variables:
+    STORAGE_DRIVER: vfs
+    BUILDAH_ISOLATION: chroot
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ci/linux/**/*
+  script:
+    - |
+      set -eu
+      image="$CI_REGISTRY_IMAGE/ci-linux:$CI_COMMIT_SHORT_SHA"
+      buildah build --file ci/linux/Dockerfile --tag "$image" ci/linux
+      printf '%s' "$CI_REGISTRY_PASSWORD" | buildah login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+      mkdir -p ci-linux-digest
+      buildah push --digestfile ci-linux-digest/digest.txt "$image"
+      echo "Pin in .gitlab-ci.yml: CI_LINUX_IMAGE: $CI_REGISTRY_IMAGE/ci-linux@$(cat ci-linux-digest/digest.txt)"
+  artifacts:
+    paths:
+      - ci-linux-digest/
+    expire_in: 30 days

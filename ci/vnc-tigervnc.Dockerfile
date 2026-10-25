@@ -69,8 +69,8 @@ wait "$xvnc"
 ENTRYPOINT
 RUN chmod 0755 /usr/local/bin/start-tigervnc.sh
 
-# Healthy once the server answers with an RFB banner (honoured by `docker run`; buildah only
-# keeps it with `--format docker`, and the CI jobs wait for the banner themselves).
+# Healthy once the server answers with an RFB banner (honoured by `docker run`; GitLab services
+# ignore it, so the CI jobs wait for the banner themselves).
 HEALTHCHECK --interval=2s --timeout=3s --start-period=5s --retries=30 \
     CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/5900; head -c 4 <&3 | grep -q RFB'
 

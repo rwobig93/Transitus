@@ -38,23 +38,30 @@
 #
 # --- Images and digest pins ---------------------------------------------------------------------
 # Every service image is pinned by digest (security.md section 9, ci/linux/build-image.md), never
-# by a floating tag. The three own images are built and pushed by `vnc-image:*` below; those jobs
-# run automatically on a merge request that changes the matching Dockerfile and print the pushed
-# digest. Copy the printed `<image>@sha256:...` into CI_VNC_X11VNC_IMAGE / CI_VNC_WAYVNC_IMAGE /
-# CI_VNC_TIGERVNC_AUTH_IMAGE in the same merge request, so its interop jobs test the new image
-# before the merge; nothing builds images after a merge.
+# by a floating tag. The three own images are built and pushed by `vnc-image:*` below (kaniko,
+# the `.image_build` template in ci/linux-image.yml); those jobs run automatically on a merge
+# request that changes the matching Dockerfile and print the pushed digest. Copy the printed
+# `<image>@sha256:...` into CI_VNC_X11VNC_IMAGE / CI_VNC_WAYVNC_IMAGE / CI_VNC_TIGERVNC_AUTH_IMAGE
+# in the same merge request, so its interop jobs test the new image before the merge; nothing
+# builds images after a merge.
 #
 # The x11vnc and wayvnc pins were built locally from these Dockerfiles and pushed on 2026-10-02.
-# The tigervnc-auth pin was built and pushed by `vnc-image:tigervnc` on 2026-10-08.
+# The tigervnc-auth pin was built and pushed by `vnc-image:tigervnc` on 2026-10-09.
+#
+# PENDING RE-PIN (needs the `vnc-image:*` jobs of this merge request's pipeline to run):
+#   CI_VNC_TIGERVNC_AUTH_IMAGE  the pinned image predates the vncconfig/xclip clipboard loop of
+#                               ci/vnc-tigervnc.Dockerfile, so vnc_e2e_server_clipboard fails
+#                               ("never offered its clipboard") until the digest printed by
+#                               `vnc-image:tigervnc` is pasted here
+#   CI_VNC_WAYVNC_IMAGE         the pinned image lets wayvnc 0.7.2 die of SIGPIPE when a VeNCrypt
+#                               client closes mid-send (ci/vnc-wayvnc.Dockerfile); paste the
+#                               digest printed by `vnc-image:wayvnc`
 
 variables:
   CI_VNC_TIGERVNC_IMAGE: "ghcr.io/dtinth/xtigervnc-docker@sha256:fc44019c8ea34916590ca76e8fd76c15e066fac27b6f013aefe4ce40cd34d94e" # tag `main`, checked 2026-09-29
   CI_VNC_X11VNC_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-x11vnc@sha256:ea9b516de1eac0fe1caafb66105fb5fbab37332ea29e3613f2f93e88f7eb99df" # tag 2026-10-02
-  CI_VNC_WAYVNC_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-wayvnc@sha256:956f42e97147790ef1328ff0ff0d64cb10b0f29dad85f743c59f223b6ed9bb2c" # tag 2026-10-02
-  CI_VNC_TIGERVNC_AUTH_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-tigervnc@sha256:8a161fc6b86c001968d3a7abe8f113e1c2a5f690fba50732b4ebc384df5a00b5" # built 2026-10-08
-  # Image used to build the three test-server images (Quay, not Docker Hub), digest of the
-  # `v1.43.4-immutable` tag checked 2026-09-29.
-  CI_VNC_BUILDAH_IMAGE: "quay.io/buildah/stable@sha256:6f237dd57d662fe3e86e6d5cae018585173913783d3a4480d729fc8b92247487"
+  CI_VNC_WAYVNC_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-wayvnc@sha256:956f42e97147790ef1328ff0ff0d64cb10b0f29dad85f743c59f223b6ed9bb2c" # tag 2026-10-02; PENDING RE-PIN (header)
+  CI_VNC_TIGERVNC_AUTH_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-tigervnc@sha256:8a161fc6b86c001968d3a7abe8f113e1c2a5f690fba50732b4ebc384df5a00b5" # built 2026-10-09; PENDING RE-PIN (header)
 
 # --- interop jobs ------------------------------------------------------------------------------
 
@@ -158,35 +165,15 @@ vnc-interop:wayvnc:
 
 # --- test-server image builds --------------------------------------------------------------------
 
-# Builds ci/vnc-<server>.Dockerfile with buildah (no Docker daemon or privileged runner needed;
-# vfs storage and chroot isolation work in an unprivileged container) and pushes it to the
-# project registry as `vnc-<server>:<short sha>`. The tag is only a label: consumers pin the
-# printed digest. The digest is also kept as an artifact (`vnc-digests/<server>.txt`).
+# Builds ci/vnc-<server>.Dockerfile with kaniko (`.image_build`, ci/linux-image.yml: no Docker
+# daemon, privilege or user namespace needed) and pushes it to the project registry as
+# `vnc-<server>:<short sha>`. The tag is only a label: consumers pin the printed digest, which is
+# also kept as an artifact (`image-digests/vnc-<server>.txt`).
 .vnc_image:
-  stage: build
-  needs: []
-  interruptible: true
-  image:
-    name: $CI_VNC_BUILDAH_IMAGE
-    entrypoint: [""]
-  tags:
-    - general
+  extends: .image_build
   variables:
-    STORAGE_DRIVER: vfs
-    BUILDAH_ISOLATION: chroot
-  script:
-    - |
-      set -eu
-      image="$CI_REGISTRY_IMAGE/vnc-$VNC_IMAGE_NAME:$CI_COMMIT_SHORT_SHA"
-      buildah build --file "ci/vnc-$VNC_IMAGE_NAME.Dockerfile" --tag "$image" ci
-      printf '%s' "$CI_REGISTRY_PASSWORD" | buildah login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
-      mkdir -p vnc-digests
-      buildah push --digestfile "vnc-digests/$VNC_IMAGE_NAME.txt" "$image"
-      echo "Pin in ci/vnc-interop.yml: $CI_REGISTRY_IMAGE/vnc-$VNC_IMAGE_NAME@$(cat "vnc-digests/$VNC_IMAGE_NAME.txt")"
-  artifacts:
-    paths:
-      - vnc-digests/
-    expire_in: 30 days
+    IMAGE_CONTEXT: ci
+    IMAGE_PIN: ci/vnc-interop.yml
 
 # Each build job runs only on a merge request that changes its own Dockerfile, automatically and
 # blocking, so a Dockerfile that no longer builds cannot merge. Every push of such an MR pushes a
@@ -198,7 +185,8 @@ vnc-image:tigervnc:
       changes:
         - ci/vnc-tigervnc.Dockerfile
   variables:
-    VNC_IMAGE_NAME: tigervnc
+    IMAGE_NAME: vnc-tigervnc
+    IMAGE_DOCKERFILE: ci/vnc-tigervnc.Dockerfile
 
 vnc-image:x11vnc:
   extends: .vnc_image
@@ -207,7 +195,8 @@ vnc-image:x11vnc:
       changes:
         - ci/vnc-x11vnc.Dockerfile
   variables:
-    VNC_IMAGE_NAME: x11vnc
+    IMAGE_NAME: vnc-x11vnc
+    IMAGE_DOCKERFILE: ci/vnc-x11vnc.Dockerfile
 
 vnc-image:wayvnc:
   extends: .vnc_image
@@ -216,4 +205,5 @@ vnc-image:wayvnc:
       changes:
         - ci/vnc-wayvnc.Dockerfile
   variables:
-    VNC_IMAGE_NAME: wayvnc
+    IMAGE_NAME: vnc-wayvnc
+    IMAGE_DOCKERFILE: ci/vnc-wayvnc.Dockerfile

@@ -26,9 +26,6 @@
 
 variables:
   CI_RDP_XRDP_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/rdp-xrdp@sha256:3bad6cfd0d0acfd0bab3bf9045b05f575c1f8efb999c6d356c325ac80ae16ed0" # tag 2026-10-03
-  # Image used to build the test-server image (Quay, not Docker Hub); same pin as
-  # ci/vnc-interop.yml's CI_VNC_BUILDAH_IMAGE (`v1.43.4-immutable`, checked 2026-09-29).
-  CI_RDP_BUILDAH_IMAGE: "quay.io/buildah/stable@sha256:6f237dd57d662fe3e86e6d5cae018585173913783d3a4480d729fc8b92247487"
 
 # Every merge request runs it (`.mr_job`, ci/quality.yml), with no `changes:` filter: `main` no
 # longer runs it after a merge, so a change elsewhere (a shared crate, the toolchain) must not be
@@ -74,37 +71,19 @@ rdp-interop:
       done
       cargo test -p transitus-rdp --test rdp_e2e --locked -- --ignored "$RDP_TEST_FILTER" --test-threads=1
 
-# Builds ci/rdp-xrdp.Dockerfile with buildah (unprivileged, vfs storage, chroot isolation, as
-# the VNC images in ci/vnc-interop.yml) and pushes it as `rdp-xrdp:<short sha>`; the tag is only
-# a label, consumers pin the printed digest (also kept as the `rdp-digests/` artifact).
+# Builds ci/rdp-xrdp.Dockerfile with kaniko (`.image_build`, ci/linux-image.yml, as the VNC
+# images in ci/vnc-interop.yml) and pushes it as `rdp-xrdp:<short sha>`; the tag is only a label,
+# consumers pin the printed digest (also kept as the artifact `image-digests/rdp-xrdp.txt`).
 # Runs only on a merge request that changes the Dockerfile, automatically and blocking, so a
 # Dockerfile that no longer builds cannot merge.
 rdp-image:xrdp:
-  stage: build
-  needs: []
-  interruptible: true
-  image:
-    name: $CI_RDP_BUILDAH_IMAGE
-    entrypoint: [""]
-  tags:
-    - general
+  extends: .image_build
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
         - ci/rdp-xrdp.Dockerfile
   variables:
-    STORAGE_DRIVER: vfs
-    BUILDAH_ISOLATION: chroot
-  script:
-    - |
-      set -eu
-      image="$CI_REGISTRY_IMAGE/rdp-xrdp:$CI_COMMIT_SHORT_SHA"
-      buildah build --file ci/rdp-xrdp.Dockerfile --tag "$image" ci
-      printf '%s' "$CI_REGISTRY_PASSWORD" | buildah login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
-      mkdir -p rdp-digests
-      buildah push --digestfile rdp-digests/xrdp.txt "$image"
-      echo "Pin in ci/rdp-tests.yml: $CI_REGISTRY_IMAGE/rdp-xrdp@$(cat rdp-digests/xrdp.txt)"
-  artifacts:
-    paths:
-      - rdp-digests/
-    expire_in: 30 days
+    IMAGE_NAME: rdp-xrdp
+    IMAGE_DOCKERFILE: ci/rdp-xrdp.Dockerfile
+    IMAGE_CONTEXT: ci
+    IMAGE_PIN: CI_RDP_XRDP_IMAGE in ci/rdp-tests.yml

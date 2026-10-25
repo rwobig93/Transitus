@@ -473,14 +473,11 @@ async fn vnc_e2e_changed_identity_update_against_a_live_server() {
         ..SessionOptions::default()
     };
 
-    let (connection, _) = case
-        .connect_trusting(
-            &Recorder::default(),
-            options(),
-            store.clone(),
-            prompter.clone(),
-        )
+    let recorder = Recorder::default();
+    let (mut connection, _) = case
+        .connect_trusting(&recorder, options(), store.clone(), prompter.clone())
         .await;
+    first_full_update(&mut connection, &recorder, &case, &label).await;
     close(connection).await;
     let asked = prompter.asked.lock().unwrap().clone();
     let [(previous, presented)] = asked[..] else {
@@ -508,14 +505,11 @@ async fn vnc_e2e_changed_identity_update_against_a_live_server() {
         );
     }
 
-    let (connection, _) = case
-        .connect_trusting(
-            &Recorder::default(),
-            options(),
-            store,
-            Arc::new(NoIdentityPrompter),
-        )
+    let recorder = Recorder::default();
+    let (mut connection, _) = case
+        .connect_trusting(&recorder, options(), store, Arc::new(NoIdentityPrompter))
         .await;
+    first_full_update(&mut connection, &recorder, &case, &label).await;
     close(connection).await;
 }
 
@@ -528,6 +522,29 @@ async fn close(mut connection: RfbConnection) {
             break;
         }
     }
+}
+
+/// Waits for the first full update, so a close does not race the server still sending it: wayvnc
+/// 0.7.2 dies of SIGPIPE when a TLS client closes mid-send (ci/vnc-wayvnc.Dockerfile), which
+/// would fail every later case on that port.
+async fn first_full_update(
+    connection: &mut RfbConnection,
+    recorder: &Recorder,
+    case: &Case,
+    label: &str,
+) {
+    let area = u64::from(case.width) * u64::from(case.height);
+    assert!(
+        pump_until(
+            connection,
+            recorder,
+            &mut Vec::new(),
+            Duration::from_secs(30),
+            |seen, _| seen.area >= area,
+        )
+        .await,
+        "{label}: the first full update"
+    );
 }
 
 /// Handles events until `done` holds (true) or `timeout` passes (false), collecting layouts.

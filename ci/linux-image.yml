@@ -1,33 +1,79 @@
-# Builds the Linux CI image from ci/linux with buildah (same unprivileged setup as the VNC image
-# jobs in ci/vnc-interop.yml) and pushes it as `ci-linux:<short sha>`. Runs only on a merge request
-# that changes ci/linux, so a Dockerfile that no longer builds cannot merge. The tag is only a
-# label: pin the printed digest in CI_LINUX_IMAGE (.gitlab-ci.yml) in a follow-up commit.
-ci-linux-image:
+# Image builds: the shared `.image_build` template used by every image CI builds (this file's
+# `ci-linux-image`, the VNC test servers in ci/vnc-interop.yml and the RDP test server in
+# ci/rdp-tests.yml), and the Linux CI image job.
+#
+# --- Builder ------------------------------------------------------------------------------------
+# The runners tagged `general` are unprivileged Docker executors with Docker's default seccomp
+# profile, which refuses unshare(CLONE_NEWUSER) and new mount namespaces to a container without
+# CAP_SYS_ADMIN. buildah needs them even with vfs storage and chroot isolation (as root without
+# CAP_SYS_ADMIN it re-executes itself in a new user namespace before running any command, and RUN
+# steps mount /proc, /dev and /sys), so there it fails with
+# `Error during unshare(CLONE_NEWUSER): Operation not permitted`. kaniko needs no namespace, mount
+# or privilege: it unpacks the base image into its own container root and runs each RUN step
+# there, which is what an unprivileged runner allows.
+#
+# kaniko is the osscontainertools fork (github.com/osscontainertools/kaniko), the maintained
+# continuation of GoogleContainerTools/kaniko (archived June 2025); it supports the `COPY <<'X'`
+# heredocs the test-server Dockerfiles use. The `-debug` variant is required: it carries the
+# busybox shell (/busybox) the job script runs in. Pinned by index digest, never by tag; re-pin
+# from the `docker-content-digest` header of
+#   https://ghcr.io/v2/osscontainertools/kaniko/manifests/<tag>-debug
+# (anonymous token from https://ghcr.io/token?scope=repository:osscontainertools/kaniko:pull) or
+# with `docker buildx imagetools inspect ghcr.io/osscontainertools/kaniko:<tag>-debug`.
+#
+# --- What a build job leaves --------------------------------------------------------------------
+# A job pushes `$CI_REGISTRY_IMAGE/<IMAGE_NAME>:<short sha>` (the tag is only a label), keeps the
+# digest as the artifact `image-digests/<IMAGE_NAME>.txt` and prints the `<image>@sha256:...` line
+# to paste into the pin named by IMAGE_PIN. Consumers pin that digest in the same merge request;
+# nothing builds images after a merge.
+
+variables:
+  # osscontainertools/kaniko `v1.28.6-debug` (released 2026-10-11), index digest checked 2026-10-25.
+  CI_IMAGE_BUILDER_IMAGE: "ghcr.io/osscontainertools/kaniko@sha256:7ab44d0131c3051b6dea128067e258c7afb5c4815082a93b9cf6c624f2140bf0"
+
+# A job sets IMAGE_NAME (repository under the project registry, e.g. `vnc-wayvnc`),
+# IMAGE_DOCKERFILE and IMAGE_CONTEXT (paths relative to the repository root) and IMAGE_PIN (where
+# the digest is pinned, for the printed hint), plus its own `rules:` (an image job runs only on a
+# merge request that changes its Dockerfile, automatically and blocking, so a Dockerfile that no
+# longer builds cannot merge).
+.image_build:
   stage: build
   needs: []
   interruptible: true
+  timeout: 90m
   image:
-    name: $CI_VNC_BUILDAH_IMAGE
+    name: $CI_IMAGE_BUILDER_IMAGE
     entrypoint: [""]
   tags:
     - general
-  variables:
-    STORAGE_DRIVER: vfs
-    BUILDAH_ISOLATION: chroot
+  script:
+    - |
+      set -eu
+      image="$CI_REGISTRY_IMAGE/$IMAGE_NAME:$CI_COMMIT_SHORT_SHA"
+      digest_file="$CI_PROJECT_DIR/image-digests/$IMAGE_NAME.txt"
+      mkdir -p "$CI_PROJECT_DIR/image-digests"
+      printf '%s' "$CI_REGISTRY_PASSWORD" | /kaniko/executor login "$CI_REGISTRY" --username "$CI_REGISTRY_USER" --password-stdin
+      /kaniko/executor \
+        --context "dir://$CI_PROJECT_DIR/$IMAGE_CONTEXT" \
+        --dockerfile "$CI_PROJECT_DIR/$IMAGE_DOCKERFILE" \
+        --destination "$image" \
+        --digest-file "$digest_file"
+      echo "Pin in $IMAGE_PIN: $CI_REGISTRY_IMAGE/$IMAGE_NAME@$(cat "$digest_file")"
+  artifacts:
+    paths:
+      - image-digests/
+    expire_in: 30 days
+
+# Builds the Linux CI image from ci/linux and pushes it as `ci-linux:<short sha>` on a merge
+# request that changes ci/linux; pin the printed digest in CI_LINUX_IMAGE in a follow-up commit.
+ci-linux-image:
+  extends: .image_build
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
         - ci/linux/**/*
-  script:
-    - |
-      set -eu
-      image="$CI_REGISTRY_IMAGE/ci-linux:$CI_COMMIT_SHORT_SHA"
-      buildah build --file ci/linux/Dockerfile --tag "$image" ci/linux
-      printf '%s' "$CI_REGISTRY_PASSWORD" | buildah login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
-      mkdir -p ci-linux-digest
-      buildah push --digestfile ci-linux-digest/digest.txt "$image"
-      echo "Pin in .gitlab-ci.yml: CI_LINUX_IMAGE: $CI_REGISTRY_IMAGE/ci-linux@$(cat ci-linux-digest/digest.txt)"
-  artifacts:
-    paths:
-      - ci-linux-digest/
-    expire_in: 30 days
+  variables:
+    IMAGE_NAME: ci-linux
+    IMAGE_DOCKERFILE: ci/linux/Dockerfile
+    IMAGE_CONTEXT: ci/linux
+    IMAGE_PIN: CI_LINUX_IMAGE in .gitlab-ci.yml

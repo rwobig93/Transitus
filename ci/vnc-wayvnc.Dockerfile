@@ -63,6 +63,11 @@ CONFIG
 COPY <<'ENTRYPOINT' /usr/local/bin/start-wayvnc.sh
 #!/bin/sh
 set -eu
+# wayvnc 0.7.2 leaves SIGPIPE at its default (terminate; ignored only from wayvnc 0.9, upstream
+# commit a7fe8cc) and neatvnc writes TLS records without MSG_NOSIGNAL, so a VeNCrypt client that
+# closes while the server still sends killed the 5901 server for every later case. An ignored
+# signal stays ignored across exec, so every process started below inherits this.
+trap "" PIPE
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 0700 "$XDG_RUNTIME_DIR"
 sway -c /etc/sway-headless.conf &

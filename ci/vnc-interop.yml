@@ -45,23 +45,15 @@
 # in the same merge request, so its interop jobs test the new image before the merge; nothing
 # builds images after a merge.
 #
-# The x11vnc and wayvnc pins were built locally from these Dockerfiles and pushed on 2026-10-02.
-# The tigervnc-auth pin was built and pushed by `vnc-image:tigervnc` on 2026-10-09.
-#
-# PENDING RE-PIN (needs the `vnc-image:*` jobs of this merge request's pipeline to run):
-#   CI_VNC_TIGERVNC_AUTH_IMAGE  the pinned image predates the vncconfig/xclip clipboard loop of
-#                               ci/vnc-tigervnc.Dockerfile, so vnc_e2e_server_clipboard fails
-#                               ("never offered its clipboard") until the digest printed by
-#                               `vnc-image:tigervnc` is pasted here
-#   CI_VNC_WAYVNC_IMAGE         the pinned image lets wayvnc 0.7.2 die of SIGPIPE when a VeNCrypt
-#                               client closes mid-send (ci/vnc-wayvnc.Dockerfile); paste the
-#                               digest printed by `vnc-image:wayvnc`
+# The x11vnc pin was built locally from its Dockerfile and pushed on 2026-10-02.
+# The wayvnc and tigervnc-auth pins were built and pushed by `vnc-image:wayvnc` and
+# `vnc-image:tigervnc` (kaniko) in merge request 20 pipeline 984 on 2026-10-25.
 
 variables:
   CI_VNC_TIGERVNC_IMAGE: "ghcr.io/dtinth/xtigervnc-docker@sha256:fc44019c8ea34916590ca76e8fd76c15e066fac27b6f013aefe4ce40cd34d94e" # tag `main`, checked 2026-09-29
   CI_VNC_X11VNC_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-x11vnc@sha256:ea9b516de1eac0fe1caafb66105fb5fbab37332ea29e3613f2f93e88f7eb99df" # tag 2026-10-02
-  CI_VNC_WAYVNC_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-wayvnc@sha256:956f42e97147790ef1328ff0ff0d64cb10b0f29dad85f743c59f223b6ed9bb2c" # tag 2026-10-02; PENDING RE-PIN (header)
-  CI_VNC_TIGERVNC_AUTH_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-tigervnc@sha256:8a161fc6b86c001968d3a7abe8f113e1c2a5f690fba50732b4ebc384df5a00b5" # built 2026-10-09; PENDING RE-PIN (header)
+  CI_VNC_WAYVNC_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-wayvnc@sha256:13fd637bfa2aea1e13049218cbee8addf76b650aeaf9bccd83636730e0232a57" # built 2026-10-25 (pipeline 984)
+  CI_VNC_TIGERVNC_AUTH_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-tigervnc@sha256:b2afaf65a01e6b2d37d9690270a962250b4d90219587192397c9da81664a7d90" # built 2026-10-25 (pipeline 984)
 
 # --- interop jobs ------------------------------------------------------------------------------
 

@@ -243,6 +243,14 @@ pub trait PanelHost<M: 'static>: Any {
         None
     }
 
+    /// Controls for the bottom strip, shown to the right of the tabs while this panel's tab is the
+    /// active one, whether the drawer is open or not. Strip-height content already mapped to the
+    /// app message; it must not reuse a widget `Id` that [`view`](Self::view) also uses, because
+    /// both can be on screen at once.
+    fn quick_actions(&self) -> Option<Element<'_, M>> {
+        None
+    }
+
     /// The panel became visible or hidden. Hidden means neither docked nor shown as the
     /// overlay, so a hidden panel can pause work that only feeds its own view.
     fn visibility_changed(&mut self, _visible: bool) -> Task<M> {

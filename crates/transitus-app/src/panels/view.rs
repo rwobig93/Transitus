@@ -2,7 +2,7 @@
 //! tabs exist, whether an overlay is open, how big anything is) comes from a [`SlotPlan`] made
 //! by [`super::dock::Dock`], where it is tested.
 
-use iced::widget::{column, container, mouse_area, row, space, stack, text, tooltip};
+use iced::widget::{column, container, mouse_area, row, scrollable, space, stack, text, tooltip};
 use iced::{Alignment, Color, Element, Length, Theme, alignment, mouse};
 
 use super::dock::{SlotPlan, Tab, TabKind};
@@ -121,7 +121,7 @@ impl<M: Clone + Send + 'static> Panels<M> {
                 .into(),
             Slot::Bottom => container(
                 separated(tabs)
-                    .push(leave_area(wrap))
+                    .push(self.quick_area(wrap))
                     .align_y(Alignment::Center),
             )
             .width(Length::Fill)
@@ -130,6 +130,29 @@ impl<M: Clone + Send + 'static> Panels<M> {
             .style(style::panel)
             .into(),
         }
+    }
+
+    /// The rest of the bottom strip after the tabs: the quick actions of the active tab, behind a
+    /// separator and scrolling sideways when they do not fit, then the blank end that leaves the
+    /// drawer the pointer opened. A panel without quick actions leaves only the blank end.
+    fn quick_area<'a>(&'a self, wrap: fn(Message) -> M) -> Element<'a, M> {
+        let actions = self
+            .dock
+            .active_drawer()
+            .and_then(|id| self.host_ref(id))
+            .and_then(|host| host.quick_actions());
+        let Some(actions) = actions else {
+            return leave_area(wrap);
+        };
+        let rail = scrollable::Scrollbar::new().width(3.0).scroller_width(3.0);
+        row![
+            separator(),
+            style::scroll(container(actions).center_y(Length::Fill))
+                .direction(scrollable::Direction::Horizontal(rail))
+                .height(Length::Fill),
+            leave_area(wrap),
+        ]
+        .into()
     }
 
     /// The overlay for the slot's open auto-hide panel (the bottom slot's drawer included): a
@@ -514,6 +537,35 @@ mod tests {
         }
         fn view(&self) -> Element<'_, Message> {
             space::horizontal().into()
+        }
+    }
+
+    /// A bottom panel whose quick actions are many wide buttons.
+    struct Quick(&'static str);
+
+    impl PanelHost<Message> for Quick {
+        fn id(&self) -> PanelId {
+            PanelId::new(self.0)
+        }
+        fn title(&self) -> &str {
+            self.0
+        }
+        fn icon(&self) -> &str {
+            "Q"
+        }
+        fn slots(&self) -> &[Slot] {
+            &Slot::ALL
+        }
+        fn view(&self) -> Element<'_, Message> {
+            space::horizontal().into()
+        }
+        fn quick_actions(&self) -> Option<Element<'_, Message>> {
+            let buttons = (0..40).map(|_| {
+                named_icon_button("Q", "Quick action", Some(Message::CloseDrawer))
+                    .width(60.0)
+                    .into()
+            });
+            Some(row(buttons).spacing(2.0).into())
         }
     }
 
@@ -1003,6 +1055,60 @@ mod tests {
             let events = [vec![moved], events].concat();
             assert_eq!(debug(vec![strip.send_at(&events, at)]), [expected]);
         }
+    }
+
+    /// Bottom panels `log` (no quick actions) and `cmd` (wide ones), both closed.
+    fn quick_panels() -> Panels<Message> {
+        let mut panels = Panels::<Message>::default();
+        panels.register(Blank("log"), Slot::Bottom).expect("bottom");
+        panels.register(Quick("cmd"), Slot::Bottom).expect("bottom");
+        panels
+    }
+
+    #[test]
+    fn the_strip_shows_the_quick_actions_of_the_active_tab_only() {
+        let quick = |panels: &Panels<Message>| {
+            let bottom = slots_of(panels).bottom.take().expect("a strip");
+            crate::widgets::annotated::probe::collect::<ControlName, Message>(bottom)
+                .iter()
+                .filter(|name| name.name == "Quick action")
+                .count()
+        };
+        let mut panels = quick_panels();
+        assert_eq!(quick(&panels), 0, "the first tab is active and has none");
+
+        let _ = panels.update(Message::TabActivated(PanelId::new("cmd")));
+        assert!(quick(&panels) > 0, "right-clicking the tab shows them");
+        assert_eq!(panels.dock().drawer(), None, "with the drawer closed");
+
+        let _ = panels.update(Message::TabClicked(PanelId::new("cmd")));
+        assert!(quick(&panels) > 0, "and with it open");
+
+        let _ = panels.update(Message::TabActivated(PanelId::new("log")));
+        assert_eq!(quick(&panels), 0);
+    }
+
+    #[test]
+    fn only_the_blank_strip_end_leaves_and_quick_actions_never_change_the_strip_height() {
+        let mut panels = quick_panels();
+        let pointed = |panels: &Panels<Message>, x: f32| {
+            let mut strip = Probe::new(slots_of(panels).bottom.take().expect("strip"));
+            let (moved, at) = pointer(x, 13.0);
+            debug(vec![strip.send_at(&[moved], at)])
+        };
+        assert_eq!(
+            pointed(&panels, 880.0),
+            ["[OverlayLeft]"],
+            "no quick actions"
+        );
+        let plain = slots_of(&panels).extents.bottom;
+
+        let _ = panels.update(Message::TabActivated(PanelId::new("cmd")));
+
+        // The 40 wide buttons overflow the 900 wide window, so no blank end is left.
+        assert_eq!(pointed(&panels, 880.0), ["[]"], "over a quick action");
+        assert_eq!(slots_of(&panels).extents.bottom, plain);
+        assert_eq!(plain, super::super::dock::STRIP_THICKNESS);
     }
 
     /// A collapsed `tree` edge tab on the left, and bottom drawer tabs `log` and `cmd` that open

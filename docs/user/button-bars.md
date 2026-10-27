@@ -38,6 +38,8 @@ Buttons that send a string are enabled only when the target is a connected termi
 
 The panel follows the window you are working in. The target is the active tab of the window that has focus, when that tab is a terminal session or a VNC tab. In Session list mode the main window holds no tabs, so while it has focus (for example when you click the panel) the target stays the session window you used last. If the active tab of that window is neither, the panel uses another terminal or VNC tab of the same window
 
+The panel names the tab its buttons send to on a line under the bar list (**Sends to: ...**, the tab's name as the tab strip shows it), so a wrong target is visible before you click. The line is hidden while a group is chosen in **Send to**, and when no session tab is open
+
 ### Buttons on a VNC tab
 
 A VNC tab receives the string as typed keys, not as terminal bytes. Text is typed one character at a time with the keys of your keyboard layout, `{key:...}` tokens press that key (`{key:ctrl-c}` holds Ctrl, presses C and lets go), and `\r` and `\n` press Enter, `\t` Tab, and `\e` Esc. Variables, `{prompt:...}`, `{delay:...}`, `{vault:...}` and `{vault-user:...}` work as for terminals; a vault password or username is typed like any other text and never logged. A character that has no key, such as an emoji, is left out and the notice says how many. A VNC tab that is still connecting or is set to view only receives nothing, and the notice says why

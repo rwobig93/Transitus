@@ -2024,12 +2024,19 @@ impl App {
     /// focused window, see [`ActiveSession::follow`]) and which session tabs are open.
     fn sync_button_bar(&mut self) {
         let active = ActiveSession::follow(&self.windows, &self.sessions);
+        let title = active.as_ref().and_then(|active| {
+            let window = self.windows.find_tab(active.tab)?;
+            let workspace = self.windows.workspace(window)?;
+            let tab = workspace.tabs().find(|tab| tab.id() == active.tab)?;
+            Some(tab.label_parts().main.to_owned())
+        });
         let open = command_panel::OpenTabs::collect(&self.windows, &self.sessions);
         if let Some(bars) = self
             .panels
             .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
         {
             bars.set_active(active);
+            bars.set_target_title(title);
             bars.set_open(open);
         }
     }
@@ -4472,6 +4479,65 @@ mod tests {
         assert!(!app.paste_reviews.is_open());
         assert!(!app.modal_open());
         assert!(!shows_paste_review(&app, main));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_button_bar_panel_shows_the_strip_title_of_the_tab_it_follows() {
+        use transitus_core::tab_title::{TabTitle, TabTitleMode, TitleContext};
+
+        use crate::session::test_support::RecordingTransport;
+        use crate::workspace::TitleRule;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_linked_by(&dir, Box::new(SharedLink(RecordingTransport::new())));
+        let target = |app: &App| {
+            app.panels
+                .host::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+                .expect("the button bar panel")
+                .target_title()
+                .map(str::to_owned)
+        };
+        assert_eq!(target(&app), None, "no session tab");
+
+        let first = quick_telnet(&mut app, 23);
+        connected(&mut app, first).await;
+        let main = app.windows.main_window();
+        let rule = TitleRule::new(
+            &TabTitle {
+                mode: TabTitleMode::Template,
+                template: "{user}@{host}".into(),
+            },
+            &TabTitle::default(),
+            TitleContext {
+                session: "switch".into(),
+                host: Some("core".into()),
+                port: Some(23),
+                user: Some("ops".into()),
+                protocol: "telnet",
+                folder: None,
+                title: None,
+            },
+        );
+        app.windows
+            .workspace_mut(main)
+            .expect("workspace")
+            .set_tab_title_rule(first, rule);
+        let _ = app.after_windows_changed();
+        assert_eq!(
+            target(&app).as_deref(),
+            Some("ops@core"),
+            "the strip title, not the session name"
+        );
+
+        let second = quick_telnet(&mut app, 2323);
+        connected(&mut app, second).await;
+        let shown = app
+            .windows
+            .workspace(main)
+            .and_then(|workspace| workspace.tabs().find(|tab| tab.id() == second))
+            .map(|tab| tab.label_parts().main.to_owned());
+        assert_eq!(target(&app), shown, "the newly active tab");
+        assert_ne!(target(&app).as_deref(), Some("ops@core"));
     }
 
     fn held_bar_sends(app: &App) -> usize {

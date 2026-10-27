@@ -14,7 +14,8 @@
 //! # Sending
 //!
 //! The target is the session tab the user is working in: the active tab of the focused window,
-//! else of the window used most recently ([`ActiveSession::follow`]). The "Send to" list can
+//! else of the window used most recently ([`ActiveSession::follow`]); the panel names that tab
+//! ("Sends to: ...", as the tab strip titles it) while clicks go to it. The "Send to" list can
 //! point a click at a broadcast group instead (the groups of the send panel, resolved to the
 //! open tabs at click time; more sessions than the send panel's confirmation threshold wait for
 //! a confirmation). A click resolves variables once per target session and writes through
@@ -96,6 +97,7 @@ use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::modal_gate::ModalGate;
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
+use crate::session::status_bar::ClippedLine;
 use crate::session_lock::{UnlockHub, VaultSlot};
 use crate::strings;
 use crate::style;
@@ -626,6 +628,8 @@ pub struct ButtonBarPanel {
     bars: Vec<ButtonBar>,
     assignments: BarAssignments,
     active: Option<ActiveSession>,
+    /// The title of `active`'s tab as the tab strip shows it.
+    target_title: Option<String>,
     /// The open session tabs, to resolve a group to tabs.
     open: OpenTabs,
     groups: Vec<BroadcastGroup>,
@@ -651,6 +655,7 @@ impl Default for ButtonBarPanel {
             bars: Vec::new(),
             assignments: BarAssignments::new(),
             active: None,
+            target_title: None,
             open: OpenTabs::default(),
             groups: Vec::new(),
             send_to: SendChoice::default(),
@@ -669,6 +674,11 @@ impl Default for ButtonBarPanel {
 impl ButtonBarPanel {
     pub fn panel_id() -> PanelId {
         PanelId::new(PANEL_ID)
+    }
+
+    #[cfg(test)]
+    pub fn target_title(&self) -> Option<&str> {
+        self.target_title.as_deref()
     }
 
     /// How many sends wait for the modal dialogs to close.
@@ -760,6 +770,11 @@ impl ButtonBarPanel {
     /// The session clicks send to; `None` when the active tab is not a session.
     pub fn set_active(&mut self, active: Option<ActiveSession>) {
         self.active = active;
+    }
+
+    /// The name the target tab has in the tab strip, shown while clicks go to that session.
+    pub fn set_target_title(&mut self, title: Option<String>) {
+        self.target_title = title;
     }
 
     /// The open session tabs a group resolves against.
@@ -1417,6 +1432,16 @@ impl ButtonBarPanel {
 
     fn content(&self) -> Element<'_, Message> {
         let mut body = column![self.switcher()].spacing(GAP);
+        // A group decides its own targets, so the line only names the followed tab.
+        if self.send_to == SendChoice::ThisSession
+            && let Some(title) = &self.target_title
+        {
+            body = body.push(
+                ClippedLine::new(strings::button_bars_target(title), TEXT_SIZE)
+                    .style(text::secondary)
+                    .view(),
+            );
+        }
         if let Some(notice) = &self.notice {
             body = body.push(
                 container(
@@ -2499,6 +2524,32 @@ mod tests {
         fn session(&self, _tab: TabId) -> Option<ActiveSession> {
             None
         }
+    }
+
+    #[test]
+    fn the_panel_names_the_tab_it_sends_to_unless_a_group_decides_or_there_is_none() {
+        use crate::credential_origin::probe::texts;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let line = strings::button_bars_target("lab router");
+        let shows = |panel: &ButtonBarPanel| texts(panel.content()).contains(&line);
+
+        let mut panel = panel_with(&dir, vec![bar("Net", &[("Up", send("up"))])]);
+        assert!(!shows(&panel), "no target: nothing extra");
+        panel.set_active(Some(active(None)));
+        panel.set_target_title(Some("lab router".into()));
+        assert!(shows(&panel));
+        panel.set_target_title(Some("lab switch".into()));
+        assert!(!shows(&panel), "the line follows the pushed title");
+
+        let ids = [SessionId::random(), SessionId::random()];
+        let members = [
+            member(1, "sw1", ids[0], true),
+            member(2, "sw2", ids[1], true),
+        ];
+        let mut grouped = group_panel(&dir, Vec::new(), &members, &ids);
+        grouped.set_target_title(Some("lab router".into()));
+        assert!(!shows(&grouped), "a group send decides the targets");
     }
 
     #[test]

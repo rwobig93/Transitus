@@ -4288,6 +4288,11 @@ pub fn button_bars_imported_missing(count: usize) -> String {
 
 // 17-44 button bar targets
 pub const BUTTON_BARS_SEND_TO: &str = "Send to";
+
+/// The line naming the tab the panel's buttons send to.
+pub fn button_bars_target(title: &str) -> String {
+    format!("Sends to: {title}")
+}
 pub const BUTTON_BARS_GROUP_NOT_OPEN: &str = "No session of the group is open";
 
 pub fn button_bars_send_to_label(choice: &crate::panels::button_bar_panel::SendChoice) -> String {

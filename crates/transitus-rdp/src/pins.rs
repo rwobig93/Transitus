@@ -4,45 +4,15 @@
 //! certificates the OS trust store does not vouch for (typically the self-signed certificate
 //! every RDP host generates).
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use transitus_core::storage::EndpointPinFile;
-pub use transitus_core::storage::{Fingerprint, PinFileError as PinError};
+pub use transitus_core::storage::{
+    EndpointPinStore as PinStore, Fingerprint, MemoryEndpointPins as MemoryPinStore,
+    PinFileError as PinError,
+};
 
 const HEADER: &str = "# Transitus RDP server certificates (endpoint sha256:<fingerprint>)\n";
-
-/// Where accepted certificates are remembered. Endpoints are `host:port`, compared without
-/// regard to the host's case.
-pub trait PinStore: Send + Sync {
-    fn pinned(&self, endpoint: &str) -> Result<Option<Fingerprint>, PinError>;
-    /// Remembers `fingerprint` for `endpoint`, replacing an older pin.
-    fn pin(&self, endpoint: &str, fingerprint: Fingerprint) -> Result<(), PinError>;
-}
-
-/// Pins in memory only (tests, and sessions with no data directory).
-#[derive(Debug, Default)]
-pub struct MemoryPinStore(Mutex<BTreeMap<String, Fingerprint>>);
-
-impl PinStore for MemoryPinStore {
-    fn pinned(&self, endpoint: &str) -> Result<Option<Fingerprint>, PinError> {
-        Ok(self
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&EndpointPinFile::key(endpoint))
-            .copied())
-    }
-
-    fn pin(&self, endpoint: &str, fingerprint: Fingerprint) -> Result<(), PinError> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(EndpointPinFile::key(endpoint), fingerprint);
-        Ok(())
-    }
-}
 
 /// Pins in a text file (see the module docs). Lines it cannot read are kept as they are.
 #[derive(Debug)]

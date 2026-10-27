@@ -20,9 +20,11 @@
 //!   [`PinFile`] for the I/O; [`ServerPinLine`] reads just the part that names the server,
 //!   for tools that clear a server's pins without the VNC crates.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -311,6 +313,36 @@ impl EndpointPinFile {
     }
 }
 
+/// Where accepted certificates are remembered. Endpoints are `host:port`, compared without
+/// regard to the host's case ([`EndpointPinFile::key`]).
+pub trait EndpointPinStore: Send + Sync {
+    fn pinned(&self, endpoint: &str) -> Result<Option<Fingerprint>, PinFileError>;
+    /// Remembers `fingerprint` for `endpoint`, replacing an older pin.
+    fn pin(&self, endpoint: &str, fingerprint: Fingerprint) -> Result<(), PinFileError>;
+}
+
+/// Endpoint pins in memory only (tests, and sessions with no data directory).
+#[derive(Debug, Default)]
+pub struct MemoryEndpointPins(Mutex<BTreeMap<String, Fingerprint>>);
+
+impl MemoryEndpointPins {
+    fn pins(&self) -> MutexGuard<'_, BTreeMap<String, Fingerprint>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl EndpointPinStore for MemoryEndpointPins {
+    fn pinned(&self, endpoint: &str) -> Result<Option<Fingerprint>, PinFileError> {
+        Ok(self.pins().get(&EndpointPinFile::key(endpoint)).copied())
+    }
+
+    fn pin(&self, endpoint: &str, fingerprint: Fingerprint) -> Result<(), PinFileError> {
+        self.pins()
+            .insert(EndpointPinFile::key(endpoint), fingerprint);
+        Ok(())
+    }
+}
+
 /// The server a VNC identity line (`host port kind fingerprint [display=<text>]`) names.
 /// Deliberately looser than the VNC store's own reader: the fingerprint and display fields
 /// only need to be present, so a line with a damaged fingerprint can still be cleared.
@@ -420,6 +452,26 @@ mod tests {
         pins.pin("hOst:1", fp(1)).expect("replace");
         let text = file_text(pins.path());
         assert_eq!(text, format!("other:1 {AB}\nhost:1 {:?}\n", fp(1)));
+    }
+
+    #[test]
+    fn memory_pins_replace_fold_the_host_case_and_survive_a_poisoned_lock() {
+        let pins = MemoryEndpointPins::default();
+        assert_eq!(pins.pinned("host:3389").expect("read"), None);
+        pins.pin("Host:3389", fp(1)).expect("pin");
+        assert_eq!(pins.pinned("HOST:3389").expect("read"), Some(fp(1)));
+        assert_eq!(pins.pinned("host:3390").expect("read"), None);
+        pins.pin("HOST:3389", fp(2)).expect("replace");
+        assert_eq!(pins.pinned("host:3389").expect("read"), Some(fp(2)));
+
+        let poisoned = std::panic::catch_unwind(|| {
+            let _guard = pins.0.lock().expect("lock");
+            panic!("poison");
+        });
+        assert!(poisoned.is_err());
+        assert_eq!(pins.pinned("host:3389").expect("read"), Some(fp(2)));
+        pins.pin("other:1", fp(3)).expect("pin");
+        assert_eq!(pins.pinned("OTHER:1").expect("read"), Some(fp(3)));
     }
 
     #[test]

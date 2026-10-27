@@ -20,7 +20,10 @@ pub use atomic_write::{AtomicWriteError, AtomicWriter};
 pub use backup::BackupRotator;
 pub use lock::{FileLock, LockError};
 pub use migration::{MigrationError, Migrator};
-pub use pins::{EndpointPinFile, Fingerprint, PinFile, PinFileError, ServerPinLine};
+pub use pins::{
+    EndpointPinFile, EndpointPinStore, Fingerprint, MemoryEndpointPins, PinFile, PinFileError,
+    ServerPinLine,
+};
 pub use store::{
     LoadError, Loaded, SingletonStore, StoreError, StoredEntity, TypedStore, Versioned,
 };

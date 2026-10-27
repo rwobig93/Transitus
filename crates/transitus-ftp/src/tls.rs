@@ -9,7 +9,7 @@
 //! same trust. The handshake signature is always verified against the presented certificate,
 //! so a pin also proves the server holds the pinned certificate's private key.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,10 @@ use tokio_rustls::rustls::{
     self, CertificateError, ClientConfig, DigitallySignedStruct, OtherError, SignatureScheme,
 };
 use transitus_core::storage::EndpointPinFile;
-pub use transitus_core::storage::{Fingerprint, PinFileError as PinError};
+pub use transitus_core::storage::{
+    EndpointPinStore as PinStore, Fingerprint, MemoryEndpointPins as MemoryPinStore,
+    PinFileError as PinError,
+};
 use transitus_ssh::BoxFuture;
 use x509_cert::der::Decode as _;
 
@@ -117,31 +120,6 @@ pub struct RejectUntrusted;
 impl TrustPrompter for RejectUntrusted {
     fn ask(&self, _certificate: UntrustedCertificate) -> BoxFuture<'static, TrustDecision> {
         Box::pin(async { TrustDecision::Reject })
-    }
-}
-
-/// Where accepted certificates are remembered. Endpoints are `host:port`, compared without
-/// regard to the host's case.
-pub trait PinStore: Send + Sync {
-    fn pinned(&self, endpoint: &str) -> Result<Option<Fingerprint>, PinError>;
-    /// Remembers `fingerprint` for `endpoint`, replacing an older pin.
-    fn pin(&self, endpoint: &str, fingerprint: Fingerprint) -> Result<(), PinError>;
-}
-
-/// Pins in memory only (tests, and sessions with no data directory).
-#[derive(Debug, Default)]
-pub struct MemoryPinStore(Mutex<BTreeMap<String, Fingerprint>>);
-
-impl PinStore for MemoryPinStore {
-    fn pinned(&self, endpoint: &str) -> Result<Option<Fingerprint>, PinError> {
-        let pins = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(pins.get(&EndpointPinFile::key(endpoint)).copied())
-    }
-
-    fn pin(&self, endpoint: &str, fingerprint: Fingerprint) -> Result<(), PinError> {
-        let mut pins = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        pins.insert(EndpointPinFile::key(endpoint), fingerprint);
-        Ok(())
     }
 }
 

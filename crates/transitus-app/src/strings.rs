@@ -3284,6 +3284,7 @@ pub const fn highlight_style_label(flag: StyleFlag) -> &'static str {
         StyleFlag::Bold => "Bold",
         StyleFlag::Italic => "Italic",
         StyleFlag::Underline => "Underline",
+        StyleFlag::Blink => "Blink",
     }
 }
 

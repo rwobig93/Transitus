@@ -46,24 +46,31 @@ pub const MAX_SAMPLE_LINE_BYTES: usize = 2048;
 const WARN_PERCENT: usize = 80;
 const SAMPLE_HEIGHT: f32 = 110.0;
 
-/// The styles the editor offers. Strikethrough and blink (also in the saved model) are kept as
-/// they are; the engine draws blink (with the terminal's blinking-text switch) but not
-/// strikethrough.
+/// The styles the editor offers. Strikethrough (also in the saved model) is kept as it is; the
+/// engine does not draw it. Blink follows the terminal's blinking-text switch and the system's
+/// reduced-motion setting, and the sample preview never blinks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StyleFlag {
     Bold,
     Italic,
     Underline,
+    Blink,
 }
 
 impl StyleFlag {
-    pub const ALL: [StyleFlag; 3] = [StyleFlag::Bold, StyleFlag::Italic, StyleFlag::Underline];
+    pub const ALL: [StyleFlag; 4] = [
+        StyleFlag::Bold,
+        StyleFlag::Italic,
+        StyleFlag::Underline,
+        StyleFlag::Blink,
+    ];
 
     const fn flag(self) -> TextStyle {
         match self {
             StyleFlag::Bold => TextStyle::BOLD,
             StyleFlag::Italic => TextStyle::ITALIC,
             StyleFlag::Underline => TextStyle::UNDERLINE,
+            StyleFlag::Blink => TextStyle::BLINK,
         }
     }
 }
@@ -601,6 +608,8 @@ impl HighlightEditor {
             .size(12)
             .style(crate::theme::secondary_text),
         );
+        // Four style checks no longer fit one line in the narrowest profiles window.
+        let second = second.wrap().vertical_spacing(4);
 
         let mut cell = column![first, second].spacing(4);
         if draft.has_invalid_color() {
@@ -894,6 +903,33 @@ mod tests {
         assert_eq!(
             editor.rule(0).style,
             TextStyle::STRIKETHROUGH | TextStyle::BLINK
+        );
+    }
+
+    #[test]
+    fn blink_is_set_and_cleared_and_leaves_the_other_styles_alone() {
+        let mut stored = rule("x");
+        stored.style = TextStyle::BOLD | TextStyle::STRIKETHROUGH;
+        let mut editor = editor_with(vec![stored]);
+
+        editor.edit(Edit::Style(0, StyleFlag::Blink, true));
+        assert_eq!(
+            editor.rule(0).style,
+            TextStyle::BOLD | TextStyle::STRIKETHROUGH | TextStyle::BLINK
+        );
+        let built = editor
+            .build(&HighlightProfile::blank("Test".to_owned()))
+            .expect("valid");
+        assert_eq!(
+            built.rules[0].style,
+            TextStyle::BOLD | TextStyle::STRIKETHROUGH | TextStyle::BLINK,
+            "the built profile carries it"
+        );
+
+        editor.edit(Edit::Style(0, StyleFlag::Blink, false));
+        assert_eq!(
+            editor.rule(0).style,
+            TextStyle::BOLD | TextStyle::STRIKETHROUGH
         );
     }
 

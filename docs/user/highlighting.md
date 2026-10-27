@@ -80,14 +80,14 @@ Each rule uses one of 11 fixed colors. Severity never relies on color alone: eac
 | On | The rule is used only while ticked. Disabled rules are kept but never run |
 | Regular expression | The pattern to find, in [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax). Backreferences and look-around are not supported. `(?i)` makes it case-insensitive |
 | Text and Background | `#rrggbb`, or empty to leave that color alone |
-| Bold, Italic, Underline | Styles applied to the match |
+| Bold, Italic, Underline, Blink | Styles applied to the match. Blink shows and hides the match like text a program marks as blinking; the test box does not blink |
 | Up, Down, Remove | Reorder or delete the rule |
 
 Rules are tried in list order. Where two rules match the same text, the earlier one wins, so put the specific rules above the general ones
 
 A match never spans a line break: rules look at one line of output at a time
 
-A rule can also make its match blink: a stored rule whose style includes `BLINK` (from a script or an imported profile; the editor offers Bold, Italic and Underline only) is shown and hidden like text a program marks as blinking, and follows the same switches: the **Blinking text** row of the session or its [protocol profile](profiles.md#protocol-profiles), and the system reduced-motion setting. See [Blinking text](sessions.md#blinking-text)
+A rule with **Blink** ticked (or whose stored style includes `BLINK`, from a script or an imported profile) is shown and hidden like text a program marks as blinking, and follows the same switches: the **Blinking text** row of the session or its [protocol profile](profiles.md#protocol-profiles), and the system reduced-motion setting. See [Blinking text](sessions.md#blinking-text)
 
 ## Limits and warnings
 

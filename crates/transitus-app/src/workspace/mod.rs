@@ -549,6 +549,23 @@ impl Workspace {
         }
     }
 
+    /// Tells every remote display of this window, drawn or not, whether the window has focus (the
+    /// host reads it from the window registry). A display that was hidden while the window's
+    /// focus came back (an inactive tab, a reconnect panel) would otherwise miss it. The
+    /// releases of what the displays hold go out as events.
+    pub fn set_window_active(&mut self, active: bool) {
+        for tab in self.tiling.tabs_mut() {
+            let id = tab.id();
+            if let Some(event) = tab
+                .content_mut()
+                .display_mut()
+                .and_then(|display| display.set_window_active(active))
+            {
+                self.events.push(Event::RemoteDisplay { tab: id, event });
+            }
+        }
+    }
+
     /// Whether `message` must not act while a modal is open: a shortcut, or what the user
     /// typed for a terminal (keys, an IME commit or preedit, a paste) that was published before
     /// the terminal lost focus. A key that races the dialog's appearance is dropped rather

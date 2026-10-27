@@ -228,9 +228,7 @@ impl RemoteDisplay {
         })
     }
 
-    /// The message the widget publishes when its window gains (`true`) or loses focus (tests of the
-    /// hosts' focus handling).
-    #[cfg(test)]
+    /// The message the widget publishes when its window gains (`true`) or loses focus.
     pub fn window_focus_message(&self, active: bool) -> Message {
         self.message(Kind::Focus {
             focused: self.focused,
@@ -285,6 +283,18 @@ impl RemoteDisplay {
             modifiers: Modifiers::default(),
             then: None,
         }))
+    }
+
+    /// Records whether the window showing this display has focus, for the host to call from the
+    /// window registry: the widget hears its window's focus events only while it is drawn, and a
+    /// display that is hidden (a reconnect panel, an inactive tab) would otherwise keep a stale
+    /// answer and refuse the keyboard after the window came back. Losing focus returns the release
+    /// of what the remote side holds, once; the widget's own handling reaches the same state.
+    pub fn set_window_active(&mut self, active: bool) -> Option<Event> {
+        if self.window_active == active {
+            return None;
+        }
+        self.update(self.window_focus_message(active))
     }
 
     /// Withholds all input from the remote side (`true`) or lets it flow again (`false`): while
@@ -716,6 +726,33 @@ mod tests {
         assert_eq!(display.update(focus(&display, true, true, none)), None);
         assert_eq!(display.input().remote_modifiers(), none);
         assert!(display.has_keyboard());
+    }
+
+    #[test]
+    fn set_window_active_matches_the_widget_focus_events() {
+        let mut display = display(8, 8);
+        let none = Modifiers::default();
+        display.update(focus(&display, true, true, none));
+        display.update(key(&display, Scancode::ALT_LEFT, true));
+
+        let lost = display.set_window_active(false);
+        assert_eq!(lost, Some(Event::Input(vec![released(Scancode::ALT_LEFT)])));
+        assert!(!display.has_keyboard());
+        assert_eq!(display.set_window_active(false), None, "only once");
+
+        assert_eq!(display.set_window_active(true), None);
+        assert!(display.has_keyboard());
+        assert_eq!(display.input().remote_modifiers(), none);
+    }
+
+    #[test]
+    fn set_window_active_on_an_unfocused_display_changes_only_the_flag() {
+        let mut display = display(8, 8);
+
+        assert_eq!(display.set_window_active(false), None);
+        assert!(!display.has_keyboard());
+        assert_eq!(display.set_window_active(true), None);
+        assert!(!display.has_keyboard(), "a window return is no claim");
     }
 
     #[test]

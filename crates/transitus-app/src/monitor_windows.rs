@@ -334,6 +334,24 @@ impl MonitorWindows {
             .collect()
     }
 
+    /// Window `window` gained (`true`) or lost focus: its display follows, drawn or not.
+    /// Losing it returns the release of what the display held, to send to its owner; regaining
+    /// it with the display still focused counts as taking the keyboard
+    /// ([`take_keyboard_gained`](Self::take_keyboard_gained)).
+    pub fn set_window_active(
+        &mut self,
+        window: window::Id,
+        active: bool,
+    ) -> Option<(TabId, remote_display::Event)> {
+        let window = self.windows.get_mut(&window)?;
+        let had_keyboard = window.display.has_keyboard();
+        let event = window.display.set_window_active(active);
+        if !had_keyboard && window.display.has_keyboard() {
+            self.keyboard_gained.push(window.owner);
+        }
+        event.map(|event| (window.owner, event))
+    }
+
     /// Owners of the windows that took the keyboard (a click, or the window coming back to the
     /// front) since the last call.
     pub fn take_keyboard_gained(&mut self) -> Vec<TabId> {
@@ -648,6 +666,41 @@ mod tests {
             altgraph: false,
             repeat: false,
         }
+    }
+
+    #[test]
+    fn a_monitor_windows_focus_events_reach_only_its_own_display() {
+        let mut registry = WindowRegistry::default();
+        let mut monitors = MonitorWindows::default();
+        let tab = TabId::test(1);
+        let (_group, ids) = open(&mut registry, &mut monitors, tab);
+        let (first, second) = (ids[0], ids[1]);
+        for id in [first, second] {
+            let click = message_of(&monitors, id, None);
+            let (_, _task) = monitors.update(&mut registry, click);
+        }
+        let press = message_of(&monitors, first, Some(key_press()));
+        let (_, _task) = monitors.update(&mut registry, press);
+        monitors.take_keyboard_gained();
+
+        let released = monitors.set_window_active(first, false);
+
+        let Some((owner, remote_display::Event::Input(events))) = released else {
+            panic!("{released:?}");
+        };
+        assert_eq!(owner, tab);
+        assert!(matches!(events.as_slice(), [RemoteInputEvent::Key(key)] if !key.pressed));
+        assert!(!monitors.windows[&first].display.has_keyboard());
+        assert!(monitors.windows[&second].display.has_keyboard());
+        assert_eq!(monitors.set_window_active(first, false), None, "only once");
+
+        assert_eq!(monitors.set_window_active(first, true), None);
+        assert!(monitors.windows[&first].display.has_keyboard());
+        assert_eq!(
+            monitors.take_keyboard_gained(),
+            [tab],
+            "it came back to the front"
+        );
     }
 
     #[test]

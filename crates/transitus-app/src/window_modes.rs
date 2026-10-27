@@ -798,6 +798,22 @@ impl WindowModes {
         true
     }
 
+    /// Window `window` gained or lost focus: every remote display of its workspace, drawn or not,
+    /// and its monitor window display follow, because a display only hears its window's focus
+    /// events while it is drawn. Their key releases join [`Self::take_events`].
+    fn sync_window_active(&mut self, window: window::Id, active: bool) {
+        if let Some(workspace) = self.workspace_mut(window) {
+            workspace.set_window_active(active);
+            let events = workspace.take_events();
+            self.events
+                .extend(events.into_iter().map(|event| (window, event)));
+        }
+        if let Some((tab, event)) = self.monitors.set_window_active(window, active) {
+            self.events
+                .push((window, workspace::Event::RemoteDisplay { tab, event }));
+        }
+    }
+
     // ---- Update ----
 
     pub fn update(&mut self, message: Message, settings: &mut SettingsModel) -> Task<Message> {
@@ -810,7 +826,15 @@ impl WindowModes {
                     &message,
                     windows::Message::Event(id, window::Event::Unfocused) if *id == self.main
                 );
+                let focus_change = match &message {
+                    windows::Message::Event(id, window::Event::Focused) => Some((*id, true)),
+                    windows::Message::Event(id, window::Event::Unfocused) => Some((*id, false)),
+                    _ => None,
+                };
                 let update = self.registry.update(message, Message::Window);
+                if let Some((id, focused)) = focus_change {
+                    self.sync_window_active(id, focused);
+                }
                 if main_unfocused {
                     self.save_main_geometry();
                 }
@@ -2018,6 +2042,125 @@ mod tests {
         // Late messages after the shutdown are ignored.
         h.open_session("late", "s4");
         h.workspace(main, workspace::Message::CloseAll);
+    }
+
+    // ---- Remote displays follow their window's focus ----
+
+    /// Hands the message `make` builds from the display of `tab` back to its workspace, as the
+    /// widget would.
+    fn display_message(
+        h: &mut Harness,
+        window: window::Id,
+        tab: TabId,
+        make: impl FnOnce(&RemoteDisplay) -> remote_display::Message,
+    ) {
+        let workspace = h.modes.workspace_mut(window).expect("workspace");
+        let message = make(workspace.display_mut(tab).expect("display"));
+        h.workspace(window, workspace::Message::RemoteDisplay(message));
+    }
+
+    fn display_holds_keyboard(h: &mut Harness, window: window::Id, tab: TabId) -> bool {
+        h.modes
+            .workspace_mut(window)
+            .and_then(|workspace| workspace.display_mut(tab))
+            .is_some_and(|display| display.has_keyboard())
+    }
+
+    /// A display tab in the main window that was clicked and holds a key down.
+    fn held_display(h: &mut Harness) -> TabId {
+        use transitus_display::{LocalInput, Scancode};
+
+        let main = h.modes.main_window();
+        let (placement, _) = h.modes.open_session(
+            "desk",
+            None,
+            Content::RemoteDisplay(Box::new(RemoteDisplay::blank())),
+        );
+        let tab = placement.tab;
+        display_message(h, main, tab, RemoteDisplay::click_message);
+        display_message(h, main, tab, |display| {
+            display.input_message(LocalInput::KeyPressed {
+                scancode: Some(Scancode::CONTROL_LEFT),
+                text: None,
+                altgraph: false,
+                repeat: false,
+            })
+        });
+        h.modes.take_events();
+        tab
+    }
+
+    #[test]
+    fn a_hidden_display_follows_its_windows_focus_return() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        let tab = held_display(&mut h);
+        assert!(display_holds_keyboard(&mut h, main, tab));
+
+        // No widget runs in these tests: the display is not drawn and hears nothing itself.
+        h.window_event(main, window::Event::Unfocused);
+
+        assert!(!display_holds_keyboard(&mut h, main, tab));
+        let events = h.modes.take_events();
+        assert!(
+            matches!(
+                &events[..],
+                [(window, workspace::Event::RemoteDisplay {
+                    tab: released,
+                    event: remote_display::Event::Input(keys),
+                })] if *window == main && *released == tab && keys.len() == 1
+            ),
+            "the held key is released once: {events:?}"
+        );
+
+        h.window_event(main, window::Event::Focused);
+
+        assert!(display_holds_keyboard(&mut h, main, tab));
+        assert!(
+            h.modes.take_events().is_empty(),
+            "nothing was held to release"
+        );
+    }
+
+    #[test]
+    fn a_display_hidden_while_its_window_regained_focus_takes_the_keyboard_again() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        let tab = held_display(&mut h);
+        // The window loses focus while the display is drawn: its widget reports it itself.
+        display_message(&mut h, main, tab, |display| {
+            display.window_focus_message(false)
+        });
+        // Another tab replaces it in the tile, so the display is hidden when focus returns.
+        h.open_session("other", "s");
+        h.window_event(main, window::Event::Focused);
+        let pane = h.modes.workspace(main).expect("workspace").focused_pane();
+        h.workspace(main, workspace::Message::TabPressed(pane, tab));
+        h.workspace(main, workspace::Message::DragReleased);
+
+        // The plain claim keeps the window state the display holds: it must be the real one.
+        display_message(&mut h, main, tab, |display| {
+            display.claim_message(transitus_display::Modifiers::default())
+        });
+
+        assert!(display_holds_keyboard(&mut h, main, tab));
+    }
+
+    #[test]
+    fn another_windows_focus_events_leave_a_display_alone() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        let spare = h.open_session("spare", "s2").tab;
+        h.drag_out(main, spare);
+        let other = h.modes.find_tab(spare).expect("the moved tab");
+        assert_ne!(other, main);
+        let tab = held_display(&mut h);
+
+        h.window_event(other, window::Event::Unfocused);
+        h.window_event(other, window::Event::Focused);
+
+        assert!(display_holds_keyboard(&mut h, main, tab));
+        assert!(h.modes.take_events().is_empty());
     }
 
     // ---- Focus, DPI, routing ----

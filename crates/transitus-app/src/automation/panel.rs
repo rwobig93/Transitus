@@ -71,6 +71,8 @@ pub struct ScriptsPanel {
     runs: Vec<Run>,
     selected: Option<RunId>,
     notice: Option<String>,
+    /// The notice on show came from an invalid grants file.
+    grants_notice: bool,
     /// The hint that no tab is open was shown.
     hinted_no_tab: bool,
 }
@@ -146,6 +148,7 @@ impl ScriptsPanel {
     }
 
     pub fn set_notice(&mut self, notice: String) {
+        self.grants_notice = false;
         self.notice = Some(notice);
     }
 
@@ -200,7 +203,10 @@ impl ScriptsPanel {
                 }
             }
             Message::Select(id) => self.selected = Some(id),
-            Message::DismissNotice => self.notice = None,
+            Message::DismissNotice => {
+                self.notice = None;
+                self.grants_notice = false;
+            }
             Message::CapsLoaded {
                 generation,
                 caps,
@@ -212,8 +218,17 @@ impl ScriptsPanel {
                 {
                     *slot = caps;
                 }
-                if let Some(problem) = grants_problem {
-                    self.notice = Some(strings::scripts_grants_notice(&problem));
+                match grants_problem {
+                    Some(problem) => {
+                        self.notice = Some(strings::scripts_grants_notice(&problem));
+                        self.grants_notice = true;
+                    }
+                    // Every other write to `notice` resets the flag, so a set one is still shown.
+                    None => {
+                        if std::mem::take(&mut self.grants_notice) {
+                            self.notice = None;
+                        }
+                    }
                 }
             }
             Message::CapsLoaded { .. } => {}
@@ -582,11 +597,44 @@ mod tests {
         std::fs::write(grants.file(), "[[grants]]\n").expect("grants");
         let read = panel
             .set_library(&library, vec![library_script(&library, "a.lua", "")])
-            .with_grants(Some(grants));
+            .with_grants(Some(grants.clone()));
         panel.update(read.load());
         let notice = panel.notice.clone().expect("notice");
         assert!(notice.contains("script-grants.toml"), "{notice}");
         assert!(notice.contains("`grants`"), "{notice}");
+
+        std::fs::write(grants.file(), "").expect("fixed grants");
+        let read = panel
+            .set_library(&library, vec![library_script(&library, "a.lua", "")])
+            .with_grants(Some(grants));
+        panel.update(read.load());
+        assert_eq!(panel.notice, None, "a fixed file clears its notice");
+    }
+
+    #[test]
+    fn a_fixed_grants_file_keeps_any_other_notice() {
+        use transitus_script::host::ScriptGrants;
+
+        let dir = tempfile::tempdir().expect("dir");
+        let library = dir.path().join("library");
+        std::fs::create_dir(&library).expect("library");
+        let grants = ScriptGrants::in_config_dir(dir.path(), &library);
+        std::fs::write(grants.file(), "[[grants]]\n").expect("grants");
+        let mut panel = ScriptsPanel::default();
+        let load = |panel: &mut ScriptsPanel| {
+            let read = panel
+                .set_library(&library, vec![library_script(&library, "a.lua", "")])
+                .with_grants(Some(grants.clone()));
+            panel.update(read.load());
+        };
+        load(&mut panel);
+        assert!(panel.notice.is_some());
+
+        panel.hint_no_tab();
+        std::fs::write(grants.file(), "").expect("fixed grants");
+        load(&mut panel);
+
+        assert_eq!(panel.notice(), Some(strings::SCRIPTS_NO_TAB_HINT));
     }
 
     #[test]

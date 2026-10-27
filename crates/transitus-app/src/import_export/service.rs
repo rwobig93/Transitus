@@ -21,7 +21,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use iced::Task;
-use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
 use transitus_core::storage::{AtomicWriteError, AtomicWriter};
 use transitus_import::{
     Exporter, ImportBundle, ImportError, ImportPreview, ImportReport, ImportTarget, Importer,
@@ -30,8 +29,7 @@ use transitus_import::{
     SecureCrtImporter, Selection, SettingChange, SettingKey, SettingsFolder, SshConfigImporter,
     Stores, UnmappedField, format,
 };
-use transitus_script::host::{EngineRegistry, ScriptLibrary};
-use transitus_script::python::PythonRunner;
+use transitus_script::host::{ImportHooks, ScriptLibrary};
 use transitus_vault::Vault;
 use zeroize::Zeroize;
 
@@ -902,43 +900,6 @@ impl<T> fmt::Debug for Handoff<T> {
     }
 }
 
-/// The script hooks an imported button bar may name: library scripts some engine runs, as the
-/// button bars resolve them.
-struct ImportHooks {
-    library: ScriptLibrary,
-    registry: EngineRegistry,
-}
-
-impl ImportHooks {
-    fn new(library: ScriptLibrary) -> Self {
-        Self {
-            library,
-            registry: EngineRegistry::builtin(),
-        }
-    }
-}
-
-impl ScriptHooks for ImportHooks {
-    fn is_registered(&self, hook: &ScriptHookId) -> bool {
-        self.library.resolve(&hook.0).is_ok_and(|path| {
-            self.registry.resolve(&path).is_ok()
-                || path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case(PythonRunner::EXTENSION))
-        })
-    }
-
-    fn run(
-        &self,
-        _hook: &ScriptHookId,
-        _args: &HookArgs,
-        _ask: bool,
-        _tab: Option<HookTab>,
-    ) -> Result<(), HookError> {
-        Err(HookError::EngineUnavailable)
-    }
-}
-
 /// The bytes of `path`, failing once they pass `limit`.
 fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, ImportError> {
     let mut bytes = Vec::new();
@@ -963,6 +924,7 @@ pub fn with_export_extension(path: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use transitus_core::button_bar::{ScriptHookId, ScriptHooks};
 
     #[test]
     fn imported_button_bars_are_checked_against_the_configured_library_folder() {

@@ -2,8 +2,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
+
 use super::registry::EngineRegistry;
 use crate::api::{ApiError, EngineId};
+use crate::python::PythonRunner;
 
 /// Folder levels below the library root that are listed.
 const MAX_DEPTH: usize = 8;
@@ -142,9 +145,67 @@ impl ScriptLibrary {
     }
 }
 
+/// The script hooks an imported button bar may name: library scripts some engine runs, as the
+/// button bars resolve them. It never runs anything, so an import cannot start a script.
+pub struct ImportHooks {
+    library: ScriptLibrary,
+    registry: EngineRegistry,
+}
+
+impl ImportHooks {
+    pub fn new(library: ScriptLibrary) -> Self {
+        Self {
+            library,
+            registry: EngineRegistry::builtin(),
+        }
+    }
+}
+
+impl ScriptHooks for ImportHooks {
+    fn is_registered(&self, hook: &ScriptHookId) -> bool {
+        self.library.resolve(&hook.0).is_ok_and(|path| {
+            self.registry.resolve(&path).is_ok()
+                || path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(PythonRunner::EXTENSION))
+        })
+    }
+
+    fn run(
+        &self,
+        _hook: &ScriptHookId,
+        _args: &HookArgs,
+        _ask: bool,
+        _tab: Option<HookTab>,
+    ) -> Result<(), HookError> {
+        Err(HookError::EngineUnavailable)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_hooks_register_only_library_scripts_some_engine_runs_and_never_run_them() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let library = ScriptLibrary::in_data_dir(dir.path());
+        library.ensure().expect("ensure");
+        for name in ["a.py", "b.lua", "notes.txt"] {
+            fs::write(library.root().join(name), "").expect("file");
+        }
+        let hooks = ImportHooks::new(library);
+        let id = |name: &str| ScriptHookId(name.to_owned());
+
+        assert!(hooks.is_registered(&id("a.py")));
+        assert!(hooks.is_registered(&id("b.lua")));
+        assert!(!hooks.is_registered(&id("notes.txt")));
+        assert!(!hooks.is_registered(&id("missing.lua")));
+        assert!(matches!(
+            hooks.run(&id("b.lua"), &HookArgs::default(), false, None),
+            Err(HookError::EngineUnavailable)
+        ));
+    }
 
     #[test]
     fn only_a_library_with_exclusions_hides_folders_and_underscore_files() {

@@ -15,15 +15,13 @@ use std::fs::File;
 use std::io::{BufRead, Read};
 use std::path::Path;
 
-use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
 use transitus_core::paths::SCRIPTS_DIR_NAME;
 use transitus_core::settings::{self, LockedFields, ScriptLibrarySetting};
 use transitus_import::{
     ImportBundle, ImportError, ImportPreview, ImportReport, ImportTarget, Importer, ItemKind,
     ItemStatus, NativeImporter, Passphrase, Resolutions, format,
 };
-use transitus_script::host::{EngineRegistry, ScriptLibrary};
-use transitus_script::python::PythonRunner;
+use transitus_script::host::{ImportHooks, ScriptLibrary};
 use transitus_script::rpc::{RpcClient, RpcError};
 
 use crate::args::ImportArgs;
@@ -347,41 +345,4 @@ impl Withheld {
 /// Text of an untrusted file without the control characters a terminal would act on.
 fn plain(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).collect()
-}
-
-/// The script hooks an imported button bar may name: library scripts some engine runs, as the
-/// button bars resolve them.
-struct ImportHooks {
-    library: ScriptLibrary,
-    registry: EngineRegistry,
-}
-
-impl ImportHooks {
-    fn new(library: ScriptLibrary) -> Self {
-        Self {
-            library,
-            registry: EngineRegistry::builtin(),
-        }
-    }
-}
-
-impl ScriptHooks for ImportHooks {
-    fn is_registered(&self, hook: &ScriptHookId) -> bool {
-        self.library.resolve(&hook.0).is_ok_and(|path| {
-            self.registry.resolve(&path).is_ok()
-                || path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case(PythonRunner::EXTENSION))
-        })
-    }
-
-    fn run(
-        &self,
-        _hook: &ScriptHookId,
-        _args: &HookArgs,
-        _ask: bool,
-        _tab: Option<HookTab>,
-    ) -> Result<(), HookError> {
-        Err(HookError::EngineUnavailable)
-    }
 }

@@ -4,8 +4,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The version of the automation API. Adding a method, an optional parameter or an event bumps
-/// `minor`; removing or changing anything existing bumps `major`, which also renames the
-/// checked-in schema file (`api.v<major>.json`).
+/// `minor`, and so does a result that was empty (null) gaining fields, since no client could
+/// read anything from it; removing or changing anything else that exists bumps `major`, which
+/// also renames the checked-in schema file (`api.v<major>.json`). The number counts releases:
+/// any number of additions between two releases share one minor bump.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ApiVersion {
     pub major: u16,

@@ -174,7 +174,8 @@ async fn the_host_lists_file_manager_tabs_with_their_state_and_refuses_text_on_t
         ask(
             |reply| HostCall::Send(id, host::Bytes(b"x".to_vec()), reply),
             &mut live,
-        ),
+        )
+        .map(|_| ()),
         ask(|reply| HostCall::Screen(id, reply), &mut live).map(|_| ()),
         ask(|reply| HostCall::Scrollback(id, 5, reply), &mut live).map(|_| ()),
         ask(|reply| HostCall::Text(id, reply), &mut live).map(|_| ()),
@@ -480,11 +481,12 @@ async fn a_send_and_a_broadcast_type_into_a_vnc_tab_and_write_bytes_to_a_termina
     })
     .await;
 
-    ask(
+    let typed = ask(
         |reply| HostCall::Send(desk, bytes(b"ls\r"), reply),
         &mut live!(),
     )
     .expect("typed");
+    assert_eq!(typed.skipped, 0, "every character has a key");
     for expected in [
         (true, l),
         (false, l),
@@ -493,6 +495,18 @@ async fn a_send_and_a_broadcast_type_into_a_vnc_tab_and_write_bytes_to_a_termina
         (true, enter),
         (false, enter),
     ] {
+        assert_eq!(bounded(keys.recv()).await, Some(expected));
+    }
+    let partly = ask(
+        |reply| HostCall::Send(desk, bytes("s\u{1F600}".as_bytes()), reply),
+        &mut live!(),
+    )
+    .expect("typed");
+    assert_eq!(
+        partly.skipped, 1,
+        "a character outside the basic plane has no key"
+    );
+    for expected in [(true, s), (false, s)] {
         assert_eq!(bounded(keys.recv()).await, Some(expected));
     }
     ask(
@@ -535,7 +549,14 @@ async fn a_send_and_a_broadcast_type_into_a_vnc_tab_and_write_bytes_to_a_termina
     ] {
         assert_eq!(bounded(keys.recv()).await, Some(expected));
     }
-    h.pump_until(|_| transport.written() == b"x\rls\r").await;
+    let to_terminal = ask(
+        |reply| HostCall::Send(terminal, bytes("\u{1F600}".as_bytes()), reply),
+        &mut live!(),
+    )
+    .expect("written");
+    assert_eq!(to_terminal.skipped, 0, "a terminal tab takes every byte");
+    h.pump_until(|_| transport.written() == "x\rls\r\u{1F600}".as_bytes())
+        .await;
 
     let reads = [
         ask(|reply| HostCall::Screen(desk, reply), &mut live!()).map(|_| ()),

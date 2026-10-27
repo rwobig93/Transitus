@@ -10,7 +10,7 @@ use transitus_core::storage::TypedStore;
 
 use super::*;
 use crate::api::LocalShellAccess;
-use crate::api::model::{CommandOutput, Event, ScreenText, Session, TabId, TabInfo};
+use crate::api::model::{CommandOutput, Event, ScreenText, SendResult, Session, TabId, TabInfo};
 use crate::api::prompt::UiAnswer;
 use crate::api::request::{RunCommandSpec, WaitPattern};
 use crate::api::text::{ReadTextSpec, TextPage};
@@ -52,6 +52,8 @@ struct FakeHost {
     open: Vec<TabId>,
     /// The tabs of `open` that are local shells.
     local: Vec<TabId>,
+    /// What `send` reports it had no key for.
+    skipped: u32,
 }
 
 impl Host for FakeHost {
@@ -83,9 +85,10 @@ impl Host for FakeHost {
         Box::pin(async { Ok(()) })
     }
 
-    fn send(&self, tab: TabId, bytes: Vec<u8>) -> HostFuture<'_, ()> {
+    fn send(&self, tab: TabId, bytes: Vec<u8>) -> HostFuture<'_, SendResult> {
         self.sent.lock().expect("lock").push((tab, bytes));
-        Box::pin(async { Ok(()) })
+        let skipped = self.skipped;
+        Box::pin(async move { Ok(SendResult { skipped }) })
     }
 
     fn read_screen(&self, tab: TabId) -> HostFuture<'_, ScreenText> {
@@ -923,6 +926,28 @@ async fn keys_are_sent_as_their_terminal_bytes_and_unknown_names_are_refused() {
         vec![(TabId(4), vec![0x03, b'\r'])]
     );
     assert_eq!(err.kind, ErrorKind::InvalidRequest);
+}
+
+#[tokio::test]
+async fn text_and_keys_report_what_the_host_could_not_type() {
+    let typed_all = fixture();
+    let partly = fixture_with(
+        LockedFields::default(),
+        FakeHost {
+            skipped: 2,
+            ..FakeHost::default()
+        },
+    );
+    let text = json!({ "tab": 4, "text": "ls" });
+    let keys = json!({ "tab": 4, "keys": ["enter"] });
+
+    for (method, params) in [("tabs.send_text", text), ("tabs.send_keys", keys)] {
+        let all = typed_all.call(method, params.clone()).await.expect("sent");
+        let some = partly.call(method, params).await.expect("sent");
+
+        assert_eq!(all, json!({ "skipped": 0 }), "{method}");
+        assert_eq!(some, json!({ "skipped": 2 }), "{method}");
+    }
 }
 
 #[tokio::test]

@@ -13,8 +13,8 @@ use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::LockedFields;
 use transitus_script::api::{
     Api, ApiError, CallOrigin, CancelToken, CommandMode, CommandOutput, CompletedBy, ErrorKind,
-    Host, HostFuture, LocalShellAccess, Request, RunCommandSpec, ScreenText, ScriptError, TabId,
-    TabInfo, WaitMatch, WaitPattern,
+    Host, HostFuture, LocalShellAccess, Request, RunCommandSpec, ScreenText, ScriptError,
+    SendResult, TabId, TabInfo, WaitMatch, WaitPattern,
 };
 use transitus_script::host::{
     EngineRegistry, Manifest, MemoryLog, Parameters, RunOrigin, RunRequest, ScriptHost,
@@ -36,8 +36,8 @@ impl Host for NoGui {
         Box::pin(async { Ok(()) })
     }
 
-    fn send(&self, _tab: TabId, _bytes: Vec<u8>) -> HostFuture<'_, ()> {
-        Box::pin(async { Ok(()) })
+    fn send(&self, _tab: TabId, _bytes: Vec<u8>) -> HostFuture<'_, SendResult> {
+        Box::pin(async { Ok(SendResult::default()) })
     }
 
     fn read_screen(&self, _tab: TabId) -> HostFuture<'_, ScreenText> {

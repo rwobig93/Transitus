@@ -17,7 +17,7 @@ use tokio::task::JoinHandle;
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 use transitus_script::api::{
-    ApiError, CallOrigin, CancelToken, ErrorKind, Request, SecretGrant, TabAccess,
+    ApiError, CallOrigin, CancelToken, ErrorKind, Request, SecretGrant, SendResult, TabAccess,
 };
 use transitus_script::host::{ApiBackend, BackendFuture};
 use transitus_script::python::{IssuedToken, TokenIssuer};
@@ -262,9 +262,11 @@ impl ApiBackend for RemoteApi {
         Box::pin(async move {
             let method = request.method();
             let params = params_of(request)?;
-            self.0
+            let result = self
+                .0
                 .call_until_cancelled(method, params, origin.clone(), cancel)
-                .await
+                .await?;
+            Ok(current_result(method, result))
         })
     }
 
@@ -281,6 +283,15 @@ impl ApiBackend for RemoteApi {
                  script from the Transitus scripts panel instead",
             ))
         })
+    }
+}
+
+/// What `method` answered, as this version describes it: a GUI older than API 1.2 answers
+/// `tabs.send_text` and `tabs.send_keys` with null, which skipped nothing.
+fn current_result(method: &str, result: Value) -> Value {
+    match (method, result) {
+        ("tabs.send_text" | "tabs.send_keys", Value::Null) => json!(SendResult::default()),
+        (_, result) => result,
     }
 }
 
@@ -376,6 +387,24 @@ mod tests {
             json!({ "tab": 3, "pattern": "$ ", "regex": false, "timeout_ms": 500 })
         );
         assert_eq!(params_of(none).expect("params"), json!({}));
+    }
+
+    #[test]
+    fn a_send_answered_with_null_by_an_older_gui_skipped_nothing() {
+        let sends = [
+            Request::from_json("tabs.send_text", json!({ "tab": 1, "text": "x" })),
+            Request::from_json("tabs.send_keys", json!({ "tab": 1, "keys": ["enter"] })),
+        ]
+        .map(|request| request.expect("request").method());
+
+        for method in sends {
+            assert_eq!(current_result(method, Value::Null), json!({ "skipped": 0 }));
+            assert_eq!(
+                current_result(method, json!({ "skipped": 2 })),
+                json!({ "skipped": 2 })
+            );
+        }
+        assert_eq!(current_result("tabs.disconnect", Value::Null), Value::Null);
     }
 
     struct Owner(String);

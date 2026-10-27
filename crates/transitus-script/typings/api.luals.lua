@@ -8,7 +8,7 @@
 ---@field kind ErrorKind
 ---@field message string
 
---- The version of the automation API. Adding a method, an optional parameter or an event bumps `minor`; removing or changing anything existing bumps `major`, which also renames the checked-in schema file (`api.v<major>.json`).
+--- The version of the automation API. Adding a method, an optional parameter or an event bumps `minor`, and so does a result that was empty (null) gaining fields, since no client could read anything from it; removing or changing anything else that exists bumps `major`, which also renames the checked-in schema file (`api.v<major>.json`). The number counts releases: any number of additions between two releases share one minor bump.
 ---@class ApiVersion
 ---@field major integer
 ---@field minor integer
@@ -1293,6 +1293,10 @@
 ---@field keys string[] # Key names as in a button bar's `{key:...}`: `enter`, `ctrl-c`, `f5`, `up`.
 ---@field tab TabId
 
+--- What sending text or keys to one tab left out.
+---@class SendResult
+---@field skipped integer # How many characters were not typed because the VNC desktop has no key for them; always 0 for a terminal tab, which takes every byte.
+
 ---@class SendTextRequest
 ---@field tab TabId
 ---@field text string|Secret # Sent exactly as given, as if typed; add `\r` to press Enter.
@@ -1808,8 +1812,8 @@
 ---@class TransitusTabs
 ---@field list fun(): TabInfo[] # Every open tab.
 ---@field disconnect fun(params: TabRequest) # Disconnects a tab and leaves it open.
----@field send_text fun(params: SendTextRequest) # Sends text to a terminal tab as if typed, or to a VNC tab as key presses (text that is not UTF-8 is refused and characters with no VNC key are dropped).
----@field send_keys fun(params: SendKeysRequest) # Sends named keys to a terminal tab.
+---@field send_text fun(params: SendTextRequest): SendResult # Sends text to a terminal tab as if typed, or to a VNC tab as key presses (text that is not UTF-8 is refused). Characters with no VNC key are left out and counted in `skipped`; a terminal tab skips nothing.
+---@field send_keys fun(params: SendKeysRequest): SendResult # Sends named keys to a terminal tab, or to a VNC tab as key presses; what a VNC desktop has no key for is left out and counted in `skipped`.
 ---@field read_screen fun(params: TabRequest): ScreenText # The visible screen of a terminal tab.
 ---@field read_scrollback fun(params: ReadScrollbackRequest): string[] # The newest scrollback lines of a terminal tab, oldest first.
 ---@field read_text fun(params: ReadTextRequest): TextPage # A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between.

@@ -87,7 +87,7 @@ async fn a_host_without_text_reading_is_unavailable() {
         fn disconnect(&self, _: TabId) -> HostFuture<'_, ()> {
             unreachable!()
         }
-        fn send(&self, _: TabId, _: Vec<u8>) -> HostFuture<'_, ()> {
+        fn send(&self, _: TabId, _: Vec<u8>) -> HostFuture<'_, SendResult> {
             unreachable!()
         }
         fn read_screen(&self, _: TabId) -> HostFuture<'_, ScreenText> {

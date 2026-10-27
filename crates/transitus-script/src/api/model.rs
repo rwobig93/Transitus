@@ -590,6 +590,14 @@ impl BroadcastTarget {
     }
 }
 
+/// What sending text or keys to one tab left out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SendResult {
+    /// How many characters were not typed because the VNC desktop has no key for them; always
+    /// 0 for a terminal tab, which takes every byte.
+    pub skipped: u32,
+}
+
 /// The tabs a broadcast was written to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BroadcastResult {

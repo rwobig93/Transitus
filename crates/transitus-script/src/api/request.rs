@@ -20,8 +20,8 @@ use super::error::{ApiError, ErrorKind};
 use super::model::{
     BroadcastResult, BroadcastTarget, ButtonBarIdSchema, ButtonBarSummary, CommandMode,
     CommandOutput, Folder, FolderIdSchema, LineEnding, NewProfile, Profile, ProfileDeleted,
-    ProfileIdSchema, ProfileKind, ProfileSummary, RunInfo, ScreenText, Session, SessionIdSchema,
-    TabId, TabInfo, VaultRef, WaitMatch,
+    ProfileIdSchema, ProfileKind, ProfileSummary, RunInfo, ScreenText, SendResult, Session,
+    SessionIdSchema, TabId, TabInfo, VaultRef, WaitMatch,
 };
 use super::text::{ReadTextRequest, TextPage};
 use super::ui::{
@@ -1382,10 +1382,10 @@ methods! {
     ListTabs = "tabs.list", NoParams => Vec<TabInfo>;
     /// Disconnects a tab and leaves it open.
     Disconnect = "tabs.disconnect", TabRequest => ();
-    /// Sends text to a terminal tab as if typed, or to a VNC tab as key presses (text that is not UTF-8 is refused and characters with no VNC key are dropped).
-    SendText = "tabs.send_text", SendTextRequest => ();
-    /// Sends named keys to a terminal tab.
-    SendKeys = "tabs.send_keys", SendKeysRequest => ();
+    /// Sends text to a terminal tab as if typed, or to a VNC tab as key presses (text that is not UTF-8 is refused). Characters with no VNC key are left out and counted in `skipped`; a terminal tab skips nothing.
+    SendText = "tabs.send_text", SendTextRequest => SendResult;
+    /// Sends named keys to a terminal tab, or to a VNC tab as key presses; what a VNC desktop has no key for is left out and counted in `skipped`.
+    SendKeys = "tabs.send_keys", SendKeysRequest => SendResult;
     /// The visible screen of a terminal tab.
     ReadScreen = "tabs.read_screen", TabRequest => ScreenText;
     /// The newest scrollback lines of a terminal tab, oldest first.

@@ -780,11 +780,12 @@ class _FakeTabsNamespace:
 			raise RpcError(CODE_TIMEOUT, "the command did not finish in time", "timeout")
 		return {"completed_by": "marker", "exit_status": result.exit_code, "mode": "shell", "stdout": result.output, "stderr": "", "truncated": result.truncated}
 
-	def send_keys(self, *, tab: int, keys: Sequence[str]) -> None:
+	def send_keys(self, *, tab: int, keys: Sequence[str]) -> dict[str, int]:
 		self.__client.record("tabs.send_keys", {"tab": tab, "keys": list(keys)})
 		self.__client.check_scope(tab)
 		if list(keys) == ["ctrl-c"]:
 			self.__client.terminal.interrupt()
+		return {"skipped": 0}
 
 	def list(self) -> list[dict[str, Any]]:
 		self.__client.record("tabs.list", {})

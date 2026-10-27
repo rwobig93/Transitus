@@ -16,7 +16,8 @@ use super::{
 use crate::api::{
     Api, ApiError, CallOrigin, CancelToken, CommandMode, CommandOutput, CompletedBy, ErrorKind,
     FormFieldType, Host, HostFuture, LocalShellAccess, Request, RunCommandSpec, RunKey, ScreenText,
-    ScriptError, SecretValue, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    ScriptError, SecretValue, SendResult, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch,
+    WaitPattern,
 };
 use crate::rpc::Scope;
 
@@ -57,9 +58,9 @@ impl Host for FakeHost {
         Box::pin(async { Ok(()) })
     }
 
-    fn send(&self, tab: TabId, bytes: Vec<u8>) -> HostFuture<'_, ()> {
+    fn send(&self, tab: TabId, bytes: Vec<u8>) -> HostFuture<'_, SendResult> {
         self.sent.lock().expect("lock").push((tab, bytes));
-        Box::pin(async { Ok(()) })
+        Box::pin(async { Ok(SendResult::default()) })
     }
 
     fn read_screen(&self, _tab: TabId) -> HostFuture<'_, ScreenText> {

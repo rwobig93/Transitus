@@ -15,8 +15,8 @@ use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::{AdminPolicy, LockedFields, UserSettings, resolve_settings};
 use transitus_script::api::{
     Api, ApiError, ApiVersion, CallOrigin, ErrorKind, Host, HostFuture, LocalShellAccess,
-    ReadTextSpec, RunKey, ScreenText, SecretHandle, SecretValue, TabAccess, TabId, TabInfo,
-    TextPage, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    ReadTextSpec, RunKey, ScreenText, SecretHandle, SecretValue, SendResult, TabAccess, TabId,
+    TabInfo, TextPage, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_script::rpc::{
     Authenticator, BearerToken, Clock, Endpoint, LocalApiState, RateLimit, RpcClient, RpcConfig,
@@ -57,10 +57,10 @@ impl Host for FakeHost {
         Box::pin(async { Ok(()) })
     }
 
-    fn send(&self, tab: TabId, _bytes: Vec<u8>) -> HostFuture<'_, ()> {
+    fn send(&self, tab: TabId, _bytes: Vec<u8>) -> HostFuture<'_, SendResult> {
         self.sends.fetch_add(1, Ordering::SeqCst);
         self.sent_to.lock().expect("lock").push(tab.0);
-        Box::pin(async { Ok(()) })
+        Box::pin(async { Ok(SendResult::default()) })
     }
 
     fn read_screen(&self, _tab: TabId) -> HostFuture<'_, ScreenText> {

@@ -46,7 +46,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 
 | Group | Calls |
 | --- | --- |
-| `transitus.api` | `version`: `{ major, minor }`, currently 1.2. A new minor number only adds calls, parameters or events; a removal or change bumps the major number |
+| `transitus.api` | `version`: `{ major, minor }`, currently 1.2. A new minor number only adds calls, parameters or events, or fields to a result that used to be null; a removal or change bumps the major number |
 | `transitus.run` | `info`: the run's own binding, see [Tab binding](#tab-binding) |
 | `transitus.sessions` | `list`, `get` (what the session stores), `get_effective` (what a connect resolves, with where each value comes from, see [Profiles](#profiles)), `create`, `update`, `move`, `delete`, `connect` |
 | `transitus.folders` | `list`, `create`, `rename`, `move`, `delete` (empty folders only) |
@@ -57,7 +57,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 | `transitus.vault` | `list` entry ids, plus the user name of the entries the manifest `vault` key lists while the vault is unlocked (a locked vault gives ids only). Secrets are never returned by the API |
 | `transitus.ui` | `confirm`, `select`, `choose`, `checklist`, `input`, `form`, `secret`: ask the user a question in a dialog, see [Ask the user](#ask-the-user) |
 
-`tabs.list` reports each open tab with a `kind` of `terminal` (SSH, Telnet and serial), `remote_display` (RDP and VNC) or `files` (SFTP, SCP and FTP file managers), and its connection state. Only terminal tabs take `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command`; on the other kinds they fail with `invalid_request`. `tabs.disconnect` works on every kind. A script that switches on `kind` should handle values it does not know
+`tabs.list` reports each open tab with a `kind` of `terminal` (SSH, Telnet and serial), `remote_display` (RDP and VNC) or `files` (SFTP, SCP and FTP file managers), and its connection state. Only terminal tabs take `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command`, except that a VNC tab also takes `send_text` and `send_keys` as key presses; on the other kinds they fail with `invalid_request`. `send_text` and `send_keys` return `{ skipped }`, the number of characters a VNC desktop has no key for and that were left out (0 for a terminal tab). `tabs.disconnect` works on every kind. A script that switches on `kind` should handle values it does not know
 
 `tabs.wait_for` always needs `timeout_ms`; a call without it is rejected. A write that changes a field an administrator locks is rejected with an error that names the field, instead of being ignored. Scripts receive their arguments as `transitus.args`. Arguments come from the [parameter form](#script-parameters) of the Scripts panel, from `transitus-cli run-script --arg KEY=VALUE` or from a [button bar](button-bars.md#script-arguments) button that runs the script, which sets up to 8 fixed `name=value` pairs (names of letters, digits, `_` and `-`, values of at most 256 bytes). `--arg` and a button refuse a name that looks like a credential; secrets belong in the vault and are read with `transitus.vault.resolve`, not passed as arguments. A password you type for one run, such as the one `sudo` asks for, goes through `ui.secret` instead, see [Scrollback and secrets](#scrollback-and-secrets)
 

@@ -18,8 +18,8 @@ use transitus_core::model::{BroadcastGroup, ButtonBarId, CredentialRef, SessionI
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
     self, ApiError, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind, Host, HostFuture,
-    LocalShellAccess, ProfileValidators, ReadTextSpec, RunCommandSpec, ScreenText, TabInfo,
-    TabKind, TabState, TextPage, TextRows, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    LocalShellAccess, ProfileValidators, ReadTextSpec, RunCommandSpec, ScreenText, SendResult,
+    TabInfo, TabKind, TabState, TextPage, TextRows, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_ssh::profile::AlgorithmValidator;
 use transitus_term::grid::{Grid, Row};
@@ -75,7 +75,7 @@ pub enum HostCall {
     /// Answered by the app after it opened the session's tab, see `Automation::connected`.
     Connect(SessionId, Answer<TabInfo>),
     Disconnect(api::TabId, Answer<()>),
-    Send(api::TabId, Bytes, Answer<()>),
+    Send(api::TabId, Bytes, Answer<SendResult>),
     Screen(api::TabId, Answer<ScreenText>),
     Scrollback(api::TabId, u32, Answer<Vec<String>>),
     /// A page of the tab's history and screen text; the answer holds terminal output.
@@ -332,15 +332,15 @@ impl Live<'_> {
 
     /// Writes `bytes` to `tab` as `kind` takes them: a terminal tab gets them as they are, a VNC
     /// tab gets them typed (see [`ByteKeys`]). Characters with no key on a VNC desktop are left
-    /// out, as they are for the send panel.
+    /// out, as they are for the send panel, and counted.
     fn deliver(
         tabs: &SendTabs<'_>,
         tab: TabId,
         kind: SendKind,
         bytes: &[u8],
-    ) -> Result<(), ApiError> {
+    ) -> Result<SendResult, ApiError> {
         match kind {
-            SendKind::Terminal if tabs.send(tab, bytes) => Ok(()),
+            SendKind::Terminal if tabs.send(tab, bytes) => Ok(SendResult::default()),
             SendKind::Terminal => Err(ApiError::new(
                 ErrorKind::Unavailable,
                 "the tab is not connected or its input is full",
@@ -350,7 +350,9 @@ impl Live<'_> {
                     ApiError::invalid("a VNC tab takes text and keys, not bytes that are not UTF-8")
                 })?;
                 tabs.type_pieces(tab, &pieces)
-                    .map(|_| ())
+                    .map(|skipped| SendResult {
+                        skipped: u32::try_from(skipped).unwrap_or(u32::MAX),
+                    })
                     .map_err(|refusal| {
                         ApiError::new(ErrorKind::Unavailable, strings::vnc_send_refused(refusal))
                     })
@@ -358,7 +360,7 @@ impl Live<'_> {
         }
     }
 
-    fn send(&mut self, tab: api::TabId, bytes: &[u8]) -> Result<(), ApiError> {
+    fn send(&mut self, tab: api::TabId, bytes: &[u8]) -> Result<SendResult, ApiError> {
         let (id, kind) = self.send_target(tab)?;
         Self::deliver(&SendTabs::new(self.windows, self.sessions), id, kind, bytes)
     }
@@ -638,7 +640,7 @@ impl Host for GuiHost {
         self.ask(move |reply| HostCall::Disconnect(tab, reply))
     }
 
-    fn send(&self, tab: api::TabId, bytes: Vec<u8>) -> HostFuture<'_, ()> {
+    fn send(&self, tab: api::TabId, bytes: Vec<u8>) -> HostFuture<'_, SendResult> {
         self.ask(move |reply| HostCall::Send(tab, Bytes(bytes), reply))
     }
 

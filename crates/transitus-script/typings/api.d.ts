@@ -8,7 +8,7 @@ export interface ApiError {
 	message: string;
 }
 
-/** The version of the automation API. Adding a method, an optional parameter or an event bumps `minor`; removing or changing anything existing bumps `major`, which also renames the checked-in schema file (`api.v<major>.json`). */
+/** The version of the automation API. Adding a method, an optional parameter or an event bumps `minor`, and so does a result that was empty (null) gaining fields, since no client could read anything from it; removing or changing anything else that exists bumps `major`, which also renames the checked-in schema file (`api.v<major>.json`). The number counts releases: any number of additions between two releases share one minor bump. */
 export interface ApiVersion {
 	major: number;
 	minor: number;
@@ -1144,6 +1144,12 @@ export interface SendKeysRequest {
 	tab: TabId;
 }
 
+/** What sending text or keys to one tab left out. */
+export interface SendResult {
+	/** How many characters were not typed because the VNC desktop has no key for them; always 0 for a terminal tab, which takes every byte. */
+	skipped: number;
+}
+
 export interface SendTextRequest {
 	tab: TabId;
 	/** Sent exactly as given, as if typed; add `\r` to press Enter. */
@@ -1823,10 +1829,10 @@ export interface Transitus {
 		list(): Promise<TabInfo[]>;
 		/** Disconnects a tab and leaves it open. */
 		disconnect(params: TabRequest): Promise<void>;
-		/** Sends text to a terminal tab as if typed, or to a VNC tab as key presses (text that is not UTF-8 is refused and characters with no VNC key are dropped). */
-		send_text(params: SendTextRequest): Promise<void>;
-		/** Sends named keys to a terminal tab. */
-		send_keys(params: SendKeysRequest): Promise<void>;
+		/** Sends text to a terminal tab as if typed, or to a VNC tab as key presses (text that is not UTF-8 is refused). Characters with no VNC key are left out and counted in `skipped`; a terminal tab skips nothing. */
+		send_text(params: SendTextRequest): Promise<SendResult>;
+		/** Sends named keys to a terminal tab, or to a VNC tab as key presses; what a VNC desktop has no key for is left out and counted in `skipped`. */
+		send_keys(params: SendKeysRequest): Promise<SendResult>;
 		/** The visible screen of a terminal tab. */
 		read_screen(params: TabRequest): Promise<ScreenText>;
 		/** The newest scrollback lines of a terminal tab, oldest first. */

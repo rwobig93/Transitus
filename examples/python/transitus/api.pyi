@@ -15,7 +15,7 @@ class ApiError(TypedDict):
 	message: str
 
 class ApiVersion(TypedDict):
-	"""The version of the automation API. Adding a method, an optional parameter or an event bumps `minor`; removing or changing anything existing bumps `major`, which also renames the checked-in schema file (`api.v<major>.json`)."""
+	"""The version of the automation API. Adding a method, an optional parameter or an event bumps `minor`, and so does a result that was empty (null) gaining fields, since no client could read anything from it; removing or changing anything else that exists bumps `major`, which also renames the checked-in schema file (`api.v<major>.json`). The number counts releases: any number of additions between two releases share one minor bump."""
 
 	major: int
 	minor: int
@@ -1547,6 +1547,12 @@ class SendKeysRequest(TypedDict):
 	"""Key names as in a button bar's `{key:...}`: `enter`, `ctrl-c`, `f5`, `up`."""
 	tab: TabId
 
+class SendResult(TypedDict):
+	"""What sending text or keys to one tab left out."""
+
+	skipped: int
+	"""How many characters were not typed because the VNC desktop has no key for them; always 0 for a terminal tab, which takes every byte."""
+
 class SendTextRequest(TypedDict):
 	tab: TabId
 	text: str
@@ -2132,10 +2138,10 @@ class TransitusTabs:
 		"""Every open tab."""
 	def disconnect(self, *, tab: TabId) -> None:
 		"""Disconnects a tab and leaves it open."""
-	def send_text(self, *, tab: TabId, text: str) -> None:
-		"""Sends text to a terminal tab as if typed, or to a VNC tab as key presses (text that is not UTF-8 is refused and characters with no VNC key are dropped)."""
-	def send_keys(self, *, keys: builtins.list[str], tab: TabId) -> None:
-		"""Sends named keys to a terminal tab."""
+	def send_text(self, *, tab: TabId, text: str) -> SendResult:
+		"""Sends text to a terminal tab as if typed, or to a VNC tab as key presses (text that is not UTF-8 is refused). Characters with no VNC key are left out and counted in `skipped`; a terminal tab skips nothing."""
+	def send_keys(self, *, keys: builtins.list[str], tab: TabId) -> SendResult:
+		"""Sends named keys to a terminal tab, or to a VNC tab as key presses; what a VNC desktop has no key for is left out and counted in `skipped`."""
 	def read_screen(self, *, tab: TabId) -> ScreenText:
 		"""The visible screen of a terminal tab."""
 	def read_scrollback(self, *, lines: int, tab: TabId) -> builtins.list[str]:

@@ -9,7 +9,7 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 
 use super::error::{ApiError, ErrorKind};
-use super::model::{CommandOutput, RunInfo, ScreenText, TabId, TabInfo, WaitMatch};
+use super::model::{CommandOutput, RunInfo, ScreenText, SendResult, TabId, TabInfo, WaitMatch};
 use super::prompt::{UiAnswer, UiPrompt};
 use super::request::{ButtonAnswers, RunCommandSpec, TabTargets, WaitPattern};
 use super::text::{ReadTextSpec, TextPage};
@@ -308,8 +308,9 @@ pub trait Host: Send + Sync {
     fn disconnect(&self, tab: TabId) -> HostFuture<'_, ()>;
 
     /// Writes bytes to the tab's terminal input path, the same one typing uses; a VNC tab is typed
-    /// into with the text and keys the bytes stand for.
-    fn send(&self, tab: TabId, bytes: Vec<u8>) -> HostFuture<'_, ()>;
+    /// into with the text and keys the bytes stand for, and reports how many characters it has
+    /// no key for (a terminal tab reports none).
+    fn send(&self, tab: TabId, bytes: Vec<u8>) -> HostFuture<'_, SendResult>;
 
     fn read_screen(&self, tab: TabId) -> HostFuture<'_, ScreenText>;
 

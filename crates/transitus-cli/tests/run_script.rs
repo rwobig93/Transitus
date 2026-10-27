@@ -24,8 +24,8 @@ use transitus_core::settings::{LockedFields, UserSettings, open_store};
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
     Api, ApiError, CallOrigin, CancelToken, ErrorKind, Event, FormRequest, FormValue, Host,
-    HostFuture, LocalShellAccess, Request, ScreenText, TabId, TabInfo, UiAnswer, UiPrompt,
-    WaitMatch, WaitPattern,
+    HostFuture, LocalShellAccess, Request, ScreenText, SendResult, TabId, TabInfo, UiAnswer,
+    UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_script::host::BuiltinLibrary;
 use transitus_script::python::{Interpreter, InterpreterSource, PythonConfig};
@@ -89,10 +89,10 @@ impl Host for GuiTabs {
         Box::pin(async { Ok(()) })
     }
 
-    fn send(&self, tab: TabId, bytes: Vec<u8>) -> HostFuture<'_, ()> {
+    fn send(&self, tab: TabId, bytes: Vec<u8>) -> HostFuture<'_, SendResult> {
         let text = String::from_utf8_lossy(&bytes).into_owned();
         self.sent.lock().expect("lock").push((tab.0, text));
-        Box::pin(async { Ok(()) })
+        Box::pin(async { Ok(SendResult::default()) })
     }
 
     fn read_screen(&self, _tab: TabId) -> HostFuture<'_, ScreenText> {

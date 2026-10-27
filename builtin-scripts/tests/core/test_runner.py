@@ -368,6 +368,45 @@ class RunnerTests(unittest.TestCase):
 		self.assertEqual(harness.run(SampleTask([BadStep("a")])), ExitCode.REFUSED)
 		self.assertEqual(harness.mutating(), [])
 
+	def test_a_step_command_with_a_secret_reaches_the_remote_with_its_prompt(self) -> None:
+		class SecretStep(FileStep):
+			def apply(self, ctx: TaskContext) -> list[Command]:
+				secret = ctx.ui.secret("Password", title="Join")
+				assert secret is not None
+				return [Command.argv("realm", "join", mutates=True).with_secret(secret, "Password for")]
+
+			def verify(self, ctx: TaskContext) -> bool:
+				return True
+
+		harness = Harness([(r"^realm join$", OK)], confirms=[True], secrets=[True])
+		self.assertEqual(harness.run(SampleTask([SecretStep("a")])), ExitCode.OK)
+		(call,) = [call for call in harness.remote.calls if call.command.head == "realm"]
+		self.assertIn(call.secret, harness.ui.vault)
+		self.assertEqual(call.prompt, "Password for")
+		self.assertNotIn(SENTINEL, harness.text)
+
+	def test_a_failing_secret_command_is_reported_like_any_other(self) -> None:
+		class SecretStep(FileStep):
+			def apply(self, ctx: TaskContext) -> list[Command]:
+				secret = ctx.ui.secret("Password", title="Join")
+				assert secret is not None
+				return [Command.argv("realm", "join", mutates=True).with_secret(secret, "Password for")]
+
+		harness = Harness([(r"^realm join$", FAILED)], confirms=[True], secrets=[True])
+		self.assertEqual(harness.run(SampleTask([SecretStep("a")])), ExitCode.FAILED)
+		self.assertIn("`realm` failed (exit 3): error: disk full", harness.text)
+
+	def test_a_preview_that_needs_a_secret_is_refused(self) -> None:
+		class SecretPreview(FileStep):
+			def preview(self, ctx: TaskContext) -> list[Command]:
+				secret = ctx.ui.secret("Password", title="Join")
+				assert secret is not None
+				return [Command.argv("realm", "list", mutates=False).with_secret(secret, "Password for")]
+
+		harness = Harness(secrets=[True])
+		self.assertEqual(harness.run(SampleTask([SecretPreview("a")])), ExitCode.REFUSED)
+		self.assertEqual([call for call in harness.remote.calls if call.secret is not None], [])
+
 	def test_a_mutating_command_outside_apply_is_refused(self) -> None:
 		class SneakyTask(SampleTask):
 			def probe(self, ctx: TaskContext) -> None:

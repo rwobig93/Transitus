@@ -206,7 +206,7 @@ class TaskContext:
 		self.__out(text)
 
 	def run(self, command: Command) -> CommandResult:
-		return self.__remote.run(command)
+		return self.__remote.run(command, secret=command.secret, secret_prompt=command.secret_prompt)
 
 	def output_of(self, command: Command) -> str:
 		"""The output of a command that must succeed; `StepFailedError` otherwise."""
@@ -413,6 +413,8 @@ class SysadminRunner:
 				for command in step.preview(ctx):
 					if command.mutates:
 						raise RefusedError(f"step `{step.title}`: its preview `{command.head}` would change the host; nothing was changed")
+					if command.secret is not None:
+						raise RefusedError(f"step `{step.title}`: its preview `{command.head}` needs a secret, but a dry run is unattended; nothing was changed")
 					result = ctx.run(command)
 					if not result.ok:
 						raise StepFailedError(f"dry run of `{step.title}`: `{command.head}` failed (exit {result.exit_code}): {self.__tail(result.output)}")

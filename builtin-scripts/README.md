@@ -95,6 +95,7 @@ Rules for steps and commands:
 - Build every command with `Command.argv(...)` or `Command.sh(...)`, and always pass `mutates=`. A command that changes the host is `mutates=True`; the runner refuses it before the plan is confirmed and re-checks the tab before it.
 - `Command.sh` takes a string literal as its script. Values travel only as positional arguments (`"$1"`). The lint test rejects anything else.
 - Pass `needs_root=True` instead of writing `sudo`. The runner renders `sudo -n` and handles the password.
+- A command that needs the user's secret (a join password) is built with `command.with_secret(ctx.ui.secret(...), prompt_regex)` and returned from `apply`; the runner has the host type it once at the prompt and reports a failure like any other command. A preview cannot carry a secret.
 - Check every value that reaches a command with `Validators` (paths, devices, names, domains) or a `ParamSpec(kind=...)`.
 - A step that changes something returns commands from `apply` and a `verify` that reads the result. `check` returns True when the work is already done, which makes a second run skip the step.
 - Use `separate_confirm` for a step that needs its own yes (a package install) and `destructive` with `confirm_phrase` for data loss.

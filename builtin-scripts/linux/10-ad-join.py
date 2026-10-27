@@ -874,10 +874,7 @@ class RealmJoinStep(JoinStep):
 		secret = ctx.ui.secret(f"Password of the domain account {self.settings.join_user} that joins this host to {self.settings.domain}", title="Join the domain")
 		if secret is None:
 			raise CancelledError("no join password was given, so the host was not joined")
-		result = ctx.remote.run(command, secret=secret, secret_prompt=JOIN_PROMPT_REGEX)
-		if not result.ok:
-			raise StepFailedError(f"`realm join` failed (exit {result.exit_code}): {Output.tail(result.output)}")
-		return []
+		return [command.with_secret(secret, JOIN_PROMPT_REGEX)]
 
 	def verify(self, ctx: TaskContext) -> bool:
 		result = ctx.run(HostCommands.realm_list())

@@ -1,6 +1,7 @@
 # region Imports
 
 # Python native packages
+import dataclasses
 import os
 import shlex
 import shutil
@@ -11,7 +12,7 @@ import unittest
 from pathlib import Path
 
 # Local packages
-from transitus_sysadmin import Command, PrivilegeMode, ValidationError
+from transitus_sysadmin import Command, PrivilegeMode, SecretRef, ValidationError
 from transitus_sysadmin.command import ENV_PREFIX, MAX_LINE_BYTES
 
 # endregion
@@ -151,6 +152,25 @@ class CommandTests(unittest.TestCase):
 	def test_head_names_the_program_only(self) -> None:
 		self.assertEqual(Command.argv("/usr/sbin/lvextend", "-r", "secretish", mutates=True).head, "lvextend")
 		self.assertEqual(Command.sh('df -B1 "$1" | tail -n 1', "/", mutates=False).head, "df")
+
+	def test_a_secret_and_its_prompt_go_together(self) -> None:
+		base = Command.argv("realm", "join", mutates=True)
+		secret = SecretRef()
+		with self.assertRaises(ValidationError):
+			dataclasses.replace(base, secret=secret)
+		with self.assertRaises(ValidationError):
+			dataclasses.replace(base, secret_prompt="Password")
+		joined = base.with_secret(secret, "Password for")
+		self.assertIs(joined.secret, secret)
+		self.assertEqual(joined.secret_prompt, "Password for")
+
+	def test_a_secret_never_shows_in_the_repr_or_the_rendered_line(self) -> None:
+		base = Command.argv("realm", "join", mutates=True, needs_root=True)
+		joined = base.with_secret(SecretRef(), "Password for")
+		self.assertIn("<secret>", repr(joined))
+		self.assertEqual(joined.render(PrivilegeMode.ROOT), base.render(PrivilegeMode.ROOT))
+		self.assertEqual(joined.display(), base.display())
+		self.assertEqual(joined.words, base.words)
 
 	def test_sh_passes_values_only_as_positional_arguments(self) -> None:
 		command = Command.sh('test -d "$1"', "$(reboot)", mutates=False)

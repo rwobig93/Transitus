@@ -6,12 +6,16 @@
 import re
 import shlex
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
+from typing import TYPE_CHECKING
 
 # Local packages
 from .errors import ValidationError
 from .validators import TerminalText, Validators
+
+if TYPE_CHECKING:
+	from .protocols import SecretRef
 
 # endregion
 
@@ -76,6 +80,8 @@ class Command:
 	needs_root: bool = False
 	refresh: bool = False
 	max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES
+	secret: "SecretRef | None" = None
+	secret_prompt: str | None = None
 
 	def __post_init__(self) -> None:
 		if not self.words:
@@ -91,6 +97,8 @@ class Command:
 			raise ValidationError(f"command `{self.head}`: timeout must be 1 to {MAX_TIMEOUT_S} seconds")
 		if not 1 <= self.max_output_bytes <= MAX_OUTPUT_BYTES:
 			raise ValidationError(f"command `{self.head}`: max_output_bytes must be 1 to {MAX_OUTPUT_BYTES}")
+		if (self.secret is None) != (self.secret_prompt is None):
+			raise ValidationError(f"command `{self.head}`: a secret and the prompt that asks for it go together")
 		if len(self.render(PrivilegeMode.SUDO_CACHED).encode()) > MAX_LINE_BYTES:
 			raise ValidationError(f"command `{self.head}`: the command line is longer than {MAX_LINE_BYTES} bytes")
 
@@ -154,6 +162,10 @@ class Command:
 			needs_root=needs_root,
 			timeout_s=timeout_s,
 		)
+
+	def with_secret(self, secret: "SecretRef", prompt: str) -> "Command":
+		"""A copy that has the host type `secret` once when the last output line matches the regex `prompt`; `render` and `display` never show it."""
+		return replace(self, secret=secret, secret_prompt=prompt)
 
 	@property
 	def head(self) -> str:

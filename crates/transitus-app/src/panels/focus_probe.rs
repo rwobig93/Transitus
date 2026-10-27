@@ -186,6 +186,27 @@ impl<'a, M: 'a> Probe<'a, M> {
         messages
     }
 
+    /// The pointer shape the view asks for with the pointer moved to `at`.
+    pub fn interaction_at(&mut self, at: iced::Point) -> iced::mouse::Interaction {
+        let (state, _) = self.ui.update(
+            &[iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                position: at,
+            })],
+            iced::mouse::Cursor::Available(at),
+            &mut self.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut Vec::new(),
+        );
+        match state {
+            iced_runtime::user_interface::State::Updated {
+                mouse_interaction, ..
+            } => mouse_interaction,
+            iced_runtime::user_interface::State::Outdated => {
+                panic!("the view went out of date while the pointer moved")
+            }
+        }
+    }
+
     /// Tabs to each focusable widget in turn (`focus_next`, as the Tab key does) and taps `key`
     /// on it (a press then a release); returns the messages each tap produced, in focus order.
     /// Panics when `focus_next` does not land on the next widget in order, so a control the

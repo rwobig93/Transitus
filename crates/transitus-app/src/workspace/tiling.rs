@@ -360,7 +360,7 @@ const RESIZE_LEEWAY: f32 = 6.0;
 pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Message> {
     let focus = tiling.focus();
     let closable = tiling.len() > 1;
-    PaneGrid::new(&tiling.grid, |pane, tile, _| {
+    let grid = PaneGrid::new(&tiling.grid, |pane, tile, _| {
         let focused = pane == focus;
         let hover = ctx.drag.and_then(TabDrag::hover);
         let bar = BarContext {
@@ -394,9 +394,13 @@ pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Messag
     .spacing(SPACING)
     .min_size(MIN_TILE_SIZE)
     .on_click(Message::Focus)
-    .on_drag(Message::PaneDragged)
-    .on_resize(RESIZE_LEEWAY, Message::Resized)
-    .into()
+    .on_resize(RESIZE_LEEWAY, Message::Resized);
+    // A lone tile has nowhere to move to, so it offers no pick area and no grab cursor.
+    if closable {
+        grid.on_drag(Message::PaneDragged).into()
+    } else {
+        grid.into()
+    }
 }
 
 /// The tile body: the active tab's content under its session overlay (connecting view or
@@ -1137,6 +1141,19 @@ mod tests {
             "the new tab and naming buttons stay"
         );
         assert_eq!(closes(&two), 2);
+    }
+
+    #[test]
+    fn a_lone_tile_title_bar_offers_no_grab_cursor_but_two_tiles_do() {
+        let tracker = LiveTracker::default();
+        let pad = iced::Point::new(1.0, 1.0);
+        let interaction = |tiles: usize| {
+            let tiling = tiles_with(&tracker, tiles, &["a"]);
+            Probe::new(view(&tiling, &plain_ctx())).interaction_at(pad)
+        };
+
+        assert_eq!(interaction(2), iced::mouse::Interaction::Grab);
+        assert_ne!(interaction(1), iced::mouse::Interaction::Grab);
     }
 
     /// What an operation over a built view reads: the controls span and the tab strip edge.

@@ -25,6 +25,7 @@ use super::{RemoteExit, ScpConnector, ScpPipe};
 use crate::BoxFuture;
 use crate::client::{ClientHandler, SshClient};
 use crate::error::SshError;
+use crate::exec::EXIT_GRACE;
 use crate::resources::{Resource, ResourceGuard, ResourceProbe};
 use crate::transfer::TransferError;
 
@@ -32,9 +33,6 @@ use crate::transfer::TransferError;
 const STDERR_KEEP: usize = 2048;
 /// Chunks of stdout buffered between the channel and the protocol driver.
 const STDOUT_QUEUE: usize = 16;
-/// How long the exit report may trail the end of the remote's output; a server that sends EOF
-/// and then neither reports nor closes must not hold the report back until the caller gives up.
-const EXIT_GRACE: Duration = Duration::from_millis(1500);
 
 /// Opens exec channels for `scp` on one SSH connection.
 pub struct SshExecConnector {

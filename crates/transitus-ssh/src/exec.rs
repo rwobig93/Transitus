@@ -24,8 +24,9 @@ use crate::resources::{Resource, ResourceGuard, ResourceProbe};
 /// Runs that may be in flight on one [`ExecCapture`] at once.
 const MAX_CONCURRENT: usize = 4;
 /// How long the exit report may trail the end of the remote's output before the run completes
-/// without one.
-const EXIT_GRACE: Duration = Duration::from_millis(1500);
+/// without one; a server that sends EOF and then neither reports nor closes must not hold the
+/// report back until the caller gives up.
+pub(crate) const EXIT_GRACE: Duration = Duration::from_millis(1500);
 /// The extended data type of stderr (RFC 4254 section 5.2).
 const STDERR: u32 = 1;
 

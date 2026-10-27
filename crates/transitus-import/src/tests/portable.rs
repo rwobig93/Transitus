@@ -39,15 +39,15 @@ fn assignments(
 }
 
 impl Install {
-    fn config(&self) -> std::path::PathBuf {
+    pub(super) fn config(&self) -> std::path::PathBuf {
         self._dir.path().join("config")
     }
 
-    fn settings_folder(&self) -> SettingsFolder {
+    pub(super) fn settings_folder(&self) -> SettingsFolder {
         SettingsFolder::new(&self.config()).with_locked(LockedFields::default())
     }
 
-    fn set_settings(&self, user: &UserSettings) {
+    pub(super) fn set_settings(&self, user: &UserSettings) {
         settings::open_store(&self.config())
             .expect("settings store")
             .save(user)
@@ -69,7 +69,7 @@ impl Install {
             .expect("save assignments");
     }
 
-    fn export_with_settings(&self, selection: &Selection) -> Vec<u8> {
+    pub(super) fn export_with_settings(&self, selection: &Selection) -> Vec<u8> {
         let folder = self.settings_folder();
         Exporter::new(&self.stores)
             .with_vault(&self.vault)
@@ -413,7 +413,7 @@ fn custom_proxy(credential: Option<CredentialRef>) -> ProxyMode {
 }
 
 /// Settings that differ from the defaults in every portable field.
-fn changed_settings(credential: Option<CredentialRef>) -> UserSettings {
+pub(super) fn changed_settings(credential: Option<CredentialRef>) -> UserSettings {
     UserSettings {
         theme: ThemeChoice::Light,
         connect_bar_chord: ConnectBarChord::Off,

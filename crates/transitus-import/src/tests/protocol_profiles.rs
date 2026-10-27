@@ -14,7 +14,7 @@ use crate::bundle::DefaultPointer;
 /// The sample plus an SSH profile that names every kind of item a profile can (the three
 /// terminal-side profiles, an algorithm profile, a credential and a jump host with a profile of
 /// its own), a top-level session that uses it, and one that names none.
-struct Linked {
+pub(super) struct Linked {
     sample: Sample,
     profile: SshProtocolProfile,
     jump_profile: SshProtocolProfile,
@@ -400,7 +400,7 @@ fn a_built_in_or_deleted_profile_a_session_names_is_left_out() {
     assert!(Exporter::new(&source.stores).bundle(&asked).is_err());
 }
 
-fn defaults_source() -> (Install, Linked, RdpProtocolProfile) {
+pub(super) fn defaults_source() -> (Install, Linked, RdpProtocolProfile) {
     let mut source = Install::new();
     let linked = Linked::seed(&mut source);
     let rdp = RdpProtocolProfile::empty("Office RDP".into());

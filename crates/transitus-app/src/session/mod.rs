@@ -1498,9 +1498,9 @@ impl Sessions {
                 self.disconnect(tab);
                 Effects::none()
             }
-            // The panel lives in the app's panel dock; `App::update` handles this before it
-            // reaches the registry (see `sftp`).
-            Message::Bar(_, BarAction::Sftp) => Effects::none(),
+            // The panel and the details popup live in the app, which handles both before they
+            // reach the registry (see `sftp`).
+            Message::Bar(_, BarAction::Sftp | BarAction::Details) => Effects::none(),
             Message::CredentialUnlocked { spec, tab } => {
                 self.connect_resolving(*spec, tab, true, effective, locked, windows)
             }

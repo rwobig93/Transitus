@@ -3413,6 +3413,7 @@ pub const SESSION_NO_RUNTIME: &str = "Connecting is not available: no async runt
 pub const SESSION_SFTP_OPEN: &str = "Open SFTP";
 pub const SESSION_SFTP_CLOSE: &str = "Close SFTP";
 pub const SESSION_SFTP_NOT_CONNECTED: &str = "SFTP needs a connected SSH session";
+pub const SESSION_DETAILS: &str = "Details";
 
 /// The server refused or failed the `sftp` subsystem; the session itself stays up.
 pub fn session_sftp_unavailable(reason: &str) -> String {
@@ -3622,33 +3623,9 @@ pub fn session_forward_detail(kind: &RunningForward) -> String {
     }
 }
 
-/// The running forwards in one compact line: `Forwards: L 8080 -> db:5432, D 1080`.
-pub fn session_forwards(forwards: &[RunningForward]) -> String {
-    let short: Vec<String> = forwards
-        .iter()
-        .map(|forward| match forward {
-            RunningForward::Local {
-                bind_port,
-                remote_host,
-                remote_port,
-                ..
-            } => format!(
-                "L {bind_port} -> {}",
-                session_endpoint(remote_host, *remote_port)
-            ),
-            RunningForward::Remote {
-                remote_bind_port,
-                local_host,
-                local_port,
-                ..
-            } => format!(
-                "R {remote_bind_port} -> {}",
-                session_endpoint(local_host, *local_port)
-            ),
-            RunningForward::Dynamic { bind_port, .. } => format!("D {bind_port}"),
-        })
-        .collect();
-    format!("Forwards: {}", short.join(", "))
+/// The `+N` that follows the first warning when the session has `count` more.
+pub fn session_more_warnings(count: usize) -> String {
+    format!("+{count}")
 }
 
 fn session_endpoint(host: &str, port: u16) -> String {

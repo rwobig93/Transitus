@@ -220,15 +220,14 @@ mod tests {
         status
     }
 
-    /// The bar of a tab with standing warnings is taller than one without, so a bar that
-    /// changes under the workspace changes the area of the tile above it. Whichever bar is
-    /// shown, the slot is as tall as the tallest, and a tab without a bar gets the same room.
+    /// Whichever bar is shown, the slot is as tall as the tallest, and a tab without a bar gets
+    /// the same room.
     #[test]
     fn the_slot_is_as_tall_as_the_tallest_bar_whichever_is_shown() {
         let state = ConnectionState::Connected;
         let (plain, telnet, crowded) = (plain(), telnet(), crowded());
         let tallest = height(bar(&crowded, &state));
-        assert!(tallest > height(bar(&plain, &state)) + 30.0);
+        assert!((tallest - height(bar(&plain, &state))).abs() < 0.01);
 
         let slot = |shown: Option<&SessionStatus>| {
             let slot = BarSlot::new(shown.map(|status| bar(status, &state)));
@@ -242,11 +241,6 @@ mod tests {
         for shown in [Some(&plain), Some(&telnet), Some(&crowded), None] {
             assert!((slot(shown) - tallest).abs() < 0.01);
         }
-        let alone = height(BarSlot::new(Some(bar(&plain, &state))).into());
-        assert!(
-            alone + 30.0 < tallest,
-            "without the others it is its own height"
-        );
     }
 
     #[test]

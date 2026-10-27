@@ -23,6 +23,7 @@ use transitus_ssh::forward::ForwardKind;
 use transitus_ssh::profile::{LegacyReport, legacy_in_use};
 
 use super::connect::ConnectionState;
+use crate::widgets::icon::Icon;
 use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::{tip, tip_element};
 use crate::{strings, style};
@@ -270,6 +271,9 @@ pub enum BarAction {
     /// Open or close the SFTP panel of an SSH session (the app owns the panel, see
     /// `session::sftp`).
     Sftp,
+    /// Open the popup with every warning, forward and the banner; the app owns it. It has no
+    /// shortcut and [`offered_actions`] does not list it.
+    Details,
 }
 
 /// Whether the bar offers the SFTP panel, and which way.
@@ -322,10 +326,15 @@ pub fn action_button<'a, M: Clone + 'a>(
         BarAction::Disconnect => strings::SESSION_DISCONNECT,
         BarAction::Sftp if sftp == SftpButton::Close => strings::SESSION_SFTP_CLOSE,
         BarAction::Sftp => strings::SESSION_SFTP_OPEN,
+        BarAction::Details => strings::SESSION_DETAILS,
     };
-    let control = key_button(text(label).size(style::TEXT_SM))
-        .padding([1, 8])
-        .on_press(message);
+    let control = key_button(
+        text(label)
+            .size(style::TEXT_SM)
+            .wrapping(text::Wrapping::None),
+    )
+    .padding([1, 8])
+    .on_press(message);
     if action == BarAction::Reconnect {
         control.style(style::button_primary).into()
     } else {
@@ -340,6 +349,8 @@ pub struct ClippedLine {
     full: String,
     size: Pixels,
     style: Option<fn(&Theme) -> text::Style>,
+    width: Length,
+    tip: Option<Vec<String>>,
 }
 
 impl ClippedLine {
@@ -348,6 +359,8 @@ impl ClippedLine {
             full: full.into(),
             size: size.into(),
             style: None,
+            width: Length::Fill,
+            tip: None,
         }
     }
 
@@ -356,64 +369,219 @@ impl ClippedLine {
         self
     }
 
+    /// The room the line takes in its row, `Fill` unless set.
+    pub fn width(mut self, width: Length) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// Shows `lines`, one under the other, in the tip instead of the line's own text.
+    pub fn tip_lines(mut self, lines: Vec<String>) -> Self {
+        self.tip = Some(lines);
+        self
+    }
+
     pub fn view<'a, M: 'a>(self) -> Element<'a, M> {
         let mut line = text(self.full.clone())
             .size(self.size)
-            .width(Length::Fill)
+            .width(self.width)
             .wrapping(text::Wrapping::None);
         if let Some(style) = self.style {
             line = line.style(style);
         }
-        tip(line, tip_element(&self.full), tooltip::Position::Top)
+        let hover = match &self.tip {
+            Some(lines) => lines_tip(lines),
+            None => tip_element(&self.full),
+        };
+        tip(line, hover, tooltip::Position::Top)
     }
 }
 
-/// The bar for one session: the summary line with its action buttons, then one line per
-/// warning, then the banner excerpt.
+/// A tip listing `lines` one under the other.
+fn lines_tip<'a, M: 'a>(lines: &[String]) -> Element<'a, M> {
+    let mut list = column![].spacing(2);
+    for line in lines {
+        list = list.push(text(line.clone()).size(style::TEXT_SM));
+    }
+    container(list).padding(4).style(style::chip).into()
+}
+
+/// What a session says about itself: the full summary, every standing warning, the running port
+/// forwards and the server banner. The segment shows a part of it on one line; the rest is in
+/// tips and the details popup.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionDetails {
+    summary: String,
+    warnings: Vec<String>,
+    /// One forward per entry, in full.
+    forwards: Vec<String>,
+    banner: Option<String>,
+}
+
+impl SessionDetails {
+    pub fn new(summary: impl Into<String>) -> Self {
+        Self {
+            summary: summary.into(),
+            ..Self::default()
+        }
+    }
+
+    /// The details of an SSH, Telnet or Serial session in `state`.
+    pub fn of(status: &SessionStatus, state: &ConnectionState) -> Self {
+        Self {
+            summary: status.summary(state),
+            warnings: status.warnings().iter().map(Warning::text).collect(),
+            forwards: status
+                .forwards()
+                .iter()
+                .map(strings::session_forward_detail)
+                .collect(),
+            banner: status.banner().map(strings::session_banner),
+        }
+    }
+
+    pub fn warnings(mut self, warnings: impl IntoIterator<Item = String>) -> Self {
+        self.warnings = warnings.into_iter().collect();
+        self
+    }
+
+    /// Whether there is more than the summary to show: a warning, a forward or a banner.
+    pub fn has_more(&self) -> bool {
+        !(self.warnings.is_empty() && self.forwards.is_empty() && self.banner.is_none())
+    }
+
+    /// The summary tip: the summary, then each forward, then the banner.
+    fn summary_tip(&self) -> Vec<String> {
+        let mut lines = vec![self.summary.clone()];
+        lines.extend(self.forwards.iter().cloned());
+        lines.extend(self.banner.clone());
+        lines
+    }
+}
+
+/// The session's one line of the status bar: an optional leading control, the summary, the first
+/// standing warning with `+N` for the others, a Details button when there is more to read, and
+/// the action buttons. Every part is one line, so the height never depends on the session.
+pub struct SessionSegment<'a, M> {
+    details: SessionDetails,
+    lead: Option<Element<'a, M>>,
+    on_details: Option<M>,
+    actions: Vec<Element<'a, M>>,
+}
+
+impl<'a, M: Clone + 'a> SessionSegment<'a, M> {
+    pub fn new(details: SessionDetails) -> Self {
+        Self {
+            details,
+            lead: None,
+            on_details: None,
+            actions: Vec::new(),
+        }
+    }
+
+    /// A control drawn before the summary (the RDP keyboard cue).
+    pub fn lead(mut self, lead: Element<'a, M>) -> Self {
+        self.lead = Some(lead);
+        self
+    }
+
+    /// What the Details button sends; the button is drawn when there is something more to read
+    /// and cannot be pressed without a message.
+    pub fn on_details(mut self, message: M) -> Self {
+        self.on_details = Some(message);
+        self
+    }
+
+    /// A button drawn after the Details button, never clipped.
+    pub fn action(mut self, action: Element<'a, M>) -> Self {
+        self.actions.push(action);
+        self
+    }
+
+    pub fn view(self) -> Element<'a, M> {
+        let details = self.details;
+        let mut line = row![].spacing(8).align_y(Alignment::Center);
+        if let Some(lead) = self.lead {
+            line = line.push(lead);
+        }
+        let summary = ClippedLine::new(details.summary.clone(), style::TEXT_BASE)
+            .tip_lines(details.summary_tip());
+        line = line.push(
+            if details.warnings.is_empty() {
+                summary
+            } else {
+                summary.width(Length::FillPortion(3))
+            }
+            .view(),
+        );
+        if let Some(first) = details.warnings.first() {
+            line = line.push(
+                ClippedLine::new(first.clone(), style::TEXT_BASE)
+                    .style(text::danger)
+                    .width(Length::FillPortion(2))
+                    .tip_lines(details.warnings.clone())
+                    .view(),
+            );
+            let more = details.warnings.len() - 1;
+            if more > 0 {
+                line = line.push(tip(
+                    text(strings::session_more_warnings(more))
+                        .size(style::TEXT_BASE)
+                        .style(text::danger),
+                    lines_tip(&details.warnings),
+                    tooltip::Position::Top,
+                ));
+            }
+        }
+        if details.has_more() {
+            line = line.push(details_button(self.on_details));
+        }
+        for action in self.actions {
+            line = line.push(action);
+        }
+        line.into()
+    }
+
+    /// The segment on a bar of its own, drawn in `style`.
+    pub fn bar(self, style: fn(&Theme) -> container::Style) -> Element<'a, M> {
+        container(self.view())
+            .padding([2, 8])
+            .width(Length::Fill)
+            .style(style)
+            .into()
+    }
+}
+
+fn details_button<'a, M: Clone + 'a>(message: Option<M>) -> Element<'a, M> {
+    key_button(
+        row![
+            Icon::Info.view(style::TEXT_SM),
+            text(strings::SESSION_DETAILS)
+                .size(style::TEXT_SM)
+                .wrapping(text::Wrapping::None)
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    )
+    .padding([1, 8])
+    .on_press_maybe(message)
+    .style(style::button_secondary)
+    .into()
+}
+
+/// The bar for one session: its segment on a panel.
 pub fn view<'a, M: Clone + 'a>(
     status: &'a SessionStatus,
     state: &'a ConnectionState,
     sftp: SftpButton,
     on_action: impl Fn(BarAction) -> M,
 ) -> Element<'a, M> {
-    let mut summary = row![ClippedLine::new(status.summary(state), style::TEXT_BASE).view()]
-        .spacing(8)
-        .align_y(Alignment::Center);
+    let mut segment = SessionSegment::new(SessionDetails::of(status, state))
+        .on_details(on_action(BarAction::Details));
     for action in offered_actions(state, sftp) {
-        summary = summary.push(action_button(action, sftp, on_action(action)));
+        segment = segment.action(action_button(action, sftp, on_action(action)));
     }
-    let mut lines = column![summary].spacing(2);
-    if !status.forwards().is_empty() {
-        lines = lines.push(forwards_line(status.forwards()));
-    }
-    for warning in status.warnings() {
-        lines = lines.push(
-            ClippedLine::new(warning.text(), style::TEXT_BASE)
-                .style(text::danger)
-                .view(),
-        );
-    }
-    if let Some(banner) = status.banner() {
-        lines = lines.push(text(strings::session_banner(banner)).size(style::TEXT_SM));
-    }
-    container(lines)
-        .padding([2, 8])
-        .width(Length::Fill)
-        .style(style::panel)
-        .into()
-}
-
-/// The running forwards in one line, each in full in a list shown on hover.
-fn forwards_line<'a, M: 'a>(forwards: &[ForwardKind]) -> Element<'a, M> {
-    let mut list = column![].spacing(2);
-    for forward in forwards {
-        list = list.push(text(strings::session_forward_detail(forward)).size(style::TEXT_SM));
-    }
-    tip(
-        text(strings::session_forwards(forwards)).size(style::TEXT_SM),
-        container(list).padding(4).style(style::card),
-        tooltip::Position::Top,
-    )
+    segment.bar(style::panel)
 }
 
 /// Remote-supplied text made safe to show as plain text: control characters become spaces,
@@ -661,40 +829,147 @@ mod tests {
     }
 
     #[test]
-    fn running_forwards_show_in_one_line_with_each_in_full_on_hover() {
+    fn running_forwards_are_listed_one_per_line_in_the_summary_tip() {
         let mut status = SessionStatus::new(Protocol::Ssh, "alice@h:22");
         status.set_forwards(vec![
             ForwardKind::local(8080, "db", 5432),
             ForwardKind::remote(9000, "::1", 80),
             ForwardKind::dynamic(1080),
         ]);
+        let state = ConnectionState::Connected;
 
+        let details = SessionDetails::of(&status, &state);
+
+        assert!(details.has_more());
         assert_eq!(
-            strings::session_forwards(status.forwards()),
-            "Forwards: L 8080 -> db:5432, R 9000 -> [::1]:80, D 1080"
-        );
-        let details: Vec<String> = status
-            .forwards()
-            .iter()
-            .map(strings::session_forward_detail)
-            .collect();
-        assert_eq!(
-            details,
+            details.summary_tip(),
             [
-                "L 127.0.0.1:8080 -> db:5432",
-                "R localhost:9000 on the server -> [::1]:80",
-                "D 127.0.0.1:1080",
+                status.summary(&state),
+                "L 127.0.0.1:8080 -> db:5432".to_owned(),
+                "R localhost:9000 on the server -> [::1]:80".to_owned(),
+                "D 127.0.0.1:1080".to_owned(),
             ]
         );
-        drop(view(
-            &status,
-            &ConnectionState::Connected,
-            SftpButton::Open,
-            |action| action,
-        ));
-
         status.set_forwards(Vec::new());
-        assert!(status.forwards().is_empty());
+        assert!(!SessionDetails::of(&status, &state).has_more());
+    }
+
+    /// Warnings, forwards and the banner are all kept in full, none cut to fit the line.
+    #[test]
+    fn the_details_hold_every_warning_forward_and_the_banner_in_full() {
+        let mut status = crowded_status();
+        status.on_ssh_event(&SshEvent::Banner("Welcome\nto the box".into()));
+
+        let details = SessionDetails::of(&status, &ConnectionState::Connected);
+
+        assert_eq!(details.warnings.len(), 3);
+        for (shown, warning) in details.warnings.iter().zip(status.warnings()) {
+            assert_eq!(*shown, warning.text());
+        }
+        assert_eq!(details.forwards.len(), 2);
+        assert_eq!(
+            details.banner.as_deref(),
+            Some("Server banner: Welcome to the box")
+        );
+        let tip = details.summary_tip();
+        assert_eq!(tip.len(), 1 + 2 + 1);
+        assert_eq!(tip.last().map(String::as_str), details.banner.as_deref());
+    }
+
+    fn crowded_status() -> SessionStatus {
+        let mut status = SessionStatus::new(Protocol::Telnet, "switch:23");
+        status.warn(Warning::Unencrypted { message: "second" });
+        status.warn(Warning::Unencrypted { message: "third" });
+        status.set_forwards(vec![
+            ForwardKind::local(8080, "db", 5432),
+            ForwardKind::dynamic(1080),
+        ]);
+        status
+    }
+
+    /// The height must not depend on what the tab has to say: the bar sits in a fixed 28 px
+    /// strip and a remote display above it must not resize when the active tab changes.
+    #[test]
+    fn the_bar_has_one_height_for_a_plain_a_telnet_and_a_crowded_session() {
+        use crate::dialogs::keys::harness::natural_height;
+
+        let state = ConnectionState::Connected;
+        let mut crowded = crowded_status();
+        crowded.on_ssh_event(&SshEvent::Banner("Welcome".into()));
+        let height = |status: &SessionStatus| {
+            natural_height(view(status, &state, SftpButton::Open, |action| action))
+        };
+
+        let plain = height(&SessionStatus::new(Protocol::Ssh, "alice@h:22"));
+
+        assert!(plain > 0.0);
+        for status in [SessionStatus::new(Protocol::Telnet, "switch:23"), crowded] {
+            assert!((height(&status) - plain).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn the_line_shows_the_first_warning_and_a_count_of_the_others() {
+        use crate::credential_origin::probe::texts;
+
+        let state = ConnectionState::Connected;
+        let shown = |status: &SessionStatus| {
+            texts(view(status, &state, SftpButton::Hidden, |action| action))
+        };
+
+        let crowded = shown(&crowded_status());
+        let first = Warning::Unencrypted {
+            message: transitus_telnet::UNENCRYPTED_WARNING.message,
+        }
+        .text();
+        assert!(crowded.contains(&first));
+        assert!(crowded.contains(&"+2".to_owned()), "{crowded:?}");
+        assert!(
+            !crowded.contains(&Warning::Unencrypted { message: "second" }.text()),
+            "only the first warning is on the line"
+        );
+
+        let single = shown(&SessionStatus::new(Protocol::Telnet, "switch:23"));
+        assert!(single.contains(&first));
+        assert!(
+            !single.iter().any(|text| text.starts_with('+')),
+            "{single:?}"
+        );
+    }
+
+    #[test]
+    fn the_details_button_is_there_exactly_when_there_is_more_than_the_summary() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::Probe;
+
+        let state = ConnectionState::Connected;
+        let mut banner = SessionStatus::new(Protocol::Ssh, "alice@h:22");
+        banner.on_ssh_event(&SshEvent::Banner("Welcome".into()));
+        let mut forwards = SessionStatus::new(Protocol::Ssh, "alice@h:22");
+        forwards.set_forwards(vec![ForwardKind::dynamic(1080)]);
+        let cases = [
+            (SessionStatus::new(Protocol::Ssh, "alice@h:22"), false),
+            (SessionStatus::new(Protocol::Telnet, "switch:23"), true),
+            (banner, true),
+            (forwards, true),
+        ];
+        for (status, has_details) in cases {
+            for key in [Named::Enter, Named::Space] {
+                let mut probe = Probe::new(view(&status, &state, SftpButton::Hidden, |a| a));
+                let pressed: Vec<BarAction> = probe
+                    .activate_each(key)
+                    .into_iter()
+                    .map(|messages| messages[0])
+                    .collect();
+                let expected = if has_details {
+                    vec![BarAction::Details, BarAction::Disconnect]
+                } else {
+                    vec![BarAction::Disconnect]
+                };
+                assert_eq!(pressed, expected, "{:?} {key:?}", status.protocol());
+            }
+        }
     }
 
     #[test]

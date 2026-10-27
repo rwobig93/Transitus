@@ -60,8 +60,7 @@ use std::str::FromStr;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use iced::widget::{column, container, row, text};
-use iced::{Alignment, Element, Length, Task, window};
+use iced::{Element, Task, window};
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
@@ -100,7 +99,8 @@ use crate::session::spec::{
     session_chain,
 };
 use crate::session::status_bar::{
-    BarAction, ClippedLine, SftpButton, action_button, clean_remote_text, offered_actions,
+    BarAction, SessionDetails, SessionSegment, SftpButton, action_button, clean_remote_text,
+    offered_actions,
 };
 use crate::session_lock::VaultSlot;
 use crate::strings;
@@ -1402,7 +1402,7 @@ impl RdpSessions {
                 Effects::none()
             }
             Message::Bar(tab, BarAction::Reconnect) => self.reconnect(tab),
-            Message::Bar(_, BarAction::Sftp) => Effects::none(),
+            Message::Bar(_, BarAction::Sftp | BarAction::Details) => Effects::none(),
             Message::Tab(tab, action) => self.on_tab_action(tab, action),
             Message::ClipboardReceived {
                 tab,
@@ -1966,32 +1966,26 @@ impl RdpSessions {
         Some((entry.summary(), entry.warnings()))
     }
 }
-
-/// The summary line led by the keyboard cue (`keyboard`: whether the display holds the keyboard,
-/// when it is shown), the action button and the standing warnings; the reason is in the tab body.
+/// The one-line segment led by the keyboard cue (`keyboard`: whether the display holds the
+/// keyboard, when it is shown), with the first standing warning and the action button; the reason
+/// is in the tab body.
 fn bar_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_, Message> {
     let state = entry.connection.state();
-    let mut summary = row![].spacing(8).align_y(Alignment::Center);
+    let details = SessionDetails::new(entry.summary())
+        .warnings(entry.warnings().into_iter().map(str::to_owned));
+    let mut segment =
+        SessionSegment::new(details).on_details(Message::Bar(tab, BarAction::Details));
     if let Some(captured) = keyboard {
-        summary = summary.push(remote_display::cue::view(captured));
+        segment = segment.lead(remote_display::cue::view(captured));
     }
-    summary = summary.push(ClippedLine::new(entry.summary(), 13).view());
     for action in offered_actions(state, SftpButton::Hidden) {
-        summary = summary.push(action_button(
+        segment = segment.action(action_button(
             action,
             SftpButton::Hidden,
             Message::Bar(tab, action),
         ));
     }
-    let mut lines = column![summary].spacing(2);
-    for warning in entry.warnings() {
-        lines = lines.push(ClippedLine::new(warning, 13).style(text::danger).view());
-    }
-    container(lines)
-        .padding([2, 8])
-        .width(Length::Fill)
-        .style(style::card)
-        .into()
+    segment.bar(style::card)
 }
 
 /// Focuses the first input of the dialog.

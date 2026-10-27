@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::Deserialize;
-use serde::de::IntoDeserializer;
-use serde::de::value::{Error as DeError, StrDeserializer};
+use serde::de::value::{Error as DeError, MapAccessDeserializer, StrDeserializer};
+use serde::de::{self, Deserializer, IntoDeserializer, MapAccess, Visitor};
 use transitus_core::button_bar::HookArg;
 
 use super::capabilities::{PARAMETERS_MARKER, marked_block};
@@ -21,11 +22,33 @@ pub enum AskMode {
     Never,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
 enum RawChoice {
     Bare(String),
     Full(FormChoice),
+}
+
+impl<'de> Deserialize<'de> for RawChoice {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ChoiceVisitor;
+
+        impl<'de> Visitor<'de> for ChoiceVisitor {
+            type Value = RawChoice;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string or a table with `value` and `label`")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<RawChoice, E> {
+                Ok(RawChoice::Bare(value.to_owned()))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<RawChoice, A::Error> {
+                FormChoice::deserialize(MapAccessDeserializer::new(map)).map(RawChoice::Full)
+            }
+        }
+
+        deserializer.deserialize_any(ChoiceVisitor)
+    }
 }
 
 impl RawChoice {
@@ -566,6 +589,29 @@ default = ["a", "c"]
         );
         assert!(out_of_range.contains("out of range"), "{out_of_range}");
         assert!(wrong_type.contains("expected a string"), "{wrong_type}");
+    }
+
+    #[test]
+    fn a_choice_table_with_an_unknown_key_names_the_key() {
+        let message = rejected(
+            "[[parameter]]\nname = \"m\"\ntype = \"choice\"\n\
+             choices = [{ value = \"a\", lable = \"A\" }]\n",
+        );
+
+        assert!(
+            message.contains("`lable`") && message.contains("`label`"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_choice_of_the_wrong_type_names_the_expected_shape() {
+        let message = rejected("[[parameter]]\nname = \"m\"\ntype = \"choice\"\nchoices = [1]\n");
+
+        assert!(
+            message.contains("a string or a table with `value` and `label`"),
+            "{message}"
+        );
     }
 
     #[test]

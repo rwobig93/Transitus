@@ -217,7 +217,9 @@ fn plant(data: &Path) -> Planted {
         session_ids: vec![web.id, db.id],
         schema_version: BroadcastGroup::SCHEMA_VERSION,
     };
-    let profile = SshProtocolProfile::empty("Prod SSH".into());
+    let mut profile = SshProtocolProfile::empty("Prod SSH".into());
+    // A profile that sets nothing is left out of a full backup.
+    profile.endpoint.port = Some(2222);
     save(data, &root);
     save(data, &web);
     save(data, &db);

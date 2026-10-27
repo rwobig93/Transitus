@@ -133,6 +133,7 @@ impl Categories {
             bar_assignments: self.contains(Category::BarAssignments),
             settings: self.contains(Category::Settings),
             include_credentials: credentials_available && self.contains(Category::Credentials),
+            skip_default_pull: everything.skip_default_pull,
         }
     }
 

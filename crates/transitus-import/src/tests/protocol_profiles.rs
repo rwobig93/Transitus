@@ -1,10 +1,11 @@
 //! Export and import of the protocol profiles: closure, renames, default pointers, credentials.
 
+use transitus_core::model::ProtocolProfile;
 use transitus_core::model::{
     AlgorithmChoice, CredentialChoice, FtpProtocolProfile, LocalShellProtocolProfile,
     PortForwardSpec, ProfileChoice, ProfileProtocol, ProtocolProfileId, ProxyChoice,
     RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, SftpProtocolProfile,
-    SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
+    SshProtocolProfile, TabTitle, TabTitleMode, TelnetProtocolProfile, VncProtocolProfile,
 };
 use transitus_core::profiles::protocol::ProtocolDefaults;
 
@@ -78,6 +79,14 @@ impl Linked {
             sessions: vec![session.id],
             ..Selection::default()
         }
+    }
+}
+
+/// A tab text choice, which sets a unit on a profile of any kind.
+fn named_tab() -> TabTitle {
+    TabTitle {
+        mode: TabTitleMode::Name,
+        template: String::new(),
     }
 }
 
@@ -267,7 +276,8 @@ fn a_round_trip_with_renames_keeps_every_reference_consistent() {
 fn an_unticked_category_still_brings_the_profile_a_session_uses() {
     let mut source = Install::new();
     let linked = Linked::seed(&mut source);
-    let other = SshProtocolProfile::empty("Unused".into());
+    let mut other = SshProtocolProfile::empty("Unused".into());
+    other.tab_title.tab_title = named_tab();
     source.save(&other);
 
     let used = Exporter::new(&source.stores)
@@ -288,15 +298,25 @@ fn an_unticked_category_still_brings_the_profile_a_session_uses() {
 #[test]
 fn a_full_backup_holds_every_kind_of_protocol_profile() {
     let source = Install::new();
-    let ssh = SshProtocolProfile::empty("a".into());
-    let sftp = SftpProtocolProfile::empty("b".into());
-    let scp = ScpProtocolProfile::empty("c".into());
-    let telnet = TelnetProtocolProfile::empty("d".into());
-    let serial = SerialProtocolProfile::empty("e".into());
-    let rdp = RdpProtocolProfile::empty("f".into());
-    let vnc = VncProtocolProfile::empty("g".into());
-    let ftp = FtpProtocolProfile::empty("h".into());
-    let local = LocalShellProtocolProfile::empty("i".into());
+    let mut ssh = SshProtocolProfile::empty("a".into());
+    let mut sftp = SftpProtocolProfile::empty("b".into());
+    let mut scp = ScpProtocolProfile::empty("c".into());
+    let mut telnet = TelnetProtocolProfile::empty("d".into());
+    let mut serial = SerialProtocolProfile::empty("e".into());
+    let mut rdp = RdpProtocolProfile::empty("f".into());
+    let mut vnc = VncProtocolProfile::empty("g".into());
+    let mut ftp = FtpProtocolProfile::empty("h".into());
+    let mut local = LocalShellProtocolProfile::empty("i".into());
+    // A profile that sets nothing is not part of a backup, so each one sets its tab text.
+    ssh.tab_title.tab_title = named_tab();
+    sftp.tab_title.tab_title = named_tab();
+    scp.tab_title.tab_title = named_tab();
+    telnet.tab_title.tab_title = named_tab();
+    serial.tab_title.tab_title = named_tab();
+    rdp.tab_title.tab_title = named_tab();
+    vnc.tab_title.tab_title = named_tab();
+    ftp.tab_title.tab_title = named_tab();
+    local.tab_title.tab_title = named_tab();
     source.save(&ssh);
     source.save(&sftp);
     source.save(&scp);
@@ -407,7 +427,8 @@ fn a_built_in_or_deleted_profile_a_session_names_is_left_out() {
 pub(super) fn defaults_source() -> (Install, Linked, RdpProtocolProfile) {
     let mut source = Install::new();
     let linked = Linked::seed(&mut source);
-    let rdp = RdpProtocolProfile::empty("Office RDP".into());
+    let mut rdp = RdpProtocolProfile::empty("Office RDP".into());
+    rdp.tab_title.tab_title = named_tab();
     source.save(&rdp);
     for (protocol, id) in [
         (ProfileProtocol::Ssh, linked.profile.id),
@@ -761,4 +782,166 @@ fn session_dynamic_forward_logins_are_cleared_and_listed() {
         .map(|field| (field.item.as_str(), field.field.as_str()))
         .collect();
     assert_eq!(listed, [("tunnel", "credential")]);
+}
+
+/// The empty "Default" profile of every protocol and its default pointer, as a fresh install
+/// has them.
+fn seed_empty_defaults(install: &Install) -> Vec<ProtocolProfileId> {
+    let mut ids = Vec::new();
+    macro_rules! seed {
+        ($($kind:ident),*) => {$(
+            let default = $kind::empty("Default".into());
+            install.save(&default);
+            install
+                .stores
+                .set_default_profile(default.protocol(), Some(default.id))
+                .expect("default");
+            ids.push(default.id);
+        )*};
+    }
+    seed!(
+        SshProtocolProfile,
+        SftpProtocolProfile,
+        ScpProtocolProfile,
+        TelnetProtocolProfile,
+        SerialProtocolProfile,
+        RdpProtocolProfile,
+        VncProtocolProfile,
+        FtpProtocolProfile,
+        LocalShellProtocolProfile
+    );
+    ids
+}
+
+#[test]
+fn a_full_backup_leaves_out_the_empty_defaults_and_their_pointers() {
+    let source = Install::new();
+    let defaults = seed_empty_defaults(&source);
+    assert_eq!(defaults.len(), ProfileProtocol::ALL.len());
+    let everything = Selection::everything(&source.stores).expect("everything");
+    assert!(everything.protocol_profiles.is_empty());
+
+    let bundle = Exporter::new(&source.stores)
+        .bundle(&everything)
+        .expect("bundle");
+
+    assert!(bundle.entities.protocol_profiles().is_empty());
+    assert!(bundle.entities.protocol_defaults.is_none());
+}
+
+#[test]
+fn an_empty_default_is_not_pulled_back_by_a_session_that_names_no_profile() {
+    let source = Install::new();
+    seed_empty_defaults(&source);
+    let mut custom = SshProtocolProfile::empty("Custom".into());
+    custom.tab_title.tab_title = named_tab();
+    source.save(&custom);
+    source.save(&ssh_session("bare", None));
+
+    let bundle = Exporter::new(&source.stores)
+        .bundle(&Selection::everything(&source.stores).expect("everything"))
+        .expect("bundle");
+
+    assert_eq!(
+        ids(&bundle.entities.ssh_protocol_profiles),
+        HashSet::from([custom.id.0])
+    );
+    assert_eq!(bundle.entities.protocol_profiles().len(), 1);
+    assert!(bundle.entities.protocol_defaults.is_none());
+}
+
+#[test]
+fn a_profile_with_a_unit_set_or_a_session_naming_it_is_kept_whatever_it_is_called() {
+    let source = Install::new();
+    seed_empty_defaults(&source);
+    let mut set = TelnetProtocolProfile::empty("Default".into());
+    set.endpoint.port = Some(2323);
+    let named = SshProtocolProfile::empty("Pinned".into());
+    let unused = VncProtocolProfile::empty("Unused".into());
+    source.save(&set);
+    source.save(&named);
+    source.save(&unused);
+    let mut user = ssh_session("pinned user", None);
+    user.protocol_profile = Some(named.id);
+    source.save(&user);
+
+    let bundle = Exporter::new(&source.stores)
+        .bundle(&Selection::everything(&source.stores).expect("everything"))
+        .expect("bundle");
+
+    let mut labels = bundle.entities.protocol_profile_labels();
+    labels.sort();
+    assert_eq!(labels, ["SSH: Pinned", "Telnet: Default"]);
+}
+
+#[test]
+fn a_profile_that_cannot_be_read_stays_selected() {
+    let source = Install::new();
+    let mut broken = SshProtocolProfile::empty("Broken".into());
+    broken.tab_title.tab_title = named_tab();
+    source.save(&broken);
+    let file = format!("{}.toml", broken.id.0);
+    let mut pending = vec![source._dir.path().to_owned()];
+    let mut path = None;
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).expect("read dir").flatten() {
+            if entry.path().is_dir() {
+                pending.push(entry.path());
+            } else if entry.file_name().to_string_lossy() == file {
+                path = Some(entry.path());
+            }
+        }
+    }
+    std::fs::write(path.expect("the profile file"), "not toml = = =").expect("corrupt");
+
+    let everything = Selection::everything(&source.stores).expect("everything");
+
+    assert_eq!(
+        everything.protocol_profiles,
+        [ProfileRef {
+            protocol: ProfileProtocol::Ssh,
+            id: broken.id
+        }]
+    );
+    assert!(
+        Exporter::new(&source.stores).bundle(&everything).is_err(),
+        "the export reports it"
+    );
+}
+
+#[test]
+fn importing_a_backup_adds_no_extra_default_profiles() {
+    let source = Install::new();
+    seed_empty_defaults(&source);
+    let pinned = SshProtocolProfile::empty("Pinned".into());
+    source.save(&pinned);
+    let mut pinned_user = ssh_session("pinned user", None);
+    pinned_user.protocol_profile = Some(pinned.id);
+    source.save(&pinned_user);
+    let file = source.export(&Selection::everything(&source.stores).expect("everything"));
+
+    let mut target = Install::new();
+    let own = seed_empty_defaults(&target);
+    let report = target.import(&file, &Resolutions::new()).expect("import");
+
+    let mut added: Vec<_> = report.added.iter().map(|item| item.kind).collect();
+    added.sort_by_key(|kind| format!("{kind:?}"));
+    assert_eq!(added, [ItemKind::ProtocolProfile, ItemKind::Session]);
+    assert_eq!(
+        target.count::<SshProtocolProfile>(),
+        2,
+        "its own default and Pinned"
+    );
+    assert_eq!(
+        target.load(&pinned_user).map(|s| s.protocol_profile),
+        Some(Some(pinned.id))
+    );
+    assert_eq!(
+        target
+            .stores
+            .default_profile(ProfileProtocol::Ssh)
+            .expect("default"),
+        Some(own[0]),
+        "its defaults are untouched"
+    );
 }

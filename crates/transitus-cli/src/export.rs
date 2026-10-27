@@ -153,6 +153,7 @@ impl<'a> ExportCommand<'a> {
             bar_assignments: chosen.has(ExportCategory::BarAssignments),
             settings: chosen.has(ExportCategory::Settings),
             include_credentials: self.args.with_credentials,
+            skip_default_pull: everything.skip_default_pull,
         }
     }
 }

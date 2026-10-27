@@ -54,21 +54,44 @@ pub struct Selection {
     /// profiles, proxies and button strings refer to is included, still only inside the
     /// encrypted file.
     pub include_credentials: bool,
+    /// The listed protocol profiles are every one worth keeping (a full backup), so a session
+    /// that names none does not bring in the default profile of its protocol on top, which
+    /// would put an empty one back.
+    pub skip_default_pull: bool,
 }
 
 impl Selection {
-    /// Every stored item, without credentials: a full backup. The settings live outside the
-    /// stores, so a caller that wants them sets [`Selection::settings`].
+    /// Every stored item, without credentials: a full backup. A protocol profile that sets
+    /// nothing and that no stored session names (the empty "Default" a fresh install creates) is
+    /// left out. The settings live outside the stores, so a caller that wants them sets
+    /// [`Selection::settings`].
     pub fn everything(stores: &Stores) -> io::Result<Self> {
+        let named: HashSet<(ProfileProtocol, ProtocolProfileId)> = stores
+            .sessions
+            .list()?
+            .into_iter()
+            .filter_map(|id| stores.sessions.load(id).ok())
+            .filter_map(|loaded| {
+                let session = loaded.into_value();
+                Some((
+                    ProfileProtocol::of(&session.protocol),
+                    session.protocol_profile?,
+                ))
+            })
+            .collect();
         let mut protocol_profiles = Vec::new();
         macro_rules! list {
             ($($field:ident: $ty:ident = $protocol:ident,)*) => {
-                $(protocol_profiles.extend(stores.$field.list()?.into_iter().map(|id| {
-                    ProfileRef {
-                        protocol: ProfileProtocol::$protocol,
-                        id,
+                $(for id in stores.$field.list()? {
+                    // A profile that cannot be read stays selected, so the export reports it.
+                    let empty = stores.$field.load(id).is_ok_and(|loaded| loaded.value().sets_nothing());
+                    if !empty || named.contains(&(ProfileProtocol::$protocol, id)) {
+                        protocol_profiles.push(ProfileRef {
+                            protocol: ProfileProtocol::$protocol,
+                            id,
+                        });
                     }
-                }));)*
+                })*
             };
         }
         protocol_kinds!(list);
@@ -85,6 +108,7 @@ impl Selection {
             bar_assignments: true,
             settings: false,
             include_credentials: false,
+            skip_default_pull: true,
         })
     }
 }
@@ -139,7 +163,8 @@ impl<'a> Exporter<'a> {
         let stores = self.stores;
         let tree = Tree::load(stores)?;
         let subtree = tree.subtree(&selection.folders)?;
-        let mut closure = Closure::new(stores, &tree, !selection.protocol_profiles.is_empty());
+        let with_defaults = !selection.protocol_profiles.is_empty() && !selection.skip_default_pull;
+        let mut closure = Closure::new(stores, &tree, with_defaults);
         for &profile in &selection.protocol_profiles {
             closure.add_profile(profile, true)?;
         }

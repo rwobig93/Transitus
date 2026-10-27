@@ -142,7 +142,10 @@ impl Data {
         }
         save(&data, &used);
         save(&data, &prod);
-        save(&data, &SshProtocolProfile::empty("Spare".into()));
+        // A profile that sets nothing and that no session names is left out of a full backup.
+        let mut spare = SshProtocolProfile::empty("Spare".into());
+        spare.endpoint.port = Some(2222);
+        save(&data, &spare);
         save(&data, &ssh_profile("Spare"));
         save(
             &data,
@@ -312,6 +315,7 @@ fn every_category_starts_ticked_and_unticking_one_empties_only_its_part_of_the_s
         bar_assignments: true,
         settings: true,
         include_credentials: false,
+        skip_default_pull: true,
     };
     let sizes = |s: &Selection| {
         [

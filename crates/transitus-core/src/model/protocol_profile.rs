@@ -462,6 +462,11 @@ macro_rules! protocol_profile {
                 Self::with_id(ProtocolProfileId::random(), name)
             }
 
+            /// Whether the profile sets no unit at all: every setting inherits.
+            pub fn sets_nothing(&self) -> bool {
+                *self == Self::with_id(self.id, self.name.clone())
+            }
+
             fn with_id(id: ProtocolProfileId, name: String) -> Self {
                 Self {
                     id,
@@ -625,5 +630,31 @@ protocol_profile! {
     LocalShellProtocolProfile, LocalShell {
         terminal: TerminalOverrides,
         tab_title: TabTitleOverrides,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_profile_sets_nothing_until_one_unit_is_set() {
+        let mut telnet = TelnetProtocolProfile::empty("Default".to_owned());
+        assert!(telnet.sets_nothing());
+        telnet.endpoint.port = Some(2323);
+        assert!(!telnet.sets_nothing());
+
+        let mut local = LocalShellProtocolProfile::empty("Default".to_owned());
+        assert!(local.sets_nothing());
+        local.terminal.cursor_blink = Some(true);
+        assert!(!local.sets_nothing());
+    }
+
+    #[test]
+    fn the_built_in_baseline_sets_something_and_a_rename_sets_nothing_more() {
+        assert!(!SshProtocolProfile::builtin_profile().sets_nothing());
+        let mut empty = SshProtocolProfile::empty("A".to_owned());
+        empty.name = "Another name".to_owned();
+        assert!(empty.sets_nothing(), "the rule is content, not name");
     }
 }

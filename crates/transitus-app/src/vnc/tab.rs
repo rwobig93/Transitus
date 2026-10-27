@@ -771,7 +771,11 @@ impl VncTab {
             return Task::none();
         }
         match message.action {
-            Action::Reconnect => self.reconnect(),
+            Action::Reconnect => {
+                if let Some(tab) = self.tab {
+                    self.hub.send(Message::Reconnect { tab });
+                }
+            }
             Action::Disconnect => {
                 if let Some(handle) = self.handle() {
                     handle.close();
@@ -1403,6 +1407,22 @@ mod tests {
         let _ = tab.on_session_event(&mut RemoteDisplay::blank(), 1, SessionEvent::Link(closed));
         assert!(tab.can_reconnect());
         assert!(!tab.wants_password(), "the user ended it");
+    }
+
+    #[test]
+    fn the_bars_reconnect_asks_the_app_and_leaves_the_tab_as_it_is() {
+        let (mut tab, mut hub) = tab();
+        tab.start(TabId::test(1));
+        let closed = LinkState::Closed { error: None };
+        let _ = tab.on_session_event(&mut RemoteDisplay::blank(), 1, SessionEvent::Link(closed));
+        while hub.try_recv().is_ok() {}
+
+        let _ = tab.update(tab.message(Action::Reconnect));
+        assert!(tab.can_reconnect(), "the app reconnects, not the tab");
+        assert!(
+            matches!(hub.try_recv(), Ok(Message::Reconnect { tab }) if tab == TabId::test(1)),
+            "the request goes to the app"
+        );
     }
 
     #[test]

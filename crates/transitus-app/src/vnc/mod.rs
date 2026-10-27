@@ -183,6 +183,9 @@ pub enum Message {
     },
     /// The tab's bar asked to split, span or fit its monitor windows (7-6).
     Monitors { tab: TabId, request: Request },
+    /// The tab's bar or failure panel asked to connect again; the app reads the saved session
+    /// and asks to unlock the vault first when it needs a stored credential.
+    Reconnect { tab: TabId },
     /// The wait of a restored tab behind another is over: it connects now if it is shown, else
     /// at its first showing.
     StartDue { tab: TabId },
@@ -961,6 +964,8 @@ impl VncSessions {
                 Self::start_due(tab, windows);
                 return Task::none();
             }
+            // The app answers it before the sessions see it.
+            Message::Reconnect { .. } => return Task::none(),
             Message::Session { tab, .. }
             | Message::ClipboardReceived { tab, .. }
             | Message::Retargeted { tab, .. } => tab,
@@ -1039,6 +1044,7 @@ impl VncSessions {
             Message::Prompt(_)
             | Message::Identity { .. }
             | Message::Monitors { .. }
+            | Message::Reconnect { .. }
             | Message::StartDue { .. } => Task::none(),
         }
     }

@@ -1183,6 +1183,9 @@ impl App {
             Message::RemoteDisplay(message) => {
                 crate::widgets::remote_display::demo::route(&mut self.panels, message);
             }
+            Message::Vnc(crate::vnc::Message::Reconnect { tab }) => {
+                return self.vnc_connection_action(tab, TabAction::Reconnect);
+            }
             Message::Vnc(message) => {
                 return self
                     .vnc
@@ -5643,6 +5646,65 @@ mod tests {
             assert!(app.session_lock.is_dialog_open(), "Reconnect unlocks first");
             skip(&mut app);
             assert!(!app.session_lock.is_dialog_open());
+        }
+
+        /// The running connection number of VNC tab `tab`.
+        fn vnc_generation(app: &mut App, tab: TabId) -> u64 {
+            let (_, vnc) = app
+                .windows
+                .display_tab_mut::<VncTab>(tab)
+                .expect("a VNC tab");
+            (0..16).find(|n| vnc.is_current(*n)).expect("a generation")
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_bar_reconnect_of_a_vnc_tab_unlocks_first_and_connects_after_the_dialog() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let closed = ClosedPort::reserve();
+            let (mut app, credential) = app_with_locked_vault(&dir);
+            let key = VncKey::Saved(vnc_session(dir.path(), credential, closed.port())).to_string();
+            save_layout(&dir, vec![(key.clone(), vnc_placeholder())]);
+            restore_layout(&mut app, dir.path());
+            let tab = tab_of(&app, &key);
+            skip(&mut app);
+            let first = vnc_generation(&mut app, tab);
+
+            let _ = app.update(Message::Vnc(crate::vnc::Message::Reconnect { tab }));
+            assert!(app.session_lock.is_dialog_open(), "the bar unlocks first");
+            assert_eq!(vnc_generation(&mut app, tab), first, "not connected yet");
+
+            unlock(&mut app);
+            assert!(!app.session_lock.is_dialog_open());
+            assert_eq!(vnc_generation(&mut app, tab), first + 1, "connected after");
+
+            let _ = app.update(Message::Vnc(crate::vnc::Message::Reconnect { tab }));
+            assert!(
+                !app.session_lock.is_dialog_open(),
+                "an unlocked vault does not ask"
+            );
+            assert_eq!(vnc_generation(&mut app, tab), first + 2);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_bar_reconnect_of_a_quick_vnc_tab_connects_at_once() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let closed = ClosedPort::reserve();
+            let (mut app, _) = app_with_locked_vault(&dir);
+            let key = VncKey::Quick {
+                host: "127.0.0.1".into(),
+                port: closed.port(),
+                username: None,
+            }
+            .to_string();
+            save_layout(&dir, vec![(key.clone(), vnc_placeholder())]);
+            restore_layout(&mut app, dir.path());
+            let tab = tab_of(&app, &key);
+            assert!(!app.session_lock.is_dialog_open(), "nothing stored to read");
+            let first = vnc_generation(&mut app, tab);
+
+            let _ = app.update(Message::Vnc(crate::vnc::Message::Reconnect { tab }));
+            assert!(!app.session_lock.is_dialog_open());
+            assert_eq!(vnc_generation(&mut app, tab), first + 1);
         }
     }
 

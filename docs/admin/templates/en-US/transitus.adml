@@ -227,6 +227,13 @@ If you disable this setting, SSH sessions connect without X11 forwarding and say
 
 If you enable or do not configure this setting, each session decides.</string>
 
+      <string id="LocalShellSessions">Allow local shell sessions</string>
+      <string id="LocalShellSessions_Help">Controls whether Transitus may open a command prompt on this computer in a tab (a local shell session).
+
+If you disable this setting, local shell sessions cannot be created, opened or driven: the example local session is not created, typing localhost in the connect bar keeps its network meaning, a saved local shell session shows "Local shells are turned off by your administrator" instead of connecting, and scripts and the automation API refuse local shells. Saved sessions stay on disk and SSH or Telnet sessions to localhost are not affected.
+
+If you enable or do not configure this setting, local shell sessions are available.</string>
+
       <string id="UpdatesEnabled">Update checks</string>
       <string id="UpdatesEnabled_Help">Controls whether Transitus looks for new releases.
 

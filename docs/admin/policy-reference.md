@@ -46,6 +46,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | SSH forwards beyond loopback | `SshNonLoopbackBinds` (DWORD) | `ssh_non_loopback_binds` | `0` or `1`, `false` or `true` | allowed, with the forward's own opt-in |
 | SSH agent forwarding | `SshAgentForwarding` (DWORD) | `ssh_agent_forwarding` | `0` or `1`, `false` or `true` | allowed |
 | SSH X11 forwarding | `SshX11Forwarding` (DWORD) | `ssh_x11_forwarding` | `0` or `1`, `false` or `true` | allowed |
+| Local shell sessions | `LocalShellSessions` (DWORD) | `local_shell_sessions` | `0` or `1`, `false` or `true` | allowed |
 | Changed server identities | `ForbidChangedIdentityUpdate` (DWORD) | `forbid_changed_identity_update` | `0` or `1`, `false` or `true` | users may update |
 | Update checks | `UpdatesEnabled` (DWORD) | `updates_enabled` | `0` or `1`, `false` or `true` | on |
 | Update check interval | `UpdateCheckIntervalHours` (DWORD) | `update_check_interval_hours` | `1` to `720` | `24` |
@@ -75,6 +76,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | RDP smart card sign-in without NLA | `0` forbids it. See [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) | Yes |
 | RDP sessions without NLA (TLS only) | `0` forbids them: the session editor locks the choice to NLA, scripts cannot save a TLS-only session and a stored TLS-only session is refused at connect time. See [rdp-nla-policy.md](rdp-nla-policy.md) | Yes |
 | SSH port forwarding, forwards beyond loopback, agent forwarding, X11 forwarding | `0` forbids that forwarding: a session connects without it and says so, the session editor locks it, scripts cannot turn it on. `1` leaves the choice to each session. See [ssh-forwarding-policy.md](ssh-forwarding-policy.md) | Yes |
+| Local shell sessions | `0` forbids local shells: no example session, bare `localhost` keeps its network meaning, a saved local shell refuses to open and scripts and the automation API refuse them. SSH to `localhost` is not affected. See [local-shell-policy.md](local-shell-policy.md) | Yes |
 | Changed server identities | `1` removes "accept the changed identity" from VNC, RDP and SSH host key prompts and refuses it in the protocol layers. See [changed-identity-policy.md](changed-identity-policy.md) | Yes |
 | Update checks | `0` makes no request to the update server at all (manual checks included) and refuses installs. `1` keeps background checks on and locks that. See [update-check-policy.md](update-check-policy.md) | Yes |
 | Update check interval | Hours between background checks, rejected (never clamped) outside 1 to 720 | Yes |

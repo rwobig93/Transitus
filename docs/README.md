@@ -44,6 +44,7 @@ Start with [Sessions](user/sessions.md) to connect, then the page for what you w
 | [Update check policy](admin/update-check-policy.md) | Turn update checks off or set their schedule, proxy and firewall needs, `transitus --check-for-updates` for scripts |
 | [RDP without NLA policy](admin/rdp-nla-policy.md) | Forbid RDP sessions without Network Level Authentication |
 | [SSH forwarding policy](admin/ssh-forwarding-policy.md) | Forbid SSH port, agent and X11 forwarding |
+| [Local shell policy](admin/local-shell-policy.md) | Forbid local shell sessions |
 | [Kerberos](admin/kerberos.md) | Single sign-on for SSH |
 | [Smart cards on Linux](admin/smartcard-linux.md) | pcscd and polkit setup |
 | [RDP smart card sign-in](admin/rdp-smartcard-sign-in.md) | Signing in to RDP servers with a card |

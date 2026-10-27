@@ -384,6 +384,16 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="LocalShellSessions" class="Machine" displayName="$(string.LocalShellSessions)" explainText="$(string.LocalShellSessions_Help)" key="Software\Policies\Transitus" valueName="LocalShellSessions">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
     <policy name="UpdatesEnabled" class="Machine" displayName="$(string.UpdatesEnabled)" explainText="$(string.UpdatesEnabled_Help)" key="Software\Policies\Transitus" valueName="UpdatesEnabled">
       <parentCategory ref="Transitus_Updates" />
       <supportedOn ref="SUPPORTED_Transitus" />

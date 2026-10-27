@@ -3053,10 +3053,13 @@ impl App {
             }
             message => message,
         };
-        let task = self
+        let mut task = self
             .profile_editors
             .update(message)
             .map(Message::ProfileEditors);
+        if self.profile_editors.take_credential_request() {
+            task = Task::batch([task, self.open_vault_manager()]);
+        }
         if !self.profile_editors.take_changes().is_empty() {
             self.sessions.reapply_profiles(
                 self.settings.effective(),
@@ -5238,6 +5241,40 @@ mod tests {
             !app.session_lock.is_dialog_open(),
             "nothing opened over the main window"
         );
+    }
+
+    #[test]
+    fn manage_credentials_from_a_protocol_profile_opens_the_window_and_keeps_its_edits() {
+        use crate::dialogs::profile_editors::protocol::{FormEdit, ProtocolMessage};
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_unlocked_vault(&dir);
+        app.profile_editors.set_data_dir(dir.path());
+        let _ = app.update(show_profiles());
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Open(
+            profile_editors::ProfileType::Protocols,
+        )));
+        let ssh = |message| {
+            Message::ProfileEditors(profile_editors::Message::Protocols(ProtocolMessage::Ssh(
+                message,
+            )))
+        };
+        let _ = app.update(ssh(ShellMessage::New));
+        let _ = app.update(ssh(ShellMessage::Edit(FormEdit::Form(
+            session_editor::Message::Edit(session_editor::Edit::Name("Lab".to_owned())),
+        ))));
+        assert_eq!(app.profile_editors.dirty_count(), 1);
+
+        let _ = app.update(ssh(ShellMessage::Edit(FormEdit::Form(
+            session_editor::Message::ManageCredentials,
+        ))));
+
+        assert_eq!(credentials_windows(&app).len(), 1);
+        assert!(app.session_lock.is_manager_open());
+        assert!(app.profile_editors.is_open());
+        assert_eq!(app.profile_editors.dirty_count(), 1, "the edits stay");
+        assert!(!app.profile_editors.take_credential_request());
     }
 
     #[test]

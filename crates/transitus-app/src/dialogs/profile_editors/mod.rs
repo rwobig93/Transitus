@@ -363,6 +363,18 @@ impl ProfileEditors {
         std::mem::take(&mut self.protocol_changes)
     }
 
+    /// Whether the open protocol profile asked for the credential manager since the last call;
+    /// the app opens it over the editors.
+    pub fn take_credential_request(&mut self) -> bool {
+        match self.dialog.as_mut() {
+            Some(Dialog {
+                state: State::Ready(Open::Protocols(pane)),
+                ..
+            }) => pane.take_credential_request(),
+            _ => false,
+        }
+    }
+
     /// What was saved, deleted or made the default since the last call; the app then applies
     /// the profiles again to the open tabs.
     pub fn take_changes(&mut self) -> ProfileChanges {

@@ -397,6 +397,33 @@ fn a_built_in_form_has_no_control_to_type_in_and_the_banner_keeps_only_its_usage
 }
 
 #[test]
+fn a_profile_form_offers_the_credential_manager_and_asks_the_app_for_it_once() {
+    use crate::dialogs::keys::harness::Ui;
+
+    let mut f = fixture();
+    f.to::<SshProtocolProfile>(ShellMessage::Select(
+        SshProtocolProfile::builtin_profile().id,
+    ));
+    f.to::<SshProtocolProfile>(ShellMessage::Duplicate);
+    let button =
+        WidgetId::from("session-editor-manage-credentials-18446744073709551615".to_owned());
+    let pressed = {
+        let mut ui = Ui::new(f.editor::<SshProtocolProfile>().form().view());
+        ui.focus(button);
+        ui.tap(iced::keyboard::key::Named::Enter)
+    };
+    assert_eq!(format!("{pressed:?}"), "[ManageCredentials]");
+    assert!(!f.pane.take_credential_request(), "nothing was sent yet");
+
+    f.to::<SshProtocolProfile>(ShellMessage::Edit(FormEdit::Form(
+        session_editor::Message::ManageCredentials,
+    )));
+
+    assert!(f.pane.take_credential_request());
+    assert!(!f.pane.take_credential_request(), "asked once");
+}
+
+#[test]
 fn the_selector_lists_every_protocol_and_shows_the_one_picked() {
     let mut f = fixture();
     assert_eq!(f.pane.protocol(), ProfileProtocol::Ssh);

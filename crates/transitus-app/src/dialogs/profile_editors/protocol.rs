@@ -408,6 +408,8 @@ pub struct ProtocolEditor<K: EditedKind> {
     fix_error: Option<String>,
     /// Work the last edit asked for, run by the pane.
     task: Option<FormTask>,
+    /// "Manage credentials..." was pressed; the app opens the credential manager.
+    credentials_requested: bool,
 }
 
 impl<K: EditedKind> ProtocolEditor<K> {
@@ -447,6 +449,11 @@ impl<K: EditedKind> ProtocolEditor<K> {
             ),
             _ => Census::default(),
         };
+    }
+
+    /// Whether the credential manager was asked for since the last call.
+    fn take_credential_request(&mut self) -> bool {
+        std::mem::take(&mut self.credentials_requested)
     }
 
     /// The work the last edit asked for, once.
@@ -620,6 +627,7 @@ impl<K: EditedKind> ProfileEditor for ProtocolEditor<K> {
             fixed: Vec::new(),
             fix_error: None,
             task: None,
+            credentials_requested: false,
         }
     }
 
@@ -635,6 +643,9 @@ impl<K: EditedKind> ProfileEditor for ProtocolEditor<K> {
 
     fn edit(&mut self, edit: FormEdit) {
         match edit {
+            FormEdit::Form(session_editor::Message::ManageCredentials) => {
+                self.credentials_requested = true;
+            }
             FormEdit::Form(message) => {
                 // A row changed: the last check's answer no longer applies.
                 self.loop_fixes.clear();
@@ -772,6 +783,13 @@ fn attach<K: EditedKind>(
         .collect()
 }
 
+/// Whether the open editor of `pane` asked for the credential manager.
+fn credential_request<K: EditedKind>(pane: &mut Pane<ProtocolEditor<K>>) -> bool {
+    pane.shell
+        .editor_mut()
+        .is_some_and(ProtocolEditor::take_credential_request)
+}
+
 /// The work the open editor of `pane` asked for, as a task whose answer is `wrap`ped.
 fn editor_task<K: EditedKind>(
     pane: &mut Pane<ProtocolEditor<K>>,
@@ -838,6 +856,12 @@ macro_rules! protocol_panes {
             fn take_focus(&mut self) -> Option<Id> {
                 match self {
                     $(Self::$variant(pane) => TabPane::take_focus(pane.as_mut()),)+
+                }
+            }
+
+            fn take_credential_request(&mut self) -> bool {
+                match self {
+                    $(Self::$variant(pane) => credential_request(pane),)+
                 }
             }
 
@@ -957,6 +981,11 @@ pub struct ProtocolPane {
 }
 
 impl ProtocolPane {
+    /// Whether the open profile asked for the credential manager since the last call.
+    pub fn take_credential_request(&mut self) -> bool {
+        self.pane.take_credential_request()
+    }
+
     /// What the shells wrote since the last call, oldest first.
     pub fn take_changes(&mut self) -> Vec<ProtocolChange> {
         std::mem::take(&mut self.changes)

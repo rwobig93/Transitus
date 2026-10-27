@@ -140,6 +140,19 @@ struct Shared {
     fault: Mutex<Option<CutAfter>>,
     sessions: Mutex<Vec<JoinHandle<()>>>,
     refuse_logins: AtomicBool,
+    presented: Mutex<Option<TestCert>>,
+}
+
+impl Shared {
+    /// The certificate the server presents: a later [`FtpServer::present`] wins over the option.
+    fn cert(&self) -> Option<TestCert> {
+        let presented = self
+            .presented
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        presented.or_else(|| self.options.cert.clone())
+    }
 }
 
 pub struct FtpServer {
@@ -174,6 +187,7 @@ impl FtpServer {
             fault: Mutex::default(),
             sessions: Mutex::default(),
             refuse_logins: AtomicBool::new(false),
+            presented: Mutex::default(),
         });
         let accepting = shared.clone();
         let task = tokio::spawn(async move {
@@ -219,6 +233,15 @@ impl FtpServer {
     /// Answers every later sign-in with `530`.
     pub fn refuse_logins(&self) {
         self.shared.refuse_logins.store(true, Ordering::Relaxed);
+    }
+
+    /// Presents `cert` on every later TLS handshake (control and data).
+    pub fn present(&self, cert: &TestCert) {
+        *self
+            .shared
+            .presented
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(cert.clone());
     }
 
     /// Closes every established control connection; new ones are still accepted.
@@ -310,7 +333,7 @@ async fn stat_of(fs: &MemoryFs, path: &str) -> Option<transitus_ssh::sftp::FileE
 impl Session {
     async fn run(shared: Arc<Shared>, stream: TcpStream) -> std::io::Result<()> {
         let options = shared.options.clone();
-        let control: Box<dyn Io> = match (&options.cert, options.security) {
+        let control: Box<dyn Io> = match (shared.cert(), options.security) {
             (Some(cert), Security::Implicit) => Box::new(cert.acceptor.accept(stream).await?),
             _ => Box::new(stream),
         };
@@ -402,7 +425,7 @@ impl Session {
         match verb {
             "AUTH" if options.auth_tls && options.security == Security::Explicit => {
                 self.reply("234 AUTH TLS ok").await?;
-                let cert = options.cert.expect("explicit TLS has a certificate");
+                let cert = self.shared.cert().expect("explicit TLS has a certificate");
                 let plain = std::mem::replace(&mut self.control, Box::new(tokio::io::duplex(1).0));
                 self.control = Box::new(cert.acceptor.accept(plain).await?);
                 Ok(())
@@ -623,7 +646,7 @@ impl Session {
         if !self.data_tls {
             return Ok(Some(Box::new(tcp)));
         }
-        let cert = self.shared.options.cert.clone().expect("PROT P needs TLS");
+        let cert = self.shared.cert().expect("PROT P needs TLS");
         Ok(Some(Box::new(cert.acceptor.accept(tcp).await?)))
     }
 

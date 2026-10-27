@@ -710,6 +710,47 @@ async fn a_dropped_idle_connection_is_replaced_without_losing_the_session() {
 }
 
 #[tokio::test]
+async fn a_keepalive_redial_never_asks_about_a_changed_certificate() {
+    let cert = TestCert::generate();
+    let server = FtpServer::start(Options::tls(Security::Explicit, &cert)).await;
+    let pins = Arc::new(MemoryPinStore::default());
+    pins.pin(&endpoint(&server), cert.fingerprint())
+        .expect("pin");
+    let prompter = Prompter::new(TrustDecision::Reject);
+    let fs = bounded(FtpFs::connect(
+        config(&server, FtpSecurity::ExplicitTls),
+        Arc::new(TcpDialer),
+        Arc::new(CertificateTrust::pins_only(pins.clone())),
+        prompter.clone(),
+    ))
+    .await
+    .expect("connects");
+
+    let other = TestCert::generate();
+    server.present(&other);
+    server.drop_sessions().await;
+    bounded(fs.keepalive()).await;
+    assert!(prompter.asked().is_empty(), "no question in the background");
+    assert_eq!(is_lost(&fs).await, None, "the server did answer");
+    assert_eq!(
+        pins.pinned(&endpoint(&server)).expect("pins"),
+        Some(cert.fingerprint())
+    );
+
+    let refused = bounded(fs.list("/")).await;
+    assert!(
+        refused.is_err_and(|err| err.to_string().contains("rejected")),
+        "the next operation fails on the rejected certificate"
+    );
+    let asked = prompter.asked();
+    assert_eq!(asked.len(), 1, "the operation asks once");
+    assert!(matches!(
+        asked[0].problem,
+        TrustProblem::Changed { pinned } if pinned == cert.fingerprint()
+    ));
+}
+
+#[tokio::test]
 async fn a_refused_sign_in_after_a_drop_is_a_lost_session() {
     let (server, fs) = start(&Options::plain()).await;
     server.refuse_logins();

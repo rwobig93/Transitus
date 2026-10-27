@@ -66,11 +66,12 @@ struct Inner {
 }
 
 impl Inner {
-    /// Signs in a new connection, asking about an untrusted certificate once.
-    async fn open_client(&self) -> Result<FtpClient, FtpError> {
+    /// Signs in a new connection, asking about an untrusted certificate once when `ask` is set
+    /// (otherwise [`FtpError::Untrusted`] is returned as is).
+    async fn open_client(&self, ask: bool) -> Result<FtpClient, FtpError> {
         let connect = || FtpClient::connect(&self.config, self.dialer.clone(), self.tls.clone());
         match connect().await {
-            Err(FtpError::Untrusted(certificate)) => {
+            Err(FtpError::Untrusted(certificate)) if ask => {
                 let decision = tokio::time::timeout(
                     FTP_PROMPT_TIMEOUT,
                     self.prompter.ask((*certificate).clone()),
@@ -86,8 +87,8 @@ impl Inner {
 
     /// [`open_client`](Self::open_client) that records the session as lost when the failure
     /// says the server cannot be reached.
-    async fn redial(&self) -> Result<FtpClient, FtpError> {
-        let opened = self.open_client().await;
+    async fn redial(&self, ask: bool) -> Result<FtpClient, FtpError> {
+        let opened = self.open_client(ask).await;
         if let Err(err) = &opened
             && err.is_connection_lost()
         {
@@ -239,7 +240,7 @@ impl FtpFs {
             start_dir: "/".to_owned(),
             lost: watch::Sender::new(None),
         };
-        let first = inner.open_client().await?;
+        let first = inner.open_client(true).await?;
         inner.start_dir = first.start_dir().to_owned();
         tracing::debug!(endpoint = %inner.config.endpoint(), tls = first.is_tls(), "ftp session connected");
         inner.put_idle(first);
@@ -293,8 +294,10 @@ impl FtpFs {
     }
 
     /// Sends `NOOP` on every idle connection and replaces the ones that do not answer with a
-    /// new sign-in; when that fails too, the session is [lost](Self::lost). A connection being
-    /// checked counts against the connection limit like one in use.
+    /// new sign-in; when that fails too, the session is [lost](Self::lost). A new sign-in never
+    /// asks about a certificate: an untrusted one only drops the connection and the next
+    /// operation asks. A connection being checked counts against the connection limit like one
+    /// in use.
     pub async fn keepalive(&self) {
         let count = self.inner.idle().len();
         for _ in 0..count {
@@ -306,8 +309,15 @@ impl FtpFs {
             };
             if idle.client.noop().await.is_ok() {
                 self.inner.put_idle(idle.client);
-            } else if let Ok(client) = self.inner.redial().await {
-                self.inner.put_idle(client);
+            } else {
+                match self.inner.redial(false).await {
+                    Ok(client) => self.inner.put_idle(client),
+                    // The server answered; the next operation asks about its certificate.
+                    Err(FtpError::Untrusted(_)) => {
+                        tracing::debug!("a keepalive redial met an untrusted certificate");
+                    }
+                    Err(_) => {}
+                }
             }
         }
     }
@@ -352,7 +362,7 @@ impl FtpFs {
                 return Ok(self.leased(idle.client, permit));
             }
         }
-        let client = self.inner.redial().await?;
+        let client = self.inner.redial(true).await?;
         Ok(self.leased(client, permit))
     }
 

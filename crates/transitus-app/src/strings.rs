@@ -3807,6 +3807,9 @@ pub const VNC_RETRY_STOP_TYPED: &str = "The saved session now connects to anothe
 /// Why a VNC tab stopped reconnecting on its own: the jump hosts of its saved session need a
 /// login the tab did not open, which a manual reconnect opens.
 pub const VNC_RETRY_STOP_JUMP_LOGIN: &str = "The saved session now needs another jump host login, which Reconnect opens, so the tab stopped reconnecting";
+/// Why a VNC tab stopped reconnecting on its own: its saved session now names another host or
+/// port, which only a manual Reconnect may move the tab to.
+pub const VNC_RETRY_STOP_ENDPOINT: &str = "The saved session now connects to another host or port, which Reconnect opens, so the tab stopped reconnecting";
 
 /// Why a VNC tab stopped reconnecting on its own: the route of its saved session (jump hosts,
 /// proxy) cannot be used.

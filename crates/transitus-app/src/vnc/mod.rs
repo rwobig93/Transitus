@@ -90,6 +90,7 @@ use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, pars
 use crate::rdp_session::START_FALLBACK;
 use crate::remote_profiles::{ProfileInputs, QuickProfile};
 pub use crate::remote_prompt::Reply;
+use crate::session::ChainSource;
 use crate::session::spec::{SavedResolver, SavedSession, folder_for_title};
 use crate::strings;
 use crate::widgets::remote_display;
@@ -216,6 +217,8 @@ pub struct ConnectEnv<'a> {
     /// Opens 5-4 chains with the terminal sessions' verifier and prompts, given the username
     /// the SSH hops log in with and the tab their prompts are asked for.
     pub chains: &'a dyn Fn(&str, Option<TabId>) -> Option<ChainConnector>,
+    /// The same chain connectors for an automatic reconnect, which outlives this borrow.
+    pub chain_source: Option<ChainSource>,
 }
 
 /// The VNC session registry. See the module docs.
@@ -412,6 +415,7 @@ impl VncSessions {
                     proxy: env.proxy.clone(),
                     locked_proxy: env.locked_proxy,
                     profiles: env.profiles.clone(),
+                    chains: env.chain_source.clone(),
                 }
             }),
             target,

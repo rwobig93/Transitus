@@ -397,6 +397,7 @@ impl VncTab {
             self.framebuffer.clone(),
             self.split.clone(),
             typed,
+            tab,
             prompter,
             deliver,
             retargets,

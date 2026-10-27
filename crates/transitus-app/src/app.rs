@@ -3499,6 +3499,7 @@ impl App {
             forbid_changed_identity_update: settings.effective().forbid_changed_identity_update,
             profiles: ProfileInputs,
             chains,
+            chain_source: sessions.chain_source(),
         }
     }
 

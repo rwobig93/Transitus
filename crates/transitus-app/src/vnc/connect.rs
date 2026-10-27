@@ -41,12 +41,13 @@ use crate::credential_origin::{
 };
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::remote_profiles::{ProfileInputs, QuickProfile, ResolvedSession};
+use crate::session::ChainSource;
 use crate::session::spec::{
     CredentialUsername, SavedResolver, endpoint, local_username, quick_chain, session_chain,
 };
 use crate::strings;
 use crate::widgets::failure_panel::{FailureReason, FailureReport, says_timed_out};
-use crate::workspace::TitleRule;
+use crate::workspace::{TabId, TitleRule};
 
 /// TCP keepalive idle time, so a silently dead link is noticed and reconnected.
 const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
@@ -369,7 +370,7 @@ pub struct Recipe {
 
 /// What the automatic reconnect of a saved session's tab reads the session with (see
 /// `super::retry`).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Follow {
     pub saved: SavedResolver,
     pub proxy: ProxyMode,
@@ -377,6 +378,9 @@ pub struct Follow {
     pub locked_proxy: bool,
     /// What protocol profiles resolve over.
     pub profiles: ProfileInputs,
+    /// Opens a chain connector for an edited jump route; without it such an edit stops the
+    /// retries.
+    pub chains: Option<ChainSource>,
 }
 
 impl std::fmt::Debug for Recipe {
@@ -513,12 +517,15 @@ impl Recipe {
 
     /// Starts a connection that decodes into `framebuffer` (and the monitor windows of `split`,
     /// 7-6) and reports through `deliver`. A saved session's automatic reconnects read the
-    /// session again and tell `retargets` what they switched to.
+    /// session again and tell `retargets` what they switched to; a jump route they open asks
+    /// its questions for `tab`.
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         &self,
         framebuffer: SharedFramebuffer,
         split: MonitorSplit,
         typed: Option<&[u8]>,
+        tab: TabId,
         prompter: Arc<dyn IdentityPrompter>,
         deliver: impl Fn(SessionEvent) -> bool + Send + Sync + 'static,
         retargets: Retargets,
@@ -532,7 +539,7 @@ impl Recipe {
         let sink = Box::new(SplitSink::new(framebuffer, split));
         let respec = self.follow.clone().map(|follow| {
             let running = Arc::new(self.clone());
-            SavedRetry::new(follow, running, typed, prompter, retargets).hook()
+            SavedRetry::new(follow, running, typed, tab, prompter, retargets).hook()
         });
         Ok(RfbConnection::spawn_respec(
             connect,
@@ -762,6 +769,7 @@ mod tests {
             strings::VNC_RETRY_STOP_VAULT.to_owned(),
             strings::VNC_RETRY_STOP_TYPED.to_owned(),
             strings::VNC_RETRY_STOP_JUMP_LOGIN.to_owned(),
+            strings::VNC_RETRY_STOP_ENDPOINT.to_owned(),
             strings::vnc_retry_stop_route("the jump host timed out"),
         ];
         for reason in reasons {

@@ -299,6 +299,8 @@ impl std::error::Error for RegisterError {}
 pub enum Message {
     /// An edge tab was clicked.
     TabClicked(PanelId),
+    /// A bottom tab was right-clicked: it becomes the active one without opening the drawer.
+    TabActivated(PanelId),
     /// The pin button of a panel header was clicked.
     TogglePinned(PanelId),
     /// The collapse button of a panel header was clicked.
@@ -491,6 +493,7 @@ impl<M: Send + 'static> Panels<M> {
     pub fn update(&mut self, message: Message) -> Task<M> {
         match message {
             Message::TabClicked(id) => self.dock.tab_clicked(&id),
+            Message::TabActivated(id) => self.dock.activate_drawer(&id),
             Message::TogglePinned(id) => {
                 let pinned = self.dock.is_pinned(&id);
                 // Using a panel's header counts as focusing it, so unpinning the panel in use

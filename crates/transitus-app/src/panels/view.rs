@@ -345,9 +345,13 @@ fn tab_button<'a, M: Clone + Send + 'static>(
     if tab.kind == TabKind::Collapsed {
         button
     } else {
-        mouse_area(button)
-            .on_enter(wrap(Message::TabHovered(tab.id.clone())))
-            .into()
+        let area = mouse_area(button).on_enter(wrap(Message::TabHovered(tab.id.clone())));
+        if tab.kind == TabKind::Drawer {
+            area.on_right_press(wrap(Message::TabActivated(tab.id.clone())))
+                .into()
+        } else {
+            area.into()
+        }
     }
 }
 
@@ -589,6 +593,7 @@ mod tests {
                 id: host.id(),
                 kind,
                 open,
+                active: false,
             };
             cues(tab_button(Slot::Left, &tab, &host, false, |message| {
                 message
@@ -611,6 +616,7 @@ mod tests {
                 id: host.id(),
                 kind: TabKind::Drawer,
                 open,
+                active: false,
             };
             let mut cues = cues(tab_button(Slot::Bottom, &tab, &host, true, |message| {
                 message
@@ -943,6 +949,28 @@ mod tests {
 
         let (moved, at) = pointer(880.0, 13.0);
         assert_eq!(debug(vec![strip.send_at(&[moved], at)]), ["[OverlayLeft]"]);
+    }
+
+    #[test]
+    fn a_right_press_on_a_drawer_tab_activates_it_and_a_left_press_still_clicks_it() {
+        let panels = drawer_panels();
+        let right = iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
+
+        for (events, expected) in [
+            (
+                vec![right],
+                "[TabHovered(PanelId(\"log\")), TabActivated(PanelId(\"log\"))]",
+            ),
+            (
+                vec![press(), release()],
+                "[TabHovered(PanelId(\"log\")), TabClicked(PanelId(\"log\"))]",
+            ),
+        ] {
+            let mut strip = Probe::new(slots_of(&panels).bottom.take().expect("strip"));
+            let (moved, at) = pointer(30.0, 13.0);
+            let events = [vec![moved], events].concat();
+            assert_eq!(debug(vec![strip.send_at(&events, at)]), [expected]);
+        }
     }
 
     /// A collapsed `tree` edge tab on the left, and bottom drawer tabs `log` and `cmd` that open

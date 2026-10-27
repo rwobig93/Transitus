@@ -59,6 +59,9 @@ pub struct Tab {
     pub kind: TabKind,
     /// The panel is currently shown as the overlay (for the bottom slot, the open drawer).
     pub open: bool,
+    /// The bottom tab whose quick actions apply: the open drawer, else the one last shown or
+    /// right-clicked, else the first. False for every other tab.
+    pub active: bool,
 }
 
 /// What to draw for one slot.
@@ -248,6 +251,30 @@ impl Dock {
             .filter(|id| self.slot_of(id) == Some(Slot::Bottom))
     }
 
+    /// The bottom panel that counts as selected, open or not: the open drawer, else the one last
+    /// shown or activated, else the first bottom panel.
+    pub fn active_drawer(&self) -> Option<&PanelId> {
+        self.drawer().or(self.last_drawer.as_ref()).or_else(|| {
+            self.entries
+                .iter()
+                .find(|entry| entry.slot == Slot::Bottom)
+                .map(|entry| &entry.id)
+        })
+    }
+
+    /// Makes the bottom panel `id` the active one without opening the drawer. An open drawer
+    /// switches to it; focus stays where it is.
+    pub fn activate_drawer(&mut self, id: &PanelId) {
+        if self.slot_of(id) != Some(Slot::Bottom) {
+            return;
+        }
+        if self.drawer().is_some() {
+            self.open_drawer(id);
+        } else {
+            self.last_drawer = Some(id.clone());
+        }
+    }
+
     /// Opens the bottom panel `id` as the drawer, replacing any overlay. Focus stays where it is
     /// unless it was on the overlay this replaces, and the drawer stays open until it is
     /// dismissed or focus moves to another panel.
@@ -302,6 +329,11 @@ impl Dock {
     pub fn plan(&self, slot: Slot) -> SlotPlan {
         let mut docked = Vec::new();
         let mut tabs = Vec::new();
+        let active = if slot == Slot::Bottom {
+            self.active_drawer()
+        } else {
+            None
+        };
         for entry in self.entries.iter().filter(|entry| entry.slot == slot) {
             if self.is_docked(&entry.id) {
                 docked.push(entry.id.clone());
@@ -315,6 +347,7 @@ impl Dock {
                     Slot::Left => TabKind::AutoHide,
                 },
                 open: self.overlay.as_ref() == Some(&entry.id),
+                active: active == Some(&entry.id),
             });
         }
         let overlay = self
@@ -657,7 +690,8 @@ mod tests {
             vec![Tab {
                 id: id("tree"),
                 kind: TabKind::Collapsed,
-                open: false
+                open: false,
+                active: false,
             }]
         );
         assert_eq!(
@@ -1237,6 +1271,75 @@ mod tests {
         assert_eq!(dock.focus(), None);
         dock.register(id("cmd"), Slot::Bottom).expect("register");
         assert_eq!(dock.drawer(), None, "a returning panel does not reopen");
+    }
+
+    fn active_tabs(dock: &Dock) -> Vec<String> {
+        dock.plan(Slot::Bottom)
+            .tabs
+            .into_iter()
+            .filter(|tab| tab.active)
+            .map(|tab| tab.id.as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn right_clicking_a_drawer_tab_activates_it_without_opening_the_drawer() {
+        let mut dock = click_drawer_dock();
+        assert_eq!(
+            dock.active_drawer(),
+            Some(&id("cmd")),
+            "the first by default"
+        );
+        assert_eq!(active_tabs(&dock), ["cmd"]);
+
+        dock.activate_drawer(&id("bars"));
+
+        assert_eq!(dock.active_drawer(), Some(&id("bars")));
+        assert_eq!(active_tabs(&dock), ["bars"]);
+        assert_eq!(dock.drawer(), None, "the drawer stays closed");
+        assert_eq!(dock.focus(), None, "focus does not move");
+
+        dock.toggle_slot(Slot::Bottom);
+        assert_eq!(
+            dock.drawer(),
+            Some(&id("bars")),
+            "the shortcut opens the active one"
+        );
+    }
+
+    #[test]
+    fn right_clicking_a_drawer_tab_switches_an_open_drawer_and_keeps_it_open() {
+        let mut dock = click_drawer_dock();
+        dock.tab_clicked(&id("cmd"));
+
+        dock.activate_drawer(&id("bars"));
+
+        assert_eq!(dock.drawer(), Some(&id("bars")));
+        assert_eq!(active_tabs(&dock), ["bars"]);
+
+        dock.activate_drawer(&id("tree"));
+        assert_eq!(dock.drawer(), Some(&id("bars")), "a left panel is ignored");
+    }
+
+    #[test]
+    fn the_active_drawer_follows_clicks_and_hovers_and_falls_back_when_it_goes() {
+        let mut dock = drawer_dock();
+
+        dock.tab_clicked(&id("scripts"));
+        dock.close_drawer();
+        assert_eq!(active_tabs(&dock), ["scripts"], "a click");
+
+        dock.hover_open(&id("bars"));
+        dock.hover_close();
+        assert_eq!(active_tabs(&dock), ["bars"], "a hover-open");
+
+        dock.unregister(&id("bars"));
+        assert_eq!(active_tabs(&dock), ["cmd"], "the first bottom panel");
+        assert!(dock.plan(Slot::Left).tabs.iter().all(|tab| !tab.active));
+
+        dock.unregister(&id("cmd"));
+        dock.unregister(&id("scripts"));
+        assert_eq!(dock.active_drawer(), None);
     }
 
     #[test]

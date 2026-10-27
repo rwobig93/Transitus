@@ -5611,7 +5611,7 @@ mod tests {
                 Floors::BUILT_IN
             };
             let bar = Derived::section_title(&theme);
-            let ratio = theme.palette().text.relative_contrast(bar.color);
+            let ratio = bar.weakest_ratio();
             assert!(
                 ratio >= floors.text,
                 "{}: text on the title bar is {ratio:.2} < {:.2}",
@@ -5620,7 +5620,7 @@ mod tests {
             );
             if !high {
                 assert_ne!(
-                    bar.color,
+                    bar.effective()[1],
                     Derived::raised_fill(&theme),
                     "{}: the title bar is not colored",
                     app_theme.id
@@ -5650,7 +5650,8 @@ mod tests {
             .expect("the dark theme")
             .iced();
         let image = rendered_card(&theme);
-        let bar = crate::panels::row_cues::paint::rgb8(Derived::section_title(&theme).color);
+        let bar =
+            crate::panels::row_cues::paint::rgb8(Derived::section_title(&theme).effective()[1]);
         assert_eq!(image.rgb(20, 4), bar, "the bar is filled edge to edge");
         let (mut left, mut right) = (u32::MAX, 0);
         for y in 4..30 {
@@ -5677,7 +5678,7 @@ mod tests {
         for app_theme in ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
             let image = rendered_card(&theme);
-            let bar = rgb8(Derived::section_title(&theme).color);
+            let bar = rgb8(Derived::section_title(&theme).effective()[1]);
             let below = (4..60)
                 .find(|&y| image.rgb(20, y) != bar)
                 .expect("the bar ends");

@@ -343,6 +343,33 @@ impl Level {
     }
 }
 
+/// The glass of a section title bar: two translucent colors that [`Derived::section_title`]
+/// scales until `text` reads on them, and the opaque color they are drawn over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SectionTitle {
+    pub under: Color,
+    pub start: Color,
+    pub end: Color,
+    pub text: Color,
+}
+
+impl SectionTitle {
+    /// The start, the midpoint and the end of the gradient as they appear over `under`.
+    pub fn effective(&self) -> [Color; 3] {
+        let start = Derived::over(self.start, self.under);
+        let end = Derived::over(self.end, self.under);
+        [start, Derived::blend(start, end, 0.5), end]
+    }
+
+    /// The lowest contrast `text` has on any of [`Self::effective`].
+    pub fn weakest_ratio(&self) -> f32 {
+        self.effective()
+            .iter()
+            .map(|color| self.text.relative_contrast(*color))
+            .fold(f32::INFINITY, f32::min)
+    }
+}
+
 /// The state a tab's status mark shows; [`Derived::tab_status`] gives the color of each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code, reason = "the tab strip draws these marks")]
@@ -373,6 +400,13 @@ impl Derived {
     const RAISED_MIX: f32 = 0.08;
     const HOVER_MIX: f32 = 0.14;
     const BORDER_MIX: f32 = 0.16;
+    /// Starting alphas of the section title glass: the text-colored frost at the top and the
+    /// accent tint at the bottom.
+    const GLASS_FROST: f32 = 0.22;
+    const GLASS_TINT: f32 = 0.14;
+    /// The same for a high-contrast theme, stronger so the bar reads as a separate band.
+    const GLASS_FROST_HIGH: f32 = 0.40;
+    const GLASS_TINT_HIGH: f32 = 0.30;
 
     /// The first color on the line from `start` to `target` that satisfies `ok`, else `target`.
     fn toward(start: Color, target: Color, ok: impl Fn(Color) -> bool) -> Color {
@@ -503,19 +537,38 @@ impl Derived {
         Self::clear_of(theme.palette().danger, theme, &[page])
     }
 
-    /// The fill of a settings section title bar, paired with the body text color: `primary.weak`
-    /// moved toward the page until the body text reaches the text floor on it. The bar keeps a
-    /// primary tint where the floor allows and falls toward the page where it does not, as in a
-    /// high-contrast theme.
-    pub fn section_title(theme: &iced::Theme) -> palette::Pair {
+    /// The glass behind a settings section title bar: a frost of the body text color fading to a
+    /// faint tint of `primary`, drawn over the raised fill the card sits on. Both alphas start at
+    /// [`Self::GLASS_FROST`] and [`Self::GLASS_TINT`] ([`Self::GLASS_FROST_HIGH`] and
+    /// [`Self::GLASS_TINT_HIGH`] in a high-contrast theme) and scale down until the body text
+    /// reaches the text floor on both ends and their midpoint, so a theme whose text barely
+    /// clears the floor ends with a bar close to the plain card fill.
+    pub fn section_title(theme: &iced::Theme) -> SectionTitle {
         let palette = theme.palette();
-        let min = Level::of(theme).text + Self::MARGIN;
-        let fill = Self::toward(
-            theme.extended_palette().primary.weak.color,
-            palette.background,
-            |color| palette.text.relative_contrast(color) >= min,
-        );
-        palette::Pair::new(fill, palette.text)
+        let level = Level::of(theme);
+        let (frost, tint) = if level.high {
+            (Self::GLASS_FROST_HIGH, Self::GLASS_TINT_HIGH)
+        } else {
+            (Self::GLASS_FROST, Self::GLASS_TINT)
+        };
+        let under = Self::raised_fill(theme);
+        let min = level.text + Self::MARGIN;
+        let bar = |scale: f32| SectionTitle {
+            under,
+            start: Color {
+                a: frost * scale,
+                ..palette.text
+            },
+            end: Color {
+                a: tint * scale,
+                ..palette.primary
+            },
+            text: palette.text,
+        };
+        (0..Self::STEPS)
+            .map(|step| bar(1.0 - f32::from(step) / f32::from(Self::STEPS)))
+            .find(|title| title.weakest_ratio() >= min)
+            .unwrap_or_else(|| bar(0.0))
     }
 
     /// The fill of a tab: `background.weak` when inactive, and when active `background.strong`
@@ -550,6 +603,16 @@ impl Derived {
     fn blend(from: Color, to: Color, amount: f32) -> Color {
         let lerp = |a: f32, b: f32| a + (b - a) * amount;
         Color::from_rgb(lerp(from.r, to.r), lerp(from.g, to.g), lerp(from.b, to.b))
+    }
+
+    /// `top` drawn over the opaque `under`.
+    fn over(top: Color, under: Color) -> Color {
+        let mix = |t: f32, u: f32| t * top.a + u * (1.0 - top.a);
+        Color::from_rgb(
+            mix(top.r, under.r),
+            mix(top.g, under.g),
+            mix(top.b, under.b),
+        )
     }
 
     /// The page color moved toward the body text by `amount` (0 to 1).
@@ -1506,6 +1569,116 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn glass_theme(background: Color, text: Color, primary: Color) -> iced::Theme {
+        iced::Theme::custom(
+            "glass".to_owned(),
+            Palette {
+                background,
+                text,
+                primary,
+                success: Color::from_rgb8(0, 200, 0),
+                warning: Color::from_rgb8(230, 200, 0),
+                danger: Color::from_rgb8(220, 0, 0),
+            },
+        )
+    }
+
+    fn assert_glass_readable(title: &SectionTitle, floor: f32, name: &str) {
+        for (position, color) in title.effective().iter().enumerate() {
+            let ratio = title.text.relative_contrast(*color);
+            assert!(
+                ratio >= floor + Derived::MARGIN,
+                "{name}: text on glass stop {position} is {ratio:.2}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_section_title_glass_keeps_the_text_floor_in_every_theme() {
+        let synthetic = [
+            (
+                "light primary",
+                Color::BLACK,
+                Color::WHITE,
+                Color::from_rgb8(250, 250, 200),
+            ),
+            (
+                "dark primary",
+                Color::WHITE,
+                Color::BLACK,
+                Color::from_rgb8(5, 5, 40),
+            ),
+            (
+                "saturated yellow",
+                Color::from_rgb8(20, 20, 20),
+                Color::WHITE,
+                Color::from_rgb8(255, 230, 0),
+            ),
+        ];
+        let catalog = ThemeCatalog::builtin();
+        let themes = catalog
+            .themes()
+            .iter()
+            .map(|theme| (theme.id.clone(), theme.iced()))
+            .chain(synthetic.map(|(name, page, text, primary)| {
+                (name.to_owned(), glass_theme(page, text, primary))
+            }));
+        for (name, theme) in themes {
+            let floor = Level::of(&theme).text;
+            assert_glass_readable(&Derived::section_title(&theme), floor, &name);
+        }
+    }
+
+    #[test]
+    fn the_section_title_glass_is_translucent_and_stronger_in_high_contrast() {
+        let alpha = |id: &str| {
+            let title = Derived::section_title(&builtin(id));
+            assert_ne!(title.start, title.end, "{id}");
+            for color in [title.start, title.end] {
+                assert!(color.a > 0.0 && color.a < 1.0, "{id}: alpha {}", color.a);
+            }
+            assert_eq!(title.under, Derived::raised_fill(&builtin(id)), "{id}");
+            (title.start.a, title.end.a)
+        };
+        for id in [HIGH_CONTRAST_DARK_ID, HIGH_CONTRAST_LIGHT_ID] {
+            let theme = builtin(id);
+            assert!(Level::of(&theme).high, "{id}");
+            alpha(id);
+            assert_glass_readable(&Derived::section_title(&theme), floor::HIGH_TEXT, id);
+        }
+        const { assert!(Derived::GLASS_FROST_HIGH > Derived::GLASS_FROST) };
+        const { assert!(Derived::GLASS_TINT_HIGH > Derived::GLASS_TINT) };
+        let (frost, tint) = alpha(DARK_ID);
+        assert_eq!((frost, tint), (Derived::GLASS_FROST, Derived::GLASS_TINT));
+        alpha(LIGHT_ID);
+    }
+
+    #[test]
+    fn a_text_color_that_barely_clears_the_floor_gets_a_nearly_flat_section_title() {
+        let page = Color::BLACK;
+        let theme = (0..=255u8)
+            .map(|gray| {
+                glass_theme(
+                    page,
+                    Color::from_rgb8(gray, gray, gray),
+                    Color::from_rgb8(79, 140, 255),
+                )
+            })
+            .find(|theme| {
+                let text = theme.palette().text;
+                text.relative_contrast(Derived::raised_fill(theme)) >= floor::TEXT + Derived::MARGIN
+            })
+            .expect("a gray that clears the floor");
+        let title = Derived::section_title(&theme);
+
+        assert!(
+            title.start.a < Derived::GLASS_FROST / 2.0,
+            "alpha {}",
+            title.start.a
+        );
+        assert_glass_readable(&title, floor::TEXT, "barely");
     }
 
     #[test]

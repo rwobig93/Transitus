@@ -124,7 +124,7 @@ pub fn card_title(theme: &Theme) -> container::Style {
     let pair = Derived::section_title(theme);
     container::Style {
         text_color: Some(pair.text),
-        background: fill(pair.color),
+        background: fill(pair.effective()[1]),
         border: Border {
             radius: border::top(RADIUS_MD - BORDER),
             ..Border::default()

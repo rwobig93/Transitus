@@ -216,7 +216,7 @@ impl<'a> ScriptRun<'a> {
 
     /// Shows the parameters the command line did not give as a form in the running Transitus,
     /// as the run itself, and returns the run's `args` with the answers. Nothing is asked when
-    /// every parameter has a value; Ctrl-C withdraws the form.
+    /// every parameter has a value; Ctrl-C or `--timeout` withdraws the form.
     fn ask(
         &self,
         gui: &Arc<GuiConnection>,
@@ -230,26 +230,31 @@ impl<'a> ScriptRun<'a> {
         let asker = CallOrigin::new(script.name(), origin.attended)
             .with_run(origin.run.clone())
             .with_tab_access(TabAccess::for_run(false, origin.tab));
-        let answer = gui
-            .ask_blocking(UI_FORM, form, asker, &self.cancel)
-            .map_err(|err| self.ask_failure(gui, &err))?;
+        let cancel = self.cancel.child();
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let timer = self.runtime.spawn({
+            let (cancel, timed_out) = (cancel.clone(), timed_out.clone());
+            let timeout = self.args.timeout();
+            async move {
+                tokio::time::sleep(timeout).await;
+                timed_out.store(true, Ordering::SeqCst);
+                cancel.cancel();
+            }
+        });
+        let answer = gui.ask_blocking(UI_FORM, form, asker, &cancel);
+        timer.abort();
+        let answer = answer.map_err(|err| {
+            AskEnd {
+                cancelled: self.cancel.is_cancelled(),
+                timed_out: timed_out.load(Ordering::SeqCst),
+                gui_lost: gui.was_lost(),
+            }
+            .failure(&err)
+        })?;
         let answer: FormAnswer = serde_json::from_value(answer).map_err(|err| {
             Failure::connection(format!("the parameter form's answer is malformed: {err}"))
         })?;
         parameters.answered(answer)
-    }
-
-    fn ask_failure(&self, gui: &GuiConnection, err: &ApiError) -> Failure {
-        if self.cancel.is_cancelled() {
-            Failure::new(Exit::Interrupted, "the run was interrupted")
-        } else if gui.was_lost() {
-            Failure::connection(err.message.clone())
-        } else {
-            Failure::new(
-                Exit::ScriptFailed,
-                format!("the parameter form could not be shown: {}", err.message),
-            )
-        }
     }
 
     /// The tab `--tab` names among the open tabs of the running Transitus `gui`, looked up once
@@ -461,11 +466,64 @@ impl Outcome {
     }
 }
 
+/// Why the parameter form call ended without an answer.
+struct AskEnd {
+    /// Cancelled from outside (Ctrl-C).
+    cancelled: bool,
+    /// The form was left unanswered for `--timeout`.
+    timed_out: bool,
+    gui_lost: bool,
+}
+
+impl AskEnd {
+    /// An outside cancel wins over the timer, then a lost connection.
+    fn failure(&self, err: &ApiError) -> Failure {
+        if self.cancelled {
+            Failure::new(Exit::Interrupted, "the run was interrupted")
+        } else if self.timed_out {
+            Failure::new(
+                Exit::TimedOut,
+                "the parameter form was not answered in time (--timeout)",
+            )
+        } else if self.gui_lost {
+            Failure::connection(err.message.clone())
+        } else {
+            Failure::new(
+                Exit::ScriptFailed,
+                format!("the parameter form could not be shown: {}", err.message),
+            )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use transitus_script::api::ErrorKind;
 
     const TIMEOUT: Duration = Duration::from_secs(10);
+
+    fn ask_exit(cancelled: bool, timed_out: bool) -> Exit {
+        let err = ApiError::new(ErrorKind::Cancelled, "cancelled");
+        AskEnd {
+            cancelled,
+            timed_out,
+            gui_lost: false,
+        }
+        .failure(&err)
+        .exit
+    }
+
+    #[test]
+    fn an_unanswered_form_past_the_timeout_is_timed_out() {
+        assert_eq!(ask_exit(false, true), Exit::TimedOut);
+    }
+
+    #[test]
+    fn ctrl_c_on_the_form_is_interrupted_even_after_the_timer() {
+        assert_eq!(ask_exit(true, false), Exit::Interrupted);
+        assert_eq!(ask_exit(true, true), Exit::Interrupted);
+    }
 
     fn failed() -> Outcome {
         Outcome {

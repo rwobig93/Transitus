@@ -49,6 +49,8 @@ The GUI program accepts the same command line, for when only `transitus` is at h
 | Transitus is running for your user and its local API is on | Against the running Transitus: every API call goes to it over the local API, so new sessions appear in the session tree at once | Everything the API offers, including open tabs; vault entries can be listed but no secret is read |
 | Transitus is not running, its local API is off, `--headless`, or `--data-dir` | Headless, directly on the saved sessions | Sessions, folders, profiles and button bars; no tab is open and nothing can connect. The vault only with [unattended unlock](#unattended-vault-unlock) turned on for the account, and a secret only for a Lua or JavaScript script |
 
+The CLI and the running Transitus must be the same build family: a newer `transitus-cli` cannot forward a run to an older running Transitus (it fails closed with exit code 5), so restart Transitus after updating
+
 Headless runs apply the same administrator policy as the window: fields the policy locks cannot be changed. One headless run uses a store at a time; a second one ends with exit code 4 unless `--lock-wait` lets it wait. A running Transitus window is never blocked: each saved file is written whole under a lock both share, and the window picks up the changes
 
 On Linux a run finds the running Transitus through `$XDG_RUNTIME_DIR`. Cron jobs usually have no `XDG_RUNTIME_DIR`, so they run headless
@@ -139,7 +141,7 @@ transitus-cli run-script backup.lua --ask --arg retries=5
 
 - It needs a running Transitus and a terminal, like any question. Without a running Transitus the run ends with exit code 5 (exit code 6 when the local API is turned off) and the message "--ask needs a running Transitus window; pass the values with --arg instead". Without a terminal it ends with exit code 2
 - It cannot be combined with `--detach`, `--headless`, `--data-dir` or `--non-interactive`
-- Closing the form ends the run with exit code 130 and the note "the parameter form was cancelled". Ctrl-C while the form is open closes it
+- Closing the form ends the run with exit code 130 and the note "the parameter form was cancelled". Ctrl-C while the form is open closes it. A form left unanswered for `--timeout` seconds is withdrawn and the run ends with exit code 3; the script then gets its own full `--timeout`
 - When `--arg` gives every parameter, no form is shown
 - A script that declares `ask = "never"` cannot be asked: its missing required parameters fail the run
 
@@ -150,7 +152,7 @@ transitus-cli run-script backup.lua --ask --arg retries=5
 | `--arg KEY=VALUE` | none | Passes an argument to the script (`transitus.args.KEY` in Lua and JavaScript, `sys.argv` in Python). Repeat it for more arguments. Checked against the script's [declared parameters](#script-parameters) |
 | `--headless` | off | Runs headless even when Transitus is running |
 | `--data-dir DIR` | your Transitus folders | Runs headless on `DIR` instead, with settings in `DIR/config` and logs in `DIR/logs`, laid out like a portable install. For tests and separate stores |
-| `--timeout SECONDS` | `3600` | Stops the run after this long, waits included; at most `86400` (one day) |
+| `--timeout SECONDS` | `3600` | Stops the run after this long, waits included (an unanswered `--ask` form counts separately from the run); at most `86400` (one day) |
 | `--lock-wait SECONDS` | `0` | Waits up to this long for another headless run to finish with the store |
 | `--log FILE` | none | Also appends the output to `FILE`, with a timestamped line where each run starts and ends; the folder is created when missing |
 | `--detach` | off | Starts the run in the background and returns at once; see [Run in the background](#run-in-the-background) |

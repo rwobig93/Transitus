@@ -33,6 +33,8 @@ On Windows `transitus.exe` is a GUI program: starting it opens no console window
 | Transitus is running and its local API is on | The script drives the running app over the local API, including its open tabs. Vault entries can be listed but no secret is read |
 | Transitus is not running, the local API is off, or you pass `--headless` or `--data-dir` | The script runs headless on your saved sessions, folders, profiles and button bars. No tab can be opened. The vault only with [unattended unlock](vault.md#unattended-unlock) turned on for the account |
 
+Use the same build of `transitus-cli` and the running Transitus: a newer CLI cannot forward a run to an older running Transitus (it fails with exit code 5), so restart Transitus after updating
+
 Headless runs apply the same administrator policy as the window, and take a lock on the store so that two headless runs never write at once. A headless run opens the vault only when [unattended unlock](vault.md#unattended-unlock) is turned on for the account it runs as; a headless run has no tab to type a stored password into, so `export --with-credentials` is what uses it today
 
 ## Questions in scripts

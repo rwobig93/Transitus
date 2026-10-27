@@ -55,7 +55,7 @@ pub use capabilities::{Capabilities, Endpoint, MANIFEST_MARKER, Manifest, PARAME
 pub(crate) use engine_trait::CallSet;
 pub use engine_trait::{MAX_SCRIPT_BYTES, RunContext, Script, ScriptEngine};
 pub use grants::{GrantLookup, LoadedGrants, ScriptGrants};
-pub use library::{ImportHooks, LibraryScript, ScriptLibrary};
+pub use library::{ImportError, ImportHooks, LibraryScript, ScriptLibrary};
 pub use limits::{Budget, Limits, Stop};
 pub use log::{FileLog, LogSink, LogStream, MemoryLog, RunLog};
 pub use params::{AskMode, ParamError, Parameters, Resolved};

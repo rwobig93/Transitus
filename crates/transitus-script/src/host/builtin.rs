@@ -1,16 +1,13 @@
-use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
-use super::library::{LibraryScript, ScriptLibrary};
+use super::library::{LibraryScript, ScriptLibrary, write_numbered};
 use super::registry::EngineRegistry;
 use crate::api::ApiError;
 
 /// Folders of the built-in folder that hold helper code and test material, not scripts.
 const EXCLUDED: &[&str] = &["lib", "tests", "fixtures", "e2e"];
-/// The highest `-copy-N` suffix tried before a copy gives up.
-const MAX_COPY: u32 = 99;
 
 /// The read-only folder of built-in scripts the installed package carries. Its scripts are
 /// named `builtin:<path below the folder>` wherever a script is named (button hooks, the Scripts
@@ -103,51 +100,18 @@ impl BuiltinLibrary {
         let bytes = fs::read(&source)?;
         let folder = user.root().join(Self::COPY_DIR);
         fs::create_dir_all(&folder)?;
-        let stem = source.file_stem().unwrap_or_default();
-        let extension = source.extension();
-        for attempt in 0..=MAX_COPY {
-            let path = folder.join(copy_name(stem, extension, attempt));
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(mut file) => {
-                    return file
-                        .write_all(&bytes)
-                        .and_then(|()| file.sync_all())
-                        .map(|()| path.clone())
-                        .inspect_err(|_| {
-                            let _ = fs::remove_file(&path);
-                        });
-                }
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(err) => return Err(err),
-            }
-        }
-        Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!(
-                "`{}` and its copies up to -{MAX_COPY} already exist",
-                copy_name(stem, extension, 0).to_string_lossy()
-            ),
-        ))
+        write_numbered(
+            &folder,
+            source.file_stem().unwrap_or_default(),
+            source.extension(),
+            &bytes,
+        )
     }
-}
-
-/// The file name of copy `attempt` (0 is the original name, 1 `-copy`, then `-copy-2`).
-fn copy_name(stem: &OsStr, extension: Option<&OsStr>, attempt: u32) -> std::ffi::OsString {
-    let mut name = stem.to_owned();
-    match attempt {
-        0 => {}
-        1 => name.push("-copy"),
-        n => name.push(format!("-copy-{n}")),
-    }
-    if let Some(extension) = extension {
-        name.push(".");
-        name.push(extension);
-    }
-    name
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::library::MAX_COPY;
     use super::*;
 
     fn tree() -> (tempfile::TempDir, BuiltinLibrary) {

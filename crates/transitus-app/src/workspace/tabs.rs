@@ -50,10 +50,9 @@ pub const DRAG_DEADBAND: f32 = 6.0;
 /// Share of a tile's width or height, from each edge, that means "split on that side".
 pub const EDGE_FRACTION: f32 = 0.25;
 
-/// The tabs of one tile. The tile's optional label defaults to the active tab's title.
+/// The tabs of one tile.
 #[derive(Debug, Default)]
 pub struct Tile {
-    label: Option<String>,
     tabs: Vec<Tab>,
     /// Index into `tabs`; meaningless while the tile is empty.
     active: usize,
@@ -69,7 +68,6 @@ impl Tile {
     /// A tile holding one tab.
     pub fn with_tab(tab: Tab) -> Self {
         Self {
-            label: None,
             tabs: vec![tab],
             active: 0,
             revealed: None,
@@ -106,18 +104,6 @@ impl Tile {
 
     pub fn position(&self, id: TabId) -> Option<usize> {
         self.tabs.iter().position(|tab| tab.id() == id)
-    }
-
-    /// The label the user set, if any.
-    pub fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    /// Sets the label; empty text (after cleaning) clears it, so the tile shows its session name
-    /// again.
-    pub fn set_label(&mut self, label: &str) {
-        let label = super::content::sanitize_text(label, super::content::MAX_TITLE_CHARS);
-        self.label = (!label.is_empty()).then_some(label);
     }
 
     /// Makes the tab at `index` active (clamped to the last tab).

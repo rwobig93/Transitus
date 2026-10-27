@@ -1,4 +1,4 @@
-//! The saved workspace layout: which tiles exist, how they are split, their labels and which
+//! The saved workspace layout: which tiles exist, how they are split and which
 //! tabs (kind, title, session key) each holds.
 //!
 //! [`SavedLayout`] is plain data with no iced types; [`SavedLayout::capture`] reads it from a
@@ -7,7 +7,7 @@
 //! and never fails startup: a missing, corrupt or unreadable file means "nothing to restore"
 //! plus a notice for the caller to report.
 //!
-//! The file holds no secrets and no terminal content: only titles, labels and opaque session
+//! The file holds no secrets and no terminal content: only titles and opaque session
 //! keys. It is untrusted input (hand edited, or from another version), so [`sanitized`]
 //! bounds the tree depth, tile count and tab count (a file must not be able to open thousands
 //! of terminals), clamps ratios and strips control characters from every string.
@@ -97,7 +97,6 @@ impl Default for SavedTab {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SavedTile {
-    pub label: Option<String>,
     pub active: usize,
     pub tabs: Vec<SavedTab>,
 }
@@ -162,7 +161,6 @@ impl SavedLayout {
                     tiling
                         .tile(*pane)
                         .map(|tile| SavedTile {
-                            label: tile.label().map(str::to_owned),
                             active: tile.active_index(),
                             tabs: tile
                                 .tabs()
@@ -223,17 +221,13 @@ impl SavedLayout {
     }
 
     /// True when restoring would give the user something a fresh start does not: more than one
-    /// tab or tile that holds tabs, a label on a tile that holds tabs, or a tab bound to a
-    /// session. A single unbound tab and empty tiles are not worth offering, since a restore
-    /// drops the empty tiles.
+    /// tab or tile that holds tabs, or a tab bound to a session. A single unbound tab and empty
+    /// tiles are not worth offering, since a restore drops the empty tiles.
     pub fn is_worth_restoring(&self) -> bool {
         fn special(node: &SavedNode) -> bool {
             match node {
                 SavedNode::Split { a, b, .. } => special(a) || special(b),
-                SavedNode::Tile(tile) => {
-                    (tile.label.is_some() && !tile.tabs.is_empty())
-                        || tile.tabs.iter().any(|tab| tab.session.is_some())
-                }
+                SavedNode::Tile(tile) => tile.tabs.iter().any(|tab| tab.session.is_some()),
             }
         }
         self.populated_tile_count() > 1 || self.tab_count() > 1 || special(&self.root)
@@ -256,9 +250,6 @@ impl SavedLayout {
                 },
                 SavedNode::Tile(saved) => {
                     let mut tile = Tile::new();
-                    if let Some(label) = &saved.label {
-                        tile.set_label(label);
-                    }
                     for tab in &saved.tabs {
                         tile.push(make_tab(tab));
                     }
@@ -314,11 +305,6 @@ fn sanitize_node(
             if counts.tabs > MAX_TABS {
                 return Err(LayoutError::TabsOverLimit);
             }
-            tile.label = tile
-                .label
-                .take()
-                .map(|label| sanitize_text(&label, MAX_TITLE_CHARS))
-                .filter(|label| !label.is_empty());
             for tab in &mut tile.tabs {
                 tab.title = sanitize_text(&tab.title, MAX_TITLE_CHARS);
                 let kind = sanitize_text(&tab.kind, MAX_KIND_CHARS);
@@ -423,11 +409,7 @@ mod tests {
     }
 
     fn tile(tabs: Vec<SavedTab>) -> SavedNode {
-        SavedNode::Tile(SavedTile {
-            label: None,
-            active: 0,
-            tabs,
-        })
+        SavedNode::Tile(SavedTile { active: 0, tabs })
     }
 
     fn layout(root: SavedNode) -> SavedLayout {
@@ -437,14 +419,13 @@ mod tests {
         }
     }
 
-    /// Two tiles side by side; the right one is split again. Labels, active tabs, session keys
+    /// Two tiles side by side; the right one is split again. Active tabs, session keys
     /// and a kind this build does not know are all present.
     fn sample() -> SavedLayout {
         layout(SavedNode::Split {
             axis: SavedAxis::Vertical,
             ratio: 0.3,
             a: Box::new(SavedNode::Tile(SavedTile {
-                label: Some("core".to_owned()),
                 active: 1,
                 tabs: vec![
                     saved_tab("router", "terminal", Some("session-1")),
@@ -537,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn capturing_and_rebuilding_reproduces_structure_labels_and_bindings() {
+    fn capturing_and_rebuilding_reproduces_structure_and_bindings() {
         let tracker = LiveTracker::default();
         let saved = sample().sanitized().expect("within bounds");
 
@@ -561,11 +542,11 @@ mod tests {
         let ratios: Vec<(Axis, f32)> = tiling.splits().iter().map(|s| (s.axis, s.ratio)).collect();
         assert!(ratios.contains(&(Axis::Vertical, 0.3)));
         assert!(ratios.contains(&(Axis::Horizontal, 0.65)));
-        let labelled = tiling
+        let active = tiling
             .tiles()
-            .find(|(_, tile)| tile.label() == Some("core"))
-            .expect("the labelled tile");
-        assert_eq!(labelled.1.active_tab().map(Tab::title), Some("switch"));
+            .find(|(_, tile)| tile.len() == 2)
+            .expect("the tile with two tabs");
+        assert_eq!(active.1.active_tab().map(Tab::title), Some("switch"));
     }
 
     #[test]
@@ -633,7 +614,6 @@ mod tests {
     #[test]
     fn strings_lose_control_characters_and_an_empty_kind_becomes_unknown() {
         let mut tile = SavedTile {
-            label: Some("\x1b[2J  ".to_owned()),
             active: 99,
             tabs: vec![saved_tab("a\r\nb", "", Some("\u{7}"))],
         };
@@ -644,7 +624,6 @@ mod tests {
         let SavedNode::Tile(tile) = clean.root else {
             unreachable!("a tile")
         };
-        assert_eq!(tile.label.as_deref(), Some("[2J"));
         assert_eq!(tile.active, 1, "clamped to the last tab");
         assert_eq!(tile.tabs[0].title, "ab");
         assert_eq!(tile.tabs[0].kind, UNKNOWN_KIND);
@@ -653,9 +632,8 @@ mod tests {
     }
 
     #[test]
-    fn labels_and_titles_lose_direction_overrides_and_invisible_characters() {
+    fn titles_lose_direction_overrides_and_invisible_characters() {
         let tile = SavedTile {
-            label: Some("\u{202e}lab\u{2066}el\u{200b}".to_owned()),
             active: 0,
             tabs: vec![saved_tab(
                 "\u{feff}ti\u{200e}tle\u{061c}",
@@ -669,7 +647,6 @@ mod tests {
         let SavedNode::Tile(tile) = clean.root else {
             unreachable!("a tile")
         };
-        assert_eq!(tile.label.as_deref(), Some("label"));
         assert_eq!(tile.tabs[0].title, "title");
         assert_eq!(tile.tabs[0].kind, "terminal");
         assert_eq!(tile.tabs[0].session.as_deref(), Some("key"));
@@ -758,13 +735,6 @@ mod tests {
         let bound = layout(tile(vec![saved_tab("a", "terminal", Some("s"))]));
         assert!(bound.is_worth_restoring());
 
-        let labelled = layout(SavedNode::Tile(SavedTile {
-            label: Some("x".to_owned()),
-            active: 0,
-            tabs: vec![saved_tab("a", "terminal", None)],
-        }));
-        assert!(labelled.is_worth_restoring());
-
         assert!(sample().is_worth_restoring());
         assert!(
             layout(SavedNode::Split {
@@ -790,24 +760,50 @@ mod tests {
         });
         assert!(!one_tab_and_an_empty_tile.is_worth_restoring());
     }
+    #[test]
+    fn a_layout_file_from_a_build_that_saved_tile_names_still_loads_without_them() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join(LAYOUT_FILE_NAME),
+            "schema_version = 1\n[root]\nnode = \"tile\"\nlabel = \"core\"\nactive = 1\n\
+             [[root.tabs]]\ntitle = \"router\"\nkind = \"terminal\"\n\
+             [[root.tabs]]\ntitle = \"switch\"\nkind = \"terminal\"\n",
+        )
+        .expect("write");
+
+        let outcome = store(&dir).load();
+
+        let layout = outcome.layout.expect("the file loads");
+        assert!(outcome.notice.is_none());
+        let SavedNode::Tile(tile) = &layout.root else {
+            unreachable!("a tile")
+        };
+        assert_eq!((tile.active, tile.tabs.len()), (1, 2));
+        assert_eq!(tile.tabs[1].title, "switch");
+    }
 
     #[test]
-    fn a_label_on_an_empty_tile_is_not_worth_offering() {
-        let labelled_empty = || {
-            SavedNode::Tile(SavedTile {
-                label: Some("spare".to_owned()),
-                active: 0,
-                tabs: vec![],
-            })
-        };
-        assert!(!layout(labelled_empty()).is_worth_restoring());
+    fn a_tile_name_in_an_old_file_does_not_make_a_single_unbound_tab_worth_restoring() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join(LAYOUT_FILE_NAME),
+            "schema_version = 1\n[root]\nnode = \"tile\"\nlabel = \"core\"\n\
+             [[root.tabs]]\ntitle = \"router\"\nkind = \"terminal\"\n",
+        )
+        .expect("write");
 
-        let populated_beside_labelled_empty = layout(SavedNode::Split {
-            axis: SavedAxis::Vertical,
-            ratio: 0.5,
-            a: Box::new(tile(vec![saved_tab("Terminal 1", "terminal", None)])),
-            b: Box::new(labelled_empty()),
-        });
-        assert!(!populated_beside_labelled_empty.is_worth_restoring());
+        let layout = store(&dir).load().layout.expect("the file loads");
+
+        assert!(!layout.is_worth_restoring());
+    }
+
+    #[test]
+    fn a_saved_file_holds_no_tile_name_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        store(&dir).save(&sample()).expect("save");
+
+        let written = std::fs::read_to_string(dir.path().join(LAYOUT_FILE_NAME)).expect("read");
+        assert!(!written.contains("label"), "{written}");
     }
 }

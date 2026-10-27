@@ -3,8 +3,7 @@
 //!
 //! # Model
 //!
-//! - A **tile** ([`tabs::Tile`]) is one region of the layout with its own tab bar, an optional
-//!   user label (defaulting to the active tab's title, which is the session name) and one active
+//! - A **tile** ([`tabs::Tile`]) is one region of the layout with its own tab bar and one active
 //!   tab whose content fills the tile.
 //! - The **tiling** ([`tiling::Tiling`]) arranges tiles with iced's `pane_grid`: split, drag the
 //!   dividers to resize, maximize one tile and restore, move focus by direction.

@@ -631,7 +631,7 @@ impl std::fmt::Debug for Tab {
     }
 }
 
-/// Longest tab title or tile label, in characters.
+/// Longest tab title, in characters.
 pub const MAX_TITLE_CHARS: usize = 100;
 
 /// Longest window title a host can show on a tab, in characters.
@@ -640,7 +640,7 @@ pub const MAX_HOST_TITLE_CHARS: usize = 64;
 /// Zero width joiner: the one invisible character kept, so emoji sequences survive.
 const ZERO_WIDTH_JOINER: char = '\u{200d}';
 
-/// Removes control characters and invisible or direction-control characters (a title or label
+/// Removes control characters and invisible or direction-control characters (a title
 /// may come from a file or a remote peer), keeping the zero width joiner, and cuts the text to
 /// `max` characters.
 pub fn sanitize_text(text: &str, max: usize) -> String {

@@ -504,8 +504,8 @@ fn zone_highlight<'a>(zone: DropZone, size: Size) -> Element<'a, Message> {
 }
 
 /// The close-tile button, right aligned in the [`CLOSE_WIDTH`] the tab bar leaves free; drawn only
-/// while there is more than one tile. Split, maximize and rename are reached by their chords,
-/// the label and a tab dropped on a tile edge.
+/// while there is more than one tile. Split and maximize are reached by their chords and a tab
+/// dropped on a tile edge.
 fn controls<'a>(pane: Pane) -> Element<'a, Message> {
     container(icon_button(
         strings::TILE_CLOSE_GLYPH,

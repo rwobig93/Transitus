@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use iced::Task;
+use transitus_core::settings;
 use transitus_core::storage::{AtomicWriteError, AtomicWriter};
 use transitus_import::{
     Exporter, ImportBundle, ImportError, ImportPreview, ImportReport, ImportTarget, Importer,
@@ -413,6 +414,16 @@ impl ImportExport {
         self.config_dir.as_deref().map(SettingsFolder::new)
     }
 
+    /// Whether the admin policy lets local shell sessions open, read when an import is checked
+    /// so the preview notes local shell sessions that will not. The note is only advice: when
+    /// the settings cannot be read, local shells count as allowed.
+    fn local_shells_allowed(&self) -> bool {
+        self.config_dir.as_deref().is_none_or(|dir| {
+            settings::load_effective(dir)
+                .map_or(true, |(effective, ..)| effective.local_shells_allowed)
+        })
+    }
+
     fn library(&self) -> Result<ScriptLibrary, ImportError> {
         Ok(match &self.library_root {
             Some(root) => ScriptLibrary::new(root.clone()),
@@ -602,11 +613,18 @@ impl ImportExport {
         let stores = self.stores().map_err(ImportFailure::Check)?;
         let hooks = ImportHooks::new(self.library().map_err(ImportFailure::Check)?);
         let settings = self.settings_folder();
+        let local_shells = self.local_shells_allowed();
         let Loaded { bundle, host_keys } = loaded;
         let mut vault = self.lock_vault();
         let unlocked = vault.as_deref().is_some_and(Vault::is_unlocked);
         if bundle.credentials.is_empty() || unlocked {
-            let target = Self::target(&stores, &hooks, vault.as_deref_mut(), settings.as_ref());
+            let target = Self::target(
+                &stores,
+                &hooks,
+                vault.as_deref_mut(),
+                settings.as_ref(),
+                local_shells,
+            );
             let preview = ImportPreview::new(bundle, &target).map_err(ImportFailure::Check)?;
             return Ok(Prepared {
                 preview,
@@ -624,7 +642,7 @@ impl ImportExport {
         rest.unmapped.extend(cleared);
         let preview = ImportPreview::new(
             rest,
-            &Self::target(&stores, &hooks, None, settings.as_ref()),
+            &Self::target(&stores, &hooks, None, settings.as_ref(), local_shells),
         )
         .map_err(ImportFailure::Check)?;
         Ok(Prepared {
@@ -643,8 +661,15 @@ impl ImportExport {
         let stores = self.stores().map_err(ImportFailure::Apply)?;
         let hooks = ImportHooks::new(self.library().map_err(ImportFailure::Apply)?);
         let settings = self.settings_folder();
+        let local_shells = self.local_shells_allowed();
         let mut vault = self.lock_vault();
-        let mut target = Self::target(&stores, &hooks, vault.as_deref_mut(), settings.as_ref());
+        let mut target = Self::target(
+            &stores,
+            &hooks,
+            vault.as_deref_mut(),
+            settings.as_ref(),
+            local_shells,
+        );
         job.preview
             .apply(&job.resolutions, &mut target)
             .map_err(ImportFailure::Apply)
@@ -662,8 +687,9 @@ impl ImportExport {
         hooks: &'a ImportHooks,
         vault: Option<&'a mut Vault>,
         settings: Option<&'a SettingsFolder>,
+        local_shells: bool,
     ) -> ImportTarget<'a> {
-        let mut target = ImportTarget::new(stores, hooks);
+        let mut target = ImportTarget::new(stores, hooks).with_local_shells_allowed(local_shells);
         if let Some(vault) = vault {
             target = target.with_vault(vault);
         }

@@ -433,7 +433,10 @@ impl Review {
         let mut identical = Vec::new();
         let mut conflicts = Vec::new();
         for item in prepared.items() {
-            let name = strings::import_item(item.item.kind, &clean(&item.name));
+            let mut name = strings::import_item(item.item.kind, &clean(&item.name));
+            if let Some(note) = item.note {
+                name = format!("{name} ({note})");
+            }
             match item.status {
                 ItemStatus::New => new.push(name),
                 ItemStatus::Identical => identical.push(name),

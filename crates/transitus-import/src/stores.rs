@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use transitus_core::button_bar::BarAssignments;
 use transitus_core::model::{
     BroadcastGroup, ButtonBar, ColorProfile, Folder, FtpProtocolProfile, HighlightProfile,
-    KeepaliveProfile, ProfileProtocol, ProtocolProfileId, RdpProtocolProfile, ScpProtocolProfile,
-    SerialProtocolProfile, Session, SftpProtocolProfile, SshConfigProfile, SshProtocolProfile,
-    TelnetProtocolProfile, VncProtocolProfile,
+    KeepaliveProfile, LocalShellProtocolProfile, ProfileProtocol, ProtocolProfileId,
+    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, Session, SftpProtocolProfile,
+    SshConfigProfile, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 use transitus_core::profiles::DefaultFor;
 use transitus_core::profiles::protocol::{ProtocolDefaultsStore, ProtocolKind};
@@ -66,8 +66,6 @@ macro_rules! define_stores {
                     $(ProfileProtocol::$protocol => {
                         DefaultFor::<$ty>::get(&self.defaults::<$ty>()?)
                     })*
-                    // Local shell profiles do not travel in a bundle yet.
-                    ProfileProtocol::LocalShell => None,
                 })
             }
 
@@ -81,8 +79,6 @@ macro_rules! define_stores {
                     $(ProfileProtocol::$protocol => {
                         DefaultFor::<$ty>::set(&mut self.defaults::<$ty>()?, id)
                     })*
-                    // Local shell profiles do not travel in a bundle yet.
-                    ProfileProtocol::LocalShell => Ok(()),
                 };
                 set.map_err(|err| ImportError::Invalid(err.0))
             }

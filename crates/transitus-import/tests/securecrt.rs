@@ -876,3 +876,90 @@ fn settings_that_differ_from_the_defaults_stay_explicit() {
     };
     assert_eq!(config.baud_rate, Some(38_400));
 }
+
+const LOCAL_SHELL: &str = "D:\"Is Session\"=00000001\nS:\"Protocol Name\"=Local Shell\nS:\"Shell Command\"=/usr/bin/fish\nS:\"Shell Arguments\"=/k\nZ:\"Description\"=00000002\n\tWorkstation shell\n\tsecond line\n";
+
+#[test]
+fn a_local_shell_session_imports_as_a_local_shell_named_after_its_file() {
+    let dir = scratch();
+    write(dir.path(), "Lab/My shell.ini", LOCAL_SHELL);
+    write(
+        dir.path(),
+        "lower.ini",
+        "S:\"Protocol Name\"=local shell\nS:\"Password V2\"=02:00112233\n",
+    );
+
+    let bundle = SecureCrtImporter::new()
+        .import_dir(dir.path())
+        .expect("import");
+
+    let shell = session(&bundle, "My shell");
+    assert!(matches!(shell.protocol, ProtocolConfig::LocalShell(_)));
+    assert_eq!(shell.folder, Some(folder(&bundle, "Lab").id));
+    assert_eq!(shell.description, "Workstation shell");
+    assert_eq!(shell.notes, "Workstation shell\nsecond line");
+    assert_eq!(
+        unmapped(&bundle, "Lab/My shell"),
+        ["Shell Command", "Shell Arguments"],
+        "the shell program and its arguments are not imported; the protocol is"
+    );
+    let lower = session(&bundle, "lower");
+    assert!(matches!(lower.protocol, ProtocolConfig::LocalShell(_)));
+    assert_eq!(unmapped(&bundle, "lower"), ["Password V2"]);
+    assert!(bundle.credentials.is_empty());
+    assert!(lower.protocol.credential().is_none() && lower.protocol.endpoint().is_none());
+}
+
+#[test]
+fn a_local_shell_file_without_a_name_is_called_local_shell() {
+    let bundle = parse(LOCAL_SHELL).expect("parse");
+
+    let [shell] = bundle.entities.sessions.as_slice() else {
+        panic!("one session");
+    };
+    assert_eq!(shell.name, "Local shell");
+    assert!(matches!(shell.protocol, ProtocolConfig::LocalShell(_)));
+}
+
+#[test]
+fn a_local_shell_default_template_is_a_session_not_a_hostless_template() {
+    let dir = scratch();
+    write(
+        dir.path(),
+        "Default_Local Shell.ini",
+        "S:\"Protocol Name\"=Local Shell\n",
+    );
+
+    let bundle = SecureCrtImporter::new()
+        .import_dir(dir.path())
+        .expect("import");
+
+    let template = session(&bundle, "Default_Local Shell");
+    assert!(matches!(template.protocol, ProtocolConfig::LocalShell(_)));
+    assert!(bundle.unmapped.is_empty(), "{:?}", bundle.unmapped);
+}
+
+#[test]
+fn an_ssh2_session_to_localhost_stays_ssh() {
+    let bundle = parse("S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=localhost\n").expect("parse");
+
+    let ProtocolConfig::Ssh(ssh) = &bundle.entities.sessions[0].protocol else {
+        panic!("an SSH session");
+    };
+    assert_eq!(ssh.host, "localhost");
+}
+
+#[test]
+fn rlogin_and_raw_sessions_are_still_skipped() {
+    let dir = scratch();
+    write(dir.path(), "rlogin.ini", "S:\"Protocol Name\"=RLogin\n");
+    write(dir.path(), "raw.ini", "S:\"Protocol Name\"=Raw\n");
+
+    let bundle = SecureCrtImporter::new()
+        .import_dir(dir.path())
+        .expect("import");
+
+    assert!(bundle.entities.sessions.is_empty());
+    assert_eq!(unmapped(&bundle, "rlogin"), ["Protocol Name"]);
+    assert_eq!(unmapped(&bundle, "raw"), ["Protocol Name"]);
+}

@@ -6,10 +6,11 @@ use transitus_core::button_bar::{BarAssignments, ButtonAction};
 use transitus_core::model::{
     AlgorithmChoice, BroadcastGroup, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId,
     CredentialChoice, CredentialRef, Folder, FtpProtocolProfile, HighlightProfile,
-    HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProfileChoice, ProfileProtocol,
-    ProtocolProfileId, ProxyChoice, ProxyRef, RdpProtocolProfile, ScpProtocolProfile,
-    SerialProtocolProfile, Session, SessionId, SftpProtocolProfile, SshConfigProfile,
-    SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
+    HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, LocalShellProtocolProfile,
+    ProfileChoice, ProfileProtocol, ProtocolProfileId, ProxyChoice, ProxyRef, RdpProtocolProfile,
+    ScpProtocolProfile, SerialProtocolProfile, Session, SessionId, SftpProtocolProfile,
+    SshConfigProfile, SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile,
+    VncProtocolProfile,
 };
 use transitus_core::profiles::protocol::ProtocolDefaults;
 use transitus_core::storage::{StoredEntity, TypedStore};
@@ -126,6 +127,8 @@ pub struct Entities {
     pub vnc_protocol_profiles: Vec<VncProtocolProfile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ftp_protocol_profiles: Vec<FtpProtocolProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_shell_protocol_profiles: Vec<LocalShellProtocolProfile>,
     /// Which exported profile was the default of its protocol where the file was made. Applied
     /// only when the user asks ([`crate::ImportPreview::make_imported_defaults`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,7 +166,7 @@ impl ImportBundle {
     }
 
     /// Structural checks on untrusted data: per-kind counts, unique ids and current schema
-    /// versions; a protocol profile id is unique across the eight kinds and never a built-in
+    /// versions; a protocol profile id is unique across the kinds and never a built-in
     /// profile's. References to items outside the bundle are allowed; the store tolerates them.
     pub fn validate(&self) -> Result<()> {
         Entities::visit_kinds(&mut Validator::new(&self.entities))?;
@@ -401,7 +404,7 @@ impl Entities {
         visitor.visit::<BroadcastGroup>()
     }
 
-    /// Every protocol profile of the bundle, of all eight kinds.
+    /// Every protocol profile of the bundle, of every kind.
     pub(crate) fn protocol_profiles(&self) -> Vec<&dyn ProfileLinks> {
         let mut all: Vec<&dyn ProfileLinks> = Vec::new();
         macro_rules! collect {
@@ -625,7 +628,7 @@ unit_profiles!(
 
 struct Validator<'a> {
     entities: &'a Entities,
-    /// Every item seen so far, so a protocol profile id repeats across the eight kinds too.
+    /// Every item seen so far, so a protocol profile id repeats across the kinds too.
     seen: HashSet<ItemRef>,
 }
 

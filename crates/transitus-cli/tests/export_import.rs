@@ -23,8 +23,8 @@ use transitus_core::button_bar::{BarAssignments, ButtonAction, EscapedString, Se
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     BroadcastGroup, BroadcastGroupId, Button, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId,
-    CredentialChoice, Folder, FolderId, ProtocolConfig, Rgb, Session, SessionId, SshAuthMethod,
-    SshProtocolProfile, SshSessionConfig, TerminalSettings, TransferMode,
+    CredentialChoice, Folder, FolderId, LocalShellConfig, ProtocolConfig, Rgb, Session, SessionId,
+    SshAuthMethod, SshProtocolProfile, SshSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_core::profiles::DefaultFor;
 use transitus_core::profiles::protocol::ProtocolDefaultsStore;
@@ -684,6 +684,62 @@ fn a_setting_an_administrator_manages_is_left_alone() {
     );
 }
 
+#[test]
+fn a_local_shell_session_round_trips_and_is_noted_where_local_shells_are_off() {
+    let source = Lab::new();
+    let shell = Session {
+        protocol: ProtocolConfig::LocalShell(LocalShellConfig::default()),
+        ..ssh_session("shell", None)
+    };
+    TypedStore::<Session>::open(&source.data(), BACKUPS)
+        .expect("store")
+        .save(&shell)
+        .expect("save");
+    let file = source.file("shell.txexport");
+    source
+        .export(
+            &[
+                &file.display().to_string(),
+                "--passphrase-stdin",
+                "--data-dir",
+                &source.data().display().to_string(),
+            ],
+            &pass(PASSPHRASE),
+        )
+        .expect("export");
+    let target = Lab::new();
+    let (data, path) = (
+        target.data().display().to_string(),
+        file.display().to_string(),
+    );
+    let off = LockedFields {
+        local_shell_sessions: true,
+        ..LockedFields::default()
+    };
+    let note = "session: shell: Local shells are turned off by your administrator; it is \
+                imported but will not open";
+
+    let allowed = target.import_file(&file, &[]).expect("preview");
+    let preview = target
+        .import_locked(
+            &[&path, "--passphrase-stdin", "--data-dir", &data],
+            PASSPHRASE,
+            off,
+        )
+        .expect("preview");
+    let applied = target
+        .import_locked(
+            &[&path, "--passphrase-stdin", "--data-dir", &data, "--apply"],
+            PASSPHRASE,
+            off,
+        )
+        .expect("import");
+
+    assert!(!text(&allowed).contains(note), "{}", text(&allowed));
+    assert!(text(&preview).contains(note), "{}", text(&preview));
+    assert!(text(&applied).contains(note), "{}", text(&applied));
+    assert_eq!(Inventory::of(&target.data()).sessions, [shell]);
+}
 #[test]
 fn on_conflict_rename_imports_a_copy_and_skip_keeps_the_local_item() {
     let sample = sample();

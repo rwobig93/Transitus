@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 
 use crate::apply::ImportTarget;
 use crate::bundle::{ImportBundle, ItemRef};
@@ -33,12 +34,38 @@ pub enum ItemStatus {
     Conflict,
 }
 
+/// What a preview adds about one item beyond its status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemNote {
+    /// A local shell session while an administrator turns local shells off here: it is still
+    /// saved, but does not open.
+    LocalShellsOff,
+}
+
+impl ItemNote {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::LocalShellsOff => {
+                "Local shells are turned off by your administrator; it is imported but will not open"
+            }
+        }
+    }
+}
+
+impl fmt::Display for ItemNote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewItem {
     pub item: ItemRef,
     /// Display name; for credentials their label or else their kind, never their value.
     pub name: String,
     pub status: ItemStatus,
+    /// Shown beside the item; `None` for most items.
+    pub note: Option<ItemNote>,
 }
 
 /// What to do with one conflicting item.

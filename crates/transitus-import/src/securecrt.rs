@@ -21,7 +21,11 @@
 //! Also assumed: the `SFTP` and `FTP` protocol names of sessions SecureFX shares with SecureCRT,
 //! SFTP reading the SSH2 keys, and their `[SFTP] Port` / `[FTP] Port` keys. An FTP session's TLS
 //! settings are not read, so it is imported with explicit TLS: a plain-only server then refuses
-//! the connection rather than receiving the password in clear text.
+//! the connection rather than receiving the password in clear text. The `Local Shell` protocol
+//! name was not checked against a real file either; a mismatch only leaves such sessions skipped.
+//! A local shell session becomes a Transitus local shell, which runs the detected default shell,
+//! so SecureCRT's shell program, its arguments and every other key it holds are reported as
+//! unmapped. An SSH2 session to `localhost` stays an SSH session.
 //!
 //! Passwords are never decrypted: password and login-script fields are reported as unmapped by
 //! name, and their values are dropped while parsing. An FTP `Username` is always imported; an SSH
@@ -40,10 +44,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use transitus_core::model::{
-    DataBits, FlowControl, Folder, FolderId, FtpSecurity, FtpSessionConfig, Parity, ProtocolConfig,
-    RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelSettings, RdpDisplayOverrides, RdpSecurity,
-    RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig,
-    StopBits, TelnetSessionConfig, TerminalSettings, TransferMode, Units,
+    DataBits, FlowControl, Folder, FolderId, FtpSecurity, FtpSessionConfig, LocalShellConfig,
+    Parity, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelSettings,
+    RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SerialSessionConfig, Session, SessionId,
+    SshAuthMethod, SshSessionConfig, StopBits, TelnetSessionConfig, TerminalSettings, TransferMode,
+    Units,
 };
 use transitus_vault::{EntryKind, VaultEntry};
 
@@ -72,6 +77,7 @@ const DEFAULT_SESSION_FILE: &str = "Default.ini";
 const TEMPLATE_PREFIX: &str = "default_";
 const DEFAULT_BAUD_RATE: u32 = 38_400;
 const DEFAULT_TERMINAL_TYPE: &str = "xterm";
+const LOCAL_SHELL_NAME: &str = "Local shell";
 /// The one multi-string value whose lines are kept: they become the session notes.
 const DESCRIPTION_KEY: &str = "Description";
 
@@ -81,7 +87,8 @@ const DESCRIPTION_KEY: &str = "Description";
 ///
 /// A file that is not a valid session fails the whole import. A valid session of a protocol
 /// Transitus has no equivalent for (SSH1, RLogin, Raw, TAPI) is skipped and reported as an
-/// unmapped `Protocol Name`.
+/// unmapped `Protocol Name`; SSH2, Telnet, Serial, RDP, SFTP, FTP and Local Shell sessions are
+/// imported.
 pub struct SecureCrtImporter {
     root_name: String,
     max_entries: usize,
@@ -305,7 +312,8 @@ impl Collector {
         self.add_ini(folders, name, &IniFile::parse(bytes)?)
     }
 
-    /// A `Default_*` protocol template of a network kind that names no host.
+    /// A `Default_*` protocol template of a network kind (not serial or local shell) that names
+    /// no host.
     fn is_hostless_template(name: Option<&str>, ini: &IniFile) -> bool {
         let is_template = name.is_some_and(|name| {
             name.get(..TEMPLATE_PREFIX.len())
@@ -314,7 +322,8 @@ impl Collector {
         let is_network = matches!(
             ini.get("Protocol Name").map(|entry| &entry.value),
             Some(Value::Text(protocol))
-                if Kind::from_name(protocol.trim()).is_some_and(|kind| !matches!(kind, Kind::Serial))
+                if Kind::from_name(protocol.trim())
+                    .is_some_and(|kind| !matches!(kind, Kind::Serial | Kind::LocalShell))
         );
         let hostless = match ini.get("Hostname").map(|entry| &entry.value) {
             None => true,
@@ -692,16 +701,18 @@ enum Kind {
     Rdp,
     Sftp,
     Ftp,
+    LocalShell,
 }
 
 impl Kind {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Ssh2,
         Self::Telnet,
         Self::Serial,
         Self::Rdp,
         Self::Sftp,
         Self::Ftp,
+        Self::LocalShell,
     ];
 
     fn from_name(name: &str) -> Option<Self> {
@@ -718,6 +729,7 @@ impl Kind {
             Self::Rdp => "RDP",
             Self::Sftp => "SFTP",
             Self::Ftp => "FTP",
+            Self::LocalShell => "Local Shell",
         }
     }
 
@@ -725,7 +737,7 @@ impl Kind {
         match self {
             Self::Ssh2 | Self::Sftp => 22,
             Self::Telnet => 23,
-            Self::Serial => 0,
+            Self::Serial | Self::LocalShell => 0,
             Self::Rdp => 3389,
             Self::Ftp => FtpSecurity::ExplicitTls.default_port(),
         }
@@ -734,7 +746,7 @@ impl Kind {
 
 /// One session file mapped onto the domain model.
 struct MappedSession {
-    /// Name to use when the file gives none: the host or serial port.
+    /// Name to use when the file gives none: the host, the serial port or "Local shell".
     default_name: String,
     protocol: ProtocolConfig,
     key_file: Option<VaultEntry>,
@@ -758,6 +770,7 @@ impl MappedSession {
 
         let mut mapped = match kind {
             Kind::Serial => Self::serial(&mut fields)?,
+            Kind::LocalShell => Self::local_shell(),
             _ => Self::network(kind, &mut fields, names)?,
         };
         mapped.read_notes(&mut fields);
@@ -850,6 +863,7 @@ impl MappedSession {
                 action_bar: None,
             }),
             Kind::Serial => unreachable!("serial sessions are mapped by `serial`"),
+            Kind::LocalShell => unreachable!("local shell sessions are mapped by `local_shell`"),
         };
         Ok(Self {
             default_name: host,
@@ -859,6 +873,19 @@ impl MappedSession {
             description: String::new(),
             notes: String::new(),
         })
+    }
+
+    /// A local shell reads no key: it has no host, port or login, and Transitus runs the
+    /// detected default shell.
+    fn local_shell() -> Self {
+        Self {
+            default_name: LOCAL_SHELL_NAME.to_owned(),
+            protocol: ProtocolConfig::LocalShell(LocalShellConfig::default()),
+            key_file: None,
+            unmapped: Vec::new(),
+            description: String::new(),
+            notes: String::new(),
+        }
     }
 
     fn serial(fields: &mut Fields<'_>) -> Result<Self> {

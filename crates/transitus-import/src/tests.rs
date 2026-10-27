@@ -1672,5 +1672,6 @@ fn a_session_an_older_build_exported_imports_with_its_values() {
 }
 
 mod fuzz_seeds;
+mod local_shell;
 mod portable;
 mod protocol_profiles;

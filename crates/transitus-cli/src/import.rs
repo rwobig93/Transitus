@@ -16,7 +16,7 @@ use std::io::{BufRead, Read};
 use std::path::Path;
 
 use transitus_core::paths::SCRIPTS_DIR_NAME;
-use transitus_core::settings::{self, LockedFields, ScriptLibrarySetting};
+use transitus_core::settings::{self, EffectiveSettings, LockedFields, ScriptLibrarySetting};
 use transitus_import::{
     ImportBundle, ImportError, ImportPreview, ImportReport, ImportTarget, Importer, ItemKind,
     ItemStatus, NativeImporter, Passphrase, Resolutions, format,
@@ -71,8 +71,12 @@ impl<'a> ImportCommand<'a> {
             self.args.lock_wait,
             self.locked,
         )?;
-        let hooks = ImportHooks::new(Self::library(&work.paths)?);
-        let mut target = ImportTarget::new(&work.stores, &hooks).with_settings(work.settings());
+        let (effective, _, _) = settings::load_effective(&work.paths.config)
+            .map_err(|err| Failure::internal(format!("the settings cannot be read: {err}")))?;
+        let hooks = ImportHooks::new(Self::library(&effective, &work.paths));
+        let mut target = ImportTarget::new(&work.stores, &hooks)
+            .with_settings(work.settings())
+            .with_local_shells_allowed(self.local_shells_allowed(&effective));
         let preview = ImportPreview::new(bundle, &target).map_err(|err| failure(&err))?;
         let mut lines = if self.args.apply {
             self.applied(preview, &mut target)?
@@ -135,12 +139,31 @@ impl<'a> ImportCommand<'a> {
 
     /// The library imported button bars are checked against: the folder the settings name,
     /// else `scripts` in the data directory, as the app resolves it.
-    fn library(paths: &Paths) -> Result<ScriptLibrary, Failure> {
-        let (effective, _, _) = settings::load_effective(&paths.config)
-            .map_err(|err| Failure::internal(format!("the settings cannot be read: {err}")))?;
+    fn library(effective: &EffectiveSettings, paths: &Paths) -> ScriptLibrary {
         let root = ScriptLibrarySetting::new(effective.script_library_dir.as_deref())
             .root_or(paths.data.join(SCRIPTS_DIR_NAME));
-        Ok(ScriptLibrary::new(root))
+        ScriptLibrary::new(root)
+    }
+
+    /// Whether local shell sessions open here: as the platform's policy says, or with
+    /// [`Self::with_locked`] as those fields lock the local shell switch.
+    fn local_shells_allowed(&self, effective: &EffectiveSettings) -> bool {
+        self.locked
+            .map_or(effective.local_shells_allowed, |locked| {
+                !locked.local_shell_sessions
+            })
+    }
+
+    /// One line per item the preview notes, such as a local shell session that will not open.
+    fn note_lines(preview: &ImportPreview) -> Vec<String> {
+        preview
+            .items()
+            .iter()
+            .filter_map(|item| {
+                let note = item.note?;
+                Some(format!("{}: {}: {note}", item.item.kind, plain(&item.name)))
+            })
+            .collect()
     }
 
     fn preview(&self, preview: &ImportPreview) -> Vec<String> {
@@ -163,6 +186,7 @@ impl<'a> ImportCommand<'a> {
                     .map(|item| format!("  {}: {}", item.item.kind, plain(&item.name))),
             );
         }
+        lines.extend(Self::note_lines(preview));
         lines.extend(Self::unmapped_lines(preview.unmapped()));
         if preview.has_settings() {
             let changes = preview.settings_changes();
@@ -204,6 +228,7 @@ impl<'a> ImportCommand<'a> {
         // `apply` consumes the preview.
         let has_settings = preview.has_settings();
         let defaults = preview.has_default_profiles() && !self.args.make_defaults;
+        let notes = Self::note_lines(&preview);
         let report = preview
             .apply(&Resolutions::all(self.args.on_conflict.into()), target)
             .map_err(|err| failure(&err))?;
@@ -214,6 +239,7 @@ impl<'a> ImportCommand<'a> {
             report.renamed.len(),
             report.skipped.len()
         )];
+        lines.extend(notes);
         lines.extend(Self::unmapped_lines(&report.unmapped));
         if has_settings {
             lines.push(Self::settings_line(&report, self.args.apply_settings));

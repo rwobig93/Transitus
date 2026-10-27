@@ -1,10 +1,10 @@
 //! Export and import of the protocol profiles: closure, renames, default pointers, credentials.
 
 use transitus_core::model::{
-    AlgorithmChoice, CredentialChoice, FtpProtocolProfile, PortForwardSpec, ProfileChoice,
-    ProfileProtocol, ProtocolProfileId, ProxyChoice, RdpProtocolProfile, ScpProtocolProfile,
-    SerialProtocolProfile, SftpProtocolProfile, SshProtocolProfile, TelnetProtocolProfile,
-    VncProtocolProfile,
+    AlgorithmChoice, CredentialChoice, FtpProtocolProfile, LocalShellProtocolProfile,
+    PortForwardSpec, ProfileChoice, ProfileProtocol, ProtocolProfileId, ProxyChoice,
+    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, SftpProtocolProfile,
+    SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 use transitus_core::profiles::protocol::ProtocolDefaults;
 
@@ -296,6 +296,7 @@ fn a_full_backup_holds_every_kind_of_protocol_profile() {
     let rdp = RdpProtocolProfile::empty("f".into());
     let vnc = VncProtocolProfile::empty("g".into());
     let ftp = FtpProtocolProfile::empty("h".into());
+    let local = LocalShellProtocolProfile::empty("i".into());
     source.save(&ssh);
     source.save(&sftp);
     source.save(&scp);
@@ -304,12 +305,13 @@ fn a_full_backup_holds_every_kind_of_protocol_profile() {
     source.save(&rdp);
     source.save(&vnc);
     source.save(&ftp);
+    source.save(&local);
     let file = source.export(&Selection::everything(&source.stores).expect("everything"));
 
     let mut target = Install::new();
     let report = target.import(&file, &Resolutions::new()).expect("import");
 
-    assert_eq!(report.added.len(), 8);
+    assert_eq!(report.added.len(), ProfileProtocol::ALL.len());
     assert!(
         report
             .added
@@ -319,6 +321,7 @@ fn a_full_backup_holds_every_kind_of_protocol_profile() {
     assert_eq!(target.load(&ssh), Some(ssh));
     assert_eq!(target.load(&serial), Some(serial));
     assert_eq!(target.load(&ftp), Some(ftp));
+    assert_eq!(target.load(&local), Some(local));
     let everything = Selection::everything(&target.stores).expect("everything");
     let bundle = Exporter::new(&target.stores)
         .bundle(&everything)
@@ -329,6 +332,7 @@ fn a_full_backup_holds_every_kind_of_protocol_profile() {
         labels,
         [
             "FTP: h",
+            "Local shell: i",
             "RDP: f",
             "SCP: c",
             "SFTP: b",
@@ -689,7 +693,7 @@ fn every_credential_a_profile_reports_can_be_cleared() {
         ..ImportBundle::default()
     };
     let profiles = bundle.entities.protocol_profiles();
-    // Every kind but the local shell, whose profiles do not travel in a bundle yet.
+    // Every kind but the local shell, which holds no credential.
     assert_eq!(profiles.len(), ProfileProtocol::ALL.len() - 1);
     assert!(
         profiles

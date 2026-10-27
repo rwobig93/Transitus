@@ -1,4 +1,4 @@
-//! What an export and an import need of the eight protocol profile kinds: the places a profile
+//! What an export and an import need of the protocol profile kinds: the places a profile
 //! refers to other items (login credential, connect-through hop, dynamic forward logins, the
 //! color, highlight, keepalive and algorithm profiles) and the kind list the other modules expand
 //! per kind.
@@ -7,13 +7,14 @@ use std::collections::HashSet;
 
 use transitus_core::model::{
     AlgorithmChoice, ColorProfileId, ConnectThroughOverrides, CredentialChoice, CredentialRef,
-    FtpProtocolProfile, HighlightProfileId, KeepaliveProfileId, LoginOverrides, PortForwardSpec,
-    ProfileChoice, ProtocolProfile, ProxyChoice, ProxyRef, RdpProtocolProfile, ScpProtocolProfile,
-    SerialProtocolProfile, Session, SessionId, SftpProtocolProfile, SshConfigProfileId,
-    SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
+    FtpProtocolProfile, HighlightProfileId, KeepaliveProfileId, LocalShellProtocolProfile,
+    LoginOverrides, PortForwardSpec, ProfileChoice, ProtocolProfile, ProxyChoice, ProxyRef,
+    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, Session, SessionId,
+    SftpProtocolProfile, SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile,
+    VncProtocolProfile,
 };
 
-/// Calls `$callback!` with the (field, type, protocol) list of the eight kinds, so a place that
+/// Calls `$callback!` with the (field, type, protocol) list of every kind, so a place that
 /// handles every kind is written once. The field is the name of the kind's vector and store.
 macro_rules! protocol_kinds {
     ($callback:ident) => {
@@ -26,6 +27,7 @@ macro_rules! protocol_kinds {
             rdp_protocol_profiles: RdpProtocolProfile = Rdp,
             vnc_protocol_profiles: VncProtocolProfile = Vnc,
             ftp_protocol_profiles: FtpProtocolProfile = Ftp,
+            local_shell_protocol_profiles: LocalShellProtocolProfile = LocalShell,
         }
     };
 }
@@ -35,7 +37,8 @@ pub(crate) use protocol_kinds;
 /// The mutable places of a protocol profile that hold other items, which [`ProtocolProfile`]
 /// does not offer for every group.
 pub(crate) trait ProfileLinks: ProtocolProfile {
-    fn login_mut(&mut self) -> &mut LoginOverrides;
+    /// `None` for a kind without a login (local shell).
+    fn login_mut(&mut self) -> Option<&mut LoginOverrides>;
 
     /// `None` for a kind that does not connect through a hop (serial).
     fn connect_through(&self) -> Option<&ConnectThroughOverrides> {
@@ -64,9 +67,10 @@ pub(crate) trait ProfileLinks: ProtocolProfile {
     fn clear_credentials(&mut self, ids: &HashSet<CredentialRef>) -> usize {
         let held = |id: CredentialRef| ids.contains(&id);
         let mut cleared = 0;
-        let login = &mut self.login_mut().credential;
-        if login.and_then(CredentialChoice::id).is_some_and(held) {
-            *login = Some(CredentialChoice::None);
+        if let Some(LoginOverrides { credential, .. }) = self.login_mut()
+            && credential.and_then(CredentialChoice::id).is_some_and(held)
+        {
+            *credential = Some(CredentialChoice::None);
             cleared += 1;
         }
         if let Some(group) = self.connect_through_mut()
@@ -101,16 +105,23 @@ pub(crate) fn clear_forward_credentials<'a>(
 }
 
 macro_rules! profile_links {
-    ($($ty:ident { connect_through: $connect:tt, forwards: $forwards:tt })*) => {$(
+    ($($ty:ident { login: $login:tt, connect_through: $connect:tt, forwards: $forwards:tt })*) => {$(
         impl ProfileLinks for $ty {
-            fn login_mut(&mut self) -> &mut LoginOverrides {
-                &mut self.login
-            }
-
+            profile_links!(@login $login);
             profile_links!(@connect $connect);
             profile_links!(@forwards $forwards);
         }
     )*};
+    (@login true) => {
+        fn login_mut(&mut self) -> Option<&mut LoginOverrides> {
+            Some(&mut self.login)
+        }
+    };
+    (@login false) => {
+        fn login_mut(&mut self) -> Option<&mut LoginOverrides> {
+            None
+        }
+    };
     (@connect true) => {
         fn connect_through(&self) -> Option<&ConnectThroughOverrides> {
             Some(&self.connect_through)
@@ -130,14 +141,15 @@ macro_rules! profile_links {
 }
 
 profile_links! {
-    SshProtocolProfile { connect_through: true, forwards: true }
-    SftpProtocolProfile { connect_through: true, forwards: false }
-    ScpProtocolProfile { connect_through: true, forwards: false }
-    TelnetProtocolProfile { connect_through: true, forwards: false }
-    SerialProtocolProfile { connect_through: false, forwards: false }
-    RdpProtocolProfile { connect_through: true, forwards: false }
-    VncProtocolProfile { connect_through: true, forwards: false }
-    FtpProtocolProfile { connect_through: true, forwards: false }
+    SshProtocolProfile { login: true, connect_through: true, forwards: true }
+    SftpProtocolProfile { login: true, connect_through: true, forwards: false }
+    ScpProtocolProfile { login: true, connect_through: true, forwards: false }
+    TelnetProtocolProfile { login: true, connect_through: true, forwards: false }
+    SerialProtocolProfile { login: true, connect_through: false, forwards: false }
+    RdpProtocolProfile { login: true, connect_through: true, forwards: false }
+    VncProtocolProfile { login: true, connect_through: true, forwards: false }
+    FtpProtocolProfile { login: true, connect_through: true, forwards: false }
+    LocalShellProtocolProfile { login: false, connect_through: false, forwards: false }
 }
 
 /// The color, highlight, keepalive and SSH algorithm profiles a session or a protocol profile

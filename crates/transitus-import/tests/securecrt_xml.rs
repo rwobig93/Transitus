@@ -616,3 +616,20 @@ fn import_file_refuses_a_bad_file_and_a_missing_one() {
         Err(ImportError::Io(_))
     ));
 }
+
+#[test]
+fn a_local_shell_key_maps_like_its_ini_file() {
+    let text = sessions(
+        "<key name=\"Lab\"><key name=\"My shell\"><dword name=\"Is Session\">1</dword><string name=\"Protocol Name\">Local Shell</string><string name=\"Shell Command\">cmd.exe</string></key></key>",
+    );
+    let ini = SecureCrtImporter::new()
+        .parse(b"D:\"Is Session\"=00000001\nS:\"Protocol Name\"=Local Shell\nS:\"Shell Command\"=cmd.exe\n")
+        .expect("ini");
+
+    let bundle = parse_xml(&text).expect("parse");
+
+    let shell = session(&bundle, "My shell");
+    assert!(matches!(shell.protocol, ProtocolConfig::LocalShell(_)));
+    assert_eq!(shell.protocol, ini.entities.sessions[0].protocol);
+    assert_eq!(unmapped(&bundle, "Lab/My shell"), ["Shell Command"]);
+}

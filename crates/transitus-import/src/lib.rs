@@ -41,8 +41,8 @@ pub use error::{ImportError, Result};
 pub use export::{Exporter, ProfileRef, Selection};
 pub use format::{Envelope, Passphrase};
 pub use importer::{
-    ConflictResolution, ImportPreview, ImportReport, Importer, ItemStatus, PreviewItem, Renamed,
-    Resolutions, UnmappedField,
+    ConflictResolution, ImportPreview, ImportReport, Importer, ItemNote, ItemStatus, PreviewItem,
+    Renamed, Resolutions, UnmappedField,
 };
 pub use native::NativeImporter;
 #[cfg(windows)]

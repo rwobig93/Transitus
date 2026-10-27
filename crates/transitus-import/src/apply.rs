@@ -8,7 +8,9 @@ use std::collections::HashSet;
 
 use subtle::{Choice, ConstantTimeEq};
 use transitus_core::button_bar::{BarAssignments, ButtonAction, ScriptHooks};
-use transitus_core::model::{CredentialRef, ProfileProtocol, ProtocolProfileId, SessionId};
+use transitus_core::model::{
+    CredentialRef, ProfileProtocol, ProtocolConfig, ProtocolProfileId, SessionId,
+};
 use transitus_core::storage::{LoadError, Loaded};
 use transitus_vault::{EntryKind, Vault, VaultEntry, VaultError};
 use uuid::Uuid;
@@ -19,7 +21,8 @@ use crate::bundle::{
 };
 use crate::error::{ImportError, Result};
 use crate::importer::{
-    ConflictResolution, ImportPreview, ImportReport, ItemStatus, PreviewItem, Renamed, Resolutions,
+    ConflictResolution, ImportPreview, ImportReport, ItemNote, ItemStatus, PreviewItem, Renamed,
+    Resolutions,
 };
 use crate::settings::{
     PortableSettings, SettingChange, SettingKey, SettingsAccess, SettingsApplied,
@@ -34,6 +37,8 @@ pub struct ImportTarget<'a> {
     vault: Option<&'a mut Vault>,
     hooks: &'a dyn ScriptHooks,
     settings: Option<&'a dyn SettingsAccess>,
+    /// Whether local shell sessions open here; when not, the preview notes each one.
+    local_shells_allowed: bool,
 }
 
 impl<'a> ImportTarget<'a> {
@@ -43,6 +48,7 @@ impl<'a> ImportTarget<'a> {
             vault: None,
             hooks,
             settings: None,
+            local_shells_allowed: true,
         }
     }
 
@@ -57,6 +63,14 @@ impl<'a> ImportTarget<'a> {
     #[must_use]
     pub fn with_settings(mut self, settings: &'a dyn SettingsAccess) -> Self {
         self.settings = Some(settings);
+        self
+    }
+
+    /// Whether local shell sessions open on this computer (they do unless set). Local shell
+    /// sessions are imported either way; when they do not open, the preview notes each one.
+    #[must_use]
+    pub fn with_local_shells_allowed(mut self, allowed: bool) -> Self {
+        self.local_shells_allowed = allowed;
         self
     }
 
@@ -96,6 +110,7 @@ impl<'a> ImportTarget<'a> {
                 item: credential_ref(entry),
                 name: credential_label(entry),
                 status: credentials.status(entry),
+                note: None,
             }));
         }
         let mut classifier = Classifier {
@@ -105,6 +120,18 @@ impl<'a> ImportTarget<'a> {
         };
         Entities::visit_kinds(&mut classifier)?;
         let mut items = classifier.items;
+        if !self.local_shells_allowed {
+            let local: HashSet<ItemRef> = bundle
+                .entities
+                .sessions
+                .iter()
+                .filter(|session| matches!(session.protocol, ProtocolConfig::LocalShell(_)))
+                .map(Entity::item)
+                .collect();
+            for item in items.iter_mut().filter(|item| local.contains(&item.item)) {
+                item.note = Some(ItemNote::LocalShellsOff);
+            }
+        }
         if let Some(incoming) = &bundle.entities.bar_assignments {
             // Judged as if every session of the bundle were written; the apply step knows better.
             let stored = self.stores.assignments()?;
@@ -118,6 +145,7 @@ impl<'a> ImportTarget<'a> {
                 item: ItemRef::singleton(ItemKind::BarAssignments),
                 name: ItemKind::BarAssignments.to_string(),
                 status,
+                note: None,
             });
         }
         let mut changes = Vec::new();
@@ -133,6 +161,7 @@ impl<'a> ImportTarget<'a> {
                 item: ItemRef::singleton(ItemKind::Settings),
                 name: ItemKind::Settings.to_string(),
                 status,
+                note: None,
             });
         }
         Ok((items, changes))
@@ -219,6 +248,7 @@ impl EntityVisitor for Classifier<'_> {
                 item: item.item(),
                 name: item.label(),
                 status,
+                note: None,
             });
         }
         Ok(())

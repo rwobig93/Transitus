@@ -18,7 +18,7 @@ use crate::protocol::{ProfileLinks, ProfileRefs, protocol_kinds};
 use crate::settings::{PortableSettings, SettingsAccess};
 use crate::stores::Stores;
 
-/// A stored protocol profile: its protocol picks the store, since the ids of the eight kinds
+/// A stored protocol profile: its protocol picks the store, since the ids of the kinds
 /// share one type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ProfileRef {
@@ -436,8 +436,6 @@ impl<'a> Closure<'a> {
                         Err(err) => return Err(err.into()),
                     },
                 )*
-                    // Local shell profiles do not travel in a bundle yet.
-                    ProfileProtocol::LocalShell => {}
                 }
             };
         }

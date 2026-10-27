@@ -5434,6 +5434,7 @@ pub const fn quick_protocol_label(protocol: QuickProtocol) -> &'static str {
         QuickProtocol::Vnc => "VNC",
         QuickProtocol::Sftp => "SFTP",
         QuickProtocol::Ftp => "FTP",
+        QuickProtocol::LocalShell => "Local shell",
     }
 }
 

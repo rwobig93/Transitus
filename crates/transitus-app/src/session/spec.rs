@@ -53,10 +53,10 @@ use std::sync::{Mutex, PoisonError};
 
 use transitus_core::model::{
     CredentialChoice, CredentialRef, Folder, ForwardingFeature, FtpSessionConfig, KnockSequence,
-    ProfileProtocol, ProtocolConfig, ProtocolProfileId, ProxyChoice, RdpSessionConfig,
-    SerialSessionConfig, Session, SessionId, Source, SshAuthMethod, SshConfigProfileId,
-    SshForwardingGate, SshOptionSettings, SshSessionConfig, SshSessionOptions, TelnetSessionConfig,
-    TerminalGroupSettings, TerminalSettings, TransferMode,
+    LocalShellConfig, ProfileProtocol, ProtocolConfig, ProtocolProfileId, ProxyChoice,
+    RdpSessionConfig, SerialSessionConfig, Session, SessionId, Source, SshAuthMethod,
+    SshConfigProfileId, SshForwardingGate, SshOptionSettings, SshSessionConfig, SshSessionOptions,
+    TelnetSessionConfig, TerminalGroupSettings, TerminalSettings, TransferMode,
 };
 use transitus_core::profiles::protocol::{Effective, Parent, ProtocolStores};
 use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
@@ -364,9 +364,15 @@ impl ConnectSpec {
             port_typed: true,
             ..request.clone()
         };
-        let chain = quick_chain(&request.host, port, proxy)
-            .map_err(|err| SpecError::Chain(err.to_string()))?;
+        // A local shell dials nothing, so no proxy applies.
+        let chain = if matches!(session.protocol, ProtocolConfig::LocalShell(_)) {
+            None
+        } else {
+            quick_chain(&request.host, port, proxy)
+                .map_err(|err| SpecError::Chain(err.to_string()))?
+        };
         let (target, files) = match &session.protocol {
+            ProtocolConfig::LocalShell(_) => (Target::LocalShell, None),
             ProtocolConfig::Ssh(ssh) | ProtocolConfig::Sftp(ssh) => (
                 Target::Ssh(SshTarget::of(ssh, None, chain)),
                 matches!(session.protocol, ProtocolConfig::Sftp(_)).then_some(FileProtocol::Sftp),
@@ -781,6 +787,7 @@ fn quick_session(
             proxy: None,
             allow_cleartext_credential: None,
         }),
+        QuickProtocol::LocalShell => ProtocolConfig::LocalShell(LocalShellConfig::default()),
         QuickProtocol::Rdp => return Err(SpecError::Unsupported("RDP")),
         QuickProtocol::Vnc => return Err(SpecError::Unsupported("VNC")),
     };
@@ -1197,8 +1204,13 @@ impl fmt::Display for SessionKey {
                     QuickProtocol::Vnc => "vnc",
                     QuickProtocol::Sftp => "sftp",
                     QuickProtocol::Ftp => "ftp",
+                    QuickProtocol::LocalShell => "local",
                 };
-                let address = key_address(quick.username.as_deref(), &quick.host, quick.port);
+                // A local shell has no port to dial: its key names only the target.
+                let address = match quick.protocol {
+                    QuickProtocol::LocalShell => quick.host.clone(),
+                    _ => key_address(quick.username.as_deref(), &quick.host, quick.port),
+                };
                 write!(f, "{QUICK_PREFIX}{protocol}:{address}")
             }
         }
@@ -1216,6 +1228,11 @@ impl FromStr for SessionKey {
                 .map_err(|_| ());
         };
         let (protocol, rest) = rest.split_once(':').ok_or(())?;
+        if protocol == "local" {
+            return (rest == ProtocolConfig::LOCAL_SHELL_TARGET)
+                .then(|| Self::Quick(QuickConnect::local_shell()))
+                .ok_or(());
+        }
         let protocol = match protocol {
             "ssh" => QuickProtocol::Ssh,
             "telnet" => QuickProtocol::Telnet,
@@ -3130,6 +3147,44 @@ mod tests {
             spec.route()
                 .is_some_and(|route| route.contains("proxy:1080"))
         );
+    }
+
+    #[test]
+    fn a_quick_local_shell_has_no_route_even_through_the_app_proxy() {
+        let proxy = ProxyMode::Custom(ProxyConfig {
+            kind: ProxyKind::Socks,
+            host: "proxy".into(),
+            port: 1080,
+            credential: None,
+            username: None,
+            socks_version: SocksVersion::V5,
+        });
+        let spec = ConnectSpec::quick(
+            &QuickConnect::local_shell(),
+            &crate::session::spec::no_profiles(),
+            &proxy,
+        )
+        .unwrap();
+
+        assert_eq!(spec.target, Target::LocalShell);
+        assert_eq!(spec.title, "localhost");
+        assert_eq!(spec.route(), None);
+        assert_eq!(spec.key.to_string(), "quick:local:localhost");
+    }
+
+    #[test]
+    fn the_local_shell_key_reads_back_and_refuses_other_targets() {
+        let key = SessionKey::Quick(QuickConnect::local_shell());
+        assert_eq!(key.to_string(), "quick:local:localhost");
+        assert_eq!("quick:local:localhost".parse::<SessionKey>(), Ok(key));
+        for bad in [
+            "quick:local",
+            "quick:local:",
+            "quick:local:db",
+            "quick:local:localhost:22",
+        ] {
+            assert!(bad.parse::<SessionKey>().is_err(), "{bad}");
+        }
     }
 
     #[test]

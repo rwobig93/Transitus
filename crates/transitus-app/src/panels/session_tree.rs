@@ -128,8 +128,8 @@ use crate::{strings, theme};
 
 pub use self::model::{MoveError, MoveRequest, NameError, host_of, validate_name};
 pub use self::quick_connect::{
-    QuickConnect, QuickConnectError, QuickProtocol, key_address, parse as parse_quick_connect,
-    parse_key_address,
+    QuickConnect, QuickConnectError, QuickProtocol, is_local_shell_entry, key_address,
+    parse as parse_quick_connect, parse_key_address,
 };
 
 /// The panel's id, also the key of its saved pin/collapse preferences.

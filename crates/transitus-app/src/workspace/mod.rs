@@ -373,6 +373,9 @@ pub struct Workspace {
     /// A modal dialog is open somewhere in the app ([`set_modal`](Self::set_modal)): the
     /// workspace holds no keyboard and acts on no key, whatever `keyboard` says.
     modal: bool,
+    /// Whether the connect prompt turns bare `localhost` into a local shell
+    /// ([`set_local_shells`](Self::set_local_shells)).
+    local_shells: bool,
     /// Where each tile's tab bar was last scrolled to, to scroll a tile shown again to it.
     tab_offsets: HashMap<Pane, f32>,
 }
@@ -420,6 +423,7 @@ impl Workspace {
             persistence: Persistence::default(),
             keyboard: true,
             modal: false,
+            local_shells: false,
             tab_offsets: HashMap::new(),
         }
     }
@@ -1168,6 +1172,7 @@ impl Workspace {
             },
         };
         let prompt = self.prompt.insert(prompt);
+        prompt.bar.set_local_shells(self.local_shells);
         let task = prompt.bar.focus();
         self.settle();
         task
@@ -1196,6 +1201,15 @@ impl Workspace {
     /// a window without a toolbar) and returns the task that focuses its input.
     pub fn open_connect_prompt<T: Send + 'static>(&mut self) -> Task<T> {
         self.open_prompt(self.tiling.focus())
+    }
+
+    /// Whether the connect prompt opens a local shell for bare `localhost` (the administrator
+    /// allows local shells); an open prompt follows.
+    pub fn set_local_shells(&mut self, allowed: bool) {
+        self.local_shells = allowed;
+        if let Some(prompt) = &mut self.prompt {
+            prompt.bar.set_local_shells(allowed);
+        }
     }
 
     /// The search typed into the connect prompt that the host has not answered yet.

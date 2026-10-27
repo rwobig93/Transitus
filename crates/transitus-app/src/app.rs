@@ -1310,6 +1310,7 @@ impl App {
     /// Hands a message to the toolbar's connect bar and carries out what it asks: the saved
     /// session or the ad hoc host connects the way the session tree's requests do.
     fn route_connect_bar(&mut self, message: connect_bar::Message) -> Task<Message> {
+        self.sync_local_shells();
         let outcome = self.connect_bar.update(message);
         self.refresh_connect_matches();
         let task = match outcome {
@@ -1332,9 +1333,23 @@ impl App {
         Task::batch([task, self.after_windows_changed()])
     }
 
+    /// Tells the toolbar's connect bar and every window's prompt whether bare `localhost` opens
+    /// a local shell, which is while the administrator allows local shells.
+    fn sync_local_shells(&mut self) {
+        let allowed = self.settings.effective().local_shells_allowed;
+        self.connect_bar.set_local_shells(allowed);
+        let windows: Vec<_> = self.windows.workspaces().map(|(id, _)| id).collect();
+        for id in windows {
+            if let Some(workspace) = self.windows.workspace_mut(id) {
+                workspace.set_local_shells(allowed);
+            }
+        }
+    }
+
     /// Answers what the connect bars typed since the last call (the toolbar's and every
     /// window's prompt) from the session tree's copy of the store.
     fn refresh_connect_matches(&mut self) {
+        self.sync_local_shells();
         let Some(tree) = self.panels.host::<SessionTree>(&SessionTree::panel_id()) else {
             return;
         };
@@ -8740,6 +8755,64 @@ mod tests {
         assert_eq!(session_keys(&app), ["quick:ssh:alice@db.example:2222"]);
         assert!(!app.sessions.has_prompt(), "no username prompt");
         assert_eq!(app.connect_bar.input(), "");
+    }
+
+    #[test]
+    fn the_toolbar_bar_opens_a_local_shell_tab_for_bare_localhost() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+
+        bar(&mut app, connect_bar::Message::Input("localhost".into()));
+        bar(&mut app, connect_bar::Message::Submit);
+
+        assert_eq!(session_keys(&app), ["quick:local:localhost"]);
+        assert!(!app.sessions.has_prompt(), "no username prompt");
+        assert_eq!(app.connect_bar.input(), "");
+    }
+
+    #[test]
+    fn the_toolbar_bar_keeps_localhost_a_network_host_when_local_shells_are_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let locked = LockedFields {
+            local_shell_sessions: true,
+            ..LockedFields::default()
+        };
+        let mut app = app_in(&dir, locked);
+        let mut effective = app.settings.effective().clone();
+        effective.local_shells_allowed = false;
+        app.settings =
+            SettingsModel::from_resolved(dir.path().to_owned(), effective, locked, Vec::new());
+
+        bar(&mut app, connect_bar::Message::Input("localhost".into()));
+        bar(&mut app, connect_bar::Message::Submit);
+
+        // The SSH meaning: the connect asks for a user name instead of starting a shell.
+        assert!(app.sessions.has_prompt());
+        assert!(
+            session_keys(&app)
+                .iter()
+                .all(|key| key != "quick:local:localhost")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tile_prompt_opens_a_local_shell_for_bare_localhost() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let other = central_with_second_window(&mut app);
+
+        answer_tile_prompt(
+            &mut app,
+            other,
+            vec![
+                connect_bar::Message::Protocol(session_tree::QuickProtocol::Rdp),
+                connect_bar::Message::Input("localhost".into()),
+                connect_bar::Message::Submit,
+            ],
+        );
+
+        assert_eq!(session_keys(&app), ["quick:local:localhost"]);
+        assert_eq!(tab_count(&app, other), 2, "the placeholder and the shell");
     }
 
     #[test]

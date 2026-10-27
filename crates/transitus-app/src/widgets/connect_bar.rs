@@ -19,7 +19,7 @@
 //! | Keys | Action |
 //! |------|--------|
 //! | Down / Up | Move the highlight; Up from the first match leaves the list, so Enter connects ad hoc |
-//! | Enter | Open the highlighted session, or connect to what was typed when nothing is highlighted |
+//! | Enter | Open the highlighted session, or connect to what was typed when nothing is highlighted; bare `localhost` opens a local shell (any picker protocol) while [`ConnectBar::set_local_shells`] allows it |
 //! | Escape | [`Outcome::Closed`]: the host blurs the toolbar bar or closes the tile prompt |
 //!
 //! The connect bar chord (`chrome_keys::Chord::ConnectBar`: Alt+R unless the user chose
@@ -154,6 +154,8 @@ pub struct ConnectBar {
     /// Whether the toolbar's floating list shows (closed by Escape, a press outside, a pick).
     list_open: bool,
     focused: bool,
+    /// Whether bare `localhost` opens a local shell; off, it is an ordinary host.
+    local_shells: bool,
     /// The width the toolbar bar asks for; the room left in the toolbar row caps it.
     width: f32,
     /// The drawn width of the toolbar bar, handle included, as of its last layout; a narrow
@@ -175,6 +177,7 @@ impl ConnectBar {
             query: None,
             list_open: false,
             focused: false,
+            local_shells: false,
             width: CONNECT_WIDTH_DEFAULT,
             shown: Cell::new(None),
             drag: None,
@@ -284,12 +287,22 @@ impl ConnectBar {
         }
     }
 
-    /// Enter: the highlighted match, else what was typed as an ad hoc host.
+    /// Whether bare `localhost` opens a local shell (the administrator allows local shells).
+    pub fn set_local_shells(&mut self, allowed: bool) {
+        self.local_shells = allowed;
+    }
+
+    /// Enter: the highlighted match, else a local shell for bare `localhost`, else what was
+    /// typed as an ad hoc host.
     fn submit(&mut self) -> Outcome {
         if let Some(info) = self.highlight.and_then(|index| self.matches.get(index)) {
             let id = info.id;
             self.clear();
             return Outcome::OpenSession(id);
+        }
+        if self.local_shells && session_tree::is_local_shell_entry(&self.input) {
+            self.clear();
+            return Outcome::Connect(QuickConnect::local_shell());
         }
         match session_tree::parse_quick_connect(self.protocol, &self.input) {
             Ok(request) => {
@@ -907,6 +920,80 @@ mod tests {
                 port_typed: true,
             })
         );
+    }
+
+    fn local_bar(input: &str, matches: Vec<SessionInfo>) -> ConnectBar {
+        let mut bar = typed(input, matches);
+        bar.set_local_shells(true);
+        bar
+    }
+
+    #[test]
+    fn enter_on_bare_localhost_opens_a_local_shell_whatever_the_picker_shows() {
+        for protocol in [QuickProtocol::Ssh, QuickProtocol::Rdp, QuickProtocol::Ftp] {
+            let mut bar = local_bar(" LocalHost ", Vec::new());
+            let _ = bar.update(Message::Protocol(protocol));
+            assert_eq!(
+                bar.update(Message::Submit),
+                Outcome::Connect(QuickConnect::local_shell()),
+                "{protocol:?}"
+            );
+            assert_eq!(bar.input(), "");
+        }
+    }
+
+    #[test]
+    fn a_highlighted_saved_localhost_session_opens_as_saved_not_as_a_shell() {
+        let saved = info("localhost", "localhost");
+        let mut bar = local_bar("localhost", vec![saved.clone()]);
+        assert_eq!(bar.update(Message::Submit), Outcome::OpenSession(saved.id));
+
+        let ssh_to_self = info("this box", "localhost");
+        let mut bar = local_bar("localhost", vec![ssh_to_self.clone()]);
+        assert_eq!(
+            bar.update(Message::Submit),
+            Outcome::OpenSession(ssh_to_self.id)
+        );
+    }
+
+    #[test]
+    fn localhost_keeps_its_network_meaning_when_local_shells_are_off() {
+        let mut bar = typed("localhost", Vec::new());
+        assert!(matches!(
+            bar.update(Message::Submit),
+            Outcome::Connect(QuickConnect {
+                protocol: QuickProtocol::Ssh,
+                port: 22,
+                ..
+            })
+        ));
+
+        let mut bar = local_bar("localhost", Vec::new());
+        bar.set_local_shells(false);
+        assert!(matches!(
+            bar.update(Message::Submit),
+            Outcome::Connect(QuickConnect {
+                protocol: QuickProtocol::Ssh,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn only_bare_localhost_is_a_local_shell_with_local_shells_on() {
+        for input in ["alice@localhost", "localhost:22", "127.0.0.1", "[::1]"] {
+            let mut bar = local_bar(input, Vec::new());
+            assert!(
+                matches!(
+                    bar.update(Message::Submit),
+                    Outcome::Connect(QuickConnect {
+                        protocol: QuickProtocol::Ssh,
+                        ..
+                    })
+                ),
+                "{input}"
+            );
+        }
     }
 
     #[test]

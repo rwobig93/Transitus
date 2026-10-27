@@ -11,11 +11,15 @@
 //! The session keys of quick connects (terminal, RDP and VNC tabs) carry the same request as
 //! `[user@]host:port` ([`key_address`], [`parse_key_address`]), so a restored tab reconnects
 //! as the same user and a name remembered for one user is not offered to another.
+//!
+//! One entry is not a network address: bare `localhost` ([`is_local_shell_entry`]) means a
+//! local shell, which the connect bar opens whichever protocol it shows while local shells are
+//! allowed. `user@localhost`, `localhost:22`, `127.0.0.1` and `::1` keep their network meaning.
 
 use std::fmt;
 use std::net::Ipv6Addr;
 
-use transitus_core::model::FtpSecurity;
+use transitus_core::model::{FtpSecurity, ProtocolConfig};
 
 use crate::session::spec::endpoint;
 use crate::strings;
@@ -25,7 +29,8 @@ const MAX_HOST_LEN: usize = 253;
 /// The longest user name accepted, in characters (as for a credential's username).
 const MAX_USER_CHARS: usize = 256;
 
-/// A protocol the connect bar offers: the network protocols that need only a host.
+/// A protocol the connect bar offers: the network protocols that need only a host, and the
+/// local shell, which the bar opens for bare `localhost` and the picker never lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum QuickProtocol {
     #[default]
@@ -35,9 +40,11 @@ pub enum QuickProtocol {
     Vnc,
     Sftp,
     Ftp,
+    LocalShell,
 }
 
 impl QuickProtocol {
+    /// The protocols the picker lists.
     pub const ALL: [QuickProtocol; 6] = [
         Self::Ssh,
         Self::Telnet,
@@ -47,9 +54,10 @@ impl QuickProtocol {
         Self::Ftp,
     ];
 
-    /// The port used when the entry has none.
+    /// The port used when the entry has none; a local shell never dials one.
     pub const fn default_port(self) -> u16 {
         match self {
+            Self::LocalShell => 0,
             Self::Ssh | Self::Sftp => 22,
             Self::Telnet => 23,
             Self::Rdp => 3389,
@@ -82,13 +90,34 @@ pub struct QuickConnect {
 }
 
 impl QuickConnect {
-    /// The tab title: `user@host:port` or `host:port`.
+    /// The request for a shell on this computer. Its session key carries no address, so it
+    /// reads back as this same value.
+    pub fn local_shell() -> Self {
+        Self {
+            protocol: QuickProtocol::LocalShell,
+            username: None,
+            host: ProtocolConfig::LOCAL_SHELL_TARGET.to_owned(),
+            port: QuickProtocol::LocalShell.default_port(),
+            port_typed: true,
+        }
+    }
+
+    /// The tab title: `user@host:port` or `host:port`; a local shell is named `localhost`.
     pub fn title(&self) -> String {
+        if self.protocol == QuickProtocol::LocalShell {
+            return self.host.clone();
+        }
         match &self.username {
             Some(user) => format!("{user}@{}", endpoint(&self.host, self.port)),
             None => endpoint(&self.host, self.port),
         }
     }
+}
+
+/// Whether the whole entry is bare `localhost` (trimmed, any letter case): the one entry that
+/// opens a local shell.
+pub fn is_local_shell_entry(input: &str) -> bool {
+    ProtocolConfig::is_local_shell_target(input)
 }
 
 /// Why an entry is refused.
@@ -350,6 +379,32 @@ mod tests {
         assert_eq!(request.title(), "alice@[::1]:2222");
         request.username = None;
         assert_eq!(request.title(), "[::1]:2222");
+    }
+
+    #[test]
+    fn only_bare_localhost_is_a_local_shell_entry() {
+        for input in ["localhost", " LocalHost ", "LOCALHOST"] {
+            assert!(is_local_shell_entry(input), "{input:?}");
+        }
+        for input in [
+            "user@localhost",
+            "localhost:22",
+            "127.0.0.1",
+            "[::1]",
+            "::1",
+            "localhost.",
+            "",
+        ] {
+            assert!(!is_local_shell_entry(input), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn a_local_shell_request_is_titled_localhost_and_is_not_in_the_picker() {
+        let request = QuickConnect::local_shell();
+        assert_eq!(request.title(), "localhost");
+        assert_eq!(QuickProtocol::LocalShell.default_port(), 0);
+        assert!(!QuickProtocol::ALL.contains(&QuickProtocol::LocalShell));
     }
 
     #[test]

@@ -17,14 +17,20 @@
 //! spans a line break). The sample is bounded ([`MAX_SAMPLE_LINES`], [`MAX_SAMPLE_LINE_BYTES`])
 //! so a huge paste cannot stall the dialog.
 
+use std::sync::LazyLock;
+
 use iced::font::Weight;
 use iced::widget::text::Span;
+use iced::widget::tooltip::Position;
 use iced::widget::{Column, column, container, rich_text, row, span, text, text_editor};
 use iced::{Background, Color, Element, Font, Length};
-use transitus_core::model::{HighlightColor, HighlightProfile, HighlightRule, TextStyle};
+use transitus_core::model::{
+    HighlightColor, HighlightProfile, HighlightRole, HighlightRule, TextStyle,
+};
 use transitus_core::profiles::ProfileValidator;
 use transitus_core::profiles::builtin::{self, BuiltinHighlight};
 use transitus_term::highlight::{MAX_PATTERN_BYTES, MAX_RULES};
+use transitus_term::osc::{ColorSlot, Palette};
 use transitus_term::stored_rules::HighlightValidator;
 
 use super::color_import;
@@ -36,6 +42,7 @@ use crate::widgets::color_field::swatch;
 use crate::widgets::color_picker::color_picker;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
+use crate::widgets::named_button::{tip, tip_element};
 use crate::widgets::terminal::rules::{CompiledRules, ProfileFailure};
 
 /// Lines of the sample that are matched; the rest are ignored.
@@ -45,6 +52,8 @@ pub const MAX_SAMPLE_LINE_BYTES: usize = 2048;
 /// A count or length is warned about from this many percent of its limit.
 const WARN_PERCENT: usize = 80;
 const SAMPLE_HEIGHT: f32 = 110.0;
+/// Wide enough for the longest color text, `role:warning`.
+const COLOR_FIELD_WIDTH: f32 = 120.0;
 
 /// The styles the editor offers. Strikethrough (also in the saved model) is kept as it is; the
 /// engine does not draw it. Blink follows the terminal's blinking-text switch and the system's
@@ -97,6 +106,67 @@ pub enum Edit {
     Sample(text_editor::Action),
 }
 
+/// The text of a color field: `#rrggbb`, `ansi:N` (an ANSI palette color, 0-15) or
+/// `role:success|warning|danger|info`, read ignoring letter case and surrounding spaces; empty
+/// is no color.
+struct ColorText;
+
+impl ColorText {
+    const ANSI: &'static str = "ansi:";
+    const ROLE: &'static str = "role:";
+
+    /// The color `text` names: `Ok(None)` when it is empty, `Err` when it is not a color.
+    fn parse(text: &str) -> Result<Option<HighlightColor>, ()> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let lower = text.to_ascii_lowercase();
+        let color = if let Some(index) = lower.strip_prefix(Self::ANSI) {
+            index
+                .trim()
+                .parse()
+                .ok()
+                .map(HighlightColor::Palette)
+                .filter(|color| color.is_valid())
+        } else if let Some(name) = lower.strip_prefix(Self::ROLE) {
+            let name = name.trim();
+            HighlightRole::ALL
+                .into_iter()
+                .find(|role| role.name() == name)
+                .map(HighlightColor::Role)
+        } else {
+            color_import::parse_hex(text).map(HighlightColor::Rgb)
+        };
+        color.map(Some).ok_or(())
+    }
+
+    /// The text [`Self::parse`] reads back as `color`.
+    fn format(color: Option<HighlightColor>) -> String {
+        match color {
+            None => String::new(),
+            Some(HighlightColor::Rgb(rgb)) => color_import::format_hex(rgb),
+            Some(HighlightColor::Palette(index)) => format!("{}{index}", Self::ANSI),
+            Some(HighlightColor::Role(role)) => format!("{}{}", Self::ROLE, role.name()),
+        }
+    }
+
+    /// How the editor shows `color`: a palette or role color with xterm's palette, since the
+    /// terminal's own follows the session's color profile.
+    fn preview(color: HighlightColor) -> Color {
+        static XTERM: LazyLock<Palette> = LazyLock::new(Palette::default);
+        let xterm = |index| {
+            let rgb = XTERM.get(ColorSlot::Indexed(index));
+            Color::from_rgb8(rgb.r, rgb.g, rgb.b)
+        };
+        match color {
+            HighlightColor::Rgb(rgb) => Color::from_rgb8(rgb.r, rgb.g, rgb.b),
+            HighlightColor::Palette(index) => xterm(index),
+            HighlightColor::Role(role) => xterm(role.palette_index()),
+        }
+    }
+}
+
 /// A rule as being edited: the stored rule, and the text of its two color fields (which differs
 /// from the colors while a field holds something that is not a color).
 #[derive(Clone, Debug, PartialEq)]
@@ -109,8 +179,8 @@ struct RuleDraft {
 impl RuleDraft {
     fn new(rule: HighlightRule) -> Self {
         Self {
-            fg_text: rgb_text(rule.fg),
-            bg_text: rgb_text(rule.bg),
+            fg_text: ColorText::format(rule.fg),
+            bg_text: ColorText::format(rule.bg),
             rule,
         }
     }
@@ -126,7 +196,7 @@ impl RuleDraft {
     }
 
     fn text_invalid(text: &str) -> bool {
-        !text.trim().is_empty() && color_import::parse_hex(text).is_none()
+        ColorText::parse(text).is_err()
     }
 
     fn has_invalid_color(&self) -> bool {
@@ -325,16 +395,11 @@ impl HighlightEditor {
         let Some(draft) = self.rules.get_mut(index) else {
             return;
         };
-        let color = if typed.trim().is_empty() {
-            Some(None)
-        } else {
-            color_import::parse_hex(&typed).map(|rgb| Some(rgb.into()))
-        };
         let (text, slot) = match ground {
             Ground::Foreground => (&mut draft.fg_text, &mut draft.rule.fg),
             Ground::Background => (&mut draft.bg_text, &mut draft.rule.bg),
         };
-        if let Some(color) = color {
+        if let Ok(color) = ColorText::parse(&typed) {
             *slot = color;
         }
         *text = typed;
@@ -447,8 +512,8 @@ impl ProfileEditor for HighlightEditor {
         let unchanged = self.rules.len() == self.saved.len()
             && self.rules.iter().zip(&self.saved).all(|(draft, saved)| {
                 &draft.rule == saved
-                    && draft.fg_text == rgb_text(saved.fg)
-                    && draft.bg_text == rgb_text(saved.bg)
+                    && draft.fg_text == ColorText::format(saved.fg)
+                    && draft.bg_text == ColorText::format(saved.bg)
             });
         !unchanged
     }
@@ -564,16 +629,26 @@ impl HighlightEditor {
         .align_y(iced::Alignment::Center);
 
         let color_field = |ground: Ground, label: &'static str, value: &'a str| {
-            let shown = color_import::parse_hex(value).map(|c| Color::from_rgb8(c.r, c.g, c.b));
-            let field = row![
-                swatch(shown.unwrap_or(Color::TRANSPARENT)),
-                text(label),
+            let color = ColorText::parse(value).ok().flatten();
+            let shown = color.map(ColorText::preview);
+            let mut chip = swatch(shown.unwrap_or(Color::TRANSPARENT));
+            if color.is_some_and(|color| color.palette_index().is_some()) {
+                chip = tip(
+                    chip,
+                    tip_element(strings::HIGHLIGHT_COLOR_FOLLOWS_PROFILE),
+                    Position::Top,
+                );
+            }
+            let input = tip(
                 style::text_field(strings::HIGHLIGHT_PLACEHOLDER_COLOR, value)
                     .on_input(move |typed| Edit::Color(index, ground, typed))
-                    .width(96),
-            ]
-            .spacing(6)
-            .align_y(iced::Alignment::Center);
+                    .width(COLOR_FIELD_WIDTH),
+                tip_element(strings::HIGHLIGHT_COLOR_HINT),
+                Position::Top,
+            );
+            let field = row![chip, text(label), input]
+                .spacing(6)
+                .align_y(iced::Alignment::Center);
             color_picker(
                 field,
                 shown.unwrap_or(Color::from_rgb(0.5, 0.5, 0.5)),
@@ -668,21 +743,13 @@ impl HighlightEditor {
     }
 }
 
-/// The text of a color field: `#rrggbb`, empty for none or a palette colour.
-fn rgb_text(color: Option<HighlightColor>) -> String {
-    match color {
-        Some(HighlightColor::Rgb(rgb)) => color_import::format_hex(rgb),
-        _ => String::new(),
-    }
-}
-
 /// `piece` with the colors and style of `rule`.
 fn styled<'a>(mut piece: Span<'a, (), Font>, rule: &HighlightRule) -> Span<'a, (), Font> {
-    if let Some(HighlightColor::Rgb(fg)) = rule.fg {
-        piece = piece.color(Color::from_rgb8(fg.r, fg.g, fg.b));
+    if let Some(fg) = rule.fg {
+        piece = piece.color(ColorText::preview(fg));
     }
-    if let Some(HighlightColor::Rgb(bg)) = rule.bg {
-        piece = piece.background(Background::Color(Color::from_rgb8(bg.r, bg.g, bg.b)));
+    if let Some(bg) = rule.bg {
+        piece = piece.background(Background::Color(ColorText::preview(bg)));
     }
     if rule.style.contains(TextStyle::BOLD) {
         piece = piece.font(Font {
@@ -959,6 +1026,102 @@ mod tests {
     }
 
     #[test]
+    fn color_text_reads_hex_palette_and_role_forms_and_writes_them_back() {
+        let red = HighlightColor::Rgb(Rgb { r: 255, g: 0, b: 0 });
+        let cases: [(&str, Result<Option<HighlightColor>, ()>); 12] = [
+            ("#FF0000", Ok(Some(red))),
+            ("ansi:3", Ok(Some(HighlightColor::Palette(3)))),
+            (" ANSI: 15 ", Ok(Some(HighlightColor::Palette(15)))),
+            (
+                "role:Danger",
+                Ok(Some(HighlightColor::Role(HighlightRole::Danger))),
+            ),
+            (
+                "  role:info",
+                Ok(Some(HighlightColor::Role(HighlightRole::Info))),
+            ),
+            ("", Ok(None)),
+            ("   ", Ok(None)),
+            ("ansi:16", Err(())),
+            ("ansi:", Err(())),
+            ("ansi:-1", Err(())),
+            ("role:nope", Err(())),
+            ("red", Err(())),
+        ];
+        for (typed, expected) in cases {
+            assert_eq!(ColorText::parse(typed), expected, "{typed:?}");
+        }
+
+        for color in [
+            red,
+            HighlightColor::Palette(0),
+            HighlightColor::Palette(12),
+            HighlightColor::Role(HighlightRole::Success),
+            HighlightColor::Role(HighlightRole::Warning),
+        ] {
+            let text = ColorText::format(Some(color));
+            assert_eq!(ColorText::parse(&text), Ok(Some(color)), "{text}");
+        }
+        assert_eq!(ColorText::format(Some(red)), "#ff0000");
+        assert_eq!(
+            ColorText::format(Some(HighlightColor::Palette(3))),
+            "ansi:3"
+        );
+        assert_eq!(
+            ColorText::format(Some(HighlightColor::Role(HighlightRole::Danger))),
+            "role:danger"
+        );
+        assert_eq!(ColorText::format(None), "");
+    }
+
+    #[test]
+    fn palette_and_role_colors_preview_with_the_xterm_palette() {
+        let xterm = Palette::default();
+        let slot = |index| {
+            let rgb = xterm.get(ColorSlot::Indexed(index));
+            Color::from_rgb8(rgb.r, rgb.g, rgb.b)
+        };
+
+        assert_eq!(ColorText::preview(HighlightColor::Palette(9)), slot(9));
+        assert_eq!(
+            ColorText::preview(HighlightColor::Role(HighlightRole::Danger)),
+            slot(1)
+        );
+        assert_eq!(
+            ColorText::preview(HighlightColor::Rgb(Rgb { r: 1, g: 2, b: 3 })),
+            Color::from_rgb8(1, 2, 3)
+        );
+    }
+
+    #[test]
+    fn a_stored_palette_rule_stays_clean_and_a_role_typed_over_it_is_saved() {
+        let mut stored = rule("x");
+        stored.fg = Some(HighlightColor::Palette(9));
+        stored.bg = Some(HighlightColor::Role(HighlightRole::Warning));
+        let mut editor = editor_with(vec![stored.clone()]);
+        let base = HighlightProfile::blank("Test".to_owned());
+
+        assert!(!editor.is_dirty(), "opening shows the stored text back");
+        assert_eq!(editor.build(&base).expect("valid").rules, [stored.clone()]);
+
+        editor.edit(Edit::Color(0, Ground::Foreground, "Role:Danger".to_owned()));
+        assert!(editor.is_dirty());
+        let built = editor.build(&base).expect("valid");
+        assert_eq!(
+            built.rules[0].fg,
+            Some(HighlightColor::Role(HighlightRole::Danger))
+        );
+        assert_eq!(built.rules[0].bg, stored.bg);
+        editor.mark_saved(&built);
+        assert!(!editor.is_dirty());
+        assert_eq!(editor.rules[0].fg_text, "role:danger");
+
+        editor.edit(Edit::Color(0, Ground::Background, "ansi:16".to_owned()));
+        assert_eq!(editor.rule(0).bg, stored.bg, "keeps the last valid value");
+        assert_eq!(editor.build(&base).expect_err("blocked").len(), 1);
+    }
+
+    #[test]
     fn a_profile_with_a_bad_rule_cannot_be_built_and_names_the_rule() {
         let editor = editor_with(vec![rule("ok"), rule("(bad")]);
         let base = HighlightProfile::blank("Test".to_owned());
@@ -1105,6 +1268,8 @@ mod tests {
         let mut editor = editor_with(vec![rule("ERROR"), rule("(bad"), rule("é")]);
         editor.set_sample("ERROR é\n\nplain");
         editor.edit(Edit::Color(0, Ground::Background, "zz".to_owned()));
+        editor.edit(Edit::Color(2, Ground::Foreground, "ansi:12".to_owned()));
+        editor.edit(Edit::Color(2, Ground::Background, "role:info".to_owned()));
 
         drop(editor.view());
     }

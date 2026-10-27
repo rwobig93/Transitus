@@ -79,7 +79,7 @@ Each rule uses one of 11 fixed colors. Severity never relies on color alone: eac
 | --- | --- |
 | On | The rule is used only while ticked. Disabled rules are kept but never run |
 | Regular expression | The pattern to find, in [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax). Backreferences and look-around are not supported. `(?i)` makes it case-insensitive |
-| Text and Background | `#rrggbb`, or empty to leave that color alone |
+| Text and Background | `#rrggbb`, `ansi:N` for an ANSI palette color (0 to 15) or `role:success`, `role:warning`, `role:danger` or `role:info` (letter case and spaces do not matter), or empty to leave that color alone. See [palette and role colors](#palette-and-role-colors) |
 | Bold, Italic, Underline, Blink | Styles applied to the match. Blink shows and hides the match like text a program marks as blinking; the test box does not blink |
 | Up, Down, Remove | Reorder or delete the rule |
 
@@ -99,7 +99,7 @@ A rule color can be one of three kinds:
 | Palette | `{ palette = 9 }`, a number from 0 to 15 | That ANSI color of the tab's terminal palette |
 | Role | `{ role = "danger" }`: `success`, `warning`, `danger` or `info` | The ANSI color of the role: green (2), yellow (3), red (1) and cyan (6) |
 
-Palette and role colors are taken from the tab's terminal palette when the text is drawn, so they change with the session's color profile and with a high-contrast theme without editing the rule. A palette number above 15 is refused when the profile is saved, naming the rule
+Palette and role colors are taken from the tab's terminal palette when the text is drawn, so they change with the session's color profile and with a high-contrast theme without editing the rule. A palette number above 15 is refused when the profile is saved, naming the rule. In the editor, type `ansi:9` or `role:danger` in the **Text** or **Background** field; the swatch and the test box show such a color with the standard xterm palette, and hovering the swatch says that it follows the color profile
 
 A profile that uses only RGB colors is saved as `schema_version = 1`, which older Transitus builds read. A profile with any palette or role color, even in a disabled rule, is saved as `schema_version = 2`, which older builds cannot read: they log that the file is newer than they support and use its newest backup they can read, or leave the profile out of the list. Older builds also refuse it in an import. Do not edit such a profile in an older build, or the older copy replaces it
 
@@ -118,7 +118,7 @@ The editor warns when a profile reaches 80 percent of a limit, because every rul
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | "Rule 3: ..." under the list | The pattern is not valid | Fix the pattern named in the message |
-| "A color is not valid: use #rrggbb, or leave it empty" | A color field is malformed | Correct it or clear it |
+| "A color is not valid: use #rrggbb, ansi:0 to ansi:15 or role:success, role:warning, role:danger or role:info, or leave it empty" | A color field is malformed, for example `ansi:16` or an unknown role | Correct it or clear it |
 | "The rules cannot be combined" | The rules together are too large to compile | Remove or simplify rules |
 | Nothing is highlighted in a session | The session and its protocol profile set no highlight profile | Choose a profile in the session's **Highlight profile** row, or set one in the protocol's default profile |
 | A rule never matches in a session | The rule did not compile and was skipped | Open the profile in the editor, where the rule shows its error |

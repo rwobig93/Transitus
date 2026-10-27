@@ -2890,7 +2890,10 @@ pub const HIGHLIGHT_REMOVE: &str = "Remove";
 pub const HIGHLIGHT_PLACEHOLDER_COLOR: &str = "#rrggbb";
 pub const HIGHLIGHT_FOREGROUND: &str = "Text";
 pub const HIGHLIGHT_BACKGROUND: &str = "Background";
-pub const HIGHLIGHT_COLOR_INVALID: &str = "A color is not valid: use #rrggbb, or leave it empty";
+pub const HIGHLIGHT_COLOR_INVALID: &str = "A color is not valid: use #rrggbb, ansi:0 to ansi:15 or role:success, role:warning, role:danger or role:info, or leave it empty";
+pub const HIGHLIGHT_COLOR_HINT: &str = "#rrggbb, an ANSI color ansi:0 to ansi:15, or role:success, role:warning, role:danger or role:info";
+pub const HIGHLIGHT_COLOR_FOLLOWS_PROFILE: &str =
+    "Follows the color profile and high-contrast themes; shown here with the standard palette";
 pub const HIGHLIGHT_SAMPLE_PLACEHOLDER: &str = "Paste sample output here";
 pub const HIGHLIGHT_TEST_TITLE: &str = "Test the rules";
 
@@ -3285,7 +3288,7 @@ pub fn highlight_rule_error(index: usize, message: &str) -> String {
 
 pub fn highlight_invalid_color(index: usize) -> String {
     format!(
-        "Rule {} has a color that is not valid (use #rrggbb)",
+        "Rule {} has a color that is not valid (use #rrggbb, ansi:N or role:name)",
         index + 1
     )
 }

@@ -114,7 +114,7 @@ use crate::remote_profiles::ProfileInputs;
 use crate::session::bar_slot::BarSlot;
 use crate::session::connect::ConnectionState;
 use crate::session::sftp::SessionSftp;
-use crate::session::spec::{SessionKey, saved_session_id};
+use crate::session::spec::saved_session_id;
 use crate::session::status_bar::BarAction;
 use crate::session::{self, Sessions};
 use crate::session_lock::{
@@ -1784,6 +1784,8 @@ impl App {
     /// connects at startup, so the session path can be smoke-tested without clicking.
     #[cfg(debug_assertions)]
     fn dev_quick_connect(&mut self) -> Task<Message> {
+        use crate::session::spec::SessionKey;
+
         let Ok(target) = std::env::var("TRANSITUS_DEV_QUICK_CONNECT") else {
             return Task::none();
         };
@@ -3418,6 +3420,7 @@ mod tests {
     use transitus_core::settings::{LockedFields, Osc52Policy, ThemeChoice};
 
     use super::*;
+    use crate::session::spec::SessionKey;
     use crate::session_lock::VaultSlot;
 
     fn app_in(dir: &tempfile::TempDir, locked: LockedFields) -> App {

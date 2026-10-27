@@ -5,15 +5,21 @@ use anyhow::Result;
 
 /// Builds `transitus-app` and `transitus-cli` in release mode, then runs the test that scans
 /// the release `transitus` binary for the e2e update hook marker. Two release compiles of the
-/// GUI, so it is not part of `xtask ci`.
+/// GUI, so it is not part of `xtask ci`. Both compiles deny warnings of the workspace crates
+/// (`build.warnings`, which keeps the build cache valid unlike `-D warnings`), because code
+/// behind `debug_assertions` hides release-only warnings from the debug gate.
 pub struct ReleaseGuardCommand;
 
 impl ReleaseGuardCommand {
+    /// The `cargo` option that turns warnings of the workspace crates into errors.
+    const DENY_WARNINGS: &'static str = r#"--config=build.warnings="deny""#;
+
     /// Each entry is the argument list of one `cargo` invocation, run from the workspace root.
     const STEPS: &'static [&'static [&'static str]] = &[
         &[
             "build",
             "--release",
+            Self::DENY_WARNINGS,
             "-p",
             "transitus-app",
             "-p",
@@ -22,6 +28,7 @@ impl ReleaseGuardCommand {
         &[
             "test",
             "--release",
+            Self::DENY_WARNINGS,
             "-p",
             "transitus-app",
             "--test",
@@ -63,6 +70,7 @@ mod tests {
             [
                 "build",
                 "--release",
+                ReleaseGuardCommand::DENY_WARNINGS,
                 "-p",
                 "transitus-app",
                 "-p",
@@ -74,6 +82,7 @@ mod tests {
             [
                 "test",
                 "--release",
+                ReleaseGuardCommand::DENY_WARNINGS,
                 "-p",
                 "transitus-app",
                 "--test",

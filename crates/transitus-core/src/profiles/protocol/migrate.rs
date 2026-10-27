@@ -740,9 +740,14 @@ fn ensure_default<P: ProtocolKind>(data_root: &Path) -> Result<(), String> {
         profile.set_name(format!("{DEFAULT_PROFILE_NAME} {number}"));
     }
     profiles.store.save(&profile).map_err(|err| failed(&err))?;
-    profiles
-        .set_default(Some(profile.id()))
-        .map_err(|err| failed(&err.0))
+    if let Err(err) = profiles.set_default(Some(profile.id())) {
+        // Unreferenced, the profile would stay behind and a retry would name another "Default".
+        if let Err(undo) = profiles.store.delete(profile.id(), None) {
+            tracing::warn!(error = ?undo, "the unreferenced default profile could not be removed");
+        }
+        return Err(failed(&err.0));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

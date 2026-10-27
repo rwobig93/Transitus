@@ -279,6 +279,43 @@ fn each_protocol_gets_an_empty_default_profile() {
 }
 
 #[test]
+fn a_failed_default_pointer_write_leaves_no_orphan_profile() {
+    let install = Install::new();
+    // A folder where the pointer file belongs: the profile saves, the pointer cannot be written.
+    let pointer = install.data().join("profiles/protocol/defaults.toml");
+    fs::create_dir_all(&pointer).expect("block");
+    let stored = || {
+        let profiles = Profiles::<SshProtocolProfile>::open(&install.data()).expect("profiles");
+        let entries = profiles.store.list().expect("list");
+        entries
+            .into_iter()
+            .filter(|entry| !entry.builtin)
+            .map(|entry| entry.name)
+            .collect::<Vec<_>>()
+    };
+
+    let err = ensure_default::<SshProtocolProfile>(&install.data()).expect_err("fails");
+
+    assert!(
+        err.starts_with("the SSH default profile could not be made: "),
+        "{err}"
+    );
+    assert!(
+        stored().is_empty(),
+        "the saved profile is taken back: {:?}",
+        stored()
+    );
+
+    fs::remove_dir_all(&pointer).expect("unblock");
+    ensure_default::<SshProtocolProfile>(&install.data()).expect("retried");
+    assert_eq!(stored(), [DEFAULT_PROFILE_NAME]);
+    let default = install
+        .default_of::<SshProtocolProfile>()
+        .expect("a default");
+    assert_eq!(default.name, DEFAULT_PROFILE_NAME);
+}
+
+#[test]
 fn a_taken_name_and_an_existing_default_are_kept() {
     let install = Install::new();
     let ssh = Profiles::<SshProtocolProfile>::open(&install.data()).expect("profiles");

@@ -23,6 +23,7 @@ use transitus_ssh::jump::{
     ChainConnector, ChainEnvironment, HopSetupError, JumpHop, SshHop, SshHopSetup,
 };
 use transitus_ssh::prompt::{AuthPrompter, PromptRequest, PromptResponse};
+use transitus_ssh::resources::ResourceProbe;
 use transitus_ssh::russh;
 use transitus_ssh::russh::keys::ssh_key::private::Ed25519Keypair;
 use transitus_ssh::russh::server::Auth;
@@ -950,4 +951,89 @@ async fn a_session_behind_an_ssh_jump_host_signs_in_to_it_once() {
         }
     })
     .await;
+}
+
+/// A [`ChainDialer`] that counts the keepalive and release calls it receives.
+struct SpyDialer {
+    chain: ChainDialer,
+    keepalives: AtomicUsize,
+    releases: AtomicUsize,
+}
+
+impl Dialer for SpyDialer {
+    fn dial<'a>(&'a self, host: &'a str, port: u16) -> BoxFuture<'a, std::io::Result<Dialed>> {
+        self.chain.dial(host, port)
+    }
+
+    fn keepalive(&self) -> BoxFuture<'_, ()> {
+        self.keepalives.fetch_add(1, Ordering::SeqCst);
+        self.chain.keepalive()
+    }
+
+    fn release(&self) {
+        self.releases.fetch_add(1, Ordering::SeqCst);
+        self.chain.release();
+    }
+}
+
+async fn start_behind_jump_host(
+    server: &FtpServer,
+    jump: &JumpHost,
+) -> (Arc<SpyDialer>, FtpFs, ResourceProbe) {
+    let connector = ChainConnector::new(Arc::new(JumpEnv {
+        host_key: jump.host_key.clone(),
+        prompter: Arc::new(JumpPrompter::default()),
+    }));
+    let probe = connector.probe();
+    let hops = vec![JumpHop::Ssh(SshHop::ad_hoc("127.0.0.1", jump.addr.port()))];
+    let dialer = Arc::new(SpyDialer {
+        chain: ChainDialer::new(connector, hops),
+        keepalives: AtomicUsize::new(0),
+        releases: AtomicUsize::new(0),
+    });
+    let fs = bounded(FtpFs::connect(
+        config(server, FtpSecurity::Plain),
+        dialer.clone(),
+        pinned(server, None),
+        Arc::new(RejectUntrusted),
+    ))
+    .await
+    .expect("connects through the jump host");
+    (dialer, fs, probe)
+}
+
+#[tokio::test]
+async fn a_keepalive_tick_checks_the_shared_jump_hops() {
+    let server = FtpServer::start(Options::plain()).await;
+    let jump = JumpHost::start().await;
+    let (dialer, fs, _probe) = start_behind_jump_host(&server, &jump).await;
+    bounded(fs.keepalive()).await;
+    bounded(fs.keepalive()).await;
+    assert_eq!(dialer.keepalives.load(Ordering::SeqCst), 2);
+    assert_eq!(dialer.releases.load(Ordering::SeqCst), 0);
+    assert_eq!(is_lost(&fs).await, None, "a healthy hop is not a loss");
+    assert_eq!(jump.sign_ins.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_lost_session_lets_go_of_the_jump_hops() {
+    let server = FtpServer::start(Options::plain()).await;
+    let jump = JumpHost::start().await;
+    let (dialer, fs, probe) = start_behind_jump_host(&server, &jump).await;
+    assert!(!probe.is_idle(), "the hop is logged in");
+
+    server.stop().await;
+    bounded(fs.keepalive()).await;
+    assert!(bounded(fs.lost()).await.contains("cannot connect"));
+    assert_eq!(dialer.releases.load(Ordering::SeqCst), 1);
+    bounded(async {
+        while !probe.is_idle() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+
+    // The tab keeps `fs`, yet the hop is gone: another failed sign-in does not release again.
+    assert!(bounded(fs.list("/srv")).await.is_err());
+    assert_eq!(dialer.releases.load(Ordering::SeqCst), 1);
 }

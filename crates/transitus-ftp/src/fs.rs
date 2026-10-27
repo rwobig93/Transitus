@@ -92,13 +92,16 @@ impl Inner {
         if let Err(err) = &opened
             && err.is_connection_lost()
         {
-            self.lost.send_if_modified(|lost| {
+            let first_loss = self.lost.send_if_modified(|lost| {
                 let first = lost.is_none();
                 if first {
                     *lost = Some(err.to_string());
                 }
                 first
             });
+            if first_loss {
+                self.dialer.release();
+            }
         }
         opened
     }
@@ -299,6 +302,7 @@ impl FtpFs {
     /// operation asks. A connection being checked counts against the connection limit like one
     /// in use.
     pub async fn keepalive(&self) {
+        self.inner.dialer.keepalive().await;
         let count = self.inner.idle().len();
         for _ in 0..count {
             let Ok(_permit) = self.inner.permits.clone().try_acquire_owned() else {

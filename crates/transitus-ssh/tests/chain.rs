@@ -1296,3 +1296,74 @@ async fn a_chain_session_runs_the_proxy_after_its_ssh_hop_for_every_tunnel() {
     drop(session);
     wait_idle(&probe).await;
 }
+
+#[tokio::test]
+async fn a_chain_session_keepalive_keeps_answering_hops_and_discards_a_silent_one() {
+    let a = TestServer::start(server_with_password("alpha")).await;
+    let echo = EchoServer::start().await;
+    let relay = FreezableRelay::start(a.addr).await;
+    let env = TestEnv::default();
+    env.ssh.lock().unwrap().insert(
+        relay.addr.port(),
+        HopAuth {
+            password: "alpha",
+            verifier: a.verifier(),
+        },
+    );
+    let env = Arc::new(env);
+    let connector = ChainConnector::new(env.clone())
+        .with_connect_timeout(Duration::from_secs(2))
+        .with_teardown_timeout(Duration::from_millis(200));
+    let probe = connector.probe();
+    let session = connector.session(ssh_hops(&[relay.addr.port()]));
+    let port = echo.addr.port();
+    let quick = Duration::from_millis(300);
+
+    bounded(session.keepalive(quick)).await;
+    assert!(!session.is_connected(), "a keepalive never connects");
+    assert!(env.calls().is_empty());
+
+    drop(bounded(session.open("127.0.0.1", port)).await.unwrap());
+    bounded(session.keepalive(quick)).await;
+    assert!(session.is_connected(), "an answering hop stays");
+    assert_eq!(a.log_with("auth:password").len(), 1);
+
+    relay.freeze();
+    bounded(session.keepalive(quick)).await;
+    assert!(!session.is_connected(), "a silent hop is discarded");
+
+    let mut tunnel = bounded(session.open("127.0.0.1", port)).await.unwrap();
+    assert_eq!(bounded(echo_roundtrip(&mut tunnel, b"two")).await, b"two");
+    assert_eq!(a.log_with("auth:password").len(), 2, "one new login");
+
+    drop((tunnel, session));
+    drop(relay);
+    wait_idle(&probe).await;
+}
+
+#[tokio::test]
+async fn releasing_a_chain_session_disconnects_the_hops() {
+    let a = TestServer::start(server_with_password("alpha")).await;
+    let b = TestServer::start(server_with_password("bravo")).await;
+    let echo = EchoServer::start().await;
+    let env = Arc::new(
+        TestEnv::default()
+            .with_server(&a, "alpha")
+            .with_server(&b, "bravo"),
+    );
+    let connector = ChainConnector::new(env.clone());
+    let probe = connector.probe();
+    let session = connector.session(ssh_hops(&[a.addr.port(), b.addr.port()]));
+    drop(
+        bounded(session.open("127.0.0.1", echo.addr.port()))
+            .await
+            .unwrap(),
+    );
+    assert!(session.is_connected());
+
+    session.release();
+    assert!(!session.is_connected());
+    a.wait_for_log("close").await;
+    b.wait_for_log("close").await;
+    wait_idle(&probe).await;
+}

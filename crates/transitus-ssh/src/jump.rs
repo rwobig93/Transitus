@@ -1062,6 +1062,27 @@ impl ChainSession {
         self.live().is_some()
     }
 
+    /// Pings the connected shared SSH hops in dial order (never connects); the first hop that
+    /// does not answer within `timeout` is discarded together with the ones after it, so the
+    /// next open connects anew. Tunnels already open keep their hops.
+    pub async fn keepalive(&self, timeout: Duration) {
+        let Some(hops) = self.live() else { return };
+        for client in &hops.clients {
+            if let Err(err) = client.ping(timeout).await {
+                tracing::debug!(error = %err, "shared chain hop does not answer, discarding");
+                self.discard(&hops);
+                return;
+            }
+        }
+    }
+
+    /// Stops handing out the shared hops, which disconnect (last first) once no tunnel uses
+    /// them; the next open connects anew.
+    pub fn release(&self) {
+        let stale = self.slot().take();
+        drop(stale);
+    }
+
     async fn connected(&self, chain: &ProxyChain) -> Result<Arc<ConnectedHops>, ChainError> {
         if let Some(hops) = self.live() {
             return Ok(hops);

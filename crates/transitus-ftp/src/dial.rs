@@ -12,6 +12,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use transitus_ssh::BoxFuture;
+use transitus_ssh::client::DEFAULT_KEEPALIVE_REPLY_TIMEOUT;
 use transitus_ssh::jump::{ChainConnector, ChainSession, JumpHop, ProxyChain};
 
 /// TCP keepalive idle time, so a silently dead control connection surfaces as an error.
@@ -53,6 +54,15 @@ impl fmt::Debug for Dialed {
 /// Opens connections to the server, the control connection and every data connection.
 pub trait Dialer: Send + Sync {
     fn dial<'a>(&'a self, host: &'a str, port: u16) -> BoxFuture<'a, io::Result<Dialed>>;
+
+    /// Checks the connections the dialer keeps between dials (shared jump hops) and drops the
+    /// ones that do not answer.
+    fn keepalive(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    /// Lets go of the connections the dialer keeps; the session is over.
+    fn release(&self) {}
 }
 
 /// Direct TCP with Nagle off and TCP keepalive on.
@@ -111,5 +121,13 @@ impl Dialer for ChainDialer {
                 .map_err(io::Error::other)?;
             Ok(Dialed::tunnelled(Box::new(tunnel)))
         })
+    }
+
+    fn keepalive(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.session.keepalive(DEFAULT_KEEPALIVE_REPLY_TIMEOUT))
+    }
+
+    fn release(&self) {
+        self.session.release();
     }
 }

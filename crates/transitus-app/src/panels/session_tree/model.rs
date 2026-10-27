@@ -282,6 +282,8 @@ pub enum MoveError {
     IntoDescendant,
     /// The node is already there, so there is nothing to do.
     AlreadyThere,
+    /// The destination already holds a node of the same kind with this name, ignoring case.
+    NameTaken,
 }
 
 /// Everything a delete removes, so the confirmation can say what it will do.
@@ -876,6 +878,13 @@ impl TreeModel {
                 self.parent_of(source) != to
             }
         };
+        if reparent
+            && self
+                .name_of(source)
+                .is_some_and(|name| self.name_taken(to, source, name))
+        {
+            return Err(MoveError::NameTaken);
+        }
         let (anchor, after) = match target {
             DropTarget::Before(anchor) => (Some(anchor), false),
             DropTarget::After(anchor) => (Some(anchor), true),
@@ -1208,6 +1217,30 @@ impl TreeModel {
         }
     }
 
+    /// Whether a node of the same kind as `node`, other than `node`, holds `name` under `parent`,
+    /// ignoring case.
+    pub fn name_taken(&self, parent: Option<FolderId>, node: NodeId, name: &str) -> bool {
+        let Some(children) = self.children.get(&parent) else {
+            return false;
+        };
+        let name = name.to_lowercase();
+        match node {
+            NodeId::Folder(id) => children
+                .folders
+                .iter()
+                .filter(|other| **other != id)
+                .filter_map(|other| self.folders.get(other))
+                .any(|entry| entry.name_lc == name),
+            NodeId::Session(id) => children
+                .sessions
+                .iter()
+                .filter(|other| **other != id)
+                .filter_map(|other| self.sessions.get(other))
+                .any(|entry| entry.name_lc == name),
+        }
+    }
+
+    /// The lower-cased names of the folders (or sessions) under `parent`.
     fn sibling_names(&self, parent: Option<FolderId>, folders: bool) -> HashSet<&str> {
         let Some(children) = self.children.get(&parent) else {
             return HashSet::new();
@@ -1217,14 +1250,14 @@ impl TreeModel {
                 .folders
                 .iter()
                 .filter_map(|id| self.folders.get(id))
-                .map(|entry| entry.folder.name.as_str())
+                .map(|entry| entry.name_lc.as_str())
                 .collect()
         } else {
             children
                 .sessions
                 .iter()
                 .filter_map(|id| self.sessions.get(id))
-                .map(|entry| entry.session.name.as_str())
+                .map(|entry| entry.name_lc.as_str())
                 .collect()
         }
     }
@@ -1369,21 +1402,21 @@ fn folder_entry(folder: Folder) -> FolderEntry {
     }
 }
 
-/// The name a copy of `name` gets among siblings named `taken`: its own name while free, else
-/// the first free `name (copy)`.
+/// The name a copy of `name` gets among siblings whose lower-cased names are `taken`: its own
+/// name while free, else the first free `name (copy)`.
 fn copy_name_in(taken: &HashSet<&str>, name: &str) -> String {
-    if taken.contains(name) {
+    if taken.contains(name.to_lowercase().as_str()) {
         first_free(taken, |n| strings::copy_name(name, n))
     } else {
         name.to_owned()
     }
 }
 
-/// The first name `make(1)`, `make(2)`, ... that is not in `taken`.
+/// The first name `make(1)`, `make(2)`, ... whose lower-cased form is not in `taken`.
 fn first_free(taken: &HashSet<&str>, make: impl Fn(u32) -> String) -> String {
     (1..)
         .map(make)
-        .find(|name| !taken.contains(name.as_str()))
+        .find(|name| !taken.contains(name.to_lowercase().as_str()))
         .unwrap_or_default()
 }
 
@@ -2718,6 +2751,73 @@ mod tests {
             .move_request(vec![NodeId::Session(f.sw1.id), NodeId::Session(f.web.id)]);
         assert_eq!(apart.here(), None, "they are not in one place");
         assert_eq!(apart.subject(), strings::move_subject(None, 2));
+    }
+
+    #[test]
+    fn a_copy_avoids_a_sibling_name_that_differs_only_in_case() {
+        let mut f = fixture();
+        let upper = session("Web", f.core.id, "w.example", &[]);
+        let loud = folder("EDGE", Some(f.cloud.id));
+        f.model
+            .apply([Change::Session(upper.clone()), Change::Folder(loud.clone())]);
+
+        let copy = f
+            .model
+            .copy_plan(NodeId::Session(upper.id), Some(f.cloud.id))
+            .expect("plan");
+        assert_eq!(copy.sessions[0].name, "Web (copy)");
+
+        let copy = f
+            .model
+            .copy_plan(NodeId::Folder(loud.id), Some(f.lab.id))
+            .expect("plan");
+        assert_eq!(copy.folders[0].name, "EDGE (copy)");
+
+        let free = f
+            .model
+            .copy_plan(NodeId::Session(upper.id), Some(f.edge.id))
+            .expect("plan");
+        assert_eq!(free.sessions[0].name, "Web", "a free name is kept");
+    }
+
+    #[test]
+    fn a_move_beside_a_same_kind_case_twin_is_refused() {
+        let mut f = fixture();
+        let upper = session("Web", f.core.id, "w.example", &[]);
+        let folder_twin = folder("WEB", Some(f.lab.id));
+        f.model.apply([
+            Change::Session(upper.clone()),
+            Change::Folder(folder_twin.clone()),
+        ]);
+        let cloud = DropTarget::Node(NodeId::Folder(f.cloud.id));
+
+        assert_eq!(
+            f.model.resolve_move(NodeId::Session(upper.id), cloud),
+            Err(MoveError::NameTaken)
+        );
+        assert_eq!(
+            f.model
+                .resolve_move(NodeId::Folder(folder_twin.id), cloud)
+                .map(|plan| plan.to),
+            Ok(Some(f.cloud.id)),
+            "a folder and a session are separate namespaces"
+        );
+        assert_eq!(
+            f.model
+                .resolve_move(NodeId::Session(upper.id), DropTarget::TopLevel)
+                .map(|plan| plan.to),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn a_node_is_not_its_own_name_twin() {
+        let f = fixture();
+        let node = NodeId::Session(f.web.id);
+
+        assert!(!f.model.name_taken(Some(f.cloud.id), node, "WEB"));
+        assert!(f.model.name_taken(Some(f.core.id), node, "SW-1"));
+        assert!(!f.model.name_taken(Some(f.core.id), node, "web"));
     }
 
     #[test]

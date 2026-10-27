@@ -1403,6 +1403,7 @@ pub const TREE_COLLAPSE_ALL: &str = "Collapse all";
 pub const TREE_SEARCH_PLACEHOLDER: &str = "Search name, host or tag";
 pub const TREE_CLEAR_SEARCH: &str = "Clear";
 pub const TREE_NAME_PLACEHOLDER: &str = "Name";
+pub const TREE_NAME_TAKEN: &str = "Another item here already has that name";
 pub const TREE_RENAME_OK: &str = "OK";
 pub const TREE_RENAME_CANCEL: &str = "Cancel";
 pub const TREE_LOADING: &str = "Loading sessions...";
@@ -1541,6 +1542,7 @@ pub const fn move_error(error: MoveError) -> &'static str {
         MoveError::IntoSelf => "A folder cannot be moved into itself",
         MoveError::IntoDescendant => "A folder cannot be moved into one of its own subfolders",
         MoveError::AlreadyThere => "The item is already there",
+        MoveError::NameTaken => "A folder or session with that name is already there",
     }
 }
 

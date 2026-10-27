@@ -1347,6 +1347,15 @@ impl SessionTree {
         if self.model.name_of(rename.node) == Some(name.as_str()) {
             return Outcome::none();
         }
+        if self
+            .model
+            .name_taken(self.model.parent_of(rename.node), rename.node, &name)
+        {
+            // Keep the field open so the user can pick another name.
+            self.notice = Some(strings::TREE_NAME_TAKEN.to_owned());
+            self.rename = Some(rename);
+            return Outcome::none();
+        }
         let saved = match rename.node {
             NodeId::Session(id) => self
                 .run(|repo| repo.update_session(id, |s| s.name = name))
@@ -2848,6 +2857,58 @@ mod tests {
             Some(core.id),
             "its content goes along"
         );
+    }
+
+    #[test]
+    fn a_rename_to_a_sibling_name_ignoring_case_is_refused_but_a_case_change_is_not() {
+        let (lab, core, a, b) = lab_fixture();
+        let mut h = Harness::new(&[lab, core], &[a.clone(), b.clone()]);
+        let _ = h.send(Message::OpenMenu(node_of(&b)));
+        let _ = h.send(Message::Menu(MenuCommand::Rename));
+
+        for taken in ["alpha", "ALPHA"] {
+            let _ = h.send(Message::RenameChanged(taken.into()));
+            let _ = h.send(Message::RenameSubmit);
+
+            assert_eq!(h.tree.notice.as_deref(), Some(strings::TREE_NAME_TAKEN));
+            assert!(h.tree.rename.is_some(), "the field stays open for a fix");
+            let stored = h.stored().sessions;
+            let unchanged = stored.iter().find(|s| s.id == b.id).expect("stored");
+            assert_eq!(unchanged.name, "bravo");
+        }
+
+        let _ = h.send(Message::RenameCancel);
+        let _ = h.send(Message::OpenMenu(node_of(&a)));
+        let _ = h.send(Message::Menu(MenuCommand::Rename));
+        let _ = h.send(Message::RenameChanged("ALPHA".into()));
+        let _ = h.send(Message::RenameSubmit);
+
+        let stored = h.stored().sessions;
+        let renamed = stored.iter().find(|s| s.id == a.id).expect("stored");
+        assert_eq!(renamed.name, "ALPHA");
+        assert!(h.tree.rename.is_none());
+    }
+
+    #[test]
+    fn a_drop_beside_a_case_twin_is_refused_with_a_notice() {
+        let (lab, core, a, _) = lab_fixture();
+        let elsewhere = folder("Elsewhere", None);
+        let twin = session("ALPHA", elsewhere.id, "10.0.0.9", &[]);
+        let mut h = Harness::new(&[lab, core, elsewhere.clone()], &[a.clone(), twin]);
+
+        drag(
+            &mut h,
+            node_of(&a),
+            DropTarget::Node(NodeId::Folder(elsewhere.id)),
+        );
+
+        assert_eq!(
+            h.tree.notice.as_deref(),
+            Some(strings::move_error(MoveError::NameTaken))
+        );
+        let stored = h.stored().sessions;
+        let kept = stored.iter().find(|s| s.id == a.id).expect("stored");
+        assert_ne!(kept.folder, Some(elsewhere.id), "nothing moved");
     }
 
     #[test]

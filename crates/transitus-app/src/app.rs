@@ -4441,8 +4441,14 @@ mod tests {
             .host_mut::<SessionTree>(&SessionTree::panel_id())
             .expect("registered")
             .open_loaded(dir.path());
-        for _ in 0..2 {
+        for name in ["Outer", "Inner"] {
             let _ = app.update(Message::SessionTree(session_tree::Message::NewFolder));
+            for message in [
+                session_tree::Message::RenameChanged(name.into()),
+                session_tree::Message::RenameSubmit,
+            ] {
+                let _ = app.update(Message::SessionTree(message));
+            }
         }
         assert_eq!(tree_depths(&app), [0, 1]);
         app

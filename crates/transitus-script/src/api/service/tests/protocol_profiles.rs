@@ -1066,3 +1066,33 @@ async fn a_copy_of_a_provided_profile_that_sets_a_locked_unit_is_refused() {
         "the built-in and Jump"
     );
 }
+
+#[tokio::test]
+async fn get_effective_applies_the_baseline_logging_default_as_policy() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let host = Arc::new(FakeHost::default());
+    let api = Api::open(dir.path(), LockedFields::default(), host.clone())
+        .expect("open")
+        .with_baseline(transitus_core::profiles::PolicyBaseline {
+            session_logging_default: Some(true),
+        });
+    let locked = Fixture { dir, host, api };
+    let plain = fixture();
+    let request = json!({ "name": "s", "protocol": { "protocol": "Ssh", "host": "h" } });
+
+    let managed = locked.call("sessions.create", request.clone()).await;
+    let managed = locked.effective(&managed.expect("create")).await;
+    let unmanaged = plain.call("sessions.create", request).await;
+    let unmanaged = plain.effective(&unmanaged.expect("create")).await;
+
+    assert_eq!(managed["settings"]["terminal"]["logging"], "on");
+    assert_eq!(
+        managed["sources"]["terminal.logging"],
+        json!({ "source": "policy" })
+    );
+    assert_eq!(unmanaged["settings"]["terminal"]["logging"], "off");
+    assert_eq!(
+        unmanaged["sources"]["terminal.logging"],
+        json!({ "source": "built_in" })
+    );
+}

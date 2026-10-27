@@ -39,6 +39,8 @@ pub struct ApiStore {
     events: Events,
     /// The protocol profiles the admin policy provides: listed and resolved, never written.
     provided: Arc<ProvidedProfiles>,
+    /// The admin-managed defaults `sessions.get_effective` resolves over.
+    baseline: PolicyBaseline,
 }
 
 impl ApiStore {
@@ -54,7 +56,16 @@ impl ApiStore {
             validators: ProfileValidators::default(),
             events,
             provided: ProvidedProfiles::installed(),
+            baseline: PolicyBaseline::default(),
         })
+    }
+
+    /// Makes `baseline` the admin-managed defaults that [`effective_session`](Self::effective_session)
+    /// reports; the lock and loop checks never read it.
+    #[must_use]
+    pub fn with_baseline(mut self, baseline: PolicyBaseline) -> Self {
+        self.baseline = baseline;
+        self
     }
 
     /// Makes `provided` the profiles the admin policy provides, instead of the installed ones.
@@ -109,7 +120,8 @@ impl ApiStore {
     /// The session's settings resolved over its protocol profiles and the built-in baseline.
     pub fn effective_session(&self, id: SessionId) -> Result<EffectiveSession, ApiError> {
         let session = self.load_session(id)?;
-        let profiles = self.profile_set();
+        let profiles =
+            ProtocolProfileSet::load_providing(&self.root, &self.baseline, &self.provided);
         Ok(EffectiveSession::new(&session, &profiles.resolve(&session)))
     }
 

@@ -710,6 +710,7 @@ async fn a_local_api_client_lists_sessions_and_tabs_through_the_gui_host() {
         h.dir.path(),
         &h.dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
+        PolicyBaseline::default(),
         VaultSlot::default(),
         &mut panels,
     );
@@ -885,6 +886,7 @@ async fn a_custom_library_folder_is_listed_and_resolved_instead_of_the_data_fold
         data.path(),
         &custom,
         LockedFields::default(),
+        PolicyBaseline::default(),
         VaultSlot::default(),
         &mut panels,
     );
@@ -933,6 +935,7 @@ fn the_gui_script_host_honours_the_grants_file_of_the_config_folder() {
         config.path(),
         &library,
         LockedFields::default(),
+        PolicyBaseline::default(),
         VaultSlot::default(),
         &mut panels,
     );
@@ -1008,6 +1011,7 @@ fn a_python_run_needs_the_local_api_and_fails_at_once_without_it() {
         dir.path(),
         &dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
+        PolicyBaseline::default(),
         VaultSlot::default(),
         &mut panels,
     );
@@ -1101,6 +1105,7 @@ async fn api_writes_are_published_once_and_another_process_writes_are_published_
         dir.path(),
         &dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
+        PolicyBaseline::default(),
         VaultSlot::default(),
         &mut panels,
     );
@@ -1160,6 +1165,7 @@ async fn a_thousand_store_changes_are_published_without_blocking() {
         dir.path(),
         &dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
+        PolicyBaseline::default(),
         VaultSlot::default(),
         &mut panels,
     );
@@ -1203,6 +1209,7 @@ async fn refreshing_the_scripts_panel_returns_before_any_manifest_is_read() {
         h.dir.path(),
         &h.dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
+        PolicyBaseline::default(),
         VaultSlot::default(),
         &mut panels,
     );
@@ -1249,6 +1256,7 @@ async fn dropped_files_are_copied_into_the_library_and_listed() {
         h.dir.path(),
         &h.dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
+        PolicyBaseline::default(),
         VaultSlot::default(),
         &mut panels,
     );
@@ -1317,6 +1325,7 @@ async fn a_second_drop_of_the_same_name_is_numbered_and_a_refusal_is_the_whole_n
         h.dir.path(),
         &h.dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
+        PolicyBaseline::default(),
         VaultSlot::default(),
         &mut panels,
     );
@@ -1450,6 +1459,7 @@ async fn a_hook_event_runs_the_script_with_the_arguments_of_the_button() {
         h.dir.path(),
         &h.dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
+        PolicyBaseline::default(),
         VaultSlot::default(),
         &mut panels,
     );
@@ -1539,6 +1549,7 @@ async fn a_run_from_the_scripts_panel_reaches_only_its_tab() {
         h.dir.path(),
         &h.dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
+        PolicyBaseline::default(),
         VaultSlot::default(),
         &mut panels,
     );
@@ -1600,6 +1611,7 @@ fn with_builtin(
         h.dir.path(),
         &h.dir.path().join("library"),
         LockedFields::default(),
+        PolicyBaseline::default(),
         VaultSlot::default(),
         panels,
     );
@@ -1975,6 +1987,7 @@ async fn a_local_api_client_gets_its_checklist_from_the_dialog() {
         h.dir.path(),
         &h.dir.path().join(ScriptLibrary::DIR_NAME),
         LockedFields::default(),
+        PolicyBaseline::default(),
         VaultSlot::default(),
         &mut panels,
     );

@@ -62,6 +62,7 @@ use iced::Task;
 use tokio::sync::mpsc;
 use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
 use transitus_core::model::SessionId;
+use transitus_core::profiles::PolicyBaseline;
 use transitus_core::settings::{EffectiveSettings, LockedFields};
 use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host};
 use transitus_script::host::{
@@ -197,12 +198,14 @@ impl Automation {
     /// library folder `library_root` with the grants file of `config_dir`, gives the button bars
     /// their script hooks and lists the library; returns the task that delivers [`Event`]s, to
     /// start once.
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         &mut self,
         data_dir: &Path,
         config_dir: &Path,
         library_root: &Path,
         locked: LockedFields,
+        baseline: PolicyBaseline,
         vault: VaultSlot,
         panels: &mut Panels<crate::app::Message>,
     ) -> Task<Message> {
@@ -216,7 +219,7 @@ impl Automation {
         let shared: Arc<dyn Host> = host.clone();
         match Api::open(data_dir, locked, shared) {
             Ok(api) => {
-                let api = Arc::new(api);
+                let api = Arc::new(api.with_baseline(baseline));
                 let mut registry = EngineRegistry::builtin();
                 let python = GuiPython::installed(self.served.clone());
                 registry.register_external(PythonRunner::EXTENSION, Arc::new(python));

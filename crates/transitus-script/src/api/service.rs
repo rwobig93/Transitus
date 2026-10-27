@@ -8,6 +8,7 @@ use transitus_core::broadcast::SendMode;
 use transitus_core::button_bar::KeyToken;
 use transitus_core::logging::Secret;
 use transitus_core::model::{CredentialRef, ProtocolConfig, SessionId};
+use transitus_core::profiles::PolicyBaseline;
 use transitus_core::settings::{LockedFields, ProvidedProfiles};
 
 use super::cancel::CancelToken;
@@ -59,6 +60,14 @@ impl Api {
     #[must_use]
     pub fn with_provided_profiles(mut self, provided: ProvidedProfiles) -> Self {
         self.store = self.store.with_provided(provided);
+        self
+    }
+
+    /// This API reporting `baseline` as the admin-managed defaults in `sessions.get_effective`
+    /// ([`ApiStore::with_baseline`]).
+    #[must_use]
+    pub fn with_baseline(mut self, baseline: PolicyBaseline) -> Self {
+        self.store = self.store.with_baseline(baseline);
         self
     }
 

@@ -452,6 +452,7 @@ impl App {
                 paths.config_dir(),
                 &library_root,
                 *app.settings.locked(),
+                PolicyBaseline::from_settings(app.settings.effective(), app.settings.locked()),
                 app.session_lock.vault_slot(),
                 &mut app.panels,
             )
@@ -9641,6 +9642,7 @@ mod tests {
             dir.path(),
             &dir.path().join("scripts"),
             locked,
+            PolicyBaseline::default(),
             VaultSlot::default(),
             &mut app.panels,
         );

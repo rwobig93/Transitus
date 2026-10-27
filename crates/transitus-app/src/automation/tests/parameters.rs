@@ -54,6 +54,7 @@ impl Rig {
             h.dir.path(),
             &h.dir.path().join(ScriptLibrary::DIR_NAME),
             LockedFields::default(),
+            PolicyBaseline::default(),
             VaultSlot::default(),
             &mut panels,
         );

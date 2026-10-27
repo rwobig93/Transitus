@@ -61,21 +61,40 @@ pub struct SessionInfo {
     pub name: String,
     pub host: String,
     pub folder: Option<FolderId>,
+    name_lc: String,
+    host_lc: String,
 }
 
 impl SessionInfo {
-    pub fn of(session: &Session) -> Self {
+    pub fn new(
+        id: SessionId,
+        name: impl Into<String>,
+        host: impl Into<String>,
+        folder: Option<FolderId>,
+    ) -> Self {
+        let (name, host) = (name.into(), host.into());
         Self {
-            id: session.id,
-            name: session.name.clone(),
-            host: host_of(session).to_owned(),
-            folder: session.folder,
+            id,
+            name_lc: name.to_lowercase(),
+            host_lc: host.to_lowercase(),
+            name,
+            host,
+            folder,
         }
+    }
+
+    pub fn of(session: &Session) -> Self {
+        Self::new(
+            session.id,
+            session.name.as_str(),
+            host_of(session),
+            session.folder,
+        )
     }
 
     /// Whether the name or host contains `needle`, which the caller has lower-cased.
     pub fn matches(&self, needle: &str) -> bool {
-        self.name.to_lowercase().contains(needle) || self.host.to_lowercase().contains(needle)
+        self.name_lc.contains(needle) || self.host_lc.contains(needle)
     }
 }
 
@@ -783,12 +802,16 @@ mod tests {
     }
 
     fn info(name: &str, host: &str) -> SessionInfo {
-        SessionInfo {
-            id: SessionId::random(),
-            name: name.to_owned(),
-            host: host.to_owned(),
-            folder: None,
-        }
+        SessionInfo::new(SessionId::random(), name, host, None)
+    }
+
+    #[test]
+    fn a_session_info_matches_its_name_or_host_ignoring_case() {
+        let info = SessionInfo::new(SessionId::random(), "Core-SW", "LAB.Example", None);
+
+        assert!(info.matches("core"));
+        assert!(info.matches("lab.ex"));
+        assert!(!info.matches("zzz"));
     }
 
     #[test]

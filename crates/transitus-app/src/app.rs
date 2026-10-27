@@ -8363,12 +8363,12 @@ mod tests {
     fn the_toolbar_bar_opens_a_picked_session_the_way_the_tree_does() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
-        let gone = session_editor::SessionInfo {
-            id: transitus_core::model::SessionId::random(),
-            name: "gone".into(),
-            host: "h".into(),
-            folder: None,
-        };
+        let gone = session_editor::SessionInfo::new(
+            transitus_core::model::SessionId::random(),
+            "gone",
+            "h",
+            None,
+        );
 
         bar(&mut app, connect_bar::Message::Input("gone".into()));
         app.connect_bar.set_matches(vec![gone]);

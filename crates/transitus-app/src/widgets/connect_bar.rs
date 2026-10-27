@@ -844,12 +844,7 @@ mod tests {
     const INPUT: &str = "test-connect-input";
 
     fn info(name: &str, host: &str) -> SessionInfo {
-        SessionInfo {
-            id: SessionId::random(),
-            name: name.to_owned(),
-            host: host.to_owned(),
-            folder: None,
-        }
+        SessionInfo::new(SessionId::random(), name, host, None)
     }
 
     /// A bar with `typed` entered and the host's answer to the search.

@@ -2633,12 +2633,7 @@ mod tests {
             .next()
             .expect("tile");
         assert_ne!(workspace.focused_pane(), first);
-        let saved = SessionInfo {
-            id: SessionId::random(),
-            name: "web".into(),
-            host: "web.example".into(),
-            folder: None,
-        };
+        let saved = SessionInfo::new(SessionId::random(), "web", "web.example", None);
 
         send(&mut workspace, Message::NewTab(first));
         assert_eq!(workspace.focused_pane(), first);

@@ -1669,12 +1669,7 @@ mod tests {
             }],
             sessions: sessions
                 .iter()
-                .map(|(name, id)| SessionInfo {
-                    id: *id,
-                    name: (*name).to_owned(),
-                    host: "h".to_owned(),
-                    folder: None,
-                })
+                .map(|(name, id)| SessionInfo::new(*id, *name, "h", None))
                 .collect(),
             credentials,
             ..EditorContext::default()
@@ -1699,11 +1694,13 @@ mod tests {
     fn many_sessions(count: usize) -> EditorContext {
         EditorContext {
             sessions: (0..count)
-                .map(|n| SessionInfo {
-                    id: SessionId::random(),
-                    name: format!("sw-{n:04}"),
-                    host: format!("Core{n}.lab.example"),
-                    folder: None,
+                .map(|n| {
+                    SessionInfo::new(
+                        SessionId::random(),
+                        format!("sw-{n:04}"),
+                        format!("Core{n}.lab.example"),
+                        None,
+                    )
                 })
                 .collect(),
             ..EditorContext::default()

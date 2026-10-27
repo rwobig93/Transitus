@@ -32,6 +32,45 @@ fn available() -> UpdateStatus {
 }
 
 #[test]
+fn the_glow_pulses_between_its_trough_and_full_strength_once_per_period() {
+    let at = |millis| GlowPulse::level_at(Duration::from_millis(millis));
+    let period = GlowPulse::PERIOD.as_millis() as u64;
+    assert!((at(0) - 1.0).abs() < 1e-6, "full strength at the start");
+    assert!(
+        (at(period / 2) - GlowPulse::TROUGH).abs() < 1e-6,
+        "weakest halfway"
+    );
+    assert!((at(period) - at(0)).abs() < 1e-4, "periodic");
+    assert!((at(period * 3 + period / 2) - GlowPulse::TROUGH).abs() < 1e-3);
+    for millis in (0..period * 2).step_by(25) {
+        let level = at(millis);
+        assert!(
+            (GlowPulse::TROUGH - 1e-6..=1.0 + 1e-6).contains(&level),
+            "{millis}: {level}"
+        );
+    }
+}
+
+#[test]
+fn the_pulse_starts_at_its_first_tick_and_rests_at_full_strength_before() {
+    let mut pulse = GlowPulse::default();
+    assert_eq!(pulse.level(), 1.0);
+    let start = Instant::now();
+    pulse.tick(start);
+    assert_eq!(pulse.level(), 1.0, "the first tick is the start");
+    pulse.tick(start + GlowPulse::PERIOD / 2);
+    assert!((pulse.level() - GlowPulse::TROUGH).abs() < 1e-4);
+}
+
+#[test]
+fn the_glow_moves_only_with_an_offer_and_when_the_os_allows_motion() {
+    assert!(GlowPulse::wanted(true, SystemMotion::Allowed));
+    assert!(!GlowPulse::wanted(true, SystemMotion::Reduced));
+    assert!(!GlowPulse::wanted(false, SystemMotion::Allowed));
+    assert!(!GlowPulse::wanted(false, SystemMotion::Reduced));
+}
+
+#[test]
 fn only_an_update_that_waits_for_the_user_is_an_offer() {
     let manual = UpdateStatus::ManualInstall {
         version: v(1, 2),

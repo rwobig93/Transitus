@@ -333,6 +333,7 @@ impl TitleBar {
 #[derive(Clone, Debug)]
 pub struct AppName {
     offer: Option<Offer>,
+    level: f32,
 }
 
 impl AppName {
@@ -340,7 +341,14 @@ impl AppName {
     pub const ID: &'static str = "title-bar-name";
 
     pub fn new(offer: Option<Offer>) -> Self {
-        Self { offer }
+        Self { offer, level: 1.0 }
+    }
+
+    /// Draws the glow at `level` (0 to 1) of its full strength, for the pulse.
+    #[must_use]
+    pub fn glowing_at(mut self, level: f32) -> Self {
+        self.level = level;
+        self
     }
 
     /// Whether an update is on offer, so the name glows.
@@ -359,6 +367,7 @@ impl AppName {
     /// The name; while an update waits it is a button sending `open` (click, Enter or Space).
     pub fn view<'a, M: Clone + 'a>(&self, open: M) -> Element<'a, M> {
         let name = identity(strings::APP_NAME.to_owned());
+        let level = self.level;
         let content: Element<'a, M> = if let Some(offer) = &self.offer {
             let dot = container(space())
                 .width(style::APP_NAME_DOT)
@@ -369,7 +378,7 @@ impl AppName {
                 ..Padding::ZERO
             }))
             .padding([style::BORDER * 2.0, 0.0])
-            .style(style::app_name_glow);
+            .style(move |theme| style::app_name_glow(theme, level));
             let button = key_button(glow)
                 .id(Self::ID)
                 .padding(0.0)
@@ -877,6 +886,34 @@ mod tests {
                 "{id}: no dot without an update"
             );
             assert_eq!(glowing.rgb(dot.0, dot.1), glow, "{id}: the dot");
+        }
+    }
+
+    #[test]
+    fn the_pulse_scales_the_halo_and_fill_but_never_the_ring_or_the_dot() {
+        for theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let (id, theme) = (&theme.id, theme.iced());
+            let (weak, full) = (
+                style::app_name_glow(&theme, crate::updates::GlowPulse::TROUGH),
+                style::app_name_glow(&theme, 1.0),
+            );
+            assert_eq!(weak.border, full.border, "{id}: the ring");
+            assert_eq!(weak.text_color, full.text_color, "{id}: the text");
+            assert!(weak.shadow.color.a < full.shadow.color.a, "{id}: the halo");
+            assert_ne!(weak.background, full.background, "{id}: the fill");
+
+            let dot = |level| {
+                let image = crate::panels::row_cues::paint::render(
+                    container(AppName::new(Some(offer())).glowing_at(level).view(OPEN))
+                        .center_y(40.0)
+                        .into(),
+                    &theme,
+                    iced::Size::new(300, 40),
+                    crate::theme::Derived::panel_fill(&theme),
+                );
+                image.rgb(11, 20)
+            };
+            assert_eq!(dot(crate::updates::GlowPulse::TROUGH), dot(1.0), "{id}");
         }
     }
 

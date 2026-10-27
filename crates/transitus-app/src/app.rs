@@ -224,6 +224,8 @@ pub enum Message {
     ViewerRequest(ViewerRequest),
     /// Redraws the connecting views while a tab is connecting.
     ConnectTick,
+    /// Moves the pulse of the application name's glow while an update is on offer.
+    GlowTick(iced::time::Instant),
     /// The screenshot run (dev-only `screenshots` feature, `dev_screenshots`).
     #[cfg(feature = "screenshots")]
     Screenshot(dev_screenshots::Message),
@@ -306,6 +308,10 @@ pub struct App {
     connect_bar: ConnectBar,
     /// Whether keyboard focus is on any toolbar control, not only the connect bar's own.
     toolbar_focused: bool,
+    /// What the OS says about motion, which stops the glow pulse.
+    system_motion: SystemMotion,
+    /// The pulse of the application name's glow.
+    glow: updates::GlowPulse,
     /// Multi-line pastes under review, one popup in the window of each tab.
     paste_reviews: PasteReviews,
     /// The tab whose details popup is open (one at a time, drawn in the tab's window).
@@ -561,6 +567,8 @@ impl App {
             updates: Updates::default(),
             connect_bar: ConnectBar::new(TOOLBAR_CONNECT_ID),
             toolbar_focused: false,
+            system_motion: SystemMotion::default(),
+            glow: updates::GlowPulse::default(),
             paste_reviews: PasteReviews::default(),
             session_details: None,
             #[cfg(feature = "screenshots")]
@@ -991,9 +999,12 @@ impl App {
                 self.refresh_system_contrast();
                 return Self::read_system_motion();
             }
-            Message::SystemMotion(motion) => self
-                .sessions
-                .set_reduced_motion(motion.is_reduced(), &mut self.windows),
+            Message::SystemMotion(motion) => {
+                self.system_motion = motion;
+                self.sessions
+                    .set_reduced_motion(motion.is_reduced(), &mut self.windows);
+            }
+            Message::GlowTick(now) => self.glow.tick(now),
             // A properties, credentials or profiles window's own close button asks about unsaved
             // changes first, as the OS close button does.
             Message::Windows(window_modes::Message::TitleBar(
@@ -2316,7 +2327,7 @@ impl App {
         );
         // The system title bar cannot show the name, so while an update waits the toolbar does.
         let main = self.windows.main_window();
-        let name = title_bar::AppName::new(self.updates.offer());
+        let name = title_bar::AppName::new(self.updates.offer()).glowing_at(self.glow_level());
         let bar = self.windows.title_bar(main);
         let open = Message::Updates(updates::Message::Open);
         let leading = (bar.is_none() && name.is_offered()).then(|| name.view(open.clone()));
@@ -2413,7 +2424,32 @@ impl App {
                 .subscription()
                 .map(|(window, message)| Message::Viewer(window, message)),
             self.connect_tick_subscription(),
+            self.glow_subscription(),
         ])
+    }
+
+    /// Whether the glow pulses: an update is on offer and the OS allows motion.
+    fn glow_pulses(&self) -> bool {
+        updates::GlowPulse::wanted(self.updates.offer().is_some(), self.system_motion)
+    }
+
+    /// The strength the application name glows with now: the pulse's while it runs, else full.
+    fn glow_level(&self) -> f32 {
+        if self.glow_pulses() {
+            self.glow.level()
+        } else {
+            1.0
+        }
+    }
+
+    /// Redraws the glowing application name while an update is on offer and the OS allows
+    /// motion, so the glow pulses.
+    fn glow_subscription(&self) -> Subscription<Message> {
+        if self.glow_pulses() {
+            iced::time::every(updates::GlowPulse::TICK).map(Message::GlowTick)
+        } else {
+            Subscription::none()
+        }
     }
 
     /// Ticks while any tab is connecting, so its spinner turns and its clock counts, and while
@@ -6161,6 +6197,41 @@ mod tests {
 
         let _ = app.update(Message::Updates(updates::Message::Open));
         assert_eq!(update_windows(&app), [window], "no second window");
+    }
+
+    #[test]
+    fn the_glow_ticks_only_during_an_offer_and_stops_when_the_os_asks_for_reduced_motion() {
+        use crate::os_motion::SystemMotion;
+        use transitus_update::UpdateStatus;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_offer(&dir);
+        let ticking = |app: &App| app.glow_subscription().units();
+        assert_eq!(ticking(&app), 1, "an offer pulses");
+
+        let _ = app.update(Message::SystemMotion(SystemMotion::Reduced));
+        assert_eq!(ticking(&app), 0, "reduced motion holds still");
+        let _ = app.update(Message::SystemMotion(SystemMotion::Allowed));
+        assert_eq!(ticking(&app), 1);
+
+        let _ = app.update(update_status(UpdateStatus::UpToDate));
+        assert_eq!(ticking(&app), 0, "no offer, no redraws");
+    }
+
+    #[test]
+    fn the_glow_level_follows_the_ticks_only_while_the_pulse_is_wanted() {
+        use crate::os_motion::SystemMotion;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_offer(&dir);
+        let start = iced::time::Instant::now();
+        let _ = app.update(Message::GlowTick(start));
+        let _ = app.update(Message::GlowTick(start + updates::GlowPulse::PERIOD / 2));
+        assert!((app.glow_level() - updates::GlowPulse::TROUGH).abs() < 1e-4);
+        drop(app.view(app.windows.main_window()));
+
+        let _ = app.update(Message::SystemMotion(SystemMotion::Reduced));
+        assert_eq!(app.glow_level(), 1.0, "a held glow is the static one");
     }
 
     #[test]

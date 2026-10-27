@@ -29,7 +29,9 @@
 //! ([`PlainText`]) and drawn as a single text widget: no markup, no links, nothing clickable.
 
 use std::path::Path;
+use std::time::Duration;
 
+use iced::time::Instant;
 use iced::widget::{row, text};
 use iced::{Alignment, Element};
 use transitus_update::install::{MsiExitStatus, MsiInstallResult};
@@ -38,6 +40,7 @@ use transitus_update::{
 };
 
 use super::Message;
+use crate::os_motion::SystemMotion;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
@@ -166,6 +169,47 @@ impl Offer {
         };
         let label = Indicator::of_status(status)?.text;
         Some(Self { version, label })
+    }
+}
+
+/// The slow pulse of the application name's glow while an update is on offer: the strength of
+/// the halo and fill follows a sine between [`Self::TROUGH`] and 1, once per [`Self::PERIOD`],
+/// starting at full strength. The ring, the dot and the text do not pulse.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GlowPulse {
+    started: Option<Instant>,
+    level: Option<f32>,
+}
+
+impl GlowPulse {
+    pub const PERIOD: Duration = Duration::from_millis(2500);
+    /// The redraw interval, 20 frames per second.
+    pub const TICK: Duration = Duration::from_millis(50);
+    /// The weakest strength of the pulse.
+    pub const TROUGH: f32 = 0.4;
+
+    /// Whether the glow should move: an update is on offer and the OS does not ask for reduced
+    /// motion. Otherwise it stays at full strength and nothing redraws it.
+    pub fn wanted(offered: bool, motion: SystemMotion) -> bool {
+        offered && !motion.is_reduced()
+    }
+
+    /// The strength `elapsed` after the pulse started, from [`Self::TROUGH`] to 1.
+    pub fn level_at(elapsed: Duration) -> f32 {
+        let turns = elapsed.as_secs_f32() / Self::PERIOD.as_secs_f32();
+        let swing = (1.0 - Self::TROUGH) / 2.0;
+        Self::TROUGH + swing + swing * (turns * std::f32::consts::TAU).cos()
+    }
+
+    /// A redraw tick at `now`; the first one starts the pulse.
+    pub fn tick(&mut self, now: Instant) {
+        let started = *self.started.get_or_insert(now);
+        self.level = Some(Self::level_at(now.saturating_duration_since(started)));
+    }
+
+    /// The strength to draw with now, 1 before the first tick.
+    pub fn level(&self) -> f32 {
+        self.level.unwrap_or(1.0)
     }
 }
 

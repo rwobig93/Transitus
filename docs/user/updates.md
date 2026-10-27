@@ -11,7 +11,7 @@ Transitus looks for new stable releases by itself, shows a notice in the status 
 3. If sessions are open, Transitus asks first, in the same window: **Close N sessions and install**, or **Install on next start**. **Cancel** goes back. The question starts on **Cancel**, so a stray Enter never closes your sessions
 4. Finish as your install type needs, see [what happens per install type](#what-happens-per-install-type)
 
-While an update waits for you (a new version, a downloaded Debian package or a restart), the application name at the left end of the title bar glows in the theme's accent color and has a dot in front of it, and its tip names the update. It is a button: click it, or reach it with **Tab** and press **Enter** or **Space**, to open the update window. With the system title bar, which Transitus cannot style, the name appears with the glow at the left end of the toolbar for as long as an update waits
+While an update waits for you (a new version, a downloaded Debian package or a restart), the application name at the left end of the title bar glows in the theme's accent color and has a dot in front of it, and its tip names the update. The glow pulses slowly, and stays steady when the system asks for reduced motion. It is a button: click it, or reach it with **Tab** and press **Enter** or **Space**, to open the update window. With the system title bar, which Transitus cannot style, the name appears with the glow at the left end of the toolbar for as long as an update waits
 
 The update window is a window of its own, so you can keep working in Transitus while it is open. It follows the whole update: the details, the download, the question about open sessions, a failure and the restart. It closes by itself when there is nothing left to show
 

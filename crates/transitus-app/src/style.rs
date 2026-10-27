@@ -77,15 +77,22 @@ pub fn bar(theme: &Theme) -> container::Style {
 }
 
 /// The application name while an update waits: a faint fill, a 1 px ring and a soft halo in the
-/// update glow color, with the body text color on top.
-pub fn app_name_glow(theme: &Theme) -> container::Style {
+/// update glow color, with the body text color on top. `level` (0 to 1) scales the fill and the
+/// halo; the ring does not change.
+pub fn app_name_glow(theme: &Theme, level: f32) -> container::Style {
     let glow = Derived::update_glow(theme);
     container::Style {
         text_color: Some(theme.palette().text),
-        background: fill(Color { a: 0.18, ..glow }),
+        background: fill(Color {
+            a: 0.18 * level,
+            ..glow
+        }),
         border: outlined(glow, RADIUS_SM),
         shadow: Shadow {
-            color: Color { a: 0.55, ..glow },
+            color: Color {
+                a: 0.55 * level,
+                ..glow
+            },
             offset: iced::Vector::ZERO,
             blur_radius: 8.0,
         },

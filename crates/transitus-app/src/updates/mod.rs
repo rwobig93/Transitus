@@ -79,7 +79,7 @@ pub use control::UpdateControl;
 use dialog::UpdateUi;
 use exit::ExitSlot;
 pub use exit::finish_exit;
-pub use view::Offer;
+pub use view::{GlowPulse, Offer};
 
 use crate::session_lock::VaultSlot;
 use crate::window_modes::WindowModes;

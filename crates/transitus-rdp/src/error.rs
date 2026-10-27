@@ -106,12 +106,12 @@ impl RdpError {
         }
     }
 
-    /// [`Self::from_connector`] for the part of the connection after the TLS upgrade. A server
-    /// that refuses the account of an NLA connection closes the socket without a CredSSP error
-    /// (FreeRDP), which only shows as a closed connection. IronRDP gives no connector state at
-    /// that point, so on an NLA connection a connection closed by the peer counts as the
-    /// sign-in being refused.
-    pub(crate) fn from_finalize(error: &ConnectorError, nla: bool) -> Self {
+    /// [`Self::from_connector`] for an error raised while CredSSP runs. A server that refuses
+    /// the account of an NLA connection closes the socket without a CredSSP error (FreeRDP),
+    /// which only shows as a closed connection, so on an NLA connection a connection closed by
+    /// the peer counts as the sign-in being refused. Errors of later steps use
+    /// [`Self::from_connector`].
+    pub(crate) fn from_credssp(error: &ConnectorError, nla: bool) -> Self {
         let classified = Self::from_connector(error);
         if nla && matches!(classified, Self::Io(_)) && closed_by_peer(error) {
             return Self::Authentication(format!(
@@ -238,7 +238,8 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_closed_after_the_tls_upgrade_of_an_nla_session_is_a_refused_sign_in() {
+    fn a_connection_closed_during_credssp_of_an_nla_session_is_a_refused_sign_in_but_a_later_close_is_a_lost_connection()
+     {
         let closed = |kind| {
             ConnectorError::new("read frame by hint", ConnectorErrorKind::Custom)
                 .with_source(io::Error::new(kind, "not enough bytes"))
@@ -248,24 +249,28 @@ mod tests {
             io::ErrorKind::ConnectionReset,
             io::ErrorKind::BrokenPipe,
         ] {
-            let error = RdpError::from_finalize(&closed(kind), true);
+            let error = RdpError::from_credssp(&closed(kind), true);
             assert!(
                 matches!(&error, RdpError::Authentication(text) if text.contains("check the account")),
                 "{kind:?}: {error}"
             );
             assert_eq!(error.kind(), ErrorKind::Auth);
+            assert!(
+                matches!(RdpError::from_connector(&closed(kind)), RdpError::Io(_)),
+                "{kind:?} after CredSSP is a lost connection"
+            );
         }
         assert!(matches!(
-            RdpError::from_finalize(&closed(io::ErrorKind::UnexpectedEof), false),
+            RdpError::from_credssp(&closed(io::ErrorKind::UnexpectedEof), false),
             RdpError::Io(_)
         ));
         assert!(matches!(
-            RdpError::from_finalize(&closed(io::ErrorKind::TimedOut), true),
+            RdpError::from_credssp(&closed(io::ErrorKind::TimedOut), true),
             RdpError::Io(_)
         ));
         let protocol = ConnectorError::new("caps", ConnectorErrorKind::Custom);
         assert!(matches!(
-            RdpError::from_finalize(&protocol, true),
+            RdpError::from_credssp(&protocol, true),
             RdpError::Protocol(_)
         ));
     }

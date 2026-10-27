@@ -57,6 +57,7 @@ use transitus_proto::transport::{ErrorKind, TransportState};
 
 use crate::channels::{Channels, ClipboardCommand, ClipboardFailure};
 use crate::config::RdpConfig;
+use crate::credssp::run_credssp;
 use crate::display::{DesktopLayout, ResizeNegotiator};
 use crate::error::RdpError;
 use crate::input::InputEncoder;
@@ -566,17 +567,30 @@ impl RdpDriver {
         let server_key = public_key(&certificate)?;
         let stream: Box<dyn RdpStream> = Box::new(tls);
         let mut framed = TokioFramed::new_with_leftover(stream, leftover);
+        let server_name = ServerName::new(self.config.host.clone());
+        if connector.should_perform_credssp() {
+            run_credssp(
+                &mut connector,
+                &mut framed,
+                &mut KdcClient,
+                server_name.clone(),
+                server_key.clone(),
+                self.kerberos(),
+            )
+            .await
+            .map_err(|e| RdpError::from_credssp(&e, nla))?;
+        }
         let result = ironrdp_tokio::connect_finalize(
             upgraded,
             connector,
             &mut framed,
             &mut KdcClient,
-            ServerName::new(self.config.host.clone()),
+            server_name,
             server_key,
             self.kerberos(),
         )
         .await
-        .map_err(|e| RdpError::from_finalize(&e, nla))?;
+        .map_err(connector_error)?;
         self.channels.connected(&result);
 
         let size = result.desktop_size;

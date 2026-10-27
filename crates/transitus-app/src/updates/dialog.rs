@@ -235,25 +235,55 @@ impl Button {
     }
 }
 
+/// What a section says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Body {
+    Text(String),
+    /// A numbered list, one step per line.
+    Steps(Vec<String>),
+}
+
 /// One headed block of the update details.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Section {
     pub heading: &'static str,
-    pub body: String,
+    pub body: Body,
 }
 
 impl Section {
+    /// The width of the number column of a step list, so wrapped steps stay aligned.
+    const STEP_NUMBER_WIDTH: f32 = 20.0;
+
     fn new(heading: &'static str, body: impl Into<String>) -> Self {
         Self {
             heading,
-            body: body.into(),
+            body: Body::Text(body.into()),
+        }
+    }
+
+    fn steps(heading: &'static str, steps: &[&str]) -> Self {
+        Self {
+            heading,
+            body: Body::Steps(steps.iter().map(|&step| step.to_owned()).collect()),
         }
     }
 
     fn view<'a>(self) -> Element<'a, Message> {
-        SectionCard::new(self.heading)
-            .push(text(self.body).size(style::TEXT_BASE))
-            .into_element()
+        let body: Element<'a, Message> = match self.body {
+            Body::Text(body) => text(body).size(style::TEXT_BASE).into(),
+            Body::Steps(steps) => column(steps.into_iter().enumerate().map(|(at, step)| {
+                row![
+                    text(strings::update_step_number(at + 1))
+                        .size(style::TEXT_BASE)
+                        .width(Self::STEP_NUMBER_WIDTH),
+                    text(step).size(style::TEXT_BASE).width(Length::Fill),
+                ]
+                .into()
+            }))
+            .spacing(style::SPACE_XS)
+            .into(),
+        };
+        SectionCard::new(self.heading).push(body).into_element()
     }
 }
 
@@ -418,9 +448,9 @@ impl Model {
             ),
             Section::new(strings::UPDATE_SIZE_HEADING, size),
         ];
-        model.sections = vec![Section::new(
+        model.sections = vec![Section::steps(
             strings::UPDATE_WHAT_HAPPENS_HEADING,
-            kind_sentence(kind),
+            kind_steps(kind),
         )];
         let page = opener::release_page(info).is_some();
         let notes = info
@@ -776,20 +806,20 @@ fn release_button() -> Button {
     )
 }
 
-/// What installing does for this install type.
-fn kind_sentence(kind: &InstallKind) -> &'static str {
+/// What installing does for this install type, one step per entry.
+fn kind_steps(kind: &InstallKind) -> &'static [&'static str] {
     match kind {
         InstallKind::Msi {
             scope: MsiScope::PerUser,
-        } => strings::UPDATE_KIND_MSI_USER,
+        } => strings::UPDATE_STEPS_MSI_USER,
         InstallKind::Msi {
             scope: MsiScope::PerMachine,
-        } => strings::UPDATE_KIND_MSI_MACHINE,
+        } => strings::UPDATE_STEPS_MSI_MACHINE,
         InstallKind::PortableZip | InstallKind::PortableTarball | InstallKind::AppImage { .. } => {
-            strings::UPDATE_KIND_SWAP
+            strings::UPDATE_STEPS_SWAP
         }
-        InstallKind::Deb => strings::UPDATE_KIND_DEB,
-        InstallKind::Unknown => strings::UPDATE_KIND_UNKNOWN,
+        InstallKind::Deb => strings::UPDATE_STEPS_DEB,
+        InstallKind::Unknown => strings::UPDATE_STEPS_UNKNOWN,
     }
 }
 

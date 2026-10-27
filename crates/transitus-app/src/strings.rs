@@ -5615,12 +5615,38 @@ fn update_bytes(bytes: u64) -> String {
     byte_size(usize::try_from(bytes).unwrap_or(usize::MAX))
 }
 
-pub const UPDATE_KIND_MSI_USER: &str = "Transitus closes, Windows Installer installs the update and Transitus starts again. No administrator approval is needed";
+/// The per-machine install in one sentence, for the confirmation.
 pub const UPDATE_KIND_MSI_MACHINE: &str = "Windows asks for administrator approval, then Transitus closes while Windows Installer installs the update";
-pub const UPDATE_KIND_SWAP: &str = "The update is installed now and takes effect when you restart Transitus. The previous version is kept so it can be restored";
-pub const UPDATE_KIND_DEB: &str = "Transitus downloads and verifies the package. You install it with administrator rights using the command shown afterwards";
-pub const UPDATE_KIND_UNKNOWN: &str =
-    "This copy of Transitus cannot update itself. Download the new version from the release page";
+
+// What will happen, one step per line for each install type
+pub const UPDATE_STEPS_MSI_USER: &[&str] = &[
+    "Transitus closes",
+    "Windows Installer installs the update (no administrator approval is needed)",
+    "Transitus starts again",
+];
+pub const UPDATE_STEPS_MSI_MACHINE: &[&str] = &[
+    "Windows asks for administrator approval",
+    "Transitus closes",
+    "Windows Installer installs the update",
+];
+pub const UPDATE_STEPS_SWAP: &[&str] = &[
+    "The update is installed now",
+    "It takes effect when you restart Transitus",
+    "The previous version is kept so it can be restored",
+];
+pub const UPDATE_STEPS_DEB: &[&str] = &[
+    "Transitus downloads and verifies the package",
+    "You install it with administrator rights using the command shown afterwards",
+];
+pub const UPDATE_STEPS_UNKNOWN: &[&str] = &[
+    "This copy of Transitus cannot update itself",
+    "Download the new version from the release page",
+];
+
+/// The number in front of step `number` (counted from 1).
+pub fn update_step_number(number: usize) -> String {
+    format!("{number}.")
+}
 
 // Update dialogs: confirmations
 pub const UPDATE_CONFIRM_TITLE: &str = "Install the update?";

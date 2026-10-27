@@ -6,7 +6,7 @@ Transitus looks for new stable releases by itself, shows a notice in the status 
 
 ## Install an update
 
-1. When a new version exists, the status bar shows `Update 1.2.0 available`. Choose it, click the glowing application name in the title bar (or in the toolbar with the system title bar), or choose **Update now** in [Settings](settings.md#updates), to open the update window. It shows **Current version**, **Available version**, **Download size**, **What will happen** for your install type and the **Changelog** (plain text). When a release has no notes, the changelog links to the release page instead
+1. When a new version exists, the status bar shows `Update 1.2.0 available`. Choose it, click the glowing application name in the title bar (or in the toolbar with the system title bar), or choose **Update now** in [Settings](settings.md#updates), to open the update window. It shows **Current version**, **Available version**, **Download size**, **What will happen** (a numbered list of steps) for your install type and the **Changelog** (plain text). When a release has no notes, the changelog links to the release page instead
 2. Choose **Install now** (**Download now** for a Debian package). Transitus downloads the package, shows the progress in the same window and verifies it. **Close** closes the window and the download goes on. **Cancel download** stops it, and **Resume** continues where it left off
 3. If sessions are open, Transitus asks first, in the same window: **Close N sessions and install**, or **Install on next start**. **Cancel** goes back. The question starts on **Cancel**, so a stray Enter never closes your sessions
 4. Finish as your install type needs, see [what happens per install type](#what-happens-per-install-type)

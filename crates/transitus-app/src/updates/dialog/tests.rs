@@ -292,8 +292,19 @@ fn rejected() -> UpdateStatus {
 fn headed(sections: &[Section]) -> Vec<(&'static str, &str)> {
     sections
         .iter()
-        .map(|section| (section.heading, section.body.as_str()))
+        .map(|section| match &section.body {
+            Body::Text(body) => (section.heading, body.as_str()),
+            Body::Steps(_) => panic!("{} is a list", section.heading),
+        })
         .collect()
+}
+
+/// The steps of a list section.
+fn steps_of(section: &Section) -> Vec<&str> {
+    match &section.body {
+        Body::Steps(steps) => steps.iter().map(String::as_str).collect(),
+        Body::Text(_) => panic!("{} is not a list", section.heading),
+    }
 }
 
 fn remembered() -> UpdateStatus {
@@ -324,10 +335,11 @@ fn an_available_update_shows_versions_size_install_type_and_notes() {
             ("Download size", "3.0 MiB"),
         ]
     );
-    assert_eq!(
-        headed(&model.sections),
-        [("What will happen", strings::UPDATE_KIND_SWAP)]
-    );
+    let [what] = &model.sections[..] else {
+        panic!("{:?}", model.sections)
+    };
+    assert_eq!(what.heading, "What will happen");
+    assert_eq!(steps_of(what).len(), 3, "a portable install");
     assert_eq!(model.notes.as_deref(), Some("Faster startup"));
     assert!(!model.notes_link, "the notes are there");
     assert_eq!(
@@ -345,32 +357,89 @@ fn an_available_update_shows_versions_size_install_type_and_notes() {
 }
 
 #[test]
-fn the_install_sentence_follows_the_install_type() {
-    let cases = [
-        (msi(MsiScope::PerUser), strings::UPDATE_KIND_MSI_USER),
-        (msi(MsiScope::PerMachine), strings::UPDATE_KIND_MSI_MACHINE),
-        (InstallKind::PortableZip, strings::UPDATE_KIND_SWAP),
-        (InstallKind::PortableTarball, strings::UPDATE_KIND_SWAP),
+fn the_install_steps_follow_the_install_type() {
+    const SWAP: [&str; 3] = [
+        "The update is installed now",
+        "It takes effect when you restart Transitus",
+        "The previous version is kept so it can be restored",
+    ];
+    let cases: [(InstallKind, &[&str]); 7] = [
+        (
+            msi(MsiScope::PerUser),
+            &[
+                "Transitus closes",
+                "Windows Installer installs the update (no administrator approval is needed)",
+                "Transitus starts again",
+            ],
+        ),
+        (
+            msi(MsiScope::PerMachine),
+            &[
+                "Windows asks for administrator approval",
+                "Transitus closes",
+                "Windows Installer installs the update",
+            ],
+        ),
+        (InstallKind::PortableZip, &SWAP),
+        (InstallKind::PortableTarball, &SWAP),
         (
             InstallKind::AppImage {
                 image: PathBuf::from("Transitus.AppImage"),
             },
-            strings::UPDATE_KIND_SWAP,
+            &SWAP,
         ),
-        (InstallKind::Deb, strings::UPDATE_KIND_DEB),
-        (InstallKind::Unknown, strings::UPDATE_KIND_UNKNOWN),
+        (
+            InstallKind::Deb,
+            &[
+                "Transitus downloads and verifies the package",
+                "You install it with administrator rights using the command shown afterwards",
+            ],
+        ),
+        (
+            InstallKind::Unknown,
+            &[
+                "This copy of Transitus cannot update itself",
+                "Download the new version from the release page",
+            ],
+        ),
     ];
-    for (kind, sentence) in cases {
+    for (kind, expected) in cases {
         let mut rig = Rig::new(kind.clone());
         let _ = rig.event(available());
-        assert_eq!(
-            headed(&rig.model().sections),
-            [("What will happen", sentence)],
-            "{kind:?}"
+        let model = rig.model();
+        let [section] = &model.sections[..] else {
+            panic!("{kind:?}: {:?}", model.sections)
+        };
+        assert_eq!(section.heading, "What will happen", "{kind:?}");
+        let steps = steps_of(section);
+        assert_eq!(steps, expected, "{kind:?}");
+        assert!(
+            steps
+                .iter()
+                .all(|step| !step.is_empty() && !step.contains('\n')),
+            "{kind:?}: one line per step"
         );
     }
-    assert!(strings::UPDATE_KIND_MSI_MACHINE.contains("administrator approval"));
-    assert!(strings::UPDATE_KIND_DEB.contains("administrator rights"));
+}
+
+#[test]
+fn the_steps_are_drawn_one_per_line_numbered_from_one() {
+    let mut rig = Rig::new(msi(MsiScope::PerMachine));
+    let _ = rig.event(available());
+    let model = rig.model();
+    let shown = crate::credential_origin::probe::texts(model.sections[0].clone().view());
+    assert_eq!(
+        shown,
+        [
+            "What will happen",
+            "1.",
+            "Windows asks for administrator approval",
+            "2.",
+            "Transitus closes",
+            "3.",
+            "Windows Installer installs the update",
+        ]
+    );
 }
 
 #[test]

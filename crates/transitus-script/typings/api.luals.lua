@@ -963,7 +963,9 @@
 
 --- A profile by id and name, enough to point a session at it.
 ---@class ProfileSummary
+---@field builtin? boolean # Ships with the app and is read-only; left out when false.
 ---@field id ProfileId
+---@field managed? boolean # Provided by the administrator's policy and read-only; left out when false.
 ---@field name string
 
 ---@class ProtocolConfigSsh

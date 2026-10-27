@@ -1092,7 +1092,11 @@ class ProfileRequest(TypedDict):
 class ProfileSummary(TypedDict):
 	"""A profile by id and name, enough to point a session at it."""
 
+	builtin: NotRequired[bool]
+	"""Ships with the app and is read-only; left out when false."""
 	id: ProfileId
+	managed: NotRequired[bool]
+	"""Provided by the administrator's policy and read-only; left out when false."""
 	name: str
 
 class ProtocolConfigSsh(TypedDict):

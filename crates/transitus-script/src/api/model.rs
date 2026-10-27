@@ -389,6 +389,12 @@ pub struct ProfileSummary {
     #[schemars(with = "ProfileIdSchema")]
     pub id: Uuid,
     pub name: String,
+    /// Ships with the app and is read-only; left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub builtin: bool,
+    /// Provided by the administrator's policy and read-only; left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub managed: bool,
 }
 
 /// A vault entry by id, with the stored user name for the entries a script's manifest lists. It

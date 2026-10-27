@@ -443,6 +443,7 @@ impl ProfileEditors {
             scripts: self.scripts.clone(),
             credentials: Arc::clone(&self.credentials),
             policy: self.policy.clone(),
+            provided: transitus_core::settings::ProvidedProfiles::installed(),
         };
         match Open::new(ty, dir, &offers) {
             Ok(open) => State::Ready(open),

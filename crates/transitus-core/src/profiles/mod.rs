@@ -36,7 +36,7 @@ pub use protocol::{
 };
 pub use store::{
     AcceptAll, DefaultChange, DeleteError, DeleteOutcome, MAX_NAME_CHARS, NameProblem,
-    ProfileEntry, ProfileStore, ProfileValidator, SaveError, check_name,
+    ProfileEntry, ProfileStore, ProfileValidator, ReadOnly, SaveError, check_name,
 };
 pub use usage::{BarUsage, ProtocolReferences, ReferencedUsage, Referrer, SessionUsage, Usage};
 pub use validate::{
@@ -64,6 +64,16 @@ impl<P: ProfileKind> Profiles<P> {
             store: ProfileStore::open(data_root)?,
             defaults: <P::Defaults as DefaultFor<P>>::open_for(data_root)?,
         })
+    }
+
+    /// These stores with the profiles of the type among `provided` instead of the installed ones
+    /// ([`ProfileStore::with_provided`]).
+    #[must_use]
+    pub fn with_provided(self, provided: &crate::settings::ProvidedProfiles) -> Self {
+        Self {
+            store: self.store.with_provided(provided),
+            ..self
+        }
     }
 
     /// The default profile of this type, if one is set.

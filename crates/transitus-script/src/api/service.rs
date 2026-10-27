@@ -8,7 +8,7 @@ use transitus_core::broadcast::SendMode;
 use transitus_core::button_bar::KeyToken;
 use transitus_core::logging::Secret;
 use transitus_core::model::{CredentialRef, ProtocolConfig, SessionId};
-use transitus_core::settings::LockedFields;
+use transitus_core::settings::{LockedFields, ProvidedProfiles};
 
 use super::cancel::CancelToken;
 use super::error::{ApiError, ErrorKind};
@@ -52,6 +52,14 @@ impl Api {
             host,
             secrets: Arc::new(RunSecrets::new()),
         })
+    }
+
+    /// This API with `provided` as the admin policy's protocol profiles instead of the installed
+    /// ones ([`ApiStore::with_provided`]).
+    #[must_use]
+    pub fn with_provided_profiles(mut self, provided: ProvidedProfiles) -> Self {
+        self.store = self.store.with_provided(provided);
+        self
     }
 
     pub fn store(&self) -> &ApiStore {

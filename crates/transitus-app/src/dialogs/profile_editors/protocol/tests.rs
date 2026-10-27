@@ -1215,3 +1215,122 @@ fn the_other_protocol_profile_editors_have_no_blink_or_scrollback_row() {
         assert!(ssh.contains(&label.to_owned()), "{label}");
     }
 }
+
+/// The admin policy's SSH profile "Jump": port 2200 and agent forwarding on.
+fn provided_jump() -> (
+    transitus_core::settings::ProvidedProfiles,
+    ProtocolProfileId,
+) {
+    let (profile, _) = transitus_core::settings::ProvidedProfile::from_text(
+        "{ protocol = \"ssh\", id = \"0b9c1f9e-5a4d-4e43-9b0e-2f7c1d6a9e01\", name = \"Jump\", \
+         endpoint = { port = 2200 }, ssh_extras = { agent_forwarding = true } }",
+    )
+    .expect("parses");
+    let id = profile.id();
+    let mut provided = transitus_core::settings::ProvidedProfiles::default();
+    provided.admit(profile).expect("admitted");
+    (provided, id)
+}
+
+/// The tab with `provided` as the admin policy's profiles.
+fn fixture_providing(
+    provided: transitus_core::settings::ProvidedProfiles,
+    policy: FieldPolicy,
+) -> Fixture {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let offers = PaneOffers {
+        policy,
+        provided: Arc::new(provided),
+        ..PaneOffers::default()
+    };
+    let pane = ProtocolPane::open(dir.path(), &offers).expect("open");
+    Fixture { dir, pane }
+}
+
+#[test]
+fn a_managed_profile_is_listed_frozen_with_its_banner_and_its_duplicate_edits() {
+    use crate::credential_origin::probe::texts;
+
+    let (provided, jump) = provided_jump();
+    let mut f = fixture_providing(provided, FieldPolicy::default());
+    let entry = f
+        .shell::<SshProtocolProfile>()
+        .entries()
+        .iter()
+        .find(|entry| entry.id == jump)
+        .cloned()
+        .expect("listed");
+    assert!(entry.managed && !entry.builtin);
+
+    f.to::<SshProtocolProfile>(ShellMessage::Select(jump));
+    assert!(f.shell::<SshProtocolProfile>().is_read_only());
+    let shown = texts(f.shell::<SshProtocolProfile>().view());
+    assert!(
+        shown
+            .iter()
+            .any(|line| line == strings::PROFILES_MANAGED_BANNER),
+        "{shown:?}"
+    );
+    assert!(
+        shown.iter().any(|line| line == "Jump (managed)"),
+        "{shown:?}"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|line| line == strings::PROFILES_BUILTIN_BANNER)
+    );
+    assert_eq!(
+        f.editor::<SshProtocolProfile>()
+            .form()
+            .field_state(FieldId::Port),
+        RowState::Fixed
+    );
+
+    f.to::<SshProtocolProfile>(ShellMessage::Name("Renamed".to_owned()));
+    f.edit::<SshProtocolProfile>(Edit::Port("2222".to_owned()));
+    f.to::<SshProtocolProfile>(ShellMessage::Save);
+    f.to::<SshProtocolProfile>(ShellMessage::Delete);
+    f.to::<SshProtocolProfile>(ShellMessage::ConfirmDelete);
+    assert!(!f.shell::<SshProtocolProfile>().is_dirty());
+    let stored = ProfileStore::<SshProtocolProfile>::open(f.dir.path())
+        .expect("store")
+        .list()
+        .expect("list");
+    assert!(
+        stored.iter().all(|entry| entry.builtin),
+        "nothing was written: {stored:?}"
+    );
+
+    f.to::<SshProtocolProfile>(ShellMessage::Duplicate);
+    assert!(!f.shell::<SshProtocolProfile>().is_read_only());
+    f.to::<SshProtocolProfile>(ShellMessage::Save);
+    let copy = f.id_of::<SshProtocolProfile>("Jump copy");
+    assert_ne!(copy, jump);
+    let saved = f.stored::<SshProtocolProfile>(copy);
+    assert_eq!(saved.endpoint.port, Some(2200), "the same units");
+    assert_eq!(saved.ssh_extras.agent_forwarding, Some(true));
+}
+
+#[test]
+fn a_copy_of_a_managed_profile_that_sets_a_locked_unit_is_refused_on_save() {
+    let locked = LockedFields {
+        ssh_agent_forwarding: true,
+        ..LockedFields::default()
+    };
+    let policy = FieldPolicy::from_settings(&locked, SessionLogPolicy::unrestricted());
+    let (provided, jump) = provided_jump();
+    let mut f = fixture_providing(provided, policy);
+
+    f.to::<SshProtocolProfile>(ShellMessage::Select(jump));
+    f.to::<SshProtocolProfile>(ShellMessage::Duplicate);
+    f.to::<SshProtocolProfile>(ShellMessage::Save);
+
+    assert_eq!(
+        f.shell::<SshProtocolProfile>().problems(),
+        [Problem::Editor(strings::editor_locked_change(
+            LockedSessionField::SshAgentForwarding
+        ))]
+    );
+    assert!(f.shell::<SshProtocolProfile>().is_new(), "not saved");
+}

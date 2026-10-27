@@ -14,6 +14,7 @@ use super::MAX_BACKUPS;
 use super::defaults::DefaultsError;
 use super::kind::ProfileKind;
 use super::usage::{Referrer, Usage};
+use crate::settings::ProvidedProfiles;
 use crate::storage::{LoadError, StoreError, TypedStore};
 
 /// Longest profile name, in characters.
@@ -26,6 +27,17 @@ pub struct ProfileEntry<Id> {
     pub name: String,
     /// Ships with the app: read-only, and not counted by the name check.
     pub builtin: bool,
+    /// Provided by the admin policy: read-only, and not counted by the name check.
+    pub managed: bool,
+}
+
+/// Why a profile cannot be changed or deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadOnly {
+    /// It ships with the app.
+    BuiltIn,
+    /// The admin policy provides it.
+    Managed,
 }
 
 /// Why a profile name is not acceptable.
@@ -38,7 +50,7 @@ pub enum NameProblem {
 }
 
 /// What is wrong with `name` as the name of profile `own` among `entries`, comparing the trimmed
-/// name and ignoring case. Built-in entries are not compared.
+/// name and ignoring case. Built-in and managed entries are not compared.
 pub fn check_name<Id: PartialEq>(
     name: &str,
     own: Id,
@@ -52,10 +64,9 @@ pub fn check_name<Id: PartialEq>(
         return Err(NameProblem::TooLong);
     }
     let lowered = name.to_lowercase();
-    if entries
-        .iter()
-        .any(|entry| !entry.builtin && entry.id != own && entry.name.to_lowercase() == lowered)
-    {
+    if entries.iter().any(|entry| {
+        !entry.builtin && !entry.managed && entry.id != own && entry.name.to_lowercase() == lowered
+    }) {
         return Err(NameProblem::Taken);
     }
     Ok(())
@@ -84,6 +95,8 @@ pub enum SaveError {
     Name(NameProblem),
     /// The profile is a built-in, which cannot be saved over.
     BuiltIn,
+    /// The admin policy provides the profile, which cannot be saved over.
+    Managed,
     /// The validator found these problems.
     Invalid(Vec<String>),
     Failed(String),
@@ -93,6 +106,7 @@ impl From<StoreError> for SaveError {
     fn from(err: StoreError) -> Self {
         match err {
             StoreError::BuiltIn => Self::BuiltIn,
+            StoreError::Managed => Self::Managed,
             other => Self::Failed(other.to_string()),
         }
     }
@@ -109,6 +123,8 @@ impl From<io::Error> for SaveError {
 pub enum DeleteError {
     /// The profile is a built-in, which cannot be deleted.
     BuiltIn,
+    /// The admin policy provides the profile, which cannot be deleted.
+    Managed,
     /// These sessions use the profile and no replacement was named.
     Referenced(Vec<Referrer>),
     /// The replacement is the profile being deleted, or no longer exists.
@@ -156,28 +172,57 @@ pub enum DefaultChange {
     Failed(DefaultsError),
 }
 
-/// The profile store of one kind, and the [`Usage`] the delete guard reads.
+/// The profile store of one kind, the profiles the admin policy provides of it, and the
+/// [`Usage`] the delete guard reads.
 pub struct ProfileStore<P: ProfileKind> {
     profiles: TypedStore<P>,
     usage: P::Usage,
+    provided: Vec<P>,
 }
 
 impl<P: ProfileKind> ProfileStore<P> {
-    /// Opens (creating if needed) the stores under `data_root`.
+    /// Opens (creating if needed) the stores under `data_root`, with the profiles the admin
+    /// policy of this process provides ([`ProvidedProfiles::installed`]).
     pub fn open(data_root: &Path) -> io::Result<Self> {
         Ok(Self {
             profiles: TypedStore::open(data_root, MAX_BACKUPS)?,
             usage: <P::Usage as Usage<P>>::open(data_root)?,
+            provided: P::provided(&ProvidedProfiles::installed()),
         })
     }
 
-    /// Every readable profile and every built-in, sorted by name (a stored profile before a
-    /// built-in of the same name). A file that cannot be read is left out.
+    /// This store with the profiles of its kind among `provided` instead of the installed ones.
+    #[must_use]
+    pub fn with_provided(mut self, provided: &ProvidedProfiles) -> Self {
+        self.provided = P::provided(provided);
+        self
+    }
+
+    /// Why profile `id` cannot be changed or deleted, if it cannot.
+    pub fn read_only_reason(&self, id: P::Id) -> Option<ReadOnly> {
+        if P::is_builtin(id) {
+            Some(ReadOnly::BuiltIn)
+        } else if self.provided_profile(id).is_some() {
+            Some(ReadOnly::Managed)
+        } else {
+            None
+        }
+    }
+
+    fn provided_profile(&self, id: P::Id) -> Option<&P> {
+        self.provided.iter().find(|profile| profile.id() == id)
+    }
+
+    /// Every readable profile, every built-in and every provided one, sorted by name (a stored
+    /// profile first among the same name). A file that cannot be read, or that uses the id of a
+    /// built-in or provided profile, is left out.
     pub fn list(&self) -> io::Result<Vec<ProfileEntry<P::Id>>> {
         let mut entries = Vec::new();
         for id in self.profiles.list()? {
-            if P::is_builtin(id) {
-                tracing::warn!("a stored profile file uses a built-in profile's id and is ignored");
+            if self.read_only_reason(id).is_some() {
+                tracing::warn!(
+                    "a stored profile file uses a built-in or provided profile's id and is ignored"
+                );
                 continue;
             }
             match self.profiles.load(id) {
@@ -185,6 +230,7 @@ impl<P: ProfileKind> ProfileStore<P> {
                     id,
                     name: loaded.value().name().to_owned(),
                     builtin: false,
+                    managed: false,
                 }),
                 Err(err) => tracing::warn!(error = %err, "a profile file could not be read"),
             }
@@ -193,24 +239,35 @@ impl<P: ProfileKind> ProfileStore<P> {
             id: profile.id(),
             name: profile.name().to_owned(),
             builtin: true,
+            managed: false,
+        }));
+        entries.extend(self.provided.iter().map(|profile| ProfileEntry {
+            id: profile.id(),
+            name: profile.name().to_owned(),
+            builtin: false,
+            managed: true,
         }));
         entries.sort_by_cached_key(|entry| entry.name.to_lowercase());
         Ok(entries)
     }
 
-    /// Profile `id`; a built-in wins over a stored file that uses its id.
+    /// Profile `id`; a built-in or provided profile wins over a stored file that uses its id.
     pub fn load(&self, id: P::Id) -> Result<P, LoadError> {
-        match P::builtin(id) {
-            Some(builtin) => Ok(builtin),
+        if let Some(builtin) = P::builtin(id) {
+            return Ok(builtin);
+        }
+        match self.provided_profile(id) {
+            Some(provided) => Ok(provided.clone()),
             None => self.profiles.load(id).map(|loaded| loaded.into_value()),
         }
     }
 
     pub fn save(&self, profile: &P) -> Result<(), StoreError> {
-        if P::is_builtin(profile.id()) {
-            return Err(StoreError::BuiltIn);
+        match self.read_only_reason(profile.id()) {
+            Some(ReadOnly::BuiltIn) => Err(StoreError::BuiltIn),
+            Some(ReadOnly::Managed) => Err(StoreError::Managed),
+            None => self.profiles.save(profile),
         }
-        self.profiles.save(profile)
     }
 
     /// Saves `profile` once its name is acceptable among the stored profiles ([`check_name`])
@@ -220,8 +277,10 @@ impl<P: ProfileKind> ProfileStore<P> {
         profile: &P,
         validator: &dyn ProfileValidator<P>,
     ) -> Result<(), SaveError> {
-        if P::is_builtin(profile.id()) {
-            return Err(SaveError::BuiltIn);
+        match self.read_only_reason(profile.id()) {
+            Some(ReadOnly::BuiltIn) => return Err(SaveError::BuiltIn),
+            Some(ReadOnly::Managed) => return Err(SaveError::Managed),
+            None => {}
         }
         check_name(profile.name(), profile.id(), &self.list()?).map_err(SaveError::Name)?;
         validator.validate(profile).map_err(SaveError::Invalid)?;
@@ -246,8 +305,10 @@ impl<P: ProfileKind> ProfileStore<P> {
         id: P::Id,
         reassign: Option<Option<P::Id>>,
     ) -> Result<DeleteOutcome, DeleteError> {
-        if P::is_builtin(id) {
-            return Err(DeleteError::BuiltIn);
+        match self.read_only_reason(id) {
+            Some(ReadOnly::BuiltIn) => return Err(DeleteError::BuiltIn),
+            Some(ReadOnly::Managed) => return Err(DeleteError::Managed),
+            None => {}
         }
         let users = self.usage.users(id)?;
         let mut to = None;

@@ -28,7 +28,7 @@ use crate::model::{
 };
 use crate::profiles::defaults::DefaultFor;
 use crate::profiles::protocol::{ProtocolDefaults, ProtocolDefaultsStore, ProtocolKind};
-use crate::settings::{EffectiveSettings, LockedFields};
+use crate::settings::{EffectiveSettings, LockedFields, ProvidedProfiles};
 use crate::storage::TypedStore;
 
 /// Admin-managed values that act as defaults rather than locks.
@@ -663,22 +663,48 @@ pub struct ProtocolProfileSet {
 }
 
 impl ProtocolProfileSet {
-    /// The built-in profiles and no defaults: sessions resolve over the policy and the built-in
-    /// baseline.
+    /// The built-in profiles, the ones the admin policy of this process provides
+    /// ([`ProvidedProfiles::installed`]) and no defaults: sessions resolve over the policy and
+    /// the built-in baseline.
     pub fn new(policy: &PolicyBaseline) -> Self {
-        Self {
+        Self::providing(policy, &ProvidedProfiles::installed())
+    }
+
+    /// [`new`](Self::new) with `provided` instead of the installed profiles.
+    pub fn providing(policy: &PolicyBaseline, provided: &ProvidedProfiles) -> Self {
+        let mut set = Self {
             profiles: builtins(),
             defaults: ProtocolDefaults::default(),
             policy: policy.layer(),
-        }
+        };
+        set.provide(provided);
+        set
     }
 
     /// Reads the profiles of the nine kinds, their built-ins and the default pointers under
-    /// `data_root`. Problems are logged and leave out what could not be read.
+    /// `data_root`, with the profiles the admin policy of this process provides. Problems are
+    /// logged and leave out what could not be read.
     pub fn load(data_root: &Path, policy: &PolicyBaseline) -> Self {
-        let mut set = Self::new(policy);
+        Self::load_providing(data_root, policy, &ProvidedProfiles::installed())
+    }
+
+    /// [`load`](Self::load) with `provided` instead of the installed profiles. A stored file
+    /// that uses the id of a provided profile is not read in its place.
+    pub fn load_providing(
+        data_root: &Path,
+        policy: &PolicyBaseline,
+        provided: &ProvidedProfiles,
+    ) -> Self {
+        let mut set = Self::providing(policy, &ProvidedProfiles::default());
         load_every_kind(data_root, &mut set.profiles, &mut set.defaults);
+        set.provide(provided);
         set
+    }
+
+    fn provide(&mut self, provided: &ProvidedProfiles) {
+        for profile in provided.iter() {
+            self.insert(profile.layer());
+        }
     }
 
     /// This set resolved over `policy` instead of the baseline it was made with.

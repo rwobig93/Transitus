@@ -334,6 +334,12 @@ impl App {
         #[cfg(feature = "screenshots")]
         let (screenshots, vault) = dev_screenshots::begin(paths, vault);
         let settings = SettingsModel::load(paths.config_dir());
+        // Every profile store and resolver opened from now on lists the policy's profiles.
+        settings
+            .effective()
+            .provided_protocol_profiles
+            .clone()
+            .install();
         // Before any other store opens: moves an older install to protocol profiles, once. A
         // logging default the admin policy manages stays the policy's and is not moved.
         let migration = transitus_core::profiles::protocol::MigrationRunner::for_paths(paths)

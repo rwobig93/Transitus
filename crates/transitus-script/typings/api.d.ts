@@ -814,7 +814,11 @@ export interface ProfileRequest {
 
 /** A profile by id and name, enough to point a session at it. */
 export interface ProfileSummary {
+	/** Ships with the app and is read-only; left out when false. */
+	builtin?: boolean;
 	id: ProfileId;
+	/** Provided by the administrator's policy and read-only; left out when false. */
+	managed?: boolean;
 	name: string;
 }
 

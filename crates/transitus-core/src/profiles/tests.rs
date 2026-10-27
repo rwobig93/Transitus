@@ -572,6 +572,7 @@ fn entries(
             id: *id,
             name: (*name).to_owned(),
             builtin: false,
+            managed: false,
         })
         .collect()
 }
@@ -899,4 +900,128 @@ fn a_highlight_profile_is_duplicable_with_a_new_id_the_given_name_and_the_same_r
     assert_eq!(first.rules, original.rules);
     assert!(!first.rules.is_empty());
     assert_eq!(first.schema_version, original.schema_version);
+}
+
+/// The admin policy's profiles: an SSH profile "Jump" that sets port 2200 and a Telnet one.
+fn provided() -> (crate::settings::ProvidedProfiles, SshProtocolProfile) {
+    let mut provided = crate::settings::ProvidedProfiles::default();
+    for text in [
+        "{ protocol = \"ssh\", id = \"0b9c1f9e-5a4d-4e43-9b0e-2f7c1d6a9e01\", name = \"Jump\", endpoint = { port = 2200 } }",
+        "{ protocol = \"telnet\", id = \"5d2f0c11-8c0a-4f55-8a43-7d6e3c2b1a00\", name = \"Lab\" }",
+    ] {
+        let (profile, _) = crate::settings::ProvidedProfile::from_text(text).expect("parses");
+        provided.admit(profile).expect("admitted");
+    }
+    let ssh = provided.of::<SshProtocolProfile>().remove(0);
+    (provided, ssh)
+}
+
+#[test]
+fn provided_profiles_are_listed_managed_loaded_and_refuse_every_write() {
+    let data = Data::new();
+    let (provided, jump) = provided();
+    let mut ssh = data
+        .profiles::<SshProtocolProfile>()
+        .with_provided(&provided);
+    let mine = add(&ssh, "Mine");
+    let before = snapshot(data.dir.path());
+
+    let entries = ssh.store.list().expect("list");
+    let managed: Vec<_> = entries.iter().filter(|entry| entry.managed).collect();
+    assert_eq!(managed.len(), 1, "only the SSH one: {entries:?}");
+    assert!(managed[0].id == jump.id && managed[0].name == "Jump" && !managed[0].builtin);
+    assert_eq!(ssh.store.load(jump.id).expect("load"), jump);
+    assert_eq!(ssh.store.read_only_reason(jump.id), Some(ReadOnly::Managed));
+    assert_eq!(
+        ssh.store
+            .read_only_reason(ProfileProtocol::Ssh.builtin_id()),
+        Some(ReadOnly::BuiltIn)
+    );
+    assert_eq!(ssh.store.read_only_reason(mine.id), None);
+
+    let mut renamed = jump.clone();
+    renamed.name = "Renamed".to_owned();
+    assert_eq!(
+        ssh.store.save_validated(&renamed, &AcceptAll),
+        Err(SaveError::Managed)
+    );
+    assert!(matches!(
+        ssh.store.save(&renamed),
+        Err(crate::storage::StoreError::Managed)
+    ));
+    assert_eq!(ssh.delete(jump.id, None), Err(DeleteError::Managed));
+    assert_eq!(snapshot(data.dir.path()), before, "nothing written");
+
+    let copy = jump.duplicate("Jump copy".to_owned());
+    assert_ne!(copy.id, jump.id);
+    assert_eq!(copy.endpoint, jump.endpoint);
+    ssh.store
+        .save_validated(&copy, &AcceptAll)
+        .expect("a copy is an ordinary profile");
+
+    let same_name = SshProtocolProfile::empty("JUMP".to_owned());
+    ssh.store
+        .save_validated(&same_name, &AcceptAll)
+        .expect("a managed name does not count");
+    assert!(
+        data.profiles::<SshProtocolProfile>()
+            .store
+            .list()
+            .expect("list")
+            .iter()
+            .all(|entry| !entry.managed)
+    );
+}
+
+#[test]
+fn a_stored_file_with_a_provided_id_is_neither_listed_nor_loaded() {
+    let data = Data::new();
+    let (provided, jump) = provided();
+    let mut shadow = jump.clone();
+    shadow.name = "Imported".to_owned();
+    shadow.endpoint.port = Some(9999);
+    TypedStore::<SshProtocolProfile>::open(data.dir.path(), 1)
+        .expect("open")
+        .save(&shadow)
+        .expect("a file an import or a hand put there");
+    let ssh = data
+        .profiles::<SshProtocolProfile>()
+        .with_provided(&provided);
+
+    assert_eq!(ssh.store.load(jump.id).expect("load"), jump);
+    let own: Vec<_> = ssh
+        .store
+        .list()
+        .expect("list")
+        .into_iter()
+        .filter(|entry| entry.id == jump.id)
+        .collect();
+    assert_eq!(own.len(), 1);
+    assert!(own[0].managed && own[0].name == "Jump");
+    let set = crate::profiles::ProtocolProfileSet::load_providing(
+        data.dir.path(),
+        &PolicyBaseline::default(),
+        &provided,
+    );
+    assert_eq!(set.profile(jump.id).map(ProfileLayer::name), Some("Jump"));
+}
+
+#[test]
+fn a_provided_profile_is_a_valid_default_and_delete_replacement() {
+    let data = Data::new();
+    let (provided, jump) = provided();
+    let mut ssh = data
+        .profiles::<SshProtocolProfile>()
+        .with_provided(&provided);
+    let doomed = add(&ssh, "Doomed");
+    let mut user = ssh_session("s", None);
+    user.protocol_profile = Some(doomed.id);
+    data.save(&user);
+
+    ssh.set_default(Some(jump.id)).expect("set");
+    ssh.delete(doomed.id, Some(Some(jump.id)))
+        .expect("the managed profile replaces it");
+
+    assert_eq!(data.session(&user).protocol_profile, Some(jump.id));
+    assert_eq!(ssh.default_id(), Some(jump.id));
 }

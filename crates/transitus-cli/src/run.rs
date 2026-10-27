@@ -318,6 +318,8 @@ impl<'a> ScriptRun<'a> {
         let paths = self.env.paths_for(self.args.data_dir.as_deref());
         let (effective, locked, _issues) = settings::load_effective(&paths.config)
             .map_err(|err| Failure::internal(format!("the settings cannot be read: {err}")))?;
+        // The run's profile stores list the policy's profiles, as the app's do.
+        effective.provided_protocol_profiles.clone().install();
         let state = LocalApiState::resolve(&effective, &locked);
         if python && !state.is_enabled() {
             return Err(refused(state));

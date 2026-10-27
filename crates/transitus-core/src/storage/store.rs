@@ -118,6 +118,9 @@ pub enum StoreError {
     /// The value ships with the app and has no file to write.
     #[error("a built-in profile cannot be written")]
     BuiltIn,
+    /// The value is provided by the administrator's policy and has no file to write.
+    #[error("a profile provided by your administrator cannot be written")]
+    Managed,
 }
 
 #[derive(Debug, thiserror::Error)]

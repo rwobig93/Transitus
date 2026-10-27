@@ -943,3 +943,126 @@ async fn a_telnet_profile_default_reaches_a_session_that_names_none() {
         "default_profile"
     );
 }
+
+const PROVIDED_ID: &str = "0b9c1f9e-5a4d-4e43-9b0e-2f7c1d6a9e01";
+
+/// The API with the admin policy providing the SSH profile "Jump" (agent forwarding on).
+fn providing_fixture(locked: LockedFields) -> Fixture {
+    let (profile, _) = transitus_core::settings::ProvidedProfile::from_text(&format!(
+        "{{ protocol = \"ssh\", id = \"{PROVIDED_ID}\", name = \"Jump\", \
+         ssh_extras = {{ agent_forwarding = true }} }}"
+    ))
+    .expect("parses");
+    let mut provided = transitus_core::settings::ProvidedProfiles::default();
+    provided.admit(profile).expect("admitted");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let host = Arc::new(FakeHost::default());
+    let api = Api::open(dir.path(), locked, host.clone())
+        .expect("open")
+        .with_provided_profiles(provided);
+    Fixture { dir, host, api }
+}
+
+#[tokio::test]
+async fn a_provided_profile_is_listed_as_managed_and_refuses_every_write() {
+    let f = providing_fixture(LockedFields::default());
+    let listed = f
+        .call("profiles.list", json!({ "kind": "protocol_ssh" }))
+        .await
+        .expect("list");
+    let summaries = listed.as_array().expect("an array");
+    let jump = summaries
+        .iter()
+        .find(|summary| summary["id"] == json!(PROVIDED_ID))
+        .expect("listed");
+    assert_eq!(jump["managed"], json!(true));
+    assert!(jump.get("builtin").is_none(), "false is left out");
+    let builtin = summaries
+        .iter()
+        .find(|summary| summary["name"] == json!(builtin_name("protocol_ssh")))
+        .expect("the built-in");
+    assert_eq!(builtin["builtin"], json!(true));
+    assert!(builtin.get("managed").is_none());
+
+    let read = f
+        .call(
+            "profiles.get",
+            json!({ "kind": "protocol_ssh", "id": PROVIDED_ID }),
+        )
+        .await
+        .expect("get");
+    let mut changed = read.clone();
+    changed["name"] = json!("Mine");
+    let update = f
+        .call(
+            "profiles.update",
+            json!({ "kind": "protocol_ssh", "id": PROVIDED_ID, "profile": changed }),
+        )
+        .await
+        .expect_err("read-only");
+    let delete = f
+        .call(
+            "profiles.delete",
+            json!({ "kind": "protocol_ssh", "id": PROVIDED_ID }),
+        )
+        .await
+        .expect_err("read-only");
+    for err in [update, delete] {
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert!(
+            err.message
+                .contains("provided by your administrator and is read-only"),
+            "{err}"
+        );
+    }
+
+    let mut copy = read.clone();
+    copy["name"] = json!("Jump copy");
+    let created = f.make("protocol_ssh", copy).await.expect("create");
+    assert_ne!(created["id"], json!(PROVIDED_ID));
+    let unchanged = f
+        .call(
+            "profiles.get",
+            json!({ "kind": "protocol_ssh", "id": PROVIDED_ID }),
+        )
+        .await
+        .expect("get");
+    assert_eq!(unchanged, read);
+
+    f.call(
+        "profiles.set_default",
+        json!({ "kind": "protocol_ssh", "id": PROVIDED_ID }),
+    )
+    .await
+    .expect("a managed profile can be the default");
+    let default = f
+        .call("profiles.get_default", json!({ "kind": "protocol_ssh" }))
+        .await
+        .expect("default");
+    assert_eq!(default["managed"], json!(true));
+}
+
+#[tokio::test]
+async fn a_copy_of_a_provided_profile_that_sets_a_locked_unit_is_refused() {
+    let f = providing_fixture(agent_locked());
+    let mut copy = f
+        .call(
+            "profiles.get",
+            json!({ "kind": "protocol_ssh", "id": PROVIDED_ID }),
+        )
+        .await
+        .expect("get");
+    copy["name"] = json!("Jump copy");
+
+    let err = f
+        .make("protocol_ssh", copy)
+        .await
+        .expect_err("the lock wins");
+
+    assert_eq!(err.kind, ErrorKind::PermissionDenied, "{err}");
+    assert_eq!(
+        f.listed("protocol_ssh").await.len(),
+        2,
+        "the built-in and Jump"
+    );
+}

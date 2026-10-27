@@ -13,6 +13,7 @@ use crate::model::{
     HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProfileChoice, ProfileProtocol,
     ProtocolProfile, Rgb, Session, SshConfigProfile, SshConfigProfileId,
 };
+use crate::settings::ProvidedProfiles;
 use crate::storage::StoredEntity;
 
 /// A profile type that can be listed, created, renamed, deleted and made the default.
@@ -73,6 +74,13 @@ pub trait ProfileKind: StoredEntity<Id: Debug + Send + Sync> + 'static {
     /// Whether `id` is a built-in profile.
     fn is_builtin(id: Self::Id) -> bool {
         Self::builtin(id).is_some()
+    }
+
+    /// The profiles of this kind among those the admin policy provides (read-only, listed next
+    /// to the stored ones). A kind an administrator cannot provide keeps this answer.
+    fn provided(provided: &ProvidedProfiles) -> Vec<Self> {
+        let _ = provided;
+        Vec::new()
     }
 }
 

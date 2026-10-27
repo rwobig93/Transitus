@@ -20,6 +20,8 @@ pub struct ProfileInfo<Id> {
     pub name: String,
     /// Ships with the app; the picker labels it so.
     pub builtin: bool,
+    /// Provided by the admin policy; the picker labels it so.
+    pub managed: bool,
 }
 
 /// The first entry of a picker whose value can be left to the default: the text without a
@@ -89,6 +91,8 @@ fn profile_entries<Id: Copy + PartialEq>(
             value: Some(profile.id),
             label: if profile.builtin {
                 strings::profile_builtin_name(&profile.name)
+            } else if profile.managed {
+                strings::profile_managed_name(&profile.name)
             } else {
                 profile.name.clone()
             },
@@ -139,6 +143,7 @@ mod tests {
             id: SshConfigProfileId::random(),
             name: name.to_owned(),
             builtin: false,
+            managed: false,
         }
     }
 
@@ -204,5 +209,26 @@ mod tests {
         let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
         assert_eq!(labels, ["Inherit", "Mine", "Common (built-in)"]);
         assert_eq!(options[2].value, Some(built_in));
+    }
+
+    #[test]
+    fn a_managed_profile_is_labelled_in_every_picker() {
+        let mut jump = info("Jump");
+        jump.managed = true;
+        let profiles = [info("Mine"), jump];
+        let managed = profiles[1].id;
+
+        let picked = options_with(
+            DefaultEntry::PROTOCOL_PROFILE,
+            &profiles,
+            Some(managed),
+            Some(managed),
+        );
+        let unit = unit_options(&profiles, Some(managed));
+
+        assert_eq!(picked[2].label, "Jump (managed)");
+        assert_eq!(picked[2].value, Some(managed));
+        assert!(picked[0].label.contains("Jump"), "the default names it");
+        assert_eq!(unit[2].label, "Jump (managed)");
     }
 }

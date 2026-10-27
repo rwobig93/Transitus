@@ -12,6 +12,8 @@ A [protocol profile](../user/profiles.md#protocol-profiles) holds the settings t
 - They are never exported, and an import cannot replace one
 - The other policy locks still apply: a copy cannot turn on something policy forbids
 
+What users see is described in [Managed profiles](../user/profiles.md#managed-profiles)
+
 If you remove a profile from the policy, nothing is rewritten: sessions that named it show "Profile not found (kept)" and fall back to the protocol default until the user picks another profile. Profiles are read when Transitus starts
 
 ## Write a profile

@@ -14,7 +14,7 @@ use transitus_core::model::{
 use transitus_core::profiles::protocol::{ProtocolKind, ProtocolProfileValidator};
 use transitus_core::profiles::{
     ConnectChange, DefaultChange, DeleteError, NameProblem, ProfileKind as CoreKind, ProfileLayer,
-    ProfileValidator, Profiles, Referrer, SaveError,
+    ProfileValidator, Profiles, ReadOnly, Referrer, SaveError,
 };
 use transitus_core::storage::StoredEntity;
 use uuid::Uuid;
@@ -204,6 +204,8 @@ impl ApiStore {
             .map(|entry| ProfileSummary {
                 id: P::id_uuid(entry.id),
                 name: entry.name,
+                builtin: entry.builtin,
+                managed: entry.managed,
             })
             .collect();
         summaries.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
@@ -287,14 +289,17 @@ impl ApiStore {
         let Some(id) = profiles.default_id() else {
             return Ok(None);
         };
+        let read_only = profiles.store.read_only_reason(id);
         Ok(profiles.store.load(id).ok().map(|loaded| ProfileSummary {
             id: P::id_uuid(id),
             name: loaded.name().to_owned(),
+            builtin: read_only == Some(ReadOnly::BuiltIn),
+            managed: read_only == Some(ReadOnly::Managed),
         }))
     }
 
     fn open_profiles<P: ApiProfile>(&self) -> Result<Profiles<P>, ApiError> {
-        Ok(Profiles::open(&self.root)?)
+        Ok(Profiles::open(&self.root)?.with_provided(&self.provided))
     }
 
     /// The `P` inside `profile`, or why it is not one.
@@ -320,15 +325,13 @@ impl ApiStore {
 
     /// Saves `profile` as the store's save-time checks allow.
     fn write<P: ApiProfile>(&self, mut profile: P) -> Result<Profile, ApiError> {
-        if P::is_builtin(profile.id()) {
-            return Err(ApiError::invalid(BUILTIN_READ_ONLY));
-        }
+        let profiles = self.open_profiles::<P>()?;
+        read_only(profiles.store.read_only_reason(profile.id()))?;
         let name = valid_name(profile.name().to_owned())?;
         profile.set_name(name);
         if let Some(layer) = profile.layer() {
             self.check_protocol_profile(&layer)?;
         }
-        let profiles = self.open_profiles::<P>()?;
         profiles
             .store
             .save_validated(&profile, P::validator(&self.validators))
@@ -352,9 +355,7 @@ impl ApiStore {
             .store
             .load(profile_id)
             .map_err(|err| missing(err, "profile", id))?;
-        if P::is_builtin(profile_id) {
-            return Err(ApiError::invalid(BUILTIN_READ_ONLY));
-        }
+        read_only(profiles.store.read_only_reason(profile_id))?;
         let reassign = match (replacement, use_default) {
             (Some(to), _) => Some(Some(P::id_from_uuid(to))),
             (None, true) => Some(None),
@@ -438,6 +439,17 @@ impl ApiStore {
 }
 
 const BUILTIN_READ_ONLY: &str = "built-in profiles are read-only; duplicate one to change it";
+const MANAGED_READ_ONLY: &str =
+    "profile is provided by your administrator and is read-only; duplicate it to change it";
+
+/// Refuses a write to a profile that cannot change, saying why.
+fn read_only(reason: Option<ReadOnly>) -> Result<(), ApiError> {
+    match reason {
+        Some(ReadOnly::BuiltIn) => Err(ApiError::invalid(BUILTIN_READ_ONLY)),
+        Some(ReadOnly::Managed) => Err(ApiError::invalid(MANAGED_READ_ONLY)),
+        None => Ok(()),
+    }
+}
 
 fn save_error(err: SaveError) -> ApiError {
     match err {
@@ -450,6 +462,7 @@ fn save_error(err: SaveError) -> ApiError {
             ApiError::invalid("another profile of this kind already has that name")
         }
         SaveError::BuiltIn => ApiError::invalid(BUILTIN_READ_ONLY),
+        SaveError::Managed => ApiError::invalid(MANAGED_READ_ONLY),
         SaveError::Invalid(problems) => ApiError::invalid(problems.join("; ")),
         SaveError::Failed(message) => ApiError::new(ErrorKind::Storage, message),
     }
@@ -458,6 +471,7 @@ fn save_error(err: SaveError) -> ApiError {
 fn delete_error(err: DeleteError) -> ApiError {
     match err {
         DeleteError::BuiltIn => ApiError::invalid(BUILTIN_READ_ONLY),
+        DeleteError::Managed => ApiError::invalid(MANAGED_READ_ONLY),
         DeleteError::Referenced(users) => {
             let names: Vec<&str> = users
                 .iter()

@@ -3799,8 +3799,16 @@
     "ProfileSummary": {
       "description": "A profile by id and name, enough to point a session at it.",
       "properties": {
+        "builtin": {
+          "description": "Ships with the app and is read-only; left out when false.",
+          "type": "boolean"
+        },
         "id": {
           "$ref": "#/$defs/ProfileId"
+        },
+        "managed": {
+          "description": "Provided by the administrator's policy and read-only; left out when false.",
+          "type": "boolean"
         },
         "name": {
           "type": "string"

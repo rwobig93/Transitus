@@ -2964,6 +2964,9 @@ pub const PROFILE_BUILTIN_READ_ONLY: &str = "Built-in profiles cannot be changed
 
 // Profile editor, built-in profiles.
 pub const PROFILES_BUILTIN_BANNER: &str = "Built-in profile. Duplicate it to change it";
+/// The banner of a profile the admin policy provides, also why it cannot be saved or deleted.
+pub const PROFILES_MANAGED_BANNER: &str =
+    "Provided by your administrator. Duplicate it to change it";
 pub const HIGHLIGHT_CHIP_TEXT: &str = "Sample";
 
 /// A built-in profile's name in lists and pickers; the built-in protocol profiles already say so
@@ -2979,6 +2982,11 @@ pub fn profile_builtin_name(name: &str) -> String {
     }
 }
 
+/// A profile the admin policy provides, as lists and pickers name it.
+pub fn profile_managed_name(name: &str) -> String {
+    format!("{name} (managed)")
+}
+
 /// The on/off marker of a rule that cannot be toggled.
 pub fn highlight_enabled_marker(enabled: bool) -> &'static str {
     if enabled { "On" } else { "Off" }
@@ -2992,6 +3000,7 @@ pub fn highlight_role_label(role: &str) -> String {
 pub fn profile_delete_error(error: &DeleteError) -> String {
     match error {
         DeleteError::BuiltIn => PROFILE_BUILTIN_READ_ONLY.to_owned(),
+        DeleteError::Managed => PROFILES_MANAGED_BANNER.to_owned(),
         DeleteError::Referenced(_) => "Sessions still use that profile".to_owned(),
         DeleteError::ReplacementInvalid => {
             "The replacement profile no longer exists; choose another".to_owned()

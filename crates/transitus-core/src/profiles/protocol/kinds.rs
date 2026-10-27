@@ -11,6 +11,7 @@ use crate::model::{
 };
 use crate::profiles::kind::ProfileKind;
 use crate::profiles::usage::SessionUsage;
+use crate::settings::ProvidedProfiles;
 
 /// A profile kind that serves one protocol; its default pointer is that protocol's field of
 /// [`ProtocolDefaults`](super::ProtocolDefaults).
@@ -57,6 +58,10 @@ macro_rules! protocol_kind {
 
                 fn is_builtin(id: Self::Id) -> bool {
                     id == ProfileProtocol::$protocol.builtin_id()
+                }
+
+                fn provided(provided: &ProvidedProfiles) -> Vec<Self> {
+                    provided.of::<Self>()
                 }
 
                 fn referenced_by(session: &Session) -> Option<Self::Id> {

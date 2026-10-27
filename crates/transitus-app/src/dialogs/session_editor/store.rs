@@ -366,6 +366,7 @@ impl EditorStore {
                         id,
                         name: profile.name,
                         builtin: false,
+                        managed: false,
                     });
                 }
                 Err(err) => tracing::warn!(error = %err, "an SSH profile file could not be read"),
@@ -439,6 +440,7 @@ impl EditorStore {
                 id: entry.id,
                 name: entry.name,
                 builtin: entry.builtin,
+                managed: entry.managed,
             })
             .collect())
     }

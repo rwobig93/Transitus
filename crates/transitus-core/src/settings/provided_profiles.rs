@@ -5,6 +5,8 @@
 //! Windows `ProtocolProfiles` subkey. Each one is admitted on its own, so a bad profile is
 //! refused with a reason and the others still apply.
 
+use std::sync::{Arc, PoisonError, RwLock};
+
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +15,10 @@ use crate::model::{
     ProtocolProfileId, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile,
     SftpProtocolProfile, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
-use crate::profiles::{MAX_NAME_CHARS, NameProblem, ProfileEntry, check_name};
+use crate::profiles::{MAX_NAME_CHARS, NameProblem, ProfileEntry, ProfileLayer, check_name};
+
+/// The provided profiles of this process ([`ProvidedProfiles::install`]).
+static INSTALLED: RwLock<Option<Arc<ProvidedProfiles>>> = RwLock::new(None);
 
 /// A protocol profile kind an administrator can provide.
 pub trait ProvidedKind: Sized {
@@ -35,6 +40,13 @@ macro_rules! provided_profiles {
             pub fn as_profile(&self) -> &dyn ProtocolProfile {
                 match self {
                     $(Self::$variant(profile) => profile,)*
+                }
+            }
+
+            /// The profile as the resolver reads it.
+            pub fn layer(&self) -> ProfileLayer {
+                match self {
+                    $(Self::$variant(profile) => ProfileLayer::from(profile),)*
                 }
             }
 
@@ -189,6 +201,23 @@ impl<'de> de::Deserializer<'de> for FieldNames<'_> {
 pub struct ProvidedProfiles(Vec<ProvidedProfile>);
 
 impl ProvidedProfiles {
+    /// Makes these the profiles the admin policy of this process provides: every profile store
+    /// and resolver opened from now on lists and resolves them (the policy is machine-wide, so
+    /// the app and the CLI install it once they have read the effective settings). Stores and
+    /// resolvers already open keep what they read.
+    pub fn install(self) {
+        *INSTALLED.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(self));
+    }
+
+    /// The profiles last [`install`](Self::install)ed; none before.
+    pub fn installed() -> Arc<Self> {
+        INSTALLED
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or_default()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -231,6 +260,7 @@ impl ProvidedProfiles {
                 id: other.id(),
                 name: other.name().to_owned(),
                 builtin: false,
+                managed: false,
             })
             .collect();
         check_name(profile.name(), id, &same_protocol).map_err(|problem| match problem {

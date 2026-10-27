@@ -49,6 +49,16 @@ The **Highlight** tab also lists the built-in highlight profiles, marked "(built
 - Built-in profiles are part of Transitus, not of the data folder, so they are not in exports, and an import file that holds a profile with the id of a built-in one is refused. A session keeps only the profile id
 - A session that names a built-in profile this version does not know shows **Profile not found (kept)** and highlights nothing
 
+### Managed profiles
+
+On a managed computer an administrator can provide protocol profiles. They are listed as "<name> (managed)" in the **Protocols** tab and in every protocol profile picker, and they work like your own profiles: a session can name one and inherits its settings, and you can make one the default of its protocol
+
+- A managed profile is shown with every row disabled and the line "Provided by your administrator. Duplicate it to change it". It cannot be saved, renamed or deleted, by you or by a script
+- **Duplicate** copies it into an ordinary profile with a new id that you can change. The administrator's locks still apply to the copy
+- Your own profile may use the same name as a managed one
+- Managed profiles are not part of your data folder, so they are not in exports, and an imported profile with the id of a managed one is ignored
+- Transitus reads them when it starts. When the administrator removes one, a session that named it shows **Profile not found (kept)** and uses the default profile of its protocol until you pick another one
+
 ## Protocol profiles
 
 A protocol profile is the place where the settings of one protocol are chosen once for many sessions. A session sets only what is special about it and inherits the rest. Transitus has a profile type for each of eight protocols, and FTP and FTPS share one:

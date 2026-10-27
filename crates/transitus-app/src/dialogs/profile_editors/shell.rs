@@ -17,8 +17,9 @@ use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length, Task, window};
 pub use transitus_core::profiles::MAX_NAME_CHARS;
 use transitus_core::profiles::{
-    DefaultChange, NameProblem, ProfileValidator, Profiles, SaveError, check_name,
+    DefaultChange, NameProblem, ProfileValidator, Profiles, ReadOnly, SaveError, check_name,
 };
+use transitus_core::settings::ProvidedProfiles;
 use transitus_core::storage::StoredEntity;
 
 use super::defaults::DefaultFor;
@@ -184,6 +185,8 @@ pub struct PaneOffers {
     pub credentials: Arc<[CredentialName]>,
     /// The session fields the administrator policy locks, for the forms of protocol profiles.
     pub policy: FieldPolicy,
+    /// The protocol profiles the administrator policy provides, listed read-only.
+    pub provided: Arc<ProvidedProfiles>,
 }
 
 /// One tab of the dialog: the shell of one profile type ([`Pane`]), or a pane over several
@@ -244,7 +247,8 @@ where
     type Message = MessageOf<E>;
 
     fn open(data_root: &Path, offers: &PaneOffers) -> io::Result<Self> {
-        let mut pane = Self::open(data_root, offers.scripts.clone())?;
+        let env = Env::open(data_root)?.with_provided(&offers.provided);
+        let mut pane = Self::over(env, offers.scripts.clone());
         pane.shell.set_credentials(Arc::clone(&offers.credentials));
         Ok(pane)
     }
@@ -322,13 +326,12 @@ pub struct Pane<E: ProfileEditor> {
 }
 
 impl<E: ProfileEditor> Pane<E> {
-    /// Opens the stores under `data_root` and reads the list; `scripts` are the library scripts
-    /// a profile can run (`None` while the library cannot be read).
-    pub fn open(data_root: &Path, scripts: Option<Arc<[String]>>) -> io::Result<Self> {
-        let env = Env::open(data_root)?;
+    /// The shell over the stores `env`, with the list read; `scripts` are the library scripts a
+    /// profile can run (`None` while the library cannot be read).
+    fn over(env: Env<E::Profile>, scripts: Option<Arc<[String]>>) -> Self {
         let mut shell = Shell::open(&env);
         shell.set_scripts(scripts);
-        Ok(Self { shell, env })
+        Self { shell, env }
     }
 
     pub fn update(&mut self, message: MessageOf<E>) -> Outcome {
@@ -439,8 +442,9 @@ struct Current<E: ProfileEditor> {
     /// The profile as stored (or the blank one, for a new profile).
     base: E::Profile,
     is_new: bool,
-    /// A built-in profile: shown and made default, never changed or deleted (a copy is).
-    read_only: bool,
+    /// A built-in or managed profile: shown and made default, never changed or deleted (a copy
+    /// is).
+    read_only: Option<ReadOnly>,
     name: String,
     editor: E,
     problems: Vec<Problem>,
@@ -641,16 +645,16 @@ impl<E: ProfileEditor> Shell<E> {
         } else {
             self.current
                 .as_ref()
-                .filter(|current| !current.read_only)
+                .filter(|current| current.read_only.is_none())
                 .map(|_| ShellMessage::Save)
         }
     }
 
-    /// Whether the open profile is a built-in, which cannot be changed or deleted.
+    /// Whether the open profile is a built-in or managed one, which cannot be changed or deleted.
     pub fn is_read_only(&self) -> bool {
         self.current
             .as_ref()
-            .is_some_and(|current| current.read_only)
+            .is_some_and(|current| current.read_only.is_some())
     }
 
     /// The sessions listed in the open delete question, and the replacement chosen for them.
@@ -665,7 +669,7 @@ impl<E: ProfileEditor> Shell<E> {
     /// Whether the open profile has changes that are not saved (a new profile always has).
     pub fn is_dirty(&self) -> bool {
         self.current.as_ref().is_some_and(|current| {
-            !current.read_only
+            current.read_only.is_none()
                 && (current.is_new
                     || current.name != current.base.name()
                     || current.editor.is_dirty())
@@ -740,7 +744,7 @@ impl<E: ProfileEditor> Shell<E> {
             Nav::Close => return Outcome::Leave,
             Nav::New => {
                 let blank = E::Profile::blank(E::new_profile_name().to_owned());
-                self.current = Some(Current::new(blank, true, self.offers()));
+                self.current = Some(Current::new(blank, true, None, self.offers()));
             }
             Nav::Duplicate => {
                 let copy = self
@@ -752,11 +756,14 @@ impl<E: ProfileEditor> Shell<E> {
                         current.base.duplicate(name)
                     });
                 if let Some(copy) = copy {
-                    self.current = Some(Current::new(copy, true, self.offers()));
+                    self.current = Some(Current::new(copy, true, None, self.offers()));
                 }
             }
             Nav::Select(id) => match env.store.load(id) {
-                Ok(profile) => self.current = Some(Current::new(profile, false, self.offers())),
+                Ok(profile) => {
+                    let read_only = env.store.read_only_reason(id);
+                    self.current = Some(Current::new(profile, false, read_only, self.offers()));
+                }
                 Err(err) => {
                     self.notice = Some(Notice::Error(strings::profile_load_error(&err)));
                     self.refresh(env);
@@ -846,6 +853,9 @@ impl<E: ProfileEditor> Shell<E> {
             }
             Err(SaveError::BuiltIn) => {
                 self.notice = Some(Notice::Error(strings::PROFILE_BUILTIN_READ_ONLY.to_owned()));
+            }
+            Err(SaveError::Managed) => {
+                self.notice = Some(Notice::Error(strings::PROFILES_MANAGED_BANNER.to_owned()));
             }
             Err(SaveError::Failed(reason)) => {
                 self.notice = Some(Notice::Error(strings::profile_store_error(&reason)));
@@ -965,10 +975,16 @@ struct Offers<'a> {
 }
 
 impl<E: ProfileEditor> Current<E> {
-    fn new(profile: E::Profile, is_new: bool, offers: Offers<'_>) -> Self {
-        let read_only = !is_new && E::Profile::is_builtin(profile.id());
+    /// The editor of `profile`; `read_only` says why a stored one cannot change.
+    fn new(
+        profile: E::Profile,
+        is_new: bool,
+        read_only: Option<ReadOnly>,
+        offers: Offers<'_>,
+    ) -> Self {
+        let read_only = read_only.filter(|_| !is_new);
         let mut editor = E::open(&profile);
-        editor.set_read_only(read_only);
+        editor.set_read_only(read_only.is_some());
         editor.set_scripts(offers.scripts.clone());
         editor.set_credentials(Arc::clone(offers.credentials));
         Self {
@@ -982,10 +998,12 @@ impl<E: ProfileEditor> Current<E> {
     }
 }
 
-/// The name of `entry` in the list and in pickers: a built-in says so.
+/// The name of `entry` in the list and in pickers: a built-in or managed profile says so.
 fn entry_label<Id>(entry: &ProfileEntry<Id>) -> String {
     if entry.builtin {
         strings::profile_builtin_name(&entry.name)
+    } else if entry.managed {
+        strings::profile_managed_name(&entry.name)
     } else {
         entry.name.clone()
     }
@@ -1056,7 +1074,7 @@ impl<E: ProfileEditor> Shell<E> {
         let field = style::text_field(strings::PROFILES_PLACEHOLDER_NAME, &current.name);
         let name = row![
             text(strings::PROFILES_LABEL_NAME).width(80),
-            if current.read_only {
+            if current.read_only.is_some() {
                 field
             } else {
                 field.on_input(ShellMessage::Name)
@@ -1071,9 +1089,12 @@ impl<E: ProfileEditor> Shell<E> {
             .spacing(12)
             .width(Length::Fill)
             .height(Length::Fill);
-        if current.read_only {
-            content = content
-                .push(text(strings::PROFILES_BUILTIN_BANNER).style(crate::theme::secondary_text));
+        if let Some(reason) = current.read_only {
+            let banner = match reason {
+                ReadOnly::BuiltIn => strings::PROFILES_BUILTIN_BANNER,
+                ReadOnly::Managed => strings::PROFILES_MANAGED_BANNER,
+            };
+            content = content.push(text(banner).style(crate::theme::secondary_text));
         }
         content = content
             .push(name)
@@ -1100,7 +1121,7 @@ impl<E: ProfileEditor> Shell<E> {
             strings::PROFILES_SET_DEFAULT
         };
         let mut actions = row![].spacing(8);
-        if !current.read_only {
+        if current.read_only.is_none() {
             actions = actions.push(
                 key_button(text(strings::EDITOR_SAVE))
                     .id(SAVE_ID)
@@ -1122,7 +1143,7 @@ impl<E: ProfileEditor> Shell<E> {
             );
         }
         actions = actions.push(space::horizontal());
-        if !current.read_only {
+        if current.read_only.is_none() {
             actions = actions.push(
                 key_button(text(strings::PROFILES_DELETE))
                     .on_press(ShellMessage::Delete)
@@ -1914,19 +1935,22 @@ mod tests {
     }
 
     #[test]
-    fn a_builtin_entry_is_labelled_in_the_list_and_a_user_entry_is_not() {
-        let entry = |builtin| ProfileEntry {
+    fn a_builtin_or_managed_entry_is_labelled_in_the_list_and_a_user_entry_is_not() {
+        let entry = |builtin, managed| ProfileEntry {
             id: 1,
             name: "Common".to_owned(),
             builtin,
+            managed,
         };
 
-        assert_eq!(entry_label(&entry(true)), "Common (built-in)");
-        assert_eq!(entry_label(&entry(false)), "Common");
+        assert_eq!(entry_label(&entry(true, false)), "Common (built-in)");
+        assert_eq!(entry_label(&entry(false, true)), "Common (managed)");
+        assert_eq!(entry_label(&entry(false, false)), "Common");
         let protocol = ProfileEntry {
             id: 1,
             name: transitus_core::model::ProfileProtocol::Ssh.builtin_name(),
             builtin: true,
+            managed: false,
         };
         assert_eq!(
             entry_label(&protocol),

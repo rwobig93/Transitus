@@ -1427,3 +1427,65 @@ fn a_local_shell_resolves_its_terminal_and_tab_title_from_its_default_profile() 
     assert_eq!(materialised.protocol, session.protocol);
     assert_eq!(materialised.terminal.scrollback_lines, Some(2500));
 }
+
+/// An SSH profile the admin policy provides, setting the port [`Unit::Port`] uses for 3.
+fn provided_ssh() -> (crate::settings::ProvidedProfiles, ProtocolProfileId) {
+    let (profile, _) = crate::settings::ProvidedProfile::from_text(
+        "{ protocol = \"ssh\", id = \"0b9c1f9e-5a4d-4e43-9b0e-2f7c1d6a9e01\", name = \"Managed\", endpoint = { port = 2003 } }",
+    )
+    .expect("parses");
+    let id = profile.id();
+    let mut provided = crate::settings::ProvidedProfiles::default();
+    provided.admit(profile).expect("admitted");
+    (provided, id)
+}
+
+#[test]
+fn a_session_naming_a_provided_profile_inherits_it_and_its_removal_leaves_the_notice() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (provided, managed) = provided_ssh();
+    let mut session = blank(Ssh);
+    session.protocol_profile = Some(managed);
+
+    let set = ProtocolProfileSet::load_providing(dir.path(), &PolicyBaseline::default(), &provided);
+    let effective = set.resolve(&session);
+    assert_eq!(
+        Unit::Port.read(&effective),
+        (Unit::Port.value(Ssh, 3), Source::Profile)
+    );
+    assert!(effective.notices.is_empty());
+    assert!(matches!(effective.parent, Parent::Configured { id, .. } if id == managed));
+
+    let removed = ProtocolProfileSet::load_providing(
+        dir.path(),
+        &PolicyBaseline::default(),
+        &crate::settings::ProvidedProfiles::default(),
+    );
+    let effective = removed.resolve(&session);
+    assert_eq!(
+        effective.notices,
+        [ResolveNotice::ConfiguredProfileMissing { id: managed }]
+    );
+    assert_eq!(effective.port(), Some(22), "the built-in baseline");
+}
+
+#[test]
+fn a_provided_profile_made_the_default_is_what_a_quick_connect_resolves_over() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (provided, managed) = provided_ssh();
+    save_default(dir.path(), Ssh, Some(managed));
+
+    let set = ProtocolProfileSet::load_providing(dir.path(), &PolicyBaseline::default(), &provided);
+    let effective = set.resolve_new(Ssh);
+
+    assert_eq!(
+        Unit::Port.read(&effective),
+        (Unit::Port.value(Ssh, 3), Source::DefaultProfile)
+    );
+    assert_eq!(
+        ProtocolProfileSet::providing(&PolicyBaseline::default(), &provided)
+            .profile(managed)
+            .map(ProfileLayer::name),
+        Some("Managed")
+    );
+}

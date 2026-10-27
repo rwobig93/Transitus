@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use transitus_core::model::{
     self as domain, ButtonBar, FolderId, ProfileProtocol, ProtocolConfig, SessionId,
@@ -8,6 +9,7 @@ use transitus_core::model::{
 use transitus_core::profiles::{
     ConnectChange, PolicyBaseline, ProfileLayer, ProtocolProfileSet, check_connect_through,
 };
+use transitus_core::settings::ProvidedProfiles;
 use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
 use uuid::Uuid;
 
@@ -35,11 +37,14 @@ pub struct ApiStore {
     policy: SessionPolicy,
     validators: ProfileValidators,
     events: Events,
+    /// The protocol profiles the admin policy provides: listed and resolved, never written.
+    provided: Arc<ProvidedProfiles>,
 }
 
 impl ApiStore {
-    /// The store with the profile checks of `transitus-core` only; see
-    /// [`with_profile_validators`](Self::with_profile_validators).
+    /// The store with the profile checks of `transitus-core` only (see
+    /// [`with_profile_validators`](Self::with_profile_validators)) and the provided profiles
+    /// installed in this process ([`ProvidedProfiles::installed`]).
     pub fn open(data_root: &Path, policy: SessionPolicy, events: Events) -> Result<Self, ApiError> {
         Ok(Self {
             root: data_root.to_owned(),
@@ -48,7 +53,15 @@ impl ApiStore {
             policy,
             validators: ProfileValidators::default(),
             events,
+            provided: ProvidedProfiles::installed(),
         })
+    }
+
+    /// Makes `provided` the profiles the admin policy provides, instead of the installed ones.
+    #[must_use]
+    pub fn with_provided(mut self, provided: ProvidedProfiles) -> Self {
+        self.provided = Arc::new(provided);
+        self
     }
 
     /// Makes profile writes pass `validators` before anything is stored.
@@ -304,7 +317,7 @@ impl ApiStore {
     /// The protocol profiles as stored now. The lock and loop checks read units the admin
     /// baseline does not carry, so it is left out.
     fn profile_set(&self) -> ProtocolProfileSet {
-        ProtocolProfileSet::load(&self.root, &PolicyBaseline::default())
+        ProtocolProfileSet::load_providing(&self.root, &PolicyBaseline::default(), &self.provided)
     }
 
     fn check_connect_through(

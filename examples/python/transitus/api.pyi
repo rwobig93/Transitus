@@ -260,6 +260,8 @@ class CreateSessionRequest(TypedDict):
 	protocol: ProtocolConfig
 	protocol_profile: NotRequired[ProfileId | None]
 	"""The protocol profile of the session's protocol to inherit from; the default profile of that protocol when absent."""
+	scripts_read_blocked: NotRequired[bool]
+	"""True to keep scripts, the command line and the API from reading the text of the session's tabs; scripts may read when absent."""
 	tags: NotRequired[list[str]]
 
 CredentialChoice: TypeAlias = Literal["none"] | str
@@ -1613,6 +1615,8 @@ class Session(TypedDict):
 	"""The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI reads them."""
 	protocol_profile: NotRequired[ProfileId | None]
 	"""The protocol profile the session inherits from, of the session's protocol (a `protocol_<name>` profile, built-in or stored); null inherits from the default profile of that protocol."""
+	scripts_read_blocked: NotRequired[bool | None]
+	"""True when the session does not let scripts, the command line or the API read its tabs' text: `tabs.read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command` fail with `permission_denied`. Left out while scripts may read. On `sessions.update`, absent keeps what is stored; `false` lifts the block and needs an attended run."""
 	tags: list[str]
 
 # Id of a saved session.
@@ -1933,7 +1937,7 @@ class UpdateProfileRequest(TypedDict):
 
 class UpdateSessionRequest(TypedDict):
 	session: Session
-	"""The full session as it should be stored; `id` names the session to replace."""
+	"""The full session as it should be stored; `id` names the session to replace. A missing `scripts_read_blocked` keeps what is stored."""
 
 class ValueSourceSession(TypedDict):
 	"""The session itself."""
@@ -2094,7 +2098,7 @@ class TransitusSessions:
 		"""One saved session, as stored: a setting the session leaves out inherits from its protocol profile and is absent here, and an explicit `"direct"`, `"none"` or `[]` is overridden to nothing."""
 	def get_effective(self, *, id: SessionId) -> EffectiveSession:
 		"""A saved session's settings as a connect resolves them: every unit taken from the session itself, its protocol profile or the default profile of its protocol, or the built-in baseline, with the layer each value came from. Credentials are vault ids, never secrets."""
-	def create(self, *, description: str = ..., folder: FolderId | None = ..., name: str, notes: str = ..., protocol: ProtocolConfig, protocol_profile: ProfileId | None = ..., tags: builtins.list[str] = ...) -> Session:
+	def create(self, *, description: str = ..., folder: FolderId | None = ..., name: str, notes: str = ..., protocol: ProtocolConfig, protocol_profile: ProfileId | None = ..., scripts_read_blocked: bool = ..., tags: builtins.list[str] = ...) -> Session:
 		"""Saves a new session in an existing folder or at the top level; a setting left out inherits from the session's protocol profile, and a setting an admin policy locks cannot be turned on, directly or through the profile."""
 	def update(self, *, session: Session) -> Session:
 		"""Replaces a saved session; fields an admin policy locks must stay unchanged, directly or through the protocol profile, and `allow_cleartext_credential` cannot be turned on from a script."""
@@ -2143,15 +2147,15 @@ class TransitusTabs:
 	def send_keys(self, *, keys: builtins.list[str], tab: TabId) -> SendResult:
 		"""Sends named keys to a terminal tab, or to a VNC tab as key presses; what a VNC desktop has no key for is left out and counted in `skipped`."""
 	def read_screen(self, *, tab: TabId) -> ScreenText:
-		"""The visible screen of a terminal tab."""
+		"""The visible screen of a terminal tab. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`."""
 	def read_scrollback(self, *, lines: int, tab: TabId) -> builtins.list[str]:
-		"""The newest scrollback lines of a terminal tab, oldest first."""
+		"""The newest scrollback lines of a terminal tab, oldest first. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`."""
 	def read_text(self, *, from_line: int | None = ..., include_screen: bool = ..., join_wrapped: bool = ..., max_bytes: int = ..., max_lines: int = ..., tab: TabId) -> TextPage:
-		"""A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between."""
+		"""A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`."""
 	def wait_for(self, *, pattern: str, regex: bool = ..., tab: TabId, timeout_ms: int) -> WaitMatch:
-		"""Waits until a terminal tab shows a pattern, failing after the mandatory timeout."""
+		"""Waits until a terminal tab shows a pattern, failing after the mandatory timeout. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`."""
 	def run_command(self, *, command: str, max_output_bytes: int = ..., mode: RunMode = ..., secret_input: SecretInput | None = ..., shell: ShellOptions | None = ..., strip_ansi: bool = ..., tab: TabId, timeout_ms: int) -> CommandOutput:
-		"""Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused."""
+		"""Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`."""
 
 class TransitusBroadcast:
 	def send(self, *, keys: bool = ..., line_ending: LineEnding | None = ..., target: BroadcastTarget, text: str) -> BroadcastResult:

@@ -1706,6 +1706,23 @@ mod tests {
     }
 
     #[test]
+    fn the_script_read_block_is_stored_only_while_set() {
+        let open = toml::to_string(&TerminalSettings::default()).expect("serialize");
+        let blocked = TerminalSettings {
+            scripts_read_blocked: true,
+            ..TerminalSettings::default()
+        };
+        let toml = toml::to_string(&blocked).expect("serialize");
+
+        assert!(!open.contains("scripts_read_blocked"), "{open}");
+        assert!(toml.contains("scripts_read_blocked = true"), "{toml}");
+        assert_eq!(
+            toml::from_str::<TerminalSettings>(&toml).expect("parse"),
+            blocked
+        );
+    }
+
+    #[test]
     fn session_round_trips_through_json() {
         let original = sample_session();
 

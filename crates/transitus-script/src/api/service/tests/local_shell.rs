@@ -57,7 +57,7 @@ fn typing(tab: u64) -> [(&'static str, Value); 4] {
 }
 
 impl Fixture {
-    async fn call_with(
+    pub(super) async fn call_with(
         &self,
         origin: &CallOrigin,
         method: &str,

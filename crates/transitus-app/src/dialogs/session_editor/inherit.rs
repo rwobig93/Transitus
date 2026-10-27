@@ -447,6 +447,7 @@ mod tests {
                 mode: TabTitleMode::Template,
                 template: "{host}".to_owned(),
             },
+            scripts_read_blocked: true,
         };
         let form = SessionForm::from_session(&stored, FieldPolicy::default());
 

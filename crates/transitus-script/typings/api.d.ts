@@ -252,6 +252,8 @@ export interface CreateSessionRequest {
 	protocol: ProtocolConfig;
 	/** The protocol profile of the session's protocol to inherit from; the default profile of that protocol when absent. */
 	protocol_profile?: ProfileId | null;
+	/** True to keep scripts, the command line and the API from reading the text of the session's tabs; scripts may read when absent. */
+	scripts_read_blocked?: boolean;
 	tags?: string[];
 }
 
@@ -1211,6 +1213,8 @@ export interface Session {
 	protocol: ProtocolConfig;
 	/** The protocol profile the session inherits from, of the session's protocol (a `protocol_<name>` profile, built-in or stored); null inherits from the default profile of that protocol. */
 	protocol_profile?: ProfileId | null;
+	/** True when the session does not let scripts, the command line or the API read its tabs' text: `tabs.read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command` fail with `permission_denied`. Left out while scripts may read. On `sessions.update`, absent keeps what is stored; `false` lifts the block and needs an attended run. */
+	scripts_read_blocked?: boolean | null;
 	tags: string[];
 }
 
@@ -1567,7 +1571,7 @@ export interface UpdateProfileRequest {
 }
 
 export interface UpdateSessionRequest {
-	/** The full session as it should be stored; `id` names the session to replace. */
+	/** The full session as it should be stored; `id` names the session to replace. A missing `scripts_read_blocked` keeps what is stored. */
 	session: Session;
 }
 
@@ -1833,15 +1837,15 @@ export interface Transitus {
 		send_text(params: SendTextRequest): Promise<SendResult>;
 		/** Sends named keys to a terminal tab, or to a VNC tab as key presses; what a VNC desktop has no key for is left out and counted in `skipped`. */
 		send_keys(params: SendKeysRequest): Promise<SendResult>;
-		/** The visible screen of a terminal tab. */
+		/** The visible screen of a terminal tab. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`. */
 		read_screen(params: TabRequest): Promise<ScreenText>;
-		/** The newest scrollback lines of a terminal tab, oldest first. */
+		/** The newest scrollback lines of a terminal tab, oldest first. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`. */
 		read_scrollback(params: ReadScrollbackRequest): Promise<string[]>;
-		/** A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between. */
+		/** A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`. */
 		read_text(params: ReadTextRequest): Promise<TextPage>;
-		/** Waits until a terminal tab shows a pattern, failing after the mandatory timeout. */
+		/** Waits until a terminal tab shows a pattern, failing after the mandatory timeout. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`. */
 		wait_for(params: WaitForRequest): Promise<WaitMatch>;
-		/** Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused. */
+		/** Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`. */
 		run_command(params: RunCommandRequest): Promise<CommandOutput>;
 	};
 	broadcast: {

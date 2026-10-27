@@ -900,6 +900,11 @@
           "default": null,
           "description": "The protocol profile of the session's protocol to inherit from; the default profile of\nthat protocol when absent."
         },
+        "scripts_read_blocked": {
+          "default": false,
+          "description": "True to keep scripts, the command line and the API from reading the text of the\nsession's tabs; scripts may read when absent.",
+          "type": "boolean"
+        },
         "tags": {
           "default": [],
           "items": {
@@ -5305,6 +5310,13 @@
           "default": null,
           "description": "The protocol profile the session inherits from, of the session's protocol (a\n`protocol_<name>` profile, built-in or stored); null inherits from the default profile of\nthat protocol."
         },
+        "scripts_read_blocked": {
+          "description": "True when the session does not let scripts, the command line or the API read its tabs'\ntext: `tabs.read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command`\nfail with `permission_denied`. Left out while scripts may read. On `sessions.update`,\nabsent keeps what is stored; `false` lifts the block and needs an attended run.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "tags": {
           "items": {
             "type": "string"
@@ -6525,7 +6537,7 @@
       "properties": {
         "session": {
           "$ref": "#/$defs/Session",
-          "description": "The full session as it should be stored; `id` names the session to replace."
+          "description": "The full session as it should be stored; `id` names the session to replace. A missing\n`scripts_read_blocked` keeps what is stored."
         }
       },
       "required": [
@@ -7332,7 +7344,7 @@
       }
     },
     {
-      "description": "The visible screen of a terminal tab.",
+      "description": "The visible screen of a terminal tab. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.",
       "name": "tabs.read_screen",
       "params": {
         "$ref": "#/$defs/TabRequest"
@@ -7342,7 +7354,7 @@
       }
     },
     {
-      "description": "The newest scrollback lines of a terminal tab, oldest first.",
+      "description": "The newest scrollback lines of a terminal tab, oldest first. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.",
       "name": "tabs.read_scrollback",
       "params": {
         "$ref": "#/$defs/ReadScrollbackRequest"
@@ -7355,7 +7367,7 @@
       }
     },
     {
-      "description": "A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between.",
+      "description": "A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.",
       "name": "tabs.read_text",
       "params": {
         "$ref": "#/$defs/ReadTextRequest"
@@ -7365,7 +7377,7 @@
       }
     },
     {
-      "description": "Waits until a terminal tab shows a pattern, failing after the mandatory timeout.",
+      "description": "Waits until a terminal tab shows a pattern, failing after the mandatory timeout. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.",
       "name": "tabs.wait_for",
       "params": {
         "$ref": "#/$defs/WaitForRequest"
@@ -7375,7 +7387,7 @@
       }
     },
     {
-      "description": "Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused.",
+      "description": "Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.",
       "name": "tabs.run_command",
       "params": {
         "$ref": "#/$defs/RunCommandRequest"

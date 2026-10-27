@@ -1087,6 +1087,7 @@ fn ssh_request(name: &str, folder: FolderId) -> api::CreateSessionRequest {
         description: String::new(),
         notes: String::new(),
         protocol_profile: None,
+        scripts_read_blocked: false,
     }
 }
 

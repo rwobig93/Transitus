@@ -58,4 +58,9 @@ pub struct TerminalSettings {
     /// What the tab shows; nothing is stored while it inherits.
     #[serde(skip_serializing_if = "TabTitle::is_default")]
     pub tab_title: TabTitle,
+    /// Scripts, the command line and the automation API may not read this session's tab text
+    /// (screen, scrollback, waits and command output). Set on the session only, never inherited
+    /// from a profile; nothing is stored while scripts may read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scripts_read_blocked: bool,
 }

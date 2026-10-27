@@ -1752,6 +1752,7 @@ mod tests {
                 text_blink: Some(true),
                 scrollback_lines: Some(10_000),
                 tab_title: TabTitle::app_default(),
+                scripts_read_blocked: false,
             },
             "the session's own choices, every other unit resolved (no default profiles here)"
         );

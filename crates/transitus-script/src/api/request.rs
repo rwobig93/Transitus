@@ -82,12 +82,17 @@ pub struct CreateSessionRequest {
     #[serde(default)]
     #[schemars(with = "Option<ProfileIdSchema>")]
     pub protocol_profile: Option<ProtocolProfileId>,
+    /// True to keep scripts, the command line and the API from reading the text of the
+    /// session's tabs; scripts may read when absent.
+    #[serde(default)]
+    pub scripts_read_blocked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateSessionRequest {
-    /// The full session as it should be stored; `id` names the session to replace.
+    /// The full session as it should be stored; `id` names the session to replace. A missing
+    /// `scripts_read_blocked` keeps what is stored.
     pub session: Session,
 }
 
@@ -1386,15 +1391,15 @@ methods! {
     SendText = "tabs.send_text", SendTextRequest => SendResult;
     /// Sends named keys to a terminal tab, or to a VNC tab as key presses; what a VNC desktop has no key for is left out and counted in `skipped`.
     SendKeys = "tabs.send_keys", SendKeysRequest => SendResult;
-    /// The visible screen of a terminal tab.
+    /// The visible screen of a terminal tab. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.
     ReadScreen = "tabs.read_screen", TabRequest => ScreenText;
-    /// The newest scrollback lines of a terminal tab, oldest first.
+    /// The newest scrollback lines of a terminal tab, oldest first. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.
     ReadScrollback = "tabs.read_scrollback", ReadScrollbackRequest => Vec<String>;
-    /// A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between.
+    /// A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.
     ReadText = "tabs.read_text", ReadTextRequest => TextPage;
-    /// Waits until a terminal tab shows a pattern, failing after the mandatory timeout.
+    /// Waits until a terminal tab shows a pattern, failing after the mandatory timeout. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.
     WaitFor = "tabs.wait_for", WaitForRequest => WaitMatch;
-    /// Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused.
+    /// Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.
     RunCommand = "tabs.run_command", RunCommandRequest => CommandOutput, serial;
     /// Sends text to several tabs at once (multi-session send); a VNC tab is typed as key presses, and one that cannot take the text is left out of the result.
     Broadcast = "broadcast.send", BroadcastRequest => BroadcastResult;

@@ -12,7 +12,7 @@ use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
 use uuid::Uuid;
 
 use super::effective::EffectiveSession;
-use super::error::ApiError;
+use super::error::{ApiError, ErrorKind};
 use super::events::Events;
 use super::model::{ButtonBarSummary, Event, Folder, Session};
 use super::policy::{CleartextGuard, SessionPolicy};
@@ -76,6 +76,16 @@ impl ApiStore {
         Ok(self.load_session(id)?.into())
     }
 
+    /// Whether saved session `id` keeps scripts from reading its tabs, read from its file on
+    /// every call; a session that is gone keeps nothing back.
+    pub fn scripts_read_blocked(&self, id: SessionId) -> Result<bool, ApiError> {
+        match self.sessions.load(id) {
+            Ok(session) => Ok(session.into_value().terminal.scripts_read_blocked),
+            Err(LoadError::NotFound(_)) => Ok(false),
+            Err(err) => Err(err.into()),
+        }
+    }
+
     /// Session `id`, when the admin policy lets it be opened.
     pub fn connectable(&self, id: SessionId) -> Result<Session, ApiError> {
         let session = self.session(id)?;
@@ -98,7 +108,10 @@ impl ApiStore {
             tags: request.tags,
             protocol: request.protocol,
             schema_version: domain::Session::SCHEMA_VERSION,
-            terminal: TerminalSettings::default(),
+            terminal: TerminalSettings {
+                scripts_read_blocked: request.scripts_read_blocked,
+                ..TerminalSettings::default()
+            },
             order: None,
             description: String::new(),
             notes: request.notes,
@@ -120,11 +133,23 @@ impl ApiStore {
         Ok(session.into())
     }
 
-    pub fn update_session(&self, session: Session) -> Result<Session, ApiError> {
+    /// Replaces a stored session. Lifting its script read block needs an `attended` caller: an
+    /// unattended script cannot undo a protection the user set.
+    pub fn update_session(&self, session: Session, attended: bool) -> Result<Session, ApiError> {
         let previous = self.load_session(session.id)?;
+        let blocked = session
+            .scripts_read_blocked
+            .unwrap_or(previous.terminal.scripts_read_blocked);
+        if previous.terminal.scripts_read_blocked && !blocked && !attended {
+            return Err(ApiError::new(
+                ErrorKind::PermissionDenied,
+                "only an attended run may let scripts read a session that blocks it",
+            ));
+        }
         let mut next = session.into_domain();
         // The API does not carry these two, so an update keeps what the GUI stored.
         next.terminal = previous.terminal.clone();
+        next.terminal.scripts_read_blocked = blocked;
         next.order = previous.order;
         next.name = valid_name(next.name)?;
         valid_protocol(&next.protocol)?;

@@ -79,6 +79,12 @@ pub struct Session {
     #[serde(default)]
     #[schemars(with = "Option<ProfileIdSchema>")]
     pub protocol_profile: Option<ProtocolProfileId>,
+    /// True when the session does not let scripts, the command line or the API read its tabs'
+    /// text: `tabs.read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command`
+    /// fail with `permission_denied`. Left out while scripts may read. On `sessions.update`,
+    /// absent keeps what is stored; `false` lifts the block and needs an attended run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scripts_read_blocked: Option<bool>,
 }
 
 impl Session {
@@ -91,7 +97,10 @@ impl Session {
             tags: self.tags,
             protocol: self.protocol,
             schema_version: domain::Session::SCHEMA_VERSION,
-            terminal: TerminalSettings::default(),
+            terminal: TerminalSettings {
+                scripts_read_blocked: self.scripts_read_blocked == Some(true),
+                ..TerminalSettings::default()
+            },
             order: None,
             description: String::new(),
             notes: self.notes,
@@ -113,6 +122,7 @@ impl From<domain::Session> for Session {
             description: session.description,
             notes: session.notes,
             protocol_profile: session.protocol_profile,
+            scripts_read_blocked: session.terminal.scripts_read_blocked.then_some(true),
         }
     }
 }

@@ -184,8 +184,12 @@ async fn telnet_tab(transports: &[RecordingTransport]) -> (Ui, TabId) {
     let h = Harness::new(OneTransport(Mutex::new(
         transports.iter().cloned().collect(),
     )));
-    let mut ui = Ui::new(h);
-    let spec = ConnectSpec::quick(
+    telnet_tab_in(Ui::new(h), None).await
+}
+
+/// [`telnet_tab`] in `ui`, opened as saved session `saved` when given.
+async fn telnet_tab_in(mut ui: Ui, saved: Option<transitus_core::model::SessionId>) -> (Ui, TabId) {
+    let mut spec = ConnectSpec::quick(
         &QuickConnect {
             protocol: QuickProtocol::Telnet,
             username: None,
@@ -197,6 +201,9 @@ async fn telnet_tab(transports: &[RecordingTransport]) -> (Ui, TabId) {
         &ProxyMode::System,
     )
     .expect("spec");
+    if let Some(id) = saved {
+        spec.key = crate::session::spec::SessionKey::Saved(id);
+    }
     let h = &mut ui.h;
     let _ = h
         .sessions
@@ -660,4 +667,96 @@ async fn typing_into_a_local_shell_tab_needs_tabs_local() {
     }
     assert_eq!(reached, json!({ "tabs": [tab.get()] }));
     ui.until(|_| pty.input() == b"id\rls\r").await;
+}
+
+/// A saved session that blocks scripts from reading its tab: every read through the API and
+/// the GUI host is refused and the command is never typed, input still goes through, and
+/// lifting the block in the saved session applies to the open tab at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_that_blocks_script_reads_keeps_its_tab_text_from_the_api() {
+    let transport = RecordingTransport::new();
+    let remote = transport.serve_shell();
+    let ui = Ui::new(Harness::new(OneTransport(Mutex::new(
+        std::iter::once(transport.clone()).collect(),
+    ))));
+    let created = ui
+        .api
+        .call(
+            Request::from_json(
+                "sessions.create",
+                json!({
+                    "name": "core-sw1",
+                    "protocol": { "protocol": "Telnet", "host": "core-sw1" },
+                    "scripts_read_blocked": true,
+                }),
+            )
+            .expect("request"),
+            &CancelToken::new(),
+        )
+        .await
+        .expect("create");
+    let id = serde_json::from_value(created["id"].clone()).expect("id");
+    let (mut ui, tab) = telnet_tab_in(ui, Some(id)).await;
+    let request = |method: &str, params: Value| Request::from_json(method, params).expect(method);
+    let tab_id = tab.get();
+    let reads = [
+        request("tabs.read_screen", json!({ "tab": tab_id })),
+        request("tabs.read_scrollback", json!({ "tab": tab_id, "lines": 5 })),
+        request("tabs.read_text", json!({ "tab": tab_id })),
+        request(
+            "tabs.wait_for",
+            json!({ "tab": tab_id, "pattern": "$", "timeout_ms": 5000 }),
+        ),
+        request(
+            "tabs.run_command",
+            json!({ "tab": tab_id, "command": "echo hi", "timeout_ms": 5000, "mode": "shell" }),
+        ),
+    ];
+    let attended = CallOrigin::new("run.lua", true);
+
+    for read in reads {
+        let method = read.method();
+        let task = ui.call(read, attended.clone());
+        let err = ui.finish(task).await.expect_err(method);
+        assert_eq!(err.kind, ErrorKind::PermissionDenied, "{method}");
+        assert_eq!(
+            err.message,
+            "this session does not let scripts read its tab"
+        );
+    }
+    let task = ui.call(
+        request(
+            "tabs.send_text",
+            json!({ "tab": tab_id, "text": "echo typed\r" }),
+        ),
+        attended.clone(),
+    );
+    ui.finish(task).await.expect("typing is not reading");
+    assert_eq!(
+        occurrences(&transport.written(), b"echo hi"),
+        0,
+        "the command was never typed"
+    );
+    ui.until(|_| occurrences(&transport.written(), b"echo typed") == 1)
+        .await;
+
+    let mut lifted = created.clone();
+    lifted["scripts_read_blocked"] = json!(false);
+    let task = ui.call(
+        request("sessions.update", json!({ "session": lifted })),
+        attended.clone(),
+    );
+    ui.finish(task).await.expect("attended lift");
+    let task = ui.call(
+        request("tabs.read_screen", json!({ "tab": tab_id })),
+        attended,
+    );
+    let screen = ui.finish(task).await.expect("readable once lifted");
+    remote.abort();
+
+    assert!(
+        screen["lines"]
+            .as_array()
+            .is_some_and(|lines| !lines.is_empty())
+    );
 }

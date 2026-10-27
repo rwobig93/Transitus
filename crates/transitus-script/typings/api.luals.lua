@@ -199,6 +199,7 @@
 ---@field notes? string # Free-form notes; may span several lines.
 ---@field protocol ProtocolConfig
 ---@field protocol_profile? ProfileId # The protocol profile of the session's protocol to inherit from; the default profile of that protocol when absent.
+---@field scripts_read_blocked? boolean # True to keep scripts, the command line and the API from reading the text of the session's tabs; scripts may read when absent.
 ---@field tags? string[]
 
 ---@alias CredentialChoice "none"|string
@@ -1345,6 +1346,7 @@
 ---@field notes? string # Free-form notes; may span several lines.
 ---@field protocol ProtocolConfig # The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI reads them.
 ---@field protocol_profile? ProfileId # The protocol profile the session inherits from, of the session's protocol (a `protocol_<name>` profile, built-in or stored); null inherits from the default profile of that protocol.
+---@field scripts_read_blocked? boolean # True when the session does not let scripts, the command line or the API read its tabs' text: `tabs.read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command` fail with `permission_denied`. Left out while scripts may read. On `sessions.update`, absent keeps what is stored; `false` lifts the block and needs an attended run.
 ---@field tags string[]
 
 --- Id of a saved session.
@@ -1617,7 +1619,7 @@
 ---@field profile Profile # The full profile as it should be stored, of the same `kind`; `id` above names the profile to replace, so the one inside is ignored.
 
 ---@class UpdateSessionRequest
----@field session Session # The full session as it should be stored; `id` names the session to replace.
+---@field session Session # The full session as it should be stored; `id` names the session to replace. A missing `scripts_read_blocked` keeps what is stored.
 
 --- The session itself.
 ---@class ValueSourceSession
@@ -1814,11 +1816,11 @@
 ---@field disconnect fun(params: TabRequest) # Disconnects a tab and leaves it open.
 ---@field send_text fun(params: SendTextRequest): SendResult # Sends text to a terminal tab as if typed, or to a VNC tab as key presses (text that is not UTF-8 is refused). Characters with no VNC key are left out and counted in `skipped`; a terminal tab skips nothing.
 ---@field send_keys fun(params: SendKeysRequest): SendResult # Sends named keys to a terminal tab, or to a VNC tab as key presses; what a VNC desktop has no key for is left out and counted in `skipped`.
----@field read_screen fun(params: TabRequest): ScreenText # The visible screen of a terminal tab.
----@field read_scrollback fun(params: ReadScrollbackRequest): string[] # The newest scrollback lines of a terminal tab, oldest first.
----@field read_text fun(params: ReadTextRequest): TextPage # A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between.
----@field wait_for fun(params: WaitForRequest): WaitMatch # Waits until a terminal tab shows a pattern, failing after the mandatory timeout.
----@field run_command fun(params: RunCommandRequest): CommandOutput # Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused.
+---@field read_screen fun(params: TabRequest): ScreenText # The visible screen of a terminal tab. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.
+---@field read_scrollback fun(params: ReadScrollbackRequest): string[] # The newest scrollback lines of a terminal tab, oldest first. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.
+---@field read_text fun(params: ReadTextRequest): TextPage # A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.
+---@field wait_for fun(params: WaitForRequest): WaitMatch # Waits until a terminal tab shows a pattern, failing after the mandatory timeout. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.
+---@field run_command fun(params: RunCommandRequest): CommandOutput # Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.
 
 ---@class TransitusBroadcast
 ---@field send fun(params: BroadcastRequest): BroadcastResult # Sends text to several tabs at once (multi-session send); a VNC tab is typed as key presses, and one that cannot take the text is left out of the result.

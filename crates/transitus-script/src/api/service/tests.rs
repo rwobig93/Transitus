@@ -20,6 +20,7 @@ mod local_shell;
 mod locks;
 mod profiles;
 mod protocol_profiles;
+mod read_block;
 mod read_text;
 mod run_command;
 mod secrets;
@@ -54,6 +55,8 @@ struct FakeHost {
     local: Vec<TabId>,
     /// What `send` reports it had no key for.
     skipped: u32,
+    /// The saved session behind a tab of `open`; the others are quick connects.
+    sessions: Mutex<HashMap<TabId, SessionId>>,
 }
 
 impl Host for FakeHost {
@@ -67,7 +70,7 @@ impl Host for FakeHost {
             .iter()
             .map(|tab| TabInfo {
                 id: *tab,
-                session: None,
+                session: self.sessions.lock().expect("lock").get(tab).copied(),
                 title: format!("tab {}", tab.0),
                 kind: crate::api::TabKind::Terminal,
                 state: crate::api::TabState::Connected,

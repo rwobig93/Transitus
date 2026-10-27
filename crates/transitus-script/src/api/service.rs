@@ -98,7 +98,11 @@ impl Api {
         };
         let targets = request.tab_targets();
         access.admit(request.method(), &targets)?;
-        let result = match self.admit_local_shells(&request, origin, cancel).await {
+        let admitted = match self.admit_local_shells(&request, origin, cancel).await {
+            Ok(()) => self.admit_text_read(&request, cancel).await,
+            Err(err) => Err(err),
+        };
+        let result = match admitted {
             Ok(()) => self.dispatch(request, origin, cancel).await,
             Err(err) => Err(err),
         };
@@ -148,6 +152,32 @@ impl Api {
         }
     }
 
+    /// Refuses a call that returns a tab's text (or runs a command in it) when the tab's saved
+    /// session blocks scripts from reading it, before the host is asked anything else. The
+    /// session is read when the call is made, so a change applies to open tabs at once; a
+    /// quick-connect tab has no session and is readable.
+    async fn admit_text_read(
+        &self,
+        request: &Request,
+        cancel: &CancelToken,
+    ) -> Result<(), ApiError> {
+        let TextRead::Tab(tab) = TextRead::of(request) else {
+            return Ok(());
+        };
+        let tabs = live(cancel, self.host.tabs()).await?;
+        let session = tabs
+            .into_iter()
+            .find(|open| open.id == tab)
+            .and_then(|open| open.session);
+        match session {
+            Some(id) if self.store.scripts_read_blocked(id)? => Err(ApiError::new(
+                ErrorKind::PermissionDenied,
+                "this session does not let scripts read its tab",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// `TabGone` when the host no longer lists `bound`.
     async fn tab_gone(&self, bound: TabId, cancel: &CancelToken) -> Option<ApiError> {
         let tabs = live(cancel, self.host.tabs()).await.ok()?;
@@ -173,7 +203,9 @@ impl Api {
             Request::GetSession(p) => to_json(self.store.session(p.id)?),
             Request::GetEffectiveSession(p) => to_json(self.store.effective_session(p.id)?),
             Request::CreateSession(p) => to_json(self.store.create_session(p)?),
-            Request::UpdateSession(p) => to_json(self.store.update_session(p.session)?),
+            Request::UpdateSession(p) => {
+                to_json(self.store.update_session(p.session, origin.attended())?)
+            }
             Request::MoveSession(p) => to_json(self.store.move_session(p.id, p.folder)?),
             Request::DeleteSession(p) => to_json(self.store.delete_session(p.id)?),
             Request::Connect(p) => {
@@ -449,6 +481,67 @@ impl<'a> LocalShellReach<'a> {
             | R::ReadScrollback(_)
             | R::ReadText(_)
             | R::WaitFor(_)
+            | R::ListButtonBars(_)
+            | R::ListVault(_)
+            | R::Confirm(_)
+            | R::Select(_)
+            | R::Choose(_)
+            | R::Checklist(_)
+            | R::Input(_)
+            | R::Form(_)
+            | R::Secret(_) => Self::None,
+        }
+    }
+}
+
+/// What a request reads of a tab's text, which the tab's saved session may keep from scripts.
+#[derive(Debug, PartialEq, Eq)]
+enum TextRead {
+    /// Nothing: writes, the store, dialogs, the tab list.
+    None,
+    /// Returns this tab's screen, history or command output.
+    Tab(TabId),
+}
+
+impl TextRead {
+    /// Exhaustive on purpose, like `LocalShellReach::of`: a new method does not compile until it
+    /// is placed here.
+    fn of(request: &Request) -> Self {
+        use Request as R;
+        match request {
+            R::ReadScreen(p) => Self::Tab(p.tab),
+            R::ReadScrollback(p) => Self::Tab(p.tab),
+            R::ReadText(p) => Self::Tab(p.tab),
+            R::WaitFor(p) => Self::Tab(p.tab()),
+            R::RunCommand(p) => Self::Tab(p.spec().tab()),
+            R::Version(_)
+            | R::RunInfo(_)
+            | R::ListSessions(_)
+            | R::GetSession(_)
+            | R::GetEffectiveSession(_)
+            | R::CreateSession(_)
+            | R::UpdateSession(_)
+            | R::MoveSession(_)
+            | R::DeleteSession(_)
+            | R::Connect(_)
+            | R::ListFolders(_)
+            | R::CreateFolder(_)
+            | R::RenameFolder(_)
+            | R::MoveFolder(_)
+            | R::DeleteFolder(_)
+            | R::ListProfiles(_)
+            | R::GetDefaultProfile(_)
+            | R::GetProfile(_)
+            | R::CreateProfile(_)
+            | R::UpdateProfile(_)
+            | R::DeleteProfile(_)
+            | R::SetDefaultProfile(_)
+            | R::ListTabs(_)
+            | R::Disconnect(_)
+            | R::SendText(_)
+            | R::SendKeys(_)
+            | R::Broadcast(_)
+            | R::InvokeButton(_)
             | R::ListButtonBars(_)
             | R::ListVault(_)
             | R::Confirm(_)

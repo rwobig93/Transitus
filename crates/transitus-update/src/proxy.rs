@@ -10,8 +10,8 @@
 //! [`ProxyAuthSource`] the app supplies resolves it each time a client is built, so a vault
 //! unlocked after start-up is used by the next request. Without one the proxy is used
 //! unauthenticated. A custom proxy's `username` wins over the vault entry's user name. A SOCKS4 or
-//! SOCKS4a proxy has no password: only the configured user id is handed to the HTTP client (which
-//! sends an empty one for SOCKS4 and SOCKS4a today).
+//! SOCKS4a proxy has no password: only the configured user id is handed to the HTTP client, and
+//! [`crate::socks4`] sends it (the client's own SOCKS connector would send an empty one).
 
 use transitus_core::logging::Secret;
 use transitus_core::model::{CredentialRef, SocksVersion};

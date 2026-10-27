@@ -33,6 +33,7 @@ use crate::manifest::{
     MANIFEST_ASSET_NAME, MAX_MANIFEST_BYTES, ManifestError, SIGNATURE_ASSET_NAME,
 };
 use crate::proxy::{ProxyAuthSource, ProxyError, ProxyPlan};
+use crate::socks4::Socks4UserId;
 use crate::verify::{MAX_SIGNATURE_BYTES, TrustedKeys, VerifiedManifest, VerifyError};
 
 /// The release permalink of the official project (GitLab resolves `latest` to the newest release).
@@ -848,6 +849,7 @@ impl UpdateChecker {
             .timeout_global(Some(timeout))
             .user_agent(format!("Transitus/{}", self.current))
             .tls_config(tls);
+        let mut socks4_user_id = false;
         let builder = if self.source.direct {
             // The loopback server of an e2e hooks build (15-9) is never reached through a proxy.
             builder.proxy(None)
@@ -857,13 +859,21 @@ impl UpdateChecker {
                 .proxy
                 .explicit_proxy(self.proxy_auth.as_deref())?
             {
-                Some(proxy) => builder.proxy(Some(proxy)),
+                Some(proxy) => {
+                    socks4_user_id = Socks4UserId::serves(&proxy);
+                    builder.proxy(Some(proxy))
+                }
                 // Only test sources are plain http; they must not depend on the machine's proxy.
                 None if self.source.allow_http => builder.proxy(None),
                 None => builder,
             }
         };
-        Ok(builder.build().new_agent())
+        let config = builder.build();
+        Ok(if socks4_user_id {
+            Socks4UserId::agent(config)
+        } else {
+            config.new_agent()
+        })
     }
 
     /// GET with bounded retry on server pushback, reading at most `max_body` bytes.

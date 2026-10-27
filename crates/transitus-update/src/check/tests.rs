@@ -1073,3 +1073,203 @@ fn debug_output_never_shows_the_proxy_credentials() {
         );
     }
 }
+
+/// What a SOCKS4 mock saw in one CONNECT request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Socks4Seen {
+    user: String,
+    /// The host name of a SOCKS4a request, `None` for a plain address.
+    host: Option<String>,
+    port: u16,
+}
+
+/// A SOCKS4 and SOCKS4a proxy that records each request and tunnels it to `upstream`.
+struct FakeSocks4 {
+    port: u16,
+    seen: Arc<std::sync::Mutex<Vec<Socks4Seen>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl FakeSocks4 {
+    fn start(upstream: std::net::SocketAddr) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind SOCKS4 mock");
+        let port = listener.local_addr().expect("SOCKS4 mock address").port();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (log, halt) = (Arc::clone(&seen), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            for client in listener.incoming() {
+                if halt.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Ok(client) = client else { continue };
+                let log = Arc::clone(&log);
+                std::thread::spawn(move || Self::serve(client, upstream, &log));
+            }
+        });
+        Self { port, seen, stop }
+    }
+
+    fn read_until_nul(stream: &mut std::net::TcpStream) -> Option<String> {
+        let mut text = Vec::new();
+        loop {
+            let byte = read_exactly(stream, 1)?[0];
+            if byte == 0 {
+                return String::from_utf8(text).ok();
+            }
+            text.push(byte);
+        }
+    }
+
+    fn serve(
+        mut client: std::net::TcpStream,
+        upstream: std::net::SocketAddr,
+        seen: &std::sync::Mutex<Vec<Socks4Seen>>,
+    ) -> Option<()> {
+        let head = read_exactly(&mut client, 8)?;
+        if head[0] != 4 || head[1] != 1 {
+            return None;
+        }
+        let user = Self::read_until_nul(&mut client)?;
+        let named = head[4..7] == [0, 0, 0] && head[7] != 0;
+        let host = if named {
+            Some(Self::read_until_nul(&mut client)?)
+        } else {
+            None
+        };
+        seen.lock().unwrap().push(Socks4Seen {
+            user,
+            host,
+            port: u16::from_be_bytes([head[2], head[3]]),
+        });
+        client.write_all(&[0, 90, 0, 0, 0, 0, 0, 0]).ok()?;
+        let target = std::net::TcpStream::connect(upstream).ok()?;
+        let (mut from_client, mut to_target) = (client.try_clone().ok()?, target.try_clone().ok()?);
+        std::thread::spawn(move || {
+            drop(std::io::copy(&mut from_client, &mut to_target));
+        });
+        let (mut from_target, mut to_client) = (target, client);
+        drop(std::io::copy(&mut from_target, &mut to_client));
+        Some(())
+    }
+
+    fn seen(&self) -> Vec<Socks4Seen> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl Drop for FakeSocks4 {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Unblocks the accept loop so it sees the flag.
+        drop(std::net::TcpStream::connect(("127.0.0.1", self.port)));
+    }
+}
+
+fn socks4_plan(version: SocksVersion, port: u16, username: Option<&str>) -> ProxyPlan {
+    ProxyPlan::from_settings(
+        &ProxyMode::Custom(ProxyConfig {
+            kind: ProxyKind::Socks,
+            host: "127.0.0.1".into(),
+            port,
+            credential: None,
+            username: username.map(str::to_owned),
+            socks_version: version,
+        }),
+        false,
+    )
+}
+
+#[test]
+fn a_socks4_proxy_gets_the_configured_user_id_for_the_ip_address_of_the_server() {
+    let server = release_server(FakeRelease::new("1.2.3"));
+    let socks = FakeSocks4::start(server.addr());
+    let plan = socks4_plan(SocksVersion::V4, socks.port, Some("bob"));
+    // SOCKS4 resolves the server name here, so the update server is a literal address.
+    let checker = checker_for(&server.base_url(), "1.0.0", settings(plan));
+
+    let result = checker.check_now();
+
+    assert!(
+        matches!(result, UpdateCheckResult::Available(_)),
+        "{result:?}"
+    );
+    let seen = socks.seen();
+    assert!(!seen.is_empty(), "the request went through the proxy");
+    assert!(
+        seen.iter().all(|seen| seen.user == "bob"
+            && seen.host.is_none()
+            && seen.port == server.addr().port()),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn a_socks4a_proxy_gets_the_user_id_and_the_server_name() {
+    let server = release_server(FakeRelease::new("1.2.3"));
+    let socks = FakeSocks4::start(server.addr());
+    let plan = socks4_plan(SocksVersion::V4a, socks.port, Some("bob"));
+    // The name does not resolve here: only the proxy side can know it.
+    let checker = checker_for("http://updates.invalid", "1.0.0", settings(plan));
+
+    let result = checker.check_now();
+
+    assert!(
+        matches!(result, UpdateCheckResult::Available(_)),
+        "{result:?}"
+    );
+    let seen = socks.seen();
+    assert!(!seen.is_empty(), "the request went through the proxy");
+    assert!(
+        seen.iter().all(|seen| seen.user == "bob"
+            && seen.host.as_deref() == Some("updates.invalid")
+            && seen.port == 80),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn a_socks4_proxy_without_a_user_name_keeps_the_stock_connector_and_its_empty_id() {
+    let server = release_server(FakeRelease::new("1.2.3"));
+    let socks = FakeSocks4::start(server.addr());
+    let plan = socks4_plan(SocksVersion::V4a, socks.port, None);
+    let checker = checker_for("http://updates.invalid", "1.0.0", settings(plan));
+
+    let result = checker.check_now();
+
+    assert!(
+        matches!(result, UpdateCheckResult::Available(_)),
+        "{result:?}"
+    );
+    let seen = socks.seen();
+    assert!(!seen.is_empty(), "the request went through the proxy");
+    assert!(seen.iter().all(|seen| seen.user.is_empty()), "{seen:?}");
+}
+
+#[test]
+fn a_socks4_proxy_that_refuses_the_user_id_fails_the_check() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind SOCKS4 mock");
+    let port = listener.local_addr().expect("SOCKS4 mock address").port();
+    let proxy = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().ok()?;
+        let head = read_exactly(&mut stream, 8)?;
+        let mut user = Vec::new();
+        while read_exactly(&mut stream, 1)?[0] != 0 {
+            user.push(1);
+        }
+        stream.write_all(&[0, 93, 0, 0, 0, 0, 0, 0]).ok()?;
+        Some((head[0], user.len()))
+    });
+    let plan = socks4_plan(SocksVersion::V4, port, Some("bob"));
+    let checker = checker_for("http://127.0.0.1:9", "1.0.0", settings(plan));
+
+    let result = checker.check_now();
+    // Unblocks the mock's accept should the client never have connected.
+    drop(std::net::TcpStream::connect(("127.0.0.1", port)));
+
+    assert!(
+        matches!(result, UpdateCheckResult::Error(_)),
+        "refused: {result:?}"
+    );
+    assert_eq!(proxy.join().expect("SOCKS4 mock"), Some((4, 3)));
+}

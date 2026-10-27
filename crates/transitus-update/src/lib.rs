@@ -13,6 +13,7 @@ mod check;
 mod manifest;
 mod proxy;
 mod schedule;
+mod socks4;
 #[cfg(any(test, feature = "e2e-test-hooks"))]
 pub mod test_server;
 

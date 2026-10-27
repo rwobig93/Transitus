@@ -207,7 +207,7 @@ username = "svc-transitus"
 
 - `socks_version` is `"v5"` (default), `"v4"` or `"v4a"`, and is ignored for `"Http"`. SOCKS4 only reaches IPv4 addresses, SOCKS4a also lets the proxy look up host names
 - `username` is the proxy user name, or the user id for SOCKS4 and SOCKS4a, at most 255 bytes with no control characters. A SOCKS4 or SOCKS4a proxy has no password, so it cannot also use a vault credential. A proxy that breaks these rules is reported and ignored, and the system proxy applies instead
-- Update checks go through a SOCKS4 or SOCKS4a proxy too, but the update client always sends an empty user id there
+- Update checks go through a SOCKS4 or SOCKS4a proxy too and send the user id there
 - A system proxy given as `socks4://` or `socks4a://` is supported (without a user id). `https://` proxy URLs, which need TLS to the proxy, are not supported
 
 An administrator can lock the proxy, which also ignores the jump host saved in a session. [Proxy configuration](../admin/deployment.md#proxy-configuration) lists the exact rules

@@ -2081,7 +2081,7 @@ impl RowTip {
             lines.push(text(line.to_owned()).size(12))
         });
         let body = container(lines).padding(4).style(style::chip);
-        tip(row, body, tooltip::Position::FollowCursor)
+        tip(row, body, tooltip::Position::Right)
     }
 }
 

@@ -22,12 +22,13 @@ use std::time::Duration;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay, renderer, text as advanced_text};
+use iced::time::Instant;
 use iced::widget::button::{Status, Style};
 use iced::widget::tooltip::Position;
-use iced::widget::{container, row, text, tooltip};
+use iced::widget::{container, row, text};
 use iced::{
     Alignment, Element, Event, Length, Padding, Point, Rectangle, Size, Theme, Vector, keyboard,
-    mouse,
+    mouse, window,
 };
 
 use super::icon::{ICON_FONT, Icon};
@@ -37,6 +38,10 @@ use transitus_core::settings::UserSettings;
 
 /// Gap between a control and its tip, in logical pixels.
 const TIP_GAP: f32 = 4.0;
+/// Gap between the pointer and a hover tip on its right, clear of the cursor sprite.
+const POINTER_GAP: f32 = 18.0;
+/// Gap between the pointer and a hover tip on its left.
+const POINTER_FLIP_GAP: f32 = 8.0;
 /// Padding inside a tip.
 const TIP_PADDING: f32 = 4.0;
 /// Text size of a tip.
@@ -120,8 +125,9 @@ where
     }
 }
 
-/// `content` with `tip` shown on hover on the `position` side, after the configured
-/// [`TipDelay`]. Every hover tooltip is built here, so none can skip the delay.
+/// `content` with `tip` shown on hover beside the pointer, after the configured [`TipDelay`].
+/// `position` only picks the side: [`Position::Left`] prefers the left of the pointer, every other
+/// value the right. Every hover tooltip is built here, so none can skip the delay.
 pub fn tip<'a, Message, Renderer>(
     content: impl Into<Element<'a, Message, Theme, Renderer>>,
     tip: impl Into<Element<'a, Message, Theme, Renderer>>,
@@ -148,9 +154,12 @@ where
     Message: 'a,
     Renderer: advanced_text::Renderer + 'a,
 {
-    tooltip(content, tip, position)
-        .delay(delay.duration())
-        .into()
+    Element::new(HoverTip {
+        content: content.into(),
+        tip: tip.into(),
+        prefer_left: position == Position::Left,
+        delay: delay.duration(),
+    })
 }
 
 /// Wraps a [`key_button`] element so a tip with `name` shows while the button has keyboard
@@ -337,8 +346,10 @@ where
         );
         let tip = show.then(|| {
             overlay::Element::new(Box::new(TipOverlay {
-                anchor: layout.bounds() + translation,
-                position: self.position,
+                placement: Placement::Beside {
+                    anchor: layout.bounds() + translation,
+                    position: self.position,
+                },
                 tip: &mut self.tip,
                 tree: &mut tip_tree[0],
             }))
@@ -351,11 +362,237 @@ where
     }
 }
 
-/// The tip drawn over the window next to its control.
+/// The phases of a hover tip.
+#[derive(Clone, Copy, Default)]
+enum HoverState {
+    #[default]
+    Idle,
+    Hovered {
+        at: Instant,
+    },
+    /// Open, anchored where the pointer was when the delay elapsed, in the control's layout space.
+    Open {
+        cursor: Point,
+    },
+}
+
+/// A hover tip placed beside the pointer (see [`cursor_origin`]) in the last overlay of its
+/// subtree, so it is drawn above the content's own overlays and never takes the pointer.
+struct HoverTip<'a, Message, Renderer> {
+    content: Element<'a, Message, Theme, Renderer>,
+    tip: Element<'a, Message, Theme, Renderer>,
+    prefer_left: bool,
+    delay: Duration,
+}
+
+impl<Message, Renderer> Widget<Message, Theme, Renderer> for HoverTip<'_, Message, Renderer>
+where
+    Renderer: advanced_text::Renderer,
+{
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<HoverState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(HoverState::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content), Tree::new(&self.tip)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&[&self.content, &self.tip]);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        if let Event::Mouse(_) | Event::Window(window::Event::RedrawRequested(_)) = event {
+            let state = tree.state.downcast_mut::<HoverState>();
+            let now = Instant::now();
+            match (*state, cursor.position_over(layout.bounds())) {
+                (HoverState::Idle, Some(cursor)) => {
+                    if self.delay.is_zero() {
+                        *state = HoverState::Open { cursor };
+                        shell.invalidate_layout();
+                    } else {
+                        *state = HoverState::Hovered { at: now };
+                    }
+                    shell.request_redraw_at(now + self.delay);
+                }
+                (HoverState::Hovered { .. }, None) => *state = HoverState::Idle,
+                (HoverState::Hovered { at, .. }, _) if at.elapsed() < self.delay => {
+                    shell.request_redraw_at(now + self.delay - at.elapsed());
+                }
+                (HoverState::Hovered { .. }, Some(cursor)) => {
+                    *state = HoverState::Open { cursor };
+                    shell.invalidate_layout();
+                }
+                (HoverState::Open { .. }, None) => {
+                    *state = HoverState::Idle;
+                    shell.invalidate_layout();
+                    if !matches!(event, Event::Window(window::Event::RedrawRequested(_))) {
+                        shell.request_redraw();
+                    }
+                }
+                (HoverState::Open { .. }, Some(_)) | (HoverState::Idle, None) => {}
+            }
+        }
+
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        let open = match tree.state.downcast_ref::<HoverState>() {
+            HoverState::Open { cursor } => Some(*cursor + translation),
+            _ => None,
+        };
+        let (content_tree, tip_tree) = tree.children.split_at_mut(1);
+
+        let content = self.content.as_widget_mut().overlay(
+            &mut content_tree[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        );
+        let tip = open.map(|cursor| {
+            overlay::Element::new(Box::new(TipOverlay {
+                placement: Placement::Pointer {
+                    at: cursor,
+                    prefer_left: self.prefer_left,
+                },
+                tip: &mut self.tip,
+                tree: &mut tip_tree[0],
+            }))
+        });
+
+        if content.is_none() && tip.is_none() {
+            return None;
+        }
+        Some(overlay::Group::with_children(content.into_iter().chain(tip).collect()).overlay())
+    }
+}
+
+/// Where a tip goes, in window coordinates.
+#[derive(Clone, Copy)]
+enum Placement {
+    /// Next to a control, centered on it.
+    Beside {
+        anchor: Rectangle,
+        position: Position,
+    },
+    /// Next to the pointer.
+    Pointer { at: Point, prefer_left: bool },
+}
+
+impl Placement {
+    /// The top left corner of a tip of `size` inside `window`.
+    fn origin(self, size: Size, window: Rectangle) -> Point {
+        match self {
+            Self::Beside { anchor, position } => tip_origin(anchor, size, position, window),
+            Self::Pointer { at, prefer_left } => cursor_origin(at, size, prefer_left, window),
+        }
+    }
+}
+
+/// The tip drawn over the window next to its control or the pointer.
 struct TipOverlay<'a, 'b, Message, Renderer> {
-    /// The control's bounds in window coordinates.
-    anchor: Rectangle,
-    position: Position,
+    placement: Placement,
     tip: &'b mut Element<'a, Message, Theme, Renderer>,
     tree: &'b mut Tree,
 }
@@ -373,7 +610,7 @@ where
             &layout::Limits::new(Size::ZERO, window.size()),
         );
         let size = node.size();
-        let at = tip_origin(self.anchor, size, self.position, window);
+        let at = self.placement.origin(size, window);
         layout::Node::with_children(size, vec![node]).move_to(at)
     }
 
@@ -413,6 +650,32 @@ fn tip_origin(anchor: Rectangle, size: Size, position: Position, window: Rectang
         Position::Left => (anchor.x - size.width - TIP_GAP, centered_y),
         Position::Right => (anchor.x + anchor.width + TIP_GAP, centered_y),
     };
+    let max_x = (window.x + window.width - size.width).max(window.x);
+    let max_y = (window.y + window.height - size.height).max(window.y);
+    Point::new(x.clamp(window.x, max_x), y.clamp(window.y, max_y))
+}
+
+/// Where the top left corner of a tip of `size` goes beside the pointer at `cursor`:
+/// [`POINTER_GAP`] to its right and centered on it, or [`POINTER_FLIP_GAP`] to its left when the
+/// right side would leave `window` (or first when `prefer_left` and the left side fits), then
+/// kept inside `window`.
+fn cursor_origin(cursor: Point, size: Size, prefer_left: bool, window: Rectangle) -> Point {
+    let right = cursor.x + POINTER_GAP;
+    let left = cursor.x - POINTER_FLIP_GAP - size.width;
+    let fits_right = right + size.width <= window.x + window.width;
+    let fits_left = left >= window.x;
+    let x = if prefer_left {
+        if fits_left || !fits_right {
+            left
+        } else {
+            right
+        }
+    } else if fits_right || !fits_left {
+        right
+    } else {
+        left
+    };
+    let y = cursor.y - size.height / 2.0;
     let max_x = (window.x + window.width - size.width).max(window.x);
     let max_y = (window.y + window.height - size.height).max(window.y);
     Point::new(x.clamp(window.x, max_x), y.clamp(window.y, max_y))
@@ -654,7 +917,7 @@ mod tests {
     }
 
     /// The quads of one frame with the pointer resting on the control at `at`.
-    fn hovered_quads(view: Probe, at: Point) -> usize {
+    fn hovered(view: Probe, at: Point) -> Vec<renderer::Quad> {
         let mut ui = build(view);
         let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
         send(&mut ui, &[moved], Some(at));
@@ -666,7 +929,131 @@ mod tests {
             &renderer::Style::default(),
             mouse::Cursor::Available(at),
         );
-        renderer.quads.len()
+        renderer.quads
+    }
+
+    fn hovered_quads(view: Probe, at: Point) -> usize {
+        hovered(view, at).len()
+    }
+
+    /// A control whose own overlay fills a quad at `OVERLAID`.
+    struct Overlaid;
+
+    const OVERLAID: Rectangle = Rectangle {
+        x: 100.0,
+        y: 100.0,
+        width: 50.0,
+        height: 50.0,
+    };
+
+    struct OverlaidQuad;
+
+    impl overlay::Overlay<(), Theme, Recorder> for OverlaidQuad {
+        fn layout(&mut self, _: &Recorder, _: Size) -> layout::Node {
+            layout::Node::new(OVERLAID.size()).move_to(OVERLAID.position())
+        }
+
+        fn draw(
+            &self,
+            renderer: &mut Recorder,
+            _: &Theme,
+            _: &renderer::Style,
+            layout: Layout<'_>,
+            _: mouse::Cursor,
+        ) {
+            use iced::advanced::Renderer as _;
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: layout.bounds(),
+                    ..renderer::Quad::default()
+                },
+                iced::Color::BLACK,
+            );
+        }
+    }
+
+    impl Widget<(), Theme, Recorder> for Overlaid {
+        fn size(&self) -> Size<Length> {
+            Size::new(Length::Fixed(20.0), Length::Fixed(20.0))
+        }
+
+        fn layout(&mut self, _: &mut Tree, _: &Recorder, _: &layout::Limits) -> layout::Node {
+            layout::Node::new(Size::new(20.0, 20.0))
+        }
+
+        fn draw(
+            &self,
+            _: &Tree,
+            _: &mut Recorder,
+            _: &Theme,
+            _: &renderer::Style,
+            _: Layout<'_>,
+            _: mouse::Cursor,
+            _: &Rectangle,
+        ) {
+        }
+
+        fn overlay<'b>(
+            &'b mut self,
+            _: &'b mut Tree,
+            _: Layout<'b>,
+            _: &Recorder,
+            _: &Rectangle,
+            _: Vector,
+        ) -> Option<overlay::Element<'b, (), Theme, Recorder>> {
+            Some(overlay::Element::new(Box::new(OverlaidQuad)))
+        }
+    }
+
+    fn tipped_after(content: Probe, millis: u32) -> Probe {
+        tip_after(
+            content,
+            tip_element("Pick a target"),
+            Position::Bottom,
+            &TipDelay::new(millis),
+        )
+    }
+
+    #[test]
+    fn a_hover_tip_opens_beside_the_pointer_and_closes_when_it_leaves() {
+        let at = Point::new(12.0, 12.0);
+        let bare = hovered(disabled_control(), at);
+        let open = hovered(tipped_after(disabled_control(), 0), at);
+
+        assert_eq!(open.len(), bare.len() + 1);
+        let tip = open.last().expect("the tip's box is drawn last").bounds;
+        assert_eq!(tip.x, at.x + POINTER_GAP, "right of the pointer");
+        assert_eq!(tip.y + tip.height / 2.0, at.y, "centered on the pointer");
+
+        let mut ui = build(tipped_after(disabled_control(), 0));
+        let moved = |position| Event::Mouse(mouse::Event::CursorMoved { position });
+        send(&mut ui, &[moved(at)], Some(at));
+        send(&mut ui, &[], Some(at));
+        let away = Point::new(250.0, 250.0);
+        send(&mut ui, &[moved(away)], Some(away));
+        send(&mut ui, &[], Some(away));
+        let mut renderer = Recorder::default();
+        ui.draw(
+            &mut renderer,
+            &Theme::Dark,
+            &renderer::Style::default(),
+            mouse::Cursor::Available(away),
+        );
+        assert_eq!(renderer.quads.len(), bare.len(), "closed again");
+    }
+
+    #[test]
+    fn a_hover_tip_is_drawn_after_the_overlays_of_its_content() {
+        let at = Point::new(10.0, 10.0);
+
+        let quads = hovered(tipped_after(Element::new(Overlaid), 0), at);
+
+        let overlaid = quads
+            .iter()
+            .position(|quad| quad.bounds == OVERLAID)
+            .expect("the content's overlay is drawn");
+        assert_eq!(overlaid + 2, quads.len(), "the tip comes after it");
+        assert_eq!(quads[overlaid + 1].bounds.x, at.x + POINTER_GAP);
     }
 
     fn disabled_control() -> Probe {
@@ -742,21 +1129,14 @@ mod tests {
         assert!(files.len() >= 6, "the source scan found too few files");
 
         let mut offenders = Vec::new();
-        let mut helper_calls = 0;
         for file in &files {
             let source = std::fs::read_to_string(file).expect("read source");
             let production = source
                 .split("\n#[cfg(test)]\nmod tests")
                 .next()
                 .unwrap_or_default();
-            let is_helper = file
-                .file_name()
-                .is_some_and(|name| name == "named_button.rs");
             for (number, line) in production.lines().enumerate() {
-                let count = raw_tooltips(line);
-                if is_helper {
-                    helper_calls += count;
-                } else if count > 0 {
+                if raw_tooltips(line) > 0 {
                     offenders.push(format!("{}:{}", file.display(), number + 1));
                 }
             }
@@ -766,7 +1146,41 @@ mod tests {
             offenders.is_empty(),
             "hover tooltips must be built with named_button::tip: {offenders:#?}"
         );
-        assert_eq!(helper_calls, 1, "tip_after builds the one raw tooltip");
+    }
+
+    #[test]
+    fn the_pointer_tip_goes_right_flips_left_and_stays_inside_the_window() {
+        let window = Rectangle::new(Point::ORIGIN, Size::new(200.0, 100.0));
+        let size = Size::new(60.0, 20.0);
+        let at = |x, y| Point::new(x, y);
+
+        assert_eq!(
+            cursor_origin(at(50.0, 50.0), size, false, window),
+            at(68.0, 40.0)
+        );
+        assert_eq!(
+            cursor_origin(at(150.0, 50.0), size, false, window),
+            at(82.0, 40.0),
+            "flips to the left of the pointer near the right edge"
+        );
+        assert_eq!(
+            cursor_origin(at(100.0, 50.0), size, true, window),
+            at(32.0, 40.0),
+            "prefers the left when asked"
+        );
+        assert_eq!(
+            cursor_origin(at(10.0, 50.0), size, true, window),
+            at(28.0, 40.0),
+            "a preferred left side that does not fit goes right"
+        );
+        assert_eq!(cursor_origin(at(50.0, 2.0), size, false, window).y, 0.0);
+        assert_eq!(cursor_origin(at(50.0, 99.0), size, false, window).y, 80.0);
+        let tiny = Rectangle::new(Point::ORIGIN, Size::new(30.0, 10.0));
+        assert_eq!(
+            cursor_origin(at(20.0, 5.0), size, false, tiny),
+            Point::ORIGIN,
+            "a window smaller than the tip pins it to the origin"
+        );
     }
 
     #[test]

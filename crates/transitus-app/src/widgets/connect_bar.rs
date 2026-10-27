@@ -1202,13 +1202,14 @@ mod tests {
         assert!(matches!(picked.as_slice(), [Message::Pick(id)] if *id == first.id));
     }
 
-    /// The pixels below the input that differ between the bar drawn with the pointer on its
-    /// input and drawn with the pointer away: where a tip under the input shows up.
+    /// The pixels just right of the pointer, inside the input's rows, that differ between the bar
+    /// drawn with the pointer on its input and drawn with the pointer away: where a tip beside
+    /// the pointer shows up.
     fn tip_pixels(bar: &ConnectBar, placement: Placement) -> usize {
-        // A point in the input and the first row under it (the tile has a heading above).
-        let (input_y, below) = match placement {
-            Placement::Toolbar => (14.0, 44),
-            Placement::Tile => (38.0, 60),
+        // A point in the input (the tile has a heading above).
+        let input_y: f32 = match placement {
+            Placement::Toolbar => 14.0,
+            Placement::Tile => 38.0,
         };
         use crate::panels::row_cues::paint::render_with_pointer;
         use crate::theme::ThemeCatalog;
@@ -1222,9 +1223,8 @@ mod tests {
             render_with_pointer(bar.view(placement), &theme, size, 1.0, background, pointer)
         };
         let (hovered, idle) = (draw(Some(Point::new(300.0, input_y))), draw(None));
-        let height = hovered.rgba.len() as u32 / 4 / hovered.width;
-        (below..height)
-            .flat_map(|y| (0..hovered.width).map(move |x| (x, y)))
+        let rows = input_y as u32 - 3..=input_y as u32 + 3;
+        rows.flat_map(|y| (318..=360).map(move |x| (x, y)))
             .filter(|&(x, y)| hovered.rgb(x, y) != idle.rgb(x, y))
             .count()
     }

@@ -32,6 +32,9 @@
 //! [`Chord::from_letter`]) is the predicate for that: `reserved_keys` lists it with the
 //! workspace and panel chords, and the terminal sends none of them (plan item 12-51).
 
+#[cfg(test)]
+use std::cell::Cell;
+#[cfg(not(test))]
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use iced::keyboard::{self, Key};
@@ -49,7 +52,14 @@ pub const CONNECT_BAR_CTRL_SHIFT_LETTER: char = 'g';
 /// The letter of the connect bar chord under [`ConnectBarChord::AltR`].
 const CONNECT_BAR_ALT_LETTER: char = 'r';
 
+#[cfg(not(test))]
 static CONNECT_BAR_CHORD: AtomicU8 = AtomicU8::new(ConnectBarChordSetting::ALT_R);
+
+// Each test runs on a thread of its own and sees only the choice it set itself.
+#[cfg(test)]
+thread_local! {
+    static CONNECT_BAR_CHORD: Cell<u8> = const { Cell::new(ConnectBarChordSetting::ALT_R) };
+}
 
 /// The "connect bar chord" setting, read by every matcher of [`Chord`]; set from the settings
 /// like the tooltip delay.
@@ -67,33 +77,36 @@ impl ConnectBarChordSetting {
             ConnectBarChord::CtrlShift => Self::CTRL_SHIFT,
             ConnectBarChord::Off => Self::OFF,
         };
+        #[cfg(not(test))]
         CONNECT_BAR_CHORD.store(stored, Ordering::Relaxed);
+        #[cfg(test)]
+        CONNECT_BAR_CHORD.set(stored);
     }
 
     pub fn current() -> ConnectBarChord {
-        match CONNECT_BAR_CHORD.load(Ordering::Relaxed) {
+        #[cfg(not(test))]
+        let stored = CONNECT_BAR_CHORD.load(Ordering::Relaxed);
+        #[cfg(test)]
+        let stored = CONNECT_BAR_CHORD.get();
+        match stored {
             Self::CTRL_SHIFT => ConnectBarChord::CtrlShift,
             Self::OFF => ConnectBarChord::Off,
             _ => ConnectBarChord::AltR,
         }
     }
 
-    /// Sets the choice for one test and puts the default back when the guard drops. The guard
-    /// holds one lock, so tests that change the choice never overlap.
+    /// Sets the choice for the calling test thread and puts the default back when the guard
+    /// drops.
     #[cfg(test)]
     pub(crate) fn scoped(choice: ConnectBarChord) -> ScopedChoice {
-        use std::sync::{Mutex, PoisonError};
-
-        static LOCK: Mutex<()> = Mutex::new(());
-        let guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         Self::set_global(choice);
-        ScopedChoice(guard)
+        ScopedChoice
     }
 }
 
 /// Restores the default connect bar chord on drop; see [`ConnectBarChordSetting::scoped`].
 #[cfg(test)]
-pub(crate) struct ScopedChoice(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+pub(crate) struct ScopedChoice;
 
 #[cfg(test)]
 impl Drop for ScopedChoice {
@@ -599,5 +612,25 @@ mod tests {
                 "{chord:?}: only the profile editors need the main window's toolbar"
             );
         }
+    }
+
+    #[test]
+    fn a_test_thread_sees_only_the_chord_choice_it_set() {
+        use std::sync::{Arc, Barrier};
+
+        let barrier = Arc::new(Barrier::new(2));
+        let reads = |choice: ConnectBarChord| {
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                let _setting = ConnectBarChordSetting::scoped(choice);
+                // Both threads have set their choice before either reads.
+                barrier.wait();
+                ConnectBarChordSetting::current()
+            })
+        };
+        let (alt, off) = (reads(ConnectBarChord::AltR), reads(ConnectBarChord::Off));
+
+        assert_eq!(alt.join().expect("thread"), ConnectBarChord::AltR);
+        assert_eq!(off.join().expect("thread"), ConnectBarChord::Off);
     }
 }

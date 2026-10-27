@@ -44,8 +44,8 @@ mod sign_in;
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use iced::widget::{column, container, row, space, text};
 use iced::{Element, Font, Length};
@@ -70,6 +70,7 @@ use self::sign_in::SignInNote;
 use super::spec::ConnectSpec;
 use super::status_bar::clean_remote_text;
 use crate::dialogs::ModalKeys;
+use crate::remote_prompt::Reply;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
@@ -88,42 +89,6 @@ const PROMPT_FINGERPRINT_ID: &str = "session-prompt-fingerprint";
 
 /// Identifies one prompt.
 pub type PromptId = u64;
-
-/// A one-shot answer channel that can travel inside a (cloneable) message.
-pub struct Reply<T>(Arc<Mutex<Option<oneshot::Sender<T>>>>);
-
-impl<T> Clone for Reply<T> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
-
-impl<T> fmt::Debug for Reply<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Reply")
-    }
-}
-
-impl<T> Reply<T> {
-    fn new(sender: oneshot::Sender<T>) -> Self {
-        Self(Arc::new(Mutex::new(Some(sender))))
-    }
-
-    /// Answers; false when already answered or nobody waits any more.
-    pub fn send(&self, value: T) -> bool {
-        let sender = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
-        sender.is_some_and(|sender| sender.send(value).is_ok())
-    }
-
-    /// Whether the asking side stopped waiting (or the answer was given).
-    pub fn is_closed(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_none_or(oneshot::Sender::is_closed)
-    }
-}
 
 /// What the connection tasks ask the UI. `tab` is the tab whose connection asks, when it
 /// asked through a [`TabPrompter`] or [`TabVerifier`]; without one the host stands in.

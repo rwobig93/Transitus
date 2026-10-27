@@ -318,7 +318,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
         "the connection went through the jump host: {:?}",
         ssh.log()
     );
-    // The jump host asked for its password in the tab, though the tab opened after its recipe.
+    // The jump host's question was asked for the tab, though the tab opened after its recipe.
     let asked = desk.asked();
     assert!(!asked.is_empty(), "the jump host asked for its password");
     assert!(asked.iter().all(|asker| *asker == Some(tab)), "{asked:?}");

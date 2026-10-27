@@ -926,9 +926,13 @@ struct SshShared {
 }
 
 impl SshShared {
-    /// These settings with the host key question of `ssh`'s destination naming the login it
-    /// inherits from a profile, if any; its jump hosts' questions stay as they are.
+    /// These settings with the host key question of `ssh`'s destination and of each jump host
+    /// naming the login it inherits from a profile, if any.
     fn noting(mut self, ssh: &SshTarget) -> Self {
+        for hop in &ssh.hop_logins {
+            let note = hop.login.sign_in_note();
+            self.verifier = NotedVerifier::wrap(self.verifier, &hop.host, hop.port, note);
+        }
         let note = InheritedUse::note_of(ssh.inherited_login.as_ref());
         self.verifier = NotedVerifier::wrap(self.verifier, &ssh.host, ssh.port, note);
         self
@@ -2328,6 +2332,7 @@ mod tests {
             },
             forward_policy: ForwardPolicy::LOOPBACK_ONLY,
             inherited_login: None,
+            hop_logins: Vec::new(),
         }
     }
 
@@ -2885,6 +2890,80 @@ mod tests {
             .await
             .expect("dial task");
         (sign_in, dialed.is_ok())
+    }
+
+    /// The sign-in line of the host key question about `host` that the verifier of `target` asks.
+    async fn sign_in_of_question_about(
+        target: &SshTarget,
+        host: &str,
+        port: u16,
+    ) -> Option<String> {
+        use transitus_ssh::hostkey::{HostKeyPromptResponse, KnownHostsVerifier};
+        use transitus_ssh::russh::keys::PrivateKey;
+        use transitus_ssh::russh::keys::ssh_key::Algorithm;
+        use transitus_ssh::verifier::HostKeyContext;
+
+        let known = tempfile::tempdir().expect("known hosts");
+        let store = Arc::new(transitus_ssh::known_hosts::KnownHostsStore::new(
+            transitus_ssh::known_hosts::KnownHostsStore::default_path(known.path()),
+        ));
+        let (hub, mut rx) = PromptHub::new();
+        let mut connector = connector(false, AlgorithmPolicy::default());
+        connector.env.verifier = Arc::new(KnownHostsVerifier::new(store, Arc::new(hub)));
+        let verifier = connector
+            .shared("alice", ProfileSet::default(), None)
+            .noting(target)
+            .verifier;
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("key");
+        let key =
+            transitus_ssh::russh::keys::PublicKeyOrCertificate::from(key.public_key().clone());
+        let context = HostKeyContext {
+            host: host.to_owned(),
+            port,
+        };
+        // Like russh, poll the check on a task the caller's task-locals do not reach.
+        let verifying = tokio::spawn(async move { verifier.verify_noted(&context, &key).await.0 });
+        let event = super::super::test_support::bounded(rx.recv())
+            .await
+            .expect("a host key question");
+        let super::super::prompt::HubEvent::HostKey { sign_in, reply, .. } = event else {
+            panic!("not a host key question: {event:?}");
+        };
+        reply.send(HostKeyPromptResponse::Reject);
+        super::super::test_support::bounded(verifying)
+            .await
+            .expect("verify");
+        sign_in
+    }
+
+    #[tokio::test]
+    async fn a_jump_hosts_question_names_the_login_it_inherits_and_the_others_name_none() {
+        let target = SshTarget {
+            host: "dest.lan".into(),
+            port: 22,
+            inherited_login: None,
+            hop_logins: vec![crate::session::spec::HopLogin {
+                host: "jump.lan".into(),
+                port: 2222,
+                login: inherited(),
+            }],
+            ..direct_target(false)
+        };
+
+        let hop = sign_in_of_question_about(&target, "jump.lan", 2222).await;
+        assert!(
+            hop.as_deref().is_some_and(|note| note.contains("Servers")),
+            "{hop:?}"
+        );
+        assert_eq!(
+            sign_in_of_question_about(&target, "dest.lan", 22).await,
+            None,
+            "the destination inherits nothing"
+        );
+        assert_eq!(
+            sign_in_of_question_about(&target, "other.lan", 2222).await,
+            None
+        );
     }
 
     #[tokio::test]

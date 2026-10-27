@@ -116,7 +116,7 @@ A credential or user name that you set on the session is your choice for that se
 
 | Connection | When an inherited credential is used |
 | --- | --- |
-| SSH, SFTP, SCP | After the host key is verified. The question about an unknown or changed host key names the login, for example `This connection will sign in with a stored credential inherited from Servers`, so you can decide knowing what it will use |
+| SSH, SFTP, SCP | After the host key is verified. The question about an unknown or changed host key names the login, for example `This connection will sign in with a stored credential inherited from Servers`, so you can decide knowing what it will use. A jump host that inherits its login from a profile gets the same line in its own host key question |
 | RDP | After the server certificate is checked, which asks the same way. An inherited user name is also kept out of the first request, which is sent before the certificate check |
 | FTP with TLS (explicit or implicit) | After the certificate is checked |
 | Plain FTP | Only with the opt-in below |

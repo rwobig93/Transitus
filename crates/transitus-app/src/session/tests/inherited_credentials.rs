@@ -428,3 +428,80 @@ fn the_login_a_profile_gives_is_read_from_the_session_as_stored() {
         "a materialised session looks like it set everything itself"
     );
 }
+
+#[test]
+fn each_jump_host_that_inherits_its_login_is_marked_for_its_host_key_question() {
+    use std::collections::HashMap;
+
+    use transitus_core::model::{ProxyChoice, ProxyRef, Session, SessionId};
+    use transitus_core::settings::ProxyMode;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut profile = SshProtocolProfile::empty("Servers".into());
+    profile.login.credential = Some(CredentialChoice::Use(CredentialRef::random()));
+    store_profile(dir.path(), &profile, true);
+    let via = |session: &Session| Some(ProxyChoice::Via(ProxyRef::Session(session.id)));
+    let own = saved(
+        "own",
+        ProtocolConfig::Ssh(SshSessionConfig {
+            credential: Some(CredentialChoice::Use(CredentialRef::random())),
+            username: Some("me".into()),
+            ..bare_ssh("own")
+        }),
+    );
+    let inheriting = saved(
+        "inheriting",
+        ProtocolConfig::Ssh(SshSessionConfig {
+            proxy: via(&own),
+            ..bare_ssh("inheriting")
+        }),
+    );
+    let destination = saved(
+        "dest",
+        ProtocolConfig::Ssh(SshSessionConfig {
+            proxy: via(&inheriting),
+            ..bare_ssh("dest")
+        }),
+    );
+    let lookup: HashMap<SessionId, Session> = [&own, &inheriting, &destination]
+        .into_iter()
+        .map(|session| (session.id, session.clone()))
+        .collect();
+
+    let spec = ConnectSpec::from_session(
+        &destination,
+        &crate::session::spec::profiles_in(dir.path()),
+        &lookup,
+        &ProxyMode::System,
+        false,
+    )
+    .expect("spec");
+
+    let target = ssh_target(&spec);
+    assert_eq!(
+        target
+            .chain
+            .as_ref()
+            .expect("a chain")
+            .hops()
+            .iter()
+            .map(|hop| hop.host().to_owned())
+            .collect::<Vec<_>>(),
+        ["own.lan", "inheriting.lan"]
+    );
+    let marked: Vec<_> = target
+        .hop_logins
+        .iter()
+        .map(|hop| (hop.host.as_str(), hop.port, shape(Some(&hop.login))))
+        .collect();
+    assert_eq!(marked.len(), 1, "only the inheriting hop: {marked:?}");
+    assert_eq!((marked[0].0, marked[0].1), ("inheriting.lan", 22));
+    let (credential, user_name, from, verdict) = marked[0].2.clone().expect("inherited");
+    assert!(credential && !user_name);
+    assert_eq!(from, "Servers");
+    assert_eq!(verdict, Verdict::Use);
+    assert!(
+        target.inherited_login.is_some(),
+        "the destination inherits its own"
+    );
+}

@@ -107,6 +107,42 @@ pub struct SshTarget {
     /// The credential or user name a protocol profile gave, always used (the host key is
     /// checked first); the host key prompt names it.
     pub inherited_login: Option<InheritedUse>,
+    /// The logins the SSH jump hosts inherit from protocol profiles; their host key questions
+    /// name them.
+    pub hop_logins: Vec<HopLogin>,
+}
+
+/// The login a jump host inherits from a protocol profile and signs in with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HopLogin {
+    pub host: String,
+    pub port: u16,
+    pub login: InheritedUse,
+}
+
+impl HopLogin {
+    /// The inherited logins of the SSH hops of `chain`, read from the hops as stored in `lookup`
+    /// (the chain holds them resolved, so each looks like it set its login itself).
+    fn of_chain<L: SessionLookup + ?Sized>(
+        chain: Option<&ProxyChain>,
+        lookup: &L,
+        profiles: &ProtocolProfileSet,
+    ) -> Vec<Self> {
+        let hops = chain.into_iter().flat_map(|chain| chain.hops());
+        hops.filter_map(|hop| {
+            let JumpHop::Ssh(hop) = hop else {
+                return None;
+            };
+            let stored = lookup.session(hop.session.as_ref()?.id).ok().flatten()?;
+            let inherited = InheritedLogin::of(&profiles.resolve(&stored));
+            Some(Self {
+                host: hop.host.clone(),
+                port: hop.port,
+                login: InheritedCredentialPolicy::decide(Transport::Ssh, inherited)?,
+            })
+        })
+        .collect()
+    }
 }
 
 /// FTP or FTPS settings of a connection (always a file session, `files`).
@@ -164,6 +200,7 @@ impl SshTarget {
             forward_policy: ForwardPolicy::LOOPBACK_ONLY,
             denied: Vec::new(),
             inherited_login: None,
+            hop_logins: Vec::new(),
         }
     }
 
@@ -298,8 +335,8 @@ impl ConnectSpec {
         let input = input_of(&effective);
         let inherited = InheritedLogin::of(&effective);
         let session = &profiles.materialise(session);
-        let lookup = ResolvingLookup::new(lookup, profiles);
-        let chain = || resolve_chain(session, &lookup, proxy, locked_proxy);
+        let resolving = ResolvingLookup::new(lookup, profiles);
+        let chain = || resolve_chain(session, &resolving, proxy, locked_proxy);
         let connection = session.protocol.effective_connection();
         let files = match &session.protocol {
             ProtocolConfig::Sftp(_) => Some(FileProtocol::Sftp),
@@ -310,9 +347,11 @@ impl ConnectSpec {
         let target = match &session.protocol {
             ProtocolConfig::Ssh(ssh) | ProtocolConfig::Sftp(ssh) | ProtocolConfig::Scp(ssh) => {
                 // The host key is checked before any sign-in: an inherited login is used.
+                let route = chain()?;
                 Target::Ssh(SshTarget {
                     inherited_login: InheritedCredentialPolicy::decide(Transport::Ssh, inherited),
-                    ..SshTarget::of(ssh, connection.login.credential.id(), chain()?)
+                    hop_logins: HopLogin::of_chain(route.as_ref(), lookup, profiles),
+                    ..SshTarget::of(ssh, connection.login.credential.id(), route)
                 })
             }
             // The Telnet path never reads the session's credential or a user name of it: the

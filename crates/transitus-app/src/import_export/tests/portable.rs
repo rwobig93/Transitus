@@ -259,7 +259,7 @@ fn imported_settings_are_applied_only_when_ticked_and_the_app_is_told_to_reload(
     assert!(
         lines
             .iter()
-            .any(|line| line.contains("Tooltip delay: 1300 ms to 400 ms"))
+            .any(|line| line.contains("Tooltip delay: 500 ms to 400 ms"))
     );
     let effect = plain.send(Import::Import);
     assert!(

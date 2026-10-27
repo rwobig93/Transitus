@@ -597,7 +597,7 @@ fn a_dry_run_changes_no_file_and_prints_the_counts_the_conflicts_and_the_setting
     );
     assert!(report.contains("theme: Dark -> Light"), "{report}");
     assert!(
-        report.contains("tooltip_delay_ms: 1300 ms -> 2500 ms"),
+        report.contains("tooltip_delay_ms: 500 ms -> 2500 ms"),
         "{report}"
     );
     assert!(report.contains("--make-defaults"), "{report}");

@@ -21,7 +21,7 @@ pub const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: u32 = 24;
 const VAULT_IDLE_LOCK_MINUTES: (u32, u32) = (1, 10_080);
 
 /// The longest tooltip delay, in milliseconds.
-pub const MAX_TOOLTIP_DELAY_MS: u32 = 10_000;
+pub const MAX_TOOLTIP_DELAY_MS: u32 = 5_000;
 
 /// The longest session log retention, in days.
 pub const MAX_SESSION_LOG_RETENTION_DAYS: u16 = 3650;
@@ -394,7 +394,7 @@ mod tests {
             window_mode: WindowMode::SessionList,
             title_bar: TitleBarStyle::Native,
             connect_bar_chord: ConnectBarChord::Off,
-            tooltip_delay_ms: 1300,
+            tooltip_delay_ms: UserSettings::DEFAULT_TOOLTIP_DELAY_MS,
             update_mode: UpdateMode::Notify,
             update_checks: false,
             vault_idle_lock_minutes: Some(30),
@@ -642,9 +642,11 @@ mod tests {
         assert_eq!(delay(&with_delay(0)), 0);
         assert_eq!(delay(&with_delay(2500)), 2500);
         assert_eq!(delay(&with_delay(u32::MAX)), MAX_TOOLTIP_DELAY_MS);
+        assert_eq!(delay(&with_delay(10_000)), MAX_TOOLTIP_DELAY_MS);
+        assert_eq!(MAX_TOOLTIP_DELAY_MS, 5000);
         assert_eq!(
             resolve_settings(&policy, None, &default).0.tooltip_delay_ms,
-            1300
+            UserSettings::DEFAULT_TOOLTIP_DELAY_MS
         );
     }
 

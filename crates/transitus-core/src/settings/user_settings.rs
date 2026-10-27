@@ -437,7 +437,7 @@ pub struct UserSettings {
     #[serde(default)]
     pub connect_bar_chord: ConnectBarChord,
     /// Milliseconds the pointer rests on a control before its tooltip shows; `0` shows it at
-    /// once. No admin policy governs it. A file written before this setting existed loads with
+    /// once. No admin policy governs it. A file written without it loads with
     /// [`UserSettings::DEFAULT_TOOLTIP_DELAY_MS`]; resolution clamps it to
     /// [`crate::settings::MAX_TOOLTIP_DELAY_MS`].
     #[serde(default = "default_tooltip_delay_ms")]
@@ -547,7 +547,7 @@ impl UserSettings {
     pub const SCHEMA_VERSION: u32 = 1;
 
     /// The default of [`UserSettings::tooltip_delay_ms`].
-    pub const DEFAULT_TOOLTIP_DELAY_MS: u32 = 1300;
+    pub const DEFAULT_TOOLTIP_DELAY_MS: u32 = 500;
 }
 
 impl Default for UserSettings {
@@ -1101,7 +1101,7 @@ mod tests {
 
     #[test]
     fn the_tooltip_delay_defaults_persists_and_loads_from_an_old_file() {
-        assert_eq!(UserSettings::default().tooltip_delay_ms, 1300);
+        assert_eq!(UserSettings::default().tooltip_delay_ms, 500);
         let dir = tempfile::tempdir().expect("tempdir");
         let store: SingletonStore<UserSettings> =
             SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
@@ -1132,8 +1132,34 @@ mod tests {
                 .expect("old file loads")
                 .into_value()
                 .tooltip_delay_ms,
-            1300
+            500
         );
+    }
+
+    #[test]
+    fn a_stored_tooltip_delay_is_kept_and_the_file_stays_at_schema_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        let path = dir.path().join("settings.toml");
+
+        for stored in [1300, 2500] {
+            store
+                .save(&UserSettings {
+                    tooltip_delay_ms: stored,
+                    ..UserSettings::default()
+                })
+                .expect("save");
+            let loaded = store.load().expect("load").into_value();
+            assert_eq!(loaded.tooltip_delay_ms, stored);
+            store.save(&loaded).expect("save again");
+            let text = std::fs::read_to_string(&path).expect("read");
+            assert!(text.contains("schema_version = 1"), "{text}");
+            assert!(
+                text.contains(&format!("tooltip_delay_ms = {stored}")),
+                "{text}"
+            );
+        }
     }
 
     #[test]

@@ -417,7 +417,7 @@ pub(super) fn changed_settings(credential: Option<CredentialRef>) -> UserSetting
     UserSettings {
         theme: ThemeChoice::Light,
         connect_bar_chord: ConnectBarChord::Off,
-        tooltip_delay_ms: 250,
+        tooltip_delay_ms: 5000,
         update_mode: UpdateMode::Auto {
             install_window: TimeWindow::try_new(2, 0, 4, 30).expect("window"),
         },
@@ -565,7 +565,7 @@ fn locked_settings_are_skipped_and_listed() {
     assert_eq!(after.theme, defaults.theme);
     assert_eq!(after.proxy, defaults.proxy);
     assert_eq!(after.ssh_host_key.tofu, defaults.ssh_host_key.tofu);
-    assert_eq!(after.tooltip_delay_ms, 250);
+    assert_eq!(after.tooltip_delay_ms, 5000);
     assert_eq!(after.ssh_host_key.strict_kex_required, Some(true));
     let skipped: BTreeSet<_> = report
         .settings_locked

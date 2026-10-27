@@ -432,28 +432,17 @@ impl std::fmt::Display for IdleLockChoice {
     }
 }
 
-/// A tooltip delay offered by the Tooltip delay select, in milliseconds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TooltipDelayChoice(u32);
+/// A tooltip delay typed into the settings: whole milliseconds up to [`MAX_TOOLTIP_DELAY_MS`], `0`
+/// showing the tip at once.
+struct TooltipDelayMs;
 
-impl TooltipDelayChoice {
-    const OFFERED: [u32; 8] = [0, 500, 1000, 1300, 2000, 3000, 5000, MAX_TOOLTIP_DELAY_MS];
-
-    /// The offered delays, plus `current` when it is not one of them (a value written by hand
-    /// into the settings file stays selectable).
-    fn options_with(current: Self) -> Vec<Self> {
-        let mut options: Vec<Self> = Self::OFFERED.into_iter().map(Self).collect();
-        if !options.contains(&current) {
-            options.push(current);
-            options.sort_by_key(|choice| choice.0);
-        }
-        options
-    }
-}
-
-impl std::fmt::Display for TooltipDelayChoice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&strings::tooltip_delay_label(self.0))
+impl TooltipDelayMs {
+    /// The milliseconds typed in `text`; `None` when it is not a number in range.
+    fn parse(text: &str) -> Option<u32> {
+        text.trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|millis| *millis <= MAX_TOOLTIP_DELAY_MS)
     }
 }
 
@@ -819,8 +808,10 @@ pub enum Message {
     WindowModeSelected(WindowMode),
     /// Saved at once; the app applies it to the open windows (`WindowModes::set_title_bar`).
     TitleBarSelected(TitleBarStyle),
-    /// Saved at once; the app applies it to every tooltip (`TipDelay::set_global`).
-    TooltipDelaySelected(TooltipDelayChoice),
+    TooltipDelayEdited(String),
+    /// Saved when the draft is a valid delay; the app applies it to every tooltip
+    /// (`TipDelay::set_global`).
+    TooltipDelaySubmitted,
     /// Saved at once; the app applies it to every window (`ConnectBarChordSetting::set_global`).
     ConnectBarChordSelected(ConnectBarChord),
     Osc52Selected(Osc52Policy),
@@ -1021,6 +1012,9 @@ pub struct SettingsModel {
     /// The session log retention being typed, and whether the last submitted one was refused.
     retention_draft: String,
     retention_invalid: bool,
+    /// The tooltip delay being typed, and whether the last submitted one was refused.
+    tooltip_draft: String,
+    tooltip_invalid: bool,
     /// The proxy rows' draft, and the vault credentials its picker offers.
     proxy: ProxyForm,
     credentials: Vec<CredentialName>,
@@ -1070,6 +1064,7 @@ impl SettingsModel {
         let pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
         let script_library_draft = path_text(effective.script_library_dir.as_deref());
         let retention_draft = RetentionDays::text(effective.session_log_retention_days);
+        let tooltip_draft = effective.tooltip_delay_ms.to_string();
         let selected = SettingsSection::first(
             policy_issues.iter().any(|issue| !issue.is_user_setting()),
             policy_issues.iter().any(PolicyIssue::is_user_setting),
@@ -1097,6 +1092,8 @@ impl SettingsModel {
             threshold_invalid: false,
             retention_draft,
             retention_invalid: false,
+            tooltip_draft,
+            tooltip_invalid: false,
             proxy,
             credentials: Vec::new(),
             requests: Vec::new(),
@@ -1440,7 +1437,8 @@ impl SettingsModel {
                 RowId::TooltipDelay,
                 strings::LABEL_TOOLTIP_DELAY,
                 strings::tooltip_delay_label(self.effective.tooltip_delay_ms),
-                None,
+                self.tooltip_invalid
+                    .then_some(strings::NOTE_TOOLTIP_DELAY_INVALID),
             ),
             row(
                 RowId::ConnectBarChord,
@@ -1925,7 +1923,20 @@ impl SettingsModel {
                 return;
             }
             Message::TitleBarSelected(style) => Edit::TitleBar(style),
-            Message::TooltipDelaySelected(TooltipDelayChoice(millis)) => Edit::TooltipDelay(millis),
+            Message::TooltipDelayEdited(draft) => {
+                if self.is_editable(RowId::TooltipDelay) {
+                    self.tooltip_draft = draft;
+                    self.tooltip_invalid = false;
+                }
+                return;
+            }
+            Message::TooltipDelaySubmitted => match TooltipDelayMs::parse(&self.tooltip_draft) {
+                Some(millis) => Edit::TooltipDelay(millis),
+                None => {
+                    self.tooltip_invalid = true;
+                    return;
+                }
+            },
             Message::ConnectBarChordSelected(chord) => Edit::ConnectBarChord(chord),
             Message::Osc52Selected(policy) => Edit::Osc52(policy),
             Message::Pkcs11Edited(draft) => {
@@ -2192,6 +2203,8 @@ impl SettingsModel {
         self.script_library_draft = path_text(effective.script_library_dir.as_deref());
         self.retention_draft = RetentionDays::text(effective.session_log_retention_days);
         self.retention_invalid = false;
+        self.tooltip_draft = effective.tooltip_delay_ms.to_string();
+        self.tooltip_invalid = false;
         // A proxy being typed stays as typed unless the saved proxy changed.
         if effective.proxy != self.effective.proxy {
             self.proxy.follow(&effective.proxy);
@@ -2579,15 +2592,17 @@ impl SettingsModel {
                 })
                 .into()
             }
-            (RowId::TooltipDelay, true) => {
-                let current = TooltipDelayChoice(self.effective.tooltip_delay_ms);
-                key_select(
-                    TooltipDelayChoice::options_with(current),
-                    Some(current),
-                    Message::TooltipDelaySelected,
-                )
-                .into()
-            }
+            (RowId::TooltipDelay, true) => row![
+                style::text_field(strings::TOOLTIP_DELAY_PLACEHOLDER, &self.tooltip_draft)
+                    .on_input(Message::TooltipDelayEdited)
+                    .on_submit(Message::TooltipDelaySubmitted)
+                    .width(Length::Fixed(100.0)),
+                text(strings::TOOLTIP_DELAY_UNIT),
+                key_button(text(strings::BUTTON_APPLY)).on_press(Message::TooltipDelaySubmitted),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center)
+            .into(),
             (RowId::Osc52Write, true) => {
                 let options =
                     [Osc52Policy::Allow, Osc52Policy::Prompt, Osc52Policy::Deny].map(|value| {
@@ -4017,16 +4032,34 @@ mod tests {
     }
 
     #[test]
-    fn the_tooltip_delay_row_saves_the_choice_and_no_policy_locks_it() {
+    fn the_tooltip_delay_is_a_whole_number_of_milliseconds_from_0_to_5000() {
+        for (text, expected) in [
+            ("0", Some(0)),
+            ("5000", Some(5000)),
+            (" 250 ", Some(250)),
+            ("", None),
+            ("-1", None),
+            ("5001", None),
+            ("1.5", None),
+            ("abc", None),
+        ] {
+            assert_eq!(TooltipDelayMs::parse(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_tooltip_delay_row_saves_the_typed_delay_and_no_policy_locks_it() {
         let (mut model, dir) = saving_model();
         let row = find(&model, RowId::TooltipDelay);
         assert_eq!(row.state, RowState::Editable);
-        assert_eq!(row.value, "1300 ms", "the default");
+        assert_eq!(row.value, "500 ms", "the default");
 
-        model.update(Message::TooltipDelaySelected(TooltipDelayChoice(0)));
+        model.update(Message::TooltipDelayEdited(" 0 ".to_owned()));
+        model.update(Message::TooltipDelaySubmitted);
 
         assert_eq!(model.effective().tooltip_delay_ms, 0);
         assert_eq!(find(&model, RowId::TooltipDelay).value, "Instant");
+        assert_eq!(find(&model, RowId::TooltipDelay).status, None);
         assert_eq!(
             SettingsModel::load(dir.path()).effective().tooltip_delay_ms,
             0,
@@ -4044,15 +4077,49 @@ mod tests {
     }
 
     #[test]
-    fn a_hand_written_tooltip_delay_stays_selectable_in_order() {
-        let options = TooltipDelayChoice::options_with(TooltipDelayChoice(1700));
-        let millis: Vec<u32> = options.iter().map(|choice| choice.0).collect();
+    fn a_tooltip_delay_out_of_range_is_refused_with_a_message_until_it_is_fixed() {
+        let (mut model, dir) = saving_model();
 
-        assert_eq!(millis, [0, 500, 1000, 1300, 1700, 2000, 3000, 5000, 10_000]);
+        for bad in ["", "-1", "5001", "1.5", "abc"] {
+            model.update(Message::TooltipDelayEdited(bad.to_owned()));
+            model.update(Message::TooltipDelaySubmitted);
+
+            let row = find(&model, RowId::TooltipDelay);
+            assert_eq!(row.value, "500 ms", "{bad:?} changes nothing");
+            assert_eq!(
+                row.status,
+                Some(strings::NOTE_TOOLTIP_DELAY_INVALID),
+                "{bad:?}"
+            );
+        }
+        assert!(!settings_file_exists(&dir), "nothing was saved");
+
+        model.update(Message::TooltipDelayEdited("5000".to_owned()));
         assert_eq!(
-            TooltipDelayChoice::options_with(TooltipDelayChoice(2000)).len(),
-            TooltipDelayChoice::OFFERED.len()
+            find(&model, RowId::TooltipDelay).status,
+            None,
+            "typing again clears the message"
         );
+        model.update(Message::TooltipDelaySubmitted);
+        assert_eq!(model.effective().tooltip_delay_ms, 5000);
+    }
+
+    #[test]
+    fn the_tooltip_delay_draft_follows_the_file_on_reload() {
+        let (mut model, dir) = saving_model();
+        model.update(Message::TooltipDelayEdited("12".to_owned()));
+        settings::open_store(dir.path())
+            .expect("store")
+            .save(&UserSettings {
+                tooltip_delay_ms: 400,
+                ..UserSettings::default()
+            })
+            .expect("save");
+
+        model.update(Message::Reload);
+
+        assert_eq!(model.tooltip_draft, "400");
+        assert!(!model.tooltip_invalid);
     }
 
     #[test]
@@ -6045,8 +6112,9 @@ mod tests {
         /// The Tab stops after the section list, per section, with every control usable and
         /// the Updates section in Notify mode.
         const CONTROLS: [(SettingsSection, usize); 14] = [
-            // Theme, window mode, title bar, tooltip delay and connect bar shortcut lists.
-            (SettingsSection::Appearance, 5),
+            // Theme, window mode and title bar lists, the tooltip delay field with its Apply button and
+            // the connect bar shortcut list.
+            (SettingsSection::Appearance, 6),
             // The OSC 52 list.
             (SettingsSection::Security, 1),
             // The PKCS#11 field and its Apply button.
@@ -6314,21 +6382,17 @@ mod tests {
                 appearance[2]
             );
             assert!(
-                matches!(
-                    appearance[3][..],
-                    [Message::TooltipDelaySelected(TooltipDelayChoice(2000))]
-                ),
-                "{:?}",
-                appearance[3]
+                appearance[3].is_empty() && appearance[4].is_empty(),
+                "Down does nothing on the tooltip delay field and Apply: {:?}",
+                &appearance[3..5]
             );
-
             assert!(
                 matches!(
-                    appearance[4][..],
+                    appearance[5][..],
                     [Message::ConnectBarChordSelected(ConnectBarChord::CtrlShift)]
                 ),
                 "{:?}",
-                appearance[4]
+                appearance[5]
             );
 
             let security = down(&mut model, SettingsSection::Security);

@@ -160,8 +160,10 @@ pub const DESC_WINDOW_MODE: &str =
 pub const DESC_TITLE_BAR: &str =
     "Themed draws the title bar in the theme's colors. System uses the desktop's own title bar";
 pub const DESC_CONNECT_BAR_CHORD: &str = "The keys that focus the connect bar from anywhere. Off gives Alt+R to terminals and remote tabs (nano Replace, readline revert-line); Ctrl+Shift+G is never sent to a host. The toolbar's Connect button works with any choice";
-pub const DESC_TOOLTIP_DELAY: &str =
-    "How long the pointer rests on an item before its tip shows. Instant shows it at once";
+pub const DESC_TOOLTIP_DELAY: &str = "How long the pointer rests on an item before its tip shows, in milliseconds from 0 to 5000. 0 shows it at once";
+pub const TOOLTIP_DELAY_PLACEHOLDER: &str = "0-5000";
+pub const TOOLTIP_DELAY_UNIT: &str = "ms";
+pub const NOTE_TOOLTIP_DELAY_INVALID: &str = "Enter a whole number of milliseconds from 0 to 5000";
 pub const DESC_OSC52_WRITE: &str =
     "Whether a program on the remote side may set your clipboard (OSC 52)";
 pub const DESC_OSC52_READ: &str =

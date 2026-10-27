@@ -421,8 +421,8 @@ impl ConnectSpec {
             host,
             port,
             user: match &self.target {
-                Target::Ssh(ssh) => ssh.username.clone(),
-                Target::Ftp(ftp) => ftp.config.username.clone(),
+                Target::Ssh(ssh) => shown_user(ssh.username.as_deref()).map(str::to_owned),
+                Target::Ftp(ftp) => shown_user(ftp.config.username.as_deref()).map(str::to_owned),
                 Target::Telnet { .. } | Target::Serial(_) => None,
             },
             protocol,
@@ -533,17 +533,20 @@ impl ConnectSpec {
     /// `user@host:port`, `host:port` or the serial device, for the status bar.
     pub fn endpoint(&self) -> String {
         match &self.target {
-            Target::Ssh(ssh) => match &ssh.username {
-                Some(user) => format!("{user}@{}", endpoint(&ssh.host, ssh.port)),
-                None => endpoint(&ssh.host, ssh.port),
-            },
-            Target::Ftp(ftp) => match &ftp.config.username {
-                Some(user) => format!(
-                    "{user}@{}",
-                    endpoint(&ftp.config.host, ftp.config.dial_port())
-                ),
-                None => endpoint(&ftp.config.host, ftp.config.dial_port()),
-            },
+            Target::Ssh(ssh) => {
+                let address = endpoint(&ssh.host, ssh.port);
+                match shown_user(ssh.username.as_deref()) {
+                    Some(user) => format!("{user}@{address}"),
+                    None => address,
+                }
+            }
+            Target::Ftp(ftp) => {
+                let address = endpoint(&ftp.config.host, ftp.config.dial_port());
+                match shown_user(ftp.config.username.as_deref()) {
+                    Some(user) => format!("{user}@{address}"),
+                    None => address,
+                }
+            }
             Target::Telnet { config, .. } => endpoint(&config.host, config.dial_port()),
             Target::Serial(serial) => serial.port.clone(),
         }
@@ -1116,6 +1119,11 @@ mod resolving_lookup_tests {
             transitus_ssh::jump::MAX_CHAIN_HOPS
         );
     }
+}
+
+/// The user name to show: a stored empty one (explicitly none) counts as no user.
+fn shown_user(name: Option<&str>) -> Option<&str> {
+    name.filter(|name| !name.is_empty())
 }
 
 /// `host:port`, bracketing IPv6 literals.
@@ -2918,6 +2926,57 @@ mod tests {
             let key = SessionKey::Quick(quick);
             assert_eq!(key.to_string().parse::<SessionKey>(), Ok(key));
         }
+    }
+
+    #[test]
+    fn a_stored_empty_user_name_shows_no_user() {
+        let open = |session: &Session| {
+            ConnectSpec::from_session(
+                session,
+                &crate::session::spec::no_profiles(),
+                &store(&[]),
+                &ProxyMode::System,
+                false,
+            )
+            .expect("opens")
+        };
+        let ssh = ssh_session("a", None);
+        let ftp = Session {
+            protocol: ProtocolConfig::Ftp(transitus_core::model::FtpSessionConfig {
+                host: "ftp.example".into(),
+                username: Some(String::new()),
+                ..Default::default()
+            }),
+            ..ssh.clone()
+        };
+        let spec = open(&ftp);
+        assert_eq!(spec.endpoint(), "ftp.example:21");
+        assert_eq!(spec.title_context().user, None);
+        let spec = spec.with_username("ops");
+        assert_eq!(spec.endpoint(), "ops@ftp.example:21");
+        assert_eq!(spec.title_context().user.as_deref(), Some("ops"));
+
+        let blank = open(&ssh).with_username("");
+        assert!(!blank.endpoint().contains('@'), "{}", blank.endpoint());
+        assert_eq!(blank.title_context().user, None);
+        let named = open(&ssh).with_username("ops");
+        assert_eq!(named.endpoint(), format!("ops@{}", blank.endpoint()));
+
+        let quick = QuickConnect {
+            protocol: QuickProtocol::Ftp,
+            username: Some(String::new()),
+            host: "files.example".into(),
+            port: QuickProtocol::Ftp.default_port(),
+            port_typed: true,
+        };
+        let spec = ConnectSpec::quick(
+            &quick,
+            &crate::session::spec::no_profiles(),
+            &ProxyMode::System,
+        )
+        .expect("quick ftp");
+        assert_eq!(spec.endpoint(), "files.example:21");
+        assert_eq!(spec.title_context().user, None);
     }
 
     #[test]

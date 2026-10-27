@@ -2434,6 +2434,8 @@ pub const EDITOR_FORWARDS_OVERRIDDEN: &str = "overridden";
 pub const EDITOR_FORWARDS_OVERRIDDEN_NONE: &str = "overridden - no forwards";
 pub const EDITOR_ALGORITHMS_CUSTOM_SET: &str = "Custom set";
 pub const EDITOR_ALGORITHMS_PROFILE: &str = "An algorithm profile";
+/// An unset algorithm unit applies the built-in Modern profile.
+pub const EDITOR_ALGORITHMS_BUILTIN: &str = "Built-in (Modern)";
 
 /// The state of a forward list the session does not set: how many forwards it inherits.
 pub fn editor_forwards_inherited(count: usize) -> String {
@@ -2485,7 +2487,7 @@ pub fn editor_forward_line(spec: &transitus_core::model::PortForwardSpec) -> Str
     }
 }
 
-/// What an inherited algorithm unit is: an inline set, a profile, or the default profile.
+/// What an inherited algorithm unit is: an inline set, a profile, or the built-in Modern set.
 pub const fn editor_algorithms_value(
     choice: Option<&transitus_core::model::AlgorithmChoice>,
 ) -> &'static str {
@@ -2493,7 +2495,7 @@ pub const fn editor_algorithms_value(
     match choice {
         Some(AlgorithmChoice::Inline(_)) => EDITOR_ALGORITHMS_CUSTOM_SET,
         Some(AlgorithmChoice::Profile(_)) => EDITOR_ALGORITHMS_PROFILE,
-        None => EDITOR_USE_DEFAULT,
+        None => EDITOR_ALGORITHMS_BUILTIN,
     }
 }
 
@@ -6029,6 +6031,11 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn an_unset_algorithm_unit_reads_as_the_builtin_modern_set() {
+        assert_eq!(editor_algorithms_value(None), "Built-in (Modern)");
+    }
 
     #[test]
     fn the_menu_count_label_shows_the_count_only_above_one() {

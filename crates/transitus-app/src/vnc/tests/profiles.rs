@@ -45,7 +45,7 @@ impl Data {
     /// Saves `session` leaving its port to the profile.
     fn save_bare(&self, session: &Session) {
         let store = TypedStore::<Session>::open(self.dir.path(), 3).expect("session store");
-        crate::remote_profiles::save_inheriting_port(&store, session);
+        store.save(session).expect("save the session");
     }
 
     /// Makes the default VNC profile `edit` made to an empty one; replaces an earlier default.

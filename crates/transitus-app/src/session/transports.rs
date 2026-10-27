@@ -884,7 +884,7 @@ impl ProfileSet {
         resolved: Option<SshConfigProfileId>,
     ) -> Result<&AlgorithmProfile, String> {
         self.ssh_library
-            .select(None, resolved, &self.rules.profiles)
+            .select(resolved, &self.rules.profiles)
             .map_err(|err| err.to_string())
     }
 

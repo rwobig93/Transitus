@@ -218,19 +218,3 @@ impl QuickProfile {
         })
     }
 }
-
-/// Saves `session` as a file that leaves its port to inheritance. Stored sessions write the
-/// standard port while it is unset (the format of the build before inheritance), so a port from
-/// a profile only reaches a stored session once that rule goes.
-#[cfg(test)]
-pub fn save_inheriting_port(store: &TypedStore<Session>, session: &Session) {
-    store.save(session).expect("save the session");
-    let path = store.dir().join(format!("{}.toml", session.id.0));
-    let text = std::fs::read_to_string(&path).expect("read the session file");
-    let kept: String = text
-        .lines()
-        .filter(|line| !line.starts_with("port = "))
-        .flat_map(|line| [line, "\n"])
-        .collect();
-    std::fs::write(&path, kept).expect("write the session file");
-}

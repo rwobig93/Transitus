@@ -11,7 +11,7 @@ use transitus_core::profiles::Profiles;
 use transitus_rdp::{Refreshed, RetryRefresh as _};
 
 use super::*;
-use crate::remote_profiles::{QuickProfile, save_inheriting_port};
+use crate::remote_profiles::QuickProfile;
 
 /// An RDP session that sets nothing but its host.
 fn bare(host: &str) -> Session {
@@ -56,7 +56,7 @@ impl Desk {
 
     /// Saves `session` leaving its port to the profile.
     fn save_bare(&self, session: &Session) {
-        save_inheriting_port(&self.store, session);
+        self.save(session);
     }
 
     /// Makes the default RDP profile `edit` made to an empty one; replaces an earlier default.

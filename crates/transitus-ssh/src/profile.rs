@@ -14,7 +14,7 @@
 //! Wiring for a session:
 //! ```text
 //! let library = ProfileLibrary::new();               // + save() for stored profiles
-//! let profile = library.select(default_id, session.algorithm_profile, &policy)?;
+//! let profile = library.select(session.algorithm_profile, &policy)?;
 //! profile.apply_to(&mut connect_config, &host_key_policy)?; // fills SshConnectConfig::algorithms
 //! let indicator = profile.legacy_report();            // 4-9 / 5-11 standing warning
 //! ```
@@ -552,16 +552,15 @@ impl ProfileLibrary {
         &self.profiles
     }
 
-    /// Picks the profile for a session: the session's own reference if set, else the app-wide
-    /// default, else "Modern". The result is checked against `policy`; there is no fallback
-    /// on any failure. Dropping the session override reverts to the default on the next call.
+    /// Picks the profile for a session: the session's own reference if set, else "Modern". The
+    /// result is checked against `policy`; there is no fallback on any failure. Dropping the
+    /// session override reverts to Modern on the next call.
     pub fn select(
         &self,
-        default: Option<SshConfigProfileId>,
         session_override: Option<SshConfigProfileId>,
         policy: &AlgorithmPolicy,
     ) -> Result<&AlgorithmProfile, SelectError> {
-        let id = session_override.or(default).unwrap_or(MODERN_PROFILE_ID);
+        let id = session_override.unwrap_or(MODERN_PROFILE_ID);
         let profile = self.get(id).ok_or(SelectError::UnknownProfile(id))?;
         policy.check(profile)?;
         Ok(profile)
@@ -1277,28 +1276,17 @@ mod tests {
     }
 
     #[test]
-    fn selection_prefers_the_session_override_then_default_then_modern() {
+    fn selection_prefers_the_session_override_then_modern() {
         let mut library = ProfileLibrary::new();
         let custom = stored("custom");
         library.save(&custom).expect("valid");
         let policy = AlgorithmPolicy::default();
 
-        let picked = |default, session| library.select(default, session, &policy).map(|p| p.id);
-        assert_eq!(picked(None, None), Ok(MODERN_PROFILE_ID));
-        assert_eq!(
-            picked(Some(LEGACY_NETWORK_GEAR_PROFILE_ID), None),
-            Ok(LEGACY_NETWORK_GEAR_PROFILE_ID)
-        );
-        // The override wins over the default.
-        assert_eq!(
-            picked(Some(LEGACY_NETWORK_GEAR_PROFILE_ID), Some(custom.id)),
-            Ok(custom.id)
-        );
-        // Removing the override reverts to the default on the next connect.
-        assert_eq!(
-            picked(Some(LEGACY_NETWORK_GEAR_PROFILE_ID), None),
-            Ok(LEGACY_NETWORK_GEAR_PROFILE_ID)
-        );
+        let picked = |session| library.select(session, &policy).map(|p| p.id);
+        assert_eq!(picked(None), Ok(MODERN_PROFILE_ID));
+        assert_eq!(picked(Some(custom.id)), Ok(custom.id));
+        // Removing the override reverts to Modern on the next connect.
+        assert_eq!(picked(None), Ok(MODERN_PROFILE_ID));
     }
 
     #[test]
@@ -1307,11 +1295,7 @@ mod tests {
         let missing = SshConfigProfileId::random();
         assert_eq!(
             library
-                .select(
-                    Some(MODERN_PROFILE_ID),
-                    Some(missing),
-                    &AlgorithmPolicy::default()
-                )
+                .select(Some(missing), &AlgorithmPolicy::default())
                 .map(|p| p.id),
             Err(SelectError::UnknownProfile(missing))
         );
@@ -1326,17 +1310,13 @@ mod tests {
         };
         assert_eq!(
             library
-                .select(None, Some(LEGACY_NETWORK_GEAR_PROFILE_ID), &policy)
+                .select(Some(LEGACY_NETWORK_GEAR_PROFILE_ID), &policy)
                 .map(|p| p.id),
             Err(SelectError::LegacyForbidden {
                 profile: "Legacy network gear".into()
             })
         );
-        assert!(
-            library
-                .select(None, Some(MODERN_PROFILE_ID), &policy)
-                .is_ok()
-        );
+        assert!(library.select(Some(MODERN_PROFILE_ID), &policy).is_ok());
     }
 
     #[test]
@@ -1346,10 +1326,10 @@ mod tests {
             forbid_legacy: false,
             allowed_profiles: Some(vec![MODERN_PROFILE_ID]),
         };
-        assert!(library.select(None, None, &policy).is_ok());
+        assert!(library.select(None, &policy).is_ok());
         assert_eq!(
             library
-                .select(Some(LEGACY_NETWORK_GEAR_PROFILE_ID), None, &policy)
+                .select(Some(LEGACY_NETWORK_GEAR_PROFILE_ID), &policy)
                 .map(|p| p.id),
             Err(SelectError::NotAllowed {
                 profile: "Legacy network gear".into()

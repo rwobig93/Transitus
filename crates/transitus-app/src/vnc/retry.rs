@@ -345,7 +345,7 @@ mod tests {
             config.port = None;
         }
         let store = TypedStore::<Session>::open(fixture.dir.path(), 3).expect("store");
-        crate::remote_profiles::save_inheriting_port(&store, &inheriting);
+        store.save(&inheriting).expect("save the session");
         assert!(
             matches!(fixture.retry.respec(), Respec::Keep),
             "the standard port"

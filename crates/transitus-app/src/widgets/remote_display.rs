@@ -25,7 +25,8 @@
 //! ([`RemoteDisplay::claim_message`], the Ctrl+Shift+K chord of the workspace, 12-49) and loses
 //! it on a click elsewhere, a focus change of its tile or panel, or when its window loses
 //! focus; either way the mapper releases what the remote side holds and re-syncs modifiers on
-//! return (see `transitus_display::input`). [`RemoteDisplay::has_keyboard`] is the captured
+//! return (see `transitus_display::input`). A click or the claim chord also restores the
+//! window-active half when the display missed its window's focus return while it was not drawn. [`RemoteDisplay::has_keyboard`] is the captured
 //! state a tab's bar shows with [`cue`].
 //!
 //! While it holds the keyboard it sends every key to the remote side except the chords the app
@@ -190,10 +191,27 @@ impl RemoteDisplay {
     /// `keyboard_gained`. `modifiers` are the modifiers to press on the remote side at once;
     /// pass none for a chord whose own modifiers must not reach it (the first modifier change
     /// after the claim re-syncs the rest, as after a click).
+    ///
+    /// The window state stays as the display last saw it, since the claim can run while the app
+    /// is in the background; the typed chord uses
+    /// [`chord_claim_message`](Self::chord_claim_message).
     pub fn claim_message(&self, modifiers: Modifiers) -> Message {
         self.message(Kind::Focus {
             focused: true,
             window_active: self.window_active,
+            modifiers,
+            then: None,
+        })
+    }
+
+    /// The message that gives the display the keyboard when the user typed the claim chord into
+    /// this window (the workspace's Ctrl+Shift+K). Unlike [`claim_message`](Self::claim_message)
+    /// it also marks the window active: the chord was delivered to the focused window, and the
+    /// display may have missed that window's focus return while it was not drawn.
+    pub fn chord_claim_message(&self, modifiers: Modifiers) -> Message {
+        self.message(Kind::Focus {
+            focused: true,
+            window_active: true,
             modifiers,
             then: None,
         })
@@ -205,6 +223,18 @@ impl RemoteDisplay {
         self.message(Kind::Focus {
             focused: true,
             window_active: true,
+            modifiers: Modifiers::default(),
+            then: None,
+        })
+    }
+
+    /// The message the widget publishes when its window gains (`true`) or loses focus (tests of the
+    /// hosts' focus handling).
+    #[cfg(test)]
+    pub fn window_focus_message(&self, active: bool) -> Message {
+        self.message(Kind::Focus {
+            focused: self.focused,
+            window_active: active,
             modifiers: Modifiers::default(),
             then: None,
         })
@@ -535,10 +565,12 @@ impl RemoteDisplayWidget<'_> {
                         button,
                         pressed: true,
                     });
-                if display.focused {
+                if display.has_keyboard() {
                     click.and_then(|click| self.capture(Kind::Input(click)))
                 } else {
-                    self.focus(state, true, display.window_active, click)
+                    // A press is delivered to the window that has focus, so the window is active
+                    // even when its focus return was missed while this display was not drawn.
+                    self.focus(state, true, true, click)
                         .map(shader::Action::and_capture)
                 }
             }
@@ -744,6 +776,100 @@ mod tests {
             display.update(key(&display, Scancode::SHIFT_LEFT, true)),
             Some(Event::Input(_))
         ));
+    }
+
+    /// The message the widget publishes for `event` with the pointer at `at`, over 8x8 bounds.
+    fn published(display: &RemoteDisplay, event: iced::Event, at: Point) -> Option<Message> {
+        use iced::widget::shader::Program;
+
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(8.0, 8.0));
+        RemoteDisplayWidget { display }
+            .update(
+                &mut WidgetState::default(),
+                &event,
+                bounds,
+                mouse::Cursor::Available(at),
+            )?
+            .into_inner()
+            .0
+    }
+
+    fn left_press() -> iced::Event {
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+    }
+
+    /// The window loses focus while the display is held, then the display is back in the tree
+    /// only after the window regained focus (the widget never saw `Focused`): the stuck state.
+    fn display_that_missed_its_window_focus_return() -> RemoteDisplay {
+        let mut display = display(8, 8);
+        display.update(focus(&display, true, true, Modifiers::default()));
+        let lost = published(
+            &display,
+            iced::Event::Window(window::Event::Unfocused),
+            Point::new(4.0, 4.0),
+        )
+        .expect("the widget reports the focus loss");
+        display.update(lost);
+        assert!(!display.has_keyboard());
+        display
+    }
+
+    #[test]
+    fn a_click_after_a_missed_window_focus_return_takes_the_keyboard() {
+        let mut display = display_that_missed_its_window_focus_return();
+
+        let click = published(&display, left_press(), Point::new(4.0, 4.0)).expect("a message");
+        let sent = display.update(click);
+
+        assert!(display.has_keyboard());
+        let Some(Event::Input(events)) = sent else {
+            panic!("the click is still sent, got {sent:?}");
+        };
+        assert!(events.iter().any(|event| matches!(
+            event,
+            RemoteInputEvent::PointerButton {
+                button: transitus_display::PointerButton::Left,
+                pressed: true,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn a_click_into_a_captured_display_only_clicks() {
+        let mut display = display(8, 8);
+        display.update(focus(&display, true, true, Modifiers::default()));
+
+        let click = published(&display, left_press(), Point::new(4.0, 4.0)).expect("a message");
+
+        assert!(!click.claims_keyboard(), "no focus change, just the button");
+        assert!(matches!(display.update(click), Some(Event::Input(_))));
+        assert!(display.has_keyboard());
+    }
+
+    #[test]
+    fn a_click_into_a_suspended_display_through_the_widget_leaves_it_without_the_keyboard() {
+        let mut display = display(8, 8);
+        display.set_suspended(true);
+
+        let click = published(&display, left_press(), Point::new(4.0, 4.0)).expect("a message");
+
+        assert_eq!(display.update(click), None);
+        assert!(!display.has_keyboard());
+    }
+
+    #[test]
+    fn the_claim_chord_message_restores_the_window_half_and_the_plain_claim_keeps_it() {
+        let mut display = display_that_missed_its_window_focus_return();
+
+        display.update(display.claim_message(Modifiers::default()));
+        assert!(
+            !display.has_keyboard(),
+            "the connect time claim may run in the background"
+        );
+
+        display.update(display.chord_claim_message(Modifiers::default()));
+        assert!(display.has_keyboard());
     }
 
     /// A key press as the widget sees it while the display holds the keyboard.

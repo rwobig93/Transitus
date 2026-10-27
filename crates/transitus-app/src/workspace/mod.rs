@@ -1298,7 +1298,7 @@ impl Workspace {
         }
         // The chord's modifiers (Ctrl+Shift) stay local: Windows reads a Ctrl+Shift press and
         // release as its input language switch. The first modifier report re-syncs the rest.
-        let claim = display.claim_message(transitus_display::Modifiers::default());
+        let claim = display.chord_claim_message(transitus_display::Modifiers::default());
         self.route_display(claim)
     }
 
@@ -4131,6 +4131,26 @@ mod tests {
         assert!(display_holds_keyboard(&mut workspace, tab));
         workspace.set_keyboard_focus(false);
         assert!(!display_holds_keyboard(&mut workspace, tab));
+    }
+
+    /// The window's focus return never reached the display (it was not drawn then), so it still
+    /// believes the window inactive; the claim chord is typed into the active window and repairs it.
+    #[test]
+    fn the_claim_chord_recovers_a_display_whose_window_focus_return_was_missed() {
+        let (mut workspace, tab, display_pane, _, _) = display_beside_terminal();
+        send(&mut workspace, Message::Focus(display_pane));
+        send(&mut workspace, Message::Action(Action::DisplayKeyboard));
+        assert!(display_holds_keyboard(&mut workspace, tab));
+
+        let lost = workspace
+            .display_mut(tab)
+            .expect("display")
+            .window_focus_message(false);
+        send(&mut workspace, Message::RemoteDisplay(lost));
+        assert!(!display_holds_keyboard(&mut workspace, tab));
+
+        send(&mut workspace, Message::Action(Action::DisplayKeyboard));
+        assert!(display_holds_keyboard(&mut workspace, tab));
     }
 
     /// From a focused panel the chord hands the keyboard to the display (the host moves the

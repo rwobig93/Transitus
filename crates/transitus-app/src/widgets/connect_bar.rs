@@ -346,7 +346,7 @@ impl ConnectBar {
         // Typing hides the tip too: until the first matches arrive it would cover them.
         let hide_tip = details_cover_tip || !self.input.is_empty();
         let input = key_hook(
-            style::text_field(strings::CONNECT_BAR_PLACEHOLDER, &self.input)
+            style::text_field(&strings::connect_bar_placeholder(), &self.input)
                 .id(self.input_id.clone())
                 .on_input(Message::Input)
                 .on_submit(Message::Submit)

@@ -5356,7 +5356,18 @@ pub const TERMINAL_MENU_NO_SELECTION: &str = "Nothing selected";
 pub const TERMINAL_MENU_NO_SCROLLBACK: &str = "No scrollback";
 
 // Connect bar (18-18)
-pub const CONNECT_BAR_PLACEHOLDER: &str = "Search sessions or [user@]host[:port]";
+const CONNECT_BAR_PLACEHOLDER: &str = "Search sessions or [user@]host[:port]";
+/// The connect field's placeholder; names the chord that focuses it, when it has one.
+pub fn connect_bar_placeholder() -> String {
+    connect_bar_placeholder_for(Chord::ConnectBar.label())
+}
+/// [`connect_bar_placeholder`] for a chord `label` (`None`: the chord is off).
+pub fn connect_bar_placeholder_for(label: Option<&str>) -> String {
+    match label {
+        Some(label) => format!("{CONNECT_BAR_PLACEHOLDER} ({label})"),
+        None => CONNECT_BAR_PLACEHOLDER.to_owned(),
+    }
+}
 pub const CONNECT_BAR_GO: &str = "Connect";
 /// The accessible name of the connect bar; names the chord that focuses it, when it has one.
 pub fn connect_bar_name() -> String {
@@ -6068,27 +6079,35 @@ mod tests {
         let _setting = ConnectBarChordSetting::scoped(ConnectBarChord::AltR);
         assert_eq!(connect_bar_name(), "Connect bar (Alt+R)");
         assert_eq!(
+            connect_bar_placeholder(),
+            "Search sessions or [user@]host[:port] (Alt+R)"
+        );
+        assert_eq!(
             connect_bar_field_tip(),
             "Focus this field from anywhere: Alt+R"
         );
-        for (choice, name, tip) in [
+        for (choice, name, tip, placeholder) in [
             (
                 ConnectBarChord::CtrlShift,
                 "Connect bar (Ctrl+Shift+G)",
                 "Focus this field from anywhere: Ctrl+Shift+G",
+                "Search sessions or [user@]host[:port] (Ctrl+Shift+G)",
             ),
             (
                 ConnectBarChord::Off,
                 "Connect bar",
                 "Search saved sessions or enter a host",
+                "Search sessions or [user@]host[:port]",
             ),
         ] {
             let label = Chord::ConnectBar.label_with(choice);
             assert_eq!(connect_bar_name_for(label), name);
             assert_eq!(connect_bar_field_tip_for(label), tip);
+            assert_eq!(connect_bar_placeholder_for(label), placeholder);
             ConnectBarChordSetting::set_global(choice);
             assert_eq!(connect_bar_name(), name, "the live setting is read");
             assert_eq!(connect_bar_field_tip(), tip);
+            assert_eq!(connect_bar_placeholder(), placeholder);
         }
         assert_eq!(connect_bar_chord_label(ConnectBarChord::AltR), "Alt+R");
         assert_eq!(

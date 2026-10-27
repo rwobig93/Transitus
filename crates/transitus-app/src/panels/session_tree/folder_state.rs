@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use transitus_core::model::FolderId;
 use transitus_core::storage::{LoadError, SingletonStore, StoreError, Versioned};
 
+use super::model::TreeModel;
+use crate::panels::state::FolderMode;
+
 /// File name inside the config directory.
 const FILE_NAME: &str = "folder-state.toml";
 /// Rotating backups kept for the file; the state is cheap to recreate.
@@ -80,22 +83,42 @@ impl FolderStore {
     }
 }
 
+/// What the first load of the tree does to its folders.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Startup {
+    /// Close exactly the folders the last run left closed.
+    Restore(HashSet<FolderId>),
+    ExpandAll,
+    CollapseAll,
+}
+
+impl Startup {
+    pub fn apply(self, model: &mut TreeModel) {
+        match self {
+            Self::Restore(closed) => model.restore_collapsed(closed),
+            Self::ExpandAll => model.expand_all(),
+            Self::CollapseAll => model.collapse_all(),
+        }
+    }
+}
+
 /// Keeps the saved closed folders in step with the tree while the user wants them remembered:
 /// reads them once at startup for the first load of the tree to apply, and writes the set again
-/// whenever it changes.
+/// whenever it changes. Expanded and Collapsed read and write nothing.
 #[derive(Default)]
 pub struct FolderMemory {
     store: Option<FolderStore>,
-    enabled: bool,
-    /// What was read at startup, waiting for the first load of the tree.
-    pending: Option<HashSet<FolderId>>,
+    mode: FolderMode,
+    /// What the first load of the tree applies, decided at startup.
+    pending: Option<Startup>,
     /// What the file holds; `None` when it is unknown or out of date.
     saved: Option<HashSet<FolderId>>,
 }
 
 impl FolderMemory {
-    /// Opens the file under `config_dir`. With `enabled` the saved folders are read now.
-    pub fn open(&mut self, config_dir: &Path, enabled: bool) {
+    /// Opens the file under `config_dir`. In [`FolderMode::Remember`] the saved folders are read
+    /// now.
+    pub fn open(&mut self, config_dir: &Path, mode: FolderMode) {
         self.store = match FolderStore::open(config_dir) {
             Ok(store) => Some(store),
             Err(err) => {
@@ -103,34 +126,43 @@ impl FolderMemory {
                 None
             }
         };
-        self.enabled = enabled;
-        self.pending = self
-            .store
-            .as_ref()
-            .filter(|_| enabled)
-            .map(FolderStore::load);
-        self.saved = self.pending.clone();
+        self.mode = mode;
+        let restored = match mode {
+            FolderMode::Remember => self.store.as_ref().map(FolderStore::load),
+            FolderMode::Expanded | FolderMode::Collapsed => None,
+        };
+        self.saved = restored.clone();
+        self.pending = match mode {
+            FolderMode::Remember => restored.map(Startup::Restore),
+            FolderMode::Expanded => Some(Startup::ExpandAll),
+            FolderMode::Collapsed => Some(Startup::CollapseAll),
+        };
     }
 
-    /// Turns remembering on or off. Turning it on writes the current set at the next
-    /// [`FolderMemory::sync`], so a file from before the pause is not read back later.
-    pub fn set_enabled(&mut self, enabled: bool) {
-        if self.enabled != enabled {
-            self.enabled = enabled;
+    /// Chooses the mode. Switching to [`FolderMode::Remember`] writes the current set at the next
+    /// [`FolderMemory::sync`], so a file from before the pause is not read back later; a startup
+    /// action not applied yet is dropped.
+    pub fn set_mode(&mut self, mode: FolderMode) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.pending = None;
             self.saved = None;
         }
     }
 
-    /// The folders saved by the last run, once; `None` when remembering is off or they were
-    /// already taken.
-    pub fn take_pending(&mut self) -> Option<HashSet<FolderId>> {
-        self.pending.take().filter(|_| self.enabled)
+    /// What the first load of the tree applies, once; `None` when it was already taken.
+    pub fn take_startup(&mut self) -> Option<Startup> {
+        self.pending.take()
     }
 
     /// Writes `closed` when remembering is on and the file does not hold it yet. A failed write
     /// is logged and tried again at the next change.
     pub fn sync(&mut self, closed: HashSet<FolderId>) {
-        let Some(store) = self.store.as_ref().filter(|_| self.enabled) else {
+        let Some(store) = self
+            .store
+            .as_ref()
+            .filter(|_| self.mode == FolderMode::Remember)
+        else {
             return;
         };
         if self.saved.as_ref() == Some(&closed) {
@@ -159,7 +191,7 @@ mod tests {
     fn a_changed_set_is_written_and_an_unchanged_one_is_not() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut memory = FolderMemory::default();
-        memory.open(dir.path(), true);
+        memory.open(dir.path(), FolderMode::Remember);
         let first = closed(2);
 
         memory.sync(first.clone());
@@ -175,7 +207,7 @@ mod tests {
     }
 
     #[test]
-    fn the_saved_folders_are_handed_over_once_and_only_while_remembering() {
+    fn the_startup_action_is_handed_over_once_and_only_remember_reads_the_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let saved = closed(3);
         FolderStore::open(dir.path())
@@ -184,13 +216,23 @@ mod tests {
             .expect("save");
 
         let mut memory = FolderMemory::default();
-        memory.open(dir.path(), true);
-        assert_eq!(memory.take_pending(), Some(saved));
-        assert_eq!(memory.take_pending(), None, "applied once");
+        memory.open(dir.path(), FolderMode::Remember);
+        assert_eq!(memory.take_startup(), Some(Startup::Restore(saved)));
+        assert_eq!(memory.take_startup(), None, "applied once");
 
-        let mut off = FolderMemory::default();
-        off.open(dir.path(), false);
-        assert_eq!(off.take_pending(), None, "off reads nothing");
+        for (mode, startup) in [
+            (FolderMode::Expanded, Startup::ExpandAll),
+            (FolderMode::Collapsed, Startup::CollapseAll),
+        ] {
+            let mut memory = FolderMemory::default();
+            memory.open(dir.path(), mode);
+            assert_eq!(
+                memory.take_startup(),
+                Some(startup),
+                "{mode:?} reads nothing"
+            );
+            assert_eq!(memory.take_startup(), None);
+        }
     }
 
     #[test]
@@ -202,13 +244,13 @@ mod tests {
             .save(&before)
             .expect("save");
         let mut memory = FolderMemory::default();
-        memory.open(dir.path(), false);
+        memory.open(dir.path(), FolderMode::Expanded);
         let now = closed(1);
 
         memory.sync(now.clone());
         assert_eq!(file(&dir), before, "off leaves the file alone");
 
-        memory.set_enabled(true);
+        memory.set_mode(FolderMode::Remember);
         memory.sync(now.clone());
         assert_eq!(file(&dir), now);
     }
@@ -221,7 +263,7 @@ mod tests {
             .save(&closed(2))
             .expect("save");
         let mut memory = FolderMemory::default();
-        memory.open(dir.path(), true);
+        memory.open(dir.path(), FolderMode::Remember);
 
         memory.sync(HashSet::new());
 

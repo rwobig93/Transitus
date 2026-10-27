@@ -1566,13 +1566,13 @@ impl App {
                 SettingsRequest::PanelOpenOn(slot, open_on) => {
                     self.panels.set_open_on(slot, open_on);
                 }
-                SettingsRequest::RememberFolders(on) => {
-                    self.panels.set_remember_folders(on);
+                SettingsRequest::FolderMode(mode) => {
+                    self.panels.set_folder_mode(mode);
                     if let Some(tree) = self
                         .panels
                         .host_mut::<SessionTree>(&SessionTree::panel_id())
                     {
-                        tree.set_remember_folders(on);
+                        tree.set_folder_mode(mode);
                     }
                 }
                 SettingsRequest::SendDefaults(defaults) => {
@@ -1630,7 +1630,7 @@ impl App {
         self.settings.sync_panel_opening(
             self.panels.open_on(Slot::Left),
             self.panels.open_on(Slot::Bottom),
-            self.panels.remember_folders(),
+            self.panels.folder_mode(),
         );
     }
 
@@ -2544,15 +2544,15 @@ impl App {
         .then_some(window)
     }
 
-    /// Has the session tree read which folders the last run left closed, when the saved layout
-    /// asks for them to be remembered; call before it loads.
+    /// Hands the session tree the saved folder mode, which reads the folders the last run left
+    /// closed when it asks for them to be remembered; call before it loads.
     fn restore_tree_folders(&mut self, config_dir: &Path) {
-        let remember = self.panels.remember_folders();
+        let mode = self.panels.folder_mode();
         if let Some(tree) = self
             .panels
             .host_mut::<SessionTree>(&SessionTree::panel_id())
         {
-            tree.remember_folders(config_dir, remember);
+            tree.folder_mode(config_dir, mode);
         }
     }
 
@@ -8806,7 +8806,7 @@ mod tests {
 
     #[test]
     fn the_panel_opening_rows_set_the_triggers_and_folder_memory_and_save_the_layout() {
-        use crate::panels::state::OpenOn;
+        use crate::panels::state::{FolderMode, OpenOn};
 
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
@@ -8814,23 +8814,24 @@ mod tests {
         let saved = || std::fs::read_to_string(dir.path().join("panel-layout.toml")).unwrap();
         assert_eq!(app.panels.open_on(Slot::Left), OpenOn::Hover);
         assert_eq!(app.panels.open_on(Slot::Bottom), OpenOn::Click);
-        assert!(app.panels.remember_folders());
+        assert_eq!(app.panels.folder_mode(), FolderMode::Remember);
 
         for message in [
             settings_screen::Message::SessionListOpenOnSelected(OpenOn::Click),
             settings_screen::Message::DrawerOpenOnSelected(OpenOn::Hover),
-            settings_screen::Message::RememberFoldersToggled(false),
+            settings_screen::Message::FolderModeSelected(FolderMode::Expanded),
         ] {
             let _ = app.update(Message::Settings(message));
         }
 
         assert_eq!(app.panels.open_on(Slot::Left), OpenOn::Click);
         assert_eq!(app.panels.open_on(Slot::Bottom), OpenOn::Hover);
-        assert!(!app.panels.remember_folders());
+        assert_eq!(app.panels.folder_mode(), FolderMode::Expanded);
         let text = saved();
         assert!(text.contains("left_open_on = \"click\""), "{text}");
         assert!(text.contains("bottom_open_on = \"hover\""), "{text}");
-        assert!(text.contains("remember_folders = false"), "{text}");
+        assert!(text.contains("folder_mode = \"expanded\""), "{text}");
+        assert!(!text.contains("remember_folders"), "{text}");
     }
 
     #[test]

@@ -88,6 +88,16 @@ pub enum OpenOn {
     Click,
 }
 
+/// How the session list's folders start: as the last run left them, all open or all closed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FolderMode {
+    #[default]
+    Remember,
+    Expanded,
+    Collapsed,
+}
+
 /// Everything the panel framework persists.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -99,9 +109,13 @@ pub struct PanelLayout {
     /// What opens the bottom drawer, the Extensibility drawer. A plain value, so also declared
     /// before the tables.
     pub bottom_open_on: OpenOn,
-    /// Whether the session list reopens with its folders open or closed as they were left. A
-    /// plain value, so also declared before the tables.
-    pub remember_folders: bool,
+    /// How the session list's folders start. A plain value, so also declared before the tables.
+    pub folder_mode: FolderMode,
+    /// The on/off switch an older version saved as `remember_folders`. Read so old files load,
+    /// then folded into [`PanelLayout::folder_mode`] by [`PanelLayout::sanitized`] and never
+    /// written. A plain value, so also declared before the tables.
+    #[serde(rename = "remember_folders", skip_serializing)]
+    legacy_remember_folders: Option<bool>,
     /// The bottom panel an older version saved as the open drawer. Read so old files load, then
     /// dropped by [`PanelLayout::sanitized`]: the drawer is an overlay and is not restored.
     /// A plain value, so also declared before the tables.
@@ -187,6 +201,12 @@ impl PanelLayout {
     #[must_use]
     pub fn sanitized(mut self) -> Self {
         self.drawer = None;
+        // Off used to mean every folder open at each start; an explicit mode wins.
+        if self.legacy_remember_folders.take() == Some(false)
+            && self.folder_mode == FolderMode::Remember
+        {
+            self.folder_mode = FolderMode::Expanded;
+        }
         for slot in Slot::ALL {
             let pref = self.slot_mut(slot);
             pref.size = slot.clamp_size(pref.size);
@@ -225,7 +245,8 @@ impl Default for PanelLayout {
             },
             left_open_on: OpenOn::Hover,
             bottom_open_on: OpenOn::Click,
-            remember_folders: true,
+            folder_mode: FolderMode::default(),
+            legacy_remember_folders: None,
             drawer: None,
             connect_width: None,
             panels: BTreeMap::new(),
@@ -376,7 +397,7 @@ mod tests {
         let defaults = PanelLayout::default();
         assert_eq!(defaults.open_on(Slot::Left), OpenOn::Hover);
         assert_eq!(defaults.open_on(Slot::Bottom), OpenOn::Click);
-        assert!(defaults.remember_folders);
+        assert_eq!(defaults.folder_mode, FolderMode::Remember);
 
         let old = tempfile::tempdir().expect("tempdir");
         std::fs::write(
@@ -387,19 +408,52 @@ mod tests {
         let loaded = store(&old).load().layout;
         assert_eq!(loaded.open_on(Slot::Left), OpenOn::Hover);
         assert_eq!(loaded.open_on(Slot::Bottom), OpenOn::Click);
-        assert!(loaded.remember_folders);
+        assert_eq!(loaded.folder_mode, FolderMode::Remember);
 
         let dir = tempfile::tempdir().expect("tempdir");
         let mut layout = sample();
         layout.set_open_on(Slot::Left, OpenOn::Click);
         layout.set_open_on(Slot::Bottom, OpenOn::Hover);
-        layout.remember_folders = false;
+        layout.folder_mode = FolderMode::Collapsed;
         store(&dir).save(&layout).expect("save");
         let text = std::fs::read_to_string(dir.path().join(LAYOUT_FILE_NAME)).expect("read");
         assert!(text.contains("left_open_on = \"click\""), "{text}");
         assert!(text.contains("bottom_open_on = \"hover\""), "{text}");
-        assert!(text.contains("remember_folders = false"), "{text}");
+        assert!(text.contains("folder_mode = \"collapsed\""), "{text}");
+        assert!(!text.contains("remember_folders"), "{text}");
         assert_eq!(store(&dir).load().layout, layout);
+    }
+
+    #[test]
+    fn the_folder_mode_comes_from_the_new_key_or_the_retired_switch() {
+        let mode_of = |text: &str| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(
+                dir.path().join(LAYOUT_FILE_NAME),
+                format!("schema_version = 2\n{text}"),
+            )
+            .expect("write");
+            let loaded = store(&dir).load();
+            assert!(loaded.notice.is_none(), "{:?}", loaded.notice);
+            store(&dir).save(&loaded.layout).expect("save");
+            let text = std::fs::read_to_string(dir.path().join(LAYOUT_FILE_NAME)).expect("read");
+            assert!(!text.contains("remember_folders"), "{text}");
+            loaded.layout.folder_mode
+        };
+
+        for (file, expected) in [
+            ("", FolderMode::Remember),
+            ("remember_folders = true", FolderMode::Remember),
+            ("remember_folders = false", FolderMode::Expanded),
+            ("folder_mode = \"collapsed\"", FolderMode::Collapsed),
+            ("folder_mode = \"expanded\"", FolderMode::Expanded),
+            (
+                "remember_folders = false\nfolder_mode = \"collapsed\"",
+                FolderMode::Collapsed,
+            ),
+        ] {
+            assert_eq!(mode_of(file), expected, "{file}");
+        }
     }
 
     #[test]

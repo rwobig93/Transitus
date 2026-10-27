@@ -26,7 +26,7 @@ The sections are listed in this order. **Administrator policy problems** and **S
 | Network | The app-wide proxy, see [Network](#network) |
 | Credential vault | Vault idle lock |
 | Panels and sending | Send line ending, confirm send above |
-| Panel opening | What opens the session list and the Extensibility drawer, remember folder state |
+| Panel opening | What opens the session list and the Extensibility drawer, folder state |
 | SSH host keys | Confirm new hosts, strict KEX, legacy host keys |
 | Custom themes | See [Create, edit and delete a custom theme](#create-edit-and-delete-a-custom-theme) |
 | File system | See [File system](#file-system) |
@@ -53,7 +53,7 @@ The sections are listed in this order. **Administrator policy problems** and **S
 | Confirm send above | A whole number from 1 to 1000 | 5 | Under **Panels and sending**. Type the number and choose **Apply**. A send to more sessions than this [asks first](broadcast.md#confirmation-for-large-sends). Stored as `confirm_threshold` in `command-panel.toml` |
 | Session list opens on | Hover, Click | Hover | Under **Panel opening**. What opens the [session list](folders.md#pin-or-auto-hide-the-session-list) while it is unpinned: the pointer reaching its tab at the left edge, or a click on it. F6 opens it either way. Stored as `left_open_on` in `panel-layout.toml` |
 | Extensibility opens on | Hover, Click | Click | Under **Panel opening**. What opens the Extensibility drawer, the panel along the bottom edge that holds **Send to sessions**, the [button bars](button-bars.md), [scripts](scripting.md) and [SFTP](sftp.md): the pointer reaching a tab, or a click on it. Ctrl+Alt+Down opens it either way. Stored as `bottom_open_on` in `panel-layout.toml` |
-| Remember folder state | On, Off | On | Under **Panel opening**. Reopens the folders of the session list as they were left, closed ones included; Off opens every folder at each start. Turning it on saves the folders as they are now. Stored as `remember_folders` in `panel-layout.toml`, and the closed folders in `folder-state.toml` |
+| Folder state | Remember, Expanded, Collapsed | Remember | Under **Panel opening**. Remember reopens the folders of the session list as they were left, closed ones included; Expanded opens every folder and Collapsed closes every folder that has content at each start. The choice applies at the next start; switching back to Remember saves the folders as they are now. Stored as `folder_mode` in `panel-layout.toml`; `folder-state.toml` holds the closed folders and is used by Remember only. A file from an older version with `remember_folders = false` reads as Expanded |
 | Confirm new hosts | Default, Yes, No | Default (Yes) | Under **SSH host keys**. No refuses hosts that are not in the known hosts list instead of asking. Stored as `tofu` in the `[ssh_host_key]` table of `settings.toml` |
 | Strict KEX | Default, Yes, No | Default (No) | Under **SSH host keys**. Yes refuses servers that do not support strict key exchange instead of only warning. Stored as `strict_kex_required` |
 | Legacy host keys | Default, Yes, No | Default (No) | Under **SSH host keys**. Yes accepts DSA, short RSA and SHA-1 `ssh-rsa` host keys. Stored as `allow_legacy_hostkey_algos`. See [host keys](sessions.md#host-keys) |

@@ -50,7 +50,7 @@ use crate::local_time::LocalTime;
 use crate::opener::{Opener, SystemOpener};
 use crate::panels::Slot;
 use crate::panels::command_panel::SendDefaults;
-use crate::panels::state::{OpenOn, PanelLayout};
+use crate::panels::state::{FolderMode, OpenOn, PanelLayout};
 use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
@@ -118,7 +118,7 @@ pub enum RowId {
     SessionListOpenOn,
     /// What opens the Extensibility drawer.
     DrawerOpenOn,
-    RememberFolders,
+    FolderState,
     HostKeyTofu,
     HostKeyStrictKex,
     HostKeyLegacy,
@@ -155,7 +155,7 @@ impl RowId {
     const PANEL_OPENING: [Self; 3] = [
         Self::SessionListOpenOn,
         Self::DrawerOpenOn,
-        Self::RememberFolders,
+        Self::FolderState,
     ];
 
     /// The rows of the Panels and sending section, in display order.
@@ -205,7 +205,7 @@ impl RowId {
             Self::SendConfirmThreshold => strings::DESC_SEND_CONFIRM_THRESHOLD,
             Self::SessionListOpenOn => strings::DESC_SESSION_LIST_OPEN_ON,
             Self::DrawerOpenOn => strings::DESC_DRAWER_OPEN_ON,
-            Self::RememberFolders => strings::DESC_REMEMBER_FOLDERS,
+            Self::FolderState => strings::DESC_FOLDER_STATE,
             Self::HostKeyTofu => strings::DESC_HOST_KEY_TOFU,
             Self::HostKeyStrictKex => strings::DESC_HOST_KEY_STRICT_KEX,
             Self::HostKeyLegacy => strings::DESC_HOST_KEY_LEGACY,
@@ -585,8 +585,8 @@ impl ProxyModeChoice {
 pub enum SettingsRequest {
     /// What opens the auto-hiding panels of a slot: the pointer or a click.
     PanelOpenOn(Slot, OpenOn),
-    /// Whether the session list remembers which folders are open.
-    RememberFolders(bool),
+    /// How the session list's folders start.
+    FolderMode(FolderMode),
     /// New starting line ending and confirmation threshold of the send panel.
     SendDefaults(SendDefaults),
     /// Open the theme editor on a custom theme by id, or on a new theme.
@@ -855,7 +855,7 @@ pub enum Message {
     SessionLogRetentionSubmitted,
     SessionListOpenOnSelected(OpenOn),
     DrawerOpenOnSelected(OpenOn),
-    RememberFoldersToggled(bool),
+    FolderModeSelected(FolderMode),
     SendLineEndingSelected(LineEnding),
     SendThresholdEdited(String),
     SendThresholdSubmitted,
@@ -1013,7 +1013,7 @@ pub struct SettingsModel {
     /// What the panels show now, read from their owners ([`SettingsModel::sync_panels`]).
     session_list_open_on: OpenOn,
     drawer_open_on: OpenOn,
-    remember_folders: bool,
+    folder_mode: FolderMode,
     send: SendDefaults,
     threshold_draft: String,
     /// The last submitted threshold was not a number from 1 to 1000.
@@ -1091,7 +1091,7 @@ impl SettingsModel {
             check_request: false,
             session_list_open_on: layout.left_open_on,
             drawer_open_on: layout.bottom_open_on,
-            remember_folders: layout.remember_folders,
+            folder_mode: layout.folder_mode,
             send: SendDefaults::default(),
             threshold_draft: SendDefaults::default().threshold.to_string(),
             threshold_invalid: false,
@@ -1250,16 +1250,16 @@ impl SettingsModel {
         self.send = send;
     }
 
-    /// Shows how the panels open and whether the session list remembers its folders.
+    /// Shows how the panels open and how the session list's folders start.
     pub fn sync_panel_opening(
         &mut self,
         session_list: OpenOn,
         drawer: OpenOn,
-        remember_folders: bool,
+        folder_mode: FolderMode,
     ) {
         self.session_list_open_on = session_list;
         self.drawer_open_on = drawer;
-        self.remember_folders = remember_folders;
+        self.folder_mode = folder_mode;
     }
 
     /// Takes the Check now request, if the button was pressed while it was usable; the app then
@@ -1342,7 +1342,7 @@ impl SettingsModel {
             | RowId::SendConfirmThreshold
             | RowId::SessionListOpenOn
             | RowId::DrawerOpenOn
-            | RowId::RememberFolders => {
+            | RowId::FolderState => {
                 return RowState::Editable;
             }
             RowId::HostKeyTofu => self.locked.ssh_host_key_tofu,
@@ -1677,9 +1677,9 @@ impl SettingsModel {
                 strings::open_on_label(self.drawer_open_on).to_owned(),
             ),
             row(
-                RowId::RememberFolders,
-                strings::LABEL_REMEMBER_FOLDERS,
-                strings::on_off_label(self.remember_folders).to_owned(),
+                RowId::FolderState,
+                strings::LABEL_FOLDER_STATE,
+                strings::folder_mode_label(self.folder_mode).to_owned(),
             ),
         ]
     }
@@ -2045,9 +2045,9 @@ impl SettingsModel {
                     .push(SettingsRequest::PanelOpenOn(Slot::Bottom, open_on));
                 return;
             }
-            Message::RememberFoldersToggled(on) => {
-                self.remember_folders = on;
-                self.requests.push(SettingsRequest::RememberFolders(on));
+            Message::FolderModeSelected(mode) => {
+                self.folder_mode = mode;
+                self.requests.push(SettingsRequest::FolderMode(mode));
                 return;
             }
             Message::SendLineEndingSelected(ending) => {
@@ -2706,10 +2706,7 @@ impl SettingsModel {
             (RowId::DrawerOpenOn, true) => {
                 open_on_select(self.drawer_open_on, Message::DrawerOpenOnSelected)
             }
-            (RowId::RememberFolders, true) => key_check(self.remember_folders)
-                .label(strings::REMEMBER_FOLDERS_ENABLE)
-                .on_toggle(Message::RememberFoldersToggled)
-                .into(),
+            (RowId::FolderState, true) => folder_mode_select(self.folder_mode),
             (RowId::SendLineEnding, true) => {
                 let choice = |value| Choice {
                     value,
@@ -2946,6 +2943,24 @@ fn open_on_select<'a>(current: OpenOn, on_select: fn(OpenOn) -> Message) -> Elem
         [OpenOn::Hover, OpenOn::Click].map(choice),
         Some(choice(current)),
         move |c| on_select(c.value),
+    )
+    .into()
+}
+
+fn folder_mode_select<'a>(current: FolderMode) -> Element<'a, Message> {
+    let choice = |value| Choice {
+        value,
+        label: strings::folder_mode_label(value),
+    };
+    key_select(
+        [
+            FolderMode::Remember,
+            FolderMode::Expanded,
+            FolderMode::Collapsed,
+        ]
+        .map(choice),
+        Some(choice(current)),
+        move |c| Message::FolderModeSelected(c.value),
     )
     .into()
 }
@@ -4372,18 +4387,18 @@ mod tests {
                 strings::DESC_SESSION_LIST_OPEN_ON,
             ),
             (RowId::DrawerOpenOn, "Click", strings::DESC_DRAWER_OPEN_ON),
-            (RowId::RememberFolders, "On", strings::DESC_REMEMBER_FOLDERS),
+            (RowId::FolderState, "Remember", strings::DESC_FOLDER_STATE),
         ] {
             let row = find(&model, id);
             assert_eq!((row.value.as_str(), row.state), (value, RowState::Editable));
             assert_eq!(row.description, Some(description));
         }
 
-        model.sync_panel_opening(OpenOn::Click, OpenOn::Hover, false);
+        model.sync_panel_opening(OpenOn::Click, OpenOn::Hover, FolderMode::Collapsed);
 
         assert_eq!(find(&model, RowId::SessionListOpenOn).value, "Click");
         assert_eq!(find(&model, RowId::DrawerOpenOn).value, "Hover");
-        assert_eq!(find(&model, RowId::RememberFolders).value, "Off");
+        assert_eq!(find(&model, RowId::FolderState).value, "Collapsed");
     }
 
     #[test]
@@ -4392,19 +4407,19 @@ mod tests {
 
         model.update(Message::SessionListOpenOnSelected(OpenOn::Click));
         model.update(Message::DrawerOpenOnSelected(OpenOn::Hover));
-        model.update(Message::RememberFoldersToggled(false));
+        model.update(Message::FolderModeSelected(FolderMode::Collapsed));
 
         assert_eq!(
             model.take_requests(),
             [
                 SettingsRequest::PanelOpenOn(Slot::Left, OpenOn::Click),
                 SettingsRequest::PanelOpenOn(Slot::Bottom, OpenOn::Hover),
-                SettingsRequest::RememberFolders(false),
+                SettingsRequest::FolderMode(FolderMode::Collapsed),
             ]
         );
         assert_eq!(find(&model, RowId::SessionListOpenOn).value, "Click");
         assert_eq!(find(&model, RowId::DrawerOpenOn).value, "Hover");
-        assert_eq!(find(&model, RowId::RememberFolders).value, "Off");
+        assert_eq!(find(&model, RowId::FolderState).value, "Collapsed");
         assert!(!settings_file_exists(&dir));
     }
 
@@ -6038,7 +6053,7 @@ mod tests {
             (SettingsSection::Vault, 1),
             // The send line ending list, the confirmation threshold field with its Apply button.
             (SettingsSection::PanelsSending, 3),
-            // The session list and drawer trigger lists and the folder memory switch.
+            // The session list and drawer trigger lists and the folder state list.
             (SettingsSection::PanelOpening, 3),
             // The three host key lists.
             (SettingsSection::SshHostKeys, 3),
@@ -6385,13 +6400,19 @@ mod tests {
                 "Down moves the session list from Hover to Click: {:?}",
                 opening[0]
             );
-            for at in [1, 2] {
-                assert!(
-                    opening[at].is_empty(),
-                    "Down does nothing on opening control {at}: {:?}",
-                    opening[at]
-                );
-            }
+            assert!(
+                matches!(
+                    opening[2][..],
+                    [Message::FolderModeSelected(FolderMode::Expanded)]
+                ),
+                "Down moves the folder state from Remember to Expanded: {:?}",
+                opening[2]
+            );
+            assert!(
+                opening[1].is_empty(),
+                "Down does nothing on the last list: {:?}",
+                opening[1]
+            );
 
             let keys = down(&mut model, SettingsSection::SshHostKeys);
             for (at, expected) in ["Tofu", "StrictKex", "Legacy"].into_iter().enumerate() {
@@ -6446,12 +6467,6 @@ mod tests {
                 matches!(panels[2][..], [Message::SendThresholdSubmitted]),
                 "{:?}",
                 panels[2]
-            );
-            let opening = space(&mut model, SettingsSection::PanelOpening);
-            assert!(
-                matches!(opening[2][..], [Message::RememberFoldersToggled(false)]),
-                "{:?}",
-                opening[2]
             );
             let themes = space(&mut model, SettingsSection::CustomThemes);
             assert!(

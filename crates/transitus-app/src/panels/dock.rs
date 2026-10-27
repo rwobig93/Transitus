@@ -27,7 +27,7 @@
 
 use std::collections::BTreeSet;
 
-use super::state::{OpenOn, PanelLayout};
+use super::state::{FolderMode, OpenOn, PanelLayout};
 use super::{PanelId, Slot};
 
 /// Thickness of the edge strip that holds the tabs of non-docked panels.
@@ -335,9 +335,9 @@ impl Dock {
         self.layout.set_open_on(slot, open_on);
     }
 
-    /// Chooses whether the session list remembers which folders are open.
-    pub fn set_remember_folders(&mut self, on: bool) {
-        self.layout.remember_folders = on;
+    /// Chooses how the session list's folders start.
+    pub fn set_folder_mode(&mut self, mode: FolderMode) {
+        self.layout.folder_mode = mode;
     }
 
     /// Pins (docks) or unpins (auto-hides) the left panel `id`. Pinning also expands the panel

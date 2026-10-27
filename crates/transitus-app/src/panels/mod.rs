@@ -112,7 +112,7 @@ use iced::keyboard::{self, Key};
 use iced::{Element, Point, Subscription, Task, event, mouse, window};
 
 use dock::{Dock, DockError};
-use state::{LayoutStore, OpenOn, PanelLayout};
+use state::{FolderMode, LayoutStore, OpenOn, PanelLayout};
 
 use crate::strings;
 use crate::widgets::focus_ops::unfocus_all;
@@ -470,16 +470,15 @@ impl<M: Send + 'static> Panels<M> {
         self.dock.layout().open_on(slot)
     }
 
-    /// Chooses whether the session list reopens with its folders as they were left, and saves
-    /// the choice.
-    pub fn set_remember_folders(&mut self, on: bool) {
-        self.dock.set_remember_folders(on);
+    /// Chooses how the session list's folders start and saves the choice.
+    pub fn set_folder_mode(&mut self, mode: FolderMode) {
+        self.dock.set_folder_mode(mode);
         self.persist();
     }
 
-    /// Whether the session list remembers which folders are open.
-    pub fn remember_folders(&self) -> bool {
-        self.dock.layout().remember_folders
+    /// How the session list's folders start.
+    pub fn folder_mode(&self) -> FolderMode {
+        self.dock.layout().folder_mode
     }
 
     /// The dock state, for reading which panels are docked, collapsed, focused or overlaid.
@@ -1199,17 +1198,17 @@ mod tests {
         panels.load_persisted(dir.path());
         assert_eq!(panels.open_on(Slot::Left), OpenOn::Hover);
         assert_eq!(panels.open_on(Slot::Bottom), OpenOn::Click);
-        assert!(panels.remember_folders());
+        assert_eq!(panels.folder_mode(), FolderMode::Remember);
 
         panels.set_open_on(Slot::Left, OpenOn::Click);
         panels.set_open_on(Slot::Bottom, OpenOn::Hover);
-        panels.set_remember_folders(false);
+        panels.set_folder_mode(FolderMode::Collapsed);
 
         let mut restored = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
         restored.load_persisted(dir.path());
         assert_eq!(restored.open_on(Slot::Left), OpenOn::Click);
         assert_eq!(restored.open_on(Slot::Bottom), OpenOn::Hover);
-        assert!(!restored.remember_folders());
+        assert_eq!(restored.folder_mode(), FolderMode::Collapsed);
     }
 
     #[test]

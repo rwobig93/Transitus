@@ -113,6 +113,7 @@ use self::model::{
 };
 use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
 use super::row_cues::{self, DropEdge};
+use super::state::FolderMode;
 use super::{PanelHost, PanelId, Slot};
 use crate::dialogs::popup::{self, Popup};
 use crate::dialogs::session_editor::SessionInfo;
@@ -538,15 +539,17 @@ impl SessionTree {
         }
     }
 
-    /// Reads which folders the last run left closed from `config_dir`, for the first load of the
-    /// tree to apply when `enabled`; call before [`open`](Self::open).
-    pub fn remember_folders(&mut self, config_dir: &Path, enabled: bool) {
-        self.folders.open(config_dir, enabled);
+    /// Sets how the folders start: with [`FolderMode::Remember`] it reads which folders the last
+    /// run left closed from `config_dir`; the first load of the tree applies the mode. Call before
+    /// [`open`](Self::open).
+    pub fn folder_mode(&mut self, config_dir: &Path, mode: FolderMode) {
+        self.folders.open(config_dir, mode);
     }
 
-    /// Turns remembering the closed folders on or off; on, the current state is saved now.
-    pub fn set_remember_folders(&mut self, enabled: bool) {
-        self.folders.set_enabled(enabled);
+    /// Changes the folder mode for the next start; [`FolderMode::Remember`] saves the current
+    /// state now. The folders on screen stay as they are.
+    pub fn set_folder_mode(&mut self, mode: FolderMode) {
+        self.folders.set_mode(mode);
         self.save_folders();
     }
 
@@ -788,8 +791,8 @@ impl SessionTree {
             Ok(snapshot) => {
                 let skipped = snapshot.skipped;
                 self.model.replace_all(snapshot.folders, snapshot.sessions);
-                if let Some(closed) = self.folders.take_pending() {
-                    self.model.restore_collapsed(closed);
+                if let Some(startup) = self.folders.take_startup() {
+                    startup.apply(&mut self.model);
                 }
                 self.load = LoadState::Ready { skipped };
                 Outcome::task(self.refresh_rows())
@@ -3909,12 +3912,12 @@ mod tests {
 
     fn remembering_tree(
         config: &Path,
-        enabled: bool,
+        mode: FolderMode,
         folders: &[Folder],
         sessions: &[Session],
     ) -> Harness {
         Harness::with_setup(folders, sessions, |tree| {
-            tree.remember_folders(config, enabled);
+            tree.folder_mode(config, mode);
         })
     }
 
@@ -3924,7 +3927,7 @@ mod tests {
         let config = tempfile::tempdir().expect("tempdir");
         let folders = [lab.clone(), core.clone()];
         let sessions = [a.clone()];
-        let mut first = remembering_tree(config.path(), true, &folders, &sessions);
+        let mut first = remembering_tree(config.path(), FolderMode::Remember, &folders, &sessions);
         assert_eq!(
             first.names(),
             ["Lab", "  Core", "    alpha"],
@@ -3932,15 +3935,15 @@ mod tests {
         );
 
         let _ = first.send(Message::ToggleFolder(core.id));
-        let mut second = remembering_tree(config.path(), true, &folders, &sessions);
+        let mut second = remembering_tree(config.path(), FolderMode::Remember, &folders, &sessions);
         assert_eq!(second.names(), ["Lab", "  Core"], "Core stays closed");
 
         let _ = second.send(Message::CollapseAll);
-        let mut third = remembering_tree(config.path(), true, &folders, &sessions);
+        let mut third = remembering_tree(config.path(), FolderMode::Remember, &folders, &sessions);
         assert_eq!(third.names(), ["Lab"]);
 
         let _ = third.send(Message::ExpandAll);
-        let fourth = remembering_tree(config.path(), true, &folders, &sessions);
+        let fourth = remembering_tree(config.path(), FolderMode::Remember, &folders, &sessions);
         assert_eq!(
             fourth.names(),
             ["Lab", "  Core", "    alpha"],
@@ -3954,12 +3957,12 @@ mod tests {
         let config = tempfile::tempdir().expect("tempdir");
         let folders = [lab.clone(), core];
         let sessions = [a];
-        let mut first = remembering_tree(config.path(), true, &folders, &sessions);
+        let mut first = remembering_tree(config.path(), FolderMode::Remember, &folders, &sessions);
 
         let _ = first.send(Message::OpenMenu(NodeId::Folder(lab.id)));
         let _ = first.send(Message::Menu(MenuCommand::CollapseSubtree));
 
-        let next = remembering_tree(config.path(), true, &folders, &sessions);
+        let next = remembering_tree(config.path(), FolderMode::Remember, &folders, &sessions);
         assert_eq!(next.names(), ["Lab"]);
     }
 
@@ -3969,10 +3972,10 @@ mod tests {
         let config = tempfile::tempdir().expect("tempdir");
         let folders = [lab.clone(), core];
         let sessions = [a];
-        let mut first = remembering_tree(config.path(), true, &folders, &sessions);
+        let mut first = remembering_tree(config.path(), FolderMode::Remember, &folders, &sessions);
         let _ = first.send(Message::ToggleFolder(lab.id));
 
-        let mut off = remembering_tree(config.path(), false, &folders, &sessions);
+        let mut off = remembering_tree(config.path(), FolderMode::Expanded, &folders, &sessions);
         assert_eq!(
             off.names(),
             ["Lab", "  Core", "    alpha"],
@@ -3981,7 +3984,7 @@ mod tests {
         let _ = off.send(Message::ExpandAll);
         let _ = off.send(Message::CollapseAll);
 
-        let back = remembering_tree(config.path(), true, &folders, &sessions);
+        let back = remembering_tree(config.path(), FolderMode::Remember, &folders, &sessions);
         assert_eq!(
             back.names(),
             ["Lab"],
@@ -3995,13 +3998,93 @@ mod tests {
         let config = tempfile::tempdir().expect("tempdir");
         let folders = [lab.clone(), core];
         let sessions = [a];
-        let mut first = remembering_tree(config.path(), false, &folders, &sessions);
+        let mut first = remembering_tree(config.path(), FolderMode::Expanded, &folders, &sessions);
         let _ = first.send(Message::ToggleFolder(lab.id));
 
-        first.tree.set_remember_folders(true);
+        first.tree.set_folder_mode(FolderMode::Remember);
 
-        let next = remembering_tree(config.path(), true, &folders, &sessions);
+        let next = remembering_tree(config.path(), FolderMode::Remember, &folders, &sessions);
         assert_eq!(next.names(), ["Lab"]);
+    }
+
+    #[test]
+    fn the_collapsed_mode_closes_every_folder_with_content_on_the_first_load_only() {
+        let (lab, core, a, _) = lab_fixture();
+        let config = tempfile::tempdir().expect("tempdir");
+        let empty = folder("Empty", None);
+        let folders = [lab.clone(), core, empty];
+        let sessions = [a];
+
+        let mut h = remembering_tree(config.path(), FolderMode::Collapsed, &folders, &sessions);
+        assert_eq!(
+            h.names(),
+            ["Empty", "Lab"],
+            "only folders with content close"
+        );
+        assert!(
+            !config.path().join("folder-state.toml").exists(),
+            "the mode saves nothing"
+        );
+
+        let _ = h.send(Message::ToggleFolder(lab.id));
+        let snapshot = h
+            .tree
+            .repo
+            .as_ref()
+            .expect("repo")
+            .load_all()
+            .expect("load");
+        let _ = h.send(Message::Loaded(Arc::new(Ok(snapshot))));
+
+        assert_eq!(
+            h.names(),
+            ["Empty", "Lab", "  Core"],
+            "a later load does not close the folders again"
+        );
+    }
+
+    #[test]
+    fn the_expanded_and_collapsed_modes_ignore_and_keep_the_saved_folders() {
+        let (lab, core, a, _) = lab_fixture();
+        let config = tempfile::tempdir().expect("tempdir");
+        let folders = [lab.clone(), core];
+        let sessions = [a];
+        let mut first = remembering_tree(config.path(), FolderMode::Remember, &folders, &sessions);
+        let _ = first.send(Message::ToggleFolder(lab.id));
+
+        let mut expanded =
+            remembering_tree(config.path(), FolderMode::Expanded, &folders, &sessions);
+        assert_eq!(expanded.names(), ["Lab", "  Core", "    alpha"]);
+        let _ = expanded.send(Message::CollapseAll);
+        let mut collapsed =
+            remembering_tree(config.path(), FolderMode::Collapsed, &folders, &sessions);
+        assert_eq!(collapsed.names(), ["Lab"]);
+        let _ = collapsed.send(Message::ExpandAll);
+
+        let back = remembering_tree(config.path(), FolderMode::Remember, &folders, &sessions);
+        assert_eq!(
+            back.names(),
+            ["Lab"],
+            "the file kept what the first run saved"
+        );
+    }
+
+    #[test]
+    fn switching_from_the_collapsed_mode_to_remember_saves_the_folders_as_they_are_now() {
+        let (lab, core, a, _) = lab_fixture();
+        let config = tempfile::tempdir().expect("tempdir");
+        let folders = [lab.clone(), core];
+        let sessions = [a];
+        let mut first = remembering_tree(config.path(), FolderMode::Remember, &folders, &sessions);
+        let _ = first.send(Message::ToggleFolder(lab.id));
+        let mut second =
+            remembering_tree(config.path(), FolderMode::Collapsed, &folders, &sessions);
+        let _ = second.send(Message::ExpandAll);
+
+        second.tree.set_folder_mode(FolderMode::Remember);
+
+        let next = remembering_tree(config.path(), FolderMode::Remember, &folders, &sessions);
+        assert_eq!(next.names(), ["Lab", "  Core", "    alpha"]);
     }
 
     #[test]
@@ -4010,7 +4093,7 @@ mod tests {
         let config = tempfile::tempdir().expect("tempdir");
         let folders = [lab.clone(), core.clone()];
         let sessions = [a];
-        let mut first = remembering_tree(config.path(), true, &folders, &sessions);
+        let mut first = remembering_tree(config.path(), FolderMode::Remember, &folders, &sessions);
         let _ = first.send(Message::ToggleFolder(core.id));
         let _ = first.send(Message::ToggleFolder(lab.id));
         assert_eq!(

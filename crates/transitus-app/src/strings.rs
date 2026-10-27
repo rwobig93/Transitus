@@ -4995,10 +4995,16 @@ pub const LABEL_SESSION_LIST_OPEN_ON: &str = "Session list opens on";
 pub const DESC_SESSION_LIST_OPEN_ON: &str = "Hover opens the session list when the pointer reaches its tab on the left edge; Click waits for a click on the tab. It applies while the list is not pinned. F6 opens it either way";
 pub const LABEL_DRAWER_OPEN_ON: &str = "Extensibility opens on";
 pub const DESC_DRAWER_OPEN_ON: &str = "The Extensibility drawer holds Send to sessions, the button bars, scripts and SFTP. Hover opens it when the pointer reaches its tab along the bottom edge; Click waits for a click on the tab. Ctrl+Alt+Down opens it either way";
-pub const LABEL_REMEMBER_FOLDERS: &str = "Remember folder state";
-pub const REMEMBER_FOLDERS_ENABLE: &str =
-    "Reopen the folders of the session list as they were left";
-pub const DESC_REMEMBER_FOLDERS: &str = "When off, every folder is open each time Transitus starts";
+pub const LABEL_FOLDER_STATE: &str = "Folder state";
+pub const DESC_FOLDER_STATE: &str = "Remember reopens the folders of the session list as you left them; Expanded opens every folder and Collapsed closes every folder each time Transitus starts";
+
+pub const fn folder_mode_label(mode: crate::panels::state::FolderMode) -> &'static str {
+    match mode {
+        crate::panels::state::FolderMode::Remember => "Remember",
+        crate::panels::state::FolderMode::Expanded => "Expanded",
+        crate::panels::state::FolderMode::Collapsed => "Collapsed",
+    }
+}
 
 pub const fn open_on_label(open_on: crate::panels::state::OpenOn) -> &'static str {
     match open_on {

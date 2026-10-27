@@ -7,6 +7,7 @@ real shell. The host is simulated by `HostSim` plus the authored fixtures in tes
 # Python native packages
 import ast
 import os
+import random
 import re
 import shlex
 import shutil
@@ -162,7 +163,7 @@ class World:
 			CommandResult(0, "TIME  PID UID GID SIG COREFILE EXE\nMon 2026-10-05 10:00:01 UTC 4242 1000 1000 SIGSEGV present /usr/bin/foo\n"),
 			mutates=False,
 		)
-		table.add(r"^sh -c .*sort -rn .* transitus-sh find", CommandResult(0, "1048576 /listed/big.bin\n4096 /listed/small\n"), mutates=False)
+		table.add(r"^sh -c .*print r\[i\].* transitus-sh find", CommandResult(0, "1048576 /listed/big.bin\n4096 /listed/small\n"), mutates=False)
 		if self.distro not in FIXTURES:
 			FIXTURES[self.distro] = FixtureSet.load(self.distro, SLUG)
 		FIXTURES[self.distro].install(table)
@@ -850,6 +851,50 @@ class FindShellTests(unittest.TestCase):
 			{name for name in self.remaining() if (self.work / name).is_file()},
 			{"log/syslog", "log/app.log", "log/journal/system@abc-0000000000000001-0005.journal", "log/journal/user-1000.journal", "log/fresh.log.1"},
 		)
+
+
+@unittest.skipUnless(GNU_FIND, "needs GNU find, sort, awk and a POSIX shell")
+class ListingBoundTests(unittest.TestCase):
+	"""The awk program of `FindExpression.listing` keeps the 15 biggest lines while streaming and prints what `sort -rn | head -n 15` prints."""
+
+	LIMIT = 15
+
+	def setUp(self) -> None:
+		self.script = ScriptLoader.load(SLUG).FindExpression((), ()).listing(as_root=False).words[2]
+		self.env = {**os.environ, "LC_ALL": "C"}
+
+	def piped(self, script: str, *args: str, text: str) -> list[str]:
+		done = subprocess.run(["sh", "-c", script, "transitus-sh", *args], input=text, capture_output=True, text=True, encoding="utf-8", env=self.env, timeout=60, check=False)
+		self.assertEqual(done.returncode, 0, done.stderr)
+		return done.stdout.splitlines()
+
+	def expected(self, lines: list[str]) -> list[str]:
+		top = self.piped('sort -rn | head -n "$1"', str(self.LIMIT), text="".join(f"{line}\n" for line in lines))
+		return [*top, f"... and {len(lines) - self.LIMIT} more"] if len(lines) > self.LIMIT else top
+
+	def check(self, lines: list[str]) -> None:
+		self.assertEqual(self.piped(self.script, "cat", text="".join(f"{line}\n" for line in lines)), self.expected(lines))
+
+	def test_fewer_than_fifteen_lines_are_all_listed_largest_first(self) -> None:
+		self.check(["10 /a", "300 /b c", "20 /d"])
+
+	def test_no_lines_print_nothing(self) -> None:
+		self.assertEqual(self.piped(self.script, "cat", text=""), [])
+
+	def test_exactly_fifteen_and_sixteen_lines(self) -> None:
+		for count in (self.LIMIT, self.LIMIT + 1):
+			with self.subTest(count=count):
+				self.check([f"{(index * 7) % 23} /dir/file {index}" for index in range(count)])
+
+	def test_ten_thousand_lines_with_many_ties_and_paths_with_spaces(self) -> None:
+		generator = random.Random(7)
+		self.check([f"{generator.randrange(0, 60)} /var/tmp/some dir {index}/a  b.bin" for index in range(10000)])
+
+	def test_the_biggest_sizes_win_even_when_they_arrive_last_or_first(self) -> None:
+		ascending = [f"{index} /f{index}" for index in range(1, 200)]
+		self.check(ascending)
+		self.check(list(reversed(ascending)))
+		self.check([f"{2**40 + index} /huge{index}" for index in range(40)])
 
 
 # endregion

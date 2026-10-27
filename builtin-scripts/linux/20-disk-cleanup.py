@@ -275,9 +275,13 @@ class FindExpression:
 		return Command.sh('"$@" 2>/dev/null | awk \'{s+=$1} END {printf "%.0f\\n", s}\'', *self.words, "-printf", "%s\\n", mutates=False, needs_root=as_root)
 
 	def listing(self, *, as_root: bool) -> Command:
-		# The 15 biggest matches, then a count of the rest.
+		# The 15 biggest matches, then a count of the rest. awk keeps only those 15 while it streams, ordered like `sort -rn` (size, then line, descending).
 		return Command.sh(
-			'"$@" 2>/dev/null | sort -rn | awk \'NR <= 15 {print} END {if (NR > 15) print "... and " NR - 15 " more"}\'',
+			'"$@" 2>/dev/null | awk \'function b(s,l,t,m){return s>t||(s==t&&l>m)} '
+			"{n++;s=$1+0;if(n<=15){z[n]=s;r[n]=$0;if(n==1)w=1;else if(b(z[w],r[w],s,$0))w=n;next} "
+			"if(!b(s,$0,z[w],r[w]))next;z[w]=s;r[w]=$0;w=1;for(i=2;i<=15;i++)if(b(z[w],r[w],z[i],r[i]))w=i} "
+			"END{c=n<15?n:15;for(i=2;i<=c;i++){s=z[i];l=r[i];for(j=i-1;j>=1&&b(s,l,z[j],r[j]);j--){z[j+1]=z[j];r[j+1]=r[j]}z[j+1]=s;r[j+1]=l} "
+			'for(i=1;i<=c;i++)print r[i];if(n>15)print "... and " n-15 " more"}\'',
 			*self.words,
 			"-printf",
 			"%s %p\\n",

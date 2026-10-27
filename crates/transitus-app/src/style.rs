@@ -8,12 +8,13 @@
 //! Pass a function straight to a widget, for example `button(..).style(style::button_secondary)`
 //! or `container(..).style(style::panel)`.
 
+use iced::gradient::Linear;
 use iced::overlay::menu;
 use iced::theme::palette::{Extended, Pair};
 use iced::widget::pick_list::{Status as ListStatus, Style as ListStyle};
 use iced::widget::text_editor as editor;
 use iced::widget::{Scrollable, TextInput, button, checkbox, container, scrollable, text_input};
-use iced::{Background, Border, Color, Element, Shadow, Theme, border};
+use iced::{Background, Border, Color, Element, Gradient, Radians, Shadow, Theme, border};
 
 use crate::theme::Derived;
 
@@ -30,6 +31,14 @@ pub const TEXT_CHIP: f32 = 11.0;
 
 fn fill(color: Color) -> Option<Background> {
     Some(Background::Color(color))
+}
+
+/// A top-to-bottom linear gradient from `top` to `bottom`.
+fn vertical_gradient(top: Color, bottom: Color) -> Option<Background> {
+    let linear = Linear::new(Radians::PI)
+        .add_stop(0.0, top)
+        .add_stop(1.0, bottom);
+    Some(Background::Gradient(Gradient::Linear(linear)))
 }
 
 /// A 1 px outline in the theme's border color.
@@ -118,13 +127,13 @@ pub fn card_danger(theme: &Theme) -> container::Style {
     }
 }
 
-/// The title bar across the top of a card: the primary-tinted fill with the body text, rounded
-/// to sit inside the card outline.
+/// The title bar across the top of a card: a translucent glass gradient over the card fill with
+/// the body text, rounded to sit inside the card outline.
 pub fn card_title(theme: &Theme) -> container::Style {
-    let pair = Derived::section_title(theme);
+    let title = Derived::section_title(theme);
     container::Style {
-        text_color: Some(pair.text),
-        background: fill(pair.effective()[1]),
+        text_color: Some(title.text),
+        background: vertical_gradient(title.start, title.end),
         border: Border {
             radius: border::top(RADIUS_MD - BORDER),
             ..Border::default()

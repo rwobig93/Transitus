@@ -5604,8 +5604,7 @@ mod tests {
 
         for app_theme in ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
-            let high = app_theme.id.starts_with("high-contrast");
-            let floors = if high {
+            let floors = if app_theme.id.starts_with("high-contrast") {
                 Floors::HIGH_CONTRAST
             } else {
                 Floors::BUILT_IN
@@ -5618,14 +5617,12 @@ mod tests {
                 app_theme.id,
                 floors.text
             );
-            if !high {
-                assert_ne!(
-                    bar.effective()[1],
-                    Derived::raised_fill(&theme),
-                    "{}: the title bar is not colored",
-                    app_theme.id
-                );
-            }
+            assert_ne!(
+                bar.effective()[0],
+                Derived::raised_fill(&theme),
+                "{}: the title bar is not colored",
+                app_theme.id
+            );
         }
     }
 
@@ -5639,24 +5636,35 @@ mod tests {
         )
     }
 
-    #[test]
-    fn a_section_title_is_centered_in_its_bar() {
+    /// The row of the divider under the title bar: the first row at x = 20 in the border color.
+    fn title_bar_end(image: &crate::panels::row_cues::paint::Image, theme: &iced::Theme) -> u32 {
+        use crate::panels::row_cues::paint::rgb8;
         use crate::theme::Derived;
 
-        let theme = ThemeCatalog::builtin()
+        (4..60)
+            .find(|&y| image.rgb(20, y) == rgb8(Derived::border(theme)))
+            .expect("the bar ends")
+    }
+
+    fn builtin_theme(id: &str) -> iced::Theme {
+        ThemeCatalog::builtin()
             .themes()
             .iter()
-            .find(|t| t.id == "dark")
-            .expect("the dark theme")
-            .iced();
+            .find(|t| t.id == id)
+            .expect("the theme")
+            .iced()
+    }
+
+    #[test]
+    fn a_section_title_is_centered_in_its_bar() {
+        let theme = builtin_theme("dark");
         let image = rendered_card(&theme);
-        let bar =
-            crate::panels::row_cues::paint::rgb8(Derived::section_title(&theme).effective()[1]);
-        assert_eq!(image.rgb(20, 4), bar, "the bar is filled edge to edge");
         let (mut left, mut right) = (u32::MAX, 0);
-        for y in 4..30 {
+        // A vertical gradient is constant along a row, so ink is whatever differs from the
+        // pixel at the left edge of the same row.
+        for y in 4..title_bar_end(&image, &theme) {
             for x in 4..396 {
-                if image.rgb(x, y) != bar {
+                if image.rgb(x, y) != image.rgb(6, y) {
                     left = left.min(x);
                     right = right.max(x);
                 }
@@ -5678,15 +5686,39 @@ mod tests {
         for app_theme in ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
             let image = rendered_card(&theme);
-            let bar = rgb8(Derived::section_title(&theme).effective()[1]);
-            let below = (4..60)
-                .find(|&y| image.rgb(20, y) != bar)
-                .expect("the bar ends");
-            assert_eq!(
-                image.rgb(20, below),
+            let end = title_bar_end(&image, &theme);
+            assert_ne!(
+                image.rgb(20, end - 1),
                 rgb8(Derived::border(&theme)),
-                "{}: the row under the bar is not the divider",
+                "{}: the row above the divider is not the bar",
                 app_theme.id
+            );
+            assert_ne!(
+                image.rgb(20, end + 1),
+                rgb8(Derived::border(&theme)),
+                "{}: the divider is thicker than one row",
+                app_theme.id
+            );
+        }
+    }
+
+    #[test]
+    fn a_section_title_bar_fades_from_the_start_glass_at_the_top_to_the_end_glass_at_the_bottom() {
+        use crate::panels::row_cues::paint::rgb8;
+        use crate::theme::Derived;
+
+        for id in ["dark", "light", "high-contrast-dark", "high-contrast-light"] {
+            let theme = builtin_theme(id);
+            let image = rendered_card(&theme);
+            let [top, _, bottom] = Derived::section_title(&theme).effective().map(rgb8);
+            let first = image.rgb(6, 1);
+            let last = image.rgb(6, title_bar_end(&image, &theme) - 1);
+            let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 6);
+            assert_ne!(first, last, "{id}: the bar is flat");
+            assert!(near(first, top), "{id}: top row {first:?} is not {top:?}");
+            assert!(
+                near(last, bottom),
+                "{id}: bottom row {last:?} is not {bottom:?}"
             );
         }
     }

@@ -433,6 +433,10 @@ fn credentials_wait_for_a_locked_vault_and_import_after_unlock_or_stay_out() {
     import_native(&mut wizard, &file);
     assert_eq!(wizard.wizard.waiting_credentials(), 2);
     assert!(
+        wizard.wizard.review().expect("preview").unmapped.is_empty(),
+        "waiting credentials are not reported as lost"
+    );
+    assert!(
         !wizard.wizard.can_import(),
         "the credentials need a decision"
     );
@@ -447,6 +451,11 @@ fn credentials_wait_for_a_locked_vault_and_import_after_unlock_or_stay_out() {
     );
     wizard.send(Import::Import);
     let report = wizard.wizard.report().expect("done");
+    assert_eq!(
+        report.unmapped.len(),
+        2,
+        "the report lists the references that were cleared"
+    );
     assert!(
         report
             .added

@@ -173,6 +173,11 @@ impl ImportPreview {
         &self.bundle.unmapped
     }
 
+    /// Adds fields that were left out after the preview was made, so the report lists them too.
+    pub fn extend_unmapped(&mut self, fields: impl IntoIterator<Item = UnmappedField>) {
+        self.bundle.unmapped.extend(fields);
+    }
+
     /// Whether the source names the profile that was the default of some protocol where it was
     /// made, which [`Self::make_imported_defaults`] can adopt.
     pub fn has_default_profiles(&self) -> bool {

@@ -630,6 +630,7 @@ impl ImportExport {
             return Ok(Prepared {
                 preview,
                 waiting: None,
+                left_out: Vec::new(),
                 host_keys,
             });
         }
@@ -640,7 +641,6 @@ impl ImportExport {
         };
         let left_out = bundle.credentials.iter().map(|entry| entry.id).collect();
         let cleared = rest.without_credential_refs(&left_out);
-        rest.unmapped.extend(cleared);
         let preview = ImportPreview::new(
             rest,
             &Self::target(&stores, &hooks, None, settings.as_ref(), local_shells),
@@ -649,6 +649,7 @@ impl ImportExport {
         Ok(Prepared {
             preview,
             waiting: Some(bundle),
+            left_out: cleared,
             host_keys,
         })
     }
@@ -805,6 +806,9 @@ pub struct Prepared {
     /// The whole source while its credentials wait for an unlocked vault; `preview` then holds
     /// everything else.
     waiting: Option<ImportBundle>,
+    /// The credential references cleared from the preview while the credentials wait; reported as
+    /// not imported only once the user imports without them.
+    left_out: Vec<UnmappedField>,
     /// Host keys PuTTY trusts; never imported.
     host_keys: Vec<PuttyHostKey>,
 }
@@ -849,6 +853,8 @@ impl Prepared {
     /// Leaves the waiting credentials out of the import.
     pub fn drop_credentials(&mut self) {
         self.waiting = None;
+        self.preview
+            .extend_unmapped(std::mem::take(&mut self.left_out));
     }
 
     /// The whole source again, to check with the vault unlocked; `None` when nothing waits.

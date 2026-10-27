@@ -446,10 +446,7 @@ impl Review {
                 }),
             }
         }
-        let mut unmapped = BTreeMap::new();
-        for field in prepared.unmapped() {
-            *unmapped.entry(clean(&field.field)).or_insert(0) += 1;
-        }
+        let unmapped = Self::count_unmapped(&prepared);
         let host_keys = prepared
             .host_keys()
             .iter()
@@ -485,9 +482,18 @@ impl Review {
             new,
             identical,
             conflicts,
-            unmapped: unmapped.into_iter().collect(),
+            unmapped,
             host_keys,
         }
+    }
+
+    /// The field names that were not imported, with how often each occurs.
+    fn count_unmapped(prepared: &Prepared) -> Vec<(String, usize)> {
+        let mut unmapped = BTreeMap::new();
+        for field in prepared.unmapped() {
+            *unmapped.entry(clean(&field.field)).or_insert(0) += 1;
+        }
+        unmapped.into_iter().collect()
     }
 
     /// The resolution `item` gets: its own, or else Apply to all where that applies to it.
@@ -772,6 +778,7 @@ impl ImportWizard {
             Message::WithoutCredentials => {
                 if let Step::Preview(review) = &mut self.step {
                     review.prepared.drop_credentials();
+                    review.unmapped = Review::count_unmapped(&review.prepared);
                     return Some(Effect::Focus(review.first_focus()));
                 }
             }

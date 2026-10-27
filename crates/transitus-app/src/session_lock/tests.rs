@@ -5,7 +5,7 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{
     CredentialChoice, FolderId, ProxyChoice, ProxyRef, RdpDisplayOverrides, RdpProtocolProfile,
     RdpSecurity, RdpSessionConfig, SshProtocolProfile, SshSessionConfig, TerminalSettings,
-    VncDisplaySettings, VncSessionConfig,
+    VncDisplaySettings, VncProtocolProfile, VncSecurityPreference, VncSessionConfig,
 };
 use transitus_core::profiles::Profiles;
 use transitus_core::profiles::protocol::ProtocolKind;
@@ -1388,6 +1388,53 @@ fn a_credential_from_a_protocol_profile_defers_the_connect_like_one_the_session_
     assert!(
         lock.defer_connect(data, named.id).is_none(),
         "unlocked: connects at once"
+    );
+}
+
+#[test]
+fn a_vnc_credential_the_connect_withholds_does_not_defer_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vault_dir = dir.path().join("vault");
+    let credential = password_vault(&vault_dir);
+    let mut profile = VncProtocolProfile::empty("Lab VNC".to_owned());
+    profile.login.credential = Some(CredentialChoice::Use(credential));
+    save_profile(dir.path(), &profile, true);
+    let open = vnc_session(None);
+    let mut checked = vnc_session(None);
+    if let ProtocolConfig::Vnc(config) = &mut checked.protocol {
+        config.display.security = Some(VncSecurityPreference::Ra2);
+    }
+    let own = vnc_session(Some(credential));
+    for session in [&open, &checked, &own] {
+        save(dir.path(), session);
+    }
+    let mut lock = locked_at_start(&vault_dir);
+    let data = Some(dir.path());
+
+    assert!(
+        lock.defer_connect(data, open.id).is_none(),
+        "an inherited credential no negotiable type checks the server for is withheld"
+    );
+    assert!(!lock.is_dialog_open());
+
+    assert!(
+        lock.defer_connect(data, checked.id).is_some(),
+        "every type checks the server: the inherited credential is used"
+    );
+    let (_, resumed) = lock.dialog_update(vault_unlock::Message::Skip);
+    assert_eq!(resumed, vec![Deferred::Connect(checked.id)]);
+
+    assert!(
+        lock.defer_connect(data, own.id).is_some(),
+        "a credential the session sets is always used"
+    );
+    let _ = lock.dialog_update(vault_unlock::Message::Skip);
+
+    profile.cleartext.allow_cleartext_credential = Some(true);
+    save_profile(dir.path(), &profile, true);
+    assert!(
+        lock.defer_connect(data, open.id).is_some(),
+        "the cleartext opt-in sends it anyway"
     );
 }
 

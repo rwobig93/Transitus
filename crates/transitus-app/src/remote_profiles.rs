@@ -5,16 +5,17 @@
 use std::path::Path;
 
 use transitus_core::model::{
-    CredentialRef, ProfileProtocol, RdpSettings, RemoteDesktopUiSettings, RemoteDesktopUiSources,
-    Session, SessionId, VncSettings,
+    CredentialRef, ProfileProtocol, ProtocolConfig, RdpSettings, RemoteDesktopUiSettings,
+    RemoteDesktopUiSources, Session, SessionId, VncSettings,
 };
 use transitus_core::profiles::protocol::{Effective, Resolved};
 use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
 use transitus_core::storage::TypedStore;
 use transitus_core::tab_title::TabTitle;
 
-use crate::credential_origin::InheritedLogin;
+use crate::credential_origin::{InheritedCredentialPolicy, InheritedLogin, Transport};
 use crate::session::spec::{ResolvingLookup, SavedSession};
+use crate::vnc::connect::SecurityChoice;
 
 /// What a profile change reaches in an open RDP or VNC tab ([`ProfileInputs::look`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +38,25 @@ impl ProfileInputs {
             Some(dir) => ProtocolProfileSet::load(dir, &PolicyBaseline::default()),
             None => ProtocolProfileSet::new(&PolicyBaseline::default()),
         }
+    }
+
+    /// Whether connecting RDP or VNC `session` over `profiles` reads a stored credential, its own
+    /// or a profile's. A credential a VNC connect inherits but must withhold (it cannot check the
+    /// server and the profile does not allow cleartext) is never read.
+    pub fn reads_credential(&self, profiles: &ProtocolProfileSet, session: &Session) -> bool {
+        let effective = profiles.materialise(session);
+        if effective.protocol.credential().is_none() {
+            return false;
+        }
+        let ProtocolConfig::Vnc(config) = &effective.protocol else {
+            return true;
+        };
+        let transport = Transport::Vnc {
+            authenticates_server: SecurityChoice(&config.display_settings()).authenticates_server(),
+        };
+        let inherited = InheritedLogin::of(&profiles.resolve(session));
+        !InheritedCredentialPolicy::decide(transport, inherited)
+            .is_some_and(|used| used.withheld() && used.login.credential)
     }
 
     /// `saved` resolved against the profiles under `dir` as they are now.

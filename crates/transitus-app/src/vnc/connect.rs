@@ -74,6 +74,54 @@ pub struct VncTarget {
     pub action_bar: bool,
 }
 
+/// The security types a VNC session's display settings let it negotiate.
+pub struct SecurityChoice<'a>(pub &'a VncDisplaySettings);
+
+impl SecurityChoice<'_> {
+    /// The security types the session allows: all, or the one it pins.
+    pub fn registry(&self) -> SecurityRegistry {
+        let mut registry = SecurityRegistry::new();
+        match self.0.security {
+            VncSecurityPreference::Auto => return SecurityRegistry::with_extended(),
+            VncSecurityPreference::None => {
+                registry.register(Arc::new(NoneSecurity));
+            }
+            VncSecurityPreference::VncAuth => {
+                registry.register(Arc::new(VncAuthSecurity));
+            }
+            VncSecurityPreference::VeNCrypt => {
+                registry.register(Arc::new(VencryptSecurity));
+            }
+            VncSecurityPreference::Tight => {
+                registry.register(Arc::new(TightSecurity));
+            }
+            VncSecurityPreference::Ra2 => {
+                for variant in Ra2Variant::ALL {
+                    registry.register(Arc::new(Ra2Security(variant)));
+                }
+            }
+            VncSecurityPreference::Ard => {
+                registry.register(Arc::new(ArdSecurity));
+            }
+        }
+        registry
+    }
+
+    /// Whether every security type the session may negotiate checks the server's identity
+    /// before credentials cross: VeNCrypt over TLS (its certificate) and RA2 (its key). VeNCrypt
+    /// Plain, allowed by `allow_plaintext_credentials`, does not.
+    pub fn authenticates_server(&self) -> bool {
+        let registry = self.registry();
+        let authenticates = |id: u8| match id {
+            VENCRYPT_ID => !self.0.allow_plaintext_credentials,
+            id => Ra2Variant::from_id(id).is_some(),
+        };
+        (0..=u8::MAX)
+            .filter(|id| registry.contains(*id))
+            .all(authenticates)
+    }
+}
+
 impl VncTarget {
     /// `None` when `session` is not a VNC session. `session` is resolved (every unit at its
     /// effective value, see `ProfileInputs::resolve`) and `lookup` resolves jump-host sessions
@@ -160,18 +208,10 @@ impl VncTarget {
         self
     }
 
-    /// Whether every security type the session may negotiate checks the server's identity
-    /// before credentials cross: VeNCrypt over TLS (its certificate) and RA2 (its key). VeNCrypt
-    /// Plain, allowed by `allow_plaintext_credentials`, does not.
+    /// Whether every security type the session may negotiate checks the server's identity first
+    /// ([`SecurityChoice::authenticates_server`]).
     pub fn authenticates_server(&self) -> bool {
-        let registry = self.registry();
-        let authenticates = |id: u8| match id {
-            VENCRYPT_ID => !self.settings.allow_plaintext_credentials,
-            id => Ra2Variant::from_id(id).is_some(),
-        };
-        (0..=u8::MAX)
-            .filter(|id| registry.contains(*id))
-            .all(authenticates)
+        SecurityChoice(&self.settings).authenticates_server()
     }
 
     /// `None` when the request is not VNC. The behaviour and port of the default profile
@@ -288,31 +328,7 @@ impl VncTarget {
 
     /// The security types the session allows: all, or the one it pins.
     pub fn registry(&self) -> SecurityRegistry {
-        let mut registry = SecurityRegistry::new();
-        match self.settings.security {
-            VncSecurityPreference::Auto => return SecurityRegistry::with_extended(),
-            VncSecurityPreference::None => {
-                registry.register(Arc::new(NoneSecurity));
-            }
-            VncSecurityPreference::VncAuth => {
-                registry.register(Arc::new(VncAuthSecurity));
-            }
-            VncSecurityPreference::VeNCrypt => {
-                registry.register(Arc::new(VencryptSecurity));
-            }
-            VncSecurityPreference::Tight => {
-                registry.register(Arc::new(TightSecurity));
-            }
-            VncSecurityPreference::Ra2 => {
-                for variant in Ra2Variant::ALL {
-                    registry.register(Arc::new(Ra2Security(variant)));
-                }
-            }
-            VncSecurityPreference::Ard => {
-                registry.register(Arc::new(ArdSecurity));
-            }
-        }
-        registry
+        SecurityChoice(&self.settings).registry()
     }
 
     /// The username saved with the session, if it is not blank.

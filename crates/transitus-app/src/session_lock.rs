@@ -82,6 +82,7 @@ use crate::dialogs::home::DialogOwner;
 use crate::dialogs::vault_manager::{self, Sources, VaultManager};
 use crate::dialogs::vault_setup::{self, Chosen, CreateAttempt, Keks, SetupFailure, VaultSetup};
 use crate::dialogs::vault_unlock::{self, Failure, Opened, Request, UnlockMethod, VaultUnlock};
+use crate::remote_profiles::ProfileInputs;
 use crate::widgets::icon::Icon;
 use crate::workspace::TabId;
 use crate::{layout, strings, style};
@@ -875,9 +876,11 @@ impl SessionLock {
     }
 
     /// Holds back `deferred` when one of the saved sessions `ids` is an RDP or VNC session with
-    /// a stored credential (its own or its protocol profile's) while the vault is locked, and opens the unlock dialog; it goes on
-    /// when the dialog closes ([`SessionLock::dialog_update`]). `None` goes on now. SSH sessions
-    /// ask through [`UnlockHub`] when they read the credential.
+    /// a stored credential (its own or its protocol profile's) while the vault is locked, and
+    /// opens the unlock dialog; it goes on when the dialog closes
+    /// ([`SessionLock::dialog_update`]). `None` goes on now. SSH sessions ask through
+    /// [`UnlockHub`] when they read the credential, and a VNC session whose inherited credential
+    /// the connect withholds never reads it ([`ProfileInputs::reads_credential`]).
     pub fn defer(
         &mut self,
         data_dir: Option<&Path>,
@@ -897,12 +900,12 @@ impl SessionLock {
                 matches!(
                     session.protocol,
                     ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_)
-                ) && profiles
-                    .get_or_init(|| ProtocolProfileSet::load(data_dir, &PolicyBaseline::default()))
-                    .materialise(&session)
-                    .protocol
-                    .credential()
-                    .is_some()
+                ) && ProfileInputs.reads_credential(
+                    profiles.get_or_init(|| {
+                        ProtocolProfileSet::load(data_dir, &PolicyBaseline::default())
+                    }),
+                    &session,
+                )
             })
         });
         if !waits {

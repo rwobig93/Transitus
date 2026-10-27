@@ -2892,6 +2892,11 @@ pub const HIGHLIGHT_FOREGROUND: &str = "Text";
 pub const HIGHLIGHT_BACKGROUND: &str = "Background";
 pub const HIGHLIGHT_COLOR_INVALID: &str = "A color is not valid: use #rrggbb, ansi:0 to ansi:15 or role:success, role:warning, role:danger or role:info, or leave it empty";
 pub const HIGHLIGHT_COLOR_HINT: &str = "#rrggbb, an ANSI color ansi:0 to ansi:15, or role:success, role:warning, role:danger or role:info";
+pub const HIGHLIGHT_GROUP: &str = "Group";
+pub const HIGHLIGHT_PLACEHOLDER_GROUP: &str = "all";
+pub const HIGHLIGHT_GROUP_TIP: &str = "Apply the colors to this capture group of the pattern only; leave it empty for the whole match";
+pub const HIGHLIGHT_GROUP_INVALID: &str =
+    "A group is not valid: use a capture group number from 1, or leave it empty";
 pub const HIGHLIGHT_COLOR_FOLLOWS_PROFILE: &str =
     "Follows the color profile and high-contrast themes; shown here with the standard palette";
 pub const HIGHLIGHT_SAMPLE_PLACEHOLDER: &str = "Paste sample output here";
@@ -3289,6 +3294,13 @@ pub fn highlight_rule_error(index: usize, message: &str) -> String {
 pub fn highlight_invalid_color(index: usize) -> String {
     format!(
         "Rule {} has a color that is not valid (use #rrggbb, ansi:N or role:name)",
+        index + 1
+    )
+}
+
+pub fn highlight_invalid_group(index: usize) -> String {
+    format!(
+        "Rule {} has a group that is not valid (use a number from 1)",
         index + 1
     )
 }

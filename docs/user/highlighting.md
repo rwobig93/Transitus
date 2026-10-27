@@ -80,6 +80,7 @@ Each rule uses one of 11 fixed colors. Severity never relies on color alone: eac
 | On | The rule is used only while ticked. Disabled rules are kept but never run |
 | Regular expression | The pattern to find, in [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax). Backreferences and look-around are not supported. `(?i)` makes it case-insensitive |
 | Text and Background | `#rrggbb`, `ansi:N` for an ANSI palette color (0 to 15) or `role:success`, `role:warning`, `role:danger` or `role:info` (letter case and spaces do not matter), or empty to leave that color alone. See [palette and role colors](#palette-and-role-colors) |
+| Group | A capture group number of the pattern, 1 or higher: only that group of each match gets the colors and style. Empty colors the whole match. See [capture groups](#capture-groups) |
 | Bold, Italic, Underline, Blink | Styles applied to the match. Blink shows and hides the match like text a program marks as blinking; the test box does not blink |
 | Up, Down, Remove | Reorder or delete the rule |
 
@@ -105,7 +106,7 @@ A profile that uses only RGB colors and no [capture group](#capture-groups) is s
 
 ### Capture groups
 
-A rule normally colors all of the text its pattern matches. A rule with a group colors only that capture group of each match: the pattern `(?i)error (\d+)` with group 1 colors the number in `ERROR 42` and leaves the word `ERROR` alone. Groups are numbered from 1 in the order their opening parentheses appear; `(?:...)` does not count. In a stored file or from a script the rule has `group = 1`; without it the whole match is colored
+A rule normally colors all of the text its pattern matches. A rule with a group colors only that capture group of each match: the pattern `(?i)error (\d+)` with group 1 colors the number in `ERROR 42` and leaves the word `ERROR` alone. Groups are numbered from 1 in the order their opening parentheses appear; `(?:...)` does not count. In a stored file or from a script the rule has `group = 1`; without it the whole match is colored. In the editor, type the number in the rule's **Group** field (hover it for a reminder) and leave it empty for the whole match; the test box then marks only the group
 
 - A match whose group took no part (an optional group such as `(\d+)?` that matched nothing) colors nothing
 - Every match on the line colors its own group, as for whole matches
@@ -130,6 +131,8 @@ The editor warns when a profile reaches 80 percent of a limit, because every rul
 | --- | --- | --- |
 | "Rule 3: ..." under the list | The pattern is not valid | Fix the pattern named in the message |
 | "A color is not valid: use #rrggbb, ansi:0 to ansi:15 or role:success, role:warning, role:danger or role:info, or leave it empty" | A color field is malformed, for example `ansi:16` or an unknown role | Correct it or clear it |
+| "A group is not valid: use a capture group number from 1, or leave it empty" | The Group field holds something other than a number from 1, such as `0` | Type a group number or clear the field |
+| "Rule 2: group 3 does not exist, the pattern has 1 group" | The Group field names a group the pattern does not have | Count the opening parentheses of the capture groups, or add the group to the pattern |
 | "The rules cannot be combined" | The rules together are too large to compile | Remove or simplify rules |
 | Nothing is highlighted in a session | The session and its protocol profile set no highlight profile | Choose a profile in the session's **Highlight profile** row, or set one in the protocol's default profile |
 | A rule never matches in a session | The rule did not compile and was skipped | Open the profile in the editor, where the rule shows its error |

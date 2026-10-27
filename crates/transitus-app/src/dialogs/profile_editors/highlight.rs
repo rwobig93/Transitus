@@ -54,6 +54,8 @@ const WARN_PERCENT: usize = 80;
 const SAMPLE_HEIGHT: f32 = 110.0;
 /// Wide enough for the longest color text, `role:warning`.
 const COLOR_FIELD_WIDTH: f32 = 120.0;
+/// Wide enough for a two-digit group number.
+const GROUP_FIELD_WIDTH: f32 = 48.0;
 
 /// The styles the editor offers. Strikethrough (also in the saved model) is kept as it is; the
 /// engine does not draw it. Blink follows the terminal's blinking-text switch and the system's
@@ -102,6 +104,8 @@ pub enum Edit {
     Enabled(usize, bool),
     /// The text of a color field; empty means no color.
     Color(usize, Ground, String),
+    /// The text of the capture group field; empty means the whole match.
+    Group(usize, String),
     Style(usize, StyleFlag, bool),
     Sample(text_editor::Action),
 }
@@ -167,13 +171,14 @@ impl ColorText {
     }
 }
 
-/// A rule as being edited: the stored rule, and the text of its two color fields (which differs
-/// from the colors while a field holds something that is not a color).
+/// A rule as being edited: the stored rule, and the text of its color and group fields (which
+/// differs from the rule while a field holds something that is not valid).
 #[derive(Clone, Debug, PartialEq)]
 struct RuleDraft {
     rule: HighlightRule,
     fg_text: String,
     bg_text: String,
+    group_text: String,
 }
 
 impl RuleDraft {
@@ -181,6 +186,7 @@ impl RuleDraft {
         Self {
             fg_text: ColorText::format(rule.fg),
             bg_text: ColorText::format(rule.bg),
+            group_text: Self::group_text(rule.group),
             rule,
         }
     }
@@ -202,6 +208,36 @@ impl RuleDraft {
 
     fn has_invalid_color(&self) -> bool {
         Self::text_invalid(&self.fg_text) || Self::text_invalid(&self.bg_text)
+    }
+
+    /// The group a group field's text names: `Ok(None)` (the whole match) when it is empty,
+    /// `Err` when it is not a number from 1 up. Whether the pattern has the group is the
+    /// engine's check.
+    fn parse_group(text: &str) -> Result<Option<u32>, ()> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        match text.parse::<u32>() {
+            Ok(group) if group > 0 && text.bytes().all(|b| b.is_ascii_digit()) => Ok(Some(group)),
+            _ => Err(()),
+        }
+    }
+
+    fn group_text(group: Option<u32>) -> String {
+        group.map(|group| group.to_string()).unwrap_or_default()
+    }
+
+    fn has_invalid_group(&self) -> bool {
+        Self::parse_group(&self.group_text).is_err()
+    }
+
+    /// Whether the field texts are what `saved` reads back as.
+    fn shows(&self, saved: &HighlightRule) -> bool {
+        &self.rule == saved
+            && self.fg_text == ColorText::format(saved.fg)
+            && self.bg_text == ColorText::format(saved.bg)
+            && self.group_text == Self::group_text(saved.group)
     }
 }
 
@@ -466,6 +502,14 @@ impl ProfileEditor for HighlightEditor {
                 }
             }
             Edit::Color(index, ground, typed) => self.set_color(index, ground, typed),
+            Edit::Group(index, typed) => {
+                if let Some(draft) = self.rules.get_mut(index) {
+                    if let Ok(group) = RuleDraft::parse_group(&typed) {
+                        draft.rule.group = group;
+                    }
+                    draft.group_text = typed;
+                }
+            }
             Edit::Style(index, flag, on) => {
                 if let Some(draft) = self.rules.get_mut(index) {
                     draft.rule.style.set(flag.flag(), on);
@@ -483,6 +527,9 @@ impl ProfileEditor for HighlightEditor {
         for (index, draft) in self.rules.iter().enumerate() {
             if draft.has_invalid_color() {
                 problems.push(strings::highlight_invalid_color(index));
+            }
+            if draft.has_invalid_group() {
+                problems.push(strings::highlight_invalid_group(index));
             }
         }
         match &self.analysis.profile_error {
@@ -511,11 +558,11 @@ impl ProfileEditor for HighlightEditor {
 
     fn is_dirty(&self) -> bool {
         let unchanged = self.rules.len() == self.saved.len()
-            && self.rules.iter().zip(&self.saved).all(|(draft, saved)| {
-                &draft.rule == saved
-                    && draft.fg_text == ColorText::format(saved.fg)
-                    && draft.bg_text == ColorText::format(saved.bg)
-            });
+            && self
+                .rules
+                .iter()
+                .zip(&self.saved)
+                .all(|(draft, saved)| draft.shows(saved));
         !unchanged
     }
 
@@ -667,6 +714,18 @@ impl HighlightEditor {
                 strings::HIGHLIGHT_BACKGROUND,
                 &draft.bg_text
             ),
+            tip(
+                row![
+                    text(strings::HIGHLIGHT_GROUP),
+                    style::text_field(strings::HIGHLIGHT_PLACEHOLDER_GROUP, &draft.group_text)
+                        .on_input(move |typed| Edit::Group(index, typed))
+                        .width(GROUP_FIELD_WIDTH),
+                ]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+                tip_element(strings::HIGHLIGHT_GROUP_TIP),
+                Position::Top,
+            ),
         ]
         .spacing(16)
         .align_y(iced::Alignment::Center);
@@ -684,13 +743,21 @@ impl HighlightEditor {
             .size(12)
             .style(crate::theme::secondary_text),
         );
-        // Four style checks no longer fit one line in the narrowest profiles window.
+        // The colors, the group and four style checks do not fit one line in the narrowest
+        // profiles window.
         let second = second.wrap().vertical_spacing(4);
 
         let mut cell = column![first, second].spacing(4);
         if draft.has_invalid_color() {
             cell = cell.push(
                 text(strings::HIGHLIGHT_COLOR_INVALID)
+                    .size(12)
+                    .style(text::danger),
+            );
+        }
+        if draft.has_invalid_group() {
+            cell = cell.push(
+                text(strings::HIGHLIGHT_GROUP_INVALID)
                     .size(12)
                     .style(text::danger),
             );
@@ -1093,6 +1160,67 @@ mod tests {
             ColorText::preview(HighlightColor::Rgb(Rgb { r: 1, g: 2, b: 3 })),
             Color::from_rgb8(1, 2, 3)
         );
+    }
+
+    #[test]
+    fn group_text_is_empty_or_a_number_from_one() {
+        let cases: [(&str, Result<Option<u32>, ()>); 9] = [
+            ("", Ok(None)),
+            ("  ", Ok(None)),
+            ("1", Ok(Some(1))),
+            (" 2 ", Ok(Some(2))),
+            ("99", Ok(Some(99))),
+            ("0", Err(())),
+            ("abc", Err(())),
+            ("-1", Err(())),
+            ("+1", Err(())),
+        ];
+        for (typed, expected) in cases {
+            assert_eq!(RuleDraft::parse_group(typed), expected, "{typed:?}");
+        }
+        assert_eq!(RuleDraft::group_text(Some(3)), "3");
+        assert_eq!(RuleDraft::group_text(None), "");
+    }
+
+    #[test]
+    fn a_group_is_saved_reopened_and_tracked_and_colours_only_its_span() {
+        let mut editor = editor_with(vec![rule(r"(\w+)=(\d+)")]);
+        editor.set_sample("mtu=1500");
+        let base = HighlightProfile::blank("Test".to_owned());
+
+        editor.edit(Edit::Group(0, "2".to_owned()));
+        assert!(editor.is_dirty());
+        assert_eq!(matched(&editor.analysis().lines[0]), ["1500"]);
+        let built = editor.build(&base).expect("valid");
+        assert_eq!(built.rules[0].group, Some(2));
+
+        let mut reopened = HighlightEditor::open(&built);
+        assert!(!reopened.is_dirty());
+        assert_eq!(reopened.rules[0].group_text, "2");
+        reopened.edit(Edit::Group(0, String::new()));
+        assert!(reopened.is_dirty());
+        reopened.set_sample("mtu=1500");
+        assert_eq!(matched(&reopened.analysis().lines[0]), ["mtu=1500"]);
+
+        reopened.edit(Edit::Group(0, "0".to_owned()));
+        assert_eq!(reopened.rule(0).group, None, "keeps the last valid value");
+        let problems = reopened.build(&base).expect_err("blocked");
+        assert_eq!(problems, [strings::highlight_invalid_group(0)]);
+    }
+
+    #[test]
+    fn a_group_the_pattern_lacks_shows_the_engine_message_on_its_row_and_blocks_the_save() {
+        let mut editor = editor_with(vec![rule("ok"), rule(r"(a)")]);
+        editor.edit(Edit::Group(1, "3".to_owned()));
+
+        let error = editor.analysis().error_of(1).expect("rule 2 error");
+        assert_eq!(error, "group 3 does not exist, the pattern has 1 group");
+        assert_eq!(editor.analysis().error_of(0), None);
+        let problems = editor
+            .build(&HighlightProfile::blank("Test".to_owned()))
+            .expect_err("blocked");
+        assert_eq!(problems, [strings::highlight_rule_error(1, error)]);
+        drop(editor.view());
     }
 
     #[test]

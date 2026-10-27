@@ -100,6 +100,7 @@ fn config(protocol: ProfileProtocol) -> ProtocolConfig {
             allow_cleartext_credential: None,
         }),
         ProfileProtocol::Ftp => ProtocolConfig::Ftp(FtpSessionConfig::default()),
+        ProfileProtocol::LocalShell => ProtocolConfig::LocalShell(Default::default()),
     }
 }
 
@@ -193,6 +194,7 @@ fn every_kind_creates_lists_loads_renames_and_deletes() {
     lifecycle::<RdpProtocolProfile>();
     lifecycle::<VncProtocolProfile>();
     lifecycle::<FtpProtocolProfile>();
+    lifecycle::<LocalShellProtocolProfile>();
 }
 
 #[test]
@@ -259,6 +261,10 @@ fn kind_directories_follow_the_protocol_slug() {
             ProfileProtocol::Ftp,
             <FtpProtocolProfile as StoredEntity>::KIND_DIR,
         ),
+        (
+            ProfileProtocol::LocalShell,
+            <LocalShellProtocolProfile as StoredEntity>::KIND_DIR,
+        ),
     ] {
         assert_eq!(dir, format!("profiles/protocol/{}", protocol.slug()));
     }
@@ -294,7 +300,7 @@ fn a_profile_of_another_kind_does_not_load() {
 
 // Built-ins
 
-const PINNED: [(ProfileProtocol, &str, &str); 8] = [
+const PINNED: [(ProfileProtocol, &str, &str); 9] = [
     (
         ProfileProtocol::Ssh,
         "1c0cddbf-21d5-5e7f-98ea-d9cfea072fc0",
@@ -335,6 +341,11 @@ const PINNED: [(ProfileProtocol, &str, &str); 8] = [
         "32a26b9d-fa33-5c00-8529-084fa2004860",
         "Built-in (FTP)",
     ),
+    (
+        ProfileProtocol::LocalShell,
+        "7fd58454-3dc9-59f1-922d-96b6bb2debaa",
+        "Built-in (Local shell)",
+    ),
 ];
 
 #[test]
@@ -348,6 +359,47 @@ fn the_built_in_ids_and_names_are_pinned() {
             Some(protocol)
         );
     }
+}
+
+#[test]
+fn every_kind_is_pinned_once_and_its_name_is_its_slug() {
+    assert_eq!(PINNED.len(), ProfileProtocol::ALL.len());
+    let ids: std::collections::HashSet<_> = ProfileProtocol::ALL
+        .into_iter()
+        .map(ProfileProtocol::builtin_id)
+        .collect();
+    assert_eq!(ids.len(), ProfileProtocol::ALL.len(), "the ids are unique");
+    for protocol in ProfileProtocol::ALL {
+        let name = serde_json::to_value(protocol).expect("serialize");
+        assert_eq!(name, protocol.slug(), "{protocol:?}");
+        assert_eq!(
+            serde_json::from_value::<ProfileProtocol>(name).expect("deserialize"),
+            protocol
+        );
+    }
+}
+
+#[test]
+fn the_local_shell_kind_has_only_the_terminal_and_tab_text_groups() {
+    let mut builtin = LocalShellProtocolProfile::builtin_profile();
+    assert_eq!(ProfileProtocol::LocalShell.slug(), "local-shell");
+    assert_eq!(ProfileProtocol::LocalShell.label(), "Local shell");
+    assert!(builtin.problems().is_empty(), "{:?}", builtin.problems());
+    assert!(builtin.credentials().is_empty());
+    assert!(builtin.terminal().is_some() && builtin.tab_title_mut().is_some());
+    assert!(builtin.keepalive().is_none() && builtin.ssh().is_none());
+    assert!(builtin.remote_desktop_mut().is_none());
+    let blank = LocalShellProtocolProfile::blank("Mine".to_owned());
+    assert!(blank.problems().is_empty());
+    assert_eq!(
+        toml::to_string(&blank)
+            .expect("toml")
+            .lines()
+            .filter(|line| line.starts_with('['))
+            .count(),
+        0,
+        "an empty profile writes no group"
+    );
 }
 
 fn built_in_behaviour<P: ProtocolKind + ProtocolProfile>() {
@@ -406,6 +458,7 @@ fn every_kind_serves_its_read_only_built_in() {
     built_in_behaviour::<RdpProtocolProfile>();
     built_in_behaviour::<VncProtocolProfile>();
     built_in_behaviour::<FtpProtocolProfile>();
+    built_in_behaviour::<LocalShellProtocolProfile>();
 }
 
 #[test]
@@ -888,7 +941,7 @@ fn a_profile_serialises_only_the_groups_it_sets() {
 }
 
 #[test]
-fn blink_and_scrollback_round_trip_on_the_ssh_telnet_and_serial_kinds() {
+fn blink_and_scrollback_round_trip_on_the_terminal_kinds() {
     fn check<P: ProtocolKind + ProtocolProfile + PartialEq + std::fmt::Debug + serde::Serialize>(
         data: &Data,
         set: impl FnOnce(&mut TerminalOverrides),
@@ -927,6 +980,7 @@ fn blink_and_scrollback_round_trip_on_the_ssh_telnet_and_serial_kinds() {
     check::<SshProtocolProfile>(&data, set);
     check::<TelnetProtocolProfile>(&data, set);
     check::<SerialProtocolProfile>(&data, set);
+    check::<LocalShellProtocolProfile>(&data, set);
 }
 
 #[test]

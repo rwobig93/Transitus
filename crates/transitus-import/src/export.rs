@@ -435,7 +435,10 @@ impl<'a> Closure<'a> {
                         Err(LoadError::NotFound(_)) if !required => {}
                         Err(err) => return Err(err.into()),
                     },
-                )*}
+                )*
+                    // Local shell profiles do not travel in a bundle yet.
+                    ProfileProtocol::LocalShell => {}
+                }
             };
         }
         protocol_kinds!(load_kind);

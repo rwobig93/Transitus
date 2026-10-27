@@ -218,7 +218,10 @@ impl ImportBundle {
     pub fn without_credential_refs(&mut self, ids: &HashSet<CredentialRef>) -> Vec<UnmappedField> {
         let mut cleared = Vec::new();
         for session in &mut self.entities.sessions {
-            let mut count = usize::from(clear_unit(session.protocol.credential_mut(), ids));
+            let mut count = session
+                .protocol
+                .credential_mut()
+                .map_or(0, |slot| usize::from(clear_unit(slot, ids)));
             if let Some(Some(ProxyChoice::Via(
                 ProxyRef::Http { credential, .. } | ProxyRef::Socks { credential, .. },
             ))) = session.protocol.proxy_mut()

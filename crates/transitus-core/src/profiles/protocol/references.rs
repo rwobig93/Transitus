@@ -9,9 +9,9 @@ use std::path::Path;
 use super::defaults::ProtocolDefaultsStore;
 use super::kinds::ProtocolKind;
 use crate::model::{
-    CredentialRef, FtpProtocolProfile, ProfileProtocol, ProtocolProfile, ProtocolProfileId,
-    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, SftpProtocolProfile,
-    SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
+    CredentialRef, FtpProtocolProfile, LocalShellProtocolProfile, ProfileProtocol, ProtocolProfile,
+    ProtocolProfileId, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile,
+    SftpProtocolProfile, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 use crate::profiles::MAX_BACKUPS;
 use crate::profiles::defaults::DefaultFor;
@@ -49,7 +49,7 @@ impl ProfileHolder {
 pub struct ProtocolProfileUses;
 
 impl ProtocolProfileUses {
-    /// Every stored profile of the eight kinds. A kind with no folder has no profiles; a
+    /// Every stored profile of the nine kinds. A kind with no folder has no profiles; a
     /// profile file that cannot be read is an error, since it might hold the entry. Nothing is
     /// created for a kind that was never used.
     pub fn scan(data_root: &Path) -> io::Result<Vec<ProfileHolder>> {
@@ -62,6 +62,7 @@ impl ProtocolProfileUses {
         scan_kind::<RdpProtocolProfile>(data_root, &mut holders)?;
         scan_kind::<VncProtocolProfile>(data_root, &mut holders)?;
         scan_kind::<FtpProtocolProfile>(data_root, &mut holders)?;
+        scan_kind::<LocalShellProtocolProfile>(data_root, &mut holders)?;
         Ok(holders)
     }
 }
@@ -119,8 +120,13 @@ mod tests {
 
     /// Saves one profile of `$ty` per case: its own credential, an HTTP hop credential, a SOCKS
     /// hop credential (when the kind connects through a hop), a dynamic forward credential (when
-    /// it forwards) and one that holds nothing; the held entry is `id`.
+    /// it forwards) and one that holds nothing; the held entry is `id`. A kind without a login
+    /// group stores only the one that holds nothing.
     macro_rules! cases {
+        ($root:expr, $ty:ident, no_login) => {{
+            save($root, &$ty::empty("none".to_owned()));
+            Vec::<&str>::new()
+        }};
         ($root:expr, $id:expr, $ty:ident, hops: $hops:tt, forwards: $forwards:tt) => {{
             let mut own = $ty::empty("own".to_owned());
             own.login.credential = Some(CredentialChoice::Use($id));
@@ -184,6 +190,9 @@ mod tests {
         let id = credential(7);
         let mut expected = Vec::new();
         macro_rules! kind {
+            ($ty:ident, $protocol:ident, no_login) => {
+                expected.push((ProfileProtocol::$protocol, cases!(root, $ty, no_login)));
+            };
             ($ty:ident, $protocol:ident, $hops:tt, $forwards:tt) => {
                 expected.push((
                     ProfileProtocol::$protocol,
@@ -199,6 +208,7 @@ mod tests {
         kind!(RdpProtocolProfile, Rdp, true, false);
         kind!(VncProtocolProfile, Vnc, true, false);
         kind!(FtpProtocolProfile, Ftp, true, false);
+        kind!(LocalShellProtocolProfile, LocalShell, no_login);
         assert_eq!(expected.len(), ProfileProtocol::ALL.len());
 
         let holders = ProtocolProfileUses::scan(root).expect("scan");

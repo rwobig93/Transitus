@@ -28,6 +28,9 @@ pub struct ProtocolDefaults {
     pub rdp: Option<ProtocolProfileId>,
     pub vnc: Option<ProtocolProfileId>,
     pub ftp: Option<ProtocolProfileId>,
+    /// Absent in files written before local shells; an older build drops it on its next save, so
+    /// the Local shell default falls back to the built-in profile there.
+    pub local_shell: Option<ProtocolProfileId>,
     pub schema_version: u32,
 }
 
@@ -44,6 +47,7 @@ impl ProtocolDefaults {
             ProfileProtocol::Rdp => self.rdp,
             ProfileProtocol::Vnc => self.vnc,
             ProfileProtocol::Ftp => self.ftp,
+            ProfileProtocol::LocalShell => self.local_shell,
         }
     }
 
@@ -57,6 +61,7 @@ impl ProtocolDefaults {
             ProfileProtocol::Rdp => &mut self.rdp,
             ProfileProtocol::Vnc => &mut self.vnc,
             ProfileProtocol::Ftp => &mut self.ftp,
+            ProfileProtocol::LocalShell => &mut self.local_shell,
         };
         *slot = id;
     }
@@ -73,6 +78,7 @@ impl Default for ProtocolDefaults {
             rdp: None,
             vnc: None,
             ftp: None,
+            local_shell: None,
             schema_version: Self::SCHEMA_VERSION,
         }
     }

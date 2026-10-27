@@ -1,7 +1,8 @@
-//! The eight protocol profile kinds (SSH, SFTP, SCP, Telnet, Serial, RDP, VNC, FTP/FTPS) as
+//! The nine protocol profile kinds (SSH, SFTP, SCP, Telnet, Serial, RDP, VNC, FTP/FTPS, Local
+//! shell) as
 //! [`ProfileKind`](super::ProfileKind)s.
 //!
-//! - [`kinds`] implements `ProfileKind` for the eight structs of `model::protocol_profile`.
+//! - [`kinds`] implements `ProfileKind` for the nine structs of `model::protocol_profile`.
 //! - [`migrate`] is [`MigrationRunner`], the one-time steps that move an install to protocol
 //!   profiles.
 //! - [`defaults`] keeps the default of each protocol in `profiles/protocol/defaults.toml`.
@@ -43,15 +44,15 @@ pub use validate::ProtocolProfileValidator;
 use super::MAX_BACKUPS;
 use super::store::DeleteError;
 use crate::model::{
-    FtpProtocolProfile, ProfileProtocol, ProtocolProfile, ProtocolProfileId, RdpProtocolProfile,
-    ScpProtocolProfile, SerialProtocolProfile, SftpProtocolProfile, SshProtocolProfile,
-    TelnetProtocolProfile, VncProtocolProfile,
+    FtpProtocolProfile, LocalShellProtocolProfile, ProfileProtocol, ProtocolProfile,
+    ProtocolProfileId, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile,
+    SftpProtocolProfile, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 use crate::storage::TypedStore;
 
 macro_rules! protocol_stores {
     ($($field:ident: $ty:ty => $protocol:ident),* $(,)?) => {
-        /// The stored profiles of all eight kinds.
+        /// The stored profiles of all nine kinds.
         pub struct ProtocolStores {
             $($field: TypedStore<$ty>,)*
         }
@@ -126,4 +127,5 @@ protocol_stores! {
     rdp: RdpProtocolProfile => Rdp,
     vnc: VncProtocolProfile => Vnc,
     ftp: FtpProtocolProfile => Ftp,
+    local_shell: LocalShellProtocolProfile => LocalShell,
 }

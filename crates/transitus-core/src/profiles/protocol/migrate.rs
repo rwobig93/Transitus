@@ -24,7 +24,16 @@
 //! profile leaves unset; named profiles never had these values and get none. The settings file
 //! keeps the keys for older builds; one that cannot be read leaves the step to the next start.
 //!
-//! Every run copies the files first, once, before the first step it applies.
+//! Step 4 gives local shells a "Default" profile as their default when they have none that still
+//! exists, holding the terminal group (colours, highlight, logging, input options,
+//! scrollback) of the stored SSH default profile, so local shell tabs look and behave like the
+//! SSH tabs the user set up; nothing else is copied. Step 1 makes none for local shells, so new
+//! and older installs alike get it here. An older build drops the `local_shell` key of the
+//! protocol defaults on its next save; local shells then use the built-in profile.
+//!
+//! Every run copies the files first, once, before the first step it applies that rewrites them
+//! (steps 1-3). Step 4 only adds a profile and the `local_shell` default key, so a run where it is
+//! the only step left makes no copy.
 
 use std::fs;
 use std::io;
@@ -36,11 +45,12 @@ use super::kinds::ProtocolKind;
 use super::resolve::Layer;
 use crate::model::{
     AlgorithmChoice, ColorProfile, ColorProfileId, FtpProtocolProfile, HighlightProfile,
-    HighlightProfileId, InheritUnit, KeepaliveProfile, KeepaliveProfileId, ProfileChoice,
-    ProtocolProfile, RdpProtocolProfile, RemoteDesktopUiSettings, ScpProtocolProfile,
-    SerialProtocolProfile, Session, SessionLogging, SftpProtocolProfile, SshConfigProfile,
-    SshConfigProfileId, SshProtocolProfile, TabTitle, TabTitleMode, TabTitleSettings,
-    TelnetProtocolProfile, TerminalGroupSettings, Units, VncProtocolProfile,
+    HighlightProfileId, InheritUnit, KeepaliveProfile, KeepaliveProfileId,
+    LocalShellProtocolProfile, ProfileChoice, ProtocolProfile, ProtocolProfileId,
+    RdpProtocolProfile, RemoteDesktopUiSettings, ScpProtocolProfile, SerialProtocolProfile,
+    Session, SessionLogging, SftpProtocolProfile, SshConfigProfile, SshConfigProfileId,
+    SshProtocolProfile, TabTitle, TabTitleMode, TabTitleSettings, TelnetProtocolProfile,
+    TerminalGroupSettings, TerminalOverrides, Units, VncProtocolProfile,
 };
 use crate::paths::AppPaths;
 use crate::profiles::defaults::ProfileDefaults;
@@ -64,12 +74,21 @@ pub const KIND_DEFAULTS_TO_PROFILES: u32 = 2;
 /// Settings move into the protocol default profiles.
 pub const SETTINGS_TO_PROFILES: u32 = 3;
 
+/// Step 4: a Local shell default profile with the terminal group of the SSH default profile.
+pub const LOCAL_SHELL_DEFAULT_PROFILE: u32 = 4;
+
 /// Every step, in the order they apply.
-const STEPS: [u32; 3] = [
+const STEPS: [u32; 4] = [
     SESSIONS_TO_SCHEMA_2,
     KIND_DEFAULTS_TO_PROFILES,
     SETTINGS_TO_PROFILES,
+    LOCAL_SHELL_DEFAULT_PROFILE,
 ];
+
+/// Whether `step` rewrites files an older build reads, so the run copies them before it.
+fn needs_snapshot(step: u32) -> bool {
+    step != LOCAL_SHELL_DEFAULT_PROFILE
+}
 
 const RECORD_FILE: &str = "migrations.toml";
 const SNAPSHOT_PREFIX: &str = "pre-protocol-profiles-";
@@ -128,6 +147,8 @@ pub struct MigrationOutcome {
     pub profiles_filled: usize,
     /// How many protocol default profiles this run gave the Settings values.
     pub profiles_seeded: usize,
+    /// The Local shell default profile this run made.
+    pub local_shell_default: Option<ProtocolProfileId>,
     pub failure: Option<StepFailure>,
 }
 
@@ -180,7 +201,7 @@ impl MigrationRunner {
                 continue;
             }
             // The copy from before the first step this run applies covers the later ones too.
-            if !copied {
+            if !copied && needs_snapshot(step) {
                 match self.snapshot() {
                     Ok(snapshot) => outcome.snapshot = snapshot,
                     Err(err) => {
@@ -222,12 +243,18 @@ impl MigrationRunner {
                 profiles = outcome.profiles_filled,
                 "the default profiles moved into the protocol profiles"
             );
-        } else {
+        } else if step == SETTINGS_TO_PROFILES {
             outcome.profiles_seeded = self.seed_settings()?;
             tracing::info!(
                 snapshot = ?outcome.snapshot,
                 profiles = outcome.profiles_seeded,
                 "the Settings values moved into the protocol default profiles"
+            );
+        } else {
+            outcome.local_shell_default = self.ensure_local_shell_default()?;
+            tracing::info!(
+                profile = ?outcome.local_shell_default,
+                "local shells have a default profile"
             );
         }
         Ok(())
@@ -341,6 +368,16 @@ impl MigrationRunner {
         ensure_default::<RdpProtocolProfile>(root)?;
         ensure_default::<VncProtocolProfile>(root)?;
         ensure_default::<FtpProtocolProfile>(root)
+    }
+
+    /// Makes a "Default" Local shell profile with the SSH default's terminal group the default
+    /// of local shells, when they have none that still exists; returns its id.
+    fn ensure_local_shell_default(&self) -> Result<Option<ProtocolProfileId>, String> {
+        let root = self.data_dir.as_path();
+        let terminal = ssh_default_terminal(root)?;
+        ensure_default_with::<LocalShellProtocolProfile>(root, |profile| {
+            profile.terminal = terminal;
+        })
     }
 
     /// Rewrites every schema 1 session file as schema 2; returns how many it rewrote. A file
@@ -716,9 +753,39 @@ fn resolves_alike(profiles: &ProtocolProfileSet, a: &Session, b: &Session) -> bo
         && Layer::complete(&left) == Layer::complete(&right)
 }
 
+/// The terminal group of the stored SSH default profile. Unset when there is none, when it is the
+/// built-in profile (whose units are the baseline the Local shell inherits anyway) or when it
+/// does not load.
+fn ssh_default_terminal(data_root: &Path) -> Result<TerminalOverrides, String> {
+    let profiles = Profiles::<SshProtocolProfile>::open(data_root)
+        .map_err(|err| format!("the SSH profiles could not be opened: {err}"))?;
+    let Some(id) = profiles
+        .default_id()
+        .filter(|id| !SshProtocolProfile::is_builtin(*id))
+    else {
+        return Ok(TerminalOverrides::default());
+    };
+    match profiles.store.load(id) {
+        Ok(profile) => Ok(profile.terminal),
+        Err(err) => {
+            tracing::warn!(?id, error = %err, "the SSH default profile could not be read");
+            Ok(TerminalOverrides::default())
+        }
+    }
+}
+
 /// Makes an empty profile named "Default" (or "Default 2", ... when the name is taken) the
 /// default of `P`'s protocol when it has none that still exists.
 fn ensure_default<P: ProtocolKind>(data_root: &Path) -> Result<(), String> {
+    ensure_default_with::<P>(data_root, |_| {}).map(drop)
+}
+
+/// [`ensure_default`] with `seed` applied to the new profile before it is saved; returns the id
+/// of the profile it made.
+fn ensure_default_with<P: ProtocolKind>(
+    data_root: &Path,
+    seed: impl FnOnce(&mut P),
+) -> Result<Option<ProtocolProfileId>, String> {
     let failed = |err: &dyn std::fmt::Display| {
         format!(
             "the {} default profile could not be made: {err}",
@@ -730,7 +797,7 @@ fn ensure_default<P: ProtocolKind>(data_root: &Path) -> Result<(), String> {
         .default_id()
         .is_some_and(|id| profiles.store.load(id).is_ok())
     {
-        return Ok(());
+        return Ok(None);
     }
     let entries = profiles.store.list().map_err(|err| failed(&err))?;
     let mut profile = P::blank(DEFAULT_PROFILE_NAME.to_owned());
@@ -739,6 +806,7 @@ fn ensure_default<P: ProtocolKind>(data_root: &Path) -> Result<(), String> {
         number += 1;
         profile.set_name(format!("{DEFAULT_PROFILE_NAME} {number}"));
     }
+    seed(&mut profile);
     profiles.store.save(&profile).map_err(|err| failed(&err))?;
     if let Err(err) = profiles.set_default(Some(profile.id())) {
         // Unreferenced, the profile would stay behind and a retry would name another "Default".
@@ -747,7 +815,7 @@ fn ensure_default<P: ProtocolKind>(data_root: &Path) -> Result<(), String> {
         }
         return Err(failed(&err.0));
     }
-    Ok(())
+    Ok(Some(profile.id()))
 }
 
 #[cfg(test)]

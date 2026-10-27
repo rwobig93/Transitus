@@ -1952,6 +1952,7 @@ pub const fn protocol_kind_label(kind: ProtocolKind) -> &'static str {
         ProtocolKind::Sftp => "SFTP",
         ProtocolKind::Scp => "SCP",
         ProtocolKind::Ftp => "FTP",
+        ProtocolKind::LocalShell => "Local shell",
     }
 }
 
@@ -3067,6 +3068,7 @@ pub const fn profile_protocol_label(protocol: ProfileProtocol) -> &'static str {
         ProfileProtocol::Rdp => "RDP",
         ProfileProtocol::Vnc => "VNC",
         ProfileProtocol::Ftp => "FTP/FTPS",
+        ProfileProtocol::LocalShell => "Local shell",
     }
 }
 

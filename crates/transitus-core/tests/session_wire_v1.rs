@@ -1291,7 +1291,7 @@ mod written {
 
         for kind in ["telnet", "ftp", "rdp", "vnc"] {
             let mut protocol = blank(kind);
-            *protocol.credential_mut() = Some(CredentialChoice::None);
+            *protocol.credential_mut().expect(kind) = Some(CredentialChoice::None);
             *protocol.proxy_mut().expect(kind) = Some(ProxyChoice::Direct);
             let (back, _) = through_store(&session(protocol, TerminalSettings::default()));
             assert_eq!(

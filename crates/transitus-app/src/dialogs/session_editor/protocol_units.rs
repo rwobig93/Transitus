@@ -11,11 +11,11 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use transitus_core::model::{
-    FtpOverrides, FtpProtocolProfile, FtpSessionConfig, LoginOverrides, ProtocolConfig,
-    RdpChannelOverrides, RdpOverrides, RdpProtocolProfile, ScpProtocolProfile, SerialLineOverrides,
-    SerialProtocolProfile, SerialSessionConfig, SftpProtocolProfile, SshConnectionOverrides,
-    SshProtocolProfile, SshSessionConfig, TelnetOverrides, TelnetProtocolProfile,
-    VncDisplayOverrides, VncOverrides, VncProtocolProfile,
+    FtpOverrides, FtpProtocolProfile, FtpSessionConfig, LocalShellProtocolProfile, LoginOverrides,
+    ProtocolConfig, RdpChannelOverrides, RdpOverrides, RdpProtocolProfile, ScpProtocolProfile,
+    SerialLineOverrides, SerialProtocolProfile, SerialSessionConfig, SftpProtocolProfile,
+    SshConnectionOverrides, SshProtocolProfile, SshSessionConfig, TelnetOverrides,
+    TelnetProtocolProfile, VncDisplayOverrides, VncOverrides, VncProtocolProfile,
 };
 
 /// A profile whose protocol tab units the carrier session of a profile mode form holds.
@@ -110,6 +110,13 @@ fn load_serial(config: &mut SerialSessionConfig, line: &SerialLineOverrides) {
     config.parity = line.parity;
     config.stop_bits = line.stop_bits;
     config.flow_control = line.flow_control;
+}
+
+/// A local shell has no protocol tab.
+impl ProtocolUnits for LocalShellProtocolProfile {
+    fn load_units(&self, _: &mut ProtocolConfig) {}
+
+    fn store_units(&mut self, _: &ProtocolConfig) {}
 }
 
 impl ProtocolUnits for SerialProtocolProfile {

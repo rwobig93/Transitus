@@ -5,14 +5,14 @@ use uuid::Uuid;
 use super::*;
 use crate::model::{
     ColorProfileId, CredentialChoice, CredentialRef, FtpSecurity, FtpSessionConfig,
-    HighlightProfileId, InlineAlgorithms, KeepaliveProfileId, PortForwardSpec, ProfileChoice,
-    ProxyRef, RdpSessionConfig, SerialSessionConfig, SessionId, SocksVersion, SshAuthMethod,
-    SshConfigProfileId, SshSessionConfig, TabTitle, TabTitleMode, TelnetSessionConfig,
-    TerminalSettings, VncSecurityPreference, VncSessionConfig,
+    HighlightProfileId, InlineAlgorithms, KeepaliveProfileId, LocalShellConfig, PortForwardSpec,
+    ProfileChoice, ProxyRef, RdpSessionConfig, SerialSessionConfig, SessionId, SocksVersion,
+    SshAuthMethod, SshConfigProfileId, SshSessionConfig, TabTitle, TabTitleMode,
+    TelnetSessionConfig, TerminalSettings, VncSecurityPreference, VncSessionConfig,
 };
 use crate::settings::{AdminPolicy, TerminalInputSettings, UserSettings, resolve_settings};
 
-use ProfileProtocol::{Ftp, Rdp, Scp, Serial, Sftp, Ssh, Telnet, Vnc};
+use ProfileProtocol::{Ftp, LocalShell, Rdp, Scp, Serial, Sftp, Ssh, Telnet, Vnc};
 
 fn id(n: u8) -> Uuid {
     Uuid::from_u128(0x7e57_0000 + u128::from(n))
@@ -82,6 +82,7 @@ pub(in crate::profiles::protocol) fn blank(protocol: ProfileProtocol) -> Session
             proxy: None,
             allow_cleartext_credential: None,
         }),
+        LocalShell => ProtocolConfig::LocalShell(LocalShellConfig::default()),
     };
     Session {
         id: SessionId::random(),
@@ -157,11 +158,12 @@ impl Unit {
     /// Whether sessions and profiles of `protocol` both carry the unit.
     fn applies(self, protocol: ProfileProtocol) -> bool {
         match self {
-            Self::Port | Self::ConnectThrough => protocol != Serial,
-            Self::Credential | Self::TabTitle | Self::Plain => true,
+            Self::Port | Self::ConnectThrough => !matches!(protocol, Serial | LocalShell),
+            Self::TabTitle => true,
+            Self::Credential | Self::Plain => protocol != LocalShell,
             Self::UserName => matches!(protocol, Ssh | Sftp | Scp | Vnc | Ftp),
             Self::Keepalive => matches!(protocol, Ssh | Sftp | Scp | Telnet),
-            Self::Colour => matches!(protocol, Ssh | Telnet | Serial),
+            Self::Colour => matches!(protocol, Ssh | Telnet | Serial | LocalShell),
             Self::Forwards => protocol == Ssh,
         }
     }
@@ -208,6 +210,7 @@ impl Unit {
                 Ftp => Value::FtpSecurity(
                     [FtpSecurity::Plain, FtpSecurity::ImplicitTls][usize::from(n) % 2],
                 ),
+                LocalShell => unreachable!("a local shell has no group of its own"),
             },
         }
     }
@@ -220,7 +223,7 @@ impl Unit {
                 Telnet => 23,
                 Rdp => 3389,
                 Vnc => 5900,
-                Ftp | Serial => 21,
+                Ftp | Serial | LocalShell => 21,
             })),
             Self::Credential => Value::Credential(CredentialChoice::None),
             Self::UserName => Value::UserName(String::new()),
@@ -236,6 +239,7 @@ impl Unit {
                 Rdp => Value::Reconnect(5),
                 Vnc => Value::VncSecurity(VncSecurityPreference::Auto),
                 Ftp => Value::FtpSecurity(FtpSecurity::ExplicitTls),
+                LocalShell => unreachable!("a local shell has no group of its own"),
             },
         }
     }
@@ -327,6 +331,7 @@ impl Unit {
                         ftp.sources.security,
                     )
                 }
+                LocalShell => unreachable!("a local shell has no group of its own"),
             },
         }
     }
@@ -361,7 +366,7 @@ impl Value {
             (Self::Port(port), ProtocolConfig::Ftp(c)) => c.port = port,
             (Self::Port(port), protocol) => protocol.ssh_mut().expect("ssh").port = port,
             (Self::Credential(credential), protocol) => {
-                *protocol.credential_mut() = Some(credential);
+                *protocol.credential_mut().expect("signs in") = Some(credential);
             }
             (Self::UserName(name), ProtocolConfig::Vnc(c)) => c.display.username = Some(name),
             (Self::UserName(name), ProtocolConfig::Ftp(c)) => c.username = Some(name),
@@ -886,7 +891,11 @@ fn materialise_sets_every_connection_unit_to_its_effective_value() {
         let materialised = set.materialise(&session);
 
         let config = &materialised.protocol;
-        assert!(config.credential_unit().is_some(), "{protocol:?}");
+        assert_eq!(
+            config.credential_unit().is_some(),
+            Unit::Credential.applies(protocol),
+            "{protocol:?}"
+        );
         assert_eq!(
             config.credential(),
             effective.login.settings.credential.id()
@@ -902,7 +911,7 @@ fn materialise_sets_every_connection_unit_to_its_effective_value() {
                 .connect_through()
                 .and_then(|(choice, _)| choice.via())
         );
-        if protocol != Serial {
+        if Unit::ConnectThrough.applies(protocol) {
             assert!(config.proxy().is_some(), "{protocol:?}");
             assert!(config.endpoint_overrides().expect("network").port.is_some());
         }
@@ -1007,7 +1016,11 @@ fn each_protocol_resolves_the_groups_of_its_profile_kind() {
         let session = blank(protocol);
         let e = set.resolve(&session);
         let groups = [
-            ("endpoint", e.endpoint.is_some(), protocol != Serial),
+            (
+                "endpoint",
+                e.endpoint.is_some(),
+                !matches!(protocol, Serial | LocalShell),
+            ),
             ("ssh", e.ssh.is_some(), matches!(protocol, Ssh | Sftp | Scp)),
             ("ssh_extras", e.ssh_extras.is_some(), protocol == Ssh),
             (
@@ -1018,12 +1031,12 @@ fn each_protocol_resolves_the_groups_of_its_profile_kind() {
             (
                 "connect_through",
                 e.connect_through.is_some(),
-                protocol != Serial,
+                !matches!(protocol, Serial | LocalShell),
             ),
             (
                 "terminal",
                 e.terminal.is_some(),
-                matches!(protocol, Ssh | Telnet | Serial),
+                matches!(protocol, Ssh | Telnet | Serial | LocalShell),
             ),
             (
                 "keepalive",
@@ -1274,7 +1287,12 @@ fn over_the_folded_default_profiles_every_v1_session_resolves_as_before() {
     }
     protocols.sort_by_key(|protocol| protocol.slug());
     protocols.dedup();
-    assert_eq!(protocols.len(), ProfileProtocol::ALL.len());
+    assert_eq!(
+        protocols.len(),
+        ProfileProtocol::ALL.len() - 1,
+        "every protocol but the local shell, which no schema 1 build had"
+    );
+    assert!(!protocols.contains(&LocalShell));
 }
 
 #[test]
@@ -1352,4 +1370,60 @@ fn the_knock_sequence_resolves_as_one_unit_on_the_ssh_family() {
         );
     }
     assert!(set_without_profiles().resolve(&blank(Telnet)).ssh.is_none());
+}
+
+#[test]
+fn a_local_shell_resolves_its_terminal_and_tab_title_from_its_default_profile() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let title = TabTitle {
+        mode: TabTitleMode::Template,
+        template: "{host}".into(),
+    };
+    let mut layer = layer_with(Value::TabTitle(title.clone()));
+    layer.terminal.scrollback_lines = Some(2500);
+    let stored = save_profile(root, LocalShell, "Shell", &layer);
+    let mut session = blank(LocalShell);
+    session.terminal.cursor_blink = Some(false);
+
+    let builtin = ProtocolProfileSet::load(root, &PolicyBaseline::default());
+    let before = builtin.resolve(&session);
+    assert_eq!(before.parent, Parent::None);
+    let terminal = before.terminal.as_ref().expect("a terminal group");
+    assert_eq!(terminal.settings.scrollback_lines, 10_000);
+    assert_eq!(terminal.sources.scrollback_lines, Source::BuiltIn);
+    assert_eq!(before.tab_title.settings.tab_title, TabTitle::app_default());
+
+    save_default(root, LocalShell, Some(stored));
+    let set = ProtocolProfileSet::load(root, &PolicyBaseline::default());
+    let effective = set.resolve(&session);
+
+    assert!(matches!(effective.parent, Parent::Default { id, .. } if id == stored));
+    let terminal = effective.terminal.as_ref().expect("a terminal group");
+    assert_eq!(
+        (
+            terminal.settings.scrollback_lines,
+            terminal.sources.scrollback_lines
+        ),
+        (2500, Source::DefaultProfile)
+    );
+    assert_eq!(
+        (
+            terminal.settings.cursor_blink,
+            terminal.sources.cursor_blink
+        ),
+        (false, Source::Session)
+    );
+    assert_eq!(terminal.sources.color_profile, Source::BuiltIn);
+    assert_eq!(effective.tab_title.settings.tab_title, title);
+    assert_eq!(
+        effective.tab_title.sources.tab_title,
+        Source::DefaultProfile
+    );
+    assert_eq!((effective.host, effective.device), (None, None));
+    assert!(effective.endpoint.is_none() && effective.connect_through.is_none());
+    assert!(effective.keepalive.is_none() && effective.ssh.is_none());
+    let materialised = set.materialise(&session);
+    assert_eq!(materialised.protocol, session.protocol);
+    assert_eq!(materialised.terminal.scrollback_lines, Some(2500));
 }

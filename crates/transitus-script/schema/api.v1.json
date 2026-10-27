@@ -3689,6 +3689,11 @@
           "const": "ftp",
           "description": "FTP and FTPS (the security is a unit of the profile).",
           "type": "string"
+        },
+        {
+          "const": "local-shell",
+          "description": "A shell on this computer.",
+          "type": "string"
         }
       ]
     },
@@ -3725,7 +3730,7 @@
       "type": "object"
     },
     "ProtocolConfig": {
-      "description": "Per-protocol session configuration. Every variant carries a [`CredentialChoice`] unit;\nnetwork protocols also carry a port and a [`ProxyChoice`] unit (not applicable to\n[`SerialSessionConfig`], a local port). Only the host and the serial device are per session;\nan absent unit inherits.",
+      "description": "Per-protocol session configuration. Every variant but [`Self::LocalShell`] carries a\n[`CredentialChoice`] unit; network protocols also carry a port and a [`ProxyChoice`] unit (not\napplicable to [`SerialSessionConfig`], a local port). Only the host and the serial device are\nper session; an absent unit inherits.\n\n[`Self::LocalShell`] has no port, proxy or credential, and its target is always\n[`Self::LOCAL_SHELL_TARGET`]. Nothing converts a session by its host: a network session to\n`localhost` stays the protocol it was saved, loaded or imported as.",
       "oneOf": [
         {
           "$ref": "#/$defs/SshSessionConfig",
@@ -3826,6 +3831,20 @@
           "properties": {
             "protocol": {
               "const": "Ftp",
+              "type": "string"
+            }
+          },
+          "required": [
+            "protocol"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A shell on this computer.",
+          "properties": {
+            "protocol": {
+              "const": "LocalShell",
               "type": "string"
             }
           },

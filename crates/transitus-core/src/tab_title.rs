@@ -348,6 +348,11 @@ impl TitleContext {
                 ("ftps", Some(c.host.clone()), Some(c.dial_port()))
             }
             ProtocolConfig::Ftp(c) => ("ftp", Some(c.host.clone()), Some(c.dial_port())),
+            ProtocolConfig::LocalShell(_) => (
+                "local",
+                Some(ProtocolConfig::LOCAL_SHELL_TARGET.to_owned()),
+                None,
+            ),
         };
         Self {
             session: session.name.clone(),

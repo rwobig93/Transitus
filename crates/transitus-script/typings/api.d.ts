@@ -788,7 +788,9 @@ export type ProfileProtocol =
 	| "rdp"
 	| "vnc"
 	/** FTP and FTPS (the security is a unit of the profile). */
-	| "ftp";
+	| "ftp"
+	/** A shell on this computer. */
+	| "local-shell";
 
 export interface ProfileRequest {
 	id: ProfileId;
@@ -801,7 +803,7 @@ export interface ProfileSummary {
 	name: string;
 }
 
-/** Per-protocol session configuration. Every variant carries a [`CredentialChoice`] unit; network protocols also carry a port and a [`ProxyChoice`] unit (not applicable to [`SerialSessionConfig`], a local port). Only the host and the serial device are per session; an absent unit inherits. */
+/** Per-protocol session configuration. Every variant but [`Self::LocalShell`] carries a [`CredentialChoice`] unit; network protocols also carry a port and a [`ProxyChoice`] unit (not applicable to [`SerialSessionConfig`], a local port). Only the host and the serial device are per session; an absent unit inherits. [`Self::LocalShell`] has no port, proxy or credential, and its target is always [`Self::LOCAL_SHELL_TARGET`]. Nothing converts a session by its host: a network session to `localhost` stays the protocol it was saved, loaded or imported as. */
 export type ProtocolConfig =
 	| { protocol: "Ssh"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
 	| { protocol: "Telnet"; allow_cleartext_credential?: boolean | null; credential?: CredentialChoice | null; host: string; port?: number | null; proxy?: ProxyChoice | null; terminal_type?: string | null }
@@ -813,7 +815,9 @@ export type ProtocolConfig =
 	/** A file session over legacy SCP, otherwise like [`Self::Sftp`]. */
 	| { protocol: "Scp"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
 	/** A file session over FTP or FTPS. */
-	| { protocol: "Ftp"; allow_cleartext_credential?: boolean | null; credential?: CredentialChoice | null; host: string; passive?: boolean | null; port?: number | null; proxy?: ProxyChoice | null; security?: FtpSecurity | null; username?: string | null };
+	| { protocol: "Ftp"; allow_cleartext_credential?: boolean | null; credential?: CredentialChoice | null; host: string; passive?: boolean | null; port?: number | null; proxy?: ProxyChoice | null; security?: FtpSecurity | null; username?: string | null }
+	/** A shell on this computer. */
+	| { protocol: "LocalShell" };
 
 export type ProxyChoice = "direct" | ProxyRef;
 

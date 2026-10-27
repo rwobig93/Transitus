@@ -251,6 +251,7 @@ pub fn profile_protocol(kind: ProtocolKind) -> ProfileProtocol {
         ProtocolKind::Rdp => ProfileProtocol::Rdp,
         ProtocolKind::Vnc => ProfileProtocol::Vnc,
         ProtocolKind::Ftp => ProfileProtocol::Ftp,
+        ProtocolKind::LocalShell => ProfileProtocol::LocalShell,
     }
 }
 
@@ -265,6 +266,7 @@ pub fn session_kind(protocol: ProfileProtocol) -> ProtocolKind {
         ProfileProtocol::Rdp => ProtocolKind::Rdp,
         ProfileProtocol::Vnc => ProtocolKind::Vnc,
         ProfileProtocol::Ftp => ProtocolKind::Ftp,
+        ProfileProtocol::LocalShell => ProtocolKind::LocalShell,
     }
 }
 

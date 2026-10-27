@@ -514,7 +514,7 @@ fn network_endpoint(session: &Session) -> Result<(String, u16, Option<ProxyRef>)
     let Some((host, port)) = session.protocol.endpoint() else {
         return Err(ChainError::NotNetworkTarget {
             name: session.name.clone(),
-            protocol: "serial",
+            protocol: protocol_name(&session.protocol),
         });
     };
     Ok((host.to_owned(), port, session.protocol.proxy().cloned()))
@@ -524,6 +524,7 @@ fn protocol_name(protocol: &ProtocolConfig) -> &'static str {
     match protocol {
         ProtocolConfig::Telnet(_) => "telnet",
         ProtocolConfig::Serial(_) => "serial",
+        ProtocolConfig::LocalShell(_) => "local shell",
         other => other.kind_label(),
     }
 }
@@ -1447,6 +1448,25 @@ mod tests {
             Err(ChainError::InvalidEndpoint(_))
         ));
         assert!(ProxyChain::direct("t", 0).is_err());
+    }
+
+    #[test]
+    fn a_local_shell_is_neither_a_jump_host_nor_a_network_target() {
+        let shell = Session {
+            protocol: ProtocolConfig::LocalShell(Default::default()),
+            ..ssh_session("Here", 22, None)
+        };
+        let err = ProxyChain::resolve(shell.id, &store(&[&shell])).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "session `Here` is a local shell session and has no network endpoint"
+        );
+        let via = ssh_session("T", 22, Some(ProxyRef::Session(shell.id)));
+        let err = ProxyChain::resolve(via.id, &store(&[&via, &shell])).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "session `Here` is a local shell session and cannot be a jump host"
+        );
     }
 
     fn as_protocol(session: &Session, wrap: fn(SshSessionConfig) -> ProtocolConfig) -> Session {

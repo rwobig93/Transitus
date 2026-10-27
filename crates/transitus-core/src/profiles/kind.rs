@@ -76,11 +76,12 @@ pub trait ProfileKind: StoredEntity<Id: Debug + Send + Sync> + 'static {
     }
 }
 
-/// The protocols whose profiles have a terminal group: SSH, Telnet and serial.
+/// The protocols whose profiles have a terminal group: SSH, Telnet, serial and local shells.
 const TERMINAL_PROTOCOLS: &[ProfileProtocol] = &[
     ProfileProtocol::Ssh,
     ProfileProtocol::Telnet,
     ProfileProtocol::Serial,
+    ProfileProtocol::LocalShell,
 ];
 
 impl ProfileKind for ColorProfile {

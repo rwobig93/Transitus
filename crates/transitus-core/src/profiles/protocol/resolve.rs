@@ -14,16 +14,17 @@ use crate::model::{
     AlgorithmChoice, CleartextOverrides, CleartextSettings, CleartextSources,
     ConnectThroughOverrides, ConnectThroughSettings, ConnectThroughSources, EndpointOverrides,
     EndpointSettings, EndpointSources, FtpOverrides, FtpProtocolProfile, FtpSettings, FtpSources,
-    InheritUnit, KeepaliveOverrides, KeepaliveSettings, KeepaliveSources, LoginOverrides,
-    LoginSettings, LoginSources, ProfileProtocol, ProtocolConfig, ProtocolProfileId, ProxyChoice,
-    RdpOverrides, RdpProtocolProfile, RdpSettings, RdpSources, RemoteDesktopUiOverrides,
-    RemoteDesktopUiSettings, RemoteDesktopUiSources, ScpProtocolProfile, SerialLineOverrides,
-    SerialLineSettings, SerialLineSources, SerialProtocolProfile, Session, SessionLogging,
-    SftpProtocolProfile, Source, SshConnectionOverrides, SshConnectionSettings,
-    SshConnectionSources, SshExtrasOverrides, SshExtrasSettings, SshExtrasSources,
-    SshProtocolProfile, TabTitleOverrides, TabTitleSettings, TabTitleSources, TelnetOverrides,
-    TelnetProtocolProfile, TelnetSettings, TelnetSources, TerminalGroupSettings, TerminalOverrides,
-    TerminalSources, VncOverrides, VncProtocolProfile, VncSettings, VncSources,
+    InheritUnit, KeepaliveOverrides, KeepaliveSettings, KeepaliveSources,
+    LocalShellProtocolProfile, LoginOverrides, LoginSettings, LoginSources, ProfileProtocol,
+    ProtocolConfig, ProtocolProfileId, ProxyChoice, RdpOverrides, RdpProtocolProfile, RdpSettings,
+    RdpSources, RemoteDesktopUiOverrides, RemoteDesktopUiSettings, RemoteDesktopUiSources,
+    ScpProtocolProfile, SerialLineOverrides, SerialLineSettings, SerialLineSources,
+    SerialProtocolProfile, Session, SessionLogging, SftpProtocolProfile, Source,
+    SshConnectionOverrides, SshConnectionSettings, SshConnectionSources, SshExtrasOverrides,
+    SshExtrasSettings, SshExtrasSources, SshProtocolProfile, TabTitleOverrides, TabTitleSettings,
+    TabTitleSources, TelnetOverrides, TelnetProtocolProfile, TelnetSettings, TelnetSources,
+    TerminalGroupSettings, TerminalOverrides, TerminalSources, VncOverrides, VncProtocolProfile,
+    VncSettings, VncSources,
 };
 use crate::profiles::defaults::DefaultFor;
 use crate::profiles::protocol::{ProtocolDefaults, ProtocolDefaultsStore, ProtocolKind};
@@ -135,6 +136,7 @@ impl Layer {
                 layer.remote_desktop.action_bar = c.action_bar;
             }
             ProtocolConfig::Ftp(c) => layer.ftp = c.overrides(),
+            ProtocolConfig::LocalShell(_) => {}
         }
         layer
     }
@@ -193,7 +195,9 @@ impl Layer {
         if !self.tab_title.tab_title.is_unset() {
             terminal.tab_title.clone_from(&self.tab_title.tab_title);
         }
-        set(session.protocol.credential_mut(), &self.login.credential);
+        if let Some(credential) = session.protocol.credential_mut() {
+            set(credential, &self.login.credential);
+        }
         if let Some(proxy) = session.protocol.proxy_mut() {
             set(proxy, &self.connect_through.connect_through);
         }
@@ -275,6 +279,7 @@ impl Layer {
                 set(&mut c.username, user_name);
                 set(&mut c.allow_cleartext_credential, cleartext);
             }
+            ProtocolConfig::LocalShell(_) => {}
         }
     }
 }
@@ -469,6 +474,7 @@ protocol_layers! {
         endpoint, vnc, login, cleartext, connect_through, remote_desktop, tab_title
     }
     FtpProtocolProfile, Ftp { endpoint, ftp, login, cleartext, connect_through, tab_title }
+    LocalShellProtocolProfile, LocalShell { terminal, tab_title }
 }
 
 /// Reads every stored profile of kind `P` and its default pointer. Problems are
@@ -566,7 +572,7 @@ pub enum FieldSource {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Effective<'a> {
     pub protocol: ProfileProtocol,
-    /// The host of a network session; `None` for serial and for a new session.
+    /// The host of a network session; `None` for serial, local shells and a new session.
     pub host: Option<&'a str>,
     /// The device of a serial session.
     pub device: Option<&'a str>,
@@ -667,7 +673,7 @@ impl ProtocolProfileSet {
         }
     }
 
-    /// Reads the profiles of the eight kinds, their built-ins and the default pointers under
+    /// Reads the profiles of the nine kinds, their built-ins and the default pointers under
     /// `data_root`. Problems are logged and leave out what could not be read.
     pub fn load(data_root: &Path, policy: &PolicyBaseline) -> Self {
         let mut set = Self::new(policy);
@@ -775,9 +781,10 @@ impl ProtocolProfileSet {
         layers.push((Source::Policy, &self.policy));
         let stack = Stack { layers };
         let uses = Uses::of(protocol);
+        // A local shell signs in as nobody: its login resolves over the lower layers only.
         debug_assert!(
-            uses.login && uses.tab_title,
-            "every protocol signs in and has a tab"
+            uses.tab_title && (uses.login || protocol == ProfileProtocol::LocalShell),
+            "every protocol but the local shell signs in, and every one has a tab"
         );
         let ftp = uses
             .ftp
@@ -789,9 +796,11 @@ impl ProtocolProfileSet {
             ProfileProtocol::Telnet => EndpointSettings::TELNET,
             ProfileProtocol::Rdp => EndpointSettings::RDP,
             ProfileProtocol::Vnc => EndpointSettings::VNC,
-            ProfileProtocol::Ftp | ProfileProtocol::Serial => EndpointSettings {
-                port: ftp.as_ref().map(|ftp| ftp.settings.security.default_port()),
-            },
+            ProfileProtocol::Ftp | ProfileProtocol::Serial | ProfileProtocol::LocalShell => {
+                EndpointSettings {
+                    port: ftp.as_ref().map(|ftp| ftp.settings.security.default_port()),
+                }
+            }
         };
         Effective {
             protocol,

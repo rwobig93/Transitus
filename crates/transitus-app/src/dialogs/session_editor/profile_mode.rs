@@ -17,9 +17,10 @@ use iced::widget::container;
 use iced::{Element, Length, Task};
 use transitus_core::model::{
     AlgorithmChoice, CleartextOverrides, ConnectThroughOverrides, EndpointOverrides,
-    FtpProtocolProfile, LoginOverrides, ProtocolProfile, RdpProtocolProfile, ScpProtocolProfile,
-    SerialProtocolProfile, Session, SftpProtocolProfile, SshExtrasOverrides, SshProtocolProfile,
-    TabTitleOverrides, TelnetProtocolProfile, VncProtocolProfile,
+    FtpProtocolProfile, LocalShellProtocolProfile, LoginOverrides, ProtocolProfile,
+    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, Session, SftpProtocolProfile,
+    SshExtrasOverrides, SshProtocolProfile, TabTitleOverrides, TelnetProtocolProfile,
+    VncProtocolProfile,
 };
 
 use super::fields::FieldView;
@@ -188,17 +189,21 @@ impl ProfileForm {
     }
 }
 
-/// A protocol profile of any of the eight kinds, with the units the session rows edit: the tab
-/// text and login units they all share, the groups only some kinds have (`None` otherwise) and
-/// the protocol tab units ([`ProtocolUnits`]).
+/// A protocol profile of any kind, with the units the session rows edit: the tab text units they
+/// all share, the groups only some kinds have (`None` otherwise; only a local shell has no login)
+/// and the protocol tab units ([`ProtocolUnits`]).
 pub trait ProfileUnits: ProtocolProfile + ProtocolUnits {
     fn tab_title_unit(&self) -> &TabTitleOverrides;
 
     fn tab_title_unit_mut(&mut self) -> &mut TabTitleOverrides;
 
-    fn login_unit(&self) -> &LoginOverrides;
+    fn login_unit(&self) -> Option<&LoginOverrides> {
+        None
+    }
 
-    fn login_unit_mut(&mut self) -> &mut LoginOverrides;
+    fn login_unit_mut(&mut self) -> Option<&mut LoginOverrides> {
+        None
+    }
 
     fn endpoint_unit(&self) -> Option<&EndpointOverrides> {
         None
@@ -258,12 +263,12 @@ macro_rules! profile_units {
                     &mut self.tab_title
                 }
 
-                fn login_unit(&self) -> &LoginOverrides {
-                    &self.login
+                fn login_unit(&self) -> Option<&LoginOverrides> {
+                    Some(&self.login)
                 }
 
-                fn login_unit_mut(&mut self) -> &mut LoginOverrides {
-                    &mut self.login
+                fn login_unit_mut(&mut self) -> Option<&mut LoginOverrides> {
+                    Some(&mut self.login)
                 }
 
                 $(profile_units!(@group $group);)*
@@ -324,6 +329,16 @@ profile_units!(
         cleartext
     },
 );
+
+impl ProfileUnits for LocalShellProtocolProfile {
+    fn tab_title_unit(&self) -> &TabTitleOverrides {
+        &self.tab_title
+    }
+
+    fn tab_title_unit_mut(&mut self) -> &mut TabTitleOverrides {
+        &mut self.tab_title
+    }
+}
 
 impl SessionForm {
     /// A profile mode form over the units `profile` sets. `policy` locks rows as for a session.
@@ -400,7 +415,9 @@ impl SessionForm {
 fn carry_connection(profile: &impl ProfileUnits, carrier: &mut Session) {
     let config = &mut carrier.protocol;
     let slots = endpoint(config);
-    *slots.credential = profile.login_unit().credential;
+    if let Some(credential) = slots.credential {
+        *credential = profile.login_unit().and_then(|units| units.credential);
+    }
     if let Some(port) = slots.port {
         *port = profile.endpoint_unit().and_then(|units| units.port);
     }
@@ -438,7 +455,9 @@ fn carry_connection(profile: &impl ProfileUnits, carrier: &mut Session) {
 /// Copies the connection units of `carrier` back into `profile`.
 fn write_connection(carrier: &Session, profile: &mut impl ProfileUnits) {
     let config = &carrier.protocol;
-    profile.login_unit_mut().credential = *config.credential_unit();
+    if let Some(units) = profile.login_unit_mut() {
+        units.credential = *config.credential_unit();
+    }
     if let Some(units) = profile.endpoint_unit_mut() {
         units.port = config.endpoint_overrides().and_then(|own| own.port);
     }

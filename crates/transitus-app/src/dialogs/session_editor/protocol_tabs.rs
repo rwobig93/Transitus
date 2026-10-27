@@ -51,7 +51,7 @@ use transitus_core::model::{
     RdpSmartCardShare,
 };
 use transitus_core::model::{
-    DataBits, FlowControl, FtpSecurity, FtpSessionConfig, Parity, ProtocolConfig,
+    DataBits, FlowControl, FtpSecurity, FtpSessionConfig, LocalShellConfig, Parity, ProtocolConfig,
     RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SerialSessionConfig, SshAuthMethod,
     SshConfigProfileId, SshSessionConfig, StopBits, TelnetSessionConfig, TransferMode,
     VncDisplayOverrides, VncSessionConfig,
@@ -86,6 +86,8 @@ pub enum ProtocolKind {
     Sftp,
     Scp,
     Ftp,
+    /// A shell on this computer; not offered for new sessions yet, so it is not in [`Self::ALL`].
+    LocalShell,
 }
 
 impl ProtocolKind {
@@ -110,24 +112,26 @@ impl ProtocolKind {
             ProtocolConfig::Sftp(_) => Self::Sftp,
             ProtocolConfig::Scp(_) => Self::Scp,
             ProtocolConfig::Ftp(_) => Self::Ftp,
+            ProtocolConfig::LocalShell(_) => Self::LocalShell,
         }
     }
 
-    /// The port a new session of this protocol starts with; a serial port has none.
+    /// The port a new session of this protocol starts with; a serial port and a local shell have
+    /// none.
     pub const fn default_port(self) -> Option<u16> {
         match self {
             Self::Ssh | Self::Sftp | Self::Scp => Some(22),
             Self::Telnet => Some(23),
-            Self::Serial => None,
+            Self::Serial | Self::LocalShell => None,
             Self::Rdp => Some(3389),
             Self::Vnc => Some(5900),
             Self::Ftp => Some(FtpSecurity::ExplicitTls.default_port()),
         }
     }
 
-    /// Whether the session connects to a host and port (all but serial).
+    /// Whether the session connects to a host and port (all but serial and local shells).
     pub const fn is_network(self) -> bool {
-        !matches!(self, Self::Serial)
+        !matches!(self, Self::Serial | Self::LocalShell)
     }
 
     /// Whether the session connects over SSH and so has the SSH tab's connection settings.
@@ -1245,6 +1249,7 @@ impl ProtocolForms {
             ProtocolConfig::Vnc(c) => forms.vnc = VncForm::from_config(c),
             ProtocolConfig::Rdp(c) => forms.rdp = RdpForm::from_config(c),
             ProtocolConfig::Ftp(c) => forms.ftp = FtpForm::from_config(c),
+            ProtocolConfig::LocalShell(_) => {}
         }
         forms
     }
@@ -1285,6 +1290,7 @@ impl ProtocolForms {
             ProtocolConfig::Vnc(c) => self.vnc.apply(c, policy),
             ProtocolConfig::Rdp(c) => self.rdp.apply(c, policy),
             ProtocolConfig::Ftp(c) => self.ftp.apply(c, policy),
+            ProtocolConfig::LocalShell(_) => {}
         }
     }
 
@@ -1300,7 +1306,7 @@ impl ProtocolForms {
                 self.ssh.validate(false, policy, &mut errors);
             }
             ProtocolKind::Ftp => self.ftp.validate(policy, &mut errors),
-            ProtocolKind::Vnc => {}
+            ProtocolKind::Vnc | ProtocolKind::LocalShell => {}
         }
         errors
     }
@@ -1383,6 +1389,7 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
             action_bar: None,
             allow_cleartext_credential: None,
         }),
+        ProtocolKind::LocalShell => ProtocolConfig::LocalShell(LocalShellConfig::default()),
     }
 }
 
@@ -1404,6 +1411,8 @@ pub fn view<'a>(
         ProtocolKind::Vnc => vnc_view(fields, &forms.vnc),
         ProtocolKind::Rdp => rdp_view(fields, &forms.rdp, context),
         ProtocolKind::Ftp => ftp_view(fields, &forms.ftp),
+        // A local shell has no protocol settings yet.
+        ProtocolKind::LocalShell => column![].into(),
     }
 }
 

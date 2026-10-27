@@ -9,7 +9,7 @@
 //!   the color, highlight, keepalive and SSH algorithm profiles have none of their own, the
 //!   protocol default profiles name theirs ([`InProtocolProfiles`]).
 //! - [`validate`] is the check of what a keepalive profile holds ([`KeepaliveValidator`]).
-//! - [`protocol`] is the eight protocol profile kinds, the resolver of a session's effective
+//! - [`protocol`] is the nine protocol profile kinds, the resolver of a session's effective
 //!   settings ([`ProtocolProfileSet`]) and the save-time connect-through loop check.
 //! - [`Profiles`] is the store of one type together with its default, the unit the profile
 //!   editors dialog and the automation API both work on.

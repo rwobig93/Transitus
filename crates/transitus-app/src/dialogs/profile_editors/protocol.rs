@@ -25,9 +25,10 @@ use iced::advanced::widget::Id;
 use iced::widget::{column, row, text};
 use iced::{Element, Length, Task, window};
 use transitus_core::model::{
-    CredentialChoice, FtpProtocolProfile, ProfileProtocol, ProtocolProfileId, ProxyChoice,
-    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, Session, SessionId,
-    SftpProtocolProfile, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
+    CredentialChoice, FtpProtocolProfile, LocalShellProtocolProfile, ProfileProtocol,
+    ProtocolProfileId, ProxyChoice, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile,
+    Session, SessionId, SftpProtocolProfile, SshProtocolProfile, TelnetProtocolProfile,
+    VncProtocolProfile,
 };
 use transitus_core::profiles::protocol::{
     ChainStep, Parent, ProtocolKind, ProtocolProfileValidator,
@@ -92,6 +93,7 @@ edited_kinds!(
     RdpProtocolProfile,
     VncProtocolProfile,
     FtpProtocolProfile,
+    LocalShellProtocolProfile,
 );
 
 /// A write of the Protocols tab, for the open tabs to apply the profiles again.
@@ -166,10 +168,9 @@ impl RiskUnit {
             Self::Port => profile
                 .endpoint_unit()
                 .is_some_and(|units| units.port.is_some()),
-            Self::Credential => matches!(
-                profile.login_unit().credential,
-                Some(CredentialChoice::Use(_))
-            ),
+            Self::Credential => profile
+                .login_unit()
+                .is_some_and(|units| matches!(units.credential, Some(CredentialChoice::Use(_)))),
             Self::Cleartext => profile
                 .cleartext_unit()
                 .is_some_and(|units| units.allow_cleartext_credential == Some(true)),
@@ -195,7 +196,10 @@ impl RiskUnit {
                 a.endpoint_unit().map(|units| units.port)
                     != b.endpoint_unit().map(|units| units.port)
             }
-            Self::Credential => a.login_unit().credential != b.login_unit().credential,
+            Self::Credential => {
+                a.login_unit().map(|units| units.credential)
+                    != b.login_unit().map(|units| units.credential)
+            }
             Self::Cleartext => {
                 a.cleartext_unit()
                     .map(|units| units.allow_cleartext_credential)
@@ -898,6 +902,7 @@ protocol_panes! {
     Rdp: RdpProtocolProfile => Rdp,
     Vnc: VncProtocolProfile => Vnc,
     Ftp: FtpProtocolProfile => Ftp,
+    LocalShell: LocalShellProtocolProfile => LocalShell,
 }
 
 /// A protocol in the selector.

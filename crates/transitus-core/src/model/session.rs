@@ -105,10 +105,9 @@ impl Session {
     pub fn clear_baseline_equal(&mut self, units: Units) {
         let connection = units == Units::All;
         if connection {
-            clear_if(
-                self.protocol.credential_mut(),
-                &LoginSettings::builtin().credential,
-            );
+            if let Some(credential) = self.protocol.credential_mut() {
+                clear_if(credential, &LoginSettings::builtin().credential);
+            }
             if let Some(proxy) = self.protocol.proxy_mut() {
                 clear_if(proxy, &ConnectThroughSettings::builtin().connect_through);
             }
@@ -197,6 +196,7 @@ impl Session {
                     &CleartextSettings::builtin().allow_cleartext_credential,
                 );
             }
+            ProtocolConfig::LocalShell(_) => {}
         }
     }
 
@@ -223,10 +223,14 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
-/// Per-protocol session configuration. Every variant carries a [`CredentialChoice`] unit;
-/// network protocols also carry a port and a [`ProxyChoice`] unit (not applicable to
-/// [`SerialSessionConfig`], a local port). Only the host and the serial device are per session;
-/// an absent unit inherits.
+/// Per-protocol session configuration. Every variant but [`Self::LocalShell`] carries a
+/// [`CredentialChoice`] unit; network protocols also carry a port and a [`ProxyChoice`] unit (not
+/// applicable to [`SerialSessionConfig`], a local port). Only the host and the serial device are
+/// per session; an absent unit inherits.
+///
+/// [`Self::LocalShell`] has no port, proxy or credential, and its target is always
+/// [`Self::LOCAL_SHELL_TARGET`]. Nothing converts a session by its host: a network session to
+/// `localhost` stays the protocol it was saved, loaded or imported as.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(tag = "protocol")]
@@ -243,17 +247,31 @@ pub enum ProtocolConfig {
     Scp(SshSessionConfig),
     /// A file session over FTP or FTPS.
     Ftp(FtpSessionConfig),
+    /// A shell on this computer.
+    // Older builds do not know this variant, so a local shell session file does not load there.
+    LocalShell(LocalShellConfig),
 }
 
 impl ProtocolConfig {
+    /// The target a local shell session shows wherever a host is shown.
+    pub const LOCAL_SHELL_TARGET: &str = "localhost";
+
+    /// Whether `text` names the local shell target: bare `localhost`, trimmed, in any letter
+    /// case. `user@localhost`, `localhost:22` and `127.0.0.1` keep their network meaning.
+    pub fn is_local_shell_target(text: &str) -> bool {
+        text.trim().eq_ignore_ascii_case(Self::LOCAL_SHELL_TARGET)
+    }
+
     /// The vault entry the session itself names, if any. Stored-or-baseline, not
     /// profile-resolved: an unset unit (inherit) and "no stored credential" both give `None`.
     pub fn credential(&self) -> Option<CredentialRef> {
         (*self.credential_unit()).and_then(CredentialChoice::id)
     }
 
-    /// The stored credential unit; `None` inherits.
+    /// The stored credential unit; `None` inherits. Always `None` for a local shell, which has
+    /// no credential.
     pub fn credential_unit(&self) -> &Option<CredentialChoice> {
+        const NO_CREDENTIAL: &Option<CredentialChoice> = &None;
         match self {
             ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
                 &c.credential
@@ -263,52 +281,55 @@ impl ProtocolConfig {
             ProtocolConfig::Rdp(c) => &c.credential,
             ProtocolConfig::Vnc(c) => &c.credential,
             ProtocolConfig::Ftp(c) => &c.credential,
+            ProtocolConfig::LocalShell(_) => NO_CREDENTIAL,
         }
     }
 
-    /// The credential unit of this protocol config.
-    pub fn credential_mut(&mut self) -> &mut Option<CredentialChoice> {
+    /// The credential unit of this protocol config; `None` for a local shell.
+    pub fn credential_mut(&mut self) -> Option<&mut Option<CredentialChoice>> {
         match self {
             ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
-                &mut c.credential
+                Some(&mut c.credential)
             }
-            ProtocolConfig::Telnet(c) => &mut c.credential,
-            ProtocolConfig::Serial(c) => &mut c.credential,
-            ProtocolConfig::Rdp(c) => &mut c.credential,
-            ProtocolConfig::Vnc(c) => &mut c.credential,
-            ProtocolConfig::Ftp(c) => &mut c.credential,
+            ProtocolConfig::Telnet(c) => Some(&mut c.credential),
+            ProtocolConfig::Serial(c) => Some(&mut c.credential),
+            ProtocolConfig::Rdp(c) => Some(&mut c.credential),
+            ProtocolConfig::Vnc(c) => Some(&mut c.credential),
+            ProtocolConfig::Ftp(c) => Some(&mut c.credential),
+            ProtocolConfig::LocalShell(_) => None,
         }
     }
 
     /// The jump host or proxy the session itself connects through, if any. Stored-or-baseline,
     /// not profile-resolved: an unset unit (inherit) and "direct" both give `None`. Always `None`
-    /// for [`ProtocolConfig::Serial`], which has no proxy concept.
+    /// for [`ProtocolConfig::Serial`] and [`ProtocolConfig::LocalShell`], which have no proxy
+    /// concept.
     pub fn proxy(&self) -> Option<&ProxyRef> {
         self.proxy_unit()?.as_ref()?.via()
     }
 
-    /// The stored connect-through unit (`None` inherits); `None` for [`ProtocolConfig::Serial`].
+    /// The stored connect-through unit (`None` inherits); `None` for serial and local shells.
     pub fn proxy_unit(&self) -> Option<&Option<ProxyChoice>> {
         match self {
             ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
                 Some(&c.proxy)
             }
             ProtocolConfig::Telnet(c) => Some(&c.proxy),
-            ProtocolConfig::Serial(_) => None,
+            ProtocolConfig::Serial(_) | ProtocolConfig::LocalShell(_) => None,
             ProtocolConfig::Rdp(c) => Some(&c.proxy),
             ProtocolConfig::Vnc(c) => Some(&c.proxy),
             ProtocolConfig::Ftp(c) => Some(&c.proxy),
         }
     }
 
-    /// The connect-through unit of this protocol config; `None` for [`ProtocolConfig::Serial`].
+    /// The connect-through unit of this protocol config; `None` for serial and local shells.
     pub fn proxy_mut(&mut self) -> Option<&mut Option<ProxyChoice>> {
         match self {
             ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
                 Some(&mut c.proxy)
             }
             ProtocolConfig::Telnet(c) => Some(&mut c.proxy),
-            ProtocolConfig::Serial(_) => None,
+            ProtocolConfig::Serial(_) | ProtocolConfig::LocalShell(_) => None,
             ProtocolConfig::Rdp(c) => Some(&mut c.proxy),
             ProtocolConfig::Vnc(c) => Some(&mut c.proxy),
             ProtocolConfig::Ftp(c) => Some(&mut c.proxy),
@@ -332,28 +353,29 @@ impl ProtocolConfig {
         }
     }
 
-    /// The host name or address and the port of a network session; `None` for serial. The
-    /// port is stored-or-baseline, not profile-resolved: the session's own, else the standard
-    /// port of the protocol (FTP: of its security).
+    /// The host name or address and the port of a network session; `None` for serial and local
+    /// shells. The port is stored-or-baseline, not profile-resolved: the session's own, else the
+    /// standard port of the protocol (FTP: of its security).
     pub fn endpoint(&self) -> Option<(&str, u16)> {
         match self {
             ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
                 Some((&c.host, c.dial_port()))
             }
             ProtocolConfig::Telnet(c) => Some((&c.host, c.dial_port())),
-            ProtocolConfig::Serial(_) => None,
+            ProtocolConfig::Serial(_) | ProtocolConfig::LocalShell(_) => None,
             ProtocolConfig::Rdp(c) => Some((&c.host, c.dial_port())),
             ProtocolConfig::Vnc(c) => Some((&c.host, c.dial_port())),
             ProtocolConfig::Ftp(c) => Some((&c.host, c.dial_port())),
         }
     }
 
-    /// The session's own port unit; `None` for serial, whose `port` is a device.
+    /// The session's own port unit; `None` for serial, whose `port` is a device, and for local
+    /// shells.
     pub fn endpoint_overrides(&self) -> Option<EndpointOverrides> {
         let port = match self {
             ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => c.port,
             ProtocolConfig::Telnet(c) => c.port,
-            ProtocolConfig::Serial(_) => return None,
+            ProtocolConfig::Serial(_) | ProtocolConfig::LocalShell(_) => return None,
             ProtocolConfig::Rdp(c) => c.port,
             ProtocolConfig::Vnc(c) => c.port,
             ProtocolConfig::Ftp(c) => c.port,
@@ -361,8 +383,8 @@ impl ProtocolConfig {
         Some(EndpointOverrides { port })
     }
 
-    /// The session's own user name and credential units. Telnet, RDP and serial sessions store
-    /// no user name.
+    /// The session's own user name and credential units. Telnet, RDP, serial and local shell
+    /// sessions store no user name.
     pub fn login_overrides(&self) -> LoginOverrides {
         let user_name = match self {
             ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
@@ -370,7 +392,10 @@ impl ProtocolConfig {
             }
             ProtocolConfig::Vnc(c) => c.display.username.clone(),
             ProtocolConfig::Ftp(c) => c.username.clone(),
-            ProtocolConfig::Telnet(_) | ProtocolConfig::Serial(_) | ProtocolConfig::Rdp(_) => None,
+            ProtocolConfig::Telnet(_)
+            | ProtocolConfig::Serial(_)
+            | ProtocolConfig::Rdp(_)
+            | ProtocolConfig::LocalShell(_) => None,
         };
         LoginOverrides {
             user_name,
@@ -438,6 +463,7 @@ impl ProtocolConfig {
             ProtocolConfig::Scp(_) => "SCP",
             ProtocolConfig::Ftp(c) if c.settings().security.is_tls() => "FTPS",
             ProtocolConfig::Ftp(_) => "FTP",
+            ProtocolConfig::LocalShell(_) => "Local shell",
         }
     }
 
@@ -771,6 +797,16 @@ impl SerialSessionConfig {
         }
     }
 }
+
+/// A shell on this computer: the detected default shell of the user, so nothing is stored yet.
+/// Later settings are additive and every one has a default, so a file written by a newer build
+/// still loads.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+// The schema is closed for the API typings; serde still ignores unknown fields.
+#[cfg_attr(feature = "jsonschema", schemars(deny_unknown_fields))]
+#[serde(default)]
+pub struct LocalShellConfig {}
 
 /// RDP display negotiation as a session stores it (7-2); a unit left out inherits. The
 /// resolution always follows the window.
@@ -1679,6 +1715,123 @@ mod tests {
         assert_eq!(original, reconstructed);
     }
 
+    fn local_shell_session() -> Session {
+        Session {
+            protocol: ProtocolConfig::LocalShell(LocalShellConfig::default()),
+            ..populated_session()
+        }
+    }
+
+    #[test]
+    fn a_local_shell_session_round_trips_through_toml_and_json() {
+        let original = local_shell_session();
+
+        let toml = toml::to_string(&original).expect("serialize");
+        let table = toml.split("[protocol]").nth(1).expect("a protocol table");
+        assert_eq!(
+            table.trim().lines().next(),
+            Some("protocol = \"LocalShell\""),
+            "{toml}"
+        );
+        assert_eq!(original, toml::from_str::<Session>(&toml).expect("toml"));
+
+        let json = serde_json::to_value(&original).expect("serialize");
+        assert_eq!(
+            json["protocol"],
+            serde_json::json!({"protocol": "LocalShell"})
+        );
+        assert_eq!(
+            original,
+            serde_json::from_value::<Session>(json).expect("json")
+        );
+
+        let newer = toml.replace(
+            "protocol = \"LocalShell\"",
+            "protocol = \"LocalShell\"\nshell = \"later\"",
+        );
+        assert_eq!(
+            toml::from_str::<Session>(&newer).expect("a later setting is ignored"),
+            original
+        );
+    }
+
+    #[test]
+    fn a_local_shell_has_no_endpoint_proxy_credential_or_user_name() {
+        let mut protocol = local_shell_session().protocol;
+
+        assert_eq!(protocol.kind_label(), "Local shell");
+        assert!(!protocol.is_file_session());
+        assert_eq!(protocol.endpoint(), None);
+        assert_eq!(protocol.endpoint_overrides(), None);
+        assert_eq!(protocol.proxy_unit(), None);
+        assert_eq!(protocol.proxy(), None);
+        assert_eq!(protocol.connect_through_overrides(), None);
+        assert_eq!(protocol.cleartext_overrides(), None);
+        assert_eq!(protocol.credential_unit(), &None);
+        assert_eq!(protocol.credential(), None);
+        assert_eq!(protocol.login_overrides(), LoginOverrides::default());
+        assert!(protocol.ssh().is_none());
+        assert!(protocol.credential_mut().is_none());
+        assert!(protocol.proxy_mut().is_none());
+        let connection = protocol.effective_connection();
+        assert_eq!(connection.port, None);
+        assert_eq!(connection.connect_through, ProxyChoice::Direct);
+        assert!(!connection.allow_cleartext_credential);
+    }
+
+    #[test]
+    fn clearing_baseline_units_leaves_a_local_shell_as_it_was() {
+        let original = local_shell_session();
+        for units in [Units::Behaviour, Units::All] {
+            let mut cleared = original.clone();
+            cleared.clear_baseline_equal(units);
+            assert_eq!(cleared, original, "{units:?}");
+        }
+    }
+
+    #[test]
+    fn an_ssh_session_to_localhost_stays_an_ssh_session() {
+        let mut original = sample_session();
+        if let ProtocolConfig::Ssh(c) = &mut original.protocol {
+            c.host = "localhost".into();
+        }
+
+        let toml = toml::to_string(&original).expect("serialize");
+        assert!(toml.contains("protocol = \"Ssh\""), "{toml}");
+        let back: Session = toml::from_str(&toml).expect("toml");
+        assert_eq!(back, original);
+        assert_eq!(back.protocol.kind_label(), "SSH");
+        assert_eq!(back.protocol.endpoint(), Some(("localhost", 22)));
+        let json = serde_json::to_string(&original).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<Session>(&json).expect("json"),
+            original
+        );
+        let mut cleared = back.clone();
+        cleared.clear_baseline_equal(Units::All);
+        assert!(matches!(cleared.protocol, ProtocolConfig::Ssh(_)));
+    }
+
+    #[test]
+    fn only_bare_localhost_is_the_local_shell_target() {
+        assert_eq!(ProtocolConfig::LOCAL_SHELL_TARGET, "localhost");
+        for text in ["localhost", " LocalHost ", "LOCALHOST\t"] {
+            assert!(ProtocolConfig::is_local_shell_target(text), "{text:?}");
+        }
+        for text in [
+            "user@localhost",
+            "localhost:22",
+            "127.0.0.1",
+            "::1",
+            "localhost.",
+            "local host",
+            "",
+            "  ",
+        ] {
+            assert!(!ProtocolConfig::is_local_shell_target(text), "{text:?}");
+        }
+    }
+
     #[test]
     fn folder_round_trips_through_toml() {
         let original = Folder {
@@ -2284,7 +2437,7 @@ mod tests {
         assert_eq!(implicit.proxy(), Some(&jump));
 
         let mut explicit_none = implicit.clone();
-        *explicit_none.credential_mut() = Some(CredentialChoice::None);
+        *explicit_none.credential_mut().expect("ftp") = Some(CredentialChoice::None);
         *explicit_none.proxy_mut().expect("ftp") = Some(ProxyChoice::Direct);
         assert_eq!(explicit_none.credential(), None);
         assert_eq!(explicit_none.proxy(), None);

@@ -307,7 +307,7 @@ fn every_protocol_manages_its_profiles_and_keeps_a_default_of_its_own() {
 }
 
 #[test]
-fn the_selector_lists_the_eight_protocols_and_shows_the_one_picked() {
+fn the_selector_lists_every_protocol_and_shows_the_one_picked() {
     let mut f = fixture();
     assert_eq!(f.pane.protocol(), ProfileProtocol::Ssh);
     let shown = texts(f.pane.view());
@@ -323,7 +323,15 @@ fn the_selector_lists_the_eight_protocols_and_shows_the_one_picked() {
     assert_eq!(
         ProfileProtocol::ALL.map(strings::profile_protocol_label),
         [
-            "SSH", "SFTP", "SCP", "Telnet", "Serial", "RDP", "VNC", "FTP/FTPS"
+            "SSH",
+            "SFTP",
+            "SCP",
+            "Telnet",
+            "Serial",
+            "RDP",
+            "VNC",
+            "FTP/FTPS",
+            "Local shell"
         ]
     );
 }
@@ -646,7 +654,8 @@ fn turning_the_cleartext_opt_in_on_asks_and_cancel_leaves_it_unset() {
 }
 
 fn with_login<K: Kind>(mut profile: K, cleartext: Option<bool>) -> K {
-    profile.login_unit_mut().credential = Some(CredentialChoice::Use(CredentialRef::random()));
+    profile.login_unit_mut().expect("a login").credential =
+        Some(CredentialChoice::Use(CredentialRef::random()));
     if let Some(unit) = profile.cleartext_unit_mut() {
         unit.allow_cleartext_credential = cleartext;
     }
@@ -685,7 +694,8 @@ fn a_default_banner_says_what_it_applies_to_and_warns_per_unit_with_its_inherito
     default.endpoint.port = Some(2200);
     default.login.credential = Some(CredentialChoice::Use(CredentialRef::random()));
     let mut keeps_own = session("keeps-own", None);
-    *keeps_own.protocol.credential_mut() = Some(CredentialChoice::Use(CredentialRef::random()));
+    *keeps_own.protocol.credential_mut().expect("a credential") =
+        Some(CredentialChoice::Use(CredentialRef::random()));
     save_profile(&dir, &default);
     make_default::<SshProtocolProfile>(&dir, Some(default.id));
     save_sessions(&dir, &[&session("a", None), &keeps_own]);
@@ -762,7 +772,8 @@ fn saving_a_change_to_an_inherited_credential_names_the_sessions_that_inherit_it
     let default = SshProtocolProfile::empty("Lab default".to_owned());
     let other = SshProtocolProfile::empty("Other".to_owned());
     let mut keeps_own = session("keeps-own", None);
-    *keeps_own.protocol.credential_mut() = Some(CredentialChoice::Use(CredentialRef::random()));
+    *keeps_own.protocol.credential_mut().expect("a credential") =
+        Some(CredentialChoice::Use(CredentialRef::random()));
     save_profile(&dir, &default);
     save_profile(&dir, &other);
     make_default::<SshProtocolProfile>(&dir, Some(default.id));
@@ -815,7 +826,8 @@ fn a_change_nobody_inherits_and_a_change_of_another_unit_save_without_asking() {
     let dir = tempfile::tempdir().expect("tempdir");
     let named = SshProtocolProfile::empty("Named".to_owned());
     let mut keeps_own = session("keeps-own", Some(named.id));
-    *keeps_own.protocol.credential_mut() = Some(CredentialChoice::Use(CredentialRef::random()));
+    *keeps_own.protocol.credential_mut().expect("a credential") =
+        Some(CredentialChoice::Use(CredentialRef::random()));
     save_profile(&dir, &named);
     save_sessions(&dir, &[&keeps_own, &session("default-path", None)]);
     let mut f = fixture_in(dir, FieldPolicy::default());

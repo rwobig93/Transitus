@@ -471,8 +471,10 @@ impl GeneralForm {
                 }
             }
         }
-        if policy.allows(FieldId::Credential) {
-            *endpoint.credential = self.credential.unit();
+        if policy.allows(FieldId::Credential)
+            && let Some(credential) = endpoint.credential
+        {
+            *credential = self.credential.unit();
         }
         if policy.allows(FieldId::CleartextCredential)
             && let Some(cleartext) = endpoint.cleartext
@@ -506,11 +508,12 @@ pub(super) fn host_error(raw: &str) -> Option<ErrorKind> {
 }
 
 /// The fields every protocol config shares, or the ones it has: a serial config has no host,
-/// port or proxy, and only Telnet, FTP and VNC carry the cleartext opt-in.
+/// port or proxy, a local shell has none of them nor a credential, and only Telnet, FTP and VNC
+/// carry the cleartext opt-in.
 pub(super) struct Endpoint<'a> {
     pub host: Option<&'a mut String>,
     pub port: Option<&'a mut Option<u16>>,
-    pub credential: &'a mut Option<CredentialChoice>,
+    pub credential: Option<&'a mut Option<CredentialChoice>>,
     pub cleartext: Option<&'a mut Option<bool>>,
     pub proxy: Option<&'a mut Option<ProxyChoice>>,
 }
@@ -520,42 +523,49 @@ pub(super) fn endpoint(config: &mut ProtocolConfig) -> Endpoint<'_> {
         ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => Endpoint {
             host: Some(&mut c.host),
             port: Some(&mut c.port),
-            credential: &mut c.credential,
+            credential: Some(&mut c.credential),
             cleartext: None,
             proxy: Some(&mut c.proxy),
         },
         ProtocolConfig::Ftp(c) => Endpoint {
             host: Some(&mut c.host),
             port: Some(&mut c.port),
-            credential: &mut c.credential,
+            credential: Some(&mut c.credential),
             cleartext: Some(&mut c.allow_cleartext_credential),
             proxy: Some(&mut c.proxy),
         },
         ProtocolConfig::Telnet(c) => Endpoint {
             host: Some(&mut c.host),
             port: Some(&mut c.port),
-            credential: &mut c.credential,
+            credential: Some(&mut c.credential),
             cleartext: Some(&mut c.allow_cleartext_credential),
             proxy: Some(&mut c.proxy),
         },
         ProtocolConfig::Rdp(c) => Endpoint {
             host: Some(&mut c.host),
             port: Some(&mut c.port),
-            credential: &mut c.credential,
+            credential: Some(&mut c.credential),
             cleartext: None,
             proxy: Some(&mut c.proxy),
         },
         ProtocolConfig::Vnc(c) => Endpoint {
             host: Some(&mut c.host),
             port: Some(&mut c.port),
-            credential: &mut c.credential,
+            credential: Some(&mut c.credential),
             cleartext: Some(&mut c.allow_cleartext_credential),
             proxy: Some(&mut c.proxy),
         },
         ProtocolConfig::Serial(c) => Endpoint {
             host: None,
             port: None,
-            credential: &mut c.credential,
+            credential: Some(&mut c.credential),
+            cleartext: None,
+            proxy: None,
+        },
+        ProtocolConfig::LocalShell(_) => Endpoint {
+            host: None,
+            port: None,
+            credential: None,
             cleartext: None,
             proxy: None,
         },

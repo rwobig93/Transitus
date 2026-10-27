@@ -929,6 +929,7 @@
 ---| "rdp"
 ---| "vnc"
 ---| "ftp" # FTP and FTPS (the security is a unit of the profile).
+---| "local-shell" # A shell on this computer.
 
 ---@class ProfileRequest
 ---@field id ProfileId
@@ -1030,8 +1031,12 @@
 ---@field security? FtpSecurity # How the connections are protected; absent inherits (explicit TLS).
 ---@field username? string # The sign-in name; without one the user name of the credential is used. Absent inherits (none) and an empty name is "explicitly none".
 
---- Per-protocol session configuration. Every variant carries a [`CredentialChoice`] unit; network protocols also carry a port and a [`ProxyChoice`] unit (not applicable to [`SerialSessionConfig`], a local port). Only the host and the serial device are per session; an absent unit inherits.
----@alias ProtocolConfig ProtocolConfigSsh|ProtocolConfigTelnet|ProtocolConfigSerial|ProtocolConfigRdp|ProtocolConfigVnc|ProtocolConfigSftp|ProtocolConfigScp|ProtocolConfigFtp
+--- A shell on this computer.
+---@class ProtocolConfigLocalShell
+---@field protocol "LocalShell"
+
+--- Per-protocol session configuration. Every variant but [`Self::LocalShell`] carries a [`CredentialChoice`] unit; network protocols also carry a port and a [`ProxyChoice`] unit (not applicable to [`SerialSessionConfig`], a local port). Only the host and the serial device are per session; an absent unit inherits. [`Self::LocalShell`] has no port, proxy or credential, and its target is always [`Self::LOCAL_SHELL_TARGET`]. Nothing converts a session by its host: a network session to `localhost` stays the protocol it was saved, loaded or imported as.
+---@alias ProtocolConfig ProtocolConfigSsh|ProtocolConfigTelnet|ProtocolConfigSerial|ProtocolConfigRdp|ProtocolConfigVnc|ProtocolConfigSftp|ProtocolConfigScp|ProtocolConfigFtp|ProtocolConfigLocalShell
 
 ---@alias ProxyChoice "direct"|ProxyRef
 

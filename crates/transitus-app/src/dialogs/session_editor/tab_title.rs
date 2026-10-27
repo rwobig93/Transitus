@@ -64,7 +64,10 @@ impl TabTitleForm {
                 TabTitleMode::Name,
                 TabTitleMode::Template,
             ],
-            ProtocolKind::Ssh | ProtocolKind::Telnet | ProtocolKind::Serial => &TabTitleMode::ALL,
+            ProtocolKind::Ssh
+            | ProtocolKind::Telnet
+            | ProtocolKind::Serial
+            | ProtocolKind::LocalShell => &TabTitleMode::ALL,
         }
     }
 

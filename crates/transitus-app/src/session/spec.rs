@@ -319,7 +319,8 @@ impl ConnectSpec {
             },
             ProtocolConfig::Serial(serial) => Target::Serial(serial.with_line(serial.line())),
             ProtocolConfig::Ftp(ftp) => Target::Ftp(FtpTarget::new(ftp, chain()?, inherited)),
-            ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) => {
+            // Local shells do not open from here yet.
+            ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) | ProtocolConfig::LocalShell(_) => {
                 return Err(SpecError::Unsupported(session.protocol.kind_label()));
             }
         };

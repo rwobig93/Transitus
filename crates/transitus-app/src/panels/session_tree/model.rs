@@ -163,10 +163,12 @@ struct Children {
     sessions: Vec<SessionId>,
 }
 
-/// The address a session connects to: the host, or the device path for a serial session.
+/// The address a session connects to: the host, the device path for a serial session, or
+/// `localhost` for a local shell.
 pub fn host_of(session: &Session) -> &str {
     match &session.protocol {
         ProtocolConfig::Serial(config) => &config.port,
+        ProtocolConfig::LocalShell(_) => ProtocolConfig::LOCAL_SHELL_TARGET,
         protocol => protocol.endpoint().map_or("", |(host, _)| host),
     }
 }
@@ -2041,6 +2043,19 @@ mod tests {
         f.model.set_filter("ttyusb");
 
         assert_eq!(names(&f.model), ["Lab", "  core", "    console"]);
+    }
+
+    #[test]
+    fn a_local_shell_session_shows_and_matches_localhost() {
+        let mut f = fixture();
+        let mut shell = session("here", f.core.id, "", &[]);
+        shell.protocol = ProtocolConfig::LocalShell(Default::default());
+        assert_eq!(host_of(&shell), "localhost");
+        f.model.apply([Change::Session(shell)]);
+
+        f.model.set_filter("LOCALHOST");
+
+        assert_eq!(names(&f.model), ["Lab", "  core", "    here"]);
     }
 
     #[test]

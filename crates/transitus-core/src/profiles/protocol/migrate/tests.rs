@@ -5,7 +5,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::model::{
     CredentialChoice, CredentialRef, FtpSecurity, ProfileProtocol, ProtocolConfig,
-    ProtocolProfileId, SessionId, Source, SshAuthMethod, TransferMode,
+    ProtocolProfileId, SessionId, Source, SshAuthMethod, TabTitleOverrides, TransferMode,
 };
 use crate::settings::TerminalInputSettings;
 
@@ -149,7 +149,7 @@ fn standard_port(protocol: &ProtocolConfig) -> Option<u16> {
         ProtocolConfig::Rdp(_) => Some(3389),
         ProtocolConfig::Vnc(_) => Some(5900),
         ProtocolConfig::Ftp(c) => Some(c.settings().security.default_port()),
-        ProtocolConfig::Serial(_) => None,
+        ProtocolConfig::Serial(_) | ProtocolConfig::LocalShell(_) => None,
     }
 }
 
@@ -276,6 +276,7 @@ fn each_protocol_gets_an_empty_default_profile() {
     empty::<RdpProtocolProfile>(&install);
     empty::<VncProtocolProfile>(&install);
     empty::<FtpProtocolProfile>(&install);
+    empty::<LocalShellProtocolProfile>(&install);
 }
 
 #[test]
@@ -706,7 +707,11 @@ fn an_install_at_step_1_runs_only_step_2_and_fills_only_unset_units() {
     assert_eq!(outcome.failure, None);
     assert_eq!(
         outcome.applied,
-        vec![KIND_DEFAULTS_TO_PROFILES, SETTINGS_TO_PROFILES]
+        vec![
+            KIND_DEFAULTS_TO_PROFILES,
+            SETTINGS_TO_PROFILES,
+            LOCAL_SHELL_DEFAULT_PROFILE
+        ]
     );
     assert_eq!(outcome.sessions_rewritten, 0);
     assert!(outcome.snapshot.is_some(), "step 2 copies the files first");
@@ -827,7 +832,11 @@ fn a_default_whose_profile_is_gone_is_left_out() {
     assert_eq!(outcome.failure, None);
     assert_eq!(
         outcome.applied,
-        vec![KIND_DEFAULTS_TO_PROFILES, SETTINGS_TO_PROFILES]
+        vec![
+            KIND_DEFAULTS_TO_PROFILES,
+            SETTINGS_TO_PROFILES,
+            LOCAL_SHELL_DEFAULT_PROFILE
+        ]
     );
     assert_eq!(outcome.profiles_filled, 0);
     let ssh = install
@@ -969,8 +978,13 @@ fn a_v1_install_keeps_its_settings_values_through_the_three_steps() {
     }
     for protocol in ProfileProtocol::ALL {
         let quick = after_set.resolve_new(protocol);
-        assert_eq!(quick.tab_title.settings.tab_title, settings.tab_title);
-        assert_eq!(quick.tab_title.sources.tab_title, Source::DefaultProfile);
+        if protocol == ProfileProtocol::LocalShell {
+            // Step 4 copies the terminal group of the SSH default, not its tab title.
+            assert_eq!(quick.tab_title.sources.tab_title, Source::BuiltIn);
+        } else {
+            assert_eq!(quick.tab_title.settings.tab_title, settings.tab_title);
+            assert_eq!(quick.tab_title.sources.tab_title, Source::DefaultProfile);
+        }
         if let Some(terminal) = &quick.terminal {
             assert!(terminal.settings.copy_on_select, "{protocol:?}");
             assert_eq!(terminal.settings.logging, SessionLogging::On);
@@ -1085,7 +1099,10 @@ fn an_install_at_step_2_runs_only_step_3_and_keeps_the_units_already_set() {
     let outcome = install.runner().run();
 
     assert_eq!(outcome.failure, None);
-    assert_eq!(outcome.applied, vec![SETTINGS_TO_PROFILES]);
+    assert_eq!(
+        outcome.applied,
+        vec![SETTINGS_TO_PROFILES, LOCAL_SHELL_DEFAULT_PROFILE]
+    );
     assert_eq!(
         (outcome.sessions_rewritten, outcome.profiles_filled),
         (0, 0)
@@ -1139,7 +1156,10 @@ fn settings_on_the_built_in_baseline_change_no_profile() {
 
     let outcome = install.runner().run();
 
-    assert_eq!(outcome.applied, vec![SETTINGS_TO_PROFILES]);
+    assert_eq!(
+        outcome.applied,
+        vec![SETTINGS_TO_PROFILES, LOCAL_SHELL_DEFAULT_PROFILE]
+    );
     assert_eq!(outcome.profiles_seeded, 0);
     assert_eq!(profiles(), before);
 }
@@ -1166,7 +1186,10 @@ fn unreadable_settings_leave_step_3_to_the_next_start() {
     install.write_settings(&moved_settings());
     let retried = install.runner().run();
     assert_eq!(retried.failure, None);
-    assert_eq!(retried.applied, vec![SETTINGS_TO_PROFILES]);
+    assert_eq!(
+        retried.applied,
+        vec![SETTINGS_TO_PROFILES, LOCAL_SHELL_DEFAULT_PROFILE]
+    );
     assert_eq!(
         install
             .default_of::<VncProtocolProfile>()
@@ -1174,5 +1197,165 @@ fn unreadable_settings_leave_step_3_to_the_next_start() {
             .remote_desktop
             .action_bar,
         Some(false)
+    );
+}
+
+/// Records steps 1 to 3 as applied, as an install that ran them before local shells existed.
+fn at_step_3(install: &Install) {
+    let dir = install.data().join("profiles").join("protocol");
+    fs::create_dir_all(&dir).expect("mkdir");
+    fs::write(
+        dir.join(RECORD_FILE),
+        "applied = [1, 2, 3]\nschema_version = 1\n",
+    )
+    .expect("record");
+}
+
+/// Every file under `profiles/` with its bytes.
+fn profile_files(install: &Install) -> Vec<(Vec<u8>, PathBuf)> {
+    let mut found = Vec::new();
+    collect_files(&install.data().join("profiles"), Path::new(""), &mut found).expect("list");
+    found.sort();
+    found
+        .into_iter()
+        .map(|(path, _)| (fs::read(&path).expect("read"), path))
+        .collect()
+}
+
+/// An SSH default profile with its own terminal group and tab title, as a user set it up.
+fn customised_ssh_default(install: &Install) -> SshProtocolProfile {
+    let mut ssh = SshProtocolProfile::empty("Mine".to_owned());
+    ssh.terminal = TerminalOverrides {
+        color_profile: Some(ProfileChoice::Use(ColorProfileId(uuid::Uuid::from_u128(9)))),
+        logging: SessionLogging::On,
+        copy_on_select: Some(true),
+        scrollback_lines: Some(4000),
+        ..TerminalOverrides::default()
+    };
+    ssh.tab_title.tab_title = TabTitle {
+        mode: TabTitleMode::Template,
+        template: "{user}@{host}".to_owned(),
+    };
+    save(install, &ssh);
+    Profiles::<SshProtocolProfile>::open(&install.data())
+        .expect("profiles")
+        .set_default(Some(ssh.id))
+        .expect("default");
+    ssh
+}
+
+#[test]
+fn step_4_gives_local_shells_a_default_with_the_ssh_terminal_group_and_no_snapshot() {
+    let install = Install::new();
+    let v1 = install.write_session(SSH_V1);
+    let ssh = customised_ssh_default(&install);
+    at_step_3(&install);
+
+    let outcome = install.runner().run();
+
+    assert_eq!(outcome.failure, None);
+    assert_eq!(outcome.applied, vec![LOCAL_SHELL_DEFAULT_PROFILE]);
+    assert_eq!(outcome.snapshot, None, "step 4 alone copies nothing");
+    assert!(install.snapshots().is_empty());
+    assert_eq!(install.session_text(v1), SSH_V1, "no session is touched");
+    let local = install
+        .default_of::<LocalShellProtocolProfile>()
+        .expect("a default");
+    assert_eq!(outcome.local_shell_default, Some(local.id));
+    assert_eq!(local.name, DEFAULT_PROFILE_NAME);
+    assert_eq!(local.terminal, ssh.terminal);
+    assert_eq!(
+        local.tab_title,
+        TabTitleOverrides::default(),
+        "only the terminal group is copied"
+    );
+    assert_eq!(
+        stored::<SshProtocolProfile>(&install, ssh.id),
+        ssh,
+        "the SSH default stays as it was"
+    );
+    let effective = install
+        .profile_set()
+        .resolve_new(ProfileProtocol::LocalShell);
+    let terminal = effective.terminal.expect("a terminal group");
+    assert_eq!(terminal.settings.scrollback_lines, 4000);
+    assert_eq!(terminal.sources.color_profile, Source::DefaultProfile);
+    assert_eq!(effective.tab_title.sources.tab_title, Source::BuiltIn);
+    assert_eq!(install.applied(), STEPS.to_vec());
+
+    let before = profile_files(&install);
+    assert_eq!(
+        install.runner().run(),
+        MigrationOutcome::default(),
+        "a second run does nothing"
+    );
+    assert_eq!(profile_files(&install), before);
+}
+
+#[test]
+fn an_existing_local_shell_default_is_left_alone() {
+    let install = Install::new();
+    customised_ssh_default(&install);
+    let mut chosen = LocalShellProtocolProfile::empty("Chosen".to_owned());
+    chosen.terminal.scrollback_lines = Some(500);
+    save(&install, &chosen);
+    Profiles::<LocalShellProtocolProfile>::open(&install.data())
+        .expect("profiles")
+        .set_default(Some(chosen.id))
+        .expect("default");
+    at_step_3(&install);
+
+    let outcome = install.runner().run();
+
+    assert_eq!(outcome.applied, vec![LOCAL_SHELL_DEFAULT_PROFILE]);
+    assert_eq!(outcome.local_shell_default, None);
+    assert_eq!(
+        install.default_of::<LocalShellProtocolProfile>(),
+        Some(chosen.clone())
+    );
+    let stored = ProfileStore::<LocalShellProtocolProfile>::open(&install.data())
+        .expect("open")
+        .list()
+        .expect("list");
+    assert_eq!(
+        stored.iter().filter(|entry| !entry.builtin).count(),
+        1,
+        "no other profile is made: {stored:?}"
+    );
+}
+
+#[test]
+fn a_built_in_ssh_default_gives_an_empty_local_shell_default() {
+    let install = Install::new();
+    Profiles::<SshProtocolProfile>::open(&install.data())
+        .expect("profiles")
+        .set_default(Some(ProfileProtocol::Ssh.builtin_id()))
+        .expect("default");
+    at_step_3(&install);
+
+    install.runner().run();
+
+    let local = install
+        .default_of::<LocalShellProtocolProfile>()
+        .expect("a default");
+    assert_eq!(local.terminal, TerminalOverrides::default());
+}
+
+#[test]
+fn a_new_install_gets_one_local_shell_default() {
+    let install = Install::new();
+
+    let outcome = install.runner().run();
+
+    assert_eq!(outcome.failure, None);
+    assert!(outcome.applied.contains(&LOCAL_SHELL_DEFAULT_PROFILE));
+    let local = install
+        .default_of::<LocalShellProtocolProfile>()
+        .expect("a default");
+    assert_eq!(outcome.local_shell_default, Some(local.id));
+    assert_eq!(install.runner().run(), MigrationOutcome::default());
+    assert_eq!(
+        install.default_of::<LocalShellProtocolProfile>(),
+        Some(local)
     );
 }

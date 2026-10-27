@@ -500,9 +500,10 @@ fn typed_step<T: Versioned + 'static>(
 use crate::model::{
     BroadcastGroup, BroadcastGroupId, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, Folder,
     FolderId, FtpProtocolProfile, HighlightProfile, HighlightProfileId, KeepaliveProfile,
-    KeepaliveProfileId, ProtocolProfileId, RdpProtocolProfile, ScpProtocolProfile,
-    SerialProtocolProfile, Session, SessionId, SftpProtocolProfile, SshConfigProfile,
-    SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
+    KeepaliveProfileId, LocalShellProtocolProfile, ProtocolProfileId, RdpProtocolProfile,
+    ScpProtocolProfile, SerialProtocolProfile, Session, SessionId, SftpProtocolProfile,
+    SshConfigProfile, SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile,
+    VncProtocolProfile,
 };
 
 impl_stored_entity!(
@@ -557,6 +558,11 @@ impl_stored_entity!(
     FtpProtocolProfile,
     ProtocolProfileId,
     "profiles/protocol/ftp"
+);
+impl_stored_entity!(
+    LocalShellProtocolProfile,
+    ProtocolProfileId,
+    "profiles/protocol/local-shell"
 );
 
 #[cfg(test)]

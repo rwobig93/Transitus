@@ -1056,7 +1056,7 @@ ProfileId: TypeAlias = str
 ProfileKind: TypeAlias = Literal["color", "highlight", "keepalive", "ssh_config", "button_bar"] | Literal["protocol_ssh"] | Literal["protocol_sftp"] | Literal["protocol_scp"] | Literal["protocol_telnet"] | Literal["protocol_serial"] | Literal["protocol_rdp"] | Literal["protocol_vnc"] | Literal["protocol_ftp"]
 
 # The protocol a profile kind serves.
-ProfileProtocol: TypeAlias = Literal["ssh", "sftp", "scp", "telnet", "serial", "rdp", "vnc"] | Literal["ftp"]
+ProfileProtocol: TypeAlias = Literal["ssh", "sftp", "scp", "telnet", "serial", "rdp", "vnc"] | Literal["ftp"] | Literal["local-shell"]
 
 class ProfileRequest(TypedDict):
 	id: ProfileId
@@ -1214,8 +1214,13 @@ class ProtocolConfigFtp(TypedDict):
 	username: NotRequired[str | None]
 	"""The sign-in name; without one the user name of the credential is used. Absent inherits (none) and an empty name is "explicitly none"."""
 
-# Per-protocol session configuration. Every variant carries a [`CredentialChoice`] unit; network protocols also carry a port and a [`ProxyChoice`] unit (not applicable to [`SerialSessionConfig`], a local port). Only the host and the serial device are per session; an absent unit inherits.
-ProtocolConfig: TypeAlias = ProtocolConfigSsh | ProtocolConfigTelnet | ProtocolConfigSerial | ProtocolConfigRdp | ProtocolConfigVnc | ProtocolConfigSftp | ProtocolConfigScp | ProtocolConfigFtp
+class ProtocolConfigLocalShell(TypedDict):
+	"""A shell on this computer."""
+
+	protocol: Literal["LocalShell"]
+
+# Per-protocol session configuration. Every variant but [`Self::LocalShell`] carries a [`CredentialChoice`] unit; network protocols also carry a port and a [`ProxyChoice`] unit (not applicable to [`SerialSessionConfig`], a local port). Only the host and the serial device are per session; an absent unit inherits. [`Self::LocalShell`] has no port, proxy or credential, and its target is always [`Self::LOCAL_SHELL_TARGET`]. Nothing converts a session by its host: a network session to `localhost` stays the protocol it was saved, loaded or imported as.
+ProtocolConfig: TypeAlias = ProtocolConfigSsh | ProtocolConfigTelnet | ProtocolConfigSerial | ProtocolConfigRdp | ProtocolConfigVnc | ProtocolConfigSftp | ProtocolConfigScp | ProtocolConfigFtp | ProtocolConfigLocalShell
 
 ProxyChoice: TypeAlias = Literal["direct"] | ProxyRef
 

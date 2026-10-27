@@ -689,7 +689,8 @@ fn every_credential_a_profile_reports_can_be_cleared() {
         ..ImportBundle::default()
     };
     let profiles = bundle.entities.protocol_profiles();
-    assert_eq!(profiles.len(), ProfileProtocol::ALL.len());
+    // Every kind but the local shell, whose profiles do not travel in a bundle yet.
+    assert_eq!(profiles.len(), ProfileProtocol::ALL.len() - 1);
     assert!(
         profiles
             .iter()

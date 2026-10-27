@@ -21,7 +21,7 @@ use crate::model::{
 
 id_type!(
     ProtocolProfileId,
-    "Unique id of a protocol profile; shared by the eight kinds, whose store directories keep them apart."
+    "Unique id of a protocol profile; shared by the nine kinds, whose store directories keep them apart."
 );
 
 /// The most auto-reconnect attempts an RDP session or profile may ask for.
@@ -44,10 +44,14 @@ pub enum ProfileProtocol {
     Vnc,
     /// FTP and FTPS (the security is a unit of the profile).
     Ftp,
+    /// A shell on this computer.
+    // Named like its slug, as every other kind is.
+    #[serde(rename = "local-shell")]
+    LocalShell,
 }
 
 impl ProfileProtocol {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Ssh,
         Self::Sftp,
         Self::Scp,
@@ -56,6 +60,7 @@ impl ProfileProtocol {
         Self::Rdp,
         Self::Vnc,
         Self::Ftp,
+        Self::LocalShell,
     ];
 
     /// The protocol a session of `config` belongs to.
@@ -69,6 +74,7 @@ impl ProfileProtocol {
             ProtocolConfig::Rdp(_) => Self::Rdp,
             ProtocolConfig::Vnc(_) => Self::Vnc,
             ProtocolConfig::Ftp(_) => Self::Ftp,
+            ProtocolConfig::LocalShell(_) => Self::LocalShell,
         }
     }
 
@@ -83,6 +89,7 @@ impl ProfileProtocol {
             Self::Rdp => "rdp",
             Self::Vnc => "vnc",
             Self::Ftp => "ftp",
+            Self::LocalShell => "local-shell",
         }
     }
 
@@ -97,6 +104,7 @@ impl ProfileProtocol {
             Self::Rdp => "RDP",
             Self::Vnc => "VNC",
             Self::Ftp => "FTP",
+            Self::LocalShell => "Local shell",
         }
     }
 
@@ -117,6 +125,7 @@ impl ProfileProtocol {
             Self::Rdp => "993aab69-4ba2-5e77-adda-1262ab07c5d4",
             Self::Vnc => "c31007bf-ceb9-539b-af00-bcee3cc0651f",
             Self::Ftp => "32a26b9d-fa33-5c00-8529-084fa2004860",
+            Self::LocalShell => "7fd58454-3dc9-59f1-922d-96b6bb2debaa",
         };
         ProtocolProfileId(Uuid::parse_str(id).expect("pinned ids are valid UUIDs"))
     }
@@ -235,7 +244,9 @@ impl BuiltinOverlay for EndpointOverrides {
             ProfileProtocol::Telnet => EndpointSettings::TELNET,
             ProfileProtocol::Rdp => EndpointSettings::RDP,
             ProfileProtocol::Vnc => EndpointSettings::VNC,
-            ProfileProtocol::Ftp | ProfileProtocol::Serial => EndpointSettings::FTP,
+            ProfileProtocol::Ftp | ProfileProtocol::Serial | ProfileProtocol::LocalShell => {
+                EndpointSettings::FTP
+            }
         })
     }
 }
@@ -604,6 +615,15 @@ protocol_profile! {
         login: LoginOverrides,
         cleartext: CleartextOverrides,
         connect_through: ConnectThroughOverrides,
+        tab_title: TabTitleOverrides,
+    }
+}
+
+protocol_profile! {
+    /// The defaults of local shell sessions: no endpoint, login or connect-through, since a
+    /// local shell runs on this computer as the signed-in user.
+    LocalShellProtocolProfile, LocalShell {
+        terminal: TerminalOverrides,
         tab_title: TabTitleOverrides,
     }
 }

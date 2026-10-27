@@ -66,6 +66,8 @@ macro_rules! define_stores {
                     $(ProfileProtocol::$protocol => {
                         DefaultFor::<$ty>::get(&self.defaults::<$ty>()?)
                     })*
+                    // Local shell profiles do not travel in a bundle yet.
+                    ProfileProtocol::LocalShell => None,
                 })
             }
 
@@ -79,6 +81,8 @@ macro_rules! define_stores {
                     $(ProfileProtocol::$protocol => {
                         DefaultFor::<$ty>::set(&mut self.defaults::<$ty>()?, id)
                     })*
+                    // Local shell profiles do not travel in a bundle yet.
+                    ProfileProtocol::LocalShell => Ok(()),
                 };
                 set.map_err(|err| ImportError::Invalid(err.0))
             }

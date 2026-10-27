@@ -1,13 +1,13 @@
-//! [`ProfileKind`] for the eight protocol profile structs.
+//! [`ProfileKind`] for the nine protocol profile structs.
 //!
 //! A session names a profile through `Session::protocol_profile`; the kind is implied by the
 //! session's protocol, so a session of another protocol never counts as a user.
 
 use super::defaults::ProtocolDefaultsStore;
 use crate::model::{
-    FtpProtocolProfile, ProfileProtocol, ProtocolProfileId, RdpProtocolProfile, ScpProtocolProfile,
-    SerialProtocolProfile, Session, SftpProtocolProfile, SshProtocolProfile, TelnetProtocolProfile,
-    VncProtocolProfile,
+    FtpProtocolProfile, LocalShellProtocolProfile, ProfileProtocol, ProtocolProfileId,
+    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, Session, SftpProtocolProfile,
+    SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 use crate::profiles::kind::ProfileKind;
 use crate::profiles::usage::SessionUsage;
@@ -89,4 +89,5 @@ protocol_kind! {
     RdpProtocolProfile, Rdp;
     VncProtocolProfile, Vnc;
     FtpProtocolProfile, Ftp;
+    LocalShellProtocolProfile, LocalShell;
 }

@@ -451,8 +451,8 @@ fn the_default_of_a_kind_is_in_the_protocols_whose_profiles_have_its_unit() {
     }
     fn builtin_of(protocol: ProfileProtocol) -> Box<dyn crate::model::ProtocolProfile> {
         use crate::model::{
-            FtpProtocolProfile, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile,
-            SftpProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
+            FtpProtocolProfile, LocalShellProtocolProfile, RdpProtocolProfile, ScpProtocolProfile,
+            SerialProtocolProfile, SftpProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
         };
         match protocol {
             ProfileProtocol::Ssh => Box::new(SshProtocolProfile::builtin_profile()),
@@ -463,6 +463,7 @@ fn the_default_of_a_kind_is_in_the_protocols_whose_profiles_have_its_unit() {
             ProfileProtocol::Rdp => Box::new(RdpProtocolProfile::builtin_profile()),
             ProfileProtocol::Vnc => Box::new(VncProtocolProfile::builtin_profile()),
             ProfileProtocol::Ftp => Box::new(FtpProtocolProfile::builtin_profile()),
+            ProfileProtocol::LocalShell => Box::new(LocalShellProtocolProfile::builtin_profile()),
         }
     }
 

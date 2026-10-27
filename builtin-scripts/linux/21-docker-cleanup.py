@@ -385,7 +385,8 @@ class EngineProbe:
 
 class PruneSupport:
 	"""Whether an area's prune may be offered. Docker's prune commands are known; Podman's `--filter` support is read from the
-	help text of each prune, and an area is hidden when the help does not confirm the filters the area needs."""
+	help text of each prune, and an area is hidden when the help does not name `--filter` and `label`. The help never lists the filter keys, so `until`
+	is taken as supported with `--filter`: Podman 4.3, 4.9 and 5.8 accept it on container and image prune."""
 
 	def __init__(self, ctx: TaskContext, access: EngineAccess) -> None:
 		self.__ctx = ctx
@@ -393,11 +394,11 @@ class PruneSupport:
 		self.__help: dict[str, str] = {}
 		self.hidden: list[str] = []
 
-	def allows(self, noun: str, *, until: bool, label: str) -> bool:
+	def allows(self, noun: str, *, label: str) -> bool:
 		if self.__access.is_docker:
 			return True
 		text = self.__help_of(noun)
-		missing = [name for name, needed in (("--filter", True), ("label", True), ("until", until)) if needed and name not in text]
+		missing = [name for name in ("--filter", "label") if name not in text]
 		if missing:
 			self.hidden.append(f"{label} is hidden: `podman {noun} prune --help` does not confirm {', '.join(missing)} on this host")
 			return False
@@ -531,15 +532,15 @@ class InventoryReader:
 		build = 0
 		logs: list[LogFile] = []
 		areas: set[Area] = set()
-		if self.__support.allows("container", until=True, label="Stopped containers"):
+		if self.__support.allows("container", label="Stopped containers"):
 			listing = access.command("ps", "-a", "--filter", "status=exited", "--filter", "status=created", "--format", "{{.ID}} {{.Names}} {{.Status}}")
 			containers = self.__containers(self.__ctx.output_of(listing))
 			areas.add(Area.CONTAINERS)
-		if self.__support.allows("image", until=True, label="Images"):
+		if self.__support.allows("image", label="Images"):
 			listing = access.command("images", "--filter", "dangling=true", "--format", "{{.ID}} {{.Repository}} {{.Size}}")
 			images = self.__images(self.__ctx.output_of(listing))
 			areas |= {Area.DANGLING_IMAGES, Area.UNUSED_IMAGES}
-		if self.__support.allows("network", until=False, label="Unused networks"):
+		if self.__support.allows("network", label="Unused networks"):
 			networks = self.__networks(self.__ctx.output_of(access.command("network", "ls", "--format", "{{.ID}} {{.Name}}")))
 			areas.add(Area.NETWORKS)
 		if not access.selective_volume_prune:
@@ -547,7 +548,7 @@ class InventoryReader:
 				"Unused volumes are hidden: only Docker 23 or newer can limit `volume prune` to anonymous volumes, "
 				f"and `{access.engine} volume prune` here would also remove named ones (this host runs {access.label})"
 			)
-		elif self.__support.allows("volume", until=False, label="Unused volumes"):
+		elif self.__support.allows("volume", label="Unused volumes"):
 			volumes = [
 				line.strip() for line in self.__ctx.output_of(access.command("volume", "ls", "--filter", "dangling=true", "--format", "{{.Name}}")).splitlines() if line.strip()
 			]

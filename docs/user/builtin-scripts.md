@@ -220,7 +220,7 @@ Works with Docker or Podman, found with `command -v`. If the login user cannot r
 | Container logs (`truncate_logs`) | `stat -c '%s %n' <logs>`, then `truncate -s 0 <log>` for each log over `log_threshold` under the Docker root, as root |
 
 - Docker before version 23 and Podman hide the volume area: their `volume prune` would remove named volumes too
-- Podman has no build cache area, and an area is hidden when `podman <noun> prune --help` does not show the filters it needs
+- Podman has no build cache area. Its stopped containers, images and networks are offered when `podman <noun> prune --help` names `--filter` and `label` (Podman 4.3, 4.9 and 5.8 do; the age filter `until` works on container and image prune although the help never lists it), otherwise that area is hidden
 - Log truncation is offered for rootful Docker only
 - Containers go last, so a prune never removes more than the preview showed; things only a removed container used wait for the next run
 

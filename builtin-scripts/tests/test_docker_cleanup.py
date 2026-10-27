@@ -507,27 +507,39 @@ class PodmanTests(DockerCase):
 		table.add(r"^podman [a-z]+ prune -f", CommandResult(0, "Total reclaimed space: 1.5GiB\n"), mutates=True)
 		return harness
 
-	def test_podman_hides_what_its_help_does_not_confirm(self) -> None:
-		harness = self.podman("Usage: podman prune\n  --filter stringArray   Provide filter values (e.g. 'label=<key>=<value>')\n")
-		harness.ui.answer("checklist", ["networks"]).answer("confirm", True)
+	FILTER_HELP = "Usage: podman prune\n  --filter stringArray   Provide filter values (e.g. 'label=<key>=<value>')\n"
+
+	def test_podman_offers_what_its_help_confirms_and_hides_the_rest(self) -> None:
+		harness = self.podman(self.FILTER_HELP)
+		harness.ui.answer("checklist", ["containers", "dangling_images", "unused_images", "networks"]).answer("confirm", True)
 		self.assertEqual(self.run_task(harness, "engine=podman"), ExitCode.OK)
-		self.assertEqual(self.offered(harness), ["networks"])
-		self.assertEqual(self.mutating(harness), [f"podman network prune -f --filter {KEEP}"])
+		self.assertEqual(self.offered(harness), ["containers", "dangling_images", "unused_images", "networks"])
+		self.assertEqual(
+			self.mutating(harness),
+			[
+				f"podman image prune -f --filter until=168h --filter {KEEP}",
+				f"podman image prune -f -a --filter until=168h --filter {KEEP}",
+				f"podman network prune -f --filter {KEEP}",
+				f"podman container prune -f --filter until=168h --filter {KEEP}",
+			],
+		)
 		text = self.output(harness)
-		self.assertIn("Stopped containers is hidden", text)
+		self.assertNotIn("Stopped containers is hidden", text)
 		self.assertIn("Build cache is hidden", text)
 		self.assertIn("Unused volumes are hidden", text)
 		self.assertFalse(any(call.line.startswith("command sudo") for call in harness.remote.calls))
 
-	def test_podman_offers_containers_when_the_help_confirms_the_age_filter(self) -> None:
-		harness = self.podman("Usage: podman prune\n  --filter stringArray   Provide filter values (e.g. 'label=<key>=<value>', 'until=<timestamp>')\n")
-		harness.ui.answer("checklist", ["containers", "dangling_images"]).answer("confirm", True)
-		self.assertEqual(self.run_task(harness), ExitCode.OK)
-		self.assertEqual(
-			self.mutating(harness),
-			[f"podman image prune -f --filter until=168h --filter {KEEP}", f"podman container prune -f --filter until=168h --filter {KEEP}"],
-		)
-		self.assertIn("Total reclaimed: 3.2 GB", self.output(harness))
+	def test_podman_hides_every_area_whose_help_does_not_name_the_filters(self) -> None:
+		for help_text, missing in (
+			("Usage: podman prune\n  -f, --force   Do not prompt for confirmation\n", "--filter, label"),
+			("Usage: podman prune\n  --filter stringArray   Provide filter values\n", "label"),
+		):
+			with self.subTest(missing=missing):
+				harness = self.podman(help_text)
+				self.assertEqual(self.run_task(harness, "engine=podman"), ExitCode.OK)
+				self.assertEqual(harness.ui.prompts, [])
+				self.assertEqual(self.mutating(harness), [])
+				self.assertEqual(self.output(harness).count(f"does not confirm {missing}"), 3)
 
 	def test_the_engine_parameter_picks_podman_over_docker(self) -> None:
 		harness = self.host(rules=[(CommandTable.exact("sh -c 'command -v \"$1\"' transitus-sh podman"), CommandResult(1, ""))])
@@ -690,16 +702,24 @@ class RecordedOutputTests(DockerCase):
 		self.assertIn("build_cache", self.offered(harness))
 		self.assertEqual(self.mutating(harness), ["docker builder prune -f --filter until=168h"])
 
-	def test_recorded_podman_hosts_offer_only_what_their_help_text_confirms(self) -> None:
-		# The help of Podman 4.3 to 5.8 names `--filter` and `label` but never `until`, so containers and images are not offered; volumes
-		# are not either, because Podman's `volume prune` cannot be limited to anonymous volumes.
+	def test_recorded_podman_hosts_offer_containers_images_and_networks(self) -> None:
+		# The help of Podman 4.3 to 5.8 names `--filter` and `label` but never `until`, which container and image prune accept all the same;
+		# volumes are not offered, because Podman's `volume prune` cannot be limited to anonymous volumes.
 		for folder in ("podman43", "podman49", "podman58"):
 			with self.subTest(engine=folder):
 				harness = self.recorded(folder)
-				harness.ui.answer("checklist", None)
+				harness.ui.answer("checklist", ["containers", "dangling_images", "unused_images", "networks"]).answer("confirm", True)
 				self.assertEqual(self.run_task(harness, "engine=podman"), ExitCode.OK)
-				self.assertEqual(self.offered(harness), ["networks"])
-				self.assertEqual(self.mutating(harness), [])
+				self.assertEqual(self.offered(harness), ["containers", "dangling_images", "unused_images", "networks"])
+				self.assertEqual(
+					self.mutating(harness),
+					[
+						f"podman image prune -f --filter until=168h --filter {KEEP}",
+						f"podman image prune -f -a --filter until=168h --filter {KEEP}",
+						f"podman network prune -f --filter {KEEP}",
+						f"podman container prune -f --filter until=168h --filter {KEEP}",
+					],
+				)
 
 
 # endregion

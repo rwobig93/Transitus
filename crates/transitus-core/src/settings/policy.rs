@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 #[cfg(any(windows, test))]
 use uuid::Uuid;
 
@@ -107,6 +107,28 @@ impl PolicyIssue {
         );
         issues.push(issue);
     }
+
+    /// Records that a policy file was skipped because it could not be read or is not valid
+    /// TOML. `key` says what was skipped, `source` is its path.
+    fn record_unusable(
+        issues: &mut Vec<Self>,
+        source: impl Into<String>,
+        key: &str,
+        reason: impl Into<String>,
+    ) {
+        let issue = Self {
+            source: source.into(),
+            key: key.to_string(),
+            value: String::new(),
+            reason: reason.into(),
+        };
+        tracing::warn!(
+            source = %issue.source,
+            reason = %issue.reason,
+            "admin policy: unusable {key} ignored"
+        );
+        issues.push(issue);
+    }
 }
 
 /// Validates a port DWORD/integer without truncating it: `0` and anything
@@ -134,7 +156,11 @@ pub const DEFAULT_LINUX_POLICY_DIR: &str = "/etc/transitus/policy.d";
 /// answers "does policy manage this field", the inner one is the managed
 /// value itself (`None` locks it to auto-discovery, `Some` to a specific
 /// module path).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+///
+/// Not serialisable: the TOML keys are defined only by `POLICY_KEYS` and
+/// `build_admin_policy_from_toml` (for example the SSH host key settings are flat
+/// `ssh_*` keys, not a nested table).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AdminPolicy {
     pub theme: Option<ThemeChoice>,
     pub window_mode: Option<WindowMode>,
@@ -219,7 +245,6 @@ pub struct AdminPolicy {
     /// Protocol profiles the administrator provides, read-only for users; each was admitted by
     /// [`ProvidedProfiles::admit`]. Empty when unmanaged. Policy files add to the list instead of
     /// replacing it, and a repeated id keeps the first file's profile.
-    #[serde(default)]
     pub protocol_profiles: ProvidedProfiles,
 }
 
@@ -779,8 +804,8 @@ fn parse_policy_toml(
 /// (later files override earlier ones for any field both set) into one
 /// [`AdminPolicy`], collecting every file's [`PolicyIssue`]s along the way.
 /// A missing `dir` resolves to an empty (no-op) policy, not an error. A
-/// file that fails to parse as TOML at all is skipped (with a warning)
-/// rather than aborting the whole load; a file that parses but has
+/// file that cannot be read or fails to parse as TOML at all is skipped and
+/// reported as a [`PolicyIssue`] rather than aborting the whole load; a file that parses but has
 /// individual invalid/unknown keys still contributes its other valid keys.
 /// No ownership or mode check is performed here - see
 /// [`load_from_directory`] for the unix entry point that adds them. `pub`
@@ -822,8 +847,13 @@ fn merge_policy_files_checked(
         }
         let raw = match std::fs::read_to_string(&path) {
             Ok(raw) => raw,
-            Err(_) => {
-                tracing::warn!(path = %source, "failed to read admin policy file, skipping");
+            Err(err) => {
+                PolicyIssue::record_unusable(
+                    &mut issues,
+                    source,
+                    "policy file",
+                    format!("cannot be read: {err}"),
+                );
                 continue;
             }
         };
@@ -832,13 +862,12 @@ fn merge_policy_files_checked(
                 issues.append(&mut file_issues);
                 policy = merge_admin_policy(policy, overlay, &source, &mut issues);
             }
-            Err(err) => {
-                tracing::warn!(
-                    path = %source,
-                    error = %err,
-                    "failed to parse admin policy file, skipping"
-                );
-            }
+            Err(err) => PolicyIssue::record_unusable(
+                &mut issues,
+                source,
+                "policy file",
+                format!("not valid TOML: {}", err.message()),
+            ),
         }
     }
 
@@ -2839,9 +2868,48 @@ mod tests {
         )
         .expect("write good");
 
-        let (policy, _issues) = merge_policy_files(dir.path());
+        let (policy, issues) = merge_policy_files(dir.path());
 
         assert_eq!(policy.local_api_enabled, Some(true));
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].key, "policy file");
+        assert!(issues[0].source.ends_with("10-bad.toml"), "{issues:?}");
+        assert!(issues[0].reason.starts_with("not valid TOML"), "{issues:?}");
+    }
+
+    #[test]
+    fn merge_policy_files_reports_an_unreadable_policy_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("x.toml")).expect("mkdir");
+        std::fs::write(dir.path().join("y.toml"), "local_api_enabled = true\n")
+            .expect("write good");
+
+        let (policy, issues) = merge_policy_files(dir.path());
+
+        assert_eq!(policy.local_api_enabled, Some(true));
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].key, "policy file");
+        assert!(issues[0].source.ends_with("x.toml"), "{issues:?}");
+        assert!(issues[0].reason.starts_with("cannot be read"), "{issues:?}");
+    }
+
+    #[test]
+    fn merge_policy_files_issue_never_contains_file_content() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("10-bad.toml"),
+            "theme = \"Light\"\nsecret_marker_value = = oops\n",
+        )
+        .expect("write bad");
+
+        let (_, issues) = merge_policy_files(dir.path());
+
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        let issue = &issues[0];
+        for text in [&issue.key, &issue.value, &issue.reason] {
+            assert!(!text.contains("secret_marker_value"), "{issue:?}");
+            assert!(!text.contains("oops"), "{issue:?}");
+        }
     }
 
     /// Acceptance criterion: a misspelled top-level TOML key (`osc52_polcy`)

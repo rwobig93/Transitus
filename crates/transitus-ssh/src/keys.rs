@@ -15,6 +15,7 @@
 //! intermediate copies are freed but not zeroized by the upstream crates - a residual risk
 //! recorded for 11-1's hardening pass rather than worked around with a parser fork.
 
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
@@ -66,6 +67,8 @@ pub enum KeyError {
     Certificate(String),
     #[error("could not read the key file: {0}")]
     Io(#[from] std::io::Error),
+    #[error("the key file path starts with ~ but the home directory is unknown")]
+    NoHomeDirectory,
 }
 
 /// Detects the container format of private key `text` (leading whitespace ignored).
@@ -148,10 +151,34 @@ pub fn parse_certificate(text: &str) -> Result<Certificate, KeyError> {
     Certificate::from_openssh(text.trim()).map_err(|err| KeyError::Certificate(err.to_string()))
 }
 
+/// `path` with a leading `~` (alone, or followed by `/`, or `\` on Windows) replaced by the
+/// current user's home directory; any other path, including `~user/...`, is returned as is.
+pub fn expand_home(path: &Path) -> Result<Cow<'_, Path>, KeyError> {
+    expand_home_in(path, std::env::home_dir().as_deref())
+}
+
+fn expand_home_in<'a>(path: &'a Path, home: Option<&Path>) -> Result<Cow<'a, Path>, KeyError> {
+    let Some(text) = path.to_str() else {
+        return Ok(Cow::Borrowed(path));
+    };
+    let rest = match text.strip_prefix('~') {
+        Some("") => "",
+        Some(rest) if rest.starts_with('/') || (cfg!(windows) && rest.starts_with('\\')) => {
+            &rest[1..]
+        }
+        _ => return Ok(Cow::Borrowed(path)),
+    };
+    let home = home
+        .filter(|home| !home.as_os_str().is_empty())
+        .ok_or(KeyError::NoHomeDirectory)?;
+    Ok(Cow::Owned(home.join(rest)))
+}
+
 /// Reads a key or certificate file into zeroize-on-drop memory, pre-sizing the buffer so the
-/// read does not leave reallocated, unzeroized copies behind.
+/// read does not leave reallocated, unzeroized copies behind. A leading `~` is the home
+/// directory.
 pub fn read_key_file(path: &Path) -> Result<Secret<Vec<u8>>, KeyError> {
-    let mut file = std::fs::File::open(path)?;
+    let mut file = std::fs::File::open(expand_home(path)?)?;
     let len = file.metadata().map(|m| m.len()).unwrap_or(0);
     let capacity = usize::try_from(len).unwrap_or(0).saturating_add(1);
     let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(capacity));
@@ -266,6 +293,39 @@ impl std::fmt::Debug for LoadedKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leading_tilde_is_the_home_directory_and_nothing_else_is_touched() {
+        let home = Path::new("/h");
+        let expand = |path: &str| {
+            expand_home_in(Path::new(path), Some(home))
+                .expect("expands")
+                .into_owned()
+        };
+
+        assert_eq!(expand("~/x"), Path::new("/h/x"));
+        assert_eq!(expand("~/.ssh/id"), Path::new("/h/.ssh/id"));
+        assert_eq!(expand("~"), Path::new("/h"));
+        for unchanged in ["~user/x", "x~/y", "/abs/x", "rel/x", "", "~~/x"] {
+            assert_eq!(expand(unchanged), Path::new(unchanged), "{unchanged}");
+        }
+        if cfg!(windows) {
+            assert_eq!(expand("~\\x"), Path::new("/h").join("x"));
+        } else {
+            assert_eq!(expand("~\\x"), Path::new("~\\x"));
+        }
+    }
+
+    #[test]
+    fn a_tilde_path_without_a_home_directory_is_an_error_and_other_paths_do_not_need_one() {
+        for home in [None, Some(Path::new(""))] {
+            assert!(matches!(
+                expand_home_in(Path::new("~/x"), home),
+                Err(KeyError::NoHomeDirectory)
+            ));
+            assert!(expand_home_in(Path::new("/abs/x"), home).is_ok());
+        }
+    }
 
     #[test]
     fn detects_formats_by_header() {

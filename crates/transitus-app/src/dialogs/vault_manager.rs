@@ -1148,10 +1148,13 @@ impl VaultManager {
             EntryChoice::KeyFile => {
                 content = content.push(Self::labelled(
                     strings::VAULT_ENTRY_PATH,
-                    style::text_field(strings::VAULT_ENTRY_PATH_PLACEHOLDER, &form.file_path)
-                        .id(FILE_PATH_ID)
-                        .on_input(Message::FilePath)
-                        .on_submit(Message::Save),
+                    style::text_field(
+                        strings::VAULT_ENTRY_KEY_FILE_REF_PLACEHOLDER,
+                        &form.file_path,
+                    )
+                    .id(FILE_PATH_ID)
+                    .on_input(Message::FilePath)
+                    .on_submit(Message::Save),
                 ));
             }
         }

@@ -5184,6 +5184,8 @@ pub const VAULT_ENTRY_CLEAR_KEY: &str = "Clear";
 pub const VAULT_ENTRY_KEY_FILE: &str = "Or read from file";
 pub const VAULT_ENTRY_PATH: &str = "Key file";
 pub const VAULT_ENTRY_PATH_PLACEHOLDER: &str = "Full path of the file";
+pub const VAULT_ENTRY_KEY_FILE_REF_PLACEHOLDER: &str =
+    "Full path of the file, ~ is your home folder";
 pub const VAULT_ENTRY_PASSPHRASE: &str = "Passphrase";
 pub const VAULT_ENTRY_KEY_NOTE: &str = "Copy the private key (OpenSSH, PuTTY or PEM) and paste it, or give its file. Leave the passphrase empty when the key has none";
 pub const VAULT_ENTRY_KEEP_KEY: &str =

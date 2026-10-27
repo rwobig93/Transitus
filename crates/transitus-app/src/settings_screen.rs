@@ -742,19 +742,19 @@ settings_sections! {
     PolicyIssues => strings::SECTION_POLICY_ISSUES,
     SettingsIssues => strings::SECTION_SETTINGS_ISSUES,
     Appearance => strings::SECTION_APPEARANCE,
-    Security => strings::SECTION_SECURITY,
-    SmartCard => strings::SECTION_SMART_CARD,
     Automation => strings::SECTION_AUTOMATION,
-    ProtocolDefaults => strings::SECTION_PROTOCOL_DEFAULTS,
-    Updates => strings::SECTION_UPDATES,
-    Network => strings::SECTION_NETWORK,
     Vault => strings::SECTION_VAULT,
-    PanelsSending => strings::SECTION_PANELS_SENDING,
-    PanelOpening => strings::SECTION_PANEL_OPENING,
-    SshHostKeys => strings::SECTION_SSH_HOST_KEYS,
     CustomThemes => strings::SECTION_CUSTOM_THEMES,
     FileSystem => strings::SECTION_FILE_SYSTEM,
     ImportExport => strings::SECTION_IMPORT_EXPORT,
+    Network => strings::SECTION_NETWORK,
+    PanelOpening => strings::SECTION_PANEL_OPENING,
+    PanelsSending => strings::SECTION_PANELS_SENDING,
+    ProtocolDefaults => strings::SECTION_PROTOCOL_DEFAULTS,
+    SmartCard => strings::SECTION_SMART_CARD,
+    SshHostKeys => strings::SECTION_SSH_HOST_KEYS,
+    Security => strings::SECTION_SECURITY,
+    Updates => strings::SECTION_UPDATES,
 }
 
 impl SettingsSection {
@@ -5325,20 +5325,46 @@ mod tests {
 
     const LISTED_TITLES: [&str; 14] = [
         strings::SECTION_APPEARANCE,
-        strings::SECTION_SECURITY,
-        strings::SECTION_SMART_CARD,
         strings::SECTION_AUTOMATION,
-        strings::SECTION_PROTOCOL_DEFAULTS,
-        strings::SECTION_UPDATES,
-        strings::SECTION_NETWORK,
         strings::SECTION_VAULT,
-        strings::SECTION_PANELS_SENDING,
-        strings::SECTION_PANEL_OPENING,
-        strings::SECTION_SSH_HOST_KEYS,
         strings::SECTION_CUSTOM_THEMES,
         strings::SECTION_FILE_SYSTEM,
         strings::SECTION_IMPORT_EXPORT,
+        strings::SECTION_NETWORK,
+        strings::SECTION_PANEL_OPENING,
+        strings::SECTION_PANELS_SENDING,
+        strings::SECTION_PROTOCOL_DEFAULTS,
+        strings::SECTION_SMART_CARD,
+        strings::SECTION_SSH_HOST_KEYS,
+        strings::SECTION_SECURITY,
+        strings::SECTION_UPDATES,
     ];
+
+    #[test]
+    fn the_sections_after_the_problem_entries_are_alphabetical() {
+        let titles: Vec<String> = SettingsSection::ALL
+            .iter()
+            .filter(|section| {
+                !matches!(
+                    section,
+                    SettingsSection::PolicyIssues | SettingsSection::SettingsIssues
+                )
+            })
+            .map(|section| section.title().to_lowercase())
+            .collect();
+        let mut sorted = titles.clone();
+        sorted.sort();
+
+        assert_eq!(titles, sorted);
+        assert_eq!(
+            &SettingsSection::ALL[..2],
+            [
+                SettingsSection::PolicyIssues,
+                SettingsSection::SettingsIssues
+            ],
+            "the problem entries stay on top"
+        );
+    }
 
     #[test]
     fn the_list_names_the_sections_in_order_and_shows_policy_problems_first_only_when_present() {
@@ -6001,7 +6027,7 @@ mod tests {
         }
 
         #[test]
-        fn the_section_is_listed_once_right_after_updates() {
+        fn the_section_is_listed_once_in_its_alphabetical_place() {
             let (model, _dir) = model_with(LockedFields::default());
 
             let titles = listed(&model);
@@ -6010,7 +6036,7 @@ mod tests {
                 .iter()
                 .position(|t| *t == strings::SECTION_NETWORK)
                 .expect("listed");
-            assert_eq!(titles[at - 1], strings::SECTION_UPDATES);
+            assert_eq!(titles[at - 1], strings::SECTION_IMPORT_EXPORT);
             assert_eq!(
                 titles
                     .iter()
@@ -6115,26 +6141,10 @@ mod tests {
             // Theme, window mode and title bar lists, the tooltip delay field with its Apply button and
             // the connect bar shortcut list.
             (SettingsSection::Appearance, 6),
-            // The OSC 52 list.
-            (SettingsSection::Security, 1),
-            // The PKCS#11 field and its Apply button.
-            (SettingsSection::SmartCard, 2),
             // The local API switch, the script folder field with its Browse and Apply buttons.
             (SettingsSection::Automation, 4),
-            // The Open protocol profiles button.
-            (SettingsSection::ProtocolDefaults, 1),
-            // The checks switch, the mode list and the Check now button.
-            (SettingsSection::Updates, 3),
-            // The proxy mode list (System); a custom proxy adds its own fields.
-            (SettingsSection::Network, 1),
             // The idle lock list.
             (SettingsSection::Vault, 1),
-            // The send line ending list, the confirmation threshold field with its Apply button.
-            (SettingsSection::PanelsSending, 3),
-            // The session list and drawer trigger lists and the folder state list.
-            (SettingsSection::PanelOpening, 3),
-            // The three host key lists.
-            (SettingsSection::SshHostKeys, 3),
             // The New custom theme button.
             (SettingsSection::CustomThemes, 1),
             // The session log retention field and its Apply button; no folders are listed until
@@ -6142,6 +6152,22 @@ mod tests {
             (SettingsSection::FileSystem, 2),
             // The Export and Import buttons.
             (SettingsSection::ImportExport, 2),
+            // The proxy mode list (System); a custom proxy adds its own fields.
+            (SettingsSection::Network, 1),
+            // The session list and drawer trigger lists and the folder state list.
+            (SettingsSection::PanelOpening, 3),
+            // The send line ending list, the confirmation threshold field with its Apply button.
+            (SettingsSection::PanelsSending, 3),
+            // The Open protocol profiles button.
+            (SettingsSection::ProtocolDefaults, 1),
+            // The PKCS#11 field and its Apply button.
+            (SettingsSection::SmartCard, 2),
+            // The three host key lists.
+            (SettingsSection::SshHostKeys, 3),
+            // The OSC 52 list.
+            (SettingsSection::Security, 1),
+            // The checks switch, the mode list and the Check now button.
+            (SettingsSection::Updates, 3),
         ];
 
         /// In Automatic mode the install window's two lists and seven weekday boxes join them.
@@ -6911,10 +6937,10 @@ mod tests {
             };
 
             model.update(Message::SectionStepped(ArrowKey::Down));
-            assert_eq!(model.selected, SettingsSection::Security);
+            assert_eq!(model.selected, SettingsSection::Automation);
             assert_eq!(
                 focused_after(&model),
-                Some(named(SettingsSection::Security.id()))
+                Some(named(SettingsSection::Automation.id()))
             );
 
             model.update(Message::SectionStepped(ArrowKey::Up));

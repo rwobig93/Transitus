@@ -12,25 +12,25 @@ Close the settings window when you are done. Ctrl+Shift+B brings the main window
 
 ## Settings window
 
-The sections are listed in this order. **Administrator policy problems** and **Settings problems** appear only while there is something to report
+**Administrator policy problems** and **Settings problems** appear first, only while there is something to report; the other sections are listed alphabetically
 
 | Section | Holds |
 | --- | --- |
 | Administrator policy problems, Settings problems | Values that were not used, see below the table |
 | Appearance | Theme, window mode, title bar, tooltip delay, connect bar shortcut |
-| Terminal escape sequences | The clipboard, title report, terminal replies and hyperlink rows, and **Strict escapes** while an administrator manages it |
-| Smart cards | PKCS#11 module path |
 | Automation | Automation API, script folder |
-| Protocol defaults | The **Open protocol profiles** button, see [Protocol defaults](#protocol-defaults) |
-| Updates | See [Updates](#updates) |
-| Network | The app-wide proxy, see [Network](#network) |
 | Credential vault | Vault idle lock |
-| Panels and sending | Send line ending, confirm send above |
-| Panel opening | What opens the session list and the Extensibility drawer, folder state |
-| SSH host keys | Confirm new hosts, strict KEX, legacy host keys |
 | Custom themes | See [Create, edit and delete a custom theme](#create-edit-and-delete-a-custom-theme) |
 | File system | See [File system](#file-system) |
 | Import and export | See [Import and export](#import-and-export) |
+| Network | The app-wide proxy, see [Network](#network) |
+| Panel opening | What opens the session list and the Extensibility drawer, folder state |
+| Panels and sending | Send line ending, confirm send above |
+| Protocol defaults | The **Open protocol profiles** button, see [Protocol defaults](#protocol-defaults) |
+| Smart cards | PKCS#11 module path |
+| SSH host keys | Confirm new hosts, strict KEX, legacy host keys |
+| Terminal escape sequences | The clipboard, title report, terminal replies and hyperlink rows, and **Strict escapes** while an administrator manages it |
+| Updates | See [Updates](#updates) |
 
 | Setting | Choices | Default | Notes |
 | --- | --- | --- | --- |

@@ -1507,11 +1507,11 @@ mod tests {
         }
     }
 
-    /// Focus is shown by the raised title bar fill alone: no title bar carries a `>` marker, and each
-    /// tile keeps only the underline of its active tab.
+    /// Focus is shown by the raised title bar fill alone: no title bar carries a `>` marker or an
+    /// underline.
     #[test]
     fn no_title_bar_carries_a_marker_whichever_tile_has_focus() {
-        use crate::widgets::selection_cue::{Shape, probe::cues};
+        use crate::widgets::selection_cue::probe::cues;
 
         let tracker = LiveTracker::default();
         let mut tiling = tiling_with(&tracker, &["a", "b"]);
@@ -1532,8 +1532,10 @@ mod tests {
         for focus in [second, first] {
             tiling.set_focus(focus);
             let shapes = cues(view(&tiling, &ctx));
-            assert_eq!(shapes.len(), 3, "one bar per tab and nothing else");
-            assert!(shapes.iter().all(|(shape, _)| *shape == Shape::Bar));
+            assert!(
+                shapes.is_empty(),
+                "no tab is underlined or marked: {shapes:?}"
+            );
         }
     }
 }

@@ -27,7 +27,6 @@ use crate::widgets::icon::Icon;
 use crate::widgets::key_button::key_button;
 use crate::widgets::menu_key::menu_key;
 use crate::widgets::named_button::{ControlName, named_icon, named_icon_button, tip};
-use crate::widgets::selection_cue::underlined;
 
 /// Text size of tab titles and of the markers beside them.
 const TAB_TEXT_SIZE: f32 = 13.0;
@@ -528,7 +527,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
             move |theme: &Theme, pointer| tab_style(theme, active, drop_slot, pointer, status),
         );
 
-        let mut area = mouse_area(with_menu(tab.id(), underlined(body, active), ctx.menu))
+        let mut area = mouse_area(with_menu(tab.id(), body, ctx.menu))
             .on_press(Message::TabPressed(pane, tab.id()))
             .on_middle_press(Message::CloseTab(tab.id()));
         if ctx.dragging {
@@ -654,9 +653,9 @@ fn stripe_style(theme: &Theme, status: TabStatus) -> container::Style {
     }
 }
 
-/// The shared tab look with a border in the status color; an inactive tab under the pointer or
-/// as a drop slot takes the hover fill, and a drop slot under a dragged tab also takes a ring
-/// that replaces the border.
+/// The shared tab look with a border in the status color on inactive tabs (the active one is told
+/// apart by its fill alone); an inactive tab under the pointer or as a drop slot takes the hover
+/// fill, and a drop slot under a dragged tab also takes a ring that replaces the border.
 fn tab_style(
     theme: &Theme,
     active: bool,
@@ -670,7 +669,7 @@ fn tab_style(
         tab.border.width = DROP_RING_WIDTH;
     } else {
         tab.border.color = Derived::tab_status(theme, status);
-        tab.border.width = STATUS_BORDER_WIDTH;
+        tab.border.width = if active { 0.0 } else { STATUS_BORDER_WIDTH };
     }
     tab
 }
@@ -720,14 +719,34 @@ mod tests {
     }
 
     #[test]
-    fn the_active_tab_has_an_underline_the_others_lack_and_the_bar_has_no_marker() {
-        use crate::widgets::selection_cue::Shape::Bar;
+    fn the_tab_bar_draws_no_underline_and_no_marker_under_any_tab() {
+        for active in 0..3 {
+            assert!(bar_cues(active).is_empty(), "active tab {active}");
+        }
+    }
 
-        assert_eq!(
-            bar_cues(1),
-            [(Bar, false), (Bar, true), (Bar, false)],
-            "one bar per tab and no `>` marker anywhere"
-        );
+    #[test]
+    fn the_active_tab_has_no_border_and_an_inactive_one_keeps_its_status_border() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            for status in STATUSES {
+                let border =
+                    |active, drop_slot| tab_style(&theme, active, drop_slot, false, status).border;
+
+                assert_eq!(
+                    border(true, false).width,
+                    0.0,
+                    "{} {status:?}",
+                    app_theme.id
+                );
+                assert_eq!(border(false, false).width, STATUS_BORDER_WIDTH);
+                assert_eq!(
+                    border(true, true).width,
+                    DROP_RING_WIDTH,
+                    "the drop ring stays"
+                );
+            }
+        }
     }
 
     #[test]
@@ -893,10 +912,9 @@ mod tests {
     }
 
     #[test]
-    fn a_crowded_bar_still_names_every_close_button_and_marks_only_the_active_tab() {
+    fn a_crowded_bar_still_names_every_close_button_and_marks_no_tab() {
         use crate::widgets::annotated::probe::collect;
         use crate::widgets::named_button::ControlName;
-        use crate::widgets::selection_cue::Shape::Bar;
 
         let tracker = LiveTracker::default();
         let titles: Vec<String> = (0..40).map(|n| format!("tab {n}")).collect();
@@ -921,13 +939,7 @@ mod tests {
             .count();
         assert_eq!(closes, 40);
         assert_eq!(names.len(), 42, "and the new tab and naming buttons");
-        let underlined: Vec<usize> = cues
-            .iter()
-            .filter(|(shape, _)| *shape == Bar)
-            .enumerate()
-            .filter_map(|(index, (_, on))| on.then_some(index))
-            .collect();
-        assert_eq!(underlined, [29]);
+        assert!(cues.is_empty(), "no tab is underlined or marked: {cues:?}");
     }
 
     #[test]
@@ -1265,7 +1277,8 @@ mod tests {
                 for (active, pointer) in [(false, false), (true, false), (false, true)] {
                     let tab = tab_style(&theme, active, false, pointer, status);
                     assert_eq!(tab.border.color, stripe, "{status:?} border");
-                    assert_eq!(tab.border.width, STATUS_BORDER_WIDTH);
+                    let width = if active { 0.0 } else { STATUS_BORDER_WIDTH };
+                    assert_eq!(tab.border.width, width, "{status:?} border width");
                     let Some(iced::Background::Color(fill)) = tab.background else {
                         panic!("tab fill is a color");
                     };
@@ -1284,9 +1297,8 @@ mod tests {
         }
     }
 
-    /// The tab background at `x` of a rendered three tab bar (the middle tab active) with the
-    /// pointer at `pointer`.
-    fn bar_pixel(theme: &Theme, x: u32, pointer: Option<Point>) -> [u8; 3] {
+    /// A rendered three tab bar (the middle tab active) with the pointer at `pointer`.
+    fn bar_image(theme: &Theme, pointer: Option<Point>) -> crate::panels::row_cues::paint::Image {
         let tracker = LiveTracker::default();
         let mut tile = tile_of(&tracker, &["a", "b", "c"]);
         tile.set_active_index(1);
@@ -1306,7 +1318,11 @@ mod tests {
             theme.palette().background,
             pointer,
         )
-        .rgb(x, BAR_FILL_Y)
+    }
+
+    /// The tab background at `x` of [`bar_image`].
+    fn bar_pixel(theme: &Theme, x: u32, pointer: Option<Point>) -> [u8; 3] {
+        bar_image(theme, pointer).rgb(x, BAR_FILL_Y)
     }
 
     const BAR_SIZE: Size<u32> = Size::new(300, 40);
@@ -1315,6 +1331,34 @@ mod tests {
     const BAR_FIRST_X: u32 = 90;
     const BAR_SECOND_X: u32 = 140;
     const BAR_THIRD_X: u32 = 190;
+
+    #[test]
+    fn the_page_shows_directly_below_the_active_tab_with_no_cue_line() {
+        use crate::panels::row_cues::paint::rgb8;
+
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let id = &app_theme.id;
+            let image = bar_image(&theme, None);
+            let column: Vec<[u8; 3]> = (0..BAR_SIZE.height)
+                .map(|y| image.rgb(BAR_SECOND_X, y))
+                .collect();
+            let body = rgb8(Derived::tab_fill(&theme, true).color);
+            let bottom = column
+                .iter()
+                .rposition(|pixel| *pixel == body)
+                .expect("the tab body");
+
+            // The row right below the body blends its anti-aliased edge into the page.
+            let page = rgb8(theme.palette().background);
+            assert!(
+                column[bottom + 2..].iter().all(|pixel| *pixel == page),
+                "{id}: only the page shows below the active tab: {column:?}"
+            );
+            let cue = rgb8(crate::widgets::selection_cue::bar_color(&theme, true));
+            assert!(!column.contains(&cue), "{id}: no cue line in the column");
+        }
+    }
 
     #[test]
     fn an_inactive_tab_under_the_pointer_takes_the_hover_fill_and_the_active_tab_does_not() {

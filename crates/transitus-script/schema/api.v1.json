@@ -926,8 +926,7 @@
           "type": "string"
         },
         {
-          "format": "uuid",
-          "type": "string"
+          "$ref": "#/$defs/VaultId"
         }
       ]
     },
@@ -3461,13 +3460,16 @@
               "type": "integer"
             },
             "credential": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/VaultId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "default": null,
-              "description": "The vault password entry holding the login clients must present; only used while\n`socks_auth_required` is set, and without one the forward cannot start.",
-              "format": "uuid",
-              "type": [
-                "string",
-                "null"
-              ]
+              "description": "The vault password entry holding the login clients must present; only used while\n`socks_auth_required` is set, and without one the forward cannot start."
             },
             "kind": {
               "const": "dynamic",
@@ -3987,10 +3989,13 @@
             "value": {
               "properties": {
                 "credential": {
-                  "format": "uuid",
-                  "type": [
-                    "string",
-                    "null"
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/VaultId"
+                    },
+                    {
+                      "type": "null"
+                    }
                   ]
                 },
                 "host": {
@@ -4032,10 +4037,13 @@
             "value": {
               "properties": {
                 "credential": {
-                  "format": "uuid",
-                  "type": [
-                    "string",
-                    "null"
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/VaultId"
+                    },
+                    {
+                      "type": "null"
+                    }
                   ]
                 },
                 "host": {

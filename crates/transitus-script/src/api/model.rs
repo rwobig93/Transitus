@@ -41,11 +41,6 @@ uuid_schema!(
     "BroadcastGroupId",
     "Id of a saved broadcast group."
 );
-uuid_schema!(
-    VaultIdSchema,
-    "VaultId",
-    "Id of a vault entry; never the secret itself."
-);
 
 /// Identifies an open tab for its lifetime; not stable across restarts (use the session id).
 #[derive(
@@ -403,7 +398,6 @@ pub struct ProfileSummary {
 // That call is `Api::resolve_secret`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VaultRef {
-    #[schemars(with = "VaultIdSchema")]
     pub id: CredentialRef,
     /// Set only for ids in the run's manifest `vault` list while the vault is unlocked.
     #[serde(default, skip_serializing_if = "Option::is_none")]

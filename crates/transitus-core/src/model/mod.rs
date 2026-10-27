@@ -88,13 +88,23 @@ pub use terminal_settings::{SessionLogging, TerminalSettings};
 /// serde support, used for every opaque entity id and reference in the model
 /// (sessions, folders, profiles, credentials).
 macro_rules! id_type {
-    ($name:ident, $doc:literal) => {
+    (@type $name:ident, $doc:literal) => {
         #[doc = $doc]
         #[derive(
             Clone, Copy, Debug, PartialEq, Eq, Hash, ::serde::Serialize, ::serde::Deserialize,
         )]
         #[serde(transparent)]
         pub struct $name(pub ::uuid::Uuid);
+
+        impl $name {
+            /// Generates a new random id.
+            pub fn random() -> Self {
+                Self(::uuid::Uuid::new_v4())
+            }
+        }
+    };
+    ($name:ident, $doc:literal) => {
+        $crate::model::id_type!(@type $name, $doc);
 
         // Inline, so a profile's `id` is a plain UUID string and its schema defines no type of
         // its own next to the API's own id types.
@@ -112,11 +122,23 @@ macro_rules! id_type {
                 ::schemars::json_schema!({ "type": "string", "format": "uuid" })
             }
         }
+    };
+    // Named in the schema as `$schema_name` with a description, so typings share one alias.
+    ($name:ident, $doc:literal, schema $schema_name:literal, $schema_doc:literal) => {
+        $crate::model::id_type!(@type $name, $doc);
 
-        impl $name {
-            /// Generates a new random id.
-            pub fn random() -> Self {
-                Self(::uuid::Uuid::new_v4())
+        #[cfg(feature = "jsonschema")]
+        impl ::schemars::JsonSchema for $name {
+            fn schema_name() -> ::std::borrow::Cow<'static, str> {
+                $schema_name.into()
+            }
+
+            fn json_schema(_: &mut ::schemars::SchemaGenerator) -> ::schemars::Schema {
+                ::schemars::json_schema!({
+                    "description": $schema_doc,
+                    "type": "string",
+                    "format": "uuid"
+                })
             }
         }
     };

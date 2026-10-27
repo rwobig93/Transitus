@@ -264,7 +264,7 @@ class CreateSessionRequest(TypedDict):
 	"""True to keep scripts, the command line and the API from reading the text of the session's tabs; scripts may read when absent."""
 	tags: NotRequired[list[str]]
 
-CredentialChoice: TypeAlias = Literal["none"] | str
+CredentialChoice: TypeAlias = Literal["none"] | VaultId
 
 class CustomKeepalive(TypedDict):
 	"""Sends `payload` on `interval` once the connection has been idle for `idle_threshold`, consumed by 2-6's transport keepalive handling."""
@@ -903,7 +903,7 @@ class PortForwardSpecDynamic(TypedDict):
 	allow_non_loopback_bind: NotRequired[bool]
 	bind_addr: NotRequired[str]
 	bind_port: NotRequired[int]
-	credential: NotRequired[str | None]
+	credential: NotRequired[VaultId | None]
 	"""The vault password entry holding the login clients must present; only used while `socks_auth_required` is set, and without one the forward cannot start."""
 	kind: Literal["dynamic"]
 	socks_auth_required: NotRequired[bool]
@@ -1273,14 +1273,14 @@ class ProxyRefSocks(TypedDict):
 ProxyRef: TypeAlias = ProxyRefSession | ProxyRefHttp | ProxyRefSocks
 
 class ProxyRefHttpValue(TypedDict):
-	credential: NotRequired[str | None]
+	credential: NotRequired[VaultId | None]
 	host: str
 	port: int
 	username: NotRequired[str | None]
 	"""Proxy user name; the vault entry in `credential` holds the password."""
 
 class ProxyRefSocksValue(TypedDict):
-	credential: NotRequired[str | None]
+	credential: NotRequired[VaultId | None]
 	host: str
 	port: int
 	username: NotRequired[str | None]

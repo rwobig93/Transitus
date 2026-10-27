@@ -202,7 +202,7 @@
 ---@field scripts_read_blocked? boolean # True to keep scripts, the command line and the API from reading the text of the session's tabs; scripts may read when absent.
 ---@field tags? string[]
 
----@alias CredentialChoice "none"|string
+---@alias CredentialChoice "none"|VaultId
 
 --- Sends `payload` on `interval` once the connection has been idle for `idle_threshold`, consumed by 2-6's transport keepalive handling.
 ---@class CustomKeepalive
@@ -758,7 +758,7 @@
 ---@field allow_non_loopback_bind? boolean
 ---@field bind_addr? string
 ---@field bind_port? integer
----@field credential? string # The vault password entry holding the login clients must present; only used while `socks_auth_required` is set, and without one the forward cannot start.
+---@field credential? VaultId # The vault password entry holding the login clients must present; only used while `socks_auth_required` is set, and without one the forward cannot start.
 ---@field kind "dynamic"
 ---@field socks_auth_required? boolean # Clients must present a SOCKS user name and password. They are never stored on the session: `credential` names the vault password entry they are read from when the forward starts.
 
@@ -1085,13 +1085,13 @@
 ---@alias ProxyRef ProxyRefSession|ProxyRefHttp|ProxyRefSocks
 
 ---@class ProxyRefHttpValue
----@field credential? string
+---@field credential? VaultId
 ---@field host string
 ---@field port integer
 ---@field username? string # Proxy user name; the vault entry in `credential` holds the password.
 
 ---@class ProxyRefSocksValue
----@field credential? string
+---@field credential? VaultId
 ---@field host string
 ---@field port integer
 ---@field username? string # Proxy user name (SOCKS5) or user id (SOCKS4/4a).

@@ -903,6 +903,19 @@ mod tests {
         assert!(lua.contains("---@class Secret"));
         assert!(ts.contains("\tid: VaultId;"), "{ts}");
         assert_eq!(ts.matches("export type VaultId =").count(), 1, "{ts}");
+        assert!(
+            ts.contains("export type CredentialChoice = \"none\" | VaultId;"),
+            "{ts}"
+        );
+        assert!(
+            ts.contains("kind: \"dynamic\"") && ts.contains("credential?: VaultId | null;"),
+            "{ts}"
+        );
+        assert!(
+            lua.contains("---@alias CredentialChoice \"none\"|VaultId"),
+            "{lua}"
+        );
+        assert_eq!(lua.matches("---@alias VaultId ").count(), 1, "{lua}");
     }
 
     #[test]

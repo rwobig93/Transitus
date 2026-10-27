@@ -6,8 +6,8 @@
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde_json::{Value, json};
+use transitus_core::model::CredentialRef;
 
-use super::model::VaultIdSchema;
 use crate::host::{ExchangeParams, ExecParams, ExecResult, PathParams, WriteParams};
 
 /// The manifest key that grants an engine operation.
@@ -40,7 +40,7 @@ impl Capability {
 #[derive(JsonSchema)]
 pub(crate) struct ResolveParams {
     /// Must be listed in the manifest's `vault`.
-    #[schemars(with = "VaultIdSchema")]
+    #[schemars(with = "CredentialRef")]
     #[allow(dead_code)]
     id: String,
 }

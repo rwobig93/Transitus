@@ -54,16 +54,16 @@ A [button bar](button-bars.md) button can type a Password entry's password and, 
 | A master password | The **Unlock the credential vault** dialog opens with the window. Type the master password and choose **Unlock** or press Enter |
 | Your system keyring (Windows Credential Manager, Secret Service on Linux) | Unlocked without asking. If the keyring cannot give the key, the vault stays locked |
 
-Choose **Skip** or press Escape to leave the vault locked. Connections then ask for their passwords as if there were no vault. The toolbar shows a closed lock, named **Vault: locked**, while the vault is locked; choose it to open the dialog again. While the vault is unlocked the lock beside the key is open and locks the vault (**Lock vault**)
+In the dialog that opens at start or from the toolbar, choose **Skip** or press Escape to leave the vault locked. Connections then ask for their passwords as if there were no vault. The toolbar shows a closed lock, named **Vault: locked**, while the vault is locked; choose it to open the dialog again. While the vault is unlocked the lock beside the key is open and locks the vault (**Lock vault**)
 
 A wrong password shows `Wrong password` with the number of failed attempts. There is no lockout, but from the fourth attempt on each attempt takes at least a second, also after closing and reopening the dialog. Unlocking with the right password resets the count
 
-When a connection needs a stored credential while the vault is locked, the dialog opens first:
+When a connection needs a stored credential while the vault is locked, the dialog opens first. In this dialog the button that leaves the vault locked reads **Enter credentials instead** (Escape does the same): the vault stays locked and the connection asks for its own login, which is used for that connection only:
 
-- An SSH session asks when it reads the credential: when it connects, when it reconnects and for a jump host that uses a stored credential. After **Unlock** it signs in with the stored credential, which also decides the sign-in method (see [Authentication](sessions.md#authentication)); after **Skip** it signs in as if no credential were chosen, with the session's **Authentication** method first, and asks for the password when it needs one
-- An RDP or VNC session asks when you connect it from the session tree, when you reconnect it from its bar, its tab menu or its failure panel, and when it is restored from a saved layout. It connects once the dialog closes, with the stored password or, after **Skip**, asking for it. It asks again at every reconnect, also right after a **Skip**
-- An SFTP or FTP tab asks when it reads the stored login, at its first connect and at every reconnect; after **Skip** it asks for the sign-in
-- After a **Skip** an SSH, SFTP or FTP connection does not ask again for a minute and goes straight to its password prompt
+- An SSH session asks when it reads the credential: when it connects, when it reconnects and for a jump host that uses a stored credential. After **Unlock** it signs in with the stored credential, which also decides the sign-in method (see [Authentication](sessions.md#authentication)); after **Enter credentials instead** it signs in as if no credential were chosen, with the session's **Authentication** method first, and asks for the password when it needs one
+- An RDP or VNC session asks when you connect it from the session tree, when you reconnect it from its bar, its tab menu or its failure panel, and when it is restored from a saved layout. It connects once the dialog closes, with the stored password or, after **Enter credentials instead**, asking for it. It asks again at every reconnect, also right after leaving the vault locked
+- An SFTP or FTP tab asks when it reads the stored login, at its first connect and at every reconnect; after **Enter credentials instead** it asks for the sign-in
+- After leaving the vault locked, an SSH, SFTP or FTP connection does not ask again for a minute and goes straight to its password prompt
 
 If several connections wait at once, one dialog answers all of them
 

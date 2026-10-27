@@ -98,6 +98,43 @@ pub enum Opened {
     OnDemand,
 }
 
+/// The words of the dialog: its intro and the label of the button that leaves the vault locked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Wording {
+    intro: &'static str,
+    skip_label: &'static str,
+}
+
+impl Wording {
+    /// A connection that needs the credential offers to type its own login instead; the dialog
+    /// the user opened keeps "Skip".
+    fn of(method: UnlockMethod, opened: Opened) -> Self {
+        let (intro, skip_label) = match (method, opened) {
+            (UnlockMethod::Password, Opened::ByUser) => (
+                strings::VAULT_UNLOCK_PASSWORD_INTRO,
+                strings::VAULT_UNLOCK_SKIP,
+            ),
+            (UnlockMethod::Password, Opened::OnDemand) => (
+                strings::VAULT_UNLOCK_PASSWORD_ON_DEMAND_INTRO,
+                strings::VAULT_UNLOCK_USE_CREDENTIALS,
+            ),
+            (UnlockMethod::Keyring, Opened::ByUser) => (
+                strings::VAULT_UNLOCK_KEYRING_INTRO,
+                strings::VAULT_UNLOCK_SKIP,
+            ),
+            (UnlockMethod::Keyring, Opened::OnDemand) => (
+                strings::VAULT_UNLOCK_KEYRING_ON_DEMAND_INTRO,
+                strings::VAULT_UNLOCK_USE_CREDENTIALS,
+            ),
+            (UnlockMethod::Unavailable, _) => (
+                strings::VAULT_UNLOCK_UNAVAILABLE,
+                strings::VAULT_UNLOCK_CLOSE,
+            ),
+        };
+        Self { intro, skip_label }
+    }
+}
+
 /// Messages of the dialog.
 #[derive(Clone)]
 pub enum Message {
@@ -310,11 +347,7 @@ impl VaultUnlock {
     pub fn view(&self) -> Option<Element<'_, Message>> {
         let open = self.open.as_ref()?;
         let ready = !open.busy;
-        let intro = match open.method {
-            UnlockMethod::Password => strings::VAULT_UNLOCK_PASSWORD_INTRO,
-            UnlockMethod::Keyring => strings::VAULT_UNLOCK_KEYRING_INTRO,
-            UnlockMethod::Unavailable => strings::VAULT_UNLOCK_UNAVAILABLE,
-        };
+        let Wording { intro, skip_label } = Wording::of(open.method, open.opened);
         let can_unlock = Self::can_unlock(open);
         let mut content =
             column![text(strings::VAULT_UNLOCK_TITLE).size(18), text(intro)].spacing(10);
@@ -336,11 +369,6 @@ impl VaultUnlock {
         if open.busy {
             content = content.push(text(strings::VAULT_UNLOCK_BUSY));
         }
-        let skip_label = if open.method == UnlockMethod::Unavailable {
-            strings::VAULT_UNLOCK_CLOSE
-        } else {
-            strings::VAULT_UNLOCK_SKIP
-        };
         let mut buttons = row![
             space::horizontal(),
             key_button(text(skip_label))
@@ -377,6 +405,25 @@ mod tests {
 
     fn names(messages: &[Message]) -> Vec<String> {
         messages.iter().map(|m| format!("{m:?}")).collect()
+    }
+
+    #[test]
+    fn a_connections_dialog_offers_to_enter_credentials_instead_of_skipping() {
+        for method in [UnlockMethod::Password, UnlockMethod::Keyring] {
+            let on_demand = Wording::of(method, Opened::OnDemand);
+            assert_eq!(on_demand.skip_label, strings::VAULT_UNLOCK_USE_CREDENTIALS);
+            assert!(on_demand.intro.contains("enter credentials instead"));
+            assert!(on_demand.intro.contains("stays locked"));
+
+            let by_user = Wording::of(method, Opened::ByUser);
+            assert_eq!(by_user.skip_label, strings::VAULT_UNLOCK_SKIP);
+            assert_ne!(by_user.intro, on_demand.intro);
+        }
+        for opened in [Opened::ByUser, Opened::OnDemand] {
+            let unavailable = Wording::of(UnlockMethod::Unavailable, opened);
+            assert_eq!(unavailable.skip_label, strings::VAULT_UNLOCK_CLOSE);
+            assert_eq!(unavailable.intro, strings::VAULT_UNLOCK_UNAVAILABLE);
+        }
     }
 
     fn opened(method: UnlockMethod) -> VaultUnlock {

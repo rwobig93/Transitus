@@ -102,7 +102,7 @@ use crate::style;
 use crate::vnc::input::Refusal;
 use crate::vnc::tab::VncTab;
 use crate::widgets::key_button::{KeyButton, key_button};
-use crate::widgets::key_select::key_select;
+use crate::widgets::key_select::{KeySelect, key_select};
 use crate::window_modes::WindowModes;
 use crate::workspace::{Tab, TabId};
 
@@ -1425,7 +1425,12 @@ impl ButtonBarPanel {
         body.width(Length::Fill).height(Length::Fill).into()
     }
 
-    fn switcher(&self) -> Element<'_, Message> {
+    /// The bar selection: every bar, the shown one chosen. The drawer's carries `PICKER_ID`; a
+    /// second one on screen must not, or focusing the picker would be ambiguous.
+    fn bar_select(
+        &self,
+        id: Option<widget::Id>,
+    ) -> KeySelect<'_, BarChoice, Vec<BarChoice>, BarChoice, Message> {
         let choices: Vec<BarChoice> = self
             .bars
             .iter()
@@ -1437,6 +1442,16 @@ impl ButtonBarPanel {
         let selected = self
             .shown()
             .and_then(|shown| choices.iter().find(|choice| choice.id == shown.id).cloned());
+        let select = key_select(choices, selected, Message::BarPicked)
+            .placeholder(strings::BUTTON_BARS_CHOOSE)
+            .text_size(TEXT_SIZE);
+        match id {
+            Some(id) => select.id(id),
+            None => select,
+        }
+    }
+
+    fn switcher(&self) -> Element<'_, Message> {
         let has_override = self
             .active
             .as_ref()
@@ -1460,11 +1475,7 @@ impl ButtonBarPanel {
                 );
         }
         row![
-            key_select(choices, selected, Message::BarPicked)
-                .id(PICKER_ID)
-                .placeholder(strings::BUTTON_BARS_CHOOSE)
-                .text_size(TEXT_SIZE)
-                .width(Length::Fill),
+            self.bar_select(Some(PICKER_ID)).width(Length::Fill),
             send_to,
             small_button(
                 strings::BUTTON_BARS_USE_DEFAULT,
@@ -1491,17 +1502,30 @@ impl ButtonBarPanel {
         if bar.buttons.is_empty() {
             return text(strings::BUTTON_BARS_EMPTY_BAR).size(TEXT_SIZE).into();
         }
+        style::scroll(
+            row(self.button_items(bar))
+                .spacing(GAP)
+                .width(Length::Fill)
+                .wrap(),
+        )
+        .height(Length::Fill)
+        .into()
+    }
+
+    /// One button per entry of `bar`, in order, as the drawer and the strip both show them.
+    fn button_items<'a>(&self, bar: &'a ButtonBar) -> Vec<Element<'a, Message>> {
         // A group is resolved when clicked, so its click can always say why nothing was sent.
         let connected = matches!(self.send_to, SendChoice::Group(..))
             || self.active.as_ref().is_some_and(|active| active.connected);
-        let buttons = bar.buttons.iter().enumerate().map(|(index, entry)| {
-            // A script hook needs no session; a string needs a connected one.
-            let enabled = matches!(entry.action, ButtonAction::RunScriptHook(_)) || connected;
-            small_button(&entry.label, enabled.then_some(Message::Pressed(index)))
-        });
-        style::scroll(row(buttons).spacing(GAP).width(Length::Fill).wrap())
-            .height(Length::Fill)
-            .into()
+        bar.buttons
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                // A script hook needs no session; a string needs a connected one.
+                let enabled = matches!(entry.action, ButtonAction::RunScriptHook(_)) || connected;
+                small_button(&entry.label, enabled.then_some(Message::Pressed(index)))
+            })
+            .collect()
     }
 
     /// The question a send waits on, as a popup: the values of the button's prompts, then, for a
@@ -1600,6 +1624,15 @@ impl PanelHost<crate::app::Message> for ButtonBarPanel {
 
     fn view(&self) -> Element<'_, crate::app::Message> {
         self.content().map(crate::app::Message::ButtonBar)
+    }
+
+    fn quick_actions(&self) -> Option<Element<'_, crate::app::Message>> {
+        let items = self.shown().map(|bar| self.button_items(bar));
+        let controls = row![self.bar_select(None).padding([1.0, 4.0])]
+            .extend(items.into_iter().flatten())
+            .spacing(GAP)
+            .align_y(Alignment::Center);
+        Some(Element::from(controls).map(crate::app::Message::ButtonBar))
     }
 
     fn popup(&self) -> Option<Element<'_, crate::app::Message>> {
@@ -3618,6 +3651,89 @@ mod tests {
             focused_after_focus_gained(&mut panel),
             Some(named("button-bars-import"))
         );
+    }
+
+    /// The strip's controls with a `Lab` bar of a string button and a hook button, and a `Prod`
+    /// bar after it; the session is connected unless `connected` is false.
+    fn quick_panel(dir: &tempfile::TempDir, connected: bool) -> ButtonBarPanel {
+        let hook = ButtonAction::RunScriptHook(ScriptHookId("up".into()));
+        let mut panel = panel_with(
+            dir,
+            vec![
+                bar("Lab", &[("Ping", send("ping")), ("Up", hook)]),
+                bar("Prod", &[]),
+            ],
+        );
+        panel.set_active(Some(ActiveSession {
+            connected,
+            ..active(None)
+        }));
+        panel
+    }
+
+    #[test]
+    fn the_strip_has_the_bar_selector_then_the_shown_bars_buttons() {
+        use iced::keyboard::key::Named;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let panel = quick_panel(&dir, true);
+        let quick = || PanelHost::quick_actions(&panel).expect("quick actions");
+        let mut probe = crate::panels::focus_probe::Probe::new(quick());
+        assert_eq!(probe.focusable_count(), 3, "selector, Ping and Up");
+
+        let taps: Vec<String> = crate::panels::focus_probe::Probe::new(quick())
+            .activate_each(Named::Space)
+            .into_iter()
+            .skip(1)
+            .flatten()
+            .map(|message| format!("{message:?}"))
+            .collect();
+        assert_eq!(taps, ["ButtonBar(Pressed(0))", "ButtonBar(Pressed(1))"]);
+    }
+
+    #[test]
+    fn a_string_button_stays_disabled_in_the_strip_without_a_connected_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let panel = quick_panel(&dir, false);
+
+        let mut probe =
+            crate::panels::focus_probe::Probe::new(PanelHost::quick_actions(&panel).expect("some"));
+
+        assert_eq!(probe.focusable_count(), 2, "selector and the hook button");
+    }
+
+    #[test]
+    fn choosing_a_bar_in_the_strip_changes_the_shown_bar_and_takes_no_picker_id() {
+        use crate::panels::focus_probe::{Probe, named};
+        use iced::keyboard::key::Named;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = quick_panel(&dir, true);
+        let sink = Recorder::default();
+        assert_eq!(panel.shown().map(|bar| bar.name.as_str()), Some("Lab"));
+
+        let picked = {
+            let mut strip = Probe::new(PanelHost::quick_actions(&panel).expect("some"));
+            strip.apply(widget::operation::focus::<crate::app::Message>(PICKER_ID));
+            strip.focused()
+        };
+        assert_eq!(picked, None, "the strip's selector has no PICKER_ID");
+        let taps = Probe::new(PanelHost::quick_actions(&panel).expect("some"))
+            .activate_each(Named::ArrowDown);
+        let Some(crate::app::Message::ButtonBar(chosen)) =
+            taps.into_iter().next().and_then(|m| m.into_iter().next())
+        else {
+            panic!("the selector sends a bar choice");
+        };
+        let _ = panel.update(chosen, &sink);
+
+        assert_eq!(panel.shown().map(|bar| bar.name.as_str()), Some("Prod"));
+        let mut drawer = Probe::new(PanelHost::view(&panel));
+        drawer.apply(widget::operation::focus::<crate::app::Message>(PICKER_ID));
+        assert_eq!(drawer.focused(), Some(named("button-bars-picker")));
+        let only_selector =
+            Probe::new(PanelHost::quick_actions(&panel).expect("some")).focusable_count();
+        assert_eq!(only_selector, 1, "an empty bar leaves only the selector");
     }
 
     const FAST_POLL: Duration = Duration::from_millis(20);

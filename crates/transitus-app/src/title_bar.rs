@@ -44,7 +44,8 @@ use transitus_core::build_info::RELEASE_VERSION_TEXT;
 use crate::snap_layouts::{Inset, MaximizeButton};
 use crate::updates::Offer;
 use crate::widgets::icon::Icon;
-use crate::widgets::named_button::{named_icon, tip, tip_element};
+use crate::widgets::key_button::key_button;
+use crate::widgets::named_button::{ControlName, focus_tip, named_icon, tip, tip_element};
 use crate::windows::WindowRole;
 use crate::{layout, strings, style, windows};
 
@@ -335,6 +336,9 @@ pub struct AppName {
 }
 
 impl AppName {
+    /// The id of the name while it is a button, so closing the update window gives it focus back.
+    pub const ID: &'static str = "title-bar-name";
+
     pub fn new(offer: Option<Offer>) -> Self {
         Self { offer }
     }
@@ -352,20 +356,34 @@ impl AppName {
         }
     }
 
-    pub fn view<'a, M: 'a>(&self) -> Element<'a, M> {
+    /// The name; while an update waits it is a button sending `open` (click, Enter or Space).
+    pub fn view<'a, M: Clone + 'a>(&self, open: M) -> Element<'a, M> {
         let name = identity(strings::APP_NAME.to_owned());
-        let content: Element<'a, M> = if self.is_offered() {
+        let content: Element<'a, M> = if let Some(offer) = &self.offer {
             let dot = container(space())
                 .width(style::APP_NAME_DOT)
                 .height(style::APP_NAME_DOT)
                 .style(style::app_name_dot);
-            container(row![dot, name].align_y(Alignment::Center).padding(Padding {
+            let glow = container(row![dot, name].align_y(Alignment::Center).padding(Padding {
                 left: style::SPACE_SM,
                 ..Padding::ZERO
             }))
             .padding([style::BORDER * 2.0, 0.0])
-            .style(style::app_name_glow)
-            .into()
+            .style(style::app_name_glow);
+            let button = key_button(glow)
+                .id(Self::ID)
+                .padding(0.0)
+                .style(style::button_ghost)
+                .on_press(open);
+            focus_tip(
+                button,
+                ControlName {
+                    glyph: String::new(),
+                    name: strings::title_bar_update_open(&offer.label),
+                    labelled: false,
+                },
+                tooltip::Position::Bottom,
+            )
         } else {
             name
         };
@@ -755,7 +773,7 @@ mod tests {
         let bar = |bar: TitleBar| {
             bar.frame(
                 container(bar.bar(
-                    AppName::new(None).view(),
+                    AppName::new(None).view(OPEN),
                     space().into(),
                     std::convert::identity,
                 ))
@@ -794,6 +812,28 @@ mod tests {
         assert_eq!(described(&sent), "[Moved]", "armed by a press");
     }
 
+    /// What the name sends when pressed; no other control of these bars sends it.
+    const OPEN: Message = Message::SystemMenu;
+
+    /// The main window's bar with the name for `offer`, whole as the window draws it.
+    fn named_bar(offer: Option<Offer>) -> Element<'static, Message> {
+        let bar = TitleBar::new(false, false);
+        bar.frame(
+            container(bar.bar(
+                AppName::new(offer).view(OPEN),
+                space().into(),
+                std::convert::identity,
+            ))
+            .height(SLIM_HEIGHT)
+            .into(),
+            SLIM_HEIGHT,
+            std::convert::identity,
+        )
+    }
+
+    /// On the icon of the name, whether the name is a button or not.
+    const ON_NAME: Point = Point::new(30.0, SLIM_HEIGHT / 2.0);
+
     fn offer() -> Offer {
         Offer {
             version: "1.3.0".to_owned(),
@@ -804,7 +844,7 @@ mod tests {
     /// The name drawn alone at 40 px high on the bar fill of `theme`.
     fn painted_name(theme: &Theme, offer: Option<Offer>) -> crate::panels::row_cues::paint::Image {
         crate::panels::row_cues::paint::render(
-            container(AppName::new(offer).view::<Message>())
+            container(AppName::new(offer).view(OPEN))
                 .center_y(40.0)
                 .into(),
             theme,
@@ -838,6 +878,56 @@ mod tests {
             );
             assert_eq!(glowing.rgb(dot.0, dot.1), glow, "{id}: the dot");
         }
+    }
+
+    #[test]
+    fn clicking_the_name_opens_the_update_without_dragging_or_maximizing_and_only_with_an_offer() {
+        let click = |probe: &mut Probe<'_, Message>| {
+            let click = [Mouse::ButtonPressed, Mouse::ButtonReleased]
+                .map(|event| Event::Mouse(event(Button::Left)));
+            described(&probe.send_at(&click, ON_NAME))
+        };
+        let mut probe = Probe::new(named_bar(Some(offer())));
+        assert_eq!(click(&mut probe), "[SystemMenu]");
+        assert_eq!(
+            click(&mut probe),
+            "[SystemMenu]",
+            "the second click of a double click does not maximize"
+        );
+
+        let mut probe = Probe::new(named_bar(None));
+        assert_eq!(
+            described(&press(&mut probe, ON_NAME)),
+            "[Pressed]",
+            "the name drags the window like the rest of the bar"
+        );
+    }
+
+    #[test]
+    fn the_name_is_named_focusable_and_pressed_from_the_keyboard_only_with_an_offer() {
+        use crate::panels::focus_probe::named;
+
+        for key in [Named::Enter, Named::Space] {
+            let mut probe = Probe::new(named_bar(Some(offer())));
+            let pressed = probe.activate_each(key);
+            assert_eq!(
+                described(&pressed.concat()),
+                "[SystemMenu, Minimize, ToggleMaximize, Close]",
+                "{key:?}: the name comes first in the focus order"
+            );
+            let mut probe = Probe::new(named_bar(Some(offer())));
+            let _ = probe.apply(iced::widget::operation::focus::<()>(AppName::ID));
+            assert_eq!(probe.focused(), Some(named(AppName::ID)));
+            assert_eq!(described(&probe.tap(key)), "[SystemMenu]", "{key:?}");
+        }
+        let mut probe = Probe::new(named_bar(None));
+        assert_eq!(probe.focusable_count(), 3, "only the caption buttons");
+
+        let names = collect::<ControlName, Message>(named_bar(Some(offer())));
+        assert_eq!(
+            names[0].name,
+            "Update 1.3.0 available - open the update window"
+        );
     }
 
     #[test]

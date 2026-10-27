@@ -221,9 +221,14 @@ impl<'a, M: 'a> Probe<'a, M> {
                     Some(index),
                     "focus_next reaches focusable {index} of {count}"
                 );
-                self.send(&[key_event(true, key), key_event(false, key)])
+                self.tap(key)
             })
             .collect()
+    }
+
+    /// Presses and releases `key` on the focused widget; the messages that produced.
+    pub fn tap(&mut self, key: iced::keyboard::key::Named) -> Vec<M> {
+        self.send(&[key_event(true, key), key_event(false, key)])
     }
 }
 

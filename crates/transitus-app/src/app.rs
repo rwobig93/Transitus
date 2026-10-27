@@ -2318,24 +2318,24 @@ impl App {
         let main = self.windows.main_window();
         let name = title_bar::AppName::new(self.updates.offer());
         let bar = self.windows.title_bar(main);
-        let leading = (bar.is_none() && name.is_offered()).then(|| name.view());
-        let toolbar = focus_report(
-            layout::toolbar_row(
-                leading,
-                self.connect_bar
-                    .view(Placement::Toolbar)
-                    .map(Message::ConnectBar),
-                right,
-            ),
-            Message::ToolbarFocused,
+        let open = Message::Updates(updates::Message::Open);
+        let leading = (bar.is_none() && name.is_offered()).then(|| name.view(open.clone()));
+        let toolbar = layout::toolbar_row(
+            leading,
+            self.connect_bar
+                .view(Placement::Toolbar)
+                .map(Message::ConnectBar),
+            right,
         );
-        // With the custom title bar the toolbar is the window's bar, so no row is added.
+        // With the custom title bar the toolbar is the window's bar, so no row is added. The name
+        // is a control of the toolbar for keyboard focus either way.
         let toolbar = match bar {
-            Some(bar) => bar.bar(name.view(), toolbar, move |message| {
+            Some(bar) => bar.bar(name.view(open), toolbar, move |message| {
                 Message::Windows(window_modes::Message::TitleBar(main, message))
             }),
             None => toolbar,
         };
+        let toolbar = focus_report(toolbar, Message::ToolbarFocused);
         // The pointer moving onto the toolbar leaves a hover-opened panel overlay.
         let toolbar = mouse_area(toolbar).on_enter(Message::Panels(panels::Message::OverlayLeft));
         let mut slots = layout::Slots {
@@ -6179,11 +6179,25 @@ mod tests {
                 .count()
         };
         assert_eq!(names(&app), 1, "the custom bar always draws it");
+        let enter_on_name = |app: &App| {
+            let mut probe = crate::panels::focus_probe::Probe::new(app.view(main));
+            let focus = iced::widget::operation::focus::<()>(title_bar::AppName::ID);
+            let _ = probe.apply(focus);
+            // The workspace behind the toolbar also reports the focus change in the same pass.
+            let sent = probe.tap(iced::keyboard::key::Named::Enter);
+            let toolbar_focused = sent
+                .iter()
+                .any(|message| matches!(message, Message::ToolbarFocused(true)));
+            (toolbar_focused, format!("{:?}", sent.last()))
+        };
+        let opens = (true, "Some(Updates(Open))".to_owned());
+        assert_eq!(enter_on_name(&app), opens, "the custom bar's name");
 
         let _ = app.update(Message::Settings(
             settings_screen::Message::TitleBarSelected(TitleBarStyle::Native),
         ));
         assert_eq!(names(&app), 1, "an update is on offer");
+        assert_eq!(enter_on_name(&app), opens, "the toolbar's name");
 
         let _ = app.update(update_status(UpdateStatus::Downloading {
             done: 1,

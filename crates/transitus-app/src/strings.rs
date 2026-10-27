@@ -5497,6 +5497,11 @@ pub fn title_bar_update_tip(version: impl Display, offer: &str) -> String {
     format!("{APP_NAME} {version} - {offer}")
 }
 
+/// The name of the title bar's application name while it opens the update window.
+pub fn title_bar_update_open(offer: &str) -> String {
+    format!("{offer} - open the update window")
+}
+
 pub const LABEL_TOOLTIP_DELAY: &str = "Tooltip delay";
 
 /// "Instant", or the delay in milliseconds.

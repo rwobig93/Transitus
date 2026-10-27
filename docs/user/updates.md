@@ -6,12 +6,12 @@ Transitus looks for new stable releases by itself, shows a notice in the status 
 
 ## Install an update
 
-1. When a new version exists, the status bar shows `Update 1.2.0 available`. Choose it, or **Update now** in [Settings](settings.md#updates), to open the update window. It shows **Current version**, **Available version**, **Download size**, **What will happen** for your install type and the **Changelog** (plain text). When a release has no notes, the changelog links to the release page instead
+1. When a new version exists, the status bar shows `Update 1.2.0 available`. Choose it, click the glowing application name in the title bar (or in the toolbar with the system title bar), or choose **Update now** in [Settings](settings.md#updates), to open the update window. It shows **Current version**, **Available version**, **Download size**, **What will happen** for your install type and the **Changelog** (plain text). When a release has no notes, the changelog links to the release page instead
 2. Choose **Install now** (**Download now** for a Debian package). Transitus downloads the package, shows the progress in the same window and verifies it. **Close** closes the window and the download goes on. **Cancel download** stops it, and **Resume** continues where it left off
 3. If sessions are open, Transitus asks first, in the same window: **Close N sessions and install**, or **Install on next start**. **Cancel** goes back. The question starts on **Cancel**, so a stray Enter never closes your sessions
 4. Finish as your install type needs, see [what happens per install type](#what-happens-per-install-type)
 
-While an update waits for you (a new version, a downloaded Debian package or a restart), the application name at the left end of the title bar glows in the theme's accent color and has a dot in front of it, and its tip names the update. With the system title bar, which Transitus cannot style, the name appears with the glow at the left end of the toolbar for as long as an update waits
+While an update waits for you (a new version, a downloaded Debian package or a restart), the application name at the left end of the title bar glows in the theme's accent color and has a dot in front of it, and its tip names the update. It is a button: click it, or reach it with **Tab** and press **Enter** or **Space**, to open the update window. With the system title bar, which Transitus cannot style, the name appears with the glow at the left end of the toolbar for as long as an update waits
 
 The update window is a window of its own, so you can keep working in Transitus while it is open. It follows the whole update: the details, the download, the question about open sessions, a failure and the restart. It closes by itself when there is nothing left to show
 

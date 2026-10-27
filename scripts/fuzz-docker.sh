@@ -21,7 +21,7 @@
 #   FUZZ_TOOLCHAIN      nightly, default nightly-2026-09-25 (keep in step with ci/fuzz.yml)
 #   FUZZ_IMAGE          container image, default public.ecr.aws/docker/library/rust:1.98.1-bookworm
 # The cargo and rustup homes live in the volumes transitus-fuzz-cargo and transitus-fuzz-rustup
-# so the toolchain and cargo-fuzz install once.
+# so the toolchain and cargo-fuzz (needed by run and replay, installed on first use) install once.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -82,7 +82,7 @@ fi'
 esac
 
 setup='rustup toolchain list | grep -q "^$FUZZ_TOOLCHAIN" || rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal'
-if [ "$command" = run ]; then
+if [ "$command" = run ] || [ "$command" = replay ]; then
     setup="$setup"'; cargo fuzz --version 2>/dev/null | grep -qx "cargo-fuzz $CARGO_FUZZ_VERSION" || cargo install --locked cargo-fuzz --version "$CARGO_FUZZ_VERSION"'
 fi
 

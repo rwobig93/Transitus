@@ -65,22 +65,27 @@ if [ ! -f "${repo_root}/Cargo.toml" ]; then
     exit 2
 fi
 
-# Default volumes of the scripts here (same environment overrides as the scripts):
-# linux-check.sh, python-client-tests.sh, rdp-smartcard-e2e.sh: TRANSITUS_LINUX_TARGET_VOLUME and
-# its -cargo sibling; fuzz-docker.sh: FUZZ_TARGET_VOLUME plus transitus-fuzz-cargo and
-# transitus-fuzz-rustup; kerberos-e2e.sh, scp-e2e.sh, sftp-e2e.sh: KRB5_E2E_TARGET,
-# SCP_E2E_TARGET and SFTP_E2E_TARGET.
-linux_volume="${TRANSITUS_LINUX_TARGET_VOLUME:-transitus-linux-target}"
+# Default volumes of the scripts here: the shared cargo caches and toolchains, plus the volumes
+# named by the environment overrides of the scripts (TRANSITUS_LINUX_TARGET_VOLUME and its -cargo
+# sibling for linux-check.sh, python-client-tests.sh and rdp-smartcard-e2e.sh; FUZZ_TARGET_VOLUME
+# for fuzz-docker.sh) and the fixed e2e targets (KRB5_E2E_TARGET, SCP_E2E_TARGET, SFTP_E2E_TARGET).
+# The per-checkout target volumes (transitus-linux-target-<hash>, transitus-fuzz-target-<hash>)
+# and the legacy unsuffixed transitus-linux-target and transitus-fuzz-target are ordinary idle
+# volumes: swept when no container uses them, rebuilt cold on the next run.
 DEFAULT_VOLUMES=(
-    "$linux_volume"
-    "${linux_volume}-cargo"
-    "${FUZZ_TARGET_VOLUME:-transitus-fuzz-target}"
+    "transitus-linux-target-cargo"
     "transitus-fuzz-cargo"
     "transitus-fuzz-rustup"
     "${KRB5_E2E_TARGET:-transitus-krb5-target}"
     "${SCP_E2E_TARGET:-transitus-scp-target}"
     "${SFTP_E2E_TARGET:-transitus-sftp-target}"
 )
+if [ -n "${TRANSITUS_LINUX_TARGET_VOLUME:-}" ]; then
+    DEFAULT_VOLUMES+=("$TRANSITUS_LINUX_TARGET_VOLUME" "${TRANSITUS_LINUX_TARGET_VOLUME}-cargo")
+fi
+if [ -n "${FUZZ_TARGET_VOLUME:-}" ]; then
+    DEFAULT_VOLUMES+=("$FUZZ_TARGET_VOLUME")
+fi
 
 # Candidates: parallel arrays of "kind", "name" and size in bytes.
 cand_kind=()

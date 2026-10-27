@@ -41,14 +41,9 @@ fi
 image="${TRANSITUS_LINUX_IMAGE:-public.ecr.aws/docker/library/rust:1.98.1-bookworm}"
 test_args="${TRANSITUS_LINUX_TEST_ARGS:-}"
 source_dir="$(pwd -W 2>/dev/null || pwd)"
-if [ -n "${TRANSITUS_LINUX_TARGET_VOLUME:-}" ]; then
-    volume="$TRANSITUS_LINUX_TARGET_VOLUME"
-    cargo_volume="${volume}-cargo"
-else
-    volume="transitus-linux-target-$(printf '%s' "$source_dir" | cksum | cut -d' ' -f1)"
-    cargo_volume="transitus-linux-target-cargo"
-fi
-echo "$0: target volume $volume, cargo cache volume $cargo_volume" >&2
+# shellcheck source=scripts/linux-volume.sh
+source "$(dirname "${BASH_SOURCE[0]}")/linux-volume.sh"
+resolve_linux_volumes "$source_dir"
 
 # apt packages: libpcsclite-dev (smart cards), softhsm2 (PKCS#11 tests), libxkbcommon-dev
 # (transitus-app), libudev-dev + pkg-config (FIDO through hidapi), python3 (3.11 in bookworm,

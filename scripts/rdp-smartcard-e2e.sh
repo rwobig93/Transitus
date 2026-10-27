@@ -13,16 +13,19 @@
 # Usage: scripts/rdp-smartcard-e2e.sh
 #   RDP_E2E_IMAGE                  xrdp image tag to build and run (default transitus-rdp-xrdp:local)
 #   TRANSITUS_LINUX_IMAGE          client image (default public.ecr.aws/docker/library/rust:1.98.1-bookworm, the CI toolchain)
-#   TRANSITUS_LINUX_TARGET_VOLUME  named volume holding target/ (default transitus-linux-target);
-#                                  "<name>-cargo" caches downloaded crates
+#   TRANSITUS_LINUX_TARGET_VOLUME  named volume holding target/ (default transitus-linux-target-<hash>, one per checkout
+#                                  path as in scripts/linux-check.sh); "<name>-cargo" caches downloaded crates, by default
+#                                  the shared transitus-linux-target-cargo
 set -euo pipefail
 
 image="${RDP_E2E_IMAGE:-transitus-rdp-xrdp:local}"
 client_image="${TRANSITUS_LINUX_IMAGE:-public.ecr.aws/docker/library/rust:1.98.1-bookworm}"
-volume="${TRANSITUS_LINUX_TARGET_VOLUME:-transitus-linux-target}"
 container="transitus-rdp-scard-e2e-$$"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source_dir="$(cd "${repo_root}" && (pwd -W 2>/dev/null || pwd))"
+# shellcheck source=scripts/linux-volume.sh
+source "${repo_root}/scripts/linux-volume.sh"
+resolve_linux_volumes "$source_dir"
 
 docker build --load --file "${repo_root}/ci/rdp-xrdp.Dockerfile" --tag "${image}" "${repo_root}/ci"
 docker run --detach --rm --name "${container}" "${image}" >/dev/null
@@ -34,7 +37,7 @@ trap 'docker rm --force "${container}" >/dev/null 2>&1 || true' EXIT
 MSYS_NO_PATHCONV=1 docker run --rm --network "container:${container}" \
     -v "${source_dir}:/src:ro" \
     -v "${volume}:/target" \
-    -v "${volume}-cargo:/usr/local/cargo/registry" \
+    -v "${cargo_volume}:/usr/local/cargo/registry" \
     -e CARGO_TARGET_DIR=/target \
     -e TRANSITUS_RDP_E2E=1 \
     -e TRANSITUS_RDP_HOST=127.0.0.1 \

@@ -15,23 +15,27 @@
 #   TRANSITUS_RPC_FIXTURE          prebuilt rpc_fixture binary (CI builds it in a separate job);
 #                                  without it the script builds the example with cargo
 #   TRANSITUS_LINUX_IMAGE          image for --docker (default public.ecr.aws/docker/library/rust:1.98.1-bookworm)
-#   TRANSITUS_LINUX_TARGET_VOLUME  named volume holding target/ (default transitus-linux-target)
+#   TRANSITUS_LINUX_TARGET_VOLUME  named volume holding target/ (default transitus-linux-target-<hash>, one per checkout
+#                                  path as in scripts/linux-check.sh; "<name>-cargo" caches downloaded crates, by default
+#                                  the shared transitus-linux-target-cargo)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo="$(pwd)"
 # shellcheck source=scripts/python-pins.sh
 source scripts/python-pins.sh
+# shellcheck source=scripts/linux-volume.sh
+source scripts/linux-volume.sh
 
 if [ "${1:-}" = "--docker" ]; then
     shift
     image="${TRANSITUS_LINUX_IMAGE:-public.ecr.aws/docker/library/rust:1.98.1-bookworm}"
-    volume="${TRANSITUS_LINUX_TARGET_VOLUME:-transitus-linux-target}"
     source_dir="$(pwd -W 2>/dev/null || pwd)"
+    resolve_linux_volumes "$source_dir"
     # Git Bash rewrites container paths (/src, /target) unless told not to.
     MSYS_NO_PATHCONV=1 exec docker run --rm \
         -v "${source_dir}:/src:ro" \
         -v "${volume}:/target" \
-        -v "${volume}-cargo:/usr/local/cargo/registry" \
+        -v "${cargo_volume}:/usr/local/cargo/registry" \
         -e CARGO_TARGET_DIR=/target \
         -w /src \
         "$image" \

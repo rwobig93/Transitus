@@ -235,6 +235,11 @@ class AddDiskTests(LvmAddDiskCase):
 		self.assertIn("already a physical volume of rhel", again)
 		for title in (PV_TITLE, VG_TITLE):
 			self.assertIn("skipped", line_of(again, title))
+		group_rows = [line for line in again.splitlines() if VG_TITLE in line and line[:1].isdigit()]
+		self.assertTrue(group_rows)
+		for row in group_rows:
+			self.assertNotIn("->", row)
+		self.assertIn(f"{DISK} is already in rhel", again)
 		self.assertNoForbiddenCommand(ran(first) + ran(second))
 
 	def test_a_run_that_stopped_after_pvcreate_is_finished_without_a_second_pvcreate(self) -> None:

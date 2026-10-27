@@ -565,6 +565,8 @@ class RebootSection(Section):
 		if deleted.ok:
 			rows = [line for line in deleted.output.splitlines() if "|" in line and not line.lstrip().startswith(("PID", "--"))]
 			return RebootState.UNKNOWN, f"zypper needs-rebooting is not available; {len(rows)} processes use deleted files (zypper ps -s)"
+		if "lsof" in deleted.output:
+			return RebootState.UNKNOWN, "zypper needs-rebooting is not available and zypper ps needs the package lsof"
 		return RebootState.UNKNOWN, "neither zypper needs-rebooting nor zypper ps is available"
 
 

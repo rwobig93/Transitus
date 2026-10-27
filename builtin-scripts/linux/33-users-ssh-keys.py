@@ -700,8 +700,10 @@ class UsersKeysTask(SysadminTask):
 		fingerprint = self.__fingerprint
 		ctx.out(f"Key to add: {fingerprint.describe()}")
 		self.__list_keys(ctx, "Keys now in " + state.account.key_file, state.fingerprints)
+		step = AddKeyStep(state, self.__key, fingerprint, reader, selinux=self.__selinux)
 		notes: list[str] = []
-		if any(known.digest == fingerprint.digest for known in state.fingerprints):
+		# The exact line being there already is "done", not a second copy under another comment.
+		if any(known.digest == fingerprint.digest for known in state.fingerprints) and not step.check(ctx):
 			notes.append("the same key is already in the file as another line (another comment or options); adding this exact line puts it there again")
 		if state.key_note:
 			notes.append(state.key_note)
@@ -709,7 +711,6 @@ class UsersKeysTask(SysadminTask):
 			notes.append(f"{state.account.ssh_dir} does not exist and is created (700, owner {state.account.name})")
 		if self.__selinux:
 			notes.append("SELinux enforces: restorecon -R relabels the .ssh folder afterwards")
-		step = AddKeyStep(state, self.__key, fingerprint, reader, selinux=self.__selinux)
 		notes += ["Command: " + self.__shown(command, self.__key.text, fingerprint) for command in step.commands()]
 		return KeysPlan([step], notes=notes, danger=False)
 

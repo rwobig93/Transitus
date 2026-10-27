@@ -1232,6 +1232,8 @@ class VgExtendStep(NewDiskStep):
 		return now is not None and now.vg == self.vg.name
 
 	def expected(self, ctx: "TaskContext") -> str:
+		if not self.needed:
+			return f"{self.disk} is already in {self.vg.name}"
 		free = self.vg.free
 		return f"{self.vg.name} free {SizeFormatter.format(free)} -> ~{SizeFormatter.format(free + self.capacity)}"
 

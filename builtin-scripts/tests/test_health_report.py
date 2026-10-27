@@ -315,6 +315,15 @@ class RebootTests(HealthCase):
 		self.assertFalse(self.required(task))
 		self.assertRegex(self.text(harness), r"unknown\s+zypper needs-rebooting is not available; 4 processes use deleted files")
 
+	def test_suse_ps_without_the_lsof_package_says_so(self) -> None:
+		overrides = {
+			"zypper -n needs-rebooting": CommandResult(1, "zypper: unknown command 'needs-rebooting'"),
+			"zypper -n ps -s": CommandResult(4, "Please install package 'lsof' first."),
+		}
+		harness, task = self.reboot("sles15", overrides)
+		self.assertFalse(self.required(task))
+		self.assertRegex(self.text(harness), r"unknown\s+zypper needs-rebooting is not available and zypper ps needs the package lsof")
+
 	def test_suse_with_neither_command_is_unknown(self) -> None:
 		overrides = {"zypper -n needs-rebooting": CommandResult(127, MISSING.format("zypper")), "zypper -n ps -s": CommandResult(127, MISSING.format("zypper"))}
 		harness, task = self.reboot("sles15", overrides)

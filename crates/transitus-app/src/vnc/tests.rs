@@ -55,6 +55,7 @@ use crate::workspace::{self, Content, TabId};
 use transitus_core::model::ProfileProtocol;
 
 mod profiles;
+mod resplit;
 
 const VNC_PASSWORD: &str = "hunter2";
 const CHALLENGE: [u8; 16] = [0x42; 16];

@@ -628,6 +628,17 @@ impl Workspace {
         }
     }
 
+    /// Records the local monitors tab `id` is split over (empty: not split) and saves the
+    /// layout when that changed.
+    pub fn set_tab_split_monitors(&mut self, id: TabId, monitors: Vec<[i32; 4]>) {
+        if let Some(tab) = self.tiling.tab_mut(id)
+            && tab.split_monitors() != monitors
+        {
+            tab.set_split_monitors(monitors);
+            self.persist();
+        }
+    }
+
     /// Sets what tab `id` shows as its text from now on (a session just connected). The tab's
     /// own title, the saved layout and every other use of the session name are unchanged.
     pub fn set_tab_title_rule(&mut self, id: TabId, rule: TitleRule) {
@@ -1540,7 +1551,9 @@ fn restored_tab(
             kind: saved.kind.clone(),
         }
     };
-    Tab::new(tracker, title, saved.session.clone(), content)
+    let mut tab = Tab::new(tracker, title, saved.session.clone(), content);
+    tab.set_split_monitors(saved.split_monitors.clone());
+    tab
 }
 
 /// Whether the terminal demo feed was requested (the same switch the terminal widget reads).
@@ -1761,6 +1774,7 @@ mod tests {
             title: "files".into(),
             kind: content::KIND_FILES.into(),
             session: Some("quick:sftp:h:22".into()),
+            split_monitors: Vec::new(),
         };
         let tab = restored_tab(&LiveTracker::default(), &policy(), &saved, 1);
         assert!(

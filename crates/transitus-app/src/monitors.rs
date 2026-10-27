@@ -53,6 +53,44 @@ pub fn window_point(monitor: &Monitor, placement_scale: f32) -> Point {
     Point::new((x / scale) as f32, (y / scale) as f32)
 }
 
+/// Where the local monitors were when a VNC tab was split: the position and size of each in
+/// OS order (the scale is left out, it changes with a setting while the monitors stay). Saved
+/// with the tab so a restore splits it again only over the same monitors.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MonitorSignature(Vec<[i32; 4]>);
+
+impl MonitorSignature {
+    pub fn of(monitors: &[Monitor]) -> Self {
+        let clamp = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
+        Self(
+            monitors
+                .iter()
+                .map(|m| [m.x, m.y, clamp(m.width), clamp(m.height)])
+                .collect(),
+        )
+    }
+
+    /// The signature read back from a saved layout.
+    pub fn from_saved(saved: &[[i32; 4]]) -> Self {
+        Self(saved.to_vec())
+    }
+
+    /// The form a saved layout holds; empty when the tab is not split.
+    pub fn to_saved(&self) -> Vec<[i32; 4]> {
+        self.0.clone()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether `monitors` are the monitors of this signature; an empty one (not split) never
+    /// matches.
+    pub fn matches(&self, monitors: &[Monitor]) -> bool {
+        !self.0.is_empty() && *self == Self::of(monitors)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +140,41 @@ mod tests {
         assert_eq!(
             placement_scale(&[monitor(0, 0, 10, 10, f32::NAN, true)]),
             1.0
+        );
+    }
+
+    #[test]
+    fn a_signature_matches_the_same_monitors_and_nothing_else() {
+        let two = [
+            monitor(0, 0, 1920, 1080, 1.0, true),
+            monitor(1920, 0, 2560, 1440, 1.0, false),
+        ];
+        let signature = MonitorSignature::of(&two);
+
+        assert!(signature.matches(&two));
+        let rescaled = [
+            monitor(0, 0, 1920, 1080, 1.5, true),
+            monitor(1920, 0, 2560, 1440, 2.0, false),
+        ];
+        assert!(signature.matches(&rescaled), "the scale is not compared");
+        assert!(!signature.matches(&two[..1]), "another count");
+        assert!(!signature.matches(&[two[0].clone(), monitor(1920, 10, 2560, 1440, 1.0, false)]));
+        assert!(!signature.matches(&[two[0].clone(), monitor(1920, 0, 2560, 1080, 1.0, false)]));
+        assert!(
+            !signature.matches(&[two[1].clone(), two[0].clone()]),
+            "another order"
+        );
+    }
+
+    #[test]
+    fn an_empty_signature_never_matches() {
+        let signature = MonitorSignature::default();
+        assert!(signature.is_empty());
+        assert!(!signature.matches(&[]));
+        assert!(!signature.matches(&[monitor(0, 0, 10, 10, 1.0, true)]));
+        assert_eq!(
+            MonitorSignature::from_saved(&[[0, 0, 4, 5]]).to_saved(),
+            [[0, 0, 4, 5]]
         );
     }
 }

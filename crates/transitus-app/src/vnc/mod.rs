@@ -82,10 +82,11 @@ use self::connect::{Follow, Recipe, VncTarget};
 use self::multimonitor::{Request, Resync, SplitPlan, SplitSource, VncSplits, fit_to_monitors};
 use self::pins::FilePinStore;
 use self::prompt::{IdentityAsk, Outcome, PromptQueue};
-use self::tab::VncTab;
+use self::tab::{TabState, VncTab};
 use crate::credential_origin::InheritedUse;
 use crate::dialogs::{self, home::DialogOwner};
 use crate::monitor_windows::MonitorGroup;
+use crate::monitors::MonitorSignature;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
 use crate::rdp_session::START_FALLBACK;
 use crate::remote_profiles::{ProfileInputs, QuickProfile};
@@ -232,6 +233,10 @@ pub struct VncSessions {
     monitors: VncSplits,
     /// Lists the local monitors (the platform's; tests replace it).
     monitor_source: fn() -> Vec<Monitor>,
+    /// Restored tabs that were split when the layout was saved, with the monitors they were
+    /// split over; each splits again once it is shown and connected, if the monitors are
+    /// still those.
+    resplit: HashMap<TabId, MonitorSignature>,
     /// The questions of the tabs' connections, as dialogs.
     prompts: PromptQueue,
     /// The tabs last told a question waits on them.
@@ -251,6 +256,7 @@ impl Default for VncSessions {
             policy: ReconnectPolicy::default(),
             monitors: VncSplits::default(),
             monitor_source: crate::monitors::local_monitors,
+            resplit: HashMap::new(),
             prompts: PromptQueue::default(),
             asking: HashSet::new(),
             sign_in_notes: HashMap::new(),
@@ -626,6 +632,10 @@ impl VncSessions {
             let content = Content::RemoteDisplay(Box::new(display));
             if windows.replace_placeholder(tab, content) {
                 windows.set_tab_title_rule(tab, rule);
+                let split_over = MonitorSignature::from_saved(&windows.tab_split_monitors(tab));
+                if !split_over.is_empty() {
+                    self.resplit.insert(tab, split_over);
+                }
                 // A tab behind another reports no size, so it would connect unseen and ask
                 // its questions there: it waits for its first showing.
                 let deferred = !Self::is_shown(windows, tab);
@@ -701,19 +711,53 @@ impl VncSessions {
     }
 
     fn tab_closed(&mut self, tab: TabId, windows: &mut WindowModes) -> Task<Message> {
+        self.resplit.remove(&tab);
         let task = self.monitors.close(tab, windows);
         // Its questions go with it.
         self.sync_prompts(windows);
         task
     }
 
-    /// The monitor windows of `groups` are gone (7-17): their tabs span again and stay.
+    /// The monitor windows of `groups` are gone (7-17): their tabs span again and stay. A tab
+    /// closed with the app takes its windows with it first and is not found here, so its saved
+    /// split survives a shutdown.
     pub fn monitor_groups_closed(&mut self, groups: &[MonitorGroup], windows: &mut WindowModes) {
         for tab in self.monitors.groups_closed(groups) {
             if let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) {
                 vnc.set_split(SplitSource::Inferred, Vec::new());
             }
+            self.forget_split(tab, windows);
         }
+    }
+
+    /// The tab is not split any more: a restore must not split it again.
+    fn forget_split(&mut self, tab: TabId, windows: &mut WindowModes) {
+        self.resplit.remove(&tab);
+        windows.set_tab_split_monitors(tab, Vec::new());
+    }
+
+    /// Splits restored tab `tab` again over the monitors it was saved split over, once it is
+    /// shown and connected. Other monitors end the wait; a plan that cannot be made yet (no
+    /// desktop size) is tried again until the first redraw.
+    fn resplit(&mut self, tab: TabId, redraw: bool, windows: &mut WindowModes) -> Task<Message> {
+        let Some(saved) = self.resplit.get(&tab) else {
+            return Task::none();
+        };
+        let connected = windows
+            .display_tab_mut::<VncTab>(tab)
+            .is_some_and(|(_, vnc)| *vnc.state() == TabState::Connected);
+        if !connected || !Self::is_shown(windows, tab) {
+            return Task::none();
+        }
+        if !saved.matches(&(self.monitor_source)()) {
+            self.resplit.remove(&tab);
+            return Task::none();
+        }
+        let task = self.monitors_request(tab, Request::Split, windows);
+        if redraw || self.monitors.group_of(tab).is_some() {
+            self.resplit.remove(&tab);
+        }
+        task
     }
 
     /// Split, span or fit the monitor windows of VNC tab `tab` (7-6).
@@ -751,10 +795,14 @@ impl VncSessions {
                 if let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) {
                     vnc.set_split(plan.source, targets);
                 }
+                if self.monitors.group_of(tab).is_some() {
+                    windows.set_tab_split_monitors(tab, MonitorSignature::of(&monitors).to_saved());
+                }
                 task
             }
             Request::Span => {
                 vnc.set_split(SplitSource::Inferred, Vec::new());
+                self.forget_split(tab, windows);
                 self.monitors.close(tab, windows)
             }
             Request::FitToMonitors => {
@@ -799,6 +847,9 @@ impl VncSessions {
         };
         let next = plan.as_ref().map_or(source, |plan| plan.source);
         let (resync, task) = self.monitors.resync(tab, plan, size, windows);
+        if matches!(resync, Resync::Ended) {
+            self.forget_split(tab, windows);
+        }
         if let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) {
             match resync {
                 Resync::Unchanged => {}
@@ -990,6 +1041,7 @@ impl VncSessions {
                     SessionEvent::Cursor(cursor) if current => Some(cursor.clone()),
                     _ => None,
                 };
+                let redraw = event == SessionEvent::Redraw;
                 let connected = current && matches!(event, SessionEvent::Connected(_));
                 let ended =
                     current && matches!(event, SessionEvent::Link(LinkState::Closed { .. }));
@@ -1024,10 +1076,14 @@ impl VncSessions {
                         display.set_cursor(image.clone());
                     }
                 }
+                let mut tasks = vec![task];
                 if follow && current {
-                    return Task::batch([task, self.follow_layout(tab, layout_changed, windows)]);
+                    tasks.push(self.follow_layout(tab, layout_changed, windows));
                 }
-                task
+                if current && (follow || connected) {
+                    tasks.push(self.resplit(tab, redraw, windows));
+                }
+                Task::batch(tasks)
             }
             Message::ClipboardReceived {
                 generation, result, ..

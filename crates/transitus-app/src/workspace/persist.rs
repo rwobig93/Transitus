@@ -40,6 +40,8 @@ pub const MAX_TILES: usize = 32;
 pub const MAX_TABS: usize = 128;
 const MAX_KIND_CHARS: usize = 32;
 const MAX_SESSION_CHARS: usize = 256;
+/// Most split monitors accepted for one tab (the remote desktop screen limit).
+const MAX_SPLIT_MONITORS: usize = 16;
 /// Kind used for a saved tab whose kind is empty after cleaning.
 const UNKNOWN_KIND: &str = "unknown";
 
@@ -81,6 +83,11 @@ pub struct SavedTab {
     pub kind: String,
     /// The opaque session key the tab was bound to, if any.
     pub session: Option<String>,
+    /// Position and size (x, y, width, height) of each local monitor a remote desktop tab was
+    /// split over; empty when it is not split. A restore splits it again over the same
+    /// monitors only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub split_monitors: Vec<[i32; 4]>,
 }
 
 impl Default for SavedTab {
@@ -89,6 +96,7 @@ impl Default for SavedTab {
             title: String::new(),
             kind: UNKNOWN_KIND.to_owned(),
             session: None,
+            split_monitors: Vec::new(),
         }
     }
 }
@@ -169,6 +177,7 @@ impl SavedLayout {
                                     title: tab.title().to_owned(),
                                     kind: tab.kind().to_owned(),
                                     session: tab.session().map(str::to_owned),
+                                    split_monitors: tab.split_monitors().to_vec(),
                                 })
                                 .collect(),
                         })
@@ -318,6 +327,7 @@ fn sanitize_node(
                     .take()
                     .map(|session| sanitize_text(&session, MAX_SESSION_CHARS))
                     .filter(|session| !session.is_empty());
+                tab.split_monitors.truncate(MAX_SPLIT_MONITORS);
             }
             tile.active = tile.active.min(tile.tabs.len().saturating_sub(1));
         }
@@ -405,6 +415,7 @@ mod tests {
             title: title.to_owned(),
             kind: kind.to_owned(),
             session: session.map(str::to_owned),
+            split_monitors: Vec::new(),
         }
     }
 
@@ -442,14 +453,16 @@ mod tests {
     }
 
     fn placeholder_tab(tracker: &LiveTracker, saved: &SavedTab) -> Tab {
-        Tab::new(
+        let mut tab = Tab::new(
             tracker,
             saved.title.clone(),
             saved.session.clone(),
             Content::Placeholder {
                 kind: saved.kind.clone(),
             },
-        )
+        );
+        tab.set_split_monitors(saved.split_monitors.clone());
+        tab
     }
 
     #[test]
@@ -805,5 +818,64 @@ mod tests {
 
         let written = std::fs::read_to_string(dir.path().join(LAYOUT_FILE_NAME)).expect("read");
         assert!(!written.contains("label"), "{written}");
+    }
+
+    fn split_tab() -> SavedTab {
+        SavedTab {
+            split_monitors: vec![[0, 0, 1920, 1080], [1920, 0, 2560, 1440]],
+            ..saved_tab("desk", "vnc", Some("session-4"))
+        }
+    }
+
+    #[test]
+    fn the_monitors_a_tab_was_split_over_round_trip_through_the_file_and_the_tiling() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let saved = layout(tile(vec![
+            split_tab(),
+            saved_tab("shell", "terminal", None),
+        ]));
+
+        store(&dir).save(&saved).expect("save");
+        let loaded = store(&dir).load().layout.expect("loads");
+        assert_eq!(loaded, saved);
+
+        let tracker = LiveTracker::default();
+        let tiling = loaded.into_tiling(&mut |tab| placeholder_tab(&tracker, tab));
+        assert_eq!(SavedLayout::capture(&tiling), saved);
+    }
+
+    #[test]
+    fn a_file_without_split_monitors_loads_and_an_unsplit_layout_writes_no_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join(LAYOUT_FILE_NAME),
+            "schema_version = 1\n[root]\nnode = \"tile\"\n\
+             [[root.tabs]]\ntitle = \"desk\"\nkind = \"vnc\"\n",
+        )
+        .expect("write");
+        let layout = store(&dir).load().layout.expect("the file loads");
+        let SavedNode::Tile(tile) = &layout.root else {
+            unreachable!("a tile")
+        };
+        assert!(tile.tabs[0].split_monitors.is_empty());
+
+        store(&dir).save(&sample()).expect("save");
+        let written = std::fs::read_to_string(dir.path().join(LAYOUT_FILE_NAME)).expect("read");
+        assert!(!written.contains("split_monitors"), "{written}");
+    }
+
+    #[test]
+    fn more_split_monitors_than_the_screen_limit_are_cut() {
+        let many = SavedTab {
+            split_monitors: vec![[0, 0, 8, 8]; MAX_SPLIT_MONITORS + 5],
+            ..split_tab()
+        };
+
+        let cleaned = layout(tile(vec![many])).sanitized().expect("within bounds");
+
+        let SavedNode::Tile(tile) = &cleaned.root else {
+            unreachable!("a tile")
+        };
+        assert_eq!(tile.tabs[0].split_monitors.len(), MAX_SPLIT_MONITORS);
     }
 }

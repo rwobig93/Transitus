@@ -385,6 +385,24 @@ impl WindowModes {
         }
     }
 
+    /// Saves the monitors tab `tab` is split over with the layout (empty: not split).
+    pub fn set_tab_split_monitors(&mut self, tab: TabId, monitors: Vec<[i32; 4]>) {
+        if let Some(window) = self.find_tab(tab)
+            && let Some(workspace) = self.workspace_mut(window)
+        {
+            workspace.set_tab_split_monitors(tab, monitors);
+        }
+    }
+
+    /// The monitors tab `tab` was saved as split over; empty when it was not.
+    pub fn tab_split_monitors(&self, tab: TabId) -> Vec<[i32; 4]> {
+        self.find_tab(tab)
+            .and_then(|window| self.workspace(window))
+            .and_then(|workspace| workspace.tabs().find(|shown| shown.id() == tab))
+            .map(|shown| shown.split_monitors().to_vec())
+            .unwrap_or_default()
+    }
+
     /// The display and the chrome of remote display tab `tab`, in whichever window it is, when
     /// its chrome is a `T` (7-14).
     pub fn display_tab_mut<T: Chrome>(

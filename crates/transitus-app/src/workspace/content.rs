@@ -370,6 +370,9 @@ pub struct Tab {
     id: TabId,
     title: String,
     session: Option<String>,
+    /// The local monitors (x, y, width, height each) a remote desktop tab is split over; saved
+    /// with the layout, empty when not split.
+    split_monitors: Vec<[i32; 4]>,
     content: Content,
     /// A remote display's protocol chrome (7-14); dropped with the tab.
     chrome: Option<Box<dyn Chrome>>,
@@ -404,6 +407,7 @@ impl Tab {
             id: TabId::next(),
             title: sanitize_text(&title.into(), MAX_TITLE_CHARS),
             session,
+            split_monitors: Vec::new(),
             content,
             chrome: None,
             host_title: None,
@@ -551,6 +555,15 @@ impl Tab {
     /// The session key this tab is bound to (opaque to the workspace), if any.
     pub fn session(&self) -> Option<&str> {
         self.session.as_deref()
+    }
+
+    /// The monitors the tab was split over, as saved with the layout; empty when not split.
+    pub fn split_monitors(&self) -> &[[i32; 4]] {
+        &self.split_monitors
+    }
+
+    pub fn set_split_monitors(&mut self, monitors: Vec<[i32; 4]>) {
+        self.split_monitors = monitors;
     }
 
     pub fn content(&self) -> &Content {

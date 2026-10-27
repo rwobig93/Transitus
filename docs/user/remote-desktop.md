@@ -149,7 +149,7 @@ For a server with several screens, **Split screens** shows one screen per window
 
 ### Limits
 
-- A restored tab layout reconnects VNC tabs in place, but not the monitor windows of a split tab: use **Split screens** again. A restored tab that is not shown connects when you first show it. A tab whose saved session no longer exists stays a placeholder
+- A restored tab layout reconnects VNC tabs in place. A tab that was split splits again once it is shown and connected, when the same local monitors are present (same number, positions and sizes); on other monitors it shows the whole desktop and you use **Split screens**. **Span**, **Exit full screen** and closing the screen windows by hand end the saved split, quitting the app does not. A restored tab that is not shown connects when you first show it. A tab whose saved session no longer exists stays a placeholder
 - The remote desktop is not resized when you resize the tab, except through **Fit remote to monitors**
 - VeNCrypt with TLS (TLSNone, TLSVnc, TLSPlain) needs a server that presents a certificate, because anonymous TLS is not supported; use an X509 subtype on the server
 - Not supported: RealVNC RA2r (security types 13 and 133), VeNCrypt version 0.1, VeNCrypt with SASL, Tight Unix login and External authentication, and any security type not named under Security type in Settings

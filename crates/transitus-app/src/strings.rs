@@ -19,6 +19,7 @@ use transitus_core::model::{
     CredentialRef, DataBits, FlowControl, ForwardingFeature, InlineCompression, Parity,
     PortForwardSpec, ProfileProtocol, ProtocolConfig, SocksVersion, SshAuthMethod, StopBits,
 };
+use transitus_core::seed::SeedText;
 use transitus_core::settings::{Osc52Policy, PolicyIssue, ProxyKind, ThemeChoice, WindowMode};
 use transitus_core::storage::LoadError;
 use transitus_ssh::algorithms::{AlgorithmKind, IssueKind};
@@ -3738,6 +3739,12 @@ pub fn spec_error(error: &SpecError) -> String {
 }
 
 pub const LOCAL_SHELLS_OFF: &str = "Local shells are turned off by your administrator";
+
+/// The name and description of the example session an empty store starts with.
+pub const EXAMPLE_SESSION: SeedText<'static> = SeedText {
+    name: "localhost",
+    description: "A shell on this computer, added as an example",
+};
 
 /// Why a saved serial session cannot connect: it has no port.
 pub const SAVED_STOP_NO_SERIAL_PORT: &str = "it has no serial port";

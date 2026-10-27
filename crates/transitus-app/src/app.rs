@@ -76,6 +76,7 @@ use iced::{Element, Length, Subscription, Task, system, window};
 use transitus_core::model::SessionId;
 use transitus_core::paths::AppPaths;
 use transitus_core::profiles::PolicyBaseline;
+use transitus_core::seed::ExampleSeed;
 use transitus_core::settings::WindowMode;
 use transitus_script::api::Event as StoreEvent;
 use transitus_ssh::jump::ChainConnector;
@@ -237,6 +238,8 @@ pub enum Message {
 
 /// The widget id of the toolbar connect bar's input.
 const TOOLBAR_CONNECT_ID: &str = "toolbar-connect-input";
+/// How many backups the session store keeps of each session.
+const SESSION_BACKUPS: usize = 5;
 
 /// Who asked for a connect.
 #[derive(Clone, Copy)]
@@ -361,6 +364,13 @@ impl App {
             app.sessions
                 .notify(strings::protocol_profiles_upgraded(snapshot));
         }
+        // Before the session tree reads the store: an empty store starts with an example.
+        ExampleSeed::run_at(
+            paths.data_dir(),
+            SESSION_BACKUPS,
+            app.settings.effective().local_shells_allowed,
+            &strings::EXAMPLE_SESSION,
+        );
         // Read once: a change of the folder applies on the next start.
         let library_root = app.settings.effective().script_library_root(paths);
         app.session_lock.set_dirs(

@@ -7,6 +7,7 @@ pub mod logging;
 pub mod model;
 pub mod paths;
 pub mod profiles;
+pub mod seed;
 pub mod settings;
 pub mod storage;
 pub mod tab_title;

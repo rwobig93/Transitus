@@ -363,7 +363,7 @@ class TopUsageTests(HealthCase):
 				harness = self.prepare()
 				code, _ = self.report(harness, "sections=top_usage", f"scan_root={value}")
 				self.assertEqual(code, ExitCode.REFUSED)
-				self.assertEqual(self.displays(harness), [HostProbe.command().display()])
+				self.assertEqual(self.displays(harness), [])
 
 	def test_a_declined_scan_skips_the_section_and_runs_nothing_slow(self) -> None:
 		harness = self.answer_root_dialogs(self.prepare(), scan=False)
@@ -481,7 +481,7 @@ class DegradeTests(HealthCase):
 			with self.subTest(argument=argument):
 				harness = self.prepare()
 				self.assertEqual(self.report(harness, argument)[0], ExitCode.REFUSED)
-				self.assertEqual(self.displays(harness), [HostProbe.command().display()])
+				self.assertEqual(self.displays(harness), [])
 
 
 class SaveTests(HealthCase):
@@ -506,7 +506,8 @@ class SaveTests(HealthCase):
 				harness = self.prepare()
 				code, task = self.report(harness, "sections=load", f"save_dir={value}")
 				self.assertEqual(code, ExitCode.REFUSED, harness.output)
-				self.assertEqual(self.displays(harness), [HostProbe.command().display()])
+				# A control character is refused while the parameters are read, the other shapes once the probe has run.
+				self.assertEqual(self.displays(harness), [] if "\n" in value else [HostProbe.command().display()])
 				self.assertIsNone(task.saved_path)
 		self.assertEqual(sorted(path.name for path in folder.iterdir() if path.suffix == ".txt" and path.name != "file.txt"), [])
 

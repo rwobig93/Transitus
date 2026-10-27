@@ -478,7 +478,7 @@ class ParameterTests(LvmExpandCase):
 		self.assertEqual(code, ExitCode.REFUSED)
 		self.assertEqual(mutating(harness), [])
 		self.assertTrue(all("rm" not in line.split() and "; rm" not in line for line in harness.remote.lines()))
-		self.assertEqual([event.text.split()[0] for event in harness.log.runs()], ["sh"])
+		self.assertEqual(harness.log.runs(), [])
 		self.assertIn("abs_path", log_text(harness))
 
 	def test_bad_sizes_and_unknown_parameters_are_refused(self) -> None:

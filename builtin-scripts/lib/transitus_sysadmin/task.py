@@ -354,12 +354,12 @@ class SysadminRunner:
 		problem = tab.problem(mutating=task.mutating)
 		if problem is not None:
 			raise RefusedError(problem)
+		params = ParamSet(task.parameter_spec()).parse(self.__argv)
 		guarded = GuardedRemote(remote, ui, tab, mutating_task=task.mutating, clock=self.__clock, deadline=started + self.__budget_s, say=self.__say)
 		state.guarded = guarded
 		facts = HostProbe.run(guarded)
 		self.__say(f"Host: {facts.pretty_name or facts.distro_id or 'unknown'} ({facts.family}), kernel {facts.kernel}, user {facts.user}, shell {facts.shell or 'unknown'}")
 		self.__check_host(task, facts)
-		params = ParamSet(task.parameter_spec()).parse(self.__argv)
 		privilege = Privilege(facts, self.__clock)
 		state.privilege = privilege
 		guarded.attach(privilege)
@@ -418,8 +418,9 @@ class SysadminRunner:
 						raise StepFailedError(f"dry run of `{step.title}`: `{command.head}` failed (exit {result.exit_code}): {self.__tail(result.output)}")
 					preview += result.output.splitlines()[-OUTPUT_TAIL_LINES:]
 			plan.record(PlannedStep(step, satisfied, step.expected(ctx), tuple(preview)))
-		self.__say("Plan (dry run):")
-		self.__say(plan.table())
+		if plan.steps:
+			self.__say("Plan (dry run):")
+			self.__say(plan.table())
 		for planned in plan.pending:
 			if planned.preview:
 				self.__say(f"-- dry run of {planned.step.title}:")

@@ -96,7 +96,7 @@ BUILTIN_NETWORKS = frozenset({"bridge", "host", "none"})
 # Docker 23 (API 1.42) made `volume prune` remove anonymous volumes only and added `--all`; older versions remove every unused volume.
 MIN_SELECTIVE_VOLUME_MAJOR = 23
 ANONYMOUS_VOLUME = re.compile(r"[0-9a-f]{64}")
-UNTIL_PATTERN = re.compile(r"[0-9]{1,5}h")
+UNTIL_PATTERN = r"[0-9]{1,5}h"
 RECLAIMED_LINE = re.compile(r"^(?:Total reclaimed space|Total):[ \t]*(?P<size>[0-9]+(?:\.[0-9]+)?[ ]?[A-Za-z]*)[ \t\r]*$", re.MULTILINE)
 VERSION_LINE = re.compile(r"^[0-9]+\.[0-9]+[^\s]*$")
 STAT_LINE = re.compile(r"^(?P<size>[0-9]+) (?P<path>/\S+)$")
@@ -735,7 +735,7 @@ class DockerCleanupTask(SysadminTask):
 	def parameter_spec(self) -> list[ParamSpec]:
 		return [
 			ParamSpec("engine", ParamType.CHOICE, default="auto", choices=("auto", "docker", "podman")),
-			ParamSpec("until", ParamType.STRING, default="168h"),
+			ParamSpec("until", ParamType.STRING, default="168h", pattern=UNTIL_PATTERN, pattern_hint="a whole number of hours such as 168h"),
 			ParamSpec("volumes_scope", ParamType.CHOICE, default="anonymous", choices=("anonymous", "all_unused")),
 			ParamSpec("log_threshold", ParamType.STRING, default="100M", kind=ValidatorKind.SIZE),
 			ParamSpec("truncate_logs", ParamType.BOOLEAN, default="false"),
@@ -743,10 +743,7 @@ class DockerCleanupTask(SysadminTask):
 
 	def probe(self, ctx: TaskContext) -> None:
 		params = ctx.params
-		until = params.require_text("until")
-		if UNTIL_PATTERN.fullmatch(until) is None:
-			raise ValidationError(f"parameter `until`: expected a whole number of hours such as 168h, got `{TerminalText.preview(until)}`")
-		self.__until = until
+		self.__until = params.require_text("until")
 		self.__scope = params.require_text("volumes_scope")
 		access = EngineProbe(ctx, params.require_text("engine")).detect()
 		self.__access = access

@@ -58,7 +58,8 @@ ParamValue = str | int | float | bool | tuple[str, ...]
 
 @dataclass(frozen=True)
 class ParamSpec:
-	"""One parameter. `default` is the text form (as the runner would pass it); `kind` checks a string with `Validators`."""
+	"""One parameter. `default` is the text form (as the runner would pass it); `kind` checks a string with `Validators`;
+	`pattern` is a regex a string must fully match and `pattern_hint` says what it expects (shown as `expected <hint>`)."""
 
 	name: str
 	type: ParamType = ParamType.STRING
@@ -68,6 +69,8 @@ class ParamSpec:
 	kind: ValidatorKind | None = None
 	minimum: float | None = None
 	maximum: float | None = None
+	pattern: str | None = None
+	pattern_hint: str = ""
 
 
 class Params:
@@ -133,6 +136,7 @@ class ParamSet:
 			raise ValueError("parameter names must be unique")
 		named.setdefault(DRY_RUN_ONLY, ParamSpec(DRY_RUN_ONLY, ParamType.BOOLEAN, default="false"))
 		self.__specs = named
+		self.__patterns = {spec.name: self.__compile(spec) for spec in named.values() if spec.pattern is not None}
 
 	@property
 	def specs(self) -> tuple[ParamSpec, ...]:
@@ -162,7 +166,14 @@ class ParamSet:
 		return Params(values)
 
 	@staticmethod
-	def __convert(spec: ParamSpec, text: str) -> ParamValue:
+	def __compile(spec: ParamSpec) -> re.Pattern[str]:
+		assert spec.pattern is not None
+		try:
+			return re.compile(spec.pattern)
+		except re.error as error:
+			raise ValueError(f"parameter `{spec.name}` has an invalid pattern: {error}") from error
+
+	def __convert(self, spec: ParamSpec, text: str) -> ParamValue:
 		def wrong(expected: str) -> ValidationError:
 			return ValidationError(f"parameter `{spec.name}`: expected {expected}, got `{TerminalText.preview(text)}`")
 
@@ -175,6 +186,9 @@ class ParamSet:
 						Validators.check(spec.kind, text)
 					except ValidationError as error:
 						raise ValidationError(f"parameter `{spec.name}`: {error}") from error
+				pattern = self.__patterns.get(spec.name)
+				if pattern is not None and pattern.fullmatch(text) is None:
+					raise wrong(spec.pattern_hint or f"text matching {spec.pattern}")
 				return text
 			case ParamType.INTEGER:
 				if re.fullmatch(r"-?[0-9]{1,18}", text) is None:

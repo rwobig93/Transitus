@@ -239,6 +239,16 @@ class RunnerTests(unittest.TestCase):
 		self.assertIn("family unknown", harness.text)
 		self.assertIn("Outcome: nothing to do", harness.text)
 
+	def test_a_read_only_task_prints_no_empty_plan_table(self) -> None:
+		harness = Harness()
+		self.assertEqual(harness.run(ReportTask()), ExitCode.OK)
+		self.assertNotIn("Plan (dry run)", harness.text)
+
+	def test_a_mutating_task_prints_the_plan_table(self) -> None:
+		harness = Harness(argv=["dry_run_only=true"])
+		self.assertEqual(harness.run(SampleTask([FileStep("a")])), ExitCode.OK)
+		self.assertIn("Plan (dry run):", harness.text)
+
 	def test_a_non_posix_shell_is_refused(self) -> None:
 		harness = Harness(probe=probe_output(shell="fish"))
 		self.assertEqual(harness.run(ReportTask()), ExitCode.REFUSED)
@@ -273,6 +283,8 @@ class RunnerTests(unittest.TestCase):
 				harness = Harness(argv=argv)
 				self.assertEqual(harness.run(SampleTask([FileStep("a")], params=spec)), ExitCode.REFUSED)
 				self.assertEqual(harness.ui.prompts, [])
+				self.assertEqual(harness.remote.calls, [])
+				self.assertEqual([kind for kind, _ in harness.events.entries], ["tab"])
 
 	def test_destructive_steps_need_the_typed_phrase(self) -> None:
 		harness = Harness(confirms=[True], texts=["/dev/sdb"])

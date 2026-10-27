@@ -48,6 +48,16 @@ class FixtureSetTests(FixtureCase):
 		with self.assertRaises(UnexpectedCommand):
 			remote.run(Command.argv("df", "-B1", "--output=size,avail", "/var", mutates=False))
 
+	def test_a_set_is_read_once_per_distro_script_and_root(self) -> None:
+		root = self.fixtures("rhel9", "x", a=DF)
+		first = FixtureSet.load("rhel9", "x", root)
+		self.assertIs(FixtureSet.load("rhel9", "x", root), first)
+		(root / "rhel9" / "x" / "b.txt").write_bytes(DF.encode("utf-8"))
+		self.assertEqual(len(FixtureSet.load("rhel9", "x", root).fixtures), 1)
+		other = self.fixtures("rhel9", "x", a=DF)
+		self.assertIsNot(FixtureSet.load("rhel9", "x", other), first)
+		self.assertIs(FixtureSet.load("rhel9", "lvm-expand"), FixtureSet.load("rhel9", "lvm-expand"))
+
 	def test_a_regex_command_and_a_failing_exit_code(self) -> None:
 		root = self.fixtures("debian12", "x", grep="command: re:^grep -c .* /etc/fstab$\nexit: 1\n\n")
 		remote = FakeRemote(FixtureSet.load("debian12", "x", root).install(CommandTable()))

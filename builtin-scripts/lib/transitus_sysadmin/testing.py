@@ -846,6 +846,7 @@ class FixtureSet:
 
 	HEADERS = frozenset({"command", "exit", "source", "image"})
 	SOURCES = frozenset({"authored", "captured"})
+	__cache: ClassVar[dict[tuple[str, str, Path], "FixtureSet"]] = {}
 
 	def __init__(self, distro: str, slug: str, fixtures: Sequence[Fixture]) -> None:
 		self.distro = distro
@@ -854,13 +855,20 @@ class FixtureSet:
 
 	@classmethod
 	def load(cls, distro: str, slug: str, root: Path | None = None) -> "FixtureSet":
+		"""The set of one script and distribution, read once per process and shared (a set and its fixtures are immutable)."""
 		if distro not in DISTROS:
 			raise FixtureError(f"unknown distro `{distro}`; use one of {', '.join(DISTROS)}")
-		folder = (root or FIXTURE_ROOT) / distro / slug
+		base = root or FIXTURE_ROOT
+		key = (distro, slug, base)
+		if key in cls.__cache:
+			return cls.__cache[key]
+		folder = base / distro / slug
 		files = sorted(folder.glob("*.txt")) if folder.is_dir() else []
 		if not files:
 			raise FixtureError(f"no fixtures in {folder}")
-		return cls(distro, slug, [cls.__parse(path) for path in files])
+		loaded = cls(distro, slug, [cls.__parse(path) for path in files])
+		cls.__cache[key] = loaded
+		return loaded
 
 	def install(self, table: CommandTable, *, mutates: bool | None = False) -> CommandTable:
 		"""Adds one rule per fixture; fixtures hold output of read-only commands unless `mutates` says otherwise."""

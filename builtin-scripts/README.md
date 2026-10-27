@@ -78,12 +78,12 @@ if __name__ == "__main__":
 How the runner calls a task:
 
 1. `tab_facts` - the bound tab must be a connected SSH terminal tab (a task with `mutating = True` also needs a saved SSH session).
-2. `HostProbe` - one read-only batch reads the distribution, user, tools, kernel and shell. A non-POSIX shell and a family outside `supported_families` are refused.
-3. `parameter_spec` is parsed against `sys.argv`. `dry_run_only` is added to every task.
+2. `parameter_spec` is parsed against `sys.argv` before any command runs, so a bad value ends the run (exit code 2) with nothing typed in the tab. `dry_run_only` is added to every task; `ParamSpec(pattern=..., pattern_hint=...)` checks the shape of a string.
+3. `HostProbe` - one read-only batch reads the distribution, user, tools, kernel and shell. A non-POSIX shell and a family outside `supported_families` are refused.
 4. `probe_needs_root = True` asks for root before `probe`; otherwise a step with `needs_root` asks when it first needs it.
 5. `probe(ctx)` reads the host into attributes of the task. Read-only commands only.
 6. `build_plan(ctx)` returns a `Plan` of `Step` objects. A read-only task returns `Plan([])` and reports from `probe` and `post_summary`.
-7. The dry run calls `check` and `preview` of every step. `mutates=False` commands only, or `refresh=True` metadata refreshes.
+7. The dry run calls `check` and `preview` of every step. `mutates=False` commands only, or `refresh=True` metadata refreshes. A read-only task has no steps and prints no plan table.
 8. `dry_run_only` stops here. Otherwise one `confirm` dialog shows the plan; a `destructive` step also asks for the text of `confirm_phrase`.
 9. `apply` and `verify` run per pending step. The first failure stops the run and marks the rest `not run`.
 10. `post_summary` and the summary run after success, failure and cancel. `sudo -k` runs when this run created the credentials.

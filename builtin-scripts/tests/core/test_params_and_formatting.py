@@ -75,6 +75,23 @@ class ParamSetTests(unittest.TestCase):
 		with self.assertRaises(ValueError):
 			ParamSet([ParamSpec("a"), ParamSpec("a")])
 
+	def test_a_pattern_accepts_a_full_match_and_names_the_hint_otherwise(self) -> None:
+		specs = [ParamSpec("until", default="168h", pattern=r"[0-9]{1,5}h", pattern_hint="a whole number of hours such as 168h")]
+		self.assertEqual(ParamSet(specs).parse(["until=24h"]).text("until"), "24h")
+		self.assertEqual(ParamSet(specs).parse([]).text("until"), "168h")
+		for bad in ("24", "24h ", "x24h", "24hh"):
+			with self.subTest(bad=bad), self.assertRaises(ValidationError) as caught:
+				ParamSet(specs).parse([f"until={bad}"])
+			self.assertIn("parameter `until`: expected a whole number of hours such as 168h, got `", str(caught.exception))
+
+	def test_a_pattern_without_a_hint_quotes_the_regex(self) -> None:
+		with self.assertRaisesRegex(ValidationError, r"expected text matching a\+"):
+			ParamSet([ParamSpec("name", pattern="a+")]).parse(["name=b"])
+
+	def test_an_invalid_pattern_is_a_programming_error(self) -> None:
+		with self.assertRaises(ValueError):
+			ParamSet([ParamSpec("name", pattern="(")])
+
 
 class FormattingTests(unittest.TestCase):
 	def test_sizes(self) -> None:

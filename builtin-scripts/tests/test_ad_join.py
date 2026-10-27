@@ -347,7 +347,7 @@ class ValidationTests(JoinCase):
 		run = AdRun(SimulatedAdHost("rhel9"))
 		code = run.run(JOIN.AdJoinTask(), *argv)
 		self.assertEqual(code, ExitCode.REFUSED, run.text)
-		self.assertEqual(run.displays(), [HostProbe.command().display()])
+		self.assertEqual([display for display in run.displays() if display != HostProbe.command().display()], [])
 		self.assertEqual(run.log.prompts(), [])
 		self.assertFalse(any(value in call.line for call in run.remote.calls))
 

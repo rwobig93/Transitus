@@ -161,6 +161,8 @@ class SimulatedUsersHost:
 	selinux: str | None = None
 	restorecon: bool | None = None
 	append_exit: int = 0
+	key_files: str | None = None
+	sshd_exit: int = 0
 	files: dict[str, HostFile] = field(default_factory=dict)
 	dirs: dict[str, HostDir] = field(default_factory=dict)
 	links: dict[str, str] = field(default_factory=dict)
@@ -222,6 +224,7 @@ class SimulatedUsersHost:
 			"grep": self.__grep,
 			"ssh-keygen": self.__ssh_keygen,
 			"getenforce": self.__getenforce,
+			"sshd": self.__sshd,
 			"sh": self.__sh,
 			"install": self.__install,
 			"chmod": self.__chmod,
@@ -316,6 +319,16 @@ class SimulatedUsersHost:
 		if not found:
 			return self.__done(255, f"{name} is not a public key file.\n", False)
 		return self.__done(0, "".join(line + "\n" for line in found), False)
+
+	def __sshd(self, words: tuple[str, ...], root: bool) -> Answer | None:
+		if len(words) != 4 or words[1:3] != ("-T", "-C") or not re.fullmatch(r"user=[a-z][a-z0-9_-]*,host=localhost,addr=127\.0\.0\.1", words[3]):
+			return None
+		if not root or self.sshd_exit != 0:
+			return self.__done(self.sshd_exit or 255, "sshd: no hostkeys available -- exiting.\n", False)
+		output = self.fixtures["sshd-T"].output
+		if self.key_files is not None:
+			output = re.sub(r"(?m)^authorizedkeysfile .*$", f"authorizedkeysfile {self.key_files}", output)
+		return self.__done(0, output, False)
 
 	def __getenforce(self, words: tuple[str, ...], root: bool) -> Answer | None:
 		if words != ("getenforce",):
@@ -676,6 +689,62 @@ class AddKeyTests(UsersCase):
 		self.assertEqual(run.code, ExitCode.OK, run.text)
 		self.assertIn("already in the file as another line", run.text)
 		self.assertEqual(host.keys_of("alice").splitlines()[-1], other)
+
+	def test_the_default_authorizedkeysfile_of_every_distribution_adds_and_removes_as_before(self) -> None:
+		for distro in DISTROS:
+			with self.subTest(distro=distro):
+				host = self.host(distro)
+				run = self.answered(host, "action=add_key", "user=alice", f"public_key={EC1}")
+				self.assertEqual(run.code, ExitCode.OK, run.text)
+				self.assertIn("sshd -T -C user=alice,host=localhost,addr=127.0.0.1", run.displays())
+				self.assertNotIn("was not read", run.text)
+				self.assertEqual(host.keys_of("alice").splitlines()[-1], EC1)
+		host = self.host()
+		run = UsersRun(host, login="carol")
+		run.ui.answer("select", "1").answer("confirm", True)
+		self.assertEqual(run.run("action=remove_key", "user=alice"), ExitCode.OK, run.text)
+		self.assertEqual(host.keys_of("alice"), ED1 + "\n")
+
+	def test_another_authorizedkeysfile_refuses_add_and_remove_and_changes_nothing(self) -> None:
+		for setting in ("/etc/ssh/authorized_keys/%u", ".ssh/authorized_keys /etc/ssh/extra", ".ssh/authorized_keys3", "none"):
+			for argv in (("action=add_key", "user=alice", f"public_key={EC1}"), ("action=remove_key", "user=alice")):
+				with self.subTest(setting=setting, action=argv[0]):
+					host = self.host()
+					host.key_files = setting
+					before = host.keys_of("alice")
+					run = UsersRun(host, login="carol")
+					self.assertEqual(run.run(*argv), ExitCode.REFUSED, run.text)
+					self.assertIn(f"sshd reads {setting} for `alice`, not ~/.ssh/authorized_keys; edit that file by hand", run.text)
+					self.assertEqual(run.changes(), [])
+					self.assertEqual(run.ui.prompts, [])
+					self.assertEqual(host.keys_of("alice"), before)
+
+	def test_the_second_default_file_alone_or_with_the_first_is_the_default(self) -> None:
+		for setting in (".ssh/authorized_keys", ".ssh/authorized_keys .ssh/authorized_keys2", ".ssh/authorized_keys2 .ssh/authorized_keys"):
+			with self.subTest(setting=setting):
+				host = self.host()
+				host.key_files = setting
+				run = self.answered(host, "action=add_key", "user=alice", f"public_key={EC1}")
+				self.assertEqual(run.code, ExitCode.OK, run.text)
+
+	def test_a_missing_or_failing_sshd_keeps_the_standard_file_and_the_old_note(self) -> None:
+		for exit_code in (255, 127):
+			with self.subTest(exit_code=exit_code):
+				host = self.host()
+				host.sshd_exit = exit_code
+				run = self.answered(host, "action=add_key", "user=alice", f"public_key={EC1}")
+				self.assertEqual(run.code, ExitCode.OK, run.text)
+				self.assertIn("sshd_config (AuthorizedKeysFile) was not read", run.text)
+				self.assertEqual(host.keys_of("alice").splitlines()[-1], EC1)
+
+	def test_the_list_names_a_non_default_authorizedkeysfile(self) -> None:
+		host = self.host()
+		host.key_files = "/etc/ssh/authorized_keys/%u"
+		run = self.run_with(host, "user=bob")
+		self.assertEqual(run.code, ExitCode.OK, run.text)
+		self.assertIn("Note: bob: sshd reads /etc/ssh/authorized_keys/%u, not ~/.ssh/authorized_keys", run.text)
+		default = self.run_with(self.host(), "user=bob")
+		self.assertNotIn("sshd reads", default.text)
 
 	def test_a_file_without_a_final_line_break_gets_the_key_on_its_own_line(self) -> None:
 		host = self.host()

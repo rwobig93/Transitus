@@ -1,0 +1,21 @@
+command: re:^sshd -T -C user=[a-z][a-z0-9_-]*,host=localhost,addr=127\.0\.0\.1$
+exit: 0
+source: authored
+
+acceptenv LANG
+acceptenv LC_*
+addressfamily any
+allowagentforwarding yes
+allowtcpforwarding yes
+authenticationmethods any
+authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2
+banner none
+challengeresponseauthentication no
+hostbasedauthentication no
+ignorerhosts yes
+kbdinteractiveauthentication no
+passwordauthentication yes
+permitrootlogin prohibit-password
+port 22
+pubkeyauthentication yes
+usepam yes

@@ -115,6 +115,8 @@ OPEN_FLAGS = frozenset({"P", "PS", "NP"})
 PRIVILEGED_GROUPS = frozenset({"wheel", "sudo", "root", "admin", "docker", "lxd"})
 SSH_DIR = ".ssh"
 KEY_FILE = "authorized_keys"
+# What `sshd -T` prints for `authorizedkeysfile` when nothing was changed: the file this script edits, with or without the old `authorized_keys2`.
+DEFAULT_KEY_FILES = (frozenset({f"{SSH_DIR}/{KEY_FILE}"}), frozenset({f"{SSH_DIR}/{KEY_FILE}", f"{SSH_DIR}/{KEY_FILE}2"}))
 BACKUP_INFIX = ".transitus-bak-"
 NEW_SUFFIX = ".transitus-new"
 LOCK_NOTE = "usermod -L locks the password only; key logins can continue until the keys are removed or the account is expired (`chage -E 0`)"
@@ -280,6 +282,28 @@ class AccountState:
 
 
 @dataclass(frozen=True)
+class KeyFileSetting:
+	"""The `authorizedkeysfile` sshd reads for one user, as `sshd -T` reports it (no token is expanded)."""
+
+	files: tuple[str, ...]
+
+	@classmethod
+	def parse(cls, output: str) -> "KeyFileSetting | None":
+		for line in output.splitlines():
+			name, _, values = line.strip().partition(" ")
+			if name.lower() == "authorizedkeysfile" and values.split():
+				return cls(tuple(values.split()))
+		return None
+
+	@property
+	def is_default(self) -> bool:
+		return frozenset(self.files) in DEFAULT_KEY_FILES
+
+	def shown(self) -> str:
+		return TerminalText.clean(" ".join(self.files), 200)
+
+
+@dataclass(frozen=True)
 class KeyLine:
 	"""A key line of `authorized_keys` with its file line number and fingerprint (the text stays in memory, it is never printed)."""
 
@@ -310,6 +334,11 @@ class HostReader:
 		if not accounts[0].human:
 			raise RefusedError(f"`{user}` is a system account (uid {accounts[0].uid}); this script manages root and uid {FIRST_HUMAN_UID} or more only")
 		return accounts[0]
+
+	def key_file_setting(self, name: str) -> KeyFileSetting | None:
+		"""What sshd reads for `name`, or None when `sshd -T` is missing or fails (then the standard file is assumed)."""
+		result = self.__ctx.run(Command.argv("sshd", "-T", "-C", f"user={name},host=localhost,addr=127.0.0.1", mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
+		return KeyFileSetting.parse(result.output) if result.ok else None
 
 	def state(self, account: Account, *, files: bool, key_actions: bool = False) -> AccountState:
 		state = AccountState(account)
@@ -587,6 +616,8 @@ class UsersKeysTask(SysadminTask):
 		self.__selinux = False
 		self.__lines: list[KeyLine] = []
 		self.__stamp = ""
+		self.__key_setting: KeyFileSetting | None = None
+		self.__listed_settings: dict[str, KeyFileSetting] = {}
 
 	def parameter_spec(self) -> list[ParamSpec]:
 		return [
@@ -616,6 +647,8 @@ class UsersKeysTask(SysadminTask):
 		if action == LIST:
 			accounts = [reader.target(user)] if user is not None else reader.accounts()
 			self.__states = [reader.state(account, files=True) for account in accounts]
+			settings = {account.name: reader.key_file_setting(account.name) for account in accounts}
+			self.__listed_settings = {name: setting for name, setting in settings.items() if setting is not None and not setting.is_default}
 			return
 		assert user is not None
 		account = reader.target(user)
@@ -664,7 +697,8 @@ class UsersKeysTask(SysadminTask):
 		if self.__action == REMOVE_KEY:
 			report.next_actions.append("log in as the user in a second SSH session to check that the remaining keys work")
 		if self.__action == ADD_KEY:
-			report.next_actions.append("check the login with the new key; sshd_config (AuthorizedKeysFile) was not read, the standard ~/.ssh/authorized_keys was used")
+			unread = "" if self.__key_setting is not None else "; sshd_config (AuthorizedKeysFile) was not read, the standard ~/.ssh/authorized_keys was used"
+			report.next_actions.append(f"check the login with the new key{unread}")
 
 	def __probe_key_account(self, ctx: TaskContext, reader: HostReader, account: Account, login: str) -> None:
 		problem = account.home_problem
@@ -676,6 +710,10 @@ class UsersKeysTask(SysadminTask):
 		problem = reader.stays_inside_home(account, state)
 		if problem is not None:
 			raise RefusedError(f"refused: {problem}; root would write through it")
+		setting = reader.key_file_setting(account.name)
+		if setting is not None and not setting.is_default:
+			raise RefusedError(f"sshd reads {setting.shown()} for `{account.name}`, not ~/{SSH_DIR}/{KEY_FILE}; edit that file by hand")
+		self.__key_setting = setting
 		if not account.interactive:
 			ctx.out(f"Note: `{account.name}` has the shell {account.shell}, so it cannot log in with a key")
 		self.__states = [state]
@@ -761,6 +799,9 @@ class UsersKeysTask(SysadminTask):
 				self.__list_keys(ctx, f"Keys of {state.account.name}", state.fingerprints)
 			if state.key_note:
 				ctx.out(f"Note: {state.account.name}: {state.key_note}")
+			setting = self.__listed_settings.get(state.account.name)
+			if setting is not None:
+				ctx.out(f"Note: {state.account.name}: sshd reads {setting.shown()}, not ~/{SSH_DIR}/{KEY_FILE}; the keys above are in the standard file")
 		ctx.out("Nothing was changed: key bodies are never printed, only fingerprints")
 
 	@staticmethod

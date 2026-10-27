@@ -278,13 +278,13 @@ Works on existing local users only. It never creates or deletes users, never set
 
 | Action | Commands |
 | --- | --- |
-| `list` | `getent passwd`, `passwd -S <user>`, `id -nG <user>`, `ssh-keygen -lf <authorized_keys>` |
+| `list` | `getent passwd`, `passwd -S <user>`, `id -nG <user>`, `ssh-keygen -lf <authorized_keys>`, `sshd -T -C user=<user>,host=localhost,addr=127.0.0.1` |
 | `add_key` | `install -d -m 700` and `install -m 600` for a new `.ssh` or `authorized_keys`, then an exact-line append (a second run skips), and `restorecon -R <.ssh>` on a host with SELinux |
 | `remove_key` | `cp -p` of `authorized_keys` to a backup next to it, then a rewrite without the chosen line that keeps owner, mode and SELinux context |
 | `lock`, `unlock` | `usermod -L <user>`, `usermod -U <user>` |
 | `add_to_group` | `usermod -aG <group> <user>`; an empty `group` picks `wheel` or `sudo` by family |
 
-The commands are the same on every family. The public key must be one valid line that `ssh-keygen` accepts. Locking an account and adding a user to a privileged group (`wheel`, `sudo`, `root`, `admin`, `docker`, `lxd`) carry the danger flag. A `.ssh` folder or `authorized_keys` file that is a symbolic link leaving the home folder is refused. The script reads the standard `~/.ssh/authorized_keys`, not an `AuthorizedKeysFile` setting of `sshd_config`
+The commands are the same on every family. The public key must be one valid line that `ssh-keygen` accepts. Locking an account and adding a user to a privileged group (`wheel`, `sudo`, `root`, `admin`, `docker`, `lxd`) carry the danger flag. A `.ssh` folder or `authorized_keys` file that is a symbolic link leaving the home folder is refused. The script edits the standard `~/.ssh/authorized_keys`. For `add_key` and `remove_key` it first reads the file sshd really uses (`sshd -T -C user=<user>,host=localhost,addr=127.0.0.1`) and refuses when that is not `.ssh/authorized_keys` (optionally with `.ssh/authorized_keys2`), naming the setting so you can edit that file by hand; `list` notes it. When `sshd -T` is missing or fails, the script goes on with the standard file and says in the next steps that `sshd_config` was not read
 
 ### 34-cert-expiry
 

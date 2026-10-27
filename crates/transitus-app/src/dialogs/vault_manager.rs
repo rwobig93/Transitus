@@ -42,7 +42,11 @@
 //! is never offered here. **Turn off** asks first, then revokes the unattended slot and deletes
 //! this account's keyring entry for the vault, best effort since the account that turned it on
 //! is usually another one; a vault error changes nothing and is shown. Turning off is always
-//! allowed, whatever an administrator policy says about turning on.
+//! allowed, whatever an administrator policy says about turning on. While the
+//! `ForbidUnattendedVaultUnlock` policy is set the row says so instead: an enrolled vault is
+//! shown as forbidden for scheduled runs (**Turn off** stays) and an off one carries no
+//! `transitus-cli` hint, since that command is refused; a policy change applied while the
+//! window is open updates the row.
 //!
 //! # Keyboard
 //!
@@ -541,6 +545,8 @@ struct Open {
     entries: Vec<CredentialName>,
     selected: Option<CredentialRef>,
     unattended: Unattended,
+    /// The administrator forbids unattended unlock (the `ForbidUnattendedVaultUnlock` policy).
+    forbidden: bool,
     retire: Retire,
     view: View,
     /// The discard question over a form.
@@ -562,11 +568,12 @@ fn focus(id: impl Into<Id>) -> Task<Message> {
 }
 
 impl Open {
-    fn new(vault: &Vault, retire: Retire) -> Self {
+    fn new(vault: &Vault, retire: Retire, forbidden: bool) -> Self {
         let mut open = Self {
             entries: Vec::new(),
             selected: None,
             unattended: Unattended::Unknown,
+            forbidden,
             retire,
             view: View::List,
             asking_discard: false,
@@ -798,6 +805,8 @@ impl Open {
 pub struct VaultManager {
     open: Option<Open>,
     retire: Retire,
+    /// Whether the administrator forbids unattended unlock; given to each dialog that opens.
+    forbidden: bool,
 }
 
 impl Default for VaultManager {
@@ -805,6 +814,7 @@ impl Default for VaultManager {
         Self {
             open: None,
             retire: Retire::keyring(),
+            forbidden: false,
         }
     }
 }
@@ -827,11 +837,21 @@ impl VaultManager {
         Self {
             open: None,
             retire: Retire(Arc::new(retire)),
+            forbidden: false,
         }
     }
 
     pub fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// Sets whether the administrator forbids unattended unlock; an open dialog shows it at
+    /// once.
+    pub fn set_unattended_forbidden(&mut self, forbidden: bool) {
+        self.forbidden = forbidden;
+        if let Some(open) = &mut self.open {
+            open.forbidden = forbidden;
+        }
     }
 
     /// Opens the dialog on the entries of `vault`, which must be unlocked. Does nothing while
@@ -840,7 +860,7 @@ impl VaultManager {
         if self.open.is_some() {
             return Task::none();
         }
-        let open = Open::new(&guard(vault), self.retire.clone());
+        let open = Open::new(&guard(vault), self.retire.clone(), self.forbidden);
         let focus = open.focus_list();
         self.open = Some(open);
         focus
@@ -1010,15 +1030,21 @@ impl VaultManager {
                 ]
                 .spacing(8),
             )
-            .push(Self::unattended_row(open.unattended))
+            .push(Self::unattended_row(open.unattended, open.forbidden))
     }
 
     /// The status of unattended unlock, with the way to turn it off. There is no way to turn it
-    /// on here: that runs as the scheduler account with `transitus-cli`.
-    fn unattended_row<'a>(unattended: Unattended) -> Element<'a, Message> {
+    /// on here: that runs as the scheduler account with `transitus-cli`, and not at all while
+    /// the administrator `forbidden` it.
+    fn unattended_row<'a>(unattended: Unattended, forbidden: bool) -> Element<'a, Message> {
         match unattended {
             Unattended::On => row![
-                text(strings::VAULT_MANAGER_UNATTENDED_ON).width(Length::Fill),
+                text(if forbidden {
+                    strings::VAULT_MANAGER_UNATTENDED_ON_FORBIDDEN
+                } else {
+                    strings::VAULT_MANAGER_UNATTENDED_ON
+                })
+                .width(Length::Fill),
                 key_button(text(strings::VAULT_MANAGER_TURN_OFF))
                     .id(TURN_OFF_ID)
                     .style(style::button_secondary)
@@ -1027,6 +1053,9 @@ impl VaultManager {
             .spacing(8)
             .align_y(iced::Alignment::Center)
             .into(),
+            Unattended::Off if forbidden => {
+                text(strings::VAULT_MANAGER_UNATTENDED_OFF_FORBIDDEN).into()
+            }
             Unattended::Off => column![
                 text(strings::VAULT_MANAGER_UNATTENDED_OFF),
                 Self::note(strings::VAULT_MANAGER_UNATTENDED_OFF_HINT),

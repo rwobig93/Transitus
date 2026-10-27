@@ -5222,6 +5222,9 @@ pub const VAULT_MANAGER_DISCARD_QUESTION: &str = "Discard what you typed?";
 pub const VAULT_MANAGER_DISCARD: &str = "Discard";
 pub const VAULT_MANAGER_KEEP_EDITING: &str = "Keep editing";
 pub const VAULT_MANAGER_UNATTENDED_ON: &str = "Unattended unlock: On - scheduled runs of the account that turned it on can open this vault without the master password";
+pub const VAULT_MANAGER_UNATTENDED_ON_FORBIDDEN: &str = "Unattended unlock: On, but your administrator does not allow it - scheduled runs cannot open this vault";
+pub const VAULT_MANAGER_UNATTENDED_OFF_FORBIDDEN: &str =
+    "Unattended unlock: Off - your administrator does not allow turning it on";
 pub const VAULT_MANAGER_UNATTENDED_OFF: &str = "Unattended unlock: Off";
 pub const VAULT_MANAGER_UNATTENDED_OFF_HINT: &str =
     "Turn it on with transitus-cli vault unattended enable, run as the scheduler account";

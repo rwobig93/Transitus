@@ -216,3 +216,72 @@ fn the_messages_print_no_data() {
     let printed = format!("{:?} {:?}", Message::TurnOff, Message::ConfirmTurnOff);
     assert_eq!(printed, "TurnOff ConfirmTurnOff");
 }
+
+fn row_texts(manager: &VaultManager) -> Vec<String> {
+    crate::credential_origin::probe::texts(manager.view().expect("dialog"))
+}
+
+fn shows(manager: &VaultManager, text: &str) -> bool {
+    row_texts(manager).iter().any(|shown| shown == text)
+}
+
+#[test]
+fn an_enrolled_vault_under_the_policy_says_forbidden_and_keeps_turn_off() {
+    let (_dir, vault, keyring) = enrolled();
+    let (mut manager, _) = manager_over(&keyring);
+    manager.set_unattended_forbidden(true);
+    let _ = manager.open(&vault);
+
+    assert!(shows(
+        &manager,
+        strings::VAULT_MANAGER_UNATTENDED_ON_FORBIDDEN
+    ));
+    assert!(!shows(&manager, strings::VAULT_MANAGER_UNATTENDED_ON));
+    assert!(has_turn_off(&manager));
+}
+
+#[test]
+fn an_off_vault_under_the_policy_says_forbidden_and_has_no_cli_hint() {
+    let (_dir, vault) = vault();
+    let (mut manager, _) = manager_over(&MemoryKeyring::default());
+    manager.set_unattended_forbidden(true);
+    let _ = manager.open(&vault);
+
+    assert!(shows(
+        &manager,
+        strings::VAULT_MANAGER_UNATTENDED_OFF_FORBIDDEN
+    ));
+    assert!(!shows(&manager, strings::VAULT_MANAGER_UNATTENDED_OFF));
+    assert!(!shows(&manager, strings::VAULT_MANAGER_UNATTENDED_OFF_HINT));
+}
+
+#[test]
+fn without_the_policy_the_rows_are_unchanged() {
+    let (_dir, vault, keyring) = enrolled();
+    let (mut manager, _) = manager_over(&keyring);
+    let _ = manager.open(&vault);
+    assert!(shows(&manager, strings::VAULT_MANAGER_UNATTENDED_ON));
+
+    let (_dir, vault) = self::vault();
+    let (mut off, _) = manager_over(&MemoryKeyring::default());
+    let _ = off.open(&vault);
+    assert!(shows(&off, strings::VAULT_MANAGER_UNATTENDED_OFF));
+    assert!(shows(&off, strings::VAULT_MANAGER_UNATTENDED_OFF_HINT));
+}
+
+#[test]
+fn a_policy_change_while_the_manager_is_open_updates_the_row() {
+    let (_dir, vault, keyring) = enrolled();
+    let (mut manager, _) = manager_over(&keyring);
+    let _ = manager.open(&vault);
+    assert!(shows(&manager, strings::VAULT_MANAGER_UNATTENDED_ON));
+
+    manager.set_unattended_forbidden(true);
+    assert!(shows(
+        &manager,
+        strings::VAULT_MANAGER_UNATTENDED_ON_FORBIDDEN
+    ));
+
+    manager.set_unattended_forbidden(false);
+    assert!(shows(&manager, strings::VAULT_MANAGER_UNATTENDED_ON));
+}

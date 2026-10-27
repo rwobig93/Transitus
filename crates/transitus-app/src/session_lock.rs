@@ -753,6 +753,12 @@ impl SessionLock {
         self.idle = minutes.map(|minutes| Duration::from_secs(u64::from(minutes) * 60));
     }
 
+    /// Whether the administrator forbids unattended vault unlock, for the credential manager's
+    /// status row.
+    pub fn set_forbid_unattended(&mut self, forbidden: bool) {
+        self.manager.set_unattended_forbidden(forbidden);
+    }
+
     /// Whether one of the vault's modal dialogs (unlock, create) is open. The credential manager
     /// is a window of its own, not a modal.
     pub fn is_dialog_open(&self) -> bool {

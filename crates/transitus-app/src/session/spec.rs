@@ -245,6 +245,9 @@ pub struct ConnectSpec {
     /// Started by a script or the local API: it never opens the vault unlock dialog, so a
     /// stored credential behind a locked vault falls back to the password prompt.
     pub unattended: bool,
+    /// The user name was typed at the prompt, so it is remembered for the session key; a name
+    /// from the stored session or a quick connect's `user@` is not.
+    pub username_typed: bool,
     /// The name of the folder holding the saved session, read only when its tab title shows
     /// it ([`folder_for_title`]).
     pub folder: Option<String>,
@@ -327,6 +330,7 @@ impl ConnectSpec {
             terminal: session.terminal.clone(),
             input,
             unattended: false,
+            username_typed: false,
             folder: None,
             files,
         })
@@ -382,6 +386,7 @@ impl ConnectSpec {
             terminal: session.terminal,
             input,
             unattended: false,
+            username_typed: false,
             folder: None,
             files,
         })
@@ -516,6 +521,13 @@ impl ConnectSpec {
     /// Marks the connect as started by automation (see [`Self::unattended`]).
     pub fn unattended(mut self) -> Self {
         self.unattended = true;
+        self
+    }
+
+    /// [`Self::with_username`] for a name the user typed at the prompt.
+    pub fn with_typed_username(mut self, name: impl Into<String>) -> Self {
+        self = self.with_username(name);
+        self.username_typed = true;
         self
     }
 

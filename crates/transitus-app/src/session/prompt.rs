@@ -780,7 +780,7 @@ impl PromptQueue {
             (Pending::Username { input, spec, tab }, Message::Submit)
                 if !input.trim().is_empty() =>
             {
-                let spec = (**spec).clone().with_username(input.trim());
+                let spec = (**spec).clone().with_typed_username(input.trim());
                 (
                     true,
                     Outcome::Connect {

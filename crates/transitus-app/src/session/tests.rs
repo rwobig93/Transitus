@@ -1390,6 +1390,58 @@ async fn ssh_without_a_username_asks_for_one_first_and_remembers_it() {
     assert!(!h.sessions.has_prompt());
 }
 
+/// The user name `resolution` connects with, `None` when it asks instead.
+fn ready_username(resolution: super::Resolution) -> Option<String> {
+    match resolution {
+        super::Resolution::Ready(spec) => spec.username().map(str::to_owned),
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_typed_name_is_remembered_and_a_stored_one_drops_it() {
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let bare = quick(QuickProtocol::Ssh, 22);
+
+    assert_eq!(
+        ready_username(
+            h.sessions
+                .resolve_username(bare.clone().with_username("alice"), true)
+        ),
+        Some("alice".to_owned())
+    );
+    assert_eq!(
+        ready_username(h.sessions.resolve_username(bare.clone(), true)),
+        None,
+        "a stored name is not remembered, so clearing it asks again"
+    );
+
+    let typed = bare.clone().with_typed_username("bob");
+    assert_eq!(
+        ready_username(h.sessions.resolve_username(typed, true)),
+        Some("bob".to_owned())
+    );
+    assert_eq!(
+        ready_username(h.sessions.resolve_username(bare.clone(), true)),
+        Some("bob".to_owned()),
+        "a typed name is remembered"
+    );
+
+    assert_eq!(
+        ready_username(
+            h.sessions
+                .resolve_username(bare.clone().with_username("alice"), true)
+        ),
+        Some("alice".to_owned()),
+        "the stored name wins over the typed one"
+    );
+    assert_eq!(
+        ready_username(h.sessions.resolve_username(bare, true)),
+        None,
+        "and the typed one is gone once the stored name is cleared"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restored_layout_reconnects_its_session_tabs_in_place() {
     let transport = RecordingTransport::new();

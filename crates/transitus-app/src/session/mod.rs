@@ -898,13 +898,20 @@ impl Sessions {
 
     /// Finds the username `spec` connects with, in the order of the `spec` module docs: the
     /// credential's (asking once to unlock the vault for it, unless `asked_unlock`, the connect
-    /// is unattended or nobody can answer), else one typed this run, else the prompt. Names
-    /// that did not come from the credential are kept for the next connect of the session key.
+    /// is unattended or nobody can answer), else one typed this run, else the
+    /// prompt. A name typed at the prompt is kept for the next connect of the session key; a name
+    /// the spec brings (the stored session's) is used once and drops the kept one, so the store
+    /// decides.
     fn resolve_username(&mut self, spec: ConnectSpec, asked_unlock: bool) -> Resolution {
         let key = spec.key.to_string();
         if !spec.needs_username() {
-            if let Some(name) = spec.username() {
-                self.usernames.insert(key, name.to_owned());
+            match spec.username() {
+                Some(name) if spec.username_typed => {
+                    self.usernames.insert(key, name.to_owned());
+                }
+                _ => {
+                    self.usernames.remove(&key);
+                }
             }
             return Resolution::Ready(spec);
         }
@@ -918,7 +925,7 @@ impl Sessions {
             CredentialUsername::Locked | CredentialUsername::Absent => {}
         }
         match self.usernames.get(&key) {
-            Some(name) => Resolution::Ready(spec.with_username(name.clone())),
+            Some(name) => Resolution::Ready(spec.with_typed_username(name.clone())),
             None => Resolution::Prompt(spec),
         }
     }

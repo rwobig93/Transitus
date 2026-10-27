@@ -115,7 +115,7 @@ use crate::remote_profiles::ProfileInputs;
 use crate::session::connect::ConnectionState;
 use crate::session::sftp::SessionSftp;
 use crate::session::spec::saved_session_id;
-use crate::session::status_bar::BarAction;
+use crate::session::status_bar::{self, BarAction};
 use crate::session::{self, Sessions};
 use crate::session_lock::{
     self, CredentialName, Deferred, ManagerOpening, SessionLock, VaultAtStart,
@@ -216,6 +216,8 @@ pub enum Message {
     ConnectBar(connect_bar::Message),
     /// Keyboard focus entered or left the toolbar (connect bar and icon buttons).
     ToolbarFocused(bool),
+    /// Closes the session details popup (Escape or its Close button).
+    CloseSessionDetails,
     /// The review popup of a multi-line paste: its editor, checkbox and answer.
     PasteReview(paste_review::Message),
     /// Opens a file viewer window for a local file (`viewer`).
@@ -306,6 +308,8 @@ pub struct App {
     toolbar_focused: bool,
     /// Multi-line pastes under review, one popup in the window of each tab.
     paste_reviews: PasteReviews,
+    /// The tab whose details popup is open (one at a time, drawn in the tab's window).
+    session_details: Option<TabId>,
     /// The screenshot run, when the environment asks for one.
     #[cfg(feature = "screenshots")]
     screenshots: Option<dev_screenshots::Run>,
@@ -558,6 +562,7 @@ impl App {
             connect_bar: ConnectBar::new(TOOLBAR_CONNECT_ID),
             toolbar_focused: false,
             paste_reviews: PasteReviews::default(),
+            session_details: None,
             #[cfg(feature = "screenshots")]
             screenshots: None,
             #[cfg(test)]
@@ -579,6 +584,7 @@ impl App {
             self.refresh_editor_credentials();
         }
         self.refresh_tab_status();
+        self.sync_session_details();
         self.refresh_update_activity();
         if self.settings_window().is_some() {
             self.settings.sync_updates(&self.updates);
@@ -1099,6 +1105,17 @@ impl App {
                     return task;
                 }
                 return Task::batch([task, self.after_windows_changed()]);
+            }
+            Message::Session(session::Message::Bar(tab, BarAction::Details))
+            | Message::Rdp(rdp_session::Message::Bar(tab, BarAction::Details)) => {
+                self.session_details = Some(tab);
+                return popup::focus(status_bar::DETAILS_POPUP);
+            }
+            Message::CloseSessionDetails => {
+                self.session_details = None;
+                return iced::widget::operation::focus(iced::advanced::widget::Id::new(
+                    status_bar::DETAILS_BUTTON,
+                ));
             }
             Message::Session(session::Message::Bar(tab, BarAction::Sftp)) => {
                 let task = self.session_sftp.toggle(
@@ -2063,6 +2080,7 @@ impl App {
             Some(WindowRole::Main) => {
                 let main = self.main_view(theme);
                 let main = self.paste_review_overlay(window, main);
+                let main = self.session_details_overlay(window, main);
                 let main = self.prompt_overlays(window, main);
                 let main = self.session_lock.overlay_main(main, Message::VaultSetup);
                 self.unlock_overlay(window, main)
@@ -2077,6 +2095,7 @@ impl App {
                 ]
                 .height(Length::Fill);
                 let content = self.paste_review_overlay(window, content.into());
+                let content = self.session_details_overlay(window, content);
                 let content = self.prompt_overlays(window, content);
                 self.unlock_overlay(window, content)
             }
@@ -2443,6 +2462,7 @@ impl App {
         self.main_modal_open()
             || self.session_lock.is_dialog_open()
             || self.paste_reviews.is_open()
+            || self.session_details.is_some()
             || self.sessions.has_prompt()
             || self.rdp.has_prompt()
             || self.vnc.has_prompt()
@@ -2473,12 +2493,59 @@ impl App {
                 .flatten()
                 .any(|owner| self.windows.window_for(owner) == window)
             || self.paste_review_in(window).is_some()
+            || self.session_details_in(window).is_some()
     }
 
     /// The paste review of a tab in `window`.
     fn paste_review_in(&self, window: window::Id) -> Option<&paste_review::PasteReview> {
         let workspace = self.windows.workspace(window)?;
         self.paste_reviews.find(|tab| workspace.contains_tab(tab))
+    }
+
+    /// The tab of `window` whose details popup is open.
+    fn session_details_in(&self, window: window::Id) -> Option<TabId> {
+        self.session_details
+            .filter(|tab| self.windows.find_tab(*tab) == Some(window))
+    }
+
+    /// What the session behind `tab` says about itself, SSH, Telnet, Serial or RDP.
+    fn session_details_of(&self, tab: TabId) -> Option<status_bar::SessionDetails> {
+        self.sessions.details(tab).or_else(|| self.rdp.details(tab))
+    }
+
+    /// Closes the details popup once its tab or session is gone.
+    fn sync_session_details(&mut self) {
+        if self.session_details.is_some_and(|tab| {
+            self.windows.find_tab(tab).is_none() || self.session_details_of(tab).is_none()
+        }) {
+            self.session_details = None;
+        }
+    }
+
+    /// The details popup over `base`, in the window that holds its tab only; it follows the live
+    /// state of the session.
+    fn session_details_overlay<'a>(
+        &'a self,
+        window: window::Id,
+        base: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        let Some(details) = self
+            .session_details_in(window)
+            .and_then(|tab| self.session_details_of(tab))
+        else {
+            return base;
+        };
+        let popup = popup::Popup::new(
+            status_bar::DETAILS_POPUP,
+            strings::SESSION_DETAILS_TITLE,
+            Message::CloseSessionDetails,
+        )
+        .body(details.view())
+        .button(
+            popup::PopupButton::new(strings::SESSION_DETAILS_CLOSE, Message::CloseSessionDetails)
+                .safe(),
+        );
+        popup::over(base, popup)
     }
 
     /// Whether keyboard focus is on any toolbar control: the connect bar's own or an icon button.
@@ -7473,6 +7540,83 @@ mod tests {
             "the indicator is the last control and opens the update window from any window"
         );
         assert_eq!(pressed.len(), 3, "Details, Disconnect and the indicator");
+    }
+
+    /// Whether `window` draws the session details popup (its Close button can take focus).
+    fn shows_session_details(app: &App, window: window::Id) -> bool {
+        let mut ui = crate::dialogs::keys::harness::Ui::new(app.view(window));
+        ui.focus(popup::focus_id(status_bar::DETAILS_POPUP));
+        ui.focused().is_some()
+    }
+
+    fn press_details(app: &mut App, tab: TabId) {
+        let _ = app.update(Message::Session(session::Message::Bar(
+            tab,
+            BarAction::Details,
+        )));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_details_popup_opens_in_the_tabs_window_only_and_closes_from_the_keyboard() {
+        use crate::dialogs::keys::harness::Ui;
+        use iced::keyboard::key::Named;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        let tab = quick_telnet(&mut app, 23);
+        let window = app.windows.find_tab(tab).expect("its window");
+        assert_ne!(window, main);
+        assert!(!shows_session_details(&app, window));
+
+        press_details(&mut app, tab);
+
+        assert_eq!(app.session_details, Some(tab));
+        assert!(app.modal_open());
+        assert!(shows_session_details(&app, window));
+        assert!(
+            !shows_session_details(&app, main),
+            "not over the main window"
+        );
+        for key in [Named::Escape, Named::Enter] {
+            let mut ui = Ui::new(app.view(window));
+            ui.focus(popup::focus_id(status_bar::DETAILS_POPUP));
+            let sent = ui.tap(key);
+            assert!(
+                matches!(sent.as_slice(), [Message::CloseSessionDetails]),
+                "{key:?}: Close is focused first and Escape cancels"
+            );
+        }
+
+        let _ = app.update(Message::CloseSessionDetails);
+
+        assert_eq!(app.session_details, None);
+        assert!(!app.modal_open());
+        assert!(!shows_session_details(&app, window));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_the_tab_closes_its_details_popup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let tab = quick_telnet(&mut app, 23);
+        press_details(&mut app, tab);
+        assert!(shows_session_details(&app, main));
+
+        assert!(
+            app.windows
+                .workspace_mut(main)
+                .expect("workspace")
+                .close_tab(tab)
+        );
+        settle(&mut app);
+
+        assert_eq!(app.session_details, None);
+        assert!(!app.modal_open());
+        assert!(!shows_session_details(&app, main));
     }
 
     #[test]

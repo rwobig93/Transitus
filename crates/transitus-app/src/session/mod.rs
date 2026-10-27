@@ -99,7 +99,7 @@ use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
 use self::spec::{
     ConnectSpec, CredentialUsername, SavedSession, SessionKey, SpecError, TabLook, Target,
 };
-use self::status_bar::{BarAction, SessionStatus, SftpButton, Warning};
+use self::status_bar::{BarAction, SessionDetails, SessionStatus, SftpButton, Warning};
 use self::transports::{
     AlgorithmRules, AuthFactory, AuthSources, ClientTap, ConnectEnv, Connector, ErrorSlot,
     SerialPorts, Shared, SshDialer, SystemConnector,
@@ -1841,6 +1841,12 @@ impl Sessions {
             sftp,
             move |action| Message::Bar(tab, action),
         ))
+    }
+
+    /// What session tab `tab` says about itself, if it is a session tab (the details popup).
+    pub fn details(&self, tab: TabId) -> Option<SessionDetails> {
+        let entry = self.entries.get(&tab)?;
+        Some(SessionDetails::of(&entry.status, entry.connection.state()))
     }
 
     /// The actions the status bar of session tab `tab` offers (none when `tab` is not a

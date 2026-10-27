@@ -3414,6 +3414,12 @@ pub const SESSION_SFTP_OPEN: &str = "Open SFTP";
 pub const SESSION_SFTP_CLOSE: &str = "Close SFTP";
 pub const SESSION_SFTP_NOT_CONNECTED: &str = "SFTP needs a connected SSH session";
 pub const SESSION_DETAILS: &str = "Details";
+pub const SESSION_DETAILS_TITLE: &str = "Session details";
+pub const SESSION_DETAILS_CLOSE: &str = "Close";
+pub const SESSION_DETAILS_SUMMARY: &str = "Summary";
+pub const SESSION_DETAILS_WARNINGS: &str = "Warnings";
+pub const SESSION_DETAILS_FORWARDS: &str = "Forwards";
+pub const SESSION_DETAILS_BANNER: &str = "Banner";
 
 /// The server refused or failed the `sftp` subsystem; the session itself stays up.
 pub fn session_sftp_unavailable(reason: &str) -> String {

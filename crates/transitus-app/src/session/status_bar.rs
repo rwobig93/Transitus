@@ -29,6 +29,11 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::{tip, tip_element};
 use crate::{strings, style};
 
+/// The id of the Details button, which the popup gives focus back to when it closes.
+pub const DETAILS_BUTTON: &str = "session-details-button";
+/// The scope of the details popup.
+pub const DETAILS_POPUP: &str = "session-details";
+
 /// Longest banner excerpt shown in the bar, in characters.
 const MAX_BANNER_CHARS: usize = 240;
 
@@ -437,7 +442,7 @@ impl SessionDetails {
                 .iter()
                 .map(strings::session_forward_detail)
                 .collect(),
-            banner: status.banner().map(strings::session_banner),
+            banner: status.banner().map(str::to_owned),
         }
     }
 
@@ -455,8 +460,54 @@ impl SessionDetails {
     fn summary_tip(&self) -> Vec<String> {
         let mut lines = vec![self.summary.clone()];
         lines.extend(self.forwards.iter().cloned());
-        lines.extend(self.banner.clone());
+        lines.extend(self.banner.as_deref().map(strings::session_banner));
         lines
+    }
+
+    /// Everything in full, in headed sections: the summary, the warnings in the danger color,
+    /// the forwards and the banner; a section with nothing in it is left out.
+    pub fn view<'a, M: 'a>(&self) -> Element<'a, M> {
+        let section = |heading: &'static str, lines: &[String], danger: bool| {
+            let mut block =
+                column![text(heading).size(style::TEXT_SM).style(text::secondary)].spacing(2);
+            for line in lines {
+                let line = text(line.clone()).size(style::TEXT_BASE);
+                block = block.push(if danger {
+                    line.style(text::danger)
+                } else {
+                    line
+                });
+            }
+            Element::from(block)
+        };
+        let mut sections = column![section(
+            strings::SESSION_DETAILS_SUMMARY,
+            std::slice::from_ref(&self.summary),
+            false
+        )]
+        .spacing(style::SPACE_SM);
+        if !self.warnings.is_empty() {
+            sections = sections.push(section(
+                strings::SESSION_DETAILS_WARNINGS,
+                &self.warnings,
+                true,
+            ));
+        }
+        if !self.forwards.is_empty() {
+            sections = sections.push(section(
+                strings::SESSION_DETAILS_FORWARDS,
+                &self.forwards,
+                false,
+            ));
+        }
+        if let Some(banner) = &self.banner {
+            sections = sections.push(section(
+                strings::SESSION_DETAILS_BANNER,
+                std::slice::from_ref(banner),
+                false,
+            ));
+        }
+        sections.into()
     }
 }
 
@@ -557,6 +608,7 @@ fn details_button<'a, M: Clone + 'a>(message: Option<M>) -> Element<'a, M> {
     )
     .padding([1, 8])
     .on_press_maybe(message)
+    .id(DETAILS_BUTTON)
     .style(style::button_secondary)
     .into()
 }
@@ -846,6 +898,46 @@ mod tests {
         assert!(!SessionDetails::of(&status, &state).has_more());
     }
 
+    /// The popup body: every warning, forward and the banner in full under their headings, and
+    /// no heading for a section with nothing in it.
+    #[test]
+    fn the_details_view_lists_the_sections_in_full_and_omits_the_empty_ones() {
+        use crate::credential_origin::probe::texts;
+
+        let mut status = crowded_status();
+        status.on_ssh_event(&SshEvent::Banner("Welcome to the box".into()));
+        let state = ConnectionState::Connected;
+        let details = SessionDetails::of(&status, &state);
+
+        let shown = texts(details.view::<()>());
+
+        let mut expected = vec![
+            strings::SESSION_DETAILS_SUMMARY.to_owned(),
+            status.summary(&state),
+            strings::SESSION_DETAILS_WARNINGS.to_owned(),
+        ];
+        expected.extend(status.warnings().iter().map(Warning::text));
+        expected.push(strings::SESSION_DETAILS_FORWARDS.to_owned());
+        expected.extend(
+            status
+                .forwards()
+                .iter()
+                .map(strings::session_forward_detail),
+        );
+        expected.push(strings::SESSION_DETAILS_BANNER.to_owned());
+        expected.push("Welcome to the box".to_owned());
+        assert_eq!(shown, expected);
+
+        let plain = SessionDetails::of(&SessionStatus::new(Protocol::Ssh, "h:22"), &state);
+        assert_eq!(
+            texts(plain.view::<()>()),
+            [
+                strings::SESSION_DETAILS_SUMMARY.to_owned(),
+                plain.summary.clone()
+            ]
+        );
+    }
+
     /// Warnings, forwards and the banner are all kept in full, none cut to fit the line.
     #[test]
     fn the_details_hold_every_warning_forward_and_the_banner_in_full() {
@@ -859,13 +951,13 @@ mod tests {
             assert_eq!(*shown, warning.text());
         }
         assert_eq!(details.forwards.len(), 2);
-        assert_eq!(
-            details.banner.as_deref(),
-            Some("Server banner: Welcome to the box")
-        );
+        assert_eq!(details.banner.as_deref(), Some("Welcome to the box"));
         let tip = details.summary_tip();
         assert_eq!(tip.len(), 1 + 2 + 1);
-        assert_eq!(tip.last().map(String::as_str), details.banner.as_deref());
+        assert_eq!(
+            tip.last().map(String::as_str),
+            Some("Server banner: Welcome to the box")
+        );
     }
 
     fn crowded_status() -> SessionStatus {

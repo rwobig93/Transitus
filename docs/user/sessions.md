@@ -218,7 +218,7 @@ To give one session its own algorithms without creating a profile, tick **Custom
 
 ### Warnings you may see
 
-On the status bar line the first warning is shown with `+N` for the others; hover it, or press **Details**, for all of them. The status bar keeps these until the session ends: unencrypted Telnet, a profile that allows legacy algorithms, a server without strict key exchange (exposed to the Terrapin attack, CVE-2023-48795), a stopped session log, agent forwarding, a port knock that is not sent through a jump host or proxy (see [Port knocking](#port-knocking)), problems with X11 forwarding, and port forwards that could not start or that listen beyond loopback (see [Forwarding](forwarding.md))
+On the status bar line the first warning is shown with `+N` for the others; hover it, or press **Details** (Tab to it, then Enter or Space), for all of them. **Details** opens a popup titled **Session details** with the full summary, every warning, the running port forwards and the server banner; **Close** or Esc closes it and the keyboard goes back to the **Details** button. The status bar keeps these until the session ends: unencrypted Telnet, a profile that allows legacy algorithms, a server without strict key exchange (exposed to the Terrapin attack, CVE-2023-48795), a stopped session log, agent forwarding, a port knock that is not sent through a jump host or proxy (see [Port knocking](#port-knocking)), problems with X11 forwarding, and port forwards that could not start or that listen beyond loopback (see [Forwarding](forwarding.md))
 
 ### Keepalive
 

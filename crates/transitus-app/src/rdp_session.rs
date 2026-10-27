@@ -1717,6 +1717,11 @@ impl RdpSessions {
         Some(segment_view(tab, entry, cue))
     }
 
+    /// What RDP tab `tab` says about itself, if it is an RDP tab (the details popup).
+    pub fn details(&self, tab: TabId) -> Option<SessionDetails> {
+        Some(entry_details(self.entries.get(&tab)?))
+    }
+
     /// The actions the status bar of RDP tab `tab` offers (none when `tab` is not an RDP tab);
     /// the keyboard shortcuts act only on these.
     pub fn offered_actions(&self, tab: TabId) -> Vec<BarAction> {
@@ -1962,13 +1967,18 @@ impl RdpSessions {
         Some((entry.summary(), entry.warnings()))
     }
 }
+
+/// What an RDP tab says about itself: its summary and standing warnings.
+fn entry_details(entry: &Entry) -> SessionDetails {
+    SessionDetails::new(entry.summary()).warnings(entry.warnings().into_iter().map(str::to_owned))
+}
+
 /// The one-line segment led by the keyboard cue (`keyboard`: whether the display holds the
 /// keyboard, when it is shown), with the first standing warning and the action button; the reason
 /// is in the tab body.
 fn segment_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_, Message> {
     let state = entry.connection.state();
-    let details = SessionDetails::new(entry.summary())
-        .warnings(entry.warnings().into_iter().map(str::to_owned));
+    let details = entry_details(entry);
     let mut segment =
         SessionSegment::new(details).on_details(Message::Bar(tab, BarAction::Details));
     if let Some(captured) = keyboard {

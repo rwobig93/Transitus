@@ -727,6 +727,27 @@ impl TreeModel {
         folders
     }
 
+    /// Every session in `folder` and the folders below it, in display order, whether or not the
+    /// folders are collapsed. Empty when `folder` does not exist.
+    pub fn sessions_under(&self, folder: FolderId) -> Vec<SessionId> {
+        if !self.folders.contains_key(&folder) {
+            return Vec::new();
+        }
+        let mut sessions = Vec::new();
+        let mut stack = Vec::new();
+        self.push_children(&mut stack, Some(folder), 0);
+        while let Some((node, _)) = stack.pop() {
+            match node {
+                NodeId::Session(id) => sessions.push(id),
+                NodeId::Folder(id) if self.folders.contains_key(&id) => {
+                    self.push_children(&mut stack, Some(id), 0);
+                }
+                NodeId::Folder(_) => {}
+            }
+        }
+        sessions
+    }
+
     // ---- rows ----
 
     /// The visible lines in display order.
@@ -1607,6 +1628,35 @@ mod tests {
                 "Cloud", "  web", "Lab", "  core", "    sw-1", "    SW-2", "  Edge"
             ]
         );
+    }
+
+    #[test]
+    fn sessions_under_lists_nested_sessions_in_display_order_even_when_collapsed() {
+        let mut f = fixture();
+        let deep = folder("Deep", Some(f.edge.id));
+        let tail = session("tail", deep.id, "10.0.0.9", &[]);
+        let own = session("own", f.lab.id, "10.0.0.8", &[]);
+        f.model.apply([
+            Change::Folder(deep.clone()),
+            Change::Session(tail.clone()),
+            Change::Session(own.clone()),
+        ]);
+        f.model.toggle_collapsed(f.core.id);
+        f.model.toggle_collapsed(f.lab.id);
+
+        assert_eq!(
+            f.model.sessions_under(f.lab.id),
+            [f.sw1.id, f.sw2.id, tail.id, own.id]
+        );
+        assert_eq!(f.model.sessions_under(f.core.id), [f.sw1.id, f.sw2.id]);
+        assert_eq!(f.model.sessions_under(f.cloud.id), [f.web.id]);
+    }
+
+    #[test]
+    fn sessions_under_is_empty_for_an_empty_or_missing_folder() {
+        let f = fixture();
+        assert!(f.model.sessions_under(f.edge.id).is_empty());
+        assert!(f.model.sessions_under(FolderId::random()).is_empty());
     }
 
     /// The plan of a drop that only changes the parent.

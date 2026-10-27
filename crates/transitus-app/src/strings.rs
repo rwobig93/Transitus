@@ -1443,6 +1443,7 @@ pub const fn menu_label(command: MenuCommand) -> &'static str {
         MenuCommand::Delete => "Delete...",
         MenuCommand::ConnectSelected => "Connect to selected",
         MenuCommand::BulkProperties => "Bulk properties...",
+        MenuCommand::BulkPropertiesFolder => "Bulk edit properties...",
         MenuCommand::DeleteSelected => "Delete selected...",
         MenuCommand::PanelNewFolder => TREE_NEW_FOLDER,
         MenuCommand::PanelNewSession => "New session...",
@@ -1468,6 +1469,7 @@ pub const fn menu_shortcut(command: MenuCommand) -> Option<&'static str> {
         MenuCommand::MoveDown => Some(TREE_MENU_MOVE_DOWN_KEYS),
         MenuCommand::Edit
         | MenuCommand::BulkProperties
+        | MenuCommand::BulkPropertiesFolder
         | MenuCommand::NewFolder
         | MenuCommand::NewSession
         | MenuCommand::MoveToFolder
@@ -1490,6 +1492,8 @@ pub const TREE_MENU_MOVE_DOWN_KEYS: &str = "Alt+Down";
 pub const TREE_MENU_NOTHING_COPIED: &str = "Nothing copied";
 /// Why Connect to selected and Bulk properties are disabled when only folders are selected.
 pub const TREE_MENU_NO_SESSION_SELECTED: &str = "No session is selected";
+/// Why Bulk edit properties is disabled on a folder without sessions.
+pub const TREE_MENU_NO_SESSIONS_IN_FOLDER: &str = "No sessions in this folder";
 
 // Move to folder picker (19-7)
 /// The root, where a session or folder sits outside any folder.

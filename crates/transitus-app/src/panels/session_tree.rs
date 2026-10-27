@@ -22,7 +22,7 @@
 //! | [`Action::Edit`], [`Action::NewSession`] | 4-8, the session editor dialog |
 //! | [`Action::Connect`], [`Action::QuickConnect`] | 5-11, terminal session integration |
 //! | [`Action::ChooseFolder`] | the folder picker dialog, which answers with [`Message::MoveTo`] |
-//! | [`Action::BulkEdit`] | the bulk properties window for the selected sessions |
+//! | [`Action::BulkEdit`] | the bulk properties window for the selected sessions, or those below a folder |
 //!
 //! Multi-select connect emits one [`Action::Connect`] per selected session, in display order.
 //! Saving a session through the store needs no message back to the panel: the store watcher
@@ -239,6 +239,8 @@ pub enum MenuCommand {
     ConnectSelected,
     /// Edits the selected sessions together; folders in the selection are ignored.
     BulkProperties,
+    /// Edits every session in the folder and the folders below it together.
+    BulkPropertiesFolder,
     /// Deletes every selected row.
     DeleteSelected,
     /// The panel menu's commands act on the whole tree and create at the top level.
@@ -267,7 +269,12 @@ impl MenuCommand {
                 &[Self::Delete],
             ],
             NodeId::Folder(_) => &[
-                &[Self::NewSession, Self::NewFolder, Self::Rename],
+                &[
+                    Self::NewSession,
+                    Self::NewFolder,
+                    Self::Rename,
+                    Self::BulkPropertiesFolder,
+                ],
                 &[
                     Self::Copy,
                     Self::Paste,
@@ -1483,12 +1490,20 @@ impl SessionTree {
             (MenuCommand::BulkProperties, _) => {
                 Outcome::actions(vec![Action::BulkEdit(self.selection.sessions(&self.rows))])
             }
+            (MenuCommand::BulkPropertiesFolder, NodeId::Folder(id)) => {
+                Outcome::actions(vec![Action::BulkEdit(self.model.sessions_under(id))])
+            }
             // A command the node's menu never offers.
             (
                 MenuCommand::Connect | MenuCommand::Edit | MenuCommand::Duplicate,
                 NodeId::Folder(_),
             )
-            | (MenuCommand::NewFolder | MenuCommand::NewSession, NodeId::Session(_))
+            | (
+                MenuCommand::NewFolder
+                | MenuCommand::NewSession
+                | MenuCommand::BulkPropertiesFolder,
+                NodeId::Session(_),
+            )
             | (MenuCommand::ExpandSubtree | MenuCommand::CollapseSubtree, NodeId::Session(_))
             | (
                 MenuCommand::PanelNewFolder
@@ -1695,6 +1710,10 @@ impl SessionTree {
             {
                 item.enabled(false)
                     .disabled_reason(strings::TREE_MENU_NO_SESSION_SELECTED)
+            }
+            MenuCommand::BulkPropertiesFolder if matches!(node, Some(NodeId::Folder(id)) if self.model.sessions_under(id).is_empty()) => {
+                item.enabled(false)
+                    .disabled_reason(strings::TREE_MENU_NO_SESSIONS_IN_FOLDER)
             }
             MenuCommand::MoveUp => item.enabled(self.can_move(node, Direction::Up)),
             MenuCommand::MoveDown => item.enabled(self.can_move(node, Direction::Down)),
@@ -4213,6 +4232,7 @@ mod tests {
             MenuCommand::PanelExpandAll,
             MenuCommand::PanelCollapseAll,
             MenuCommand::ConnectSelected,
+            MenuCommand::BulkPropertiesFolder,
             MenuCommand::BulkProperties,
             MenuCommand::DeleteSelected,
         ];
@@ -4785,7 +4805,7 @@ mod tests {
             .tree
             .menu_entries(MenuCommand::for_node(folder), Some(folder));
 
-        assert_eq!(entry_shape(&entries), "iii-iiiiiii-i");
+        assert_eq!(entry_shape(&entries), "iiii-iiiiiii-i");
         assert!(
             !MenuCommand::flatten(MenuCommand::for_node(folder))
                 .any(|command| command == MenuCommand::Duplicate)
@@ -4918,6 +4938,37 @@ mod tests {
     }
 
     #[test]
+    fn a_folders_bulk_edit_asks_for_every_session_below_it_even_when_collapsed() {
+        let (mut h, lab, core, _, a, b) = move_fixture();
+        let _ = h.send(Message::ToggleFolder(core.id));
+        assert_eq!(h.names(), ["Lab", "  Core", "Other"]);
+
+        let actions = choose(
+            &mut h,
+            NodeId::Folder(lab.id),
+            MenuCommand::BulkPropertiesFolder,
+        );
+
+        assert_eq!(actions, vec![Action::BulkEdit(vec![a.id, b.id])]);
+    }
+
+    #[test]
+    fn a_folders_bulk_edit_is_off_without_sessions_and_sessions_do_not_offer_it() {
+        let (mut h, _, _, other, a, _) = move_fixture();
+
+        let _ = h.send(Message::OpenMenu(NodeId::Folder(other.id)));
+        assert!(!enabled(&h, "Bulk edit properties..."));
+        let reason = menu_nodes(&h).into_iter().find_map(|node| match node {
+            MenuNode::Item { label, reason, .. } if label == "Bulk edit properties..." => reason,
+            _ => None,
+        });
+        assert_eq!(reason.as_deref(), Some("No sessions in this folder"));
+
+        let _ = h.send(Message::OpenMenu(node_of(&a)));
+        assert!(!menu_labels(&h).contains(&"Bulk edit properties...".to_owned()));
+    }
+
+    #[test]
     fn move_to_folder_in_the_selection_menu_covers_every_selected_row() {
         let (mut h, lab, _, _, a, b) = move_fixture();
         ctrl_select(&mut h, &[node_of(&a), NodeId::Folder(lab.id), node_of(&b)]);
@@ -4964,10 +5015,11 @@ mod tests {
         assert!(enabled(&h, "Bulk properties..."));
     }
 
-    const FOLDER_MENU: [&str; 11] = [
+    const FOLDER_MENU: [&str; 12] = [
         "New session here...",
         "New folder here",
         "Rename",
+        "Bulk edit properties...",
         "Copy",
         "Paste",
         "Collapse",

@@ -12,7 +12,7 @@ A session is a saved connection: a name, a protocol (SSH, Telnet, serial, RDP, V
 4. Double-click the session in the tree. A tab opens and asks for your user name
 5. Accept the host key if it is the first connection to that host (see [Host keys](#host-keys)), then answer the password or passphrase prompt
 
-The tab shows the session's status bar with the connection state. The session is connected when it reads **Connected**
+The status bar at the bottom of the window shows the active tab's session after a separator, on one line, with the connection state, the first warning and the **Details** button (see [Warnings you may see](#warnings-you-may-see)). The session is connected when it reads **Connected**
 
 For a one-off connection without saving anything, use the [connect bar](#connect-bar) at the top of the window
 
@@ -218,7 +218,7 @@ To give one session its own algorithms without creating a profile, tick **Custom
 
 ### Warnings you may see
 
-The status bar keeps these until the session ends: unencrypted Telnet, a profile that allows legacy algorithms, a server without strict key exchange (exposed to the Terrapin attack, CVE-2023-48795), a stopped session log, agent forwarding, a port knock that is not sent through a jump host or proxy (see [Port knocking](#port-knocking)), problems with X11 forwarding, and port forwards that could not start or that listen beyond loopback (see [Forwarding](forwarding.md))
+On the status bar line the first warning is shown with `+N` for the others; hover it, or press **Details**, for all of them. The status bar keeps these until the session ends: unencrypted Telnet, a profile that allows legacy algorithms, a server without strict key exchange (exposed to the Terrapin attack, CVE-2023-48795), a stopped session log, agent forwarding, a port knock that is not sent through a jump host or proxy (see [Port knocking](#port-knocking)), problems with X11 forwarding, and port forwards that could not start or that listen beyond loopback (see [Forwarding](forwarding.md))
 
 ### Keepalive
 

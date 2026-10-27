@@ -1515,7 +1515,7 @@ fn without_a_runtime_or_connector_a_session_tab_says_why_it_cannot_connect() {
             DisconnectReason::NotStarted { .. }
         ))
     ));
-    drop(sessions.bar(&windows, windows.main_window(), |_| false));
+    drop(sessions.segment(&windows, windows.main_window(), |_| false));
 }
 
 #[test]

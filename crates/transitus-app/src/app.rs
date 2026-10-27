@@ -112,7 +112,6 @@ use crate::panels::{self, PanelHost, Panels, Slot};
 use crate::rdp_session::tab::TabAction as RdpTabAction;
 use crate::rdp_session::{self, RdpSessions};
 use crate::remote_profiles::ProfileInputs;
-use crate::session::bar_slot::BarSlot;
 use crate::session::connect::ConnectionState;
 use crate::session::sftp::SessionSftp;
 use crate::session::spec::saved_session_id;
@@ -2074,7 +2073,7 @@ impl App {
                     self.windows
                         .workspace_window_view(window, theme)
                         .map(Message::Windows),
-                    self.session_bar(window),
+                    layout::status_region(self.status_bar(window, false)),
                 ]
                 .height(Length::Fill);
                 let content = self.paste_review_overlay(window, content.into());
@@ -2219,41 +2218,33 @@ impl App {
             _ => base,
         }
     }
-
-    /// The status bar of the session in `window`'s active tab (5-11), in the room its
-    /// workspace reserves so a remote display keeps its size when the active tab changes.
-    fn session_bar(&self, window: window::Id) -> Element<'_, Message> {
-        let bar = self
-            .sessions
-            .bar(&self.windows, window, |tab| self.session_sftp.is_open(tab))
-            .map(|bar| bar.map(Message::Session))
+    /// The status bar segment of the session in `window`'s active tab (5-11), if it has one.
+    fn session_segment(&self, window: window::Id) -> Option<Element<'_, Message>> {
+        self.sessions
+            .segment(&self.windows, window, |tab| self.session_sftp.is_open(tab))
+            .map(|segment| segment.map(Message::Session))
             .or_else(|| {
                 self.rdp
-                    .bar(&self.windows, window)
-                    .map(|bar| bar.map(Message::Rdp))
-            });
-        let mut slot = BarSlot::new(bar);
-        if let Some(workspace) = self
-            .windows
-            .workspace(window)
-            .filter(|workspace| BarSlot::<Message>::wanted_in(workspace))
-        {
-            for tab in workspace.tabs().map(|tab| tab.id()) {
-                let tallest = self
-                    .sessions
-                    .bar_of(tab, |tab| self.session_sftp.is_open(tab))
-                    .map(|bar| bar.map(Message::Session))
-                    .or_else(|| {
-                        self.rdp
-                            .tallest_bar_of(tab)
-                            .map(|bar| bar.map(Message::Rdp))
-                    });
-                if let Some(tallest) = tallest {
-                    slot = slot.sized_by(tallest);
-                }
-            }
+                    .segment(&self.windows, window)
+                    .map(|segment| segment.map(Message::Rdp))
+            })
+    }
+
+    /// The status bar content of `window`: the ready text and theme, the panels notice when
+    /// `notice` (the main window only), the segment of the active session, and the update
+    /// indicator at the far right.
+    fn status_bar(&self, window: window::Id, notice: bool) -> Element<'_, Message> {
+        let mut status = format!(
+            "{}  |  {}",
+            strings::STATUS_READY,
+            strings::status_theme(&self.active_theme().name)
+        );
+        if let Some(notice) = self.panels.notice().filter(|_| notice) {
+            status.push_str("  |  ");
+            status.push_str(notice);
         }
-        slot.into()
+        let bar = layout::StatusBar::new(status).session(self.session_segment(window));
+        self.updates.status_line(bar.into(), Message::Updates)
     }
 
     /// The paste review popup over `base`, in the window that holds the pasting tab only.
@@ -2291,21 +2282,7 @@ impl App {
                 .main_workspace_view(theme)
                 .map(|view| view.map(Message::Windows))
         };
-        let bar = self.session_bar(self.windows.main_window());
-        let workspace = Some(
-            column![content.unwrap_or_else(|| space().into()), bar]
-                .height(Length::Fill)
-                .into(),
-        );
-        let mut status = format!(
-            "{}  |  {}",
-            strings::STATUS_READY,
-            strings::status_theme(&self.active_theme().name)
-        );
-        if let Some(notice) = self.panels.notice() {
-            status.push_str("  |  ");
-            status.push_str(notice);
-        }
+        let workspace = Some(content.unwrap_or_else(|| space().into()));
         // The connect bar takes the room up to the icon buttons on the right (at most its
         // width), in both modes. Settings is the last of them, next to the window controls.
         let right = layout::button_group(
@@ -2340,10 +2317,7 @@ impl App {
         let mut slots = layout::Slots {
             toolbar: Some(toolbar.into()),
             workspace,
-            status: Some(
-                self.updates
-                    .status_line(layout::status_bar(status), Message::Updates),
-            ),
+            status: Some(self.status_bar(main, true)),
             ..layout::Slots::default()
         };
         let base = if session_list {
@@ -6070,9 +6044,8 @@ mod tests {
         ))
     }
 
-    /// An app whose update service offers 1.3.0.
-    fn app_with_offer(dir: &tempfile::TempDir) -> App {
-        let mut app = app_in(dir, LockedFields::default());
+    /// An update service that offers 1.3.0.
+    fn faked_offer(dir: &tempfile::TempDir) -> Updates {
         let offer = transitus_update::UpdateStatus::Available {
             info: Box::new(transitus_update::UpdateInfo {
                 version: semver::Version::new(1, 3, 0),
@@ -6088,7 +6061,13 @@ mod tests {
         std::fs::create_dir_all(&data).expect("data dir");
         std::fs::write(data.join("portable"), b"").expect("marker");
         let paths = AppPaths::resolve_from(&data).expect("portable paths");
-        app.updates = Updates::faked(offer, paths);
+        Updates::faked(offer, paths)
+    }
+
+    /// An app whose update service offers 1.3.0.
+    fn app_with_offer(dir: &tempfile::TempDir) -> App {
+        let mut app = app_in(dir, LockedFields::default());
+        app.updates = faked_offer(dir);
         app
     }
 
@@ -7421,6 +7400,100 @@ mod tests {
                 "{chord:?}: no session, no task"
             );
         }
+    }
+
+    // ---- Session segment in the status bar (42-51) ----
+
+    fn status_texts(app: &App, window: window::Id, notice: bool) -> Vec<String> {
+        crate::credential_origin::probe::texts(app.status_bar(window, notice))
+    }
+
+    fn app_text(app: &App) -> String {
+        format!(
+            "{}  |  {}",
+            strings::STATUS_READY,
+            strings::status_theme(&app.active_theme().name)
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_main_status_bar_shows_the_segment_of_the_active_session_tab_after_the_app_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let disconnect = strings::SESSION_DISCONNECT.to_owned();
+        assert_eq!(status_texts(&app, main, true), [app_text(&app)]);
+
+        let _ = quick_telnet(&mut app, 23);
+
+        let texts = status_texts(&app, main, true);
+        assert_eq!(texts[0], app_text(&app));
+        assert!(texts.contains(&disconnect), "{texts:?}");
+        assert!(
+            texts.contains(&strings::SESSION_DETAILS.to_owned()),
+            "{texts:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_detached_window_has_the_full_status_bar_with_segment_and_update_indicator() {
+        use crate::panels::focus_probe::Probe;
+        use iced::keyboard::key::Named;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        let tab = quick_telnet(&mut app, 23);
+        let window = app.windows.find_tab(tab).expect("the tab's window");
+        assert_ne!(window, main);
+        let disconnect = strings::SESSION_DISCONNECT.to_owned();
+
+        let texts = status_texts(&app, window, false);
+        assert_eq!(
+            texts[0],
+            app_text(&app),
+            "no panels notice in a detached window"
+        );
+        assert!(texts.contains(&disconnect), "{texts:?}");
+        assert!(
+            !status_texts(&app, main, true).contains(&disconnect),
+            "the main window has no session tab"
+        );
+
+        app.updates = faked_offer(&dir);
+        let mut probe = Probe::new(app.status_bar(window, false));
+        let pressed = probe.activate_each(Named::Enter);
+        assert!(
+            pressed.last().is_some_and(|messages| matches!(
+                messages.as_slice(),
+                [Message::Updates(updates::Message::Open)]
+            )),
+            "the indicator is the last control and opens the update window from any window"
+        );
+        assert_eq!(pressed.len(), 3, "Details, Disconnect and the indicator");
+    }
+
+    #[test]
+    fn a_detached_window_without_a_session_tab_shows_the_bar_without_a_segment() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        let files = crate::workspace::Content::Files(Box::new(crate::files::FilesTab::new(
+            "alice@files:22",
+            "SFTP",
+            std::sync::Arc::new(crate::file_browser::OsFs),
+            None,
+        )));
+        let (placement, _) = app.windows.open_session("files", None, files);
+
+        assert_eq!(
+            status_texts(&app, placement.window, false),
+            [app_text(&app)],
+            "a file tab keeps its own bar; the status bar has no segment"
+        );
     }
 
     // ---- Tab context menu (18-25) ----

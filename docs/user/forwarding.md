@@ -31,7 +31,7 @@ Saving is blocked while a row has a problem, and the message appears under that 
 
 ## While the session is connected
 
-- The status bar lists the running forwards on one line, for example `Forwards: L 8080 -> db:5432, D 1080`, with the port the system picked for an empty listen port. Hover over the line to see each forward with its listen address
+- The running forwards are listed one per line in the hover text of the status bar summary and in **Details**, with the port the system picked for an empty listen port and each forward's listen address
 - A forward that cannot start does not stop the session or the other forwards. The status bar shows a warning that names the forward and the reason, for example a listen port already in use or a remote forward the server refused
 - With agent forwarding on, the status bar warns that the server can use your agent's keys for as long as the session is open
 - Every warning stays in the status bar until the tab is closed

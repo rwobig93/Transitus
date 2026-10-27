@@ -104,7 +104,6 @@ use crate::session::status_bar::{
 };
 use crate::session_lock::VaultSlot;
 use crate::strings;
-use crate::style;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::window_modes::{self, WindowModes};
 use crate::workspace::{self, Content, LiveGuard, LiveTracker, TabId, TitleRule};
@@ -1705,20 +1704,17 @@ impl RdpSessions {
     }
 
     // ---- View ----
-
-    /// The status bar of `window`'s active tab when it is an RDP tab.
-    pub fn bar(&self, windows: &WindowModes, window: window::Id) -> Option<Element<'_, Message>> {
+    /// The status bar segment of `window's active tab when it is an RDP tab.
+    pub fn segment(
+        &self,
+        windows: &WindowModes,
+        window: window::Id,
+    ) -> Option<Element<'_, Message>> {
         let workspace = windows.workspace(window)?;
         let tab = workspace.active_tab()?.id();
         let entry = self.entries.get(&tab)?;
         let cue = entry.keyboard_cue(workspace.active_tab()?.content().display());
-        Some(bar_view(tab, entry, cue))
-    }
-
-    /// The status bar of RDP tab `tab` with its keyboard cue pill, the tallest it gets, if it
-    /// is an RDP tab.
-    pub fn tallest_bar_of(&self, tab: TabId) -> Option<Element<'_, Message>> {
-        Some(bar_view(tab, self.entries.get(&tab)?, Some(false)))
+        Some(segment_view(tab, entry, cue))
     }
 
     /// The actions the status bar of RDP tab `tab` offers (none when `tab` is not an RDP tab);
@@ -1969,7 +1965,7 @@ impl RdpSessions {
 /// The one-line segment led by the keyboard cue (`keyboard`: whether the display holds the
 /// keyboard, when it is shown), with the first standing warning and the action button; the reason
 /// is in the tab body.
-fn bar_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_, Message> {
+fn segment_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_, Message> {
     let state = entry.connection.state();
     let details = SessionDetails::new(entry.summary())
         .warnings(entry.warnings().into_iter().map(str::to_owned));
@@ -1985,7 +1981,7 @@ fn bar_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_, Me
             Message::Bar(tab, action),
         ));
     }
-    segment.bar(style::card)
+    segment.view()
 }
 
 /// Focuses the first input of the dialog.

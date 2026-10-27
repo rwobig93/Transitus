@@ -45,7 +45,6 @@
 #![allow(dead_code, reason = "host API for 5-7, 5-12, 6-1 and 8-1")]
 
 mod backlog;
-pub mod bar_slot;
 mod colors;
 pub mod command;
 pub mod connect;
@@ -1821,24 +1820,15 @@ impl Sessions {
 
     // ---- View ----
 
-    /// The status bar of the active session tab of `window`, if its active tab is one.
+    /// The status bar segment of the active session tab of `window`, if its active tab is one.
     /// `sftp_open` says whether a tab's SFTP panel is open (the app owns the panels).
-    pub fn bar(
+    pub fn segment(
         &self,
         windows: &WindowModes,
         window: window::Id,
         sftp_open: impl Fn(TabId) -> bool,
     ) -> Option<Element<'_, Message>> {
         let tab = windows.workspace(window)?.active_tab()?.id();
-        self.bar_of(tab, sftp_open)
-    }
-
-    /// The status bar of session tab `tab`, if it is one.
-    pub fn bar_of(
-        &self,
-        tab: TabId,
-        sftp_open: impl Fn(TabId) -> bool,
-    ) -> Option<Element<'_, Message>> {
         let entry = self.entries.get(&tab)?;
         let sftp = SftpButton::for_session(
             entry.status.protocol(),

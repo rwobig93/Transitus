@@ -1,5 +1,6 @@
-//! The session status bar: protocol, endpoint and route, connection state, for SSH the
-//! negotiated algorithms and the auth method, and the session's standing security warnings.
+//! The session segment of the status bar: protocol, endpoint and route, connection state, for
+//! SSH the negotiated algorithms and the auth method, and the session's standing security
+//! warnings.
 //!
 //! # Warnings are persistent
 //!
@@ -541,15 +542,6 @@ impl<'a, M: Clone + 'a> SessionSegment<'a, M> {
         }
         line.into()
     }
-
-    /// The segment on a bar of its own, drawn in `style`.
-    pub fn bar(self, style: fn(&Theme) -> container::Style) -> Element<'a, M> {
-        container(self.view())
-            .padding([2, 8])
-            .width(Length::Fill)
-            .style(style)
-            .into()
-    }
 }
 
 fn details_button<'a, M: Clone + 'a>(message: Option<M>) -> Element<'a, M> {
@@ -569,7 +561,7 @@ fn details_button<'a, M: Clone + 'a>(message: Option<M>) -> Element<'a, M> {
     .into()
 }
 
-/// The bar for one session: its segment on a panel.
+/// The segment for one session, for the application status bar.
 pub fn view<'a, M: Clone + 'a>(
     status: &'a SessionStatus,
     state: &'a ConnectionState,
@@ -581,7 +573,7 @@ pub fn view<'a, M: Clone + 'a>(
     for action in offered_actions(state, sftp) {
         segment = segment.action(action_button(action, sftp, on_action(action)));
     }
-    segment.bar(style::panel)
+    segment.view()
 }
 
 /// Remote-supplied text made safe to show as plain text: control characters become spaces,

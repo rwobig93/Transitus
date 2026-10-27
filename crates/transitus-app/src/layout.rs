@@ -87,7 +87,12 @@ impl<M> Default for Slots<'_, M> {
 
 /// Height of the toolbar strip, which is also the main window's custom title bar.
 pub const TOOLBAR_HEIGHT: f32 = 40.0;
-const STATUS_BAR_HEIGHT: f32 = 28.0;
+pub const STATUS_BAR_HEIGHT: f32 = 28.0;
+const STATUS_SEPARATOR_HEIGHT: f32 = 16.0;
+/// The room beside a session segment: the application text gets one part and the segment three,
+/// so the text is clipped before the segment loses its buttons.
+const APP_TEXT_PORTION: u16 = 1;
+const SEGMENT_PORTION: u16 = 3;
 const PADDING: f32 = 6.0;
 /// The size of a toolbar icon button's glyph.
 const TOOLBAR_ICON_SIZE: f32 = 16.0;
@@ -152,8 +157,9 @@ fn toolbar_region<'a, M: 'a>(content: Element<'a, M>) -> container::Container<'a
         .style(style::bar)
 }
 
-/// The status bar's strip, drawn like the toolbar's.
-fn status_region<'a, M: 'a>(content: Element<'a, M>) -> container::Container<'a, M> {
+/// The status bar's strip, drawn like the toolbar's. The main window's layout uses it for the
+/// status slot; a detached workspace window puts its own [`StatusBar`] in one.
+pub fn status_region<'a, M: 'a>(content: Element<'a, M>) -> container::Container<'a, M> {
     container(content)
         .height(STATUS_BAR_HEIGHT)
         .width(Length::Fill)
@@ -225,12 +231,59 @@ pub fn toolbar_row<'a, M: 'a>(connect: Element<'a, M>, right: Element<'a, M>) ->
         .into()
 }
 
-/// The status bar showing `status` text.
-pub fn status_bar<'a, M: 'a>(status: String) -> Element<'a, M> {
-    container(text(status).size(13))
-        .padding([2.0, PADDING])
-        .center_y(Length::Fill)
-        .width(Length::Fill)
+/// The status bar's content: the application text on one clipped line and, after a separator,
+/// the segment of the active session when there is one. The text is clipped to its share of the
+/// row ([`APP_TEXT_PORTION`]), so the segment keeps its room. Put it in a [`status_region`], which
+/// the main window's layout does for its status slot.
+pub struct StatusBar<'a, M> {
+    text: String,
+    session: Option<Element<'a, M>>,
+}
+
+impl<'a, M: 'a> StatusBar<'a, M> {
+    pub fn new(text: String) -> Self {
+        Self {
+            text,
+            session: None,
+        }
+    }
+
+    /// Adds the session segment after the text, behind a separator.
+    pub fn session(mut self, segment: Option<Element<'a, M>>) -> Self {
+        self.session = segment;
+        self
+    }
+}
+
+impl<'a, M: 'a> From<StatusBar<'a, M>> for Element<'a, M> {
+    fn from(bar: StatusBar<'a, M>) -> Self {
+        let line = text(bar.text).size(13).wrapping(text::Wrapping::None);
+        let content: Element<'a, M> = match bar.session {
+            Some(segment) => row![
+                container(line).width(Length::FillPortion(APP_TEXT_PORTION)),
+                status_separator(),
+                container(segment).width(Length::FillPortion(SEGMENT_PORTION))
+            ]
+            .spacing(style::SPACE_MD)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .into(),
+            None => line.into(),
+        };
+        container(content)
+            .padding([2.0, PADDING])
+            .center_y(Length::Fill)
+            .width(Length::Fill)
+            .into()
+    }
+}
+
+/// The short vertical line between the application text and the session segment.
+fn status_separator<'a, M: 'a>() -> Element<'a, M> {
+    container(space::vertical())
+        .width(style::BORDER)
+        .height(STATUS_SEPARATOR_HEIGHT)
+        .style(separator_line)
         .into()
 }
 
@@ -526,7 +579,7 @@ mod tests {
             left: Some(space::horizontal().into()),
             bottom: Some(space::horizontal().into()),
             workspace: Some(space::horizontal().into()),
-            status: Some(status_bar(String::new())),
+            status: Some(StatusBar::new(String::new()).into()),
             extents: Extents {
                 left: 30.0,
                 bottom: 50.0,
@@ -540,5 +593,82 @@ mod tests {
             ..Slots::default()
         });
         drop(without_panels);
+    }
+
+    /// The status strip holding `bar` in a window `window` wide, laid out.
+    fn placed_status(bar: StatusBar<'_, ()>, window: f32) -> Placed {
+        let mut probe = crate::panels::focus_probe::Probe::new(
+            container(status_region(bar.into())).width(window).into(),
+        );
+        let mut placed = Placed::default();
+        probe.operate(&mut placed);
+        placed
+    }
+
+    fn crowded_status() -> crate::session::status_bar::SessionStatus {
+        use crate::session::status_bar::{Protocol, SessionStatus, Warning};
+
+        let mut status = SessionStatus::new(Protocol::Telnet, "switch:23");
+        status.warn(Warning::Unencrypted { message: "second" });
+        status.warn(Warning::Unencrypted { message: "third" });
+        status
+    }
+
+    fn status_separators(placed: &Placed) -> Vec<iced::Rectangle> {
+        placed
+            .containers
+            .iter()
+            .map(|(_, bounds)| *bounds)
+            .filter(|bounds| {
+                bounds.width == style::BORDER && bounds.height == STATUS_SEPARATOR_HEIGHT
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_session_segment_sits_after_a_separator_inside_the_strip_at_every_width() {
+        use crate::session::connect::ConnectionState;
+        use crate::session::status_bar::SftpButton;
+
+        let status = crowded_status();
+        let state = ConnectionState::Connected;
+        let long = "Ready  |  Theme: Midnight  |  ".to_owned() + &"notice ".repeat(80);
+        for window in [900.0, 700.0, 520.0] {
+            let bare = placed_status(StatusBar::new("Ready".into()), window);
+            assert!(
+                status_separators(&bare).is_empty(),
+                "no segment, no separator"
+            );
+            assert!(bare.focusables.is_empty());
+
+            for text in ["Ready  |  Theme: Midnight".to_owned(), long.clone()] {
+                let placed = placed_status(
+                    StatusBar::new(text).session(Some(crate::session::status_bar::view(
+                        &status,
+                        &state,
+                        SftpButton::Open,
+                        |_| (),
+                    ))),
+                    window,
+                );
+                let [separator] = status_separators(&placed)[..] else {
+                    panic!("one separator at {window}");
+                };
+                // Details, Open SFTP and Disconnect: all right of the text, all inside the strip.
+                assert_eq!(placed.focusables.len(), 3, "{window}");
+                for (_, bounds) in &placed.focusables {
+                    assert!(bounds.x > separator.x, "after the separator at {window}");
+                    assert!(
+                        bounds.x + bounds.width <= window + 0.5,
+                        "inside at {window}"
+                    );
+                    assert!(bounds.y >= 0.0 && bounds.y + bounds.height <= STATUS_BAR_HEIGHT);
+                }
+                assert!(
+                    separator.x < window / 2.0,
+                    "a long text does not push the segment away: {separator:?}"
+                );
+            }
+        }
     }
 }

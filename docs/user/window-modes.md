@@ -26,7 +26,7 @@ The main window always exists, because without it there would be no way to open 
 
 ## Extra windows
 
-Both modes can have extra windows, which look the same in either mode. Each has its own tabs and tiles and a title made of its active tab's title and the app name:
+Both modes can have extra windows, which look the same in either mode. Each has its own tabs and tiles, a title made of its active tab's title and the app name, and a status bar with the same session segment as the main window for its active tab:
 
 - Drag a tab out of any window and release it outside: the tab, with its live connection, moves into a new window at the platform's default position. Dragging out the only tab of an extra window does nothing, because it would only recreate the same window
 - Dropping a tab onto another existing window is not supported

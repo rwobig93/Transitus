@@ -1323,8 +1323,8 @@ fn the_status_bar_shows_whether_the_display_holds_the_keyboard_while_connected()
     let _ = display.release_keyboard();
     assert_eq!(cue(&rdp, &windows), Some(false), "released");
 
-    // The bar itself builds with the cue.
-    assert!(rdp.bar(&windows, main).is_some());
+    // The segment itself builds with the cue.
+    assert!(rdp.segment(&windows, main).is_some());
 }
 
 /// A certificate question of `tab`'s session and the receiver its session waits on.
@@ -2019,13 +2019,11 @@ fn a_size_equal_to_the_last_one_is_not_sent_to_the_session_again() {
     }));
 }
 
-/// The bar of an RDP tab has the same height with and without a standing warning and with or
-/// without the keyboard cue pill, so the desktop is not resized when focus moves to another tab;
-/// the slot gives a tab without a bar the same height.
+/// The segment of an RDP tab has the same height with and without a standing warning and with or
+/// without the keyboard cue pill, so the status bar and the desktop never change size.
 #[test]
-fn the_bar_slot_gives_an_rdp_tab_the_same_height_in_every_state() {
+fn the_segment_of_an_rdp_tab_has_the_same_height_in_every_state() {
     use crate::dialogs::keys::harness::natural_height;
-    use crate::session::bar_slot::BarSlot;
 
     let mut rdp = RdpSessions::default();
     let mut windows = windows();
@@ -2033,8 +2031,8 @@ fn the_bar_slot_gives_an_rdp_tab_the_same_height_in_every_state() {
     let entry = &rdp.entries[&tab];
     assert_eq!(entry.warnings(), [strings::RDP_NLA_OFF_WARNING]);
 
-    let bare = natural_height(bar_view(tab, entry, None));
-    let cued = natural_height(bar_view(tab, entry, Some(true)));
+    let bare = natural_height(segment_view(tab, entry, None));
+    let cued = natural_height(segment_view(tab, entry, Some(true)));
     assert!(
         (cued - bare).abs() < 0.01,
         "the cue pill adds no line: {cued} with it, {bare} without"
@@ -2043,22 +2041,16 @@ fn the_bar_slot_gives_an_rdp_tab_the_same_height_in_every_state() {
     let nla = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
     let entry = &rdp.entries[&nla];
     assert!(entry.warnings().is_empty());
-    let quiet = natural_height(bar_view(nla, entry, None));
+    let quiet = natural_height(segment_view(nla, entry, None));
     assert!(
         (quiet - bare).abs() < 0.01,
         "a warning adds no line: {bare} with one, {quiet} without"
     );
-    let entry = &rdp.entries[&tab];
 
-    let slot = |shown: Option<Element<'_, Message>>| {
-        let tallest = rdp.tallest_bar_of(tab).expect("an RDP tab");
-        natural_height(BarSlot::new(shown).sized_by(tallest).into())
-    };
     for cue in [None, Some(false), Some(true)] {
-        let height = slot(Some(bar_view(tab, entry, cue)));
-        assert!((height - cued).abs() < 0.01, "{cue:?}: {height} for {cued}");
+        let height = natural_height(segment_view(tab, &rdp.entries[&tab], cue));
+        assert!((height - bare).abs() < 0.01, "{cue:?}: {height} for {bare}");
     }
-    assert!((slot(None) - cued).abs() < 0.01, "a tab without a bar");
 }
 
 /// The username the account dialog for `target` opens with, asked for again with `force_password`;

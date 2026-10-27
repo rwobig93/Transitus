@@ -7,7 +7,7 @@ Each connected SSH session can open a two-pane file browser: your computer on th
 ## Quickstart: upload a file
 
 1. Connect an SSH session
-2. In the tab's status bar choose **Open SFTP**. A tab titled `SFTP - <session name>` joins the tabs along the bottom of the window and its panel is a tab of the Extensibility drawer and floats above them over the session. Esc or a click outside it closes the drawer; click the tab to bring it back (with **Extensibility opens on** set to **Hover** in [Settings](settings.md), pointing at the tab does too)
+2. In the status bar at the bottom of the window choose **Open SFTP**. A tab titled `SFTP - <session name>` joins the tabs along the bottom of the window and its panel is a tab of the Extensibility drawer and floats above them over the session. Esc or a click outside it closes the drawer; click the tab to bring it back (with **Extensibility opens on** set to **Hover** in [Settings](settings.md), pointing at the tab does too)
 3. In the **This computer** pane, find the file. Double-click a folder to enter it, or type a path into **Folder** and press Enter
 4. In the **Server** pane, open the destination folder
 5. Select the file and press F5, or right-click it and choose **Upload**, or drag it onto the **Server** pane

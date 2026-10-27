@@ -32,9 +32,11 @@
 //! Right, Enter or Space open it from the keyboard with its first enabled item highlighted.
 //! While a submenu is open it has the keys: Up, Down, Home, End, Enter and Space act in it, Left
 //! and Escape close only it (the highlight goes back to its row), Tab closes the whole menu. The
-//! pointer resting on another row of the parent closes it. Activating an item of a submenu closes
-//! the whole menu. Each submenu is a nested overlay over its parent, laid out next to the parent's
-//! row, so the pointer over it never reaches the parent or what lies under the menu.
+//! pointer resting on another row of the parent closes it. While a submenu is open the pointer
+//! over its parents keeps their pointer shape, not that of what lies under the menu. Activating an
+//! item of a submenu closes the whole menu. Each submenu is a nested overlay over its parent, laid
+//! out next to the parent's row, so the pointer over it never reaches the parent or what lies
+//! under the menu.
 //!
 //! Every other key is swallowed while the menu is open, so nothing under it reacts. A press
 //! outside the menu, with any button, only closes it: the press is not passed on, so it cannot
@@ -224,6 +226,15 @@ struct RowText<'a> {
 impl<Message> MenuEntry<Message> {
     fn is_enabled(&self) -> bool {
         self.row_text().is_some_and(|row| row.enabled)
+    }
+
+    /// The pointer shape over the row: a pointer on an enabled one, a refusal on a disabled one.
+    fn interaction(&self) -> mouse::Interaction {
+        match self.row_text() {
+            Some(row) if row.enabled => mouse::Interaction::Pointer,
+            Some(_) => mouse::Interaction::NotAllowed,
+            None => mouse::Interaction::Idle,
+        }
     }
 
     /// The text of the row; `None` for a separator.
@@ -492,6 +503,10 @@ struct MenuState {
     /// Closed by the widget while the host has not caught up yet, so later events of the same
     /// batch neither activate an item again nor reach the menu.
     dismissed: bool,
+    /// Where the pointer was at the last event, and whether it was over the deepest open level:
+    /// the deepest level sees it first, and the levels above need it when it answers for them.
+    pointer: Option<Point>,
+    over_deepest: bool,
 }
 
 impl Default for MenuState {
@@ -500,6 +515,8 @@ impl Default for MenuState {
             shown: None,
             levels: vec![None],
             dismissed: false,
+            pointer: None,
+            over_deepest: false,
         }
     }
 }
@@ -726,6 +743,7 @@ where
                 entries: &self.entries,
                 on_close: self.on_close.as_ref(),
                 state,
+                ancestors: Vec::new(),
             }))
         });
 
@@ -746,6 +764,9 @@ struct MenuOverlay<'b, Message> {
     entries: &'b [MenuEntry<Message>],
     on_close: Option<&'b Message>,
     state: &'b mut MenuState,
+    /// The menus this one opened from, outermost first: each menu's bounds, then its rows, with
+    /// the pointer shape of each, so the pointer over them keeps the menu's shape.
+    ancestors: Vec<(Rectangle, mouse::Interaction)>,
 }
 
 impl<Message: Clone> MenuOverlay<'_, Message> {
@@ -784,6 +805,23 @@ impl<Message: Clone> MenuOverlay<'_, Message> {
             .flatten();
         self.state.levels.push(first);
         shell.invalidate_layout();
+    }
+
+    /// The cursor this level acts on. A level with a submenu open is handed no cursor while the
+    /// pointer is over it or over the submenu (the submenu answers for the pointer shape over its
+    /// parents), so unless the submenu has the pointer it takes the one the deepest level saw.
+    fn track_pointer(&mut self, layout: Layout<'_>, cursor: mouse::Cursor) -> mouse::Cursor {
+        if self.depth + 1 == self.state.levels.len() {
+            self.state.pointer = cursor.position();
+            self.state.over_deepest = cursor.is_over(layout.bounds());
+            return cursor;
+        }
+        match (cursor, self.state.pointer) {
+            (mouse::Cursor::Unavailable, Some(at)) if !self.state.over_deepest => {
+                mouse::Cursor::Available(at)
+            }
+            _ => cursor,
+        }
     }
 
     fn close(&mut self, shell: &mut Shell<'_, Message>) {
@@ -1060,6 +1098,7 @@ where
         if self.state.dismissed {
             return;
         }
+        let cursor = self.track_pointer(layout, cursor);
         match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
@@ -1106,13 +1145,19 @@ where
         _renderer: &Renderer,
     ) -> mouse::Interaction {
         if !cursor.is_over(layout.bounds()) {
-            return mouse::Interaction::None;
+            return cursor
+                .position()
+                .and_then(|at| {
+                    self.ancestors
+                        .iter()
+                        .rev()
+                        .find(|(bounds, _)| bounds.contains(at))
+                })
+                .map_or(mouse::Interaction::None, |(_, interaction)| *interaction);
         }
-        match entry_under(layout, cursor).and_then(|index| self.entries[index].row_text()) {
-            Some(row) if row.enabled => mouse::Interaction::Pointer,
-            Some(_) => mouse::Interaction::NotAllowed,
-            None => mouse::Interaction::Idle,
-        }
+        entry_under(layout, cursor).map_or(mouse::Interaction::Idle, |index| {
+            self.entries[index].interaction()
+        })
     }
 
     /// The open submenu of the highlighted row, beside it.
@@ -1127,12 +1172,21 @@ where
         let index = self.highlight()?;
         let entries = self.entries.get(index)?.submenu()?;
         let row = layout.children().nth(index)?.bounds();
+        let mut ancestors = self.ancestors.clone();
+        ancestors.push((layout.bounds(), mouse::Interaction::Idle));
+        ancestors.extend(
+            layout
+                .children()
+                .zip(self.entries)
+                .map(|(row, entry)| (row.bounds(), entry.interaction())),
+        );
         Some(overlay::Element::new(Box::new(MenuOverlay {
             anchor: row,
             depth: self.depth + 1,
             entries,
             on_close: self.on_close,
             state: &mut *self.state,
+            ancestors,
         })))
     }
 }
@@ -1977,6 +2031,53 @@ mod tests {
             probe.send_at(&[click[0].clone()], outside),
             [Msg::Close],
             "a press beside both closes the menu once"
+        );
+    }
+
+    #[test]
+    fn the_pointer_over_a_parent_menu_keeps_its_shape_while_a_submenu_is_open() {
+        use iced::mouse::Interaction;
+
+        let state = opened(|s| s.open_at(Point::new(10.0, 10.0)));
+        let content = iced::widget::mouse_area(fill()).interaction(Interaction::Hidden);
+        let view = context_menu(content, nested(), &state).on_close(Msg::Close);
+        let mut probe = Probe::new(view.into());
+        let far = Point::new(700.0, 600.0);
+        assert_eq!(probe.interaction_at(far), Interaction::Hidden);
+
+        let more = row(&mut probe, "More").expect("the submenu row");
+        probe.send_at(&[moved(more.center())], more.center());
+        let shown = menus(&mut probe);
+        assert_eq!(shown.len(), 2, "the submenu opened");
+        let parent = shown[0];
+
+        assert_eq!(
+            probe.interaction_at(more.center()),
+            Interaction::Pointer,
+            "the row the submenu opened from"
+        );
+        let edge = Point::new(parent.x + 0.5, parent.y + 0.5);
+        assert_eq!(
+            probe.interaction_at(edge),
+            Interaction::Idle,
+            "the padding of the parent"
+        );
+        assert_eq!(menus(&mut probe).len(), 2, "the submenu stayed open");
+
+        let beta = row(&mut probe, "Beta").expect("a disabled item");
+        assert_eq!(
+            probe.interaction_at(beta.center()),
+            Interaction::NotAllowed,
+            "the submenu answers for itself"
+        );
+        assert_eq!(probe.interaction_at(far), Interaction::Hidden);
+
+        // The parent still gets the pointer: a press on its row runs it.
+        let copy = row(&mut probe, "Copy").expect("a plain row");
+        let click = [press(mouse::Button::Left), release(mouse::Button::Left)];
+        assert_eq!(
+            probe.send_at(&click, copy.center()),
+            [Msg::Act("copy"), Msg::Close]
         );
     }
 

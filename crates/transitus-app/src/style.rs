@@ -28,6 +28,8 @@ pub const SPACE_MD: f32 = 12.0;
 pub const TEXT_SM: f32 = 12.0;
 pub const TEXT_BASE: f32 = 13.0;
 pub const TEXT_CHIP: f32 = 11.0;
+/// Width and height of the dot in front of the application name while an update waits.
+pub const APP_NAME_DOT: f32 = 6.0;
 
 fn fill(color: Color) -> Option<Background> {
     Some(Background::Color(color))
@@ -70,6 +72,33 @@ pub fn bar(theme: &Theme) -> container::Style {
         text_color: Some(theme.palette().text),
         background: fill(Derived::panel_fill(theme)),
         border: outline(theme, 0.0),
+        ..container::Style::default()
+    }
+}
+
+/// The application name while an update waits: a faint fill, a 1 px ring and a soft halo in the
+/// update glow color, with the body text color on top.
+pub fn app_name_glow(theme: &Theme) -> container::Style {
+    let glow = Derived::update_glow(theme);
+    container::Style {
+        text_color: Some(theme.palette().text),
+        background: fill(Color { a: 0.18, ..glow }),
+        border: outlined(glow, RADIUS_SM),
+        shadow: Shadow {
+            color: Color { a: 0.55, ..glow },
+            offset: iced::Vector::ZERO,
+            blur_radius: 8.0,
+        },
+        ..container::Style::default()
+    }
+}
+
+/// The filled dot in front of the glowing application name, a cue that does not rest on the
+/// glow's color or softness.
+pub fn app_name_dot(theme: &Theme) -> container::Style {
+    container::Style {
+        background: fill(Derived::update_glow(theme)),
+        border: border::rounded(APP_NAME_DOT / 2.0),
         ..container::Style::default()
     }
 }

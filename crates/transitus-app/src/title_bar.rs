@@ -38,10 +38,11 @@ use std::sync::OnceLock;
 use iced::mouse::Interaction;
 use iced::widget::{column, container, image, mouse_area, row, space, stack, text, tooltip};
 use iced::window::{self, Direction};
-use iced::{Alignment, Border, Element, Length, Task, Theme};
+use iced::{Alignment, Border, Element, Length, Padding, Task, Theme};
 use transitus_core::build_info::RELEASE_VERSION_TEXT;
 
 use crate::snap_layouts::{Inset, MaximizeButton};
+use crate::updates::Offer;
 use crate::widgets::icon::Icon;
 use crate::widgets::named_button::{named_icon, tip, tip_element};
 use crate::windows::WindowRole;
@@ -201,27 +202,19 @@ impl TitleBar {
         self
     }
 
-    /// The main window's bar, filling the toolbar strip: the icon and the app name, then
+    /// The main window's bar, filling the toolbar strip: `name` (the icon and the app name), then
     /// `content` (the toolbar), and room for the buttons [`Self::frame`] draws. Pressing where
     /// no control of `content` takes the press drags the window.
     pub fn bar<'a, M: Clone + 'a>(
         &self,
+        name: Element<'a, M>,
         content: Element<'a, M>,
         wrap: impl Fn(Message) -> M + 'a,
     ) -> Element<'a, M> {
-        let version = tip_element(&strings::title_bar_version(RELEASE_VERSION_TEXT));
-        let row = row![
-            tip(
-                identity(strings::APP_NAME.to_owned()),
-                version,
-                tooltip::Position::Bottom
-            ),
-            content,
-            space().width(CONTROLS_WIDTH),
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_y(Alignment::Center);
+        let row = row![name, content, space().width(CONTROLS_WIDTH)]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::Center);
         self.drag_area(row, wrap)
     }
 
@@ -331,6 +324,56 @@ impl TitleBar {
                 .on_move(move |_| wrap(Message::Moved));
         }
         area.into()
+    }
+}
+
+/// The application name at the left end of the main window's bar: the icon and name with the
+/// running version as a tip, glowing and with a dot in front while an update waits for the user.
+#[derive(Clone, Debug)]
+pub struct AppName {
+    offer: Option<Offer>,
+}
+
+impl AppName {
+    pub fn new(offer: Option<Offer>) -> Self {
+        Self { offer }
+    }
+
+    /// Whether an update is on offer, so the name glows.
+    pub fn is_offered(&self) -> bool {
+        self.offer.is_some()
+    }
+
+    /// The tip text: the running version, and the update on offer after it.
+    fn tip_text(&self) -> String {
+        match &self.offer {
+            Some(offer) => strings::title_bar_update_tip(RELEASE_VERSION_TEXT, &offer.label),
+            None => strings::title_bar_version(RELEASE_VERSION_TEXT),
+        }
+    }
+
+    pub fn view<'a, M: 'a>(&self) -> Element<'a, M> {
+        let name = identity(strings::APP_NAME.to_owned());
+        let content: Element<'a, M> = if self.is_offered() {
+            let dot = container(space())
+                .width(style::APP_NAME_DOT)
+                .height(style::APP_NAME_DOT)
+                .style(style::app_name_dot);
+            container(row![dot, name].align_y(Alignment::Center).padding(Padding {
+                left: style::SPACE_SM,
+                ..Padding::ZERO
+            }))
+            .padding([style::BORDER * 2.0, 0.0])
+            .style(style::app_name_glow)
+            .into()
+        } else {
+            name
+        };
+        tip(
+            content,
+            tip_element(&self.tip_text()),
+            tooltip::Position::Bottom,
+        )
     }
 }
 
@@ -711,9 +754,13 @@ mod tests {
     fn the_bar_drags_maximizes_and_opens_the_system_menu() {
         let bar = |bar: TitleBar| {
             bar.frame(
-                container(bar.bar(space().into(), std::convert::identity))
-                    .height(SLIM_HEIGHT)
-                    .into(),
+                container(bar.bar(
+                    AppName::new(None).view(),
+                    space().into(),
+                    std::convert::identity,
+                ))
+                .height(SLIM_HEIGHT)
+                .into(),
                 SLIM_HEIGHT,
                 std::convert::identity,
             )
@@ -745,6 +792,52 @@ mod tests {
             moved,
         );
         assert_eq!(described(&sent), "[Moved]", "armed by a press");
+    }
+
+    fn offer() -> Offer {
+        Offer {
+            version: "1.3.0".to_owned(),
+            label: strings::update_available_indicator("1.3.0"),
+        }
+    }
+
+    /// The name drawn alone at 40 px high on the bar fill of `theme`.
+    fn painted_name(theme: &Theme, offer: Option<Offer>) -> crate::panels::row_cues::paint::Image {
+        crate::panels::row_cues::paint::render(
+            container(AppName::new(offer).view::<Message>())
+                .center_y(40.0)
+                .into(),
+            theme,
+            iced::Size::new(300, 40),
+            crate::theme::Derived::panel_fill(theme),
+        )
+    }
+
+    #[test]
+    fn the_name_shows_a_glowing_dot_and_the_update_in_its_tip_only_while_an_update_waits() {
+        use crate::panels::row_cues::paint::rgb8;
+
+        let version = strings::title_bar_version(RELEASE_VERSION_TEXT);
+        assert_eq!(AppName::new(None).tip_text(), version);
+        let tip = AppName::new(Some(offer())).tip_text();
+        assert!(tip.starts_with(&version), "{tip}");
+        assert!(tip.ends_with("Update 1.3.0 available"), "{tip}");
+
+        for theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let (id, theme) = (&theme.id, theme.iced());
+            let glow = rgb8(crate::theme::Derived::update_glow(&theme));
+            // The dot sits after the glow's left padding, in the middle of the bar; without an update
+            // the icon is there instead.
+            let dot = (style::SPACE_SM as u32 + style::APP_NAME_DOT as u32 / 2, 20);
+            let plain = painted_name(&theme, None);
+            let glowing = painted_name(&theme, Some(offer()));
+            assert_ne!(
+                plain.rgb(dot.0, dot.1),
+                glow,
+                "{id}: no dot without an update"
+            );
+            assert_eq!(glowing.rgb(dot.0, dot.1), glow, "{id}: the dot");
+        }
     }
 
     #[test]

@@ -278,6 +278,16 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
             danger_card.border.color,
             floors.border,
         ),
+        Check {
+            name: "update glow vs bar fill",
+            ratio: Derived::update_glow(theme).relative_contrast(Derived::panel_fill(theme)),
+            min: floors.selection,
+        },
+        Check {
+            name: "update glow vs hover fill",
+            ratio: Derived::update_glow(theme).relative_contrast(Derived::hover_fill(theme)),
+            min: floors.selection,
+        },
     ];
     for (name, kind) in [
         ("closed tab mark vs tab fill", TabStatus::Closed),

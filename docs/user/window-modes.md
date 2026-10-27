@@ -62,7 +62,7 @@ By default Transitus draws the title bar of the main window, the extra windows a
 
 Closing a session properties window with unsaved changes asks first, as the desktop's close button does. The buttons are also reached with **Tab** and pressed with **Enter** or **Space**. A focused terminal sends Tab to the host, so Tab does not reach the buttons from there: right-click an empty part of the title bar for the window menu instead
 
-To use the desktop's own title bar instead, open **Settings** and under **Title bar** pick **System**. Open windows switch at once
+To use the desktop's own title bar instead, open **Settings** and under **Title bar** pick **System**. Open windows switch at once. While an update waits for you, the system title bar cannot show it, so Transitus adds its glowing name at the left end of the toolbar ([Updates](updates.md))
 
 Platform notes:
 

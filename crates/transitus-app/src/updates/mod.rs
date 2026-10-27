@@ -79,6 +79,7 @@ pub use control::UpdateControl;
 use dialog::UpdateUi;
 use exit::ExitSlot;
 pub use exit::finish_exit;
+pub use view::Offer;
 
 use crate::session_lock::VaultSlot;
 use crate::window_modes::WindowModes;
@@ -308,6 +309,11 @@ impl Updates {
     #[allow(dead_code, reason = "the UI items 15-7 and 15-8 render it")]
     pub fn status(&self) -> &UpdateStatus {
         &self.status
+    }
+
+    /// The update that waits for the user, when there is one.
+    pub fn offer(&self) -> Option<Offer> {
+        Offer::of_status(&self.status)
     }
 
     /// How the MSI install started by the previous run ended; handed out once.

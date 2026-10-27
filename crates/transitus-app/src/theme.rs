@@ -708,6 +708,17 @@ impl Derived {
         )
     }
 
+    /// The color of the application name's glow while an update is on offer: the palette accent
+    /// (like the "changed" tab mark) moved until it is [`floor::SELECTION`] from the bar and
+    /// hover fills the name can sit on.
+    pub fn update_glow(theme: &iced::Theme) -> Color {
+        Self::clear_of(
+            theme.palette().primary,
+            theme,
+            &[Self::panel_fill(theme), Self::hover_fill(theme)],
+        )
+    }
+
     /// `base` moved toward the body text, or failing that toward the page, until it is
     /// [`floor::SELECTION`] from every one of `fills`.
     fn clear_of(base: Color, theme: &iced::Theme, fills: &[Color]) -> Color {
@@ -1537,6 +1548,25 @@ mod tests {
                 ("selected", Derived::tab_fill(&iced, true).color),
             ] {
                 let ratio = mark.relative_contrast(fill);
+                assert!(
+                    ratio >= floor::SELECTION,
+                    "{} on {what}: {ratio:.2}",
+                    theme.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_update_glow_clears_the_selection_floor_on_the_bar_and_hover_fills() {
+        for theme in ThemeCatalog::builtin().themes() {
+            let iced = theme.iced();
+            let glow = Derived::update_glow(&iced);
+            for (what, fill) in [
+                ("bar", Derived::panel_fill(&iced)),
+                ("hover", Derived::hover_fill(&iced)),
+            ] {
+                let ratio = glow.relative_contrast(fill);
                 assert!(
                     ratio >= floor::SELECTION,
                     "{} on {what}: {ratio:.2}",

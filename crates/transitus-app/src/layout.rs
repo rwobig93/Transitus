@@ -220,15 +220,25 @@ pub fn button_group<'a, M: 'a>(
         .into()
 }
 
-/// The toolbar: the `connect` bar and the `right` buttons with a separator in a [`TOOLBAR_GAP`]
-/// between the groups. The connect bar gives way first when the window is narrow, so the gaps
-/// hold at every width.
-pub fn toolbar_row<'a, M: 'a>(connect: Element<'a, M>, right: Element<'a, M>) -> Element<'a, M> {
-    row![connect, separator(), right]
-        .width(Length::Fill)
-        .padding([0.0, style::SPACE_SM])
-        .align_y(Alignment::Center)
-        .into()
+/// The toolbar: an optional `leading` element, the `connect` bar and the `right` buttons with a
+/// separator in a [`TOOLBAR_GAP`] between the groups. The connect bar gives way first when the
+/// window is narrow, so the gaps hold at every width. Without `leading` its place stays empty,
+/// so the connect bar keeps its widget state when `leading` comes and goes.
+pub fn toolbar_row<'a, M: 'a>(
+    leading: Option<Element<'a, M>>,
+    connect: Element<'a, M>,
+    right: Element<'a, M>,
+) -> Element<'a, M> {
+    row![
+        leading.unwrap_or_else(|| space().into()),
+        connect,
+        separator(),
+        right
+    ]
+    .width(Length::Fill)
+    .padding([0.0, style::SPACE_SM])
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// The status bar's content: the application text on one clipped line and, after a separator,
@@ -374,6 +384,13 @@ mod tests {
         }
 
         fn row(&self) -> Element<'_, &'static str> {
+            self.row_after(None)
+        }
+
+        fn row_after<'a>(
+            &'a self,
+            leading: Option<Element<'a, &'static str>>,
+        ) -> Element<'a, &'static str> {
             use crate::session_lock::Message as Lock;
             use crate::widgets::connect_bar::Placement;
 
@@ -390,6 +407,7 @@ mod tests {
                     .chain([settings_button("settings")]),
             );
             toolbar_row(
+                leading,
                 container(self.connect.view(Placement::Toolbar).map(|_| "connect"))
                     .width(Length::Fill)
                     .id("toolbar-test-connect-region")
@@ -464,6 +482,45 @@ mod tests {
                 "{window}: inside the row padding"
             );
         }
+    }
+
+    #[test]
+    fn a_leading_element_sits_left_of_the_connect_bar_and_none_leaves_the_row_as_it_was() {
+        let parts = Parts::new(crate::panels::state::CONNECT_WIDTH_DEFAULT);
+        let alone = region(&parts.placed(1280.0));
+        assert_eq!(
+            alone.x,
+            style::SPACE_SM,
+            "nothing in front of the connect bar"
+        );
+
+        let leading = container(space())
+            .width(120.0)
+            .height(20.0)
+            .id("toolbar-test-leading")
+            .into();
+        let mut probe = crate::panels::focus_probe::Probe::new(
+            container(parts.row_after(Some(leading)))
+                .width(1280.0)
+                .into(),
+        );
+        let mut placed = Placed::default();
+        probe.operate(&mut placed);
+        let leading = placed
+            .containers
+            .iter()
+            .find(|(id, _)| {
+                id.as_ref() == Some(&iced::advanced::widget::Id::new("toolbar-test-leading"))
+            })
+            .map(|(_, bounds)| *bounds)
+            .expect("the leading element");
+        let connect = region(&placed);
+        assert_eq!(leading.x, style::SPACE_SM);
+        assert_eq!(
+            connect.x,
+            leading.x + leading.width,
+            "the connect bar follows it"
+        );
     }
 
     #[test]

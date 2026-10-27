@@ -2314,8 +2314,14 @@ impl App {
                 )
                 .chain([layout::settings_button(Message::OpenSettings)]),
         );
+        // The system title bar cannot show the name, so while an update waits the toolbar does.
+        let main = self.windows.main_window();
+        let name = title_bar::AppName::new(self.updates.offer());
+        let bar = self.windows.title_bar(main);
+        let leading = (bar.is_none() && name.is_offered()).then(|| name.view());
         let toolbar = focus_report(
             layout::toolbar_row(
+                leading,
                 self.connect_bar
                     .view(Placement::Toolbar)
                     .map(Message::ConnectBar),
@@ -2324,9 +2330,8 @@ impl App {
             Message::ToolbarFocused,
         );
         // With the custom title bar the toolbar is the window's bar, so no row is added.
-        let main = self.windows.main_window();
-        let toolbar = match self.windows.title_bar(main) {
-            Some(bar) => bar.bar(toolbar, move |message| {
+        let toolbar = match bar {
+            Some(bar) => bar.bar(name.view(), toolbar, move |message| {
                 Message::Windows(window_modes::Message::TitleBar(main, message))
             }),
             None => toolbar,
@@ -6156,6 +6161,47 @@ mod tests {
 
         let _ = app.update(Message::Updates(updates::Message::Open));
         assert_eq!(update_windows(&app), [window], "no second window");
+    }
+
+    #[test]
+    fn the_system_title_bar_shows_the_app_name_in_the_toolbar_only_while_an_update_waits() {
+        use crate::credential_origin::probe::texts;
+        use transitus_core::settings::TitleBarStyle;
+        use transitus_update::UpdateStatus;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_offer(&dir);
+        let main = app.windows.main_window();
+        let names = |app: &App| {
+            texts(app.view(main))
+                .iter()
+                .filter(|text| text.as_str() == strings::APP_NAME)
+                .count()
+        };
+        assert_eq!(names(&app), 1, "the custom bar always draws it");
+
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::TitleBarSelected(TitleBarStyle::Native),
+        ));
+        assert_eq!(names(&app), 1, "an update is on offer");
+
+        let _ = app.update(update_status(UpdateStatus::Downloading {
+            done: 1,
+            total: 4,
+        }));
+        assert_eq!(
+            names(&app),
+            0,
+            "nothing waits for the user while it downloads"
+        );
+
+        let _ = app.update(update_status(UpdateStatus::RestartRequired {
+            version: semver::Version::new(1, 3, 0),
+        }));
+        assert_eq!(names(&app), 1, "a restart waits for the user");
+
+        let _ = app.update(update_status(UpdateStatus::UpToDate));
+        assert_eq!(names(&app), 0);
     }
 
     #[test]

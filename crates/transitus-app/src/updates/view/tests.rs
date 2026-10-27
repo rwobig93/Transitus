@@ -31,6 +31,41 @@ fn available() -> UpdateStatus {
     }
 }
 
+#[test]
+fn only_an_update_that_waits_for_the_user_is_an_offer() {
+    let manual = UpdateStatus::ManualInstall {
+        version: v(1, 2),
+        package: PathBuf::from("transitus.deb"),
+    };
+    let restart = UpdateStatus::RestartRequired { version: v(1, 2) };
+    for (status, label) in [
+        (available(), "Update 1.2.0 available"),
+        (manual, "Update 1.2.0 downloaded"),
+        (restart, "Restart to finish the update"),
+    ] {
+        let offer = Offer::of_status(&status).unwrap_or_else(|| panic!("{status:?}"));
+        assert_eq!(offer.version, "1.2.0", "{status:?}");
+        assert_eq!(offer.label, label, "{status:?}");
+    }
+    for status in [
+        UpdateStatus::Disabled,
+        UpdateStatus::Idle { last_check: None },
+        UpdateStatus::Checking,
+        UpdateStatus::UpToDate,
+        UpdateStatus::Downloading { done: 1, total: 2 },
+        UpdateStatus::Ready,
+        UpdateStatus::Applying,
+        UpdateStatus::InstallerLaunched { version: v(1, 2) },
+        UpdateStatus::Deferred {
+            version: v(1, 2),
+            until: DeferredUntil::NextStart,
+        },
+        failed_install(InstallError::Cancelled),
+    ] {
+        assert_eq!(Offer::of_status(&status), None, "{status:?}");
+    }
+}
+
 fn failed_install(error: InstallError) -> UpdateStatus {
     UpdateStatus::Failed {
         error: UpdateFailure::Install(error),

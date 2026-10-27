@@ -5491,6 +5491,12 @@ pub fn title_bar_version(version: impl Display) -> String {
     format!("{APP_NAME} {version}")
 }
 
+/// The tip of the main title bar's name while an update waits: the running version, then what
+/// the status line says about the update.
+pub fn title_bar_update_tip(version: impl Display, offer: &str) -> String {
+    format!("{APP_NAME} {version} - {offer}")
+}
+
 pub const LABEL_TOOLTIP_DELAY: &str = "Tooltip delay";
 
 /// "Instant", or the delay in milliseconds.

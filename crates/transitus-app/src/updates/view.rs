@@ -146,6 +146,29 @@ impl Indicator {
     }
 }
 
+/// An update that waits for the user: a new version to install, a downloaded package to install
+/// by hand, or a restart to finish. The application name in the title bar glows while one exists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    pub version: String,
+    /// What the status line says about it, such as "Update 1.2.0 available".
+    pub label: String,
+}
+
+impl Offer {
+    /// The offer in `status`, `None` for every state that needs nothing from the user.
+    pub fn of_status(status: &UpdateStatus) -> Option<Self> {
+        let version = match status {
+            UpdateStatus::Available { info, .. } => info.version.to_string(),
+            UpdateStatus::ManualInstall { version, .. }
+            | UpdateStatus::RestartRequired { version } => version.to_string(),
+            _ => return None,
+        };
+        let label = Indicator::of_status(status)?.text;
+        Some(Self { version, label })
+    }
+}
+
 /// How far a download is, 0 to 100; `None` while the total is not known.
 pub fn percent(done: u64, total: u64) -> Option<u8> {
     if total == 0 {

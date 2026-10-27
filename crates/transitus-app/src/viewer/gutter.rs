@@ -4,15 +4,17 @@
 //! cannot follow. With numbers on, the editor is instead given the height of the whole document
 //! and sits next to the gutter in one scrollable, which then does all the scrolling. That needs
 //! every row to be one line high, so the numbered view never wraps. Like the hex view, the
-//! gutter draws only the rows in view and uses spacers for the rest.
+//! gutter draws only the rows in view and uses spacers for the rest. The gutter is laid over the
+//! text and shifted by the horizontal offset, so it stays at the left edge of the view while the
+//! text scrolls sideways under it.
 
 use std::ops::Range;
 
 use iced::widget::scrollable::{AbsoluteOffset, Viewport};
 use iced::widget::text::{Alignment as TextAlignment, LineHeight, Wrapping};
 use iced::widget::text_editor::{Action, Content, Motion};
-use iced::widget::{column, space, text};
-use iced::{Element, Font, Length, Pixels};
+use iced::widget::{column, container, space, stack, text};
+use iced::{Element, Font, Length, Padding, Pixels};
 
 use super::CHAR_WIDTH;
 use crate::style;
@@ -25,6 +27,9 @@ const OVERSCAN: usize = 24;
 const MIN_VIEWPORT: f32 = 1600.0;
 /// The editor's padding above its first row and below its last.
 const PADDING: f32 = style::SPACE_SM;
+/// The most lines that get numbers. Scroll offsets and row positions are `f32`, which counts whole
+/// pixels only up to 2^24; at this many rows the text is about 9.5 million pixels high.
+pub const MAX_NUMBERED_LINES: usize = 500_000;
 
 /// Height of one row of the text: the editor's own line height.
 pub fn row_height() -> f32 {
@@ -38,15 +43,27 @@ pub fn row_height() -> f32 {
 pub struct TextScroll {
     top: f32,
     height: f32,
+    /// How far the view is scrolled to the right.
+    x: f32,
 }
 
 impl TextScroll {
     pub fn new(top: f32, height: f32) -> Self {
-        Self { top, height }
+        Self {
+            top,
+            height,
+            x: 0.0,
+        }
     }
 
     pub fn of(viewport: Viewport) -> Self {
-        Self::new(viewport.absolute_offset().y, viewport.bounds().height)
+        let offset = viewport.absolute_offset();
+        Self::new(offset.y, viewport.bounds().height).scrolled_right(offset.x)
+    }
+
+    /// The same view after scrolling `x` to the right.
+    pub fn scrolled_right(self, x: f32) -> Self {
+        Self { x, ..self }
     }
 
     /// The rows to draw out of `total`: those in view plus the overscan.
@@ -158,8 +175,33 @@ impl Gutter {
         out
     }
 
+    /// `editor` with the gutter laid over its left edge, held at the left edge of the view
+    /// whatever `scroll` has moved sideways. The editor leaves room for the gutter at its left.
+    pub fn beside<'a, M: 'a>(
+        &self,
+        editor: impl Into<Element<'a, M>>,
+        scroll: TextScroll,
+    ) -> Element<'a, M> {
+        let pinned = container(self.view(scroll))
+            .padding(Padding {
+                left: scroll.x.max(0.0),
+                ..Padding::ZERO
+            })
+            .style(|theme: &iced::Theme| {
+                container::Style::default().background(theme.palette().background)
+            });
+        stack![
+            container(editor).padding(Padding {
+                left: self.width(),
+                ..Padding::ZERO
+            }),
+            pinned
+        ]
+        .into()
+    }
+
     /// The gutter for the rows `scroll` has in view, as tall as the whole text.
-    pub fn view<'a, M: 'a>(&self, scroll: TextScroll) -> Element<'a, M> {
+    fn view<'a, M: 'a>(&self, scroll: TextScroll) -> Element<'a, M> {
         let row = row_height();
         let rows = scroll.visible(self.lines);
         column![
@@ -243,6 +285,22 @@ mod tests {
         );
         assert_eq!(TextScroll::default().follow(0), Some(0.0));
         assert!(TextScroll::default().follow(9).is_some_and(|y| y > 0.0));
+    }
+
+    #[test]
+    fn every_numbered_row_has_an_exact_position() {
+        let tallest = row_height() * MAX_NUMBERED_LINES as f32 + 2.0 * PADDING;
+        assert!(tallest < 16_777_216.0, "{tallest}");
+        assert_eq!(Gutter::new(MAX_NUMBERED_LINES).content_height(), tallest);
+    }
+
+    #[test]
+    fn the_sideways_offset_survives_following_a_row() {
+        let view = TextScroll::new(10.0, 700.0).scrolled_right(120.0);
+        assert_eq!(view.x, 120.0);
+        assert_eq!(view.scrolled_to(50.0).x, 120.0);
+        assert_eq!(view.scrolled_to(50.0).top, 50.0);
+        assert_eq!(TextScroll::new(10.0, 700.0).x, 0.0);
     }
 
     #[test]

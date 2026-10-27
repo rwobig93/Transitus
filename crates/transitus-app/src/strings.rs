@@ -1658,6 +1658,8 @@ pub const VIEWER_MODE_HEX: &str = "Hex";
 pub const VIEWER_WRAP: &str = "Wrap lines";
 pub const VIEWER_LINE_NUMBERS: &str = "Line numbers";
 pub const VIEWER_WRAP_OFF_WITH_NUMBERS: &str = "Lines do not wrap while line numbers are shown";
+pub const VIEWER_NUMBERS_TOO_MANY_LINES: &str =
+    "Line numbers are not offered for a file with this many lines";
 pub const VIEWER_FIND: &str = "Find";
 pub const VIEWER_FIND_PLACEHOLDER: &str = "Find in file";
 pub const VIEWER_FIND_NEXT: &str = "Next";

@@ -45,7 +45,7 @@ use iced::{
 };
 
 use self::find::{Find, Match};
-use self::gutter::{Gutter, TextScroll};
+use self::gutter::{Gutter, MAX_NUMBERED_LINES, TextScroll};
 use self::hex::HexScroll;
 use self::load::{Document, Loader, Mode, Notice, Picture};
 use crate::dialogs::ModalKeys;
@@ -254,7 +254,17 @@ impl Ready {
         }
     }
 
+    /// Whether the text is short enough to be numbered.
+    fn can_number(&self) -> bool {
+        self.text
+            .as_ref()
+            .is_some_and(|content| content.line_count() <= MAX_NUMBERED_LINES)
+    }
+
     fn toggle_line_numbers(&mut self, scroll: &Id) -> Task<Message> {
+        if !self.line_numbers && !self.can_number() {
+            return Task::none();
+        }
         self.line_numbers = !self.line_numbers;
         let above = std::mem::take(&mut self.text_scroll).rows_above();
         if self.line_numbers {
@@ -518,18 +528,24 @@ impl FileViewer {
                 } else {
                     Self::tool(strings::VIEWER_WRAP, Message::WrapToggled, ready.wrap)
                 };
-                tools = tools
-                    .push(wrap)
-                    .push(Self::tool(
+                let numbers = if ready.line_numbers || ready.can_number() {
+                    Self::tool(
                         strings::VIEWER_LINE_NUMBERS,
                         Message::LineNumbersToggled,
                         ready.line_numbers,
-                    ))
-                    .push(Self::tool(
-                        strings::VIEWER_FIND,
-                        Message::FindOpen,
-                        ready.find.is_open(),
-                    ));
+                    )
+                } else {
+                    with_reason(
+                        Self::disabled_tool(strings::VIEWER_LINE_NUMBERS),
+                        Some(strings::VIEWER_NUMBERS_TOO_MANY_LINES),
+                        tooltip::Position::Bottom,
+                    )
+                };
+                tools = tools.push(wrap).push(numbers).push(Self::tool(
+                    strings::VIEWER_FIND,
+                    Message::FindOpen,
+                    ready.find.is_open(),
+                ));
             }
             Mode::Image => {
                 tools = tools
@@ -654,7 +670,7 @@ impl FileViewer {
         if ready.line_numbers {
             let gutter = Gutter::new(content.line_count());
             let editor = editor.height(gutter.content_height());
-            return scrollable(row![gutter.view(ready.text_scroll), editor])
+            return scrollable(gutter.beside(editor, ready.text_scroll))
                 .id(self.scroll_id.clone())
                 .on_scroll(|viewport| Message::TextScrolled(TextScroll::of(viewport)))
                 .direction(scrollable::Direction::Both {

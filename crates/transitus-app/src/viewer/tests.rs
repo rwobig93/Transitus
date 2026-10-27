@@ -236,11 +236,16 @@ fn viewers_are_kept_per_window_and_dropped_when_their_window_is_gone() {
 
 /// Every text the view of `viewer` shows, in tree order.
 fn shown(viewer: &FileViewer) -> Vec<String> {
-    struct Texts(Vec<String>);
+    shown_at(viewer).into_iter().map(|(_, text)| text).collect()
+}
+
+/// Every text the view of `viewer` shows with where it is laid out, in tree order.
+fn shown_at(viewer: &FileViewer) -> Vec<(iced::Rectangle, String)> {
+    struct Texts(Vec<(iced::Rectangle, String)>);
 
     impl Operation for Texts {
-        fn text(&mut self, _: Option<&Id>, _: iced::Rectangle, text: &str) {
-            self.0.push(text.to_owned());
+        fn text(&mut self, _: Option<&Id>, bounds: iced::Rectangle, text: &str) {
+            self.0.push((bounds, text.to_owned()));
         }
 
         fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
@@ -395,4 +400,48 @@ fn page_keys_move_by_the_rows_in_view_in_the_numbered_view() {
     assert_eq!(line(&mut viewer), 40);
     let cursor = ready(&mut viewer).text.as_ref().expect("text").cursor();
     assert_eq!(cursor.selection.map(|from| from.line), Some(20));
+}
+
+#[test]
+fn line_numbers_are_refused_above_the_line_cap() {
+    let lines = |count: usize| lines_document("\n".repeat(count - 1));
+
+    let mut viewer = viewer_with(lines(gutter::MAX_NUMBERED_LINES));
+    assert!(ready(&mut viewer).can_number());
+    viewer.update(Message::LineNumbersToggled);
+    assert!(ready(&mut viewer).line_numbers, "at the cap");
+
+    let mut viewer = viewer_with(lines(gutter::MAX_NUMBERED_LINES + 1));
+    assert!(!ready(&mut viewer).can_number());
+    viewer.update(Message::LineNumbersToggled);
+    assert!(!ready(&mut viewer).line_numbers, "one above the cap");
+}
+
+#[test]
+fn the_gutter_is_still_drawn_when_the_view_is_scrolled_sideways() {
+    let wide = format!("{}\nshort\n", "x".repeat(400));
+    let mut viewer = viewer_with(lines_document(wide));
+    viewer.update(Message::LineNumbersToggled);
+    viewer.update(Message::TextScrolled(
+        TextScroll::new(0.0, 400.0).scrolled_right(900.0),
+    ));
+    assert_eq!(
+        ready(&mut viewer).text_scroll,
+        TextScroll::new(0.0, 400.0).scrolled_right(900.0)
+    );
+    let gutter_x = |viewer: &FileViewer| {
+        shown_at(viewer)
+            .into_iter()
+            .find_map(|(bounds, text)| (text == "1\n2\n3").then_some(bounds.x))
+            .expect("the gutter is drawn")
+    };
+    let pinned = gutter_x(&viewer);
+
+    viewer.update(Message::TextScrolled(TextScroll::new(0.0, 400.0)));
+    let home = gutter_x(&viewer);
+    assert!(
+        (pinned - home - 900.0).abs() < 0.5,
+        "the gutter follows the horizontal offset: {pinned} against {home}"
+    );
+    drop(Ui::new(viewer.view()));
 }

@@ -1,5 +1,6 @@
 //! The connecting view of a session tab: a spinner, what is going on and how long the connect
-//! has taken against the protocol's connect timeout.
+//! has taken against the protocol's connect timeout (the limit is left out once the time has
+//! reached it).
 //!
 //! [`ConnectClock`] is the model: started when a connect begins, paused while a prompt (host
 //! key, password, certificate, vault unlock) waits on the user, so it shows what the enforced
@@ -80,9 +81,13 @@ impl ConnectClock {
             .saturating_sub(self.paused)
     }
 
-    /// `0.8s / 30s`, or `0.8s` without a timeout.
+    /// `0.8s / 30s`, or `0.8s` without a timeout or once the time has reached it (waits the
+    /// clock cannot see, like an agent confirmation, and the budgets of jump hops would
+    /// otherwise show a limit that is already passed).
     pub fn label(&self, now: Instant) -> String {
-        strings::connect_elapsed(self.elapsed(now), self.timeout)
+        let elapsed = self.elapsed(now);
+        let timeout = self.timeout.filter(|timeout| elapsed < *timeout);
+        strings::connect_elapsed(elapsed, timeout)
     }
 }
 
@@ -282,6 +287,21 @@ mod tests {
         assert!(clock.set_paused(false, t0 + secs(62.0)));
         assert_eq!(clock.elapsed(t0 + secs(63.5)), secs(3.5));
         assert_eq!(clock.label(t0 + secs(63.5)), "3.5s / 30s");
+    }
+
+    #[test]
+    fn a_clock_drops_the_limit_once_the_time_has_reached_it() {
+        let t0 = Instant::now();
+        let mut clock = ConnectClock::start(t0, Some(secs(30.0)));
+        assert_eq!(clock.label(t0 + secs(29.9)), "29.9s / 30s");
+        assert_eq!(clock.label(t0 + secs(30.0)), "30.0s");
+        assert_eq!(clock.label(t0 + secs(31.0)), "31.0s");
+
+        // Paused time does not count towards the limit.
+        clock.set_paused(true, t0 + secs(10.0));
+        clock.set_paused(false, t0 + secs(50.0));
+        assert_eq!(clock.label(t0 + secs(60.0)), "20.0s / 30s");
+        assert_eq!(clock.label(t0 + secs(75.0)), "35.0s");
     }
 
     #[test]

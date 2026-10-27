@@ -21,7 +21,7 @@ use super::{
 };
 use crate::session::test_support::{ClosedPort, FakeXServer, wait_until};
 
-fn spec_with(server: &SshServer, options: SshSessionOptions) -> ConnectSpec {
+pub(super) fn spec_with(server: &SshServer, options: SshSessionOptions) -> ConnectSpec {
     let config = ProtocolConfig::Ssh(SshSessionConfig {
         host: "127.0.0.1".into(),
         port: Some(server.addr.port()),
@@ -40,7 +40,11 @@ fn spec_with(server: &SshServer, options: SshSessionOptions) -> ConnectSpec {
     .with_username("alice")
 }
 
-fn local(bind_addr: &str, bind_port: u16, allow_non_loopback_bind: bool) -> PortForwardSpec {
+pub(super) fn local(
+    bind_addr: &str,
+    bind_port: u16,
+    allow_non_loopback_bind: bool,
+) -> PortForwardSpec {
     PortForwardSpec::Local {
         bind_addr: bind_addr.into(),
         bind_port,
@@ -70,7 +74,7 @@ fn dynamic(bind_addr: &str) -> PortForwardSpec {
     }
 }
 
-fn forwarding(forwards: Vec<PortForwardSpec>) -> SshSessionOptions {
+pub(super) fn forwarding(forwards: Vec<PortForwardSpec>) -> SshSessionOptions {
     SshSessionOptions {
         forwards: Some(forwards),
         ..SshSessionOptions::default()
@@ -89,20 +93,20 @@ fn x11(mode: X11Mode, display: String) -> SshSessionOptions {
 }
 
 /// A harness whose admin policy gates SSH forwarding with `gate`.
-fn harness(server: &SshServer, gate: SshForwardingGate) -> Harness {
+pub(super) fn harness(server: &SshServer, gate: SshForwardingGate) -> Harness {
     let mut h = system_harness(Some(server), FakeBackend::new());
     h.effective.ssh_forwarding_gate = gate;
     h
 }
 
-async fn connected(h: &mut Harness, spec: ConnectSpec) -> TabId {
+pub(super) async fn connected(h: &mut Harness, spec: ConnectSpec) -> TabId {
     let tab = connect(h, spec);
     states_until(h, tab, is_connected).await;
     wait_for_screen(h, tab, "welcome").await;
     tab
 }
 
-fn warnings(h: &Harness, tab: TabId) -> Vec<Warning> {
+pub(super) fn warnings(h: &Harness, tab: TabId) -> Vec<Warning> {
     h.sessions
         .status(tab)
         .map(|status| status.warnings().to_vec())
@@ -129,7 +133,7 @@ fn denied(feature: ForwardingFeature) -> Warning {
 }
 
 /// Gives a forward driver, were there one, time to start what it would start.
-async fn settle(h: &mut Harness) {
+pub(super) async fn settle(h: &mut Harness) {
     for _ in 0..50 {
         h.pump();
         tokio::time::sleep(Duration::from_millis(2)).await;

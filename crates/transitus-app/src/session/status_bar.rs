@@ -7,7 +7,8 @@
 //! Every phase-5 security control has a user-facing half here (unencrypted Telnet, Terrapin /
 //! strict KEX, legacy algorithms, agent forwarding, trusted X11, non-loopback forwards, ...).
 //! [`SessionStatus`] keeps each warning for the life of the tab: a warning is never replaced
-//! by another one, never dismissed and never cleared by a reconnect, and the bar shows all of
+//! by another one, never dismissed and never cleared by a reconnect (except the policy notice,
+//! which describes the connection it was raised for), and the bar shows all of
 //! them together whenever the session's tab is active. Warnings are deduplicated by what they
 //! say, so a reconnect that raises the same condition again does not repeat it. Derived
 //! warnings (the legacy algorithms actually negotiated) are recomputed from the latest
@@ -19,6 +20,7 @@
 use iced::widget::{column, container, row, text, tooltip};
 use iced::{Alignment, Element, Length, Pixels, Theme};
 use transitus_core::model::ForwardingFeature;
+use transitus_core::settings::Tightened;
 use transitus_ssh::events::{NegotiatedAlgorithms, SshEvent, SshWarning};
 use transitus_ssh::forward::ForwardKind;
 use transitus_ssh::profile::{LegacyReport, legacy_in_use};
@@ -69,6 +71,9 @@ pub enum Warning {
     /// The session has a port knock, but it reaches the server through a jump host or proxy,
     /// so no knock is sent for it.
     KnockNotSent,
+    /// A policy change forbade something this connection still has; a reconnect resolves the
+    /// policy again and removes it.
+    PolicyTightened(Tightened),
 }
 
 impl Warning {
@@ -197,6 +202,12 @@ impl SessionStatus {
             Some(existing) => *existing = warning,
             None => self.warnings.push(warning),
         }
+    }
+
+    /// Drops the warnings that a policy change made about the previous connection.
+    pub fn clear_policy_tightened(&mut self) {
+        self.warnings
+            .retain(|warning| !matches!(warning, Warning::PolicyTightened(_)));
     }
 
     /// The active algorithm profile's standing legacy warning (5-3).
@@ -664,6 +675,34 @@ mod tests {
     use transitus_ssh::profile::AlgorithmProfile;
 
     use super::*;
+
+    #[test]
+    fn a_policy_notice_is_shown_once_and_a_reconnect_removes_only_it() {
+        let mut status = SessionStatus::new(Protocol::Ssh, "h");
+        status.warn(Warning::Ssh(SshWarning::AgentForwardingEnabled));
+        status.warn(Warning::PolicyTightened(Tightened::SshAgentForwarding));
+        status.warn(Warning::PolicyTightened(Tightened::SshAgentForwarding));
+        status.warn(Warning::PolicyTightened(Tightened::SshX11Forwarding));
+        assert_eq!(status.warnings().len(), 3);
+
+        status.clear_policy_tightened();
+
+        assert_eq!(
+            status.warnings(),
+            [Warning::Ssh(SshWarning::AgentForwardingEnabled)]
+        );
+    }
+
+    #[test]
+    fn the_policy_notice_names_the_feature_and_asks_for_a_reconnect() {
+        let text = Warning::PolicyTightened(Tightened::SshAgentForwarding).text();
+
+        assert!(text.contains("SSH agent forwarding"), "{text}");
+        assert!(
+            text.ends_with("this tab still has it. Reconnect to apply"),
+            "{text}"
+        );
+    }
 
     fn negotiated(strict_kex: bool, host_key: &str) -> NegotiatedAlgorithms {
         NegotiatedAlgorithms {

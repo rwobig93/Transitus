@@ -58,6 +58,7 @@ mod keepalive;
 mod knock;
 mod local_shell;
 mod policy_refresh;
+mod policy_tightened;
 mod prompt_origin;
 mod protocol_profiles;
 mod reapply_profiles;

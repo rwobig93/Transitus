@@ -176,7 +176,12 @@ fn a_security_mode_the_policy_allows_follows_and_shows_its_warning() {
     f.send(RdpEvent::State(TransportState::Connecting));
 
     assert_eq!(target.security, RdpSecurity::TlsOnly);
-    assert!(f.entry().warnings().contains(&strings::RDP_NLA_OFF_WARNING));
+    assert!(
+        f.entry()
+            .warnings()
+            .iter()
+            .any(|warning| *warning == strings::RDP_NLA_OFF_WARNING)
+    );
 }
 
 #[test]

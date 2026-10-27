@@ -243,7 +243,7 @@ To back up Transitus, copy the config and data folders while it is not running, 
 
 ## Administrator policy
 
-An administrator can fix settings for every user: in the registry key `HKLM\Software\Policies\Transitus` on Windows, or in `/etc/transitus/policy.d/*.toml` on Linux. A setting that policy sets overrides the user's file and is shown locked. The policy pages for administrators are: [local API](../admin/local-api-policy.md), [changed server identities](../admin/changed-identity-policy.md), [update checks](../admin/update-check-policy.md), [Kerberos](../admin/kerberos.md), [smart card on Linux](../admin/smartcard-linux.md) and [RDP smart card sign-in](../admin/rdp-smartcard-sign-in.md)
+An administrator can fix settings for every user: in the registry key `HKLM\Software\Policies\Transitus` on Windows, or in `/etc/transitus/policy.d/*.toml` on Linux. A setting that policy sets overrides the user's file and is shown locked. The policy pages for administrators are: [local API](../admin/local-api-policy.md), [changed server identities](../admin/changed-identity-policy.md), [update checks](../admin/update-check-policy.md), [Kerberos](../admin/kerberos.md), [smart card on Linux](../admin/smartcard-linux.md) and [RDP smart card sign-in](../admin/rdp-smartcard-sign-in.md). A policy change reaches new tabs and reconnects; a tab that is already open keeps what it connected with, and if it still holds something the policy now forbids (a forward, a shared folder, a redirected card) its status bar shows a warning to reconnect
 
 ## Troubleshooting
 

@@ -67,19 +67,22 @@ use std::time::{Instant, SystemTime};
 
 use iced::{Element, Task, window};
 use tokio::sync::{mpsc, watch};
-use transitus_core::model::{SessionId, SessionLogging, TerminalGroupSettings, TerminalSettings};
+use transitus_core::model::{
+    SessionId, SessionLogging, TerminalGroupSettings, TerminalSettings, X11Mode,
+};
 use transitus_core::profiles::ProtocolProfileSet;
-use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings};
+use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings, Tightened};
 use transitus_core::tab_title::TabTitle;
 use transitus_local::ShellExit;
 use transitus_serial::SerialControl;
 use transitus_ssh::client::SshClient;
+use transitus_ssh::events::SshWarning;
 use transitus_ssh::fido::FileCounterStore;
 use transitus_ssh::hostkey::{
     ChangedHostKey, HostKeyPolicy, HostKeyPolicyOverlay, KnownHostsVerifier,
 };
 use transitus_ssh::known_hosts::{KnownHostsStore, ReadOnlyKnownHosts};
-use transitus_ssh::profile::AlgorithmPolicy;
+use transitus_ssh::profile::{AlgorithmPolicy, legacy_in_use};
 use transitus_ssh::resources::ResourceProbe;
 use transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT;
 use transitus_term::parser::TermEvent;
@@ -233,6 +236,37 @@ impl Entry {
         self.live = None;
         self.input.detach();
         self.status.set_forwards(Vec::new());
+    }
+
+    /// Whether this connected tab holds what `tightened` now forbids; `effective` is the
+    /// settings after the change.
+    fn uses(&self, tightened: Tightened, effective: &EffectiveSettings) -> bool {
+        let Target::Ssh(ssh) = &self.spec.target else {
+            return false;
+        };
+        if !self.connection.state().is_connected() {
+            return false;
+        }
+        match tightened {
+            Tightened::SshPortForwarding => !self.status.forwards().is_empty(),
+            Tightened::SshNonLoopbackBinds => self.status.warnings().iter().any(|warning| {
+                matches!(warning, Warning::Ssh(SshWarning::NonLoopbackForwardBind(_)))
+            }),
+            Tightened::SshAgentForwarding => ssh.options.agent_forwarding,
+            Tightened::SshX11Forwarding => ssh.options.x11.mode != X11Mode::Off,
+            Tightened::SshLegacyAlgorithms => self
+                .status
+                .negotiated()
+                .is_some_and(|negotiated| !legacy_in_use(negotiated).is_empty()),
+            Tightened::SshProfileNotAllowed => ssh.algorithm_profile.is_some_and(|id| {
+                effective
+                    .ssh_algorithm_policy
+                    .allowed_profiles
+                    .as_ref()
+                    .is_some_and(|allowed| !allowed.contains(&id))
+            }),
+            _ => false,
+        }
     }
 }
 
@@ -495,6 +529,20 @@ impl Sessions {
         changed |= live.rules.set(Self::algorithm_rules(effective));
         changed |= live.pkcs11_module.set(effective.pkcs11_module_path.clone());
         changed
+    }
+
+    /// Warns every connected tab that holds a feature a policy change just forbade, for the
+    /// gates in `tightened` (see `PolicyTightening`); `effective` is the settings after the
+    /// change. No tab is disconnected: a reconnect resolves the policy again and drops the
+    /// warning.
+    pub fn policy_tightened(&mut self, tightened: &[Tightened], effective: &EffectiveSettings) {
+        for entry in self.entries.values_mut() {
+            for &gate in tightened {
+                if entry.uses(gate, effective) {
+                    entry.status.warn(Warning::PolicyTightened(gate));
+                }
+            }
+        }
     }
 
     /// Deletes the session logs older than `days` from the session log folder under `data_dir`
@@ -1219,6 +1267,7 @@ impl Sessions {
             return Effects::none();
         };
         entry.stop();
+        entry.status.clear_policy_tightened();
         entry.generation += 1;
         let generation = entry.generation;
         let Some(connector) = self.connector.as_ref() else {

@@ -860,6 +860,14 @@ impl App {
                 );
                 // New tabs and reconnects use the policy and host key choices saved now.
                 self.sessions.refresh_policy(self.settings.effective());
+                let tightened = self.settings.take_tightened();
+                if !tightened.is_empty() {
+                    // Open tabs keep what they connected with; the ones holding something the
+                    // policy now forbids say so.
+                    self.sessions
+                        .policy_tightened(&tightened, self.settings.effective());
+                    self.rdp.policy_tightened(&tightened);
+                }
                 self.rdp.set_forbid_changed_update(
                     self.settings.effective().forbid_changed_identity_update,
                 );

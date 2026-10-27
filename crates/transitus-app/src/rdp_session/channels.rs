@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use iced::Task;
 use transitus_core::model::{ClipboardSharing, RdpChannelGate, RdpChannelSettings};
+use transitus_core::settings::Tightened;
 use transitus_display::{
     ClipboardBridge, ClipboardContent, ClipboardError, KeyEvent, RemoteInputEvent, Scancode,
 };
@@ -262,6 +263,17 @@ impl TabChannels {
     /// 7-12).
     pub fn signs_in_with_card(&self) -> bool {
         self.card_sign_in
+    }
+
+    /// Whether this tab shares what `tightened` forbids; gates that are not a channel say no.
+    pub fn uses(&self, tightened: Tightened) -> bool {
+        match tightened {
+            Tightened::RdpClipboard => self.clipboard.to_remote() || self.clipboard.from_remote(),
+            Tightened::RdpDrive => self.drive,
+            Tightened::RdpSmartCard => self.smartcard,
+            Tightened::RdpSmartCardSignIn => self.card_sign_in,
+            _ => false,
+        }
     }
 
     /// The server copied text: bring it home when that direction is on.

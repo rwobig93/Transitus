@@ -30,9 +30,9 @@ use transitus_core::model::{CredentialRef, SocksVersion};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
     self, AdminPolicy, ConnectBarChord, EffectiveSettings, LockedFields,
-    MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, Osc52Policy, PolicyIssue, ProxyKind,
-    ProxyMode, SettingsError, ThemeChoice, TimeWindow, TitleBarStyle, UpdateMode, UserSettings,
-    Weekday, Weekdays, WindowMode,
+    MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, Osc52Policy, PolicyIssue,
+    PolicyTightening, ProxyKind, ProxyMode, SettingsError, ThemeChoice, Tightened, TimeWindow,
+    TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
 };
 use transitus_core::storage::Loaded;
 use transitus_term::gate::{ClipboardRead, Query, TitleKind, Verdict};
@@ -1001,6 +1001,9 @@ pub struct SettingsModel {
     updates: UpdateInfo,
     /// Check now was pressed and the app has not sent the check yet.
     check_request: bool,
+    /// The gates the latest reload made stricter, until the app takes them
+    /// ([`SettingsModel::take_tightened`]).
+    tightened: Vec<Tightened>,
     /// What the panels show now, read from their owners ([`SettingsModel::sync_panels`]).
     session_list_open_on: OpenOn,
     drawer_open_on: OpenOn,
@@ -1084,6 +1087,7 @@ impl SettingsModel {
             window_mode_request: None,
             updates: UpdateInfo::default(),
             check_request: false,
+            tightened: Vec::new(),
             session_list_open_on: layout.left_open_on,
             drawer_open_on: layout.bottom_open_on,
             folder_mode: layout.folder_mode,
@@ -1257,6 +1261,12 @@ impl SettingsModel {
         self.session_list_open_on = session_list;
         self.drawer_open_on = drawer;
         self.folder_mode = folder_mode;
+    }
+
+    /// Takes the gates that reloads since the last call made stricter, in the fixed order of
+    /// `PolicyTightening`; the app warns the open tabs that still hold them.
+    pub fn take_tightened(&mut self) -> Vec<Tightened> {
+        std::mem::take(&mut self.tightened)
     }
 
     /// Takes the Check now request, if the button was pressed while it was usable; the app then
@@ -2196,6 +2206,15 @@ impl SettingsModel {
         self.reload()
     }
 
+    /// Remembers the gates `new` makes stricter than the settings shown now.
+    fn note_tightened(&mut self, new: &EffectiveSettings) {
+        for gate in PolicyTightening::between(&self.effective, new) {
+            if !self.tightened.contains(&gate) {
+                self.tightened.push(gate);
+            }
+        }
+    }
+
     /// Reads the resolved settings again, so the screen and the app follow the file.
     fn reload(&mut self) -> Result<(), SettingsError> {
         let (effective, locked, issues) = settings::load_effective(&self.config_dir)?;
@@ -2209,6 +2228,7 @@ impl SettingsModel {
         if effective.proxy != self.effective.proxy {
             self.proxy.follow(&effective.proxy);
         }
+        self.note_tightened(&effective);
         self.effective = effective;
         self.locked = locked;
         self.policy_issues = issues;
@@ -3009,6 +3029,30 @@ mod tests {
 
     fn find(model: &SettingsModel, id: RowId) -> Row {
         model.rows().into_iter().find(|r| r.id == id).expect("row")
+    }
+
+    #[test]
+    fn a_reload_that_forbids_more_reports_the_tightened_gates_once() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        let mut stricter = resolve_defaults();
+        stricter.rdp_channels.drive_redirection = false;
+        stricter.ssh_forwarding_gate.agent = false;
+
+        model.note_tightened(&stricter);
+        model.note_tightened(&stricter);
+
+        assert_eq!(
+            model.take_tightened(),
+            [Tightened::RdpDrive, Tightened::SshAgentForwarding]
+        );
+        assert!(model.take_tightened().is_empty(), "taken once");
+
+        model.effective = stricter;
+        model.note_tightened(&resolve_defaults());
+        assert!(
+            model.take_tightened().is_empty(),
+            "loosening reports nothing"
+        );
     }
 
     #[test]

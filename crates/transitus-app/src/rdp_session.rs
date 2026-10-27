@@ -52,6 +52,7 @@ pub mod prompt;
 pub mod retry;
 pub mod tab;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io;
@@ -67,7 +68,7 @@ use transitus_core::model::{
     CredentialRef, ProfileProtocol, ProtocolConfig, RdpChannelGate, RdpChannelSettings,
     RdpMonitorChoice, RdpSecurity, RdpSettings, RemoteDesktopUiSettings, Session, SessionId,
 };
-use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode};
+use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode, Tightened};
 use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{
     ClipboardError, DesktopSurfaces, DisplayRequest, KeyCombo, KeyboardLayout, Monitor,
@@ -510,6 +511,9 @@ struct Entry {
     keyboard_layout: u32,
     /// Clipboard and shared folder (7-4), set when the session starts.
     channels: TabChannels,
+    /// The gates a policy change made stricter while this session held what they forbid; shown
+    /// as warnings until the next connect, which resolves the policy again.
+    tightened: Vec<Tightened>,
     /// The session drew the desktop (a frame arrived).
     first_frame: bool,
     /// The latest attempt ended in a refused sign-in; cleared once connected. Every retry
@@ -1066,6 +1070,7 @@ impl RdpSessions {
             .map(|setup| MultiMonitor::new(setup.layout.clone(), setup.span));
         config.channels = channel_config;
         entry.channels = channels;
+        entry.tightened.clear();
         let dialer = match target.dialer(self.chains.as_ref(), tab) {
             Ok(dialer) => dialer,
             Err(notice) => {
@@ -1832,6 +1837,7 @@ impl Entry {
             group: None,
             keyboard_layout,
             channels: TabChannels::default(),
+            tightened: Vec::new(),
             first_frame: false,
             auth_failed: false,
             retargeted: Retargeted::default(),
@@ -1939,38 +1945,64 @@ impl Entry {
     }
 
     /// The standing warnings, shown in every state for the life of the tab.
-    fn warnings(&self) -> Vec<&'static str> {
+    fn warnings(&self) -> Vec<Cow<'static, str>> {
         let mut warnings = Vec::new();
         if self.security() == RdpSecurity::TlsOnly {
-            warnings.push(strings::RDP_NLA_OFF_WARNING);
+            warnings.push(Cow::Borrowed(strings::RDP_NLA_OFF_WARNING));
         }
         if self.channels.signs_in_with_card() {
-            warnings.push(strings::RDP_SMARTCARD_SIGN_IN_WARNING);
+            warnings.push(Cow::Borrowed(strings::RDP_SMARTCARD_SIGN_IN_WARNING));
         }
         if self.channels.shares_drive_read_only() {
-            warnings.push(strings::RDP_DRIVE_SHARED_READ_ONLY_WARNING);
+            warnings.push(Cow::Borrowed(strings::RDP_DRIVE_SHARED_READ_ONLY_WARNING));
         } else if self.channels.shares_drive() {
-            warnings.push(strings::RDP_DRIVE_SHARED_WARNING);
+            warnings.push(Cow::Borrowed(strings::RDP_DRIVE_SHARED_WARNING));
         }
         if self.channels.shares_smartcard() {
-            warnings.push(strings::RDP_SMARTCARD_SHARED_WARNING);
+            warnings.push(Cow::Borrowed(strings::RDP_SMARTCARD_SHARED_WARNING));
         }
+        warnings.extend(
+            self.tightened
+                .iter()
+                .map(|&tightened| Cow::Owned(strings::policy_tightened(tightened))),
+        );
         warnings
+    }
+
+    /// Whether this connected session holds what `tightened` now forbids.
+    fn uses(&self, tightened: Tightened) -> bool {
+        self.connection.state().is_connected()
+            && match tightened {
+                Tightened::RdpTlsOnly => self.security() == RdpSecurity::TlsOnly,
+                other => self.channels.uses(other),
+            }
     }
 }
 
 impl RdpSessions {
     /// The status summary and standing warnings of `tab` (tests and diagnostics).
     #[cfg(test)]
-    fn status(&self, tab: TabId) -> Option<(String, Vec<&'static str>)> {
+    fn status(&self, tab: TabId) -> Option<(String, Vec<Cow<'static, str>>)> {
         let entry = self.entries.get(&tab)?;
         Some((entry.summary(), entry.warnings()))
+    }
+
+    /// Warns every connected session that holds a feature a policy change just forbade; none is
+    /// disconnected. A reconnect resolves the policy again and drops the warning.
+    pub fn policy_tightened(&mut self, tightened: &[Tightened]) {
+        for entry in self.entries.values_mut() {
+            for &gate in tightened {
+                if entry.uses(gate) && !entry.tightened.contains(&gate) {
+                    entry.tightened.push(gate);
+                }
+            }
+        }
     }
 }
 
 /// What an RDP tab says about itself: its summary and standing warnings.
 fn entry_details(entry: &Entry) -> SessionDetails {
-    SessionDetails::new(entry.summary()).warnings(entry.warnings().into_iter().map(str::to_owned))
+    SessionDetails::new(entry.summary()).warnings(entry.warnings().into_iter().map(Cow::into_owned))
 }
 
 /// The one-line segment led by the keyboard cue (`keyboard`: whether the display holds the

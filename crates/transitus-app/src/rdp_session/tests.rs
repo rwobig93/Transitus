@@ -1080,7 +1080,10 @@ fn smart_card_sign_in_turns_nla_off_for_that_session_only_unless_the_policy_forb
         strings::RDP_SMARTCARD_SIGN_IN_WARNING,
         strings::RDP_SMARTCARD_SHARED_WARNING,
     ] {
-        assert!(warnings.contains(&warning), "{warnings:?}");
+        assert!(
+            warnings.iter().any(|shown| *shown == warning),
+            "{warnings:?}"
+        );
     }
     let _ = rdp.update(
         Message::Event {
@@ -2417,4 +2420,97 @@ fn a_reconnect_connects_directly_unless_the_sign_in_was_refused() {
             .is_some_and(|request| request.needs_password),
         "after a refused sign in the password is asked for"
     );
+}
+
+fn connected(rdp: &mut RdpSessions, windows: &mut WindowModes, tab: TabId) {
+    let _ = rdp.update(
+        Message::Event {
+            tab,
+            generation: 1,
+            event: RdpEvent::State(TransportState::Connected),
+        },
+        windows,
+    );
+}
+
+fn policy_warning(warnings: &[Cow<'static, str>], gate: Tightened) -> bool {
+    warnings
+        .iter()
+        .any(|warning| *warning == strings::policy_tightened(gate))
+}
+
+/// A policy that forbids a feature warns the connected tabs that hold it and nobody else, and
+/// disconnects none.
+#[test]
+fn a_stricter_policy_warns_only_the_connected_tabs_that_hold_the_feature() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let folder = tempfile::tempdir().expect("folder");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
+    let mut windows = windows();
+    let sharing = start_saved(
+        &mut rdp,
+        &mut windows,
+        shared_folder_session(dir.path(), folder.path(), false),
+        Some("pw"),
+    );
+    let plain = start_saved(&mut rdp, &mut windows, target(RdpSecurity::Nla), Some("pw"));
+
+    // A tab that is not connected yet has nothing to warn about.
+    rdp.policy_tightened(&[Tightened::RdpDrive]);
+    assert!(!policy_warning(
+        &rdp.status(sharing).expect("status").1,
+        Tightened::RdpDrive
+    ));
+
+    connected(&mut rdp, &mut windows, sharing);
+    connected(&mut rdp, &mut windows, plain);
+    rdp.policy_tightened(&[Tightened::RdpDrive, Tightened::RdpSmartCard]);
+    rdp.policy_tightened(&[Tightened::RdpDrive]);
+
+    let (_, warnings) = rdp.status(sharing).expect("status");
+    assert!(
+        policy_warning(&warnings, Tightened::RdpDrive),
+        "{warnings:?}"
+    );
+    assert!(
+        !policy_warning(&warnings, Tightened::RdpSmartCard),
+        "a tab without a reader is not warned: {warnings:?}"
+    );
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|warning| ***warning == strings::policy_tightened(Tightened::RdpDrive))
+            .count(),
+        1,
+        "once, however often the policy is checked"
+    );
+    let (_, plain_warnings) = rdp.status(plain).expect("status");
+    assert!(
+        !plain_warnings
+            .iter()
+            .any(|warning| *warning == strings::policy_tightened(Tightened::RdpDrive)),
+        "{plain_warnings:?}"
+    );
+    for tab in [sharing, plain] {
+        assert_eq!(rdp.state(tab), Some(&ConnectionState::Connected));
+    }
+}
+
+#[test]
+fn a_tls_only_tab_is_warned_when_the_policy_forbids_tls_only() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let legacy = connect(&mut rdp, &mut windows, target(RdpSecurity::TlsOnly));
+    let nla = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    connected(&mut rdp, &mut windows, legacy);
+    connected(&mut rdp, &mut windows, nla);
+
+    rdp.policy_tightened(&[Tightened::RdpTlsOnly]);
+
+    assert!(policy_warning(
+        &rdp.status(legacy).expect("status").1,
+        Tightened::RdpTlsOnly
+    ));
+    assert!(rdp.status(nla).expect("status").1.is_empty());
 }

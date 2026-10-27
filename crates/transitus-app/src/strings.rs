@@ -20,7 +20,9 @@ use transitus_core::model::{
     PortForwardSpec, ProfileProtocol, ProtocolConfig, SocksVersion, SshAuthMethod, StopBits,
 };
 use transitus_core::seed::SeedText;
-use transitus_core::settings::{Osc52Policy, PolicyIssue, ProxyKind, ThemeChoice, WindowMode};
+use transitus_core::settings::{
+    Osc52Policy, PolicyIssue, ProxyKind, ThemeChoice, Tightened, WindowMode,
+};
 use transitus_core::storage::LoadError;
 use transitus_ssh::algorithms::{AlgorithmKind, IssueKind};
 use transitus_ssh::credentials::CredentialError;
@@ -3684,7 +3686,28 @@ pub fn session_warning(warning: &SessionWarning) -> String {
         }
         SessionWarning::ForwardingDenied(feature) => forwarding_denied(*feature).to_owned(),
         SessionWarning::KnockNotSent => KNOCK_NOT_SENT.to_owned(),
+        SessionWarning::PolicyTightened(tightened) => policy_tightened(*tightened),
     }
+}
+
+/// The standing warning of an open tab that still has what a policy change just forbade.
+pub fn policy_tightened(tightened: Tightened) -> String {
+    let feature = match tightened {
+        Tightened::RdpClipboard => "the RDP clipboard",
+        Tightened::RdpDrive => "sharing a folder with the RDP server",
+        Tightened::RdpSmartCard => "smart card redirection",
+        Tightened::RdpSmartCardSignIn => "signing in with a redirected smart card",
+        Tightened::RdpTlsOnly => "RDP without network level authentication",
+        Tightened::SshPortForwarding => "SSH port forwarding",
+        Tightened::SshNonLoopbackBinds => "SSH forwards that listen beyond this computer",
+        Tightened::SshAgentForwarding => "SSH agent forwarding",
+        Tightened::SshX11Forwarding => "SSH X11 forwarding",
+        Tightened::SshLegacyAlgorithms => "legacy SSH algorithms",
+        Tightened::SshProfileNotAllowed => "this SSH algorithm profile",
+    };
+    format!(
+        "Your administrator's policy now forbids {feature}; this tab still has it. Reconnect to apply"
+    )
 }
 
 // --- SSH connect notices ---

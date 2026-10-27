@@ -802,16 +802,24 @@ impl WindowModes {
     /// and its monitor window display follow, because a display only hears its window's focus
     /// events while it is drawn. Their key releases join [`Self::take_events`].
     fn sync_window_active(&mut self, window: window::Id, active: bool) {
+        let mut displays = 0;
         if let Some(workspace) = self.workspace_mut(window) {
-            workspace.set_window_active(active);
+            displays += workspace.set_window_active(active);
             let events = workspace.take_events();
             self.events
                 .extend(events.into_iter().map(|event| (window, event)));
         }
+        displays += usize::from(self.monitors.describe(window).is_some());
         if let Some((tab, event)) = self.monitors.set_window_active(window, active) {
             self.events
                 .push((window, workspace::Event::RemoteDisplay { tab, event }));
         }
+        tracing::debug!(
+            ?window,
+            active,
+            displays,
+            "window focus synced to its displays"
+        );
     }
 
     // ---- Update ----

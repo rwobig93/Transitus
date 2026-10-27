@@ -673,7 +673,7 @@ impl RdpSessions {
         self.prompts.prune();
         for (tab, entry) in &mut self.entries {
             if entry.connection.sync_clock(now, paused(*tab)) {
-                entry.sync_chrome();
+                entry.sync_chrome(*tab);
             }
         }
     }
@@ -1187,7 +1187,7 @@ impl RdpSessions {
             self.tracker.as_ref().map(LiveTracker::guard),
         );
         entry.connection.disconnect_by_user();
-        entry.sync_chrome();
+        entry.sync_chrome(tab);
         self.entries.insert(tab, entry);
     }
 
@@ -1200,7 +1200,7 @@ impl RdpSessions {
             if let Some(session) = &entry.session {
                 session.disconnect();
             }
-            entry.sync_chrome();
+            entry.sync_chrome(tab);
         }
     }
 
@@ -1223,7 +1223,7 @@ impl RdpSessions {
     /// Shows the current state of `tab` in its body.
     fn sync_chrome(&self, tab: TabId) {
         if let Some(entry) = self.entries.get(&tab) {
-            entry.sync_chrome();
+            entry.sync_chrome(tab);
         }
     }
 
@@ -1350,7 +1350,7 @@ impl RdpSessions {
                 entry.connection.pump_ended();
                 entry.session = None;
                 entry.channels.release(None);
-                entry.sync_chrome();
+                entry.sync_chrome(tab);
                 Effects {
                     task: Task::none(),
                     windows: self.close_monitor_windows(tab, windows),
@@ -1493,7 +1493,7 @@ impl RdpSessions {
                 if !matches!(entry.connection.state(), ConnectionState::Connected) {
                     entry.channels.release(entry.session.as_ref());
                 }
-                entry.sync_chrome();
+                entry.sync_chrome(tab);
                 // 7-3: an ended session takes its monitor windows with it.
                 if entry.connection.state().is_disconnected() {
                     return Effects {
@@ -1505,11 +1505,11 @@ impl RdpSessions {
             RdpEvent::Error(reason) => {
                 entry.reason = Some(clean_remote_text(&reason, 300));
                 entry.connection.set_connect_error(Some(reason));
-                entry.sync_chrome();
+                entry.sync_chrome(tab);
             }
             RdpEvent::Connected(_) => {
                 entry.reason = None;
-                entry.sync_chrome();
+                entry.sync_chrome(tab);
             }
             RdpEvent::Reconnecting {
                 attempt,
@@ -1517,7 +1517,7 @@ impl RdpSessions {
                 ..
             } => {
                 entry.reconnect = Some((attempt, max_attempts));
-                entry.sync_chrome();
+                entry.sync_chrome(tab);
             }
             RdpEvent::Desktop {
                 width,
@@ -1539,7 +1539,7 @@ impl RdpSessions {
             RdpEvent::Frame => {
                 if !entry.first_frame {
                     entry.first_frame = true;
-                    entry.sync_chrome();
+                    entry.sync_chrome(tab);
                 }
                 if let Some(workspace) = windows
                     .find_tab(tab)
@@ -1863,8 +1863,13 @@ impl Entry {
         }
     }
 
-    fn sync_chrome(&self) {
-        *self.chrome.lock().unwrap_or_else(PoisonError::into_inner) = self.snapshot();
+    fn sync_chrome(&self, tab: TabId) {
+        let snapshot = self.snapshot();
+        let mut shown = self.chrome.lock().unwrap_or_else(PoisonError::into_inner);
+        if shown.body() != snapshot.body() {
+            tracing::debug!(?tab, from = ?shown.body(), to = ?snapshot.body(), "rdp tab body changed");
+        }
+        *shown = snapshot;
     }
 
     /// Reads the local clipboard for this session to offer, for paste hold `paste` if any.

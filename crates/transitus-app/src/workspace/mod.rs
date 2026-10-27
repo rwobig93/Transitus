@@ -552,18 +552,20 @@ impl Workspace {
     /// Tells every remote display of this window, drawn or not, whether the window has focus (the
     /// host reads it from the window registry). A display that was hidden while the window's
     /// focus came back (an inactive tab, a reconnect panel) would otherwise miss it. The
-    /// releases of what the displays hold go out as events.
-    pub fn set_window_active(&mut self, active: bool) {
+    /// releases of what the displays hold go out as events. Returns how many displays it told.
+    pub fn set_window_active(&mut self, active: bool) -> usize {
+        let mut told = 0;
         for tab in self.tiling.tabs_mut() {
             let id = tab.id();
-            if let Some(event) = tab
-                .content_mut()
-                .display_mut()
-                .and_then(|display| display.set_window_active(active))
-            {
+            let Some(display) = tab.content_mut().display_mut() else {
+                continue;
+            };
+            told += 1;
+            if let Some(event) = display.set_window_active(active) {
                 self.events.push(Event::RemoteDisplay { tab: id, event });
             }
         }
+        told
     }
 
     /// Whether `message` must not act while a modal is open: a shortcut, or what the user
@@ -999,6 +1001,20 @@ impl Workspace {
                     // A display only takes the keyboard by a click or its claim chord; it
                     // loses it with its tile (so a terminal never types along with it).
                     Content::RemoteDisplay(display) if !focused => {
+                        if display.keyboard_state().focused {
+                            let reason = if self.modal {
+                                "modal"
+                            } else if !self.keyboard {
+                                "panel"
+                            } else if prompting && pane == focus && index == active {
+                                "prompt"
+                            } else if pane != focus {
+                                "other tile"
+                            } else {
+                                "inactive tab"
+                            };
+                            tracing::debug!(tab = ?id, reason, "remote display keyboard released");
+                        }
                         if let Some(event) = display.release_keyboard() {
                             released.push(Event::RemoteDisplay { tab: id, event });
                         }
@@ -1300,6 +1316,7 @@ impl Workspace {
             .and_then(Tile::active_tab)
             .and_then(|tab| Some((tab.id(), tab.content().display()?)))
         else {
+            tracing::debug!("display keyboard chord: the focused tile has no remote display");
             return Task::none();
         };
         if display.has_keyboard() {
@@ -1316,7 +1333,24 @@ impl Workspace {
         // The chord's modifiers (Ctrl+Shift) stay local: Windows reads a Ctrl+Shift press and
         // release as its input language switch. The first modifier report re-syncs the rest.
         let claim = display.chord_claim_message(transitus_display::Modifiers::default());
-        self.route_display(claim)
+        let task = self.route_display(claim);
+        if let Some(state) = self
+            .tiling
+            .tabs()
+            .find(|candidate| candidate.id() == tab)
+            .and_then(|tab| tab.content().display())
+            .filter(|display| !display.has_keyboard())
+            .map(RemoteDisplay::keyboard_state)
+        {
+            tracing::info!(
+                ?tab,
+                ?state,
+                modal = self.modal,
+                keyboard = self.keyboard,
+                "display keyboard claim refused"
+            );
+        }
+        task
     }
 
     fn finish_drag(&mut self) {
@@ -4168,6 +4202,31 @@ mod tests {
 
         send(&mut workspace, Message::Action(Action::DisplayKeyboard));
         assert!(display_holds_keyboard(&mut workspace, tab));
+    }
+
+    #[test]
+    fn a_claim_on_a_suspended_display_logs_why_it_was_refused() {
+        crate::session_lock::tests::Capture::global();
+        let (mut workspace, tab, display_pane, _, _) = display_beside_terminal();
+        send(&mut workspace, Message::Focus(display_pane));
+        workspace
+            .display_mut(tab)
+            .expect("display")
+            .set_suspended(true);
+
+        send(&mut workspace, Message::Action(Action::DisplayKeyboard));
+
+        assert!(!display_holds_keyboard(&mut workspace, tab));
+        let logged = crate::session_lock::tests::Capture::global().logged();
+        let refused: Vec<&str> = logged
+            .lines()
+            .filter(|line| {
+                line.contains("display keyboard claim refused")
+                    && line.contains(&format!("{tab:?}"))
+            })
+            .collect();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(refused[0].contains("suspended: true"), "{}", refused[0]);
     }
 
     /// From a focused panel the chord hands the keyboard to the display (the host moves the

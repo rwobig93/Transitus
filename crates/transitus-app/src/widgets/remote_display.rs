@@ -149,6 +149,25 @@ pub enum Event {
     ToggleFullscreen,
 }
 
+/// The three answers that decide whether a display holds the keyboard, for tracing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyboardState {
+    /// A click or the claim chord gave the display the keyboard.
+    pub focused: bool,
+    /// The window showing the display has focus.
+    pub window_active: bool,
+    /// Input is withheld ([`RemoteDisplay::set_suspended`]).
+    pub suspended: bool,
+}
+
+impl KeyboardState {
+    /// The display has the keyboard but thinks its window lost focus: the state a missed window
+    /// focus return leaves behind.
+    pub fn focused_in_an_inactive_window(self) -> bool {
+        self.focused && !self.window_active && !self.suspended
+    }
+}
+
 impl RemoteDisplay {
     pub fn new(framebuffer: SharedFramebuffer) -> Self {
         Self {
@@ -333,6 +352,15 @@ impl RemoteDisplay {
         self.focused && self.window_active
     }
 
+    /// Why [`has_keyboard`](Self::has_keyboard) is what it is.
+    pub fn keyboard_state(&self) -> KeyboardState {
+        KeyboardState {
+            focused: self.focused,
+            window_active: self.window_active,
+            suspended: self.suspended,
+        }
+    }
+
     /// Whether `size` is a real area of the tab: finite and at least [`MIN_SYNC_SIDE`] each way.
     fn reportable(size: Size) -> bool {
         size.width.is_finite()
@@ -359,9 +387,21 @@ impl RemoteDisplay {
                 } else {
                     (focused, then)
                 };
+                let state = self.keyboard_state();
+                let click = then.is_some();
                 let before = self.has_keyboard();
                 self.focused = focused;
                 self.window_active = window_active;
+                if self.keyboard_state() != state {
+                    tracing::debug!(
+                        ?state,
+                        now = ?self.keyboard_state(),
+                        click,
+                        held = self.has_keyboard(),
+                        display = self.id,
+                        "remote display keyboard state"
+                    );
+                }
                 let mut events = match (before, self.has_keyboard()) {
                     (false, true) => self.input.map(LocalInput::FocusGained(modifiers)),
                     (true, false) => self.input.map(LocalInput::FocusLost),
@@ -429,6 +469,22 @@ pub struct WidgetState {
     /// The local modifiers last reported, focused or not (for the focus re-sync).
     modifiers: Modifiers,
     scale_probes: u8,
+    /// The warning about a key press in a window the display believes inactive was logged for
+    /// this episode.
+    stale_window_warned: bool,
+}
+
+impl WidgetState {
+    /// Logs once per episode that a key press arrived while the display believed its window
+    /// inactive. Counts only: no key data.
+    fn warn_stale_window(&mut self, id: u64) {
+        if !std::mem::replace(&mut self.stale_window_warned, true) {
+            tracing::warn!(
+                display = id,
+                "remote display: key press in an active window while the display believes the window inactive"
+            );
+        }
+    }
 }
 
 /// The iced shader program drawing one [`RemoteDisplay`].
@@ -614,6 +670,9 @@ impl shader::Program<Message> for RemoteDisplayWidget<'_> {
         cursor: mouse::Cursor,
     ) -> Option<shader::Action<Message>> {
         let display = self.display;
+        if display.has_keyboard() {
+            state.stale_window_warned = false;
+        }
         match event {
             iced::Event::Window(window::Event::RedrawRequested(_)) => self.on_redraw(state, bounds),
             iced::Event::Window(window::Event::Rescaled(scale)) => self.publish(Kind::Sync {
@@ -632,6 +691,13 @@ impl shader::Program<Message> for RemoteDisplayWidget<'_> {
                     .has_keyboard()
                     .then(|| self.on_key(&keyboard::Event::ModifiersChanged(*modifiers)))
                     .flatten()
+            }
+            // A key reaching a window the display thinks inactive proves its belief stale.
+            iced::Event::Keyboard(keyboard::Event::KeyPressed { .. })
+                if display.keyboard_state().focused_in_an_inactive_window() =>
+            {
+                state.warn_stale_window(display.id);
+                None
             }
             iced::Event::Keyboard(key) if display.has_keyboard() => self.on_key(key),
             iced::Event::Mouse(mouse) => self.on_mouse(state, mouse, bounds, cursor),
@@ -753,6 +819,82 @@ mod tests {
         assert!(!display.has_keyboard());
         assert_eq!(display.set_window_active(true), None);
         assert!(!display.has_keyboard(), "a window return is no claim");
+    }
+
+    /// The logged lines that end in display id `id` (the field the display lines end with).
+    fn lines_of_display(id: u64) -> Vec<String> {
+        crate::session_lock::tests::Capture::global()
+            .logged()
+            .lines()
+            .filter(|line| {
+                line.trim_end().rsplit(|c: char| !c.is_ascii_digit()).next()
+                    == Some(&id.to_string())
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn a_key_press_in_a_window_the_display_thinks_inactive_is_warned_about_once_without_key_data() {
+        use iced::widget::shader::Program;
+
+        crate::session_lock::tests::Capture::global();
+        let mut display = display_that_missed_its_window_focus_return();
+        let id = display.id();
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(8.0, 8.0));
+        let cursor = mouse::Cursor::Available(Point::new(4.0, 4.0));
+        let event = iced::Event::Keyboard(press(
+            character("q"),
+            Code::KeyQ,
+            keyboard::Modifiers::empty(),
+            false,
+        ));
+        let mut state = WidgetState::default();
+        let warnings = |id| {
+            lines_of_display(id)
+                .into_iter()
+                .filter(|line| line.contains("key press in an active window"))
+                .collect::<Vec<_>>()
+        };
+
+        for _ in 0..2 {
+            let widget = RemoteDisplayWidget { display: &display };
+            assert!(widget.update(&mut state, &event, bounds, cursor).is_none());
+        }
+        let logged = warnings(id);
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert!(logged[0].contains("WARN"));
+        assert!(
+            !logged[0].contains("KeyQ") && !logged[0].to_lowercase().contains("scancode"),
+            "no key data: {}",
+            logged[0]
+        );
+
+        // A claim ends the episode; keys flow and nothing more is logged.
+        display.update(display.chord_claim_message(Modifiers::default()));
+        let widget = RemoteDisplayWidget { display: &display };
+        assert!(widget.update(&mut state, &event, bounds, cursor).is_some());
+        assert_eq!(warnings(id).len(), 1);
+    }
+
+    #[test]
+    fn every_keyboard_state_change_of_a_display_is_one_debug_line_and_no_change_logs_nothing() {
+        crate::session_lock::tests::Capture::global();
+        let mut display = display(8, 8);
+        let id = display.id();
+        let changes = |id| {
+            lines_of_display(id)
+                .into_iter()
+                .filter(|line| line.contains("remote display keyboard state"))
+                .count()
+        };
+
+        display.update(focus(&display, true, true, Modifiers::default()));
+        assert_eq!(changes(id), 1);
+        display.update(focus(&display, true, true, Modifiers::default()));
+        assert_eq!(changes(id), 1, "nothing changed");
+        display.set_window_active(false);
+        assert_eq!(changes(id), 2);
     }
 
     #[test]

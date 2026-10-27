@@ -61,8 +61,8 @@
 //!   the left overlay: the pointer leaving a drawer it opened, Escape, a click outside, focus
 //!   moving on, a second click on its tab or its close button. A press inside it, F6 or a
 //!   click on its tab makes it stay. A drawer opened from code ([`Panels::open_drawer`]) has no
-//!   focus and stays until one of those. The open tab is marked by a leading marker and a bar,
-//!   not only by its color. The drawer's height is resized like a slot and remembered.
+//!   focus and stays until one of those. The active tab is filled and underlined
+//!   with a bar, not only by its color. The drawer's height is resized like a slot and remembered.
 //! - Pin, collapse, slot visibility and sizes are saved to the config directory (see [`state`])
 //!   and restored at startup; a missing or corrupt file means the defaults. An open overlay,
 //!   the drawer included, is not saved.

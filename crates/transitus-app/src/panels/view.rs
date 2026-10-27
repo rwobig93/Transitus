@@ -11,14 +11,15 @@ use super::{Message, PanelHost, PanelId, Panels, Slot};
 use crate::theme::Derived;
 use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::{ControlName, focus_tip, named_icon_button};
-use crate::widgets::selection_cue::{marked, underlined, underlined_fit};
-use crate::widgets::tab_strip::{TAB_GAP, TAB_PADDING};
+use crate::widgets::selection_cue::{underlined, underlined_fit};
 use crate::{layout, strings, style};
 
 /// Thickness of the draggable resize handle at the docked area's inner edge.
 const HANDLE_THICKNESS: f32 = 5.0;
 const PADDING: f32 = style::SPACE_XS;
 const TAB_TEXT_SIZE: f32 = style::TEXT_SM;
+/// Side padding of a bottom strip tab, which the 1 px separators keep apart.
+const DRAWER_TAB_PADDING: f32 = 4.0;
 
 impl<M: Clone + Send + 'static> Panels<M> {
     /// Fills the left and bottom slots (and the overlay) of `slots`. A slot with no registered
@@ -118,12 +119,16 @@ impl<M: Clone + Send + 'static> Panels<M> {
                 .padding(2.0)
                 .style(style::panel)
                 .into(),
-            Slot::Bottom => container(row(tabs).push(leave_area(wrap)).spacing(TAB_GAP))
-                .width(Length::Fill)
-                .height(plan.strip_thickness())
-                .padding(2.0)
-                .style(style::panel)
-                .into(),
+            Slot::Bottom => container(
+                separated(tabs)
+                    .push(leave_area(wrap))
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(plan.strip_thickness())
+            .padding(2.0)
+            .style(style::panel)
+            .into(),
         }
     }
 
@@ -301,8 +306,7 @@ fn stands_out(tab: &Tab) -> bool {
 
 /// An edge tab: the panel's icon, its title as the name of the control (hover tooltip, and a tip
 /// while the tab has keyboard focus), and the title drawn beside the icon when `labelled`. A
-/// drawer tab is drawn as a tab of a tab strip and the open one is also led by the selection
-/// marker.
+/// drawer tab shows the title only, filled with the accent color while it is the active one.
 fn tab_button<'a, M: Clone + Send + 'static>(
     slot: Slot,
     tab: &Tab,
@@ -311,13 +315,14 @@ fn tab_button<'a, M: Clone + Send + 'static>(
     wrap: fn(Message) -> M,
 ) -> Element<'a, M> {
     let stands_out = stands_out(tab);
-    let open = tab.open;
+    let drawer = tab.kind == TabKind::Drawer;
+    let active = tab.active;
     let position = match slot {
         Slot::Left => tooltip::Position::Right,
         Slot::Bottom => tooltip::Position::Top,
     };
     let control = named_icon_button(
-        host.icon(),
+        if drawer { "" } else { host.icon() },
         host.title(),
         Some(wrap(Message::TabClicked(tab.id.clone()))),
     )
@@ -326,13 +331,13 @@ fn tab_button<'a, M: Clone + Send + 'static>(
     .padding(match slot {
         Slot::Left => [1.0, PADDING],
         // The strip is a fixed height: only the side padding is the tab strip's.
-        Slot::Bottom => [1.0, TAB_PADDING[1]],
+        Slot::Bottom => [1.0, DRAWER_TAB_PADDING],
     })
     .width(Length::Shrink)
     .position(position);
-    let button = if tab.kind == TabKind::Drawer {
-        let control = control.style(move |theme, status| style::tab_button(theme, status, open));
-        marked(underlined_fit(control, open), open, TAB_TEXT_SIZE)
+    let button = if drawer {
+        let control = control.style(move |theme, status| style::drawer_tab(theme, status, active));
+        underlined_fit(control, active)
     } else {
         let control = control.style(if stands_out {
             style::button_primary
@@ -346,13 +351,36 @@ fn tab_button<'a, M: Clone + Send + 'static>(
         button
     } else {
         let area = mouse_area(button).on_enter(wrap(Message::TabHovered(tab.id.clone())));
-        if tab.kind == TabKind::Drawer {
+        if drawer {
             area.on_right_press(wrap(Message::TabActivated(tab.id.clone())))
                 .into()
         } else {
             area.into()
         }
     }
+}
+
+/// The bottom strip's tabs with a 1 px separator between neighbours.
+fn separated<'a, M: 'a>(tabs: impl Iterator<Item = Element<'a, M>>) -> iced::widget::Row<'a, M> {
+    let mut strip = row![];
+    for (index, tab) in tabs.enumerate() {
+        if index > 0 {
+            strip = strip.push(separator());
+        }
+        strip = strip.push(tab);
+    }
+    strip
+}
+
+fn separator<'a, M: 'a>() -> Element<'a, M> {
+    container(space())
+        .width(1.0)
+        .height(Length::Fill)
+        .style(|theme: &Theme| container::Style {
+            background: Some(Derived::border(theme).into()),
+            ..container::Style::default()
+        })
+        .into()
 }
 
 /// The blank end of the bottom strip: the pointer reaching it leaves the drawer the pointer
@@ -564,9 +592,9 @@ mod tests {
         [names(slots.left.take()), names(slots.bottom.take())]
     }
 
-    fn name(name: &str, labelled: bool) -> ControlName {
+    fn name(glyph: &str, name: &str, labelled: bool) -> ControlName {
         ControlName {
-            glyph: "B".to_owned(),
+            glyph: glyph.to_owned(),
             name: name.to_owned(),
             labelled,
         }
@@ -578,9 +606,9 @@ mod tests {
 
         let [left, bottom] = strip_names(&panels);
 
-        // The left strip is icon only by default, the bottom one shows both.
-        assert_eq!(left, [name("tree", false)]);
-        assert_eq!(bottom, [name("log", true)]);
+        // The left strip is icon only by default, the bottom one shows the title alone.
+        assert_eq!(left, [name("B", "tree", false)]);
+        assert_eq!(bottom, [name("", "log", true)]);
     }
 
     #[test]
@@ -606,27 +634,31 @@ mod tests {
     }
 
     #[test]
-    fn only_the_open_drawer_tab_has_the_marker_and_the_bar() {
-        use crate::widgets::selection_cue::Shape::{Bar, Marker};
+    fn a_drawer_tab_has_no_marker_and_a_bar_exactly_when_it_is_active() {
+        use crate::widgets::selection_cue::Shape::Bar;
         use crate::widgets::selection_cue::probe::cues;
 
         let host = Blank("log");
-        let cue = |open| {
+        let cue = |open, active| {
             let tab = Tab {
                 id: host.id(),
                 kind: TabKind::Drawer,
                 open,
-                active: false,
+                active,
             };
-            let mut cues = cues(tab_button(Slot::Bottom, &tab, &host, true, |message| {
+            cues(tab_button(Slot::Bottom, &tab, &host, true, |message| {
                 message
-            }));
-            cues.sort_by_key(|(shape, _)| *shape == Bar);
-            cues
+            }))
         };
 
-        assert_eq!(cue(false), [(Marker, false), (Bar, false)]);
-        assert_eq!(cue(true), [(Marker, true), (Bar, true)]);
+        assert_eq!(cue(false, false), [(Bar, false)]);
+        assert_eq!(cue(false, true), [(Bar, true)]);
+        assert_eq!(cue(true, true), [(Bar, true)]);
+        assert_eq!(
+            cue(true, false),
+            [(Bar, false)],
+            "opening alone is not active"
+        );
     }
 
     #[test]
@@ -967,7 +999,7 @@ mod tests {
             ),
         ] {
             let mut strip = Probe::new(slots_of(&panels).bottom.take().expect("strip"));
-            let (moved, at) = pointer(30.0, 13.0);
+            let (moved, at) = pointer(10.0, 13.0);
             let events = [vec![moved], events].concat();
             assert_eq!(debug(vec![strip.send_at(&events, at)]), [expected]);
         }

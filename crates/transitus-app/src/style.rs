@@ -473,6 +473,16 @@ pub fn tab_button(theme: &Theme, status: button::Status, active: bool) -> button
     }
 }
 
+/// A tab of the bottom strip: the active one filled with the accent color, the others quiet until
+/// the pointer is over them. The active one also shows by its underline bar.
+pub fn drawer_tab(theme: &Theme, status: button::Status, active: bool) -> button::Style {
+    if active {
+        button_primary(theme, status)
+    } else {
+        button_ghost(theme, status)
+    }
+}
+
 /// One entry of a vertical section list: the selected entry filled like an active tab, the
 /// others quiet until the pointer is over them. The selection also shows by shape (the marker
 /// the caller adds), so it never rests on the fill alone.

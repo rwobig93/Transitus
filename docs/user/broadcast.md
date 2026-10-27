@@ -21,7 +21,7 @@ A VNC tab is listed with a `VNC` mark before its title. A send types into the re
 ## Quickstart: run a command on three switches
 
 1. Connect to the three sessions
-2. Open the **Send to sessions** panel by clicking the **B Send to sessions** tab at the bottom of the window (the tab is part of the Extensibility drawer: the panel floats over the sessions without shrinking them; Esc, clicking outside it or clicking the tab again closes it). If you set **Extensibility opens on** to **Hover** in [Settings](settings.md), pointing at the tab opens it too
+2. Open the **Send to sessions** panel by clicking the **Send to sessions** tab at the bottom of the window (the tab is part of the Extensibility drawer: the panel floats over the sessions without shrinking them; Esc, clicking outside it or clicking the tab again closes it). If you set **Extensibility opens on** to **Hover** in [Settings](settings.md), pointing at the tab opens it too
 3. In the target list pick **All tabs in window**. Each tab row shows `»` when the next send reaches it
 4. Type `show version` and press Enter, or choose **Send**
 5. The notice reads `Sent to 3 sessions`. Each session receives the text and a line ending, as if you had typed it and pressed Enter

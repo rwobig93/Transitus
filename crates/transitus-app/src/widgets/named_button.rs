@@ -795,7 +795,11 @@ impl<'a, Message: Clone + 'a> From<NamedButton<'a, Message>> for Element<'a, Mes
         // An icon is drawn in its own font, so a visible label is a separate text beside it.
         let beside = button.icon.is_some() && button.labelled;
         let face = if button.labelled && !beside {
-            format!("{} {}", glyph, button.name)
+            if glyph.is_empty() {
+                button.name.to_owned()
+            } else {
+                format!("{} {}", glyph, button.name)
+            }
         } else {
             glyph.clone()
         };
@@ -1243,6 +1247,19 @@ mod tests {
             }]
         );
         assert!(collect::<ControlName, ()>(view(true))[0].labelled);
+    }
+
+    #[test]
+    fn a_labelled_button_without_a_glyph_draws_just_its_name() {
+        let faces = |glyph| -> Vec<String> {
+            let view: Element<'static, ()> = named_icon_button(glyph, "Scripts", Some(()))
+                .labelled(true)
+                .into();
+            crate::credential_origin::probe::texts(view)
+        };
+
+        assert_eq!(faces(""), ["Scripts"]);
+        assert_eq!(faces("S"), ["S Scripts"]);
     }
 
     #[test]

@@ -11,7 +11,7 @@
 //! plus [`Derived`], not measured from pixels.
 
 use iced::theme::palette::Pair;
-use iced::widget::{checkbox, text_editor, text_input};
+use iced::widget::{button, checkbox, text_editor, text_input};
 use iced::{Background, Color, Theme};
 
 use crate::style;
@@ -151,6 +151,12 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
     let danger_card = style::card_danger(theme);
     let danger_fill = fill_color(danger_card.background.expect("a danger card has a fill"));
     let danger_text = danger_card.text_color.expect("a danger card has text");
+    let drawer_tab = style::drawer_tab(theme, button::Status::Active, true);
+    let drawer_fill = fill_color(
+        drawer_tab
+            .background
+            .expect("an active drawer tab has a fill"),
+    );
     let mut checks = vec![
         on_page("body text", palette.text, floors.text),
         on_page("primary text", palette.primary, floors.text),
@@ -192,6 +198,12 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
                 .relative_contrast(Derived::drop_fill(theme, false)),
             min: floors.text,
         },
+        Check {
+            name: "text on active drawer tab",
+            ratio: drawer_tab.text_color.relative_contrast(drawer_fill),
+            min: floor::TEXT,
+        },
+        on_page("active drawer tab fill", drawer_fill, floors.selection),
         Check {
             name: "active vs inactive tab fill",
             ratio: active.color.relative_contrast(inactive.color),

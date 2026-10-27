@@ -6,7 +6,7 @@ Scripts create and organise sessions, open connections, type into terminals and 
 
 ## Quickstart: run your first script
 
-1. Open the **Scripts** panel by clicking the **Sc Scripts** tab at the bottom of the window (the tab is part of the Extensibility drawer: the panel floats over the sessions, and Esc closes it; with **Extensibility opens on** set to **Hover** in [Settings](settings.md), pointing at the tab opens it too). It shows the scripts folder, which is `scripts` in the data folder
+1. Open the **Scripts** panel by clicking the **Scripts** tab at the bottom of the window (the tab is part of the Extensibility drawer: the panel floats over the sessions, and Esc closes it; with **Extensibility opens on** set to **Hover** in [Settings](settings.md), pointing at the tab opens it too). It shows the scripts folder, which is `scripts` in the data folder
 2. Save this as `hello.lua` in that folder
 
    ```lua

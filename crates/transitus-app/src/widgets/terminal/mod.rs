@@ -2442,6 +2442,7 @@ mod tests {
             fg,
             bg: None,
             style: TextStyle::empty(),
+            group: None,
         };
         let red = Some(Rgb { r: 255, g: 0, b: 0 }.into());
         let rules = [rule("(unclosed", red), rule("ERROR", red)];
@@ -2481,6 +2482,7 @@ mod tests {
             fg: Some(HighlightColor::Role(HighlightRole::Danger)),
             bg: Some(HighlightColor::Palette(4)),
             style: TextStyle::empty(),
+            group: None,
         };
         let compiled = CompiledRules::new("t", &[danger])
             .compiled

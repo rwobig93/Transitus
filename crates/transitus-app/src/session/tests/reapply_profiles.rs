@@ -115,6 +115,7 @@ fn a_saved_highlight_profile_reaches_the_open_tabs_that_use_it() {
         fg: None,
         bg: None,
         style: TextStyle::BOLD,
+        group: None,
     });
     store_profile(f.dir.path(), &profile, false);
     f.reapply();
@@ -143,6 +144,7 @@ fn with_rule(name: &str) -> transitus_core::model::HighlightProfile {
         fg: None,
         bg: None,
         style: TextStyle::BOLD,
+        group: None,
     });
     profile
 }

@@ -1766,6 +1766,7 @@ fn the_terminals_a_registry_opens_use_the_highlight_profile_of_their_spec() {
         fg: None,
         bg: None,
         style: TextStyle::BOLD,
+        group: None,
     });
     Profiles::<HighlightProfile>::open(dir.path())
         .expect("open")

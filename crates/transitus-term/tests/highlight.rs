@@ -9,7 +9,7 @@ use transitus_term::cell::{Attrs, Cell, Color};
 use transitus_term::grid::{Grapheme, Grid, Row};
 use transitus_term::highlight::{
     ColorSpec, CompiledProfile, FrameBudget, HighlightEngine, HighlightProfile, HighlightRule,
-    MAX_RULES, Overlay, ProfileError, ProfileSelection,
+    MAX_GROUP, MAX_RULES, Overlay, ProfileError, ProfileSelection,
 };
 use transitus_term::scrollback::{Scrollback, ScrollbackConfig};
 
@@ -48,6 +48,7 @@ fn rule(name: &str, pattern: &str, priority: i32) -> HighlightRule {
         name: name.to_owned(),
         pattern: pattern.to_owned(),
         priority,
+        group: None,
         overlay: Overlay::default(),
     }
 }
@@ -630,4 +631,122 @@ fn a_hundred_rules_over_a_long_stream_finish_under_the_frame_budget_loop() {
         2,
         "host7 and code-7-7 are both found"
     );
+}
+
+fn group_rule(name: &str, pattern: &str, group: usize) -> HighlightRule {
+    HighlightRule {
+        group: Some(group),
+        ..rule(name, pattern, 0)
+    }
+}
+
+#[test]
+fn a_group_rule_colours_only_its_capture_group() {
+    let digits = compile(vec![group_rule("value", r"(\w+)=(\d+)", 2)]);
+    let keys = compile(vec![group_rule("key", r"(\w+)=(\d+)", 1)]);
+    let whole = compile(vec![rule("pair", r"(\w+)=(\d+)", 0)]);
+    let line = "mtu=1500 speed=10000";
+
+    assert_eq!(
+        spans_in(&digits, line),
+        vec![(4..8, "value"), (15..20, "value")]
+    );
+    assert_eq!(spans_in(&keys, line), vec![(0..3, "key"), (9..14, "key")]);
+    assert_eq!(
+        spans_in(&whole, line),
+        vec![(0..8, "pair"), (9..20, "pair")]
+    );
+}
+
+#[test]
+fn a_group_that_took_no_part_or_matched_nothing_colours_nothing() {
+    let optional = compile(vec![group_rule("code", r"error( \d+)?", 1)]);
+    let empty = compile(vec![group_rule("none", r"x(\d*)", 1)]);
+
+    assert_eq!(
+        spans_in(&optional, "error here, error 42"),
+        vec![(17..20, "code")]
+    );
+    assert!(spans_in(&empty, "x xy").is_empty());
+}
+
+#[test]
+fn group_spans_resolve_overlaps_by_priority_and_order() {
+    let group_first = compile(vec![
+        group_rule("number", r"(?i)error (\d+)", 1),
+        rule("word", r"[A-Za-z0-9]+", 0),
+    ]);
+    let whole_first = compile(vec![
+        rule("word", r"[A-Za-z0-9]+", 0),
+        group_rule("number", r"(?i)error (\d+)", 1),
+    ]);
+    let ranked = compile(vec![
+        rule("word", r"[A-Za-z0-9]+", 0),
+        HighlightRule {
+            priority: 5,
+            ..group_rule("number", r"(?i)error (\d+)", 1)
+        },
+    ]);
+
+    assert_eq!(
+        spans_in(&group_first, "ERROR 42"),
+        vec![(0..5, "word"), (6..8, "number")]
+    );
+    assert_eq!(
+        spans_in(&whole_first, "ERROR 42"),
+        vec![(0..5, "word"), (6..8, "word")]
+    );
+    assert_eq!(
+        spans_in(&ranked, "ERROR 42"),
+        vec![(0..5, "word"), (6..8, "number")]
+    );
+}
+
+#[test]
+fn a_missing_zero_or_too_high_group_is_a_rule_error() {
+    let profile = HighlightProfile {
+        name: "groups".to_owned(),
+        rules: vec![
+            group_rule("fine", r"(a)(b)", 2),
+            group_rule("zero", r"(a)", 0),
+            group_rule("missing", r"(a)(b)", 3),
+            group_rule("none", r"ab", 1),
+            group_rule("huge", r"(a)", MAX_GROUP + 1),
+        ],
+    };
+    let Err(ProfileError::InvalidRules(errors)) = profile.compile() else {
+        panic!("expected rule errors");
+    };
+    let found: Vec<(usize, &str)> = errors
+        .iter()
+        .map(|e| (e.index, e.message.as_str()))
+        .collect();
+
+    assert_eq!(found[0].0, 1);
+    assert!(found[0].1.contains("whole match"), "{found:?}");
+    assert_eq!(
+        found[1..3],
+        [
+            (2, "group 3 does not exist, the pattern has 2 groups"),
+            (3, "group 1 does not exist, the pattern has 0 groups"),
+        ]
+    );
+    assert_eq!(found[3].0, 4);
+    assert!(found[3].1.contains("32"), "{found:?}");
+}
+
+#[test]
+fn a_group_rule_survives_toml_and_a_rule_without_one_writes_no_group() {
+    let profile = HighlightProfile {
+        name: "t".to_owned(),
+        rules: vec![
+            group_rule("value", r"(\w+)=(\d+)", 2),
+            rule("plain", "x", 0),
+        ],
+    };
+
+    let text = toml::to_string(&profile).expect("toml");
+
+    assert_eq!(text.matches("group = ").count(), 1, "{text}");
+    assert_eq!(HighlightProfile::from_toml(&text).expect("parse"), profile);
 }

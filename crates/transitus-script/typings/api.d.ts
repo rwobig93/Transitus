@@ -555,7 +555,7 @@ export interface HighlightPaletteColor {
 	palette: number;
 }
 
-/** A named, ordered set of highlight rules. Rules are a `Vec`, not a set: match precedence depends on order, so it must survive a round trip. `schema_version` is written as the oldest version that reads the profile: 1 unless a rule uses a palette or role colour, so older builds keep reading the profiles they can. An older version reads as the current one (its shape is read as it is). */
+/** A named, ordered set of highlight rules. Rules are a `Vec`, not a set: match precedence depends on order, so it must survive a round trip. `schema_version` is written as the oldest version that reads the profile: 1 unless a rule uses a palette or role colour or a capture group, so older builds keep reading the profiles they can. An older version reads as the current one (its shape is read as it is). */
 export interface HighlightProfile {
 	id: string;
 	name: string;
@@ -578,6 +578,8 @@ export interface HighlightRule {
 	bg?: HighlightColor | null;
 	enabled: boolean;
 	fg?: HighlightColor | null;
+	/** The capture group (1-based) of each match that gets the colours and style; none colours the whole match. */
+	group?: number | null;
 	regex: string;
 	/** Flags joined with ` | `: BOLD, UNDERLINE, ITALIC, STRIKETHROUGH, BLINK; empty for none. */
 	style: string;

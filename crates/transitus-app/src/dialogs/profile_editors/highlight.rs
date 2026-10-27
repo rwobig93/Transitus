@@ -192,6 +192,7 @@ impl RuleDraft {
             fg: None,
             bg: None,
             style: TextStyle::empty(),
+            group: None,
         })
     }
 
@@ -801,6 +802,7 @@ mod tests {
             fg: Some(Rgb { r: 255, g: 0, b: 0 }.into()),
             bg: None,
             style: TextStyle::BOLD,
+            group: None,
         }
     }
 

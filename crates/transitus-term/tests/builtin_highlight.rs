@@ -123,6 +123,7 @@ fn plain_rule(regex: &str) -> HighlightRule {
         fg: None,
         bg: None,
         style: TextStyle::empty(),
+        group: None,
     }
 }
 

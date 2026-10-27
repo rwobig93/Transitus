@@ -31,6 +31,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use regex_automata::meta::Regex;
+use regex_automata::util::iter::Searcher;
 use regex_automata::util::syntax;
 use regex_automata::{Input, MatchKind, PatternSet};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -46,6 +47,8 @@ pub const MAX_RULES: usize = 256;
 pub const MAX_PATTERN_BYTES: usize = 4096;
 /// Maximum candidate matches collected per line; further matches are dropped.
 pub const MAX_MATCHES_PER_LINE: usize = 256;
+/// Highest capture group a rule may highlight.
+pub const MAX_GROUP: usize = 32;
 /// Default per-frame highlighting budget.
 pub const DEFAULT_FRAME_BUDGET: Duration = Duration::from_millis(2);
 /// Maximum lines scanned between budget clock reads; the stride shrinks to one
@@ -175,6 +178,10 @@ pub struct HighlightRule {
     /// Higher wins on overlapping matches.
     #[serde(default)]
     pub priority: i32,
+    /// Only this capture group (1-based, at most [`MAX_GROUP`]) of each match is highlighted;
+    /// `None` highlights the whole match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<usize>,
     #[serde(flatten)]
     pub overlay: Overlay,
 }
@@ -281,6 +288,7 @@ struct CompiledRule {
     priority: i32,
     overlay: Overlay,
     regex: Regex,
+    group: Option<usize>,
 }
 
 impl CompiledRule {
@@ -306,12 +314,74 @@ impl CompiledRule {
             )
             .build(&rule.pattern)
             .map_err(|e| e.to_string())?;
+        if let Some(group) = rule.group {
+            // The implicit group 0 is the whole match.
+            let groups = regex.captures_len().saturating_sub(1);
+            if group == 0 {
+                return Err("group 0 is the whole match; leave the group out instead".to_owned());
+            }
+            if group > MAX_GROUP {
+                return Err(format!(
+                    "group {group} is more than the {MAX_GROUP} allowed"
+                ));
+            }
+            if group > groups {
+                let plural = if groups == 1 { "" } else { "s" };
+                return Err(format!(
+                    "group {group} does not exist, the pattern has {groups} group{plural}"
+                ));
+            }
+        }
         Ok(Self {
             name: rule.name.clone(),
             priority: rule.priority,
             overlay: rule.overlay,
             regex,
+            group: rule.group,
         })
+    }
+
+    /// Adds the spans of this rule (number `rule`) in `text` to `out` until `out` holds
+    /// [`MAX_MATCHES_PER_LINE`]; returns whether it is full. An empty match or group is skipped.
+    fn push_spans(&self, rule: usize, text: &[u8], out: &mut Vec<TextSpan>) -> bool {
+        let Some(group) = self.group else {
+            for m in self.regex.find_iter(text) {
+                if m.is_empty() {
+                    continue;
+                }
+                if out.len() == MAX_MATCHES_PER_LINE {
+                    return true;
+                }
+                out.push(TextSpan {
+                    start: m.start(),
+                    end: m.end(),
+                    rule,
+                });
+            }
+            return false;
+        };
+        let mut caps = self.regex.create_captures();
+        let mut searcher = Searcher::new(Input::new(text));
+        while searcher
+            .advance(|input| {
+                self.regex.search_captures(input, &mut caps);
+                Ok(caps.get_match())
+            })
+            .is_some()
+        {
+            let Some(span) = caps.get_group(group).filter(|span| !span.is_empty()) else {
+                continue;
+            };
+            if out.len() == MAX_MATCHES_PER_LINE {
+                return true;
+            }
+            out.push(TextSpan {
+                start: span.start,
+                end: span.end,
+                rule,
+            });
+        }
+        false
     }
 }
 
@@ -386,20 +456,10 @@ impl CompiledProfile {
         set.which_overlapping_matches(&Input::new(text), patset);
         // `take` stops the walk over the profile's rule slots at the last hit
         // instead of probing every remaining slot.
-        'rules: for pid in patset.iter().take(patset.len()) {
+        for pid in patset.iter().take(patset.len()) {
             let rule = pid.as_usize();
-            for m in self.rules[rule].regex.find_iter(text) {
-                if m.is_empty() {
-                    continue;
-                }
-                if scratch.candidates.len() == MAX_MATCHES_PER_LINE {
-                    break 'rules;
-                }
-                scratch.candidates.push(TextSpan {
-                    start: m.start(),
-                    end: m.end(),
-                    rule,
-                });
+            if self.rules[rule].push_spans(rule, text, &mut scratch.candidates) {
+                break;
             }
         }
         scratch

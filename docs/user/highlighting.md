@@ -101,7 +101,18 @@ A rule color can be one of three kinds:
 
 Palette and role colors are taken from the tab's terminal palette when the text is drawn, so they change with the session's color profile and with a high-contrast theme without editing the rule. A palette number above 15 is refused when the profile is saved, naming the rule. In the editor, type `ansi:9` or `role:danger` in the **Text** or **Background** field; the swatch and the test box show such a color with the standard xterm palette, and hovering the swatch says that it follows the color profile
 
-A profile that uses only RGB colors is saved as `schema_version = 1`, which older Transitus builds read. A profile with any palette or role color, even in a disabled rule, is saved as `schema_version = 2`, which older builds cannot read: they log that the file is newer than they support and use its newest backup they can read, or leave the profile out of the list. Older builds also refuse it in an import. Do not edit such a profile in an older build, or the older copy replaces it
+A profile that uses only RGB colors and no [capture group](#capture-groups) is saved as `schema_version = 1`, which older Transitus builds read. A profile with any palette or role color, even in a disabled rule, is saved as `schema_version = 2`, which older builds cannot read: they log that the file is newer than they support and use its newest backup they can read, or leave the profile out of the list. Older builds also refuse it in an import. Do not edit such a profile in an older build, or the older copy replaces it
+
+### Capture groups
+
+A rule normally colors all of the text its pattern matches. A rule with a group colors only that capture group of each match: the pattern `(?i)error (\d+)` with group 1 colors the number in `ERROR 42` and leaves the word `ERROR` alone. Groups are numbered from 1 in the order their opening parentheses appear; `(?:...)` does not count. In a stored file or from a script the rule has `group = 1`; without it the whole match is colored
+
+- A match whose group took no part (an optional group such as `(\d+)?` that matched nothing) colors nothing
+- Every match on the line colors its own group, as for whole matches
+- Overlaps between rules resolve as before, by list order, using the group's text
+- Group 0 is refused (it means the whole match: leave the group out), and so is a group the pattern does not have, with a message such as `rule 2: group 3 does not exist, the pattern has 2 groups`. At most group 32 can be used
+
+A profile with a group on any rule is saved as `schema_version = 2`, like a profile with a [palette or role color](#palette-and-role-colors), so older builds cannot read it
 
 ## Limits and warnings
 

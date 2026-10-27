@@ -126,6 +126,7 @@ impl Role {
             fg: Some(self.fg().into()),
             bg: self.bg().map(Into::into),
             style: self.style(),
+            group: None,
         }
     }
 }

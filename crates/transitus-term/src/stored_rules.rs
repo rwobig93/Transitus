@@ -169,6 +169,10 @@ fn engine_profile(
             name: format!("rule {}", index + 1),
             pattern: rule.regex.clone(),
             priority: 0,
+            // A group too large for `usize` is past the engine's group limit anyway.
+            group: rule
+                .group
+                .map(|group| usize::try_from(group).unwrap_or(usize::MAX)),
             overlay: overlay(rule),
         });
     }
@@ -235,6 +239,7 @@ mod tests {
             fg: Some(Rgb { r: 1, g: 2, b: 3 }.into()),
             bg: None,
             style: TextStyle::empty(),
+            group: None,
         }
     }
 
@@ -265,6 +270,36 @@ mod tests {
             colors(1),
             (Some(CellColor::Indexed(6)), Some(CellColor::Indexed(2)))
         );
+    }
+
+    #[test]
+    fn a_stored_group_colours_only_that_group_and_a_bad_one_is_named_by_rule() {
+        let mut value = rule(r"(\w+)=(\d+)", true);
+        value.group = Some(2);
+        let mut missing = rule(r"(a)", true);
+        missing.group = Some(2);
+        let mut huge = rule(r"(a)", true);
+        huge.group = Some(u32::MAX);
+
+        let compiled = CompiledRules::new("t", std::slice::from_ref(&value))
+            .compiled
+            .expect("compiles");
+        let spans: Vec<_> = compiled
+            .spans_in("mtu=1500")
+            .iter()
+            .map(|s| (s.start, s.end))
+            .collect();
+        assert_eq!(spans, [(4, 8)]);
+
+        let problems = HighlightValidator
+            .validate(&profile(vec![value, missing, huge]))
+            .expect_err("bad groups");
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert_eq!(
+            problems[0],
+            "rule 2: group 2 does not exist, the pattern has 1 group"
+        );
+        assert!(problems[1].starts_with("rule 3: group "), "{problems:?}");
     }
 
     #[test]

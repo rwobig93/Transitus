@@ -2156,7 +2156,7 @@
       "type": "object"
     },
     "HighlightProfile": {
-      "description": "A named, ordered set of highlight rules. Rules are a `Vec`, not a set:\nmatch precedence depends on order, so it must survive a round trip.\n\n`schema_version` is written as the oldest version that reads the profile: 1 unless a rule\nuses a palette or role colour, so older builds keep reading the profiles they can. An older\nversion reads as the current one (its shape is read as it is).",
+      "description": "A named, ordered set of highlight rules. Rules are a `Vec`, not a set:\nmatch precedence depends on order, so it must survive a round trip.\n\n`schema_version` is written as the oldest version that reads the profile: 1 unless a rule\nuses a palette or role colour or a capture group, so older builds keep reading the profiles\nthey can. An older version reads as the current one (its shape is read as it is).",
       "properties": {
         "id": {
           "format": "uuid",
@@ -2244,6 +2244,15 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "group": {
+          "description": "The capture group (1-based) of each match that gets the colours and style; none colours\nthe whole match.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
           ]
         },
         "regex": {

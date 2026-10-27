@@ -116,11 +116,35 @@ fn profile_with_rules(count: usize) -> Arc<CompiledProfile> {
             name: format!("generated-{n}"),
             pattern,
             priority: 10,
+            group: None,
             overlay: Overlay::default(),
         });
         n += 1;
     }
     profile.rules.truncate(count);
+    Arc::new(profile.compile().expect("bench profile compiles"))
+}
+
+/// [`profile_with_rules`] with its last rule swapped for one that colours a capture group of the
+/// CRC count, which one corpus line in eight has.
+fn profile_with_a_group_rule(count: usize) -> Arc<CompiledProfile> {
+    let mut profile = HighlightProfile::network_gear();
+    profile
+        .rules
+        .extend((profile.rules.len()..count - 1).map(|n| HighlightRule {
+            name: format!("generated-{n}"),
+            pattern: format!(r"\bSW{n}-[A-Z]{{2,4}}-\d+\b"),
+            priority: 10,
+            group: None,
+            overlay: Overlay::default(),
+        }));
+    profile.rules.push(HighlightRule {
+        name: "crc-count".to_owned(),
+        pattern: r"\bCRC (\d+)".to_owned(),
+        priority: 10,
+        group: Some(1),
+        overlay: Overlay::default(),
+    });
     Arc::new(profile.compile().expect("bench profile compiles"))
 }
 
@@ -168,12 +192,17 @@ fn highlight_throughput(c: &mut Criterion) {
     let bytes: usize = lines.iter().map(String::len).sum();
     let profile = profile_with_rules(RULES);
     assert_eq!(profile.rule_count(), RULES);
+    let grouped = profile_with_a_group_rule(RULES);
+    assert_eq!(grouped.rule_count(), RULES);
 
     let mut group = c.benchmark_group("highlight_throughput");
     group.throughput(Throughput::Bytes(bytes as u64));
     group.bench_function("grid_only", |b| b.iter(|| grid_only(&lines)));
     group.bench_function("grid_plus_highlight_100_rules", |b| {
         b.iter(|| grid_plus_highlight(&lines, &profile))
+    });
+    group.bench_function("grid_plus_highlight_100_rules_one_group", |b| {
+        b.iter(|| grid_plus_highlight(&lines, &grouped))
     });
     group.finish();
 }

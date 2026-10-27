@@ -159,17 +159,25 @@ pub struct HighlightRule {
     /// Flags joined with ` | `: BOLD, UNDERLINE, ITALIC, STRIKETHROUGH, BLINK; empty for none.
     #[cfg_attr(feature = "jsonschema", schemars(with = "String"))]
     pub style: TextStyle,
+    /// The capture group (1-based) of each match that gets the colours and style; none colours
+    /// the whole match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u32>,
 }
 
 impl HighlightRule {
     /// The oldest profile schema version that can read this rule: 2 once it uses a palette or
-    /// role colour.
+    /// role colour or a capture group.
     pub fn required_version(&self) -> u32 {
         let rgb_only = [self.fg, self.bg]
             .into_iter()
             .flatten()
             .all(|color| matches!(color, HighlightColor::Rgb(_)));
-        if rgb_only { 1 } else { 2 }
+        if rgb_only && self.group.is_none() {
+            1
+        } else {
+            2
+        }
     }
 }
 
@@ -177,8 +185,8 @@ impl HighlightRule {
 /// match precedence depends on order, so it must survive a round trip.
 ///
 /// `schema_version` is written as the oldest version that reads the profile: 1 unless a rule
-/// uses a palette or role colour, so older builds keep reading the profiles they can. An older
-/// version reads as the current one (its shape is read as it is).
+/// uses a palette or role colour or a capture group, so older builds keep reading the profiles
+/// they can. An older version reads as the current one (its shape is read as it is).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct HighlightProfile {
@@ -191,8 +199,8 @@ pub struct HighlightProfile {
 
 impl HighlightProfile {
     /// Current schema version for [`HighlightProfile`], consumed by storage
-    /// migrations (2-2). Version 2 added palette and role colours; a version 1 file reads
-    /// unchanged.
+    /// migrations (2-2). Version 2 added palette and role colours and capture groups; a version 1
+    /// file reads unchanged.
     pub const SCHEMA_VERSION: u32 = 2;
 
     /// The oldest schema version that can read the profile, which is what is written.
@@ -235,6 +243,7 @@ mod tests {
                     fg: Some(Rgb { r: 255, g: 0, b: 0 }.into()),
                     bg: None,
                     style: TextStyle::BOLD,
+                    group: None,
                 },
                 HighlightRule {
                     regex: "WARN".into(),
@@ -249,6 +258,7 @@ mod tests {
                     ),
                     bg: None,
                     style: TextStyle::BOLD | TextStyle::UNDERLINE,
+                    group: None,
                 },
                 HighlightRule {
                     regex: "DEBUG".into(),
@@ -256,6 +266,7 @@ mod tests {
                     fg: None,
                     bg: None,
                     style: TextStyle::empty(),
+                    group: None,
                 },
             ],
             schema_version: HighlightProfile::SCHEMA_VERSION,
@@ -353,6 +364,28 @@ mod tests {
         assert_eq!(HighlightColor::Palette(12).palette_index(), Some(12));
         assert!(HighlightColor::Palette(15).is_valid());
         assert!(!HighlightColor::Palette(16).is_valid());
+    }
+
+    #[test]
+    fn a_group_round_trips_needs_version_2_and_is_left_out_when_unset() {
+        let mut grouped = sample();
+        grouped.rules[1].group = Some(2);
+
+        let json = serde_json::to_string(&grouped).expect("serialize");
+        let toml_text = toml::to_string_pretty(&grouped).expect("serialize");
+        let plain = toml::to_string_pretty(&sample()).expect("serialize");
+
+        assert_eq!(json.matches(r#""group":2"#).count(), 1, "{json}");
+        assert!(!plain.contains("group"), "{plain}");
+        assert_eq!(grouped.required_version(), 2);
+        assert_eq!(
+            serde_json::from_str::<HighlightProfile>(&json).expect("json"),
+            grouped
+        );
+        assert_eq!(
+            toml::from_str::<HighlightProfile>(&toml_text).expect("toml"),
+            grouped
+        );
     }
 
     #[test]

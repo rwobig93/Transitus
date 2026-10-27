@@ -186,6 +186,9 @@ pub enum Message {
     },
     Tab(Tab),
     Edit(Edit),
+    /// Enter in the host field: the host is final, so a new session's `localhost` becomes a
+    /// local shell.
+    CommitHost,
     /// The notes box was used (typing, moving the cursor, selecting).
     NotesAction(iced::widget::text_editor::Action),
     /// List the local smart card readers again.
@@ -453,12 +456,21 @@ impl SessionEditor {
                 state.edit(edit);
                 false
             }
+            (DialogState::Ready(state), Message::CommitHost) => {
+                state.commit_host();
+                false
+            }
             (DialogState::Ready(state), Message::NotesAction(action)) => {
                 state.notes_action(action);
                 false
             }
             (DialogState::Ready(state), Message::JumpFilter(filter)) => {
                 state.set_jump_filter(filter);
+                false
+            }
+            // The switch to a local shell is shown first; the next Save saves it.
+            (DialogState::Ready(state), Message::Save) if state.switches_to_local() => {
+                state.commit_host();
                 false
             }
             (DialogState::Ready(state), Message::Save) => match self.data_dir.as_deref() {
@@ -1030,6 +1042,53 @@ mod tests {
             .into_value();
         assert_eq!(saved.name, "core");
         assert_eq!(saved.folder, Some(lab.id));
+    }
+
+    #[test]
+    fn save_switches_a_localhost_host_to_a_local_shell_first_and_the_next_save_stores_it() {
+        let lab: Folder = folder("Lab", None);
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
+        let mut editor = SessionEditor::default();
+        editor.set_data_dir(dir.path());
+        let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default(), None);
+        loaded(&mut editor, &store, None);
+        let _ = editor.update(Message::Edit(Edit::Name("self".to_owned())));
+        let _ = editor.update(Message::Edit(Edit::Host("localhost".to_owned())));
+        let id = editor.state().expect("ready").form().id();
+
+        let _ = editor.update(Message::Save);
+
+        let state = editor
+            .state()
+            .expect("the switch is shown before it is saved");
+        assert_eq!(state.form().kind(), ProtocolKind::LocalShell);
+        assert!(state.form().switched_to_local());
+
+        let _ = editor.update(Message::Save);
+
+        assert!(editor.dialog.is_none(), "the second save stores it");
+        let saved: Session = TypedStore::<Session>::open(dir.path(), 1)
+            .expect("open")
+            .load(id)
+            .expect("stored")
+            .into_value();
+        assert!(matches!(saved.protocol, ProtocolConfig::LocalShell(_)));
+    }
+
+    #[test]
+    fn enter_in_the_host_field_commits_a_localhost_host() {
+        let lab: Folder = folder("Lab", None);
+        let (_dir, store) = store_with(std::slice::from_ref(&lab), &[]);
+        let mut editor = SessionEditor::default();
+        let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default(), None);
+        loaded(&mut editor, &store, None);
+        let _ = editor.update(Message::Edit(Edit::Host("localhost".to_owned())));
+
+        let _ = editor.update(Message::CommitHost);
+
+        let state = editor.state().expect("open");
+        assert_eq!(state.form().kind(), ProtocolKind::LocalShell);
+        assert!(state.form().switched_to_local());
     }
 
     #[test]

@@ -465,10 +465,10 @@ pub struct SessionForm {
     parents: ParentProfiles,
     /// The draft's inherited values, in step with the last edit.
     resolution: Resolution,
-    /// Whether the protocol was ever picked, which ends the switch to a local shell that typing
-    /// `localhost` makes.
+    /// Whether the protocol was ever picked, which ends the switch to a local shell that
+    /// committing a `localhost` host makes.
     protocol_chosen: bool,
-    /// Whether the last edit switched a new session to a local shell by its `localhost` host.
+    /// Whether the last commit switched a new session to a local shell by its `localhost` host.
     switched_to_local: bool,
 }
 
@@ -672,16 +672,29 @@ impl SessionForm {
         Ok(())
     }
 
-    /// Whether typing `host` into this form switches it to a local shell: a new session whose
-    /// protocol was never picked and is still the default, with local shells allowed, and `host`
-    /// is bare `localhost`. Existing sessions, profiles and bulk edits never switch.
-    fn switches_to_local(&self, host: &str) -> bool {
+    /// Whether committing the host draft switches this form to a local shell: a new session
+    /// whose protocol was never picked and is still the default, with local shells allowed, and
+    /// a host that is bare `localhost`. Existing sessions, profiles and bulk edits never switch.
+    pub fn switches_to_local(&self) -> bool {
         self.is_new
             && self.mode == EditorMode::Session
             && !self.protocol_chosen
             && self.kind() == ProtocolKind::Ssh
             && self.policy.local_shells_allowed()
-            && ProtocolConfig::is_local_shell_target(host)
+            && ProtocolConfig::is_local_shell_target(&self.general.host)
+    }
+
+    /// Commits the host draft (Enter in the host field, or Save): switches the form to a local
+    /// shell when [`SessionForm::switches_to_local`] and returns whether it did. Typing alone
+    /// never switches, so hosts that start with `localhost` can be typed.
+    pub fn commit_host(&mut self) -> bool {
+        if !self.switches_to_local() {
+            return false;
+        }
+        self.general.set_protocol(ProtocolKind::LocalShell);
+        self.switched_to_local = true;
+        self.refresh();
+        true
     }
 
     /// Takes the unit of `field` back to the value it inherits, without the lock check of
@@ -727,13 +740,7 @@ impl SessionForm {
             }
             Edit::ProtocolProfile(profile) => self.general.protocol_profile = profile,
             Edit::Inherit(field) => self.reset_unit(field),
-            Edit::Host(value) => {
-                if self.switches_to_local(&value) {
-                    self.general.set_protocol(ProtocolKind::LocalShell);
-                    self.switched_to_local = true;
-                }
-                self.general.host = value;
-            }
+            Edit::Host(value) => self.general.host = value,
             Edit::Port(value) => self.general.port = Some(value),
             Edit::Credential(entry) => self.general.credential = CredentialUnit::chosen(entry),
             Edit::Cleartext(on) => self.general.cleartext = on,

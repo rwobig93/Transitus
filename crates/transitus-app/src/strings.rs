@@ -1913,7 +1913,7 @@ pub const EDITOR_LABEL_HOST: &str = "Host";
 pub const EDITOR_LABEL_TARGET: &str = "Target";
 pub const EDITOR_LOCAL_TARGET: &str = "localhost (this computer)";
 pub const EDITOR_LABEL_SHELL: &str = "Shell";
-/// Under the protocol picker after typing `localhost` into a new session chose Local shell.
+/// Under the protocol picker after finishing a `localhost` host in a new session chose Local shell.
 pub const EDITOR_SWITCHED_TO_LOCAL_SHELL: &str =
     "Switched to Local shell - choose SSH in Protocol to connect to this computer over the network";
 /// Under the protocol picker of a Local shell session that is read-only.

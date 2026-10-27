@@ -191,6 +191,24 @@ impl EditorState {
         }
     }
 
+    /// Whether committing the host draft would switch the form to a local shell.
+    pub fn switches_to_local(&self) -> bool {
+        self.form.switches_to_local()
+    }
+
+    /// Commits the host draft: a new session whose host is `localhost` switches to a local shell.
+    /// Returns whether it did.
+    pub fn commit_host(&mut self) -> bool {
+        if !self.form.commit_host() {
+            return false;
+        }
+        self.confirm_discard = false;
+        self.confirm_cleartext = false;
+        self.save_error = None;
+        self.loop_fix = None;
+        true
+    }
+
     /// Asks before the cleartext opt-in is turned on; nothing is asked while it cannot be edited.
     pub fn ask_cleartext(&mut self) {
         self.confirm_discard = false;

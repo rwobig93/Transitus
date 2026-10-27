@@ -46,6 +46,16 @@ fn new_form() -> SessionForm {
 
 fn type_host(form: &mut SessionForm, host: &str) {
     form.edit(Edit::Host(host.to_owned())).expect("host");
+    form.commit_host();
+}
+
+/// Types a host one key at a time, as the host field reports it, without committing.
+fn type_keys(form: &mut SessionForm, host: &str) {
+    let mut typed = String::new();
+    for key in host.chars() {
+        typed.push(key);
+        form.edit(Edit::Host(typed.clone())).expect("host");
+    }
 }
 
 struct Texts(Vec<String>);
@@ -191,10 +201,16 @@ fn a_local_shell_has_only_the_general_tab() {
 }
 
 #[test]
-fn typing_localhost_into_a_fresh_form_switches_to_local_shell_and_says_so() {
+fn committing_localhost_in_a_fresh_form_switches_to_local_shell_and_says_so() {
     let mut form = new_form();
 
-    type_host(&mut form, "localhost");
+    type_keys(&mut form, "localhost");
+    assert_eq!(
+        form.kind(),
+        ProtocolKind::Ssh,
+        "typing alone does not switch"
+    );
+    assert!(form.commit_host());
 
     assert_eq!(form.kind(), ProtocolKind::LocalShell);
     assert!(form.switched_to_local());
@@ -205,6 +221,49 @@ fn typing_localhost_into_a_fresh_form_switches_to_local_shell_and_says_so() {
 
     form.edit(Edit::Name("x".to_owned())).expect("name");
     assert!(!form.switched_to_local(), "the next edit clears the hint");
+    assert_eq!(form.kind(), ProtocolKind::LocalShell);
+}
+
+#[test]
+fn typing_a_host_that_starts_with_localhost_keeps_ssh_and_the_host_row() {
+    for host in ["localhost2", "localhost.example.com"] {
+        let mut form = new_form();
+
+        type_keys(&mut form, host);
+        assert!(!form.commit_host(), "{host}");
+
+        assert_eq!(form.kind(), ProtocolKind::Ssh, "{host}");
+        assert_eq!(form.general().host, host);
+        assert!(!form.switched_to_local());
+        assert!(texts(&form, &shell_context()).contains(&strings::EDITOR_LABEL_HOST.to_owned()));
+    }
+}
+
+#[test]
+fn a_localhost_draft_is_not_committed_until_asked_and_the_host_row_stays_meanwhile() {
+    let mut form = new_form();
+    type_keys(&mut form, "localhost");
+
+    assert!(form.switches_to_local());
+    assert!(texts(&form, &shell_context()).contains(&strings::EDITOR_LABEL_HOST.to_owned()));
+
+    form.edit(Edit::Host("localhost2".to_owned()))
+        .expect("host");
+    assert!(
+        !form.switches_to_local(),
+        "the longer host is not localhost"
+    );
+    assert!(!form.commit_host());
+    assert_eq!(form.kind(), ProtocolKind::Ssh);
+}
+
+#[test]
+fn a_committed_switch_happens_once() {
+    let mut form = new_form();
+    type_keys(&mut form, "localhost");
+
+    assert!(form.commit_host());
+    assert!(!form.commit_host(), "already a local shell");
     assert_eq!(form.kind(), ProtocolKind::LocalShell);
 }
 
@@ -272,7 +331,7 @@ fn a_protocol_other_than_the_default_never_switches() {
 }
 
 #[test]
-fn with_local_shells_off_typing_localhost_stays_ssh_and_the_kind_cannot_be_picked() {
+fn with_local_shells_off_committing_localhost_stays_ssh_and_the_kind_cannot_be_picked() {
     let mut form = SessionForm::new_session(None, local_shells_off());
 
     type_host(&mut form, "localhost");

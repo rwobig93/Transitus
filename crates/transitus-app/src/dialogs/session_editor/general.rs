@@ -799,6 +799,8 @@ pub fn view<'a>(
 
     if is_network {
         let host = general.host.clone();
+        // Enter commits only when it switches; otherwise it saves like in every other field.
+        let commit_host = form.switches_to_local().then_some(Message::CommitHost);
         content = content
             .push(fields.row(
                 FieldId::Host,
@@ -808,6 +810,7 @@ pub fn view<'a>(
                     fields
                         .input(FieldId::Host, strings::EDITOR_PLACEHOLDER_HOST, &host)
                         .on_input(|v| Message::Edit(Edit::Host(v)))
+                        .on_submit_maybe(commit_host.clone())
                         .into()
                 },
             ))

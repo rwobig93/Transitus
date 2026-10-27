@@ -6,6 +6,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use transitus_core::model::{ProtocolConfig, ProxyRef, Session, SessionId, TelnetSessionConfig};
+use transitus_core::settings::ProxyMode;
 use transitus_proto::lifecycle::ReconnectPolicy;
 use transitus_proto::transport::ConnectTarget;
 use transitus_serial::fake::FakeBackend;
@@ -14,8 +16,8 @@ use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
 
 use super::{
     ConnectSpec, ConnectionState, Connector, DialogOwner, Harness, Launch, QuickProtocol,
-    RecordingTransport, SshServer, TabId, bounded, connect, is_connected, quick, ssh_spec, state,
-    states_until, system_with,
+    RecordingTransport, SshServer, TabId, TelnetServer, bounded, connect, is_connected, quick,
+    saved, ssh_config, ssh_spec, state, states_until, system_with,
 };
 use crate::session::prompt::{Message as Prompt, PromptHub, TabPrompter};
 use crate::session::test_support::PasswordDesk;
@@ -149,5 +151,51 @@ async fn a_real_ssh_connection_asks_its_password_for_its_tab() {
 
     let asked = desk.asked();
     assert!(!asked.is_empty(), "the server asked for a password");
+    assert!(asked.iter().all(|asker| *asker == Some(tab)), "{asked:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_telnet_connection_through_a_jump_host_asks_the_hops_password_for_its_tab() {
+    let ssh = SshServer::start().await;
+    let telnet = TelnetServer::start().await;
+    let desk = PasswordDesk::start();
+    let jump = saved("bastion", ssh_config(ssh.addr.port(), None));
+    let target = saved(
+        "switch",
+        ProtocolConfig::Telnet(TelnetSessionConfig {
+            host: "127.0.0.1".into(),
+            port: Some(telnet.addr.port()),
+            terminal_type: Some("vt100".into()),
+            credential: None,
+            proxy: Some(ProxyRef::Session(jump.id).into()),
+            allow_cleartext_credential: None,
+        }),
+    );
+    let store: HashMap<SessionId, Session> =
+        [(jump.id, jump.clone()), (target.id, target.clone())].into();
+    let spec = ConnectSpec::from_session(
+        &target,
+        &crate::session::spec::no_profiles(),
+        &store,
+        &ProxyMode::System,
+        false,
+    )
+    .expect("chain")
+    .with_username("alice");
+    let verifier: Arc<dyn HostKeyVerifier> =
+        Arc::new(PinnedHostKeys::new(Some(ssh.host_key.clone())));
+    let connector = system_with(
+        verifier,
+        desk.hub.clone(),
+        FakeBackend::new(),
+        AlgorithmRules::default(),
+    );
+    let mut h = Harness::new(connector);
+
+    let tab = connect(&mut h, spec);
+    states_until(&mut h, tab, is_connected).await;
+
+    let asked = desk.asked();
+    assert!(!asked.is_empty(), "the jump host asked for a password");
     assert!(asked.iter().all(|asker| *asker == Some(tab)), "{asked:?}");
 }

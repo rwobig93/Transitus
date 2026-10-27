@@ -1570,9 +1570,9 @@ impl SystemConnector {
 
     fn launch_telnet(
         &self,
+        tab: TabId,
         config: &transitus_core::model::TelnetSessionConfig,
-        chain: Option<&ProxyChain>,
-        username: Option<&str>,
+        chain: Option<(&ProxyChain, &str)>,
         keepalive_choice: Option<ProfileChoice<KeepaliveProfileId>>,
         cols: u16,
         rows: u16,
@@ -1601,8 +1601,8 @@ impl SystemConnector {
                 ReconnectPolicy::default(),
                 keepalive,
             ),
-            Some(chain) => {
-                let shared = self.shared(username.unwrap_or_default(), profiles, None);
+            Some((chain, username)) => {
+                let shared = self.shared(username, profiles, Some(tab));
                 let tunneled = TunneledTelnet {
                     inner: transport,
                     connector: self.chain_connector(shared),
@@ -1745,9 +1745,11 @@ impl Connector for SystemConnector {
                 chain,
                 username,
             } => self.launch_telnet(
+                tab,
                 config,
-                chain.as_ref(),
-                username.as_deref(),
+                chain
+                    .as_ref()
+                    .map(|chain| (chain, username.as_deref().unwrap_or_default())),
                 keepalive,
                 cols,
                 rows,

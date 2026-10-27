@@ -19,6 +19,7 @@ mod policy;
 mod provided_profiles;
 mod script_library;
 mod system_proxy;
+mod tightening;
 mod user_settings;
 
 pub use locks::{
@@ -37,6 +38,7 @@ pub use policy::{
 pub use provided_profiles::{ParsedProfile, ProvidedKind, ProvidedProfile, ProvidedProfiles};
 pub use script_library::{ScriptLibraryProblem, ScriptLibrarySetting};
 pub use system_proxy::{BypassList, BypassRule, ProxyUrlError, SystemProxy};
+pub use tightening::{PolicyTightening, Tightened};
 pub use user_settings::{
     ConnectBarChord, LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, SshHostKeySettings,
     TerminalInputSettings, ThemeChoice, TimeWindow, TimeWindowError, TitleBarStyle, UpdateMode,

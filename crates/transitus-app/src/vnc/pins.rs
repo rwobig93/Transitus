@@ -147,6 +147,7 @@ impl PinStore for FilePinStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use transitus_core::storage::ServerPinLine;
 
     #[test]
     fn pins_persist_per_server_and_kind_and_survive_a_new_store() {
@@ -502,5 +503,51 @@ mod tests {
         );
         assert!(store.forget("vnc.lan", 5900, tls).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), big, "the file is untouched");
+    }
+
+    #[test]
+    fn the_cli_forget_host_paths_are_the_ones_the_protocol_stores_use() {
+        let data = Path::new("data");
+
+        assert_eq!(
+            transitus_cli::Protocol::Rdp.store_path(data),
+            transitus_rdp::FilePinStore::default_path(data)
+        );
+        assert_eq!(
+            transitus_cli::Protocol::Ftps.store_path(data),
+            transitus_ftp::FilePinStore::default_path(data)
+        );
+        assert_eq!(
+            transitus_cli::Protocol::Vnc.store_path(data),
+            FilePinStore::default_path(data)
+        );
+    }
+
+    #[test]
+    fn every_line_the_store_writes_is_found_by_the_cli_and_read_the_same_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = FilePinStore::default_path(dir.path());
+        let store = FilePinStore::new(&path);
+        for (kind, display) in [
+            (IdentityKind::TlsCertificate, None),
+            (IdentityKind::TlsCertificate, Some("AB:CD")),
+            (IdentityKind::Ra2PublicKey, None),
+            (IdentityKind::Ra2PublicKey, Some("12-34-56")),
+        ] {
+            store
+                .pin("Vnc.Lan", 5901, kind, Fingerprint::of(b"key"), display)
+                .unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let line = text.lines().last().unwrap();
+
+            assert!(ServerPinLine::names(line, "vnc.LAN", 5901), "{line}");
+            assert!(!ServerPinLine::names(line, "vnc.lan", 5900), "{line}");
+            assert!(!ServerPinLine::names(line, "other.lan", 5901), "{line}");
+            assert!(
+                Entry::line_is(line, "vnc.LAN", 5901, kind_name(kind)),
+                "{line}"
+            );
+            assert!(!Entry::line_is(line, "vnc.lan", 5900, kind_name(kind)));
+        }
     }
 }

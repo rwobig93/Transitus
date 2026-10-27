@@ -1,11 +1,12 @@
 //! The automatic reconnect of a saved RDP tab reads its saved session again (`retry`): edits of
-//! the endpoint follow, edits that need the user stop the retries with the Retry offer.
+//! the route, security mode and reconnect count follow, edits that need the user (a credential,
+//! channels, another host or port) stop the retries with the Retry offer.
 
-use tokio::net::TcpListener;
 use transitus_core::model::{ClipboardSharing, CredentialRef};
 use transitus_rdp::{Refreshed, RetryRefresh as _};
 
 use super::*;
+use crate::session::ChainSource;
 use crate::session::spec::SavedStop;
 
 /// A saved RDP session, its open tab, and the store it can be edited in.
@@ -78,41 +79,91 @@ fn stop(answer: Refreshed) -> String {
     }
 }
 
-#[tokio::test]
-async fn a_retry_dials_the_edited_host_and_the_tab_shows_where_it_went() {
-    let server = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let port = server.local_addr().expect("addr").port();
+#[test]
+fn an_edited_host_or_port_stops_the_retries_and_the_tab_keeps_its_endpoint() {
+    let edits: [Edit; 3] = [
+        |config| config.host = "elsewhere.example".into(),
+        |config| config.port = Some(3391),
+        |config| {
+            config.host = "elsewhere.example".into();
+            config.port = Some(3391);
+        },
+    ];
+    for edit in edits {
+        let mut f = Fixture::new();
+        let mut hook = f.hook();
+        assert!(matches!(hook.refresh(), Refreshed::Keep), "nothing edited");
+
+        f.edit(edit);
+
+        assert_eq!(stop(hook.refresh()), strings::RDP_RETRY_STOP_ENDPOINT);
+        f.send(RdpEvent::State(TransportState::Connecting));
+        assert_eq!(f.entry().target.endpoint(), "win.example:3390");
+    }
+}
+
+#[test]
+fn a_host_edited_only_in_case_is_followed() {
     let mut f = Fixture::new();
     let mut hook = f.hook();
-    assert!(matches!(hook.refresh(), Refreshed::Keep), "nothing edited");
+    f.edit(|config| config.host = "WIN.example".into());
 
-    f.edit(|config| {
-        config.host = "127.0.0.1".into();
-        config.port = Some(port);
-        config.reconnect_attempts = Some(7);
-    });
     let target = update(hook.refresh());
 
-    assert_eq!((target.host.as_str(), target.port), ("127.0.0.1", port));
+    assert_eq!((target.host.as_str(), target.port), ("WIN.example", 3390));
+}
+
+#[test]
+fn a_reconnect_count_edit_on_the_same_endpoint_applies_once_and_the_tab_keeps_its_name() {
+    let mut f = Fixture::new();
+    let mut hook = f.hook();
+    f.edit(|config| config.reconnect_attempts = Some(7));
+
+    let target = update(hook.refresh());
+
     assert_eq!(target.reconnect.max_attempts, 7);
-    let dialed = tokio::time::timeout(Duration::from_secs(10), async {
-        tokio::join!(target.dialer.dial(), server.accept())
-    })
-    .await
-    .expect("dialed in time");
-    assert!(
-        dialed.0.is_ok() && dialed.1.is_ok(),
-        "the edited host took the call"
-    );
     assert!(
         matches!(hook.refresh(), Refreshed::Keep),
         "an applied edit is not applied twice"
     );
-
-    assert_eq!(f.entry().target.endpoint(), "win.example:3390");
     f.send(RdpEvent::State(TransportState::Connecting));
-    assert_eq!(f.entry().target.endpoint(), format!("127.0.0.1:{port}"));
+    assert_eq!(f.entry().target.endpoint(), "win.example:3390");
     assert_eq!(f.entry().target.title, "win-desk", "the tab keeps its name");
+}
+
+#[test]
+fn a_new_jump_route_to_the_same_endpoint_is_followed() {
+    let mut f = Fixture::new();
+    let (source, asked) = chain_source();
+    f.rdp.use_chains(Some(source));
+    let mut hook = f.hook();
+    let jump = jump_host("bastion", 22, None);
+    f.store.save(&jump).expect("jump host");
+
+    f.edit(|config| config.proxy = Some(ProxyRef::Session(jump.id).into()));
+    let target = update(hook.refresh());
+
+    assert_eq!((target.host.as_str(), target.port), ("win.example", 3390));
+    assert_eq!(*asked.lock().expect("log"), [Some(f.tab)]);
+    f.send(RdpEvent::State(TransportState::Connecting));
+    assert!(
+        f.entry().target.route().is_some(),
+        "the tab shows the route"
+    );
+    assert!(matches!(hook.refresh(), Refreshed::Keep));
+}
+
+/// A chain source that opens nothing and records the tabs it was asked for.
+fn chain_source() -> (ChainSource, Arc<Mutex<Vec<Option<TabId>>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let source: ChainSource = Arc::new(move |_, tab| {
+        log.lock().expect("log").push(tab);
+        Some(transitus_ssh::jump::ChainConnector::new(Arc::new(
+            crate::session::test_support::NoHops,
+        )))
+    });
+    (source, asked)
 }
 
 #[test]
@@ -140,7 +191,7 @@ fn a_security_mode_the_policy_forbids_stops_the_retries_with_the_policy_text() {
 
 #[test]
 fn edits_that_need_the_user_stop_the_retries() {
-    let changes: [(Edit, &str); 2] = [
+    let changes: [(Edit, &str); 3] = [
         (
             |config| config.credential = Some(CredentialRef::random().into()),
             strings::RDP_RETRY_STOP_CREDENTIAL,
@@ -149,6 +200,8 @@ fn edits_that_need_the_user_stop_the_retries() {
             |config| config.channels.clipboard = Some(ClipboardSharing::Off),
             strings::RDP_RETRY_STOP_CHANNELS,
         ),
+        // The host alone: the endpoint stop comes after the checks above.
+        (|_| {}, strings::RDP_RETRY_STOP_ENDPOINT),
     ];
     for (change, reason) in changes {
         let mut f = Fixture::new();

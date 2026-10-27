@@ -163,28 +163,14 @@ mod tests {
     use transitus_core::storage::TypedStore;
     use transitus_rfb::security::{MemoryPinStore, NoIdentityPrompter};
     use transitus_rfb::session::ReconnectPolicy;
-    use transitus_ssh::BoxFuture;
-    use transitus_ssh::jump::{
-        ChainConnector, ChainEnvironment, HopSetupError, SshHop, SshHopSetup,
-    };
+    use transitus_ssh::jump::ChainConnector;
 
     use super::*;
     use crate::session::ChainSource;
     use crate::session::spec::SavedResolver;
+    use crate::session::test_support::NoHops;
 
     const TAB: u64 = 7;
-
-    /// A chain environment that opens nothing: the tests only need a connector to exist.
-    struct NoHops;
-
-    impl ChainEnvironment for NoHops {
-        fn ssh_hop<'a>(
-            &'a self,
-            _hop: &'a SshHop,
-        ) -> BoxFuture<'a, Result<SshHopSetup, HopSetupError>> {
-            Box::pin(async { Err(HopSetupError("no hops".into())) })
-        }
-    }
 
     /// Who a chain source was asked to open a connector for: the hop user and the tab.
     type Asked = Arc<Mutex<Vec<(String, Option<TabId>)>>>;

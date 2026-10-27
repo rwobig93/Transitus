@@ -1,10 +1,11 @@
 //! The automatic reconnect of a saved RDP tab follows its saved session ([`SavedRetry`]).
 //!
 //! Before each automatic reconnect the session thread reads the saved session again: an edited
-//! host, port, security mode, route (jump hosts, proxy) or reconnect count applies to that
-//! retry. What only a manual Reconnect may ask for stops the retries instead, with the reason
-//! as the tab's failure: a deleted, retyped or unreadable session, another credential, other
-//! channel settings, a security mode the admin policy forbids, a route that cannot be opened.
+//! security mode, route (jump hosts, proxy) or reconnect count applies to that retry. What only
+//! a manual Reconnect may ask for stops the retries instead, with the reason as the tab's
+//! failure: a deleted, retyped or unreadable session, another credential, other channel
+//! settings, a security mode the admin policy forbids, another host or port, a route that
+//! cannot be opened.
 //! The certificate trust and the typed account stay the session's; the certificate is checked
 //! on the new endpoint as on any connect. The display scale, the monitors and the tab title are
 //! fixed when the session starts (the resize negotiator, the channels and the tab are wired
@@ -81,6 +82,10 @@ impl SavedRetry {
                 ))
             })?
             .map_err(|reason| strings::rdp_retry_stop_route(&reason))?;
+        if !target.host.eq_ignore_ascii_case(&self.running.host) || target.port != self.running.port
+        {
+            return Err(strings::RDP_RETRY_STOP_ENDPOINT.to_owned());
+        }
         if target.connects_like(&self.running) {
             return Ok(None);
         }

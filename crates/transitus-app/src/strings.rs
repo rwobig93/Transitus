@@ -3783,6 +3783,9 @@ pub const RDP_RETRY_STOP_CREDENTIAL: &str =
 /// Why an RDP tab stopped reconnecting on its own: the clipboard, shared folder or smart card
 /// settings of its saved session changed, which apply on a manual reconnect.
 pub const RDP_RETRY_STOP_CHANNELS: &str = "The clipboard, shared folder or smart card settings of the saved session changed, so the tab stopped reconnecting";
+/// Why an RDP tab stopped reconnecting on its own: its saved session now names another host or
+/// port, which only a manual reconnect may move the tab to.
+pub const RDP_RETRY_STOP_ENDPOINT: &str = VNC_RETRY_STOP_ENDPOINT;
 
 /// Why an RDP tab stopped reconnecting on its own: the route of its saved session (jump hosts,
 /// proxy) cannot be opened.

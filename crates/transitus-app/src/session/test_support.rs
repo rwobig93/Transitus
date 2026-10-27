@@ -1431,3 +1431,18 @@ impl LockedLogin {
         self.hub.answer_at(unlock, now);
     }
 }
+
+/// A chain environment that opens nothing: for tests that only need a chain connector to exist.
+pub struct NoHops;
+
+impl transitus_ssh::jump::ChainEnvironment for NoHops {
+    fn ssh_hop<'a>(
+        &'a self,
+        _hop: &'a transitus_ssh::jump::SshHop,
+    ) -> transitus_ssh::BoxFuture<
+        'a,
+        Result<transitus_ssh::jump::SshHopSetup, transitus_ssh::jump::HopSetupError>,
+    > {
+        Box::pin(async { Err(transitus_ssh::jump::HopSetupError("no hops".into())) })
+    }
+}

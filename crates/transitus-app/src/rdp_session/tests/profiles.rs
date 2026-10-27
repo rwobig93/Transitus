@@ -419,7 +419,6 @@ fn an_automatic_reconnect_follows_an_edited_profile() {
     assert!(matches!(hook.refresh(), Refreshed::Keep), "nothing edited");
 
     desk.default_profile(|profile| {
-        profile.endpoint.port = Some(3392);
         profile.rdp.reconnect_attempts = Some(8);
         profile.rdp.security = Some(RdpSecurity::TlsOnly);
     });
@@ -427,10 +426,16 @@ fn an_automatic_reconnect_follows_an_edited_profile() {
         panic!("the edited profile is a new target");
     };
 
-    assert_eq!((next.host.as_str(), next.port), ("win.example", 3392));
+    assert_eq!((next.host.as_str(), next.port), ("win.example", 3389));
     assert_eq!(next.security, RdpSecurity::TlsOnly);
     assert_eq!(next.reconnect.max_attempts, 8);
     assert!(matches!(hook.refresh(), Refreshed::Keep), "applied once");
+
+    desk.default_profile(|profile| profile.endpoint.port = Some(3392));
+    let Refreshed::Stop(reason) = hook.refresh() else {
+        panic!("another port needs the user");
+    };
+    assert_eq!(reason, strings::RDP_RETRY_STOP_ENDPOINT);
 
     desk.default_profile(|profile| {
         profile.rdp.clipboard = Some(ClipboardSharing::Off);

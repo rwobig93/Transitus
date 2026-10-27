@@ -51,6 +51,8 @@ The GUI program accepts the same command line, for when only `transitus` is at h
 
 The CLI and the running Transitus must be the same build family: a newer `transitus-cli` cannot forward a run to an older running Transitus (it fails closed with exit code 5), so restart Transitus after updating
 
+A run forwarded to the running Transitus makes API calls over up to 4 connections at once, so JavaScript calls under `Promise.all` run in parallel there too
+
 Headless runs apply the same administrator policy as the window: fields the policy locks cannot be changed. One headless run uses a store at a time; a second one ends with exit code 4 unless `--lock-wait` lets it wait. A running Transitus window is never blocked: each saved file is written whole under a lock both share, and the window picks up the changes
 
 On Linux a run finds the running Transitus through `$XDG_RUNTIME_DIR`. Cron jobs usually have no `XDG_RUNTIME_DIR`, so they run headless

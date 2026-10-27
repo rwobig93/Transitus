@@ -5,14 +5,14 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::task::JoinHandle;
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
@@ -28,17 +28,78 @@ use transitus_script::rpc::{
 
 use crate::exit::Failure;
 
-/// The owner-token connection to a running Transitus, shared by the API forwarding and the
-/// token issuer of one run. Calls run on the CLI's runtime one at a time; a call abandoned
-/// half-way (cancel, timeout) drops its connection, which makes the server cancel it, and the
-/// next call connects again. The token never leaves this value except to the server, after
-/// the client checked the server runs as the current user.
+/// The owner-token connections to a running Transitus, shared by the API forwarding and the
+/// token issuer of one run. Calls run on the CLI's runtime over up to [`POOL_SIZE`]
+/// connections at once, one call at a time on each; a call abandoned half-way (cancel,
+/// timeout) drops its connection, which makes the server cancel it, and a later call connects
+/// again. The token never leaves this value except to the server, after the client checked
+/// the server runs as the current user.
+///
+/// Idle connections stay open for the whole run: the server forgets the secrets of the runs a
+/// connection spoke for when it closes.
 pub struct GuiConnection {
     endpoint: Endpoint,
     token: BearerToken,
     runtime: Handle,
-    link: tokio::sync::Mutex<Option<Link>>,
+    pool: LinkPool<Link>,
     lost: AtomicBool,
+}
+
+/// How many connections one run uses at once; the server accepts 16 for all its clients.
+const POOL_SIZE: usize = 4;
+
+/// Up to a fixed number of values in use at once, and the idle ones to reuse.
+struct LinkPool<L> {
+    idle: Mutex<Vec<L>>,
+    permits: Semaphore,
+}
+
+/// The right to use one value of a [`LinkPool`]; dropping it without [`Lease::release`] drops
+/// the value, so a failed one is never reused.
+struct Lease<'a, L> {
+    pool: &'a LinkPool<L>,
+    _permit: SemaphorePermit<'a>,
+}
+
+impl<L> LinkPool<L> {
+    fn new(size: usize, idle: Vec<L>) -> Self {
+        Self {
+            idle: Mutex::new(idle),
+            permits: Semaphore::new(size),
+        }
+    }
+
+    fn idle(&self) -> MutexGuard<'_, Vec<L>> {
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until fewer than the pool's size are in use; the idle value `prefer` likes best,
+    /// or any, comes with the lease.
+    async fn lease(&self, prefer: impl Fn(&L) -> bool) -> (Lease<'_, L>, Option<L>) {
+        let permit = self
+            .permits
+            .acquire()
+            .await
+            .expect("the pool's semaphore is never closed");
+        let mut idle = self.idle();
+        let at = idle.iter().rposition(prefer).or(idle.len().checked_sub(1));
+        let value = at.map(|at| idle.swap_remove(at));
+        drop(idle);
+        (
+            Lease {
+                pool: self,
+                _permit: permit,
+            },
+            value,
+        )
+    }
+}
+
+impl<L> Lease<'_, L> {
+    /// Puts `value` back to be used by the next lease.
+    fn release(self, value: L) {
+        self.pool.idle().push(value);
+    }
 }
 
 /// One authenticated connection and the origin the server makes its calls as.
@@ -137,7 +198,7 @@ impl GuiConnection {
             endpoint: endpoint.clone(),
             token,
             runtime: runtime.handle().clone(),
-            link: tokio::sync::Mutex::new(Some(Link::new(client))),
+            pool: LinkPool::new(POOL_SIZE, vec![Link::new(client)]),
             lost: AtomicBool::new(false),
         })))
     }
@@ -157,8 +218,8 @@ impl GuiConnection {
         params: Value,
         origin: CallOrigin,
     ) -> Result<Value, ApiError> {
-        let mut slot = self.link.lock().await;
-        let mut link = match slot.take() {
+        let (lease, idle) = self.pool.lease(|link| link.origin == origin).await;
+        let mut link = match idle {
             Some(link) => link,
             None => Link::new(
                 RpcClient::connect(&self.endpoint, self.token.expose())
@@ -168,7 +229,7 @@ impl GuiConnection {
         };
         match link.send(method, params, &origin).await {
             Ok(result) => {
-                *slot = Some(link);
+                lease.release(link);
                 Ok(result)
             }
             // The server closes the connection after these.
@@ -176,7 +237,7 @@ impl GuiConnection {
                 Err(self.lose(&err))
             }
             Err(RpcError::Remote(fault)) => {
-                *slot = Some(link);
+                lease.release(link);
                 let kind = fault.kind().unwrap_or(ErrorKind::Unavailable);
                 Err(ApiError::new(kind, fault.message))
             }
@@ -544,10 +605,94 @@ mod tests {
         served.ask(&origin).expect_err("no default");
 
         // The connection is gone, as when the call that held it was abandoned.
-        *served.runtime.block_on(served.gui.link.lock()) = None;
+        served.gui.pool.idle().clear();
         let after = served.ask(&origin).expect_err("no default");
 
         assert!(after.message.contains("unattended"), "{after}");
+    }
+
+    #[test]
+    fn concurrent_calls_share_a_few_connections_each_made_as_the_runs_origin() {
+        let served = Served::start();
+        let origin = CallOrigin::new("nightly.lua", false);
+        let calls = |count: usize| {
+            served.runtime.block_on(async {
+                let calls: Vec<_> = (0..count)
+                    .map(|_| {
+                        tokio::spawn(served.gui.clone().call(
+                            "folders.list",
+                            Value::Null,
+                            origin.clone(),
+                        ))
+                    })
+                    .collect();
+                for call in calls {
+                    assert_eq!(call.await.expect("joined").expect("listed"), json!([]));
+                }
+            });
+        };
+
+        calls(12);
+        let after_burst = served.gui.pool.idle().len();
+        calls(12);
+
+        assert!((1..=POOL_SIZE).contains(&after_burst), "{after_burst}");
+        assert!(served.gui.pool.idle().len() >= after_burst);
+        assert!(served.gui.pool.idle().len() <= POOL_SIZE);
+        assert!(
+            served
+                .gui
+                .pool
+                .idle()
+                .iter()
+                .all(|link| link.origin == origin),
+            "every connection was made as the run before its first call"
+        );
+        assert!(!served.gui.was_lost());
+    }
+
+    #[tokio::test]
+    async fn at_most_the_pool_size_leases_are_out_and_the_next_waits_for_a_release() {
+        let pool = LinkPool::new(POOL_SIZE, Vec::<u32>::new());
+        let mut leases = Vec::new();
+        for _ in 0..POOL_SIZE {
+            leases.push(pool.lease(|_| true).await.0);
+        }
+
+        let waiting = pool.lease(|_| true);
+        tokio::pin!(waiting);
+        let blocked = tokio::time::timeout(Duration::from_millis(50), &mut waiting).await;
+        leases.pop().expect("a lease").release(7);
+        let (_lease, reused) = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("a release frees a permit");
+
+        assert!(blocked.is_err(), "the fifth lease waited");
+        assert_eq!(reused, Some(7));
+    }
+
+    #[tokio::test]
+    async fn a_lease_dropped_without_release_frees_its_permit_and_loses_the_value() {
+        let pool = LinkPool::new(1, vec![1_u32]);
+        let (lease, taken) = pool.lease(|_| true).await;
+        drop(lease);
+
+        let (_lease, again) = pool.lease(|_| true).await;
+
+        assert_eq!(taken, Some(1));
+        assert_eq!(again, None, "the value was not put back");
+    }
+
+    #[tokio::test]
+    async fn a_lease_prefers_the_value_that_fits_and_otherwise_takes_the_newest() {
+        let pool = LinkPool::new(2, vec![1_u32, 2, 3]);
+
+        let (fitting, first) = pool.lease(|value| *value == 2).await;
+        let (_other, second) = pool.lease(|value| *value == 9).await;
+
+        assert_eq!(first, Some(2));
+        assert_eq!(second, Some(3));
+        drop(fitting);
     }
 
     #[test]

@@ -48,7 +48,7 @@ use crate::vnc::input::Refusal;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_hook::{ArrowKey, key_hook};
-use crate::widgets::key_select::key_select;
+use crate::widgets::key_select::{KeySelect, key_select};
 use crate::widgets::named_button::with_reason;
 use crate::window_modes::WindowModes;
 use crate::workspace::TabId;
@@ -814,18 +814,24 @@ impl CommandPanel {
         )
     }
 
+    /// The send-to selection.
+    fn target_select(
+        &self,
+        size: f32,
+    ) -> KeySelect<'_, TargetChoice, Vec<TargetChoice>, TargetChoice, Message> {
+        key_select(
+            self.choices(),
+            Some(self.choice.clone()),
+            Message::TargetChosen,
+        )
+        .text_size(size)
+    }
+
     fn content(&self) -> Element<'_, Message> {
         let targets = self.targets();
-        let mut options = row![
-            key_select(
-                self.choices(),
-                Some(self.choice.clone()),
-                Message::TargetChosen
-            )
-            .text_size(TEXT_SIZE)
-        ]
-        .spacing(GAP)
-        .align_y(Alignment::Center);
+        let mut options = row![self.target_select(TEXT_SIZE)]
+            .spacing(GAP)
+            .align_y(Alignment::Center);
         options = options.push(
             key_check(self.raw)
                 .label(strings::COMMAND_RAW_KEYS)
@@ -1072,6 +1078,13 @@ impl PanelHost<crate::app::Message> for CommandPanel {
 
     fn view(&self) -> Element<'_, crate::app::Message> {
         self.content().map(crate::app::Message::CommandPanel)
+    }
+
+    fn quick_actions(&self) -> Option<Element<'_, crate::app::Message>> {
+        Some(
+            Element::from(self.target_select(SMALL_TEXT_SIZE).padding([1.0, 4.0]))
+                .map(crate::app::Message::CommandPanel),
+        )
     }
 
     fn popup(&self) -> Option<Element<'_, crate::app::Message>> {
@@ -2401,5 +2414,58 @@ mod tests {
 
         assert_eq!(held, Some(named("command-panel-input")));
         assert_eq!(after, None);
+    }
+
+    /// The messages tapping Down on each control of `view` produces, flattened and printed.
+    fn down_taps(view: Element<'_, crate::app::Message>) -> Vec<String> {
+        Probe::new(view)
+            .activate_each(Named::ArrowDown)
+            .into_iter()
+            .flatten()
+            .map(|message| format!("{message:?}"))
+            .collect()
+    }
+
+    #[test]
+    fn the_quick_selector_is_the_drawers_target_selector_and_follows_it() {
+        let mut panel = CommandPanel::new();
+        let quick = |panel: &CommandPanel| {
+            down_taps(PanelHost::quick_actions(panel).expect("quick actions"))
+        };
+        let drawer = |panel: &CommandPanel| {
+            let mut taps = down_taps(PanelHost::view(panel));
+            taps.truncate(1);
+            taps
+        };
+        assert_eq!(quick(&panel), ["CommandPanel(TargetChosen(Window))"]);
+        assert_eq!(quick(&panel), drawer(&panel));
+
+        let message = Message::TargetChosen(TargetChoice::Window);
+        let _ = panel.update(message);
+
+        assert_eq!(quick(&panel), ["CommandPanel(TargetChosen(Tiles))"]);
+        assert_eq!(quick(&panel), drawer(&panel));
+    }
+
+    #[test]
+    fn the_strip_shows_the_target_selector_while_the_send_tab_is_active() {
+        use crate::panels::{Message as PanelMessage, Panels};
+
+        let mut panels = Panels::<crate::app::Message>::default();
+        panels
+            .register(CommandPanel::new(), Slot::Bottom)
+            .expect("bottom");
+        let _ = panels.update(PanelMessage::TabActivated(CommandPanel::panel_id()));
+
+        let mut slots = crate::layout::Slots::default();
+        panels.fill_slots(&mut slots, crate::app::Message::Panels);
+        let strip = slots.bottom.take().expect("a strip");
+        let taps = down_taps(strip);
+
+        assert!(
+            taps.iter()
+                .any(|tap| tap == "CommandPanel(TargetChosen(Window))"),
+            "{taps:?}"
+        );
     }
 }

@@ -11,6 +11,8 @@
 //!   Sent as is, the server sees Ctrl+Alt+character instead of the character, so the pair is
 //!   folded into one ISO_Level3_Shift (the key X servers know as AltGr); a Left Ctrl that is
 //!   not followed by Right Alt within [`ALTGR_WINDOW`] is a real Ctrl and is sent unchanged.
+//! - **AltGraph on every OS**: a key event with `altgraph` set is sent as ISO_Level3_Shift, while a
+//!   plain Right Alt stays Alt_R.
 //!
 //! Stuck modifiers after a focus change (TigerVNC #962/#1051/#1468) are handled before this:
 //! the display's `InputMapper` releases what the remote holds on focus loss and re-syncs

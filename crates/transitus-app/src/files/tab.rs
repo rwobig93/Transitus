@@ -219,6 +219,7 @@ impl FilesTab {
     }
 
     /// The standing warnings of the current connection.
+    #[cfg(test)]
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }

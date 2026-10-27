@@ -38,6 +38,7 @@ impl FileCache {
         Self::new(PathBuf::new())
     }
 
+    #[cfg(test)]
     pub fn root(&self) -> &Path {
         &self.root
     }

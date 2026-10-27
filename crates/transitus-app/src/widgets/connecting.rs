@@ -67,6 +67,7 @@ impl ConnectClock {
         self.paused_since.is_some()
     }
 
+    #[cfg(test)]
     pub fn timeout(&self) -> Option<Duration> {
         self.timeout
     }

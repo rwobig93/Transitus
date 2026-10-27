@@ -46,7 +46,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 
 | Group | Calls |
 | --- | --- |
-| `transitus.api` | `version`: `{ major, minor }`, currently 1.1. A new minor number only adds calls, parameters or events; a removal or change bumps the major number |
+| `transitus.api` | `version`: `{ major, minor }`, currently 1.2. A new minor number only adds calls, parameters or events; a removal or change bumps the major number |
 | `transitus.run` | `info`: the run's own binding, see [Tab binding](#tab-binding) |
 | `transitus.sessions` | `list`, `get` (what the session stores), `get_effective` (what a connect resolves, with where each value comes from, see [Profiles](#profiles)), `create`, `update`, `move`, `delete`, `connect` |
 | `transitus.folders` | `list`, `create`, `rename`, `move`, `delete` (empty folders only) |
@@ -362,7 +362,7 @@ A script gets nothing but `transitus.api.version` unless its manifest asks for m
 
 | Key | Grants | Through |
 | --- | --- | --- |
-| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `ui:prompt`, `tabs:any` | The [API](#the-api) groups |
+| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `ui:prompt`, `tabs:any`, `tabs:local` | The [API](#the-api) groups |
 | `filesystem` | Read and write below the listed folders or files. Relative entries start at the script's folder | `transitus.fs.read`, `write`, `list` |
 | `exec` | Run exactly the listed programs | `transitus.process.exec` |
 | `network` | Open TCP connections to the listed `host:port` endpoints | `transitus.net.tcp_exchange` |
@@ -370,7 +370,7 @@ A script gets nothing but `transitus.api.version` unless its manifest asks for m
 
 Everything is denied unless listed, and asking for anything else is an error rather than a prompt. An unknown key in the manifest is an error, so a typo cannot widen what a script may do. Paths are resolved before the check, so `..` and symbolic links cannot reach outside the granted folders. Reads, command output and network replies are capped at 4 MiB. A program started with `transitus.process.exec` is ended together with every process it started when the run is cancelled or out of time, and anything it leaves running after it exits is ended too, so a command cannot start a background job that outlives the call (a process that deliberately leaves its process group or job, such as one started with `setsid`, is not caught). A vault secret reaches the script as an opaque value that prints as `<secret>` and never reaches the log. Resolving one needs an unlocked vault (see [Vault](vault.md))
 
-The API scopes are reach, so grant them as carefully as `network` or `filesystem`. `tabs:write` types into the run's tab, which can be an SSH session you are logged in to, and connects saved sessions; with `sessions:write` as well, a script can save a session to any host and connect it. `tabs:exec` is the strongest tab scope: it runs commands on the run's terminal tab and reads what they print, and in exec mode nothing shows in the tab. `tabs:any` widens every tab scope from the run's own tab to every open tab (see [Tab binding](#tab-binding)), so `tabs:write` with `tabs:any` types into every open tab. A script that shares a folder in an RDP session it saves needs that folder in its `filesystem` grant, as an absolute path. What each scope allows and what the sandbox does not contain is in [API scopes and the sandbox](../scripting-examples.md#api-scopes-and-the-sandbox)
+The API scopes are reach, so grant them as carefully as `network` or `filesystem`. `tabs:write` types into the run's tab, which can be an SSH session you are logged in to, and connects saved sessions; with `sessions:write` as well, a script can save a session to any host and connect it. `tabs:exec` is the strongest tab scope: it runs commands on the run's terminal tab and reads what they print, and in exec mode nothing shows in the tab. `tabs:any` widens every tab scope from the run's own tab to every open tab (see [Tab binding](#tab-binding)), so `tabs:write` with `tabs:any` types into every open tab. A local shell runs commands on this computer as you, outside the sandbox, so saving, opening, typing into or running commands in a local shell session also needs `tabs:local`; reading one needs only `tabs:read`. An SSH session to `localhost` is an ordinary SSH session and needs no `tabs:local`. A script that shares a folder in an RDP session it saves needs that folder in its `filesystem` grant, as an absolute path. What each scope allows and what the sandbox does not contain is in [API scopes and the sandbox](../scripting-examples.md#api-scopes-and-the-sandbox)
 
 Python scripts cannot be held to `filesystem`, `exec`, `network` or `vault` grants, so their manifest lists only API scopes, for example `# api = ["sessions:read"]`. See [Script examples and the Python client](../scripting-examples.md#the-python-client). A Python script runs with the full rights of your user, so its operating system limits guard against accidents, not against a script out to do harm; on Linux a program it starts that calls `setsid` also escapes the kill at the end of the run (its CPU limit still ends it eventually)
 
@@ -389,6 +389,7 @@ A run acts on one tab only: the tab it was started from. Transitus enforces this
 - `broadcast.send` must name the run's tab with `target = { kind = "tabs", tabs = { TAB } }`; the other targets (`current_tab`, `all_tabs_in_window`, `all_tiles_in_view`, `group`) can reach other tabs and are refused
 - `tabs.list`, the `sessions`, `folders` and `profiles` groups and `vault.list` work as before, and a `ui` question without a `tab` opens in the window of the run's tab
 - A tab the script opens itself with `sessions.connect` is another tab: acting on it needs `tabs:any`
+- A local shell tab also needs `tabs:local` for `send_text`, `send_keys`, `run_command` (shell mode only: exec mode needs an SSH tab) and `button_bars.invoke`, and a `broadcast.send` whose target includes a local shell tab fails with `tab_out_of_scope` without sending anything. `tabs.list` marks such a tab with `local_shell: true`
 - Once the run's tab is closed, its next tab call fails with `tab_gone`
 - A script learns its tab with `transitus.run.info()`, which needs no scope and returns `tab` (the tab id, or null), `any_tab` (true with `tabs:any`), `attended` (whether you can answer a dialog) and `label` (the script's name). Pass `tab` on to the tab calls: nothing fills it in for you. A script that works from the Scripts panel, a button or `transitus-cli run-script --tab` needs no tab argument of its own
 
@@ -456,8 +457,10 @@ Script output goes to the Scripts panel only, never to the application log, and 
 | `permission_denied` error in a script | The manifest does not grant what the script uses, for example ``needs the `sessions:read` API scope`` | Add the entry or scope to `transitus:capabilities` |
 | `tab_out_of_scope` error: `this run is bound to tab 3 and may not act on tab 7` | The script acts on a tab other than the one it was started from, or broadcasts to a target that is not its tab | Start it from the tab it should act on, or add `tabs:any` to its manifest. See [Tab binding](#tab-binding) |
 | `tab_not_bound` error | The run has no tab: `transitus-cli` without `--tab`, or no tab was open | Pass `--tab`, start it from a tab, or add `tabs:any` |
+| `tab_out_of_scope` error: ``reaches local shell tab 4`` | The script types into, runs a command in or broadcasts to a local shell tab without `tabs:local` | Add `tabs:local` to its manifest if it should reach local shells. See [Tab binding](#tab-binding) |
 | `tab_gone` error | The run's tab was closed while it ran | Start the script again from an open tab |
 | "Grant void: the script changed since it was granted" | The script was edited after its grant was written | Check the change, then copy the new SHA-256 into `script-grants.toml` |
 | "The grants file script-grants.toml is invalid and grants nothing: ..." | A mistake in the grants file, named after the colon | Fix that entry; every grant is off until the file is valid |
 | `the script exceeded its time limit` (or memory, or instruction limit) | A run passed one of the limits | Simplify the script, or give waits a `timeout_ms` |
 | `... is locked by the administrator policy` | The write changes a locked field | Leave that field unchanged |
+| `local shell sessions are turned off by the administrator policy` | The administrator turned local shells off, so no script can save or open one | Ask your administrator, see [Local shell policy](../admin/local-shell-policy.md) |

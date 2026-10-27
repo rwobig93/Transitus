@@ -22,7 +22,9 @@ use super::auth::{
 };
 use super::protocol::{self, Frame, Incoming, RpcErrorCode, RpcFault};
 use super::{Endpoint, Listener, RpcError};
-use crate::api::{Api, CallOrigin, CancelToken, Request, RunKey, TabAccess, TabId};
+use crate::api::{
+    Api, CallOrigin, CancelToken, LocalShellAccess, Request, RunKey, TabAccess, TabId,
+};
 
 /// Whether the local API may run, from the effective settings: the admin policy's
 /// `local_api_enabled` wins over the user's (decision D7: on by default).
@@ -426,6 +428,10 @@ where
             /// without `tab` the run is bound to no tab.
             #[serde(default)]
             any_tab: bool,
+            /// The run may open, type into and run commands in local shells (its manifest holds
+            /// `tabs:local`); without it every call reaching one is refused.
+            #[serde(default)]
+            local_shells: bool,
         }
 
         owner_only(principal, "the origin of a connection")?;
@@ -438,7 +444,8 @@ where
             ));
         }
         let mut origin = CallOrigin::new(params.label, params.attended)
-            .with_tab_access(TabAccess::for_run(params.any_tab, params.tab));
+            .with_tab_access(TabAccess::for_run(params.any_tab, params.tab))
+            .with_local_shells(LocalShellAccess::for_run(params.local_shells));
         if let Some(text) = params.run {
             let run = parse_run(&text)?;
             self.runs.insert(run.clone());

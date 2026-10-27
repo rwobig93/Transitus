@@ -1292,7 +1292,7 @@ mod tests {
         let lua = typings.render(TypingsTarget::LuaLs).expect("lua");
         assert!(
             block(&ts, "export type TabKind =").contains(
-                "\t/** SSH, Telnet or serial terminal. */\n\t| \"terminal\"\n\t/** RDP or VNC desktop;"
+                "\t/** SSH, Telnet, serial or local shell terminal. */\n\t| \"terminal\"\n\t/** RDP or VNC desktop;"
             ),
             "{ts}"
         );

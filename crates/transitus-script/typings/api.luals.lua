@@ -1,5 +1,5 @@
 ---@meta
--- Transitus automation API 1.1 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+-- Transitus automation API 1.2 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 ---@alias AlgorithmChoice string|InlineAlgorithms
 
@@ -294,7 +294,7 @@
 ---| "storage" # Reading or writing the session store failed.
 ---| "script" # The script itself failed: syntax error, uncaught exception, non-zero exit.
 ---| "tab_not_bound" # The run is bound to no tab, so it may not act on one: start it from a tab, pass `--tab` to the CLI, or declare the `tabs:any` scope.
----| "tab_out_of_scope" # The run is bound to one tab and the call acts on another, or on tabs it cannot name in advance; acting on other tabs needs the `tabs:any` scope.
+---| "tab_out_of_scope" # The run is bound to one tab and the call acts on another, or on tabs it cannot name in advance; acting on other tabs needs the `tabs:any` scope. Also a call that types into or runs a command in a local shell tab without the `tabs:local` scope.
 ---| "tab_gone" # The tab the run is bound to was closed.
 
 ---@class EventSessionCreated
@@ -542,6 +542,14 @@
 ---@class ListSessionsRequest
 ---@field folder? FolderId # Only the sessions directly in this folder; all sessions when absent.
 
+--- The defaults of local shell sessions: no endpoint, login or connect-through, since a local shell runs on this computer as the signed-in user.
+---@class LocalShellProtocolProfile
+---@field id string
+---@field name string
+---@field schema_version integer
+---@field tab_title? TabTitleOverrides
+---@field terminal? TerminalOverrides
+
 --- Who a session signs in as.
 ---@class LoginOverrides
 ---@field credential? CredentialChoice
@@ -705,8 +713,16 @@
 ---@field schema_version? integer
 ---@field tab_title? TabTitleOverrides
 
+---@class NewProfileProtocolLocalShell
+---@field id? string
+---@field kind "protocol_local_shell"
+---@field name string
+---@field schema_version? integer
+---@field tab_title? TabTitleOverrides
+---@field terminal? TerminalOverrides
+
 --- A profile to create, tagged by `kind`. `id` and `schema_version` may be left out; the API sets both, and whatever a caller sends for them is ignored.
----@alias NewProfile NewProfileColor|NewProfileHighlight|NewProfileKeepalive|NewProfileSshConfig|NewProfileButtonBar|NewProfileProtocolSsh|NewProfileProtocolSftp|NewProfileProtocolScp|NewProfileProtocolTelnet|NewProfileProtocolSerial|NewProfileProtocolRdp|NewProfileProtocolVnc|NewProfileProtocolFtp
+---@alias NewProfile NewProfileColor|NewProfileHighlight|NewProfileKeepalive|NewProfileSshConfig|NewProfileButtonBar|NewProfileProtocolSsh|NewProfileProtocolSftp|NewProfileProtocolScp|NewProfileProtocolTelnet|NewProfileProtocolSerial|NewProfileProtocolRdp|NewProfileProtocolVnc|NewProfileProtocolFtp|NewProfileProtocolLocalShell
 
 --- Parameters of a method that takes none.
 ---@class NoParams
@@ -893,8 +909,16 @@
 ---@field schema_version integer
 ---@field tab_title? TabTitleOverrides
 
+---@class ProfileProtocolLocalShell
+---@field kind "protocol_local_shell"
+---@field id string
+---@field name string
+---@field schema_version integer
+---@field tab_title? TabTitleOverrides
+---@field terminal? TerminalOverrides
+
 --- A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are set by the API when a profile is written: whatever a caller sends for them is ignored.
----@alias Profile ProfileColor|ProfileHighlight|ProfileKeepalive|ProfileSshConfig|ProfileButtonBar|ProfileProtocolSsh|ProfileProtocolSftp|ProfileProtocolScp|ProfileProtocolTelnet|ProfileProtocolSerial|ProfileProtocolRdp|ProfileProtocolVnc|ProfileProtocolFtp
+---@alias Profile ProfileColor|ProfileHighlight|ProfileKeepalive|ProfileSshConfig|ProfileButtonBar|ProfileProtocolSsh|ProfileProtocolSftp|ProfileProtocolScp|ProfileProtocolTelnet|ProfileProtocolSerial|ProfileProtocolRdp|ProfileProtocolVnc|ProfileProtocolFtp|ProfileProtocolLocalShell
 
 --- What deleting a profile did to the sessions that used it.
 ---@class ProfileDeleted
@@ -918,6 +942,7 @@
 ---| "protocol_rdp" # The settings of RDP sessions.
 ---| "protocol_vnc" # The settings of VNC sessions.
 ---| "protocol_ftp" # The settings of FTP and FTPS sessions.
+---| "protocol_local_shell" # The settings of local shell sessions.
 
 --- The protocol a profile kind serves.
 ---@alias ProfileProtocol
@@ -1462,13 +1487,14 @@
 ---@class TabInfo
 ---@field id TabId
 ---@field kind TabKind
+---@field local_shell? boolean # Whether the tab is a local shell on this computer; left out when false. Typing into it or running a command in it needs the `tabs:local` scope.
 ---@field session? SessionId # The saved session the tab was opened from; null for a quick connect.
 ---@field state TabState
 ---@field title string
 
 --- What an open tab shows.
 ---@alias TabKind
----| "terminal" # SSH, Telnet or serial terminal.
+---| "terminal" # SSH, Telnet, serial or local shell terminal.
 ---| "remote_display" # RDP or VNC desktop; read, wait-for and run-command do not apply, and text send works on VNC tabs only.
 ---| "files" # SFTP, SCP or FTP file manager; text send, read, wait-for and run-command do not apply.
 

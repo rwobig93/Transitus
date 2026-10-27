@@ -19,8 +19,8 @@ use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::LockedFields;
 use transitus_script::api::{
     Api, ApiError, CallOrigin, CommandMode, CommandOutput, CompletedBy, ErrorKind, FormFieldType,
-    Host, HostFuture, RunCommandSpec, ScreenText, SecretValue, TabId, TabInfo, TabKind, TabState,
-    UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    Host, HostFuture, LocalShellAccess, RunCommandSpec, ScreenText, SecretValue, TabId, TabInfo,
+    TabKind, TabState, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_script::rpc::{
     Authenticator, BearerToken, Endpoint, LocalApiState, RpcClient, RpcServer, Scope,
@@ -42,6 +42,7 @@ impl FakeGui {
             title: title.to_owned(),
             kind: TabKind::Terminal,
             state: TabState::Connected,
+            local_shell: false,
         }
     }
 
@@ -125,7 +126,12 @@ impl Host for FakeGui {
         Box::pin(async { Err(ApiError::not_found("no tab")) })
     }
 
-    fn broadcast(&self, _target: SendTarget<TabId>, _bytes: Vec<u8>) -> HostFuture<'_, Vec<TabId>> {
+    fn broadcast(
+        &self,
+        _target: SendTarget<TabId>,
+        _bytes: Vec<u8>,
+        _local_shells: LocalShellAccess,
+    ) -> HostFuture<'_, Vec<TabId>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 

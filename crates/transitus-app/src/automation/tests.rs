@@ -453,7 +453,14 @@ async fn a_send_and_a_broadcast_type_into_a_vnc_tab_and_write_bytes_to_a_termina
         &mut live!(),
     );
     let early = ask(
-        |reply| HostCall::Broadcast(SendTarget::AllTabsInWindow, bytes(b"x\r"), reply),
+        |reply| {
+            HostCall::Broadcast(
+                SendTarget::AllTabsInWindow,
+                bytes(b"x\r"),
+                api::LocalShellAccess::Refused,
+                reply,
+            )
+        },
         &mut live!(),
     )
     .expect("broadcast");
@@ -506,7 +513,14 @@ async fn a_send_and_a_broadcast_type_into_a_vnc_tab_and_write_bytes_to_a_termina
     );
 
     let both = ask(
-        |reply| HostCall::Broadcast(SendTarget::AllTabsInWindow, bytes(b"ls\r"), reply),
+        |reply| {
+            HostCall::Broadcast(
+                SendTarget::AllTabsInWindow,
+                bytes(b"ls\r"),
+                api::LocalShellAccess::Refused,
+                reply,
+            )
+        },
         &mut live!(),
     )
     .expect("broadcast");

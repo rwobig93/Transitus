@@ -1,4 +1,4 @@
-// Transitus automation API 1.1 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+// Transitus automation API 1.2 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 export type AlgorithmChoice = string | InlineAlgorithms;
 
@@ -378,7 +378,7 @@ export type ErrorKind =
 	| "script"
 	/** The run is bound to no tab, so it may not act on one: start it from a tab, pass `--tab` to the CLI, or declare the `tabs:any` scope. */
 	| "tab_not_bound"
-	/** The run is bound to one tab and the call acts on another, or on tabs it cannot name in advance; acting on other tabs needs the `tabs:any` scope. */
+	/** The run is bound to one tab and the call acts on another, or on tabs it cannot name in advance; acting on other tabs needs the `tabs:any` scope. Also a call that types into or runs a command in a local shell tab without the `tabs:local` scope. */
 	| "tab_out_of_scope"
 	/** The tab the run is bound to was closed. */
 	| "tab_gone";
@@ -665,6 +665,15 @@ export interface ListSessionsRequest {
 	folder?: FolderId | null;
 }
 
+/** The defaults of local shell sessions: no endpoint, login or connect-through, since a local shell runs on this computer as the signed-in user. */
+export interface LocalShellProtocolProfile {
+	id: string;
+	name: string;
+	schema_version: number;
+	tab_title?: TabTitleOverrides;
+	terminal?: TerminalOverrides;
+}
+
 /** Who a session signs in as. */
 export interface LoginOverrides {
 	credential?: CredentialChoice | null;
@@ -705,7 +714,8 @@ export type NewProfile =
 	| { id?: string; kind: "protocol_serial"; login?: LoginOverrides; name: string; schema_version?: number; serial?: SerialLineOverrides; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides }
 	| { connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; kind: "protocol_rdp"; login?: LoginOverrides; name: string; rdp?: RdpOverrides; remote_desktop?: RemoteDesktopUiOverrides; schema_version?: number; tab_title?: TabTitleOverrides }
 	| { cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; kind: "protocol_vnc"; login?: LoginOverrides; name: string; remote_desktop?: RemoteDesktopUiOverrides; schema_version?: number; tab_title?: TabTitleOverrides; vnc?: VncOverrides }
-	| { cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id?: string; kind: "protocol_ftp"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides };
+	| { cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id?: string; kind: "protocol_ftp"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides }
+	| { id?: string; kind: "protocol_local_shell"; name: string; schema_version?: number; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides };
 
 /** Parameters of a method that takes none. */
 export interface NoParams {
@@ -743,7 +753,8 @@ export type Profile =
 	| { kind: "protocol_serial"; id: string; login?: LoginOverrides; name: string; schema_version: number; serial?: SerialLineOverrides; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides }
 	| { kind: "protocol_rdp"; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; login?: LoginOverrides; name: string; rdp?: RdpOverrides; remote_desktop?: RemoteDesktopUiOverrides; schema_version: number; tab_title?: TabTitleOverrides }
 	| { kind: "protocol_vnc"; cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; login?: LoginOverrides; name: string; remote_desktop?: RemoteDesktopUiOverrides; schema_version: number; tab_title?: TabTitleOverrides; vnc?: VncOverrides }
-	| { kind: "protocol_ftp"; cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id: string; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides };
+	| { kind: "protocol_ftp"; cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id: string; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides }
+	| { kind: "protocol_local_shell"; id: string; name: string; schema_version: number; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides };
 
 /** What deleting a profile did to the sessions that used it. */
 export interface ProfileDeleted {
@@ -776,7 +787,9 @@ export type ProfileKind =
 	/** The settings of VNC sessions. */
 	| "protocol_vnc"
 	/** The settings of FTP and FTPS sessions. */
-	| "protocol_ftp";
+	| "protocol_ftp"
+	/** The settings of local shell sessions. */
+	| "protocol_local_shell";
 
 /** The protocol a profile kind serves. */
 export type ProfileProtocol =
@@ -1388,6 +1401,8 @@ export type TabId = number;
 export interface TabInfo {
 	id: TabId;
 	kind: TabKind;
+	/** Whether the tab is a local shell on this computer; left out when false. Typing into it or running a command in it needs the `tabs:local` scope. */
+	local_shell?: boolean;
 	/** The saved session the tab was opened from; null for a quick connect. */
 	session?: SessionId | null;
 	state: TabState;
@@ -1396,7 +1411,7 @@ export interface TabInfo {
 
 /** What an open tab shows. */
 export type TabKind =
-	/** SSH, Telnet or serial terminal. */
+	/** SSH, Telnet, serial or local shell terminal. */
 	| "terminal"
 	/** RDP or VNC desktop; read, wait-for and run-command do not apply, and text send works on VNC tabs only. */
 	| "remote_display"

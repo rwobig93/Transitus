@@ -25,9 +25,11 @@ pub const ISSUE_TOKEN: &str = "rpc.issue_token";
 pub const REVOKE_TOKEN: &str = "rpc.revoke_token";
 /// Owner only: params `{"label": "...", "attended": bool}` and optionally `"run"` and either
 /// `"tab"` (the tab id the run is bound to) or `"any_tab": true` (its manifest holds
-/// `tabs:any`); without either the run is bound to no tab. The later calls of this connection are
-/// made as that caller (a script run, attended or not) instead of the nameless, attended,
-/// unrestricted one every connection starts as. A scoped token cannot change its origin.
+/// `tabs:any`); without either the run is bound to no tab. `"local_shells": true` lets it reach
+/// local shells (its manifest holds `tabs:local`); without it no call reaches one. The later
+/// calls of this connection are made as that caller (a script run, attended or not) instead of
+/// the nameless, attended, unrestricted one every connection starts as. A scoped token cannot
+/// change its origin.
 pub const SET_ORIGIN: &str = "rpc.set_origin";
 
 const VERSION: &str = "2.0";

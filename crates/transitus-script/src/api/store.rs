@@ -76,6 +76,13 @@ impl ApiStore {
         Ok(self.load_session(id)?.into())
     }
 
+    /// Session `id`, when the admin policy lets it be opened.
+    pub fn connectable(&self, id: SessionId) -> Result<Session, ApiError> {
+        let session = self.session(id)?;
+        self.policy.admit_protocol(&session.protocol)?;
+        Ok(session)
+    }
+
     /// The session's settings resolved over its protocol profiles and the built-in baseline.
     pub fn effective_session(&self, id: SessionId) -> Result<EffectiveSession, ApiError> {
         let session = self.load_session(id)?;
@@ -99,6 +106,7 @@ impl ApiStore {
         };
         session.set_description(&request.description);
         valid_protocol(&session.protocol)?;
+        self.policy.admit_protocol(&session.protocol)?;
         let profiles = self.profile_set();
         check_profile_choice(&profiles, None, &session)?;
         CleartextGuard.check_session(None, &session)?;
@@ -120,6 +128,7 @@ impl ApiStore {
         next.order = previous.order;
         next.name = valid_name(next.name)?;
         valid_protocol(&next.protocol)?;
+        self.policy.admit_protocol(&next.protocol)?;
         let profiles = self.profile_set();
         check_profile_choice(&profiles, Some(&previous), &next)?;
         CleartextGuard.check_session(Some(&previous), &next)?;

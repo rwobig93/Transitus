@@ -1178,14 +1178,28 @@ impl Harness {
     /// pinned, the password prompt answered with [`SSH_PASSWORD`]), Telnet and a fake serial
     /// backend.
     pub fn system(server: &SshServer) -> Self {
+        Self::with_system_connector(
+            Some(server.host_key.clone()),
+            super::transports::LocalShells::System,
+        )
+    }
+
+    /// [`Harness::system`] without an SSH server, its local shell tabs running on `pty`.
+    pub fn local_shell(pty: &transitus_local::fake::FakePty) -> Self {
+        Self::with_system_connector(None, super::transports::LocalShells::Fake(pty.clone()))
+    }
+
+    fn with_system_connector(
+        host_key: Option<PublicKey>,
+        local_shells: super::transports::LocalShells,
+    ) -> Self {
         use super::transports::{
             AuthFactory, AuthSources, ConnectEnv, SerialPorts, Shared, SystemConnector,
         };
         use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
 
         let (hub, rx) = PromptHub::new();
-        let verifier: Arc<dyn HostKeyVerifier> =
-            Arc::new(PinnedHostKeys::new(Some(server.host_key.clone())));
+        let verifier: Arc<dyn HostKeyVerifier> = Arc::new(PinnedHostKeys::new(host_key));
         let connector = SystemConnector {
             env: ConnectEnv {
                 data_dir: None,
@@ -1199,7 +1213,7 @@ impl Harness {
                     pkcs11_module: Shared::default(),
                 },
                 serial_ports: SerialPorts::Fake(transitus_serial::fake::FakeBackend::new()),
-                local_shells: super::transports::LocalShells::System,
+                local_shells,
                 chain_probe: transitus_ssh::resources::ResourceProbe::new(),
                 rules: super::transports::AlgorithmRules::default().into(),
                 x11_prompt_timeout: transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT,

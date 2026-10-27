@@ -13,8 +13,8 @@ use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::LockedFields;
 use transitus_script::api::{
     Api, ApiError, CallOrigin, CancelToken, CommandMode, CommandOutput, CompletedBy, ErrorKind,
-    Host, HostFuture, Request, RunCommandSpec, ScreenText, ScriptError, TabId, TabInfo, WaitMatch,
-    WaitPattern,
+    Host, HostFuture, LocalShellAccess, Request, RunCommandSpec, ScreenText, ScriptError, TabId,
+    TabInfo, WaitMatch, WaitPattern,
 };
 use transitus_script::host::{
     EngineRegistry, Manifest, MemoryLog, Parameters, RunOrigin, RunRequest, ScriptHost,
@@ -52,7 +52,12 @@ impl Host for NoGui {
         Box::pin(async { Err(ApiError::not_found("no tab")) })
     }
 
-    fn broadcast(&self, _target: SendTarget<TabId>, _bytes: Vec<u8>) -> HostFuture<'_, Vec<TabId>> {
+    fn broadcast(
+        &self,
+        _target: SendTarget<TabId>,
+        _bytes: Vec<u8>,
+        _local_shells: LocalShellAccess,
+    ) -> HostFuture<'_, Vec<TabId>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 

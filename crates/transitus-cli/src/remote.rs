@@ -87,6 +87,9 @@ impl Link {
             TabAccess::Bound(tab) => params["tab"] = json!(tab),
             TabAccess::Unbound => {}
         }
+        if origin.local_shells().allowed() {
+            params["local_shells"] = json!(true);
+        }
         params
     }
 }
@@ -355,6 +358,8 @@ impl TokenIssuer for RemoteIssuer {
 
 #[cfg(test)]
 mod tests {
+    use transitus_script::api::LocalShellAccess;
+
     use super::*;
 
     #[test]
@@ -603,5 +608,16 @@ mod tests {
         assert_eq!((&bound["tab"], bound.get("any_tab")), (&json!(7), None));
         assert_eq!((any.get("tab"), &any["any_tab"]), (None, &json!(true)));
         assert!(unbound.get("tab").is_none() && unbound.get("any_tab").is_none());
+    }
+
+    #[test]
+    fn the_wire_origin_says_whether_the_run_may_reach_local_shells() {
+        let origin = CallOrigin::new("job.lua", false);
+        let refused =
+            Link::origin_params(&origin.clone().with_local_shells(LocalShellAccess::Refused));
+        let allowed = Link::origin_params(&origin);
+
+        assert_eq!(refused.get("local_shells"), None);
+        assert_eq!(allowed["local_shells"], json!(true));
     }
 }

@@ -9,8 +9,8 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use transitus_core::broadcast::{self, SendTarget};
 use transitus_core::model::{
-    self as domain, BroadcastGroupId, ButtonBarId, CredentialRef, FolderId, ProtocolConfig,
-    ProtocolProfileId, SessionId, TerminalSettings,
+    self as domain, BroadcastGroupId, ButtonBarId, CredentialRef, FolderId, ProfileProtocol,
+    ProtocolConfig, ProtocolProfileId, SessionId, TerminalSettings,
 };
 use uuid::Uuid;
 
@@ -162,6 +162,8 @@ pub enum ProfileKind {
     ProtocolVnc,
     /// The settings of FTP and FTPS sessions.
     ProtocolFtp,
+    /// The settings of local shell sessions.
+    ProtocolLocalShell,
 }
 
 impl ProfileKind {
@@ -181,6 +183,22 @@ impl ProfileKind {
             Self::ProtocolRdp => "protocol_rdp",
             Self::ProtocolVnc => "protocol_vnc",
             Self::ProtocolFtp => "protocol_ftp",
+            Self::ProtocolLocalShell => "protocol_local_shell",
+        }
+    }
+
+    /// The protocol profile kind of `protocol`.
+    pub fn of_protocol(protocol: ProfileProtocol) -> Self {
+        match protocol {
+            ProfileProtocol::Ssh => Self::ProtocolSsh,
+            ProfileProtocol::Sftp => Self::ProtocolSftp,
+            ProfileProtocol::Scp => Self::ProtocolScp,
+            ProfileProtocol::Telnet => Self::ProtocolTelnet,
+            ProfileProtocol::Serial => Self::ProtocolSerial,
+            ProfileProtocol::Rdp => Self::ProtocolRdp,
+            ProfileProtocol::Vnc => Self::ProtocolVnc,
+            ProfileProtocol::Ftp => Self::ProtocolFtp,
+            ProfileProtocol::LocalShell => Self::ProtocolLocalShell,
         }
     }
 }
@@ -203,6 +221,7 @@ pub enum Profile {
     ProtocolRdp(domain::RdpProtocolProfile),
     ProtocolVnc(domain::VncProtocolProfile),
     ProtocolFtp(domain::FtpProtocolProfile),
+    ProtocolLocalShell(domain::LocalShellProtocolProfile),
 }
 
 impl Profile {
@@ -221,6 +240,7 @@ impl Profile {
             Self::ProtocolRdp(_) => ProfileKind::ProtocolRdp,
             Self::ProtocolVnc(_) => ProfileKind::ProtocolVnc,
             Self::ProtocolFtp(_) => ProfileKind::ProtocolFtp,
+            Self::ProtocolLocalShell(_) => ProfileKind::ProtocolLocalShell,
         }
     }
 }
@@ -279,6 +299,10 @@ impl NewProfile {
             (
                 "protocol_ftp",
                 domain::FtpProtocolProfile::json_schema(generator),
+            ),
+            (
+                "protocol_local_shell",
+                domain::LocalShellProtocolProfile::json_schema(generator),
             ),
         ]
     }
@@ -381,7 +405,7 @@ impl VaultRef {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TabKind {
-    /// SSH, Telnet or serial terminal.
+    /// SSH, Telnet, serial or local shell terminal.
     Terminal,
     /// RDP or VNC desktop; read, wait-for and run-command do not apply, and text send works on
     /// VNC tabs only.
@@ -410,6 +434,14 @@ pub struct TabInfo {
     pub title: String,
     pub kind: TabKind,
     pub state: TabState,
+    /// Whether the tab is a local shell on this computer; left out when false. Typing into it or
+    /// running a command in it needs the `tabs:local` scope.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local_shell: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// What the API knows of the run making a call: the tab it is bound to and how it may act.

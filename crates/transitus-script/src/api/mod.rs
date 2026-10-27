@@ -10,7 +10,8 @@
 //! - `ui.*` requests become a validated [`UiPrompt`] the [`Host`] shows; the caller's
 //!   [`CallOrigin`] ([`Api::call_as`]) decides whether a dialog may appear at all.
 //! - A script run acts only on the tab it is bound to ([`TabAccess`]) unless it holds the
-//!   `tabs:any` scope; [`Request::tab_targets`] classifies every method for that check.
+//!   `tabs:any` scope; [`Request::tab_targets`] classifies every method for that check. Opening,
+//!   saving or typing into a local shell also needs `tabs:local` ([`LocalShellAccess`]).
 //! - Secrets never travel through a request: [`Api::resolve_secret`] needs a [`SecretGrant`],
 //!   and what a user types into `ui.secret` or a `secret` form field stays in the API's
 //!   [`crate::host::RunSecrets`]; the script gets a [`SecretHandle`] it can only pass as the
@@ -42,7 +43,7 @@ pub use effective::{EffectiveParent, EffectiveSession, EffectiveSettings, ValueS
 pub(crate) use engine_surface::EngineSurface;
 pub use error::{ApiError, EngineId, ErrorKind, Frame, ScriptError};
 pub use events::Events;
-pub use host::{CallOrigin, Host, HostFuture, RunKey, SecretGrant, TabAccess};
+pub use host::{CallOrigin, Host, HostFuture, LocalShellAccess, RunKey, SecretGrant, TabAccess};
 pub use model::{
     BroadcastResult, BroadcastTarget, ButtonBarSummary, CommandMode, CommandOutput, CompletedBy,
     Event, Folder, LineEnding, NewProfile, Profile, ProfileDeleted, ProfileKind, ProfileSummary,

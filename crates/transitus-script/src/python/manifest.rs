@@ -135,6 +135,16 @@ mod tests {
     }
 
     #[test]
+    fn the_local_shell_scope_is_accepted() {
+        let source = "# transitus:capabilities\n# api = [\"tabs:local\", \"tabs:write\"]\nimport transitus\n";
+
+        assert_eq!(
+            PythonManifest::parse(source).expect("manifest").scopes,
+            [Scope::TabsWrite, Scope::TabsLocal]
+        );
+    }
+
+    #[test]
     fn the_ui_prompt_scope_is_accepted() {
         let source = "# transitus:capabilities\n# api = [\"ui:prompt\"]\nimport transitus\n";
 

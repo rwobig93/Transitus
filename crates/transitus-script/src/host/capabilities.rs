@@ -36,12 +36,15 @@ const BLOCK_MARKERS: [&str; 2] = [MANIFEST_MARKER, PARAMETERS_MARKER];
 /// `api` lists the automation API scopes of the run, in the vocabulary of the local API's
 /// scoped tokens and of Python manifests ([`Scope`]: `sessions:read`, `sessions:write`,
 /// `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `ui:prompt`,
-/// `tabs:any`); every method but `api.version` and `run.info` needs the scope
+/// `tabs:any`, `tabs:local`); every method but `api.version` and `run.info` needs the scope
 /// [`Scope::required_for`] names.
 /// No `api` key grants no scope. The decision, and what the scopes do not contain:
 /// - The tab scopes reach only the tab the run was started from (the tab binding,
 ///   [`crate::api::TabAccess`]); `tabs:any` lets them reach every tab, including tabs the run
 ///   opens itself with `sessions.connect`.
+/// - A local shell runs as the user outside the sandbox, so `tabs:local` is needed on top of the
+///   other scopes to save, open, type into or run commands in one
+///   ([`crate::api::LocalShellAccess`]); reading one needs only `tabs:read`.
 /// - Default none, like Python: an API call is reach (`sessions.create` plus `sessions.connect`
 ///   of a Telnet session is a TCP client; `tabs.send_text` types into the user's SSH tabs), so
 ///   it must be declared like `network` or `filesystem` is.
@@ -477,12 +480,15 @@ mod tests {
     #[test]
     fn api_scopes_are_read_ordered_and_an_unknown_scope_is_an_error() {
         let source = "-- transitus:capabilities\n\
-                      -- api = [\"tabs:write\", \"sessions:read\", \"tabs:write\"]\n";
+                      -- api = [\"tabs:local\", \"tabs:write\", \"sessions:read\", \"tabs:write\"]\n";
 
         let manifest = Manifest::parse(source, "--").expect("parsed");
         let caps = Capabilities::grant(&manifest, Path::new(".")).expect("granted");
 
-        assert_eq!(caps.scopes(), [Scope::SessionsRead, Scope::TabsWrite]);
+        assert_eq!(
+            caps.scopes(),
+            [Scope::SessionsRead, Scope::TabsWrite, Scope::TabsLocal]
+        );
         for entry in [
             "api = [\"vault:read\"]",
             "api = \"sessions:read\"",

@@ -10,7 +10,7 @@ use transitus_core::storage::TypedStore;
 
 use super::*;
 
-const KINDS: [&str; 8] = [
+const KINDS: [&str; 9] = [
     "protocol_ssh",
     "protocol_sftp",
     "protocol_scp",
@@ -19,12 +19,13 @@ const KINDS: [&str; 8] = [
     "protocol_rdp",
     "protocol_vnc",
     "protocol_ftp",
+    "protocol_local_shell",
 ];
 
 fn protocol_of(kind: &str) -> ProfileProtocol {
     ProfileProtocol::ALL
         .into_iter()
-        .find(|protocol| format!("protocol_{}", protocol.slug()) == kind)
+        .find(|protocol| crate::api::ProfileKind::of_protocol(*protocol).as_str() == kind)
         .expect("a protocol kind")
 }
 
@@ -32,9 +33,20 @@ fn builtin_name(kind: &str) -> String {
     protocol_of(kind).builtin_name()
 }
 
-/// A profile of `kind` as a caller sends it, setting only the user name.
+/// The one setting [`profile`] sets, as unit, field and value: the user name, or the cursor blink
+/// of a local shell, which has no login.
+fn setting_of(kind: &str) -> (&'static str, &'static str, Value) {
+    if kind == "protocol_local_shell" {
+        ("terminal", "cursor_blink", json!(true))
+    } else {
+        ("login", "username", json!("ops"))
+    }
+}
+
+/// A profile of `kind` as a caller sends it, setting only [`setting_of`] the kind.
 fn profile(kind: &str, name: &str) -> Value {
-    json!({ "kind": kind, "name": name, "login": { "username": "ops" } })
+    let (unit, field, value) = setting_of(kind);
+    json!({ "kind": kind, "name": name, unit: { field: value } })
 }
 
 fn agent_locked() -> LockedFields {
@@ -124,8 +136,9 @@ async fn every_protocol_kind_is_created_read_updated_listed_and_deleted() {
     for kind in KINDS {
         let created = f.make(kind, profile(kind, "Lab")).await.expect(kind);
         let id = created["id"].clone();
+        let (unit, field, value) = setting_of(kind);
         assert_eq!(created["kind"], kind);
-        assert_eq!(created["login"]["username"], "ops", "{kind}");
+        assert_eq!(created[unit][field], value, "{kind}");
 
         let read = f
             .call("profiles.get", json!({ "kind": kind, "id": id }))

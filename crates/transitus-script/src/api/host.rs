@@ -141,25 +141,83 @@ impl TabAccess {
     }
 }
 
+/// Whether a caller may reach local shells: a local shell runs commands on this computer as the
+/// user, outside any script sandbox, so opening one (`sessions.connect`), saving one
+/// (`sessions.create`, `sessions.update`) and typing or running commands in one (`tabs.send_*`,
+/// `tabs.run_command`, `broadcast.send`, `button_bars.invoke`) need the `tabs:local` scope.
+/// Reading a local shell tab does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalShellAccess {
+    /// The owner, anonymous callers and runs holding `tabs:local`.
+    Allowed,
+    /// A run without `tabs:local`.
+    Refused,
+}
+
+impl LocalShellAccess {
+    /// The access of a script run, by whether its scopes include `tabs:local`.
+    pub fn for_run(holds_scope: bool) -> Self {
+        if holds_scope {
+            Self::Allowed
+        } else {
+            Self::Refused
+        }
+    }
+
+    pub fn allowed(self) -> bool {
+        self == Self::Allowed
+    }
+
+    /// Fails a refused call of `method` that reaches the local shell tabs `local` (none passes).
+    pub fn admit_tabs(self, method: &str, local: &[TabId]) -> Result<(), ApiError> {
+        if self.allowed() || local.is_empty() {
+            return Ok(());
+        }
+        let tabs: Vec<String> = local.iter().map(|tab| tab.0.to_string()).collect();
+        Err(ApiError::new(
+            ErrorKind::TabOutOfScope,
+            format!(
+                "`{method}` reaches local shell tab {}; acting on a local shell needs the \
+                 `tabs:local` API scope",
+                tabs.join(", ")
+            ),
+        ))
+    }
+
+    /// Fails a refused call of `method` that opens or saves a local shell session.
+    pub fn admit_session(self, method: &str) -> Result<(), ApiError> {
+        if self.allowed() {
+            return Ok(());
+        }
+        Err(ApiError::denied(format!(
+            "`{method}` acts on a local shell session, which needs the `tabs:local` API scope"
+        )))
+    }
+}
+
 /// Who makes an API call, as the caller's trusted side knows it (the script host, a token's
 /// claims), never as a request says: a label that names the caller to the user, whether
-/// anyone is there to answer a dialog, the run it belongs to and the tabs it may act on.
+/// anyone is there to answer a dialog, the run it belongs to, the tabs it may act on and whether
+/// it may reach local shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallOrigin {
     label: String,
     attended: bool,
     run: Option<RunKey>,
     tab: TabAccess,
+    local_shells: LocalShellAccess,
 }
 
 impl CallOrigin {
-    /// A caller that may act on every tab until [`CallOrigin::with_tab_access`] says otherwise.
+    /// A caller that may act on every tab, local shells included, until
+    /// [`CallOrigin::with_tab_access`] and [`CallOrigin::with_local_shells`] say otherwise.
     pub fn new(label: impl Into<String>, attended: bool) -> Self {
         Self {
             label: label.into(),
             attended,
             run: None,
             tab: TabAccess::Any,
+            local_shells: LocalShellAccess::Allowed,
         }
     }
 
@@ -203,6 +261,18 @@ impl CallOrigin {
         self.tab
     }
 
+    /// The same caller with local shells as `access` allows.
+    #[must_use]
+    pub fn with_local_shells(mut self, access: LocalShellAccess) -> Self {
+        self.local_shells = access;
+        self
+    }
+
+    /// Whether the caller may reach local shells.
+    pub fn local_shells(&self) -> LocalShellAccess {
+        self.local_shells
+    }
+
     /// What `run.info` tells the caller about itself.
     pub fn info(&self) -> RunInfo {
         RunInfo {
@@ -228,6 +298,8 @@ pub trait Host: Send + Sync {
         ProfileValidators::default()
     }
 
+    /// Every open tab. A local shell tab must say so in [`TabInfo::local_shell`]: the check of
+    /// `tabs:local` on calls naming a tab reads it there.
     fn tabs(&self) -> HostFuture<'_, Vec<TabInfo>>;
 
     /// Opens a tab for a saved session and starts connecting; resolves once the tab is open.
@@ -261,8 +333,15 @@ pub trait Host: Send + Sync {
     fn wait_for(&self, tab: TabId, pattern: WaitPattern) -> HostFuture<'_, WaitMatch>;
 
     /// Resolves `target` against what is open, as 6-1's command panel does, writes `bytes` to
-    /// each tab and returns the tabs written to.
-    fn broadcast(&self, target: SendTarget<TabId>, bytes: Vec<u8>) -> HostFuture<'_, Vec<TabId>>;
+    /// each tab and returns the tabs written to. When `local_shells` is refused and the target
+    /// resolves to a local shell tab, nothing is written and the call fails as
+    /// [`LocalShellAccess::admit_tabs`] says.
+    fn broadcast(
+        &self,
+        target: SendTarget<TabId>,
+        bytes: Vec<u8>,
+        local_shells: LocalShellAccess,
+    ) -> HostFuture<'_, Vec<TabId>>;
 
     /// Runs button `index` of `bar` against `tab` through 6-2's button execution.
     fn invoke_button(&self, tab: TabId, bar: ButtonBarId, index: u32) -> HostFuture<'_, ()>;

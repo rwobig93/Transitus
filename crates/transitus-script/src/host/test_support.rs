@@ -15,8 +15,8 @@ use super::{
 };
 use crate::api::{
     Api, ApiError, CallOrigin, CancelToken, CommandMode, CommandOutput, CompletedBy, ErrorKind,
-    FormFieldType, Host, HostFuture, Request, RunCommandSpec, RunKey, ScreenText, ScriptError,
-    SecretValue, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    FormFieldType, Host, HostFuture, LocalShellAccess, Request, RunCommandSpec, RunKey, ScreenText,
+    ScriptError, SecretValue, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use crate::rpc::Scope;
 
@@ -74,7 +74,12 @@ impl Host for FakeHost {
         Box::pin(std::future::pending())
     }
 
-    fn broadcast(&self, _target: SendTarget<TabId>, _bytes: Vec<u8>) -> HostFuture<'_, Vec<TabId>> {
+    fn broadcast(
+        &self,
+        _target: SendTarget<TabId>,
+        _bytes: Vec<u8>,
+        _local_shells: LocalShellAccess,
+    ) -> HostFuture<'_, Vec<TabId>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 

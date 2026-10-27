@@ -11,8 +11,8 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::storage::{FileLock, LockError, ensure_private_dir};
 use transitus_script::api::{
-    Api, ApiError, ErrorKind, Host, HostFuture, ProfileValidators, ScreenText, TabId, TabInfo,
-    WaitMatch, WaitPattern,
+    Api, ApiError, ErrorKind, Host, HostFuture, LocalShellAccess, ProfileValidators, ScreenText,
+    TabId, TabInfo, WaitMatch, WaitPattern,
 };
 use transitus_script::python::{PythonConfig, PythonRunner};
 use transitus_script::rpc::{
@@ -143,7 +143,12 @@ impl Host for HeadlessHost {
         Self::no_tab(tab)
     }
 
-    fn broadcast(&self, _target: SendTarget<TabId>, _bytes: Vec<u8>) -> HostFuture<'_, Vec<TabId>> {
+    fn broadcast(
+        &self,
+        _target: SendTarget<TabId>,
+        _bytes: Vec<u8>,
+        _local_shells: LocalShellAccess,
+    ) -> HostFuture<'_, Vec<TabId>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 

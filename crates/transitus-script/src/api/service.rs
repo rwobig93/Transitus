@@ -7,7 +7,7 @@ use serde_json::Value;
 use transitus_core::broadcast::SendMode;
 use transitus_core::button_bar::KeyToken;
 use transitus_core::logging::Secret;
-use transitus_core::model::CredentialRef;
+use transitus_core::model::{CredentialRef, ProtocolConfig, SessionId};
 use transitus_core::settings::LockedFields;
 
 use super::cancel::CancelToken;
@@ -98,7 +98,10 @@ impl Api {
         };
         let targets = request.tab_targets();
         access.admit(request.method(), &targets)?;
-        let result = self.dispatch(request, origin, cancel).await;
+        let result = match self.admit_local_shells(&request, origin, cancel).await {
+            Ok(()) => self.dispatch(request, origin, cancel).await,
+            Err(err) => Err(err),
+        };
         match (result, access.bound_tab()) {
             (Err(err), Some(bound))
                 if err.kind == ErrorKind::NotFound && targets != TabTargets::None =>
@@ -106,6 +109,42 @@ impl Api {
                 Err(self.tab_gone(bound, cancel).await.unwrap_or(err))
             }
             (result, _) => result,
+        }
+    }
+
+    /// Refuses a caller without `tabs:local` a call that saves, opens, types into or runs a
+    /// command in a local shell. A broadcast's targets are resolved by the host, which gets the
+    /// caller's access with them.
+    async fn admit_local_shells(
+        &self,
+        request: &Request,
+        origin: &CallOrigin,
+        cancel: &CancelToken,
+    ) -> Result<(), ApiError> {
+        let access = origin.local_shells();
+        if access.allowed() {
+            return Ok(());
+        }
+        let method = request.method();
+        match LocalShellReach::of(request) {
+            LocalShellReach::None | LocalShellReach::Resolved => Ok(()),
+            LocalShellReach::Saves(protocol) => match protocol {
+                ProtocolConfig::LocalShell(_) => access.admit_session(method),
+                _ => Ok(()),
+            },
+            LocalShellReach::Opens(id) => match self.store.session(id)?.protocol {
+                ProtocolConfig::LocalShell(_) => access.admit_session(method),
+                _ => Ok(()),
+            },
+            LocalShellReach::Types(tab) => {
+                let tabs = live(cancel, self.host.tabs()).await?;
+                let local: Vec<TabId> = tabs
+                    .into_iter()
+                    .filter(|open| open.id == tab && open.local_shell)
+                    .map(|open| open.id)
+                    .collect();
+                access.admit_tabs(method, &local)
+            }
         }
     }
 
@@ -138,7 +177,7 @@ impl Api {
             Request::MoveSession(p) => to_json(self.store.move_session(p.id, p.folder)?),
             Request::DeleteSession(p) => to_json(self.store.delete_session(p.id)?),
             Request::Connect(p) => {
-                self.store.session(p.id)?;
+                self.store.connectable(p.id)?;
                 to_json(live(cancel, host.connect(p.id)).await?)
             }
             Request::ListFolders(_) => to_json(self.store.folders()?),
@@ -197,7 +236,9 @@ impl Api {
                         .map_or(SendMode::Raw, |e| SendMode::Line(e.into()))
                         .encode_verbatim(&p.text),
                 };
-                let tabs = live(cancel, host.broadcast(p.target.to_send_target(), bytes)).await?;
+                let target = p.target.to_send_target();
+                let sent = host.broadcast(target, bytes, origin.local_shells());
+                let tabs = live(cancel, sent).await?;
                 to_json(BroadcastResult { tabs })
             }
             Request::ListButtonBars(_) => to_json(self.store.button_bars()?),
@@ -351,6 +392,72 @@ impl Api {
                     timeout.as_millis()
                 ),
             )),
+        }
+    }
+}
+
+/// What a request does that `tabs:local` guards.
+enum LocalShellReach<'a> {
+    /// Nothing: reads, closing a tab, other store writes, dialogs.
+    None,
+    /// Saves a session with these protocol settings.
+    Saves(&'a ProtocolConfig),
+    /// Opens a tab for this saved session.
+    Opens(SessionId),
+    /// Types into this tab or runs a command in it.
+    Types(TabId),
+    /// Types into the tabs the host resolves the target to.
+    Resolved,
+}
+
+impl<'a> LocalShellReach<'a> {
+    /// Exhaustive on purpose, like `Scope::required_for`: a new method does not compile until it
+    /// is placed here.
+    fn of(request: &'a Request) -> Self {
+        use Request as R;
+        match request {
+            R::CreateSession(p) => Self::Saves(&p.protocol),
+            R::UpdateSession(p) => Self::Saves(&p.session.protocol),
+            R::Connect(p) => Self::Opens(p.id),
+            R::SendText(p) => Self::Types(p.tab),
+            R::SendKeys(p) => Self::Types(p.tab),
+            R::RunCommand(p) => Self::Types(p.spec().tab()),
+            R::InvokeButton(p) => Self::Types(p.tab),
+            R::Broadcast(_) => Self::Resolved,
+            R::Version(_)
+            | R::RunInfo(_)
+            | R::ListSessions(_)
+            | R::GetSession(_)
+            | R::GetEffectiveSession(_)
+            | R::MoveSession(_)
+            | R::DeleteSession(_)
+            | R::ListFolders(_)
+            | R::CreateFolder(_)
+            | R::RenameFolder(_)
+            | R::MoveFolder(_)
+            | R::DeleteFolder(_)
+            | R::ListProfiles(_)
+            | R::GetDefaultProfile(_)
+            | R::GetProfile(_)
+            | R::CreateProfile(_)
+            | R::UpdateProfile(_)
+            | R::DeleteProfile(_)
+            | R::SetDefaultProfile(_)
+            | R::ListTabs(_)
+            | R::Disconnect(_)
+            | R::ReadScreen(_)
+            | R::ReadScrollback(_)
+            | R::ReadText(_)
+            | R::WaitFor(_)
+            | R::ListButtonBars(_)
+            | R::ListVault(_)
+            | R::Confirm(_)
+            | R::Select(_)
+            | R::Choose(_)
+            | R::Checklist(_)
+            | R::Input(_)
+            | R::Form(_)
+            | R::Secret(_) => Self::None,
         }
     }
 }

@@ -309,6 +309,20 @@ mod tests {
     }
 
     #[test]
+    fn a_script_that_reaches_local_shells_says_so() {
+        let source = "-- transitus:capabilities\n-- api = [\"tabs:local\", \"tabs:write\"]\n";
+
+        let caps = ScriptCaps::from_source(EngineId::Lua, source, Path::new("."));
+
+        assert_eq!(
+            caps.lines(),
+            [
+                "Asks for: tabs:write, tabs:local (can run commands in local shells on this computer)"
+            ]
+        );
+    }
+
+    #[test]
     fn a_python_script_without_a_manifest_asks_for_no_api_access() {
         let caps = ScriptCaps::from_source(EngineId::Python, "print('x')\n", Path::new("."));
 

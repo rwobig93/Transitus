@@ -14,9 +14,9 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::{AdminPolicy, LockedFields, UserSettings, resolve_settings};
 use transitus_script::api::{
-    Api, ApiError, ApiVersion, CallOrigin, ErrorKind, Host, HostFuture, ReadTextSpec, RunKey,
-    ScreenText, SecretHandle, SecretValue, TabAccess, TabId, TabInfo, TextPage, UiAnswer, UiPrompt,
-    WaitMatch, WaitPattern,
+    Api, ApiError, ApiVersion, CallOrigin, ErrorKind, Host, HostFuture, LocalShellAccess,
+    ReadTextSpec, RunKey, ScreenText, SecretHandle, SecretValue, TabAccess, TabId, TabInfo,
+    TextPage, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_script::rpc::{
     Authenticator, BearerToken, Clock, Endpoint, LocalApiState, RateLimit, RpcClient, RpcConfig,
@@ -93,7 +93,12 @@ impl Host for FakeHost {
         })
     }
 
-    fn broadcast(&self, _target: SendTarget<TabId>, _bytes: Vec<u8>) -> HostFuture<'_, Vec<TabId>> {
+    fn broadcast(
+        &self,
+        _target: SendTarget<TabId>,
+        _bytes: Vec<u8>,
+        _local_shells: LocalShellAccess,
+    ) -> HostFuture<'_, Vec<TabId>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 
@@ -938,6 +943,7 @@ async fn a_token_issued_for_an_attended_run_asks_as_its_script_and_run() {
         CallOrigin::new("deploy.py", true)
             .with_run(key)
             .with_tab_access(TabAccess::Unbound)
+            .with_local_shells(LocalShellAccess::Refused)
     );
     let generated = prompts[1].run().expect("a key is generated");
     let anonymous = prompts[2].run().expect("a key is generated");
@@ -1002,6 +1008,14 @@ async fn only_the_owner_sets_the_origin_of_its_own_connection() {
         .await
         .expect("set again");
     owner.call("ui.confirm", json!({})).await.expect("attended");
+    owner
+        .call(
+            "rpc.set_origin",
+            json!({ "label": "shell.lua", "attended": true, "local_shells": true }),
+        )
+        .await
+        .expect("set with local shells");
+    owner.call("ui.confirm", json!({})).await.expect("local");
     let invalid = owner
         .call(
             "rpc.set_origin",
@@ -1019,7 +1033,10 @@ async fn only_the_owner_sets_the_origin_of_its_own_connection() {
         [
             CallOrigin::anonymous(),
             CallOrigin::anonymous(),
-            CallOrigin::new("cron.lua", true).with_tab_access(TabAccess::Unbound)
+            CallOrigin::new("cron.lua", true)
+                .with_tab_access(TabAccess::Unbound)
+                .with_local_shells(LocalShellAccess::Refused),
+            CallOrigin::new("shell.lua", true).with_tab_access(TabAccess::Unbound)
         ]
     );
 }

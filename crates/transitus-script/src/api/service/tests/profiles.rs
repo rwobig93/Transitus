@@ -447,10 +447,22 @@ async fn the_kinds_whose_default_moved_to_protocol_profiles_refuse_both_default_
         .await
         .expect("create");
     for (kind, protocols) in [
-        ("color", "ssh, telnet, serial"),
-        ("highlight", "ssh, telnet, serial"),
-        ("keepalive", "ssh, sftp, scp, telnet"),
-        ("ssh_config", "ssh, sftp, scp"),
+        (
+            "color",
+            "kinds protocol_ssh, protocol_telnet, protocol_serial, protocol_local_shell",
+        ),
+        (
+            "highlight",
+            "kinds protocol_ssh, protocol_telnet, protocol_serial, protocol_local_shell",
+        ),
+        (
+            "keepalive",
+            "kinds protocol_ssh, protocol_sftp, protocol_scp, protocol_telnet",
+        ),
+        (
+            "ssh_config",
+            "kinds protocol_ssh, protocol_sftp, protocol_scp",
+        ),
     ] {
         let id = (kind == "keepalive").then(|| profile["id"].clone());
         for (method, params) in [

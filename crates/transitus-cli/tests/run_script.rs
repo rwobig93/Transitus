@@ -24,7 +24,8 @@ use transitus_core::settings::{LockedFields, UserSettings, open_store};
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
     Api, ApiError, CallOrigin, CancelToken, ErrorKind, Event, FormRequest, FormValue, Host,
-    HostFuture, Request, ScreenText, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    HostFuture, LocalShellAccess, Request, ScreenText, TabId, TabInfo, UiAnswer, UiPrompt,
+    WaitMatch, WaitPattern,
 };
 use transitus_script::host::BuiltinLibrary;
 use transitus_script::python::{Interpreter, InterpreterSource, PythonConfig};
@@ -106,7 +107,12 @@ impl Host for GuiTabs {
         Box::pin(std::future::pending())
     }
 
-    fn broadcast(&self, _target: SendTarget<TabId>, _bytes: Vec<u8>) -> HostFuture<'_, Vec<TabId>> {
+    fn broadcast(
+        &self,
+        _target: SendTarget<TabId>,
+        _bytes: Vec<u8>,
+        _local_shells: LocalShellAccess,
+    ) -> HostFuture<'_, Vec<TabId>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 

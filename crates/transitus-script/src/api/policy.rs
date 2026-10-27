@@ -1,4 +1,4 @@
-use transitus_core::model::Session;
+use transitus_core::model::{ProtocolConfig, Session};
 use transitus_core::profiles::{ProfileLayer, ProtocolProfileSet};
 use transitus_core::settings::{
     LockedFields, LockedSessionField, changed_locked_effective, changed_locked_overrides,
@@ -38,6 +38,17 @@ impl SessionPolicy {
             Some(field) => Err(locked(*field)),
             None => Ok(()),
         }
+    }
+
+    /// Refuses saving or opening a session of `protocol` the administrator turned off, for
+    /// every caller: local shell sessions while the policy forbids them.
+    pub fn admit_protocol(&self, protocol: &ProtocolConfig) -> Result<(), ApiError> {
+        if self.locked.local_shell_sessions && matches!(protocol, ProtocolConfig::LocalShell(_)) {
+            return Err(ApiError::denied(
+                "local shell sessions are turned off by the administrator policy",
+            ));
+        }
+        Ok(())
     }
 
     /// The same locks, applied to protocol profile writes.

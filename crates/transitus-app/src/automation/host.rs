@@ -18,8 +18,8 @@ use transitus_core::model::{BroadcastGroup, ButtonBarId, CredentialRef, SessionI
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
     self, ApiError, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind, Host, HostFuture,
-    ProfileValidators, ReadTextSpec, RunCommandSpec, ScreenText, TabInfo, TabKind, TabState,
-    TextPage, TextRows, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    LocalShellAccess, ProfileValidators, ReadTextSpec, RunCommandSpec, ScreenText, TabInfo,
+    TabKind, TabState, TextPage, TextRows, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_ssh::profile::AlgorithmValidator;
 use transitus_term::grid::{Grid, Row};
@@ -39,6 +39,7 @@ use crate::rdp_session::RdpSessions;
 use crate::session::Sessions;
 use crate::session::connect::ConnectionState;
 use crate::session::spec::SessionKey;
+use crate::session::status_bar::Protocol;
 use crate::session_lock::VaultSlot;
 use crate::strings;
 use crate::vnc::Reply;
@@ -81,7 +82,13 @@ pub enum HostCall {
     ReadText(api::TabId, ReadTextSpec, Answer<TextPage>),
     /// The recent scrollback and the screen as one text, for wait-for.
     Text(api::TabId, Answer<String>),
-    Broadcast(SendTarget<api::TabId>, Bytes, Answer<Vec<api::TabId>>),
+    /// Refused when the target reaches a local shell the caller may not reach.
+    Broadcast(
+        SendTarget<api::TabId>,
+        Bytes,
+        LocalShellAccess,
+        Answer<Vec<api::TabId>>,
+    ),
     /// Answered by the automation update, which holds the button bar panel.
     InvokeButton(api::TabId, ButtonBarId, u32, ButtonAnswers, Answer<()>),
     /// A script's question, answered by the user in a dialog the automation update queues.
@@ -160,8 +167,8 @@ impl HostCall {
             Self::Text(tab, reply) => {
                 reply.send(live.text(tab));
             }
-            Self::Broadcast(target, bytes, reply) => {
-                reply.send(Ok(live.broadcast(&target, &bytes.0)));
+            Self::Broadcast(target, bytes, local_shells, reply) => {
+                reply.send(live.broadcast(&target, &bytes.0, local_shells));
             }
             Self::CommandTarget(tab, reply) => {
                 reply.send(live.command_target(tab));
@@ -206,6 +213,7 @@ impl Live<'_> {
                 title,
                 kind,
                 state: self.state(tab, kind),
+                local_shell: kind == TabKind::Terminal && self.is_local_shell(tab),
             })
             .collect()
     }
@@ -408,8 +416,14 @@ impl Live<'_> {
     }
 
     /// Resolves `target` as 6-1's send panel does and writes to each tab (VNC tabs are typed
-    /// into); returns the tabs written to. A tab the write is refused on is left out.
-    fn broadcast(&self, target: &SendTarget<api::TabId>, bytes: &[u8]) -> Vec<api::TabId> {
+    /// into); returns the tabs written to. A tab the write is refused on is left out. Nothing is
+    /// written when the target reaches a local shell `local_shells` refuses.
+    fn broadcast(
+        &self,
+        target: &SendTarget<api::TabId>,
+        bytes: &[u8],
+        local_shells: LocalShellAccess,
+    ) -> Result<Vec<api::TabId>, ApiError> {
         let open = OpenTabs::collect(self.windows, self.sessions);
         let by_number: HashMap<u64, TabId> =
             open.rows.iter().map(|row| (row.id.get(), row.id)).collect();
@@ -425,16 +439,29 @@ impl Live<'_> {
             SendTarget::Group(group) => SendTarget::Group(*group),
         };
         let groups = self.groups();
+        let resolved = target.resolve(&open.context, &groups, &HashSet::new());
+        let local: Vec<api::TabId> = resolved
+            .iter()
+            .filter(|tab| self.is_local_shell(**tab))
+            .map(|tab| api::TabId(tab.get()))
+            .collect();
+        local_shells.admit_tabs("broadcast.send", &local)?;
         let tabs = SendTabs::new(self.windows, self.sessions);
-        target
-            .resolve(&open.context, &groups, &HashSet::new())
+        Ok(resolved
             .into_iter()
             .filter(|tab| {
                 tabs.kind(*tab)
                     .is_some_and(|kind| Self::deliver(&tabs, *tab, kind, bytes).is_ok())
             })
             .map(|tab| api::TabId(tab.get()))
-            .collect()
+            .collect())
+    }
+
+    /// Whether `tab` is a terminal tab running a local shell.
+    fn is_local_shell(&self, tab: TabId) -> bool {
+        self.sessions
+            .spec(tab)
+            .is_some_and(|spec| spec.protocol() == Protocol::LocalShell)
     }
 
     fn groups(&self) -> Vec<BroadcastGroup> {
@@ -645,8 +672,9 @@ impl Host for GuiHost {
         &self,
         target: SendTarget<api::TabId>,
         bytes: Vec<u8>,
+        local_shells: LocalShellAccess,
     ) -> HostFuture<'_, Vec<api::TabId>> {
-        self.ask(move |reply| HostCall::Broadcast(target, Bytes(bytes), reply))
+        self.ask(move |reply| HostCall::Broadcast(target, Bytes(bytes), local_shells, reply))
     }
 
     fn invoke_button(&self, tab: api::TabId, bar: ButtonBarId, index: u32) -> HostFuture<'_, ()> {

@@ -1,4 +1,4 @@
-# Transitus automation API 1.1 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+# Transitus automation API 1.2 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 import builtins
 from typing import Any, Literal, NotRequired, TypeAlias, TypedDict
@@ -672,6 +672,15 @@ class ListSessionsRequest(TypedDict):
 	folder: NotRequired[FolderId | None]
 	"""Only the sessions directly in this folder; all sessions when absent."""
 
+class LocalShellProtocolProfile(TypedDict):
+	"""The defaults of local shell sessions: no endpoint, login or connect-through, since a local shell runs on this computer as the signed-in user."""
+
+	id: str
+	name: str
+	schema_version: int
+	tab_title: NotRequired[TabTitleOverrides]
+	terminal: NotRequired[TerminalOverrides]
+
 class LoginOverrides(TypedDict):
 	"""Who a session signs in as."""
 
@@ -843,8 +852,16 @@ class NewProfileProtocolFtp(TypedDict):
 	schema_version: NotRequired[int]
 	tab_title: NotRequired[TabTitleOverrides]
 
+class NewProfileProtocolLocalShell(TypedDict):
+	id: NotRequired[str]
+	kind: Literal["protocol_local_shell"]
+	name: str
+	schema_version: NotRequired[int]
+	tab_title: NotRequired[TabTitleOverrides]
+	terminal: NotRequired[TerminalOverrides]
+
 # A profile to create, tagged by `kind`. `id` and `schema_version` may be left out; the API sets both, and whatever a caller sends for them is ignored.
-NewProfile: TypeAlias = NewProfileColor | NewProfileHighlight | NewProfileKeepalive | NewProfileSshConfig | NewProfileButtonBar | NewProfileProtocolSsh | NewProfileProtocolSftp | NewProfileProtocolScp | NewProfileProtocolTelnet | NewProfileProtocolSerial | NewProfileProtocolRdp | NewProfileProtocolVnc | NewProfileProtocolFtp
+NewProfile: TypeAlias = NewProfileColor | NewProfileHighlight | NewProfileKeepalive | NewProfileSshConfig | NewProfileButtonBar | NewProfileProtocolSsh | NewProfileProtocolSftp | NewProfileProtocolScp | NewProfileProtocolTelnet | NewProfileProtocolSerial | NewProfileProtocolRdp | NewProfileProtocolVnc | NewProfileProtocolFtp | NewProfileProtocolLocalShell
 
 class NoParams(TypedDict):
 	"""Parameters of a method that takes none."""
@@ -1040,8 +1057,16 @@ class ProfileProtocolFtp(TypedDict):
 	schema_version: int
 	tab_title: NotRequired[TabTitleOverrides]
 
+class ProfileProtocolLocalShell(TypedDict):
+	kind: Literal["protocol_local_shell"]
+	id: str
+	name: str
+	schema_version: int
+	tab_title: NotRequired[TabTitleOverrides]
+	terminal: NotRequired[TerminalOverrides]
+
 # A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are set by the API when a profile is written: whatever a caller sends for them is ignored.
-Profile: TypeAlias = ProfileColor | ProfileHighlight | ProfileKeepalive | ProfileSshConfig | ProfileButtonBar | ProfileProtocolSsh | ProfileProtocolSftp | ProfileProtocolScp | ProfileProtocolTelnet | ProfileProtocolSerial | ProfileProtocolRdp | ProfileProtocolVnc | ProfileProtocolFtp
+Profile: TypeAlias = ProfileColor | ProfileHighlight | ProfileKeepalive | ProfileSshConfig | ProfileButtonBar | ProfileProtocolSsh | ProfileProtocolSftp | ProfileProtocolScp | ProfileProtocolTelnet | ProfileProtocolSerial | ProfileProtocolRdp | ProfileProtocolVnc | ProfileProtocolFtp | ProfileProtocolLocalShell
 
 class ProfileDeleted(TypedDict):
 	"""What deleting a profile did to the sessions that used it."""
@@ -1053,7 +1078,7 @@ class ProfileDeleted(TypedDict):
 ProfileId: TypeAlias = str
 
 # The profile types: the ones a session can refer to, button bars and the protocol profiles.
-ProfileKind: TypeAlias = Literal["color", "highlight", "keepalive", "ssh_config", "button_bar"] | Literal["protocol_ssh"] | Literal["protocol_sftp"] | Literal["protocol_scp"] | Literal["protocol_telnet"] | Literal["protocol_serial"] | Literal["protocol_rdp"] | Literal["protocol_vnc"] | Literal["protocol_ftp"]
+ProfileKind: TypeAlias = Literal["color", "highlight", "keepalive", "ssh_config", "button_bar"] | Literal["protocol_ssh"] | Literal["protocol_sftp"] | Literal["protocol_scp"] | Literal["protocol_telnet"] | Literal["protocol_serial"] | Literal["protocol_rdp"] | Literal["protocol_vnc"] | Literal["protocol_ftp"] | Literal["protocol_local_shell"]
 
 # The protocol a profile kind serves.
 ProfileProtocol: TypeAlias = Literal["ssh", "sftp", "scp", "telnet", "serial", "rdp", "vnc"] | Literal["ftp"] | Literal["local-shell"]
@@ -1758,6 +1783,8 @@ class TabInfo(TypedDict):
 
 	id: TabId
 	kind: TabKind
+	local_shell: NotRequired[bool]
+	"""Whether the tab is a local shell on this computer; left out when false. Typing into it or running a command in it needs the `tabs:local` scope."""
 	session: NotRequired[SessionId | None]
 	"""The saved session the tab was opened from; null for a quick connect."""
 	state: TabState

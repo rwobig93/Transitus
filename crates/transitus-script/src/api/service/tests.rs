@@ -9,12 +9,14 @@ use transitus_core::model::{self as domain, ButtonBarId, FolderId, SessionId};
 use transitus_core::storage::TypedStore;
 
 use super::*;
+use crate::api::LocalShellAccess;
 use crate::api::model::{CommandOutput, Event, ScreenText, Session, TabId, TabInfo};
 use crate::api::prompt::UiAnswer;
 use crate::api::request::{RunCommandSpec, WaitPattern};
 use crate::api::text::{ReadTextSpec, TextPage};
 use crate::api::validators::ProfileValidators;
 
+mod local_shell;
 mod locks;
 mod profiles;
 mod protocol_profiles;
@@ -48,6 +50,8 @@ struct FakeHost {
     text_reads: Mutex<Vec<(TabId, ReadTextSpec)>>,
     /// The open tabs `tabs` lists; reading the screen of any other tab is `NotFound`.
     open: Vec<TabId>,
+    /// The tabs of `open` that are local shells.
+    local: Vec<TabId>,
 }
 
 impl Host for FakeHost {
@@ -65,6 +69,7 @@ impl Host for FakeHost {
                 title: format!("tab {}", tab.0),
                 kind: crate::api::TabKind::Terminal,
                 state: crate::api::TabState::Connected,
+                local_shell: self.local.contains(tab),
             })
             .collect();
         Box::pin(async move { Ok(tabs) })
@@ -120,9 +125,25 @@ impl Host for FakeHost {
         Box::pin(std::future::pending())
     }
 
-    fn broadcast(&self, target: SendTarget<TabId>, bytes: Vec<u8>) -> HostFuture<'_, Vec<TabId>> {
-        self.broadcasts.lock().expect("lock").push((target, bytes));
-        Box::pin(async { Ok(vec![TabId(1), TabId(2)]) })
+    /// Resolves every target to tabs 1 and 2, refusing it when one is a local shell the caller
+    /// may not reach.
+    fn broadcast(
+        &self,
+        target: SendTarget<TabId>,
+        bytes: Vec<u8>,
+        local_shells: LocalShellAccess,
+    ) -> HostFuture<'_, Vec<TabId>> {
+        let resolved = vec![TabId(1), TabId(2)];
+        let local: Vec<TabId> = resolved
+            .iter()
+            .copied()
+            .filter(|tab| self.local.contains(tab))
+            .collect();
+        let sent = local_shells.admit_tabs("broadcast.send", &local).map(|()| {
+            self.broadcasts.lock().expect("lock").push((target, bytes));
+            resolved
+        });
+        Box::pin(async move { sent })
     }
 
     fn invoke_button(&self, _tab: TabId, _bar: ButtonBarId, _index: u32) -> HostFuture<'_, ()> {

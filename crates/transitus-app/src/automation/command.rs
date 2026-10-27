@@ -3,7 +3,7 @@
 //! there.
 //!
 //! - The UI thread classifies the tab first ([`HostCall::CommandTarget`]); `auto` picks exec on
-//!   SSH tabs and shell on Telnet and serial tabs.
+//!   SSH tabs and shell on Telnet, serial and local shell tabs.
 //! - Exec mode runs the command on its own SSH exec channel through the tab's
 //!   [`ExecCapture`], here, off the UI thread; nothing is typed into the tab. A secret is the
 //!   command's stdin.

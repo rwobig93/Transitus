@@ -99,7 +99,12 @@ async fn a_host_without_text_reading_is_unavailable() {
         fn wait_for(&self, _: TabId, _: WaitPattern) -> HostFuture<'_, WaitMatch> {
             unreachable!()
         }
-        fn broadcast(&self, _: SendTarget<TabId>, _: Vec<u8>) -> HostFuture<'_, Vec<TabId>> {
+        fn broadcast(
+            &self,
+            _: SendTarget<TabId>,
+            _: Vec<u8>,
+            _: LocalShellAccess,
+        ) -> HostFuture<'_, Vec<TabId>> {
             unreachable!()
         }
         fn invoke_button(&self, _: TabId, _: ButtonBarId, _: u32) -> HostFuture<'_, ()> {

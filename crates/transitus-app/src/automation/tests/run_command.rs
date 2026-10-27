@@ -1,14 +1,16 @@
 //! `tabs.run_command` through the API and [`GuiHost`], with this test playing the UI thread:
 //! exec on SSH tabs against the in-process SSH server, shell mode against its scripted shell
-//! and against a scripted remote behind a Telnet tab's recording transport.
+//! and against a scripted remote behind a Telnet tab's recording transport; local shell tabs
+//! against a fake pseudo terminal.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use transitus_core::logging::Secret;
+use transitus_local::fake::FakePty;
 use transitus_script::api::{
-    CallOrigin, CommandMode, CommandOutput, CompletedBy, Request, RunCommandParams,
-    RunCommandRequest, RunKey, RunMode, SecretInput, SecretValue, ShellCompletion, ShellOptions,
-    TabAccess,
+    CallOrigin, CommandMode, CommandOutput, CompletedBy, LocalShellAccess, NoParams, Request,
+    RunCommandParams, RunCommandRequest, RunKey, RunMode, SecretInput, SecretValue,
+    ShellCompletion, ShellOptions, TabAccess, TabInfo,
 };
 
 use super::*;
@@ -87,8 +89,13 @@ impl Ui {
         params: RunCommandParams,
         origin: CallOrigin,
     ) -> JoinHandle<Result<Value, ApiError>> {
-        let api = self.api.clone();
         let request = Request::RunCommand(RunCommandRequest::try_from(params).expect("valid"));
+        self.call(request, origin)
+    }
+
+    /// Starts `request` as a call of `origin` on a task of its own.
+    fn call(&self, request: Request, origin: CallOrigin) -> JoinHandle<Result<Value, ApiError>> {
+        let api = self.api.clone();
         tokio::spawn(async move { api.call_as(request, &origin, &CancelToken::new()).await })
     }
 
@@ -568,4 +575,89 @@ async fn a_secret_the_remote_echoes_is_hidden_in_the_output() {
     );
     assert!(!output.stdout.contains(SECRET));
     assert_eq!(output.completed_by, CompletedBy::Prompt);
+}
+
+// ---- Local shell tabs ----
+
+/// A UI with one connected local shell tab on `pty`, its prompt on screen.
+async fn local_tab(pty: &FakePty) -> (Ui, TabId) {
+    pty.script(b"user@host:~$ ");
+    let mut ui = Ui::new(Harness::local_shell(pty));
+    let spec = ConnectSpec::quick(
+        &QuickConnect {
+            protocol: QuickProtocol::LocalShell,
+            username: None,
+            host: "localhost".into(),
+            port: 0,
+            port_typed: false,
+        },
+        &crate::session::spec::no_profiles(),
+        &ProxyMode::System,
+    )
+    .expect("spec");
+    let h = &mut ui.h;
+    let _ = h
+        .sessions
+        .connect_spec(spec, None, &h.effective, &h.locked, &mut h.windows);
+    let tab = h.sessions.tabs().next().expect("tab");
+    ui.ready(tab, "$").await;
+    (ui, tab)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_shell_tab_is_listed_as_one_and_refuses_exec() {
+    let pty = FakePty::new();
+    let (mut ui, tab) = local_tab(&pty).await;
+
+    let task = ui.call(Request::ListTabs(NoParams {}), CallOrigin::anonymous());
+    let listed: Vec<TabInfo> =
+        serde_json::from_value(ui.finish(task).await.expect("listed")).expect("tabs");
+    let mut exec = command(tab, "id");
+    exec.mode = RunMode::Exec;
+    let exec = ui.run(exec).await.expect_err("exec");
+
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].local_shell && listed[0].kind == TabKind::Terminal);
+    assert_eq!(exec.kind, ErrorKind::InvalidRequest);
+    assert_eq!(exec.message, "exec needs an SSH tab");
+    assert!(pty.input().is_empty(), "nothing was typed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typing_into_a_local_shell_tab_needs_tabs_local() {
+    let pty = FakePty::new();
+    let (mut ui, tab) = local_tab(&pty).await;
+    let refused = CallOrigin::new("run.lua", false).with_local_shells(LocalShellAccess::Refused);
+    let allowed = CallOrigin::new("run.lua", false);
+    let send = || {
+        Request::from_json(
+            "tabs.send_text",
+            json!({ "tab": tab.get(), "text": "id\r" }),
+        )
+        .expect("request")
+    };
+    let broadcast = || {
+        Request::from_json(
+            "broadcast.send",
+            json!({ "target": { "kind": "all_tabs_in_window" }, "text": "ls\r" }),
+        )
+        .expect("request")
+    };
+
+    let task = ui.call(send(), refused.clone());
+    let sent = ui.finish(task).await.expect_err("send refused");
+    let task = ui.call(broadcast(), refused);
+    let broadcast_refused = ui.finish(task).await.expect_err("broadcast refused");
+    assert!(pty.input().is_empty(), "nothing reached the shell");
+    let task = ui.call(send(), allowed.clone());
+    ui.finish(task).await.expect("sent");
+    let task = ui.call(broadcast(), allowed);
+    let reached = ui.finish(task).await.expect("broadcast");
+
+    for err in [sent, broadcast_refused] {
+        assert_eq!(err.kind, ErrorKind::TabOutOfScope, "{err}");
+        assert!(err.message.contains("`tabs:local`"), "{err}");
+    }
+    assert_eq!(reached, json!({ "tabs": [tab.get()] }));
+    ui.until(|_| pty.input() == b"id\rls\r").await;
 }

@@ -10,7 +10,8 @@ use super::limits::{Budget, Limits};
 use super::log::{LogSink, RunLog};
 use super::registry::{Dispatch, EngineRegistry, ExternalRun};
 use crate::api::{
-    Api, CallOrigin, CancelToken, EngineId, ErrorKind, RunKey, ScriptError, TabAccess, TabId,
+    Api, CallOrigin, CancelToken, EngineId, ErrorKind, LocalShellAccess, RunKey, ScriptError,
+    TabAccess, TabId,
 };
 use crate::rpc::Scope;
 
@@ -49,6 +50,9 @@ impl RunOrigin {
         CallOrigin::new(script.name(), self.attended)
             .with_run(self.run.clone())
             .with_tab_access(access)
+            .with_local_shells(LocalShellAccess::for_run(
+                scopes.contains(&Scope::TabsLocal),
+            ))
     }
 }
 
@@ -429,7 +433,8 @@ mod tests {
             *backend.1.lock().expect("lock"),
             [CallOrigin::new("remote.lua", false)
                 .with_run(origin.run)
-                .with_tab_access(TabAccess::Unbound)]
+                .with_tab_access(TabAccess::Unbound)
+                .with_local_shells(LocalShellAccess::Refused)]
         );
     }
 
@@ -535,7 +540,8 @@ transitus.api.version()",
             *fixture.host.prompts.lock().expect("lock"),
             [CallOrigin::new("ask.lua", true)
                 .with_run(origin.run)
-                .with_tab_access(TabAccess::Unbound)]
+                .with_tab_access(TabAccess::Unbound)
+                .with_local_shells(LocalShellAccess::Refused)]
         );
     }
 

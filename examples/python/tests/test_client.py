@@ -101,7 +101,7 @@ class ApiRoundTripTests(ServerTestCase):
 		client = self.connect()
 
 		self.assertEqual(client.scopes, ["sessions:read", "sessions:write", "profiles:write", "tabs:read", "tabs:write", "tabs:exec", "vault:list", "ui:prompt", "tabs:any"])
-		self.assertEqual(client.api.version(), {"major": 1, "minor": 1})
+		self.assertEqual(client.api.version(), {"major": 1, "minor": 2})
 
 	def test_list_sessions_returns_the_fixture_sessions(self) -> None:
 		client = self.connect()
@@ -179,7 +179,7 @@ class ApiRoundTripTests(ServerTestCase):
 		self.assertEqual((missing.exception.code, missing.exception.kind), (-32003, "not_found"))
 		self.assertEqual(unknown.exception.code, -32601)
 		self.assertEqual(invalid.exception.code, -32602)
-		self.assertEqual(client.api.version(), {"major": 1, "minor": 1}, "the connection survives a method error")
+		self.assertEqual(client.api.version(), {"major": 1, "minor": 2}, "the connection survives a method error")
 
 	def test_wait_for_requires_a_timeout(self) -> None:
 		client = self.connect()

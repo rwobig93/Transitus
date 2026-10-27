@@ -86,6 +86,7 @@ Every script, in any of the three languages, reaches the automation API only wit
 | `vault:list` | List vault entry ids (never secrets) |
 | `ui:prompt` | Asks you questions, reaches nothing else |
 | `tabs:any` | Lets the tab scopes reach every open tab instead of only the run's own tab; no call needs it on its own |
+| `tabs:local` | Lets `sessions:write` save and `tabs:write` or `tabs:exec` open, type into and run commands in local shell sessions; no call needs it on its own, and reading a local shell tab needs only `tabs:read` |
 
 `api.version` and `run.info` (the run's own tab binding) need no scope. A script without an `api` key gets no scope, and a call it makes without the scope fails with `permission_denied` naming the missing scope. An unknown scope is a manifest error, so a typo never widens what a script may do
 
@@ -108,6 +109,7 @@ What the API scopes hand over, so grant them like `network` or `filesystem`:
 - `tabs:write` types into the run's tab, which can be an SSH session you are logged in to, and connects any saved session
 - `tabs:exec` is the strongest tab scope: it runs commands on the run's terminal tab and returns their output. In exec mode the command runs on the tab's SSH connection without anything showing in the tab; in shell mode it is typed into the tab like `tabs:write` text, and the output is read back
 - `tabs:any` widens `tabs:read`, `tabs:write` and `tabs:exec` to every open tab: with `tabs:write` a script types into every tab you have open, with `tabs:exec` it runs commands on all of them
+- `tabs:local` hands over this computer: a local shell runs as you, outside the Lua and JavaScript sandbox, so a script holding it with `tabs:write` can run any program its `exec` grant does not list. Without it a script cannot save, open, type into or broadcast to a local shell, even with `sessions:write` and `tabs:any`; an SSH session to `localhost` is an ordinary SSH session and needs no `tabs:local`. An administrator who turns local shells off refuses them to every script
 - `sessions:write` with `tabs:write` reaches any host: a script can save a session to a host of its choosing and connect it, and with `tabs:any` type into the tab it opened. The `network` grant is not checked on `sessions.connect`, because saved sessions are endpoints you chose and a run over a folder must reach them
 - `sessions:write` can turn on clipboard or smart card redirection in an RDP session it saves, unless an administrator locks them
 - `profiles:write` changes how sessions that use a profile look and keep alive, and can allow legacy SSH algorithms in an SSH algorithm profile; deleting a profile points the sessions that use it at another one. A button bar it saves sends its text to a terminal when someone clicks one of its buttons

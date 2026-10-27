@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use transitus_core::logging::Secret;
 
-use crate::api::{CallOrigin, Request, RunKey, TabAccess, TabId};
+use crate::api::{CallOrigin, LocalShellAccess, Request, RunKey, TabAccess, TabId};
 use crate::host::RunSecrets;
 
 /// Random bytes in the bearer token and in a scoped token's secret part.
@@ -80,10 +80,15 @@ pub enum Scope {
     /// it, it widens what the tab scopes reach (see [`crate::api::TabAccess`]).
     #[serde(rename = "tabs:any")]
     TabsAny,
+    /// Open, type into and run commands in local shell tabs. A modifier like `tabs:any`: without
+    /// it the tab scopes never reach a local shell, and `sessions:write` cannot save one (see
+    /// [`crate::api::LocalShellAccess`]). Reading a local shell tab needs only `tabs:read`.
+    #[serde(rename = "tabs:local")]
+    TabsLocal,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 9] = [
+    pub const ALL: [Scope; 10] = [
         Scope::SessionsRead,
         Scope::SessionsWrite,
         Scope::ProfilesWrite,
@@ -93,11 +98,12 @@ impl Scope {
         Scope::VaultList,
         Scope::UiPrompt,
         Scope::TabsAny,
+        Scope::TabsLocal,
     ];
 
     /// The scope a request needs. Exhaustive on purpose: a new API method does not compile until
-    /// it is given a scope here. [`Scope::TabsAny`] is never the answer: it is checked by the
-    /// tab binding instead.
+    /// it is given a scope here. The modifiers [`Scope::TabsAny`] and [`Scope::TabsLocal`] are
+    /// never the answer: the tab binding and the local shell check apply them instead.
     pub fn required_for(request: &Request) -> Option<Scope> {
         use Request as R;
         match request {
@@ -156,6 +162,7 @@ impl Scope {
             Scope::VaultList => "vault:list",
             Scope::UiPrompt => "ui:prompt",
             Scope::TabsAny => "tabs:any",
+            Scope::TabsLocal => "tabs:local",
         }
     }
 }
@@ -312,6 +319,9 @@ impl RunClaims {
         CallOrigin::new(self.label.clone(), self.attended)
             .with_run(self.run.clone())
             .with_tab_access(access)
+            .with_local_shells(LocalShellAccess::for_run(
+                scopes.contains(&Scope::TabsLocal),
+            ))
     }
 }
 
@@ -829,7 +839,8 @@ mod tests {
                 "tabs:exec",
                 "vault:list",
                 "ui:prompt",
-                "tabs:any"
+                "tabs:any",
+                "tabs:local"
             ])
         );
     }
@@ -873,7 +884,11 @@ mod tests {
 
     #[test]
     fn every_scope_round_trips_through_its_wire_name() {
-        assert_eq!(Scope::ALL.len(), 9);
+        assert_eq!(Scope::ALL.len(), 10);
+        assert_eq!(
+            serde_json::from_value::<Scope>(serde_json::json!("tabs:local")).expect("parse"),
+            Scope::TabsLocal
+        );
         for scope in Scope::ALL {
             let json = serde_json::to_value(scope).expect("json");
             assert_eq!(json, scope.as_str());
@@ -920,6 +935,7 @@ mod tests {
                 CallOrigin::new("job.py", false)
                     .with_run(run)
                     .with_tab_access(TabAccess::Unbound)
+                    .with_local_shells(LocalShellAccess::Refused)
             )
         );
         auth.revoke(token.id());
@@ -972,6 +988,29 @@ mod tests {
     }
 
     #[test]
+    fn only_a_token_holding_tabs_local_reaches_local_shells() {
+        let auth = Authenticator::new(BearerToken::generate().expect("token"));
+        let reach = |scopes: &[Scope]| {
+            let token = auth
+                .issue_scoped(scopes, Duration::from_secs(60))
+                .expect("issue");
+            auth.origin_of(&principal_of(&auth, &token))
+                .map(|origin| origin.local_shells())
+        };
+
+        assert_eq!(reach(&[Scope::TabsWrite]), Some(LocalShellAccess::Refused));
+        assert_eq!(
+            reach(&[Scope::TabsWrite, Scope::TabsLocal]),
+            Some(LocalShellAccess::Allowed)
+        );
+        assert_eq!(
+            auth.origin_of(&Principal::Owner)
+                .map(|origin| origin.local_shells()),
+            Some(LocalShellAccess::Allowed)
+        );
+    }
+
+    #[test]
     fn the_owner_holds_tabs_any_and_no_method_needs_it() {
         let auth = Authenticator::new(BearerToken::generate().expect("token"));
 
@@ -984,12 +1023,9 @@ mod tests {
             let Ok(request) = Request::from_json(info.name, serde_json::Value::Null) else {
                 continue;
             };
-            assert_ne!(
-                Scope::required_for(&request),
-                Some(Scope::TabsAny),
-                "{}",
-                info.name
-            );
+            let needed = Scope::required_for(&request);
+            assert_ne!(needed, Some(Scope::TabsAny), "{}", info.name);
+            assert_ne!(needed, Some(Scope::TabsLocal), "{}", info.name);
         }
     }
 

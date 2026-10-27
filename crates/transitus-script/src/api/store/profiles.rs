@@ -1,5 +1,5 @@
-//! Profile writes: create, update and delete of the thirteen profile kinds (the five terminal
-//! and button bar kinds and the eight protocol kinds) and the default of the button bar and the
+//! Profile writes: create, update and delete of the fourteen profile kinds (the five terminal
+//! and button bar kinds and the nine protocol kinds) and the default of the button bar and the
 //! protocol kinds (the other kinds have none of their own: the protocol default profiles name
 //! theirs), over `transitus_core::profiles` so the name rules, the validators and the delete
 //! guard are the ones the profile editors use. The protocol kinds are also held to the admin
@@ -7,9 +7,9 @@
 
 use transitus_core::model::{
     ButtonBar, ColorProfile, FtpProtocolProfile, HighlightProfile, KeepaliveProfile,
-    ProfileProtocol, ProtocolProfileId, RdpProtocolProfile, ScpProtocolProfile,
-    SerialProtocolProfile, SftpProtocolProfile, SshConfigProfile, SshProtocolProfile,
-    TelnetProtocolProfile, VncProtocolProfile,
+    LocalShellProtocolProfile, ProfileProtocol, ProtocolProfileId, RdpProtocolProfile,
+    ScpProtocolProfile, SerialProtocolProfile, SftpProtocolProfile, SshConfigProfile,
+    SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 use transitus_core::profiles::protocol::{ProtocolKind, ProtocolProfileValidator};
 use transitus_core::profiles::{
@@ -119,6 +119,7 @@ api_profile!(SerialProtocolProfile, ProtocolSerial, protocol);
 api_profile!(RdpProtocolProfile, ProtocolRdp, protocol);
 api_profile!(VncProtocolProfile, ProtocolVnc, protocol);
 api_profile!(FtpProtocolProfile, ProtocolFtp, protocol);
+api_profile!(LocalShellProtocolProfile, ProtocolLocalShell, protocol);
 
 /// Runs `$body` with `$p` the core type of `$kind`.
 macro_rules! by_kind {
@@ -174,6 +175,10 @@ macro_rules! by_kind {
             }
             ProfileKind::ProtocolFtp => {
                 type $p = FtpProtocolProfile;
+                $body
+            }
+            ProfileKind::ProtocolLocalShell => {
+                type $p = LocalShellProtocolProfile;
                 $body
             }
         }
@@ -266,11 +271,11 @@ impl ApiStore {
         }
         let protocols: Vec<&str> = P::DEFAULT_IN
             .iter()
-            .map(|protocol| protocol.slug())
+            .map(|protocol| ProfileKind::of_protocol(*protocol).as_str())
             .collect();
         Err(ApiError::invalid(format!(
             "`{}` profiles have no default of their own: defaults moved to protocol profiles; \
-             set the profile on the default profile of the protocol kinds {}",
+             set the profile on the default profile of the kinds {}",
             P::KIND.as_str(),
             protocols.join(", ")
         )))

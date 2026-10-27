@@ -33,7 +33,8 @@ pub enum ErrorKind {
     /// `--tab` to the CLI, or declare the `tabs:any` scope.
     TabNotBound,
     /// The run is bound to one tab and the call acts on another, or on tabs it cannot name in
-    /// advance; acting on other tabs needs the `tabs:any` scope.
+    /// advance; acting on other tabs needs the `tabs:any` scope. Also a call that types into or
+    /// runs a command in a local shell tab without the `tabs:local` scope.
     TabOutOfScope,
     /// The tab the run is bound to was closed.
     TabGone,

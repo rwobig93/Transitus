@@ -204,6 +204,10 @@ pub struct AdminPolicy {
     /// keeps its network meaning, a saved local shell refuses to open and the automation API
     /// refuses them; `Some(true)` or absent allows them.
     pub local_shell_sessions: Option<bool>,
+    /// SSH port knocking: `Some(false)` forbids it - no knock is sent by SSH, SFTP, SCP or the
+    /// file manager, the editors lock the knock field and the automation API refuses to add or
+    /// change one; `Some(true)` or absent leaves it to each session.
+    pub ssh_port_knocking: Option<bool>,
 
     /// Changed server identities (7-16): `Some(true)` removes the accept/update option from the
     /// changed-identity prompts (VNC, RDP, SSH host keys) and makes the protocol layers refuse
@@ -349,6 +353,7 @@ fn merge_admin_policy(
         ssh_agent_forwarding: merge_field(base.ssh_agent_forwarding, overlay.ssh_agent_forwarding),
         ssh_x11_forwarding: merge_field(base.ssh_x11_forwarding, overlay.ssh_x11_forwarding),
         local_shell_sessions: merge_field(base.local_shell_sessions, overlay.local_shell_sessions),
+        ssh_port_knocking: merge_field(base.ssh_port_knocking, overlay.ssh_port_knocking),
 
         forbid_changed_identity_update: merge_field(
             base.forbid_changed_identity_update,
@@ -494,6 +499,7 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "ssh_agent_forwarding",
     "ssh_x11_forwarding",
     "local_shell_sessions",
+    "ssh_port_knocking",
     "forbid_changed_identity_update",
     "forbid_unattended_vault_unlock",
     "ssh_forbid_legacy_algorithms",
@@ -668,6 +674,8 @@ fn build_admin_policy_from_toml(
         toml_field::<bool>(&mut table, &mut issues, source, "ssh_x11_forwarding");
     let local_shell_sessions =
         toml_field::<bool>(&mut table, &mut issues, source, "local_shell_sessions");
+    let ssh_port_knocking =
+        toml_field::<bool>(&mut table, &mut issues, source, "ssh_port_knocking");
 
     let forbid_changed_identity_update = toml_field::<bool>(
         &mut table,
@@ -757,6 +765,7 @@ fn build_admin_policy_from_toml(
             ssh_agent_forwarding,
             ssh_x11_forwarding,
             local_shell_sessions,
+            ssh_port_knocking,
 
             forbid_changed_identity_update,
             forbid_unattended_vault_unlock,
@@ -1399,6 +1408,7 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// `SshPortForwarding`, `SshNonLoopbackBinds`, `SshAgentForwarding` and `SshX11Forwarding`
 /// (DWORDs, 0 forbids that SSH forwarding, 1 leaves it allowed; other values are rejected),
 /// `LocalShellSessions` (DWORD, 0 forbids local shell sessions, 1 allows them; likewise),
+/// `SshPortKnocking` (DWORD, 0 forbids port knocking, 1 allows it; likewise),
 /// `ForbidChangedIdentityUpdate` (DWORD, 1 forbids accepting a changed server identity, 0
 /// allows it; other values are rejected), `ForbidUnattendedVaultUnlock` (DWORD, 1 forbids
 /// unattended vault unlock for the CLI, 0 leaves it to the user; other values are rejected),
@@ -1479,6 +1489,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     let ssh_agent_forwarding = registry_flag(source, &mut issues, "SshAgentForwarding");
     let ssh_x11_forwarding = registry_flag(source, &mut issues, "SshX11Forwarding");
     let local_shell_sessions = registry_flag(source, &mut issues, "LocalShellSessions");
+    let ssh_port_knocking = registry_flag(source, &mut issues, "SshPortKnocking");
 
     // 7-16: a security switch, so only DWORD 0 or 1 is understood; anything else is reported
     // and the field stays unmanaged (a mistyped value must not silently pick a side).
@@ -1549,6 +1560,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             ssh_agent_forwarding,
             ssh_x11_forwarding,
             local_shell_sessions,
+            ssh_port_knocking,
 
             forbid_changed_identity_update,
             forbid_unattended_vault_unlock,
@@ -1955,6 +1967,34 @@ mod tests {
     }
 
     #[test]
+    fn ssh_port_knocking_switch_maps_from_a_registry_dword_and_a_toml_boolean() {
+        for (value, expected) in [(0, Some(false)), (1, Some(true)), (2, None)] {
+            let (policy, issues) = map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: HashMap::from([("SshPortKnocking", value)]),
+            });
+            assert_eq!(policy.ssh_port_knocking, expected, "DWORD {value}");
+            assert_eq!(issues.len(), usize::from(expected.is_none()));
+            assert_eq!(policy.ssh_port_forwarding, None, "its own field");
+        }
+        let (policy, issues) =
+            parse_policy_toml("ssh_port_knocking = false\n", "test.toml").expect("toml");
+        assert_eq!(policy.ssh_port_knocking, Some(false));
+        assert!(issues.is_empty(), "a known key");
+        let merged =
+            merge_admin_policy(AdminPolicy::default(), policy, "test.toml", &mut Vec::new());
+        assert_eq!(merged.ssh_port_knocking, Some(false));
+
+        let (policy, issues) =
+            parse_policy_toml("ssh_port_knocking = 0\n", "test.toml").expect("toml");
+        assert_eq!(
+            policy.ssh_port_knocking, None,
+            "an integer is not a boolean"
+        );
+        assert_eq!(issues.len(), 1);
+    }
+
+    #[test]
     fn each_ssh_forwarding_switch_is_its_own_field_from_a_dword_of_0_or_1_and_a_toml_boolean() {
         type Field = fn(&AdminPolicy) -> Option<bool>;
         let switches: [(&str, &str, Field); 4] = [
@@ -2073,6 +2113,7 @@ mod tests {
             "SshAgentForwarding",
             "SshX11Forwarding",
             "LocalShellSessions",
+            "SshPortKnocking",
             "ForbidChangedIdentityUpdate",
             "ForbidUnattendedVaultUnlock",
             "UpdatesEnabled",

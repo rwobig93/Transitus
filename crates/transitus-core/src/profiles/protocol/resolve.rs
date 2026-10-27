@@ -314,6 +314,12 @@ impl ProfileLayer {
         &self.name
     }
 
+    /// The SSH connection units (authentication, algorithms, knock) the profile sets; unset when
+    /// its protocol has none.
+    pub fn ssh_connection(&self) -> &SshConnectionOverrides {
+        &self.layer.ssh
+    }
+
     /// The SSH extras the profile sets; unset when its protocol has no such group.
     pub fn ssh_extras(&self) -> &SshExtrasOverrides {
         &self.layer.ssh_extras

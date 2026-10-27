@@ -2208,6 +2208,7 @@ pub fn editor_locked_change(field: transitus_core::settings::LockedSessionField)
         Locked::SshNonLoopbackBinds => "SSH forwards beyond loopback",
         Locked::SshAgentForwarding => "SSH agent forwarding",
         Locked::SshX11Forwarding => "SSH X11 forwarding",
+        Locked::SshPortKnocking => "SSH port knocking",
     };
     format!("The change would alter {name}, which the administrator policy locks")
 }

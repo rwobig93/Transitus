@@ -3,9 +3,10 @@
 
 use super::LockedFields;
 use crate::model::{
-    ConnectThroughOverrides, ConnectThroughSettings, PortForwardSpec, ProtocolConfig, ProxyChoice,
-    RdpChannelSettings, RdpOverrides, RdpSecurity, RdpSettings, Session, Source,
-    SshExtrasOverrides, SshExtrasSettings, X11Mode,
+    ConnectThroughOverrides, ConnectThroughSettings, KnockSequence, PortForwardSpec,
+    ProtocolConfig, ProxyChoice, RdpChannelSettings, RdpOverrides, RdpSecurity, RdpSettings,
+    Session, Source, SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides,
+    SshExtrasSettings, X11Mode,
 };
 use crate::profiles::{Effective, ProfileLayer};
 
@@ -31,10 +32,12 @@ pub enum LockedSessionField {
     SshAgentForwarding,
     /// Turning SSH X11 forwarding on (or switching between its modes).
     SshX11Forwarding,
+    /// Adding or changing an SSH port knock; removing one is always allowed.
+    SshPortKnocking,
 }
 
 impl LockedSessionField {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Proxy,
         Self::RdpClipboard,
         Self::RdpDrive,
@@ -45,6 +48,7 @@ impl LockedSessionField {
         Self::SshNonLoopbackBinds,
         Self::SshAgentForwarding,
         Self::SshX11Forwarding,
+        Self::SshPortKnocking,
     ];
 
     fn is_locked(self, locked: &LockedFields) -> bool {
@@ -59,6 +63,7 @@ impl LockedSessionField {
             Self::SshNonLoopbackBinds => locked.ssh_non_loopback_binds,
             Self::SshAgentForwarding => locked.ssh_agent_forwarding,
             Self::SshX11Forwarding => locked.ssh_x11_forwarding,
+            Self::SshPortKnocking => locked.ssh_port_knocking,
         }
     }
 }
@@ -134,6 +139,7 @@ struct Facts {
     forwards: Vec<PortForwardSpec>,
     agent_forwarding: bool,
     x11: X11Mode,
+    knock: KnockSequence,
 }
 
 impl Facts {
@@ -146,6 +152,7 @@ impl Facts {
             forwards: Vec::new(),
             agent_forwarding: false,
             x11: X11Mode::Off,
+            knock: KnockSequence::default(),
         }
     }
 
@@ -165,6 +172,7 @@ impl Facts {
             forwards: ssh.forwards,
             agent_forwarding: ssh.agent_forwarding,
             x11: ssh.x11.mode,
+            knock: ssh.knock,
         }
     }
 
@@ -172,6 +180,7 @@ impl Facts {
         let baseline = Self::baseline();
         let ssh = effective.ssh_extras.as_ref().map(|group| &group.settings);
         let rdp = effective.rdp.as_ref().map(|group| &group.settings);
+        let connection = effective.ssh.as_ref().map(|group| &group.settings);
         Self {
             connect_through: effective
                 .connect_through()
@@ -181,6 +190,7 @@ impl Facts {
             forwards: ssh.map_or(baseline.forwards, |ssh| ssh.forwards.clone()),
             agent_forwarding: ssh.is_some_and(|ssh| ssh.agent_forwarding),
             x11: ssh.map_or(baseline.x11, |ssh| ssh.x11.mode),
+            knock: connection.map_or(baseline.knock, |ssh| ssh.knock.clone()),
         }
     }
 
@@ -189,6 +199,10 @@ impl Facts {
         let (ssh, _) = SshExtrasOverrides::fold(
             &[(own, profile.ssh_extras())],
             &SshExtrasSettings::builtin(),
+        );
+        let (connection, _) = SshConnectionOverrides::fold(
+            &[(own, profile.ssh_connection())],
+            &SshConnectionSettings::builtin(),
         );
         let (rdp, _) = RdpOverrides::fold(&[(own, profile.rdp())], &RdpSettings::builtin());
         let (hop, _) = ConnectThroughOverrides::fold(
@@ -202,6 +216,7 @@ impl Facts {
             forwards: ssh.forwards,
             agent_forwarding: ssh.agent_forwarding,
             x11: ssh.x11.mode,
+            knock: connection.knock,
         }
     }
 
@@ -226,6 +241,9 @@ impl Facts {
                 self.agent_forwarding && !old.agent_forwarding
             }
             LockedSessionField::SshX11Forwarding => self.x11 != X11Mode::Off && self.x11 != old.x11,
+            LockedSessionField::SshPortKnocking => {
+                !self.knock.is_empty() && self.knock != old.knock
+            }
         }
     }
 
@@ -252,10 +270,10 @@ fn sign_in(channels: &RdpChannelSettings) -> bool {
 mod tests {
     use super::*;
     use crate::model::{
-        ClipboardSharing, FolderId, ProxyRef, RdpChannelOverrides, RdpDisplayOverrides,
-        RdpDriveShare, RdpProtocolProfile, RdpSecurity, RdpSessionConfig, RdpShare,
-        RdpSmartCardShare, SessionId, SshProtocolProfile, SshSessionConfig, SshSessionOptions,
-        TerminalSettings, X11Settings,
+        ClipboardSharing, FolderId, KnockProtocol, KnockStep, ProxyRef, RdpChannelOverrides,
+        RdpDisplayOverrides, RdpDriveShare, RdpProtocolProfile, RdpSecurity, RdpSessionConfig,
+        RdpShare, RdpSmartCardShare, SessionId, SshProtocolProfile, SshSessionConfig,
+        SshSessionOptions, TerminalSettings, X11Settings,
     };
     use crate::profiles::{PolicyBaseline, ProfileStore, Profiles, ProtocolProfileSet};
 
@@ -305,6 +323,7 @@ mod tests {
             ssh_non_loopback_binds: true,
             ssh_agent_forwarding: true,
             ssh_x11_forwarding: true,
+            ssh_port_knocking: true,
             ..LockedFields::default()
         }
     }
@@ -395,6 +414,13 @@ mod tests {
                     ..LockedFields::default()
                 },
                 LockedSessionField::SshX11Forwarding,
+            ),
+            (
+                LockedFields {
+                    ssh_port_knocking: true,
+                    ..LockedFields::default()
+                },
+                LockedSessionField::SshPortKnocking,
             ),
         ];
         for (locked, field) in single {
@@ -1084,6 +1110,128 @@ mod tests {
             )
             .is_empty(),
             "naming the profile it already inherits changes nothing"
+        );
+    }
+
+    fn knock(ports: &[u16]) -> KnockSequence {
+        KnockSequence(
+            ports
+                .iter()
+                .map(|&port| KnockStep {
+                    port,
+                    protocol: KnockProtocol::Tcp,
+                    delay_ms: 0,
+                })
+                .collect(),
+        )
+    }
+
+    fn knocking(sequence: Option<KnockSequence>) -> Session {
+        ssh(SshSessionOptions {
+            knock: sequence,
+            ..SshSessionOptions::default()
+        })
+    }
+
+    #[test]
+    fn the_knock_lock_reports_an_added_or_changed_sequence_and_allows_clearing_one() {
+        let locked = locked_only(|l| l.ssh_port_knocking = true);
+        let none = knocking(None);
+        let empty = knocking(Some(knock(&[])));
+        let first = knocking(Some(knock(&[1000, 2000])));
+        let reordered = knocking(Some(knock(&[2000, 1000])));
+        let field = [LockedSessionField::SshPortKnocking];
+
+        assert!(changed_locked_fields(&locked, Some(&none), &empty).is_empty());
+        assert_eq!(changed_locked_fields(&locked, Some(&none), &first), field);
+        assert_eq!(changed_locked_fields(&locked, None, &first), field);
+        assert_eq!(
+            changed_locked_fields(&locked, Some(&first), &reordered),
+            field,
+            "a changed sequence counts"
+        );
+        assert!(changed_locked_fields(&locked, Some(&first), &first).is_empty());
+        assert!(changed_locked_fields(&locked, Some(&first), &empty).is_empty());
+        assert!(changed_locked_fields(&locked, Some(&first), &none).is_empty());
+        assert!(
+            changed_locked_fields(&LockedFields::default(), Some(&none), &first).is_empty(),
+            "unlocked"
+        );
+
+        let mut renamed = first.clone();
+        renamed.name = "renamed".into();
+        assert!(
+            changed_locked_fields(&locked, Some(&first), &renamed).is_empty(),
+            "a stored sequence does not block other edits"
+        );
+        let desktop = rdp(RdpChannelSettings::default(), None);
+        assert!(changed_locked_fields(&locked, None, &desktop).is_empty());
+    }
+
+    #[test]
+    fn a_profile_that_sets_a_knock_is_refused_and_clearing_it_is_allowed() {
+        let locked = locked_only(|l| l.ssh_port_knocking = true);
+        let with = |sequence: Option<KnockSequence>| {
+            let mut profile = SshProtocolProfile::empty("profile".into());
+            profile.ssh.knock = sequence;
+            profile
+        };
+        let (unset, empty) = (with(None), with(Some(knock(&[]))));
+        let (one, other) = (with(Some(knock(&[7000]))), with(Some(knock(&[7001]))));
+        let field = [LockedSessionField::SshPortKnocking];
+
+        assert_eq!(changed_locked_overrides(&locked, None, &layer(&one)), field);
+        assert_eq!(
+            changed_locked_overrides(&locked, Some(&layer(&unset)), &layer(&one)),
+            field
+        );
+        assert_eq!(
+            changed_locked_overrides(&locked, Some(&layer(&one)), &layer(&other)),
+            field
+        );
+        assert!(changed_locked_overrides(&locked, Some(&layer(&one)), &layer(&one)).is_empty());
+        assert!(changed_locked_overrides(&locked, Some(&layer(&one)), &layer(&empty)).is_empty());
+        assert!(changed_locked_overrides(&locked, Some(&layer(&one)), &layer(&unset)).is_empty());
+        assert!(changed_locked_overrides(&locked, None, &layer(&empty)).is_empty());
+    }
+
+    #[test]
+    fn a_session_that_inherits_a_knock_from_its_profile_counts_as_setting_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut profile = SshProtocolProfile::empty("profile".into());
+        profile.ssh.knock = Some(knock(&[7000]));
+        let set = stored(dir.path(), &[&profile], Some(&profile));
+        let locked = locked_only(|l| l.ssh_port_knocking = true);
+        let (cleared, inherited) = (knocking(Some(knock(&[]))), knocking(None));
+
+        assert_eq!(
+            changed_locked_effective(
+                &locked,
+                Some(&set.resolve(&cleared)),
+                &set.resolve(&inherited)
+            ),
+            [LockedSessionField::SshPortKnocking]
+        );
+        assert_eq!(
+            changed_locked_effective(&locked, None, &set.resolve(&inherited)),
+            [LockedSessionField::SshPortKnocking]
+        );
+        assert!(
+            changed_locked_effective(
+                &locked,
+                Some(&set.resolve(&inherited)),
+                &set.resolve(&cleared)
+            )
+            .is_empty(),
+            "clearing it is allowed"
+        );
+        assert!(
+            changed_locked_effective(
+                &locked,
+                Some(&set.resolve(&inherited)),
+                &set.resolve(&inherited)
+            )
+            .is_empty()
         );
     }
 

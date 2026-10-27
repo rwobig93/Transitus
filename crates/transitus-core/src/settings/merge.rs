@@ -93,6 +93,9 @@ pub struct EffectiveSettings {
     /// Local shell sessions may be created, opened and driven; `false` only when the admin
     /// policy forbids them.
     pub local_shells_allowed: bool,
+    /// SSH port knocking may be sent and stored on sessions; `false` only when the admin policy
+    /// forbids it.
+    pub ssh_port_knocking: bool,
 
     /// The admin policy forbids accepting a changed server identity (7-16); `false` when
     /// unmanaged, so users may update as before.
@@ -172,6 +175,8 @@ pub struct LockedFields {
     pub ssh_x11_forwarding: bool,
     /// The admin policy forbids local shell sessions, likewise.
     pub local_shell_sessions: bool,
+    /// The admin policy forbids SSH port knocking, likewise.
+    pub ssh_port_knocking: bool,
 
     /// The admin policy manages `forbid_changed_identity_update` (7-16).
     pub forbid_changed_identity_update: bool,
@@ -281,6 +286,7 @@ pub fn resolve_settings(
     let ssh_agent_forwarding_off = policy.ssh_agent_forwarding == Some(false);
     let ssh_x11_forwarding_off = policy.ssh_x11_forwarding == Some(false);
     let local_shells_off = policy.local_shell_sessions == Some(false);
+    let ssh_port_knocking_off = policy.ssh_port_knocking == Some(false);
     let ssh_forwarding_gate = SshForwardingGate {
         port_forwarding: !ssh_port_forwarding_off,
         non_loopback_binds: !ssh_non_loopback_binds_off,
@@ -346,6 +352,7 @@ pub fn resolve_settings(
             rdp_channels,
             ssh_forwarding_gate,
             local_shells_allowed: !local_shells_off,
+            ssh_port_knocking: !ssh_port_knocking_off,
 
             forbid_changed_identity_update,
             forbid_unattended_vault_unlock,
@@ -379,6 +386,7 @@ pub fn resolve_settings(
             ssh_agent_forwarding: ssh_agent_forwarding_off,
             ssh_x11_forwarding: ssh_x11_forwarding_off,
             local_shell_sessions: local_shells_off,
+            ssh_port_knocking: ssh_port_knocking_off,
 
             forbid_changed_identity_update: policy.forbid_changed_identity_update.is_some(),
             forbid_unattended_vault_unlock: policy.forbid_unattended_vault_unlock.is_some(),
@@ -869,6 +877,36 @@ mod tests {
             forbidden_locks,
             LockedFields {
                 local_shell_sessions: true,
+                ..LockedFields::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_policy_forbidding_port_knocking_clears_the_flag_and_locks_only_that() {
+        let default = UserSettings::default();
+        let (effective, locked) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert!(effective.ssh_port_knocking && !locked.ssh_port_knocking);
+
+        let allowed = AdminPolicy {
+            ssh_port_knocking: Some(true),
+            ..AdminPolicy::default()
+        };
+        let (effective, allowed_locks) = resolve_settings(&allowed, None, &default);
+        assert!(effective.ssh_port_knocking);
+        assert_eq!(allowed_locks, locked, "allowing locks nothing");
+
+        let forbidden = AdminPolicy {
+            ssh_port_knocking: Some(false),
+            ..AdminPolicy::default()
+        };
+        let (effective, forbidden_locks) = resolve_settings(&forbidden, None, &default);
+        assert!(!effective.ssh_port_knocking);
+        assert!(effective.local_shells_allowed && effective.ssh_forwarding_gate.port_forwarding);
+        assert_eq!(
+            forbidden_locks,
+            LockedFields {
+                ssh_port_knocking: true,
                 ..LockedFields::default()
             }
         );

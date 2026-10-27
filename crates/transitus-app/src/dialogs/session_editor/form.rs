@@ -269,6 +269,7 @@ impl FieldPolicy {
                 LockedSessionField::SshNonLoopbackBinds => FieldId::ForwardBinds,
                 LockedSessionField::SshAgentForwarding => FieldId::AgentForwarding,
                 LockedSessionField::SshX11Forwarding => FieldId::X11,
+                LockedSessionField::SshPortKnocking => FieldId::SshPortKnock,
             })
             .collect();
         if logging.is_forced_off() {

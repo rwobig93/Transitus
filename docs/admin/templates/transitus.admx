@@ -394,6 +394,16 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="SshPortKnocking" class="Machine" displayName="$(string.SshPortKnocking)" explainText="$(string.SshPortKnocking_Help)" key="Software\Policies\Transitus" valueName="SshPortKnocking">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
     <policy name="ProtocolProfiles" class="Machine" displayName="$(string.ProtocolProfiles)" explainText="$(string.ProtocolProfiles_Help)" presentation="$(presentation.ProtocolProfiles)" key="Software\Policies\Transitus">
       <parentCategory ref="Transitus" />
       <supportedOn ref="SUPPORTED_Transitus" />

@@ -234,6 +234,13 @@ If you disable this setting, local shell sessions cannot be created, opened or d
 
 If you enable or do not configure this setting, local shell sessions are available.</string>
 
+      <string id="SshPortKnocking">Allow SSH port knocking</string>
+      <string id="SshPortKnocking_Help">Controls whether Transitus sends a port knock sequence before it connects to an SSH, SFTP or SCP server.
+
+If you disable this setting, no knock is sent, whatever way a session got its sequence. The connection goes ahead without it and the status bar says so, the knock fields of the session and profile editors are locked, and scripts and the automation API cannot add or change a knock. Stored sequences stay on disk and removing one stays possible.
+
+If you enable or do not configure this setting, each session decides.</string>
+
       <string id="ProtocolProfiles">Provide protocol profiles</string>
       <string id="ProtocolProfiles_Help">Gives every user of this computer protocol profiles that they can use but not change.
 

@@ -137,6 +137,7 @@ fn locked(field: LockedSessionField) -> ApiError {
         LockedSessionField::SshNonLoopbackBinds => "SSH forwards beyond loopback",
         LockedSessionField::SshAgentForwarding => "SSH agent forwarding",
         LockedSessionField::SshX11Forwarding => "SSH X11 forwarding",
+        LockedSessionField::SshPortKnocking => "SSH port knocking",
     };
     ApiError::denied(format!("{name} is locked by the administrator policy"))
 }

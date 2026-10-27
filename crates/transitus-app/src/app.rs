@@ -5376,6 +5376,8 @@ mod tests {
         use crate::widgets::remote_display::RemoteDisplay;
         use crate::workspace::Content;
 
+        mod reconnect_matrix;
+
         const MASTER: &str = "master password";
 
         fn kek() -> MasterPasswordKek {

@@ -1342,3 +1342,78 @@ impl Harness {
         );
     }
 }
+
+/// A locked vault holding one password credential, and the unlock requests connections raise
+/// for it: the test plays the user by answering them.
+pub struct LockedLogin {
+    pub id: transitus_core::model::CredentialRef,
+    vault: Arc<Mutex<transitus_vault::Vault>>,
+    kek: transitus_vault::MasterPasswordKek,
+    pub hub: crate::session_lock::UnlockHub,
+    requests: mpsc::UnboundedReceiver<()>,
+    _dir: tempfile::TempDir,
+}
+
+impl LockedLogin {
+    pub fn new(username: Option<&str>, password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("vault folder");
+        let kek = transitus_vault::MasterPasswordKek::for_tests(Secret::new("pw".to_owned()))
+            .expect("kek");
+        let mut vault = transitus_vault::Vault::create(dir.path(), &kek).expect("vault");
+        let mut entry = transitus_vault::VaultEntry::new(transitus_vault::EntryKind::Password(
+            Secret::new(password.to_owned()),
+        ));
+        if let Some(name) = username {
+            entry = entry.with_username(name).expect("valid username");
+        }
+        vault.put_entry(&entry).expect("credential");
+        vault.lock();
+        let (hub, requests) = crate::session_lock::UnlockHub::new();
+        Self {
+            id: entry.id,
+            vault: Arc::new(Mutex::new(vault)),
+            kek,
+            hub,
+            requests,
+            _dir: dir,
+        }
+    }
+
+    pub fn vault(&self) -> Arc<Mutex<transitus_vault::Vault>> {
+        self.vault.clone()
+    }
+
+    pub fn slot(&self) -> crate::session_lock::VaultSlot {
+        crate::session_lock::VaultSlot::filled(self.vault.clone())
+    }
+
+    /// Waits for the next unlock request a connection raised.
+    pub async fn request(&mut self) {
+        bounded(self.requests.recv())
+            .await
+            .expect("an unlock request");
+    }
+
+    /// Whether an unlock request is waiting to be read.
+    pub fn has_request(&mut self) -> bool {
+        self.requests.try_recv().is_ok()
+    }
+
+    /// Locks the vault again, as the idle lock does.
+    pub fn lock(&self) {
+        self.vault.lock().expect("vault").lock();
+    }
+
+    /// Answers the waiting requests at `now`: unlocks the vault first when `unlock`, else this
+    /// is a Skip.
+    pub fn answer_at(&self, unlock: bool, now: std::time::Instant) {
+        if unlock {
+            self.vault
+                .lock()
+                .expect("vault")
+                .unlock(&self.kek)
+                .expect("unlock");
+        }
+        self.hub.answer_at(unlock, now);
+    }
+}

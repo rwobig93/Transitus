@@ -19,7 +19,7 @@ use self::server::{CutAfter, FtpServer, Options, PASSWORD, Security, TestCert, U
 use super::*;
 
 #[path = "../../../../transitus-ftp/tests/common/mod.rs"]
-mod server;
+pub(super) mod server;
 
 /// A harness that asks FTP questions through the dialogs it answers: `password` for a password
 /// prompt (cancel without one), the certificate as `certificate_answer` says.
@@ -50,7 +50,7 @@ fn ftp_harness(password: Option<&str>) -> Harness {
 }
 
 /// A rig whose FTP tabs trust only the certificates pinned in `pins`.
-fn ftp_rig(password: Option<&str>, pins: &Arc<MemoryPinStore>) -> Rig {
+pub(super) fn ftp_rig(password: Option<&str>, pins: &Arc<MemoryPinStore>) -> Rig {
     let mut rig = Rig::with(ftp_harness(password));
     let pins: Arc<dyn PinStore> = pins.clone();
     rig.files
@@ -59,7 +59,7 @@ fn ftp_rig(password: Option<&str>, pins: &Arc<MemoryPinStore>) -> Rig {
 }
 
 /// A saved FTP session of `server`.
-fn saved(
+pub(super) fn saved(
     server: &FtpServer,
     security: FtpSecurity,
     username: Option<&str>,

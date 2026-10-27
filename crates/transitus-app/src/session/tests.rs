@@ -62,6 +62,7 @@ mod prompt_origin;
 mod protocol_profiles;
 mod reapply_profiles;
 mod reconnect_properties;
+mod reconnect_unlock;
 mod saved_reread;
 mod ssh_options;
 mod tab_title;

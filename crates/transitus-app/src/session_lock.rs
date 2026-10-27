@@ -99,7 +99,7 @@ pub const TICK_INTERVAL: Duration = Duration::from_secs(2);
 const RESUME_GAP: Duration = Duration::from_secs(15);
 
 /// How long [`UnlockHub`] refuses to ask again after the user skipped a request.
-const SKIP_COOLDOWN: Duration = Duration::from_secs(60);
+pub(crate) const SKIP_COOLDOWN: Duration = Duration::from_secs(60);
 
 /// User input counts towards the idle time at most this often.
 const INPUT_INTERVAL: Duration = Duration::from_secs(1);
@@ -340,7 +340,7 @@ impl std::fmt::Debug for UnlockHub {
 }
 
 impl UnlockHub {
-    fn new() -> (Self, mpsc::UnboundedReceiver<()>) {
+    pub(crate) fn new() -> (Self, mpsc::UnboundedReceiver<()>) {
         let (notify, rx) = mpsc::unbounded_channel();
         (
             Self {
@@ -394,7 +394,7 @@ impl UnlockHub {
 
     /// Answers every waiting task. A refusal that left someone waiting starts the cool-down;
     /// an unlock ends it.
-    fn answer_at(&self, unlocked: bool, now: Instant) {
+    pub(crate) fn answer_at(&self, unlocked: bool, now: Instant) {
         let waiting = std::mem::take(&mut *self.waiting());
         if unlocked {
             *self.skipped() = None;

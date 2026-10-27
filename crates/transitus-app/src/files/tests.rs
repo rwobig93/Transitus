@@ -3,6 +3,7 @@
 //! FTP and FTPS tabs are in [`ftp`].
 
 mod ftp;
+mod reconnect_unlock;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -38,7 +39,7 @@ use crate::session::test_support::{
 use crate::session::transports::{
     AlgorithmRules, AuthFactory, AuthSources, ConnectEnv, SerialPorts, Shared, SystemConnector,
 };
-use crate::session_lock::VaultSlot;
+use crate::session_lock::{UnlockHub, VaultSlot};
 use crate::updates::OpenWork;
 
 /// The saved layout name of a file-manager tab (`workspace::content::KIND_FILES`).
@@ -46,6 +47,12 @@ const KIND_FILES: &str = "files";
 
 /// A harness that dials `server` for real, answering password prompts.
 fn harness(server: &SshServer) -> Harness {
+    harness_over(server, VaultSlot::default(), None)
+}
+
+/// [`harness`] whose connections read credentials from `vault` and ask `unlock` while it is
+/// locked.
+fn harness_over(server: &SshServer, vault: VaultSlot, unlock: Option<UnlockHub>) -> Harness {
     let (hub, rx) = PromptHub::new();
     let verifier: Arc<dyn HostKeyVerifier> =
         Arc::new(PinnedHostKeys::new(Some(server.host_key.clone())));
@@ -56,8 +63,8 @@ fn harness(server: &SshServer) -> Harness {
             prompter: Arc::new(hub),
             auth: AuthFactory {
                 sources: AuthSources::prompts_only(),
-                vault: VaultSlot::default(),
-                unlock: None,
+                vault,
+                unlock,
                 counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
                 pkcs11_module: Shared::default(),
             },

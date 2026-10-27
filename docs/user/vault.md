@@ -61,7 +61,9 @@ A wrong password shows `Wrong password` with the number of failed attempts. Ther
 When a connection needs a stored credential while the vault is locked, the dialog opens first:
 
 - An SSH session asks when it reads the credential: when it connects, when it reconnects and for a jump host that uses a stored credential. After **Unlock** it signs in with the stored credential, which also decides the sign-in method (see [Authentication](sessions.md#authentication)); after **Skip** it signs in as if no credential were chosen, with the session's **Authentication** method first, and asks for the password when it needs one
-- An RDP or VNC session asks when you connect it from the session tree, and connects once the dialog closes, with the stored password or, after **Skip**, asking for it
+- An RDP or VNC session asks when you connect it from the session tree, when you reconnect it from its bar, its tab menu or its failure panel, and when it is restored from a saved layout. It connects once the dialog closes, with the stored password or, after **Skip**, asking for it. It asks again at every reconnect, also right after a **Skip**
+- An SFTP or FTP tab asks when it reads the stored login, at its first connect and at every reconnect; after **Skip** it asks for the sign-in
+- After a **Skip** an SSH, SFTP or FTP connection does not ask again for a minute and goes straight to its password prompt
 
 If several connections wait at once, one dialog answers all of them
 

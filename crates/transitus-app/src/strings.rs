@@ -1821,9 +1821,6 @@ pub fn workspace_placeholder(kind: &str) -> String {
 }
 
 pub const WORKSPACE_EMPTY_TILE: &str = "No tabs open in this tile";
-pub const TILE_LABEL_PLACEHOLDER: &str = "Tile name";
-pub const TILE_RENAME_GLYPH: &str = "Aa";
-pub const TILE_RENAME_HINT: &str = "Name this tile (Ctrl+Shift+L)";
 
 // Tab bar and tile controls: a short glyph for the button, a hint for its tooltip
 pub const TAB_CLOSE_GLYPH: &str = "x";

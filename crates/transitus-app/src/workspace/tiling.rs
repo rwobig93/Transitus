@@ -338,8 +338,6 @@ pub struct GridContext<'a> {
     pub theme: TerminalTheme,
     /// The active tab drag, if the pointer moved past the deadband.
     pub drag: Option<&'a TabDrag>,
-    /// The tile whose label is being edited, and the text so far.
-    pub renaming: Option<(Pane, &'a str)>,
     /// The tile showing the connect prompt instead of its active tab, and the prompt.
     pub prompt: Option<(Pane, &'a ConnectBar)>,
     /// The menu of the tabs.
@@ -369,10 +367,6 @@ pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Messag
                 Some(DropTarget::Tab { tile, index }) if tile == pane => Some(index),
                 _ => None,
             },
-            renaming: ctx
-                .renaming
-                .filter(|(renaming, _)| *renaming == pane)
-                .map(|(_, buffer)| buffer),
             menu: ctx.menu,
             closable,
         };
@@ -1017,43 +1011,37 @@ mod tests {
         let mut tiling = tiling_with(&tracker, &["a", "b"]);
         let first = tiling.focus();
         let second = tiling.split(first, Axis::Vertical).expect("split");
-        fn ctx<'a>(
-            drag: Option<&'a TabDrag>,
-            renaming: Option<(Pane, &'a str)>,
-        ) -> GridContext<'a> {
+        fn ctx(drag: Option<&TabDrag>) -> GridContext<'_> {
             GridContext {
                 theme: TerminalTheme::default(),
                 drag,
-                renaming,
                 prompt: None,
                 menu: None,
             }
         }
 
-        drop(view(&tiling, &ctx(None, None)));
+        drop(view(&tiling, &ctx(None)));
         let bar = ConnectBar::new("tile-prompt");
         drop(view(
             &tiling,
             &GridContext {
                 prompt: Some((first, &bar)),
-                ..ctx(None, None)
+                ..ctx(None)
             },
         ));
-        drop(view(&tiling, &ctx(None, Some((first, "label")))));
         let mut drag = TabDrag::new(id_of(&tiling, first, 0));
         drag.moved(iced::Point::new(0.0, 0.0));
         drag.moved(iced::Point::new(60.0, 0.0));
         drag.hover_over(zone(second, DropZone::Left));
-        drop(view(&tiling, &ctx(Some(&drag), None)));
+        drop(view(&tiling, &ctx(Some(&drag))));
         tiling.toggle_maximize(second);
-        drop(view(&tiling, &ctx(None, None)));
+        drop(view(&tiling, &ctx(None)));
     }
 
     fn plain_ctx<'a>() -> GridContext<'a> {
         GridContext {
             theme: TerminalTheme::default(),
             drag: None,
-            renaming: None,
             prompt: None,
             menu: None,
         }
@@ -1092,10 +1080,6 @@ mod tests {
         (glyph.to_owned(), name.to_owned())
     }
 
-    fn rename_pair() -> (String, String) {
-        pair(strings::TILE_RENAME_GLYPH, strings::TILE_RENAME_HINT)
-    }
-
     fn new_tab_pair() -> (String, String) {
         pair(&Icon::Plus.glyph().to_string(), strings::TAB_NEW_HINT)
     }
@@ -1111,12 +1095,10 @@ mod tests {
             [
                 pair(strings::TILE_CLOSE_GLYPH, strings::TILE_CLOSE_HINT),
                 new_tab_pair(),
-                rename_pair(),
                 pair(strings::TILE_CLOSE_GLYPH, strings::TILE_CLOSE_HINT),
                 new_tab_pair(),
-                rename_pair(),
             ],
-            "each tile has the close tile button (its controls are visited first), the new tab button and the naming control"
+            "each tile has the close tile button (its controls are visited first) and the new tab button"
         );
         for (glyph, name) in names {
             assert!(name.len() > glyph.len(), "{glyph:?} is named {name:?}");
@@ -1135,11 +1117,7 @@ mod tests {
                 .count()
         };
 
-        assert_eq!(
-            one,
-            [new_tab_pair(), rename_pair()],
-            "the new tab and naming buttons stay"
-        );
+        assert_eq!(one, [new_tab_pair()], "the new tab button stays");
         assert_eq!(closes(&two), 2);
     }
 
@@ -1205,34 +1183,23 @@ mod tests {
     fn the_new_tab_button_is_the_larger_first_control_of_the_bar() {
         let tracker = LiveTracker::default();
         let pane = Tiling::new().focus();
-        let mut labelled = tiles_with(&tracker, 1, &["a", "b", "c"]);
-        labelled.tile_mut(pane).expect("tile").set_label("build");
-        let plain = tiles_with(&tracker, 1, &["a", "b", "c"]);
-        let bar = |tiling: &Tiling, renaming| {
-            let ctx = BarContext {
-                dragging: false,
-                hover_slot: None,
-                renaming,
-                menu: None,
-                closable: true,
-            };
-            edges_of(tab_bar(pane, tiling.tile(pane).expect("tile"), &ctx))
+        let tiling = tiles_with(&tracker, 1, &["a", "b", "c"]);
+        let ctx = BarContext {
+            dragging: false,
+            hover_slot: None,
+            menu: None,
+            closable: true,
         };
+        let edges = edges_of(tab_bar(pane, tiling.tile(pane).expect("tile"), &ctx));
 
-        for edges in [
-            bar(&plain, None),
-            bar(&labelled, None),
-            bar(&plain, Some("x")),
-        ] {
-            let (start, end) = edges.focusable[0];
-            let leftmost = edges
-                .focusable
-                .iter()
-                .map(|edge| edge.0)
-                .fold(f32::MAX, f32::min);
-            assert_eq!(start, leftmost, "nothing is left of the new tab button");
-            assert!(end - start > 24.0, "wider than before: {} px", end - start);
-        }
+        let (start, end) = edges.focusable[0];
+        let leftmost = edges
+            .focusable
+            .iter()
+            .map(|edge| edge.0)
+            .fold(f32::MAX, f32::min);
+        assert_eq!(start, leftmost, "nothing is left of the new tab button");
+        assert!(end - start > 24.0, "wider than before: {} px", end - start);
     }
 
     #[test]
@@ -1524,7 +1491,6 @@ mod tests {
         let ctx = GridContext {
             theme: TerminalTheme::default(),
             drag: None,
-            renaming: None,
             prompt: None,
             menu: None,
         };

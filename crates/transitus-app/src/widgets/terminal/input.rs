@@ -2299,7 +2299,7 @@ mod tests {
                     }
                 }
             }
-            // Seven workspace and six chrome letters in two cases, the connect bar chord in two
+            // Six workspace and six chrome letters in two cases, the connect bar chord in two
             // cases unless it is off, two Tab chords, four focus arrows, four resize arrows, three
             // slot arrows and two F6 chords.
             let connect_bar = if connect == ConnectBarChord::Off {
@@ -2308,7 +2308,7 @@ mod tests {
                 2
             };
             assert!(
-                reserved >= 13 * 2 + connect_bar + 2 + 4 + 4 + 3 + 2,
+                reserved >= 12 * 2 + connect_bar + 2 + 4 + 4 + 3 + 2,
                 "{reserved} chords under {connect:?}"
             );
         }
@@ -2351,7 +2351,7 @@ mod tests {
     fn every_named_chord_is_ignored_by_a_focused_terminal() {
         let _setting = ConnectBarChordSetting::scoped(ConnectBarChord::AltR);
         let ctrl_alt_shift = Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT;
-        let mut chords: Vec<(keyboard::Key, Modifiers)> = "twexolpbardfk"
+        let mut chords: Vec<(keyboard::Key, Modifiers)> = "twexopbardfk"
             .chars()
             .flat_map(|c| {
                 [

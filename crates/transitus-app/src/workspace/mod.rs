@@ -99,10 +99,9 @@
 //! | Ctrl+Tab, Ctrl+Shift+Tab | Next / previous tab of the focused tile |
 //! | Ctrl+Shift+E / Ctrl+Shift+O | Split the focused tile side by side / one above the other |
 //! | Ctrl+Shift+X | Maximize / restore the focused tile |
-//! | Ctrl+Shift+L | Rename (label) the focused tile |
 //! | Ctrl+Shift+K | Remote display in the focused tile: take the keyboard, or give it back when it has it (12-49) |
 //! | Alt+Shift+Arrows | Move focus to the tile in that direction |
-//! | Escape | Cancel a tab drag or a label edit; close the connect prompt |
+//! | Escape | Cancel a tab drag; close the connect prompt |
 //!
 //! Ctrl+Alt+arrows and F6/Shift+F6 belong to the panel framework and are never used here.
 //!
@@ -114,8 +113,8 @@
 //!
 //! While the host says a modal dialog is open ([`Workspace::set_modal`]) the workspace owns no
 //! keyboard: no terminal is focused (so none takes keys, IME events or Tab, or asks for the
-//! IME), a remote display gives the keyboard back, the shortcuts above and the Escape of a label
-//! edit or the connect prompt are not listened for, and a shortcut or typed terminal input still
+//! IME), a remote display gives the keyboard back, the shortcuts above and the Escape of the
+//! connect prompt are not listened for, and a shortcut or typed terminal input still
 //! in flight is dropped. iced's modal backdrop only stops mouse presses, so this is what keeps a
 //! key typed into a dialog (a password, a host-key answer) from reaching a session underneath. When
 //! the last modal closes the focused tile's terminal gets the keyboard back without a click; a
@@ -164,7 +163,7 @@ use persist::{SavedLayout, SavedTab, WorkspaceStore};
 pub use tab_menu::{TabAction, TabMenu, TabMenuState};
 use tab_scroll::TabScroll;
 pub use tabs::Tile;
-use tabs::{DragOutcome, DropTarget, RENAME_INPUT_ID, TabDrag};
+use tabs::{DragOutcome, DropTarget, TabDrag};
 pub use tiling::Pane;
 use tiling::{GridContext, Tiling};
 
@@ -255,7 +254,6 @@ pub enum Action {
     Focus(Direction),
     Split(Axis),
     ToggleMaximize,
-    Rename,
     /// Ctrl+Shift+K: the remote display of the focused tile takes the keyboard, or gives it
     /// back when it holds it. Does nothing for a terminal tile.
     DisplayKeyboard,
@@ -277,10 +275,6 @@ pub enum Message {
     Split(Pane, Axis),
     ToggleMaximize(Pane),
     Action(Action),
-    BeginRename(Pane),
-    RenameInput(String),
-    RenameCommit,
-    RenameCancel,
     DragMoved(Point),
     DragOver(DropTarget),
     DragLeave(DropTarget),
@@ -340,12 +334,6 @@ impl Message {
     }
 }
 
-/// A tile label being edited.
-struct Rename {
-    pane: Pane,
-    buffer: String,
-}
-
 /// The widget id of the connect prompt's input.
 const PROMPT_INPUT_ID: &str = "workspace-connect-input";
 
@@ -376,7 +364,6 @@ pub struct Workspace {
     /// Numbers the default titles ("Terminal 3").
     tabs_opened: u32,
     drag: Option<TabDrag>,
-    rename: Option<Rename>,
     prompt: Option<Prompt>,
     tab_menu: TabMenu,
     events: Vec<Event>,
@@ -428,7 +415,6 @@ impl Workspace {
             tracker,
             tabs_opened: 0,
             drag: None,
-            rename: None,
             prompt: None,
             tab_menu: TabMenu::default(),
             events: Vec::new(),
@@ -535,7 +521,6 @@ impl Workspace {
             self.retire(tab);
         }
         self.drag = None;
-        self.rename = None;
     }
 
     /// Whether the window's keyboard input belongs to this workspace. False while a panel has
@@ -790,7 +775,6 @@ impl Workspace {
                 | Message::DragCursorEntered
                 | Message::DragCursorLeft(_)
                 | Message::Resized(_)
-                | Message::RenameInput(_)
                 | Message::Chrome(_)
                 | Message::ConnectBar(_)
                 | Message::TabMenu(..)
@@ -806,13 +790,6 @@ impl Workspace {
         match message {
             Message::Terminal(message) => self.route_terminal(message),
             Message::Focus(pane) => {
-                if self
-                    .rename
-                    .as_ref()
-                    .is_some_and(|rename| rename.pane != pane)
-                {
-                    self.commit_rename();
-                }
                 self.tiling.set_focus(pane);
             }
             Message::Resized(event) => {
@@ -825,7 +802,6 @@ impl Workspace {
             Message::PaneDragged(_) => {}
             Message::NewTab(pane) => task = self.open_prompt(pane),
             Message::TabPressed(pane, id) => {
-                self.commit_rename();
                 self.prompt = None;
                 self.tiling.set_focus(pane);
                 if let Some(tile) = self.tiling.tile_mut(pane) {
@@ -841,14 +817,6 @@ impl Workspace {
             Message::Split(pane, axis) => self.split(pane, axis),
             Message::ToggleMaximize(pane) => self.tiling.toggle_maximize(pane),
             Message::Action(action) => task = self.act(action),
-            Message::BeginRename(pane) => task = self.begin_rename(pane),
-            Message::RenameInput(buffer) => {
-                if let Some(rename) = &mut self.rename {
-                    rename.buffer = buffer.chars().take(content::MAX_TITLE_CHARS).collect();
-                }
-            }
-            Message::RenameCommit => self.commit_rename(),
-            Message::RenameCancel => self.rename = None,
             Message::DragMoved(point) => {
                 if let Some(drag) = &mut self.drag {
                     drag.moved(point);
@@ -970,18 +938,11 @@ impl Workspace {
         self.persist();
     }
 
-    /// Keeps derived state valid after any change: a rename or drag that refers to something
-    /// that no longer exists ends, and terminals learn whether they have focus.
+    /// Keeps derived state valid after any change: a drag that refers to something that
+    /// no longer exists ends, and terminals learn whether they have focus.
     fn settle(&mut self) {
         self.tab_offsets
             .retain(|pane, _| self.tiling.tile(*pane).is_some());
-        if self
-            .rename
-            .as_ref()
-            .is_some_and(|rename| self.tiling.tile(rename.pane).is_none())
-        {
-            self.rename = None;
-        }
         if self
             .drag
             .as_ref()
@@ -1165,7 +1126,6 @@ impl Workspace {
     /// Shows the connect prompt in tile `pane`, which takes focus, and focuses its input. A
     /// prompt already open there keeps what was typed.
     fn open_prompt<T: Send + 'static>(&mut self, pane: Pane) -> Task<T> {
-        self.commit_rename();
         self.tiling.set_focus(pane);
         let pane = self.tiling.focus();
         let prompt = match self.prompt.take() {
@@ -1309,7 +1269,6 @@ impl Workspace {
             }
             Action::Split(axis) => self.split(focus, axis),
             Action::ToggleMaximize => self.tiling.toggle_maximize(focus),
-            Action::Rename => return self.begin_rename(focus),
             Action::DisplayKeyboard => return self.toggle_display_keyboard(),
         }
         Task::none()
@@ -1344,32 +1303,6 @@ impl Workspace {
         self.route_display(claim)
     }
 
-    fn begin_rename(&mut self, pane: Pane) -> Task<Message> {
-        let Some(tile) = self.tiling.tile(pane) else {
-            return Task::none();
-        };
-        self.rename = Some(Rename {
-            pane,
-            buffer: tile.display_name().to_owned(),
-        });
-        self.tiling.set_focus(pane);
-        iced::widget::operation::focus(RENAME_INPUT_ID)
-    }
-
-    /// Applies the label being edited; empty text clears the label.
-    fn commit_rename(&mut self) {
-        if let Some(rename) = self.rename.take()
-            && let Some(tile) = self.tiling.tile_mut(rename.pane)
-        {
-            // Committing the untouched default (the session name) must not turn it into a
-            // fixed label.
-            if tile.label().is_none() && rename.buffer == tile.display_name() {
-                return;
-            }
-            tile.set_label(&rename.buffer);
-        }
-    }
-
     fn finish_drag(&mut self) {
         let Some(drag) = self.drag.take() else {
             return;
@@ -1402,7 +1335,6 @@ impl Workspace {
         });
         self.tabs_opened = opened;
         self.drag = None;
-        self.rename = None;
         self.events.push(Event::LayoutRestored);
     }
 
@@ -1439,10 +1371,6 @@ impl Workspace {
         let context = GridContext {
             theme,
             drag: self.drag.as_ref().filter(|drag| drag.is_active()),
-            renaming: self
-                .rename
-                .as_ref()
-                .map(|rename| (rename.pane, rename.buffer.as_str())),
             prompt: self
                 .prompt
                 .as_ref()
@@ -1497,7 +1425,7 @@ impl Workspace {
     // ---- Subscription ----
 
     /// Keyboard shortcuts unless a modal is open; pointer tracking while a tab is pressed;
-    /// Escape while a label is edited or the connect prompt is open (not under a modal); the
+    /// Escape while the connect prompt is open (not under a modal); the
     /// debounce timer while a divider move is unsaved. A drag keeps its listener under a modal so
     /// its release still ends it.
     ///
@@ -1512,9 +1440,6 @@ impl Workspace {
         }
         if self.drag.is_some() {
             subscriptions.push(event::listen_with(drag_event));
-        }
-        if self.rename.is_some() && !self.modal {
-            subscriptions.push(event::listen_with(rename_event));
         }
         if self.prompt.is_some() && !self.modal {
             subscriptions.push(event::listen_with(prompt_event));
@@ -1590,7 +1515,6 @@ pub fn chord_action(key: &Key, modifiers: keyboard::Modifiers) -> Option<Action>
             "e" => Some(Action::Split(Axis::Vertical)),
             "o" => Some(Action::Split(Axis::Horizontal)),
             "x" => Some(Action::ToggleMaximize),
-            "l" => Some(Action::Rename),
             "k" => Some(Action::DisplayKeyboard),
             _ => None,
         },
@@ -1645,19 +1569,6 @@ fn drag_event(
         _ => return None,
     };
     Some((Some(window), message))
-}
-
-fn rename_event(
-    event: iced::Event,
-    _status: event::Status,
-    window: window::Id,
-) -> Option<FromWindow<Message>> {
-    match event {
-        iced::Event::Keyboard(event) if is_escape(&event) => {
-            Some((Some(window), Message::RenameCancel))
-        }
-        _ => None,
-    }
 }
 
 /// Escape closes the connect prompt wherever keyboard focus is, unless a control already used it
@@ -3288,66 +3199,9 @@ mod tests {
         assert_eq!(workspace.tiling.focus(), right);
     }
 
-    // ---- Labels ----
-
-    #[test]
-    fn renaming_a_tile_sets_and_clears_its_label() {
-        let mut workspace = empty();
-        open(&mut workspace, "router");
-        let pane = workspace.tiling.focus();
-
-        send(&mut workspace, Message::BeginRename(pane));
-        assert_eq!(
-            workspace.rename.as_ref().map(|r| r.buffer.as_str()),
-            Some("router"),
-            "the field starts with the session name"
-        );
-        send(&mut workspace, Message::RenameInput("core \x07gear".into()));
-        send(&mut workspace, Message::RenameCommit);
-        let tile = workspace.tiling.tile(pane).expect("tile");
-        assert_eq!(tile.label(), Some("core gear"));
-        assert!(workspace.rename.is_none());
-
-        send(&mut workspace, Message::BeginRename(pane));
-        send(&mut workspace, Message::RenameInput(String::new()));
-        send(&mut workspace, Message::RenameCommit);
-        let tile = workspace.tiling.tile(pane).expect("tile");
-        assert_eq!(tile.label(), None);
-        assert_eq!(tile.display_name(), "router");
-    }
-
-    #[test]
-    fn committing_the_untouched_default_does_not_pin_the_name() {
-        let mut workspace = empty();
-        open(&mut workspace, "router");
-        let pane = workspace.tiling.focus();
-
-        send(&mut workspace, Message::BeginRename(pane));
-        send(&mut workspace, Message::RenameCommit);
-
-        assert_eq!(workspace.tiling.tile(pane).and_then(Tile::label), None);
-    }
-
-    #[test]
-    fn cancelling_or_closing_the_tile_ends_a_rename_without_a_label() {
-        let mut workspace = empty();
-        open(&mut workspace, "router");
-        let pane = workspace.tiling.focus();
-
-        send(&mut workspace, Message::BeginRename(pane));
-        send(&mut workspace, Message::RenameInput("x".into()));
-        send(&mut workspace, Message::RenameCancel);
-        assert_eq!(workspace.tiling.tile(pane).and_then(Tile::label), None);
-
-        send(&mut workspace, Message::Split(pane, Axis::Vertical));
-        send(&mut workspace, Message::BeginRename(pane));
-        send(&mut workspace, Message::CloseTile(pane));
-        assert!(workspace.rename.is_none());
-    }
-
     // ---- Persistence ----
 
-    /// A workspace with two tiles, three tabs (one of an unknown kind), a label,
+    /// A workspace with two tiles, three tabs (one of an unknown kind),
     /// session keys and a moved divider.
     fn arranged(dir: &Path) -> Workspace {
         let mut workspace = empty();
@@ -3357,9 +3211,6 @@ mod tests {
         workspace.open_content("switch", Some("session-2".into()), placeholder());
         send(&mut workspace, Message::Split(left, Axis::Vertical));
         workspace.open_content("desk", None, Content::Placeholder { kind: "rdp".into() });
-        send(&mut workspace, Message::BeginRename(left));
-        send(&mut workspace, Message::RenameInput("core".into()));
-        send(&mut workspace, Message::RenameCommit);
         let split = workspace.tiling.splits()[0].id;
         send(
             &mut workspace,
@@ -3610,7 +3461,7 @@ mod tests {
         assert_eq!(chord("e"), Some(Action::Split(Axis::Vertical)));
         assert_eq!(chord("o"), Some(Action::Split(Axis::Horizontal)));
         assert_eq!(chord("x"), Some(Action::ToggleMaximize));
-        assert_eq!(chord("l"), Some(Action::Rename));
+        assert_eq!(chord("l"), None, "Ctrl+Shift+L reaches the terminal");
         assert_eq!(chord("k"), Some(Action::DisplayKeyboard));
         assert_eq!(chord("K"), Some(Action::DisplayKeyboard));
         assert_eq!(chord("q"), None);
@@ -3715,10 +3566,9 @@ mod tests {
         let mut workspace = with_terminals(2, 2);
         drop(workspace.view(TerminalTheme::default()));
         let pane = workspace.tiling.focus();
-        send(&mut workspace, Message::BeginRename(pane));
+        send(&mut workspace, Message::NewTab(pane));
         drop(workspace.view(TerminalTheme::default()));
         drop(workspace.subscription());
-        send(&mut workspace, Message::RenameCancel);
         let id = workspace.active_tab().map(Tab::id).expect("tab");
         send(&mut workspace, Message::TabPressed(pane, id));
         send(&mut workspace, Message::DragMoved(Point::new(0.0, 0.0)));
@@ -4010,12 +3860,11 @@ mod tests {
     }
 
     #[test]
-    fn shortcuts_and_the_label_escape_are_not_listened_for_under_a_modal() {
+    fn shortcuts_and_the_prompt_escape_are_not_listened_for_under_a_modal() {
         let mut workspace = with_terminals(1, 2);
         let window = window::Id::unique();
         let escape = iced::Event::Keyboard(press(Key::Named(Named::Escape), Modifiers::empty()));
         let pane = workspace.focused_pane();
-        let _ = workspace.update(Message::BeginRename(pane));
         let heard = |workspace: &Workspace| {
             deliver(
                 workspace.subscription(),
@@ -4024,7 +3873,13 @@ mod tests {
             )
             .len()
         };
-        assert_eq!(heard(&workspace), 2, "Ctrl+Shift+W and the rename's Escape");
+        assert_eq!(
+            heard(&workspace),
+            1,
+            "only Ctrl+Shift+W without a drag or a prompt"
+        );
+        let _ = workspace.update(Message::NewTab(pane));
+        assert_eq!(heard(&workspace), 2, "Ctrl+Shift+W and the prompt's Escape");
 
         workspace.set_modal(true);
         assert_eq!(heard(&workspace), 0);

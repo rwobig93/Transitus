@@ -12,7 +12,7 @@
 //!
 //! | Family | Predicate | Chords |
 //! |--------|-----------|--------|
-//! | Workspace | `workspace::chord_action` | Ctrl+Shift+T/W/E/O/X/L/K, Ctrl+Tab and Ctrl+Shift+Tab, Alt+Shift+Arrows |
+//! | Workspace | `workspace::chord_action` | Ctrl+Shift+T/W/E/O/X/K, Ctrl+Tab and Ctrl+Shift+Tab, Alt+Shift+Arrows |
 //! | Chrome | `chrome_keys::Chord::of` | Ctrl+Shift+P/B/A/R/D/F and the connect bar chord: Alt+R, Ctrl+Shift+G or none (the user's choice) |
 //! | Panels | `panels::Chord::of` | Ctrl+Alt+Left/Down, Ctrl+Alt+Shift+Arrows, F6 and Shift+F6 |
 //!
@@ -79,6 +79,9 @@ mod tests {
             (chars("C"), ctrl_shift),
             (chars("v"), ctrl_shift),
             (chars("V"), ctrl_shift),
+            // Once the tile name chord; a terminal now receives it.
+            (chars("l"), ctrl_shift),
+            (chars("L"), ctrl_shift),
             (Key::Named(Named::Insert), Modifiers::CTRL),
             (Key::Named(Named::Insert), Modifiers::SHIFT),
             // The accept chord of a clipboard prompt.
@@ -100,7 +103,7 @@ mod tests {
         let _setting = ConnectBarChordSetting::scoped(ConnectBarChord::AltR);
         let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
         let ctrl_alt_shift = Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT;
-        let mut chords: Vec<(Key, Modifiers)> = "twexolpbardfk"
+        let mut chords: Vec<(Key, Modifiers)> = "twexopbardfk"
             .chars()
             .map(|c| (Key::Character(c.to_string().as_str().into()), ctrl_shift))
             .collect();

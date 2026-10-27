@@ -793,7 +793,6 @@ mod tests {
             ("e", Code::KeyE),
             ("o", Code::KeyO),
             ("x", Code::KeyX),
-            ("l", Code::KeyL),
             ("p", Code::KeyP),
             ("b", Code::KeyB),
             ("a", Code::KeyA),
@@ -844,6 +843,8 @@ mod tests {
             (character("t"), Code::KeyT, Mods::CTRL),
             (character("c"), Code::KeyC, Mods::CTRL),
             (character("c"), Code::KeyC, ctrl_shift),
+            // Once the tile name chord, now the remote side's.
+            (character("l"), Code::KeyL, ctrl_shift),
             (keyboard::Key::Named(Named::Tab), Code::Tab, Mods::empty()),
             (
                 keyboard::Key::Named(Named::Escape),

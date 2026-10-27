@@ -565,7 +565,6 @@ mod tests {
         let ctx = BarContext {
             dragging: false,
             hover_slot: None,
-            renaming: None,
             menu: None,
             closable: true,
         };
@@ -631,7 +630,6 @@ mod tests {
         let ctx = BarContext {
             dragging: false,
             hover_slot: None,
-            renaming: None,
             menu: None,
             closable: false,
         };
@@ -681,7 +679,6 @@ mod tests {
         let ctx = BarContext {
             dragging: false,
             hover_slot: None,
-            renaming: None,
             menu: None,
             closable: false,
         };
@@ -692,7 +689,7 @@ mod tests {
         let (tabs, closes): (Vec<Rectangle>, Vec<Rectangle>) = stops
             .0
             .iter()
-            .skip(2)
+            .skip(1)
             .partition(|bounds| bounds.width > 30.0);
         assert_eq!((tabs.len(), closes.len()), (6, 6), "{:?}", stops.0);
         for (tab, close) in tabs.iter().zip(&closes) {
@@ -819,7 +816,6 @@ mod tests {
         let ctx = BarContext {
             dragging: false,
             hover_slot: None,
-            renaming: None,
             menu: None,
             closable: true,
         };
@@ -859,7 +855,6 @@ mod tests {
             let ctx = BarContext {
                 dragging: false,
                 hover_slot: None,
-                renaming: None,
                 menu: None,
                 closable: true,
             };
@@ -900,7 +895,6 @@ mod tests {
         let ctx = BarContext {
             dragging: false,
             hover_slot: None,
-            renaming: None,
             menu: None,
             closable: true,
         };
@@ -950,7 +944,6 @@ mod tests {
         let ctx = BarContext {
             dragging: false,
             hover_slot: None,
-            renaming: None,
             menu: None,
             closable: true,
         };
@@ -968,7 +961,6 @@ mod tests {
             let ctx = BarContext {
                 dragging: false,
                 hover_slot: None,
-                renaming: None,
                 menu: None,
                 closable,
             };

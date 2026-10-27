@@ -2,9 +2,10 @@
 //! session, whether it is logged and how its terminal takes input, for the protocols that have a
 //! terminal (SSH, Telnet and serial).
 //!
-//! [`TerminalForm`] is the draft of `Session::terminal`. Every choice is an inheritable unit: a
-//! unit that is not set (`None`, or logging `Inherit`) takes the value of the profile the session
-//! inherits from, a set one overrides it, and "Reset to inherited" unsets it. A profile unit can
+//! [`TerminalForm`] is the draft of `Session::terminal`. Every choice but whether scripts may read
+//! the tab (the session's own, never inherited) is an inheritable unit: a unit that is not set
+//! (`None`, or logging `Inherit`) takes the value of the profile the session inherits from, a set
+//! one overrides it, and "Reset to inherited" unsets it. A profile unit can
 //! also be set to "No profile", which is not the same as inheriting. A locked logging choice
 //! (the administrator manages the session logging default) is never written. The scrollback is
 //! held as typed, so text that is no number is shown and flagged rather than lost. An RDP or VNC
@@ -42,6 +43,8 @@ pub enum TerminalEdit {
     TextBlink(Option<bool>),
     /// The scrollback lines as typed; kept even while it is not a number.
     Scrollback(String),
+    /// Whether scripts may read the tab; not a unit, so it never inherits.
+    ScriptsMayRead(bool),
 }
 
 impl TerminalEdit {
@@ -57,6 +60,7 @@ impl TerminalEdit {
             Self::CursorBlink(_) => FieldId::TerminalCursorBlink,
             Self::TextBlink(_) => FieldId::TerminalTextBlink,
             Self::Scrollback(_) => FieldId::TerminalScrollback,
+            Self::ScriptsMayRead(_) => FieldId::TerminalScriptsRead,
         }
     }
 }
@@ -141,6 +145,7 @@ impl TerminalForm {
             TerminalEdit::CursorBlink(on) => self.settings.cursor_blink = on,
             TerminalEdit::TextBlink(on) => self.settings.text_blink = on,
             TerminalEdit::Scrollback(text) => self.scrollback = Some(text),
+            TerminalEdit::ScriptsMayRead(may) => self.settings.scripts_read_blocked = !may,
         }
     }
 
@@ -214,6 +219,9 @@ impl TerminalForm {
         }
         if policy.allows(FieldId::TerminalTextBlink) {
             stored.text_blink = self.settings.text_blink;
+        }
+        if policy.allows(FieldId::TerminalScriptsRead) {
+            stored.scripts_read_blocked = self.settings.scripts_read_blocked;
         }
         // A text that is no number is skipped, as validation reports it.
         if policy.allows(FieldId::TerminalScrollback)
@@ -346,6 +354,7 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
             inherited_or(resolution.alternate_scroll(), builtin.alternate_scroll),
             TerminalEdit::AlternateScroll,
         ),
+        scripts_read_row(fields, !settings.scripts_read_blocked),
     ]
     .spacing(ROW_GAP)
     .into()
@@ -424,6 +433,19 @@ fn scrollback_row<'a>(
                 .on_input(|text| Message::Edit(Edit::Terminal(TerminalEdit::Scrollback(text))))
                 .into()
         },
+    )
+}
+
+/// Whether scripts may read the tab: a plain box, the session's own choice with nothing to
+/// inherit and no reset. A bulk edit draws it three-way (unchanged, allow, block).
+fn scripts_read_row<'a>(fields: &FieldView<'_>, may_read: bool) -> Element<'a, Message> {
+    fields.toggle_row(
+        FieldId::TerminalScriptsRead,
+        strings::EDITOR_LABEL_SCRIPTS_READ,
+        &[strings::EDITOR_NOTE_SCRIPTS_READ],
+        strings::editor_on_off(may_read).to_owned(),
+        may_read,
+        Some(|may| Message::Edit(Edit::Terminal(TerminalEdit::ScriptsMayRead(may)))),
     )
 }
 
@@ -997,6 +1019,90 @@ mod tests {
                 assert!(shown.contains(&line.to_owned()), "{kind:?} {line}");
             }
         }
+    }
+
+    #[test]
+    fn unchecking_scripts_may_read_blocks_the_session_and_checking_it_stores_nothing() {
+        for protocol in terminal_protocols() {
+            let untouched = session(protocol, TerminalSettings::default());
+            let mut form = SessionForm::from_session(&untouched, FieldPolicy::default());
+            let mut saved = untouched.clone();
+
+            form.edit(Edit::Terminal(TerminalEdit::ScriptsMayRead(false)))
+                .expect("editable");
+            apply(&form, &mut saved);
+            assert!(form.is_dirty());
+            assert!(saved.terminal.scripts_read_blocked);
+            let file = toml::to_string(&saved).expect("serialize");
+            assert!(file.contains("scripts_read_blocked = true"), "{file}");
+
+            form.edit(Edit::Terminal(TerminalEdit::ScriptsMayRead(true)))
+                .expect("editable");
+            apply(&form, &mut saved);
+            assert!(!form.is_dirty());
+            assert_eq!(saved, untouched, "{:?}", untouched.protocol);
+            let file = toml::to_string(&saved).expect("serialize");
+            assert!(!file.contains("scripts_read_blocked"), "{file}");
+        }
+    }
+
+    #[test]
+    fn the_scripts_read_row_is_shown_for_terminal_protocols_only_and_never_resets() {
+        for kind in [
+            ProtocolKind::Ssh,
+            ProtocolKind::Telnet,
+            ProtocolKind::Serial,
+            ProtocolKind::LocalShell,
+            ProtocolKind::Rdp,
+            ProtocolKind::Vnc,
+            ProtocolKind::Ftp,
+            ProtocolKind::Sftp,
+            ProtocolKind::Scp,
+        ] {
+            let open = blank_session(kind);
+            let mut stored = open.clone();
+            stored.terminal.scripts_read_blocked = true;
+            let resets = |session: &Session| {
+                let form = SessionForm::from_session(session, FieldPolicy::default());
+                let shown = general_texts(&form, &context());
+                let count = shown
+                    .iter()
+                    .filter(|text| *text == strings::EDITOR_RESET_INHERITED)
+                    .count();
+                (shown, count)
+            };
+            let (shown, blocked_resets) = resets(&stored);
+            let has_row = TerminalForm::applies_to(kind);
+            for line in [
+                strings::EDITOR_LABEL_SCRIPTS_READ,
+                strings::EDITOR_NOTE_SCRIPTS_READ,
+            ] {
+                assert_eq!(shown.contains(&line.to_owned()), has_row, "{kind:?} {line}");
+            }
+            assert_eq!(
+                blocked_resets,
+                resets(&open).1,
+                "{kind:?}: blocking adds no reset to inherited"
+            );
+        }
+    }
+
+    #[test]
+    fn the_keyboard_unchecks_scripts_may_read() {
+        let form =
+            SessionForm::from_session(&blank_session(ProtocolKind::Ssh), FieldPolicy::default());
+        let context = context();
+
+        let taps = Probe::new(view(&FieldView::new(&form, &[]), &context))
+            .activate_each(iced::keyboard::key::Named::Space);
+
+        assert!(
+            taps.iter().flatten().any(|message| matches!(
+                message,
+                Message::Edit(Edit::Terminal(TerminalEdit::ScriptsMayRead(false)))
+            )),
+            "Space on the checked box blocks script reads"
+        );
     }
 
     #[test]

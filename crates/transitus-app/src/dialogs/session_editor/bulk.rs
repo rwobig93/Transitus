@@ -232,7 +232,8 @@ impl BulkForm {
             | FieldId::SessionLogging
             | FieldId::TerminalCursorBlink
             | FieldId::TerminalScrollback
-            | FieldId::TerminalTextBlink => every(TerminalForm::applies_to),
+            | FieldId::TerminalTextBlink
+            | FieldId::TerminalScriptsRead => every(TerminalForm::applies_to),
             FieldId::SshUsername
             | FieldId::SshAuthMethod
             | FieldId::SshProfile
@@ -479,6 +480,9 @@ impl BulkForm {
                 FieldId::TerminalTextBlink => general
                     .terminal
                     .edit(TerminalEdit::TextBlink(terminal.text_blink)),
+                FieldId::TerminalScriptsRead => general
+                    .terminal
+                    .edit(TerminalEdit::ScriptsMayRead(!terminal.scripts_read_blocked)),
                 FieldId::TabTitle => general.tab_title.edit(TabTitleEdit::Mode(tab_title.mode)),
                 FieldId::TabTitleTemplate => general
                     .tab_title
@@ -1481,6 +1485,54 @@ mod tests {
         for before in [&ssh, &tel] {
             assert_eq!(&stored(dir.path(), before.id), before, "only the unit goes");
         }
+    }
+
+    #[test]
+    fn blocking_script_reads_applies_to_every_session_and_has_no_reset() {
+        let lab = folder("Lab", None);
+        let ssh = ssh_session("ssh", lab.id, "10.0.0.1");
+        let mut tel = telnet("tel", lab.id, "10.0.0.2");
+        tel.terminal.scripts_read_blocked = true;
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[ssh.clone(), tel.clone()]);
+        let mut bulk = form(&[ssh.clone(), tel.clone()]);
+        let field = FieldId::TerminalScriptsRead;
+        assert!(bulk.applies_to_all(field));
+        assert!(!bulk.offers_inherit(field), "a session's own choice");
+        assert_eq!(bulk.edit(reset(field)), Err(Rejected(field)));
+
+        bulk.edit(Edit::Terminal(TerminalEdit::CursorBlink(Some(false))))
+            .expect("blink");
+        store.save_bulk(&bulk).expect("valid");
+        let kept: Vec<bool> = [&ssh, &tel]
+            .map(|before| stored(dir.path(), before.id).terminal.scripts_read_blocked)
+            .to_vec();
+        assert_eq!(kept, [false, true], "left unchanged, each keeps its own");
+
+        bulk.edit(Edit::Terminal(TerminalEdit::ScriptsMayRead(false)))
+            .expect("block");
+        assert!(bulk.is_set(field));
+        store.save_bulk(&bulk).expect("valid");
+        for before in [&ssh, &tel] {
+            assert!(stored(dir.path(), before.id).terminal.scripts_read_blocked);
+        }
+
+        bulk.edit(Edit::Terminal(TerminalEdit::ScriptsMayRead(true)))
+            .expect("allow");
+        store.save_bulk(&bulk).expect("valid");
+        for before in [&ssh, &tel] {
+            assert!(!stored(dir.path(), before.id).terminal.scripts_read_blocked);
+        }
+    }
+
+    #[test]
+    fn a_selection_with_a_remote_desktop_does_not_offer_the_script_read_choice() {
+        let lab = folder("Lab", None);
+        let bulk = form(&[
+            ssh_session("ssh", lab.id, "10.0.0.1"),
+            of_kind(ProtocolKind::Vnc, lab.id),
+        ]);
+
+        assert!(!bulk.applies_to_all(FieldId::TerminalScriptsRead));
     }
 
     #[test]

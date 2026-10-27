@@ -402,7 +402,7 @@ To let a script act on every tab, add `tabs:any` to its manifest. The Scripts pa
 
 ### Sessions scripts may not read
 
-A saved session with `scripts_read_blocked: true` keeps the text of its tabs from every script, from `transitus-cli` and from the local API, whatever scopes they hold:
+Uncheck **Scripts may read this tab** in a session's properties (see [Sessions](sessions.md)) to keep the text of its tabs from every script, from `transitus-cli` and from the local API, whatever scopes they hold. The API shows the choice as `scripts_read_blocked: true`:
 
 - `tabs.read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command` on its tabs fail with `permission_denied` ("this session does not let scripts read its tab"), and `run_command` types nothing
 - Sending input (`send_text`, `send_keys`, `broadcast.send`, `button_bars.invoke`) still works, and so do your own panels, the send panel and copying from the tab

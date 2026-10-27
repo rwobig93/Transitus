@@ -2645,6 +2645,8 @@ pub const EDITOR_SCROLLBACK_PLACEHOLDER: &str = "Lines of history";
 pub const EDITOR_LABEL_TEXT_BLINK: &str = "Blinking text";
 pub const EDITOR_NOTE_TEXT_BLINK: &str =
     "Text a program marks as blinking. Also off when the system asks for reduced motion";
+pub const EDITOR_LABEL_SCRIPTS_READ: &str = "Scripts may read this tab";
+pub const EDITOR_NOTE_SCRIPTS_READ: &str = "While off, scripts, the command line and the automation API cannot read this session's screen or command output. Sending input and your own panels still work";
 
 pub const fn session_logging_label(logging: transitus_core::model::SessionLogging) -> &'static str {
     use transitus_core::model::SessionLogging;

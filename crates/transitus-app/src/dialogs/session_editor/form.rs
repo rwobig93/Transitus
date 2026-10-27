@@ -68,6 +68,8 @@ pub enum FieldId {
     TerminalCursorBlink,
     TerminalScrollback,
     TerminalTextBlink,
+    /// Whether scripts may read the session's tab text; set on the session only, never inherited.
+    TerminalScriptsRead,
     TabTitle,
     TabTitleTemplate,
     // SSH tab
@@ -156,6 +158,7 @@ impl FieldId {
                 | Self::TerminalCursorBlink
                 | Self::TerminalScrollback
                 | Self::TerminalTextBlink
+                | Self::TerminalScriptsRead
                 | Self::TabTitle
                 | Self::TabTitleTemplate
         )
@@ -188,14 +191,16 @@ pub enum EditorMode {
 
 impl EditorMode {
     /// The rows a profile has no use for: it names no host, device, folder or notes of its own,
-    /// and the profile shell supplies its name. (A profile has no tags either.)
-    pub const PROFILE_HIDDEN: [FieldId; 6] = [
+    /// and the profile shell supplies its name; whether scripts may read a tab is the session's
+    /// own choice, never inherited. (A profile has no tags either.)
+    pub const PROFILE_HIDDEN: [FieldId; 7] = [
         FieldId::Name,
         FieldId::Description,
         FieldId::Notes,
         FieldId::Folder,
         FieldId::Host,
         FieldId::SerialDevice,
+        FieldId::TerminalScriptsRead,
     ];
 
     /// Whether the mode shows no row for `field`.

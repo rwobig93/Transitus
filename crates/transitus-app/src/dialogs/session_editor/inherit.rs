@@ -799,6 +799,7 @@ mod tests {
             FieldId::Folder,
             FieldId::Host,
             FieldId::SerialDevice,
+            FieldId::TerminalScriptsRead,
         ];
         assert_eq!(EditorMode::PROFILE_HIDDEN, hidden);
         for field in hidden {

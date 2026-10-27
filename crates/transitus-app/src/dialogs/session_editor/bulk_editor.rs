@@ -610,7 +610,7 @@ mod tests {
     use crate::widgets::annotated::probe::collect;
 
     /// What every drawn row of the General tab of SSH sessions is, in tree order.
-    const SSH_GENERAL: [FieldId; 15] = [
+    const SSH_GENERAL: [FieldId; 16] = [
         FieldId::Description,
         FieldId::Folder,
         FieldId::ProtocolProfile,
@@ -625,6 +625,7 @@ mod tests {
         FieldId::TerminalCursorBlink,
         FieldId::TerminalScrollback,
         FieldId::TerminalTextBlink,
+        FieldId::TerminalScriptsRead,
         FieldId::TabTitle,
     ];
 
@@ -850,6 +851,7 @@ mod tests {
                 FieldId::TerminalCursorBlink,
                 FieldId::TerminalScrollback,
                 FieldId::TerminalTextBlink,
+                FieldId::TerminalScriptsRead,
                 FieldId::TabTitle,
             ],
             "no host, port or jump host (a serial line has none), and no name, notes or protocol"
@@ -946,6 +948,48 @@ mod tests {
         );
         assert!(unchanged(&editors, window).contains(&FieldId::AgentForwarding));
         assert!(!state(&editors, window).form().is_dirty());
+    }
+
+    #[test]
+    fn the_script_read_choice_is_a_three_way_box_without_a_reset_to_inherited() {
+        let (lab, sessions) = two_ssh();
+        let (_dir, mut editors, window) = opened(&[lab], &sessions);
+        let field = FieldId::TerminalScriptsRead;
+        assert!(unchanged(&editors, window).contains(&field));
+        assert!(
+            texts(editors.view(window)).contains(&strings::EDITOR_LABEL_SCRIPTS_READ.to_owned())
+        );
+
+        send(
+            &mut editors,
+            window,
+            vec![Message::Edit(Edit::Terminal(TerminalEdit::ScriptsMayRead(
+                false,
+            )))],
+        );
+        let pressed: Vec<Message> = Probe::new(editors.view(window))
+            .activate_each(Named::Space)
+            .into_iter()
+            .flatten()
+            .collect();
+        let resets_to_inherited = |of: FieldId| {
+            pressed.iter().any(
+                |message| matches!(message, Message::Edit(edit) if edit.inherited_field() == Some(of)),
+            )
+        };
+
+        assert!(!unchanged(&editors, window).contains(&field));
+        assert!(
+            resets_to_inherited(FieldId::TerminalCursorBlink),
+            "the unit rows offer a reset to inherited"
+        );
+        assert!(!resets_to_inherited(field), "{pressed:?}");
+        assert!(
+            pressed
+                .iter()
+                .any(|message| matches!(message, Message::Reset(f) if *f == field)),
+            "leave unchanged is offered"
+        );
     }
 
     #[test]

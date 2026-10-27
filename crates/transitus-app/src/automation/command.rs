@@ -139,6 +139,9 @@ impl Live<'_> {
                 CaptureEnd::ConnectionLost => {
                     ApiError::new(ErrorKind::Unavailable, "the connection was lost")
                 }
+                CaptureEnd::SecretRefused => ApiError::denied(
+                    "the program asked for the secret again, so it was not accepted",
+                ),
             })
     }
 

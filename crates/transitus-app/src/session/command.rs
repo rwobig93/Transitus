@@ -21,6 +21,9 @@ use zeroize::Zeroizing;
 use super::Sessions;
 use crate::workspace::TabId;
 
+/// Interrupts the program a refused secret leaves waiting.
+const CTRL_C: u8 = 0x03;
+
 /// The exec helper of one SSH client: a tab keeps one per connection, so the helper's limit
 /// of concurrent runs holds for the tab.
 pub(super) struct ExecSlot {
@@ -72,6 +75,14 @@ pub struct CommandCapture {
     prompt_row: String,
     typed: String,
     secret: Option<PendingSecret>,
+    /// Set once the secret was typed: the question to watch for coming back.
+    answered: Option<Answered>,
+}
+
+/// The question of a secret that was typed, and the line breaks of output since.
+struct Answered {
+    question: Regex,
+    breaks: usize,
 }
 
 impl fmt::Debug for CommandCapture {
@@ -103,37 +114,59 @@ impl CommandCapture {
             prompt_row: prompt_row.trim().to_owned(),
             typed: typed.trim_end_matches(['\r', '\n']).to_owned(),
             secret,
+            answered: None,
         }
     }
 
     /// Takes a raw output chunk of the tab.
     pub(super) fn feed(&mut self, bytes: &[u8]) {
+        if let Some(answered) = &mut self.answered {
+            answered.breaks += bytes.iter().filter(|byte| **byte == b'\n').count();
+        }
         self.machine.feed(bytes, Instant::now());
     }
 
     /// Whether the last output line asks the pending secret's question.
     fn asks_secret(&self) -> bool {
-        let Some(secret) = &self.secret else {
-            return false;
-        };
+        self.secret
+            .as_ref()
+            .is_some_and(|secret| self.shows(&secret.question))
+    }
+
+    /// Whether the last output line matches `question` and is not the echo of the command line.
+    fn shows(&self, question: &Regex) -> bool {
         let tail = self.machine.tail();
         let line = tail
             .strip_prefix(self.prompt_row.as_str())
             .map_or(tail, str::trim_start);
-        !self.typed.starts_with(line) && secret.question.is_match(tail)
+        !self.typed.starts_with(line) && question.is_match(tail)
+    }
+
+    /// Whether the program asks the question again on a later line after the secret was typed:
+    /// it refused the secret. A redraw of the same line (no line break since) is not asking
+    /// again.
+    fn asked_again(&self) -> bool {
+        self.answered
+            .as_ref()
+            .is_some_and(|answered| answered.breaks > 0 && self.shows(&answered.question))
     }
 
     /// The secret to type now: taken once its question shows, so it is typed at most once
     /// (put it back with [`Self::retry`] when the tab took nothing).
     fn answer(&mut self) -> Option<PendingSecret> {
-        if self.asks_secret() {
-            self.secret.take()
-        } else {
-            None
+        if !self.asks_secret() {
+            return None;
         }
+        let secret = self.secret.take()?;
+        self.answered = Some(Answered {
+            question: secret.question.clone(),
+            breaks: 0,
+        });
+        Some(secret)
     }
 
     fn retry(&mut self, secret: PendingSecret) {
+        self.answered = None;
         self.secret = Some(secret);
     }
 }
@@ -145,6 +178,9 @@ pub enum CaptureEnd {
     TabGone,
     /// The connection the command was typed into ended or changed.
     ConnectionLost,
+    /// The program asked for the secret again after it was typed, so it did not accept it; the
+    /// command was interrupted.
+    SecretRefused,
 }
 
 /// Why a capture did not start.
@@ -213,7 +249,8 @@ impl Sessions {
 
     /// Looks at capture `id` of `tab` at `now`: types its secret once the question shows, and
     /// returns the output once the command finished (the capture goes then). A capture whose
-    /// connection ended or changed goes too.
+    /// connection ended or changed goes too, and so does one whose program asked for the secret
+    /// again (it gets Ctrl-C).
     pub fn poll_capture(
         &mut self,
         tab: TabId,
@@ -240,6 +277,11 @@ impl Sessions {
         let Some(capture) = entry.capture.as_mut() else {
             return Err(CaptureEnd::ConnectionLost);
         };
+        if capture.asked_again() {
+            entry.input.push(&[CTRL_C]);
+            entry.capture = None;
+            return Err(CaptureEnd::SecretRefused);
+        }
         if let Some(secret) = capture.answer()
             && !entry.input.push(&secret.keystrokes())
         {
@@ -318,6 +360,59 @@ mod tests {
         assert!(capture.answer().is_none(), "the question still shows");
         capture.retry(secret);
         assert!(capture.answer().is_some(), "a refused write is typed again");
+    }
+
+    #[test]
+    fn the_question_coming_back_on_a_later_line_means_the_secret_was_refused() {
+        let mut capture = capture("^sudo password: $");
+        capture.feed(b"sudo -S -p 'sudo password: ' id -u\r\nsudo password: ");
+        assert!(!capture.asked_again(), "not typed yet");
+        capture.answer().expect("asked");
+        assert!(!capture.asked_again(), "the first question still shows");
+        capture.feed(b"\r\n");
+        assert!(!capture.asked_again(), "the line after the secret is empty");
+        capture.feed(b"Sorry, try again.\r\nsudo password: ");
+        assert!(capture.asked_again());
+    }
+
+    #[test]
+    fn a_redraw_of_the_same_line_is_not_asking_again() {
+        let mut capture = capture("^sudo password: $");
+        capture.feed(b"sudo -S -p 'sudo password: ' id -u\r\nsudo password: ");
+        capture.answer().expect("asked");
+
+        capture.feed(b"\rsudo password: ");
+
+        assert!(!capture.asked_again());
+    }
+
+    #[test]
+    fn a_refused_write_forgets_that_the_secret_was_typed() {
+        let mut capture = capture("^sudo password: $");
+        capture.feed(b"sudo -S -p 'sudo password: ' id -u\r\nsudo password: ");
+        let secret = capture.answer().expect("asked");
+        capture.retry(secret);
+
+        capture.feed(b"\r\nsudo password: ");
+
+        assert!(!capture.asked_again(), "nothing was typed");
+    }
+
+    #[test]
+    fn without_a_secret_nothing_is_ever_asked_again() {
+        let spec = CaptureSpec {
+            command: COMMAND.to_owned(),
+            completion: Completion::Prompt { regex: None },
+            max_bytes: 4096,
+            strip_ansi: true,
+        };
+        let (machine, typed) =
+            ShellCapture::start(spec, "$ ", [7; 8], Instant::now()).expect("start");
+        let mut capture = CommandCapture::new(1, machine, "$ ", &typed, None);
+
+        capture.feed(b"x\r\nsudo password: \r\nsudo password: ");
+
+        assert!(!capture.asked_again());
     }
 
     #[test]

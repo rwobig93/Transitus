@@ -841,13 +841,16 @@ pub struct ScriptedShell {
     line: Vec<u8>,
     /// Set while a password question waits for its line: whether the line is echoed.
     asking: Option<bool>,
+    /// The password question comes back after every line, as for a wrong password.
+    refusing: bool,
 }
 
 impl ScriptedShell {
     pub const PROMPT: &'static [u8] = b"$ ";
     const MARKER: &'static str = "; printf '%s%s\\n' '";
 
-    /// What the shell prints for typed `bytes`. Other control characters than CR are ignored.
+    /// What the shell prints for typed `bytes`. Ctrl-C ends a pending question or line; other
+    /// control characters than CR are ignored.
     pub fn input(&mut self, bytes: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         for &byte in bytes {
@@ -857,6 +860,13 @@ impl ScriptedShell {
                     let line =
                         String::from_utf8_lossy(&std::mem::take(&mut self.line)).into_owned();
                     self.run(&line, &mut out);
+                }
+                0x03 => {
+                    self.line.clear();
+                    self.asking = None;
+                    self.refusing = false;
+                    out.extend_from_slice(b"^C\r\n");
+                    out.extend_from_slice(Self::PROMPT);
                 }
                 0..0x20 | 0x7f => {}
                 _ => {
@@ -871,6 +881,10 @@ impl ScriptedShell {
     }
 
     fn run(&mut self, line: &str, out: &mut Vec<u8>) {
+        if self.refusing {
+            out.extend_from_slice(b"Sorry, try again.\r\nPassword: ");
+            return;
+        }
         if self.asking.take().is_some() {
             out.extend_from_slice(format!("got {} bytes\r\n", line.len()).as_bytes());
             out.extend_from_slice(Self::PROMPT);
@@ -898,6 +912,12 @@ impl ScriptedShell {
         match command.split_once(' ') {
             _ if command == "ask" || command == "ask-echo" => {
                 self.asking = Some(command == "ask-echo");
+                out.extend_from_slice(b"Password: ");
+                None
+            }
+            _ if command == "ask-refuse" => {
+                self.asking = Some(false);
+                self.refusing = true;
                 out.extend_from_slice(b"Password: ");
                 None
             }

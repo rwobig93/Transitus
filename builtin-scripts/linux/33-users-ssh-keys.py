@@ -296,7 +296,7 @@ class KeyFileSetting:
 		return None
 
 	@property
-	def is_default(self) -> bool:
+	def uses_default_files(self) -> bool:
 		return frozenset(self.files) in DEFAULT_KEY_FILES
 
 	def shown(self) -> str:
@@ -648,7 +648,7 @@ class UsersKeysTask(SysadminTask):
 			accounts = [reader.target(user)] if user is not None else reader.accounts()
 			self.__states = [reader.state(account, files=True) for account in accounts]
 			settings = {account.name: reader.key_file_setting(account.name) for account in accounts}
-			self.__listed_settings = {name: setting for name, setting in settings.items() if setting is not None and not setting.is_default}
+			self.__listed_settings = {name: setting for name, setting in settings.items() if setting is not None and not setting.uses_default_files}
 			return
 		assert user is not None
 		account = reader.target(user)
@@ -711,7 +711,7 @@ class UsersKeysTask(SysadminTask):
 		if problem is not None:
 			raise RefusedError(f"refused: {problem}; root would write through it")
 		setting = reader.key_file_setting(account.name)
-		if setting is not None and not setting.is_default:
+		if setting is not None and not setting.uses_default_files:
 			raise RefusedError(f"sshd reads {setting.shown()} for `{account.name}`, not ~/{SSH_DIR}/{KEY_FILE}; edit that file by hand")
 		self.__key_setting = setting
 		if not account.interactive:

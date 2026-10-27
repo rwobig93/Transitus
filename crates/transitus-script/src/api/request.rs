@@ -1405,7 +1405,7 @@ methods! {
     Broadcast = "broadcast.send", BroadcastRequest => BroadcastResult;
     /// Every button bar with its button labels.
     ListButtonBars = "button_bars.list", NoParams => Vec<ButtonBarSummary>;
-    /// Runs one button of a bar against a tab, as a click does.
+    /// Runs one button of a bar against a tab, as a click does. The first chunk is written at once, also while a dialog is open; delayed sends after it wait for the dialog to close.
     InvokeButton = "button_bars.invoke", InvokeButtonRequest => ();
     /// Vault entries by id; an in-app script also gets the user name of the entries its manifest `vault` list names while the vault is unlocked. No password is ever returned.
     ListVault = "vault.list", NoParams => Vec<VaultRef>;

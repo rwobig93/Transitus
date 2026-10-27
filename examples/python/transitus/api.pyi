@@ -2165,7 +2165,7 @@ class TransitusButtonBars:
 	def list(self) -> builtins.list[ButtonBarSummary]:
 		"""Every button bar with its button labels."""
 	def invoke(self, *, answers: dict[str, str] | None = ..., bar: ButtonBarId, button: int, tab: TabId, use_defaults: bool = ...) -> None:
-		"""Runs one button of a bar against a tab, as a click does."""
+		"""Runs one button of a bar against a tab, as a click does. The first chunk is written at once, also while a dialog is open; delayed sends after it wait for the dialog to close."""
 
 class TransitusVault:
 	def list(self) -> builtins.list[VaultRef]:

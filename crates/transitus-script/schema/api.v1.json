@@ -7420,7 +7420,7 @@
       }
     },
     {
-      "description": "Runs one button of a bar against a tab, as a click does.",
+      "description": "Runs one button of a bar against a tab, as a click does. The first chunk is written at once, also while a dialog is open; delayed sends after it wait for the dialog to close.",
       "name": "button_bars.invoke",
       "params": {
         "$ref": "#/$defs/InvokeButtonRequest"

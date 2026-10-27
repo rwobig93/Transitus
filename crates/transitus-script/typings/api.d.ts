@@ -1855,7 +1855,7 @@ export interface Transitus {
 	button_bars: {
 		/** Every button bar with its button labels. */
 		list(): Promise<ButtonBarSummary[]>;
-		/** Runs one button of a bar against a tab, as a click does. */
+		/** Runs one button of a bar against a tab, as a click does. The first chunk is written at once, also while a dialog is open; delayed sends after it wait for the dialog to close. */
 		invoke(params: InvokeButtonRequest): Promise<void>;
 	};
 	vault: {

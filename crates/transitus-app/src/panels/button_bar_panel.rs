@@ -26,8 +26,8 @@
 //! the pause. Strings with prompts first ask for the values in the panel, once per click.
 //! While a modal dialog is open a delay that ends writes nothing: the panel holds the rest
 //! ([`ModalGate`], told by [`Message::ModalChanged`]) and writes it, in the order the delays
-//! ended, when the last modal closes. A held send whose tab is gone by then fails as any
-//! resumed send does.
+//! ended, when the last modal closes; a click confirmed in the panel's own popup lets the held
+//! sends go first. A held send whose tab is gone by then fails as any resumed send does.
 //!
 //! [`ButtonBarPanel::invoke`] runs a button against a given tab for the automation API, through
 //! the same code; it cannot answer prompts, so a button with prompts is refused.
@@ -981,7 +981,7 @@ impl ButtonBarPanel {
                         self.pending = Some(pending);
                         return self.question_focus();
                     } else {
-                        return self.deliver(pending.send, sink);
+                        return self.deliver_after_held(pending.send, sink);
                     }
                 }
             }
@@ -989,7 +989,7 @@ impl ButtonBarPanel {
                 if self.pending.as_ref().is_some_and(|p| p.prompts.is_empty())
                     && let Some(pending) = self.pending.take()
                 {
-                    return self.deliver(pending.send, sink);
+                    return self.deliver_after_held(pending.send, sink);
                 }
             }
             Message::PromptCancelled => self.pending = None,
@@ -1145,6 +1145,20 @@ impl ButtonBarPanel {
                     .map_err(|err| InvokeError::Failed(err.into_notice()))
             }
         }
+    }
+
+    /// [`deliver`](Self::deliver) for a click answered in the panel's own popup, which is a
+    /// modal itself: the sends held behind it are written first, so they cannot land after
+    /// this click's first chunk.
+    fn deliver_after_held(&mut self, send: GroupSend, sink: &dyn SendSink) -> Task<Message> {
+        let mut tasks: Vec<_> = self
+            .modal
+            .take_held()
+            .into_iter()
+            .map(|plan| self.run(plan, sink))
+            .collect();
+        tasks.push(self.deliver(send, sink));
+        Task::batch(tasks)
     }
 
     /// Starts every plan of `send` and reports how it went when more than one session is
@@ -2485,6 +2499,51 @@ mod tests {
         fn session(&self, _tab: TabId) -> Option<ActiveSession> {
             None
         }
+    }
+
+    #[test]
+    fn a_click_confirmed_in_the_panels_popup_writes_after_the_sends_held_behind_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        set_threshold(&dir, 1);
+        let ids = [SessionId::random(), SessionId::random()];
+        let members = [
+            member(1, "sw1", ids[0], true),
+            member(2, "sw2", ids[1], true),
+        ];
+        let mut panel = group_panel(
+            &dir,
+            vec![bar("Diag", &[("Go", send("go"))])],
+            &members,
+            &ids,
+        );
+        let sink = Recorder::with_sessions(members.to_vec());
+        let (first, second) = two_delayed_plans();
+        let _ = panel.run(first.clone(), &sink);
+        let _ = panel.run(second.clone(), &sink);
+        let _ = panel.update(Message::ModalChanged(true), &sink);
+        for resume in [resumed(&first, 2), resumed(&second, 2)] {
+            let _ = panel.update(resume, &sink);
+        }
+        assert_eq!(panel.modal.held(), 2);
+        assert_eq!(sink.written_to(TabId::test(1)), b"ax");
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+        assert!(panel.pending.is_some(), "the click asks first");
+        let _ = panel.update(Message::Confirmed, &sink);
+
+        assert_eq!(
+            sink.written_to(TabId::test(1)),
+            b"axbygo",
+            "the held chunks go before the confirmed click"
+        );
+        assert_eq!(sink.written_to(TabId::test(2)), b"go");
+        assert_eq!(panel.modal.held(), 0);
+        let _ = panel.update(Message::ModalChanged(false), &sink);
+        assert_eq!(
+            sink.written_to(TabId::test(1)),
+            b"axbygo",
+            "closing the modal releases nothing twice"
+        );
     }
 
     #[test]

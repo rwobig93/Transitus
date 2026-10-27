@@ -40,6 +40,12 @@ impl<T> ModalGate<T> {
         }
     }
 
+    /// Everything held so far, in arrival order, for an owner that runs it ahead of newer work;
+    /// the gate stays as it is, and what was taken is not released again.
+    pub fn take_held(&mut self) -> Vec<T> {
+        std::mem::take(&mut self.held)
+    }
+
     /// How many items wait for the modal to close.
     #[cfg(test)]
     pub fn held(&self) -> usize {
@@ -57,6 +63,24 @@ mod tests {
         assert_eq!(gate.admit(1), Some(1));
         assert_eq!(gate.held(), 0);
         assert!(gate.set_open(false).is_empty(), "nothing was held");
+    }
+
+    #[test]
+    fn taking_the_held_items_keeps_the_gate_open_and_releases_nothing_twice() {
+        let mut gate = ModalGate::default();
+        assert!(gate.take_held().is_empty());
+        assert!(gate.set_open(true).is_empty());
+        assert_eq!(gate.admit('a'), None);
+        assert_eq!(gate.admit('b'), None);
+
+        assert_eq!(gate.take_held(), ['a', 'b']);
+        assert_eq!(gate.held(), 0);
+        assert_eq!(gate.admit('c'), None, "still open");
+        assert_eq!(
+            gate.set_open(false),
+            ['c'],
+            "'a' and 'b' are not released again"
+        );
     }
 
     #[test]

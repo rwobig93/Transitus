@@ -1827,7 +1827,7 @@
 
 ---@class TransitusButtonBars
 ---@field list fun(): ButtonBarSummary[] # Every button bar with its button labels.
----@field invoke fun(params: InvokeButtonRequest) # Runs one button of a bar against a tab, as a click does.
+---@field invoke fun(params: InvokeButtonRequest) # Runs one button of a bar against a tab, as a click does. The first chunk is written at once, also while a dialog is open; delayed sends after it wait for the dialog to close.
 
 ---@class TransitusVault
 ---@field list fun(): VaultRef[] # Vault entries by id; an in-app script also gets the user name of the entries its manifest `vault` list names while the vault is unlocked. No password is ever returned.

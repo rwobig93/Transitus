@@ -292,6 +292,25 @@ impl ScriptsPanel {
             .into()
     }
 
+    /// One button per library script for the drawer strip: a script with parameters opens its
+    /// form, any other runs at once. The built-in group stays in the drawer.
+    fn quick_buttons(&self) -> Vec<Element<'_, Message>> {
+        self.library
+            .iter()
+            .map(|(script, caps)| {
+                let name = script.name.clone();
+                small_button(
+                    &script.name,
+                    Some(if caps.has_parameters() {
+                        Message::RunAsk(name)
+                    } else {
+                        Message::Run(name)
+                    }),
+                )
+            })
+            .collect()
+    }
+
     fn runs_view(&self) -> Element<'_, Message> {
         let runs = self.runs.iter().rev().map(|run| {
             let label = strings::scripts_run_label(&run.name, run.state);
@@ -422,6 +441,18 @@ impl PanelHost<crate::app::Message> for ScriptsPanel {
             .map(|message| crate::app::Message::Automation(super::Message::Panel(message)))
     }
 
+    fn quick_actions(&self) -> Option<Element<'_, crate::app::Message>> {
+        let buttons = self.quick_buttons();
+        let controls: Element<'_, Message> = if buttons.is_empty() {
+            text(strings::SCRIPTS_NO_SCRIPTS).size(TEXT_SIZE).into()
+        } else {
+            row(buttons).spacing(GAP).align_y(Alignment::Center).into()
+        };
+        Some(
+            controls.map(|message| crate::app::Message::Automation(super::Message::Panel(message))),
+        )
+    }
+
     fn focus_changed(&mut self, focused: bool) -> Task<crate::app::Message> {
         if focused {
             widget::operation::focus(REFRESH_ID)
@@ -535,6 +566,49 @@ mod tests {
                 "[Run(\"asks.lua\")]",
                 "[RunAsk(\"asks.lua\")]"
             ]
+        );
+    }
+
+    #[test]
+    fn the_strip_runs_library_scripts_and_asks_for_the_parameters_of_one_that_has_them() {
+        use iced::keyboard::key::Named;
+
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = ScriptsPanel::default();
+        let quick = |panel: &ScriptsPanel| {
+            Probe::new(PanelHost::quick_actions(panel).expect("quick actions"))
+                .activate_each(Named::Enter)
+                .into_iter()
+                .flatten()
+                .map(|message| format!("{message:?}"))
+                .collect::<Vec<_>>()
+        };
+        let _ = panel.set_library(dir.path(), Vec::new());
+        assert!(quick(&panel).is_empty(), "an empty library has no buttons");
+
+        let scripts = vec![
+            library_script(dir.path(), "a.lua", "print('x')\n"),
+            library_script(
+                dir.path(),
+                "b.lua",
+                "-- transitus:parameters\n-- [[parameter]]\n-- name = \"folder\"\n\
+                 -- type = \"string\"\nprint('x')\n",
+            ),
+        ];
+        let read = panel.set_library(dir.path(), scripts);
+        panel.update(read.load());
+        let mut builtin = library_script(dir.path(), "c.lua", "");
+        builtin.name = "builtin:c.lua".to_owned();
+        let read = panel.set_builtin(vec![builtin]);
+        panel.update(read.load());
+
+        assert_eq!(
+            quick(&panel),
+            [
+                "Automation(Panel(Run(\"a.lua\")))",
+                "Automation(Panel(RunAsk(\"b.lua\")))"
+            ],
+            "built-in scripts are not in the strip"
         );
     }
 

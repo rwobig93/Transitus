@@ -45,6 +45,7 @@
 
 pub mod caps;
 pub mod command;
+pub mod drops;
 pub mod host;
 pub mod local_api;
 pub mod panel;
@@ -69,6 +70,7 @@ use transitus_script::host::{
 };
 use transitus_script::python::PythonRunner;
 
+use self::drops::ScriptImport;
 pub use self::host::{GuiHost, HostCall, Live, UiCall};
 use self::local_api::LocalApi;
 use self::panel::{RunId, ScriptsPanel};
@@ -119,6 +121,8 @@ pub enum Message {
     Prompt(prompt::Message),
     /// A parameter form was answered or cancelled.
     Parameters(parameters::Answered),
+    /// The files dropped on the window settled; copy them into the library.
+    ImportDrops,
 }
 
 /// A `sessions.connect` waiting for the app to open the tab.
@@ -160,6 +164,8 @@ pub struct Automation {
     grants: Option<ScriptGrants>,
     data_dir: Option<PathBuf>,
     next_run: u64,
+    /// The dropped files waiting for the rest of their drop before they are copied.
+    dropped: Vec<PathBuf>,
     /// The dialogs of the scripts' `ui.*` questions.
     prompts: ScriptPrompts,
 }
@@ -180,6 +186,7 @@ impl Default for Automation {
             grants: None,
             data_dir: None,
             next_run: 1,
+            dropped: Vec::new(),
             prompts: ScriptPrompts::default(),
         }
     }
@@ -477,6 +484,53 @@ impl Automation {
                     };
                 }
             }
+            Message::Panel(panel::Message::Dropped(path)) => {
+                if panel.is_some() {
+                    let first = self.dropped.is_empty();
+                    self.dropped.push(path);
+                    if first {
+                        return Outcome {
+                            task: Task::future(async {
+                                tokio::time::sleep(drops::SETTLE).await;
+                                Message::ImportDrops
+                            }),
+                            connect: None,
+                        };
+                    }
+                }
+            }
+            Message::ImportDrops => {
+                let import = self.take_drops();
+                if let Some(panel) = panel {
+                    return Outcome {
+                        task: match import {
+                            Some(import) => Task::future(async move {
+                                tokio::task::spawn_blocking(move || import.run()).await.ok()
+                            })
+                            .then(|report| {
+                                report.map_or_else(Task::none, |report| {
+                                    Task::done(Message::Panel(panel::Message::Imported(report)))
+                                })
+                            }),
+                            None => {
+                                panel.set_notice(strings::SCRIPTS_UNAVAILABLE.to_owned());
+                                Task::none()
+                            }
+                        },
+                        connect: None,
+                    };
+                }
+            }
+            Message::Panel(panel::Message::Imported(report)) => {
+                if let Some(panel) = panel {
+                    panel.update(panel::Message::Imported(report));
+                    // The copies are listed at once.
+                    return Outcome {
+                        task: self.refresh(panel),
+                        connect: None,
+                    };
+                }
+            }
             Message::Panel(message) => {
                 if let Some(panel) = panel {
                     panel.update(message);
@@ -639,6 +693,16 @@ impl Automation {
                 false
             }
         }
+    }
+
+    /// The files dropped so far as one copy job, or nothing when scripting is not available.
+    fn take_drops(&mut self) -> Option<ScriptImport> {
+        let paths = std::mem::take(&mut self.dropped);
+        Some(ScriptImport::new(
+            self.library.clone()?,
+            self.scripts.clone()?,
+            paths,
+        ))
     }
 
     /// Lists the library into the panel at once; the returned task reads the manifests off the

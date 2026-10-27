@@ -1201,6 +1201,146 @@ async fn refreshing_the_scripts_panel_returns_before_any_manifest_is_read() {
     assert_eq!(panel.first_lines(), [strings::SCRIPTS_CAPS_READING; 2]);
 }
 
+/// Files dropped on the window are copied into the library root once the drop settles, and the
+/// panel lists them and says what happened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropped_files_are_copied_into_the_library_and_listed() {
+    let mut h = Harness::new(OneTransport(Mutex::new(VecDeque::new())));
+    let mut automation = Automation::default();
+    let mut panels = scripts_panel();
+    let _ = automation.open(
+        h.dir.path(),
+        h.dir.path(),
+        &h.dir.path().join(ScriptLibrary::DIR_NAME),
+        LockedFields::default(),
+        VaultSlot::default(),
+        &mut panels,
+    );
+    let library = automation.library.clone().expect("library");
+    let outside = h.dir.path().join("outside");
+    std::fs::create_dir(&outside).expect("outside");
+    std::fs::write(outside.join("a.lua"), "print('a')").expect("script");
+    std::fs::write(outside.join("notes.txt"), "x").expect("text");
+    std::fs::create_dir(outside.join("folder")).expect("folder");
+    let mut rdp = RdpSessions::default();
+    let mut step = |automation: &mut Automation, message: Message| {
+        automation.update(
+            message,
+            &mut h.sessions,
+            &mut rdp,
+            &mut h.windows,
+            &mut panels,
+        )
+    };
+    let drop = |name: &str| Message::Panel(panel::Message::Dropped(outside.join(name)));
+
+    let first = step(&mut automation, drop("a.lua"));
+    let second = step(&mut automation, drop("notes.txt"));
+    let third = step(&mut automation, drop("folder"));
+    assert!(
+        first.task.units() > 0,
+        "the first file starts the settle wait"
+    );
+    assert_eq!(
+        second.task.units() + third.task.units(),
+        0,
+        "one wait per drop"
+    );
+    assert_eq!(automation.dropped.len(), 3);
+
+    let report = automation.take_drops().expect("a job").run();
+    assert!(automation.dropped.is_empty());
+    let refreshed = step(
+        &mut automation,
+        Message::Panel(panel::Message::Imported(report)),
+    );
+
+    assert!(refreshed.task.units() > 0, "the list is read again");
+    assert_eq!(
+        std::fs::read(library.root().join("a.lua")).expect("copy"),
+        b"print('a')"
+    );
+    assert!(!library.root().join("notes.txt").exists());
+    assert!(!library.root().join("folder").exists());
+    let panel = panels
+        .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
+        .expect("scripts panel");
+    assert_eq!(panel.first_lines().len(), 1, "the new script is listed");
+    let notice = panel.notice().expect("a notice");
+    assert!(notice.starts_with("Added 1, not added 2"), "{notice}");
+    assert!(notice.contains("notes.txt"), "the first problem: {notice}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_drop_of_the_same_name_is_numbered_and_a_refusal_is_the_whole_notice() {
+    let mut h = Harness::new(OneTransport(Mutex::new(VecDeque::new())));
+    let mut automation = Automation::default();
+    let mut panels = scripts_panel();
+    let _ = automation.open(
+        h.dir.path(),
+        h.dir.path(),
+        &h.dir.path().join(ScriptLibrary::DIR_NAME),
+        LockedFields::default(),
+        VaultSlot::default(),
+        &mut panels,
+    );
+    let library = automation.library.clone().expect("library");
+    std::fs::write(h.dir.path().join("a.lua"), "").expect("script");
+    std::fs::write(h.dir.path().join("b.txt"), "").expect("text");
+    let mut rdp = RdpSessions::default();
+    let mut notice_after = |name: &str| {
+        let path = h.dir.path().join(name);
+        let _ = automation.update(
+            Message::Panel(panel::Message::Dropped(path)),
+            &mut h.sessions,
+            &mut rdp,
+            &mut h.windows,
+            &mut panels,
+        );
+        let report = automation.take_drops().expect("a job").run();
+        let _ = automation.update(
+            Message::Panel(panel::Message::Imported(report)),
+            &mut h.sessions,
+            &mut rdp,
+            &mut h.windows,
+            &mut panels,
+        );
+        panels
+            .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
+            .and_then(|panel| panel.notice().map(str::to_owned))
+            .expect("a notice")
+    };
+
+    let first = notice_after("a.lua");
+    let second = notice_after("a.lua");
+    let refused = notice_after("b.txt");
+
+    assert!(first.ends_with("a.lua"), "{first}");
+    assert!(second.ends_with("a-copy.lua"), "{second}");
+    assert!(refused.starts_with("Not added: `b.txt`"), "{refused}");
+    assert!(library.root().join("a-copy.lua").is_file());
+    assert!(!library.root().join("b.txt").exists());
+}
+
+#[tokio::test]
+async fn a_drop_without_a_scripts_panel_is_ignored() {
+    let mut h = Harness::new(OneTransport(Mutex::new(VecDeque::new())));
+    let mut automation = Automation::default();
+    let mut panels = Panels::<crate::app::Message>::default();
+    let mut rdp = RdpSessions::default();
+
+    let outcome = automation.update(
+        Message::Panel(panel::Message::Dropped(h.dir.path().join("a.lua"))),
+        &mut h.sessions,
+        &mut rdp,
+        &mut h.windows,
+        &mut panels,
+    );
+
+    assert_eq!(outcome.task.units(), 0);
+    assert!(automation.dropped.is_empty());
+}
+
 #[tokio::test]
 async fn the_gui_host_names_the_asked_entries_only_while_the_vault_is_unlocked() {
     use transitus_core::logging::Secret;

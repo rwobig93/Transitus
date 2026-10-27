@@ -11,6 +11,7 @@ use transitus_script::host::{BuiltinLibrary, LibraryScript, LogStream};
 
 use super::RunEvent;
 use super::caps::{CapsRead, ScriptCaps};
+use super::drops::ImportReport;
 use crate::panels::{PanelHost, PanelId, Slot};
 use crate::strings::{self, ScriptRunState};
 use crate::style;
@@ -40,6 +41,10 @@ pub enum Message {
     RunAsk(String),
     /// Copy built-in script `name` (with its `builtin:` prefix) into the user's library.
     CopyBuiltin(String),
+    /// A file was dropped on the window while the panel is visible.
+    Dropped(PathBuf),
+    /// The dropped files were copied into the library (or refused).
+    Imported(ImportReport),
     Cancel(RunId),
     Select(RunId),
     DismissNotice,
@@ -203,6 +208,7 @@ impl ScriptsPanel {
                 }
             }
             Message::Select(id) => self.selected = Some(id),
+            Message::Imported(report) => self.set_notice(report.notice()),
             Message::DismissNotice => {
                 self.notice = None;
                 self.grants_notice = false;
@@ -232,8 +238,12 @@ impl ScriptsPanel {
                 }
             }
             Message::CapsLoaded { .. } => {}
-            // The app runs and refreshes; see `Automation::update`.
-            Message::Refresh | Message::Run(_) | Message::RunAsk(_) | Message::CopyBuiltin(_) => {}
+            // The app runs, copies and refreshes; see `Automation::update`.
+            Message::Refresh
+            | Message::Run(_)
+            | Message::RunAsk(_)
+            | Message::CopyBuiltin(_)
+            | Message::Dropped(_) => {}
         }
     }
 
@@ -248,7 +258,8 @@ impl ScriptsPanel {
                 key_small(strings::SCRIPTS_REFRESH, Some(Message::Refresh)).id(REFRESH_ID),
             ]
             .spacing(GAP)
-            .align_y(Alignment::Center)
+            .align_y(Alignment::Center),
+            text(strings::SCRIPTS_DROP_HINT).size(TEXT_SIZE - 1.0),
         ]
         .spacing(GAP);
         if let Some(notice) = &self.notice {

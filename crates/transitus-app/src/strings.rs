@@ -4914,6 +4914,26 @@ pub fn scripts_builtin_copy_failed(script: &str, error: &std::io::Error) -> Stri
     format!("{script} could not be copied: {error}")
 }
 
+// Scripts panel file drops
+
+pub const SCRIPTS_DROP_HINT: &str = "Drop script files here to add them to the library";
+
+pub fn scripts_imported(destination: &Path) -> String {
+    format!("Added to the library as {}", destination.display())
+}
+
+pub fn scripts_import_failed(reason: &str) -> String {
+    format!("Not added: {reason}")
+}
+
+pub fn scripts_import_summary(copied: usize, failed: usize, first_problem: Option<&str>) -> String {
+    let summary = format!("Added {copied}, not added {failed}");
+    match first_problem {
+        Some(problem) => format!("{summary}. First problem: {problem}"),
+        None => summary,
+    }
+}
+
 // Script prompt dialogs (`ui.*`)
 
 /// The banner when the asking script has no name.

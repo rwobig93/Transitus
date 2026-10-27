@@ -83,6 +83,7 @@ use transitus_term::security_gate::SharedEscapePolicy;
 use transitus_term::session_log::SessionLogPolicy;
 use transitus_vault::Vault;
 
+use crate::automation::drops::ScriptDrops;
 use crate::automation::panel::ScriptsPanel;
 use crate::automation::{self, Automation};
 use crate::child_window::{ChildKind, ChildWindows};
@@ -1088,6 +1089,10 @@ impl App {
             Message::Sftp(sftp_panel::Event::FileDropped(_)) if self.modal_open() => {
                 return Task::none();
             }
+            // The Scripts panel takes the drop when it is the target (`scripts_take_drop`).
+            Message::Sftp(sftp_panel::Event::FileDropped(_)) if self.scripts_take_drop() => {
+                return Task::none();
+            }
             Message::Sftp(event) => {
                 let progress = event.is_progress();
                 let task = self.sftp.update(&mut self.panels, event);
@@ -1155,10 +1160,12 @@ impl App {
             }
             // The OS drop is lost: files dropped on the window never reach what a dialog covers.
             Message::FilesHost(_, HostEvent::FileDropped(_)) if self.modal_open() => {}
-            // An SFTP drawer open over the main window takes the drop (`SftpHost`).
+            // An SFTP drawer open over the main window takes the drop (`SftpHost`), and so does a
+            // visible Scripts panel.
             Message::FilesHost(window, HostEvent::FileDropped(_))
                 if window == Some(self.windows.main_window())
-                    && self.sftp.takes_drop(&self.panels) => {}
+                    && (self.sftp.takes_drop(&self.panels)
+                        || ScriptDrops::takes_drop(&self.panels)) => {}
             Message::FilesHost(window, event) => {
                 return self
                     .files
@@ -2392,6 +2399,7 @@ impl App {
                 .map(|(_, message)| Message::ConnectBar(message)),
             self.chrome_subscription(),
             self.sftp_subscription(),
+            self.scripts_drop_subscription(),
             self.files
                 .subscription(&self.windows)
                 .map(|(window, event)| Message::FilesHost(window, event)),
@@ -2575,6 +2583,27 @@ impl App {
             self.windows.main_window(),
         )
         .map(|(_, event)| Message::Sftp(event))
+    }
+
+    /// Whether the Scripts panel takes the files dropped on the main window: it is visible, no
+    /// dialog covers it and no SFTP panel is the target instead (the focused panel wins).
+    fn scripts_take_drop(&self) -> bool {
+        !self.modal_open()
+            && ScriptDrops::takes_drop(&self.panels)
+            && (ScriptDrops::focused(&self.panels) || !self.sftp.takes_drop(&self.panels))
+    }
+
+    /// The file-drop listener of the Scripts panel, on the main window.
+    fn scripts_drop_subscription(&self) -> Subscription<Message> {
+        windows::scoped(
+            ScriptDrops::subscription(self.scripts_take_drop()),
+            self.windows.main_window(),
+        )
+        .map(|(_, path)| {
+            Message::Automation(automation::Message::Panel(
+                automation::panel::Message::Dropped(path),
+            ))
+        })
     }
 
     /// The session tree's listeners and timer. The tree lives in the main window, so modifier
@@ -8678,6 +8707,68 @@ mod tests {
         close_modal(&mut app);
         drop_file(&mut app);
         assert_ne!(notice(&app), quiet, "closing the dialog restores drops");
+    }
+
+    #[tokio::test]
+    async fn a_visible_scripts_panel_takes_the_file_drop_from_the_sftp_panel_and_a_dialog_ends_it()
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.profile_editors.set_data_dir(dir.path());
+        let key = sftp_panel::SftpKey::new("tab-1");
+        let sftp_id = key.panel_id();
+        let _ = app
+            .sftp
+            .open_typed_for_session(
+                &mut app.panels,
+                sftp_panel::TypedSpec {
+                    key,
+                    session_name: "router".to_owned(),
+                    queue: transitus_ssh::transfer::TransferQueue::current(),
+                    local_start: Some(dir.path().to_owned()),
+                    probe: None,
+                },
+            )
+            .expect("registers");
+        let scripts = ScriptsPanel::panel_id();
+        let notice = |app: &App| {
+            app.panels
+                .host::<sftp_panel::SftpPanel>(&sftp_id)
+                .and_then(|panel| panel.notice().map(ToOwned::to_owned))
+        };
+        let drop_file = |app: &mut App| {
+            let _ = app.update(Message::Sftp(sftp_panel::Event::FileDropped(
+                dir.path().join("a.txt"),
+            )));
+        };
+        assert!(!app.scripts_take_drop(), "the SFTP drawer is the one open");
+        drop_file(&mut app);
+        let acted = notice(&app);
+        assert!(acted.is_some(), "the SFTP panel acts on a drop");
+
+        let _ = app.update(Message::Panels(panels::Message::TabClicked(
+            scripts.clone(),
+        )));
+        assert!(app.scripts_take_drop());
+        let _ = app.update(Message::Sftp(sftp_panel::Event::Panel(
+            sftp_id.clone(),
+            sftp_panel::Message::DismissNotice,
+        )));
+        drop_file(&mut app);
+        assert_eq!(notice(&app), None, "the open Scripts drawer takes the drop");
+
+        open_modal(&mut app);
+        assert!(!app.scripts_take_drop(), "a dialog takes drops away");
+        close_modal(&mut app);
+
+        let _ = app.update(Message::Panels(panels::Message::CloseDrawer));
+        assert!(!app.scripts_take_drop(), "a closed drawer takes none");
+        let _ = app.update(Message::Panels(panels::Message::TabClicked(
+            sftp_id.clone(),
+        )));
+        assert!(!app.scripts_take_drop(), "the SFTP drawer is open again");
+        drop_file(&mut app);
+        assert_eq!(notice(&app), acted, "the SFTP panel gets drops again");
     }
 
     #[tokio::test]

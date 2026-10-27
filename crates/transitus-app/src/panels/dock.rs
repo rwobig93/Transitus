@@ -32,8 +32,6 @@ use super::{PanelId, Slot};
 
 /// Thickness of the edge strip that holds the tabs of non-docked panels.
 pub const STRIP_THICKNESS: f32 = 26.0;
-/// Width of a left edge strip that shows each tab's title beside its icon.
-pub const LABELLED_STRIP_WIDTH: f32 = 112.0;
 
 /// Why a registration was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,24 +74,18 @@ pub struct SlotPlan {
     pub size: f32,
     /// The overlay panel if it belongs to this slot.
     pub overlay: Option<PanelId>,
-    /// The layout asks for titles beside the icons of the edge tabs.
-    pub edge_labels: bool,
 }
 
 impl SlotPlan {
-    /// Whether the edge tabs show their titles: always in the bottom strip, which is wide
-    /// enough, and in the left one when the layout asks.
+    /// Whether the edge tabs show their titles: only in the bottom strip, which is wide enough;
+    /// the left one shows icons alone.
     pub fn labelled(&self) -> bool {
-        self.slot == Slot::Bottom || self.edge_labels
+        self.slot == Slot::Bottom
     }
 
-    /// Thickness of the edge strip: the icon-only thickness, or [`LABELLED_STRIP_WIDTH`] for a
-    /// left strip that shows titles.
+    /// Thickness of the edge strip.
     pub fn strip_thickness(&self) -> f32 {
-        match self.slot {
-            Slot::Left if self.edge_labels => LABELLED_STRIP_WIDTH,
-            Slot::Left | Slot::Bottom => STRIP_THICKNESS,
-        }
+        STRIP_THICKNESS
     }
 
     /// The panel the whole strip opens by hover, when the strip is a bare rail: it holds one
@@ -335,13 +327,7 @@ impl Dock {
             tabs,
             size: self.layout.slot(slot).size,
             overlay,
-            edge_labels: self.layout.edge_labels,
         }
-    }
-
-    /// Turns the titles beside the icons of the left edge tabs on or off.
-    pub fn set_edge_labels(&mut self, on: bool) {
-        self.layout.edge_labels = on;
     }
 
     /// Chooses whether the pointer or a click opens the auto-hiding panels of `slot`.
@@ -1398,6 +1384,16 @@ mod tests {
     }
 
     #[test]
+    fn only_the_bottom_strip_shows_titles_and_every_strip_has_the_icon_thickness() {
+        let dock = dock_with(&[("tree", Slot::Left), ("log", Slot::Bottom)]);
+
+        assert!(!dock.plan(Slot::Left).labelled());
+        assert!(dock.plan(Slot::Bottom).labelled());
+        assert_eq!(dock.plan(Slot::Left).strip_thickness(), STRIP_THICKNESS);
+        assert_eq!(dock.plan(Slot::Bottom).strip_thickness(), STRIP_THICKNESS);
+    }
+
+    #[test]
     fn only_a_lone_unpinned_left_panel_without_titles_makes_the_strip_a_hover_rail() {
         let mut dock = dock_with(&[("tree", Slot::Left), ("log", Slot::Bottom)]);
         assert_eq!(dock.plan(Slot::Left).rail_hover_panel(), None, "docked");
@@ -1409,9 +1405,6 @@ mod tests {
         dock.set_pinned(&id("tree"), false);
         assert_eq!(dock.plan(Slot::Left).rail_hover_panel(), Some(&id("tree")));
         assert_eq!(dock.plan(Slot::Bottom).rail_hover_panel(), None, "bottom");
-
-        dock.set_edge_labels(true);
-        assert_eq!(dock.plan(Slot::Left).rail_hover_panel(), None, "titles");
     }
 
     #[test]

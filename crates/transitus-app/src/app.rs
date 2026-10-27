@@ -1563,7 +1563,6 @@ impl App {
         let mut tasks = Vec::new();
         for request in self.settings.take_requests() {
             match request {
-                SettingsRequest::PanelTabTitles(on) => self.panels.set_edge_labels(on),
                 SettingsRequest::PanelOpenOn(slot, open_on) => {
                     self.panels.set_open_on(slot, open_on);
                 }
@@ -1627,7 +1626,7 @@ impl App {
             .host::<CommandPanel>(&CommandPanel::panel_id())
             .map(CommandPanel::defaults)
             .unwrap_or_default();
-        self.settings.sync_panels(self.panels.edge_labels(), send);
+        self.settings.sync_panels(send);
         self.settings.sync_panel_opening(
             self.panels.open_on(Slot::Left),
             self.panels.open_on(Slot::Bottom),
@@ -8804,27 +8803,6 @@ mod tests {
     }
 
     // ---- Settings rows owned by the panels ----
-
-    #[test]
-    fn the_panel_tab_titles_row_sets_the_edge_labels_and_saves_the_layout() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut app = app_in(&dir, LockedFields::default());
-        app.panels.load_persisted(dir.path());
-        let saved = || std::fs::read_to_string(dir.path().join("panel-layout.toml")).unwrap();
-        assert!(!app.panels.edge_labels());
-
-        let _ = app.update(Message::Settings(
-            settings_screen::Message::PanelTabTitlesToggled(true),
-        ));
-
-        assert!(app.panels.edge_labels());
-        assert!(saved().contains("edge_labels = true"), "{}", saved());
-        let _ = app.update(Message::Settings(
-            settings_screen::Message::PanelTabTitlesToggled(false),
-        ));
-        assert!(!app.panels.edge_labels());
-        assert!(saved().contains("edge_labels = false"), "{}", saved());
-    }
 
     #[test]
     fn the_panel_opening_rows_set_the_triggers_and_folder_memory_and_save_the_layout() {

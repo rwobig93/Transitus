@@ -112,7 +112,6 @@ pub enum RowId {
     /// Listed only while an update is on offer; opens the update window.
     UpdateNow,
     VaultIdleLock,
-    PanelTabTitles,
     SendLineEnding,
     SendConfirmThreshold,
     /// What opens the session list when it is unpinned.
@@ -160,11 +159,7 @@ impl RowId {
     ];
 
     /// The rows of the Panels and sending section, in display order.
-    const PANELS: [Self; 3] = [
-        Self::PanelTabTitles,
-        Self::SendLineEnding,
-        Self::SendConfirmThreshold,
-    ];
+    const PANELS: [Self; 2] = [Self::SendLineEnding, Self::SendConfirmThreshold];
 
     /// The rows of the SSH host keys section, in display order.
     const HOST_KEYS: [Self; 3] = [
@@ -206,7 +201,6 @@ impl RowId {
             Self::LocalApi => strings::DESC_LOCAL_API,
             Self::ScriptLibraryDir => strings::DESC_SCRIPT_LIBRARY_DIR,
             Self::VaultIdleLock => strings::DESC_VAULT_IDLE_LOCK,
-            Self::PanelTabTitles => strings::DESC_PANEL_TAB_TITLES,
             Self::SendLineEnding => strings::DESC_SEND_LINE_ENDING,
             Self::SendConfirmThreshold => strings::DESC_SEND_CONFIRM_THRESHOLD,
             Self::SessionListOpenOn => strings::DESC_SESSION_LIST_OPEN_ON,
@@ -589,8 +583,6 @@ impl ProxyModeChoice {
 /// it ([`SettingsModel::take_requests`]); it never reaches into the panels.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsRequest {
-    /// Show or hide the titles on the left and right panel edge tabs.
-    PanelTabTitles(bool),
     /// What opens the auto-hiding panels of a slot: the pointer or a click.
     PanelOpenOn(Slot, OpenOn),
     /// Whether the session list remembers which folders are open.
@@ -861,8 +853,6 @@ pub enum Message {
     VaultIdleLockSelected(IdleLockChoice),
     SessionLogRetentionEdited(String),
     SessionLogRetentionSubmitted,
-    /// The panel edge tab titles switch; the app applies it to the panels.
-    PanelTabTitlesToggled(bool),
     SessionListOpenOnSelected(OpenOn),
     DrawerOpenOnSelected(OpenOn),
     RememberFoldersToggled(bool),
@@ -1021,7 +1011,6 @@ pub struct SettingsModel {
     /// Check now was pressed and the app has not sent the check yet.
     check_request: bool,
     /// What the panels show now, read from their owners ([`SettingsModel::sync_panels`]).
-    panel_tab_titles: bool,
     session_list_open_on: OpenOn,
     drawer_open_on: OpenOn,
     remember_folders: bool,
@@ -1100,7 +1089,6 @@ impl SettingsModel {
             window_mode_request: None,
             updates: UpdateInfo::default(),
             check_request: false,
-            panel_tab_titles: false,
             session_list_open_on: layout.left_open_on,
             drawer_open_on: layout.bottom_open_on,
             remember_folders: layout.remember_folders,
@@ -1254,8 +1242,7 @@ impl SettingsModel {
 
     /// Shows what the panels currently use. A threshold being typed stays as typed until the
     /// panel's value changes.
-    pub fn sync_panels(&mut self, tab_titles: bool, send: SendDefaults) {
-        self.panel_tab_titles = tab_titles;
+    pub fn sync_panels(&mut self, send: SendDefaults) {
         if send.threshold != self.send.threshold {
             self.threshold_draft = send.threshold.to_string();
             self.threshold_invalid = false;
@@ -1351,8 +1338,7 @@ impl SettingsModel {
                 return RowState::Fixed;
             }
             // Panel preferences live in their own files, not in the settings file.
-            RowId::PanelTabTitles
-            | RowId::SendLineEnding
+            RowId::SendLineEnding
             | RowId::SendConfirmThreshold
             | RowId::SessionListOpenOn
             | RowId::DrawerOpenOn
@@ -1660,12 +1646,6 @@ impl SettingsModel {
             Row::new(id, label, value, self.row_state(id), status)
         };
         vec![
-            row(
-                RowId::PanelTabTitles,
-                strings::LABEL_PANEL_TAB_TITLES,
-                strings::on_off_label(self.panel_tab_titles).to_owned(),
-                None,
-            ),
             row(
                 RowId::SendLineEnding,
                 strings::LABEL_SEND_LINE_ENDING,
@@ -2052,11 +2032,6 @@ impl SettingsModel {
                         return;
                     }
                 }
-            }
-            Message::PanelTabTitlesToggled(on) => {
-                self.panel_tab_titles = on;
-                self.requests.push(SettingsRequest::PanelTabTitles(on));
-                return;
             }
             Message::SessionListOpenOnSelected(open_on) => {
                 self.session_list_open_on = open_on;
@@ -2724,10 +2699,6 @@ impl SettingsModel {
                 )
                 .into()
             }
-            (RowId::PanelTabTitles, true) => key_check(self.panel_tab_titles)
-                .label(strings::PANEL_TAB_TITLES_ENABLE)
-                .on_toggle(Message::PanelTabTitlesToggled)
-                .into(),
             (RowId::SessionListOpenOn, true) => open_on_select(
                 self.session_list_open_on,
                 Message::SessionListOpenOnSelected,
@@ -4084,7 +4055,6 @@ mod tests {
             "Hyperlinks",
             "Strict escapes",
             "Automation API",
-            "Panel tab titles",
             "Send line ending",
             "Confirm send above",
             "Confirm new hosts",
@@ -4142,12 +4112,6 @@ mod tests {
     #[test]
     fn the_protocol_defaults_button_asks_for_the_protocol_profiles_and_saves_nothing() {
         let (mut model, dir) = saving_model();
-        let rows = model.rows();
-        assert!(
-            rows.iter().any(|row| row.id == RowId::PanelTabTitles),
-            "the panel edge tab row stays"
-        );
-
         model.update(Message::OpenProtocolProfiles);
 
         assert_eq!(
@@ -4363,7 +4327,6 @@ mod tests {
     fn the_panel_rows_show_what_the_panels_use() {
         let (mut model, _dir) = saving_model();
         for (id, value) in [
-            (RowId::PanelTabTitles, "Off"),
             (RowId::SendLineEnding, "CR"),
             (RowId::SendConfirmThreshold, "5"),
         ] {
@@ -4371,9 +4334,8 @@ mod tests {
             assert_eq!((row.value.as_str(), row.state), (value, RowState::Editable));
         }
 
-        model.sync_panels(true, sent_by(LineEnding::CrLf, 12));
+        model.sync_panels(sent_by(LineEnding::CrLf, 12));
 
-        assert_eq!(find(&model, RowId::PanelTabTitles).value, "On");
         assert_eq!(find(&model, RowId::SendLineEnding).value, "CR+LF");
         assert_eq!(find(&model, RowId::SendConfirmThreshold).value, "12");
     }
@@ -4381,9 +4343,8 @@ mod tests {
     #[test]
     fn each_panel_edit_makes_one_request_and_writes_no_settings_file() {
         let (mut model, dir) = saving_model();
-        model.sync_panels(false, sent_by(LineEnding::Cr, 5));
+        model.sync_panels(sent_by(LineEnding::Cr, 5));
 
-        model.update(Message::PanelTabTitlesToggled(true));
         model.update(Message::SendLineEndingSelected(LineEnding::Lf));
         model.update(Message::SendThresholdEdited(" 40 ".to_owned()));
         model.update(Message::SendThresholdSubmitted);
@@ -4391,13 +4352,11 @@ mod tests {
         assert_eq!(
             model.take_requests(),
             [
-                SettingsRequest::PanelTabTitles(true),
                 SettingsRequest::SendDefaults(sent_by(LineEnding::Lf, 5)),
                 SettingsRequest::SendDefaults(sent_by(LineEnding::Lf, 40)),
             ]
         );
         assert!(model.take_requests().is_empty(), "a request is taken once");
-        assert_eq!(find(&model, RowId::PanelTabTitles).value, "On");
         assert_eq!(find(&model, RowId::SendLineEnding).value, "LF");
         assert_eq!(find(&model, RowId::SendConfirmThreshold).value, "40");
         assert!(!settings_file_exists(&dir));
@@ -4524,7 +4483,7 @@ mod tests {
     #[test]
     fn a_threshold_outside_1_to_1000_is_refused_with_a_message_until_it_is_fixed() {
         let (mut model, _dir) = saving_model();
-        model.sync_panels(false, sent_by(LineEnding::Cr, 5));
+        model.sync_panels(sent_by(LineEnding::Cr, 5));
 
         for bad in ["0", "1001", "many", "", "2.5", "-1"] {
             model.update(Message::SendThresholdEdited(bad.to_owned()));
@@ -4556,10 +4515,10 @@ mod tests {
     #[test]
     fn a_threshold_being_typed_survives_a_refresh_from_the_panel() {
         let (mut model, _dir) = saving_model();
-        model.sync_panels(false, sent_by(LineEnding::Cr, 5));
+        model.sync_panels(sent_by(LineEnding::Cr, 5));
         model.update(Message::SendThresholdEdited("7".to_owned()));
 
-        model.sync_panels(false, sent_by(LineEnding::Cr, 5));
+        model.sync_panels(sent_by(LineEnding::Cr, 5));
         model.update(Message::SendThresholdSubmitted);
 
         assert_eq!(
@@ -4568,7 +4527,7 @@ mod tests {
         );
 
         // A change made in the panel itself replaces the draft.
-        model.sync_panels(false, sent_by(LineEnding::Lf, 20));
+        model.sync_panels(sent_by(LineEnding::Lf, 20));
         model.update(Message::SendThresholdSubmitted);
         assert_eq!(
             model.take_requests(),
@@ -6077,9 +6036,8 @@ mod tests {
             (SettingsSection::Network, 1),
             // The idle lock list.
             (SettingsSection::Vault, 1),
-            // The panel tab titles switch, the send line ending list, the confirmation
-            // threshold field with its Apply button.
-            (SettingsSection::PanelsSending, 4),
+            // The send line ending list, the confirmation threshold field with its Apply button.
+            (SettingsSection::PanelsSending, 3),
             // The session list and drawer trigger lists and the folder memory switch.
             (SettingsSection::PanelOpening, 3),
             // The three host key lists.
@@ -6404,13 +6362,13 @@ mod tests {
             let panels = down(&mut model, SettingsSection::PanelsSending);
             assert!(
                 matches!(
-                    panels[1][..],
+                    panels[0][..],
                     [Message::SendLineEndingSelected(LineEnding::Lf)]
                 ),
                 "{:?}",
-                panels[1]
+                panels[0]
             );
-            for at in [0, 2, 3] {
+            for at in [1, 2] {
                 assert!(
                     panels[at].is_empty(),
                     "Down does nothing on panel control {at}: {:?}",
@@ -6485,14 +6443,9 @@ mod tests {
             );
             let panels = space(&mut model, SettingsSection::PanelsSending);
             assert!(
-                matches!(panels[0][..], [Message::PanelTabTitlesToggled(true)]),
+                matches!(panels[2][..], [Message::SendThresholdSubmitted]),
                 "{:?}",
-                panels[0]
-            );
-            assert!(
-                matches!(panels[3][..], [Message::SendThresholdSubmitted]),
-                "{:?}",
-                panels[3]
+                panels[2]
             );
             let opening = space(&mut model, SettingsSection::PanelOpening);
             assert!(

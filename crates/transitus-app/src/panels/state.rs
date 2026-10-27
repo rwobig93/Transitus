@@ -93,11 +93,6 @@ pub enum OpenOn {
 #[serde(default)]
 pub struct PanelLayout {
     pub schema_version: u32,
-    /// Draw each panel's title beside its icon on the left edge strip (12-56). Off by default:
-    /// that strip then shows the icon alone, named by a tooltip and by a tip while the tab has
-    /// keyboard focus. The bottom strip always shows both. Declared before the tables because
-    /// TOML wants plain values first.
-    pub edge_labels: bool,
     /// What opens the unpinned left panel, the session list. A plain value, so also declared
     /// before the tables.
     pub left_open_on: OpenOn,
@@ -228,7 +223,6 @@ impl Default for PanelLayout {
                 visible: true,
                 size: Slot::Bottom.default_size(),
             },
-            edge_labels: false,
             left_open_on: OpenOn::Hover,
             bottom_open_on: OpenOn::Click,
             remember_folders: true,
@@ -330,7 +324,6 @@ mod tests {
         let mut layout = PanelLayout::default();
         layout.left.size = 300.0;
         layout.bottom.visible = false;
-        layout.edge_labels = true;
         *layout.panel_mut(&PanelId::new("tree")) = PanelPref {
             pinned: false,
             collapsed: true,
@@ -368,12 +361,12 @@ mod tests {
         let old = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             old.path().join(LAYOUT_FILE_NAME),
-            "schema_version = 2\nedge_labels = true\n",
+            "schema_version = 2\nleft_open_on = \"click\"\n",
         )
         .expect("write");
         let outcome = store(&old).load();
         assert!(outcome.notice.is_none(), "{:?}", outcome.notice);
-        assert!(outcome.layout.edge_labels);
+        assert_eq!(outcome.layout.left_open_on, OpenOn::Click);
         assert_eq!(outcome.layout.connect_width, None);
         assert_eq!(outcome.layout.connect_width(), CONNECT_WIDTH_DEFAULT);
     }
@@ -388,7 +381,7 @@ mod tests {
         let old = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             old.path().join(LAYOUT_FILE_NAME),
-            "schema_version = 2\nedge_labels = true\n",
+            "schema_version = 2\n\n[left]\nsize = 300.0\n",
         )
         .expect("write");
         let loaded = store(&old).load().layout;
@@ -584,7 +577,7 @@ mod tests {
         let store = store(&dir);
         std::fs::write(
             dir.path().join(LAYOUT_FILE_NAME),
-            "schema_version = 2\nedge_labels = true\ndrawer = \"scripts\"\n\n\
+            "schema_version = 2\nleft_open_on = \"click\"\ndrawer = \"scripts\"\n\n\
              [bottom]\nvisible = true\nsize = 200.0\n",
         )
         .expect("write");
@@ -593,7 +586,11 @@ mod tests {
 
         assert!(outcome.notice.is_none(), "{:?}", outcome.notice);
         assert_eq!(outcome.layout.drawer, None);
-        assert!(outcome.layout.edge_labels, "the rest of the file is kept");
+        assert_eq!(
+            outcome.layout.left_open_on,
+            OpenOn::Click,
+            "the rest of the file is kept"
+        );
         assert_eq!(outcome.layout.bottom.size, 200.0);
 
         store.save(&outcome.layout).expect("save");
@@ -611,7 +608,7 @@ mod tests {
         let store = store(&dir);
         std::fs::write(
             dir.path().join(LAYOUT_FILE_NAME),
-            "schema_version = 1\nedge_labels = true\n\n[left]\nvisible = true\nsize = 300.0\n\n\
+            "schema_version = 1\nleft_open_on = \"click\"\n\n[left]\nvisible = true\nsize = 300.0\n\n\
              [bottom]\nvisible = true\nsize = 200.0\n\n\
              [panels.command-panel]\npinned = false\n\n[panels.button-bars]\ncollapsed = true\n\n\
              [panels.scripts]\npinned = false\n\n[panels.\"sftp:host#0\"]\ncollapsed = true\n\n\
@@ -625,7 +622,7 @@ mod tests {
         let layout = outcome.layout;
         assert_eq!(layout.schema_version, PanelLayout::LAYOUT_SCHEMA_VERSION);
         assert_eq!(layout.drawer, None);
-        assert!(layout.edge_labels);
+        assert_eq!(layout.left_open_on, OpenOn::Click);
         assert_eq!(layout.bottom.size, 200.0, "the drawer keeps the old height");
         let ids: Vec<_> = layout.panels.keys().map(String::as_str).collect();
         assert_eq!(ids, ["session-tree"], "left panels keep their flags");
@@ -672,9 +669,24 @@ mod tests {
         assert_eq!(layout.left, PanelLayout::default().left);
         assert!(!layout.bottom.visible);
         assert_eq!(layout.bottom.size, Slot::Bottom.default_size());
-        assert!(
-            !layout.edge_labels,
-            "a file from before the option keeps the icon-only strips"
-        );
+    }
+
+    #[test]
+    fn the_retired_edge_labels_key_is_ignored_and_not_written_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store(&dir);
+        std::fs::write(
+            dir.path().join(LAYOUT_FILE_NAME),
+            "schema_version = 2\nedge_labels = true\n",
+        )
+        .expect("write");
+
+        let outcome = store.load();
+
+        assert!(outcome.notice.is_none(), "{:?}", outcome.notice);
+        assert_eq!(outcome.layout, PanelLayout::default());
+
+        store.save(&outcome.layout).expect("save");
+        assert!(!written(&dir).contains("edge_labels"), "{}", written(&dir));
     }
 }

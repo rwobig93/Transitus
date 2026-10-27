@@ -458,18 +458,6 @@ impl<M: Send + 'static> Panels<M> {
             .filter_map(|host| host.popup())
     }
 
-    /// Shows or hides the titles beside the icons of the left edge tabs and saves the
-    /// choice (12-56). The saved layout file can also set it (`edge_labels`).
-    pub fn set_edge_labels(&mut self, on: bool) {
-        self.dock.set_edge_labels(on);
-        self.persist();
-    }
-
-    /// Whether the left edge tabs show their titles.
-    pub fn edge_labels(&self) -> bool {
-        self.dock.layout().edge_labels
-    }
-
     /// Chooses whether the pointer or a click opens the auto-hiding panels of `slot` and saves
     /// the choice. Clicks, F6 and the shortcuts open them either way.
     pub fn set_open_on(&mut self, slot: Slot, open_on: OpenOn) {

@@ -328,11 +328,7 @@ fn tab_button<'a, M: Clone + Send + 'static>(
         // The strip is a fixed height: only the side padding is the tab strip's.
         Slot::Bottom => [1.0, TAB_PADDING[1]],
     })
-    .width(if labelled && slot != Slot::Bottom {
-        Length::Fill
-    } else {
-        Length::Shrink
-    })
+    .width(Length::Shrink)
     .position(position);
     let button = if tab.kind == TabKind::Drawer {
         let control = control.style(move |theme, status| style::tab_button(theme, status, open));
@@ -581,29 +577,6 @@ mod tests {
         // The left strip is icon only by default, the bottom one shows both.
         assert_eq!(left, [name("tree", false)]);
         assert_eq!(bottom, [name("log", true)]);
-    }
-
-    #[test]
-    fn the_edge_label_layout_flag_shows_titles_on_the_side_strip_and_widens_it() {
-        let mut panels = collapsed_panels();
-        let icon_only = panels.dock().plan(Slot::Left).extent();
-        assert_eq!(icon_only, super::super::dock::STRIP_THICKNESS);
-
-        panels.set_edge_labels(true);
-
-        let [left, bottom] = strip_names(&panels);
-        assert_eq!(left, [name("tree", true)]);
-        assert_eq!(bottom, [name("log", true)]);
-        assert_eq!(
-            panels.dock().plan(Slot::Left).extent(),
-            super::super::dock::LABELLED_STRIP_WIDTH,
-            "the left strip makes room for the titles"
-        );
-        assert_eq!(
-            panels.dock().plan(Slot::Bottom).extent(),
-            super::super::dock::STRIP_THICKNESS,
-            "the bottom strip keeps its height"
-        );
     }
 
     #[test]
@@ -884,18 +857,6 @@ mod tests {
         assert_eq!(rail.focusable_count(), 1);
         let pressed = debug(rail.activate_each(iced::keyboard::key::Named::Enter));
         assert_eq!(pressed, ["[TabClicked(PanelId(\"tree\"))]"]);
-    }
-
-    #[test]
-    fn with_panel_titles_on_the_unpinned_strip_keeps_its_tab_look() {
-        let mut panels = open_overlay_panels();
-        panels.set_edge_labels(true);
-
-        let left = crate::widgets::annotated::probe::collect::<ControlName, Message>(
-            slots_of(&panels).left.take().expect("strip"),
-        );
-
-        assert_eq!(left, [name("tree", true)]);
     }
 
     #[test]

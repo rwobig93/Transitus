@@ -25,7 +25,7 @@ The sections are listed in this order. **Administrator policy problems** and **S
 | Updates | See [Updates](#updates) |
 | Network | The app-wide proxy, see [Network](#network) |
 | Credential vault | Vault idle lock |
-| Panels and sending | Panel tab titles, send line ending, confirm send above |
+| Panels and sending | Send line ending, confirm send above |
 | Panel opening | What opens the session list and the Extensibility drawer, remember folder state |
 | SSH host keys | Confirm new hosts, strict KEX, legacy host keys |
 | Custom themes | See [Create, edit and delete a custom theme](#create-edit-and-delete-a-custom-theme) |
@@ -49,7 +49,6 @@ The sections are listed in this order. **Administrator policy problems** and **S
 | Automation API | On, Off | On | Lets [scripts](scripting.md) and command-line tools drive Transitus. A running Transitus instance that already serves the API is reached instead of starting a second server |
 | Script folder | An absolute folder path, or empty | `Default` (`scripts` in the data folder) | Under **Automation**. Where the [script library](scripting.md) lives. Type a path and choose **Apply**, or choose **Browse...** to pick a folder. Empty or `Default` restores the default; a relative path is not used and is listed under the settings problems. Applies after Transitus restarts; existing scripts are not moved. On Linux a warning is listed when other users can write to the folder; Windows permissions are not checked. Stored as `script_library_dir` in `settings.toml`; no administrator policy governs it |
 | Vault idle lock | Never, 5, 15, 30 minutes, 1 hour, 2, 4, 8, 12 hours, 1, 2, 3 or 7 days | 15 minutes | Under **Credential vault**. Locks an unlocked [vault](vault.md#locking) when no keyboard, mouse or touch input reached any Transitus window for that long. Stored as `vault_idle_lock_minutes` in `settings.toml`, `0` for never; another value written into the file is kept within 1 to 10080 minutes (7 days) and shown as it is |
-| Panel tab titles | On, Off | Off | Under **Panels and sending**. Shows each panel's name beside its icon on the left edge tabs; the bottom tabs always show it. Stored as `edge_labels` in `panel-layout.toml`, not in `settings.toml` |
 | Send line ending | CR, LF, CR+LF | CR | Under **Panels and sending**. The line ending the [send panel](broadcast.md#send-modes) starts from; raw sends add none. Stored in `command-panel.toml`, where the panel's own list changes the same value |
 | Confirm send above | A whole number from 1 to 1000 | 5 | Under **Panels and sending**. Type the number and choose **Apply**. A send to more sessions than this [asks first](broadcast.md#confirmation-for-large-sends). Stored as `confirm_threshold` in `command-panel.toml` |
 | Session list opens on | Hover, Click | Hover | Under **Panel opening**. What opens the [session list](folders.md#pin-or-auto-hide-the-session-list) while it is unpinned: the pointer reaching its tab at the left edge, or a click on it. F6 opens it either way. Stored as `left_open_on` in `panel-layout.toml` |

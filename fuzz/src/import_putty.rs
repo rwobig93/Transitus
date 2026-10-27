@@ -24,7 +24,7 @@ pub fn run(data: &[u8]) {
                 return;
             };
             for forward in PortForward::parse_list(text).unwrap_or_default() {
-                assert_ne!(forward.source_port, 0);
+                assert_ne!(forward.source_port, transitus_import::ForwardPort::Number(0));
                 match forward.kind {
                     ForwardKind::Dynamic => assert!(forward.destination.is_none()),
                     ForwardKind::Local | ForwardKind::Remote => {

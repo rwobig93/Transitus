@@ -454,31 +454,31 @@ fn port_forwards_cover_local_remote_and_dynamic() {
             PortForward {
                 kind: ForwardKind::Local,
                 bind_address: None,
-                source_port: 8080,
+                source_port: ForwardPort::Number(8080),
                 destination: Some(("localhost".into(), ForwardPort::Number(80))),
             },
             PortForward {
                 kind: ForwardKind::Remote,
                 bind_address: None,
-                source_port: 9000,
+                source_port: ForwardPort::Number(9000),
                 destination: Some(("intranet.example.invalid".into(), ForwardPort::Number(9000),)),
             },
             PortForward {
                 kind: ForwardKind::Dynamic,
                 bind_address: None,
-                source_port: 1080,
+                source_port: ForwardPort::Number(1080),
                 destination: None,
             },
             PortForward {
                 kind: ForwardKind::Local,
                 bind_address: Some("127.0.0.1".into()),
-                source_port: 2222,
+                source_port: ForwardPort::Number(2222),
                 destination: Some(("::1".into(), ForwardPort::Number(22))),
             },
             PortForward {
                 kind: ForwardKind::Dynamic,
                 bind_address: None,
-                source_port: 1081,
+                source_port: ForwardPort::Number(1081),
                 destination: None,
             },
         ]
@@ -506,11 +506,11 @@ fn address_family_prefixes_and_service_names_are_well_formed_forwards() {
 
     assert_eq!(forwards.len(), 6);
     assert_eq!(forwards[0].kind, ForwardKind::Local);
-    assert_eq!(forwards[0].source_port, 8080);
+    assert_eq!(forwards[0].source_port, ForwardPort::Number(8080));
     assert_eq!(forwards[1].kind, ForwardKind::Remote);
-    assert_eq!(forwards[1].source_port, 2222);
+    assert_eq!(forwards[1].source_port, ForwardPort::Number(2222));
     assert_eq!(forwards[2].kind, ForwardKind::Dynamic);
-    assert_eq!(forwards[2].source_port, 1080);
+    assert_eq!(forwards[2].source_port, ForwardPort::Number(1080));
     assert_eq!(forwards[3].bind_address.as_deref(), Some("::1"));
     assert_eq!(
         forwards[4].destination,
@@ -527,6 +527,55 @@ fn a_service_name_forward_is_reported_as_unmapped_and_keeps_the_session() {
 
     assert_eq!(bundle.entities.sessions.len(), 1);
     assert!(unmapped(&bundle, "s").contains("PortForwardings"));
+}
+
+#[test]
+fn a_forward_key_without_a_letter_is_a_local_forward() {
+    let forwards =
+        PortForward::parse_list("8080=host:80,A9090=h:90,L7070=h:70,R6060=h:60").expect("parses");
+
+    assert_eq!(forwards.len(), 4);
+    assert_eq!(forwards[0].kind, ForwardKind::Local);
+    assert_eq!(forwards[0].source_port, ForwardPort::Number(8080));
+    assert_eq!(
+        forwards[0].destination,
+        Some(("host".into(), ForwardPort::Number(80)))
+    );
+    assert_eq!(forwards[1].kind, ForwardKind::Local);
+    assert_eq!(forwards[1].source_port, ForwardPort::Number(9090));
+    assert_eq!(forwards[2].kind, ForwardKind::Local);
+    assert_eq!(forwards[3].kind, ForwardKind::Remote);
+
+    let bundle = ssh_file("PortForwardings=8080=host:80\n");
+    assert_eq!(forwards_of(&bundle).len(), 1);
+    assert!(!unmapped(&bundle, "s").contains("PortForwardings"));
+}
+
+#[test]
+fn a_service_name_source_port_leaves_the_forward_out_and_keeps_the_session() {
+    let forwards = PortForward::parse_list("Lhttp-alt=host:80").expect("parses");
+    assert_eq!(
+        forwards[0].source_port,
+        ForwardPort::Service("http-alt".into())
+    );
+
+    let bundle = ssh_file("PortForwardings=Lhttp-alt=host:80,D1081\n");
+    assert_eq!(bundle.entities.sessions.len(), 1);
+    assert_eq!(forwards_of(&bundle).len(), 1);
+    assert!(unmapped(&bundle, "s").contains("PortForwardings"));
+}
+
+#[test]
+fn malformed_forward_entries_still_fail_the_session() {
+    for list in [
+        "=host:80",
+        "L=host:80",
+        "L!!!=host:80",
+        "L8080=",
+        "L:8080=h:80",
+    ] {
+        assert!(PortForward::parse_list(list).is_err(), "{list}");
+    }
 }
 
 #[test]
@@ -554,14 +603,12 @@ fn one_family_prefixed_forward_does_not_fail_the_whole_registry_import() {
 #[test]
 fn malformed_port_forwards_are_rejected_not_dropped() {
     for text in [
-        "X8080=host:80",
         "L8080",
         "L8080=host",
         "L8080=host:0",
         "L8080=host:99999",
         "L8080=host:+80",
         "L0=host:80",
-        "Labc=host:80",
         "L8080=:80",
         "L:80=host:80",
         "R9000=",
@@ -570,11 +617,9 @@ fn malformed_port_forwards_are_rejected_not_dropped() {
         "L8080=host:80,bogus",
         "L8080=host:80\\",
         "=host:80",
-        "4X8080=h:80",
         "L8080=host:ht tp",
         "L8080=host:1http",
         "L8080=host:ht.tp",
-        "L[::1]:http=host:80",
         "L8080=http",
     ] {
         assert!(

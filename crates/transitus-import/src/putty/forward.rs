@@ -17,8 +17,8 @@ pub enum ForwardKind {
     Dynamic,
 }
 
-/// A port as PuTTY writes it: a number, or (destinations only) a service name such as `http`
-/// that PuTTY resolves when it connects.
+/// A port as PuTTY writes it: a number, or a service name such as `http` that PuTTY resolves
+/// when it connects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForwardPort {
     Number(u16),
@@ -57,7 +57,7 @@ pub struct PortForward {
     pub kind: ForwardKind,
     /// The interface to listen on; `None` is PuTTY's default.
     pub bind_address: Option<String>,
-    pub source_port: u16,
+    pub source_port: ForwardPort,
     /// Host and port to connect to; `None` for [`ForwardKind::Dynamic`].
     pub destination: Option<(String, ForwardPort)>,
 }
@@ -71,7 +71,8 @@ impl PortForward {
     /// - `D[bind:]port` dynamic forward, written with no value (older files and PuTTY's
     ///   in-memory form also use `L[bind:]port=D`);
     /// - any key may start with the address family `A`, `4` or `6`, which is read and ignored;
-    /// - a destination port may be a service name, kept as [`ForwardPort::Service`].
+    /// - a key without the `L`, `R` or `D` letter is a local forward, as in PuTTY;
+    /// - a port may be a service name, kept as [`ForwardPort::Service`].
     ///
     /// Any entry that does not fit is an error naming the problem, never silently dropped.
     pub fn parse_list(text: &str) -> Result<Vec<Self>> {
@@ -90,17 +91,16 @@ impl PortForward {
             .key
             .strip_prefix(['A', '4', '6'])
             .unwrap_or(&entry.key);
-        let mut key = key.chars();
-        let letter = key.next();
-        let (bind_address, source_port) = split_endpoint(key.as_str(), "source", false)?;
-        let ForwardPort::Number(source_port) = source_port else {
-            return Err(bad("a forward source port is not valid"));
+        let (letter, key) = match key.chars().next() {
+            Some(letter @ ('L' | 'R' | 'D')) => (letter, &key[1..]),
+            _ => ('L', key),
         };
+        let (bind_address, source_port) = split_endpoint(key, "source", true)?;
         let value = entry.value.as_deref().unwrap_or("");
         let (kind, destination) = match (letter, value) {
-            (Some('D'), "") | (Some('L'), "D") => (ForwardKind::Dynamic, None),
-            (Some('D'), _) => return Err(bad("a dynamic forward has a destination")),
-            (Some(letter @ ('L' | 'R')), value) => {
+            ('D', "") | ('L', "D") => (ForwardKind::Dynamic, None),
+            ('D', _) => return Err(bad("a dynamic forward has a destination")),
+            (letter, value) => {
                 let (host, port) = split_endpoint(value, "destination", true)?;
                 let host = host.ok_or_else(|| bad("a forward has no destination host"))?;
                 let kind = if letter == 'L' {
@@ -110,7 +110,6 @@ impl PortForward {
                 };
                 (kind, Some((host, port)))
             }
-            _ => return Err(bad("a forward is not local, remote or dynamic")),
         };
         Ok(Self {
             kind,
@@ -124,8 +123,11 @@ impl PortForward {
 impl PortForward {
     /// The stored form of this forward, or `None` when it cannot be stored without exposing
     /// it: it listens beyond loopback (an explicit address, or `accept_all` with none), has a
-    /// service-name destination or does not validate. `allow_non_loopback_bind` is never set.
+    /// service-name port or does not validate. `allow_non_loopback_bind` is never set.
     pub(super) fn to_spec(&self, accept_all: AcceptAll) -> Option<PortForwardSpec> {
+        let ForwardPort::Number(source_port) = self.source_port else {
+            return None;
+        };
         let bind = self.bind_address.as_deref();
         let accepts_all = match self.kind {
             ForwardKind::Remote => accept_all.remote,
@@ -146,21 +148,21 @@ impl PortForward {
         let spec = match (self.kind, destination) {
             (ForwardKind::Local, Some((remote_host, remote_port))) => PortForwardSpec::Local {
                 bind_addr: local_bind(),
-                bind_port: self.source_port,
+                bind_port: source_port,
                 remote_host,
                 remote_port,
                 allow_non_loopback_bind: false,
             },
             (ForwardKind::Remote, Some((local_host, local_port))) => PortForwardSpec::Remote {
                 remote_bind_addr: bind.unwrap_or("localhost").to_owned(),
-                remote_bind_port: self.source_port,
+                remote_bind_port: source_port,
                 local_host,
                 local_port,
                 allow_non_loopback_bind: false,
             },
             (ForwardKind::Dynamic, None) => PortForwardSpec::Dynamic {
                 bind_addr: local_bind(),
-                bind_port: self.source_port,
+                bind_port: source_port,
                 allow_non_loopback_bind: false,
                 socks_auth_required: false,
                 credential: None,

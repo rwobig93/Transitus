@@ -125,6 +125,8 @@ transitus-display = { version = "0.1.0", path = "../transitus-display" }
 transitus-import = { version = "0.1.0", path = "../transitus-import" }
 # FTP and FTPS file-manager tabs (`files::ftp`).
 transitus-ftp = { version = "0.1.0", path = "../transitus-ftp" }
+# Local shell tabs (`session::transports`): the user's shell on a pseudo terminal.
+transitus-local = { version = "0.1.0", path = "../transitus-local" }
 transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
 transitus-rfb = { version = "0.1.0", path = "../transitus-rfb" }
 # 7-2: RDP sessions (rdp_session) on the IronRDP client core.

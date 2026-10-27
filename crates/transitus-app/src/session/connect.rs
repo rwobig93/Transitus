@@ -22,6 +22,7 @@
 
 use std::time::{Duration, Instant};
 
+use transitus_local::ShellExit;
 use transitus_proto::transport::{ErrorKind, TransportEvent, TransportState};
 
 use crate::strings;
@@ -47,6 +48,8 @@ pub enum DisconnectReason {
     AuthFailed { detail: Option<String> },
     /// The session could not be started at all (no runtime, bad configuration).
     NotStarted { detail: String },
+    /// The local shell ended on its own; Enter starts a new one.
+    ShellExited { exit: ShellExit },
 }
 
 impl DisconnectReason {
@@ -58,7 +61,10 @@ impl DisconnectReason {
     /// Whether the session went down on its own rather than closed by the user or ended
     /// cleanly: its tab shows the failure panel.
     pub fn is_failure(&self) -> bool {
-        !matches!(self, Self::ClosedByUser | Self::Closed)
+        !matches!(
+            self,
+            Self::ClosedByUser | Self::Closed | Self::ShellExited { .. }
+        )
     }
 
     fn from_failure(kind: ErrorKind, detail: Option<String>, was_connected: bool) -> Self {
@@ -77,9 +83,9 @@ impl From<&DisconnectReason> for FailureReport {
     /// The detail is the transport's whole error text when there is one, else the reason.
     fn from(reason: &DisconnectReason) -> Self {
         let (kind, detail) = match reason {
-            DisconnectReason::ClosedByUser | DisconnectReason::Closed => {
-                (FailureReason::Closed, None)
-            }
+            DisconnectReason::ClosedByUser
+            | DisconnectReason::Closed
+            | DisconnectReason::ShellExited { .. } => (FailureReason::Closed, None),
             DisconnectReason::ConnectFailed { detail } => {
                 let timed_out = detail.as_deref().is_some_and(says_timed_out);
                 let kind = if timed_out {
@@ -287,6 +293,19 @@ impl SessionConnection {
         self.connect_error.clone().or_else(|| self.ended.clone())
     }
 
+    /// The local shell has ended with `exit`: a link that went down without the user closing it
+    /// is the shell's own end.
+    pub fn set_shell_exit(&mut self, exit: ShellExit) -> bool {
+        match self.state {
+            ConnectionState::Disconnected(
+                DisconnectReason::Closed | DisconnectReason::ConnectionLost { .. },
+            ) => self.set(ConnectionState::Disconnected(
+                DisconnectReason::ShellExited { exit },
+            )),
+            _ => false,
+        }
+    }
+
     /// The user disconnected (or the tab closed). Final until [`reconnect`](Self::reconnect).
     pub fn disconnect_by_user(&mut self) -> bool {
         self.set(ConnectionState::Disconnected(
@@ -434,6 +453,66 @@ mod tests {
         assert_eq!(
             c.state(),
             &ConnectionState::Disconnected(DisconnectReason::ClosedByUser)
+        );
+    }
+
+    #[test]
+    fn a_link_that_ended_with_the_shell_says_how_the_shell_ended() {
+        let exit = ShellExit::code(3);
+        for end in [
+            TransportState::Closed,
+            TransportState::Failed(ErrorKind::Io),
+        ] {
+            let mut c = SessionConnection::new();
+            c.on_state(TransportState::Connected);
+            c.on_state(end);
+            assert!(c.set_shell_exit(exit));
+            let ConnectionState::Disconnected(reason) = c.state() else {
+                panic!("expected Disconnected, got {:?}", c.state());
+            };
+            assert_eq!(reason, &DisconnectReason::ShellExited { exit });
+            assert_eq!(reason.text(), "the shell exited (code 3)");
+            assert!(!reason.is_failure());
+        }
+    }
+
+    #[test]
+    fn the_shell_exit_changes_neither_a_user_disconnect_nor_a_failed_connect() {
+        let exit = ShellExit::code(1);
+        let mut c = SessionConnection::new();
+        c.on_state(TransportState::Connected);
+        c.disconnect_by_user();
+        assert!(!c.set_shell_exit(exit));
+        assert_eq!(
+            c.state(),
+            &ConnectionState::Disconnected(DisconnectReason::ClosedByUser)
+        );
+
+        let mut c = SessionConnection::new();
+        c.on_state(TransportState::Failed(ErrorKind::Connect));
+        assert!(!c.set_shell_exit(exit));
+        assert!(matches!(
+            c.state(),
+            ConnectionState::Disconnected(DisconnectReason::ConnectFailed { .. })
+        ));
+    }
+
+    #[test]
+    fn a_shell_ended_by_a_signal_names_the_signal() {
+        let signalled = ShellExit {
+            code: None,
+            signal: Some(9),
+        };
+        assert_eq!(
+            DisconnectReason::ShellExited { exit: signalled }.text(),
+            "the shell exited (signal 9)"
+        );
+        assert_eq!(
+            DisconnectReason::ShellExited {
+                exit: ShellExit::default()
+            }
+            .text(),
+            "the shell exited"
         );
     }
 

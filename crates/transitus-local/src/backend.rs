@@ -3,6 +3,7 @@
 //! the scripted one for tests.
 
 use std::fmt;
+use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -231,6 +232,60 @@ impl AsyncRead for ChannelReader {
     }
 }
 
+type Wait = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// A terminal output stream whose end (EOF or an error) is held back, for up to `grace`, until
+/// the shell's exit is known: the terminal side usually closes a moment before the shell is
+/// reaped, and whoever sees the output end should be able to read why.
+pub(crate) struct EndsWithExit {
+    inner: PtyReader,
+    exit: watch::Receiver<Option<ShellExit>>,
+    grace: Duration,
+    held: Option<(io::Result<()>, Wait)>,
+}
+
+impl EndsWithExit {
+    pub(crate) fn new(
+        inner: PtyReader,
+        exit: watch::Receiver<Option<ShellExit>>,
+        grace: Duration,
+    ) -> Self {
+        Self {
+            inner,
+            exit,
+            grace,
+            held: None,
+        }
+    }
+}
+
+impl AsyncRead for EndsWithExit {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if this.held.is_none() {
+            let before = buf.filled().len();
+            let result = std::task::ready!(Pin::new(&mut this.inner).poll_read(cx, buf));
+            let ended = result.is_err() || buf.filled().len() == before;
+            if !ended || this.exit.borrow().is_some() {
+                return Poll::Ready(result);
+            }
+            let (mut exit, grace) = (this.exit.clone(), this.grace);
+            let wait: Wait = Box::pin(async move {
+                let _ = tokio::time::timeout(grace, exit.wait_for(Option::is_some)).await;
+            });
+            this.held = Some((result, wait));
+        }
+        let (_, wait) = this.held.as_mut().expect("held above");
+        std::task::ready!(wait.as_mut().poll(cx));
+        let (result, _) = this.held.take().expect("held above");
+        Poll::Ready(result)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use tokio::io::AsyncReadExt;
@@ -252,6 +307,57 @@ mod tests {
         let mut rest = Vec::new();
         reader.read_to_end(&mut rest).await.unwrap();
         assert_eq!(rest, b"lo world");
+    }
+
+    fn ended_stream() -> PtyReader {
+        let (tx, rx) = mpsc::channel(1);
+        drop(tx);
+        Box::new(ChannelReader::new(rx))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_output_end_waits_for_the_exit() {
+        let (exit, rx) = watch::channel(None);
+        let mut reader = EndsWithExit::new(ended_stream(), rx, Duration::from_secs(2));
+        let mut buf = [0u8; 4];
+        let mut read = Box::pin(reader.read(&mut buf));
+        tokio::time::timeout(Duration::from_millis(500), &mut read)
+            .await
+            .expect_err("EOF is held while the exit is unknown");
+        exit.send_replace(Some(ShellExit::code(3)));
+        assert_eq!(read.await.unwrap(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_output_end_is_not_held_longer_than_the_grace() {
+        let (_exit, rx) = watch::channel(None);
+        let mut reader = EndsWithExit::new(ended_stream(), rx, Duration::from_secs(2));
+        let started = tokio::time::Instant::now();
+        assert_eq!(reader.read(&mut [0u8; 4]).await.unwrap(), 0);
+        assert_eq!(started.elapsed(), Duration::from_secs(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_output_end_is_not_held_when_the_exit_is_known() {
+        let (_exit, rx) = watch::channel(Some(ShellExit::code(0)));
+        let mut reader = EndsWithExit::new(ended_stream(), rx, Duration::from_secs(2));
+        let started = tokio::time::Instant::now();
+        assert_eq!(reader.read(&mut [0u8; 4]).await.unwrap(), 0);
+        assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn output_before_the_end_is_never_held() {
+        let (tx, rx) = mpsc::channel(1);
+        let (_exit, exit_rx) = watch::channel(None);
+        let mut reader = EndsWithExit::new(
+            Box::new(ChannelReader::new(rx)),
+            exit_rx,
+            Duration::from_secs(2),
+        );
+        tx.send(b"ok".to_vec()).await.unwrap();
+        let mut buf = [0u8; 4];
+        assert_eq!(reader.read(&mut buf).await.unwrap(), 2);
     }
 
     #[test]

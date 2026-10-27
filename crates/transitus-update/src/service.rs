@@ -112,6 +112,7 @@ pub enum SessionProtocol {
     Ssh,
     Telnet,
     Serial,
+    LocalShell,
     Rdp,
     Vnc,
 }

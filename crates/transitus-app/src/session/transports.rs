@@ -39,10 +39,13 @@ use std::time::Duration;
 use tokio::sync::{broadcast, watch};
 use transitus_core::model::{
     CredentialRef, InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, KnockSequence,
-    ProfileChoice, ProfileProtocol, SerialSessionConfig, SmartCardKeyChoice, SshAuthMethod,
-    SshConfigProfile, SshConfigProfileId, SshSessionConfig,
+    ProfileChoice, ProfileProtocol, ProtocolConfig, SerialSessionConfig, SmartCardKeyChoice,
+    SshAuthMethod, SshConfigProfile, SshConfigProfileId, SshSessionConfig,
 };
 use transitus_core::profiles::{PolicyBaseline, Profiles, ProtocolProfileSet};
+use transitus_local::{
+    LocalShellTransport, PtyBackend, ShellExit, ShellLaunch, SystemEnv, local_policy,
+};
 use transitus_proto::keepalive::{CustomKeepaliveHook, KeepaliveHooks, ProtocolKeepaliveHook};
 use transitus_proto::lifecycle::{ConnectionLifecycle, ReconnectPolicy, Refresh};
 use transitus_proto::transport::{
@@ -251,6 +254,8 @@ pub struct Launch {
     pub forwards: Option<SessionForwards>,
     /// Break/DTR/RTS for serial sessions.
     pub serial: Option<SerialControl>,
+    /// How the local shell ended, once it has (local shell sessions).
+    pub shell_exit: Option<watch::Receiver<Option<ShellExit>>>,
     /// SSH live-resource counters (clients, channels, tasks), for leak tests.
     pub ssh_probe: Option<ResourceProbe>,
 }
@@ -306,6 +311,7 @@ impl Launch {
             warnings: Vec::new(),
             forwards: None,
             serial: None,
+            shell_exit: None,
             ssh_probe: None,
         }
     }
@@ -1295,6 +1301,14 @@ pub enum SerialPorts {
     Fake(transitus_serial::fake::FakeBackend),
 }
 
+/// Where local shells run.
+#[derive(Clone)]
+pub enum LocalShells {
+    System,
+    #[cfg(test)]
+    Fake(transitus_local::fake::FakePty),
+}
+
 /// Everything [`SystemConnector`] needs from the app, shared by every connection.
 #[derive(Clone)]
 pub struct ConnectEnv {
@@ -1306,6 +1320,7 @@ pub struct ConnectEnv {
     pub prompter: Arc<dyn AuthPrompter>,
     pub auth: AuthFactory,
     pub serial_ports: SerialPorts,
+    pub local_shells: LocalShells,
     /// Probe for chains, so a leak test sees every hop.
     pub chain_probe: ResourceProbe,
     /// The admin policy on SSH algorithm profiles and the host key policy of the verifier, read
@@ -1619,6 +1634,34 @@ impl SystemConnector {
             ),
         }
     }
+
+    fn launch_local_shell(&self, cols: u16, rows: u16) -> Launch {
+        let shell = ShellLaunch::detect(&SystemEnv);
+        match &self.env.local_shells {
+            LocalShells::System => local_shell_launch(LocalShellTransport::new(shell), cols, rows),
+            #[cfg(test)]
+            LocalShells::Fake(pty) => local_shell_launch(
+                LocalShellTransport::with_backend(pty.clone(), shell),
+                cols,
+                rows,
+            ),
+        }
+    }
+}
+
+/// A local shell starts at the terminal's size and is never restarted by the link: the tab goes
+/// down when the shell exits and a new shell is the user's reconnect.
+fn local_shell_launch<B: PtyBackend>(
+    transport: LocalShellTransport<B>,
+    cols: u16,
+    rows: u16,
+) -> Launch {
+    let transport = transport.with_size(cols, rows);
+    let exit = transport.exit_watch();
+    let target = ConnectTarget::new(ProtocolConfig::LOCAL_SHELL_TARGET);
+    let mut launch = Launch::spawn(transport, target, local_policy(), None);
+    launch.shell_exit = Some(exit);
+    launch
 }
 
 fn serial_launch<B: PortBackend>(
@@ -1674,7 +1717,7 @@ impl Connector for SystemConnector {
         }
         match &spec.target {
             Target::Ssh(ssh) => self.ssh_dialer(ssh, spec.terminal.keepalive_profile),
-            Target::Ftp(_) | Target::Telnet { .. } | Target::Serial(_) => {
+            Target::Ftp(_) | Target::Telnet { .. } | Target::Serial(_) | Target::LocalShell => {
                 Err(crate::strings::SESSION_NOT_AVAILABLE.to_owned())
             }
         }
@@ -1706,6 +1749,7 @@ impl Connector for SystemConnector {
                 rows,
             ),
             Target::Serial(serial) => Ok(self.launch_serial(&spec.key, serial)),
+            Target::LocalShell => Ok(self.launch_local_shell(cols, rows)),
             // A file session opens a file-manager tab (`files`), never a terminal.
             Target::Ftp(_) => Err(crate::strings::SESSION_NOT_AVAILABLE.to_owned()),
         }
@@ -2062,6 +2106,7 @@ mod tests {
                     ..AuthSources::prompts_only()
                 }),
                 serial_ports: SerialPorts::System,
+                local_shells: LocalShells::System,
                 chain_probe: ResourceProbe::new(),
                 rules: AlgorithmRules {
                     profiles,

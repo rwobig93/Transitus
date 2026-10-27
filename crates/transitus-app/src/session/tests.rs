@@ -13,6 +13,7 @@ use transitus_core::model::{
 };
 use transitus_core::settings::ProxyMode;
 use transitus_core::storage::TypedStore;
+use transitus_local::fake::FakePty;
 use transitus_proto::lifecycle::{ReconnectPolicy, TaskProbe};
 use transitus_proto::transport::ConnectTarget;
 use transitus_serial::fake::FakeBackend;
@@ -35,8 +36,8 @@ use super::test_support::{
     wait_until,
 };
 use super::transports::{
-    AlgorithmRules, AuthFactory, AuthSources, ConnectEnv, Connector, Launch, SerialPorts, Shared,
-    SystemConnector,
+    AlgorithmRules, AuthFactory, AuthSources, ConnectEnv, Connector, Launch, LocalShells,
+    SerialPorts, Shared, SystemConnector,
 };
 use super::{LogSettings, Message, Sessions};
 use crate::app;
@@ -55,6 +56,7 @@ mod forward_policy;
 mod inherited_credentials;
 mod keepalive;
 mod knock;
+mod local_shell;
 mod policy_refresh;
 mod prompt_origin;
 mod protocol_profiles;
@@ -93,6 +95,7 @@ fn system_with(
                 pkcs11_module: Shared::default(),
             },
             serial_ports: SerialPorts::Fake(ports),
+            local_shells: LocalShells::Fake(FakePty::new()),
             chain_probe: ResourceProbe::new(),
             rules: rules.into(),
             x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,

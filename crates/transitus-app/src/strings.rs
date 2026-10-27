@@ -3440,6 +3440,7 @@ pub const fn session_protocol_label(protocol: SessionProtocol) -> &'static str {
         SessionProtocol::Ssh => "SSH",
         SessionProtocol::Telnet => "Telnet",
         SessionProtocol::Serial => "Serial",
+        SessionProtocol::LocalShell => "Local shell",
         SessionProtocol::Ftp => "FTP",
     }
 }
@@ -3469,6 +3470,11 @@ pub fn disconnect_reason(reason: &DisconnectReason) -> String {
         }
         DisconnectReason::AuthFailed { detail } => with(AUTH_FAILED_REASON, detail),
         DisconnectReason::NotStarted { detail } => format!("not started ({detail})"),
+        DisconnectReason::ShellExited { exit } => match (exit.code, exit.signal) {
+            (Some(code), _) => format!("the shell exited (code {code})"),
+            (None, Some(signal)) => format!("the shell exited (signal {signal})"),
+            (None, None) => "the shell exited".to_owned(),
+        },
     }
 }
 
@@ -3727,8 +3733,11 @@ pub fn spec_error(error: &SpecError) -> String {
         }
         SpecError::NotFound => "The session no longer exists".to_owned(),
         SpecError::Chain(reason) => format!("The session cannot be connected: {reason}"),
+        SpecError::LocalShellsOff => LOCAL_SHELLS_OFF.to_owned(),
     }
 }
+
+pub const LOCAL_SHELLS_OFF: &str = "Local shells are turned off by your administrator";
 
 /// Why a saved serial session cannot connect: it has no port.
 pub const SAVED_STOP_NO_SERIAL_PORT: &str = "it has no serial port";

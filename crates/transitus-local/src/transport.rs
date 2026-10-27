@@ -17,7 +17,7 @@ use transitus_proto::transport::{
     ConnectTarget, Transport, TransportError, TransportEvent, TransportHalves, TransportState,
 };
 
-use crate::backend::{PtyBackend, PtyProcess, ShellExit, SystemPty};
+use crate::backend::{EndsWithExit, PtyBackend, PtyProcess, ShellExit, SystemPty};
 use crate::shell::ShellLaunch;
 
 const EVENTS_CAPACITY: usize = 16;
@@ -204,7 +204,11 @@ impl<B: PtyBackend> Transport for LocalShellTransport<B> {
             .process
             .take_halves()
             .expect("a fresh process has its halves");
-        TransportHalves { reader, writer }
+        let reader = EndsWithExit::new(reader, shell.process.exit_watch(), CLOSE_GRACE);
+        TransportHalves {
+            reader: Box::new(reader),
+            writer,
+        }
     }
 
     async fn resize(&mut self, cols: u16, rows: u16) -> Result<(), TransportError> {

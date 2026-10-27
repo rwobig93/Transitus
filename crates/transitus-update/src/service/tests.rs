@@ -1678,6 +1678,7 @@ fn each_kind_of_live_session_counts_and_an_idle_tab_does_not() {
         SessionProtocol::Ssh,
         SessionProtocol::Telnet,
         SessionProtocol::Serial,
+        SessionProtocol::LocalShell,
         SessionProtocol::Rdp,
         SessionProtocol::Vnc,
     ];

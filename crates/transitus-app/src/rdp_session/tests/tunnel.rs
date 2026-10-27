@@ -49,6 +49,7 @@ fn chains_asking(ssh: &SshServer, prompter: Arc<dyn AuthPrompter>) -> ChainSourc
             pkcs11_module: Shared::default(),
         },
         serial_ports: SerialPorts::Fake(FakeBackend::new()),
+        local_shells: crate::session::transports::LocalShells::System,
         chain_probe: ResourceProbe::new(),
         rules: Default::default(),
         x11_prompt_timeout: transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT,

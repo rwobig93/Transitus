@@ -6825,6 +6825,7 @@ dependencies = [
  "transitus-display",
  "transitus-ftp",
  "transitus-import",
+ "transitus-local",
  "transitus-proto",
  "transitus-rdp",
  "transitus-rfb",

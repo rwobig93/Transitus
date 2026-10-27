@@ -66,11 +66,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
 use iced::{Element, Task, window};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use transitus_core::model::{SessionId, SessionLogging, TerminalGroupSettings, TerminalSettings};
 use transitus_core::profiles::ProtocolProfileSet;
 use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings};
 use transitus_core::tab_title::TabTitle;
+use transitus_local::ShellExit;
 use transitus_serial::SerialControl;
 use transitus_ssh::client::SshClient;
 use transitus_ssh::fido::FileCounterStore;
@@ -102,7 +103,7 @@ use self::spec::{
 use self::status_bar::{BarAction, SessionDetails, SessionStatus, SftpButton, Warning};
 use self::transports::{
     AlgorithmRules, AuthFactory, AuthSources, ClientTap, ConnectEnv, Connector, ErrorSlot,
-    SerialPorts, Shared, SshDialer, SystemConnector,
+    LocalShells, SerialPorts, Shared, SshDialer, SystemConnector,
 };
 use crate::dialogs;
 use crate::dialogs::home::DialogOwner;
@@ -190,10 +191,19 @@ struct Live {
     errors: ErrorSlot,
     ssh_client: Option<ClientTap>,
     ssh_probe: Option<ResourceProbe>,
+    /// How the local shell ended, once it has (local shell sessions).
+    shell_exit: Option<watch::Receiver<Option<ShellExit>>>,
     /// Runs the session's port forwards; dropping it stops them.
     _forwards: Option<ForwardDriver>,
     /// The exec helper of the SSH connection, made on first use.
     exec: Option<command::ExecSlot>,
+}
+
+impl Live {
+    /// How the local shell of this connection ended, once it has.
+    fn shell_exit(&self) -> Option<ShellExit> {
+        *self.shell_exit.as_ref()?.borrow()
+    }
 }
 
 /// One session tab.
@@ -436,6 +446,7 @@ impl Sessions {
                 pkcs11_module: pkcs11_module.clone(),
             },
             serial_ports: SerialPorts::System,
+            local_shells: LocalShells::System,
             chain_probe: ResourceProbe::new(),
             rules: rules.clone(),
             x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,
@@ -866,6 +877,9 @@ impl Sessions {
         locked: &LockedFields,
         windows: &mut WindowModes,
     ) -> Effects {
+        if let Err(error) = spec.allowed_by(effective) {
+            return self.refuse(&error);
+        }
         self.log = self.log_settings(effective, locked);
         let spec = spec
             .with_forward_policy(forward_policy::forward_policy(effective))
@@ -1244,6 +1258,7 @@ impl Sessions {
             errors: launch.errors,
             ssh_client: launch.ssh_client,
             ssh_probe: launch.ssh_probe,
+            shell_exit: launch.shell_exit,
             _forwards: driver,
             exec: None,
         });
@@ -1366,6 +1381,10 @@ impl Sessions {
         let Some(spec) = self.spec_again(&current, effective, locked) else {
             return false;
         };
+        if let Err(error) = spec.allowed_by(effective) {
+            self.prompts.notice(strings::spec_error(&error));
+            return false;
+        }
         if let Some(entry) = self.entries.get_mut(&tab) {
             if entry.status.endpoint() != spec.endpoint()
                 || entry.status.route() != spec.route().as_deref()
@@ -1623,6 +1642,9 @@ impl Sessions {
                     entry.connection.set_connect_error(live.errors.take());
                 }
                 if entry.connection.on_event(&event) {
+                    if let Some(exit) = entry.live.as_ref().and_then(Live::shell_exit) {
+                        entry.connection.set_shell_exit(exit);
+                    }
                     tracing::info!(
                         ?tab,
                         protocol = ?entry.spec.protocol(),
@@ -1886,7 +1908,7 @@ fn reaches(target: &Target, host: &str, port: Option<u16>) -> bool {
     let (destination, chain) = match target {
         Target::Ssh(ssh) => ((&ssh.host, ssh.port), &ssh.chain),
         Target::Ftp(ftp) => ((&ftp.config.host, ftp.config.dial_port()), &ftp.chain),
-        Target::Telnet { .. } | Target::Serial(_) => return false,
+        Target::Telnet { .. } | Target::Serial(_) | Target::LocalShell => return false,
     };
     let is = |name: &str, at: u16| name.eq_ignore_ascii_case(host) && port.is_none_or(|p| p == at);
     is(destination.0, destination.1)

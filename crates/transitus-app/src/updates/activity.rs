@@ -107,6 +107,7 @@ fn terminal_protocol(protocol: Protocol) -> SessionProtocol {
         Protocol::Ssh => SessionProtocol::Ssh,
         Protocol::Telnet => SessionProtocol::Telnet,
         Protocol::Serial => SessionProtocol::Serial,
+        Protocol::LocalShell => SessionProtocol::LocalShell,
         // Never a terminal; file sessions count as SSH like the file-manager tabs above.
         Protocol::Ftp => SessionProtocol::Ssh,
     }
@@ -215,6 +216,53 @@ mod tests {
         ] {
             assert_eq!(vnc_link(&state), expected, "{state:?}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_local_shell_tab_is_open_work() {
+        let mut h = Harness::new(Recording(RecordingTransport::new()));
+        let (rdp, panels, sftp) = (
+            RdpSessions::default(),
+            Panels::default(),
+            SftpHost::default(),
+        );
+        let session = transitus_core::model::Session {
+            id: transitus_core::model::SessionId::random(),
+            name: "shell".into(),
+            folder: None,
+            tags: Vec::new(),
+            protocol: transitus_core::model::ProtocolConfig::LocalShell(Default::default()),
+            schema_version: transitus_core::model::Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
+            protocol_profile: None,
+            terminal: Default::default(),
+            order: None,
+        };
+        let spec = ConnectSpec::from_session(
+            &session,
+            &crate::session::spec::no_profiles(),
+            &std::collections::HashMap::<transitus_core::model::SessionId, _>::new(),
+            &ProxyMode::System,
+            false,
+        )
+        .expect("spec");
+        let _ = h
+            .sessions
+            .connect_spec(spec, None, &h.effective, &h.locked, &mut h.windows);
+
+        let open = open_work(&mut h, &rdp, &panels, &sftp);
+        assert!(
+            matches!(
+                open[..],
+                [Activity::Session {
+                    protocol: SessionProtocol::LocalShell,
+                    link: LinkState::Connecting | LinkState::Connected,
+                }]
+            ),
+            "{open:?}"
+        );
+        assert!(open[0].is_active());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

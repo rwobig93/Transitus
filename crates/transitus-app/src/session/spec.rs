@@ -71,6 +71,7 @@ use transitus_ssh::jump::{
 };
 use transitus_vault::{Vault, VaultError};
 
+use super::default_username;
 use super::status_bar::Protocol;
 use crate::credential_origin::{
     InheritedCredentialPolicy, InheritedLogin, InheritedUse, Transport,
@@ -137,6 +138,8 @@ pub enum Target {
         username: Option<String>,
     },
     Serial(SerialSessionConfig),
+    /// The user's shell on this computer; what runs is decided when it starts.
+    LocalShell,
 }
 
 impl SshTarget {
@@ -265,6 +268,8 @@ pub enum SpecError {
     NotFound,
     /// The session store or the proxy chain could not be read (cycle, missing hop, ...).
     Chain(String),
+    /// The administrator turned local shells off.
+    LocalShellsOff,
 }
 
 impl ConnectSpec {
@@ -319,8 +324,8 @@ impl ConnectSpec {
             },
             ProtocolConfig::Serial(serial) => Target::Serial(serial.with_line(serial.line())),
             ProtocolConfig::Ftp(ftp) => Target::Ftp(FtpTarget::new(ftp, chain()?, inherited)),
-            // Local shells do not open from here yet.
-            ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) | ProtocolConfig::LocalShell(_) => {
+            ProtocolConfig::LocalShell(_) => Target::LocalShell,
+            ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) => {
                 return Err(SpecError::Unsupported(session.protocol.kind_label()));
             }
         };
@@ -421,6 +426,11 @@ impl ConnectSpec {
                 Some(config.dial_port()),
             ),
             Target::Serial(serial) => ("serial", Some(serial.port.clone()), None),
+            Target::LocalShell => (
+                "local",
+                Some(ProtocolConfig::LOCAL_SHELL_TARGET.to_owned()),
+                None,
+            ),
         };
         TitleContext {
             session: self.title.clone(),
@@ -429,6 +439,7 @@ impl ConnectSpec {
             user: match &self.target {
                 Target::Ssh(ssh) => shown_user(ssh.username.as_deref()).map(str::to_owned),
                 Target::Ftp(ftp) => shown_user(ftp.config.username.as_deref()).map(str::to_owned),
+                Target::LocalShell => Some(default_username()).filter(|name| !name.is_empty()),
                 Target::Telnet { .. } | Target::Serial(_) => None,
             },
             protocol,
@@ -439,7 +450,8 @@ impl ConnectSpec {
 
     /// The connect limit the protocol enforces: SSH's two budgets (connect and handshake, then
     /// a fresh one for authentication) after the port knock that is sent, and Telnet's. None
-    /// for serial or FTP, nor through a chain, where every hop has budgets of its own.
+    /// for serial, a local shell or FTP, nor through a chain, where every hop has budgets of its
+    /// own.
     pub fn connect_timeout(&self) -> Option<std::time::Duration> {
         match &self.target {
             Target::Ssh(ssh) if ssh.chain.is_none() => Some(
@@ -448,7 +460,11 @@ impl ConnectSpec {
             Target::Telnet { chain: None, .. } => {
                 Some(transitus_telnet::TelnetConfig::default().connect_timeout)
             }
-            Target::Ssh(_) | Target::Telnet { .. } | Target::Ftp(_) | Target::Serial(_) => None,
+            Target::Ssh(_)
+            | Target::Telnet { .. }
+            | Target::Ftp(_)
+            | Target::Serial(_)
+            | Target::LocalShell => None,
         }
     }
 
@@ -458,6 +474,16 @@ impl ConnectSpec {
             Target::Ftp(_) => Protocol::Ftp,
             Target::Telnet { .. } => Protocol::Telnet,
             Target::Serial(_) => Protocol::Serial,
+            Target::LocalShell => Protocol::LocalShell,
+        }
+    }
+
+    /// Whether the settings let this connect start: a local shell needs the administrator to
+    /// allow local shells.
+    pub fn allowed_by(&self, effective: &EffectiveSettings) -> Result<(), SpecError> {
+        match self.target {
+            Target::LocalShell if !effective.local_shells_allowed => Err(SpecError::LocalShellsOff),
+            _ => Ok(()),
         }
     }
 
@@ -471,7 +497,7 @@ impl ConnectSpec {
             Target::Telnet {
                 chain, username, ..
             } => username.is_none() && chain.as_ref().is_some_and(has_ssh_hop),
-            Target::Serial(_) => false,
+            Target::Serial(_) | Target::LocalShell => false,
         }
     }
 
@@ -481,7 +507,7 @@ impl ConnectSpec {
             Target::Ssh(ssh) => ssh.username.as_deref(),
             Target::Ftp(ftp) => ftp.config.username.as_deref(),
             Target::Telnet { username, .. } => username.as_deref(),
-            Target::Serial(_) => None,
+            Target::Serial(_) | Target::LocalShell => None,
         }
     }
 
@@ -492,7 +518,7 @@ impl ConnectSpec {
         match &self.target {
             Target::Ssh(ssh) => ssh.credential,
             Target::Ftp(ftp) => ftp.config.credential.and_then(CredentialChoice::id),
-            Target::Telnet { .. } | Target::Serial(_) => None,
+            Target::Telnet { .. } | Target::Serial(_) | Target::LocalShell => None,
         }
     }
 
@@ -538,7 +564,7 @@ impl ConnectSpec {
             Target::Ssh(ssh) => ssh.username = name,
             Target::Ftp(ftp) => ftp.config.username = name,
             Target::Telnet { username, .. } => *username = name,
-            Target::Serial(_) => {}
+            Target::Serial(_) | Target::LocalShell => {}
         }
         self
     }
@@ -562,6 +588,7 @@ impl ConnectSpec {
             }
             Target::Telnet { config, .. } => endpoint(&config.host, config.dial_port()),
             Target::Serial(serial) => serial.port.clone(),
+            Target::LocalShell => ProtocolConfig::LOCAL_SHELL_TARGET.to_owned(),
         }
     }
 
@@ -571,7 +598,7 @@ impl ConnectSpec {
             Target::Ssh(SshTarget { chain, .. })
             | Target::Ftp(FtpTarget { chain, .. })
             | Target::Telnet { chain, .. } => chain.as_ref().map(ProxyChain::describe),
-            Target::Serial(_) => None,
+            Target::Serial(_) | Target::LocalShell => None,
         }
     }
 
@@ -581,7 +608,7 @@ impl ConnectSpec {
             Target::Ssh(ssh) => Some((&ssh.host, ssh.port)),
             Target::Ftp(ftp) => Some((&ftp.config.host, ftp.config.dial_port())),
             Target::Telnet { config, .. } => Some((&config.host, config.dial_port())),
-            Target::Serial(_) => None,
+            Target::Serial(_) | Target::LocalShell => None,
         }
     }
 }
@@ -2732,6 +2759,71 @@ mod tests {
             }
         }
         files
+    }
+
+    #[test]
+    fn a_local_shell_session_is_a_shell_without_network_login_or_limits() {
+        let mut shell = ssh_session("shell", None);
+        shell.protocol = ProtocolConfig::LocalShell(Default::default());
+        let spec = ConnectSpec::from_session(
+            &shell,
+            &crate::session::spec::no_profiles(),
+            &store(&[]),
+            &ProxyMode::System,
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(spec.target, Target::LocalShell);
+        assert_eq!(spec.protocol(), Protocol::LocalShell);
+        assert_eq!(spec.endpoint(), "localhost");
+        assert!(!spec.needs_username());
+        assert_eq!(spec.username(), None);
+        assert_eq!(spec.credential(), None);
+        assert_eq!(spec.route(), None);
+        assert_eq!(spec.host_port(), None);
+        assert_eq!(spec.connect_timeout(), None);
+        let context = spec.title_context();
+        assert_eq!(context.protocol, "local");
+        assert_eq!(context.host.as_deref(), Some("localhost"));
+        assert_eq!(context.port, None);
+        assert_eq!(
+            context.user,
+            Some(default_username()).filter(|n| !n.is_empty())
+        );
+        assert_eq!(spec.with_username("ignored").username(), None);
+    }
+
+    #[test]
+    fn only_the_administrator_switch_stops_a_local_shell() {
+        let mut shell = ssh_session("shell", None);
+        shell.protocol = ProtocolConfig::LocalShell(Default::default());
+        let spec = ConnectSpec::from_session(
+            &shell,
+            &crate::session::spec::no_profiles(),
+            &store(&[]),
+            &ProxyMode::System,
+            false,
+        )
+        .unwrap();
+        let (mut effective, _) = transitus_core::settings::resolve_settings(
+            &transitus_core::settings::AdminPolicy::default(),
+            None,
+            &transitus_core::settings::UserSettings::default(),
+        );
+        assert_eq!(spec.allowed_by(&effective), Ok(()));
+        effective.local_shells_allowed = false;
+        assert_eq!(spec.allowed_by(&effective), Err(SpecError::LocalShellsOff));
+
+        let ssh = ConnectSpec::from_session(
+            &ssh_session("web", None),
+            &crate::session::spec::no_profiles(),
+            &store(&[]),
+            &ProxyMode::System,
+            false,
+        )
+        .unwrap();
+        assert_eq!(ssh.allowed_by(&effective), Ok(()));
     }
 
     #[test]

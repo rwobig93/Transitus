@@ -43,6 +43,8 @@ pub enum Protocol {
     Ssh,
     Telnet,
     Serial,
+    /// The user's shell on this computer.
+    LocalShell,
     /// FTP or FTPS: a file session, which opens a file-manager tab and never has this bar.
     Ftp,
 }

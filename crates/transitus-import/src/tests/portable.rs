@@ -766,3 +766,80 @@ fn every_portable_field_has_a_key_and_nothing_else_is_written() {
     };
     let _: Option<CredentialRef> = credential;
 }
+
+/// Reads like a settings folder but cannot be written, so the settings step - the last write
+/// of an import - fails after everything else was written.
+struct UnwritableSettings(SettingsFolder);
+
+impl SettingsAccess for UnwritableSettings {
+    fn current(&self) -> Result<UserSettings> {
+        self.0.current()
+    }
+
+    fn locked(&self) -> Result<LockedFields> {
+        self.0.locked()
+    }
+
+    fn update(&self, _change: &mut dyn FnMut(&mut UserSettings)) -> Result<()> {
+        Err(ImportError::SettingsUnavailable)
+    }
+}
+
+impl Install {
+    fn import_failing_at_the_settings_step(&mut self, bytes: &[u8]) -> Result<ImportReport> {
+        let settings = UnwritableSettings(self.settings_folder());
+        let bundle = NativeImporter::new(passphrase(PASSPHRASE)).parse(bytes)?;
+        let target = ImportTarget::new(&self.stores, &NoScriptEngine).with_settings(&settings);
+        let mut preview = ImportPreview::new(bundle, &target)?;
+        preview.apply_imported_settings(true);
+        let mut target = ImportTarget::new(&self.stores, &NoScriptEngine)
+            .with_vault(&mut self.vault)
+            .with_settings(&settings);
+        preview.apply(&Resolutions::new(), &mut target)
+    }
+}
+
+#[test]
+fn a_failed_settings_step_restores_the_assignments_and_removes_the_written_items() {
+    let source = Install::new();
+    let (a, one) = (ssh_session("a", None), bar("One", "one\r"));
+    source.save(&a);
+    source.save(&one);
+    source.save_assignments(&assignments(Some(&one), &[(&a, &one)]));
+    source.set_settings(&changed_settings(None));
+    let file = source.export_with_settings(&Selection {
+        sessions: vec![a.id],
+        button_bars: vec![one.id],
+        bar_assignments: true,
+        settings: true,
+        ..Selection::default()
+    });
+
+    // Nothing stored before the import: no assignments are left afterwards.
+    let mut empty = Install::new();
+    let result = empty.import_failing_at_the_settings_step(&file);
+    assert!(
+        matches!(&result, Err(ImportError::Aborted(cause)) if matches!(**cause, ImportError::SettingsUnavailable)),
+        "{result:?}"
+    );
+    assert_eq!(
+        empty.assignments().unwrap_or_default(),
+        BarAssignments::new()
+    );
+    assert_eq!(empty.count::<Session>(), 0);
+    assert_eq!(empty.count::<ButtonBar>(), 0);
+
+    // Assignments stored before the import come back exactly.
+    let mut stored = Install::new();
+    let (other, kept) = (ssh_session("other", None), bar("Kept", "kept\r"));
+    stored.save(&other);
+    stored.save(&kept);
+    let before = assignments(None, &[(&other, &kept)]);
+    stored.save_assignments(&before);
+    let result = stored.import_failing_at_the_settings_step(&file);
+    assert!(matches!(result, Err(ImportError::Aborted(_))));
+    assert_eq!(stored.assignments(), Some(before));
+    assert_eq!(stored.count::<Session>(), 1);
+    assert!(stored.load(&a).is_none());
+    assert_eq!(stored.user_settings(), UserSettings::default());
+}

@@ -533,3 +533,60 @@ impl EntityVisitor for EntityWriter<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use transitus_core::button_bar::NoScriptEngine;
+    use transitus_core::settings::{LockedFields, LogLevel, ThemeChoice, UserSettings};
+
+    use super::*;
+    use crate::bundle::Entities;
+    use crate::settings::SettingsFolder;
+
+    #[test]
+    fn rolling_back_the_settings_write_restores_exactly_the_keys_it_applied() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stores = Stores::open(&dir.path().join("data"), 3).expect("stores");
+        let defaults = UserSettings::default();
+        let folder = SettingsFolder::new(&dir.path().join("config")).with_locked(LockedFields {
+            theme: true,
+            ..LockedFields::default()
+        });
+        let incoming = UserSettings {
+            theme: ThemeChoice::Light,
+            tooltip_delay_ms: defaults.tooltip_delay_ms + 250,
+            update_checks: !defaults.update_checks,
+            ..UserSettings::default()
+        };
+        let bundle = ImportBundle {
+            entities: Entities {
+                settings: Some(PortableSettings::of(&incoming)),
+                ..Entities::default()
+            },
+            ..ImportBundle::default()
+        };
+        let writes = HashSet::from([ItemRef::singleton(ItemKind::Settings)]);
+        let mut target = ImportTarget::new(&stores, &NoScriptEngine).with_settings(&folder);
+
+        let mut journal = Journal::default();
+        journal
+            .write_settings(&bundle, &writes, &target)
+            .expect("settings write");
+        let applied = folder.current().expect("settings");
+        assert_eq!(applied.tooltip_delay_ms, incoming.tooltip_delay_ms);
+        assert_eq!(applied.update_checks, incoming.update_checks);
+        assert_eq!(applied.theme, defaults.theme, "a locked key is not applied");
+
+        // A setting the import never applied changes afterwards; the undo must not touch it.
+        folder
+            .update(&mut |user| user.log_level = LogLevel::Trace)
+            .expect("later change");
+        let error = journal.roll_back(ImportError::SettingsUnavailable, &mut target);
+
+        assert!(matches!(error, ImportError::Aborted(_)), "{error:?}");
+        let restored = folder.current().expect("settings");
+        assert_eq!(restored.tooltip_delay_ms, defaults.tooltip_delay_ms);
+        assert_eq!(restored.update_checks, defaults.update_checks);
+        assert_eq!(restored.log_level, LogLevel::Trace);
+    }
+}

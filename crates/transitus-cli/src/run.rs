@@ -330,6 +330,7 @@ impl<'a> ScriptRun<'a> {
             return Err(refused(state));
         }
         let lock = StoreLock::acquire(&paths.data, self.args.lock_wait())?;
+        self.env.policy_warnings(&self.output);
         let vault = Arc::new(
             UnattendedVault::new(paths.vault(), self.env.keys.clone())
                 .forbidden_by_policy(self.env.policy.forbids_unattended_unlock())

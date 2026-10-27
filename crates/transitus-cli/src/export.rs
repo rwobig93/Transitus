@@ -13,6 +13,7 @@ use crate::args::{ExportArgs, ExportCategory};
 use crate::audit::{AuditEvent, VaultAudit};
 use crate::environment::Environment;
 use crate::exit::Failure;
+use crate::output::Output;
 use crate::transfer::{PassphraseInput, Workspace, failure};
 use crate::vault_cmd::UnattendedVault;
 
@@ -106,6 +107,7 @@ impl<'a> ExportCommand<'a> {
         if !self.args.with_credentials {
             return exporter.bundle(&selection).map_err(|err| failure(&err));
         }
+        self.env.policy_warnings(&Output::console());
         let vault = UnattendedVault::new(work.paths.vault(), self.env.keys.clone())
             .forbidden_by_policy(self.env.policy.forbids_unattended_unlock())
             .with_audit(

@@ -1,10 +1,11 @@
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use transitus_core::logging::Secret;
 use transitus_core::paths::AppPaths;
-use transitus_core::settings::{AdminPolicy, UserSettings, resolve_settings};
+use transitus_core::settings::{AdminPolicy, PolicyIssue, UserSettings, resolve_settings};
 use transitus_script::host::BuiltinLibrary;
 use transitus_script::python::PythonConfig;
 use transitus_script::rpc::{Endpoint, KeyringTokenStore, TokenStore};
@@ -12,6 +13,7 @@ use transitus_vault::{KeyringKek, UnattendedKeyringKek};
 use uuid::Uuid;
 
 use crate::exit::Failure;
+use crate::output::Output;
 
 /// The directories a run uses: the store, the settings, and where a detached run logs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,18 +78,72 @@ pub trait UnlockPolicy: Send + Sync {
     /// Whether unattended vault unlock is forbidden: it cannot be turned on and an existing key
     /// is never used.
     fn forbids_unattended_unlock(&self) -> bool;
+
+    /// The problems found in the policy as ready-to-print lines (see [`policy_issue_line`]),
+    /// returned on the first call only so a process reports them once.
+    fn take_warnings(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// One policy problem as a line: `administrator policy: KEY = VALUE (from SOURCE): REASON`,
+/// without ` = VALUE` when the problem has no value (a whole file that was skipped).
+pub fn policy_issue_line(issue: &PolicyIssue) -> String {
+    let value = if issue.value.is_empty() {
+        String::new()
+    } else {
+        format!(" = {}", issue.value)
+    };
+    format!(
+        "administrator policy: {}{value} (from {}): {}",
+        issue.key, issue.source, issue.reason
+    )
+}
+
+/// What one read of the admin policy gave: the unlock answer and the problems to report.
+struct LoadedPolicy {
+    forbids: bool,
+    warnings: Vec<String>,
 }
 
 /// The admin policy of this machine (`HKLM\Software\Policies\Transitus` or
-/// `/etc/transitus/policy.d`), read on each question and independent of the user's settings.
-pub struct SystemPolicy;
+/// `/etc/transitus/policy.d`), read once per process and independent of the user's settings.
+#[derive(Default)]
+pub struct SystemPolicy {
+    loaded: OnceLock<LoadedPolicy>,
+    reported: AtomicBool,
+}
+
+impl SystemPolicy {
+    fn loaded(&self) -> &LoadedPolicy {
+        self.loaded.get_or_init(|| {
+            let (policy, issues) = AdminPolicy::load();
+            LoadedPolicy {
+                forbids: resolve_settings(&policy, None, &UserSettings::default())
+                    .0
+                    .forbid_unattended_vault_unlock,
+                warnings: issues
+                    .iter()
+                    .filter(|issue| !issue.is_user_setting())
+                    .map(policy_issue_line)
+                    .collect(),
+            }
+        })
+    }
+}
 
 impl UnlockPolicy for SystemPolicy {
     fn forbids_unattended_unlock(&self) -> bool {
-        let (policy, _issues) = AdminPolicy::load();
-        resolve_settings(&policy, None, &UserSettings::default())
-            .0
-            .forbid_unattended_vault_unlock
+        self.loaded().forbids
+    }
+
+    fn take_warnings(&self) -> Vec<String> {
+        let loaded = self.loaded();
+        if self.reported.swap(true, Ordering::SeqCst) {
+            Vec::new()
+        } else {
+            loaded.warnings.clone()
+        }
     }
 }
 
@@ -215,10 +271,18 @@ impl Environment {
             python: PythonConfig::installed(exe_dir),
             builtin: BuiltinLibrary::installed(exe_dir),
             keys: Arc::new(OsKeySources),
-            policy: Arc::new(SystemPolicy),
+            policy: Arc::new(SystemPolicy::default()),
             console: Box::new(SystemConsole),
             account: current_account(),
         })
+    }
+
+    /// Prints the admin policy's problems as warnings, once per process; call before a policy
+    /// answer is used so a mistyped value does not pass silently.
+    pub fn policy_warnings(&self, out: &Output) {
+        for line in self.policy.take_warnings() {
+            out.warning(&line);
+        }
     }
 
     /// The directories of a run: `--data-dir` when given, else the environment's.
@@ -244,6 +308,36 @@ fn current_account() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_policy_problem_line_names_key_value_and_source() {
+        let issue = PolicyIssue {
+            source: "registry".to_owned(),
+            key: "ForbidUnattendedVaultUnlock".to_owned(),
+            value: "2".to_owned(),
+            reason: "expected 0 or 1".to_owned(),
+        };
+
+        assert_eq!(
+            policy_issue_line(&issue),
+            "administrator policy: ForbidUnattendedVaultUnlock = 2 (from registry): expected 0 or 1"
+        );
+    }
+
+    #[test]
+    fn a_policy_problem_without_a_value_leaves_out_the_equals_sign() {
+        let issue = PolicyIssue {
+            source: "/etc/transitus/policy.d/10-bad.toml".to_owned(),
+            key: "policy file".to_owned(),
+            value: String::new(),
+            reason: "not valid TOML: expected a value".to_owned(),
+        };
+
+        assert_eq!(
+            policy_issue_line(&issue),
+            "administrator policy: policy file (from /etc/transitus/policy.d/10-bad.toml): not valid TOML: expected a value"
+        );
+    }
 
     #[test]
     fn a_data_dir_is_laid_out_like_a_portable_install() {

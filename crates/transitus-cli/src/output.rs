@@ -40,6 +40,13 @@ impl Output {
         self.to_file(&line);
     }
 
+    /// A warning that does not stop the command, to stderr and the log file.
+    pub fn warning(&self, text: &str) {
+        let line = format!("warning: {text}");
+        let _ = writeln!(io::stderr().lock(), "{line}");
+        self.to_file(&line);
+    }
+
     /// A timestamped line in the log file only.
     pub fn mark(&self, text: &str) {
         self.to_file(&format!(

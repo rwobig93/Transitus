@@ -114,11 +114,29 @@ impl KeyringStore for MemoryKeyring {
 
 /// The admin policy of the test machine, switched while a test runs.
 #[derive(Clone, Default)]
-struct TogglePolicy(Arc<AtomicBool>);
+struct TogglePolicy {
+    forbidden: Arc<AtomicBool>,
+    warnings: Arc<Mutex<Vec<String>>>,
+}
+
+impl TogglePolicy {
+    /// A problem the policy has not reported yet.
+    fn warn(&self, line: &str) {
+        self.warnings.lock().expect("lock").push(line.to_owned());
+    }
+
+    fn unreported(&self) -> usize {
+        self.warnings.lock().expect("lock").len()
+    }
+}
 
 impl UnlockPolicy for TogglePolicy {
     fn forbids_unattended_unlock(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.forbidden.load(Ordering::SeqCst)
+    }
+
+    fn take_warnings(&self) -> Vec<String> {
+        std::mem::take(&mut *self.warnings.lock().expect("lock"))
     }
 }
 
@@ -292,7 +310,7 @@ impl Lab {
 
     /// The admin policy forbids unattended unlock from now on.
     fn forbid(&self) {
-        self.policy.0.store(true, Ordering::SeqCst);
+        self.policy.forbidden.store(true, Ordering::SeqCst);
     }
 
     fn keys(&self) -> MemoryKeys {
@@ -1070,11 +1088,67 @@ fn disable_stays_possible_under_a_forbidding_policy() {
 #[test]
 fn without_the_policy_the_unattended_use_is_unchanged() {
     let (lab, id) = Lab::enabled();
-    lab.policy.0.store(false, Ordering::SeqCst);
+    lab.policy.forbidden.store(false, Ordering::SeqCst);
 
     let (exit, log) = lab.run_lua(&vault_script(id));
 
     assert_eq!(exit, Exit::Success, "{log}");
     assert!(log.contains("vault opened with this account's unattended key"));
     assert!(!lab.audit().contains("forbidden-by-policy"));
+}
+
+// ---- admin policy problems ---------------------------------------------------------------
+
+const PROBLEM: &str = "administrator policy: ForbidUnattendedVaultUnlock = 2 (from registry): \
+                       expected 0 or 1";
+
+#[test]
+fn policy_problems_are_printed_once_per_process() {
+    let lab = Lab::new();
+    lab.policy.warn(PROBLEM);
+    let log = lab.dir.path().join("warn.log");
+    let output = Output::new(Some(&log)).expect("log");
+    let env = lab.environment();
+
+    env.policy_warnings(&output);
+    env.policy_warnings(&output);
+
+    let text = std::fs::read_to_string(&log).expect("read");
+    assert_eq!(text, format!("warning: {PROBLEM}\n"));
+}
+
+#[test]
+fn a_headless_run_prints_the_policy_problems_once_to_its_log() {
+    let (lab, id) = Lab::enabled();
+    lab.policy.warn(PROBLEM);
+
+    let (exit, log) = lab.run_lua(&vault_script(id));
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    assert_eq!(
+        log.matches(&format!("warning: {PROBLEM}")).count(),
+        1,
+        "{log}"
+    );
+}
+
+#[test]
+fn enable_status_and_export_consult_the_policy_problems() {
+    let (lab, _) = Lab::with_vault();
+    lab.console.answer(true, &[CONFIRMATION], &[MASTER]);
+    lab.policy.warn(PROBLEM);
+    lab.enable().expect("enable");
+    assert_eq!(lab.policy.unreported(), 0, "enable reports them");
+
+    lab.policy.warn(PROBLEM);
+    lab.status().expect("status");
+    assert_eq!(lab.policy.unreported(), 0, "status reports them");
+
+    lab.policy.warn(PROBLEM);
+    lab.export(
+        &lab.dir.path().join("out.txexport"),
+        &["--with-credentials"],
+    )
+    .expect("export");
+    assert_eq!(lab.policy.unreported(), 0, "export reports them");
 }

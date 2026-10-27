@@ -26,6 +26,7 @@ use crate::audit::{AuditEvent, AuditRecord, AuditResult, VaultAudit};
 use crate::environment::{Environment, KeySources, Paths};
 use crate::exit::{Exit, Failure};
 use crate::headless::StoreLock;
+use crate::output::Output;
 
 /// What the user types to turn unattended unlock on.
 pub const CONFIRMATION: &str = "enable unattended unlock";
@@ -340,6 +341,7 @@ impl<'a> UnattendedUnlock<'a> {
     }
 
     fn enable(&self, args: &EnableArgs) -> Result<Exit, Failure> {
+        self.env.policy_warnings(&Output::console());
         if self.env.policy.forbids_unattended_unlock() {
             return Err(self.refuse_enable(args));
         }
@@ -568,6 +570,7 @@ impl<'a> UnattendedUnlock<'a> {
         let id = vault.id();
         self.say(&format!("vault id: {id}"));
         let on = has_unattended_slot(&vault, &dir)?;
+        self.env.policy_warnings(&Output::console());
         if self.env.policy.forbids_unattended_unlock() {
             self.say("unattended unlock: forbidden by administrator policy");
             if on {

@@ -20,8 +20,8 @@ use windows_sys::Wdk::Storage::FileSystem::{
 use windows_sys::Wdk::System::SystemServices::FILE_FS_FULL_SIZE_INFORMATION;
 use windows_sys::Win32::Foundation::{
     ERROR_NO_MORE_FILES, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
-    STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED,
-    STATUS_REPARSE_POINT_ENCOUNTERED, UNICODE_STRING,
+    STATUS_DELETE_PENDING, STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER,
+    STATUS_NOT_SUPPORTED, STATUS_REPARSE_POINT_ENCOUNTERED, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FULL_DIR_INFO, FILE_ID_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -143,6 +143,17 @@ pub(super) fn delete(file: &File) -> io::Result<()> {
     )
 }
 
+/// Marks what `file` (opened with `DELETE`) is open on as waiting to be deleted: the name stays,
+/// and opening it fails with `STATUS_DELETE_PENDING`, until the last handle is closed.
+#[cfg(test)]
+pub(super) fn delete_when_closed(file: &File) -> io::Result<()> {
+    checked(set_info(
+        file,
+        FileDispositionInformation,
+        &FILE_DISPOSITION_DELETE,
+    ))
+}
+
 /// Moves what `file` (opened with `DELETE`) is open on to `name` in the folder `dir`,
 /// replacing a file there only when `replace`; otherwise the file system refuses an existing
 /// `name` in the rename itself (`AlreadyExists`).
@@ -229,10 +240,29 @@ fn set_info<T: ?Sized>(file: &File, class: FILE_INFORMATION_CLASS, info: &T) -> 
     }
 }
 
-/// `status` as a result; a reparse point that stopped a lookup is `PermissionDenied`.
+/// What a `PermissionDenied` error carries when the name is waiting to be deleted: the
+/// conversion to a Win32 code would make it indistinguishable from a real refusal.
+#[derive(Debug, thiserror::Error)]
+#[error("the file is waiting to be deleted")]
+struct DeletePending;
+
+/// Whether `err` is the refusal of a name that is waiting to be deleted.
+pub(super) fn is_delete_pending(err: &io::Error) -> bool {
+    err.get_ref()
+        .is_some_and(|inner| inner.is::<DeletePending>())
+}
+
+/// `status` as a result; a reparse point that stopped a lookup, or a name waiting to be deleted,
+/// is `PermissionDenied`.
 fn checked(status: NTSTATUS) -> io::Result<()> {
     if status == STATUS_REPARSE_POINT_ENCOUNTERED {
         return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    if status == STATUS_DELETE_PENDING {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            DeletePending,
+        ));
     }
     if status >= 0 {
         return Ok(());

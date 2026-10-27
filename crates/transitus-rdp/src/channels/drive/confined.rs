@@ -62,6 +62,50 @@ fn found(meta: io::Result<Metadata>) -> io::Result<Option<Metadata>> {
     }
 }
 
+/// `read`'s metadata of the listed entry `name`, as [`found`] sees it.
+#[cfg_attr(not(test), allow(unused_variables))]
+fn listed(name: &str, read: impl FnOnce() -> io::Result<Metadata>) -> io::Result<Option<Metadata>> {
+    #[cfg(test)]
+    if let Some(kind) = MetadataFault::of(name) {
+        return found(Err(kind.into()));
+    }
+    found(read())
+}
+
+#[cfg(test)]
+thread_local! {
+    static METADATA_FAULT: std::cell::RefCell<Option<(String, io::ErrorKind)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Makes the metadata read of one listed entry fail on this thread, on every implementation,
+/// until the value is dropped.
+#[cfg(test)]
+pub(super) struct MetadataFault;
+
+#[cfg(test)]
+impl MetadataFault {
+    pub(super) fn inject(name: &str, kind: io::ErrorKind) -> Self {
+        METADATA_FAULT.with_borrow_mut(|slot| *slot = Some((name.to_owned(), kind)));
+        Self
+    }
+
+    fn of(name: &str) -> Option<io::ErrorKind> {
+        METADATA_FAULT.with_borrow(|slot| {
+            slot.as_ref()
+                .filter(|(faulty, _)| faulty == name)
+                .map(|(_, kind)| *kind)
+        })
+    }
+}
+
+#[cfg(test)]
+impl Drop for MetadataFault {
+    fn drop(&mut self) {
+        METADATA_FAULT.with_borrow_mut(|slot| *slot = None);
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     static BEFORE_RENAME: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
@@ -94,7 +138,8 @@ mod fd {
     use rustix::io::Errno;
 
     use super::{
-        Entry, OBJECT_PATH_NOT_FOUND, VolumeSpace, before_rename, found, plain_names, status,
+        Entry, OBJECT_PATH_NOT_FOUND, VolumeSpace, before_rename, found, listed, plain_names,
+        status,
     };
 
     /// How every folder is opened: never through a link (`ENOTDIR` for a link as the last
@@ -318,7 +363,7 @@ mod fd {
                 if matches!(name, "." | "..") || !keep(name) {
                     continue;
                 }
-                if let Some(meta) = found(own_metadata(dir.fd()?, name))? {
+                if let Some(meta) = listed(name, || own_metadata(dir.fd()?, name))? {
                     entries.push(Entry {
                         meta,
                         name: name.to_owned(),
@@ -380,7 +425,7 @@ mod handle {
 
     use super::super::windows::{self, open_at};
     use super::{
-        Entry, OBJECT_PATH_NOT_FOUND, VolumeSpace, before_rename, found, plain_names, status,
+        Entry, OBJECT_PATH_NOT_FOUND, VolumeSpace, before_rename, listed, plain_names, status,
     };
 
     /// A folder on the way: only passed through.
@@ -569,9 +614,11 @@ mod handle {
                 if !keep(&name) {
                     return true;
                 }
-                match found(own_metadata(&dir, &name)) {
+                match listed(&name, || own_metadata(&dir, &name)) {
                     Ok(Some(meta)) => entries.push(Entry { name, meta }),
                     Ok(None) => {}
+                    // Gone as far as the folder is concerned, like an entry removed meanwhile.
+                    Err(err) if windows::is_delete_pending(&err) => {}
                     Err(err) => failed = Some(err),
                 }
                 failed.is_none()
@@ -612,7 +659,8 @@ mod path {
     use ironrdp_rdpdr::pdu::efs::NtStatus;
 
     use super::{
-        Entry, OBJECT_PATH_NOT_FOUND, VolumeSpace, before_rename, found, plain_names, status,
+        Entry, OBJECT_PATH_NOT_FOUND, VolumeSpace, before_rename, found, listed, plain_names,
+        status,
     };
 
     /// The shared folder: every server path is resolved inside it.
@@ -774,7 +822,7 @@ mod path {
                 if !keep(&name) {
                     continue;
                 }
-                if let Some(meta) = found(fs::symlink_metadata(entry.path()))? {
+                if let Some(meta) = listed(&name, || fs::symlink_metadata(entry.path()))? {
                     entries.push(Entry { meta, name });
                 }
             }
@@ -971,25 +1019,32 @@ mod tests {
         });
     }
 
-    /// Any other failure to read an entry still fails the listing. Root reads it anyway, so
-    /// there it cannot be provoked and only the listing itself is checked.
+    /// Any other failure to read an entry still fails the listing, whoever runs the test: the
+    /// failure is injected, not provoked with permissions that root ignores.
     #[test]
     fn an_entry_that_cannot_be_read_fails_the_listing() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        each_mode(|tmp, root| {
-            let dir = tmp.join("share").join("dir");
+        each_mode(|_, root| {
             let folder = root.locate(&["dir"]).expect("folder");
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o444)).expect("no search");
-            let provoked = fs::symlink_metadata(dir.join("inside.txt")).is_err();
-            let listed = folder.list(|_| true);
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("restore");
-            if provoked {
-                let err = listed.expect_err("an unreadable entry was skipped");
-                assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
-            } else {
-                assert_eq!(listed.expect("list").len(), 1);
-            }
+            let fault = MetadataFault::inject("inside.txt", io::ErrorKind::PermissionDenied);
+
+            let err = folder
+                .list(|_| true)
+                .expect_err("an unreadable entry was skipped");
+
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            drop(fault);
+            assert_eq!(folder.list(|_| true).expect("list").len(), 1);
+        });
+    }
+
+    /// An entry that vanished between being listed and being read is skipped, not an error.
+    #[test]
+    fn an_entry_that_vanished_while_listing_is_skipped() {
+        each_mode(|_, root| {
+            let folder = root.locate(&["dir"]).expect("folder");
+            let _fault = MetadataFault::inject("inside.txt", io::ErrorKind::NotFound);
+
+            assert!(folder.list(|_| true).expect("list").is_empty());
         });
     }
 
@@ -1030,6 +1085,7 @@ mod windows_tests {
 
     use super::super::tests::link_dir;
     use super::super::tests::windows::Link;
+    use super::super::windows;
     use super::*;
 
     /// `share/dir/inside.txt` ("inside") next to `outside/inside.txt` ("outside").
@@ -1062,6 +1118,60 @@ mod windows_tests {
 
     fn decoy(tmp: &Path) -> Vec<u8> {
         fs::read(tmp.join("outside").join("inside.txt")).expect("decoy")
+    }
+
+    /// Any other failure to read an entry still fails the listing; one that vanished is skipped.
+    #[test]
+    fn an_entry_that_cannot_be_read_fails_the_listing() {
+        let (_tmp, root) = fixture();
+        let folder = root.locate(&["dir"]).expect("folder");
+
+        let fault = MetadataFault::inject("inside.txt", io::ErrorKind::PermissionDenied);
+        let err = folder
+            .list(|_| true)
+            .expect_err("an unreadable entry was skipped");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        drop(fault);
+
+        let _fault = MetadataFault::inject("inside.txt", io::ErrorKind::NotFound);
+        assert!(folder.list(|_| true).expect("list").is_empty());
+    }
+
+    /// A file that is waiting to be deleted (another handle is still open) cannot be opened;
+    /// the listing skips it instead of failing as a whole.
+    #[test]
+    fn an_entry_waiting_to_be_deleted_is_left_out_of_the_listing() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        use windows_sys::Win32::Storage::FileSystem::DELETE;
+
+        let (tmp, root) = fixture();
+        let dir = tmp.path().join("share").join("dir");
+        let gone = dir.join("gone.txt");
+        fs::write(&gone, b"gone").expect("gone");
+        let pending = fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(7)
+            .open(&gone)
+            .expect("open for delete");
+        windows::delete_when_closed(&pending).expect("mark");
+        assert_eq!(
+            fs::File::open(&gone).expect_err("delete pending").kind(),
+            io::ErrorKind::PermissionDenied,
+            "the name is waiting to be deleted"
+        );
+
+        let folder = root.locate(&["dir"]).expect("folder");
+        let mut listed: Vec<_> = folder
+            .list(|_| true)
+            .expect("list")
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        listed.sort();
+        drop(pending);
+
+        assert_eq!(listed, ["inside.txt"]);
     }
 
     /// The folder on the way is held open from the lookup on: swapping it for a junction

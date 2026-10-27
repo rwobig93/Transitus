@@ -136,6 +136,7 @@
 
 mod content;
 mod persist;
+mod tab_fit;
 mod tab_menu;
 mod tab_scroll;
 mod tabs;

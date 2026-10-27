@@ -46,9 +46,6 @@ const STATUS_BORDER_WIDTH: f32 = 1.0;
 /// Width of the ring around the tab a dragged tab would drop onto.
 const DROP_RING_WIDTH: f32 = 2.0;
 
-/// Widest a tab's title text is drawn, in logical pixels; longer text is clipped.
-const TAB_TITLE_WIDTH: f32 = 160.0;
-
 /// Pixels the pointer must travel from where the drag started before it counts as a drag, so a
 /// plain click never shows the drop layers.
 pub const DRAG_DEADBAND: f32 = 6.0;
@@ -439,7 +436,7 @@ pub struct BarContext<'a> {
 /// it when unset, the text field while it is edited) and its tabs.
 pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<'a, Message> {
     let mut bar = Row::new().spacing(2).align_y(Alignment::Center);
-    let mut tabs = Row::new().spacing(2).align_y(Alignment::Center);
+    let mut tabs = Vec::with_capacity(tile.tabs().len());
 
     bar = bar.push(
         named_icon(
@@ -499,7 +496,10 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
         .padding([0.0, 4.0])
         .style(style::button_ghost);
         let status = tab.status();
-        let mut face = Row::new().spacing(6).align_y(Alignment::Center);
+        let mut face = Row::new()
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
         // A bell is new output too; its own glyph already says so.
         let cue = status_cue(status).filter(|_| !(status == TabStatus::Changed && tab.bell()));
         if let Some((glyph, hint)) = cue {
@@ -521,11 +521,19 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
             .style(move |theme: &Theme| stripe_style(theme, status));
         let row = Row::new()
             .push(stripe)
-            .push(container(face.push(close)).padding([3, 8]))
+            .push(
+                container(face.push(close))
+                    .padding([3, 8])
+                    .width(Length::Fill),
+            )
+            .width(Length::Fill)
             .height(Length::Shrink);
-        let body = hover_row(container(row).id(TabScroll::tab_id(tab.id()))).style(
-            move |theme: &Theme, pointer| tab_style(theme, active, drop_slot, pointer, status),
-        );
+        let body = hover_row(
+            container(row)
+                .id(TabScroll::tab_id(tab.id()))
+                .width(Length::Fill),
+        )
+        .style(move |theme: &Theme, pointer| tab_style(theme, active, drop_slot, pointer, status));
 
         let mut area = mouse_area(with_menu(tab.id(), body, ctx.menu))
             .on_press(Message::TabPressed(pane, tab.id()))
@@ -537,7 +545,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
                 .on_move(move |_| Message::DragOver(slot))
                 .on_exit(Message::DragLeave(slot));
         }
-        tabs = tabs.push(area);
+        tabs.push(area.into());
     }
     bar = bar.push(TabScroll::strip(pane, tabs));
 
@@ -599,7 +607,7 @@ fn title_label(tab: &Tab) -> Element<'_, Message> {
     if let Some(host) = parts.host_suffix {
         label = label.push(line(strings::tab_host_title_suffix(host)).style(secondary_text));
     }
-    let clipped = container(label).max_width(TAB_TITLE_WIDTH).clip(true);
+    let clipped = container(label).width(Length::Fill).clip(true);
     tip(
         clipped,
         tip_label(label_tip(tab)),

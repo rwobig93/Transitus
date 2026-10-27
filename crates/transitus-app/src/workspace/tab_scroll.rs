@@ -1,7 +1,9 @@
 //! Horizontal scrolling of a tile's tab bar, so every tab of a crowded tile stays reachable.
 //!
 //! [`TabScroll::strip`] wraps the tabs in a scrollable with a thin scrollbar that takes room
-//! (and so shows) only while the tabs overflow. A tab that becomes active, or that a dragged tab
+//! (and so shows) only while the tabs overflow. The tabs share the strip's width by `tab_fit`: they
+//! keep their whole titles until the strip is full, and only then shrink, to one width, down to a
+//! least width, below which the strip scrolls. A tab that becomes active, or that a dragged tab
 //! hovers, is brought into view by [`TabScroll::reveal`]: it measures the laid out bar and the
 //! tab, so tabs of any width work, and scrolls the least that shows the whole tab. The vertical
 //! wheel scrolls the strip too, which iced's horizontal scrollable ignores, but only while the
@@ -11,7 +13,9 @@
 //! title out with the full width, so a wide strip would run under the controls and, because the
 //! controls then overlap it, make the whole title bar a drag handle for the tile.
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::operation::Outcome;
@@ -19,17 +23,21 @@ use iced::advanced::widget::{Id, Operation, Tree, Widget, operate, tree};
 use iced::advanced::{Clipboard, Shell, overlay, renderer};
 use iced::widget::operation::{AbsoluteOffset, scroll_by, scroll_to};
 use iced::widget::pane_grid::Pane;
-use iced::widget::{Row, scrollable};
+use iced::widget::scrollable;
 use iced::{Element, Event, Length, Rectangle, Size, Task, Theme, Vector, mouse};
 
 use crate::style;
 
 use super::Message;
 use super::content::TabId;
+use super::tab_fit::FitRow;
 
 /// Width the close-tile button (and the gap before it) occupies at the right of the title bar; the
 /// tab strip stops this far short of the title bar's end while the button is drawn.
 pub const CLOSE_WIDTH: f32 = 26.0;
+
+/// Space between two tabs.
+const TAB_SPACING: f32 = 2.0;
 
 /// Thickness of the scrollbar, and the gap between it and the tabs.
 const RAIL_WIDTH: f32 = 4.0;
@@ -52,18 +60,21 @@ impl TabScroll {
         Id::from(format!("workspace-tab-{}", tab.get()))
     }
 
-    /// The tabs of tile `pane` in a horizontal scrollable.
-    pub fn strip<'a>(pane: Pane, tabs: Row<'a, Message>) -> Element<'a, Message> {
+    /// The tabs of tile `pane` in a horizontal scrollable, sharing the width of the strip.
+    pub fn strip<'a>(pane: Pane, tabs: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+        let budget = Rc::new(Cell::new(f32::INFINITY));
+        let tabs = FitRow::new(tabs, TAB_SPACING, Rc::clone(&budget));
         let rail = scrollable::Scrollbar::new()
             .width(RAIL_WIDTH)
             .scroller_width(RAIL_WIDTH)
             .spacing(RAIL_GAP);
-        let strip = style::scroll(tabs)
+        let strip = style::scroll(Element::from(tabs))
             .id(Self::bar_id(pane))
             .direction(scrollable::Direction::Horizontal(rail))
             .on_scroll(move |viewport| Message::TabBarScrolled(pane, viewport.absolute_offset().x));
         Element::new(WheelGate {
             content: strip.into(),
+            budget,
             on_wheel: Box::new(move |delta| Message::TabBarWheel(pane, Self::wheel_step(delta))),
         })
     }
@@ -217,6 +228,8 @@ impl Operation<Placement> for Measure {
 struct WheelGate<'a, Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
     on_wheel: Box<dyn Fn(mouse::ScrollDelta) -> Message + 'a>,
+    /// Told the width the strip is laid out in, which the scrollable hides from its content.
+    budget: Rc<Cell<f32>>,
 }
 
 impl<Renderer> Widget<Message, Theme, Renderer> for WheelGate<'_, Renderer>
@@ -253,6 +266,7 @@ where
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
+        self.budget.set(limits.max().width);
         self.content.as_widget_mut().layout(tree, renderer, limits)
     }
 
@@ -472,6 +486,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::super::content::{Content, LiveTracker, Tab};
+    use super::super::tab_fit::MIN_TAB_WIDTH;
     use super::super::tabs::{BarContext, Tile, tab_bar};
     use super::*;
     use crate::panels::focus_probe::Probe;
@@ -596,6 +611,164 @@ mod tests {
         iced::widget::pane_grid::State::new(()).1
     }
 
+    fn titled(tracker: &LiveTracker, titles: &[String]) -> Tile {
+        let mut tile = Tile::new();
+        for title in titles {
+            tile.push(Tab::new(
+                tracker,
+                title.clone(),
+                None,
+                Content::Placeholder { kind: "x".into() },
+            ));
+        }
+        tile
+    }
+
+    /// The width of every tab of `tile` in a bar without a close tile button, and the strip's
+    /// viewport and content widths.
+    fn fitted(tile: &Tile) -> (Vec<f32>, f32, f32) {
+        let pane = pane();
+        let ctx = BarContext {
+            dragging: false,
+            hover_slot: None,
+            renaming: None,
+            menu: None,
+            closable: false,
+        };
+        let mut probe = Probe::new(tab_bar(pane, tile, &ctx));
+        let widths = tile
+            .tabs()
+            .iter()
+            .map(|tab| {
+                let seen = placement(&mut probe, pane, tab.id());
+                seen.slot.end - seen.slot.start
+            })
+            .collect();
+        let seen = placement(&mut probe, pane, tile.tabs()[0].id());
+        (widths, seen.viewport, seen.content)
+    }
+
+    fn long_title(letters: usize) -> String {
+        "m".repeat(letters)
+    }
+
+    /// The bounds of every focus stop of a view, in tree order.
+    #[derive(Default)]
+    struct Stops(Vec<Rectangle>);
+
+    impl Operation for Stops {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+
+        fn focusable(
+            &mut self,
+            _: Option<&Id>,
+            bounds: Rectangle,
+            _: &mut dyn iced::advanced::widget::operation::Focusable,
+        ) {
+            self.0.push(bounds);
+        }
+    }
+
+    #[test]
+    fn a_shrunk_tab_still_shows_its_whole_close_button_inside_its_own_width() {
+        let tracker = LiveTracker::default();
+        let mut titles = vec!["a".to_owned()];
+        titles.extend([44, 50, 56, 62, 70].map(long_title));
+        let tile = titled(&tracker, &titles);
+        let pane = pane();
+        let ctx = BarContext {
+            dragging: false,
+            hover_slot: None,
+            renaming: None,
+            menu: None,
+            closable: false,
+        };
+        let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
+        let mut stops = Stops::default();
+        probe.operate(&mut stops);
+
+        let (tabs, closes): (Vec<Rectangle>, Vec<Rectangle>) = stops
+            .0
+            .iter()
+            .skip(2)
+            .partition(|bounds| bounds.width > 30.0);
+        assert_eq!((tabs.len(), closes.len()), (6, 6), "{:?}", stops.0);
+        for (tab, close) in tabs.iter().zip(&closes) {
+            assert!(close.width >= 12.0, "not squeezed: {close:?}");
+            assert!(
+                close.x >= tab.x && close.x + close.width <= tab.x + tab.width + 0.5,
+                "the close button sits inside its tab: {close:?} in {tab:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tabs_keep_their_whole_titles_while_the_bar_has_room() {
+        let tracker = LiveTracker::default();
+        let tile = titled(&tracker, &[long_title(50), long_title(50)]);
+
+        let (widths, viewport, content) = fitted(&tile);
+
+        assert!(
+            !TabScroll::can_scroll(viewport, content),
+            "{viewport} {content}"
+        );
+        for width in widths {
+            assert!(
+                width > 400.0,
+                "a 50 letter title is not cut at 160 px: {width}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_full_bar_shrinks_its_long_tabs_to_one_width_and_keeps_the_short_one() {
+        let tracker = LiveTracker::default();
+        let mut titles = vec!["a".to_owned()];
+        titles.extend([44, 50, 56, 62, 70].map(long_title));
+        let tile = titled(&tracker, &titles);
+
+        let (widths, viewport, content) = fitted(&tile);
+
+        let longest = widths[1];
+        assert!(
+            widths[1..]
+                .iter()
+                .all(|width| (width - longest).abs() < 0.01),
+            "one common width: {widths:?}"
+        );
+        assert!(
+            widths[0] < longest,
+            "the short tab keeps its natural width: {widths:?}"
+        );
+        assert!(longest > MIN_TAB_WIDTH);
+        assert!(
+            !TabScroll::can_scroll(viewport, content),
+            "{viewport} {content}"
+        );
+        assert!(
+            (0.0..6.0).contains(&(viewport - content)),
+            "the tabs fill the strip to within a pixel each: {viewport} {content}"
+        );
+    }
+
+    #[test]
+    fn a_bar_too_crowded_for_the_least_width_gives_every_tab_that_width_and_scrolls() {
+        let tracker = LiveTracker::default();
+        let titles = vec![long_title(50); 60];
+        let tile = titled(&tracker, &titles);
+
+        let (widths, viewport, content) = fitted(&tile);
+
+        assert!(
+            widths.iter().all(|width| *width == MIN_TAB_WIDTH),
+            "{widths:?}"
+        );
+        assert!(TabScroll::can_scroll(viewport, content));
+    }
+
     /// [`Measure`] as the unit-output operation the probe runs.
     struct Read(Measure);
 
@@ -676,7 +849,8 @@ mod tests {
     }
 
     #[test]
-    fn indicators_widen_their_tab_and_revealing_it_still_shows_the_whole_tab() {
+    fn indicators_leave_a_crowded_tab_at_the_least_width_and_revealing_it_still_shows_the_whole_tab()
+     {
         let tracker = LiveTracker::default();
         let mut tile = crowded(&tracker, 40);
         let pane = pane();
@@ -702,9 +876,11 @@ mod tests {
         let (marked, after) = shown(&tile);
 
         let width = |placement: &Placement| placement.slot.end - placement.slot.start;
-        assert!(
-            width(&marked) > width(&plain) + 20.0,
-            "the glyphs and the title widen the tab: {plain:?} then {marked:?}"
+        assert_eq!(width(&plain), MIN_TAB_WIDTH, "{plain:?}");
+        assert_eq!(
+            width(&marked),
+            MIN_TAB_WIDTH,
+            "the glyphs and the title do not widen the tab: {marked:?}"
         );
         assert!(
             after.slot.start >= after.offset && after.slot.end <= after.offset + after.viewport,
@@ -713,7 +889,7 @@ mod tests {
     }
 
     #[test]
-    fn long_host_titles_on_forty_tabs_keep_the_strip_scrolling_and_each_tab_one_width() {
+    fn long_host_titles_on_forty_tabs_keep_the_strip_scrolling_and_each_tab_the_least_width() {
         use transitus_core::tab_title::{TabTitle, TabTitleMode, TitleContext};
 
         use super::super::content::TitleRule;
@@ -748,18 +924,12 @@ mod tests {
             tab.set_host_title(Some(&"w".repeat(100)));
         }
         let long = width_of(&tile, 29);
-        assert!(
-            long > plain,
-            "the long title widens the tab: {plain} then {long}"
+        assert_eq!(plain, MIN_TAB_WIDTH);
+        assert_eq!(
+            long, MIN_TAB_WIDTH,
+            "the long title is clipped, not widening"
         );
-        assert!(
-            long < plain + 160.0,
-            "the text is clipped to the title width: {plain} then {long}"
-        );
-        assert!(
-            (width_of(&tile, 0) - long).abs() < 0.5,
-            "every clipped tab has the same width"
-        );
+        assert_eq!(width_of(&tile, 0), long, "every tab has the same width");
 
         let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
         let far = tile.tabs()[29].id();

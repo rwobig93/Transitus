@@ -154,7 +154,7 @@ mod tests {
         HighlightRule {
             regex: regex.to_owned(),
             enabled: true,
-            fg: Some(Rgb { r: 255, g: 0, b: 0 }),
+            fg: Some(Rgb { r: 255, g: 0, b: 0 }.into()),
             bg: None,
             style: TextStyle::BOLD,
         }

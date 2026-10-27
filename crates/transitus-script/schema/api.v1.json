@@ -2125,8 +2125,38 @@
       ],
       "type": "object"
     },
+    "HighlightColor": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HighlightPaletteColor"
+        },
+        {
+          "$ref": "#/$defs/HighlightRoleColor"
+        },
+        {
+          "$ref": "#/$defs/Rgb"
+        }
+      ],
+      "description": "A highlight colour: a fixed RGB value, an ANSI palette colour or a theme role. Palette\nand role colours follow the tab's colour profile and the high-contrast themes."
+    },
+    "HighlightPaletteColor": {
+      "additionalProperties": false,
+      "description": "One of the 16 ANSI palette colours.",
+      "properties": {
+        "palette": {
+          "format": "uint8",
+          "maximum": 15,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "palette"
+      ],
+      "type": "object"
+    },
     "HighlightProfile": {
-      "description": "A named, ordered set of highlight rules. Rules are a `Vec`, not a set:\nmatch precedence depends on order, so it must survive a round trip.",
+      "description": "A named, ordered set of highlight rules. Rules are a `Vec`, not a set:\nmatch precedence depends on order, so it must survive a round trip.\n\n`schema_version` is written as the oldest version that reads the profile: 1 unless a rule\nuses a palette or role colour, so older builds keep reading the profiles they can. An older\nversion reads as the current one (its shape is read as it is).",
       "properties": {
         "id": {
           "format": "uuid",
@@ -2167,13 +2197,36 @@
         }
       ]
     },
+    "HighlightRole": {
+      "description": "A named terminal palette colour: an alias of one of the ANSI slots, so it follows the tab's\ncolour profile and the high-contrast palettes like any palette colour.",
+      "enum": [
+        "success",
+        "warning",
+        "danger",
+        "info"
+      ],
+      "type": "string"
+    },
+    "HighlightRoleColor": {
+      "additionalProperties": false,
+      "description": "The ANSI palette colour of a theme role.",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/HighlightRole"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "type": "object"
+    },
     "HighlightRule": {
       "description": "A single highlight match rule.",
       "properties": {
         "bg": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Rgb"
+              "$ref": "#/$defs/HighlightColor"
             },
             {
               "type": "null"
@@ -2186,7 +2239,7 @@
         "fg": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Rgb"
+              "$ref": "#/$defs/HighlightColor"
             },
             {
               "type": "null"

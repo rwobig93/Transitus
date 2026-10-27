@@ -520,7 +520,13 @@ impl_stored_entity!(
 );
 impl_stored_entity!(Folder, FolderId, "folders");
 impl_stored_entity!(ColorProfile, ColorProfileId, "profiles/color");
-impl_stored_entity!(HighlightProfile, HighlightProfileId, "profiles/highlight");
+impl_stored_entity!(
+    HighlightProfile,
+    HighlightProfileId,
+    "profiles/highlight",
+    // Version 2 only added colour forms; a version 1 file reads as it is.
+    migrator = Migrator::new().register(1, Ok)
+);
 impl_stored_entity!(KeepaliveProfile, KeepaliveProfileId, "profiles/keepalive");
 impl_stored_entity!(SshConfigProfile, SshConfigProfileId, "profiles/ssh-config");
 impl_stored_entity!(ButtonBar, ButtonBarId, "button-bars");
@@ -904,5 +910,65 @@ mod tests {
             Ok(Loaded::FromBackup { value: 20, backup_path }) if backup_path == path
         ));
         assert!(Loaded::Fresh(1u32).try_map(|_| Err::<u32, _>(())).is_err());
+    }
+
+    mod highlight_versions {
+        use super::*;
+        use crate::model::{HighlightColor, HighlightRole};
+
+        const ID: &str = "4c1d2f8e-58a6-4b8e-9d0c-2b6f1a3e7c90";
+
+        /// A profile file exactly as a build before palette colours wrote it.
+        fn version_1_file() -> String {
+            format!(
+                "id = \"{ID}\"\nname = \"Old\"\nschema_version = 1\n\n[[rules]]\nregex = \"ERROR\"\nenabled = true\nstyle = \"BOLD\"\n\n[rules.fg]\nr = 255\ng = 0\nb = 0\n"
+            )
+        }
+
+        fn store(dir: &Path) -> TypedStore<HighlightProfile> {
+            TypedStore::open(dir, 5).expect("open")
+        }
+
+        fn id() -> HighlightProfileId {
+            HighlightProfileId(Uuid::parse_str(ID).expect("uuid"))
+        }
+
+        #[test]
+        fn an_older_rgb_profile_loads_and_saves_back_byte_for_byte_at_version_1() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = store(dir.path());
+            let path = store.entity_path(id());
+            fs::write(&path, version_1_file()).expect("write");
+
+            let loaded = store.load(id()).expect("load").into_value();
+            assert_eq!(loaded.schema_version, HighlightProfile::SCHEMA_VERSION);
+            assert_eq!(
+                loaded.rules[0].fg,
+                Some(HighlightColor::Rgb(crate::model::Rgb {
+                    r: 255,
+                    g: 0,
+                    b: 0
+                }))
+            );
+            store.save(&loaded).expect("save");
+
+            assert_eq!(fs::read_to_string(&path).expect("read"), version_1_file());
+        }
+
+        #[test]
+        fn a_profile_with_a_role_colour_is_written_at_version_2_and_reads_back() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = store(dir.path());
+            fs::write(store.entity_path(id()), version_1_file()).expect("write");
+            let mut profile = store.load(id()).expect("load").into_value();
+            profile.rules[0].bg = Some(HighlightColor::Role(HighlightRole::Danger));
+
+            store.save(&profile).expect("save");
+
+            let written = fs::read_to_string(store.entity_path(id())).expect("read");
+            assert!(written.contains("schema_version = 2\n"), "{written}");
+            assert!(written.contains("role = \"danger\""), "{written}");
+            assert_eq!(store.load(id()).expect("load").into_value(), profile);
+        }
     }
 }

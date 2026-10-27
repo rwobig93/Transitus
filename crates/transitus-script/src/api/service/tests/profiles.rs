@@ -169,6 +169,53 @@ async fn every_kind_round_trips_through_create_and_get() {
 }
 
 #[tokio::test]
+async fn highlight_palette_and_role_colours_are_stored_and_an_unknown_role_refused() {
+    let f = fixture();
+    let profile = |name: &str, fg: Value, bg: Value| {
+        json!({
+            "kind": "highlight", "name": name,
+            "rules": [
+                { "regex": "OK", "enabled": true, "fg": null, "bg": null, "style": "" },
+                { "regex": "ERROR", "enabled": true, "fg": fg, "bg": bg, "style": "" },
+            ],
+        })
+    };
+
+    let created = f
+        .create(
+            "highlight",
+            profile(
+                "Palette",
+                json!({ "palette": 9 }),
+                json!({ "role": "danger" }),
+            ),
+        )
+        .await
+        .expect("palette and role");
+    assert_eq!(created["rules"][1]["fg"], json!({ "palette": 9 }));
+    assert_eq!(created["rules"][1]["bg"], json!({ "role": "danger" }));
+    assert_eq!(created["schema_version"], 2);
+    let plain = f
+        .create(
+            "highlight",
+            profile("Plain", json!({ "r": 1, "g": 2, "b": 3 }), Value::Null),
+        )
+        .await
+        .expect("rgb");
+    assert_eq!(plain["schema_version"], 1, "older builds still read it");
+
+    let unknown = f
+        .create(
+            "highlight",
+            profile("Unknown", Value::Null, json!({ "role": "nope" })),
+        )
+        .await
+        .expect_err("unknown role");
+    assert_eq!(unknown.kind, ErrorKind::InvalidRequest, "{unknown}");
+    assert!(!f.names("highlight").await.contains(&"Unknown".to_owned()));
+}
+
+#[tokio::test]
 async fn a_profile_of_another_kind_than_the_request_names_is_refused() {
     let f = fixture();
 

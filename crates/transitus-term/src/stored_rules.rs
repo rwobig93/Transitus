@@ -9,7 +9,9 @@
 //! here, so a rule means the same in both. A rule that does not compile is left out and the
 //! others still work. [`HighlightValidator`] is the save-time check of a whole profile.
 
-use transitus_core::model::{HighlightProfile as StoredProfile, HighlightRule, Rgb, TextStyle};
+use transitus_core::model::{
+    HighlightColor, HighlightProfile as StoredProfile, HighlightRule, Rgb, TextStyle,
+};
 use transitus_core::profiles::ProfileValidator;
 
 use crate::cell::Color as CellColor;
@@ -102,6 +104,19 @@ impl ProfileValidator<StoredProfile> for HighlightValidator {
             .iter()
             .map(|(position, message)| format!("rule {}: {message}", position + 1))
             .collect();
+        for (position, rule) in profile.rules.iter().enumerate() {
+            for color in [rule.fg, rule.bg].into_iter().flatten() {
+                if let HighlightColor::Palette(index) = color
+                    && !color.is_valid()
+                {
+                    problems.push(format!(
+                        "rule {}: palette colour {index} is not one of 0-{}",
+                        position + 1,
+                        HighlightColor::PALETTE_SIZE - 1
+                    ));
+                }
+            }
+        }
         match result.failure {
             Some(ProfileFailure::TooManyRules { count }) => problems.push(format!(
                 "{count} rules are more than the {} allowed",
@@ -118,8 +133,14 @@ impl ProfileValidator<StoredProfile> for HighlightValidator {
     }
 }
 
-fn cell_color(color: Rgb) -> CellColor {
-    CellColor::Rgb(color.r, color.g, color.b)
+/// A palette or role colour is drawn from the tab's terminal palette, so it follows the colour
+/// profile and the high-contrast themes.
+fn cell_color(color: HighlightColor) -> CellColor {
+    match color {
+        HighlightColor::Rgb(Rgb { r, g, b }) => CellColor::Rgb(r, g, b),
+        HighlightColor::Palette(index) => CellColor::Indexed(index),
+        HighlightColor::Role(role) => CellColor::Indexed(role.palette_index()),
+    }
 }
 
 /// The engine's overlay for a stored rule.
@@ -211,10 +232,61 @@ mod tests {
         HighlightRule {
             regex: regex.to_owned(),
             enabled,
-            fg: Some(Rgb { r: 1, g: 2, b: 3 }),
+            fg: Some(Rgb { r: 1, g: 2, b: 3 }.into()),
             bg: None,
             style: TextStyle::empty(),
         }
+    }
+
+    #[test]
+    fn palette_and_role_colours_draw_from_the_terminal_palette() {
+        use transitus_core::model::HighlightRole;
+
+        let mut palette = rule("x", true);
+        palette.fg = Some(HighlightColor::Palette(12));
+        palette.bg = Some(HighlightColor::Role(HighlightRole::Danger));
+        let mut roles = rule("y", true);
+        roles.fg = Some(HighlightColor::Role(HighlightRole::Info));
+        roles.bg = Some(HighlightColor::Role(HighlightRole::Success));
+
+        let compiled = CompiledRules::new("t", &[palette, roles])
+            .compiled
+            .expect("compiles");
+        let colors = |index| {
+            let overlay = compiled.overlay(index).expect("rule");
+            (overlay.fg, overlay.bg)
+        };
+
+        assert_eq!(
+            colors(0),
+            (Some(CellColor::Indexed(12)), Some(CellColor::Indexed(1)))
+        );
+        assert_eq!(
+            colors(1),
+            (Some(CellColor::Indexed(6)), Some(CellColor::Indexed(2)))
+        );
+    }
+
+    #[test]
+    fn the_validator_refuses_a_palette_colour_past_the_sixteen_ansi_ones() {
+        let mut fine = rule("a", true);
+        fine.fg = Some(HighlightColor::Palette(15));
+        let mut past = rule("b", false);
+        past.bg = Some(HighlightColor::Palette(16));
+
+        assert_eq!(
+            HighlightValidator.validate(&profile(vec![fine.clone()])),
+            Ok(())
+        );
+        let problems = HighlightValidator
+            .validate(&profile(vec![fine, past]))
+            .expect_err("out of range");
+
+        assert_eq!(
+            problems,
+            ["rule 2: palette colour 16 is not one of 0-15"],
+            "a disabled rule is checked too"
+        );
     }
 
     #[test]

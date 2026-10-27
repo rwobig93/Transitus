@@ -8,7 +8,7 @@ A highlight profile is an ordered list of rules. Each rule is a regular expressi
 
 You can create, edit and test highlight profiles. A terminal session (SSH, Telnet, Serial) highlights with the profile chosen in its **Highlight profile** row. While the row is inherited it uses the highlight profile set by the session's [protocol profile](profiles.md#protocol-profiles), which is the default profile of the protocol unless the session names another. That setting starts as **No profile**, so nothing is highlighted until you choose a profile. Nothing is highlighted either when the chosen profile has been deleted. Transitus also ships [built-in profiles](#built-in-profiles). They are read-only, and nothing is highlighted until you choose one in a session or in a protocol profile. A highlight profile you save, and a change of the highlight profile of a protocol profile, reach tabs that are already open at once
 
-A rule that does not compile (for example a hand-edited file) is skipped and logged by its number, and the rest of the profile still applies. Highlight colors are exactly what you set: Transitus does not adjust their contrast against the terminal background, including under a high-contrast theme. A selection is drawn over highlighted text
+A rule that does not compile (for example a hand-edited file) is skipped and logged by its number, and the rest of the profile still applies. An RGB highlight color is exactly what you set: Transitus does not adjust its contrast against the terminal background, including under a high-contrast theme. A [palette or role color](#palette-and-role-colors) instead follows the tab's color profile and the high-contrast palettes. A selection is drawn over highlighted text
 
 ## Built-in profiles
 
@@ -88,6 +88,20 @@ Rules are tried in list order. Where two rules match the same text, the earlier 
 A match never spans a line break: rules look at one line of output at a time
 
 A rule with **Blink** ticked (or whose stored style includes `BLINK`, from a script or an imported profile) is shown and hidden like text a program marks as blinking, and follows the same switches: the **Blinking text** row of the session or its [protocol profile](profiles.md#protocol-profiles), and the system reduced-motion setting. See [Blinking text](sessions.md#blinking-text)
+
+### Palette and role colors
+
+A rule color can be one of three kinds:
+
+| Kind | Stored as | Drawn with |
+| --- | --- | --- |
+| RGB | `{ r = 255, g = 85, b = 85 }` | Exactly that color |
+| Palette | `{ palette = 9 }`, a number from 0 to 15 | That ANSI color of the tab's terminal palette |
+| Role | `{ role = "danger" }`: `success`, `warning`, `danger` or `info` | The ANSI color of the role: green (2), yellow (3), red (1) and cyan (6) |
+
+Palette and role colors are taken from the tab's terminal palette when the text is drawn, so they change with the session's color profile and with a high-contrast theme without editing the rule. A palette number above 15 is refused when the profile is saved, naming the rule
+
+A profile that uses only RGB colors is saved as `schema_version = 1`, which older Transitus builds read. A profile with any palette or role color, even in a disabled rule, is saved as `schema_version = 2`, which older builds cannot read: they log that the file is newer than they support and use its newest backup they can read, or leave the profile out of the list. Older builds also refuse it in an import. Do not edit such a profile in an older build, or the older copy replaces it
 
 ## Limits and warnings
 

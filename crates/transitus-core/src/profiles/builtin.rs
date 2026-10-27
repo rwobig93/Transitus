@@ -123,8 +123,8 @@ impl Role {
         HighlightRule {
             regex: regex.to_owned(),
             enabled: true,
-            fg: Some(self.fg()),
-            bg: self.bg(),
+            fg: Some(self.fg().into()),
+            bg: self.bg().map(Into::into),
             style: self.style(),
         }
     }
@@ -652,8 +652,8 @@ mod tests {
             assert_eq!(*role, fragment.role, "{id}");
             assert!(rule.enabled && !rule.regex.is_empty(), "{id}");
             assert!(allowed.contains(rule.style), "{id}");
-            assert_eq!(rule.fg, Some(role.fg()), "{id}");
-            assert_eq!(rule.bg, role.bg(), "{id}");
+            assert_eq!(rule.fg, Some(role.fg().into()), "{id}");
+            assert_eq!(rule.bg, role.bg().map(Into::into), "{id}");
             assert_eq!(rule.style, role.style(), "{id}");
         }
         assert_eq!(get(common.profile.id), Some(common));

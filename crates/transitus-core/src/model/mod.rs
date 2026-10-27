@@ -26,7 +26,9 @@ pub use broadcast_group::{BroadcastGroup, BroadcastGroupId};
 pub use button_bar::{Button, ButtonBar, ButtonBarId};
 pub use color_profile::{ColorProfile, ColorProfileId, Rgb};
 pub use credential_ref::CredentialRef;
-pub use highlight_profile::{HighlightProfile, HighlightProfileId, HighlightRule, TextStyle};
+pub use highlight_profile::{
+    HighlightColor, HighlightProfile, HighlightProfileId, HighlightRole, HighlightRule, TextStyle,
+};
 pub(crate) use inherit::inheritable;
 pub use inherit::{
     AlgorithmChoice, CredentialChoice, InheritUnit, ProfileChoice, RdpScale, RdpShare,

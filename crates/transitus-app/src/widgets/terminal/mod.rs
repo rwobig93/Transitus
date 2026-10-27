@@ -2434,16 +2434,16 @@ mod tests {
     #[test]
     fn stored_rules_color_the_matching_cells_of_the_built_frame() {
         use super::rules::CompiledRules;
-        use transitus_core::model::{HighlightRule, Rgb, TextStyle};
+        use transitus_core::model::{HighlightColor, HighlightRule, Rgb, TextStyle};
 
-        let rule = |regex: &str, fg: Option<Rgb>| HighlightRule {
+        let rule = |regex: &str, fg: Option<HighlightColor>| HighlightRule {
             regex: regex.to_owned(),
             enabled: true,
             fg,
             bg: None,
             style: TextStyle::empty(),
         };
-        let red = Some(Rgb { r: 255, g: 0, b: 0 });
+        let red = Some(Rgb { r: 255, g: 0, b: 0 }.into());
         let rules = [rule("(unclosed", red), rule("ERROR", red)];
         let compiled = CompiledRules::new("t", &rules)
             .compiled
@@ -2468,6 +2468,79 @@ mod tests {
             "ERROR is red"
         );
         assert_eq!(fg(8), [0xe5, 0xe5, 0xe5, 0xff]);
+    }
+
+    #[test]
+    fn a_role_colour_follows_the_colour_profile_and_the_high_contrast_palette() {
+        use super::rules::CompiledRules;
+        use transitus_core::model::{HighlightColor, HighlightRole, HighlightRule, TextStyle};
+
+        let danger = HighlightRule {
+            regex: "ERROR".to_owned(),
+            enabled: true,
+            fg: Some(HighlightColor::Role(HighlightRole::Danger)),
+            bg: Some(HighlightColor::Palette(4)),
+            style: TextStyle::empty(),
+        };
+        let compiled = CompiledRules::new("t", &[danger])
+            .compiled
+            .expect("compiles");
+        let mut terminal = terminal(2, 16);
+        terminal
+            .highlight_mut()
+            .set_session_override(Some(Arc::new(compiled)));
+        terminal.feed(b"ok ERROR");
+        let mut ansi = [Rgb::new(9, 8, 7); 16];
+        ansi[1] = Rgb::new(200, 10, 20);
+        ansi[4] = Rgb::new(1, 2, 250);
+        let profile = TerminalTheme {
+            ansi: Some(ansi),
+            ..TerminalTheme::default()
+        };
+        let high = TerminalTheme {
+            ansi: Some([Rgb::new(255, 255, 0); 16]),
+            high_contrast: true,
+            ..TerminalTheme::default()
+        };
+        let painted = |terminal: &mut Terminal| {
+            terminal.primitive(false);
+            let shared = terminal.lock_shared();
+            let cell = shared.frame.cell(0, 3).expect("E");
+            (cell.fg, cell.bg)
+        };
+
+        let xterm = transitus_term::osc::Palette::default();
+        let rgba = |slot| {
+            let Rgb { r, g, b } = xterm.get(ColorSlot::Indexed(slot));
+            [r, g, b, 0xff]
+        };
+        assert_eq!(
+            painted(&mut terminal),
+            (rgba(1), rgba(4)),
+            "xterm red on blue"
+        );
+
+        terminal.set_theme_override(Some(profile));
+        assert_eq!(
+            painted(&mut terminal),
+            ([200, 10, 20, 0xff], [1, 2, 250, 0xff]),
+            "the colour profile's slots, with no change to the rule"
+        );
+
+        // A high-contrast app theme wins over the colour profile.
+        let theme = terminal.effective_theme(high);
+        let widget = TerminalWidget {
+            terminal: &terminal,
+            theme,
+        };
+        let message = widget.message(Kind::Sync(
+            widget.sync_request(Rectangle::with_size(Size::ZERO), None),
+        ));
+        terminal.update(message);
+        assert_eq!(
+            painted(&mut terminal),
+            ([255, 255, 0, 0xff], [255, 255, 0, 0xff])
+        );
     }
 
     #[test]

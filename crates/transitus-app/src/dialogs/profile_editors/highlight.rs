@@ -21,7 +21,7 @@ use iced::font::Weight;
 use iced::widget::text::Span;
 use iced::widget::{Column, column, container, rich_text, row, span, text, text_editor};
 use iced::{Background, Color, Element, Font, Length};
-use transitus_core::model::{HighlightProfile, HighlightRule, TextStyle};
+use transitus_core::model::{HighlightColor, HighlightProfile, HighlightRule, TextStyle};
 use transitus_core::profiles::ProfileValidator;
 use transitus_core::profiles::builtin::{self, BuiltinHighlight};
 use transitus_term::highlight::{MAX_PATTERN_BYTES, MAX_RULES};
@@ -109,8 +109,8 @@ struct RuleDraft {
 impl RuleDraft {
     fn new(rule: HighlightRule) -> Self {
         Self {
-            fg_text: rule.fg.map(color_import::format_hex).unwrap_or_default(),
-            bg_text: rule.bg.map(color_import::format_hex).unwrap_or_default(),
+            fg_text: rgb_text(rule.fg),
+            bg_text: rgb_text(rule.bg),
             rule,
         }
     }
@@ -328,7 +328,7 @@ impl HighlightEditor {
         let color = if typed.trim().is_empty() {
             Some(None)
         } else {
-            color_import::parse_hex(&typed).map(Some)
+            color_import::parse_hex(&typed).map(|rgb| Some(rgb.into()))
         };
         let (text, slot) = match ground {
             Ground::Foreground => (&mut draft.fg_text, &mut draft.rule.fg),
@@ -447,8 +447,8 @@ impl ProfileEditor for HighlightEditor {
         let unchanged = self.rules.len() == self.saved.len()
             && self.rules.iter().zip(&self.saved).all(|(draft, saved)| {
                 &draft.rule == saved
-                    && draft.fg_text == saved.fg.map(color_import::format_hex).unwrap_or_default()
-                    && draft.bg_text == saved.bg.map(color_import::format_hex).unwrap_or_default()
+                    && draft.fg_text == rgb_text(saved.fg)
+                    && draft.bg_text == rgb_text(saved.bg)
             });
         !unchanged
     }
@@ -668,12 +668,20 @@ impl HighlightEditor {
     }
 }
 
+/// The text of a color field: `#rrggbb`, empty for none or a palette colour.
+fn rgb_text(color: Option<HighlightColor>) -> String {
+    match color {
+        Some(HighlightColor::Rgb(rgb)) => color_import::format_hex(rgb),
+        _ => String::new(),
+    }
+}
+
 /// `piece` with the colors and style of `rule`.
 fn styled<'a>(mut piece: Span<'a, (), Font>, rule: &HighlightRule) -> Span<'a, (), Font> {
-    if let Some(fg) = rule.fg {
+    if let Some(HighlightColor::Rgb(fg)) = rule.fg {
         piece = piece.color(Color::from_rgb8(fg.r, fg.g, fg.b));
     }
-    if let Some(bg) = rule.bg {
+    if let Some(HighlightColor::Rgb(bg)) = rule.bg {
         piece = piece.background(Background::Color(Color::from_rgb8(bg.r, bg.g, bg.b)));
     }
     if rule.style.contains(TextStyle::BOLD) {
@@ -723,7 +731,7 @@ mod tests {
         HighlightRule {
             regex: regex.to_owned(),
             enabled: true,
-            fg: Some(Rgb { r: 255, g: 0, b: 0 }),
+            fg: Some(Rgb { r: 255, g: 0, b: 0 }.into()),
             bg: None,
             style: TextStyle::BOLD,
         }
@@ -880,14 +888,17 @@ mod tests {
         let edited = editor.rule(0);
         assert_eq!(edited.regex, "y+");
         assert!(!edited.enabled);
-        assert_eq!(edited.fg, Some(Rgb { r: 0, g: 255, b: 0 }));
+        assert_eq!(edited.fg, Some(Rgb { r: 0, g: 255, b: 0 }.into()));
         assert_eq!(
             edited.bg,
-            Some(Rgb {
-                r: 16,
-                g: 16,
-                b: 16
-            })
+            Some(
+                Rgb {
+                    r: 16,
+                    g: 16,
+                    b: 16
+                }
+                .into()
+            )
         );
         assert_eq!(edited.style, TextStyle::UNDERLINE);
     }

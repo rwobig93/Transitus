@@ -451,7 +451,14 @@
 ---@class GetDefaultProfileRequest
 ---@field kind ProfileKind
 
---- A named, ordered set of highlight rules. Rules are a `Vec`, not a set: match precedence depends on order, so it must survive a round trip.
+--- A highlight colour: a fixed RGB value, an ANSI palette colour or a theme role. Palette and role colours follow the tab's colour profile and the high-contrast themes.
+---@alias HighlightColor HighlightPaletteColor|HighlightRoleColor|Rgb
+
+--- One of the 16 ANSI palette colours.
+---@class HighlightPaletteColor
+---@field palette integer
+
+--- A named, ordered set of highlight rules. Rules are a `Vec`, not a set: match precedence depends on order, so it must survive a round trip. `schema_version` is written as the oldest version that reads the profile: 1 unless a rule uses a palette or role colour, so older builds keep reading the profiles they can. An older version reads as the current one (its shape is read as it is).
 ---@class HighlightProfile
 ---@field id string
 ---@field name string
@@ -460,11 +467,18 @@
 
 ---@alias HighlightProfileChoice "off"|string
 
+--- A named terminal palette colour: an alias of one of the ANSI slots, so it follows the tab's colour profile and the high-contrast palettes like any palette colour.
+---@alias HighlightRole "success"|"warning"|"danger"|"info"
+
+--- The ANSI palette colour of a theme role.
+---@class HighlightRoleColor
+---@field role HighlightRole
+
 --- A single highlight match rule.
 ---@class HighlightRule
----@field bg? Rgb
+---@field bg? HighlightColor
 ---@field enabled boolean
----@field fg? Rgb
+---@field fg? HighlightColor
 ---@field regex string
 ---@field style string # Flags joined with ` | `: BOLD, UNDERLINE, ITALIC, STRIKETHROUGH, BLINK; empty for none.
 

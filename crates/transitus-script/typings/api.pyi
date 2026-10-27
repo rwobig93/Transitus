@@ -561,8 +561,16 @@ class FtpSettings(TypedDict):
 class GetDefaultProfileRequest(TypedDict):
 	kind: ProfileKind
 
+# A highlight colour: a fixed RGB value, an ANSI palette colour or a theme role. Palette and role colours follow the tab's colour profile and the high-contrast themes.
+HighlightColor: TypeAlias = HighlightPaletteColor | HighlightRoleColor | Rgb
+
+class HighlightPaletteColor(TypedDict):
+	"""One of the 16 ANSI palette colours."""
+
+	palette: int
+
 class HighlightProfile(TypedDict):
-	"""A named, ordered set of highlight rules. Rules are a `Vec`, not a set: match precedence depends on order, so it must survive a round trip."""
+	"""A named, ordered set of highlight rules. Rules are a `Vec`, not a set: match precedence depends on order, so it must survive a round trip. `schema_version` is written as the oldest version that reads the profile: 1 unless a rule uses a palette or role colour, so older builds keep reading the profiles they can. An older version reads as the current one (its shape is read as it is)."""
 
 	id: str
 	name: str
@@ -571,12 +579,20 @@ class HighlightProfile(TypedDict):
 
 HighlightProfileChoice: TypeAlias = Literal["off"] | str
 
+# A named terminal palette colour: an alias of one of the ANSI slots, so it follows the tab's colour profile and the high-contrast palettes like any palette colour.
+HighlightRole: TypeAlias = Literal["success", "warning", "danger", "info"]
+
+class HighlightRoleColor(TypedDict):
+	"""The ANSI palette colour of a theme role."""
+
+	role: HighlightRole
+
 class HighlightRule(TypedDict):
 	"""A single highlight match rule."""
 
-	bg: NotRequired[Rgb | None]
+	bg: NotRequired[HighlightColor | None]
 	enabled: bool
-	fg: NotRequired[Rgb | None]
+	fg: NotRequired[HighlightColor | None]
 	regex: str
 	style: str
 	"""Flags joined with ` | `: BOLD, UNDERLINE, ITALIC, STRIKETHROUGH, BLINK; empty for none."""

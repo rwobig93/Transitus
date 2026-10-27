@@ -342,9 +342,12 @@ pub enum Effect {
     /// Write the import, answering with [`Message::Applied`].
     Apply(ApplyJob),
     Focus(&'static str),
-    /// The import changed the settings file: the app reads it again. Focuses Close like the
-    /// other endings of an import.
-    SettingsChanged,
+    /// The import changed the settings file or wrote profiles: the app follows. Focuses Close
+    /// like the other endings of an import.
+    Applied {
+        settings: bool,
+        profiles: bool,
+    },
     /// Show the vault unlock dialog.
     Unlock,
     /// A timer (the passphrase's Show).
@@ -359,7 +362,9 @@ impl fmt::Debug for Effect {
             Self::Prepare(generation, _) => write!(f, "Prepare({generation})"),
             Self::Apply(_) => f.write_str("Apply"),
             Self::Focus(id) => write!(f, "Focus({id})"),
-            Self::SettingsChanged => f.write_str("SettingsChanged"),
+            Self::Applied { settings, profiles } => {
+                write!(f, "Applied(settings: {settings}, profiles: {profiles})")
+            }
             Self::Unlock => f.write_str("Unlock"),
             Self::Task(_) => f.write_str("Task"),
         }
@@ -385,15 +390,35 @@ impl Effect {
                 .map(move |result| Message::Prepared(generation, result)),
             Some(Self::Apply(job)) => env.service.apply_task(job).map(Message::Applied),
             Some(Self::Focus(id)) => iced::widget::operation::focus(Id::new(id)),
-            Some(Self::SettingsChanged) => {
+            Some(Self::Applied { settings, profiles }) => {
                 let focus = iced::widget::operation::focus(Id::new(CLOSE_ID));
-                return (focus, Some(Request::ReloadSettings));
+                return (focus, Some(Request::ImportApplied { settings, profiles }));
             }
             Some(Self::Unlock) => return (Task::none(), Some(Request::UnlockVault)),
             Some(Self::Task(task)) => task,
         };
         (task, None)
     }
+}
+
+/// Whether the import wrote a profile that open tabs resolve (a new one, an overwritten one or
+/// a renamed copy).
+pub(super) fn wrote_profiles(report: &ImportReport) -> bool {
+    let tab_profile = |item: &ItemRef| {
+        matches!(
+            item.kind,
+            ItemKind::ColorProfile
+                | ItemKind::HighlightProfile
+                | ItemKind::KeepaliveProfile
+                | ItemKind::ProtocolProfile
+        )
+    };
+    report.added.iter().any(tab_profile)
+        || report.overwritten.iter().any(tab_profile)
+        || report
+            .renamed
+            .iter()
+            .any(|renamed| tab_profile(&renamed.to))
 }
 
 /// A conflict as the preview lists it.
@@ -785,15 +810,16 @@ impl ImportWizard {
             Message::Import => return self.apply(),
             Message::Applied(result) => {
                 if self.is_busy() {
-                    let changed_settings = result
+                    let settings = result
                         .as_ref()
                         .is_ok_and(|report| !report.settings_applied.is_empty());
+                    let profiles = result.as_ref().is_ok_and(wrote_profiles);
                     self.step = match result {
                         Ok(report) => Step::Done(report),
                         Err(error) => Step::Failed(error),
                     };
-                    return Some(if changed_settings {
-                        Effect::SettingsChanged
+                    return Some(if settings || profiles {
+                        Effect::Applied { settings, profiles }
                     } else {
                         Effect::Focus(CLOSE_ID)
                     });

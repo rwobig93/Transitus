@@ -251,11 +251,14 @@ fn each_third_party_source_imports_its_fixtures_into_an_empty_data_folder() {
             .count();
         assert!(sessions > 0, "{case}");
 
-        assert!(matches!(
-            wizard.send(Import::Import),
-            Some(Effect::Focus(_))
-        ));
+        let ended = wizard.send(Import::Import);
         let report = wizard.wizard.report().expect("done").clone();
+        let profiles = crate::import_export::import_wizard::wrote_profiles(&report);
+        assert!(
+            matches!(ended, Some(Effect::Applied { settings: false, profiles: written }) if written == profiles)
+                || (!profiles && matches!(ended, Some(Effect::Focus(_)))),
+            "{case}: {ended:?}"
+        );
         assert_eq!(report.added.len(), statuses.len(), "{case}");
         assert!(
             report.overwritten.is_empty() && report.renamed.is_empty(),

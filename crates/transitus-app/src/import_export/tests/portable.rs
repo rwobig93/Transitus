@@ -7,11 +7,11 @@ use transitus_core::settings::{
     self, ProxyConfig, ProxyKind, ProxyMode, ThemeChoice, UserSettings,
 };
 use transitus_core::storage::SingletonStore;
-use transitus_import::{ImportError, ImportReport, ItemRef, SettingKey};
+use transitus_import::{ImportError, ImportReport, ItemKind, ItemRef, Renamed, SettingKey};
 
 use super::import_mode::{Wizard, export_file, import_native, previewed};
 use super::*;
-use crate::import_export::import_wizard::{Effect, Message as Import};
+use crate::import_export::import_wizard::{Effect, Message as Import, wrote_profiles};
 use crate::import_export::service::{ImportFailure, ImportSource};
 
 fn data_dir(data: &Data) -> PathBuf {
@@ -263,7 +263,7 @@ fn imported_settings_are_applied_only_when_ticked_and_the_app_is_told_to_reload(
     );
     let effect = plain.send(Import::Import);
     assert!(
-        !matches!(effect, Some(Effect::SettingsChanged)),
+        !matches!(effect, Some(Effect::Applied { settings: true, .. })),
         "nothing changed"
     );
     assert_eq!(settings_file(plain_dir.path()), UserSettings::default());
@@ -281,7 +281,10 @@ fn imported_settings_are_applied_only_when_ticked_and_the_app_is_told_to_reload(
     import_native(&mut adopting, &file);
     adopting.send(Import::ApplySettings(true));
     let effect = adopting.send(Import::Import);
-    assert!(matches!(effect, Some(Effect::SettingsChanged)));
+    assert!(matches!(
+        effect,
+        Some(Effect::Applied { settings: true, .. })
+    ));
     let saved = settings_file(adopting_dir.path());
     assert_eq!(saved.theme, ThemeChoice::Light);
     assert_eq!(saved.tooltip_delay_ms, 400);
@@ -334,7 +337,13 @@ fn a_report_that_changed_settings_asks_for_a_reload() {
 
     let request = send(Import::Applied(Ok(report)));
 
-    assert_eq!(request, Some(super::super::Request::ReloadSettings));
+    assert_eq!(
+        request,
+        Some(super::super::Request::ImportApplied {
+            settings: true,
+            profiles: false
+        })
+    );
 }
 
 #[test]
@@ -349,7 +358,10 @@ fn a_file_without_settings_offers_no_settings_option() {
     assert!(!wizard.wizard.offers_settings());
     wizard.send(Import::ApplySettings(true));
     let effect = wizard.send(Import::Import);
-    assert!(!matches!(effect, Some(Effect::SettingsChanged)));
+    assert!(!matches!(
+        effect,
+        Some(Effect::Applied { settings: true, .. })
+    ));
 }
 
 #[test]
@@ -375,4 +387,102 @@ fn settings_cannot_be_applied_where_the_service_has_no_config_folder() {
         ),
         "{failure}"
     );
+}
+
+/// The request the Import mode makes once an import with `report` has been applied.
+fn request_after(report: ImportReport) -> Option<super::super::Request> {
+    let mut data = Data::new();
+    let file = export_with_settings(&mut data);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut service = ImportExport::default();
+    service.set_data_dir(&dir.path().join("data"));
+    service.set_config_dir(&dir.path().join("config"));
+    let source = ImportSource::Native {
+        path: file.clone(),
+        passphrase: passphrase(),
+    };
+    let mut window = previewed(&service, &file, source);
+    let mut send = |message| window.update(Message::Import(message), None).request;
+    send(Import::Import);
+    send(Import::Applied(Ok(report)))
+}
+
+fn item(kind: ItemKind) -> ItemRef {
+    ItemRef {
+        kind,
+        id: uuid::Uuid::new_v4(),
+    }
+}
+
+#[test]
+fn an_import_that_wrote_a_profile_asks_the_app_to_reapply_profiles() {
+    let wanted = Some(super::super::Request::ImportApplied {
+        settings: false,
+        profiles: true,
+    });
+    let added = ImportReport {
+        added: vec![item(ItemKind::ProtocolProfile)],
+        ..ImportReport::default()
+    };
+
+    assert_eq!(request_after(added), wanted);
+}
+
+#[test]
+fn only_a_written_profile_that_tabs_resolve_counts_as_a_profile_import() {
+    let report = |kind| ImportReport {
+        added: vec![item(kind)],
+        ..ImportReport::default()
+    };
+    for kind in [
+        ItemKind::ColorProfile,
+        ItemKind::HighlightProfile,
+        ItemKind::KeepaliveProfile,
+        ItemKind::ProtocolProfile,
+    ] {
+        assert!(wrote_profiles(&report(kind)), "{kind}");
+        let overwritten = ImportReport {
+            overwritten: vec![item(kind)],
+            ..ImportReport::default()
+        };
+        assert!(wrote_profiles(&overwritten), "{kind}");
+        let renamed = ImportReport {
+            renamed: vec![Renamed {
+                from: item(kind),
+                to: item(kind),
+            }],
+            ..ImportReport::default()
+        };
+        assert!(wrote_profiles(&renamed), "{kind}");
+    }
+    assert!(!wrote_profiles(&report(ItemKind::Session)));
+    assert!(!wrote_profiles(&report(ItemKind::SshConfigProfile)));
+}
+
+#[test]
+fn an_import_of_settings_and_profiles_asks_for_both() {
+    let report = ImportReport {
+        added: vec![item(ItemKind::ColorProfile)],
+        settings_applied: vec![SettingKey::Theme],
+        ..ImportReport::default()
+    };
+
+    assert_eq!(
+        request_after(report),
+        Some(super::super::Request::ImportApplied {
+            settings: true,
+            profiles: true
+        })
+    );
+}
+
+#[test]
+fn an_import_that_wrote_no_profile_asks_for_nothing() {
+    let report = ImportReport {
+        added: vec![item(ItemKind::Session), item(ItemKind::Folder)],
+        skipped: vec![item(ItemKind::ColorProfile)],
+        ..ImportReport::default()
+    };
+
+    assert_eq!(request_after(report), None);
 }

@@ -112,8 +112,9 @@ pub struct Env<'a> {
 pub enum Request {
     /// Show the vault unlock dialog.
     UnlockVault,
-    /// An import changed the settings file; read it again.
-    ReloadSettings,
+    /// An import changed something the app follows: `settings` says it changed the settings
+    /// file (read it again), `profiles` that it wrote profiles (open tabs resolve them again).
+    ImportApplied { settings: bool, profiles: bool },
 }
 
 /// The preview as far as it is known.

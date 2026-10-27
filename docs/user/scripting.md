@@ -89,7 +89,7 @@ Writes to protocol profiles obey the administrator's locks and the connect-throu
 
 The API's event stream carries `session_created`, `session_updated`, `session_deleted` and the same three for folders, with ids only. They are sent for every change to the session tree, whoever made it: a script or RPC client, an edit in the window (create, rename, move, delete, duplicate, saving in the session editor) or another program writing the data folder. Each change is reported once, and a write that leaves a session or folder unchanged reports nothing. Changes made by another program are noticed by polling and arrive within about two seconds
 
-Profile writes made through the API send `profile_changed` (for a create, an update and a delete) with the kind and id, and `profile_default_changed` with the kind. Edits made in the profile editors are not announced
+Profile writes made through the API send `profile_changed` (for a create, an update and a delete) with the kind and id, and `profile_default_changed` with the kind. Edits made in the profile editors are not announced. Open tabs follow a profile write made through the API at once, as after a save in the profile editors
 
 ### Ask the user
 

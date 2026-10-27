@@ -1254,6 +1254,9 @@ impl App {
                 return self.after_windows_changed();
             }
             Message::PasteReview(message) => return self.route_paste_review(message),
+            Message::Automation(automation::Message::ProfilesChanged) => {
+                self.reapply_profiles();
+            }
             Message::Automation(message) => {
                 let outcome = self.automation.update(
                     message,
@@ -3087,16 +3090,7 @@ impl App {
             task = Task::batch([task, self.open_vault_manager()]);
         }
         if !self.profile_editors.take_changes().is_empty() {
-            self.sessions.reapply_profiles(
-                self.settings.effective(),
-                self.settings.locked(),
-                &mut self.windows,
-            );
-            self.rdp.reapply_profiles(&mut self.windows);
-            let sessions = &self.sessions;
-            let chains = |username: &str, tab| sessions.chain_connector(username, tab);
-            let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
-            self.vnc.reapply_profiles(&env, &mut self.windows);
+            self.reapply_profiles();
         }
         match (opening, window) {
             (false, _) => task,
@@ -3107,6 +3101,21 @@ impl App {
             // The first focus request has to find the window's widgets.
             (true, None) => self.open_child(ChildKind::Profiles).1.chain(task),
         }
+    }
+
+    /// Makes every open terminal, RDP and VNC tab resolve its profiles again, after a change the
+    /// profile editors, a script or an import made.
+    fn reapply_profiles(&mut self) {
+        self.sessions.reapply_profiles(
+            self.settings.effective(),
+            self.settings.locked(),
+            &mut self.windows,
+        );
+        self.rdp.reapply_profiles(&mut self.windows);
+        let sessions = &self.sessions;
+        let chains = |username: &str, tab| sessions.chain_connector(username, tab);
+        let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
+        self.vnc.reapply_profiles(&env, &mut self.windows);
     }
 
     /// The theme editor window, unless it is closing.
@@ -3348,11 +3357,19 @@ impl App {
                     .map(Message::VaultUnlock);
                 Task::batch([task, self.on_main_window(unlock)])
             }
-            // An import changed the settings file: the settings path reads it and applies it.
-            Some(import_export::Request::ReloadSettings) => Task::batch([
-                task,
-                self.route(Message::Settings(settings_screen::Message::Reload)),
-            ]),
+            // An import changed the settings file (the settings path reads it and applies it)
+            // and wrote profiles (open tabs resolve them again).
+            Some(import_export::Request::ImportApplied { settings, profiles }) => {
+                let reload = if settings {
+                    self.route(Message::Settings(settings_screen::Message::Reload))
+                } else {
+                    Task::none()
+                };
+                if profiles {
+                    self.reapply_profiles();
+                }
+                Task::batch([task, reload])
+            }
             None => task,
         }
     }
@@ -8188,6 +8205,59 @@ mod tests {
             )));
         }
         assert_eq!(drawn(&mut app), app_theme);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn profiles_a_script_or_an_import_wrote_recolour_the_open_terminals() {
+        use crate::widgets::terminal::TerminalTheme;
+        use transitus_core::model::{
+            ColorProfile, ColorProfileId, ProfileChoice, Rgb, TelnetProtocolProfile,
+        };
+        use transitus_core::profiles::{ProfileStore, Profiles};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let tab = quick_telnet(&mut app, 23);
+        let app_theme = TerminalTheme::default();
+        let drawn = |app: &mut App| {
+            app.windows
+                .terminal_mut(tab)
+                .expect("terminal")
+                .effective_theme(app_theme)
+        };
+        let changed = |app: &mut App| {
+            let _ = app.update(Message::Automation(automation::Message::ProfilesChanged));
+        };
+        let color = ColorProfile {
+            id: ColorProfileId::random(),
+            name: "Scripted".into(),
+            palette: [Rgb { r: 9, g: 9, b: 9 }; 16],
+            background: Rgb { r: 1, g: 2, b: 3 },
+            foreground: Rgb {
+                r: 250,
+                g: 250,
+                b: 250,
+            },
+            cursor: Rgb { r: 200, g: 0, b: 0 },
+            schema_version: ColorProfile::SCHEMA_VERSION,
+        };
+        ProfileStore::<ColorProfile>::open(dir.path())
+            .expect("open")
+            .save(&color)
+            .expect("save color");
+        let mut telnet = TelnetProtocolProfile::empty("Default".to_owned());
+        telnet.terminal.color_profile = Some(ProfileChoice::Use(color.id));
+        let mut profiles = Profiles::<TelnetProtocolProfile>::open(dir.path()).expect("open");
+        profiles.store.save(&telnet).expect("save telnet");
+        profiles.set_default(Some(telnet.id)).expect("default");
+        assert_eq!(drawn(&mut app), app_theme, "nothing told the app yet");
+
+        changed(&mut app);
+        assert_ne!(drawn(&mut app), app_theme, "the written default is drawn");
+
+        profiles.set_default(None).expect("clear");
+        changed(&mut app);
+        assert_eq!(drawn(&mut app), app_theme, "cleared, the app theme again");
     }
 
     /// Makes the one stored color profile under `dir` the color of the Telnet default profile.

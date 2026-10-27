@@ -4,8 +4,9 @@
 //! The choice comes resolved with the connect (the session's own, else its protocol profile's,
 //! see `spec`); a choice of no profile, or of one that no longer exists, keeps the terminal
 //! following the app theme. A profile saved later reaches the tabs opened afterwards and a tab
-//! when it reconnects; the profile editors also recolour the open tabs on a save
-//! (`Sessions::reapply_profiles`).
+//! when it reconnects; a save in the profile editors, a profile write by a script or the local
+//! API and an import that wrote profiles also recolour the open tabs (`Sessions::reapply_profiles`).
+//! Files edited on disk need a reconnect or a restart.
 
 use std::path::Path;
 

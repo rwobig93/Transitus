@@ -50,6 +50,7 @@ pub mod host;
 pub mod local_api;
 pub mod panel;
 pub mod parameters;
+pub mod profile_changes;
 pub mod prompt;
 pub mod python;
 
@@ -124,6 +125,8 @@ pub enum Message {
     Parameters(parameters::Answered),
     /// The files dropped on the window settled; copy them into the library.
     ImportDrops,
+    /// A script or local API client wrote a profile; the app re-resolves the open tabs' profiles.
+    ProfilesChanged,
 }
 
 /// A `sessions.connect` waiting for the app to open the tab.
@@ -217,6 +220,7 @@ impl Automation {
             tracing::warn!(error = %err, "the script library folder could not be created");
         }
         let shared: Arc<dyn Host> = host.clone();
+        let mut profile_writes = Task::none();
         match Api::open(data_dir, locked, shared) {
             Ok(api) => {
                 let api = Arc::new(api.with_baseline(baseline));
@@ -228,6 +232,10 @@ impl Automation {
                         .with_module_root(library.root())
                         .with_grants(grants.clone()),
                 );
+                profile_writes =
+                    Task::run(profile_changes::stream(api.events().subscribe()), |()| {
+                        Message::ProfilesChanged
+                    });
                 self.api = Some(api);
                 if let Some(bars) = panels.host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id()) {
                     bars.set_hooks(Box::new(LibraryHooks {
@@ -255,7 +263,7 @@ impl Automation {
             Some(rx) => Task::run(receiver_stream(rx), Message::Event),
             None => Task::none(),
         };
-        Task::batch([listed, events])
+        Task::batch([listed, events, profile_writes])
     }
 
     /// The GUI's automation host; `None` before [`Automation::open`].
@@ -539,6 +547,8 @@ impl Automation {
                     panel.update(message);
                 }
             }
+            // The app owns the tabs: it reapplies their profiles before this update.
+            Message::ProfilesChanged => {}
         }
         Outcome {
             task: Task::none(),

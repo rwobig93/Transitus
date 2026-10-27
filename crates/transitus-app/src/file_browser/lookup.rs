@@ -1,13 +1,15 @@
 //! Looking at the destinations of a transfer action before anything is planned: what is already
 //! there, on this computer or on the server, and the kind of what is being sent.
 //!
-//! A look at the server is one `stat` per item; the local looks of one action are one batched
+//! A look at the server is one `stat` per item, a few at a time; the local looks of one action are one batched
 //! call to [`LocalFs`] per kind of look. A look that fails is reported as an error for that item,
 //! and the caller treats it as nothing being there (the job itself still refuses to overwrite).
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use iced::futures::StreamExt;
+use iced::futures::stream;
 use transitus_ssh::sftp::{EntryKind, RemoteFs};
 use transitus_ssh::transfer::DestinationProbe;
 use transitus_ssh::transfer::paths::display_safe;
@@ -15,6 +17,11 @@ use transitus_ssh::transfer::paths::display_safe;
 use super::action::{Folder, free_name};
 use super::local_fs::{LocalFs, io_message};
 use crate::strings;
+
+/// How many server looks of one check are in flight at once. Each can open a channel of its own,
+/// and sshd allows 10 sessions per connection by default (`MaxSessions`), shared with the shell
+/// and the transfers.
+const REMOTE_LOOKS: usize = 4;
 
 /// A path a transfer would write.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,13 +91,26 @@ impl Lookup {
             .iter()
             .filter_map(|target| target.source.clone())
             .collect();
+        let remote_paths: Vec<String> = targets
+            .iter()
+            .filter_map(|target| match &target.destination {
+                Some(DestinationRef::Remote(path)) => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut remote = stream::iter(remote_paths)
+            .map(|path| async move { self.remote_kind(&path).await })
+            .buffered(REMOTE_LOOKS)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter();
         let mut local = self.local_kinds(destinations).await.into_iter();
         let mut incoming = self.followed_kinds(sources).await.into_iter();
         let mut found = Vec::with_capacity(targets.len());
         for target in targets {
             let existing = match &target.destination {
                 Some(DestinationRef::Local(_)) => local.next().unwrap_or(Ok(None)),
-                Some(DestinationRef::Remote(path)) => self.remote_kind(path).await,
+                Some(DestinationRef::Remote(_)) => remote.next().unwrap_or(Ok(None)),
                 None => Ok(None),
             };
             let incoming = match target.source {
@@ -176,6 +196,10 @@ impl Lookup {
 pub struct FakeProbe {
     answers: std::sync::Mutex<std::collections::HashMap<String, Result<Option<EntryKind>, String>>>,
     asked: std::sync::Mutex<Vec<String>>,
+    /// How long each answer takes, so looks can overlap.
+    latency: std::sync::Mutex<std::time::Duration>,
+    in_flight: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -191,6 +215,15 @@ impl FakeProbe {
     pub fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
     }
+
+    pub fn set_latency(&self, latency: std::time::Duration) {
+        *self.latency.lock().unwrap() = latency;
+    }
+
+    /// The most answers that were being waited for at the same time.
+    pub fn peak_in_flight(&self) -> usize {
+        self.peak.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 #[cfg(test)]
@@ -204,7 +237,13 @@ impl DestinationProbe for FakeProbe {
     > {
         self.asked.lock().unwrap().push(remote_path.to_owned());
         let answer = self.answers.lock().unwrap().get(remote_path).cloned();
+        let latency = *self.latency.lock().unwrap();
         Box::pin(async move {
+            use std::sync::atomic::Ordering::SeqCst;
+            let now = self.in_flight.fetch_add(1, SeqCst) + 1;
+            self.peak.fetch_max(now, SeqCst);
+            tokio::time::sleep(latency).await;
+            self.in_flight.fetch_sub(1, SeqCst);
             match answer {
                 None => Ok(None),
                 Some(Ok(kind)) => Ok(kind),
@@ -329,6 +368,42 @@ mod tests {
             .map(|found| (found.existing, found.incoming))
             .collect();
         assert_eq!(found, expected);
+    }
+
+    #[tokio::test]
+    async fn server_looks_overlap_up_to_the_cap_and_answer_in_target_order() {
+        let probe = Arc::new(FakeProbe::default());
+        probe.set_latency(std::time::Duration::from_millis(20));
+        let mut targets = Vec::new();
+        for i in 0..20 {
+            let path = format!("/up/{i}");
+            match i % 3 {
+                0 => probe.set(&path, Ok(Some(EntryKind::File))),
+                1 => probe.set(&path, Err(&format!("denied {i}"))),
+                _ => {}
+            }
+            targets.push(target(DestinationRef::Remote(path), None));
+        }
+        let lookup = Lookup::new(os(), None, Some(probe.clone()));
+
+        let found = lookup.check(targets).await;
+
+        assert_eq!(probe.peak_in_flight(), REMOTE_LOOKS);
+        assert_eq!(found.len(), 20);
+        for (i, found) in found.iter().enumerate() {
+            match i % 3 {
+                0 => assert_eq!(found.existing, Ok(Some(EntryKind::File)), "{i}"),
+                1 => assert!(
+                    found
+                        .existing
+                        .as_ref()
+                        .is_err_and(|e| e.ends_with(&format!("denied {i}"))),
+                    "{i}: {:?}",
+                    found.existing
+                ),
+                _ => assert_eq!(found.existing, Ok(None), "{i}"),
+            }
+        }
     }
 
     #[tokio::test]

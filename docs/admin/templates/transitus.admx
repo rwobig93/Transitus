@@ -394,7 +394,14 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
-    <policy name="UpdatesEnabled" class="Machine" displayName="$(string.UpdatesEnabled)" explainText="$(string.UpdatesEnabled_Help)" key="Software\Policies\Transitus" valueName="UpdatesEnabled">
+    <policy name="ProtocolProfiles" class="Machine" displayName="$(string.ProtocolProfiles)" explainText="$(string.ProtocolProfiles_Help)" presentation="$(presentation.ProtocolProfiles)" key="Software\Policies\Transitus">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <list id="ProtocolProfiles_List" key="Software\Policies\Transitus\ProtocolProfiles" explicitValue="true" />
+      </elements>
+    </policy>
+    <policy name="UpdatesEnabled"class="Machine" displayName="$(string.UpdatesEnabled)" explainText="$(string.UpdatesEnabled_Help)" key="Software\Policies\Transitus" valueName="UpdatesEnabled">
       <parentCategory ref="Transitus_Updates" />
       <supportedOn ref="SUPPORTED_Transitus" />
       <enabledValue>

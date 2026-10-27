@@ -16,6 +16,7 @@
 mod locks;
 mod merge;
 mod policy;
+mod provided_profiles;
 mod script_library;
 mod system_proxy;
 mod user_settings;
@@ -33,6 +34,7 @@ pub use policy::{
     MAX_UPDATE_CHECK_INTERVAL_HOURS, MIN_UPDATE_CHECK_INTERVAL_HOURS, PolicyIssue,
     merge_policy_files,
 };
+pub use provided_profiles::{ParsedProfile, ProvidedKind, ProvidedProfile, ProvidedProfiles};
 pub use script_library::{ScriptLibraryProblem, ScriptLibrarySetting};
 pub use system_proxy::{BypassList, BypassRule, ProxyUrlError, SystemProxy};
 pub use user_settings::{

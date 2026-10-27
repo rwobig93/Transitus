@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(any(windows, test))]
 use uuid::Uuid;
 
+use super::provided_profiles::{ParsedProfile, ProvidedProfile, ProvidedProfiles};
 use super::user_settings::{
     LogLevel, Osc52Policy, ProxyConfig, ProxyMode, SshHostKeySettings, ThemeChoice, TimeWindow,
     UpdateMode, WindowMode,
@@ -214,6 +215,12 @@ pub struct AdminPolicy {
     /// KEX, `allow_legacy_hostkey_algos = Some(false)` forbids legacy host key algorithms. A set
     /// field wins over the user's value and locks it; an unset one is left to the user.
     pub ssh_host_key: SshHostKeySettings,
+
+    /// Protocol profiles the administrator provides, read-only for users; each was admitted by
+    /// [`ProvidedProfiles::admit`]. Empty when unmanaged. Policy files add to the list instead of
+    /// replacing it, and a repeated id keeps the first file's profile.
+    #[serde(default)]
+    pub protocol_profiles: ProvidedProfiles,
 }
 
 /// Shortest update check interval an admin policy may set (hours).
@@ -262,8 +269,26 @@ fn merge_field<T>(base: Option<T>, overlay: Option<T>) -> Option<T> {
     overlay.or(base)
 }
 
-/// Merges two [`AdminPolicy`] values, `overlay` taking precedence per field.
-fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
+/// Merges two [`AdminPolicy`] values, `overlay` taking precedence per field. The provided
+/// protocol profiles of `overlay` (read from `source`) are added after those of `base` instead;
+/// one whose id or name `base` already has is reported in `issues` and left out.
+fn merge_admin_policy(
+    base: AdminPolicy,
+    overlay: AdminPolicy,
+    source: &str,
+    issues: &mut Vec<PolicyIssue>,
+) -> AdminPolicy {
+    let mut protocol_profiles = base.protocol_profiles;
+    for profile in overlay.protocol_profiles {
+        admit_provided(
+            &mut protocol_profiles,
+            Ok((profile, Vec::new())),
+            source,
+            "protocol_profiles",
+            "",
+            issues,
+        );
+    }
     AdminPolicy {
         theme: merge_field(base.theme, overlay.theme),
         window_mode: merge_field(base.window_mode, overlay.window_mode),
@@ -330,7 +355,94 @@ fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
                 overlay.ssh_host_key.allow_legacy_hostkey_algos,
             ),
         },
+        protocol_profiles,
     }
+}
+
+/// Admits one provided protocol profile into `provided`, reporting under `key` of `source` a
+/// profile that did not parse (`unparsed` describes it), each key no unit knows and a refusal.
+fn admit_provided(
+    provided: &mut ProvidedProfiles,
+    parsed: Result<ParsedProfile, String>,
+    source: &str,
+    key: &str,
+    unparsed: &str,
+    issues: &mut Vec<PolicyIssue>,
+) {
+    let (profile, unknown) = match parsed {
+        Ok(parsed) => parsed,
+        Err(reason) => {
+            PolicyIssue::record(
+                issues,
+                source,
+                key,
+                unparsed,
+                format!("protocol profile not provided: {reason}"),
+            );
+            return;
+        }
+    };
+    let value = format!("{} ({})", profile.name(), profile.id().0);
+    for unknown in unknown {
+        PolicyIssue::record(
+            issues,
+            source,
+            key,
+            value.as_str(),
+            format!("unknown protocol profile key `{unknown}`"),
+        );
+    }
+    if let Err(reason) = provided.admit(profile) {
+        PolicyIssue::record(
+            issues,
+            source,
+            key,
+            value,
+            format!("protocol profile not provided: {reason}"),
+        );
+    }
+}
+
+/// Reads the `[[protocol_profiles]]` tables of a policy file; each entry is admitted or reported
+/// on its own.
+fn toml_protocol_profiles(
+    table: &mut toml::Table,
+    issues: &mut Vec<PolicyIssue>,
+    source: &str,
+) -> ProvidedProfiles {
+    let mut provided = ProvidedProfiles::default();
+    let Some(value) = table.remove("protocol_profiles") else {
+        return provided;
+    };
+    let toml::Value::Array(entries) = value else {
+        PolicyIssue::record(
+            issues,
+            source,
+            "protocol_profiles",
+            toml_value_display(&value),
+            "expected an array of tables ([[protocol_profiles]])",
+        );
+        return provided;
+    };
+    for (index, entry) in entries.into_iter().enumerate() {
+        let key = format!("protocol_profiles #{}", index + 1);
+        let (parsed, unparsed) = match entry {
+            toml::Value::Table(entry) => {
+                let name = entry
+                    .get("name")
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                (ProvidedProfile::from_table(entry), name)
+            }
+            other => (
+                Err("expected a table".to_owned()),
+                toml_value_display(&other),
+            ),
+        };
+        admit_provided(&mut provided, parsed, source, &key, &unparsed, issues);
+    }
+    provided
 }
 
 /// [`AdminPolicy`] field names as they appear as TOML keys (the struct's
@@ -367,6 +479,7 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "ssh_host_key_tofu",
     "ssh_strict_kex_required",
     "ssh_allow_legacy_host_key_algorithms",
+    "protocol_profiles",
 ];
 
 fn toml_value_display(value: &toml::Value) -> String {
@@ -596,6 +709,7 @@ fn build_admin_policy_from_toml(
             "ssh_allow_legacy_host_key_algorithms",
         ),
     };
+    let protocol_profiles = toml_protocol_profiles(&mut table, &mut issues, source);
 
     (
         AdminPolicy {
@@ -627,6 +741,7 @@ fn build_admin_policy_from_toml(
             update_check_interval_hours,
             escape_strict_mode,
             ssh_host_key,
+            protocol_profiles,
         },
         issues,
     )
@@ -715,7 +830,7 @@ fn merge_policy_files_checked(
         match parse_policy_toml(&raw, &source) {
             Ok((overlay, mut file_issues)) => {
                 issues.append(&mut file_issues);
-                policy = merge_admin_policy(policy, overlay);
+                policy = merge_admin_policy(policy, overlay, &source, &mut issues);
             }
             Err(err) => {
                 tracing::warn!(
@@ -801,7 +916,22 @@ pub(crate) trait PolicySource {
     fn kind(&self, name: &str) -> ValueKind;
     fn string(&self, name: &str) -> Option<String>;
     fn dword(&self, name: &str) -> Option<u32>;
+
+    /// Every value of subkey `name`: its name and its text, or its kind when it is not a string.
+    /// Empty when the subkey does not exist; `Err` (the reason) when it cannot be read.
+    fn subkey_strings(&self, name: &str) -> Result<Vec<SubkeyValue>, String> {
+        let _ = name;
+        Ok(Vec::new())
+    }
 }
+
+/// One value of a policy subkey: its name and its text, or its kind when it is not a string.
+#[cfg(any(windows, test))]
+pub(crate) type SubkeyValue = (String, Result<String, ValueKind>);
+
+/// The policy subkey whose values each hold one provided protocol profile.
+#[cfg(any(windows, test))]
+const PROTOCOL_PROFILES_SUBKEY: &str = "ProtocolProfiles";
 
 /// The registry type of a policy value, so a value of the wrong type is reported
 /// instead of looking absent.
@@ -984,6 +1114,44 @@ fn registry_profile_list(
             None
         }
     }
+}
+
+/// Reads the provided protocol profiles from the values of the `ProtocolProfiles` subkey, in
+/// value name order; each value is admitted or reported on its own.
+#[cfg(any(windows, test))]
+fn registry_protocol_profiles(
+    source: &dyn PolicySource,
+    issues: &mut Vec<PolicyIssue>,
+) -> ProvidedProfiles {
+    let mut provided = ProvidedProfiles::default();
+    let mut values = match source.subkey_strings(PROTOCOL_PROFILES_SUBKEY) {
+        Ok(values) => values,
+        Err(reason) => {
+            PolicyIssue::record(
+                issues,
+                "registry",
+                PROTOCOL_PROFILES_SUBKEY,
+                String::new(),
+                format!("{reason}; no protocol profile is provided"),
+            );
+            return provided;
+        }
+    };
+    values.sort_by_cached_key(|(name, _)| name.to_lowercase());
+    for (name, value) in values {
+        let key = format!(r"{PROTOCOL_PROFILES_SUBKEY}\{name}");
+        let parsed = value
+            .map_err(|kind| {
+                format!(
+                    "expected {}, found {}",
+                    ValueKind::String.describe(),
+                    kind.describe()
+                )
+            })
+            .and_then(|text| ProvidedProfile::from_text(&text));
+        admit_provided(&mut provided, parsed, "registry", &key, "", issues);
+    }
+    provided
 }
 
 #[cfg(any(windows, test))]
@@ -1329,6 +1497,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             "SshAllowLegacyHostKeyAlgorithms",
         ),
     };
+    let protocol_profiles = registry_protocol_profiles(source, &mut issues);
 
     (
         AdminPolicy {
@@ -1360,6 +1529,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             update_check_interval_hours,
             escape_strict_mode,
             ssh_host_key,
+            protocol_profiles,
         },
         issues,
     )
@@ -1385,13 +1555,14 @@ fn registry_open_issues(key_path: &str, err: &std::io::Error) -> Vec<PolicyIssue
 #[cfg(windows)]
 mod windows_io {
     use super::{
-        AdminPolicy, PolicyIssue, PolicySource, ValueKind, map_registry_policy,
+        AdminPolicy, PolicyIssue, PolicySource, SubkeyValue, ValueKind, map_registry_policy,
         registry_open_issues,
     };
     use winreg::RegKey;
     use winreg::enums::{
         HKEY_LOCAL_MACHINE, REG_DWORD, REG_DWORD_BIG_ENDIAN, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ,
     };
+    use winreg::types::FromRegValue;
 
     impl PolicySource for RegKey {
         fn kind(&self, name: &str) -> ValueKind {
@@ -1418,6 +1589,29 @@ mod windows_io {
         fn dword(&self, name: &str) -> Option<u32> {
             self.get_value(name).ok()
         }
+
+        fn subkey_strings(&self, name: &str) -> Result<Vec<SubkeyValue>, String> {
+            let subkey = match self.open_subkey(name) {
+                Ok(subkey) => subkey,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+                Err(err) => return Err(format!("the subkey cannot be opened: {err}")),
+            };
+            subkey
+                .enum_values()
+                .map(|value| {
+                    let (value_name, value) =
+                        value.map_err(|err| format!("a value cannot be read: {err}"))?;
+                    let text = match value.vtype {
+                        REG_SZ | REG_EXPAND_SZ | REG_MULTI_SZ => {
+                            String::from_reg_value(&value).map_err(|_| ValueKind::Unreadable)
+                        }
+                        REG_DWORD | REG_DWORD_BIG_ENDIAN => Err(ValueKind::Dword),
+                        _ => Err(ValueKind::Other),
+                    };
+                    Ok((value_name, text))
+                })
+                .collect()
+        }
     }
 
     /// Real registry I/O: opens `key_path` under `HKEY_LOCAL_MACHINE` and
@@ -1435,6 +1629,7 @@ mod windows_io {
 mod tests {
     use super::super::user_settings::Weekday;
     use super::*;
+    use crate::model::{ProfileProtocol, ProtocolProfileId};
     use std::collections::HashMap;
 
     struct MockSource {
@@ -1651,6 +1846,8 @@ mod tests {
                 rdp_smartcard_redirection: Some(true),
                 ..AdminPolicy::default()
             },
+            "test.toml",
+            &mut Vec::new(),
         );
         assert_eq!(merged.rdp_smartcard_redirection, Some(true));
     }
@@ -1670,7 +1867,8 @@ mod tests {
             parse_policy_toml("rdp_smartcard_nla_fallback = false\n", "test.toml").expect("toml");
         assert_eq!(policy.rdp_smartcard_nla_fallback, Some(false));
         assert!(issues.is_empty(), "a known key");
-        let merged = merge_admin_policy(AdminPolicy::default(), policy);
+        let merged =
+            merge_admin_policy(AdminPolicy::default(), policy, "test.toml", &mut Vec::new());
         assert_eq!(merged.rdp_smartcard_nla_fallback, Some(false));
     }
 
@@ -1687,7 +1885,8 @@ mod tests {
             parse_policy_toml("rdp_allow_tls_only = false\n", "test.toml").expect("toml");
         assert_eq!(policy.rdp_allow_tls_only, Some(false));
         assert!(issues.is_empty(), "a known key");
-        let merged = merge_admin_policy(AdminPolicy::default(), policy);
+        let merged =
+            merge_admin_policy(AdminPolicy::default(), policy, "test.toml", &mut Vec::new());
         assert_eq!(merged.rdp_allow_tls_only, Some(false));
 
         let (policy, issues) =
@@ -1713,7 +1912,8 @@ mod tests {
             parse_policy_toml("local_shell_sessions = false\n", "test.toml").expect("toml");
         assert_eq!(policy.local_shell_sessions, Some(false));
         assert!(issues.is_empty(), "a known key");
-        let merged = merge_admin_policy(AdminPolicy::default(), policy);
+        let merged =
+            merge_admin_policy(AdminPolicy::default(), policy, "test.toml", &mut Vec::new());
         assert_eq!(merged.local_shell_sessions, Some(false));
 
         let (policy, issues) =
@@ -1761,7 +1961,8 @@ mod tests {
                 parse_policy_toml(&format!("{key} = false\n"), "test.toml").expect("toml");
             assert_eq!(field(&policy), Some(false), "{key}");
             assert!(issues.is_empty(), "{key} is a known key");
-            let merged = merge_admin_policy(AdminPolicy::default(), policy);
+            let merged =
+                merge_admin_policy(AdminPolicy::default(), policy, "test.toml", &mut Vec::new());
             assert_eq!(field(&merged), Some(false), "{key} survives the merge");
 
             let (policy, issues) =
@@ -2986,7 +3187,10 @@ mod tests {
             .expect("chown policy file to non-root uid");
         write(
             "30-group-writable.toml",
-            "window_mode = \"SessionList\"\n",
+            &format!(
+                "window_mode = \"SessionList\"\n{}",
+                provided_entry("ssh", PROVIDED_A, "Jump")
+            ),
             0o664,
         );
         write(
@@ -3007,6 +3211,10 @@ mod tests {
         assert_eq!(
             policy.window_mode, None,
             "group-writable file must be ignored"
+        );
+        assert!(
+            policy.protocol_profiles.is_empty(),
+            "a profile in a group-writable file must be ignored"
         );
         assert_eq!(
             policy.osc52_policy, None,
@@ -3049,6 +3257,261 @@ mod tests {
                 .any(|issue| issue.reason.contains("not a regular file"))
         );
     }
+
+    const PROVIDED_A: &str = "0b9c1f9e-5a4d-4e43-9b0e-2f7c1d6a9e01";
+    const PROVIDED_B: &str = "5d2f0c11-8c0a-4f55-8a43-7d6e3c2b1a00";
+    const PROVIDED_C: &str = "9e3a7b55-1c2d-4e6f-8a9b-0c1d2e3f4a5b";
+
+    /// One `[[protocol_profiles]]` table of `protocol` with `id` and `name` that sets nothing.
+    fn provided_entry(protocol: &str, id: &str, name: &str) -> String {
+        format!(
+            "[[protocol_profiles]]\nprotocol = \"{protocol}\"\nid = \"{id}\"\nname = \"{name}\"\n"
+        )
+    }
+
+    fn provided_names(policy: &AdminPolicy) -> Vec<&str> {
+        policy
+            .protocol_profiles
+            .iter()
+            .map(ProvidedProfile::name)
+            .collect()
+    }
+
+    /// The issue reasons, sorted, of the provided profile issues.
+    fn provided_reasons(issues: &[PolicyIssue]) -> Vec<String> {
+        let mut reasons: Vec<String> = issues
+            .iter()
+            .filter(|issue| {
+                issue.key.starts_with("protocol_profiles")
+                    || issue.key.starts_with("ProtocolProfiles")
+            })
+            .map(|issue| issue.reason.clone())
+            .collect();
+        reasons.sort();
+        reasons
+    }
+
+    /// The five refused entries of the plan, each the only problem of its entry.
+    fn refused_entries() -> [(&'static str, String, &'static str); 5] {
+        [
+            (
+                "ssh",
+                ProfileProtocol::Ssh.builtin_id().0.to_string(),
+                "built-in",
+            ),
+            ("rdp", PROVIDED_A.to_owned(), "already uses this id"),
+            ("telnet", PROVIDED_C.to_owned(), "the name is empty"),
+            ("gopher", PROVIDED_C.to_owned(), "unknown protocol `gopher`"),
+            ("vnc", PROVIDED_C.to_owned(), "the port must not be 0"),
+        ]
+    }
+
+    #[test]
+    fn toml_protocol_profiles_round_trip_every_unit_and_refuse_bad_entries_one_by_one() {
+        use crate::model::{RdpProtocolProfile, SshProtocolProfile};
+
+        let mut ssh = SshProtocolProfile::empty("Jump".to_owned());
+        ssh.id = ProtocolProfileId(Uuid::parse_str(PROVIDED_A).expect("uuid"));
+        ssh.endpoint.port = Some(2222);
+        ssh.login.user_name = Some("ops".to_owned());
+        ssh.terminal.cursor_blink = Some(false);
+        ssh.terminal.scrollback_lines = Some(20_000);
+        let mut rdp = RdpProtocolProfile::empty("Desktops".to_owned());
+        rdp.id = ProtocolProfileId(Uuid::parse_str(PROVIDED_B).expect("uuid"));
+        rdp.endpoint.port = Some(3390);
+        rdp.rdp.reconnect_attempts = Some(3);
+        let valid = [ProvidedProfile::Ssh(ssh), ProvidedProfile::Rdp(rdp)];
+        #[derive(Serialize)]
+        struct File<'a> {
+            protocol_profiles: &'a [ProvidedProfile],
+        }
+        let mut body = toml::to_string(&File {
+            protocol_profiles: &valid,
+        })
+        .expect("serialize");
+        for (protocol, id, _) in refused_entries() {
+            let name = if protocol == "telnet" { "" } else { "Refused" };
+            body.push_str(&provided_entry(protocol, &id, name));
+            if protocol == "vnc" {
+                body.push_str("endpoint = { port = 0 }\n");
+            }
+        }
+
+        let (policy, issues) = parse_policy_toml(&body, "10-profiles.toml").expect("toml");
+
+        assert_eq!(
+            policy.protocol_profiles.iter().collect::<Vec<_>>(),
+            valid.iter().collect::<Vec<_>>()
+        );
+        let reasons = provided_reasons(&issues);
+        assert_eq!(reasons.len(), 5, "{issues:#?}");
+        for (_, _, needle) in refused_entries() {
+            assert!(
+                reasons.iter().any(|reason| reason.contains(needle)),
+                "{needle}: {reasons:?}"
+            );
+        }
+        assert!(
+            issues
+                .iter()
+                .all(|issue| issue.source == "10-profiles.toml")
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.key == "protocol_profiles #3")
+        );
+    }
+
+    #[test]
+    fn a_protocol_profiles_key_that_is_not_an_array_of_tables_is_reported() {
+        let (policy, issues) =
+            parse_policy_toml("protocol_profiles = \"ssh\"\n", "test.toml").expect("toml");
+        assert!(policy.protocol_profiles.is_empty());
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].reason.contains("array of tables"));
+        let (policy, issues) =
+            parse_policy_toml("protocol_profiles = [1]\n", "test.toml").expect("toml");
+        assert!(policy.protocol_profiles.is_empty());
+        assert_eq!(issues[0].key, "protocol_profiles #1");
+    }
+
+    #[test]
+    fn a_repeated_provided_id_across_files_keeps_the_first_sorted_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("20-second.toml"),
+            format!(
+                "{}{}",
+                provided_entry("ssh", PROVIDED_A, "Second"),
+                provided_entry("telnet", PROVIDED_B, "Lab")
+            ),
+        )
+        .expect("write");
+        std::fs::write(
+            dir.path().join("10-first.toml"),
+            provided_entry("ssh", PROVIDED_A, "First"),
+        )
+        .expect("write");
+
+        let (policy, issues) = merge_policy_files(dir.path());
+
+        assert_eq!(provided_names(&policy), ["First", "Lab"]);
+        assert_eq!(issues.len(), 1, "{issues:#?}");
+        assert!(issues[0].source.ends_with("20-second.toml"));
+        assert_eq!(issues[0].key, "protocol_profiles");
+        assert!(issues[0].reason.contains("already uses this id"));
+        assert!(issues[0].value.starts_with("Second"));
+    }
+
+    #[test]
+    fn a_profile_in_an_untrusted_policy_file_is_not_provided() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("10-trusted.toml"),
+            provided_entry("ssh", PROVIDED_A, "Trusted"),
+        )
+        .expect("write");
+        std::fs::write(
+            dir.path().join("20-writable.toml"),
+            provided_entry("ssh", PROVIDED_B, "Untrusted"),
+        )
+        .expect("write");
+
+        let (policy, issues) = merge_policy_files_checked(dir.path(), &|path| {
+            path.ends_with("20-writable.toml")
+                .then(|| "writable by group or others".to_owned())
+        });
+
+        assert_eq!(provided_names(&policy), ["Trusted"]);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "policy file");
+    }
+
+    /// A registry source with only the `ProtocolProfiles` subkey.
+    struct ProfileValues(Result<Vec<SubkeyValue>, String>);
+
+    impl PolicySource for ProfileValues {
+        fn kind(&self, _: &str) -> ValueKind {
+            ValueKind::Missing
+        }
+
+        fn string(&self, _: &str) -> Option<String> {
+            None
+        }
+
+        fn dword(&self, _: &str) -> Option<u32> {
+            None
+        }
+
+        fn subkey_strings(&self, name: &str) -> Result<Vec<SubkeyValue>, String> {
+            assert_eq!(name, PROTOCOL_PROFILES_SUBKEY);
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn registry_protocol_profiles_are_read_in_value_name_order_and_refused_one_by_one() {
+        let text = |protocol: &str, id: &str, name: &str, extra: &str| {
+            format!("{{ protocol = \"{protocol}\", id = \"{id}\", name = \"{name}\"{extra} }}")
+        };
+        let mut values: Vec<SubkeyValue> = vec![
+            (
+                "b".to_owned(),
+                Ok(text(
+                    "telnet",
+                    PROVIDED_B,
+                    "Lab",
+                    ", endpoint = { port = 2323 }",
+                )),
+            ),
+            (
+                "a".to_owned(),
+                Ok(format!(
+                    "protocol = \"ssh\"\nid = \"{PROVIDED_A}\"\nname = \"Jump\"\n"
+                )),
+            ),
+            ("z-dword".to_owned(), Err(ValueKind::Dword)),
+        ];
+        for (index, (protocol, id, _)) in refused_entries().into_iter().enumerate() {
+            let name = if protocol == "telnet" { "" } else { "Refused" };
+            let extra = if protocol == "vnc" {
+                ", endpoint = { port = 0 }"
+            } else {
+                ""
+            };
+            values.push((format!("r{index}"), Ok(text(protocol, &id, name, extra))));
+        }
+
+        let (policy, issues) = map_registry_policy(&ProfileValues(Ok(values)));
+
+        assert_eq!(provided_names(&policy), ["Jump", "Lab"]);
+        let reasons = provided_reasons(&issues);
+        assert_eq!(reasons.len(), 6, "{issues:#?}");
+        for (_, _, needle) in refused_entries() {
+            assert!(
+                reasons.iter().any(|reason| reason.contains(needle)),
+                "{needle}: {reasons:?}"
+            );
+        }
+        let dword = issues
+            .iter()
+            .find(|issue| issue.key == r"ProtocolProfiles\z-dword")
+            .expect("the DWORD value is reported");
+        assert!(dword.reason.contains("expected REG_SZ, found REG_DWORD"));
+        assert!(issues.iter().all(|issue| issue.source == "registry"));
+    }
+
+    #[test]
+    fn an_unreadable_protocol_profiles_subkey_is_reported() {
+        let (policy, issues) = map_registry_policy(&ProfileValues(Err(
+            "the subkey cannot be opened: denied".to_owned(),
+        )));
+        assert!(policy.protocol_profiles.is_empty());
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, PROTOCOL_PROFILES_SUBKEY);
+        assert!(issues[0].reason.contains("denied"));
+    }
 }
 
 /// Keeps `policy.rs`, the ADMX/ADML templates and the admin reference naming the same values.
@@ -3061,6 +3524,39 @@ mod templates_in_step {
     const ADMX: &str = include_str!("../../../../docs/admin/templates/transitus.admx");
     const ADML: &str = include_str!("../../../../docs/admin/templates/en-US/transitus.adml");
     const REFERENCE: &str = include_str!("../../../../docs/admin/policy-reference.md");
+    const PROFILES_PAGE: &str = include_str!("../../../../docs/admin/protocol-profiles-policy.md");
+
+    /// The bodies of the fenced blocks tagged `lang` in `text`.
+    fn fenced<'a>(text: &'a str, lang: &str) -> Vec<&'a str> {
+        let marker = format!("```{lang}\n");
+        text.split(marker.as_str())
+            .skip(1)
+            .filter_map(|rest| rest.split("```").next())
+            .collect()
+    }
+
+    #[test]
+    fn the_protocol_profile_examples_of_the_admin_page_are_provided_without_problems() {
+        let files = fenced(PROFILES_PAGE, "toml");
+        assert_eq!(files.len(), 1);
+        let (policy, issues) = parse_policy_toml(files[0], "example.toml").expect("toml");
+        assert!(issues.is_empty(), "{issues:#?}");
+        let protocols: BTreeSet<&str> = policy
+            .protocol_profiles
+            .iter()
+            .map(|profile| profile.protocol().slug())
+            .collect();
+        assert_eq!(protocols.len(), crate::model::ProfileProtocol::ALL.len());
+
+        let values = fenced(PROFILES_PAGE, "text");
+        assert_eq!(values.len(), 1);
+        let (profile, unknown) = ProvidedProfile::from_text(values[0]).expect("registry example");
+        assert!(unknown.is_empty());
+        let mut provided = ProvidedProfiles::default();
+        provided
+            .admit(profile)
+            .expect("the registry example is admitted");
+    }
 
     /// Every value of `attr="..."` in `text`, in document order.
     fn attribute_values<'a>(text: &'a str, attr: &str) -> Vec<&'a str> {
@@ -3094,6 +3590,7 @@ mod templates_in_step {
     #[derive(Default)]
     struct Recorder {
         asked: RefCell<BTreeSet<String>>,
+        subkeys: RefCell<BTreeSet<String>>,
     }
 
     impl PolicySource for Recorder {
@@ -3118,12 +3615,34 @@ mod templates_in_step {
         fn dword(&self, _name: &str) -> Option<u32> {
             Some(3128)
         }
+
+        fn subkey_strings(&self, name: &str) -> Result<Vec<SubkeyValue>, String> {
+            self.subkeys.borrow_mut().insert(name.to_string());
+            Ok(Vec::new())
+        }
     }
 
     fn registry_value_names() -> BTreeSet<String> {
         let recorder = Recorder::default();
         map_registry_policy(&recorder);
         recorder.asked.into_inner()
+    }
+
+    fn registry_subkey_names() -> BTreeSet<String> {
+        let recorder = Recorder::default();
+        map_registry_policy(&recorder);
+        recorder.subkeys.into_inner()
+    }
+
+    #[test]
+    fn the_admx_lists_write_exactly_the_subkeys_policy_rs_reads() {
+        let declared: BTreeSet<String> = attribute_values(ADMX, "key")
+            .into_iter()
+            .filter_map(|key| key.strip_prefix(r"Software\Policies\Transitus\"))
+            .map(str::to_string)
+            .collect();
+        assert_eq!(declared, registry_subkey_names());
+        assert!(!declared.is_empty());
     }
 
     #[test]
@@ -3158,7 +3677,10 @@ mod templates_in_step {
                 "policy-reference.md does not mention the TOML key `{key}`"
             );
         }
-        for name in registry_value_names() {
+        for name in registry_value_names()
+            .into_iter()
+            .chain(registry_subkey_names())
+        {
             assert!(
                 REFERENCE.contains(&format!("`{name}`")),
                 "policy-reference.md does not mention the registry value `{name}`"

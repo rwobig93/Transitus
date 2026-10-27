@@ -234,6 +234,15 @@ If you disable this setting, local shell sessions cannot be created, opened or d
 
 If you enable or do not configure this setting, local shell sessions are available.</string>
 
+      <string id="ProtocolProfiles">Provide protocol profiles</string>
+      <string id="ProtocolProfiles_Help">Gives every user of this computer protocol profiles that they can use but not change.
+
+If you enable this setting, add one entry per profile. The value name is only a label. The value is the profile as one TOML inline table, for example { protocol = "ssh", id = "0b9c1f9e-5a4d-4e43-9b0e-2f7c1d6a9e01", name = "Jump hosts", endpoint = { port = 2222 }, login = { username = "ops" } }. protocol is one of ssh, sftp, scp, telnet, serial, rdp, vnc, ftp or local-shell, id is a UUID you choose and keep, and name must be unique per protocol. The other fields are the units of a saved profile; a profile cannot name vault entries. A profile that is not valid is ignored and reported in the Settings window, and the others still apply.
+
+Users see these profiles as "(managed)", can pick them for sessions and make them a protocol default, and can duplicate one to change the copy. If you remove a profile, sessions that named it show "Profile not found (kept)" until the user picks another one.
+
+If you disable or do not configure this setting, no profile is provided.</string>
+
       <string id="UpdatesEnabled">Update checks</string>
       <string id="UpdatesEnabled_Help">Controls whether Transitus looks for new releases.
 
@@ -291,6 +300,9 @@ If you disable or do not configure this setting, the default (Notify) applies.</
         <textBox refId="SshAllowedProfiles_Value">
           <label>Allowed profile ids, separated by commas:</label>
         </textBox>
+      </presentation>
+      <presentation id="ProtocolProfiles">
+        <listBox refId="ProtocolProfiles_List">Profiles (value name: a label, value: the profile as one TOML inline table):</listBox>
       </presentation>
       <presentation id="UpdateCheckIntervalHours">
         <decimalTextBox refId="UpdateCheckIntervalHours_Value" defaultValue="24">Hours between checks (1 to 720):</decimalTextBox>

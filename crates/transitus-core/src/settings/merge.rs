@@ -8,6 +8,7 @@ use crate::model::{RdpChannelGate, SshConfigProfileId, SshForwardingGate};
 use crate::paths::AppPaths;
 
 use super::policy::AdminPolicy;
+use super::provided_profiles::ProvidedProfiles;
 use super::script_library::ScriptLibrarySetting;
 use super::user_settings::{
     ConnectBarChord, LogLevel, Osc52Policy, ProxyMode, SshHostKeySettings, ThemeChoice,
@@ -124,6 +125,9 @@ pub struct EffectiveSettings {
     /// a value.
     pub ssh_host_key_user: SshHostKeySettings,
     pub ssh_host_key_admin: SshHostKeySettings,
+    /// The protocol profiles the admin policy provides: listed and resolved next to the stored
+    /// ones and read-only. Empty when unmanaged.
+    pub provided_protocol_profiles: ProvidedProfiles,
 }
 
 impl EffectiveSettings {
@@ -192,6 +196,8 @@ pub struct LockedFields {
     pub ssh_host_key_strict_kex: bool,
     /// The admin policy manages whether legacy SSH host key algorithms are accepted.
     pub ssh_host_key_legacy: bool,
+    /// The admin policy provides at least one protocol profile.
+    pub protocol_profiles: bool,
 }
 
 /// Resolves `policy > user > default` precedence for every settings field.
@@ -351,6 +357,7 @@ pub fn resolve_settings(
             escape_strict_mode: policy.escape_strict_mode == Some(true),
             ssh_host_key_user: user.unwrap_or(default).ssh_host_key,
             ssh_host_key_admin: policy.ssh_host_key,
+            provided_protocol_profiles: policy.protocol_profiles.clone(),
         },
         LockedFields {
             theme: theme_locked,
@@ -383,6 +390,7 @@ pub fn resolve_settings(
             ssh_host_key_tofu: policy.ssh_host_key.tofu.is_some(),
             ssh_host_key_strict_kex: policy.ssh_host_key.strict_kex_required.is_some(),
             ssh_host_key_legacy: policy.ssh_host_key.allow_legacy_hostkey_algos.is_some(),
+            protocol_profiles: !policy.protocol_profiles.is_empty(),
         },
     )
 }
@@ -861,6 +869,36 @@ mod tests {
             forbidden_locks,
             LockedFields {
                 local_shell_sessions: true,
+                ..LockedFields::default()
+            }
+        );
+    }
+
+    #[test]
+    fn provided_protocol_profiles_reach_the_effective_settings_and_lock_only_their_flag() {
+        use crate::settings::{ProvidedProfile, ProvidedProfiles};
+
+        let default = UserSettings::default();
+        let (effective, locked) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert!(effective.provided_protocol_profiles.is_empty());
+        assert!(!locked.protocol_profiles);
+
+        let (profile, _) = ProvidedProfile::from_text(
+            "{ protocol = \"ssh\", id = \"0b9c1f9e-5a4d-4e43-9b0e-2f7c1d6a9e01\", name = \"Jump\" }",
+        )
+        .expect("parses");
+        let mut provided = ProvidedProfiles::default();
+        provided.admit(profile).expect("admitted");
+        let policy = AdminPolicy {
+            protocol_profiles: provided.clone(),
+            ..AdminPolicy::default()
+        };
+        let (effective, locks) = resolve_settings(&policy, None, &default);
+        assert_eq!(effective.provided_protocol_profiles, provided);
+        assert_eq!(
+            locks,
+            LockedFields {
+                protocol_profiles: true,
                 ..LockedFields::default()
             }
         );

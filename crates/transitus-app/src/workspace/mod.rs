@@ -63,12 +63,12 @@
 //! A new tab (the **+** button, Ctrl+Shift+T, the empty tile's button) does not open an empty
 //! terminal: it shows the connect bar (`widgets::connect_bar`) in the tile instead of its active
 //! tab. There is one prompt per workspace and it lives in the focused tile: focus moving to
-//! another tile, or Escape, closes it and the tile shows its active tab (or its empty state)
-//! again. Picking a session or entering a host closes it too and reports
-//! [`Event::OpenSession`] or [`Event::ConnectRequested`] with that tile focused, so the host
-//! opens the new tab where the prompt was. The host answers the prompt's searches
-//! ([`Workspace::take_prompt_query`], [`Workspace::set_prompt_matches`]). A new window and a new
-//! split tile start with no tab and show the empty-tile view with its New connection button.
+//! another tile, a press on a tab, or Escape (whichever control has focus), closes it and the
+//! tile shows its active tab (or its empty state) again. Picking a session or entering a host
+//! closes it too and reports [`Event::OpenSession`] or [`Event::ConnectRequested`] with that tile
+//! focused, so the host opens the new tab where the prompt was. The host answers the prompt's
+//! searches ([`Workspace::take_prompt_query`], [`Workspace::set_prompt_matches`]). A new window and
+//! a new split tile start with no tab and show the empty-tile view with its New connection button.
 //!
 //! # The tab menu
 //!
@@ -102,7 +102,7 @@
 //! | Ctrl+Shift+L | Rename (label) the focused tile |
 //! | Ctrl+Shift+K | Remote display in the focused tile: take the keyboard, or give it back when it has it (12-49) |
 //! | Alt+Shift+Arrows | Move focus to the tile in that direction |
-//! | Escape | Cancel a tab drag or a label edit |
+//! | Escape | Cancel a tab drag or a label edit; close the connect prompt |
 //!
 //! Ctrl+Alt+arrows and F6/Shift+F6 belong to the panel framework and are never used here.
 //!
@@ -114,11 +114,11 @@
 //!
 //! While the host says a modal dialog is open ([`Workspace::set_modal`]) the workspace owns no
 //! keyboard: no terminal is focused (so none takes keys, IME events or Tab, or asks for the
-//! IME), a remote display gives the keyboard back, the shortcuts above and the label edit's
-//! Escape are not listened for, and a shortcut or typed terminal input still in flight is
-//! dropped. iced's modal backdrop only stops mouse presses, so this is what keeps a key typed
-//! into a dialog (a password, a host-key answer) from reaching a session underneath. When the
-//! last modal closes the focused tile's terminal gets the keyboard back without a click; a
+//! IME), a remote display gives the keyboard back, the shortcuts above and the Escape of a label
+//! edit or the connect prompt are not listened for, and a shortcut or typed terminal input still
+//! in flight is dropped. iced's modal backdrop only stops mouse presses, so this is what keeps a
+//! key typed into a dialog (a password, a host-key answer) from reaching a session underneath. When
+//! the last modal closes the focused tile's terminal gets the keyboard back without a click; a
 //! remote display takes it by a click or Ctrl+Shift+K, never by itself.
 //!
 //! # Keyboard and remote displays (12-49)
@@ -825,6 +825,7 @@ impl Workspace {
             Message::NewTab(pane) => task = self.open_prompt(pane),
             Message::TabPressed(pane, id) => {
                 self.commit_rename();
+                self.prompt = None;
                 self.tiling.set_focus(pane);
                 if let Some(tile) = self.tiling.tile_mut(pane) {
                     tile.activate(id);
@@ -1495,8 +1496,9 @@ impl Workspace {
     // ---- Subscription ----
 
     /// Keyboard shortcuts unless a modal is open; pointer tracking while a tab is pressed;
-    /// Escape while a label is edited (not under a modal); the debounce timer while a divider
-    /// move is unsaved. A drag keeps its listener under a modal so its release still ends it.
+    /// Escape while a label is edited or the connect prompt is open (not under a modal); the
+    /// debounce timer while a divider move is unsaved. A drag keeps its listener under a modal so
+    /// its release still ends it.
     ///
     /// Every message carries the window whose event produced it (see [`FromWindow`]): the host
     /// runs one workspace per window and hands each only its own window's messages. The
@@ -1512,6 +1514,9 @@ impl Workspace {
         }
         if self.rename.is_some() && !self.modal {
             subscriptions.push(event::listen_with(rename_event));
+        }
+        if self.prompt.is_some() && !self.modal {
+            subscriptions.push(event::listen_with(prompt_event));
         }
         if self.persistence.resize_dirty {
             subscriptions
@@ -1649,6 +1654,24 @@ fn rename_event(
     match event {
         iced::Event::Keyboard(event) if is_escape(&event) => {
             Some((Some(window), Message::RenameCancel))
+        }
+        _ => None,
+    }
+}
+
+/// Escape closes the connect prompt wherever keyboard focus is, unless a control already used it
+/// (the focused input, an open pick list), which would otherwise close it twice.
+fn prompt_event(
+    event: iced::Event,
+    status: event::Status,
+    window: window::Id,
+) -> Option<FromWindow<Message>> {
+    match event {
+        iced::Event::Keyboard(event) if is_escape(&event) && status == event::Status::Ignored => {
+            Some((
+                Some(window),
+                Message::ConnectBar(connect_bar::Message::Escape),
+            ))
         }
         _ => None,
     }
@@ -2697,6 +2720,84 @@ mod tests {
         assert_eq!(workspace.prompt_pane(), None);
         send(&mut workspace, Message::NewTab(panes[0]));
         assert_eq!(workspace.take_prompt_query(), None, "a fresh prompt");
+    }
+
+    #[test]
+    fn pressing_a_tab_closes_the_connect_prompt_and_shows_that_tab() {
+        let mut workspace = with_terminals(1, 2);
+        let pane = workspace.focused_pane();
+        let tabs: Vec<TabId> = workspace.tabs().map(Tab::id).collect();
+        assert_eq!(workspace.active_tab().map(Tab::id), Some(tabs[1]));
+
+        // The other tab, then the one that is already active.
+        for pressed in [tabs[0], tabs[0]] {
+            send(&mut workspace, Message::NewTab(pane));
+            prompt(&mut workspace, connect_bar::Message::Input("typed".into()));
+            assert_eq!(workspace.prompt_pane(), Some(pane));
+
+            send(&mut workspace, Message::TabPressed(pane, pressed));
+
+            assert_eq!(workspace.prompt_pane(), None);
+            assert_eq!(workspace.active_tab().map(Tab::id), Some(pressed));
+            assert!(
+                terminal_focused(&workspace),
+                "the shown tab has the keyboard"
+            );
+        }
+        send(&mut workspace, Message::NewTab(pane));
+        assert_eq!(
+            workspace.take_prompt_query(),
+            None,
+            "what was typed is gone"
+        );
+    }
+
+    #[test]
+    fn escape_closes_the_connect_prompt_whichever_control_has_the_focus() {
+        let mut workspace = with_terminals(1, 1);
+        let pane = workspace.focused_pane();
+        let window = window::Id::unique();
+        let escape = iced::Event::Keyboard(press(Key::Named(Named::Escape), Modifiers::empty()));
+        let heard = |workspace: &Workspace| {
+            deliver(
+                workspace.subscription(),
+                window,
+                std::slice::from_ref(&escape),
+            )
+        };
+        assert!(heard(&workspace).is_empty(), "no prompt: nothing to close");
+
+        send(&mut workspace, Message::NewTab(pane));
+        prompt(&mut workspace, connect_bar::Message::Focused(false));
+        let messages = heard(&workspace);
+        assert!(
+            matches!(
+                messages.as_slice(),
+                [(Some(from), Message::ConnectBar(connect_bar::Message::Escape))] if *from == window
+            ),
+            "the prompt hears Escape: {}",
+            messages.len()
+        );
+        for (_, message) in messages {
+            send(&mut workspace, message);
+        }
+        assert_eq!(workspace.prompt_pane(), None);
+        assert!(heard(&workspace).is_empty(), "closed: no longer listening");
+
+        send(&mut workspace, Message::NewTab(pane));
+        workspace.set_modal(true);
+        assert!(heard(&workspace).is_empty(), "a modal owns the keyboard");
+    }
+
+    #[test]
+    fn an_escape_a_control_already_used_does_not_close_the_prompt_twice() {
+        let window = window::Id::unique();
+        let escape = iced::Event::Keyboard(press(Key::Named(Named::Escape), Modifiers::empty()));
+
+        assert!(prompt_event(escape.clone(), event::Status::Captured, window).is_none());
+        assert!(prompt_event(escape, event::Status::Ignored, window).is_some());
+        let typed = iced::Event::Keyboard(press(Key::Named(Named::Enter), Modifiers::empty()));
+        assert!(prompt_event(typed, event::Status::Ignored, window).is_none());
     }
 
     #[test]

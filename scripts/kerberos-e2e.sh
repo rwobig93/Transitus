@@ -40,7 +40,8 @@ SRC="${SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
-    krb5-kdc krb5-admin-server krb5-user libgssapi-krb5-2 openssh-server >/dev/null
+    krb5-kdc krb5-admin-server krb5-user libgssapi-krb5-2 openssh-server \
+    libpcsclite-dev libudev-dev pkg-config >/dev/null
 
 cat >/etc/krb5.conf <<EOF
 [libdefaults]
@@ -72,6 +73,12 @@ krb5kdc
 id "${TEST_USER}" >/dev/null 2>&1 || useradd -m -s /bin/bash "${TEST_USER}"
 usermod -p '*' "${TEST_USER}" # unlock the account for sshd without giving it a password
 
+# A throwaway user key for the test that falls through from a failed GSSAPI exchange to publickey.
+ssh-keygen -q -t ed25519 -N '' -f /tmp/e2e_user_key
+user_home="$(getent passwd "${TEST_USER}" | cut -d: -f6)"
+install -d -m 700 -o "${TEST_USER}" -g "${TEST_USER}" "${user_home}/.ssh"
+install -m 600 -o "${TEST_USER}" -g "${TEST_USER}" /tmp/e2e_user_key.pub "${user_home}/.ssh/authorized_keys"
+
 mkdir -p /run/sshd
 ssh-keygen -q -t ed25519 -N '' -f /tmp/e2e_host_key
 cat >/tmp/e2e_sshd_config <<EOF
@@ -83,9 +90,9 @@ UsePAM no
 GSSAPIAuthentication yes
 GSSAPIStrictAcceptorCheck no
 PasswordAuthentication no
-PubkeyAuthentication no
+PubkeyAuthentication yes
 KbdInteractiveAuthentication no
-AuthorizedKeysFile none
+AuthorizedKeysFile .ssh/authorized_keys
 EOF
 /usr/sbin/sshd -f /tmp/e2e_sshd_config -E /tmp/e2e_sshd.log
 
@@ -98,7 +105,8 @@ export TRANSITUS_KRB5_E2E=1 \
     TRANSITUS_KRB5_E2E_HOST=localhost \
     TRANSITUS_KRB5_E2E_PORT="${SSHD_PORT}" \
     TRANSITUS_KRB5_E2E_USER="${TEST_USER}" \
-    TRANSITUS_KRB5_E2E_HOST_KEY_FILE=/tmp/e2e_host_key.pub
+    TRANSITUS_KRB5_E2E_HOST_KEY_FILE=/tmp/e2e_host_key.pub \
+    TRANSITUS_KRB5_E2E_USER_KEY_FILE=/tmp/e2e_user_key
 
 cd "${SRC}"
 cargo test --locked -p transitus-ssh --test kerberos_e2e -- --ignored --nocapture

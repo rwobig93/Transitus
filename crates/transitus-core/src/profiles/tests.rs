@@ -751,6 +751,41 @@ fn saving_or_deleting_a_builtin_is_refused_and_writes_nothing() {
     assert_eq!(snapshot(data.dir.path()), before);
 }
 
+/// A raw save of the built-in `P` is refused, and a file a hand put under its id is neither
+/// loaded nor listed.
+fn builtin_cannot_be_shadowed<P: ProfileKind + Clone + PartialEq + std::fmt::Debug>(builtin: &P) {
+    let data = Data::new();
+    let profiles = data.profiles::<P>();
+    let before = snapshot(data.dir.path());
+    assert!(matches!(
+        profiles.store.save(builtin),
+        Err(crate::storage::StoreError::BuiltIn)
+    ));
+    assert_eq!(snapshot(data.dir.path()), before, "nothing written");
+
+    let mut shadow = builtin.clone();
+    shadow.set_name("Shadow".to_owned());
+    TypedStore::<P>::open(data.dir.path(), 1)
+        .expect("open")
+        .save(&shadow)
+        .expect("a file put there by hand");
+
+    assert_eq!(profiles.store.load(builtin.id()).expect("load"), *builtin);
+    let entries = profiles.store.list().expect("list");
+    let own: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.id == builtin.id())
+        .collect();
+    assert_eq!(own.len(), 1, "{entries:?}");
+    assert!(own[0].builtin && own[0].name == builtin.name());
+}
+
+#[test]
+fn a_raw_save_of_a_builtin_is_refused_and_a_stray_file_with_its_id_changes_nothing() {
+    builtin_cannot_be_shadowed(&common());
+    builtin_cannot_be_shadowed(&SshProtocolProfile::builtin_profile());
+}
+
 #[test]
 fn a_user_profile_may_reuse_a_builtin_name_but_not_another_user_name() {
     let data = Data::new();

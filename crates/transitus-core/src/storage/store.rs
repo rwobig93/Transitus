@@ -115,6 +115,9 @@ pub enum StoreError {
     Serialize(#[from] toml::ser::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
+    /// The value ships with the app and has no file to write.
+    #[error("a built-in profile cannot be written")]
+    BuiltIn,
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -1622,6 +1622,28 @@ fn built_in_highlight_profiles_are_never_exported() {
     assert!(Exporter::new(&source.stores).bundle(&asked).is_err());
 }
 
+#[test]
+fn a_bundle_holding_a_built_in_highlight_id_is_refused_but_another_id_passes() {
+    let mut shadow = transitus_core::profiles::builtin::all()[0].profile.clone();
+    shadow.name = "Shadow".to_owned();
+    let bundle = |profile: HighlightProfile| ImportBundle {
+        entities: Entities {
+            highlight_profiles: vec![profile],
+            ..Entities::default()
+        },
+        ..ImportBundle::default()
+    };
+
+    let refused = bundle(shadow.clone()).validate().expect_err("built-in id");
+    assert!(
+        matches!(&refused, ImportError::Invalid(text) if text.contains("Shadow") && text.contains("built-in")),
+        "{refused}"
+    );
+
+    shadow.id = HighlightProfileId::random();
+    bundle(shadow).validate().expect("an unrelated id passes");
+}
+
 /// A schema 1 build exported this session JSON for an SSH session; a bundle that holds it still
 /// imports, as schema 2 with every value it stores kept on the session.
 #[test]

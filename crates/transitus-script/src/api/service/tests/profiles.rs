@@ -756,3 +756,27 @@ async fn built_in_highlight_profiles_are_listed_and_read_only() {
     assert_eq!(delete.kind, ErrorKind::InvalidRequest);
     assert!(delete.message.contains("built-in"), "{}", delete.message);
 }
+
+#[tokio::test]
+async fn creating_a_highlight_profile_with_a_built_in_id_makes_a_new_profile() {
+    let f = fixture();
+    let builtin = transitus_core::profiles::builtin::all()[0].profile.clone();
+    let mut sent = tagged("highlight", &HighlightProfile::blank("Copy".to_owned()));
+    sent["id"] = json!(builtin.id.0.to_string());
+
+    let created = f.create("highlight", sent).await.expect("create");
+
+    assert_ne!(created["id"], json!(builtin.id.0.to_string()));
+    let kept = f
+        .call(
+            "profiles.get",
+            json!({ "kind": "highlight", "id": builtin.id.0.to_string() }),
+        )
+        .await
+        .expect("get");
+    assert_eq!(
+        kept["name"],
+        json!(builtin.name),
+        "the built-in is untouched"
+    );
+}

@@ -91,7 +91,10 @@ pub enum SaveError {
 
 impl From<StoreError> for SaveError {
     fn from(err: StoreError) -> Self {
-        Self::Failed(err.to_string())
+        match err {
+            StoreError::BuiltIn => Self::BuiltIn,
+            other => Self::Failed(other.to_string()),
+        }
     }
 }
 
@@ -173,6 +176,10 @@ impl<P: ProfileKind> ProfileStore<P> {
     pub fn list(&self) -> io::Result<Vec<ProfileEntry<P::Id>>> {
         let mut entries = Vec::new();
         for id in self.profiles.list()? {
+            if P::is_builtin(id) {
+                tracing::warn!("a stored profile file uses a built-in profile's id and is ignored");
+                continue;
+            }
             match self.profiles.load(id) {
                 Ok(loaded) => entries.push(ProfileEntry {
                     id,
@@ -191,14 +198,18 @@ impl<P: ProfileKind> ProfileStore<P> {
         Ok(entries)
     }
 
+    /// Profile `id`; a built-in wins over a stored file that uses its id.
     pub fn load(&self, id: P::Id) -> Result<P, LoadError> {
-        match self.profiles.load(id) {
-            Err(err @ LoadError::NotFound(_)) => P::builtin(id).ok_or(err),
-            loaded => loaded.map(|loaded| loaded.into_value()),
+        match P::builtin(id) {
+            Some(builtin) => Ok(builtin),
+            None => self.profiles.load(id).map(|loaded| loaded.into_value()),
         }
     }
 
     pub fn save(&self, profile: &P) -> Result<(), StoreError> {
+        if P::is_builtin(profile.id()) {
+            return Err(StoreError::BuiltIn);
+        }
         self.profiles.save(profile)
     }
 

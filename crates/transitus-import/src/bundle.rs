@@ -12,6 +12,7 @@ use transitus_core::model::{
     SshConfigProfile, SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile,
     VncProtocolProfile,
 };
+use transitus_core::profiles::ProfileKind;
 use transitus_core::profiles::protocol::ProtocolDefaults;
 use transitus_core::storage::{StoredEntity, TypedStore};
 use transitus_vault::{EntryKind, VaultEntry};
@@ -170,18 +171,6 @@ impl ImportBundle {
     /// profile's. References to items outside the bundle are allowed; the store tolerates them.
     pub fn validate(&self) -> Result<()> {
         Entities::visit_kinds(&mut Validator::new(&self.entities))?;
-        if let Some(profile) = self
-            .entities
-            .protocol_profiles()
-            .into_iter()
-            .find(|profile| ProfileProtocol::of_builtin(profile.profile_id()).is_some())
-        {
-            return Err(ImportError::Invalid(format!(
-                "the {} profile `{}` uses the id of a built-in profile",
-                profile.protocol().label(),
-                profile.profile_name()
-            )));
-        }
         for group in &self.entities.broadcast_groups {
             if group.session_ids.len() > MAX_ITEMS_PER_KIND {
                 return Err(ImportError::TooMany(ItemKind::Session));
@@ -318,6 +307,9 @@ pub(crate) trait Entity: StoredEntity + PartialEq + 'static {
     fn all(entities: &Entities) -> &Vec<Self>;
     fn store(stores: &Stores) -> &TypedStore<Self>;
 
+    /// Whether the item carries the id of a profile that ships with the app.
+    fn uses_builtin_id(&self) -> bool;
+
     fn item(&self) -> ItemRef {
         ItemRef {
             kind: Self::KIND,
@@ -328,14 +320,32 @@ pub(crate) trait Entity: StoredEntity + PartialEq + 'static {
 
 macro_rules! impl_entity {
     ($ty:ty, $kind:ident, $field:ident) => {
+        impl_entity!(
+            $ty,
+            $kind,
+            $field,
+            |item: &$ty| item.name.clone(),
+            |_: &$ty| false
+        );
+    };
+    ($ty:ty, $kind:ident, $field:ident, profile) => {
         impl_entity!($ty, $kind, $field, |item: &$ty| item.name.clone());
     };
     ($ty:ty, $kind:ident, $field:ident, $label:expr) => {
+        impl_entity!($ty, $kind, $field, $label, |item: &$ty| {
+            <$ty as ProfileKind>::is_builtin(item.id)
+        });
+    };
+    ($ty:ty, $kind:ident, $field:ident, $label:expr, $builtin:expr) => {
         impl Entity for $ty {
             const KIND: ItemKind = ItemKind::$kind;
 
             fn label(&self) -> String {
                 $label(self)
+            }
+
+            fn uses_builtin_id(&self) -> bool {
+                $builtin(self)
             }
 
             fn rename(&mut self, id: Uuid) {
@@ -356,11 +366,26 @@ macro_rules! impl_entity {
 
 impl_entity!(Folder, Folder, folders);
 impl_entity!(Session, Session, sessions);
-impl_entity!(ColorProfile, ColorProfile, color_profiles);
-impl_entity!(HighlightProfile, HighlightProfile, highlight_profiles);
-impl_entity!(KeepaliveProfile, KeepaliveProfile, keepalive_profiles);
-impl_entity!(SshConfigProfile, SshConfigProfile, ssh_config_profiles);
-impl_entity!(ButtonBar, ButtonBar, button_bars);
+impl_entity!(ColorProfile, ColorProfile, color_profiles, profile);
+impl_entity!(
+    HighlightProfile,
+    HighlightProfile,
+    highlight_profiles,
+    profile
+);
+impl_entity!(
+    KeepaliveProfile,
+    KeepaliveProfile,
+    keepalive_profiles,
+    profile
+);
+impl_entity!(
+    SshConfigProfile,
+    SshConfigProfile,
+    ssh_config_profiles,
+    profile
+);
+impl_entity!(ButtonBar, ButtonBar, button_bars, profile);
 impl_entity!(BroadcastGroup, BroadcastGroup, broadcast_groups);
 
 macro_rules! impl_protocol_entities {
@@ -654,6 +679,13 @@ impl EntityVisitor for Validator<'_> {
                     found: item.schema_version(),
                     expected: T::SCHEMA_VERSION,
                 });
+            }
+            if item.uses_builtin_id() {
+                return Err(ImportError::Invalid(format!(
+                    "the {} `{}` uses the id of a built-in profile",
+                    T::KIND,
+                    item.label()
+                )));
             }
             if !self.seen.insert(item.item()) {
                 return Err(ImportError::DuplicateId(item.item()));

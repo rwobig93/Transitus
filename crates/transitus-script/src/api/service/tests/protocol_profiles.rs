@@ -21,12 +21,15 @@ const KINDS: [&str; 8] = [
     "protocol_ftp",
 ];
 
-fn builtin_name(kind: &str) -> String {
-    let protocol = ProfileProtocol::ALL
+fn protocol_of(kind: &str) -> ProfileProtocol {
+    ProfileProtocol::ALL
         .into_iter()
         .find(|protocol| format!("protocol_{}", protocol.slug()) == kind)
-        .expect("a protocol kind");
-    protocol.builtin_name()
+        .expect("a protocol kind")
+}
+
+fn builtin_name(kind: &str) -> String {
+    protocol_of(kind).builtin_name()
 }
 
 /// A profile of `kind` as a caller sends it, setting only the user name.
@@ -268,6 +271,45 @@ async fn a_built_in_profile_lists_and_reads_but_refuses_update_and_delete() {
         [builtin_name("protocol_rdp")],
         "nothing was stored"
     );
+}
+
+#[tokio::test]
+async fn every_built_in_protocol_profile_refuses_writes_and_create_never_reuses_its_id() {
+    let f = fixture();
+    for kind in KINDS {
+        let builtin = protocol_of(kind).builtin_id().0.to_string();
+        let read = f
+            .call("profiles.get", json!({ "kind": kind, "id": builtin }))
+            .await
+            .expect("get");
+        let mut changed = read.clone();
+        changed["name"] = json!("Mine");
+        let update = f
+            .call(
+                "profiles.update",
+                json!({ "kind": kind, "id": builtin, "profile": changed }),
+            )
+            .await
+            .expect_err("read-only");
+        let delete = f
+            .call("profiles.delete", json!({ "kind": kind, "id": builtin }))
+            .await
+            .expect_err("read-only");
+        for err in [update, delete] {
+            assert_eq!(err.kind, ErrorKind::InvalidRequest, "{kind}");
+            assert!(err.message.contains("read-only"), "{kind}: {err}");
+        }
+
+        let mut sent = profile(kind, "Copy");
+        sent["id"] = json!(builtin);
+        let created = f.make(kind, sent).await.expect("create");
+        assert_ne!(created["id"], json!(builtin), "{kind}");
+        assert_eq!(
+            f.listed(kind).await.len(),
+            2,
+            "{kind}: the built-in and the new profile"
+        );
+    }
 }
 
 #[tokio::test]

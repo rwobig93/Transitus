@@ -1189,10 +1189,9 @@ fn edit_saves_one_stored_profile_only_when_asked_and_refuses_a_built_in() {
         .expect("load");
     assert_eq!(stored.terminal.confirm_multiline_paste, Some(false));
     let builtin = ProfileProtocol::Telnet.builtin_id();
-    assert!(
-        stores
-            .edit(ProfileProtocol::Telnet, builtin, &mut paste(true))
-            .is_err()
+    assert_eq!(
+        stores.edit(ProfileProtocol::Telnet, builtin, &mut paste(true)),
+        Err("built-in profiles are read-only".to_owned())
     );
     assert!(
         stores

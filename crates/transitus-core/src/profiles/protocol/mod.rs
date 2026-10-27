@@ -50,6 +50,9 @@ use crate::model::{
 };
 use crate::storage::TypedStore;
 
+/// Why [`ProtocolStores::edit`] refuses a built-in profile.
+const BUILTIN_READ_ONLY: &str = "built-in profiles are read-only";
+
 macro_rules! protocol_stores {
     ($($field:ident: $ty:ty => $protocol:ident),* $(,)?) => {
         /// The stored profiles of all nine kinds.
@@ -90,13 +93,17 @@ macro_rules! protocol_stores {
             }
 
             /// Calls `edit` with the stored profile `id` of `protocol` and saves it when `edit`
-            /// returns `true`; returns whether it saved. A built-in profile has no file to edit.
+            /// returns `true`; returns whether it saved. A built-in profile has no file to edit
+            /// and is refused.
             pub fn edit(
                 &self,
                 protocol: ProfileProtocol,
                 id: ProtocolProfileId,
                 edit: &mut dyn FnMut(&mut dyn ProtocolProfile) -> bool,
             ) -> Result<bool, String> {
+                if ProfileProtocol::of_builtin(id).is_some() {
+                    return Err(BUILTIN_READ_ONLY.to_owned());
+                }
                 match protocol {
                     $(ProfileProtocol::$protocol => {
                         let mut profile = self

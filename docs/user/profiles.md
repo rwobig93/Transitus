@@ -46,7 +46,7 @@ The **Highlight** tab also lists the built-in highlight profiles, marked "(built
 - A built-in profile cannot be edited or deleted. **Duplicate** copies it into a profile you can change, and is offered for highlight profiles as well as button bars
 - Each protocol also lists a **Built-in (protocol)** profile in its **Protocols** tab. It is shown with every row disabled; **Duplicate** copies it into a profile you can edit, and you can still make it the default of its protocol
 - A built-in highlight profile can be used by a protocol profile like any other: pick it in the **Highlight profile** row. Nothing is highlighted until you do
-- Built-in profiles are part of Transitus, not of the data folder, so they are not in exports. A session keeps only the profile id
+- Built-in profiles are part of Transitus, not of the data folder, so they are not in exports, and an import file that holds a profile with the id of a built-in one is refused. A session keeps only the profile id
 - A session that names a built-in profile this version does not know shows **Profile not found (kept)** and highlights nothing
 
 ## Protocol profiles

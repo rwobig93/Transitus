@@ -51,6 +51,7 @@ kinds! {
     Rdp: RdpProtocolProfile,
     Vnc: VncProtocolProfile,
     Ftp: FtpProtocolProfile,
+    LocalShell: LocalShellProtocolProfile,
 }
 
 struct Fixture {
@@ -303,6 +304,93 @@ fn every_protocol_manages_its_profiles_and_keeps_a_default_of_its_own() {
         f.default_of::<SftpProtocolProfile>(),
         Some(ids[1]),
         "removing one default leaves the others"
+    );
+}
+
+/// Opens the built-in of `K`: every row is shown and none edits; its duplicate edits.
+fn freeze<K: Kind>(f: &mut Fixture) {
+    f.send(ProtocolMessage::Protocol(K::PROTOCOL));
+    let builtin = K::builtin(K::PROTOCOL.builtin_id()).expect("a built-in");
+    f.to::<K>(ShellMessage::Select(builtin.profile_id()));
+    assert!(f.shell::<K>().is_read_only(), "{:?}", K::PROTOCOL);
+
+    let fields = [
+        FieldId::Port,
+        FieldId::Credential,
+        FieldId::Jump,
+        FieldId::TerminalColor,
+        FieldId::TabTitle,
+    ];
+    for field in fields {
+        assert_eq!(
+            f.editor::<K>().form().field_state(field),
+            RowState::Fixed,
+            "{:?} {field:?}",
+            K::PROTOCOL
+        );
+    }
+    let opened = f.editor::<K>().draft();
+    f.edit::<K>(Edit::Port("2222".to_owned()));
+    f.edit::<K>(Edit::Credential(None));
+    f.edit::<K>(Edit::Inherit(FieldId::Port));
+    let editor = f.editor::<K>();
+    assert_eq!(editor.draft(), opened, "{:?}", K::PROTOCOL);
+    assert!(!editor.is_dirty() && !f.shell::<K>().is_dirty());
+    assert_eq!(editor.build(&builtin), Ok(builtin), "{:?}", K::PROTOCOL);
+
+    f.to::<K>(ShellMessage::Duplicate);
+    assert!(!f.shell::<K>().is_read_only());
+    for field in fields {
+        assert_eq!(
+            f.editor::<K>().form().field_state(field),
+            RowState::Editable,
+            "{:?} {field:?}",
+            K::PROTOCOL
+        );
+    }
+}
+
+#[test]
+fn every_builtin_protocol_profile_is_shown_read_only_and_its_duplicate_edits() {
+    freeze::<SshProtocolProfile>(&mut fixture());
+    freeze::<SftpProtocolProfile>(&mut fixture());
+    freeze::<ScpProtocolProfile>(&mut fixture());
+    freeze::<TelnetProtocolProfile>(&mut fixture());
+    freeze::<SerialProtocolProfile>(&mut fixture());
+    freeze::<RdpProtocolProfile>(&mut fixture());
+    freeze::<VncProtocolProfile>(&mut fixture());
+    freeze::<FtpProtocolProfile>(&mut fixture());
+    freeze::<LocalShellProtocolProfile>(&mut fixture());
+}
+
+#[test]
+fn a_built_in_form_has_no_control_to_type_in_and_the_banner_keeps_only_its_usage() {
+    use crate::dialogs::keys::harness::Ui;
+
+    let mut f = fixture();
+    let builtin = SshProtocolProfile::builtin_profile().id;
+    f.to::<SshProtocolProfile>(ShellMessage::Select(builtin));
+    let frozen = Ui::new(f.editor::<SshProtocolProfile>().form().view())
+        .focusables()
+        .len();
+    f.to::<SshProtocolProfile>(ShellMessage::ToggleDefault);
+    assert_eq!(f.default_of::<SshProtocolProfile>(), Some(builtin));
+    let lines = f.editor::<SshProtocolProfile>().banner_lines();
+    assert!(
+        !lines.is_empty()
+            && lines
+                .iter()
+                .all(|line| matches!(line, BannerLine::Usage(_))),
+        "{lines:?}"
+    );
+
+    f.to::<SshProtocolProfile>(ShellMessage::Duplicate);
+    let editable = Ui::new(f.editor::<SshProtocolProfile>().form().view())
+        .focusables()
+        .len();
+    assert!(
+        frozen < editable,
+        "{frozen} controls frozen, {editable} editable"
     );
 }
 

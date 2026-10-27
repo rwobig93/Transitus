@@ -398,6 +398,8 @@ pub struct ProtocolEditor<K: EditedKind> {
     credentials: Arc<[CredentialName]>,
     is_default: bool,
     is_new: bool,
+    /// The profile is a built-in: every row is shown and none can change.
+    read_only: bool,
     census: Census,
     /// The sessions "connect directly" takes out of the loop the last check found.
     loop_fixes: Vec<ChainStep>,
@@ -423,10 +425,13 @@ impl<K: EditedKind> ProtocolEditor<K> {
     }
 
     fn form_of(&self, profile: &K) -> ProfileForm {
-        let (policy, context) = self.setup.as_ref().map_or_else(
+        let (mut policy, context) = self.setup.as_ref().map_or_else(
             || (FieldPolicy::default(), EditorContext::default()),
             |setup| (setup.policy.clone(), setup.context.clone()),
         );
+        if self.read_only {
+            policy = policy.frozen();
+        }
         let mut form = ProfileForm::new(profile, policy, context);
         form.set_credentials(self.credentials.to_vec());
         form
@@ -529,14 +534,23 @@ impl<K: EditedKind> ProtocolEditor<K> {
         }
     }
 
+    /// The banner of the open profile; a built-in sets nothing a default could reach, so it keeps
+    /// only who uses it.
+    fn banner_lines(&self) -> Vec<BannerLine> {
+        let mut lines = banner(&self.draft(), self.is_default, self.is_new, &self.census);
+        if self.read_only {
+            lines.retain(|line| matches!(line, BannerLine::Usage(_)));
+        }
+        lines
+    }
+
     fn view_banner(&self) -> Element<'_, FormEdit> {
-        let draft = self.draft();
         let mut content = column![].spacing(style::SPACE_XS);
         if self.is_new {
             content = content
                 .push(text(strings::PROTOCOL_PROFILE_NEW_NOTE).style(crate::theme::secondary_text));
         }
-        for line in banner(&draft, self.is_default, self.is_new, &self.census) {
+        for line in self.banner_lines() {
             content = content.push(match line {
                 BannerLine::Default(line) => text(line),
                 BannerLine::Warning(line) => text(line).style(text::warning),
@@ -600,12 +614,23 @@ impl<K: EditedKind> ProfileEditor for ProtocolEditor<K> {
             credentials: Arc::default(),
             is_default: false,
             is_new: false,
+            read_only: false,
             census: Census::default(),
             loop_fixes: Vec::new(),
             fixed: Vec::new(),
             fix_error: None,
             task: None,
         }
+    }
+
+    fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+        self.form = self.form_of(&self.opened);
+    }
+
+    // The rows refuse their own edits while frozen; only the write to other sessions is stopped.
+    fn edits_when_read_only(edit: &FormEdit) -> bool {
+        matches!(edit, FormEdit::Form(_))
     }
 
     fn edit(&mut self, edit: FormEdit) {

@@ -77,6 +77,15 @@ pub trait ProfileEditor: Sized {
 
     fn edit(&mut self, edit: Self::Edit);
 
+    /// Tells the editor whether the profile is a built-in, which shows but cannot change; called
+    /// after every `open`. Editors with no built-ins ignore it.
+    fn set_read_only(&mut self, _read_only: bool) {}
+
+    /// Whether `edit` still reaches the editor of a built-in (a test box changes no profile).
+    fn edits_when_read_only(_edit: &Self::Edit) -> bool {
+        false
+    }
+
     /// The profile the draft describes, built on `base` (which keeps the id and name), or what
     /// stops it from being saved, as text for the user.
     fn build(&self, base: &Self::Profile) -> Result<Self::Profile, Vec<String>>;
@@ -678,6 +687,7 @@ impl<E: ProfileEditor> Shell<E> {
                     current.problems.clear();
                 }
             }
+            ShellMessage::Edit(edit) if self.is_read_only() && !E::edits_when_read_only(&edit) => {}
             ShellMessage::Edit(edit) => {
                 if let Some(current) = self.current.as_mut() {
                     current.editor.edit(edit);
@@ -956,13 +966,15 @@ struct Offers<'a> {
 
 impl<E: ProfileEditor> Current<E> {
     fn new(profile: E::Profile, is_new: bool, offers: Offers<'_>) -> Self {
+        let read_only = !is_new && E::Profile::is_builtin(profile.id());
         let mut editor = E::open(&profile);
+        editor.set_read_only(read_only);
         editor.set_scripts(offers.scripts.clone());
         editor.set_credentials(Arc::clone(offers.credentials));
         Self {
             name: profile.name().to_owned(),
             editor,
-            read_only: !is_new && E::Profile::is_builtin(profile.id()),
+            read_only,
             base: profile,
             is_new,
             problems: Vec::new(),

@@ -211,9 +211,18 @@ pub struct FieldPolicy {
     locks: LockedFields,
     /// The values the policy manages as defaults, which inherited values resolve over.
     baseline: PolicyBaseline,
+    /// Every row is shown for information and none can be edited (a built-in profile).
+    frozen: bool,
 }
 
 impl FieldPolicy {
+    /// This policy with every row frozen: shown, not editable.
+    #[must_use]
+    pub fn frozen(mut self) -> Self {
+        self.frozen = true;
+        self
+    }
+
     /// This policy with the admin-managed defaults the connect path resolves over.
     #[must_use]
     pub fn with_baseline(mut self, baseline: PolicyBaseline) -> Self {
@@ -263,6 +272,7 @@ impl FieldPolicy {
             locked: fields,
             locks: *locked,
             baseline: PolicyBaseline::default(),
+            frozen: false,
         }
     }
 
@@ -273,6 +283,7 @@ impl FieldPolicy {
             locked: fields.into_iter().collect(),
             locks: LockedFields::default(),
             baseline: PolicyBaseline::default(),
+            frozen: false,
         }
     }
 
@@ -586,7 +597,9 @@ impl SessionForm {
     /// Whether `field` can be edited. The protocol of an existing session or a profile is fixed
     /// (its protocol settings would not carry over), which shows as [`RowState::Fixed`].
     pub fn field_state(&self, field: FieldId) -> RowState {
-        if !self.policy.allows(field) {
+        if self.policy.frozen {
+            RowState::Fixed
+        } else if !self.policy.allows(field) {
             RowState::AdminLocked
         } else if field == FieldId::Protocol && (!self.is_new || self.mode == EditorMode::Profile) {
             RowState::Fixed

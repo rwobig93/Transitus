@@ -356,10 +356,11 @@ impl ProfileEditor for HighlightEditor {
         editor
     }
 
+    fn edits_when_read_only(edit: &Edit) -> bool {
+        matches!(edit, Edit::Sample(_))
+    }
+
     fn edit(&mut self, edit: Edit) {
-        if self.builtin.is_some() && !matches!(edit, Edit::Sample(_)) {
-            return;
-        }
         match edit {
             Edit::AddRule => {
                 if self.rules.len() < MAX_RULES {

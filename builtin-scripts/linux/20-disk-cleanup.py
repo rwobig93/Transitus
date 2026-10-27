@@ -338,6 +338,12 @@ class Area(ABC):
 	def description(self) -> str:
 		return self.detail
 
+	def choice(self) -> Choice:
+		"""The checklist row: an area that is not offered shows greyed out with its reason."""
+		if self.reason is not None:
+			return Choice(self.key, self.title, self.reason, disabled=True)
+		return Choice(self.key, self.label(), self.description(), self.default_on and not self.empty())
+
 	def expected(self) -> str:
 		return f"frees up to {SizeFormatter.format(self.size)}" if self.size is not None else "removes the packages listed"
 
@@ -1088,12 +1094,10 @@ class DiskCleanupTask(SysadminTask):
 			notes.append(
 				f"{SizeFormatter.format(self.__open.total)} is held by deleted files that processes still have open (restart them to free it): " + "; ".join(self.__open.lines())
 			)
-		options = [Choice(area.key, area.label(), area.description(), area.default_on and not area.empty()) for area in offered]
-		if not options:
+		if not offered:
 			return CleanupPlan([], notes=notes)
-		text = "Tick what to clean. The sizes were measured just now; nothing is deleted before you confirm the plan."
-		if any(area.reason is not None for area in self.__areas):
-			text += "\n\nNot offered: " + "; ".join(f"{area.title} ({area.reason})" for area in self.__areas if area.reason is not None)
+		options = [area.choice() for area in self.__areas]
+		text = "Tick what to clean. The sizes were measured just now; nothing is deleted before you confirm the plan. Greyed-out areas are not available here; each says why."
 		answer = ctx.ui.checklist(text, options, title=self.title)
 		if answer is None:
 			raise CancelledError("the area dialog was closed")

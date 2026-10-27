@@ -154,6 +154,17 @@ class FakeUiTests(unittest.TestCase):
 		with self.assertRaises(InvalidAnswer):
 			ui.checklist("pick", [Choice("a")])
 
+	def test_a_disabled_option_cannot_be_the_answer(self) -> None:
+		options = [Choice("a"), Choice("b", description="not here", disabled=True)]
+		ui = FakeUi().answer("select", "b", "a").answer("checklist", ["a", "b"], ["a"])
+		with self.assertRaises(InvalidAnswer):
+			ui.select("pick", options)
+		self.assertEqual(ui.select("pick", options), "a")
+		with self.assertRaises(InvalidAnswer):
+			ui.checklist("pick", options)
+		self.assertEqual(ui.checklist("pick", options), ["a"])
+		self.assertEqual([option.disabled for option in ui.prompts[0].options], [False, True])
+
 	def test_a_confirm_answer_must_be_a_bool(self) -> None:
 		with self.assertRaises(InvalidAnswer):
 			FakeUi().answer("confirm", "yes").confirm("go?")

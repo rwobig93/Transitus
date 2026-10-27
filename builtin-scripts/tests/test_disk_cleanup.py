@@ -24,7 +24,7 @@ from typing import Any
 
 # Local packages
 from transitus_sysadmin import Command, CommandResult, ExitCode, PrivilegeMode, RefusedError
-from transitus_sysadmin.testing import GIB, SCRIPT_ROOT, Answer, FixtureSet, Harness, Invocation, ScriptLoader
+from transitus_sysadmin.testing import GIB, SCRIPT_ROOT, Answer, FixtureSet, Harness, InvalidAnswer, Invocation, ScriptLoader
 
 from .test_script_lint import ScriptLint
 
@@ -214,9 +214,16 @@ class Result:
 				commands.append(event.text)
 		return commands
 
+	def rows(self) -> tuple[Any, ...]:
+		return next(prompt for prompt in self.harness.ui.prompts if prompt.dialog == "checklist").options
+
 	def options(self) -> dict[str, str]:
-		checklist = next(prompt for prompt in self.harness.ui.prompts if prompt.dialog == "checklist")
-		return {option.value: option.label or "" for option in checklist.options}
+		"""The areas the checklist lets the user tick."""
+		return {option.value: option.label or "" for option in self.rows() if not option.disabled}
+
+	def disabled(self) -> dict[str, str]:
+		"""The greyed-out areas with the reason they show."""
+		return {option.value: option.description or "" for option in self.rows() if option.disabled}
 
 
 class DiskCleanupCase(unittest.TestCase):
@@ -282,17 +289,19 @@ class ChecklistTests(DiskCleanupCase):
 	def test_areas_that_do_not_apply_are_not_offered_and_the_dialog_says_why(self) -> None:
 		result = self.run_task("sles15", ())
 		self.assertNotIn("orphans", result.options())
-		text = next(prompt for prompt in result.harness.ui.prompts if prompt.dialog == "checklist").text
-		self.assertIn("Orphan packages (zypper has no autoremove", text)
+		self.assertIn("zypper has no autoremove", result.disabled()["orphans"])
 		self.assertIn("Old kernels", result.options().get("kernels", "Old kernels"))
+
+	def test_a_greyed_out_area_cannot_be_ticked(self) -> None:
+		with self.assertRaises(InvalidAnswer):
+			self.run_task("sles15", ["temp", "orphans"])
 
 	def test_suse_kernels_without_multiversion_are_not_offered(self) -> None:
 		world = World("sles15")
 		world.overrides.append((r"^grep -E .*multiversion", CommandResult(1, ""), False))
 		result = self.run_task("sles15", (), world=world)
 		self.assertNotIn("kernels", result.options())
-		text = next(prompt for prompt in result.harness.ui.prompts if prompt.dialog == "checklist").text
-		self.assertIn("multiversion kernels are not enabled in /etc/zypp/zypp.conf", text)
+		self.assertIn("multiversion kernels are not enabled in /etc/zypp/zypp.conf", result.disabled()["kernels"])
 		self.assertFalse(any("purge-kernels" in command for command in result.commands))
 
 	def test_a_closed_checklist_cancels_without_changes(self) -> None:

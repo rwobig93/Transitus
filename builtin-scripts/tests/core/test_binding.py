@@ -152,6 +152,16 @@ class BindingTests(unittest.TestCase):
 		self.assertEqual(client.calls[2][1]["options"], [{"value": "a", "checked": True}])
 		self.assertEqual(client.calls[3][1]["pattern"], "^x$")
 
+	def test_a_disabled_choice_is_sent_as_disabled_and_an_enabled_one_sends_no_key(self) -> None:
+		binding, client = self.binding({"ui.select": {"submitted": True, "value": "a"}, "ui.checklist": {"submitted": True, "values": ["a"]}})
+		options = [Choice("a", "A"), Choice("b", "B", "not on this host", disabled=True)]
+		binding.ui.select("pick", options)
+		binding.ui.checklist("check", [Choice("a", checked=True), Choice("b", "B", "not on this host", disabled=True)])
+		self.assertEqual(client.calls[0][1]["options"], [{"value": "a", "label": "A"}, {"value": "b", "label": "B", "description": "not on this host", "disabled": True}])
+		self.assertEqual(
+			client.calls[1][1]["options"], [{"value": "a", "checked": True}, {"value": "b", "checked": False, "label": "B", "description": "not on this host", "disabled": True}]
+		)
+
 	def test_an_unanswerable_dialog_is_a_refusal_and_a_cancel_is_a_cancel(self) -> None:
 		binding, _ = self.binding({"ui.confirm": rpc_error("unavailable", "no window")})
 		with self.assertRaises(RefusedError):

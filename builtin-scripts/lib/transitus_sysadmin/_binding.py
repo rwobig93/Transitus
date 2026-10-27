@@ -171,6 +171,8 @@ class SdkUi:
 				entry["label"] = choice.label
 			if choice.description is not None:
 				entry["description"] = choice.description
+			if choice.disabled:
+				entry["disabled"] = True
 			entries.append(entry)
 		try:
 			answer = self.__client.ui.select(message=text, title=title, options=entries, default=default)
@@ -186,6 +188,8 @@ class SdkUi:
 				entry["label"] = choice.label
 			if choice.description is not None:
 				entry["description"] = choice.description
+			if choice.disabled:
+				entry["disabled"] = True
 			entries.append(entry)
 		try:
 			answer = self.__client.ui.checklist(message=text, title=title, options=entries, min=minimum, max=maximum)

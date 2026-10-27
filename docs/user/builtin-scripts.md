@@ -181,7 +181,7 @@ Runs a preflight table first (host name, DNS and SRV records, clock offset, port
 
 ### 20-disk-cleanup
 
-Offers a checklist of areas with their sizes. Temp files, package caches, the journal and rotated logs are ticked; the rest you tick yourself. Only a fixed list of folders can be cleaned (`/tmp`, `/var/tmp`, the package cache folders, `/var/log`, the core dump folders and the cache folders under a home folder). `/`, `/usr`, `/etc`, `/var`, `/home`, `/boot` and symbolic links are refused. The dry run lists the 15 biggest matches of each file area, using the same `find` words as the deletion
+Offers a checklist of areas with their sizes. An area that does not apply on this host (no folder, no package manager support) is shown greyed out with the reason and cannot be ticked. Temp files, package caches, the journal and rotated logs are ticked; the rest you tick yourself. Only a fixed list of folders can be cleaned (`/tmp`, `/var/tmp`, the package cache folders, `/var/log`, the core dump folders and the cache folders under a home folder). `/`, `/usr`, `/etc`, `/var`, `/home`, `/boot` and symbolic links are refused. The dry run lists the 15 biggest matches of each file area, using the same `find` words as the deletion
 
 | Area | Commands | Families |
 | --- | --- | --- |
@@ -219,8 +219,8 @@ Works with Docker or Podman, found with `command -v`. If the login user cannot r
 | Build cache | `docker builder prune -f --filter until=<until>` |
 | Container logs (`truncate_logs`) | `stat -c '%s %n' <logs>`, then `truncate -s 0 <log>` for each log over `log_threshold` under the Docker root, as root |
 
-- Docker before version 23 and Podman hide the volume area: their `volume prune` would remove named volumes too
-- Podman has no build cache area. Its stopped containers, images and networks are offered when `podman <noun> prune --help` names `--filter` and `label` (Podman 4.3, 4.9 and 5.8 do; the age filter `until` works on container and image prune although the help never lists it), otherwise that area is hidden
+- Docker before version 23 and Podman grey out the volume area: their `volume prune` would remove named volumes too
+- Podman has no build cache area. Its stopped containers, images and networks are offered when `podman <noun> prune --help` names `--filter` and `label` (Podman 4.3, 4.9 and 5.8 do; the age filter `until` works on container and image prune although the help never lists it), otherwise that area is greyed out with the reason
 - Log truncation is offered for rootful Docker only
 - Containers go last, so a prune never removes more than the preview showed; things only a removed container used wait for the next run
 

@@ -600,15 +600,15 @@ class FakeUi:
 
 	def select(self, text: str, options: "Sequence[Choice]", *, title: str | None = None, default: str | None = None) -> str | None:
 		answer: str | None = self.__next(Prompt("select", text, title, default=default, options=tuple(options)))
-		if answer is not None and answer not in {option.value for option in options}:
-			raise InvalidAnswer(f"`{answer}` is not one of the options of the select dialog")
+		if answer is not None and answer not in {option.value for option in options if not option.disabled}:
+			raise InvalidAnswer(f"`{answer}` is not an enabled option of the select dialog")
 		self.log.add_prompt("select", text, answer is not None)
 		return answer
 
 	def checklist(self, text: str, options: "Sequence[Choice]", *, title: str | None = None, minimum: int | None = None, maximum: int | None = None) -> list[str] | None:
 		answer: list[str] | None = self.__next(Prompt("checklist", text, title, options=tuple(options)))
 		if answer is not None:
-			known = {option.value for option in options}
+			known = {option.value for option in options if not option.disabled}
 			if not set(answer) <= known or (minimum is not None and len(answer) < minimum) or (maximum is not None and len(answer) > maximum):
 				raise InvalidAnswer(f"{answer!r} is not a valid answer of the checklist dialog")
 		self.log.add_prompt("checklist", text, answer is not None)
@@ -728,7 +728,7 @@ class _FakeUiNamespace:
 
 	@staticmethod
 	def __choice(option: dict[str, Any]) -> Choice:
-		return Choice(option["value"], option.get("label"), option.get("description"), bool(option.get("checked", False)))
+		return Choice(option["value"], option.get("label"), option.get("description"), bool(option.get("checked", False)), bool(option.get("disabled", False)))
 
 
 class _FakeTabsNamespace:

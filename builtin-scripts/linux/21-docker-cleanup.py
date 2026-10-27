@@ -146,6 +146,16 @@ class Area(Enum):
 		return self.value
 
 
+AREA_TITLES = {
+	Area.CONTAINERS: "Stopped containers",
+	Area.DANGLING_IMAGES: "Dangling images",
+	Area.UNUSED_IMAGES: "Unused images (-a)",
+	Area.BUILD_CACHE: "Build cache",
+	Area.NETWORKS: "Unused networks",
+	Area.VOLUMES: "Unused volumes",
+	Area.LOGS: "Container logs",
+}
+
 # Volumes, images and the rest first, stopped containers last: an image or volume that only a stopped container uses is then not
 # removed in this run, so a prune never removes more than the preview showed. Logs go before the containers that own them.
 APPLY_ORDER = (Area.VOLUMES, Area.DANGLING_IMAGES, Area.UNUSED_IMAGES, Area.NETWORKS, Area.BUILD_CACHE, Area.LOGS, Area.CONTAINERS)
@@ -383,6 +393,23 @@ class EngineProbe:
 		return TerminalText.clean(" | ".join(lines), 300) or "no output"
 
 
+@dataclass(frozen=True)
+class HiddenArea:
+	"""An area this host cannot offer, with the reason; the checklist shows each of its rows greyed out."""
+
+	areas: tuple[Area, ...]
+	title: str
+	reason: str
+	verb: str = "is"
+
+	@property
+	def note(self) -> str:
+		return f"{self.title} {self.verb} hidden: {self.reason}"
+
+	def choices(self) -> list[Choice]:
+		return [Choice(area.value, AREA_TITLES[area], self.reason, disabled=True) for area in self.areas]
+
+
 class PruneSupport:
 	"""Whether an area's prune may be offered. Docker's prune commands are known; Podman's `--filter` support is read from the
 	help text of each prune, and an area is hidden when the help does not name `--filter` and `label`. The help never lists the filter keys, so `until`
@@ -392,15 +419,15 @@ class PruneSupport:
 		self.__ctx = ctx
 		self.__access = access
 		self.__help: dict[str, str] = {}
-		self.hidden: list[str] = []
+		self.hidden: list[HiddenArea] = []
 
-	def allows(self, noun: str, *, label: str) -> bool:
+	def allows(self, noun: str, areas: tuple[Area, ...], *, label: str) -> bool:
 		if self.__access.is_docker:
 			return True
 		text = self.__help_of(noun)
 		missing = [name for name in ("--filter", "label") if name not in text]
 		if missing:
-			self.hidden.append(f"{label} is hidden: `podman {noun} prune --help` does not confirm {', '.join(missing)} on this host")
+			self.hidden.append(HiddenArea(areas, label, f"`podman {noun} prune --help` does not confirm {', '.join(missing)} on this host"))
 			return False
 		return True
 
@@ -423,6 +450,7 @@ class Inventory:
 	build_reclaimable: int
 	logs: list[LogFile]
 	hidden: list[str]
+	unavailable: list[HiddenArea]
 	areas: set[Area]
 
 	@property
@@ -524,7 +552,8 @@ class InventoryReader:
 
 	def read(self, df: DfSnapshot) -> Inventory:
 		access = self.__access
-		hidden: list[str] = []
+		notes: list[str] = []
+		unavailable: list[HiddenArea] = []
 		containers: list[ContainerRow] = []
 		images: list[ImageRow] = []
 		volumes: list[str] = []
@@ -532,23 +561,24 @@ class InventoryReader:
 		build = 0
 		logs: list[LogFile] = []
 		areas: set[Area] = set()
-		if self.__support.allows("container", label="Stopped containers"):
+		if self.__support.allows("container", (Area.CONTAINERS,), label="Stopped containers"):
 			listing = access.command("ps", "-a", "--filter", "status=exited", "--filter", "status=created", "--format", "{{.ID}} {{.Names}} {{.Status}}")
 			containers = self.__containers(self.__ctx.output_of(listing))
 			areas.add(Area.CONTAINERS)
-		if self.__support.allows("image", label="Images"):
+		if self.__support.allows("image", (Area.DANGLING_IMAGES, Area.UNUSED_IMAGES), label="Images"):
 			listing = access.command("images", "--filter", "dangling=true", "--format", "{{.ID}} {{.Repository}} {{.Size}}")
 			images = self.__images(self.__ctx.output_of(listing))
 			areas |= {Area.DANGLING_IMAGES, Area.UNUSED_IMAGES}
-		if self.__support.allows("network", label="Unused networks"):
+		if self.__support.allows("network", (Area.NETWORKS,), label="Unused networks"):
 			networks = self.__networks(self.__ctx.output_of(access.command("network", "ls", "--format", "{{.ID}} {{.Name}}")))
 			areas.add(Area.NETWORKS)
 		if not access.selective_volume_prune:
-			hidden.append(
-				"Unused volumes are hidden: only Docker 23 or newer can limit `volume prune` to anonymous volumes, "
+			reason = (
+				"only Docker 23 or newer can limit `volume prune` to anonymous volumes, "
 				f"and `{access.engine} volume prune` here would also remove named ones (this host runs {access.label})"
 			)
-		elif self.__support.allows("volume", label="Unused volumes"):
+			unavailable.append(HiddenArea((Area.VOLUMES,), "Unused volumes", reason, "are"))
+		elif self.__support.allows("volume", (Area.VOLUMES,), label="Unused volumes"):
 			volumes = [
 				line.strip() for line in self.__ctx.output_of(access.command("volume", "ls", "--filter", "dangling=true", "--format", "{{.Name}}")).splitlines() if line.strip()
 			]
@@ -557,16 +587,17 @@ class InventoryReader:
 			build = self.__build_reclaimable(df)
 			areas.add(Area.BUILD_CACHE)
 		else:
-			hidden.append("Build cache is hidden: podman has no verified build cache prune")
+			unavailable.append(HiddenArea((Area.BUILD_CACHE,), "Build cache", "podman has no verified build cache prune"))
 		if self.__truncate_logs and access.can_truncate_logs:
 			scanner = LogScanner(self.__ctx, access, self.__log_threshold)
 			logs = scanner.scan()
 			areas.add(Area.LOGS)
 			if scanner.skipped:
-				hidden.append(f"{scanner.skipped} container log(s) were skipped: their path is not under the Docker root directory")
+				notes.append(f"{scanner.skipped} container log(s) were skipped: their path is not under the Docker root directory")
 		elif self.__truncate_logs:
-			hidden.append("Container logs are hidden: log truncation is only offered for rootful Docker")
-		return Inventory(df, containers, images, volumes, networks, build, logs, [*hidden, *self.__support.hidden], areas)
+			unavailable.append(HiddenArea((Area.LOGS,), "Container logs", "log truncation is only offered for rootful Docker", "are"))
+		unavailable += self.__support.hidden
+		return Inventory(df, containers, images, volumes, networks, build, logs, [*(hidden.note for hidden in unavailable), *notes], unavailable, areas)
 
 	def __build_reclaimable(self, df: DfSnapshot) -> int:
 		result = self.__ctx.run(self.__access.command("builder", "du"))
@@ -766,7 +797,7 @@ class DockerCleanupTask(SysadminTask):
 		chosen = ctx.ui.checklist(
 			"Choose what to clean. Nothing is removed until you confirm the plan; running containers and anything in use are never touched, "
 			f"and anything labelled transitus.keep is kept. Candidates older than {self.__until} are removed for containers, images and build cache.",
-			[Choice(area.value, label, description, checked) for area, label, description, checked in offers],
+			self.__choices(offers, inventory.unavailable),
 			title=self.title,
 			minimum=1,
 		)
@@ -817,6 +848,14 @@ class DockerCleanupTask(SysadminTask):
 		if self.__access is None or self.__inventory is None:
 			raise RefusedError("the host was not probed")
 		return self.__access, self.__inventory
+
+	@staticmethod
+	def __choices(offers: list[tuple[Area, str, str, bool]], unavailable: list[HiddenArea]) -> list[Choice]:
+		"""The offered areas plus the unavailable ones greyed out, in the order of `Area`."""
+		choices = [Choice(area.value, label, description, checked) for area, label, description, checked in offers]
+		choices += [choice for hidden in unavailable for choice in hidden.choices()]
+		order = [area.value for area in Area]
+		return sorted(choices, key=lambda choice: order.index(choice.value))
 
 	def __offers(self, access: EngineAccess, inventory: Inventory) -> list[tuple[Area, str, str, bool]]:
 		offers: list[tuple[Area, str, str, bool]] = []

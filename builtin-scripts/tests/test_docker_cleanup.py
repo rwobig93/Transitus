@@ -129,7 +129,12 @@ class DockerCase(unittest.TestCase):
 	@staticmethod
 	def offered(harness: Harness) -> list[str]:
 		(prompt,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "checklist"]
-		return [option.value for option in prompt.options]
+		return [option.value for option in prompt.options if not option.disabled]
+
+	@staticmethod
+	def greyed(harness: Harness) -> dict[str, str]:
+		(prompt,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "checklist"]
+		return {option.value: option.description or "" for option in prompt.options if option.disabled}
 
 	@staticmethod
 	def output(harness: Harness) -> str:
@@ -496,12 +501,14 @@ class PrivilegeTests(DockerCase):
 
 
 class PodmanTests(DockerCase):
-	def podman(self, help_text: str) -> Harness:
+	def podman(self, help_text: str, **help_by_noun: str) -> Harness:
 		harness = Harness()
 		table = harness.table
 		table.add_exact("sh -c 'command -v \"$1\"' transitus-sh docker", CommandResult(1, ""), mutates=False)
 		table.add_exact("sh -c 'command -v \"$1\"' transitus-sh podman", CommandResult(0, "/usr/bin/podman\n"), mutates=False)
 		table.add_exact("podman info --format '{{.Host.Security.Rootless}}'", CommandResult(0, "true\n"), mutates=False)
+		for noun, text in help_by_noun.items():
+			table.add_exact(f"podman {noun} prune --help", CommandResult(0, text), mutates=False)
 		table.add(r"^podman (container|image|network|volume) prune --help$", CommandResult(0, help_text), mutates=False)
 		self.fixtures.install(table, ("df-before", "ps-exited", "images-dangling", "networks"), engine="podman")
 		table.add(r"^podman [a-z]+ prune -f", CommandResult(0, "Total reclaimed space: 1.5GiB\n"), mutates=True)
@@ -523,11 +530,23 @@ class PodmanTests(DockerCase):
 				f"podman container prune -f --filter until=168h --filter {KEEP}",
 			],
 		)
+		self.assertEqual(sorted(self.greyed(harness)), ["build_cache", "volumes"])
+		self.assertIn("podman has no verified build cache prune", self.greyed(harness)["build_cache"])
+		self.assertIn("also remove named ones", self.greyed(harness)["volumes"])
 		text = self.output(harness)
 		self.assertNotIn("Stopped containers is hidden", text)
 		self.assertIn("Build cache is hidden", text)
 		self.assertIn("Unused volumes are hidden", text)
 		self.assertFalse(any(call.line.startswith("command sudo") for call in harness.remote.calls))
+
+	def test_an_area_whose_help_lacks_the_filters_is_greyed_out_and_cannot_be_ticked(self) -> None:
+		harness = self.podman(self.FILTER_HELP, container="Usage: podman container prune\n  -f, --force   Do not prompt for confirmation\n")
+		harness.ui.answer("checklist", ["containers"])
+		with self.assertRaises(InvalidAnswer):
+			self.run_task(harness, "engine=podman")
+		self.assertEqual(self.offered(harness), ["dangling_images", "unused_images", "networks"])
+		self.assertIn("`podman container prune --help` does not confirm --filter, label", self.greyed(harness)["containers"])
+		self.assertEqual(self.mutating(harness), [])
 
 	def test_podman_hides_every_area_whose_help_does_not_name_the_filters(self) -> None:
 		for help_text, missing in (

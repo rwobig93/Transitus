@@ -43,12 +43,13 @@ class CommandResult:
 
 @dataclass(frozen=True)
 class Choice:
-	"""One entry of `Ui.select` or `Ui.checklist`."""
+	"""One entry of `Ui.select` or `Ui.checklist`. A `disabled` entry is shown, greyed out and never pickable; give its reason as the description."""
 
 	value: str
 	label: str | None = None
 	description: str | None = None
 	checked: bool = False
+	disabled: bool = False
 
 
 class SecretRef:

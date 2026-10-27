@@ -123,7 +123,7 @@ class ExecUi:
 
 	def select(self, text: str, options: Sequence[Choice], *, title: str | None = None, default: str | None = None) -> str | None:
 		del title
-		answer = self.selects.pop(0) if self.selects else (default if default is not None else (options[0].value if options else None))
+		answer = self.selects.pop(0) if self.selects else (default if default is not None else next((option.value for option in options if not option.disabled), None))
 		return self.__note("select", text, answer)
 
 	def checklist(self, text: str, options: Sequence[Choice], *, title: str | None = None, minimum: int | None = None, maximum: int | None = None) -> list[str] | None:
@@ -131,9 +131,9 @@ class ExecUi:
 		if self.checklists:
 			answer = self.checklists.pop(0)
 		elif self.tick is not None:
-			answer = [option.value for option in options if option.value in self.tick]
+			answer = [option.value for option in options if option.value in self.tick and not option.disabled]
 		else:
-			answer = [option.value for option in options if option.checked]
+			answer = [option.value for option in options if option.checked and not option.disabled]
 		return self.__note("checklist", text, answer)
 
 	def text(self, text: str, *, title: str | None = None, pattern: str | None = None, default: str | None = None) -> str | None:

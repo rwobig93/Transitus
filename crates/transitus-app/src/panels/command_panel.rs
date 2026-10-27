@@ -21,7 +21,8 @@
 //! - Each tab row shows whether the next send reaches it and has an exclude toggle that keeps it
 //!   out of any target until toggled back.
 //! - A send to more sessions than the confirmation threshold waits for an explicit confirm in a
-//!   popup over the window. The threshold is in the panel's preferences file (`command-panel.toml`).
+//!   popup over the window; a threshold of 0 never asks. The threshold is in the panel's
+//!   preferences file (`command-panel.toml`).
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
@@ -280,7 +281,7 @@ impl Default for SendDefaults {
 
 impl SendDefaults {
     /// The thresholds the settings screen accepts.
-    pub const THRESHOLDS: std::ops::RangeInclusive<usize> = 1..=1000;
+    pub const THRESHOLDS: std::ops::RangeInclusive<usize> = 0..=1000;
 
     /// A threshold typed by the user: a whole number inside [`Self::THRESHOLDS`].
     pub fn parse_threshold(text: &str) -> Option<usize> {
@@ -1165,12 +1166,16 @@ mod tests {
         (h, tabs, transports)
     }
 
+    /// The threshold multi-tab send tests start from; they meet a prompt only when they ask for one.
+    const QUIET_THRESHOLD: usize = 5;
+
     fn typed(panel: &mut CommandPanel, text: &str) {
         let _ = panel.update(Message::InputChanged(Typed(text.to_owned())));
     }
 
     fn panel_over(h: &Harness) -> CommandPanel {
         let mut panel = CommandPanel::new();
+        panel.prefs.confirm_threshold = QUIET_THRESHOLD;
         panel.set_open(OpenTabs::collect(&h.windows, &h.sessions));
         panel
     }
@@ -1410,6 +1415,7 @@ mod tests {
             },
         };
         let mut panel = CommandPanel::new();
+        panel.prefs.confirm_threshold = QUIET_THRESHOLD;
         panel.set_open(open);
         let _ = panel.update(Message::TargetChosen(TargetChoice::Window));
         (panel, tabs, sessions)
@@ -1675,6 +1681,38 @@ mod tests {
     }
 
     #[test]
+    fn at_the_default_a_send_to_two_tabs_asks_and_to_one_does_not_and_zero_never_asks() {
+        let (mut panel, ..) = fake_tabs(3);
+        panel.prefs = transitus_core::broadcast::BroadcastPrefs::default();
+        let _ = panel.update(Message::TargetChosen(TargetChoice::Current));
+        typed(&mut panel, "reload");
+        assert!(panel.update(Message::Send).is_some(), "one target");
+
+        let _ = panel.update(Message::TargetChosen(TargetChoice::Window));
+        typed(&mut panel, "reload");
+        assert!(panel.update(Message::Send).is_none(), "three targets ask");
+        assert!(panel.pending.is_some());
+        let _ = panel.update(Message::Cancel);
+
+        panel.prefs.confirm_threshold = 0;
+        typed(&mut panel, "reload");
+        assert!(panel.update(Message::Send).is_some(), "zero never asks");
+        assert!(panel.pending.is_none());
+    }
+
+    #[test]
+    fn a_threshold_of_zero_is_saved() {
+        let (mut panel, _dir, config) = stored_panel();
+
+        panel.set_defaults(SendDefaults {
+            ending: LineEnding::Cr,
+            threshold: 0,
+        });
+
+        assert!(saved_prefs(&config).contains("confirm_threshold = 0"));
+    }
+
+    #[test]
     fn the_confirmation_is_a_popup_over_the_window_and_cancel_is_its_safe_default() {
         use crate::dialogs::keys::harness::Ui;
         use crate::panels::focus_probe::named;
@@ -1915,11 +1953,11 @@ mod tests {
     }
 
     #[test]
-    fn the_threshold_is_a_whole_number_from_1_to_1000() {
+    fn the_threshold_is_a_whole_number_from_0_to_1000() {
         for (text, expected) in [
+            ("0", Some(0)),
             ("1", Some(1)),
             (" 1000 ", Some(1000)),
-            ("0", None),
             ("1001", None),
             ("-3", None),
             ("2.5", None),

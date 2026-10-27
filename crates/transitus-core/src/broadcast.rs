@@ -24,8 +24,9 @@ use crate::storage::Versioned;
 /// Most lines the command history keeps; the oldest is dropped first.
 pub const HISTORY_CAP: usize = 100;
 
-/// More targets than this need a confirmation before a send, unless the user changed it.
-pub const DEFAULT_CONFIRM_THRESHOLD: usize = 5;
+/// More targets than this need a confirmation before a send, unless the user changed it; 0 never
+/// asks.
+pub const DEFAULT_CONFIRM_THRESHOLD: usize = 1;
 
 /// Which sessions a send goes to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,7 +317,7 @@ impl Recall {
 pub struct BroadcastPrefs {
     pub schema_version: u32,
     pub line_ending: LineEnding,
-    /// A send to more targets than this waits for a confirmation.
+    /// A send to more targets than this waits for a confirmation; 0 never asks.
     pub confirm_threshold: usize,
     /// Whether sent lines are kept in `history` (and so in the file). Off keeps passwords out.
     pub record_history: bool,
@@ -328,7 +329,7 @@ impl BroadcastPrefs {
 
     /// Whether a send to `targets` sessions needs a confirmation first.
     pub fn needs_confirmation(&self, targets: usize) -> bool {
-        targets > self.confirm_threshold
+        self.confirm_threshold > 0 && targets > self.confirm_threshold
     }
 
     /// Cuts a hand-edited history to [`HISTORY_CAP`].
@@ -785,5 +786,51 @@ mod tests {
 
         assert!(!prefs.needs_confirmation(3));
         assert!(prefs.needs_confirmation(4));
+    }
+
+    #[test]
+    fn by_default_a_send_to_two_or_more_sessions_asks_and_one_does_not() {
+        let prefs = BroadcastPrefs::default();
+
+        assert_eq!(prefs.confirm_threshold, 1);
+        assert!(!prefs.needs_confirmation(1));
+        assert!(prefs.needs_confirmation(2));
+    }
+
+    #[test]
+    fn a_threshold_of_zero_never_asks() {
+        let prefs = BroadcastPrefs {
+            confirm_threshold: 0,
+            ..BroadcastPrefs::default()
+        };
+
+        assert!(!prefs.needs_confirmation(1));
+        assert!(!prefs.needs_confirmation(100));
+    }
+
+    #[test]
+    fn a_stored_threshold_is_kept_and_a_missing_one_gets_the_new_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let open = || SingletonStore::<BroadcastPrefs>::open(dir.path(), "command-panel.toml", 3);
+        let load = |text: &str| {
+            std::fs::write(dir.path().join("command-panel.toml"), text).expect("write");
+            open().expect("open").load().expect("load").into_value()
+        };
+
+        assert_eq!(
+            load("schema_version = 1\nconfirm_threshold = 5\n").confirm_threshold,
+            5
+        );
+        assert_eq!(
+            load("schema_version = 1\nconfirm_threshold = 0\n").confirm_threshold,
+            0
+        );
+        let fresh = load("schema_version = 1\n");
+        assert_eq!(fresh.confirm_threshold, 1);
+
+        open().expect("open").save(&fresh).expect("save");
+        let text = std::fs::read_to_string(dir.path().join("command-panel.toml")).expect("read");
+        assert!(text.contains("schema_version = 1"), "{text}");
+        assert!(text.contains("confirm_threshold = 1"), "{text}");
     }
 }

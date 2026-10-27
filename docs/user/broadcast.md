@@ -85,7 +85,7 @@ A group whose sessions are all closed still appears in the list and can be chang
 
 ## Confirmation for large sends
 
-A send to more than 5 sessions asks first: `Send to N sessions?` with **Send** and **Cancel**. Change the threshold with **Confirm send above** under **Panels and sending** in [Settings](settings.md#settings-window), a whole number from 1 to 1000. It is stored as `confirm_threshold` in `command-panel.toml` in the config folder
+By default a send to two or more sessions asks first: `Send to N sessions?` with **Send** and **Cancel**; a send to one session never asks. Change the threshold N with **Confirm send above** under **Panels and sending** in [Settings](settings.md#settings-window), a whole number from 0 to 1000: a send to more than N sessions asks first and 0 never asks. It is stored as `confirm_threshold` in `command-panel.toml` in the config folder
 
 ## History
 

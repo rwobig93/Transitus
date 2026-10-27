@@ -4984,10 +4984,10 @@ pub const DESC_SEND_LINE_ENDING: &str =
     "The send panel starts from this choice; raw sends add no line ending";
 pub const LABEL_SEND_CONFIRM_THRESHOLD: &str = "Confirm send above";
 pub const DESC_SEND_CONFIRM_THRESHOLD: &str =
-    "A send to more than this many sessions asks first. A number from 1 to 1000";
+    "A send to more than this many sessions asks first. 0 never asks. A number from 0 to 1000";
 pub const SEND_THRESHOLD_PLACEHOLDER: &str = "Sessions";
 pub const NOTE_SEND_CONFIRM_THRESHOLD_INVALID: &str =
-    "Enter a whole number of sessions from 1 to 1000";
+    "Enter a whole number of sessions from 0 to 1000";
 
 // Settings screen: panel opening
 pub const SECTION_PANEL_OPENING: &str = "Panel opening";

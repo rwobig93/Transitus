@@ -49,7 +49,7 @@ When you have saved [groups](broadcast.md) in the send panel, a **Send to** list
 - Each session gets the string with its own `{host}`, `{port}`, `{user}` and `{session}`, and a `{delay}` pauses each session on its own
 - A `{prompt:...}` is asked once and the answer goes to every session
 - Sessions of the group that are open but not connected are skipped, and the notice names them, for example `Sent to 2 sessions; not connected: sw3`
-- A send to more sessions than the confirmation threshold of the send panel asks first: `Send Show version to 8 sessions?`. The threshold is the one in the send panel's settings (5 by default). When a VNC tab is among them the question adds `VNC tabs receive typed keys`
+- A send to more sessions than the confirmation threshold of the send panel asks first: `Send Show version to 8 sessions?`. The threshold is the one in the send panel's settings (1 by default, 0 never asks). When a VNC tab is among them the question adds `VNC tabs receive typed keys`
 - If no session of the group is open, nothing is sent and the notice says so
 
 Script buttons run once, whatever **Send to** says

@@ -2744,6 +2744,7 @@ mod tests {
     #[test]
     fn a_group_click_resolves_the_string_per_session_and_skips_the_disconnected() {
         let dir = tempfile::tempdir().expect("tempdir");
+        set_threshold(&dir, 5);
         let ids: Vec<_> = (0..4).map(|_| SessionId::random()).collect();
         let members = [
             member(1, "sw1", ids[0], true),
@@ -2885,6 +2886,7 @@ mod tests {
     #[test]
     fn a_group_with_a_vnc_tab_under_the_threshold_is_not_asked_about() {
         let dir = tempfile::tempdir().expect("tempdir");
+        set_threshold(&dir, 5);
         let ids = [SessionId::random(), SessionId::random()];
         let members = [vnc_member(1, "a", ids[0]), vnc_member(2, "b", ids[1])];
         let mut panel = group_panel(
@@ -2952,6 +2954,33 @@ mod tests {
         assert_eq!(sink.written_to(TabId::test(1)), b"ping\r");
         assert_eq!(sink.written_to(TabId::test(2)), b"ping\r");
         assert!(panel.pending.is_none());
+    }
+
+    #[test]
+    fn a_group_of_two_sessions_asks_at_the_default_and_never_at_zero() {
+        let ids = [SessionId::random(), SessionId::random()];
+        let members = [
+            member(1, "sw1", ids[0], true),
+            member(2, "sw2", ids[1], true),
+        ];
+        for (threshold, asks) in [(None, true), (Some(0), false), (Some(2), false)] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            if let Some(threshold) = threshold {
+                set_threshold(&dir, threshold);
+            }
+            let mut panel = group_panel(
+                &dir,
+                vec![bar("Diag", &[("Ping", send("ping"))])],
+                &members,
+                &ids,
+            );
+            let sink = Recorder::with_sessions(members.to_vec());
+
+            let _ = panel.update(Message::Pressed(0), &sink);
+
+            assert_eq!(panel.pending.is_some(), asks, "{threshold:?}");
+            assert_eq!(sink.written().is_empty(), asks, "{threshold:?}");
+        }
     }
 
     #[test]

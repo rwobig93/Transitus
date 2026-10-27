@@ -1016,7 +1016,7 @@ pub struct SettingsModel {
     folder_mode: FolderMode,
     send: SendDefaults,
     threshold_draft: String,
-    /// The last submitted threshold was not a number from 1 to 1000.
+    /// The last submitted threshold was not a number from 0 to 1000.
     threshold_invalid: bool,
     /// The session log retention being typed, and whether the last submitted one was refused.
     retention_draft: String,
@@ -4343,7 +4343,7 @@ mod tests {
         let (mut model, _dir) = saving_model();
         for (id, value) in [
             (RowId::SendLineEnding, "CR"),
-            (RowId::SendConfirmThreshold, "5"),
+            (RowId::SendConfirmThreshold, "1"),
         ] {
             let row = find(&model, id);
             assert_eq!((row.value.as_str(), row.state), (value, RowState::Editable));
@@ -4496,11 +4496,11 @@ mod tests {
     }
 
     #[test]
-    fn a_threshold_outside_1_to_1000_is_refused_with_a_message_until_it_is_fixed() {
+    fn a_threshold_outside_0_to_1000_is_refused_with_a_message_until_it_is_fixed() {
         let (mut model, _dir) = saving_model();
         model.sync_panels(sent_by(LineEnding::Cr, 5));
 
-        for bad in ["0", "1001", "many", "", "2.5", "-1"] {
+        for bad in ["1001", "many", "", "2.5", "-1"] {
             model.update(Message::SendThresholdEdited(bad.to_owned()));
             model.update(Message::SendThresholdSubmitted);
 
@@ -4525,6 +4525,16 @@ mod tests {
             model.take_requests(),
             [SettingsRequest::SendDefaults(sent_by(LineEnding::Cr, 1000))]
         );
+
+        model.update(Message::SendThresholdEdited("0".to_owned()));
+        model.update(Message::SendThresholdSubmitted);
+        assert_eq!(
+            model.take_requests(),
+            [SettingsRequest::SendDefaults(sent_by(LineEnding::Cr, 0))],
+            "0 is accepted: it never asks"
+        );
+        assert_eq!(find(&model, RowId::SendConfirmThreshold).value, "0");
+        assert_eq!(find(&model, RowId::SendConfirmThreshold).status, None);
     }
 
     #[test]

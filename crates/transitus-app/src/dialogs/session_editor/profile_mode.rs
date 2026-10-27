@@ -163,7 +163,7 @@ impl ProfileForm {
     pub fn view(&self) -> Element<'_, Message> {
         let state = &self.state;
         let tabs = tab_strip(
-            state.tabs().map(|tab| {
+            state.tabs().into_iter().map(|tab| {
                 let label = match tab {
                     Tab::General => strings::EDITOR_TAB_GENERAL,
                     Tab::Protocol(kind) => strings::protocol_kind_label(kind),

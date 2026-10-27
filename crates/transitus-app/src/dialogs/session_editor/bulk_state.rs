@@ -104,11 +104,10 @@ impl BulkState {
 
     /// The tabs to offer: General, and the protocol's when all sessions share it.
     pub fn tabs(&self) -> Vec<Tab> {
-        let mut tabs = vec![Tab::General];
-        if let [kind] = self.form.kinds() {
-            tabs.push(Tab::Protocol(*kind));
+        match self.form.kinds() {
+            [kind] => Tab::strip(*kind),
+            _ => vec![Tab::General],
         }
-        tabs
     }
 
     /// Whether the selected sessions use more than one protocol, so there is no protocol tab.

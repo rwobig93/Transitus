@@ -2318,6 +2318,19 @@ mod tests {
     }
 
     #[test]
+    fn a_local_shell_tip_names_localhost_and_the_row_names_its_protocol() {
+        let lab = folder("Lab", None);
+        let mut shell = session("here", lab.id, "", &[]);
+        shell.protocol = transitus_core::model::ProtocolConfig::LocalShell(Default::default());
+
+        assert_eq!(
+            RowTip::of(&shell).lines().collect::<Vec<_>>(),
+            ["here (localhost)"]
+        );
+        assert_eq!(strings::protocol_label(&shell.protocol), "Local shell");
+    }
+
+    #[test]
     fn a_blank_description_adds_no_tip_line_and_a_session_without_host_shows_its_name() {
         let lab = folder("Lab", None);
         let mut blank = session("core", lab.id, "", &[]);

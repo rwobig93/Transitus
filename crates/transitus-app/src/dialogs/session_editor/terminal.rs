@@ -88,8 +88,17 @@ impl TerminalForm {
     pub const fn applies_to(kind: ProtocolKind) -> bool {
         matches!(
             kind,
-            ProtocolKind::Ssh | ProtocolKind::Telnet | ProtocolKind::Serial
+            ProtocolKind::Ssh
+                | ProtocolKind::Telnet
+                | ProtocolKind::Serial
+                | ProtocolKind::LocalShell
         )
+    }
+
+    /// Whether sessions of `kind` have the keepalive choice: a local shell has nothing to keep
+    /// alive.
+    pub const fn has_keepalive(kind: ProtocolKind) -> bool {
+        Self::applies_to(kind) && !matches!(kind, ProtocolKind::LocalShell)
     }
 
     /// The draft's units; its `scrollback_lines` is always unset, see [`Self::scrollback`].

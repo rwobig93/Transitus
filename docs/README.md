@@ -10,7 +10,7 @@ Start with [Sessions](user/sessions.md) to connect, then the page for what you w
 
 | Page | Covers |
 | --- | --- |
-| [Sessions](user/sessions.md) | Create, edit and open sessions of every protocol, the connect bar, inherited settings, SSH authentication, host keys, jump hosts and proxies, port knocking, SFTP, SCP and FTP sessions, terminal behaviour (cursor blink, blinking text, scrollback) and its security defaults, session logging |
+| [Sessions](user/sessions.md) | Create, edit and open sessions of every protocol, the connect bar, local shells, inherited settings, SSH authentication, host keys, jump hosts and proxies, port knocking, SFTP, SCP and FTP sessions, terminal behaviour (cursor blink, blinking text, scrollback) and its security defaults, session logging |
 | [Remote desktop](user/remote-desktop.md) | RDP and VNC: security, certificates, clipboard, shared folder, smart card, multiple monitors |
 | [Folders and the session tree](user/folders.md) | Organise, search, move and quick connect |
 | [Profiles](user/profiles.md) | Protocol profiles and inheritance, color, highlight, keepalive and SSH algorithm profiles, the upgrade from earlier versions |

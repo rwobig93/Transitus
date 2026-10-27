@@ -31,6 +31,20 @@ pub enum Tab {
     Protocol(ProtocolKind),
 }
 
+impl Tab {
+    /// The tabs of a session of `kind`: General, and the protocol's own when it has one.
+    pub fn strip(kind: ProtocolKind) -> Vec<Self> {
+        let mut tabs = vec![Self::General];
+        tabs.extend(Self::protocol(kind));
+        tabs
+    }
+
+    /// The tab of `kind`'s own settings; a protocol without one has none.
+    pub fn protocol(kind: ProtocolKind) -> Option<Self> {
+        kind.has_tab().then_some(Self::Protocol(kind))
+    }
+}
+
 /// What a save attempt did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveOutcome {
@@ -148,8 +162,8 @@ impl EditorState {
     }
 
     /// The tabs to offer: General, and the one of the session's protocol.
-    pub fn tabs(&self) -> [Tab; 2] {
-        [Tab::General, Tab::Protocol(self.form.kind())]
+    pub fn tabs(&self) -> Vec<Tab> {
+        Tab::strip(self.form.kind())
     }
 
     /// Shows `tab` if it is one of [`EditorState::tabs`].
@@ -168,7 +182,7 @@ impl EditorState {
                 self.save_error = None;
                 self.loop_fix = None;
                 if matches!(self.tab, Tab::Protocol(_)) {
-                    self.tab = Tab::Protocol(self.form.kind());
+                    self.tab = Tab::protocol(self.form.kind()).unwrap_or(Tab::General);
                 }
             }
             Err(rejected) => {
@@ -287,7 +301,7 @@ impl EditorState {
         self.tab = if error.field.on_general_tab() {
             Tab::General
         } else {
-            Tab::Protocol(self.form.kind())
+            Tab::protocol(self.form.kind()).unwrap_or(Tab::General)
         };
     }
 }

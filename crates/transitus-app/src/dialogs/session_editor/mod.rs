@@ -58,6 +58,8 @@ mod fields;
 mod form;
 mod general;
 mod inherit;
+#[cfg(test)]
+mod local_shell_tests;
 mod port_knock;
 mod profile_mode;
 mod profiles;
@@ -880,7 +882,7 @@ fn ready_view<'a>(
     live_tabs: bool,
 ) -> Element<'a, Message> {
     let tabs = tab_strip(
-        state.tabs().map(|tab| {
+        state.tabs().into_iter().map(|tab| {
             let label = match tab {
                 Tab::General => strings::EDITOR_TAB_GENERAL,
                 Tab::Protocol(kind) => strings::protocol_kind_label(kind),
@@ -1163,7 +1165,7 @@ mod tests {
         let tabs = editor.state().expect("ready").tabs();
         assert_eq!(tabs.len(), 2);
 
-        for (index, tab) in tabs.into_iter().enumerate() {
+        for (index, tab) in tabs.iter().copied().enumerate() {
             let _ = editor.update(Message::Tab(tab));
             let expected: Vec<bool> = (0..tabs.len()).map(|other| other == index).collect();
             let state = editor.state().expect("ready");

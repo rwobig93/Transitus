@@ -78,7 +78,7 @@ impl BulkForm {
         let mut scratch = SessionForm::new_session(None, policy.clone());
         if let Some(&kind) = kinds.first() {
             // The scratch form is new, so its protocol can still change.
-            let _ = scratch.edit(Edit::Kind(kind));
+            scratch.choose_kind(kind);
         }
         Self {
             sessions: sessions.to_vec(),
@@ -117,7 +117,7 @@ impl BulkForm {
             && !self.kinds.contains(&self.scratch.kind())
         {
             // The scratch form is new, so its protocol can still change.
-            let _ = self.scratch.edit(Edit::Kind(kind));
+            self.scratch.choose_kind(kind);
         }
         let applies: HashSet<FieldId> = self
             .changes
@@ -212,9 +212,9 @@ impl BulkForm {
             | FieldId::CleartextCredential => false,
             FieldId::Description
             | FieldId::Folder
-            | FieldId::Credential
             | FieldId::TabTitle
             | FieldId::TabTitleTemplate => true,
+            FieldId::Credential => every(ProtocolKind::has_credential),
             // One protocol, so there is one list of profiles to pick from.
             FieldId::ProtocolProfile => self.kinds.len() == 1,
             FieldId::Host
@@ -226,9 +226,9 @@ impl BulkForm {
             | FieldId::ProxyUser
             | FieldId::ProxyCredential
             | FieldId::ProxyVersion => every(ProtocolKind::is_network),
+            FieldId::TerminalKeepalive => every(TerminalForm::has_keepalive),
             FieldId::TerminalColor
             | FieldId::TerminalHighlight
-            | FieldId::TerminalKeepalive
             | FieldId::SessionLogging
             | FieldId::TerminalCursorBlink
             | FieldId::TerminalScrollback
@@ -871,6 +871,32 @@ mod tests {
         assert!(rdp.applies_to_all(FieldId::Host));
         assert!(!rdp.applies_to_all(FieldId::TerminalColor));
         assert!(!rdp.applies_to_all(FieldId::RdpNla));
+        let shell = with(ProtocolKind::LocalShell);
+        assert!(!shell.applies_to_all(FieldId::Credential), "mixed with SSH");
+        let only_shell = form(&[of_kind(ProtocolKind::LocalShell, lab.id)]);
+        for field in [
+            FieldId::TerminalColor,
+            FieldId::TerminalHighlight,
+            FieldId::SessionLogging,
+            FieldId::TerminalCursorBlink,
+            FieldId::TerminalScrollback,
+            FieldId::TerminalTextBlink,
+            FieldId::TabTitle,
+            FieldId::TabTitleTemplate,
+        ] {
+            assert!(only_shell.applies_to_all(field), "{field:?}");
+        }
+        for field in [
+            FieldId::Host,
+            FieldId::Port,
+            FieldId::Credential,
+            FieldId::Jump,
+            FieldId::TerminalKeepalive,
+            FieldId::SshAuthMethod,
+            FieldId::RdpNla,
+        ] {
+            assert!(!only_shell.applies_to_all(field), "{field:?}");
+        }
         let only_ssh = with(ProtocolKind::Ssh);
         assert!(only_ssh.applies_to_all(FieldId::SshAuthMethod));
         assert!(!only_ssh.applies_to_all(FieldId::TelnetTerminalType));

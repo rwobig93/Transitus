@@ -146,6 +146,9 @@ pub struct EditorContext {
     pub smartcard_keys: KeyListing,
     /// The local monitors an RDP session may use, listed when the dialog opens.
     pub monitors: Vec<transitus_display::Monitor>,
+    /// The name of the shell a local shell session starts on this computer, detected when the
+    /// dialog opens.
+    pub shell: String,
 }
 
 /// Counts only: a debug print must not list every session's name and host.
@@ -385,6 +388,7 @@ impl EditorStore {
                 smartcard_readers: transitus_rdp::SmartCardShare::local_readers(),
                 smartcard_keys: KeyListing::default(),
                 monitors: Vec::new(),
+                shell: transitus_local::ShellChoice::detect(&transitus_local::SystemEnv).label,
             },
             session,
         })

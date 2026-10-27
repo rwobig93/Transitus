@@ -86,15 +86,16 @@ pub enum ProtocolKind {
     Sftp,
     Scp,
     Ftp,
-    /// A shell on this computer; not offered for new sessions yet, so it is not in [`Self::ALL`].
+    /// A shell on this computer; its only target is `localhost`.
     LocalShell,
 }
 
 impl ProtocolKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Ssh,
         Self::Telnet,
         Self::Serial,
+        Self::LocalShell,
         Self::Rdp,
         Self::Vnc,
         Self::Sftp,
@@ -132,6 +133,16 @@ impl ProtocolKind {
     /// Whether the session connects to a host and port (all but serial and local shells).
     pub const fn is_network(self) -> bool {
         !matches!(self, Self::Serial | Self::LocalShell)
+    }
+
+    /// Whether the protocol has a tab of its own settings after the General tab.
+    pub const fn has_tab(self) -> bool {
+        !matches!(self, Self::LocalShell)
+    }
+
+    /// Whether the session names a vault credential (all but a local shell).
+    pub const fn has_credential(self) -> bool {
+        !matches!(self, Self::LocalShell)
     }
 
     /// Whether the session connects over SSH and so has the SSH tab's connection settings.
@@ -1411,7 +1422,7 @@ pub fn view<'a>(
         ProtocolKind::Vnc => vnc_view(fields, &forms.vnc),
         ProtocolKind::Rdp => rdp_view(fields, &forms.rdp, context),
         ProtocolKind::Ftp => ftp_view(fields, &forms.ftp),
-        // A local shell has no protocol settings yet.
+        // A local shell has no tab of its own settings.
         ProtocolKind::LocalShell => column![].into(),
     }
 }

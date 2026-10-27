@@ -2,7 +2,7 @@
 
 Audience: end users who save connections and open them as terminal tabs
 
-A session is a saved connection: a name, a protocol (SSH, Telnet, serial, RDP, VNC, SFTP, SCP or FTP), the address and the protocol's options. Sessions live in folders or at the root of the [session tree](folders.md) and open as tabs in the workspace. This page covers creating and editing sessions, the terminal protocols and [file sessions](#file-sessions); RDP and VNC are in [Remote desktop](remote-desktop.md)
+A session is a saved connection: a name, a protocol (SSH, Telnet, serial, local shell, RDP, VNC, SFTP, SCP or FTP), the address and the protocol's options. Sessions live in folders or at the root of the [session tree](folders.md) and open as tabs in the workspace. This page covers creating and editing sessions, the terminal protocols, [local shells](#local-shell) and [file sessions](#file-sessions); RDP and VNC are in [Remote desktop](remote-desktop.md)
 
 ## Quickstart: connect over SSH
 
@@ -25,6 +25,7 @@ The connect bar sits in the toolbar at the top of the window, in both window mod
 - Type part of a saved session's name, host or tag: the matching sessions are listed under the bar, best first (the exact name, then names that start with what you typed, names that contain it, hosts, tags), at most 20. The highlighted one is marked with `>` and bold text
 - Down and Up move the highlight. Enter or a click opens the highlighted session the same way as a double-click in the Sessions panel
 - With no match highlighted, Enter or **Connect** connects to what you typed, without saving anything: `host`, `host:port`, `user@host` or `user@host:port`. `[2001:db8::1]:2222` and a bare IPv6 address work too. Press Up from the first match to leave the list when a saved session matches but you want the typed host
+- Bare `localhost` (any letter case, no user and no port) that matches no saved session opens a [local shell](#local-shell) tab, whatever protocol the list shows. `user@localhost`, `localhost:22`, `127.0.0.1` and `::1` keep their network meaning, so they are the way to reach this computer over SSH from the bar
 - What is not a valid entry, for example a URL or a space in the user or host, is refused with a reason that starts with `[!]`
 - Escape empties the bar and gives the keyboard back to the terminal
 - Drag the thin handle on the bar's right edge to make it wider or narrower (320 to 2000 pixels, 900 by default). With the keyboard in the bar, Ctrl+Alt+Shift+Right widens it and Ctrl+Alt+Shift+Left narrows it by one step. On a narrow window the bar shrinks to the room left beside the **Profiles** and **Vault** buttons. The width is remembered in `panel-layout.toml`
@@ -275,6 +276,15 @@ Telnet sends everything, including passwords, unencrypted. A warning that cannot
 ## Serial
 
 Pick the device, baud rate and line settings. If the device is unplugged the tab shows **Reconnecting** and resumes when it returns, with the serial settings saved at that moment. If the session was deleted, changed its protocol or lost its port, the retry stops and the tab shows why
+
+## Local shell
+
+A local shell session opens a terminal tab with a shell on this computer, with no network connection and no login. The shell is your default one: your login shell (`$SHELL`, else the one in your account, else `/bin/sh`) on Linux and macOS; on Windows PowerShell 7 (`pwsh`) if it is installed, else Windows PowerShell, else Command Prompt. It starts in your home folder. The properties window shows the shell it found next to **Target**, which is always `localhost (this computer)`; there is no host, port, credential or connect-through row and no protocol tab, only the Terminal and Tab text settings. A tab shows "Disconnected: the shell exited (code N)" when the shell ends; Enter starts a new one
+
+- Choose **Local shell** under **Protocol** when you create a session. Typing `localhost` as the host of a new session switches it to Local shell, but only until you pick a protocol yourself; a line under the picker says so. To save an SSH session to this computer instead, choose **SSH** in **Protocol**: the host `localhost` stays in place. Existing sessions are never converted, so a saved or imported SSH session to `localhost` stays SSH
+- In the [connect bar](#connect-bar), bare `localhost` opens a local shell; use `127.0.0.1` or `user@localhost` to reach this computer over SSH
+- When the Sessions panel is empty at start, Transitus adds a session named `localhost` as an example. Delete it if you do not want it; it comes back at the next start only while the panel holds no sessions
+- An administrator can turn local shells off ([policy](../admin/local-shell-policy.md)): then the protocol list does not offer Local shell, a saved local shell session shows read-only and does not open, and bare `localhost` in the connect bar is an ordinary host again
 
 ## File sessions
 

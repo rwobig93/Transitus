@@ -98,6 +98,15 @@ pub fn framed<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Messa
         .into()
 }
 
+/// A read-only row: `label` and the `value` it is fixed to, as one framed block.
+pub fn static_row<'a>(label: &'static str, value: String) -> Element<'a, Message> {
+    framed(
+        row![text(label).width(LABEL_WIDTH), text(value)]
+            .spacing(LABEL_GAP)
+            .align_y(Alignment::Center),
+    )
+}
+
 /// A full-width line with `label` on the left and its checkbox at the far right.
 pub fn check_line<'a>(
     label: &'static str,
@@ -187,9 +196,9 @@ impl<'f> FieldView<'f> {
     }
 
     /// Whether `field` is drawn: always, except in a bulk edit of sessions that do not all have
-    /// it and in a profile, which has no row for a host or a name.
+    /// it, in a profile, which has no row for a host or a name, and for a protocol without it.
     pub fn applies(&self, field: FieldId) -> bool {
-        !self.form.mode().hides(field) && self.bulk.is_none_or(|bulk| bulk.applies_to_all(field))
+        self.form.shows(field) && self.bulk.is_none_or(|bulk| bulk.applies_to_all(field))
     }
 
     pub fn is_bulk(&self) -> bool {

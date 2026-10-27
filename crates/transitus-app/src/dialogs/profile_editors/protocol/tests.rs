@@ -278,6 +278,7 @@ fn every_protocol_manages_its_profiles_and_keeps_a_default_of_its_own() {
         manage::<RdpProtocolProfile>(&mut f),
         manage::<VncProtocolProfile>(&mut f),
         manage::<FtpProtocolProfile>(&mut f),
+        manage::<LocalShellProtocolProfile>(&mut f),
     ];
 
     let defaults = [
@@ -289,6 +290,7 @@ fn every_protocol_manages_its_profiles_and_keeps_a_default_of_its_own() {
         f.default_of::<RdpProtocolProfile>(),
         f.default_of::<VncProtocolProfile>(),
         f.default_of::<FtpProtocolProfile>(),
+        f.default_of::<LocalShellProtocolProfile>(),
     ];
     assert_eq!(
         defaults,
@@ -1087,10 +1089,77 @@ fn blink_and_scrollback_round_trip<K: Kind>() {
 }
 
 #[test]
-fn the_ssh_telnet_and_serial_profile_editors_show_the_blink_and_scrollback_rows() {
+fn the_terminal_profile_editors_show_the_blink_and_scrollback_rows() {
     blink_and_scrollback_round_trip::<SshProtocolProfile>();
     blink_and_scrollback_round_trip::<TelnetProtocolProfile>();
     blink_and_scrollback_round_trip::<SerialProtocolProfile>();
+    blink_and_scrollback_round_trip::<LocalShellProtocolProfile>();
+}
+
+#[test]
+fn the_local_shell_pane_lists_the_built_in_saves_its_terminal_group_and_has_no_host_rows() {
+    let mut f = fixture();
+    let id = f.create::<LocalShellProtocolProfile>("Quiet");
+    let builtin = ProfileProtocol::LocalShell.builtin_id();
+
+    let entries: Vec<_> = f
+        .shell::<LocalShellProtocolProfile>()
+        .entries()
+        .iter()
+        .map(|entry| (entry.id, entry.builtin))
+        .collect();
+    assert!(entries.contains(&(builtin, true)), "{entries:?}");
+    assert!(entries.contains(&(id, false)), "{entries:?}");
+
+    let mut profile = f.stored::<LocalShellProtocolProfile>(id);
+    profile.terminal.cursor_blink = Some(false);
+    save_profile(&f.dir, &profile);
+    let mut f = fixture_in(f.dir, FieldPolicy::default());
+    f.send(ProtocolMessage::Protocol(ProfileProtocol::LocalShell));
+    f.to::<LocalShellProtocolProfile>(ShellMessage::Select(id));
+    f.edit::<LocalShellProtocolProfile>(Edit::Inherit(FieldId::TerminalScrollback));
+    f.to::<LocalShellProtocolProfile>(ShellMessage::Save);
+
+    let saved = f.stored::<LocalShellProtocolProfile>(id);
+    assert_eq!(
+        saved.terminal.cursor_blink,
+        Some(false),
+        "the terminal group is written"
+    );
+    assert!(
+        f.dir.path().join("profiles/protocol/local-shell").is_dir(),
+        "the profile is stored under the local shell directory"
+    );
+    let shown = texts(f.pane.view());
+    for hidden in [
+        strings::EDITOR_LABEL_PORT,
+        strings::EDITOR_LABEL_CREDENTIAL,
+        strings::EDITOR_LABEL_JUMP,
+        strings::EDITOR_LABEL_KEEPALIVE_PROFILE,
+    ] {
+        assert!(!shown.contains(&hidden.to_owned()), "{hidden}: {shown:?}");
+    }
+    assert!(
+        shown.contains(&strings::EDITOR_GROUP_TAB_TITLE.to_owned()),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn a_default_local_shell_profile_banner_says_it_applies_to_local_shell_sessions() {
+    let mut f = fixture();
+    let id = f.create::<LocalShellProtocolProfile>("Mine");
+    f.to::<LocalShellProtocolProfile>(ShellMessage::ToggleDefault);
+
+    let shown = texts(f.pane.view());
+
+    assert_eq!(f.default_of::<LocalShellProtocolProfile>(), Some(id));
+    assert!(
+        shown.contains(&strings::protocol_profile_applies(
+            ProfileProtocol::LocalShell
+        )),
+        "{shown:?}"
+    );
 }
 
 #[test]

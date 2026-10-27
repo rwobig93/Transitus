@@ -12,7 +12,8 @@
 //! a save changes.
 
 use transitus_core::model::{
-    CredentialRef, FolderId, ProtocolProfileId, Session, SessionId, TerminalSettings,
+    CredentialRef, FolderId, ProtocolConfig, ProtocolProfileId, Session, SessionId,
+    TerminalSettings,
 };
 use transitus_core::profiles::{Effective, PolicyBaseline};
 use transitus_core::settings::{
@@ -30,7 +31,7 @@ use super::proxy_hop::{JumpKind, ProxyEdit};
 use super::ssh_forwarding::RowError;
 use super::store::References;
 use super::tab_title::TabTitleEdit;
-use super::terminal::TerminalEdit;
+use super::terminal::{TerminalEdit, TerminalForm};
 use crate::panels::session_tree::NameError;
 use crate::settings_screen::RowState;
 
@@ -305,6 +306,11 @@ impl FieldPolicy {
         &self.locks
     }
 
+    /// Whether the administrator leaves local shell sessions on.
+    pub fn local_shells_allowed(&self) -> bool {
+        !self.locks.local_shell_sessions
+    }
+
     /// Whether `field` may be edited, validated and written.
     pub fn allows(&self, field: FieldId) -> bool {
         !self.locked.contains(&field.lock_owner())
@@ -459,6 +465,11 @@ pub struct SessionForm {
     parents: ParentProfiles,
     /// The draft's inherited values, in step with the last edit.
     resolution: Resolution,
+    /// Whether the protocol was ever picked, which ends the switch to a local shell that typing
+    /// `localhost` makes.
+    protocol_chosen: bool,
+    /// Whether the last edit switched a new session to a local shell by its `localhost` host.
+    switched_to_local: bool,
 }
 
 impl SessionForm {
@@ -511,6 +522,8 @@ impl SessionForm {
             base,
             parents,
             resolution,
+            protocol_chosen: false,
+            switched_to_local: false,
         };
         form.refresh();
         form
@@ -538,6 +551,40 @@ impl SessionForm {
 
     pub fn kind(&self) -> ProtocolKind {
         self.general.protocol
+    }
+
+    /// Whether the last edit switched this new session to a local shell because its host is
+    /// `localhost`; the General tab says so until the next edit.
+    pub fn switched_to_local(&self) -> bool {
+        self.switched_to_local
+    }
+
+    /// Whether the administrator leaves local shell sessions on.
+    pub fn local_shells_allowed(&self) -> bool {
+        self.policy.local_shells_allowed()
+    }
+
+    /// Whether an existing local shell session is shown read-only because the administrator
+    /// turned local shells off.
+    pub fn local_shell_locked(&self) -> bool {
+        self.mode == EditorMode::Session
+            && !self.is_new
+            && self.kind() == ProtocolKind::LocalShell
+            && !self.local_shells_allowed()
+    }
+
+    /// Sets the protocol without the checks of [`SessionForm::edit`], for a bulk edit's scratch
+    /// form, which mirrors the selection. Like a pick, it ends the switch by host.
+    pub(super) fn choose_kind(&mut self, kind: ProtocolKind) {
+        self.apply_edit(Edit::Kind(kind));
+        self.refresh();
+    }
+
+    /// Whether the editor draws a row for `field` at all, whatever the selection: a profile has
+    /// none for a host, and a local shell has no keepalive.
+    pub fn shows(&self, field: FieldId) -> bool {
+        !self.mode.hides(field)
+            && (field != FieldId::TerminalKeepalive || TerminalForm::has_keepalive(self.kind()))
     }
 
     /// The draft's inherited values and where they come from.
@@ -603,20 +650,38 @@ impl SessionForm {
             RowState::AdminLocked
         } else if field == FieldId::Protocol && (!self.is_new || self.mode == EditorMode::Profile) {
             RowState::Fixed
+        } else if self.local_shell_locked() {
+            RowState::AdminLocked
         } else {
             RowState::Editable
         }
     }
 
-    /// Applies an edit unless its field cannot be edited.
+    /// Applies an edit unless its field cannot be edited. A new session cannot be given the
+    /// local shell protocol while local shells are turned off.
     pub fn edit(&mut self, edit: Edit) -> Result<(), Rejected> {
         let field = edit.field();
-        if self.field_state(field) != RowState::Editable {
+        if self.field_state(field) != RowState::Editable
+            || (edit == Edit::Kind(ProtocolKind::LocalShell) && !self.policy.local_shells_allowed())
+        {
             return Err(Rejected(field));
         }
+        self.switched_to_local = false;
         self.apply_edit(edit);
         self.refresh();
         Ok(())
+    }
+
+    /// Whether typing `host` into this form switches it to a local shell: a new session whose
+    /// protocol was never picked and is still the default, with local shells allowed, and `host`
+    /// is bare `localhost`. Existing sessions, profiles and bulk edits never switch.
+    fn switches_to_local(&self, host: &str) -> bool {
+        self.is_new
+            && self.mode == EditorMode::Session
+            && !self.protocol_chosen
+            && self.kind() == ProtocolKind::Ssh
+            && self.policy.local_shells_allowed()
+            && ProtocolConfig::is_local_shell_target(host)
     }
 
     /// Takes the unit of `field` back to the value it inherits, without the lock check of
@@ -656,10 +721,19 @@ impl SessionForm {
             }
             Edit::Notes(value) => self.general.notes = value,
             Edit::Folder(folder) => self.general.folder = folder,
-            Edit::Kind(kind) => self.general.set_protocol(kind),
+            Edit::Kind(kind) => {
+                self.protocol_chosen = true;
+                self.general.set_protocol(kind);
+            }
             Edit::ProtocolProfile(profile) => self.general.protocol_profile = profile,
             Edit::Inherit(field) => self.reset_unit(field),
-            Edit::Host(value) => self.general.host = value,
+            Edit::Host(value) => {
+                if self.switches_to_local(&value) {
+                    self.general.set_protocol(ProtocolKind::LocalShell);
+                    self.switched_to_local = true;
+                }
+                self.general.host = value;
+            }
             Edit::Port(value) => self.general.port = Some(value),
             Edit::Credential(entry) => self.general.credential = CredentialUnit::chosen(entry),
             Edit::Cleartext(on) => self.general.cleartext = on,

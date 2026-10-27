@@ -39,7 +39,7 @@ use transitus_core::model::{
     ProxyRef, Session, SessionId, SocksVersion,
 };
 
-use super::fields::{Choice, FieldView, ROW_GAP, UnitState, choice_list, framed, note};
+use super::fields::{Choice, FieldView, ROW_GAP, UnitState, choice_list, framed, note, static_row};
 use super::form::{Edit, EditorMode, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::inherit::{Inherited, profile_protocol};
 use super::profiles::{DefaultEntry, options_with};
@@ -673,6 +673,24 @@ pub fn jump_options(
 
 // ---- view ----
 
+/// The protocols the picker offers: all of them, except Local shell while the administrator
+/// turned local shells off (a session that already is one keeps showing it).
+pub(super) fn protocol_choices(
+    current: ProtocolKind,
+    local_shells_allowed: bool,
+) -> Vec<Choice<ProtocolKind>> {
+    ProtocolKind::ALL
+        .into_iter()
+        .filter(|&value| {
+            value != ProtocolKind::LocalShell || local_shells_allowed || current == value
+        })
+        .map(|value| Choice {
+            value,
+            label: strings::protocol_kind_label(value).to_owned(),
+        })
+        .collect()
+}
+
 /// The General tab; `ids` are the editor's focus ids (the name field, "Manage credentials...").
 /// `notes` is the content of the notes box, which a bulk edit does not have.
 pub fn view<'a>(
@@ -708,14 +726,8 @@ pub fn view<'a>(
         .find(|choice| choice.value == current_folder)
         .map(|choice| choice.label.clone())
         .unwrap_or_default();
-    let kinds: Vec<Choice<ProtocolKind>> = ProtocolKind::ALL
-        .into_iter()
-        .map(|value| Choice {
-            value,
-            label: strings::protocol_kind_label(value).to_owned(),
-        })
-        .collect();
     let current_kind = general.protocol;
+    let kinds = protocol_choices(current_kind, form.local_shells_allowed());
 
     // A bulk edit has neither: names are unique and the protocol of a saved session is fixed.
     let name_row = fields.applies(FieldId::Name).then(|| {
@@ -748,11 +760,19 @@ pub fn view<'a>(
                 .into()
         },
     );
+    let protocol_note = if form.local_shell_locked() {
+        Some(strings::EDITOR_LOCAL_SHELLS_OFF)
+    } else if form.switched_to_local() {
+        Some(strings::EDITOR_SWITCHED_TO_LOCAL_SHELL)
+    } else {
+        None
+    };
     let protocol_row = fields.applies(FieldId::Protocol).then(|| {
-        fields.row(
+        fields.noted_row(
             FieldId::Protocol,
             strings::EDITOR_LABEL_PROTOCOL,
             strings::protocol_kind_label(current_kind).to_owned(),
+            protocol_note.as_slice(),
             move || {
                 fields.choice(FieldId::Protocol, kinds, Some(&current_kind), |v| {
                     Message::Edit(Edit::Kind(v))
@@ -794,21 +814,39 @@ pub fn view<'a>(
             .push(port_row(fields));
     }
 
-    content = content
-        .push(credential_row(fields, context))
-        .extend(cleartext_row(fields));
-    if context.credentials.is_empty() {
-        content =
-            content.push(text(strings::EDITOR_NO_CREDENTIALS).style(crate::theme::secondary_text));
+    // A local shell shows where it runs and with what; it has no host and no login.
+    if general.protocol == ProtocolKind::LocalShell
+        && form.mode() == EditorMode::Session
+        && !fields.is_bulk()
+    {
+        content = content
+            .push(static_row(
+                strings::EDITOR_LABEL_TARGET,
+                strings::EDITOR_LOCAL_TARGET.to_owned(),
+            ))
+            .push(static_row(
+                strings::EDITOR_LABEL_SHELL,
+                context.shell.clone(),
+            ));
     }
-    // The profile window has no way to the credential manager.
-    if form.mode() == EditorMode::Session {
-        content = content.push(
-            key_button(text(strings::EDITOR_MANAGE_CREDENTIALS))
-                .id(ids.manage_credentials.clone())
-                .style(style::button_secondary)
-                .on_press(Message::ManageCredentials),
-        );
+
+    if general.protocol.has_credential() {
+        content = content
+            .push(credential_row(fields, context))
+            .extend(cleartext_row(fields));
+        if context.credentials.is_empty() {
+            content = content
+                .push(text(strings::EDITOR_NO_CREDENTIALS).style(crate::theme::secondary_text));
+        }
+        // The profile window has no way to the credential manager.
+        if form.mode() == EditorMode::Session {
+            content = content.push(
+                key_button(text(strings::EDITOR_MANAGE_CREDENTIALS))
+                    .id(ids.manage_credentials.clone())
+                    .style(style::button_secondary)
+                    .on_press(Message::ManageCredentials),
+            );
+        }
     }
 
     if is_network {

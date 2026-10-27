@@ -1910,6 +1910,14 @@ pub const EDITOR_LABEL_NAME: &str = "Name";
 pub const EDITOR_LABEL_FOLDER: &str = "Folder";
 pub const EDITOR_LABEL_PROTOCOL: &str = "Protocol";
 pub const EDITOR_LABEL_HOST: &str = "Host";
+pub const EDITOR_LABEL_TARGET: &str = "Target";
+pub const EDITOR_LOCAL_TARGET: &str = "localhost (this computer)";
+pub const EDITOR_LABEL_SHELL: &str = "Shell";
+/// Under the protocol picker after typing `localhost` into a new session chose Local shell.
+pub const EDITOR_SWITCHED_TO_LOCAL_SHELL: &str =
+    "Switched to Local shell - choose SSH in Protocol to connect to this computer over the network";
+/// Under the protocol picker of a Local shell session that is read-only.
+pub const EDITOR_LOCAL_SHELLS_OFF: &str = "Turned off by your administrator";
 pub const EDITOR_LABEL_PORT: &str = "Port";
 pub const EDITOR_LABEL_CREDENTIAL: &str = "Credential";
 pub const EDITOR_LABEL_JUMP: &str = "Connect through";

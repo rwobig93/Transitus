@@ -166,7 +166,7 @@ pub trait PtyBackend: Send + Sync + 'static {
     fn spawn(&self, launch: &ShellLaunch, cols: u16, rows: u16) -> Result<PtyProcess, LocalError>;
 }
 
-/// The operating system's pseudo terminal (Unix pty).
+/// The operating system's pseudo terminal (Unix pty, Windows ConPTY).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemPty;
 
@@ -176,7 +176,11 @@ impl PtyBackend for SystemPty {
         {
             crate::unix::spawn(launch, cols, rows)
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            crate::windows::spawn(launch, cols, rows)
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = (launch, cols, rows);
             Err(LocalError::Unsupported)

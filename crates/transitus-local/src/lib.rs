@@ -4,7 +4,7 @@
 //! - [`shell`] decides what runs: the detected default shell, the home
 //!   folder and the inherited environment (no user-supplied program).
 //! - [`backend::PtyBackend`] is the OS seam: [`backend::SystemPty`] uses a
-//!   Unix pty, [`fake::FakePty`] is scripted for tests.
+//!   Unix pty or a Windows ConPTY, [`fake::FakePty`] is scripted for tests.
 //! - [`transport::LocalShellTransport`] drives one shell per connection and
 //!   reports its exit.
 //!
@@ -17,6 +17,8 @@ pub mod shell;
 pub mod transport;
 #[cfg(unix)]
 mod unix;
+#[cfg(windows)]
+mod windows;
 
 pub use backend::{LocalError, PtyBackend, PtyControl, PtyProcess, ShellExit, SystemPty};
 pub use shell::{ShellChoice, ShellEnv, ShellLaunch, SystemEnv, TargetOs};

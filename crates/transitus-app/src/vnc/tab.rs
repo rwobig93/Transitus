@@ -133,8 +133,9 @@ pub struct VncTab {
     offered: Option<String>,
     /// A question of `super::prompt` waits on the tab (set by `VncSessions`).
     asking: bool,
-    /// The password typed into the password dialog, used instead of the stored one.
-    typed: Option<Zeroizing<Vec<u8>>>,
+    /// The password the latest connect was given by the password dialog.
+    #[cfg(test)]
+    spawned_with: Option<Vec<u8>>,
     /// The connection ended because the server needs a password nobody gave.
     needs_password: bool,
     /// The connect clock while connecting or reconnecting, paused while a question is open.
@@ -195,7 +196,8 @@ impl VncTab {
             clipboard: ClipboardBridge::default(),
             offered: None,
             asking: false,
-            typed: None,
+            #[cfg(test)]
+            spawned_with: None,
             needs_password: false,
             clock: None,
             failure: None,
@@ -347,9 +349,19 @@ impl VncTab {
     }
 
     fn connect(&mut self) {
+        self.connect_with(None);
+    }
+
+    /// Connects with `typed`, a password from the password dialog that replaces the stored
+    /// one for this connection only.
+    fn connect_with(&mut self, typed: Option<&[u8]>) {
         let Some(tab) = self.tab else {
             return;
         };
+        #[cfg(test)]
+        {
+            self.spawned_with = typed.map(<[u8]>::to_vec);
+        }
         self.start_pending = false;
         self.live = None;
         self.needs_password = false;
@@ -381,7 +393,6 @@ impl VncTab {
                 rule: Box::new(rule),
             })
         });
-        let typed = self.typed.as_ref().map(|password| password.as_slice());
         match self.recipe.spawn(
             self.framebuffer.clone(),
             self.split.clone(),
@@ -491,18 +502,18 @@ impl VncTab {
     }
 
     /// Starts a new connection, as the bar's Reconnect does. A password typed into the password
-    /// dialog before is used for it.
+    /// dialog before is not used again: the server asks for it again.
     pub fn reconnect(&mut self) {
         self.identity_note = None;
         self.connect();
     }
 
-    /// Connects again with `password`, typed into the password dialog; it replaces (and wipes)
-    /// one typed before and stays for this tab's later connections.
+    /// Connects again with `password`, typed into the password dialog. It serves this
+    /// connection (and its own automatic reconnects) only and is wiped when the call returns.
     pub fn use_password(&mut self, password: Zeroizing<Vec<u8>>) {
-        self.typed = Some(password);
         self.claim_on_connect = true;
-        self.reconnect();
+        self.identity_note = None;
+        self.connect_with(Some(&password));
     }
 
     /// Whether the connection has ended or never started, so a new one can be made.
@@ -1359,23 +1370,26 @@ mod tests {
 
         tab.use_password(Zeroizing::new(b"hunter2".to_vec()));
         assert_eq!(tab.generation, 2);
-        assert_eq!(
-            tab.typed.as_deref().map(Vec::as_slice),
-            Some(&b"hunter2"[..])
-        );
+        assert_eq!(tab.spawned_with.as_deref(), Some(&b"hunter2"[..]));
         let stale = SessionEvent::Link(LinkState::Connecting);
         let _ = tab.on_session_event(&mut display, 1, stale);
         assert!(!tab.is_current(1));
         tab.reconnect();
+        assert_eq!(tab.generation, 3);
         assert_eq!(
-            tab.typed.as_deref().map(Vec::as_slice),
-            Some(&b"hunter2"[..]),
-            "a later reconnect of the tab uses it too"
+            tab.spawned_with, None,
+            "a later reconnect does not reuse the typed password"
         );
         assert!(
             tab.take_keyboard_claim(),
             "the password dialog connected it"
         );
+        let _ = tab.on_session_event(
+            &mut display,
+            3,
+            closed_with(RfbError::CREDENTIALS_REQUIRED_TEXT),
+        );
+        assert!(tab.wants_password(), "the dialog asks for it again");
 
         tab.use_password(Zeroizing::new(b"pw".to_vec()));
         let info = SessionInfo {

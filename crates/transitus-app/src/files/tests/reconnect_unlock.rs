@@ -160,10 +160,22 @@ async fn a_file_tab_reconnect_asks_again_only_after_the_skip_cool_down() {
         case.login.request().await;
         case.login.answer_at(false, Instant::now());
         case.connected().await;
+        assert_eq!(
+            case.prompts(),
+            2,
+            "{}: a skip older than the cool-down",
+            case.protocol
+        );
 
         case.end().await;
         case.reconnect();
         case.connected().await;
+        assert_eq!(
+            case.prompts(),
+            3,
+            "{}: straight to the prompt",
+            case.protocol
+        );
         assert!(
             !case.login.has_request(),
             "{}: a fresh skip is not asked again",

@@ -5688,6 +5688,28 @@ mod tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_password_typed_for_a_vnc_tab_does_not_stop_its_reconnect_asking_to_unlock() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let closed = ClosedPort::reserve();
+            let (mut app, credential) = app_with_locked_vault(&dir);
+            let key = VncKey::Saved(vnc_session(dir.path(), credential, closed.port())).to_string();
+            save_layout(&dir, vec![(key.clone(), vnc_placeholder())]);
+            restore_layout(&mut app, dir.path());
+            let tab = tab_of(&app, &key);
+            skip(&mut app);
+
+            let (_, vnc) = app
+                .windows
+                .display_tab_mut::<VncTab>(tab)
+                .expect("a VNC tab");
+            vnc.use_password(zeroize::Zeroizing::new(b"typed".to_vec()));
+            assert!(!app.session_lock.is_dialog_open());
+
+            let _ = app.update(Message::Vnc(crate::vnc::Message::Reconnect { tab }));
+            assert!(app.session_lock.is_dialog_open(), "Reconnect unlocks first");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn the_bar_reconnect_of_a_quick_vnc_tab_connects_at_once() {
             let dir = tempfile::tempdir().expect("tempdir");
             let closed = ClosedPort::reserve();

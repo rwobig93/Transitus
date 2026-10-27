@@ -214,7 +214,7 @@ async fn a_download_cut_off_mid_way_resumes_from_its_part() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_sign_in_asks_again_and_a_reconnect_reuses_what_was_typed() {
+async fn a_refused_sign_in_asks_again_and_a_reconnect_asks_for_the_login_again() {
     let server = FtpServer::start(Options::plain()).await;
     let mut rig = ftp_rig(None, &Arc::default());
     rig.h.auth_answers = VecDeque::from([
@@ -239,14 +239,17 @@ async fn a_refused_sign_in_asks_again_and_a_reconnect_reuses_what_was_typed() {
     assert!(server.log().contains(&"USER bob".to_owned()));
     assert!(server.log().contains(&format!("USER {USER}")));
 
+    // The login typed for that connect is not kept: the reconnect asks again, and nobody answers.
     rig.files.disconnect(tab, &mut rig.h.windows);
     rig.reconnect(tab);
-    rig.until(tab, |status| *status == Status::Connected).await;
+    assert_eq!(rig.down_reason(tab).await, strings::FTP_SIGN_IN_CANCELLED);
+    assert_eq!(rig.h.auth_asked.len(), 3, "the reconnect asks to sign in");
+    assert_eq!(rig.h.auth_asked[2].name, strings::FTP_SIGN_IN);
     assert_eq!(
-        rig.h.prompts_answered, 2,
-        "the typed sign-in is kept for the tab"
+        server.count("PASS"),
+        2,
+        "the typed login was not sent again"
     );
-    assert_eq!(server.count("PASS"), 3);
 
     // Without an answer the sign-in is cancelled and the tab says so.
     let other = rig.open(saved(&server, FtpSecurity::Plain, Some(USER), None), None);

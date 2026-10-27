@@ -37,8 +37,8 @@
 //!
 //! # Security
 //!
-//! Credentials come from the vault by reference (or are typed into the password dialog and kept
-//! only in memory, zeroized); nothing here logs them. An unencrypted or legacy-crypto session
+//! Credentials come from the vault by reference (or are typed into the password dialog, used for
+//! that connection only and kept in memory, zeroized); nothing here logs them. An unencrypted or legacy-crypto session
 //! shows a warning in its bar for the session's life, with no dismiss. Unknown server identities
 //! are asked about in a dialog and pinned in `<data>/vnc/known_servers`; a changed one is asked
 //! about too (both fingerprints side by side, Close first) and only "Update and connect"

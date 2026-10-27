@@ -2,12 +2,12 @@
 //! `transitus_ftp` session, a small pool of signed-in control connections that the browser and
 //! the transfer queue share (`TransferProtocol::Ftp`, resumable from its part like SFTP).
 //!
-//! - Sign-in: the user name is one typed in this tab, else the session's, else the vault
-//!   credential's, else `anonymous`; the password is one typed in this tab, else the
+//! - Sign-in: the user name is one typed for this connect, else the session's, else the vault
+//!   credential's, else `anonymous`; the password is one typed for this connect, else the
 //!   credential's (a locked vault asks to be unlocked, unless the connect is unattended). A
 //!   named user without a password is asked for one before connecting; a refused sign-in asks
-//!   for the user name and password again, up to [`MAX_SIGN_INS`] attempts. What was typed is
-//!   kept for the tab's reconnects ([`TypedLogin`]) and never written to the vault.
+//!   for the user name and password again, up to [`MAX_SIGN_INS`] attempts. What was typed
+//!   serves that connect only, so a reconnect asks again, and is never written to the vault.
 //! - FTPS certificates: the OS trust store and the pins in `<data>/ftp/certificates`, one
 //!   [`CertificateTrust`] for the app (so "Trust for this session" lasts until Transitus
 //!   closes); any other certificate is asked about in the prompt dialogs
@@ -27,7 +27,6 @@
 //! the connection (`FtpFs::lost`): the tab goes down with the reason and offers a reconnect.
 //! Disconnect, a reconnect or closing the tab signs out the idle connections.
 
-use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use transitus_core::logging::Secret;
@@ -58,44 +57,10 @@ const MAX_REASON_CHARS: usize = 200;
 /// Sign-in attempts of one connect, the first included.
 pub const MAX_SIGN_INS: u32 = 3;
 
-/// The user name and password typed in one tab, kept for its reconnects to the same server
-/// (`host:port`, so an edited session never gets them); never stored.
-#[derive(Clone, Default)]
-pub struct TypedLogin(Arc<Mutex<Option<(String, Login)>>>);
-
-impl fmt::Debug for TypedLogin {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("TypedLogin")
-    }
-}
-
-impl TypedLogin {
-    fn get(&self, server: &str) -> Option<Login> {
-        match &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
-            Some((typed_for, login)) if typed_for == server => Some(login.copy()),
-            _ => None,
-        }
-    }
-
-    fn set(&self, server: &str, login: Option<Login>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
-            login.map(|login| (server.to_owned(), login));
-    }
-}
-
 /// One sign-in: `user` replaces the session's user name when set.
 struct Login {
     user: Option<String>,
     password: Option<Secret<String>>,
-}
-
-impl Login {
-    fn copy(&self) -> Self {
-        Self {
-            user: self.user.clone(),
-            password: self.password.as_ref().map(copy_secret),
-        }
-    }
 }
 
 fn copy_secret(secret: &Secret<String>) -> Secret<String> {
@@ -177,7 +142,6 @@ struct Inner {
     hub: Option<PromptHub>,
     vault: Option<Arc<Mutex<Vault>>>,
     unlock: Option<UnlockHub>,
-    typed: TypedLogin,
     /// The certificate question's line about the inherited login the session signs in with.
     sign_in: Option<String>,
     /// Shown at each connect: an inherited login was withheld or is sent unencrypted.
@@ -185,13 +149,12 @@ struct Inner {
 }
 
 impl FtpFiles {
-    /// The recipe of FTP session `spec`, asking through `sessions`' dialogs, trusting with
-    /// `trust` and remembering what is typed in `typed`; the error is a notice.
+    /// The recipe of FTP session `spec`, asking through `sessions`' dialogs and trusting with
+    /// `trust`; the error is a notice.
     pub fn new(
         spec: &ConnectSpec,
         sessions: &Sessions,
         trust: Arc<CertificateTrust>,
-        typed: TypedLogin,
     ) -> Result<Self, String> {
         let Target::Ftp(target) = &spec.target else {
             return Err(strings::FILES_NOT_A_FILE_SESSION.to_owned());
@@ -214,7 +177,6 @@ impl FtpFiles {
                 hub: sessions.prompt_hub(),
                 vault,
                 unlock,
-                typed,
                 sign_in: InheritedUse::note_of(target.inherited_login.as_ref()),
                 notice: InheritedUse::notice_of(target.inherited_login.as_ref()),
             }),
@@ -270,12 +232,10 @@ impl Inner {
     /// Signs in (see the module docs), asking for what is missing or refused.
     async fn sign_in(&self) -> Result<FtpFs, String> {
         let stored = self.stored().await;
-        let mut typed = false;
-        let server = self.server();
-        let mut login = self.typed.get(&server).unwrap_or_else(|| Login {
+        let mut login = Login {
             user: None,
             password: stored.password.as_ref().map(copy_secret),
-        });
+        };
         if login.password.is_none() {
             let user = self.user(&login, &stored);
             if user != ANONYMOUS {
@@ -284,7 +244,6 @@ impl Inner {
                         .await
                         .ok_or_else(|| strings::FTP_SIGN_IN_CANCELLED.to_owned())?,
                 );
-                typed = true;
             }
         }
         let prompter = self.prompter();
@@ -308,14 +267,8 @@ impl Inner {
             )
             .await;
             match connected {
-                Ok(fs) => {
-                    if typed {
-                        self.typed.set(&server, Some(login));
-                    }
-                    return Ok(fs);
-                }
+                Ok(fs) => return Ok(fs),
                 Err(err) if err.is_auth() => {
-                    self.typed.set(&server, None);
                     if attempt >= MAX_SIGN_INS {
                         return Err(reason(&err));
                     }
@@ -325,20 +278,10 @@ impl Inner {
                         .ask_login(&user, attempt)
                         .await
                         .ok_or_else(|| reason(&err))?;
-                    typed = true;
                 }
                 Err(err) => return Err(reason(&err)),
             }
         }
-    }
-
-    /// `host:port` of the server, for [`TypedLogin`].
-    fn server(&self) -> String {
-        format!(
-            "{}:{}",
-            self.config.host.trim().to_ascii_lowercase(),
-            self.config.dial_port()
-        )
     }
 
     /// The vault credential, asking once to unlock a locked vault.
@@ -494,32 +437,5 @@ impl FileSessions {
     #[cfg(test)]
     pub fn use_ftp_trust(&mut self, trust: Arc<CertificateTrust>) {
         self.ftp_trust = Some(trust);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_typed_sign_in_is_kept_for_the_same_server_only() {
-        let typed = TypedLogin::default();
-        typed.set(
-            "files.example:21",
-            Some(Login {
-                user: Some("ops".into()),
-                password: Some(Secret::new("typed".into())),
-            }),
-        );
-        let again = typed.get("files.example:21").expect("same server");
-        assert_eq!(again.user.as_deref(), Some("ops"));
-        assert_eq!(
-            again.password.as_ref().map(|p| p.expose_secret().as_str()),
-            Some("typed")
-        );
-        assert!(typed.get("files.example:2121").is_none(), "another port");
-        assert!(typed.get("other.example:21").is_none(), "another host");
-        typed.set("files.example:21", None);
-        assert!(typed.get("files.example:21").is_none(), "forgotten");
     }
 }

@@ -156,17 +156,14 @@ pub enum Message {
 pub enum Origin {
     /// An SFTP or SCP session (`spec.files`).
     Ssh(Box<ConnectSpec>),
-    /// An FTP or FTPS session, with what was typed to sign in to it in this tab.
-    Ftp {
-        spec: Box<ConnectSpec>,
-        typed: ftp::TypedLogin,
-    },
+    /// An FTP or FTPS session.
+    Ftp(Box<ConnectSpec>),
 }
 
 impl Origin {
     pub fn spec(&self) -> &ConnectSpec {
         match self {
-            Self::Ssh(spec) | Self::Ftp { spec, .. } => spec,
+            Self::Ssh(spec) | Self::Ftp(spec) => spec,
         }
     }
 }
@@ -276,9 +273,7 @@ impl FileSessions {
         windows: &mut WindowModes,
     ) -> Opened {
         let FileOpen { spec, tab } = open;
-        let Some((protocol, recipe, origin)) =
-            self.recipe(spec, sessions, ftp::TypedLogin::default())
-        else {
+        let Some((protocol, recipe, origin)) = self.recipe(spec, sessions) else {
             return Opened::none();
         };
         let spec = origin.spec();
@@ -300,24 +295,19 @@ impl FileSessions {
     }
 
     /// What connects `spec`, its status line name and its origin; a session that cannot be
-    /// dialled shows a notice instead. `typed` is what an FTP tab was given to sign in.
+    /// dialled shows a notice instead.
     fn recipe(
         &mut self,
         spec: ConnectSpec,
         sessions: &mut Sessions,
-        typed: ftp::TypedLogin,
     ) -> Option<(&'static str, Arc<dyn FileConnect>, Origin)> {
         let built = match spec.files {
             Some(FileProtocol::Ftp) => {
                 let trust = self.ftp_trust(sessions);
-                ftp::FtpFiles::new(&spec, sessions, trust, typed.clone()).map(|recipe| {
+                ftp::FtpFiles::new(&spec, sessions, trust).map(|recipe| {
                     let label = recipe.label();
-                    let spec = Box::new(spec);
-                    (
-                        label,
-                        Arc::new(recipe) as Arc<dyn FileConnect>,
-                        Origin::Ftp { spec, typed },
-                    )
+                    let origin = Origin::Ftp(Box::new(spec));
+                    (label, Arc::new(recipe) as Arc<dyn FileConnect>, origin)
                 })
             }
             _ => ssh::SshFiles::new(&spec, sessions).map(|recipe| {
@@ -530,14 +520,10 @@ impl FileSessions {
         let Some(record) = self.tabs.get(&tab) else {
             return Task::none();
         };
-        let typed = match &record.origin {
-            Origin::Ssh(_) => ftp::TypedLogin::default(),
-            Origin::Ftp { typed, .. } => typed.clone(),
-        };
         let Some(spec) = sessions.spec_again(record.origin.spec(), effective, locked) else {
             return Task::none();
         };
-        let Some((protocol, recipe, origin)) = self.recipe(spec, sessions, typed) else {
+        let Some((protocol, recipe, origin)) = self.recipe(spec, sessions) else {
             return Task::none();
         };
         if let Some(files) = windows.files_tab_mut(tab) {

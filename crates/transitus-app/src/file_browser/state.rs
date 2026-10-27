@@ -677,10 +677,18 @@ impl FileBrowser {
         }
     }
 
-    /// Sets the name filter of the pane; a selection it hides is dropped.
+    /// Sets the name filter of the pane; a selection it hides is dropped, and so is a Rename row
+    /// whose entry it hides.
     pub(super) fn set_filter(&mut self, side: Side, text: String) {
         if self.pane_mut(side).set_filter(text) && side == Side::Remote {
             self.sync_chmod_field();
+        }
+        let hides_rename = self.edit.as_ref().is_some_and(|edit| {
+            edit.side == side
+                && matches!(&edit.kind, EditKind::Rename(old) if !self.pane(side).is_visible(old))
+        });
+        if hides_rename {
+            self.edit = None;
         }
     }
 

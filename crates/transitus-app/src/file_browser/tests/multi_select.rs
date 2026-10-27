@@ -407,3 +407,17 @@ async fn the_local_pane_selects_several_rows_too_and_the_typed_browser_keeps_wor
     typed.send(Message::SelectAll(Side::Remote)).await;
     assert_eq!(typed.browser.pane(Side::Remote).selection_len(), 0);
 }
+
+#[tokio::test]
+async fn a_modifier_held_while_the_window_loses_focus_does_not_stay_down() {
+    let mut rig = rig_with_five().await;
+    press(&mut rig, "b.txt").await;
+    hold(&mut rig, Modifiers::CTRL).await;
+
+    // The key goes up in another window; the host reports the lost focus as no modifiers.
+    rig.send(HostEvent::ModifiersChanged(Modifiers::empty()).message())
+        .await;
+    press(&mut rig, "d.txt").await;
+
+    assert_eq!(chosen(&rig), ["d.txt"], "a plain press, not a Ctrl toggle");
+}

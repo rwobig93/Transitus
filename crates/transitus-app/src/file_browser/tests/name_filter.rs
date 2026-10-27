@@ -323,3 +323,51 @@ async fn a_file_in_a_folder_of_five_thousand_is_found_by_typing_and_downloaded_b
     assert_eq!(rig.local_bytes("report-9.txt"), b"r");
     assert!(!rig.local_file("file-9.txt").exists());
 }
+
+#[tokio::test]
+async fn a_filter_that_hides_the_renamed_row_closes_the_rename_and_issues_nothing() {
+    let mut rig = rig_with_big_folder(3, 3).await;
+    rig.send(Message::Pressed(Side::Remote, "report-0.txt".to_owned()))
+        .await;
+    rig.send(Message::DragCancelled).await;
+    rig.send(Message::RenameStart(Side::Remote)).await;
+    rig.send(Message::EditEdited("renamed.txt".to_owned()))
+        .await;
+    assert!(rig.browser.edit.is_some());
+
+    filter(&mut rig, Side::Remote, "report").await;
+    assert!(
+        rig.browser.edit.is_some(),
+        "the filter still shows the row, so the rename stays open"
+    );
+
+    filter(&mut rig, Side::Remote, "file-").await;
+    assert!(rig.browser.edit.is_none(), "the renamed row is hidden");
+    assert!(
+        rig.browser.step(Message::EditApply).is_empty(),
+        "no rename is issued for a row nobody can see"
+    );
+    assert!(rig.names(Side::Remote).contains(&"report-0.txt".to_owned()));
+}
+
+#[tokio::test]
+async fn a_filter_of_the_other_pane_leaves_a_rename_open_and_a_new_folder_survives_any_filter() {
+    let mut rig = rig_with_big_folder(3, 3).await;
+    rig.send(Message::Pressed(Side::Remote, "report-0.txt".to_owned()))
+        .await;
+    rig.send(Message::DragCancelled).await;
+    rig.send(Message::RenameStart(Side::Remote)).await;
+    filter(&mut rig, Side::Local, "zzz").await;
+    assert!(
+        rig.browser.edit.is_some(),
+        "another pane's filter is not its business"
+    );
+    rig.send(Message::EditCancel).await;
+
+    rig.send(Message::NewFolderStart(Side::Remote)).await;
+    filter(&mut rig, Side::Remote, "nothing-matches-this").await;
+    assert!(
+        rig.browser.edit.is_some(),
+        "a new folder has no row to hide"
+    );
+}

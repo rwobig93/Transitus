@@ -99,6 +99,10 @@ fn modifiers_event(
         iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
             Some((None, HostEvent::ModifiersChanged(modifiers)))
         }
+        // A key released while another window had focus is never seen, so forget what was held.
+        iced::Event::Window(window::Event::Unfocused) => {
+            Some((None, HostEvent::ModifiersChanged(Modifiers::empty())))
+        }
         _ => None,
     }
 }
@@ -167,5 +171,17 @@ mod tests {
         ));
         let moved = iced::Event::Mouse(mouse::Event::CursorLeft);
         assert!(modifiers_event(moved, event::Status::Ignored, window).is_none());
+        let focused = iced::Event::Window(window::Event::Focused);
+        assert!(modifiers_event(focused, event::Status::Ignored, window).is_none());
+    }
+
+    #[test]
+    fn losing_window_focus_clears_the_held_modifiers() {
+        let window = window::Id::unique();
+        let lost = iced::Event::Window(window::Event::Unfocused);
+        assert!(matches!(
+            modifiers_event(lost, event::Status::Ignored, window),
+            Some((None, HostEvent::ModifiersChanged(m))) if m.is_empty()
+        ));
     }
 }

@@ -45,7 +45,7 @@ A [button bar](button-bars.md) button can type a Password entry's password and, 
 
 **Show** displays typed passwords and passphrases for 20 seconds. Escape leaves a form, asking first if you typed something. A save that fails changes nothing and keeps what you typed, and the vault locking closes the manager window and discards what was typed
 
-![The credentials manager listing three credentials by name and user, with New, Edit, Rename, Delete, Lock vault and Close buttons](../assets/screenshots/credentials.png)
+![The credentials manager listing three credentials by name and user, with New, Edit, Rename, Delete, Lock vault and Close buttons and, under them, the Unattended unlock status row reading Off with the command that turns it on](../assets/screenshots/credentials.png)
 
 ## Unlocking
 

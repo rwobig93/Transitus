@@ -455,9 +455,9 @@ pub struct UserSettings {
     /// ([`crate::settings::EffectiveSettings::vault_idle_lock_minutes`]).
     #[serde(default = "default_vault_idle_lock_minutes", with = "idle_minutes")]
     pub vault_idle_lock_minutes: Option<u32>,
-    /// Whether the app locks the credential vault when the OS reports a screen lock; a suspend
-    /// locks it either way. Off by default and no admin policy governs it; a file written before
-    /// this setting existed loads as off.
+    /// Whether the app locks the credential vault when the OS reports a screen lock or a suspend.
+    /// Off by default and no admin policy governs it; a file written before this setting
+    /// existed loads as off.
     #[serde(default = "default_lock_vault_on_screen_lock")]
     pub lock_vault_on_screen_lock: bool,
     /// Whether sessions logged their transcript unless they chose otherwise; `false` per the

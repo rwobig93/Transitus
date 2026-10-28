@@ -159,6 +159,7 @@ fn detection_resets_after_reporting() {
 fn a_resume_tick_locks_an_unlocked_vault() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut lock = SessionLock::new(Some(keyring_vault(dir.path(), &MemoryKeyring::default())));
+    lock.set_lock_on_screen_lock(true);
     assert_eq!(lock.state(), VaultState::Unlocked);
     let (mono, wall) = (Instant::now(), SystemTime::now());
 
@@ -1015,15 +1016,47 @@ async fn a_reported_screen_lock_locks_an_unlocked_vault_only_while_the_setting_i
 }
 
 #[tokio::test]
-async fn a_reported_suspend_locks_whatever_the_screen_lock_setting() {
-    for setting in [false, true] {
+async fn a_reported_suspend_locks_only_while_the_screen_lock_setting_is_on() {
+    for (setting, locks) in [(false, false), (true, true)] {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut lock = SessionLock::new(Some(keyring_vault(dir.path(), &MemoryKeyring::default())));
         lock.set_lock_on_screen_lock(setting);
         let source = ScriptedSource::new([SessionEvent::Suspending]);
-        assert_eq!(feed(&mut lock, source, 1).await, [true], "{setting}");
-        assert_eq!(lock.state(), VaultState::Locked, "{setting}");
+        assert_eq!(feed(&mut lock, source, 1).await, [locks], "{setting}");
+        let expected = if locks {
+            VaultState::Locked
+        } else {
+            VaultState::Unlocked
+        };
+        assert_eq!(lock.state(), expected, "{setting}");
     }
+}
+
+#[test]
+fn with_the_screen_lock_setting_off_neither_a_suspend_nor_a_screen_lock_locks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut lock = SessionLock::new(Some(keyring_vault(dir.path(), &MemoryKeyring::default())));
+    lock.set_lock_on_screen_lock(false);
+    for event in [SessionEvent::Suspending, SessionEvent::ScreenLocked] {
+        assert!(!lock.on_session_event(event), "{event:?}");
+        assert_eq!(lock.state(), VaultState::Unlocked, "{event:?}");
+    }
+
+    lock.set_lock_on_screen_lock(true);
+    assert!(lock.on_session_event(SessionEvent::Suspending));
+    assert_eq!(lock.state(), VaultState::Locked);
+}
+
+#[test]
+fn with_the_screen_lock_setting_off_a_resume_tick_does_not_lock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut lock = SessionLock::new(Some(keyring_vault(dir.path(), &MemoryKeyring::default())));
+    lock.set_lock_on_screen_lock(false);
+    let (mono, wall) = (Instant::now(), SystemTime::now());
+
+    assert!(!lock.tick_at(mono + TICK_INTERVAL, wall + TICK_INTERVAL));
+    assert!(!lock.tick_at(mono + TICK_INTERVAL, wall + Duration::from_secs(3600)));
+    assert_eq!(lock.state(), VaultState::Unlocked);
 }
 
 #[test]
@@ -1280,6 +1313,7 @@ fn the_idle_lock_closes_the_manager() {
 #[test]
 fn a_resume_closes_the_manager() {
     let (mut lock, _start, _dir) = manager_with_typed_text();
+    lock.set_lock_on_screen_lock(true);
     let (mono, wall) = (Instant::now(), SystemTime::now());
 
     assert!(!lock.tick_at(mono + TICK_INTERVAL, wall + TICK_INTERVAL));

@@ -181,7 +181,7 @@ pub const DESC_ESCAPE_STRICT: &str =
     "Denies every reply and every OSC 52 clipboard action a program in a terminal can ask for";
 pub const DESC_VAULT_IDLE_LOCK: &str =
     "Locks an unlocked vault after this long without input in any Transitus window";
-pub const DESC_VAULT_SCREEN_LOCK: &str = "Locks an unlocked vault when the operating system reports that the screen locked. A suspend locks the vault whether this is on or not";
+pub const DESC_VAULT_SCREEN_LOCK: &str = "Locks an unlocked vault when the operating system reports that the screen locked or the machine is going to sleep";
 pub const NO_CUSTOM_THEMES: &str = "No custom themes loaded";
 
 // Settings screen: File system section
@@ -314,7 +314,7 @@ pub const fn setting_label(key: transitus_import::SettingKey) -> &'static str {
         SettingKey::UpdateMode => "Update mode",
         SettingKey::UpdateChecks => "Background update checks",
         SettingKey::VaultIdleLock => "Vault idle lock",
-        SettingKey::LockOnScreenLock => "Lock the vault on screen lock",
+        SettingKey::LockOnScreenLock => "Lock the vault on screen lock and sleep",
         SettingKey::SessionLogRetention => "Session log retention",
         SettingKey::Osc52Policy => "OSC 52 clipboard writes",
         SettingKey::Proxy => "Proxy",
@@ -5175,8 +5175,9 @@ pub const VAULT_UNLOCK_INTERRUPTED: &str = "the unlock was interrupted";
 pub const VAULT_UNLOCK_NO_VAULT: &str = "there is no vault";
 pub const SECTION_VAULT: &str = "Credential vault";
 pub const LABEL_VAULT_IDLE_LOCK: &str = "Vault idle lock";
-pub const LABEL_VAULT_SCREEN_LOCK: &str = "Screen lock";
-pub const VAULT_SCREEN_LOCK_ENABLE: &str = "Lock the vault when the screen locks";
+pub const LABEL_VAULT_SCREEN_LOCK: &str = "Screen lock and sleep";
+pub const VAULT_SCREEN_LOCK_ENABLE: &str =
+    "Lock the vault when the screen locks or the machine sleeps";
 
 pub fn vault_wrong_password(failures: u32) -> String {
     if failures == 1 {

@@ -46,14 +46,13 @@
 //! `Instant` does not advance during suspend on Linux, so the idle lock alone never fires after
 //! a resume. iced 0.14 and winit 0.30 expose no suspend, resume or session-lock event on desktop
 //! (winit's `Suspended`/`Resumed` are mobile app lifecycle events and iced does not forward
-//! them), so `os_session` asks the OS itself where it can. A reported suspend always locks the
-//! vault; a reported screen lock locks it while `lock_vault_on_screen_lock` is on
-//! ([`SessionLock::on_session_event`]).
+//! them), so `os_session` asks the OS itself where it can. A reported screen lock or suspend
+//! locks the vault while `lock_vault_on_screen_lock` is on ([`SessionLock::on_session_event`]).
 //!
 //! On every platform, and as the only check where the OS reports nothing, the module also
 //! detects a *resume*: a periodic tick that arrives much later than scheduled, on either the
 //! monotonic or the wall clock, means the process was frozen (in practice, suspended).
-//! [`ResumeDetector`] reports that and the vault locks.
+//! [`ResumeDetector`] reports that and the vault locks while the same setting is on.
 //!
 //! # What locking clears
 //!
@@ -758,7 +757,8 @@ impl SessionLock {
         self.idle = minutes.map(|minutes| Duration::from_secs(u64::from(minutes) * 60));
     }
 
-    /// Whether a screen lock the OS reports locks the vault; a suspend always does.
+    /// Whether a screen lock or a suspend (and a resume the periodic check notices) locks the
+    /// vault.
     pub fn set_lock_on_screen_lock(&mut self, on: bool) {
         self.lock_on_screen_lock = on;
     }
@@ -936,10 +936,10 @@ impl SessionLock {
         Some(self.dialog.open(self.method, Opened::OnDemand))
     }
 
-    /// One periodic check at the given times: locks on a resume or after the idle time.
-    /// Returns whether it locked.
+    /// One periodic check at the given times: locks on a resume while the lock on screen lock
+    /// setting is on, and after the idle time. Returns whether it locked.
     pub fn tick_at(&mut self, monotonic: Instant, wall: SystemTime) -> bool {
-        if self.detector.observe(monotonic, wall) {
+        if self.detector.observe(monotonic, wall) && self.lock_on_screen_lock {
             tracing::info!("resume detected, locking the vault");
             self.lock();
             return true;
@@ -947,14 +947,10 @@ impl SessionLock {
         self.check_idle_at(monotonic)
     }
 
-    /// Locks an unlocked vault on a suspend, and on a screen lock while that setting is on.
-    /// Returns whether it locked.
+    /// Locks an unlocked vault on a screen lock or a suspend while the lock on screen lock
+    /// setting is on; with it off neither locks. Returns whether it locked.
     pub fn on_session_event(&mut self, event: SessionEvent) -> bool {
-        let locks = match event {
-            SessionEvent::Suspending => true,
-            SessionEvent::ScreenLocked => self.lock_on_screen_lock,
-        };
-        if !locks || self.state != VaultState::Unlocked {
+        if !self.lock_on_screen_lock || self.state != VaultState::Unlocked {
             return false;
         }
         tracing::info!(

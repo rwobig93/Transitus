@@ -179,6 +179,9 @@ x11rb = { version = "0.13.2", default-features = false, features = ["randr", "re
 # Open with... asks the OpenURI desktop portal (OpenFile with ask = true); zbus already builds with async-io for the
 # keyring, and only the open_uri portal is compiled in.
 ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "open_uri"] }
+# logind's lock and suspend signals for the vault lock (`os_session`); the zbus 5 line and the
+# async-io runtime ashpd and the keyring already build, so no crate is added.
+zbus = { version = "5.19.0", default-features = false, features = ["async-io"] }
 
 # Embeds the exe icon and version on Windows targets (build.rs); MIT, maintained fork of winres.
 # `semver` parses the stamped release version (the shared core build_info modules); same as transitus-core.

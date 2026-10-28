@@ -3,26 +3,32 @@
 //! | Platform | Screen lock | Suspend |
 //! | --- | --- | --- |
 //! | Windows | `WM_WTSSESSION_CHANGE` `WTS_SESSION_LOCK` (`WTSRegisterSessionNotification`) | `WM_POWERBROADCAST` `PBT_APMSUSPEND` (`RegisterSuspendResumeNotification`) |
+//! | Linux | logind's session `Lock` signal and its `LockedHint` turning true | logind's `PrepareForSleep(true)` |
 //! | other | not reported | not reported |
 //!
 //! iced 0.14 and winit 0.30 forward neither, so a [`SessionEventSource`] asks the OS itself.
-//! A source that cannot start (no API on this platform, the OS refused) reports itself
-//! unavailable once at debug level and the vault keeps relying on the resume heuristic
-//! (`session_lock::ResumeDetector`) and the idle lock.
+//! A source that cannot start (no API on this platform, no system bus or logind, the OS
+//! refused) reports itself unavailable once at debug level and the vault keeps relying on the
+//! resume heuristic (`session_lock::ResumeDetector`) and the idle lock.
 
+#[cfg(all(unix, not(target_os = "macos")))]
+mod linux;
 #[cfg(windows)]
 mod windows;
 
 use iced::Subscription;
 use iced::futures::Stream;
-use iced::futures::stream;
-use tokio::sync::mpsc;
+use iced::futures::{StreamExt, stream};
+use tokio::sync::{mpsc, oneshot};
 
 /// What the OS reported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
-    not(any(windows, test)),
-    allow(dead_code, reason = "only the Windows source constructs them")
+    not(any(windows, all(unix, not(target_os = "macos")), test)),
+    allow(
+        dead_code,
+        reason = "only the Windows and Linux sources construct them"
+    )
 )]
 pub enum SessionEvent {
     /// The user's session or screen was locked.
@@ -39,10 +45,10 @@ pub trait SessionEventSource: Send {
 }
 
 /// A platform without a source of its own.
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(any(windows, all(unix, not(target_os = "macos")))), test))]
 struct Unavailable;
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(any(windows, all(unix, not(target_os = "macos")))), test))]
 impl SessionEventSource for Unavailable {
     fn start(&mut self) -> Option<mpsc::UnboundedReceiver<SessionEvent>> {
         None
@@ -59,7 +65,11 @@ impl SessionEvents {
         {
             Box::new(windows::WindowsSource::default())
         }
-        #[cfg(not(windows))]
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            Box::new(linux::LinuxSource::new(linux::Bus::System))
+        }
+        #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
         {
             Box::new(Unavailable)
         }
@@ -72,19 +82,42 @@ impl SessionEvents {
 
     /// The events of `source`, which lives as long as the stream; empty when it cannot start.
     pub fn watch(
-        mut source: Box<dyn SessionEventSource>,
+        source: Box<dyn SessionEventSource>,
     ) -> impl Stream<Item = SessionEvent> + Send + 'static {
-        let events = source.start();
-        if events.is_none() {
+        stream::once(Self::started(source)).flat_map(|started| {
+            stream::unfold(started, |state| async move {
+                let (source, mut events) = state?;
+                let event = events.recv().await?;
+                Some((event, Some((source, events))))
+            })
+        })
+    }
+
+    /// Starts `source` on a thread of its own: a start may wait for the OS (the Linux source
+    /// waits up to its timeout for the system bus), and a subscription is built on the UI thread.
+    async fn started(
+        mut source: Box<dyn SessionEventSource>,
+    ) -> Option<(
+        Box<dyn SessionEventSource>,
+        mpsc::UnboundedReceiver<SessionEvent>,
+    )> {
+        let (sender, receiver) = oneshot::channel();
+        let spawned = std::thread::Builder::new()
+            .name("session-events-start".to_owned())
+            .spawn(move || {
+                let events = source.start();
+                let _ = sender.send(events.map(|events| (source, events)));
+            });
+        let started = match spawned {
+            Ok(_) => receiver.await.ok().flatten(),
+            Err(_) => None,
+        };
+        if started.is_none() {
             tracing::debug!(
                 "the OS reports no screen lock or suspend here; the vault relies on the resume check"
             );
         }
-        stream::unfold(events.map(|events| (source, events)), |state| async move {
-            let (source, mut events) = state?;
-            let event = events.recv().await?;
-            Some((event, Some((source, events))))
-        })
+        started
     }
 }
 

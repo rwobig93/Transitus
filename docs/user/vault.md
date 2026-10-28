@@ -109,7 +109,8 @@ What the operating system reports:
 | System | Screen lock | Suspend |
 | --- | --- | --- |
 | Windows | Every lock of your Windows session, such as Win+L or Ctrl+Alt+Del and **Lock** | Sleep and hibernation |
-| Other systems | Nothing | Nothing; the periodic check still notices the suspend afterwards |
+| Linux with systemd-logind | A lock through logind (`loginctl lock-session`) and a lock of a desktop that tells logind about it, such as GNOME and KDE Plasma. A desktop that does neither is not detected; rely on the idle lock there | Suspend and hibernation through logind, such as `systemctl suspend` or the desktop's sleep button |
+| Other systems, or Linux without a system bus or logind | Nothing | Nothing; the periodic check still notices the suspend afterwards |
 
 Reading a credential is not use: connections, reconnects, scripts, button bars and the automation API reading from the vault do not delay the inactivity lock, so automated fetches cannot keep an unattended vault unlocked
 

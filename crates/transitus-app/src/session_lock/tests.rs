@@ -991,6 +991,10 @@ async fn a_reported_screen_lock_locks_an_unlocked_vault_only_while_the_setting_i
     let mut lock = SessionLock::new(Some(keyring_vault(dir.path(), &keyring)));
     assert_eq!(lock.state(), VaultState::Unlocked);
 
+    let source = ScriptedSource::new([SessionEvent::ScreenLocked]);
+    assert_eq!(feed(&mut lock, source, 1).await, [false], "off by default");
+    assert_eq!(lock.state(), VaultState::Unlocked);
+
     lock.set_lock_on_screen_lock(false);
     let source = ScriptedSource::new([SessionEvent::ScreenLocked]);
     assert_eq!(feed(&mut lock, source, 1).await, [false]);
@@ -1028,8 +1032,9 @@ fn a_reported_event_without_a_vault_or_through_the_message_is_handled() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let mut lock = SessionLock::new(Some(keyring_vault(dir.path(), &MemoryKeyring::default())));
+    lock.set_lock_on_screen_lock(true);
     let _ = lock.update(Message::SessionEvent(SessionEvent::ScreenLocked));
-    assert_eq!(lock.state(), VaultState::Locked, "on by default");
+    assert_eq!(lock.state(), VaultState::Locked);
 }
 
 #[test]

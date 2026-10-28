@@ -563,7 +563,7 @@ impl SessionLock {
             state: VaultState::Missing,
             detector: ResumeDetector::new(Instant::now(), SystemTime::now()),
             idle: None,
-            lock_on_screen_lock: true,
+            lock_on_screen_lock: false,
             dialog: VaultUnlock::default(),
             hub,
             hub_rx: Some(hub_rx),

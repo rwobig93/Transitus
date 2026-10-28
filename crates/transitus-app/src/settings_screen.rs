@@ -4375,25 +4375,25 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_lock_switch_is_on_by_default_and_persists_off_and_on() {
+    fn the_screen_lock_switch_is_off_by_default_and_persists_on_and_off() {
         let (mut model, dir) = saving_model();
         let row = find(&model, RowId::VaultScreenLock);
         assert_eq!(row.state, RowState::Editable);
-        assert_eq!(row.value, "On");
+        assert_eq!(row.value, "Off");
         assert!(row.description.is_some());
 
-        model.update(Message::VaultScreenLockToggled(false));
-        assert!(!model.effective().lock_vault_on_screen_lock);
+        model.update(Message::VaultScreenLockToggled(true));
+        assert!(model.effective().lock_vault_on_screen_lock);
         let reloaded = SettingsModel::load(dir.path());
         assert!(
-            !reloaded.effective().lock_vault_on_screen_lock,
+            reloaded.effective().lock_vault_on_screen_lock,
             "reached the disk"
         );
-        assert_eq!(find(&reloaded, RowId::VaultScreenLock).value, "Off");
+        assert_eq!(find(&reloaded, RowId::VaultScreenLock).value, "On");
 
-        model.update(Message::VaultScreenLockToggled(true));
+        model.update(Message::VaultScreenLockToggled(false));
         assert!(
-            SettingsModel::load(dir.path())
+            !SettingsModel::load(dir.path())
                 .effective()
                 .lock_vault_on_screen_lock
         );

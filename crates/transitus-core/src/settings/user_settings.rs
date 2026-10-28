@@ -456,8 +456,8 @@ pub struct UserSettings {
     #[serde(default = "default_vault_idle_lock_minutes", with = "idle_minutes")]
     pub vault_idle_lock_minutes: Option<u32>,
     /// Whether the app locks the credential vault when the OS reports a screen lock; a suspend
-    /// locks it either way. On by default and no admin policy governs it; a file written before
-    /// this setting existed loads as on.
+    /// locks it either way. Off by default and no admin policy governs it; a file written before
+    /// this setting existed loads as off.
     #[serde(default = "default_lock_vault_on_screen_lock")]
     pub lock_vault_on_screen_lock: bool,
     /// Whether sessions logged their transcript unless they chose otherwise; `false` per the
@@ -529,7 +529,7 @@ fn default_vault_idle_lock_minutes() -> Option<u32> {
 
 /// The serde default of [`UserSettings::lock_vault_on_screen_lock`].
 fn default_lock_vault_on_screen_lock() -> bool {
-    true
+    false
 }
 
 /// [`UserSettings::vault_idle_lock_minutes`] as a plain number with `0` for never: TOML has no
@@ -1318,23 +1318,23 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_lock_switch_is_on_by_default_persists_and_loads_on_from_an_old_file() {
-        assert!(UserSettings::default().lock_vault_on_screen_lock);
+    fn the_screen_lock_switch_is_off_by_default_persists_and_loads_off_from_an_old_file() {
+        assert!(!UserSettings::default().lock_vault_on_screen_lock);
         let dir = tempfile::tempdir().expect("tempdir");
         let store: SingletonStore<UserSettings> =
             SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
         store
             .save(&UserSettings {
-                lock_vault_on_screen_lock: false,
+                lock_vault_on_screen_lock: true,
                 theme: ThemeChoice::Light,
                 ..UserSettings::default()
             })
             .expect("save");
         let path = dir.path().join("settings.toml");
         let text = std::fs::read_to_string(&path).expect("read");
-        assert!(text.contains("lock_vault_on_screen_lock = false"), "{text}");
+        assert!(text.contains("lock_vault_on_screen_lock = true"), "{text}");
         assert!(
-            !store
+            store
                 .load()
                 .expect("load")
                 .into_value()
@@ -1348,7 +1348,7 @@ mod tests {
             .collect();
         std::fs::write(&path, old).expect("write");
         let loaded = store.load().expect("an old file loads").into_value();
-        assert!(loaded.lock_vault_on_screen_lock);
+        assert!(!loaded.lock_vault_on_screen_lock);
         assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
     }
 
@@ -1434,7 +1434,7 @@ mod tests {
             },
             update_checks: false,
             vault_idle_lock_minutes: None,
-            lock_vault_on_screen_lock: false,
+            lock_vault_on_screen_lock: true,
             session_logging_default: true,
             session_log_retention_days: None,
             osc52_policy: Osc52Policy::Prompt,

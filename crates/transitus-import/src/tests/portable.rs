@@ -423,7 +423,7 @@ pub(super) fn changed_settings(credential: Option<CredentialRef>) -> UserSetting
         },
         update_checks: false,
         vault_idle_lock_minutes: Some(5),
-        lock_vault_on_screen_lock: false,
+        lock_vault_on_screen_lock: true,
         session_log_retention_days: Some(30),
         osc52_policy: Osc52Policy::Deny,
         proxy: custom_proxy(credential),
@@ -727,15 +727,15 @@ fn every_user_setting_is_classified() {
 }
 
 #[test]
-fn an_export_without_the_screen_lock_switch_imports_it_as_on() {
+fn an_export_without_the_screen_lock_switch_imports_it_as_off() {
     let mut json =
         serde_json::to_value(PortableSettings::of(&changed_settings(None))).expect("json");
-    assert_eq!(json["lock_vault_on_screen_lock"], false);
+    assert_eq!(json["lock_vault_on_screen_lock"], true);
     json.as_object_mut()
         .expect("object")
         .remove("lock_vault_on_screen_lock");
     let old: PortableSettings = serde_json::from_value(json).expect("an older export loads");
-    assert!(old.lock_vault_on_screen_lock);
+    assert!(!old.lock_vault_on_screen_lock);
 }
 
 #[test]

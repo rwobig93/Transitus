@@ -40,7 +40,7 @@ Implemented in `crates/transitus-vault`
 - The versioned header is the AEAD associated data, so any header change fails decryption
 - Memory: keys are zeroized on drop and on lock. `mlock` or `VirtualLock` is best effort (Linux `RLIMIT_MEMLOCK` is often 64 KiB), so it degrades with a warning
 - Clipboard: copied secrets are cleared after 15-30 s, and are kept out of the Windows cloud clipboard and history where the API allows
-- The vault locks on idle, suspend and screen lock, and the DEK is zeroized on lock
+- The vault locks on idle and suspend, and on screen lock when that setting is on (off by default), and the DEK is zeroized on lock
 - Export is encrypted only, with its own passphrase. There is no plaintext export of secrets
 
 ## Local API and scripting

@@ -556,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_lock_switch_follows_the_user_and_defaults_on() {
+    fn the_screen_lock_switch_follows_the_user_and_defaults_off() {
         let policy = AdminPolicy::default();
         let default = UserSettings::default();
         for on in [false, true] {
@@ -568,7 +568,7 @@ mod tests {
             assert_eq!(effective.lock_vault_on_screen_lock, on);
         }
         assert!(
-            resolve_settings(&policy, None, &default)
+            !resolve_settings(&policy, None, &default)
                 .0
                 .lock_vault_on_screen_lock
         );

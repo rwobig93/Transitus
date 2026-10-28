@@ -929,7 +929,8 @@ fn an_attended_run_asks_as_its_script_through_its_token() {
     assert!(lines.contains(&"asked True".to_owned()), "{lines:?}");
     let asked = crate::api::CallOrigin::new("deploy.py", true)
         .with_run(origin.run)
-        .with_tab_access(crate::api::TabAccess::Unbound);
+        .with_tab_access(crate::api::TabAccess::Unbound)
+        .with_local_shells(crate::api::LocalShellAccess::Refused);
     assert_eq!(
         *server.fixture.host.prompts.lock().expect("lock"),
         [asked.clone(), asked]

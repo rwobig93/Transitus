@@ -171,6 +171,7 @@ fn sessions() -> Vec<Session> {
                 reconnect_attempts: Some(RDP_DEFAULT_RECONNECT_ATTEMPTS),
                 channels: Default::default(),
                 action_bar: None,
+                action_bar_position: None,
             }),
         ),
         session(

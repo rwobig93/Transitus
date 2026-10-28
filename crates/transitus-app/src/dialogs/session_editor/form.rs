@@ -120,6 +120,8 @@ pub enum FieldId {
     RdpSmartCardSignIn,
     /// The remote action bar over the display.
     RdpActionBar,
+    /// The edge of the display the remote action bar sits on.
+    RdpActionBarPosition,
     // FTP tab
     FtpSecurity,
     FtpUsername,

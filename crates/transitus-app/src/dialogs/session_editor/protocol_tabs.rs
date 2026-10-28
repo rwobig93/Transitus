@@ -47,8 +47,8 @@ use transitus_core::model::{
     TelnetSettings, VncClipboard, VncScaleMode, VncSecurityPreference, VncSettings,
 };
 use transitus_core::model::{
-    ClipboardSharing, RdpChannelOverrides, RdpDriveShare, RdpMonitorChoice, RdpScale, RdpShare,
-    RdpSmartCardShare,
+    ClipboardSharing, RdpBarPosition, RdpChannelOverrides, RdpDriveShare, RdpMonitorChoice,
+    RdpScale, RdpShare, RdpSmartCardShare,
 };
 use transitus_core::model::{
     DataBits, FlowControl, FtpSecurity, FtpSessionConfig, LocalShellConfig, Parity, ProtocolConfig,
@@ -161,7 +161,7 @@ impl fmt::Display for ProtocolKind {
 /// takes back to the inherited value through [`ProtocolEdit::Reset`]. The other SSH tab units
 /// (the forwards, X11, the smart card key and the algorithms) keep drafts of their own shape and
 /// reset through `SshForm::reset` too.
-const UNIT_FIELDS: [FieldId; 29] = [
+const UNIT_FIELDS: [FieldId; 30] = [
     FieldId::SshUsername,
     FieldId::SshAuthMethod,
     FieldId::SshDelegation,
@@ -188,6 +188,7 @@ const UNIT_FIELDS: [FieldId; 29] = [
     FieldId::RdpDrive,
     FieldId::RdpSmartCard,
     FieldId::RdpActionBar,
+    FieldId::RdpActionBarPosition,
     FieldId::FtpSecurity,
     FieldId::FtpUsername,
     FieldId::FtpPassive,
@@ -676,6 +677,8 @@ pub enum RdpEdit {
     SmartCardSignIn(bool),
     /// Show the action bar over the remote desktop.
     ActionBar(bool),
+    /// The edge of the remote desktop the action bar sits on.
+    ActionBarPosition(RdpBarPosition),
 }
 
 impl RdpEdit {
@@ -691,6 +694,7 @@ impl RdpEdit {
             Self::SmartCardReader(_) => FieldId::RdpSmartCard,
             Self::SmartCardSignIn(_) => FieldId::RdpSmartCardSignIn,
             Self::ActionBar(_) => FieldId::RdpActionBar,
+            Self::ActionBarPosition(_) => FieldId::RdpActionBarPosition,
         }
     }
 }
@@ -820,6 +824,8 @@ pub struct RdpForm {
     pub smartcard_sign_in: bool,
     /// The action bar over the remote desktop.
     pub action_bar: Unit<bool>,
+    /// The edge of the remote desktop the action bar sits on; the left one by default.
+    pub action_bar_position: Unit<RdpBarPosition>,
 }
 
 impl RdpForm {
@@ -851,6 +857,7 @@ impl RdpForm {
             smartcard: Unit::new(reader),
             smartcard_sign_in: sign_in,
             action_bar: Unit::new(config.action_bar),
+            action_bar_position: Unit::new(config.action_bar_position),
         }
     }
 
@@ -883,6 +890,7 @@ impl RdpForm {
             RdpEdit::SmartCardReader(reader) => self.smartcard.set(reader),
             RdpEdit::SmartCardSignIn(on) => self.smartcard_sign_in = on,
             RdpEdit::ActionBar(on) => self.action_bar.set(on),
+            RdpEdit::ActionBarPosition(position) => self.action_bar_position.set(position),
         }
     }
 
@@ -899,6 +907,7 @@ impl RdpForm {
                 self.smartcard_sign_in = false;
             }
             FieldId::RdpActionBar => self.action_bar.reset(),
+            FieldId::RdpActionBarPosition => self.action_bar_position.reset(),
             _ => {}
         }
     }
@@ -994,6 +1003,9 @@ impl RdpForm {
         }
         if policy.allows(FieldId::RdpActionBar) {
             config.action_bar = self.action_bar.stored();
+        }
+        if policy.allows(FieldId::RdpActionBarPosition) {
+            config.action_bar_position = self.action_bar_position.stored();
         }
     }
 
@@ -1852,7 +1864,29 @@ fn rdp_view<'a>(
             &form.action_bar,
             |on| ProtocolEdit::Rdp(RdpEdit::ActionBar(on)),
         ))
+        .push(rdp_bar_position_row(fields, form))
         .into()
+}
+
+/// The edge the remote action bar sits on, on the RDP tab only (the VNC bar has one place).
+fn rdp_bar_position_row<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, Message> {
+    let rows = UnitRows::new(fields);
+    let inherited = rows.inherited(
+        fields.form.resolution().effective().rdp.as_ref(),
+        RdpSettings::builtin,
+        |s| &s.action_bar_position,
+        |r| r.action_bar_position,
+    );
+    rows.pick(
+        FieldId::RdpActionBarPosition,
+        strings::EDITOR_RDP_ACTION_BAR_POSITION,
+        &[],
+        &form.action_bar_position,
+        &inherited,
+        RdpBarPosition::ALL,
+        |value| strings::rdp_bar_position_label(*value).to_owned(),
+        |value| ProtocolEdit::Rdp(RdpEdit::ActionBarPosition(value)),
+    )
 }
 
 /// The remote action bar row, which the RDP and VNC tabs share.
@@ -3055,6 +3089,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_action_bar_position_inherits_until_chosen_and_each_edge_round_trips() {
+        let stored = stored_rdp();
+        let forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
+        assert!(!forms.rdp.action_bar_position.is_set());
+        for position in RdpBarPosition::ALL {
+            let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
+            forms.edit(ProtocolEdit::Rdp(RdpEdit::ActionBarPosition(position)));
+            let mut config = ProtocolConfig::Rdp(stored.clone());
+            forms.apply(&mut config, &none());
+            let ProtocolConfig::Rdp(saved) = &config else {
+                panic!("rdp config");
+            };
+            assert_eq!(saved.action_bar_position, Some(position));
+            let reopened = ProtocolForms::from_config(&config);
+            assert_eq!(reopened.rdp.action_bar_position.stored(), Some(position));
+
+            forms.edit(ProtocolEdit::Reset(FieldId::RdpActionBarPosition));
+            let mut reset = config.clone();
+            forms.apply(&mut reset, &none());
+            assert_eq!(reset, ProtocolConfig::Rdp(stored.clone()), "{position:?}");
+        }
+    }
+
     /// A unit is stored once the user sets it, also to the value it inherits, and only a reset
     /// takes it back: an untouched save of a new session stores nothing.
     #[test]
@@ -3918,6 +3976,7 @@ mod tests {
             (Rdp, rdp(RdpEdit::DriveFolder(String::new()))),
             (Rdp, rdp(RdpEdit::SmartCardReader(None))),
             (Rdp, rdp(RdpEdit::ActionBar(true))),
+            (Rdp, rdp(RdpEdit::ActionBarPosition(RdpBarPosition::Left))),
             (
                 Ftp,
                 ProtocolEdit::Ftp(FtpEdit::Security(FtpSecurity::ExplicitTls)),

@@ -1543,6 +1543,7 @@ mod tests {
     fn the_remote_action_bar_row_is_on_the_rdp_and_vnc_tabs() {
         for (kind, field) in [
             (ProtocolKind::Rdp, FieldId::RdpActionBar),
+            (ProtocolKind::Rdp, FieldId::RdpActionBarPosition),
             (ProtocolKind::Vnc, FieldId::VncActionBar),
         ] {
             let lab = folder("Lab", None);

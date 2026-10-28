@@ -31,17 +31,25 @@ After a dialog closes, click the desktop or press Ctrl+Shift+K to give it the ke
 
 Windows never passes Ctrl+Alt+Del to an application, so pressing it cannot unlock or sign in to a remote Windows desktop. Use the remote action bar or the tab menu instead; both work for RDP and VNC
 
-- **Remote action bar**: point at the thin handle on the left edge of a connected desktop. It opens into buttons for Ctrl+Alt+Del, Ctrl+Alt+End, Ctrl+Shift+Esc, Alt+Tab, Win, Win+L and Esc, and folds again when the pointer leaves. A click sends the keys to the remote side without taking the keyboard from the desktop, and the desktop under the bar keeps its size
+- **Remote action bar**: point at the thin handle on the left edge of a connected desktop (an RDP session can put it on the top, right or bottom edge instead, see [below](#move-the-remote-action-bar)). It opens into buttons for Ctrl+Alt+Del, Ctrl+Alt+End, Ctrl+Shift+Esc, Alt+Tab, Win, Win+L and Esc, and folds again when the pointer leaves. A click sends the keys to the remote side without taking the keyboard from the desktop, and the desktop under the bar keeps its size
 - **Tab menu**: right-click the tab (or press the Menu key or Shift+F10 on it) and choose **Send action**, then the keys. From the keyboard, Right or Enter opens the list, Up and Down move in it, Left or Escape goes back
 - Ctrl+Alt+End is what a remote desktop opened inside this one needs for its own Ctrl+Alt+Del
 - The keys go only to a connected session; a view-only VNC session shows no bar in its tab and offers no **Send action**
 - Turn the bar off with the **Remote action bar** row, on a session or on a [protocol profile](profiles.md#protocol-profiles). Turn it off in the default profile of RDP or VNC to cover every session of that protocol that does not set the row itself. A change in a profile applies to open tabs at once. **Send action** stays in the tab menu, and full-screen windows keep a bar with **Exit full screen** alone
 
+### Move the remote action bar
+
+An RDP session chooses the edge of the desktop its action bar sits on with the **Remote action bar position** row: Left (the default), Top, Right or Bottom. On the left and right edges the bar opens into a column of buttons, on the top and bottom into a row, and the button tips appear on the side away from the bar. The bar covers a part of the desktop only while it is open, and the desktop keeps its full size and its pointer positions on every edge
+
+- Set the row on a session, or on an [RDP protocol profile](profiles.md#protocol-profiles) to cover every RDP session that does not set it itself. **Reset to inherited** takes it off a session again. The bulk properties window sets it on several RDP sessions at once
+- Saving a profile moves the bar of open tabs that inherit the row at once, without reconnecting. The full-screen bar and the bar of full-screen monitor windows use the same edge
+- VNC has no such row: its bar stays on the left edge
+
 ### Leave full screen
 
 Ctrl+Alt+Enter in a desktop puts its window in full screen, and in full screen the action bar gets an **Exit full screen** button above the keys. The same bar is on every full-screen monitor window, including the screen windows of a VNC **Split screens**
 
-- The bar is open for 3 seconds when full screen starts, then folds to the thin handle on the left edge. Point at the handle to open it again; it folds 3 seconds after the pointer leaves
+- The bar is open for 3 seconds when full screen starts, then folds to the thin handle on its edge (the left one unless an RDP session [moved it](#move-the-remote-action-bar)). Point at the handle to open it again; it folds 3 seconds after the pointer leaves
 - **Exit full screen**, like Ctrl+Alt+Enter, returns a tab's window to its normal size. In the monitor windows it closes all of them: an RDP session on monitors disconnects, and a split VNC tab shows its whole desktop again
 - In a full-screen window the bar stays over the tab while it reconnects or shows a failure, with **Exit full screen** alone
 
@@ -61,7 +69,8 @@ A session inherits each of these from its [protocol profile](profiles.md#protoco
 | Shared folder | None | One local folder, shared with the server as a drive. See below |
 | Read-only (the server cannot change files) | Off | On lets the server read the folder but change nothing. Needs a shared folder |
 | Smart card reader | None | One local reader, redirected to the server. **Refresh readers** lists the readers again without closing the editor. See below |
-| Remote action bar | On | The key buttons on the left edge of the desktop, see [above](#send-ctrlaltdel-and-other-keys-windows-keeps) |
+| Remote action bar | On | The key buttons on an edge of the desktop, see [above](#send-ctrlaltdel-and-other-keys-windows-keeps) |
+| Remote action bar position | Left | Which edge of the desktop the bar sits on: Left, Top, Right or Bottom. Inherited from the RDP profile until you set it |
 
 The desktop resolution follows the size of the tab or window, not which tab has focus: switching tabs or tiles does not resize it, and the status bar is always one line high, so a remote desktop is never resized by it. A tab opened behind another connects when you first show it, so it starts at the right size. A session whose vault credential has a username and a password connects straight away, also on a manual reconnect, with no connect dialog (the certificate question still appears for a server you have not trusted yet). It uses the display choice saved with the session, so the monitor picker is not offered. Otherwise the connect dialog opens: its user name starts with the username of the credential while the vault is unlocked, else the name you typed for the session earlier in this run, else empty. The dialog appears when the session has no vault credential, the credential has no username, the vault is locked or the credential is not a password. The name you type is used for that connect and remembered for this run of Transitus only, never saved to the credential; the password comes from the session's vault credential or from the dialog
 

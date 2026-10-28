@@ -114,7 +114,7 @@ The **Protocol defaults** section has one button, **Open protocol profiles**, wh
 | Setting that used to be here | Where it is now |
 | --- | --- |
 | Copy on select, Confirm multiline paste, Wheel as arrows | The rows of the same names in the **Terminal** group of a session and of the SSH, Telnet and Serial profiles. See [keys and clipboard](sessions.md#keys-and-clipboard) |
-| Remote action bar | The **Remote action bar** row of an RDP or VNC session and of the RDP and VNC profiles. See [Remote desktop](remote-desktop.md#send-ctrlaltdel-and-other-keys-windows-keeps) |
+| Remote action bar | The **Remote action bar** row of an RDP or VNC session and of the RDP and VNC profiles, and for RDP the **Remote action bar position** row. See [Remote desktop](remote-desktop.md#send-ctrlaltdel-and-other-keys-windows-keeps) |
 | Tab text and Template | **Show in tab** and **Template** of a session and of every protocol profile. See [Tab text](sessions.md#tab-text) |
 | `session_logging_default` in `settings.toml` | **Logging** of a session and of the SSH, Telnet and Serial profiles. See [Session logging](sessions.md#session-logging) |
 

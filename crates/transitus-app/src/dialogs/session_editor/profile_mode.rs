@@ -592,4 +592,33 @@ mod tests {
         rdp_form.write_profile(&mut rdp);
         assert_eq!(rdp.remote_desktop.action_bar, None);
     }
+
+    #[test]
+    fn the_action_bar_position_of_an_rdp_profile_goes_through_the_form() {
+        use transitus_core::model::RdpBarPosition;
+
+        use super::super::protocol_tabs::{ProtocolEdit, RdpEdit};
+
+        let mut rdp = RdpProtocolProfile::empty("Desks".to_owned());
+        let mut form = SessionForm::for_profile(&rdp, FieldPolicy::default());
+        form.write_profile(&mut rdp);
+        assert_eq!(rdp.rdp.action_bar_position, None, "inherits until chosen");
+
+        form.edit(Edit::Protocol(ProtocolEdit::Rdp(
+            RdpEdit::ActionBarPosition(RdpBarPosition::Bottom),
+        )))
+        .expect("rdp");
+        form.write_profile(&mut rdp);
+        assert_eq!(rdp.rdp.action_bar_position, Some(RdpBarPosition::Bottom));
+
+        let reopened = SessionForm::for_profile(&rdp, FieldPolicy::default());
+        let mut copy = rdp.clone();
+        reopened.write_profile(&mut copy);
+        assert_eq!(copy, rdp, "read back as it was saved");
+
+        form.edit(Edit::inherit(FieldId::RdpActionBarPosition))
+            .expect("reset");
+        form.write_profile(&mut rdp);
+        assert_eq!(rdp.rdp.action_bar_position, None);
+    }
 }

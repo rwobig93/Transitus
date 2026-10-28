@@ -273,7 +273,8 @@ impl BulkForm {
             | FieldId::RdpDriveReadOnly
             | FieldId::RdpSmartCard
             | FieldId::RdpSmartCardSignIn
-            | FieldId::RdpActionBar => only(ProtocolKind::Rdp),
+            | FieldId::RdpActionBar
+            | FieldId::RdpActionBarPosition => only(ProtocolKind::Rdp),
         }
     }
 
@@ -562,6 +563,9 @@ impl BulkForm {
                 FieldId::RdpMonitors => protocols.rdp.monitors.clone_from(&typed.rdp.monitors),
                 FieldId::RdpClipboard => protocols.rdp.clipboard = typed.rdp.clipboard,
                 FieldId::RdpActionBar => protocols.rdp.action_bar = typed.rdp.action_bar,
+                FieldId::RdpActionBarPosition => {
+                    protocols.rdp.action_bar_position = typed.rdp.action_bar_position;
+                }
                 // Each session checks the acceptance against its own stored share.
                 FieldId::RdpDrive => {
                     protocols
@@ -1862,6 +1866,58 @@ mod tests {
         ]);
         assert!(!mixed.applies_to_all(FieldId::RdpActionBar));
         assert!(!mixed.applies_to_all(FieldId::VncActionBar));
+    }
+
+    #[test]
+    fn the_action_bar_position_is_set_or_reset_on_rdp_selections_only() {
+        use transitus_core::model::RdpBarPosition;
+
+        let lab = folder("Lab", None);
+        let mut right = of_kind(ProtocolKind::Rdp, lab.id);
+        right.name = "right".to_owned();
+        let mut inheriting = of_kind(ProtocolKind::Rdp, lab.id);
+        inheriting.id = SessionId::random();
+        inheriting.name = "inheriting".to_owned();
+        if let ProtocolConfig::Rdp(config) = &mut right.protocol {
+            config.action_bar_position = Some(RdpBarPosition::Right);
+        }
+        let (dir, store) = store_with(
+            std::slice::from_ref(&lab),
+            &[right.clone(), inheriting.clone()],
+        );
+        let mut bulk = form(&[right.clone(), inheriting.clone()]);
+        assert!(bulk.applies_to_all(FieldId::RdpActionBarPosition));
+        let position = |dir: &Path, id| match stored(dir, id).protocol {
+            ProtocolConfig::Rdp(config) => config.action_bar_position,
+            other => panic!("rdp, found {other:?}"),
+        };
+
+        bulk.edit(Edit::Protocol(ProtocolEdit::Rdp(
+            RdpEdit::ActionBarPosition(RdpBarPosition::Top),
+        )))
+        .expect("position");
+        store.save_bulk(&bulk).expect("valid");
+        assert_eq!(position(dir.path(), right.id), Some(RdpBarPosition::Top));
+        assert_eq!(
+            position(dir.path(), inheriting.id),
+            Some(RdpBarPosition::Top)
+        );
+
+        bulk.edit(reset(FieldId::RdpActionBarPosition))
+            .expect("reset");
+        store.save_bulk(&bulk).expect("valid");
+        assert_eq!(position(dir.path(), right.id), None);
+        assert_eq!(position(dir.path(), inheriting.id), None);
+
+        assert!(
+            !form(&[of_kind(ProtocolKind::Vnc, lab.id)])
+                .applies_to_all(FieldId::RdpActionBarPosition)
+        );
+        let mixed = form(&[
+            of_kind(ProtocolKind::Rdp, lab.id),
+            of_kind(ProtocolKind::Vnc, lab.id),
+        ]);
+        assert!(!mixed.applies_to_all(FieldId::RdpActionBarPosition));
     }
 
     #[test]

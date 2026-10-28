@@ -2196,6 +2196,18 @@ pub fn bulk_result(
 pub const BULK_INHERITED: &str = "<reset to inherited>";
 /// The remote action bar row of the RDP and VNC tabs.
 pub const EDITOR_LABEL_REMOTE_ACTION_BAR: &str = "Remote action bar";
+/// The edge of the display the remote action bar of an RDP session sits on.
+pub const EDITOR_RDP_ACTION_BAR_POSITION: &str = "Remote action bar position";
+
+pub fn rdp_bar_position_label(position: transitus_core::model::RdpBarPosition) -> &'static str {
+    use transitus_core::model::RdpBarPosition as P;
+    match position {
+        P::Left => "Left",
+        P::Top => "Top",
+        P::Right => "Right",
+        P::Bottom => "Bottom",
+    }
+}
 
 /// The locked feature a session's save would change, which the administrator policy forbids.
 pub fn editor_locked_change(field: transitus_core::settings::LockedSessionField) -> String {

@@ -524,7 +524,7 @@ fn default_remote_action_bar() -> bool {
 
 /// The serde default of [`UserSettings::vault_idle_lock_minutes`].
 fn default_vault_idle_lock_minutes() -> Option<u32> {
-    Some(15)
+    Some(1_440)
 }
 
 /// The serde default of [`UserSettings::lock_vault_on_screen_lock`].
@@ -922,14 +922,14 @@ mod tests {
         assert!(!store.load().expect("load").into_value().update_checks);
     }
 
-    /// The vault idle lock defaults to 15 minutes, also for a file written before it existed,
+    /// The vault idle lock defaults to 1 day, also for a file written before it existed,
     /// and "never" survives a save and load as `0` instead of falling back to the default.
     #[test]
-    fn the_vault_idle_lock_loads_with_15_minutes_and_keeps_never_and_other_values() {
+    fn the_vault_idle_lock_loads_with_1_day_and_keeps_never_and_other_values() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store: SingletonStore<UserSettings> =
             SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
-        assert_eq!(UserSettings::default().vault_idle_lock_minutes, Some(15));
+        assert_eq!(UserSettings::default().vault_idle_lock_minutes, Some(1_440));
         let path = dir.path().join("settings.toml");
         for minutes in [None, Some(60), Some(10_080), Some(30)] {
             store
@@ -964,7 +964,7 @@ mod tests {
             .collect();
         std::fs::write(&path, old).expect("write");
         let loaded = store.load().expect("an old file loads").into_value();
-        assert_eq!(loaded.vault_idle_lock_minutes, Some(15));
+        assert_eq!(loaded.vault_idle_lock_minutes, Some(1_440));
     }
 
     /// Session log retention is off for a file written before it existed, and a stored value

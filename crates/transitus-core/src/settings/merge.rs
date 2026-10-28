@@ -551,7 +551,7 @@ mod tests {
             resolve_settings(&policy, None, &default)
                 .0
                 .vault_idle_lock_minutes,
-            Some(15)
+            Some(1_440)
         );
     }
 

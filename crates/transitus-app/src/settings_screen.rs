@@ -4404,7 +4404,7 @@ mod tests {
         let (mut model, dir) = saving_model();
         let row = find(&model, RowId::VaultIdleLock);
         assert_eq!(row.state, RowState::Editable);
-        assert_eq!(row.value, "15 minutes");
+        assert_eq!(row.value, "1 day");
 
         model.update(Message::VaultIdleLockSelected(IdleLockChoice(None)));
         assert_eq!(model.effective().vault_idle_lock_minutes, None);
@@ -4487,7 +4487,7 @@ mod tests {
         model.update(Message::VaultIdleLockSelected(IdleLockChoice(None)));
 
         assert_eq!(find(&model, RowId::VaultIdleLock).state, RowState::Fixed);
-        assert_eq!(model.effective().vault_idle_lock_minutes, Some(15));
+        assert_eq!(model.effective().vault_idle_lock_minutes, Some(1_440));
         assert!(!dir.path().join(settings::SETTINGS_FILE_NAME).exists());
     }
 
@@ -6591,7 +6591,7 @@ mod tests {
             assert!(
                 matches!(
                     vault[0][..],
-                    [Message::VaultIdleLockSelected(IdleLockChoice(Some(30)))]
+                    [Message::VaultIdleLockSelected(IdleLockChoice(Some(2_880)))]
                 ),
                 "{:?}",
                 vault[0]

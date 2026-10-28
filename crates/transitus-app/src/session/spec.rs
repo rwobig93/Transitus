@@ -2174,6 +2174,7 @@ mod tests {
                 tab_title: TabTitle::default(),
                 folder: None,
                 action_bar: true,
+                bar_position: Default::default(),
                 inherited_login: None,
             };
         let cases = [

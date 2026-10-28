@@ -48,6 +48,7 @@ use std::time::Instant;
 
 use iced::widget::{Stack, container, space, text};
 use iced::{Element, Length, Size, Task, window};
+use transitus_core::model::RdpBarPosition;
 use transitus_display::{Monitor, MonitorLayout, ScaleMode, SharedFramebuffer};
 
 use crate::monitors;
@@ -367,6 +368,13 @@ impl MonitorWindows {
     pub fn set_action_bar(&mut self, group: MonitorGroup, action_bar: bool) {
         for window in self.windows.values_mut().filter(|w| w.group == group) {
             window.action_bar = action_bar;
+        }
+    }
+
+    /// Moves the action bar of every window of `group` to the edge its owning tab chose.
+    pub fn set_bar_position(&mut self, group: MonitorGroup, position: RdpBarPosition) {
+        for window in self.windows.values_mut().filter(|w| w.group == group) {
+            window.bar.set_position(position);
         }
     }
 

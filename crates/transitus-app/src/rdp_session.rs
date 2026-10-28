@@ -65,8 +65,9 @@ use iced::{Element, Task, window};
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    CredentialRef, ProfileProtocol, ProtocolConfig, RdpChannelGate, RdpChannelSettings,
-    RdpMonitorChoice, RdpSecurity, RdpSettings, RemoteDesktopUiSettings, Session, SessionId,
+    CredentialRef, ProfileProtocol, ProtocolConfig, RdpBarPosition, RdpChannelGate,
+    RdpChannelSettings, RdpMonitorChoice, RdpSecurity, RdpSettings, RemoteDesktopUiSettings,
+    Session, SessionId,
 };
 use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode, Tightened};
 use transitus_core::tab_title::{TabTitle, TitleContext};
@@ -190,6 +191,8 @@ pub struct RdpTarget {
     pub folder: Option<String>,
     /// Whether the tab shows the remote action bar's chords: the resolved unit.
     pub action_bar: bool,
+    /// The edge of the display the remote action bar sits on: the resolved unit.
+    pub bar_position: RdpBarPosition,
     /// The credential a protocol profile gave, always used (the certificate is checked before
     /// CredSSP or the logon); the certificate question names it and the user name stays out of
     /// the routing cookie sent before the TLS handshake.
@@ -232,6 +235,7 @@ impl RdpTarget {
             action_bar: rdp
                 .action_bar
                 .unwrap_or_else(|| RemoteDesktopUiSettings::builtin().action_bar),
+            bar_position: settings.action_bar_position,
             inherited_login: None,
         }))
     }
@@ -301,6 +305,7 @@ impl RdpTarget {
             tab_title: defaults.tab_title(),
             folder: None,
             action_bar: defaults.action_bar(),
+            bar_position: settings.action_bar_position,
             inherited_login: None,
         }))
     }
@@ -954,7 +959,7 @@ impl RdpSessions {
                 target.title_context(&username),
             ),
         );
-        let chrome = self.chrome(windows, tab, target.action_bar);
+        let chrome = self.chrome(windows, tab, &target);
         // Read once per session; the server keeps the layout it is told until the next connect.
         let keyboard_layout = KeyboardLayoutChoice::detect().klid;
         if let Some(display) = display(windows, tab) {
@@ -1117,6 +1122,7 @@ impl RdpSessions {
                         .set_keyboard_layout(Some(KeyboardLayout(keyboard_layout)));
                 }
                 windows.set_monitor_action_bar(group, entry.target.action_bar);
+                windows.set_monitor_bar_position(group, entry.target.bar_position);
                 entry.group = Some(group);
                 task
             }
@@ -1183,7 +1189,7 @@ impl RdpSessions {
         if self.entries.contains_key(&tab) || display(windows, tab).is_none() {
             return;
         }
-        let chrome = self.chrome(windows, tab, request.target.action_bar);
+        let chrome = self.chrome(windows, tab, &request.target);
         let mut entry = Entry::new(
             request.target,
             chrome,
@@ -1209,16 +1215,18 @@ impl RdpSessions {
     }
 
     /// The snapshot of `tab`'s body, putting an [`RdpTab`] on the tab first when it has none.
-    fn chrome(&self, windows: &mut WindowModes, tab: TabId, action_bar: bool) -> SharedSnapshot {
+    fn chrome(&self, windows: &mut WindowModes, tab: TabId, target: &RdpTarget) -> SharedSnapshot {
         if let Some((_, chrome)) = windows.display_tab_mut::<RdpTab>(tab) {
-            chrome.set_action_bar(action_bar);
+            chrome.set_action_bar(target.action_bar);
+            chrome.set_bar_position(target.bar_position);
             return chrome.shared();
         }
         let Some(display) = display(windows, tab).map(|display| display.id()) else {
             return SharedSnapshot::default();
         };
-        let chrome =
-            RdpTab::new(tab, display, self.tab_actions.clone()).with_action_bar(action_bar);
+        let chrome = RdpTab::new(tab, display, self.tab_actions.clone())
+            .with_action_bar(target.action_bar)
+            .with_bar_position(target.bar_position);
         let shared = chrome.shared();
         windows.attach_chrome(tab, Box::new(chrome));
         shared
@@ -1276,15 +1284,19 @@ impl RdpSessions {
             };
             let target = &mut entry.target;
             let bar_changed = target.action_bar != look.action_bar;
+            let position_changed = target.bar_position != look.bar_position;
             let title_changed = target.tab_title != look.tab_title;
             target.action_bar = look.action_bar;
+            target.bar_position = look.bar_position;
             target.tab_title = look.tab_title;
-            if bar_changed {
+            if bar_changed || position_changed {
                 if let Some((_, chrome)) = windows.display_tab_mut::<RdpTab>(*tab) {
                     chrome.set_action_bar(look.action_bar);
+                    chrome.set_bar_position(look.bar_position);
                 }
                 if let Some(group) = entry.group {
                     windows.set_monitor_action_bar(group, look.action_bar);
+                    windows.set_monitor_bar_position(group, look.bar_position);
                 }
             }
             if title_changed && let Some(user) = self.usernames.get(&target.key.to_string()) {

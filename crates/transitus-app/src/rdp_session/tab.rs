@@ -14,6 +14,7 @@ use std::time::Instant;
 use iced::widget::{row, text};
 use iced::{Element, Task};
 use tokio::sync::mpsc;
+use transitus_core::model::RdpBarPosition;
 
 use crate::dialogs::ModalKeys;
 use crate::session::connect::{ConnectionState, DisconnectReason};
@@ -231,6 +232,21 @@ impl RdpTab {
 
     pub fn set_action_bar(&mut self, action_bar: bool) {
         self.action_bar = action_bar;
+    }
+
+    /// Puts the action bar on `position`, its edge of the display.
+    pub fn with_bar_position(mut self, position: RdpBarPosition) -> Self {
+        self.bar.set_position(position);
+        self
+    }
+
+    pub fn set_bar_position(&mut self, position: RdpBarPosition) {
+        self.bar.set_position(position);
+    }
+
+    #[cfg(test)]
+    pub fn bar_position(&self) -> RdpBarPosition {
+        self.bar.position()
     }
 
     #[cfg(test)]

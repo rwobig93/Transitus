@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use transitus_core::model::{
-    CredentialRef, ProfileProtocol, ProtocolConfig, RdpSettings, RemoteDesktopUiSettings,
-    RemoteDesktopUiSources, Session, SessionId, VncSettings,
+    CredentialRef, ProfileProtocol, ProtocolConfig, RdpBarPosition, RdpSettings, RdpSources,
+    RemoteDesktopUiSettings, RemoteDesktopUiSources, Session, SessionId, VncSettings,
 };
 use transitus_core::profiles::protocol::{Effective, Resolved};
 use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
@@ -22,6 +22,8 @@ use crate::vnc::connect::SecurityChoice;
 pub struct RemoteLook {
     /// Whether the tab shows the remote action bar's chords.
     pub action_bar: bool,
+    /// The edge of the display the action bar sits on; only RDP tabs use it.
+    pub bar_position: RdpBarPosition,
     pub tab_title: TabTitle,
 }
 
@@ -64,6 +66,7 @@ impl ProfileInputs {
         let profiles = self.load(Some(dir));
         let effective = profiles.resolve(&saved.session);
         let action_bar = action_bar(effective.remote_desktop.as_ref());
+        let bar_position = bar_position(effective.rdp.as_ref());
         let session = profiles.materialise(&saved.session);
         let inherited_login = InheritedLogin::of(&effective);
         ResolvedSession {
@@ -72,6 +75,7 @@ impl ProfileInputs {
                 store: saved.store,
             },
             action_bar,
+            bar_position,
             inherited_login,
             profiles,
         }
@@ -91,6 +95,7 @@ impl ProfileInputs {
             let defaults = QuickProfile::new(&self.load(dir), protocol, true);
             return Some(RemoteLook {
                 action_bar: defaults.action_bar(),
+                bar_position: defaults.rdp().action_bar_position,
                 tab_title: defaults.tab_title(),
             });
         };
@@ -101,6 +106,7 @@ impl ProfileInputs {
         let resolved = self.resolve(dir?, found);
         Some(RemoteLook {
             action_bar: resolved.action_bar,
+            bar_position: resolved.bar_position,
             tab_title: resolved.saved.session.terminal.tab_title,
         })
     }
@@ -115,6 +121,14 @@ fn action_bar(unit: Option<&Resolved<RemoteDesktopUiSettings, RemoteDesktopUiSou
     )
 }
 
+/// The edge of the display the action bar sits on: the resolved unit, else the built-in value.
+fn bar_position(unit: Option<&Resolved<RdpSettings, RdpSources>>) -> RdpBarPosition {
+    unit.map_or_else(
+        || RdpSettings::builtin().action_bar_position,
+        |unit| unit.settings.action_bar_position,
+    )
+}
+
 /// A saved session with every unit at its effective value, and what resolves the sessions it
 /// jumps through.
 pub struct ResolvedSession {
@@ -122,6 +136,8 @@ pub struct ResolvedSession {
     pub saved: SavedSession,
     /// Whether the tab shows the remote action bar's chords.
     pub action_bar: bool,
+    /// The edge of the display the action bar sits on (RDP).
+    pub bar_position: RdpBarPosition,
     /// What of the session's login a protocol profile gave, read before the session was
     /// materialised (which makes every unit look like the session's own).
     pub inherited_login: Option<InheritedLogin>,

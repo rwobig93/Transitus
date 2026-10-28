@@ -492,6 +492,7 @@ mod tests {
             tab_title: Default::default(),
             folder: None,
             action_bar: true,
+            bar_position: Default::default(),
             inherited_login: None,
         }
     }

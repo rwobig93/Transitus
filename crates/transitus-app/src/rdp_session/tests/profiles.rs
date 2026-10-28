@@ -4,8 +4,8 @@
 
 use tokio::net::TcpListener;
 use transitus_core::model::{
-    ClipboardSharing, CredentialRef, ProfileProtocol, ProxyChoice, RdpDriveShare, RdpMonitorChoice,
-    RdpProtocolProfile, RdpShare, RdpSmartCardShare,
+    ClipboardSharing, CredentialRef, ProfileProtocol, ProxyChoice, RdpBarPosition, RdpDriveShare,
+    RdpMonitorChoice, RdpProtocolProfile, RdpShare, RdpSmartCardShare,
 };
 use transitus_core::profiles::Profiles;
 use transitus_rdp::{Refreshed, RetryRefresh as _};
@@ -567,6 +567,96 @@ fn the_action_bar_flag_of_a_tab_is_the_resolved_unit() {
         .expect("RDP")
         .expect("resolves");
     assert!(!quick.action_bar);
+}
+
+#[test]
+fn the_bar_position_of_a_tab_is_the_resolved_unit() {
+    let desk = Desk::new();
+    let session = bare("win.example");
+    desk.save_bare(&session);
+    assert_eq!(
+        desk.target(&session).bar_position,
+        RdpBarPosition::Left,
+        "nothing sets it: the built-in"
+    );
+
+    desk.default_profile(|profile| profile.rdp.action_bar_position = Some(RdpBarPosition::Top));
+    assert_eq!(desk.target(&session).bar_position, RdpBarPosition::Top);
+
+    let mut own = bare("own.example");
+    set_rdp(&mut own, |rdp| {
+        rdp.action_bar_position = Some(RdpBarPosition::Bottom);
+    });
+    desk.save_bare(&own);
+    assert_eq!(
+        desk.target(&own).bar_position,
+        RdpBarPosition::Bottom,
+        "the session wins"
+    );
+
+    let profiles = desk.rdp.profiles.load(Some(desk.dir.path()));
+    let defaults = QuickProfile::new(&profiles, ProfileProtocol::Rdp, false);
+    let quick = RdpTarget::quick(&quick_request(3389), &defaults, &ProxyMode::System)
+        .expect("RDP")
+        .expect("resolves");
+    assert_eq!(quick.bar_position, RdpBarPosition::Top);
+}
+
+/// The edge the RDP tab `tab` draws its action bar on.
+fn tab_bar_position(windows: &mut WindowModes, tab: TabId) -> RdpBarPosition {
+    let (_, chrome) = windows.display_tab_mut::<RdpTab>(tab).expect("an RDP tab");
+    chrome.bar_position()
+}
+
+#[test]
+fn saving_the_rdp_default_moves_the_action_bar_of_the_open_tabs_that_inherit_it_without_reconnecting()
+ {
+    let mut desk = Desk::new();
+    let inheriting = bare("win.example");
+    desk.save_bare(&inheriting);
+    let mut own = bare("own.example");
+    set_rdp(&mut own, |rdp| {
+        rdp.action_bar_position = Some(RdpBarPosition::Bottom);
+    });
+    desk.save_bare(&own);
+    let mut windows = windows();
+    let target = desk.target(&inheriting);
+    let follower = connect(&mut desk.rdp, &mut windows, target);
+    let target = desk.target(&own);
+    let owner = connect(&mut desk.rdp, &mut windows, target);
+    let generation = desk.rdp.entries[&follower].generation;
+    assert_eq!(
+        tab_bar_position(&mut windows, follower),
+        RdpBarPosition::Left
+    );
+
+    desk.default_profile(|profile| profile.rdp.action_bar_position = Some(RdpBarPosition::Right));
+    reapply(&mut desk, &mut windows);
+
+    assert_eq!(
+        tab_bar_position(&mut windows, follower),
+        RdpBarPosition::Right
+    );
+    assert_eq!(
+        tab_bar_position(&mut windows, owner),
+        RdpBarPosition::Bottom,
+        "its own"
+    );
+    assert_eq!(
+        desk.rdp.entries[&follower].generation, generation,
+        "nothing reconnected"
+    );
+
+    Profiles::<RdpProtocolProfile>::open(desk.dir.path())
+        .expect("profiles")
+        .set_default(None)
+        .expect("no default");
+    reapply(&mut desk, &mut windows);
+    assert_eq!(
+        tab_bar_position(&mut windows, follower),
+        RdpBarPosition::Left,
+        "the built-in"
+    );
 }
 
 #[test]

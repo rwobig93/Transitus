@@ -1,10 +1,11 @@
-//! The remote action bar: buttons on the left edge of a remote display that send the key chords
-//! the local keyboard cannot ([`KeyCombo`]; Windows never passes Ctrl+Alt+Del to an
-//! application).
+//! The remote action bar: buttons on an edge of a remote display (the left one unless the
+//! session chose another, [`RdpBarPosition`]) that send the key chords the local keyboard
+//! cannot ([`KeyCombo`]; Windows never passes Ctrl+Alt+Del to an application).
 //!
 //! [`ActionBar`] is the state a tab body (or a full-screen window) keeps, and
-//! [`ActionBar::over`] draws the display with the bar stacked over its left edge. The bar is a
-//! thin handle until the pointer reaches it, then a column of buttons; leaving folds it again, at
+//! [`ActionBar::over`] draws the display with the bar stacked over its edge. The bar is a
+//! thin handle until the pointer reaches it, then a column of buttons (a row on the top and
+//! bottom edges); leaving folds it again, at
 //! once or, with an auto-collapse delay, that long after (an expanded start runs the delay too).
 //! The time comes in with every [`ActionBar::update`], so the state machine is tested without
 //! waiting. Extra buttons such as Exit full screen go before the chords
@@ -29,8 +30,9 @@
 //!   no position (iced's stack makes the cursor levitate for lower layers) and no presses, so
 //!   neither moves nor clicks reach the remote side and a click on the bar does not count as a
 //!   click outside the display
-//! - the bar has a fixed width and the display keeps its full size under it, so showing or
-//!   folding the bar never resizes the remote desktop
+//! - the bar has a fixed size and the display keeps its full size under it on every edge, so
+//!   showing, folding or moving the bar never resizes the remote desktop or shifts its pointer
+//!   coordinates
 //!
 //! The "Remote action bar" unit of a session or its protocol profile hides the chords of its
 //! tab. The leading buttons stay: a full-screen window has no other visible way out, so with the
@@ -40,10 +42,12 @@
 use std::convert::Infallible;
 use std::time::{Duration, Instant};
 
+use iced::alignment::{Horizontal, Vertical};
 use iced::widget::tooltip::Position;
-use iced::widget::{button, column, container, mouse_area, opaque, space, stack, text};
-use iced::{Alignment, Element, Length, Task};
+use iced::widget::{button, column, container, mouse_area, opaque, row, space, stack, text};
+use iced::{Element, Length, Task};
 
+use transitus_core::model::RdpBarPosition;
 pub use transitus_display::KeyCombo;
 
 use super::annotated::annotate;
@@ -114,10 +118,11 @@ pub struct ActionBar<L = Infallible> {
     hovered: bool,
     auto_collapse: Option<Duration>,
     collapse_at: Option<Instant>,
+    position: RdpBarPosition,
 }
 
 impl<L: Copy + Send + 'static> ActionBar<L> {
-    /// A bar folded to its handle that opens while the pointer is on it.
+    /// A bar folded to its handle on the left edge that opens while the pointer is on it.
     pub fn collapsed(combos: &'static [KeyCombo]) -> Self {
         Self {
             leading: Vec::new(),
@@ -126,7 +131,13 @@ impl<L: Copy + Send + 'static> ActionBar<L> {
             hovered: false,
             auto_collapse: None,
             collapse_at: None,
+            position: RdpBarPosition::default(),
         }
+    }
+
+    /// Moves the bar to another edge of the display; its open or folded state stays.
+    pub fn set_position(&mut self, position: RdpBarPosition) {
+        self.position = position;
     }
 
     /// Applies `message` at `now`: the action of a pressed button, and the auto-collapse timer
@@ -172,9 +183,10 @@ impl<L: Copy + Send + 'static> ActionBar<L> {
         })
     }
 
-    /// `content` (the remote display) with the bar over its left edge: the leading buttons,
-    /// and the chords when `chords`; nothing over it when that leaves no button. Either way
-    /// `content` is the first layer of a stack, so hiding the bar keeps its widget state.
+    /// `content` (the remote display) with the bar over its edge (the left one unless
+    /// [`Self::set_position`] chose another): the leading buttons, and the chords when
+    /// `chords`; nothing over it when that leaves no button. Either way `content` is the first
+    /// layer of a stack, so hiding the bar keeps its widget state.
     pub fn over<'a, M: 'a>(
         &'a self,
         content: impl Into<Element<'a, M>>,
@@ -189,32 +201,41 @@ impl<L: Copy + Send + 'static> ActionBar<L> {
         stack![content.into(), bar].into()
     }
 
-    /// The bar alone: as tall as its parent, as wide as the handle or the buttons, centered
-    /// vertically on the left edge.
+    /// The bar alone, as large as its parent: a handle or the buttons against its edge,
+    /// centered along it. A column on the left and right edges, a row on the top and bottom.
     fn view(&self, chords: bool) -> Element<'_, Message<L>> {
+        let position = self.position;
         let face: Element<'_, Message<L>> = if self.expanded {
-            let leading = self
-                .leading
-                .iter()
-                .map(|lead| Self::button(lead.label, lead.tip, Action::Lead(lead.action)));
+            let leading = self.leading.iter().map(|lead| {
+                Self::button(lead.label, lead.tip, Action::Lead(lead.action), position)
+            });
             let combos = self.combos.iter().filter(|_| chords).map(|&combo| {
                 Self::button(
                     strings::key_combo_label(combo),
                     strings::key_combo_tip(combo),
                     Action::Send(combo),
+                    position,
                 )
             });
-            container(
+            let buttons: Element<'_, Message<L>> = if position.is_vertical() {
                 column(leading.chain(combos))
                     .spacing(SPACE_XS)
-                    .width(BUTTONS_WIDTH),
-            )
-            .padding(SPACE_XS)
-            .style(style::chip)
-            .into()
+                    .width(BUTTONS_WIDTH)
+                    .into()
+            } else {
+                row(leading.chain(combos)).spacing(SPACE_XS).into()
+            };
+            container(buttons)
+                .padding(SPACE_XS)
+                .style(style::chip)
+                .into()
         } else {
-            let handle =
-                container(space().width(HANDLE_WIDTH).height(HANDLE_HEIGHT)).style(style::chip);
+            let (width, height) = if position.is_vertical() {
+                (HANDLE_WIDTH, HANDLE_HEIGHT)
+            } else {
+                (HANDLE_HEIGHT, HANDLE_WIDTH)
+            };
+            let handle = container(space().width(width).height(height)).style(style::chip);
             annotate(
                 handle,
                 ControlName {
@@ -227,22 +248,38 @@ impl<L: Copy + Send + 'static> ActionBar<L> {
         let area = mouse_area(face)
             .on_enter(Message::Hovered(true))
             .on_exit(Message::Hovered(false));
+        let (across, along) = match position {
+            RdpBarPosition::Left => (Horizontal::Left, Vertical::Center),
+            RdpBarPosition::Right => (Horizontal::Right, Vertical::Center),
+            RdpBarPosition::Top => (Horizontal::Center, Vertical::Top),
+            RdpBarPosition::Bottom => (Horizontal::Center, Vertical::Bottom),
+        };
         container(opaque(area))
+            .width(Length::Fill)
             .height(Length::Fill)
-            .align_y(Alignment::Center)
+            .align_x(across)
+            .align_y(along)
             .into()
     }
 
-    /// A pointer-only button with its tip on the right.
+    /// A pointer-only button with its tip on the side away from the bar's edge, clear of the
+    /// buttons.
     fn button(
         label: &'static str,
         hint: &'static str,
         action: Action<L>,
+        position: RdpBarPosition,
     ) -> Element<'static, Message<L>> {
+        let (width, tip_side) = match position {
+            RdpBarPosition::Left => (Length::Fill, Position::Right),
+            RdpBarPosition::Right => (Length::Fill, Position::Left),
+            RdpBarPosition::Top => (Length::Shrink, Position::Bottom),
+            RdpBarPosition::Bottom => (Length::Shrink, Position::Top),
+        };
         let face = button(text(label).size(TEXT_SM))
             .on_press(Message::Pressed(action))
             .style(style::button_ghost)
-            .width(Length::Fill);
+            .width(width);
         let named = annotate(
             face,
             ControlName {
@@ -251,7 +288,7 @@ impl<L: Copy + Send + 'static> ActionBar<L> {
                 labelled: true,
             },
         );
-        tip(named, tip_element(hint), Position::Right)
+        tip(named, tip_element(hint), tip_side)
     }
 }
 
@@ -285,6 +322,11 @@ impl<L: Copy + Send + 'static> ActionBar<L> {
     #[cfg(test)]
     pub fn is_expanded(&self) -> bool {
         self.expanded
+    }
+
+    #[cfg(test)]
+    pub fn position(&self) -> RdpBarPosition {
+        self.position
     }
 }
 
@@ -327,7 +369,9 @@ impl ActionBar<ExitFullscreen> {
             }
             FullscreenChange::Left => (Self::collapsed(&KeyCombo::ALL), Task::none()),
         };
+        let position = self.position;
         *self = bar;
+        self.position = position;
         timer
     }
 
@@ -587,6 +631,150 @@ mod tests {
                 .all(|(_, bounds)| bounds.x < BUTTONS_WIDTH + 2.0 * SPACE_XS),
             "a fixed width column on the left edge"
         );
+    }
+
+    /// The size of the probe window.
+    const WINDOW: (f32, f32) = (900.0, 700.0);
+
+    fn positioned(position: RdpBarPosition) -> ActionBar<Lead> {
+        let mut bar = ActionBar::collapsed(&KeyCombo::ALL);
+        bar.set_position(position);
+        bar
+    }
+
+    #[test]
+    fn the_folded_handle_sits_centered_on_the_chosen_edge_and_the_display_keeps_all_its_area() {
+        let (width, height) = WINDOW;
+        for position in RdpBarPosition::ALL {
+            let bar = positioned(position);
+            let mut probe = Probe::new(view(&bar, true));
+            let handle = names(&mut probe)[0].1;
+            let (vertical, thin) = (position.is_vertical(), HANDLE_WIDTH + 2.0);
+            assert_eq!(
+                (handle.width <= thin, handle.height <= thin),
+                (vertical, !vertical),
+                "{position:?} {handle:?}: a thin strip along the edge"
+            );
+            match position {
+                RdpBarPosition::Left => assert_eq!(handle.x, 0.0),
+                RdpBarPosition::Right => assert_eq!(handle.x + handle.width, width),
+                RdpBarPosition::Top => assert_eq!(handle.y, 0.0),
+                RdpBarPosition::Bottom => assert_eq!(handle.y + handle.height, height),
+            }
+            let center = handle.center();
+            if vertical {
+                assert_eq!(
+                    center.y,
+                    height / 2.0,
+                    "{position:?} centered along the edge"
+                );
+            } else {
+                assert_eq!(
+                    center.x,
+                    width / 2.0,
+                    "{position:?} centered along the edge"
+                );
+            }
+            assert_eq!(
+                probe.send_at(&[moved(center)], center),
+                [Msg::Bar(Message::Hovered(true))],
+                "{position:?}: the handle is opaque"
+            );
+            // Every corner of the window not under the handle still reaches the display, so
+            // the display spans the whole window whatever the edge.
+            for corner in [
+                Point::new(1.0, 1.0),
+                Point::new(width - 1.0, 1.0),
+                Point::new(1.0, height - 1.0),
+                Point::new(width - 1.0, height - 1.0),
+                Point::new(width / 2.0, height / 2.0),
+            ] {
+                assert!(
+                    probe
+                        .send_at(&[moved(corner)], corner)
+                        .contains(&Msg::Under),
+                    "{position:?} {corner:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_open_bar_is_a_column_on_the_side_edges_and_a_row_on_the_top_and_bottom() {
+        TipDelay::instant_on_this_thread();
+        let (width, height) = WINDOW;
+        let reach = BUTTONS_WIDTH + 2.0 * SPACE_XS;
+        // A row of one-line buttons is well under this tall.
+        const ROW_REACH: f32 = 60.0;
+        for position in RdpBarPosition::ALL {
+            let mut bar = positioned(position);
+            let _ = bar.update(Message::Hovered(true), Instant::now());
+            let mut probe = Probe::new(view(&bar, true));
+            let buttons = names(&mut probe);
+            assert_eq!(buttons.len(), KeyCombo::ALL.len(), "{position:?}");
+            let boxes: Vec<Rectangle> = buttons.iter().map(|(_, bounds)| *bounds).collect();
+            for pair in boxes.windows(2) {
+                if position.is_vertical() {
+                    assert_eq!(pair[0].x, pair[1].x, "{position:?} one column");
+                    assert!(
+                        pair[0].y + pair[0].height <= pair[1].y,
+                        "{position:?} in order"
+                    );
+                } else {
+                    assert_eq!(pair[0].y, pair[1].y, "{position:?} one row");
+                    assert!(
+                        pair[0].x + pair[0].width <= pair[1].x,
+                        "{position:?} in order"
+                    );
+                }
+            }
+            let every = |inside: &dyn Fn(&Rectangle) -> bool| boxes.iter().all(inside);
+            let on_edge = match position {
+                RdpBarPosition::Left => every(&|b| b.x < reach),
+                RdpBarPosition::Right => every(&|b| b.x + b.width > width - reach),
+                RdpBarPosition::Top => every(&|b| b.y < ROW_REACH),
+                RdpBarPosition::Bottom => every(&|b| b.y + b.height > height - ROW_REACH),
+            };
+            assert!(on_edge, "{position:?} {boxes:?}");
+
+            let on = boxes[0].center();
+            assert!(
+                !probe.send_at(&[moved(on)], on).contains(&Msg::Under),
+                "{position:?}: the pointer over a button stays off the display"
+            );
+            let click = probe.send_at(&[pressed(), released()], on);
+            assert!(
+                click.contains(&Msg::Bar(Message::Pressed(Action::Send(
+                    KeyCombo::CtrlAltDel
+                )))),
+                "{position:?} {click:?}"
+            );
+            let middle = Point::new(width / 2.0, height / 2.0);
+            assert!(
+                probe
+                    .send_at(&[moved(middle)], middle)
+                    .contains(&Msg::Under),
+                "{position:?}: the rest of the display gets the pointer"
+            );
+        }
+    }
+
+    #[test]
+    fn moving_the_bar_keeps_it_open_and_a_full_screen_bar_keeps_its_edge() {
+        let now = Instant::now();
+        let mut bar = TabBar::collapsed(&KeyCombo::ALL);
+        bar.set_position(RdpBarPosition::Bottom);
+        let _ = bar.update(Message::Hovered(true), now);
+        bar.set_position(RdpBarPosition::Top);
+        assert!(bar.is_expanded());
+        for change in [
+            FullscreenChange::Entered,
+            FullscreenChange::Joined,
+            FullscreenChange::Left,
+        ] {
+            let _ = bar.follow(change, now);
+            assert_eq!(bar.position, RdpBarPosition::Top, "{change:?}");
+        }
     }
 
     #[test]

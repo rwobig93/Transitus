@@ -78,6 +78,7 @@ use std::path::{Path, PathBuf};
 
 use iced::widget::space;
 use iced::{Element, Size, Subscription, Task, window};
+use transitus_core::model::RdpBarPosition;
 use transitus_core::settings::{TitleBarStyle, WindowMode};
 use transitus_display::Monitor;
 use transitus_term::security_gate::SharedEscapePolicy;
@@ -601,6 +602,11 @@ impl WindowModes {
     /// Gives every window of `group` the action bar flag of its tab.
     pub fn set_monitor_action_bar(&mut self, group: MonitorGroup, action_bar: bool) {
         self.monitors.set_action_bar(group, action_bar);
+    }
+
+    /// Moves the action bar of every window of `group` to the edge its tab chose.
+    pub fn set_monitor_bar_position(&mut self, group: MonitorGroup, position: RdpBarPosition) {
+        self.monitors.set_bar_position(group, position);
     }
 
     /// Monitor window groups that closed since the last call.

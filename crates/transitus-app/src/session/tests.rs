@@ -65,6 +65,7 @@ mod reapply_profiles;
 mod reconnect_properties;
 mod reconnect_unlock;
 mod saved_reread;
+mod scrollback_cap;
 mod ssh_options;
 mod tab_title;
 

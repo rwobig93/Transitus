@@ -115,6 +115,7 @@ pub use self::{
     port_knock::KnockEdit,
     protocol_tabs::{ProtocolEdit, SshEdit},
     ssh_forwarding::ForwardingEdit,
+    terminal::TerminalEdit,
 };
 
 const PADDING: f32 = 16.0;

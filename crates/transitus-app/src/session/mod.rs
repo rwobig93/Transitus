@@ -353,6 +353,8 @@ pub struct Sessions {
     file_opens: Vec<FileOpen>,
     /// The OS asks for reduced motion: terminals draw blinking text steadily.
     reduced_motion: bool,
+    /// The administrator's cap on the history lines of every terminal; `None` when unmanaged.
+    scrollback_cap: Option<u32>,
     /// Tests: pump receivers kept instead of iced tasks.
     #[cfg(test)]
     collected: Option<Vec<(TabId, u64, mpsc::Receiver<PumpEvent>)>>,
@@ -396,6 +398,7 @@ impl Sessions {
             },
             file_opens: Vec::new(),
             reduced_motion: false,
+            scrollback_cap: None,
             #[cfg(test)]
             collected: None,
             #[cfg(test)]
@@ -505,6 +508,7 @@ impl Sessions {
         });
         self.hub_rx = Some(rx);
         self.data_dir = Some(data_dir.to_owned());
+        self.scrollback_cap = effective.terminal_scrollback_cap;
         drop(Self::sweep_session_logs(
             data_dir,
             effective.session_log_retention_days,
@@ -1051,28 +1055,52 @@ impl Sessions {
             settings,
             defaults.highlight,
         );
-        Self::apply_terminal_units(terminal, settings);
+        Self::apply_terminal_units(terminal, settings, self.scrollback_cap);
     }
 
     /// Gives `terminal` the cursor blink, the blinking text switch and the history limit
-    /// `settings` resolve to (a unit the settings leave unset is the built-in value). Only a
-    /// changed value touches the terminal; a smaller history limit evicts the oldest history at
-    /// once.
-    fn apply_terminal_units(terminal: &mut Terminal, settings: &TerminalSettings) {
+    /// `settings` resolve to (a unit the settings leave unset is the built-in value), the
+    /// history held to the administrator's `cap`. Only a changed value touches the terminal; a
+    /// smaller history limit evicts the oldest history at once.
+    fn apply_terminal_units(
+        terminal: &mut Terminal,
+        settings: &TerminalSettings,
+        cap: Option<u32>,
+    ) {
         let builtin = TerminalGroupSettings::builtin();
+        terminal.set_default_cursor_blink(settings.cursor_blink.unwrap_or(builtin.cursor_blink));
+        terminal.set_text_blink(settings.text_blink.unwrap_or(builtin.text_blink));
+        Self::apply_scrollback(terminal, settings, cap);
+    }
+
+    /// Gives `terminal` the history limit `settings` resolve to, held to the administrator's
+    /// `cap`.
+    fn apply_scrollback(terminal: &mut Terminal, settings: &TerminalSettings, cap: Option<u32>) {
         let units = TerminalGroupSettings {
-            cursor_blink: settings.cursor_blink.unwrap_or(builtin.cursor_blink),
-            text_blink: settings.text_blink.unwrap_or(builtin.text_blink),
             scrollback_lines: settings
                 .scrollback_lines
-                .unwrap_or(builtin.scrollback_lines),
-            ..builtin
+                .unwrap_or(TerminalGroupSettings::builtin().scrollback_lines),
+            ..TerminalGroupSettings::builtin()
         };
-        terminal.set_default_cursor_blink(units.cursor_blink);
-        terminal.set_text_blink(units.text_blink);
-        terminal.set_scrollback(ScrollbackConfig::for_lines(
-            units.scrollback_limit() as usize
-        ));
+        let limit = units.scrollback_limit();
+        let limit = cap.map_or(limit, |cap| limit.min(cap));
+        terminal.set_scrollback(ScrollbackConfig::for_lines(limit as usize));
+    }
+
+    /// Holds every terminal, open or later, to the administrator's `cap` on history lines
+    /// (`None` lifts it). Open terminals follow at once: a cap below the history a tab holds
+    /// evicts its oldest lines, and a lifted cap gives the tab its own limit back for new
+    /// output, the evicted lines staying gone.
+    pub fn set_scrollback_cap(&mut self, cap: Option<u32>, windows: &mut WindowModes) {
+        if self.scrollback_cap == cap {
+            return;
+        }
+        self.scrollback_cap = cap;
+        for (tab, entry) in &self.entries {
+            if let Some(terminal) = windows.terminal_mut(*tab) {
+                Self::apply_scrollback(terminal, &entry.spec.terminal, cap);
+            }
+        }
     }
 
     /// The OS asks for reduced motion (or no longer does): every open terminal and every later one

@@ -2083,6 +2083,7 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::DeviceInvalid => "Enter the serial device",
         ErrorKind::BaudRateInvalid => "The baud rate must be a positive number",
         ErrorKind::ScrollbackInvalid => "Enter a number from 0 to 100,000",
+        ErrorKind::ScrollbackAboveCap => "That is more lines than your administrator allows",
         ErrorKind::RdpScaleInvalid => {
             "The desktop scale is a whole percentage from 100 to 500, or empty"
         }
@@ -2645,6 +2646,11 @@ pub const EDITOR_NOTE_CURSOR_BLINK: &str = "A program in the terminal can still 
 pub const EDITOR_LABEL_SCROLLBACK: &str = "Scrollback lines";
 pub const EDITOR_NOTE_SCROLLBACK: &str = "0 keeps no history. Applies when the tab connects or reconnects. A smaller value removes the oldest history on Reconnect.";
 pub const EDITOR_SCROLLBACK_PLACEHOLDER: &str = "Lines of history";
+
+/// The note under the scrollback field while the administrator caps the history.
+pub fn editor_scrollback_cap(cap: u32) -> String {
+    format!("Limited to {cap} lines by your administrator")
+}
 pub const EDITOR_LABEL_TEXT_BLINK: &str = "Blinking text";
 pub const EDITOR_NOTE_TEXT_BLINK: &str =
     "Text a program marks as blinking. Also off when the system asks for reduced motion";

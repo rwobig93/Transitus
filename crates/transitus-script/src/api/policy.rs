@@ -17,11 +17,28 @@ use super::error::ApiError;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SessionPolicy {
     locked: LockedFields,
+    /// The administrator's cap on terminal history lines: writes above it are stored, reads of
+    /// the effective value report the cap.
+    scrollback_cap: Option<u32>,
 }
 
 impl SessionPolicy {
     pub fn new(locked: LockedFields) -> Self {
-        Self { locked }
+        Self {
+            locked,
+            scrollback_cap: None,
+        }
+    }
+
+    /// This policy with the administrator's cap on terminal history lines.
+    #[must_use]
+    pub fn with_scrollback_cap(mut self, cap: Option<u32>) -> Self {
+        self.scrollback_cap = cap;
+        self
+    }
+
+    pub fn scrollback_cap(&self) -> Option<u32> {
+        self.scrollback_cap
     }
 
     /// Checks `next` against `previous` (`None` when creating), both resolved with `profiles`.

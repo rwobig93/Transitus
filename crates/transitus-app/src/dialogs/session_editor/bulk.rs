@@ -1572,6 +1572,39 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_scrollback_above_the_administrators_cap_is_refused_in_a_bulk_edit() {
+        let lab = folder("Lab", None);
+        let ssh = ssh_session("ssh", lab.id, "10.0.0.1");
+        let other = ssh_session("other", lab.id, "10.0.0.2");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[ssh.clone(), other.clone()]);
+        let mut bulk = BulkForm::from_sessions(
+            &[ssh.clone(), other.clone()],
+            FieldPolicy::default().with_scrollback_cap(Some(10_000)),
+        );
+
+        bulk.edit(Edit::Terminal(TerminalEdit::Scrollback("15000".to_owned())))
+            .expect("typed");
+        let errors = store.save_bulk(&bulk).expect_err("above the cap");
+        assert_eq!(
+            errors,
+            [FormError::new(
+                FieldId::TerminalScrollback,
+                ErrorKind::ScrollbackAboveCap
+            )]
+        );
+        assert_eq!(stored(dir.path(), ssh.id), ssh, "nothing written");
+
+        bulk.edit(Edit::Terminal(TerminalEdit::Scrollback("10000".to_owned())))
+            .expect("typed");
+        store.save_bulk(&bulk).expect("the cap itself is fine");
+        for before in [ssh, other] {
+            let mut expected = before.clone();
+            expected.terminal.scrollback_lines = Some(10_000);
+            assert_eq!(stored(dir.path(), before.id), expected);
+        }
+    }
+
+    #[test]
     fn a_remote_desktop_in_the_selection_removes_the_blink_and_scrollback_rows() {
         let lab = folder("Lab", None);
         let with = |kind| form(&[of_kind(ProtocolKind::Ssh, lab.id), of_kind(kind, lab.id)]);

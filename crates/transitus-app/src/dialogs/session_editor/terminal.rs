@@ -20,7 +20,7 @@ use transitus_core::model::{
 use transitus_core::profiles::protocol::FieldSource;
 
 use super::Message;
-use super::fields::{Choice, FieldView, ROW_GAP, UnitState};
+use super::fields::{Choice, FieldView, ROW_GAP, UnitState, note};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::inherit::Inherited;
 use super::profiles::{ProfileInfo, unit_options};
@@ -72,19 +72,24 @@ pub struct TerminalForm {
     settings: TerminalSettings,
     /// The scrollback lines as typed, parsed when validated and saved; `None` inherits.
     scrollback: Option<String>,
+    /// The scrollback lines as stored when the form opened: a value held as stored is not a
+    /// change, so one above the administrator's cap does not block saving other edits.
+    stored_scrollback: Option<String>,
 }
 
 impl TerminalForm {
     pub fn from_session(session: &Session) -> Self {
+        let scrollback = session
+            .terminal
+            .scrollback_lines
+            .map(|lines| lines.to_string());
         Self {
             settings: TerminalSettings {
                 scrollback_lines: None,
                 ..session.terminal.clone()
             },
-            scrollback: session
-                .terminal
-                .scrollback_lines
-                .map(|lines| lines.to_string()),
+            stored_scrollback: scrollback.clone(),
+            scrollback,
         }
     }
 
@@ -126,6 +131,13 @@ impl TerminalForm {
                 .map(Some)
                 .ok_or(())
         })
+    }
+
+    /// Whether the typed `lines` are more than the administrator allows and not the value the
+    /// form opened with.
+    fn above_cap(&self, lines: u32, policy: &FieldPolicy) -> bool {
+        policy.scrollback_cap().is_some_and(|cap| lines > cap)
+            && self.scrollback != self.stored_scrollback
     }
 
     /// Takes the scrollback unit of `from`, for a bulk edit that copies a field's draft over.
@@ -174,14 +186,18 @@ impl TerminalForm {
     /// What is wrong with the draft; a locked unit is skipped, as it is not written.
     pub fn validate(&self, kind: ProtocolKind, policy: &FieldPolicy) -> Vec<FormError> {
         let mut errors = Vec::new();
-        if Self::applies_to(kind)
-            && policy.allows(FieldId::TerminalScrollback)
-            && self.scrollback_lines().is_err()
-        {
-            errors.push(FormError::new(
-                FieldId::TerminalScrollback,
-                ErrorKind::ScrollbackInvalid,
-            ));
+        if Self::applies_to(kind) && policy.allows(FieldId::TerminalScrollback) {
+            match self.scrollback_lines() {
+                Err(()) => errors.push(FormError::new(
+                    FieldId::TerminalScrollback,
+                    ErrorKind::ScrollbackInvalid,
+                )),
+                Ok(Some(lines)) if self.above_cap(lines, policy) => errors.push(FormError::new(
+                    FieldId::TerminalScrollback,
+                    ErrorKind::ScrollbackAboveCap,
+                )),
+                Ok(_) => {}
+            }
         }
         errors
     }
@@ -421,7 +437,7 @@ fn scrollback_row<'a>(
     let state = UnitState::new(unit.is_some(), || {
         strings::editor_inherited_caption(&inherited_lines, &inherited.source)
     });
-    fields.noted_unit_row(
+    let row = fields.noted_unit_row(
         field,
         strings::EDITOR_LABEL_SCROLLBACK,
         &[strings::EDITOR_NOTE_SCROLLBACK],
@@ -433,7 +449,15 @@ fn scrollback_row<'a>(
                 .on_input(|text| Message::Edit(Edit::Terminal(TerminalEdit::Scrollback(text))))
                 .into()
         },
-    )
+    );
+    match fields.form.scrollback_cap() {
+        Some(cap) if fields.applies(field) => {
+            column![row, note(strings::editor_scrollback_cap(cap))]
+                .spacing(4)
+                .into()
+        }
+        _ => row,
+    }
 }
 
 /// Whether scripts may read the tab: a plain box, the session's own choice with nothing to
@@ -955,6 +979,80 @@ mod tests {
         edit_scrollback(&mut form, "100000");
 
         assert!(!scrollback_flagged(&form));
+    }
+
+    fn above_cap(form: &SessionForm) -> bool {
+        form.validate(&NoRefs).contains(&FormError::new(
+            FieldId::TerminalScrollback,
+            ErrorKind::ScrollbackAboveCap,
+        ))
+    }
+
+    fn capped(cap: u32) -> FieldPolicy {
+        FieldPolicy::default().with_scrollback_cap(Some(cap))
+    }
+
+    #[test]
+    fn a_scrollback_above_the_administrators_cap_is_refused_and_the_cap_itself_saves() {
+        for kind in [
+            ProtocolKind::Ssh,
+            ProtocolKind::Telnet,
+            ProtocolKind::Serial,
+        ] {
+            let mut form = SessionForm::from_session(&blank_session(kind), capped(10_000));
+
+            edit_scrollback(&mut form, "15000");
+            assert!(above_cap(&form), "{kind:?}");
+            assert!(!scrollback_flagged(&form), "a number, only too large");
+
+            for fine in ["10000", "9999", "0"] {
+                edit_scrollback(&mut form, fine);
+                assert!(!above_cap(&form), "{kind:?} {fine}");
+            }
+            edit_scrollback(&mut form, "12a");
+            assert!(scrollback_flagged(&form) && !above_cap(&form), "{kind:?}");
+        }
+        let mut free =
+            SessionForm::from_session(&blank_session(ProtocolKind::Ssh), FieldPolicy::default());
+        edit_scrollback(&mut free, "100000");
+        assert!(!above_cap(&free), "no cap, no refusal");
+    }
+
+    #[test]
+    fn a_stored_scrollback_above_the_cap_stays_and_does_not_block_other_edits() {
+        let mut stored = blank_session(ProtocolKind::Ssh);
+        stored.terminal.scrollback_lines = Some(50_000);
+        let mut form = SessionForm::from_session(&stored, capped(10_000));
+        assert!(!above_cap(&form), "held as stored");
+        let mut saved = stored.clone();
+        apply(&form, &mut saved);
+        assert_eq!(saved, stored, "the stored value is written back as it was");
+
+        edit_scrollback(&mut form, "60000");
+        assert!(above_cap(&form), "a changed value above the cap is refused");
+        edit_scrollback(&mut form, "50000");
+        assert!(!above_cap(&form), "back to the stored value");
+        edit_scrollback(&mut form, "8000");
+        assert!(!above_cap(&form));
+    }
+
+    #[test]
+    fn the_scrollback_row_names_the_cap_only_while_the_administrator_sets_one() {
+        let note = strings::editor_scrollback_cap(10_000);
+        assert_eq!(note, "Limited to 10000 lines by your administrator");
+        let stored = blank_session(ProtocolKind::Ssh);
+
+        let capped_form = SessionForm::from_session(&stored, capped(10_000));
+        assert!(general_texts(&capped_form, &context()).contains(&note));
+
+        let free = SessionForm::from_session(&stored, FieldPolicy::default());
+        let shown = general_texts(&free, &context());
+        assert!(
+            !shown
+                .iter()
+                .any(|line| line.contains("by your administrator"))
+        );
+        assert!(shown.contains(&strings::EDITOR_NOTE_SCROLLBACK.to_owned()));
     }
 
     #[test]

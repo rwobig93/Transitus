@@ -343,7 +343,7 @@ impl<'a> ScriptRun<'a> {
         let host = HeadlessHost::with_vault(vault.clone());
         let api = Api::open(&paths.data, locked, Arc::new(host))
             .map_err(|err| Failure::internal(format!("the store cannot be opened: {err}")))?;
-        let api = Arc::new(api);
+        let api = Arc::new(api.with_scrollback_cap(effective.terminal_scrollback_cap));
         let mut registry = EngineRegistry::builtin();
         let server = if python {
             let server = TransientApi::start(api.clone(), state, self.runtime)?;

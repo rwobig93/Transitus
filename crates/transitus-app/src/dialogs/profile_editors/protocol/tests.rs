@@ -14,7 +14,7 @@ use transitus_term::session_log::SessionLogPolicy;
 use super::*;
 use crate::dialogs::profile_editors::shell::{Notice, Problem, Shell};
 use crate::dialogs::session_editor::{
-    Edit, ForwardingEdit, JumpDraft, KnockEdit, ProtocolEdit, SshEdit,
+    Edit, ErrorKind, ForwardingEdit, JumpDraft, KnockEdit, ProtocolEdit, SshEdit, TerminalEdit,
 };
 use crate::panels::focus_probe::Probe;
 use crate::settings_screen::RowState;
@@ -1384,4 +1384,44 @@ fn a_copy_of_a_managed_profile_that_sets_a_locked_unit_is_refused_on_save() {
         ))]
     );
     assert!(f.shell::<SshProtocolProfile>().is_new(), "not saved");
+}
+
+/// Opens a profile of `K` that keeps 500 lines under a cap of 10,000: the row names the cap, a
+/// larger value is refused on save and the cap itself saves.
+fn scrollback_cap_round_trip<K: Kind>() {
+    let mut f = fixture();
+    let id = f.create::<K>("Quiet");
+    let mut profile = f.stored::<K>(id);
+    profile.terminal_mut().expect("a terminal").scrollback_lines = Some(500);
+    save_profile(&f.dir, &profile);
+    let policy = FieldPolicy::default().with_scrollback_cap(Some(10_000));
+    let mut f = fixture_in(f.dir, policy);
+    f.send(ProtocolMessage::Protocol(K::PROTOCOL));
+    f.to::<K>(ShellMessage::Select(id));
+    assert!(texts(f.pane.view()).contains(&strings::editor_scrollback_cap(10_000)));
+
+    f.edit::<K>(Edit::Terminal(TerminalEdit::Scrollback("15000".to_owned())));
+    f.to::<K>(ShellMessage::Save);
+
+    let refusal = strings::form_error(ErrorKind::ScrollbackAboveCap).to_owned();
+    assert!(texts(f.pane.view()).contains(&refusal), "{:?}", K::PROTOCOL);
+    let kept = f.stored::<K>(id);
+    assert_eq!(
+        kept.terminal().expect("a terminal").scrollback_lines,
+        Some(500)
+    );
+
+    f.edit::<K>(Edit::Terminal(TerminalEdit::Scrollback("10000".to_owned())));
+    f.to::<K>(ShellMessage::Save);
+    let saved = f.stored::<K>(id);
+    assert_eq!(
+        saved.terminal().expect("a terminal").scrollback_lines,
+        Some(10_000)
+    );
+}
+
+#[test]
+fn a_profile_editor_names_the_scrollback_cap_and_refuses_a_larger_value() {
+    scrollback_cap_round_trip::<SshProtocolProfile>();
+    scrollback_cap_round_trip::<SerialProtocolProfile>();
 }

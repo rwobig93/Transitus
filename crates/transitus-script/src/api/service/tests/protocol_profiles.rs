@@ -1096,3 +1096,67 @@ async fn get_effective_applies_the_baseline_logging_default_as_policy() {
         json!({ "source": "built_in" })
     );
 }
+
+#[tokio::test]
+async fn get_effective_reports_the_admin_scrollback_cap_while_the_stored_value_stays() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut profile = SshProtocolProfile::empty("History".into());
+    profile.terminal.scrollback_lines = Some(50_000);
+    save_ssh(dir.path(), &profile);
+    Profiles::<SshProtocolProfile>::open(dir.path())
+        .expect("open")
+        .set_default(Some(profile.id))
+        .expect("default");
+    let host = Arc::new(FakeHost::default());
+    let open = |cap: Option<u32>| {
+        Api::open(dir.path(), LockedFields::default(), host.clone())
+            .expect("open")
+            .with_scrollback_cap(cap)
+    };
+    let effective_of = |api: Api, id: Value| async move {
+        let request =
+            Request::from_json("sessions.get_effective", json!({ "id": id })).expect("a request");
+        api.call(request, &CancelToken::new())
+            .await
+            .expect("get_effective")
+    };
+    let created = {
+        let request = Request::from_json(
+            "sessions.create",
+            json!({ "name": "big", "protocol": { "protocol": "Ssh", "host": "h" } }),
+        )
+        .expect("a request");
+        open(None)
+            .call(request, &CancelToken::new())
+            .await
+            .expect("create")
+    };
+
+    let capped = effective_of(open(Some(10_000)), created["id"].clone()).await;
+    assert_eq!(capped["settings"]["terminal"]["scrollback_lines"], 10_000);
+    assert_eq!(
+        capped["sources"]["terminal.scrollback_lines"],
+        json!({ "source": "policy" })
+    );
+
+    let roomy = effective_of(open(Some(100_000)), created["id"].clone()).await;
+    assert_eq!(roomy["settings"]["terminal"]["scrollback_lines"], 50_000);
+    assert_eq!(
+        roomy["sources"]["terminal.scrollback_lines"]["source"], "default_profile",
+        "a cap above the value changes nothing"
+    );
+
+    let free = effective_of(open(None), created["id"].clone()).await;
+    assert_eq!(free["settings"]["terminal"]["scrollback_lines"], 50_000);
+
+    let kept = Profiles::<SshProtocolProfile>::open(dir.path())
+        .expect("open")
+        .store
+        .load(profile.id)
+        .expect("load");
+    assert_eq!(
+        kept.terminal.scrollback_lines,
+        Some(50_000),
+        "the profile keeps what was stored"
+    );
+}

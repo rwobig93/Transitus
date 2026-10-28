@@ -237,6 +237,22 @@ impl EffectiveSession {
     }
 }
 
+impl EffectiveSession {
+    /// This view with the terminal history held to the administrator's `cap`: a larger resolved
+    /// value reports the cap, whose source is the policy.
+    #[must_use]
+    pub fn capped(mut self, cap: Option<u32>) -> Self {
+        if let (Some(cap), Some(terminal)) = (cap, self.settings.terminal.as_mut())
+            && terminal.scrollback_lines > cap
+        {
+            terminal.scrollback_lines = cap;
+            self.sources
+                .insert("terminal.scrollback_lines".to_owned(), ValueSource::Policy);
+        }
+        self
+    }
+}
+
 /// The unit names of a group's sources struct with each one's layer, as JSON.
 fn sources_of<R: Serialize>(sources: Option<&R>) -> Option<serde_json::Value> {
     serde_json::to_value(sources?).ok()

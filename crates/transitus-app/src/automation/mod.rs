@@ -172,6 +172,9 @@ pub struct Automation {
     dropped: Vec<PathBuf>,
     /// The dialogs of the scripts' `ui.*` questions.
     prompts: ScriptPrompts,
+    /// The administrator's cap on terminal history lines, which the API's effective view
+    /// reports; read when the API opens.
+    scrollback_cap: Option<u32>,
 }
 
 impl Default for Automation {
@@ -192,11 +195,17 @@ impl Default for Automation {
             next_run: 1,
             dropped: Vec::new(),
             prompts: ScriptPrompts::default(),
+            scrollback_cap: None,
         }
     }
 }
 
 impl Automation {
+    /// Sets the cap on terminal history lines the API reports; call before [`Self::open`].
+    pub fn set_scrollback_cap(&mut self, cap: Option<u32>) {
+        self.scrollback_cap = cap;
+    }
+
     /// Builds the host, the API over the stores in `data_dir` and the script host over the
     /// library folder `library_root` with the grants file of `config_dir`, gives the button bars
     /// their script hooks and lists the library; returns the task that delivers [`Event`]s, to
@@ -223,7 +232,10 @@ impl Automation {
         let mut profile_writes = Task::none();
         match Api::open(data_dir, locked, shared) {
             Ok(api) => {
-                let api = Arc::new(api.with_baseline(baseline));
+                let api = Arc::new(
+                    api.with_baseline(baseline)
+                        .with_scrollback_cap(self.scrollback_cap),
+                );
                 let mut registry = EngineRegistry::builtin();
                 let python = GuiPython::installed(self.served.clone());
                 registry.register_external(PythonRunner::EXTENSION, Arc::new(python));

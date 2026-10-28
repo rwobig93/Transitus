@@ -55,6 +55,14 @@ impl Api {
         })
     }
 
+    /// This API reporting no more terminal history lines than the admin policy's `cap` in a
+    /// session's effective settings ([`ApiStore::with_scrollback_cap`]).
+    #[must_use]
+    pub fn with_scrollback_cap(mut self, cap: Option<u32>) -> Self {
+        self.store = self.store.with_scrollback_cap(cap);
+        self
+    }
+
     /// This API with `provided` as the admin policy's protocol profiles instead of the installed
     /// ones ([`ApiStore::with_provided`]).
     #[must_use]

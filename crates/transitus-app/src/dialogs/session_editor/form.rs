@@ -217,6 +217,8 @@ pub struct FieldPolicy {
     locks: LockedFields,
     /// The values the policy manages as defaults, which inherited values resolve over.
     baseline: PolicyBaseline,
+    /// The most terminal history lines the administrator allows; `None` when unmanaged.
+    scrollback_cap: Option<u32>,
     /// Every row is shown for information and none can be edited (a built-in profile).
     frozen: bool,
 }
@@ -239,6 +241,18 @@ impl FieldPolicy {
     /// The admin-managed defaults.
     pub fn baseline(&self) -> &PolicyBaseline {
         &self.baseline
+    }
+
+    /// This policy with the administrator's cap on terminal history lines.
+    #[must_use]
+    pub fn with_scrollback_cap(mut self, cap: Option<u32>) -> Self {
+        self.scrollback_cap = cap;
+        self
+    }
+
+    /// The most terminal history lines the administrator allows.
+    pub fn scrollback_cap(&self) -> Option<u32> {
+        self.scrollback_cap
     }
 
     /// This policy for a form in `mode`: the rows the mode hides are neither validated nor
@@ -279,6 +293,7 @@ impl FieldPolicy {
             locked: fields,
             locks: *locked,
             baseline: PolicyBaseline::default(),
+            scrollback_cap: None,
             frozen: false,
         }
     }
@@ -290,6 +305,7 @@ impl FieldPolicy {
             locked: fields.into_iter().collect(),
             locks: LockedFields::default(),
             baseline: PolicyBaseline::default(),
+            scrollback_cap: None,
             frozen: false,
         }
     }
@@ -346,6 +362,9 @@ pub enum ErrorKind {
     BaudRateInvalid,
     /// The scrollback lines are no number from 0 to the maximum.
     ScrollbackInvalid,
+    /// The scrollback lines are more than the administrator allows; the row's note names the
+    /// limit.
+    ScrollbackAboveCap,
     RdpScaleInvalid,
     RdpReconnectsInvalid,
     RdpDrive(DriveProblem),
@@ -568,6 +587,11 @@ impl SessionForm {
     /// Whether the administrator leaves local shell sessions on.
     pub fn local_shells_allowed(&self) -> bool {
         self.policy.local_shells_allowed()
+    }
+
+    /// The most terminal history lines the administrator allows.
+    pub fn scrollback_cap(&self) -> Option<u32> {
+        self.policy.scrollback_cap()
     }
 
     /// Whether an existing local shell session is shown read-only because the administrator

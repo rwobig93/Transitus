@@ -445,6 +445,8 @@ impl App {
         );
         app.rdp.use_chains(app.sessions.chain_source());
         let rdp_prompts = app.rdp.prompt_task().map(Message::Rdp);
+        app.automation
+            .set_scrollback_cap(app.settings.effective().terminal_scrollback_cap);
         let automation = app
             .automation
             .open(
@@ -861,6 +863,10 @@ impl App {
                 );
                 // New tabs and reconnects use the policy and host key choices saved now.
                 self.sessions.refresh_policy(self.settings.effective());
+                self.sessions.set_scrollback_cap(
+                    self.settings.effective().terminal_scrollback_cap,
+                    &mut self.windows,
+                );
                 let tightened = self.settings.take_tightened();
                 if !tightened.is_empty() {
                     // Open tabs keep what they connected with; the ones holding something the
@@ -3421,6 +3427,7 @@ impl App {
         let (effective, locked) = (self.settings.effective(), self.settings.locked());
         FieldPolicy::from_settings(locked, SessionLogPolicy::from_settings(effective, locked))
             .with_baseline(PolicyBaseline::from_settings(effective, locked))
+            .with_scrollback_cap(effective.terminal_scrollback_cap)
     }
 
     /// Gives every open session editor and the open profile editors the vault's credentials

@@ -75,6 +75,13 @@ impl ApiStore {
         self
     }
 
+    /// Makes the effective view report no more terminal history lines than `cap`.
+    #[must_use]
+    pub fn with_scrollback_cap(mut self, cap: Option<u32>) -> Self {
+        self.policy = self.policy.with_scrollback_cap(cap);
+        self
+    }
+
     /// Makes profile writes pass `validators` before anything is stored.
     #[must_use]
     pub fn with_profile_validators(mut self, validators: ProfileValidators) -> Self {
@@ -122,7 +129,8 @@ impl ApiStore {
         let session = self.load_session(id)?;
         let profiles =
             ProtocolProfileSet::load_providing(&self.root, &self.baseline, &self.provided);
-        Ok(EffectiveSession::new(&session, &profiles.resolve(&session)))
+        Ok(EffectiveSession::new(&session, &profiles.resolve(&session))
+            .capped(self.policy.scrollback_cap()))
     }
 
     pub fn create_session(&self, request: CreateSessionRequest) -> Result<Session, ApiError> {

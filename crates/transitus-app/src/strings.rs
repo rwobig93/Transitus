@@ -3702,6 +3702,7 @@ pub fn session_warning(warning: &SessionWarning) -> String {
         }
         SessionWarning::ForwardingDenied(feature) => forwarding_denied(*feature).to_owned(),
         SessionWarning::KnockNotSent => KNOCK_NOT_SENT.to_owned(),
+        SessionWarning::KnockDenied => KNOCK_DENIED.to_owned(),
         SessionWarning::PolicyTightened(tightened) => policy_tightened(*tightened),
     }
 }
@@ -3730,6 +3731,8 @@ pub fn policy_tightened(tightened: Tightened) -> String {
 
 pub const KNOCK_NOT_SENT: &str =
     "The port knock is not sent: only the first host this computer connects to is knocked";
+
+pub const KNOCK_DENIED: &str = "Port knocking is turned off by your administrator";
 
 /// Why a stored port knock cannot be sent; the reason names a step or a limit, never a port.
 pub fn knock_invalid(reason: &transitus_core::model::KnockError) -> String {

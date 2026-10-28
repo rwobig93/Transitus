@@ -145,9 +145,10 @@ fn locked(field: LockedSessionField) -> ApiError {
 #[cfg(test)]
 mod tests {
     use transitus_core::model::{
-        ClipboardSharing, FolderId, PortForwardSpec, ProtocolConfig, ProxyRef, RdpChannelSettings,
-        RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SessionId, SshSessionConfig,
-        SshSessionOptions, TerminalSettings, X11Mode, X11Settings,
+        ClipboardSharing, FolderId, KnockProtocol, KnockSequence, KnockStep, PortForwardSpec,
+        ProtocolConfig, ProxyRef, RdpChannelSettings, RdpDisplayOverrides, RdpSecurity,
+        RdpSessionConfig, SessionId, SshSessionConfig, SshSessionOptions, TerminalSettings,
+        X11Mode, X11Settings,
     };
 
     use transitus_core::model::SshProtocolProfile;
@@ -359,6 +360,84 @@ mod tests {
                     .is_ok()
             );
         }
+    }
+
+    fn knock(port: u16) -> KnockSequence {
+        KnockSequence(vec![KnockStep {
+            port,
+            protocol: KnockProtocol::Tcp,
+            delay_ms: 0,
+        }])
+    }
+
+    fn knocking(sequence: Option<KnockSequence>) -> Session {
+        ssh_session(SshSessionOptions {
+            knock: sequence,
+            ..SshSessionOptions::default()
+        })
+    }
+
+    #[test]
+    fn the_knock_lock_rejects_a_session_or_profile_that_adds_or_changes_a_sequence() {
+        let message = "SSH port knocking is locked by the administrator policy";
+        let policy = SessionPolicy::new(LockedFields {
+            ssh_port_knocking: true,
+            ..LockedFields::default()
+        });
+        let (none, one, other) = (
+            knocking(None),
+            knocking(Some(knock(7000))),
+            knocking(Some(knock(7001))),
+        );
+
+        for (previous, next) in [(None, &one), (Some(&none), &one), (Some(&one), &other)] {
+            let denied = policy
+                .check(&no_profiles(), previous, next)
+                .expect_err("locked");
+            assert_eq!(denied.kind, ErrorKind::PermissionDenied);
+            assert_eq!(denied.message, message);
+        }
+        assert!(policy.check(&no_profiles(), None, &none).is_ok());
+        assert!(policy.check(&no_profiles(), Some(&one), &one).is_ok());
+        assert!(
+            policy
+                .check(
+                    &no_profiles(),
+                    Some(&one),
+                    &knocking(Some(KnockSequence::default()))
+                )
+                .is_ok(),
+            "clearing a sequence is always allowed"
+        );
+        assert!(policy.check(&no_profiles(), Some(&one), &none).is_ok());
+        assert!(
+            SessionPolicy::default()
+                .check(&no_profiles(), Some(&none), &one)
+                .is_ok(),
+            "unlocked"
+        );
+
+        let profile = |sequence: Option<KnockSequence>| {
+            let mut profile = SshProtocolProfile::empty("gate".into());
+            profile.ssh.knock = sequence;
+            ProfileLayer::from(&profile)
+        };
+        let profiles = policy.profiles();
+        let denied = profiles
+            .check(None, &profile(Some(knock(7000))))
+            .expect_err("locked");
+        assert_eq!(denied.message, message);
+        assert!(
+            profiles
+                .check(Some(&profile(Some(knock(7000)))), &profile(None))
+                .is_ok(),
+            "removing it from a profile is allowed"
+        );
+        assert!(
+            ProfilePolicy::default()
+                .check(None, &profile(Some(knock(7000))))
+                .is_ok()
+        );
     }
 
     #[test]

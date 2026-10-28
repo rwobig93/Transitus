@@ -24,9 +24,9 @@ use transitus_ssh::jump::JumpHop;
 
 use super::protocol_profiles::{bare_ssh, quick_in, spec_of, ssh_target, store_profile};
 use super::{
-    BarAction, ConnectSpec, ConnectionState, DisconnectReason, Harness, QuickProtocol, SshServer,
-    TabId, Target, Warning, bar, close_tab, connect, is_connected, saved, states_until,
-    system_harness,
+    BarAction, ConnectSpec, ConnectionState, DisconnectReason, Harness, QuickProtocol, Recording,
+    RecordingTransport, SSH_PASSWORD, SshServer, TabId, Target, Warning, bar, close_tab, connect,
+    is_connected, saved, states_until, system_harness,
 };
 use crate::session::spec::profiles_in;
 use crate::session::test_support::{bounded, wait_until};
@@ -645,4 +645,219 @@ fn the_connect_clock_adds_the_budget_of_the_sequence_that_is_sent() {
         None,
         "a chain has the budgets of its hops, and its destination is not knocked"
     );
+}
+
+/// A harness whose registry connects through `open_system`, as the app does, so a policy saved
+/// later reaches the connections that start afterwards.
+fn live_harness() -> Harness {
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    h.sessions.open_system(
+        h.dir.path(),
+        &h.effective,
+        crate::session_lock::VaultSlot::default(),
+        None,
+    );
+    let hub = h.sessions.hub_rx.take().expect("the prompt hub");
+    h.answering(hub, Some(SSH_PASSWORD))
+}
+
+/// Saves the administrator's choice on knocking as the Settings window would apply it.
+fn allow_knocking(h: &mut Harness, allowed: bool) -> bool {
+    h.effective.ssh_port_knocking = allowed;
+    h.sessions.refresh_policy(&h.effective)
+}
+
+/// A session that dials `server` directly and holds the sequence of `gate`, so a knock that is
+/// sent shows on the gate's ports while the connection itself does not depend on it.
+fn direct_with_sequence(server: &SshServer, gate: &Gate) -> Session {
+    saved(
+        "direct",
+        ProtocolConfig::Ssh(ssh_on(server.addr.port(), Some(gate.sequence()))),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_forbidding_knocking_stops_the_knock_of_new_tabs_and_says_so_once() {
+    let server = SshServer::start().await;
+    let gate = Gate::start(&server).await;
+    let mut h = live_harness();
+    let spec = spec_for(&direct_with_sequence(&server, &gate));
+
+    let allowed = connected(&mut h, spec.clone()).await;
+    assert_eq!(gate.arrivals(), [gate.arrival(0), gate.arrival(1)]);
+    assert!(warnings(&h, allowed).is_empty(), "knocking is allowed");
+
+    assert!(allow_knocking(&mut h, false));
+    let denied = connected(&mut h, spec).await;
+
+    assert_eq!(
+        gate.arrivals().len(),
+        2,
+        "the second tab sent no knock: {:?}",
+        gate.arrivals()
+    );
+    let held = warnings(&h, denied);
+    assert_eq!(
+        held.iter()
+            .filter(|warning| **warning == Warning::KnockDenied)
+            .count(),
+        1,
+        "{held:?}"
+    );
+    assert_eq!(
+        Warning::KnockDenied.text(),
+        "Port knocking is turned off by your administrator"
+    );
+    close_tab(&mut h, allowed);
+    close_tab(&mut h, denied);
+
+    assert!(allow_knocking(&mut h, true));
+    let again = connected(&mut h, spec_for(&direct_with_sequence(&server, &gate))).await;
+    assert_eq!(
+        gate.arrivals().len(),
+        4,
+        "allowing it again sends the knock"
+    );
+    assert!(warnings(&h, again).is_empty());
+    close_tab(&mut h, again);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forbidden_knock_leaves_a_session_without_a_sequence_without_a_notice() {
+    let server = SshServer::start().await;
+    let mut h = live_harness();
+    assert!(allow_knocking(&mut h, false));
+    let session = saved(
+        "plain",
+        ProtocolConfig::Ssh(ssh_on(server.addr.port(), None)),
+    );
+
+    let tab = connected(&mut h, spec_for(&session)).await;
+
+    assert!(warnings(&h, tab).is_empty());
+    close_tab(&mut h, tab);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forbidden_knock_also_stops_the_jump_hosts_and_the_denial_replaces_the_hop_notice() {
+    let server = SshServer::start().await;
+    let hop_gate = Gate::start(&server).await;
+    let destination_gate = Gate::start(&server).await;
+    let (bastion, inner) = behind(
+        &hop_gate,
+        Some(hop_gate.sequence()),
+        &server,
+        Some(destination_gate.sequence()),
+    );
+    let mut h = live_harness();
+    assert!(allow_knocking(&mut h, false));
+
+    let tab = connect(&mut h, chain_spec(&bastion, &inner));
+    states_until(&mut h, tab, ConnectionState::is_disconnected).await;
+
+    assert!(hop_gate.arrivals().is_empty(), "the jump host got no knock");
+    assert!(destination_gate.arrivals().is_empty());
+    assert_eq!(hop_gate.forwarded(), 0, "its firewall stayed closed");
+    let held = warnings(&h, tab);
+    assert!(held.contains(&Warning::KnockDenied), "{held:?}");
+    assert!(!held.contains(&Warning::KnockNotSent), "{held:?}");
+    close_tab(&mut h, tab);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forbidden_knock_is_not_sent_by_a_file_session_either() {
+    let server = SshServer::start().await;
+    let gate = Gate::start(&server).await;
+    let mut h = live_harness();
+    let session = saved(
+        "files",
+        ProtocolConfig::Sftp(ssh_on(server.addr.port(), Some(gate.sequence()))),
+    );
+    let dial = |h: &mut Harness| {
+        let dialer = h
+            .sessions
+            .file_dialer(&spec_for(&session))
+            .expect("a dialer");
+        let notice = dialer.knock_notice.clone();
+        (tokio::spawn(dialer.dial()), notice)
+    };
+
+    let (allowed, notice) = dial(&mut h);
+    assert_eq!(notice, None);
+    finish_dial(&mut h, allowed).await;
+    assert_eq!(gate.arrivals().len(), 2);
+
+    assert!(allow_knocking(&mut h, false));
+    let (denied, notice) = dial(&mut h);
+    assert_eq!(
+        notice.as_deref(),
+        Some(Warning::KnockDenied.text().as_str())
+    );
+    finish_dial(&mut h, denied).await;
+    assert_eq!(gate.arrivals().len(), 2, "no second knock");
+}
+
+/// Pumps the prompts until the dial is done, then closes the client.
+async fn finish_dial(
+    h: &mut Harness,
+    dial: JoinHandle<Result<transitus_ssh::client::SshClient, String>>,
+) {
+    bounded(async {
+        while !dial.is_finished() {
+            h.pump();
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    let client = dial.await.expect("joined").expect("connected");
+    client.disconnect().await.expect("disconnect");
+}
+
+#[test]
+fn the_knock_notice_says_why_a_sequence_goes_unsent_and_the_policy_wins() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sequence = KnockSequence(vec![KnockStep {
+        port: 7001,
+        protocol: KnockProtocol::Tcp,
+        delay_ms: 0,
+    }]);
+    let bastion = saved("bastion", ProtocolConfig::Ssh(bare_ssh("bastion")));
+    let mut direct = bare_ssh("direct");
+    direct.options.knock = Some(sequence.clone());
+    let mut inner = bare_ssh("inner");
+    inner.options.knock = Some(sequence);
+    inner.proxy = Some(ProxyRef::Session(bastion.id).into());
+    let inner = saved("inner", ProtocolConfig::Ssh(inner));
+    let lookup: HashMap<SessionId, Session> = [&bastion, &inner]
+        .into_iter()
+        .map(|session| (session.id, session.clone()))
+        .collect();
+    let chained = ConnectSpec::from_session(
+        &inner,
+        &profiles_in(dir.path()),
+        &lookup,
+        &ProxyMode::System,
+        false,
+    )
+    .expect("chain");
+    let direct = spec_of(dir.path(), &saved("direct", ProtocolConfig::Ssh(direct)));
+    let plain = spec_of(
+        dir.path(),
+        &saved("plain", ProtocolConfig::Ssh(bare_ssh("plain"))),
+    );
+
+    assert_eq!(ssh_target(&direct).knock_warning(false), None);
+    assert_eq!(
+        ssh_target(&direct).knock_warning(true),
+        Some(Warning::KnockDenied)
+    );
+    assert_eq!(
+        ssh_target(&chained).knock_warning(false),
+        Some(Warning::KnockNotSent)
+    );
+    assert_eq!(
+        ssh_target(&chained).knock_warning(true),
+        Some(Warning::KnockDenied)
+    );
+    assert_eq!(ssh_target(&plain).knock_warning(true), None);
 }

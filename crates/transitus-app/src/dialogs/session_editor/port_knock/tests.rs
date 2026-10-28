@@ -14,6 +14,8 @@ use transitus_core::model::{
     SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 use transitus_core::profiles::{ProfileStore, Profiles};
+use transitus_core::settings::LockedFields;
+use transitus_term::session_log::SessionLogPolicy;
 
 use super::super::form::{Rejected, SessionForm};
 use super::super::general::JumpDraft;
@@ -763,4 +765,42 @@ fn only_the_ssh_sftp_and_scp_profile_editors_show_the_group() {
     assert!(!shows(&VncProtocolProfile::empty("a".into())));
     assert!(!shows(&FtpProtocolProfile::empty("a".into())));
     assert!(!shows(&SerialProtocolProfile::empty("a".into())));
+}
+
+#[test]
+fn a_forbidden_knock_shows_the_lock_and_the_stored_sequence_read_only() {
+    let locked = LockedFields {
+        ssh_port_knocking: true,
+        ..LockedFields::default()
+    };
+    let policy = FieldPolicy::from_settings(&locked, SessionLogPolicy::unrestricted());
+    let mut session = ssh_session("core", FolderId::random(), "10.0.0.1");
+    session.protocol.ssh_mut().expect("ssh").options.knock = Some(custom());
+    let context = EditorContext::default();
+
+    let shown = tab(&SessionForm::from_session(&session, policy), &context, &[]);
+
+    assert!(shown.texts.contains(&strings::LOCKED_BADGE.to_owned()));
+    assert!(shown.texts.contains(&strings::knock_summary(2)));
+    assert!(!shown.texts.contains(&strings::EDITOR_KNOCK_ADD.to_owned()));
+    let typed = |seen: &Seen| {
+        ["7123", "4567", "8123", "0"]
+            .into_iter()
+            .filter(|value| seen.inputs.iter().any(|input| input == value))
+            .count()
+    };
+    assert_eq!(typed(&shown), 0, "no step can be typed: {:?}", shown.inputs);
+
+    let free = tab(
+        &SessionForm::from_session(&session, FieldPolicy::default()),
+        &context,
+        &[],
+    );
+    assert!(!free.texts.contains(&strings::LOCKED_BADGE.to_owned()));
+    assert_eq!(
+        typed(&free),
+        4,
+        "a port and a pause for each step: {:?}",
+        free.inputs
+    );
 }

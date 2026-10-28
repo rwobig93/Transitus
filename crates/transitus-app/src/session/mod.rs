@@ -322,6 +322,7 @@ pub type ChainSource =
 struct LivePolicy {
     rules: Shared<AlgorithmRules>,
     pkcs11_module: Shared<Option<PathBuf>>,
+    knock_forbidden: Shared<bool>,
 }
 
 /// The session registry. See the module docs.
@@ -468,6 +469,7 @@ impl Sessions {
         let verifier = Arc::new(verifier);
         let rules = Shared::new(Self::algorithm_rules(effective));
         let pkcs11_module = Shared::new(effective.pkcs11_module_path.clone());
+        let knock_forbidden = Shared::new(!effective.ssh_port_knocking);
         self.vault.clone_from(&vault);
         self.unlock.clone_from(&unlock);
         let env = ConnectEnv {
@@ -485,6 +487,7 @@ impl Sessions {
             local_shells: LocalShells::System,
             chain_probe: ResourceProbe::new(),
             rules: rules.clone(),
+            knock_forbidden: knock_forbidden.clone(),
             x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,
         };
         self.chains = Some(Arc::new({
@@ -498,6 +501,7 @@ impl Sessions {
         self.live_policy = Some(LivePolicy {
             rules,
             pkcs11_module,
+            knock_forbidden,
         });
         self.hub_rx = Some(rx);
         self.data_dir = Some(data_dir.to_owned());
@@ -510,7 +514,7 @@ impl Sessions {
     /// Applies the policy and host key choices in `effective` to the connections that start from
     /// now on (new tabs and reconnects); open connections keep what they connected with. The host
     /// key policy and the changed-key rule go to the one shared verifier, the algorithm rules and
-    /// the PKCS#11 module to the cells the connectors read. Returns whether anything changed;
+    /// the PKCS#11 module and the port knocking switch to the cells the connectors read. Returns whether anything changed;
     /// unchanged values are left alone, so saving an unrelated setting rebuilds nothing.
     pub fn refresh_policy(&mut self, effective: &EffectiveSettings) -> bool {
         let (Some(verifier), Some(live)) = (&self.verifier, &self.live_policy) else {
@@ -530,6 +534,7 @@ impl Sessions {
         }
         changed |= live.rules.set(Self::algorithm_rules(effective));
         changed |= live.pkcs11_module.set(effective.pkcs11_module_path.clone());
+        changed |= live.knock_forbidden.set(!effective.ssh_port_knocking);
         changed
     }
 

@@ -41,6 +41,7 @@ fn ftp_harness(password: Option<&str>) -> Harness {
             local_shells: crate::session::transports::LocalShells::System,
             chain_probe: ResourceProbe::new(),
             rules: AlgorithmRules::default().into(),
+            knock_forbidden: Shared::default(),
             x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,
         },
     };

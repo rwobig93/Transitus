@@ -269,6 +269,8 @@ Only the host this computer connects to is knocked:
 - While the destination has a sequence that is not sent for one of these reasons, the status bar of the tab keeps the notice "The port knock is not sent: only the first host this computer connects to is knocked". A firewall in front of the first jump host is opened by a sequence on the session of that jump host
 - A quick connection from the [connect bar](#connect-bar) never knocks, even when the default profile of the protocol has a sequence
 
+An administrator can [forbid port knocking](../admin/ssh-port-knocking-policy.md). The group then shows the **Locked** badge and the stored sequence read-only, saving a new or changed sequence is refused, scripts cannot add or change one, and no knock is sent: the status bar of the tab says "Port knocking is turned off by your administrator". A stored sequence stays on the session and is sent again when the policy is removed
+
 The sequence is stored in clear text in the session or profile file, like the host name, and is not a vault secret. A [native export](import-export.md) is sealed by its passphrase. Transitus never writes the ports to its logs. The bulk editor changes the sequence as a whole and offers it when every selected session has the same protocol, SSH, SFTP or SCP
 
 ## Telnet

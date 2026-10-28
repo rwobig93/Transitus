@@ -100,6 +100,7 @@ fn system_with(
             local_shells: LocalShells::Fake(FakePty::new()),
             chain_probe: ResourceProbe::new(),
             rules: rules.into(),
+            knock_forbidden: Shared::default(),
             x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,
         },
     }

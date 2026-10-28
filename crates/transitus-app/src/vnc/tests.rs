@@ -276,6 +276,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
             local_shells: crate::session::transports::LocalShells::System,
             chain_probe: ResourceProbe::new(),
             rules: Default::default(),
+            knock_forbidden: Shared::default(),
             x11_prompt_timeout: transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT,
         },
     };

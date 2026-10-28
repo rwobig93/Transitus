@@ -71,6 +71,8 @@ pub enum Warning {
     /// The session has a port knock, but it reaches the server through a jump host or proxy,
     /// so no knock is sent for it.
     KnockNotSent,
+    /// The session has a port knock, but the admin policy forbids knocking, so none is sent.
+    KnockDenied,
     /// A policy change forbade something this connection still has; a reconnect resolves the
     /// policy again and removes it.
     PolicyTightened(Tightened),

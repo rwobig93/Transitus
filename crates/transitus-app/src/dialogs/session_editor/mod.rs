@@ -112,6 +112,7 @@ pub use self::store::{EditorContext, EditorError, EditorStore, SessionInfo};
 #[cfg(test)]
 pub use self::{
     general::JumpDraft,
+    port_knock::KnockEdit,
     protocol_tabs::{ProtocolEdit, SshEdit},
     ssh_forwarding::ForwardingEdit,
 };

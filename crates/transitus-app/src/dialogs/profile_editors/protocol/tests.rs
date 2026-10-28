@@ -4,7 +4,8 @@
 use iced::Rectangle;
 use iced::advanced::widget::{Id as WidgetId, Operation};
 use transitus_core::model::{
-    CredentialRef, ProtocolConfig, ProxyRef, SshSessionConfig, TerminalSettings,
+    CredentialRef, KnockProtocol, KnockSequence, KnockStep, ProtocolConfig, ProxyRef,
+    SshSessionConfig, TerminalSettings,
 };
 use transitus_core::profiles::{ProfileStore, Profiles};
 use transitus_core::settings::{LockedFields, LockedSessionField};
@@ -12,7 +13,9 @@ use transitus_term::session_log::SessionLogPolicy;
 
 use super::*;
 use crate::dialogs::profile_editors::shell::{Notice, Problem, Shell};
-use crate::dialogs::session_editor::{Edit, ForwardingEdit, JumpDraft, ProtocolEdit, SshEdit};
+use crate::dialogs::session_editor::{
+    Edit, ForwardingEdit, JumpDraft, KnockEdit, ProtocolEdit, SshEdit,
+};
 use crate::panels::focus_probe::Probe;
 use crate::settings_screen::RowState;
 
@@ -574,6 +577,54 @@ fn a_locked_unit_cannot_be_enabled_in_a_profile() {
         f.shell::<SshProtocolProfile>().problems(),
         [Problem::Editor(strings::editor_locked_change(
             LockedSessionField::SshAgentForwarding
+        ))]
+    );
+    assert!(f.shell::<SshProtocolProfile>().is_new(), "not saved");
+}
+
+#[test]
+fn a_locked_knock_cannot_be_set_in_a_profile_and_a_copy_that_holds_one_is_refused() {
+    let locked = LockedFields {
+        ssh_port_knocking: true,
+        ..LockedFields::default()
+    };
+    let policy = FieldPolicy::from_settings(&locked, SessionLogPolicy::unrestricted());
+    let dir = tempfile::tempdir().expect("tempdir");
+    // A profile saved before the policy forbade knocking.
+    let mut older = SshProtocolProfile::empty("Older".to_owned());
+    older.ssh.knock = Some(KnockSequence(vec![KnockStep {
+        port: 7000,
+        protocol: KnockProtocol::Tcp,
+        delay_ms: 0,
+    }]));
+    save_profile(&dir, &older);
+    let mut f = fixture_in(dir, policy);
+
+    f.to::<SshProtocolProfile>(ShellMessage::New);
+    assert_eq!(
+        f.editor::<SshProtocolProfile>()
+            .form()
+            .field_state(FieldId::SshPortKnock),
+        RowState::AdminLocked,
+        "the row shows the lock"
+    );
+    f.edit::<SshProtocolProfile>(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Knock(
+        KnockEdit::NoKnock,
+    ))));
+    assert_eq!(
+        f.editor::<SshProtocolProfile>().draft().ssh.knock,
+        None,
+        "the edit was refused"
+    );
+
+    f.to::<SshProtocolProfile>(ShellMessage::Select(older.id));
+    f.to::<SshProtocolProfile>(ShellMessage::Discard);
+    f.to::<SshProtocolProfile>(ShellMessage::Duplicate);
+    f.to::<SshProtocolProfile>(ShellMessage::Save);
+    assert_eq!(
+        f.shell::<SshProtocolProfile>().problems(),
+        [Problem::Editor(strings::editor_locked_change(
+            LockedSessionField::SshPortKnocking
         ))]
     );
     assert!(f.shell::<SshProtocolProfile>().is_new(), "not saved");

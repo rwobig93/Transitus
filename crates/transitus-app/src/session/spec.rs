@@ -72,7 +72,7 @@ use transitus_ssh::jump::{
 use transitus_vault::{Vault, VaultError};
 
 use super::default_username;
-use super::status_bar::Protocol;
+use super::status_bar::{Protocol, Warning};
 use crate::credential_origin::{
     InheritedCredentialPolicy, InheritedLogin, InheritedUse, Transport,
 };
@@ -219,6 +219,16 @@ impl SshTarget {
     /// host or proxy.
     pub fn knock_unsent(&self) -> bool {
         self.chain.is_some() && !self.options.knock.is_empty()
+    }
+
+    /// The standing notice for a resolved sequence that goes unsent: the administrator forbids
+    /// knocking (`forbidden`, which wins), or the connection goes through a jump host or proxy.
+    pub fn knock_warning(&self, forbidden: bool) -> Option<Warning> {
+        if forbidden {
+            (!self.options.knock.is_empty()).then_some(Warning::KnockDenied)
+        } else {
+            self.knock_unsent().then_some(Warning::KnockNotSent)
+        }
     }
 }
 

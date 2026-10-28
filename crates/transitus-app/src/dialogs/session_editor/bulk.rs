@@ -2031,6 +2031,56 @@ mod tests {
         assert_eq!(stored(dir.path(), declined.id), declined);
     }
 
+    #[test]
+    fn a_profile_that_brings_in_a_sequence_fails_the_session_it_changes_under_the_knock_lock() {
+        let lab = folder("Lab", None);
+        let changes = ssh_session("changes", lab.id, "10.0.0.1");
+        let keeps = with_knock(
+            ssh_session("keeps", lab.id, "10.0.0.2"),
+            Some(KnockSequence(vec![knock_step(9000, 0)])),
+        );
+        let (dir, store) = store_with(
+            std::slice::from_ref(&lab),
+            &[changes.clone(), keeps.clone()],
+        );
+        let mut profile = SshProtocolProfile::empty("Gate".to_owned());
+        profile.ssh.knock = Some(KnockSequence(vec![knock_step(7000, 0)]));
+        save_profile(dir.path(), &profile);
+        let policy = FieldPolicy::from_settings(
+            &LockedFields {
+                ssh_port_knocking: true,
+                ..LockedFields::default()
+            },
+            SessionLogPolicy::unrestricted(),
+        );
+        let mut bulk = BulkForm::from_sessions(&[changes.clone(), keeps.clone()], policy);
+
+        assert_eq!(
+            bulk.edit(knock_edit(KnockEdit::NoKnock)),
+            Err(Rejected(FieldId::SshPortKnock)),
+            "the sequence row is locked"
+        );
+        bulk.edit(Edit::ProtocolProfile(Some(profile.id)))
+            .expect("profile");
+        let result = store.save_bulk(&bulk).expect("valid");
+
+        assert!(
+            matches!(
+                result.failed.as_slice(),
+                [(id, EditorError::Locked(LockedSessionField::SshPortKnocking))]
+                    if *id == changes.id
+            ),
+            "{:?}",
+            result.failed
+        );
+        assert_eq!(stored(dir.path(), changes.id), changes);
+        assert_eq!(
+            knock_of(&stored(dir.path(), keeps.id)),
+            knock_of(&keeps),
+            "a session with its own sequence keeps it, it only names the profile"
+        );
+    }
+
     fn knock_edit(edit: KnockEdit) -> Edit {
         Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Knock(edit)))
     }

@@ -1236,6 +1236,7 @@ impl Harness {
                 local_shells,
                 chain_probe: transitus_ssh::resources::ResourceProbe::new(),
                 rules: super::transports::AlgorithmRules::default().into(),
+                knock_forbidden: Shared::default(),
                 x11_prompt_timeout: transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT,
             },
         };

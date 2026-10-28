@@ -359,7 +359,8 @@ pub struct SshDialer {
     chain: Option<(ChainConnector, ProxyChain)>,
     /// The algorithm profile's standing legacy warning, when it needs one.
     pub legacy: Option<String>,
-    /// The standing notice that the port knock is not sent through a jump host or proxy.
+    /// The standing notice that the port knock is not sent: through a jump host or proxy, or
+    /// because the administrator forbids knocking.
     pub knock_notice: Option<String>,
 }
 
@@ -940,6 +941,8 @@ struct SshShared {
     /// Events of every hop and of the destination go to one stream: hop warnings stay visible,
     /// and the destination negotiates and authenticates last, so its values win.
     events: broadcast::Sender<SshEvent>,
+    /// The admin policy forbids port knocking: no knock is sent to the destination or a hop.
+    knock_forbidden: Shared<bool>,
 }
 
 impl SshShared {
@@ -963,12 +966,17 @@ impl SshShared {
         custom: Option<&InlineAlgorithms>,
         knock: &KnockSequence,
     ) -> Result<SshConnectConfig, String> {
+        // A stored sequence the policy keeps from being sent is not checked either.
+        let knock = if self.knock_forbidden.get() {
+            KnockSequence::default()
+        } else {
+            knock.clone()
+        };
         // The reason names the step and the limit, never a port.
         knock
             .validate()
             .map_err(|err| crate::strings::knock_invalid(&err))?;
-        let mut config =
-            SshConnectConfig::new(host, port, self.username.clone()).with_knock(knock.clone());
+        let mut config = SshConnectConfig::new(host, port, self.username.clone()).with_knock(knock);
         self.profiles
             .algorithms(profile, custom)?
             .apply_to(&mut config, &self.profiles.rules.host_keys)
@@ -1347,6 +1355,8 @@ pub struct ConnectEnv {
     /// The admin policy on SSH algorithm profiles and the host key policy of the verifier, read
     /// when a connection starts.
     pub rules: Shared<AlgorithmRules>,
+    /// The admin policy forbids SSH port knocking, read whenever a connection builds its config.
+    pub knock_forbidden: Shared<bool>,
     /// How long a trusted X11 question waits for an answer before it counts as a refusal.
     pub x11_prompt_timeout: Duration,
 }
@@ -1395,6 +1405,7 @@ impl SystemConnector {
             keepalive: profiles.keepalive.clone(),
             profiles,
             events: broadcast::channel(64).0,
+            knock_forbidden: self.env.knock_forbidden.clone(),
         }
     }
 
@@ -1455,9 +1466,7 @@ impl SystemConnector {
             .iter()
             .map(|feature| Warning::ForwardingDenied(*feature))
             .collect();
-        if ssh.knock_unsent() {
-            warnings.push(Warning::KnockNotSent);
-        }
+        warnings.extend(ssh.knock_warning(shared.knock_forbidden.get()));
         // Off, or taken out by the admin policy, never gets here with a mode.
         if let Some(x11_config) = X11ForwardConfig::from_settings(&options.x11) {
             let trusted = x11_config.trusted;
@@ -1588,8 +1597,8 @@ impl SystemConnector {
             chain,
             legacy: legacy.needs_warning().then(|| legacy.summary()),
             knock_notice: ssh
-                .knock_unsent()
-                .then(|| crate::strings::KNOCK_NOT_SENT.to_owned()),
+                .knock_warning(shared.knock_forbidden.get())
+                .map(|warning| warning.text()),
         })
     }
 
@@ -2196,6 +2205,7 @@ mod tests {
                     ..AlgorithmRules::default()
                 }
                 .into(),
+                knock_forbidden: Shared::default(),
                 x11_prompt_timeout: transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT,
             },
         }

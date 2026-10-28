@@ -41,6 +41,19 @@ impl StaticChecks {
     }
 }
 
+/// `xtask docs-links`: only the documentation link check.
+pub struct DocsLinksCommand;
+
+impl XtaskCommand for DocsLinksCommand {
+    fn name(&self) -> &'static str {
+        "docs-links"
+    }
+
+    fn run(&self) -> Result<()> {
+        StaticChecks::docs_links()
+    }
+}
+
 /// Runs the dev-only-feature, toolchain pin, logging audit and docs link checks, then
 /// `cargo clippy --workspace --all-targets -- -D warnings`, then the same for each
 /// [`FeaturePass`] with its feature on.
@@ -90,5 +103,11 @@ mod tests {
     fn dispatch_maps_lint_variant_to_lint_command() {
         let command = dispatch(&Command::Lint);
         assert_eq!(command.name(), "lint");
+    }
+
+    #[test]
+    fn dispatch_maps_docs_links_variant_to_docs_links_command() {
+        let command = dispatch(&Command::DocsLinks);
+        assert_eq!(command.name(), "docs-links");
     }
 }

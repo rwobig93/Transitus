@@ -26,6 +26,8 @@ pub enum Command {
     FmtCheck,
     /// Lint with `cargo clippy --workspace --all-targets -- -D warnings`.
     Lint,
+    /// Check Markdown links, heading anchors and the `docs/README.md` index (also part of `lint`).
+    DocsLinks,
     /// Run the workspace test suite (`cargo nextest`, falling back to `cargo test`).
     Test,
     /// Run `cargo deny check` (advisories, bans, licenses, sources) on the workspace, then
@@ -36,7 +38,7 @@ pub enum Command {
         #[arg(long, value_enum)]
         only: Option<DenySection>,
     },
-    /// Fast checks to run before every push: fmt-check, toolchain pins, dev-only features,
+    /// Fast checks to run before every push: fmt-check, toolchain pins, dev-only features, docs links,
     /// commit-lint of `<base>..HEAD`, deny and `cargo check`, stopping on first failure
     /// (needs network for the advisory database; not part of `ci`).
     PrePush {

@@ -30,8 +30,8 @@ pub use deny::DenyCommand;
 pub use fmt_check::FmtCheckCommand;
 pub use fuzz::FuzzCommand;
 pub use icons::IconsCommand;
-pub use lint::LintCommand;
 pub(crate) use lint::StaticChecks;
+pub use lint::{DocsLinksCommand, LintCommand};
 pub use package::PackageCommand;
 pub use pre_push::PrePushCommand;
 pub use release_guard::ReleaseGuardCommand;
@@ -63,6 +63,7 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
         Command::Ci => Box::new(CiCommand),
         Command::FmtCheck => Box::new(FmtCheckCommand),
         Command::Lint => Box::new(LintCommand),
+        Command::DocsLinks => Box::new(DocsLinksCommand),
         Command::Test => Box::new(TestCommand),
         Command::Deny { only } => Box::new(DenyCommand { only: *only }),
         Command::PrePush { base } => Box::new(PrePushCommand { base: base.clone() }),

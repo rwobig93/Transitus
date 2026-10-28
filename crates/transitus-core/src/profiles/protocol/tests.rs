@@ -7,11 +7,11 @@ use crate::model::{
     AlgorithmChoice, ColorProfile, ConnectThroughOverrides, ConnectThroughSettings, CredentialRef,
     DataBits, EndpointOverrides, EndpointSettings, FlowControl, FtpSessionConfig, HighlightProfile,
     KeepaliveProfile, Parity, PortForwardSpec, ProfileChoice, ProfileProtocol, ProtocolConfig,
-    ProtocolProfileId, ProxyChoice, ProxyRef, RdpChannelSettings, RdpDisplayOverrides, RdpScale,
-    RdpSecurity, RdpSessionConfig, SerialSessionConfig, Session, SessionId, SocksVersion, Source,
-    SshAuthMethod, SshConfigProfile, SshConnectionOverrides, SshConnectionSettings,
-    SshSessionConfig, StopBits, TelnetSessionConfig, TerminalOverrides, TerminalSettings,
-    VncDisplaySettings, VncSessionConfig,
+    ProtocolProfileId, ProxyChoice, ProxyRef, RdpBarPosition, RdpChannelSettings,
+    RdpDisplayOverrides, RdpScale, RdpSecurity, RdpSessionConfig, SerialSessionConfig, Session,
+    SessionId, SocksVersion, Source, SshAuthMethod, SshConfigProfile, SshConnectionOverrides,
+    SshConnectionSettings, SshSessionConfig, StopBits, TelnetSessionConfig, TerminalOverrides,
+    TerminalSettings, VncDisplaySettings, VncSessionConfig,
 };
 use crate::profiles::{
     DefaultChange, DefaultFor, DeleteError, NameProblem, ProfileKind, ProfileStore,
@@ -89,6 +89,7 @@ fn config(protocol: ProfileProtocol) -> ProtocolConfig {
             reconnect_attempts: Some(5),
             channels: RdpChannelSettings::default().into(),
             action_bar: None,
+            action_bar_position: None,
         }),
         ProfileProtocol::Vnc => ProtocolConfig::Vnc(VncSessionConfig {
             host: "h".to_owned(),
@@ -981,6 +982,30 @@ fn blink_and_scrollback_round_trip_on_the_terminal_kinds() {
     check::<TelnetProtocolProfile>(&data, set);
     check::<SerialProtocolProfile>(&data, set);
     check::<LocalShellProtocolProfile>(&data, set);
+}
+
+#[test]
+fn the_action_bar_position_round_trips_on_the_rdp_kind_and_an_older_profile_leaves_it_unset() {
+    let data = Data::new();
+    let rdp = data.profiles::<RdpProtocolProfile>();
+    let mut profile = RdpProtocolProfile::blank("Bottom bar".to_owned());
+    let older = toml::to_string(&profile).expect("toml");
+    assert!(!older.contains("action_bar_position"), "{older}");
+    assert_eq!(profile.rdp.action_bar_position, None);
+    profile.rdp.action_bar_position = Some(RdpBarPosition::Bottom);
+    rdp.store.save(&profile).expect("save");
+    assert_eq!(rdp.store.load(profile.id).expect("load"), profile);
+    let text = toml::to_string(&profile).expect("toml");
+    assert!(text.contains("action_bar_position = \"Bottom\""), "{text}");
+    let reloaded: RdpProtocolProfile = toml::from_str(&older).expect("an older file loads");
+    assert_eq!(reloaded.rdp.action_bar_position, None);
+    assert_eq!(
+        RdpProtocolProfile::builtin_profile()
+            .rdp
+            .action_bar_position,
+        Some(RdpBarPosition::Left),
+        "the built-in profile spells out the baseline"
+    );
 }
 
 #[test]

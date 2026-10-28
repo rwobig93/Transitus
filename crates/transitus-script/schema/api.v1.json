@@ -4143,6 +4143,31 @@
         }
       ]
     },
+    "RdpBarPosition": {
+      "description": "The edge of the remote desktop the remote action bar sits on.",
+      "oneOf": [
+        {
+          "const": "Left",
+          "description": "A column on the left edge. The default.",
+          "type": "string"
+        },
+        {
+          "const": "Top",
+          "description": "A row along the top edge.",
+          "type": "string"
+        },
+        {
+          "const": "Right",
+          "description": "A column on the right edge.",
+          "type": "string"
+        },
+        {
+          "const": "Bottom",
+          "description": "A row along the bottom edge.",
+          "type": "string"
+        }
+      ]
+    },
     "RdpChannelOverrides": {
       "description": "The channels an RDP session stores (7-4); a unit left out inherits.",
       "properties": {
@@ -4265,6 +4290,17 @@
     "RdpOverrides": {
       "description": "RDP security, display and what the session shares with the server.",
       "properties": {
+        "action_bar_position": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RdpBarPosition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The edge of the desktop the remote action bar sits on."
+        },
         "clipboard": {
           "anyOf": [
             {
@@ -4415,6 +4451,17 @@
             "null"
           ]
         },
+        "action_bar_position": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RdpBarPosition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The edge the action bar sits on; absent inherits (left)."
+        },
         "channels": {
           "$ref": "#/$defs/RdpChannelOverrides",
           "description": "Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."
@@ -4487,6 +4534,10 @@
     "RdpSettings": {
       "description": "The resolved values of [`RdpOverrides`].",
       "properties": {
+        "action_bar_position": {
+          "$ref": "#/$defs/RdpBarPosition",
+          "description": "The edge of the desktop the remote action bar sits on."
+        },
         "clipboard": {
           "$ref": "#/$defs/VncClipboard"
         },
@@ -4519,7 +4570,8 @@
         "monitors",
         "clipboard",
         "drive",
-        "smartcard"
+        "smartcard",
+        "action_bar_position"
       ],
       "type": "object"
     },

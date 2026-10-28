@@ -4,8 +4,9 @@ use transitus_core::model::ProtocolProfile;
 use transitus_core::model::{
     AlgorithmChoice, CredentialChoice, FtpProtocolProfile, LocalShellProtocolProfile,
     PortForwardSpec, ProfileChoice, ProfileProtocol, ProtocolProfileId, ProxyChoice,
-    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, SftpProtocolProfile,
-    SshProtocolProfile, TabTitle, TabTitleMode, TelnetProtocolProfile, VncProtocolProfile,
+    RdpBarPosition, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile,
+    SftpProtocolProfile, SshProtocolProfile, TabTitle, TabTitleMode, TelnetProtocolProfile,
+    VncProtocolProfile,
 };
 use transitus_core::profiles::protocol::ProtocolDefaults;
 
@@ -293,6 +294,20 @@ fn an_unticked_category_still_brings_the_profile_a_session_uses() {
         ids(&backup.entities.ssh_protocol_profiles),
         HashSet::from([linked.profile.id.0, linked.jump_profile.id.0, other.id.0])
     );
+}
+
+#[test]
+fn the_rdp_action_bar_position_of_a_profile_travels_in_an_export() {
+    let source = Install::new();
+    let mut rdp = RdpProtocolProfile::empty("Bar on the right".into());
+    rdp.rdp.action_bar_position = Some(RdpBarPosition::Right);
+    source.save(&rdp);
+    let file = source.export(&Selection::everything(&source.stores).expect("everything"));
+
+    let mut target = Install::new();
+    target.import(&file, &Resolutions::new()).expect("import");
+
+    assert_eq!(target.load(&rdp), Some(rdp));
 }
 
 #[test]

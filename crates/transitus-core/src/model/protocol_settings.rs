@@ -10,10 +10,10 @@ use crate::model::inheritable;
 use crate::model::{
     AlgorithmChoice, ClipboardSharing, ColorProfileId, CredentialChoice, DataBits, FlowControl,
     FtpSecurity, HighlightProfileId, KeepaliveProfileId, KnockSequence, Parity, PortForwardSpec,
-    ProfileChoice, ProxyChoice, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelSettings, RdpDriveShare,
-    RdpMonitorChoice, RdpScale, RdpSecurity, RdpShare, RdpSmartCardShare, SessionLogging,
-    SmartCardKey, Source, SshAuthMethod, StopBits, TabTitle, TransferMode, VncClipboard,
-    VncScaleMode, VncSecurityPreference, X11Settings,
+    ProfileChoice, ProxyChoice, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpBarPosition, RdpChannelSettings,
+    RdpDriveShare, RdpMonitorChoice, RdpScale, RdpSecurity, RdpShare, RdpSmartCardShare,
+    SessionLogging, SmartCardKey, Source, SshAuthMethod, StopBits, TabTitle, TransferMode,
+    VncClipboard, VncScaleMode, VncSecurityPreference, X11Settings,
 };
 
 inheritable! {
@@ -287,6 +287,8 @@ inheritable! {
         clipboard: plain ClipboardSharing,
         drive: plain RdpShare<RdpDriveShare>,
         smartcard: plain RdpShare<RdpSmartCardShare>,
+        /// The edge of the desktop the remote action bar sits on.
+        action_bar_position: plain RdpBarPosition,
     }
 }
 
@@ -300,6 +302,7 @@ impl RdpSettings {
             clipboard: RdpChannelSettings::default().clipboard,
             drive: RdpShare::Off,
             smartcard: RdpShare::Off,
+            action_bar_position: RdpBarPosition::default(),
         }
     }
 
@@ -716,6 +719,7 @@ mod tests {
                 reader: "Reader 0".into(),
                 sign_in_without_nla: true,
             }),
+            action_bar_position: RdpBarPosition::Bottom,
         }
     }
 
@@ -1383,6 +1387,7 @@ mod tests {
                 clipboard: ClipboardSharing::Both,
                 drive: RdpShare::Off,
                 smartcard: RdpShare::Off,
+                action_bar_position: RdpBarPosition::Left,
             }
         );
         assert_eq!(

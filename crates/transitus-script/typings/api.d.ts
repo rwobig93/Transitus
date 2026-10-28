@@ -845,7 +845,7 @@ export type ProtocolConfig =
 	| { protocol: "Ssh"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
 	| { protocol: "Telnet"; allow_cleartext_credential?: boolean | null; credential?: CredentialChoice | null; host: string; port?: number | null; proxy?: ProxyChoice | null; terminal_type?: string | null }
 	| { protocol: "Serial"; baud_rate?: number | null; credential?: CredentialChoice | null; data_bits?: DataBits | null; flow_control?: FlowControl | null; parity?: Parity | null; port: string; stop_bits?: StopBits | null }
-	| { protocol: "Rdp"; action_bar?: boolean | null; channels?: RdpChannelOverrides; credential?: CredentialChoice | null; display?: RdpDisplayOverrides; host: string; port?: number | null; proxy?: ProxyChoice | null; reconnect_attempts?: number | null; security?: RdpSecurity | null }
+	| { protocol: "Rdp"; action_bar?: boolean | null; action_bar_position?: RdpBarPosition | null; channels?: RdpChannelOverrides; credential?: CredentialChoice | null; display?: RdpDisplayOverrides; host: string; port?: number | null; proxy?: ProxyChoice | null; reconnect_attempts?: number | null; security?: RdpSecurity | null }
 	| { protocol: "Vnc"; action_bar?: boolean | null; allow_cleartext_credential?: boolean | null; credential?: CredentialChoice | null; display?: VncDisplayOverrides; host: string; port?: number | null; proxy?: ProxyChoice | null }
 	/** A file session over SFTP. It connects like [`Self::Ssh`] (same settings, jump hosts and admin locks); the terminal-only settings and `transfer_mode` are not used. */
 	| { protocol: "Sftp"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
@@ -881,6 +881,17 @@ export interface ProxyRefSocksValue {
 	username?: string | null;
 	version?: SocksVersion;
 }
+
+/** The edge of the remote desktop the remote action bar sits on. */
+export type RdpBarPosition =
+	/** A column on the left edge. The default. */
+	| "Left"
+	/** A row along the top edge. */
+	| "Top"
+	/** A column on the right edge. */
+	| "Right"
+	/** A row along the bottom edge. */
+	| "Bottom";
 
 /** The channels an RDP session stores (7-4); a unit left out inherits. */
 export interface RdpChannelOverrides {
@@ -921,6 +932,8 @@ export interface RdpMonitorChoice {
 
 /** RDP security, display and what the session shares with the server. */
 export interface RdpOverrides {
+	/** The edge of the desktop the remote action bar sits on. */
+	action_bar_position?: RdpBarPosition | null;
 	clipboard?: VncClipboard | null;
 	drive?: RdpDriveShareChoice | null;
 	monitors?: RdpMonitorChoice | null;
@@ -956,6 +969,8 @@ export type RdpSecurity =
 export interface RdpSessionConfig {
 	/** Show the action bar over the remote desktop; absent inherits (shown). */
 	action_bar?: boolean | null;
+	/** The edge the action bar sits on; absent inherits (left). */
+	action_bar_position?: RdpBarPosition | null;
 	/** Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else). */
 	channels?: RdpChannelOverrides;
 	/** The vault entry the session signs in with; absent inherits (none). */
@@ -975,6 +990,8 @@ export interface RdpSessionConfig {
 
 /** The resolved values of [`RdpOverrides`]. */
 export interface RdpSettings {
+	/** The edge of the desktop the remote action bar sits on. */
+	action_bar_position: RdpBarPosition;
 	clipboard: VncClipboard;
 	drive: RdpDriveShareChoice;
 	monitors: RdpMonitorChoice;

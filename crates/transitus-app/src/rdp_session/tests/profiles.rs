@@ -25,6 +25,7 @@ fn bare(host: &str) -> Session {
         reconnect_attempts: None,
         channels: Default::default(),
         action_bar: None,
+        action_bar_position: None,
     }))
 }
 

@@ -144,7 +144,9 @@ impl ProtocolUnits for RdpProtocolProfile {
                 clipboard,
                 drive,
                 smartcard,
+                action_bar_position,
             } = self.rdp.clone();
+            config.action_bar_position = action_bar_position;
             config.security = security;
             config.reconnect_attempts = reconnect_attempts;
             config.display.scale_percent = scale;

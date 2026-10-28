@@ -1167,6 +1167,8 @@ class ProtocolConfigRdp(TypedDict):
 	protocol: Literal["Rdp"]
 	action_bar: NotRequired[bool | None]
 	"""Show the action bar over the remote desktop; absent inherits (shown)."""
+	action_bar_position: NotRequired[RdpBarPosition | None]
+	"""The edge the action bar sits on; absent inherits (left)."""
 	channels: NotRequired[RdpChannelOverrides]
 	"""Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."""
 	credential: NotRequired[CredentialChoice | None]
@@ -1305,6 +1307,9 @@ class ProxyRefSocksValue(TypedDict):
 	"""Proxy user name (SOCKS5) or user id (SOCKS4/4a)."""
 	version: NotRequired[SocksVersion]
 
+# The edge of the remote desktop the remote action bar sits on.
+RdpBarPosition: TypeAlias = Literal["Left", "Top", "Right", "Bottom"]
+
 class RdpChannelOverrides(TypedDict):
 	"""The channels an RDP session stores (7-4); a unit left out inherits."""
 
@@ -1345,6 +1350,8 @@ class RdpMonitorChoice(TypedDict):
 class RdpOverrides(TypedDict):
 	"""RDP security, display and what the session shares with the server."""
 
+	action_bar_position: NotRequired[RdpBarPosition | None]
+	"""The edge of the desktop the remote action bar sits on."""
 	clipboard: NotRequired[VncClipboard | None]
 	drive: NotRequired[RdpDriveShareChoice | None]
 	monitors: NotRequired[RdpMonitorChoice | None]
@@ -1375,6 +1382,8 @@ RdpSecurity: TypeAlias = Literal["Nla", "TlsOnly"]
 class RdpSessionConfig(TypedDict):
 	action_bar: NotRequired[bool | None]
 	"""Show the action bar over the remote desktop; absent inherits (shown)."""
+	action_bar_position: NotRequired[RdpBarPosition | None]
+	"""The edge the action bar sits on; absent inherits (left)."""
 	channels: NotRequired[RdpChannelOverrides]
 	"""Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."""
 	credential: NotRequired[CredentialChoice | None]
@@ -1394,6 +1403,8 @@ class RdpSessionConfig(TypedDict):
 class RdpSettings(TypedDict):
 	"""The resolved values of [`RdpOverrides`]."""
 
+	action_bar_position: RdpBarPosition
+	"""The edge of the desktop the remote action bar sits on."""
 	clipboard: VncClipboard
 	drive: RdpDriveShareChoice
 	monitors: RdpMonitorChoice

@@ -1390,8 +1390,9 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
             credential: None,
             proxy: None,
             action_bar: None,
+            action_bar_position: None,
         }),
-        ProtocolKind::Vnc => ProtocolConfig::Vnc(VncSessionConfig {
+        ProtocolKind::Vnc =>ProtocolConfig::Vnc(VncSessionConfig {
             host: String::new(),
             port: Some(default_port),
             display: VncDisplayOverrides::default(),

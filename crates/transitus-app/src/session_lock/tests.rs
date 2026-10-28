@@ -535,6 +535,7 @@ fn an_rdp_connect_with_a_stored_password_waits_for_the_dialog_and_then_goes_on()
         reconnect_attempts: Some(3),
         channels: Default::default(),
         action_bar: None,
+        action_bar_position: None,
     }));
     let ssh = saved(ProtocolConfig::Ssh(SshSessionConfig {
         credential: Some(credential.into()),
@@ -585,6 +586,7 @@ fn rdp_session(credential: Option<CredentialRef>) -> Session {
         reconnect_attempts: Some(3),
         channels: Default::default(),
         action_bar: None,
+        action_bar_position: None,
     }))
 }
 

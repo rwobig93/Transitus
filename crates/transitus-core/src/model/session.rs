@@ -888,6 +888,30 @@ pub enum RdpSecurity {
     TlsOnly,
 }
 
+/// The edge of the remote desktop the remote action bar sits on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+pub enum RdpBarPosition {
+    /// A column on the left edge. The default.
+    #[default]
+    Left,
+    /// A row along the top edge.
+    Top,
+    /// A column on the right edge.
+    Right,
+    /// A row along the bottom edge.
+    Bottom,
+}
+
+impl RdpBarPosition {
+    pub const ALL: [Self; 4] = [Self::Left, Self::Top, Self::Right, Self::Bottom];
+
+    /// Whether the bar is a column (left or right edge) rather than a row.
+    pub const fn is_vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+}
+
 /// Auto-reconnect attempts after a lost connection when nothing else chooses.
 pub const RDP_DEFAULT_RECONNECT_ATTEMPTS: u32 = 5;
 
@@ -920,6 +944,9 @@ pub struct RdpSessionConfig {
     /// Show the action bar over the remote desktop; absent inherits (shown).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_bar: Option<bool>,
+    /// The edge the action bar sits on; absent inherits (left).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_bar_position: Option<RdpBarPosition>,
 }
 
 impl RdpSessionConfig {
@@ -938,6 +965,7 @@ impl RdpSessionConfig {
             clipboard: self.channels.clipboard,
             drive: self.channels.drive.clone(),
             smartcard: self.channels.smartcard.clone(),
+            action_bar_position: self.action_bar_position,
         }
     }
 
@@ -2049,6 +2077,7 @@ mod tests {
             }
             .into(),
             action_bar: None,
+            action_bar_position: Some(RdpBarPosition::Bottom),
         };
         let text = toml::to_string(&config).expect("serialize");
         assert_eq!(toml::from_str::<RdpSessionConfig>(&text).unwrap(), config);
@@ -2057,6 +2086,44 @@ mod tests {
             serde_json::from_str::<RdpSessionConfig>(&json).unwrap(),
             config
         );
+    }
+
+    #[test]
+    fn the_rdp_action_bar_position_defaults_to_left_and_a_file_without_it_inherits() {
+        assert_eq!(RdpBarPosition::default(), RdpBarPosition::Left);
+        assert_eq!(
+            RdpSettings::builtin().action_bar_position,
+            RdpBarPosition::Left
+        );
+        let older = "host = \"win.example\"\nport = 3389\n";
+        let config: RdpSessionConfig = toml::from_str(older).expect("an older file loads");
+        assert_eq!(config.action_bar_position, None);
+        assert_eq!(config.settings().action_bar_position, RdpBarPosition::Left);
+        let text = toml::to_string(&config).expect("serialize");
+        assert!(!text.contains("action_bar_position"), "{text}");
+    }
+
+    #[test]
+    fn the_rdp_action_bar_position_round_trips_for_every_edge() {
+        for position in RdpBarPosition::ALL {
+            let older = "host = \"win.example\"\n";
+            let mut config: RdpSessionConfig = toml::from_str(older).expect("load");
+            config.action_bar_position = Some(position);
+            let text = toml::to_string(&config).expect("serialize");
+            assert!(
+                text.contains(&format!("action_bar_position = \"{position:?}\"")),
+                "{text}"
+            );
+            assert_eq!(toml::from_str::<RdpSessionConfig>(&text).unwrap(), config);
+            let json = serde_json::to_string(&config).expect("serialize");
+            assert_eq!(
+                serde_json::from_str::<RdpSessionConfig>(&json).unwrap(),
+                config
+            );
+            assert_eq!(config.settings().action_bar_position, position);
+        }
+        assert!(RdpBarPosition::Left.is_vertical() && RdpBarPosition::Right.is_vertical());
+        assert!(!RdpBarPosition::Top.is_vertical() && !RdpBarPosition::Bottom.is_vertical());
     }
 
     #[test]
@@ -2215,6 +2282,7 @@ mod tests {
             reconnect_attempts: None,
             channels: RdpChannelOverrides::default(),
             action_bar: None,
+            action_bar_position: None,
         }
         .settings();
         let channels = unset.channels();
@@ -2302,6 +2370,7 @@ mod tests {
                 reconnect_attempts: Some(RDP_DEFAULT_RECONNECT_ATTEMPTS),
                 channels: RdpChannelSettings::default().into(),
                 action_bar: None,
+                action_bar_position: None,
             }),
             ProtocolConfig::Vnc(VncSessionConfig {
                 host: "host".into(),

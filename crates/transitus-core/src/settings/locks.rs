@@ -301,6 +301,7 @@ mod tests {
                 reconnect_attempts: Some(5),
                 channels: channels.into(),
                 action_bar: None,
+                action_bar_position: None,
             }),
             schema_version: Session::SCHEMA_VERSION,
             description: String::new(),

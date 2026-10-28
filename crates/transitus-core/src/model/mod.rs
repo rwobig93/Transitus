@@ -72,9 +72,9 @@ pub use session::{
 pub use session::{
     ConnectionSettings, DataBits, FlowControl, Folder, FolderId, FtpConfigError, FtpSecurity,
     FtpSessionConfig, LocalShellConfig, MAX_FTP_USERNAME_LEN, Parity, ProtocolConfig,
-    RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpDisplayOverrides, RdpSecurity, RdpSessionConfig,
-    SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig, StopBits,
-    TelnetSessionConfig, TransferMode, Units, VncDisplayOverrides, VncDisplaySettings,
+    RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpBarPosition, RdpDisplayOverrides, RdpSecurity,
+    RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig,
+    StopBits, TelnetSessionConfig, TransferMode, Units, VncDisplayOverrides, VncDisplaySettings,
     VncSessionConfig,
 };
 pub use session::{VncClipboard, VncScaleMode, VncSecurityPreference};

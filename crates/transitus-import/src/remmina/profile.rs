@@ -276,6 +276,7 @@ impl<'a> ProfileMapper<'a> {
             reconnect_attempts: Some(RDP_DEFAULT_RECONNECT_ATTEMPTS),
             channels: channels.into(),
             action_bar: None,
+            action_bar_position: None,
         }))
     }
 

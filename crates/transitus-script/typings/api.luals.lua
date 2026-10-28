@@ -1017,6 +1017,7 @@
 ---@class ProtocolConfigRdp
 ---@field protocol "Rdp"
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
+---@field action_bar_position? RdpBarPosition # The edge the action bar sits on; absent inherits (left).
 ---@field channels? RdpChannelOverrides # Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field display? RdpDisplayOverrides # Scale and monitors; a unit left out, or the whole table, inherits.
@@ -1112,6 +1113,13 @@
 ---@field username? string # Proxy user name (SOCKS5) or user id (SOCKS4/4a).
 ---@field version? SocksVersion
 
+--- The edge of the remote desktop the remote action bar sits on.
+---@alias RdpBarPosition
+---| "Left" # A column on the left edge. The default.
+---| "Top" # A row along the top edge.
+---| "Right" # A column on the right edge.
+---| "Bottom" # A row along the bottom edge.
+
 --- The channels an RDP session stores (7-4); a unit left out inherits.
 ---@class RdpChannelOverrides
 ---@field clipboard? VncClipboard # Clipboard text directions; absent inherits (both).
@@ -1138,6 +1146,7 @@
 
 --- RDP security, display and what the session shares with the server.
 ---@class RdpOverrides
+---@field action_bar_position? RdpBarPosition # The edge of the desktop the remote action bar sits on.
 ---@field clipboard? VncClipboard
 ---@field drive? RdpDriveShareChoice
 ---@field monitors? RdpMonitorChoice
@@ -1167,6 +1176,7 @@
 
 ---@class RdpSessionConfig
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
+---@field action_bar_position? RdpBarPosition # The edge the action bar sits on; absent inherits (left).
 ---@field channels? RdpChannelOverrides # Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field display? RdpDisplayOverrides # Scale and monitors; a unit left out, or the whole table, inherits.
@@ -1178,6 +1188,7 @@
 
 --- The resolved values of [`RdpOverrides`].
 ---@class RdpSettings
+---@field action_bar_position RdpBarPosition # The edge of the desktop the remote action bar sits on.
 ---@field clipboard VncClipboard
 ---@field drive RdpDriveShareChoice
 ---@field monitors RdpMonitorChoice

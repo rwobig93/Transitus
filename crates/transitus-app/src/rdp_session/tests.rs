@@ -62,6 +62,7 @@ fn rdp(security: RdpSecurity, proxy: Option<ProxyRef>) -> ProtocolConfig {
         reconnect_attempts: Some(3),
         channels: Default::default(),
         action_bar: None,
+        action_bar_position: None,
     })
 }
 

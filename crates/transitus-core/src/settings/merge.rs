@@ -120,6 +120,9 @@ pub struct EffectiveSettings {
     /// Minutes without user input before the vault locks, the user's value clamped to 1-10080 (7 days);
     /// `None` never locks on idle. No admin policy sets it.
     pub vault_idle_lock_minutes: Option<u32>,
+    /// The vault locks when the OS reports a screen lock: the user's switch, no admin policy
+    /// sets it.
+    pub lock_vault_on_screen_lock: bool,
     /// Terminal escape-sequence strict mode is on; `false` when unmanaged, so terminals keep the
     /// validated defaults.
     pub escape_strict_mode: bool,
@@ -366,6 +369,7 @@ pub fn resolve_settings(
             background_checks,
             update_check_interval_hours,
             vault_idle_lock_minutes,
+            lock_vault_on_screen_lock: user.unwrap_or(default).lock_vault_on_screen_lock,
             escape_strict_mode: policy.escape_strict_mode == Some(true),
             terminal_scrollback_cap: policy.terminal_scrollback_max_lines,
             ssh_host_key_user: user.unwrap_or(default).ssh_host_key,
@@ -429,6 +433,7 @@ mod tests {
             update_mode: UpdateMode::Notify,
             update_checks: false,
             vault_idle_lock_minutes: Some(30),
+            lock_vault_on_screen_lock: false,
             session_logging_default: true,
             session_log_retention_days: None,
             osc52_policy: Osc52Policy::Allow,
@@ -547,6 +552,25 @@ mod tests {
                 .0
                 .vault_idle_lock_minutes,
             Some(15)
+        );
+    }
+
+    #[test]
+    fn the_screen_lock_switch_follows_the_user_and_defaults_on() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        for on in [false, true] {
+            let user = UserSettings {
+                lock_vault_on_screen_lock: on,
+                ..UserSettings::default()
+            };
+            let (effective, _) = resolve_settings(&policy, Some(&user), &default);
+            assert_eq!(effective.lock_vault_on_screen_lock, on);
+        }
+        assert!(
+            resolve_settings(&policy, None, &default)
+                .0
+                .lock_vault_on_screen_lock
         );
     }
 

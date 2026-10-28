@@ -553,6 +553,7 @@ impl App {
         chrome_keys::ConnectBarChordSetting::set_global(settings.effective().connect_bar_chord);
         let mut session_lock = SessionLock::new(vault);
         session_lock.set_idle_minutes(settings.effective().vault_idle_lock_minutes);
+        session_lock.set_lock_on_screen_lock(settings.effective().lock_vault_on_screen_lock);
         session_lock.set_forbid_unattended(settings.effective().forbid_unattended_vault_unlock);
         let mut rdp = RdpSessions::default();
         rdp.set_tracker(windows.live_tracker().clone());
@@ -858,6 +859,8 @@ impl App {
                 self.escape_policy.set(self.settings.escape_policy());
                 self.session_lock
                     .set_idle_minutes(self.settings.effective().vault_idle_lock_minutes);
+                self.session_lock
+                    .set_lock_on_screen_lock(self.settings.effective().lock_vault_on_screen_lock);
                 self.session_lock.set_forbid_unattended(
                     self.settings.effective().forbid_unattended_vault_unlock,
                 );

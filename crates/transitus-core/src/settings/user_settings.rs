@@ -455,6 +455,11 @@ pub struct UserSettings {
     /// ([`crate::settings::EffectiveSettings::vault_idle_lock_minutes`]).
     #[serde(default = "default_vault_idle_lock_minutes", with = "idle_minutes")]
     pub vault_idle_lock_minutes: Option<u32>,
+    /// Whether the app locks the credential vault when the OS reports a screen lock; a suspend
+    /// locks it either way. On by default and no admin policy governs it; a file written before
+    /// this setting existed loads as on.
+    #[serde(default = "default_lock_vault_on_screen_lock")]
+    pub lock_vault_on_screen_lock: bool,
     /// Whether sessions logged their transcript unless they chose otherwise; `false` per the
     /// security research default of session logging being opt-in. Legacy: the protocol default
     /// profiles took it over, so no UI writes it. It is still read and written back unchanged so
@@ -522,6 +527,11 @@ fn default_vault_idle_lock_minutes() -> Option<u32> {
     Some(15)
 }
 
+/// The serde default of [`UserSettings::lock_vault_on_screen_lock`].
+fn default_lock_vault_on_screen_lock() -> bool {
+    true
+}
+
 /// [`UserSettings::vault_idle_lock_minutes`] as a plain number with `0` for never: TOML has no
 /// null, and a missing key has to mean the default.
 mod idle_minutes {
@@ -562,6 +572,7 @@ impl Default for UserSettings {
             update_mode: UpdateMode::default(),
             update_checks: default_update_checks(),
             vault_idle_lock_minutes: default_vault_idle_lock_minutes(),
+            lock_vault_on_screen_lock: default_lock_vault_on_screen_lock(),
             session_logging_default: false,
             session_log_retention_days: None,
             osc52_policy: Osc52Policy::default(),
@@ -1307,6 +1318,41 @@ mod tests {
     }
 
     #[test]
+    fn the_screen_lock_switch_is_on_by_default_persists_and_loads_on_from_an_old_file() {
+        assert!(UserSettings::default().lock_vault_on_screen_lock);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store
+            .save(&UserSettings {
+                lock_vault_on_screen_lock: false,
+                theme: ThemeChoice::Light,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let path = dir.path().join("settings.toml");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("lock_vault_on_screen_lock = false"), "{text}");
+        assert!(
+            !store
+                .load()
+                .expect("load")
+                .into_value()
+                .lock_vault_on_screen_lock
+        );
+
+        let old: String = text
+            .lines()
+            .filter(|line| !line.contains("lock_vault_on_screen_lock"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert!(loaded.lock_vault_on_screen_lock);
+        assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
+    }
+
+    #[test]
     fn the_legacy_keys_load_and_survive_an_edit_of_another_setting() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store: SingletonStore<UserSettings> =
@@ -1388,6 +1434,7 @@ mod tests {
             },
             update_checks: false,
             vault_idle_lock_minutes: None,
+            lock_vault_on_screen_lock: false,
             session_logging_default: true,
             session_log_retention_days: None,
             osc52_policy: Osc52Policy::Prompt,
@@ -1455,6 +1502,7 @@ mod tests {
             },
             update_checks: false,
             vault_idle_lock_minutes: Some(60),
+            lock_vault_on_screen_lock: true,
             session_logging_default: true,
             session_log_retention_days: None,
             osc52_policy: Osc52Policy::Allow,

@@ -95,15 +95,14 @@ If the vault cannot be opened, for example because `vault.toml` is damaged or co
 
 ## Locking
 
-The vault locks in three ways:
+The vault locks in four ways:
 
 | When | How |
 | --- | --- |
 | You choose **Lock vault** in the toolbar or the credential manager | At once |
 | You have not used Transitus for a while | After the time set in **Settings**, **Credential vault**, **Vault idle lock**: Never, 5, 15, 30 minutes, 1 hour, 2, 4, 8, 12 hours, 1, 2, 3 or 7 days, 15 minutes by default ([settings](settings.md#settings-window)). Keyboard, mouse and touch input in any Transitus window counts as use |
-| The machine suspends | The app notices a suspend because its periodic check comes much later than scheduled (more than 15 seconds). Locking the screen without suspending (Win+L on Windows, a logind lock on Linux) is not detected |
-
-Locking the screen does not lock the vault; lock it yourself or rely on the idle lock
+| The screen locks | Where the operating system reports it, while **Settings**, **Credential vault**, **Screen lock** is on (the default). Where it reports nothing, locking the screen does not lock the vault; lock it yourself or rely on the idle lock |
+| The machine suspends | Where the operating system reports the suspend, before the machine sleeps; this does not depend on the **Screen lock** setting. On every platform the app also notices a suspend afterwards because its periodic check comes much later than scheduled (more than 15 seconds) |
 
 Reading a credential is not use: connections, reconnects, scripts, button bars and the automation API reading from the vault do not delay the inactivity lock, so automated fetches cannot keep an unattended vault unlocked
 

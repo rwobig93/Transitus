@@ -92,6 +92,7 @@ pub enum SettingKey {
     UpdateMode,
     UpdateChecks,
     VaultIdleLock,
+    LockOnScreenLock,
     SessionLogRetention,
     Osc52Policy,
     Proxy,
@@ -130,6 +131,9 @@ pub struct PortableSettings {
     pub update_mode: UpdateMode,
     pub update_checks: bool,
     pub vault_idle_lock_minutes: Option<u32>,
+    /// An export written before this setting existed imports it as on, the app's default.
+    #[serde(default = "lock_on_screen_lock_default")]
+    pub lock_vault_on_screen_lock: bool,
     pub session_log_retention_days: Option<u16>,
     pub osc52_policy: Osc52Policy,
     /// The app-wide proxy; its login is a reference into the vault, travelling with the file's
@@ -189,6 +193,9 @@ setting_keys! {
         |s: &PortableSettings| s
             .vault_idle_lock_minutes
             .map_or_else(|| "never".to_owned(), |minutes| format!("{minutes} min"));
+    LockOnScreenLock, "lock_vault_on_screen_lock", lock_vault_on_screen_lock,
+        |_: &LockedFields| false,
+        |s: &PortableSettings| show_bool(s.lock_vault_on_screen_lock);
     SessionLogRetention, "session_log_retention_days", session_log_retention_days,
         |_: &LockedFields| false,
         |s: &PortableSettings| s
@@ -206,6 +213,10 @@ setting_keys! {
     HostKeyLegacyAlgorithms, "ssh_host_key.allow_legacy_hostkey_algos",
         host_key_allow_legacy_algorithms, |l: &LockedFields| l.ssh_host_key_legacy,
         |s: &PortableSettings| show_choice(s.host_key_allow_legacy_algorithms);
+}
+
+fn lock_on_screen_lock_default() -> bool {
+    UserSettings::default().lock_vault_on_screen_lock
 }
 
 fn show_bool(on: bool) -> String {
@@ -252,13 +263,14 @@ fn show_proxy(proxy: &ProxyMode) -> String {
 impl PortableSettings {
     /// The `UserSettings` fields an export carries; the guard test keeps this and
     /// [`Self::EXCLUDED`] equal to the fields of [`UserSettings`].
-    pub const INCLUDED: [&'static str; 10] = [
+    pub const INCLUDED: [&'static str; 11] = [
         "theme",
         "connect_bar_chord",
         "tooltip_delay_ms",
         "update_mode",
         "update_checks",
         "vault_idle_lock_minutes",
+        "lock_vault_on_screen_lock",
         "session_log_retention_days",
         "osc52_policy",
         "proxy",
@@ -294,6 +306,7 @@ impl PortableSettings {
             update_mode: user.update_mode.clone(),
             update_checks: user.update_checks,
             vault_idle_lock_minutes: user.vault_idle_lock_minutes,
+            lock_vault_on_screen_lock: user.lock_vault_on_screen_lock,
             session_log_retention_days: user.session_log_retention_days,
             osc52_policy: user.osc52_policy,
             proxy: user.proxy.clone(),
@@ -366,6 +379,7 @@ impl PortableSettings {
         user.update_mode = portable.update_mode;
         user.update_checks = portable.update_checks;
         user.vault_idle_lock_minutes = portable.vault_idle_lock_minutes;
+        user.lock_vault_on_screen_lock = portable.lock_vault_on_screen_lock;
         user.session_log_retention_days = portable.session_log_retention_days;
         user.osc52_policy = portable.osc52_policy;
         user.proxy = portable.proxy;

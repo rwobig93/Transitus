@@ -17,6 +17,7 @@ use transitus_vault::{
 };
 
 use super::*;
+use crate::os_session::ScriptedSource;
 use crate::session::spec::ResolvingLookup;
 use crate::session::transports::UnlockingCredentials;
 
@@ -952,14 +953,83 @@ async fn asks_are_allowed_again_when_the_cool_down_is_over() {
 fn the_input_listener_runs_only_while_an_unlocked_vault_can_lock_on_idle() {
     let (mut lock, _start, _dir) = idle_lock();
     assert_eq!(lock.state(), VaultState::Unlocked);
-    assert_eq!(lock.subscription().units(), 2, "tick and input");
+    assert_eq!(lock.subscription().units(), 3, "tick, OS events and input");
 
     lock.set_idle_minutes(None);
-    assert_eq!(lock.subscription().units(), 1, "never locks: tick only");
+    assert_eq!(
+        lock.subscription().units(),
+        2,
+        "never locks: tick and OS events only"
+    );
 
     lock.set_idle_minutes(Some(15));
     lock.lock();
-    assert_eq!(lock.subscription().units(), 1, "locked: tick only");
+    assert_eq!(
+        lock.subscription().units(),
+        2,
+        "locked: tick and OS events only"
+    );
+}
+
+/// Feeds what `source` reports to `lock` and returns after which events the vault locked.
+async fn feed(lock: &mut SessionLock, source: ScriptedSource, count: usize) -> Vec<bool> {
+    use iced::futures::StreamExt;
+    let events: Vec<SessionEvent> = SessionEvents::watch(Box::new(source))
+        .take(count)
+        .collect()
+        .await;
+    events
+        .into_iter()
+        .map(|event| lock.on_session_event(event))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_reported_screen_lock_locks_an_unlocked_vault_only_while_the_setting_is_on() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let keyring = MemoryKeyring::default();
+    let mut lock = SessionLock::new(Some(keyring_vault(dir.path(), &keyring)));
+    assert_eq!(lock.state(), VaultState::Unlocked);
+
+    lock.set_lock_on_screen_lock(false);
+    let source = ScriptedSource::new([SessionEvent::ScreenLocked]);
+    assert_eq!(feed(&mut lock, source, 1).await, [false]);
+    assert_eq!(lock.state(), VaultState::Unlocked);
+    assert!(lock.vault_is_unlocked());
+
+    lock.set_lock_on_screen_lock(true);
+    let source = ScriptedSource::new([SessionEvent::ScreenLocked, SessionEvent::ScreenLocked]);
+    assert_eq!(
+        feed(&mut lock, source, 2).await,
+        [true, false],
+        "an already locked vault does not lock again"
+    );
+    assert_eq!(lock.state(), VaultState::Locked);
+    assert!(!lock.vault_is_unlocked());
+}
+
+#[tokio::test]
+async fn a_reported_suspend_locks_whatever_the_screen_lock_setting() {
+    for setting in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut lock = SessionLock::new(Some(keyring_vault(dir.path(), &MemoryKeyring::default())));
+        lock.set_lock_on_screen_lock(setting);
+        let source = ScriptedSource::new([SessionEvent::Suspending]);
+        assert_eq!(feed(&mut lock, source, 1).await, [true], "{setting}");
+        assert_eq!(lock.state(), VaultState::Locked, "{setting}");
+    }
+}
+
+#[test]
+fn a_reported_event_without_a_vault_or_through_the_message_is_handled() {
+    let mut none = SessionLock::new(None);
+    assert!(!none.on_session_event(SessionEvent::Suspending));
+    assert_eq!(none.state(), VaultState::Missing);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut lock = SessionLock::new(Some(keyring_vault(dir.path(), &MemoryKeyring::default())));
+    let _ = lock.update(Message::SessionEvent(SessionEvent::ScreenLocked));
+    assert_eq!(lock.state(), VaultState::Locked, "on by default");
 }
 
 #[test]

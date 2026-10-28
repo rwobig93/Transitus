@@ -30,6 +30,7 @@ mod monitors;
 mod opener;
 mod os_contrast;
 mod os_motion;
+mod os_session;
 mod panels;
 mod rdp_session;
 mod remote_profiles;

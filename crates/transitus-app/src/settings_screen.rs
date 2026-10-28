@@ -112,6 +112,8 @@ pub enum RowId {
     /// Listed only while an update is on offer; opens the update window.
     UpdateNow,
     VaultIdleLock,
+    /// Lock the vault when the OS reports a screen lock.
+    VaultScreenLock,
     SendLineEnding,
     SendConfirmThreshold,
     /// What opens the session list when it is unpinned.
@@ -201,6 +203,7 @@ impl RowId {
             Self::LocalApi => strings::DESC_LOCAL_API,
             Self::ScriptLibraryDir => strings::DESC_SCRIPT_LIBRARY_DIR,
             Self::VaultIdleLock => strings::DESC_VAULT_IDLE_LOCK,
+            Self::VaultScreenLock => strings::DESC_VAULT_SCREEN_LOCK,
             Self::SendLineEnding => strings::DESC_SEND_LINE_ENDING,
             Self::SendConfirmThreshold => strings::DESC_SEND_CONFIRM_THRESHOLD,
             Self::SessionListOpenOn => strings::DESC_SESSION_LIST_OPEN_ON,
@@ -650,6 +653,7 @@ enum Edit {
     /// The mode, or its install window (the window rows share the mode row's state).
     UpdateMode(UpdateMode),
     VaultIdleLock(Option<u32>),
+    VaultScreenLock(bool),
     SessionLogRetention(Option<u16>),
     HostKeyTofu(Option<bool>),
     HostKeyStrictKex(Option<bool>),
@@ -673,6 +677,7 @@ impl Edit {
             Edit::UpdateChecks(_) => RowId::UpdateChecks,
             Edit::UpdateMode(_) => RowId::UpdateMode,
             Edit::VaultIdleLock(_) => RowId::VaultIdleLock,
+            Edit::VaultScreenLock(_) => RowId::VaultScreenLock,
             Edit::SessionLogRetention(_) => RowId::SessionLogRetention,
             Edit::HostKeyTofu(_) => RowId::HostKeyTofu,
             Edit::HostKeyStrictKex(_) => RowId::HostKeyStrictKex,
@@ -704,6 +709,7 @@ impl Edit {
             Edit::UpdateChecks(on) => user.update_checks = *on,
             Edit::UpdateMode(mode) => user.update_mode = mode.clone(),
             Edit::VaultIdleLock(minutes) => user.vault_idle_lock_minutes = *minutes,
+            Edit::VaultScreenLock(on) => user.lock_vault_on_screen_lock = *on,
             Edit::SessionLogRetention(days) => user.session_log_retention_days = *days,
             Edit::HostKeyTofu(choice) => user.ssh_host_key.tofu = *choice,
             Edit::HostKeyStrictKex(choice) => user.ssh_host_key.strict_kex_required = *choice,
@@ -842,6 +848,7 @@ pub enum Message {
     /// The Update now button; the app opens the update window.
     UpdateNow,
     VaultIdleLockSelected(IdleLockChoice),
+    VaultScreenLockToggled(bool),
     SessionLogRetentionEdited(String),
     SessionLogRetentionSubmitted,
     SessionListOpenOnSelected(OpenOn),
@@ -1340,6 +1347,7 @@ impl SettingsModel {
             | RowId::TooltipDelay
             | RowId::ConnectBarChord
             | RowId::VaultIdleLock
+            | RowId::VaultScreenLock
             | RowId::SessionLogRetention => false,
             RowId::Osc52Read | RowId::TitleReport | RowId::TerminalReplies | RowId::Hyperlinks => {
                 return RowState::Fixed;
@@ -1536,12 +1544,20 @@ impl SettingsModel {
         }))
         .chain(self.update_rows())
         .chain(self.proxy_rows())
-        .chain(std::iter::once(row(
-            RowId::VaultIdleLock,
-            strings::LABEL_VAULT_IDLE_LOCK,
-            strings::vault_idle_lock_label(self.effective.vault_idle_lock_minutes),
-            None,
-        )))
+        .chain([
+            row(
+                RowId::VaultIdleLock,
+                strings::LABEL_VAULT_IDLE_LOCK,
+                strings::vault_idle_lock_label(self.effective.vault_idle_lock_minutes),
+                None,
+            ),
+            row(
+                RowId::VaultScreenLock,
+                strings::LABEL_VAULT_SCREEN_LOCK,
+                strings::on_off_label(self.effective.lock_vault_on_screen_lock).to_owned(),
+                None,
+            ),
+        ])
         .chain(self.panel_rows())
         .chain(self.panel_opening_rows())
         .chain(self.host_key_rows())
@@ -2038,6 +2054,7 @@ impl SettingsModel {
                 return;
             }
             Message::VaultIdleLockSelected(IdleLockChoice(minutes)) => Edit::VaultIdleLock(minutes),
+            Message::VaultScreenLockToggled(on) => Edit::VaultScreenLock(on),
             Message::SessionLogRetentionEdited(draft) => {
                 if self.is_editable(RowId::SessionLogRetention) {
                     self.retention_draft = draft;
@@ -2470,7 +2487,7 @@ impl SettingsModel {
             SettingsSection::ProtocolDefaults => protocol_defaults_card(),
             SettingsSection::Updates => rows_card(&RowId::UPDATES),
             SettingsSection::Network => rows_card(&RowId::PROXY),
-            SettingsSection::Vault => rows_card(&[RowId::VaultIdleLock]),
+            SettingsSection::Vault => rows_card(&[RowId::VaultIdleLock, RowId::VaultScreenLock]),
             SettingsSection::PanelsSending => rows_card(&RowId::PANELS),
             SettingsSection::PanelOpening => rows_card(&RowId::PANEL_OPENING),
             SettingsSection::SshHostKeys => rows_card(&RowId::HOST_KEYS).push(
@@ -2734,6 +2751,10 @@ impl SettingsModel {
                 )
                 .into()
             }
+            (RowId::VaultScreenLock, true) => key_check(self.effective.lock_vault_on_screen_lock)
+                .label(strings::VAULT_SCREEN_LOCK_ENABLE)
+                .on_toggle(Message::VaultScreenLockToggled)
+                .into(),
             (RowId::SessionListOpenOn, true) => open_on_select(
                 self.session_list_open_on,
                 Message::SessionListOpenOnSelected,
@@ -4351,6 +4372,31 @@ mod tests {
         assert_eq!(model.effective().theme, ThemeChoice::Light);
         assert!(model.effective().background_checks);
         assert_eq!(find(&model, RowId::UpdateChecks).value, "On");
+    }
+
+    #[test]
+    fn the_screen_lock_switch_is_on_by_default_and_persists_off_and_on() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::VaultScreenLock);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "On");
+        assert!(row.description.is_some());
+
+        model.update(Message::VaultScreenLockToggled(false));
+        assert!(!model.effective().lock_vault_on_screen_lock);
+        let reloaded = SettingsModel::load(dir.path());
+        assert!(
+            !reloaded.effective().lock_vault_on_screen_lock,
+            "reached the disk"
+        );
+        assert_eq!(find(&reloaded, RowId::VaultScreenLock).value, "Off");
+
+        model.update(Message::VaultScreenLockToggled(true));
+        assert!(
+            SettingsModel::load(dir.path())
+                .effective()
+                .lock_vault_on_screen_lock
+        );
     }
 
     #[test]
@@ -6220,8 +6266,8 @@ mod tests {
             (SettingsSection::Appearance, 6),
             // The local API switch, the script folder field with its Browse and Apply buttons.
             (SettingsSection::Automation, 4),
-            // The idle lock list.
-            (SettingsSection::Vault, 1),
+            // The idle lock list and the screen lock switch.
+            (SettingsSection::Vault, 2),
             // The New custom theme button.
             (SettingsSection::CustomThemes, 1),
             // The session log retention field and its Apply button; no folders are listed until
@@ -6549,6 +6595,11 @@ mod tests {
                 ),
                 "{:?}",
                 vault[0]
+            );
+            assert!(
+                vault[1].is_empty(),
+                "Down does nothing on the screen lock switch: {:?}",
+                vault[1]
             );
 
             let panels = down(&mut model, SettingsSection::PanelsSending);

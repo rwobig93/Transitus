@@ -41,20 +41,19 @@
 //! clock. Nothing else counts as activity: vault reads by connections, scripts, button bars or
 //! the automation API never touch it, so automated fetches cannot keep the vault unlocked.
 //!
-//! # Locking on suspend
+//! # Locking on screen lock and suspend
 //!
 //! `Instant` does not advance during suspend on Linux, so the idle lock alone never fires after
 //! a resume. iced 0.14 and winit 0.30 expose no suspend, resume or session-lock event on desktop
 //! (winit's `Suspended`/`Resumed` are mobile app lifecycle events and iced does not forward
-//! them). Listening for them means talking to the OS directly: `WM_POWERBROADCAST` and
-//! `WM_WTSSESSION_CHANGE` on Windows (needs a hidden window or a window subclass, which is
-//! `unsafe`), and logind's `PrepareForSleep` and `Lock` D-Bus signals on Linux (needs a D-Bus
-//! client). Neither is wired here.
+//! them), so `os_session` asks the OS itself where it can. A reported suspend always locks the
+//! vault; a reported screen lock locks it while `lock_vault_on_screen_lock` is on
+//! ([`SessionLock::on_session_event`]).
 //!
-//! What this module does instead is detect a *resume*: a periodic tick that arrives much later
-//! than scheduled, on either the monotonic or the wall clock, means the process was frozen (in
-//! practice, suspended). [`ResumeDetector`] reports that and the vault locks. Screen lock
-//! without a suspend (Win+L, logind `Lock`) is not detected.
+//! On every platform, and as the only check where the OS reports nothing, the module also
+//! detects a *resume*: a periodic tick that arrives much later than scheduled, on either the
+//! monotonic or the wall clock, means the process was frozen (in practice, suspended).
+//! [`ResumeDetector`] reports that and the vault locks.
 //!
 //! # What locking clears
 //!
@@ -82,6 +81,7 @@ use crate::dialogs::home::DialogOwner;
 use crate::dialogs::vault_manager::{self, Sources, VaultManager};
 use crate::dialogs::vault_setup::{self, Chosen, CreateAttempt, Keks, SetupFailure, VaultSetup};
 use crate::dialogs::vault_unlock::{self, Failure, Opened, Request, UnlockMethod, VaultUnlock};
+use crate::os_session::{SessionEvent, SessionEvents};
 use crate::remote_profiles::ProfileInputs;
 use crate::widgets::icon::Icon;
 use crate::workspace::TabId;
@@ -164,6 +164,8 @@ pub enum Message {
     Create,
     /// The toolbar's "Credentials" button.
     Manage,
+    /// The OS reported a screen lock or a suspend.
+    SessionEvent(SessionEvent),
 }
 
 /// A vault entry as pickers and the credential manager show it: its id and, while the vault is
@@ -532,6 +534,8 @@ pub struct SessionLock {
     state: VaultState,
     detector: ResumeDetector,
     idle: Option<Duration>,
+    /// A screen lock the OS reports locks the vault.
+    lock_on_screen_lock: bool,
     dialog: VaultUnlock,
     hub: UnlockHub,
     hub_rx: Option<mpsc::UnboundedReceiver<()>>,
@@ -559,6 +563,7 @@ impl SessionLock {
             state: VaultState::Missing,
             detector: ResumeDetector::new(Instant::now(), SystemTime::now()),
             idle: None,
+            lock_on_screen_lock: true,
             dialog: VaultUnlock::default(),
             hub,
             hub_rx: Some(hub_rx),
@@ -753,6 +758,11 @@ impl SessionLock {
         self.idle = minutes.map(|minutes| Duration::from_secs(u64::from(minutes) * 60));
     }
 
+    /// Whether a screen lock the OS reports locks the vault; a suspend always does.
+    pub fn set_lock_on_screen_lock(&mut self, on: bool) {
+        self.lock_on_screen_lock = on;
+    }
+
     /// Whether the administrator forbids unattended vault unlock, for the credential manager's
     /// status row.
     pub fn set_forbid_unattended(&mut self, forbidden: bool) {
@@ -796,6 +806,9 @@ impl SessionLock {
                 self.tick_at(Instant::now(), SystemTime::now());
             }
             Message::Activity => self.touch_at(Instant::now()),
+            Message::SessionEvent(event) => {
+                self.on_session_event(event);
+            }
             Message::Lock => self.lock(),
             Message::OpenUnlock => {
                 if self.state == VaultState::Locked {
@@ -934,6 +947,24 @@ impl SessionLock {
         self.check_idle_at(monotonic)
     }
 
+    /// Locks an unlocked vault on a suspend, and on a screen lock while that setting is on.
+    /// Returns whether it locked.
+    pub fn on_session_event(&mut self, event: SessionEvent) -> bool {
+        let locks = match event {
+            SessionEvent::Suspending => true,
+            SessionEvent::ScreenLocked => self.lock_on_screen_lock,
+        };
+        if !locks || self.state != VaultState::Unlocked {
+            return false;
+        }
+        tracing::info!(
+            ?event,
+            "the OS reported a session change, locking the vault"
+        );
+        self.lock();
+        true
+    }
+
     /// Locks the vault when the user has been idle for the configured time at `now`.
     pub fn check_idle_at(&mut self, now: Instant) -> bool {
         let (Some(vault), Some(threshold)) = (self.vault.get(), self.idle) else {
@@ -994,14 +1025,15 @@ impl SessionLock {
         })
     }
 
-    /// The periodic tick and, while an unlocked vault can lock on idle, the user input that
-    /// keeps it unlocked.
+    /// The periodic tick, the OS screen lock and suspend events and, while an unlocked vault
+    /// can lock on idle, the user input that keeps it unlocked.
     pub fn subscription(&self) -> Subscription<Message> {
         let tick = time::every(TICK_INTERVAL).map(|_| Message::Tick);
+        let os = SessionEvents::subscription().map(Message::SessionEvent);
         if self.state == VaultState::Unlocked && self.idle.is_some() {
-            Subscription::batch([tick, event::listen_with(user_input)])
+            Subscription::batch([tick, os, event::listen_with(user_input)])
         } else {
-            tick
+            Subscription::batch([tick, os])
         }
     }
 

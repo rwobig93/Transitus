@@ -241,6 +241,13 @@ If you disable this setting, no knock is sent, whatever way a session got its se
 
 If you enable or do not configure this setting, each session decides.</string>
 
+      <string id="TerminalScrollbackMaxLines">Maximum terminal scrollback lines</string>
+      <string id="TerminalScrollbackMaxLines_Help">Sets the most history lines any terminal tab keeps, from 0 to 100000. A session or protocol profile that asks for more is held to this number, and the editors say so and refuse a larger value. 0 means terminals keep no history.
+
+Stored values are not changed: they apply again when you remove this setting. The limit applies to new tabs and reconnects, and to open tabs when settings are saved in Transitus; a smaller limit drops the oldest history at once.
+
+If you disable or do not configure this setting, each session keeps the history it asks for, up to 100000 lines.</string>
+
       <string id="ProtocolProfiles">Provide protocol profiles</string>
       <string id="ProtocolProfiles_Help">Gives every user of this computer protocol profiles that they can use but not change.
 
@@ -307,6 +314,9 @@ If you disable or do not configure this setting, the default (Notify) applies.</
         <textBox refId="SshAllowedProfiles_Value">
           <label>Allowed profile ids, separated by commas:</label>
         </textBox>
+      </presentation>
+      <presentation id="TerminalScrollbackMaxLines">
+        <decimalTextBox refId="TerminalScrollbackMaxLines_Value" defaultValue="100000">Maximum history lines (0 to 100000):</decimalTextBox>
       </presentation>
       <presentation id="ProtocolProfiles">
         <listBox refId="ProtocolProfiles_List">Profiles (value name: a label, value: the profile as one TOML inline table):</listBox>

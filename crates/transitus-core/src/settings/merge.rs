@@ -123,6 +123,9 @@ pub struct EffectiveSettings {
     /// Terminal escape-sequence strict mode is on; `false` when unmanaged, so terminals keep the
     /// validated defaults.
     pub escape_strict_mode: bool,
+    /// The most history lines any terminal keeps, as the admin policy sets it (0 keeps none);
+    /// `None` when unmanaged, so each session's own limit stands.
+    pub terminal_scrollback_cap: Option<u32>,
     /// The user's SSH host key choices and the admin policy's, kept apart: the verifier layers
     /// them itself (admin over user over its defaults) and the UI needs to know which layer set
     /// a value.
@@ -195,6 +198,8 @@ pub struct LockedFields {
     pub update_check_interval_hours: bool,
     /// The admin policy manages `escape_strict_mode`.
     pub escape_strict_mode: bool,
+    /// The admin policy manages `terminal_scrollback_max_lines`.
+    pub terminal_scrollback_max_lines: bool,
     /// The admin policy manages whether unknown SSH hosts prompt (`ssh_host_key_tofu`).
     pub ssh_host_key_tofu: bool,
     /// The admin policy manages whether servers without strict KEX are refused.
@@ -362,6 +367,7 @@ pub fn resolve_settings(
             update_check_interval_hours,
             vault_idle_lock_minutes,
             escape_strict_mode: policy.escape_strict_mode == Some(true),
+            terminal_scrollback_cap: policy.terminal_scrollback_max_lines,
             ssh_host_key_user: user.unwrap_or(default).ssh_host_key,
             ssh_host_key_admin: policy.ssh_host_key,
             provided_protocol_profiles: policy.protocol_profiles.clone(),
@@ -395,6 +401,7 @@ pub fn resolve_settings(
             background_checks: background_checks_locked,
             update_check_interval_hours: policy.update_check_interval_hours.is_some(),
             escape_strict_mode: policy.escape_strict_mode.is_some(),
+            terminal_scrollback_max_lines: policy.terminal_scrollback_max_lines.is_some(),
             ssh_host_key_tofu: policy.ssh_host_key.tofu.is_some(),
             ssh_host_key_strict_kex: policy.ssh_host_key.strict_kex_required.is_some(),
             ssh_host_key_legacy: policy.ssh_host_key.allow_legacy_hostkey_algos.is_some(),
@@ -1052,6 +1059,32 @@ mod tests {
                     ..LockedFields::default()
                 },
                 "{value:?}"
+            );
+        }
+    }
+
+    /// The cap reaches the effective settings as set, 0 included, and locks only its own flag.
+    #[test]
+    fn the_scrollback_cap_is_the_policy_value_and_absent_when_unmanaged() {
+        let default = UserSettings::default();
+        let (effective, locked) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert_eq!(effective.terminal_scrollback_cap, None);
+        assert!(!locked.terminal_scrollback_max_lines);
+
+        for lines in [0, 10_000, 100_000] {
+            let policy = AdminPolicy {
+                terminal_scrollback_max_lines: Some(lines),
+                ..AdminPolicy::default()
+            };
+            let (effective, locked) = resolve_settings(&policy, None, &default);
+            assert_eq!(effective.terminal_scrollback_cap, Some(lines));
+            assert_eq!(
+                locked,
+                LockedFields {
+                    terminal_scrollback_max_lines: true,
+                    ..LockedFields::default()
+                },
+                "{lines}"
             );
         }
     }

@@ -46,6 +46,7 @@ Start with [Sessions](user/sessions.md) to connect, then the page for what you w
 | [SSH forwarding policy](admin/ssh-forwarding-policy.md) | Forbid SSH port, agent and X11 forwarding |
 | [Local shell policy](admin/local-shell-policy.md) | Forbid local shell sessions |
 | [SSH port knocking policy](admin/ssh-port-knocking-policy.md) | Forbid SSH port knocking |
+| [Terminal scrollback policy](admin/terminal-scrollback-policy.md) | Cap the history lines of terminal tabs |
 | [Protocol profiles policy](admin/protocol-profiles-policy.md) | Provide read-only protocol profiles |
 | [Kerberos](admin/kerberos.md) | Single sign-on for SSH |
 | [Smart cards on Linux](admin/smartcard-linux.md) | pcscd and polkit setup |

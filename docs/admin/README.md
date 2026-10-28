@@ -25,6 +25,7 @@ Start with [deployment.md](deployment.md) to install and apply a first policy, t
 | [ssh-forwarding-policy.md](ssh-forwarding-policy.md) | `SshPortForwarding`, `SshNonLoopbackBinds`, `SshAgentForwarding`, `SshX11Forwarding` (forbid SSH forwarding) |
 | [local-shell-policy.md](local-shell-policy.md) | `LocalShellSessions` (forbid local shell sessions) |
 | [ssh-port-knocking-policy.md](ssh-port-knocking-policy.md) | `SshPortKnocking` (forbid SSH port knocking) |
+| [terminal-scrollback-policy.md](terminal-scrollback-policy.md) | `TerminalScrollbackMaxLines` (cap the terminal history) |
 | [protocol-profiles-policy.md](protocol-profiles-policy.md) | `ProtocolProfiles` (provide read-only protocol profiles) |
 
 ## Sign-in methods

@@ -27,7 +27,7 @@ use super::user_settings::{
 use super::user_settings::{ProxyKind, Weekdays};
 #[cfg(any(windows, test))]
 use crate::model::SocksVersion;
-use crate::model::SshConfigProfileId;
+use crate::model::{SCROLLBACK_MAX_LINES, SshConfigProfileId};
 
 /// One admin policy value that was present but invalid: rejected (the
 /// corresponding [`AdminPolicy`] field stays `None`/unmanaged), logged via
@@ -240,6 +240,11 @@ pub struct AdminPolicy {
     /// absent leaves terminals on the validated defaults.
     pub escape_strict_mode: Option<bool>,
 
+    /// The most history lines any terminal keeps, within 0..=[`SCROLLBACK_MAX_LINES`] (0 keeps
+    /// none): a session's own or inherited value above it is used up to it. Absent leaves the
+    /// history to each session.
+    pub terminal_scrollback_max_lines: Option<u32>,
+
     /// SSH host key checking, each field managed on its own: `tofu = Some(false)` refuses unknown
     /// hosts instead of asking, `strict_kex_required = Some(true)` refuses servers without strict
     /// KEX, `allow_legacy_hostkey_algos = Some(false)` forbids legacy host key algorithms. A set
@@ -265,6 +270,18 @@ fn validate_check_interval_hours(raw: u32) -> Result<u32, String> {
     } else {
         Err(format!(
             "interval must be {MIN_UPDATE_CHECK_INTERVAL_HOURS}-{MAX_UPDATE_CHECK_INTERVAL_HOURS} hours, got {raw}"
+        ))
+    }
+}
+
+/// Validates a scrollback cap without clamping it: a value above [`SCROLLBACK_MAX_LINES`] is
+/// rejected so a typo cannot silently become another limit.
+fn validate_scrollback_cap(raw: u32) -> Result<u32, String> {
+    if raw <= SCROLLBACK_MAX_LINES {
+        Ok(raw)
+    } else {
+        Err(format!(
+            "scrollback cap must be 0-{SCROLLBACK_MAX_LINES} lines, got {raw}"
         ))
     }
 }
@@ -374,6 +391,10 @@ fn merge_admin_policy(
             overlay.update_check_interval_hours,
         ),
         escape_strict_mode: merge_field(base.escape_strict_mode, overlay.escape_strict_mode),
+        terminal_scrollback_max_lines: merge_field(
+            base.terminal_scrollback_max_lines,
+            overlay.terminal_scrollback_max_lines,
+        ),
         ssh_host_key: SshHostKeySettings {
             tofu: merge_field(base.ssh_host_key.tofu, overlay.ssh_host_key.tofu),
             strict_kex_required: merge_field(
@@ -507,6 +528,7 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "updates_enabled",
     "update_check_interval_hours",
     "escape_strict_mode",
+    "terminal_scrollback_max_lines",
     "ssh_host_key_tofu",
     "ssh_strict_kex_required",
     "ssh_allow_legacy_host_key_algorithms",
@@ -726,6 +748,25 @@ fn build_admin_policy_from_toml(
 
     let escape_strict_mode =
         toml_field::<bool>(&mut table, &mut issues, source, "escape_strict_mode");
+    let terminal_scrollback_max_lines = toml_field::<u32>(
+        &mut table,
+        &mut issues,
+        source,
+        "terminal_scrollback_max_lines",
+    )
+    .and_then(|lines| match validate_scrollback_cap(lines) {
+        Ok(lines) => Some(lines),
+        Err(reason) => {
+            PolicyIssue::record(
+                &mut issues,
+                source,
+                "terminal_scrollback_max_lines",
+                lines.to_string(),
+                reason,
+            );
+            None
+        }
+    });
 
     let ssh_host_key = SshHostKeySettings {
         tofu: toml_field::<bool>(&mut table, &mut issues, source, "ssh_host_key_tofu"),
@@ -774,6 +815,7 @@ fn build_admin_policy_from_toml(
             updates_enabled,
             update_check_interval_hours,
             escape_strict_mode,
+            terminal_scrollback_max_lines,
             ssh_host_key,
             protocol_profiles,
         },
@@ -1418,7 +1460,8 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// a blank value allows none, one invalid id rejects the whole value), `UpdatesEnabled` (DWORD, 0 stops update checks, 1
 /// locks them on; other values are rejected), `UpdateCheckIntervalHours` (DWORD, 1-720; other
 /// values are rejected), `EscapeStrictMode` (DWORD, 1 turns terminal strict mode on, 0 locks it
-/// off; other values are rejected), `SshHostKeyTofu` (DWORD, 0 refuses unknown SSH hosts, 1
+/// off; other values are rejected), `TerminalScrollbackMaxLines` (DWORD, 0-100000 lines; other
+/// values are rejected), `SshHostKeyTofu` (DWORD, 0 refuses unknown SSH hosts, 1
 /// locks the prompt on), `SshStrictKexRequired` (DWORD, 1 refuses servers without strict KEX)
 /// and `SshAllowLegacyHostKeyAlgorithms` (DWORD, 0 forbids legacy host key algorithms, 1 allows
 /// them); other values of the three are rejected.
@@ -1526,6 +1569,22 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
 
     // Strict mode switches terminal behaviour off, so only DWORD 0 or 1 is understood.
     let escape_strict_mode = registry_flag(source, &mut issues, "EscapeStrictMode");
+    let terminal_scrollback_max_lines =
+        registry_dword(source, &mut issues, "TerminalScrollbackMaxLines").and_then(|raw| {
+            match validate_scrollback_cap(raw) {
+                Ok(lines) => Some(lines),
+                Err(reason) => {
+                    PolicyIssue::record(
+                        &mut issues,
+                        "registry",
+                        "TerminalScrollbackMaxLines",
+                        raw.to_string(),
+                        reason,
+                    );
+                    None
+                }
+            }
+        });
 
     // Host key checks are security switches too: only DWORD 0 or 1 is understood.
     let ssh_host_key = SshHostKeySettings {
@@ -1569,6 +1628,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             updates_enabled,
             update_check_interval_hours,
             escape_strict_mode,
+            terminal_scrollback_max_lines,
             ssh_host_key,
             protocol_profiles,
         },
@@ -2118,6 +2178,7 @@ mod tests {
             "ForbidUnattendedVaultUnlock",
             "UpdatesEnabled",
             "UpdateCheckIntervalHours",
+            "TerminalScrollbackMaxLines",
         ] {
             expect_one_issue(wrong_string(key), key, "expected REG_DWORD, found REG_SZ");
         }
@@ -2624,6 +2685,59 @@ mod tests {
             assert_eq!(policy.update_check_interval_hours, None, "{bad}");
             assert_eq!(issues[0].key, "update_check_interval_hours");
         }
+    }
+
+    /// The cap is accepted within 0-100000 lines (0 keeps no history), never clamped.
+    #[test]
+    fn terminal_scrollback_cap_is_range_checked_in_registry_and_toml() {
+        let registry = |value: u32| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: HashMap::from([("TerminalScrollbackMaxLines", value)]),
+            })
+        };
+        for good in [0, 20_000, SCROLLBACK_MAX_LINES] {
+            let (policy, issues) = registry(good);
+            assert_eq!(policy.terminal_scrollback_max_lines, Some(good));
+            assert!(issues.is_empty(), "{good}");
+        }
+        for bad in [SCROLLBACK_MAX_LINES + 1, u32::MAX] {
+            let (policy, issues) = registry(bad);
+            assert_eq!(policy.terminal_scrollback_max_lines, None, "{bad}");
+            assert_eq!(issues.len(), 1, "{bad}");
+            assert_eq!(issues[0].key, "TerminalScrollbackMaxLines");
+            assert_eq!(issues[0].value, bad.to_string());
+        }
+        let (unmanaged, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::new(),
+        });
+        assert_eq!(unmanaged.terminal_scrollback_max_lines, None);
+        assert!(issues.is_empty());
+
+        let toml = |raw: &str| parse_policy_toml(raw, "test.toml").expect("toml");
+        for (raw, expected) in [("0", 0), ("20000", 20_000), ("100000", 100_000)] {
+            let (policy, issues) = toml(&format!("terminal_scrollback_max_lines = {raw}\n"));
+            assert_eq!(policy.terminal_scrollback_max_lines, Some(expected));
+            assert!(issues.is_empty(), "{raw}");
+        }
+        for bad in ["100001", "-1", "\"many\"", "true", "1.5"] {
+            let (policy, issues) = toml(&format!("terminal_scrollback_max_lines = {bad}\n"));
+            assert_eq!(policy.terminal_scrollback_max_lines, None, "{bad}");
+            assert_eq!(issues.len(), 1, "{bad}");
+            assert_eq!(issues[0].key, "terminal_scrollback_max_lines");
+        }
+        let merged = merge_admin_policy(
+            toml("terminal_scrollback_max_lines = 5000\n").0,
+            toml("terminal_scrollback_max_lines = 0\n").0,
+            "second.toml",
+            &mut Vec::new(),
+        );
+        assert_eq!(
+            merged.terminal_scrollback_max_lines,
+            Some(0),
+            "a later file wins, 0 included"
+        );
     }
 
     /// 8-3: DWORD 0 turns the local API off; a mistyped value is reported and stays unmanaged.

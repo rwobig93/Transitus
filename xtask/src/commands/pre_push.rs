@@ -17,6 +17,7 @@ enum PrePushStep {
     FmtCheck,
     ToolchainPins,
     DevOnlyFeatures,
+    DocsLinks,
     CommitLint,
     Deny,
     Check,
@@ -24,10 +25,11 @@ enum PrePushStep {
 
 impl PrePushStep {
     /// Every step, in the order they run.
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::FmtCheck,
         Self::ToolchainPins,
         Self::DevOnlyFeatures,
+        Self::DocsLinks,
         Self::CommitLint,
         Self::Deny,
         Self::Check,
@@ -41,6 +43,7 @@ impl PrePushStep {
             Self::FmtCheck => "fmt-check",
             Self::ToolchainPins => "toolchain-pins",
             Self::DevOnlyFeatures => "dev-only-features",
+            Self::DocsLinks => "docs-links",
             Self::CommitLint => "commit-lint",
             Self::Deny => "deny",
             Self::Check => "cargo check",
@@ -52,6 +55,7 @@ impl PrePushStep {
             Self::FmtCheck => FmtCheckCommand.run(),
             Self::ToolchainPins => StaticChecks::toolchain_pins(),
             Self::DevOnlyFeatures => StaticChecks::dev_only_features(),
+            Self::DocsLinks => StaticChecks::docs_links(),
             Self::CommitLint => {
                 base.verify()?;
                 CommitLintCommand {
@@ -227,6 +231,7 @@ mod tests {
                 "fmt-check",
                 "toolchain-pins",
                 "dev-only-features",
+                "docs-links",
                 "commit-lint",
                 "deny",
                 "cargo check"
@@ -284,6 +289,7 @@ mod tests {
                 PrePushStep::FmtCheck,
                 PrePushStep::ToolchainPins,
                 PrePushStep::DevOnlyFeatures,
+                PrePushStep::DocsLinks,
                 PrePushStep::CommitLint
             ]
         );
@@ -291,6 +297,7 @@ mod tests {
         assert_eq!(
             statuses,
             [
+                StepStatus::Passed,
                 StepStatus::Passed,
                 StepStatus::Passed,
                 StepStatus::Passed,

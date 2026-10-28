@@ -875,7 +875,7 @@ mod tests {
     fn the_pointer_reaching_an_auto_hide_tab_hovers_it_and_a_pinned_tab_is_silent() {
         let panels = open_overlay_panels();
         let mut strip = Probe::new(slots_of(&panels).left.take().expect("strip"));
-        let (moved, at) = pointer(13.0, 13.0);
+        let (moved, at) = pointer(6.0, 13.0);
 
         let messages = debug(vec![strip.send_at(&[moved], at)]);
 
@@ -896,9 +896,27 @@ mod tests {
      {
         let panels = open_overlay_panels();
         let collapsed = collapsed_panels();
+        let strip = super::super::dock::STRIP_THICKNESS;
+        assert_eq!(
+            slots_of(&panels).extents.left * 2.0,
+            strip,
+            "half the strip"
+        );
+        assert_eq!(
+            slots_of(&collapsed).extents.left,
+            strip,
+            "a collapsed tab keeps it"
+        );
 
-        // The rail is 26 wide and fills the 700 high window; 1 is inside its padding.
-        for (x, y) in [(13.0, 13.0), (13.0, 300.0), (13.0, 690.0), (1.0, 300.0)] {
+        // The rail is 13 wide and fills the 700 high window; 1 is inside its padding and 12.5
+        // is its last half pixel.
+        for (x, y) in [
+            (6.0, 13.0),
+            (6.0, 300.0),
+            (6.0, 690.0),
+            (1.0, 300.0),
+            (12.5, 300.0),
+        ] {
             let mut rail = Probe::new(slots_of(&panels).left.take().expect("rail"));
             let (moved, at) = pointer(x, y);
             assert_eq!(
@@ -917,7 +935,7 @@ mod tests {
     fn a_press_on_the_unpinned_rail_clicks_the_panel_tab() {
         let panels = open_overlay_panels();
 
-        for (x, y) in [(13.0, 300.0), (1.0, 300.0)] {
+        for (x, y) in [(6.0, 300.0), (1.0, 300.0), (12.5, 300.0)] {
             let mut rail = Probe::new(slots_of(&panels).left.take().expect("rail"));
             let (moved, at) = pointer(x, y);
             let messages = debug(vec![rail.send_at(&[moved, press(), release()], at)]);
@@ -1123,7 +1141,7 @@ mod tests {
     /// The messages the left strip sends when the pointer reaches its first tab.
     fn left_strip_enter(panels: &Panels<Message>) -> Vec<String> {
         let mut strip = Probe::new(slots_of(panels).left.take().expect("strip"));
-        let (moved, at) = pointer(13.0, 13.0);
+        let (moved, at) = pointer(6.0, 13.0);
         debug(vec![strip.send_at(&[moved], at)])
     }
 

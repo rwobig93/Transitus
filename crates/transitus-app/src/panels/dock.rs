@@ -33,6 +33,10 @@ use super::{PanelId, Slot};
 /// Thickness of the edge strip that holds the tabs of non-docked panels.
 pub const STRIP_THICKNESS: f32 = 26.0;
 
+/// Thickness of the blank hover rail that stands in for the strip of a lone unpinned panel:
+/// half the strip, so it takes less of the window.
+pub const RAIL_THICKNESS: f32 = STRIP_THICKNESS / 2.0;
+
 /// Why a registration was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DockError {
@@ -86,9 +90,13 @@ impl SlotPlan {
         self.slot == Slot::Bottom
     }
 
-    /// Thickness of the edge strip.
+    /// Thickness of the edge strip; a bare hover rail is thinner.
     pub fn strip_thickness(&self) -> f32 {
-        STRIP_THICKNESS
+        if self.rail_hover_panel().is_some() {
+            RAIL_THICKNESS
+        } else {
+            STRIP_THICKNESS
+        }
     }
 
     /// The panel the whole strip opens by hover, when the strip is a bare rail: it holds one
@@ -727,7 +735,7 @@ mod tests {
         assert!(dock.visible_panels().contains(&id("tree")));
         let overlaid = dock.plan(Slot::Left);
         assert_eq!(overlaid.overlay, Some(id("tree")));
-        assert_eq!(overlaid.extent(), STRIP_THICKNESS);
+        assert_eq!(overlaid.extent(), RAIL_THICKNESS);
         assert!(overlaid.extent() < docked_extent);
 
         dock.set_focus(None);
@@ -1508,6 +1516,30 @@ mod tests {
         dock.set_pinned(&id("tree"), false);
         assert_eq!(dock.plan(Slot::Left).rail_hover_panel(), Some(&id("tree")));
         assert_eq!(dock.plan(Slot::Bottom).rail_hover_panel(), None, "bottom");
+    }
+
+    #[test]
+    fn the_unpinned_hover_rail_is_half_as_thick_as_every_other_strip() {
+        let mut dock = dock_with(&[("tree", Slot::Left), ("log", Slot::Bottom)]);
+        dock.set_pinned(&id("tree"), false);
+
+        let rail = dock.plan(Slot::Left);
+        assert!(rail.rail_hover_panel().is_some());
+        assert_eq!(rail.strip_thickness() * 2.0, STRIP_THICKNESS);
+        assert_eq!(
+            rail.extent(),
+            RAIL_THICKNESS,
+            "also what the workspace gives up"
+        );
+        assert_eq!(dock.plan(Slot::Bottom).strip_thickness(), STRIP_THICKNESS);
+
+        dock.set_pinned(&id("tree"), true);
+        dock.toggle_collapsed(&id("tree"));
+        assert_eq!(dock.plan(Slot::Left).strip_thickness(), STRIP_THICKNESS);
+        assert_eq!(
+            auto_hide_dock().plan(Slot::Left).strip_thickness(),
+            STRIP_THICKNESS
+        );
     }
 
     #[test]

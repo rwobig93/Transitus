@@ -2,12 +2,13 @@
 //! opens and again when it reconnects.
 //!
 //! The choice comes resolved with the connect (the session's own, else its protocol profile's,
-//! see `spec`); with no profile, or one that no longer exists, the terminal highlights nothing.
-//! A profile saved later reaches the tabs opened afterwards, a tab when it reconnects, and the
-//! open tabs on a save in the profile editors, a profile write by a script or the local API and
-//! an import that wrote profiles (`Sessions::reapply_profiles`); files edited on disk need a
-//! reconnect or a restart. Rules that do not
-//! compile are left out (and logged by position, never by pattern) and the others still apply.
+//! see `spec`); with no profile the terminal highlights nothing, and a profile that no
+//! longer exists is replaced by the one the protocol default's choice names (`DefaultChoices`;
+//! nothing when that is gone too). A profile saved later reaches the tabs opened afterwards, a tab
+//! when it reconnects, and the open tabs on a save in the profile editors, a profile write by a
+//! script or the local API and an import that wrote profiles (`Sessions::reapply_profiles`); files
+//! edited on disk need a reconnect or a restart. Rules that do not compile are left out
+//! (and logged by position, never by pattern) and the others still apply.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -20,6 +21,7 @@ use transitus_core::profiles::{Profiles, builtin};
 use transitus_core::storage::LoadError;
 use transitus_term::highlight::CompiledProfile;
 
+use super::default_choices::fallback_id;
 use crate::widgets::terminal::Terminal;
 use crate::widgets::terminal::rules::{CompiledRules, ProfileFailure};
 
@@ -33,9 +35,14 @@ impl<'a> HighlightProfiles<'a> {
         Self { data_dir }
     }
 
-    /// The profile `settings` selects; none when it selects no profile, none is resolved or the
-    /// one it names is gone.
-    pub fn for_session(&self, settings: &TerminalSettings) -> Option<HighlightProfile> {
+    /// The profile `settings` selects; none when it selects no profile or none is resolved. When
+    /// the one it names is gone, the profile the protocol default's `fallback` names instead
+    /// (once: that one being gone too gives none).
+    pub fn for_session(
+        &self,
+        settings: &TerminalSettings,
+        fallback: Option<ProfileChoice<HighlightProfileId>>,
+    ) -> Option<HighlightProfile> {
         let Some(ProfileChoice::Use(id)) = settings.highlight_profile else {
             return None;
         };
@@ -43,8 +50,13 @@ impl<'a> HighlightProfiles<'a> {
         match profiles.store.load(id) {
             Ok(profile) => Some(profile),
             Err(LoadError::NotFound(_)) => {
-                tracing::debug!(?id, "the session's highlight profile is gone");
-                None
+                let other = fallback_id(id, fallback);
+                tracing::warn!(chosen = ?id, ?other, "the session's highlight profile is gone");
+                profiles
+                    .store
+                    .load(other?)
+                    .inspect_err(|err| tracing::warn!(error = %err, "highlight profile unreadable"))
+                    .ok()
             }
             Err(err) => {
                 tracing::warn!(?id, error = %err, "highlight profile unreadable");
@@ -56,9 +68,14 @@ impl<'a> HighlightProfiles<'a> {
     /// Gives `terminal` the highlight rules of the profile `settings` selects; with none, the
     /// terminal highlights nothing. A built-in profile is compiled once per process, any other
     /// profile at each call.
-    pub fn apply(&self, terminal: &mut Terminal, settings: &TerminalSettings) {
+    pub fn apply(
+        &self,
+        terminal: &mut Terminal,
+        settings: &TerminalSettings,
+        fallback: Option<ProfileChoice<HighlightProfileId>>,
+    ) {
         let compiled = self
-            .for_session(settings)
+            .for_session(settings, fallback)
             .and_then(|profile| BuiltinCompileCache::shared().get_or_compile(&profile));
         terminal.highlight_mut().set_session_override(compiled);
     }
@@ -126,6 +143,7 @@ impl BuiltinCompileCache {
 mod tests {
     use transitus_core::model::{HighlightProfileId, HighlightRule, Rgb, TextStyle};
     use transitus_core::profiles::ProfileKind;
+    use transitus_core::storage::TypedStore;
     use transitus_term::gate::DenyAll;
     use transitus_term::reply::NullReply;
 
@@ -183,8 +201,16 @@ mod tests {
     }
 
     fn applied(dir: &Path, settings: &TerminalSettings) -> Terminal {
+        applied_over(dir, settings, None)
+    }
+
+    fn applied_over(
+        dir: &Path,
+        settings: &TerminalSettings,
+        fallback: Option<ProfileChoice<HighlightProfileId>>,
+    ) -> Terminal {
         let mut terminal = terminal();
-        HighlightProfiles::new(Some(dir)).apply(&mut terminal, settings);
+        HighlightProfiles::new(Some(dir)).apply(&mut terminal, settings, fallback);
         terminal
     }
 
@@ -294,11 +320,61 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_profile_takes_the_rules_of_the_protocol_defaults_choice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let default = profile("default", vec![rule("b")]);
+        store(dir.path(), &default);
+        let gone = choosing(Some(HighlightProfileId::random()));
+
+        let mut terminal = applied_over(dir.path(), &gone, Some(ProfileChoice::Use(default.id)));
+
+        assert_eq!(active(&mut terminal), Some(("default".to_owned(), 1)));
+    }
+
+    #[test]
+    fn the_fall_back_stops_at_the_default_and_never_overrides_off_or_an_unreadable_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let default = profile("default", vec![rule("b")]);
+        store(dir.path(), &default);
+        let fallback = Some(ProfileChoice::Use(default.id));
+        let gone = choosing(Some(HighlightProfileId::random()));
+        let off = TerminalSettings {
+            highlight_profile: Some(ProfileChoice::Off),
+            ..TerminalSettings::default()
+        };
+        let broken = HighlightProfileId::random();
+        let path = TypedStore::<HighlightProfile>::open(dir.path(), 1)
+            .expect("store")
+            .dir()
+            .join(format!("{}.toml", broken.0));
+        std::fs::write(path, "not toml at all {{{").expect("write");
+
+        let cases = [
+            applied_over(dir.path(), &gone, Some(ProfileChoice::Off)),
+            applied_over(
+                dir.path(),
+                &gone,
+                Some(ProfileChoice::Use(HighlightProfileId::random())),
+            ),
+            applied_over(dir.path(), &gone, None),
+            applied_over(dir.path(), &off, fallback),
+            applied_over(dir.path(), &choosing(Some(broken)), fallback),
+        ];
+
+        for mut terminal in cases {
+            assert_eq!(active(&mut terminal), None);
+        }
+    }
+
+    #[test]
     fn without_a_data_directory_nothing_is_highlighted() {
         let mut terminal = terminal();
 
-        HighlightProfiles::new(None)
-            .apply(&mut terminal, &choosing(Some(HighlightProfileId::random())));
+        HighlightProfiles::new(None).apply(
+            &mut terminal,
+            &choosing(Some(HighlightProfileId::random())),
+            None,
+        );
 
         assert_eq!(active(&mut terminal), None);
     }
@@ -364,7 +440,7 @@ mod tests {
         let first = shared_profile(&mut one);
         assert!(Arc::ptr_eq(&first, &shared_profile(&mut two)));
 
-        HighlightProfiles::new(Some(dir.path())).apply(&mut one, &settings);
+        HighlightProfiles::new(Some(dir.path())).apply(&mut one, &settings, None);
         assert!(Arc::ptr_eq(&first, &shared_profile(&mut one)));
     }
 

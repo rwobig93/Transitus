@@ -48,6 +48,7 @@ mod backlog;
 mod colors;
 pub mod command;
 pub mod connect;
+mod default_choices;
 pub mod forward_policy;
 pub mod forwards;
 mod highlight;
@@ -68,7 +69,7 @@ use std::time::{Instant, SystemTime};
 use iced::{Element, Task, window};
 use tokio::sync::{mpsc, watch};
 use transitus_core::model::{
-    SessionId, SessionLogging, TerminalGroupSettings, TerminalSettings, X11Mode,
+    ProfileProtocol, SessionId, SessionLogging, TerminalGroupSettings, TerminalSettings, X11Mode,
 };
 use transitus_core::profiles::ProtocolProfileSet;
 use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings, Tightened};
@@ -96,6 +97,7 @@ use transitus_vault::Vault;
 use self::backlog::OutputBacklog;
 use self::colors::ColorProfiles;
 use self::connect::{ConnectionState, SessionConnection};
+use self::default_choices::DefaultChoices;
 use self::forwards::{ForwardDriver, ForwardEvent};
 use self::highlight::HighlightProfiles;
 use self::prompt::{Asker, FrontOwner, HubEvent, Outcome, PromptHub, PromptQueue};
@@ -1021,15 +1023,29 @@ impl Sessions {
     fn terminal_for(&self, input: &InputQueue, spec: &ConnectSpec) -> Terminal {
         let mut terminal = self.terminal(input);
         terminal.set_input_config(spec.input);
-        self.apply_profiles(&mut terminal, &spec.terminal);
+        self.apply_profiles(&mut terminal, &spec.terminal, spec.profile_protocol());
         terminal
     }
 
     /// Reads the color and highlight profiles `settings` choose and gives them to `terminal`,
     /// with its cursor blink, blinking text switch and scrollback limit.
-    fn apply_profiles(&self, terminal: &mut Terminal, settings: &TerminalSettings) {
-        ColorProfiles::new(self.data_dir.as_deref()).apply(terminal, settings);
-        HighlightProfiles::new(self.data_dir.as_deref()).apply(terminal, settings);
+    fn apply_profiles(
+        &self,
+        terminal: &mut Terminal,
+        settings: &TerminalSettings,
+        protocol: ProfileProtocol,
+    ) {
+        let defaults = self
+            .data_dir
+            .as_deref()
+            .map(|dir| DefaultChoices::of(dir, protocol))
+            .unwrap_or_default();
+        ColorProfiles::new(self.data_dir.as_deref()).apply(terminal, settings, defaults.color);
+        HighlightProfiles::new(self.data_dir.as_deref()).apply(
+            terminal,
+            settings,
+            defaults.highlight,
+        );
         Self::apply_terminal_units(terminal, settings);
     }
 
@@ -1097,10 +1113,11 @@ impl Sessions {
             spec.input = look.input;
             spec.terminal = look.terminal;
             let settings = spec.terminal.clone();
+            let protocol = spec.profile_protocol();
             let Some(terminal) = windows.terminal_mut(tab) else {
                 continue;
             };
-            self.apply_profiles(terminal, &settings);
+            self.apply_profiles(terminal, &settings, protocol);
             if input_changed {
                 terminal.set_input_config(look.input);
             }
@@ -1406,7 +1423,11 @@ impl Sessions {
         if let Some(entry) = self.entries.get(&tab)
             && let Some(terminal) = windows.terminal_mut(tab)
         {
-            self.apply_profiles(terminal, &entry.spec.terminal);
+            self.apply_profiles(
+                terminal,
+                &entry.spec.terminal,
+                entry.spec.profile_protocol(),
+            );
         }
         let Some(entry) = self.entries.get_mut(&tab) else {
             return Effects::none();

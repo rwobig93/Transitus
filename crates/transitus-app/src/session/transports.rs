@@ -43,6 +43,7 @@ use transitus_core::model::{
     SshAuthMethod, SshConfigProfile, SshConfigProfileId, SshSessionConfig,
 };
 use transitus_core::profiles::{PolicyBaseline, Profiles, ProtocolProfileSet};
+use transitus_core::storage::LoadError;
 use transitus_local::{
     LocalShellTransport, PtyBackend, ShellExit, ShellLaunch, SystemEnv, local_policy,
 };
@@ -79,6 +80,7 @@ use transitus_ssh::x11::{TrustedPrompt, X11Environment, X11ForwardConfig, X11For
 use transitus_telnet::{TelnetConfig, TelnetTransport, connect_target};
 use transitus_vault::{EntryKind, Vault};
 
+use super::default_choices::{DefaultChoices, fallback_id};
 use super::forwards::{SessionForwards, SocksLogins};
 use super::prompt::{NotedVerifier, TabPrompter, TabVerifier};
 use super::pump::PumpSources;
@@ -829,12 +831,17 @@ pub struct ProfileSet {
 
 impl ProfileSet {
     /// Reads the keepalive profile of the connection's resolved choice (`keepalive`: none when it
-    /// chooses no profile, none is resolved or the one it names no longer loads) and every SSH
-    /// algorithm profile. Problems are logged and leave the built-ins.
-    pub fn load(data_dir: &Path, keepalive: Option<ProfileChoice<KeepaliveProfileId>>) -> Self {
+    /// chooses no profile or none is resolved; when the one it names is gone, the profile the
+    /// protocol default's `fallback` names, once) and every SSH algorithm profile. Problems are
+    /// logged and leave the built-ins.
+    pub fn load(
+        data_dir: &Path,
+        keepalive: Option<ProfileChoice<KeepaliveProfileId>>,
+        fallback: Option<ProfileChoice<KeepaliveProfileId>>,
+    ) -> Self {
         let keepalives = Profiles::<KeepaliveProfile>::open(data_dir).ok();
         let keepalive = keepalives.as_ref().and_then(|profiles| match keepalive {
-            Some(ProfileChoice::Use(id)) => Self::keepalive_profile(profiles, id),
+            Some(ProfileChoice::Use(id)) => Self::keepalive_profile(profiles, id, fallback),
             Some(ProfileChoice::Off) | None => None,
         });
         let ssh = Profiles::<SshConfigProfile>::open(data_dir).ok();
@@ -861,20 +868,30 @@ impl ProfileSet {
     /// The keepalive choice of the SSH default profile under `data_dir`, for a connection that
     /// resolves no session of its own (the jump hosts of an RDP, VNC or FTP chain).
     pub fn default_keepalive(data_dir: &Path) -> Option<ProfileChoice<KeepaliveProfileId>> {
-        let profiles = ProtocolProfileSet::load(data_dir, &PolicyBaseline::default());
-        let keepalive = profiles.resolve_new(ProfileProtocol::Ssh).keepalive?;
-        Some(keepalive.settings.keepalive)
+        DefaultChoices::of(data_dir, ProfileProtocol::Ssh).keepalive
     }
 
     fn keepalive_profile(
         profiles: &Profiles<KeepaliveProfile>,
         id: KeepaliveProfileId,
+        fallback: Option<ProfileChoice<KeepaliveProfileId>>,
     ) -> Option<KeepaliveProfile> {
-        profiles
-            .store
-            .load(id)
-            .map_err(|err| tracing::warn!(error = %err, "keepalive profile unreadable"))
-            .ok()
+        match profiles.store.load(id) {
+            Ok(profile) => Some(profile),
+            Err(LoadError::NotFound(_)) => {
+                let other = fallback_id(id, fallback);
+                tracing::warn!(chosen = ?id, ?other, "the session's keepalive profile is gone");
+                profiles
+                    .store
+                    .load(other?)
+                    .inspect_err(|err| tracing::warn!(error = %err, "keepalive profile unreadable"))
+                    .ok()
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "keepalive profile unreadable");
+                None
+            }
+        }
     }
 
     /// The profile of a session's resolved algorithm choice (its own, else its protocol
@@ -1340,13 +1357,20 @@ pub struct SystemConnector {
 }
 
 impl SystemConnector {
-    /// The profiles a connection uses; `keepalive` is the session's own keepalive profile.
-    fn profiles(&self, keepalive: Option<ProfileChoice<KeepaliveProfileId>>) -> ProfileSet {
+    /// The profiles a connection of `protocol` uses; `keepalive` is the session's own keepalive
+    /// profile, which the protocol default's replaces when it is gone.
+    fn profiles(
+        &self,
+        keepalive: Option<ProfileChoice<KeepaliveProfileId>>,
+        protocol: ProfileProtocol,
+    ) -> ProfileSet {
         let mut profiles = self
             .env
             .data_dir
             .as_deref()
-            .map(|dir| ProfileSet::load(dir, keepalive))
+            .map(|dir| {
+                ProfileSet::load(dir, keepalive, DefaultChoices::of(dir, protocol).keepalive)
+            })
             .unwrap_or_default();
         profiles.rules = self.env.rules.get();
         profiles
@@ -1403,7 +1427,7 @@ impl SystemConnector {
             .filter(|name| !name.trim().is_empty())
             .ok_or_else(|| "no username".to_owned())?;
         let options = &ssh.options;
-        let profiles = self.profiles(keepalive);
+        let profiles = self.profiles(keepalive, ProfileProtocol::Ssh);
         let legacy = profiles
             .algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref())?
             .legacy_report();
@@ -1526,6 +1550,7 @@ impl SystemConnector {
         &self,
         ssh: &SshTarget,
         keepalive: Option<ProfileChoice<KeepaliveProfileId>>,
+        protocol: ProfileProtocol,
     ) -> Result<SshDialer, String> {
         let username = ssh
             .username
@@ -1533,7 +1558,7 @@ impl SystemConnector {
             .filter(|name| !name.trim().is_empty())
             .ok_or_else(|| "no username".to_owned())?;
         let options = &ssh.options;
-        let profiles = self.profiles(keepalive);
+        let profiles = self.profiles(keepalive, protocol);
         let legacy = profiles
             .algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref())?
             .legacy_report();
@@ -1577,7 +1602,7 @@ impl SystemConnector {
         cols: u16,
         rows: u16,
     ) -> Result<Launch, String> {
-        let profiles = self.profiles(keepalive_choice);
+        let profiles = self.profiles(keepalive_choice, ProfileProtocol::Telnet);
         let keepalive_profile = profiles.keepalive.clone();
         let mut telnet = TelnetConfig::from_session(config);
         telnet.cols = cols;
@@ -1711,7 +1736,10 @@ fn serial_again<B: PortBackend>(
 impl Connector for SystemConnector {
     fn chain_connector(&self, username: &str, tab: Option<TabId>) -> Option<ChainConnector> {
         let dir = self.env.data_dir.as_deref();
-        let profiles = self.profiles(dir.and_then(ProfileSet::default_keepalive));
+        let profiles = self.profiles(
+            dir.and_then(ProfileSet::default_keepalive),
+            ProfileProtocol::Ssh,
+        );
         Some(self.chain_connector(self.shared(username, profiles, tab)))
     }
 
@@ -1720,7 +1748,11 @@ impl Connector for SystemConnector {
             return quiet.dialer(spec);
         }
         match &spec.target {
-            Target::Ssh(ssh) => self.ssh_dialer(ssh, spec.terminal.keepalive_profile),
+            Target::Ssh(ssh) => self.ssh_dialer(
+                ssh,
+                spec.terminal.keepalive_profile,
+                spec.profile_protocol(),
+            ),
             Target::Ftp(_) | Target::Telnet { .. } | Target::Serial(_) | Target::LocalShell => {
                 Err(crate::strings::SESSION_NOT_AVAILABLE.to_owned())
             }
@@ -2012,32 +2044,77 @@ mod tests {
         profiles.set_default(Some(ssh.id)).expect("default");
 
         assert_eq!(
-            ProfileSet::load(dir.path(), ProfileSet::default_keepalive(dir.path())).keepalive,
+            ProfileSet::load(dir.path(), ProfileSet::default_keepalive(dir.path()), None).keepalive,
             Some(default),
             "the keepalive of the SSH default profile"
         );
         assert_eq!(
-            ProfileSet::load(dir.path(), None).keepalive,
+            ProfileSet::load(dir.path(), None, None).keepalive,
             None,
             "an unresolved choice gets no default here"
         );
         assert_eq!(
-            ProfileSet::load(dir.path(), Some(ProfileChoice::Use(chosen.id))).keepalive,
-            Some(chosen)
+            ProfileSet::load(dir.path(), Some(ProfileChoice::Use(chosen.id)), None).keepalive,
+            Some(chosen.clone())
         );
         assert_eq!(
             ProfileSet::load(
                 dir.path(),
-                Some(ProfileChoice::Use(KeepaliveProfileId::random()))
+                Some(ProfileChoice::Use(KeepaliveProfileId::random())),
+                None
             )
             .keepalive,
             None,
-            "a choice that is gone sends no keepalive"
+            "a choice that is gone, with no default to fall back on, sends no keepalive"
         );
         assert_eq!(
-            ProfileSet::load(dir.path(), Some(ProfileChoice::Off)).keepalive,
+            ProfileSet::load(
+                dir.path(),
+                Some(ProfileChoice::Off),
+                Some(ProfileChoice::Use(chosen.id))
+            )
+            .keepalive,
             None,
             "no keepalive, whatever the default"
+        );
+    }
+
+    #[test]
+    fn a_keepalive_profile_that_is_gone_falls_back_to_the_protocol_defaults_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let default = stored_keepalive(dir.path(), "default");
+        let gone = Some(ProfileChoice::Use(KeepaliveProfileId::random()));
+        let fallback = Some(ProfileChoice::Use(default.id));
+
+        let loaded = |choice, fallback| ProfileSet::load(dir.path(), choice, fallback).keepalive;
+
+        assert_eq!(loaded(gone, fallback), Some(default.clone()));
+        assert_eq!(
+            loaded(gone, Some(ProfileChoice::Off)),
+            None,
+            "a default of off"
+        );
+        assert_eq!(loaded(gone, None), None, "a protocol without keepalive");
+        assert_eq!(
+            loaded(gone, Some(ProfileChoice::Use(KeepaliveProfileId::random()))),
+            None,
+            "the default's profile is gone too"
+        );
+        assert_eq!(
+            loaded(Some(ProfileChoice::Off), fallback),
+            None,
+            "off stays off"
+        );
+        let unreadable = stored_keepalive(dir.path(), "unreadable");
+        let path = TypedStore::<KeepaliveProfile>::open(dir.path(), 1)
+            .expect("store")
+            .dir()
+            .join(format!("{}.toml", unreadable.id.0));
+        std::fs::write(path, "not toml at all {{{").expect("write");
+        assert_eq!(
+            loaded(Some(ProfileChoice::Use(unreadable.id)), fallback),
+            None,
+            "an unreadable file does not fall back"
         );
     }
 
@@ -2047,10 +2124,10 @@ mod tests {
         let chosen = stored_keepalive(dir.path(), "chosen");
 
         assert_eq!(
-            ProfileSet::load(dir.path(), Some(ProfileChoice::Use(chosen.id))).keepalive,
+            ProfileSet::load(dir.path(), Some(ProfileChoice::Use(chosen.id)), None).keepalive,
             Some(chosen)
         );
-        assert_eq!(ProfileSet::load(dir.path(), None).keepalive, None);
+        assert_eq!(ProfileSet::load(dir.path(), None, None).keepalive, None);
     }
 
     #[test]
@@ -2067,7 +2144,7 @@ mod tests {
             .join(format!("{}.toml", SshConfigProfileId::random().0));
         std::fs::write(broken, "not toml at all {{{").expect("write");
 
-        let profiles = ProfileSet::load(dir.path(), None);
+        let profiles = ProfileSet::load(dir.path(), None, None);
 
         assert_eq!(
             profiles.ssh_profile(Some(good.id)).map(|p| p.id),
@@ -2155,7 +2232,11 @@ mod tests {
         connector: &SystemConnector,
         hop: &SshHop,
     ) -> Result<SshHopSetup, HopSetupError> {
-        let env = AppChainEnv(connector.shared("alice", connector.profiles(None), None));
+        let env = AppChainEnv(connector.shared(
+            "alice",
+            connector.profiles(None, ProfileProtocol::Ssh),
+            None,
+        ));
         env.ssh_hop(hop).await
     }
 
@@ -2216,7 +2297,7 @@ mod tests {
         };
 
         let dialer = connector(false, AlgorithmPolicy::default())
-            .ssh_dialer(&target, None)
+            .ssh_dialer(&target, None, ProfileProtocol::Ssh)
             .unwrap_or_else(|err| panic!("{err}"));
 
         assert!(!dialer.config.agent_forwarding);
@@ -2773,7 +2854,7 @@ mod tests {
         connector.env.prompter = prompter.clone();
         connector.env.auth.vault = VaultSlot::filled(vault);
         let dialer = connector
-            .ssh_dialer(target, None)
+            .ssh_dialer(target, None, ProfileProtocol::Ssh)
             .unwrap_or_else(|err| panic!("{err}"));
         let client = super::super::test_support::bounded(dialer.dial())
             .await
@@ -2872,7 +2953,7 @@ mod tests {
         connector.env.prompter = Arc::new(hub);
         connector.env.auth.vault = VaultSlot::filled(vault);
         let dialer = connector
-            .ssh_dialer(target, None)
+            .ssh_dialer(target, None, ProfileProtocol::Ssh)
             .unwrap_or_else(|err| panic!("{err}"));
         let signed_in_before = auths(server);
         let dialing = tokio::spawn(dialer.dial());
@@ -3142,7 +3223,11 @@ mod tests {
     fn proxy_env(vault: Option<Arc<Mutex<Vault>>>) -> AppChainEnv {
         let mut connector = connector(false, AlgorithmPolicy::default());
         connector.env.auth.vault = vault.into();
-        AppChainEnv(connector.shared("alice", connector.profiles(None), None))
+        AppChainEnv(connector.shared(
+            "alice",
+            connector.profiles(None, ProfileProtocol::Ssh),
+            None,
+        ))
     }
 
     #[tokio::test]

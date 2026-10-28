@@ -8260,6 +8260,57 @@ mod tests {
         assert_eq!(drawn(&mut app), app_theme, "cleared, the app theme again");
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tab_on_a_deleted_color_profile_takes_the_colors_of_the_protocol_default() {
+        use crate::widgets::terminal::TerminalTheme;
+        use transitus_core::model::{
+            ColorProfile, ColorProfileId, ProfileChoice, Rgb, Session, TelnetProtocolProfile,
+        };
+        use transitus_core::profiles::{ProfileStore, Profiles};
+        use transitus_core::storage::TypedStore;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let saved = telnet_session(&dir);
+        let sessions = TypedStore::<Session>::open(dir.path(), 5).expect("store");
+        let mut session = sessions.load(saved).expect("load").into_value();
+        session.terminal.color_profile = Some(ProfileChoice::Use(ColorProfileId::random()));
+        sessions.save(&session).expect("save");
+        let color = ColorProfile {
+            id: ColorProfileId::random(),
+            name: "Default colors".into(),
+            palette: [Rgb { r: 9, g: 9, b: 9 }; 16],
+            background: Rgb { r: 1, g: 2, b: 3 },
+            foreground: Rgb {
+                r: 250,
+                g: 250,
+                b: 250,
+            },
+            cursor: Rgb { r: 200, g: 0, b: 0 },
+            schema_version: ColorProfile::SCHEMA_VERSION,
+        };
+        ProfileStore::<ColorProfile>::open(dir.path())
+            .expect("open")
+            .save(&color)
+            .expect("save color");
+        let mut telnet = TelnetProtocolProfile::empty("Default".to_owned());
+        telnet.terminal.color_profile = Some(ProfileChoice::Use(color.id));
+        let mut profiles = Profiles::<TelnetProtocolProfile>::open(dir.path()).expect("open");
+        profiles.store.save(&telnet).expect("save telnet");
+        profiles.set_default(Some(telnet.id)).expect("default");
+
+        let _ = app.session_tree_action(session_tree::Action::Connect(saved));
+        let tab = app.sessions.tabs().last().expect("the saved session's tab");
+
+        let app_theme = TerminalTheme::default();
+        let drawn = app
+            .windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .effective_theme(app_theme);
+        assert_eq!(drawn.background, transitus_term::osc::Rgb::new(1, 2, 3));
+    }
+
     /// Makes the one stored color profile under `dir` the color of the Telnet default profile.
     fn default_telnet_color(dir: &std::path::Path) {
         use transitus_core::model::{ColorProfile, ProfileChoice, TelnetProtocolProfile};

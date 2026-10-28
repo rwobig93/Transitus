@@ -310,6 +310,19 @@ pub enum SpecError {
 }
 
 impl ConnectSpec {
+    /// The protocol whose default profile this session inherits from.
+    pub fn profile_protocol(&self) -> ProfileProtocol {
+        match (&self.target, self.files) {
+            (Target::Ssh(_), Some(FileProtocol::Sftp)) => ProfileProtocol::Sftp,
+            (Target::Ssh(_), Some(FileProtocol::Scp)) => ProfileProtocol::Scp,
+            (Target::Ssh(_), _) => ProfileProtocol::Ssh,
+            (Target::Ftp(_), _) => ProfileProtocol::Ftp,
+            (Target::Telnet { .. }, _) => ProfileProtocol::Telnet,
+            (Target::Serial(_), _) => ProfileProtocol::Serial,
+            (Target::LocalShell, _) => ProfileProtocol::LocalShell,
+        }
+    }
+
     /// The transfer protocol of an SSH target; SFTP for any other.
     pub fn transfer_mode(&self) -> TransferMode {
         match &self.target {

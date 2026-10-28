@@ -2,9 +2,10 @@
 //! and again when it reconnects.
 //!
 //! The choice comes resolved with the connect (the session's own, else its protocol profile's,
-//! see `spec`); a choice of no profile, or of one that no longer exists, keeps the terminal
-//! following the app theme. A profile saved later reaches the tabs opened afterwards and a tab
-//! when it reconnects; a save in the profile editors, a profile write by a script or the local
+//! see `spec`); a choice of no profile keeps the terminal following the app theme, and a
+//! choice of one that no longer exists takes the color profile of the protocol default's choice
+//! instead (`DefaultChoices`; none when that is gone too). A profile saved later reaches
+//! the tabs opened afterwards and a tab when it reconnects; a save in the profile editors, a profile write by a script or the local
 //! API and an import that wrote profiles also recolour the open tabs (`Sessions::reapply_profiles`).
 //! Files edited on disk need a reconnect or a restart.
 
@@ -14,6 +15,7 @@ use transitus_core::model::{ColorProfile, ColorProfileId, ProfileChoice, Termina
 use transitus_core::profiles::Profiles;
 use transitus_core::storage::LoadError;
 
+use super::default_choices::fallback_id;
 use crate::theme::Derived;
 use crate::widgets::terminal::Terminal;
 
@@ -27,25 +29,32 @@ impl<'a> ColorProfiles<'a> {
         Self { data_dir }
     }
 
-    /// The profile `settings` selects; none when it selects no profile, none is resolved or the
-    /// one it names is gone.
-    pub fn for_session(&self, settings: &TerminalSettings) -> Option<ColorProfile> {
+    /// The profile `settings` selects; none when it selects no profile or none is resolved. When
+    /// the one it names is gone, the profile the protocol default's `fallback` names instead
+    /// (once: that one being gone too gives none).
+    pub fn for_session(
+        &self,
+        settings: &TerminalSettings,
+        fallback: Option<ProfileChoice<ColorProfileId>>,
+    ) -> Option<ColorProfile> {
         let dir = self.data_dir?;
         let Some(ProfileChoice::Use(chosen)) = settings.color_profile else {
             return None;
         };
-        Self::load(dir, chosen)
-    }
-
-    fn load(dir: &Path, id: ColorProfileId) -> Option<ColorProfile> {
-        match Profiles::<ColorProfile>::open(dir).ok()?.store.load(id) {
+        let profiles = Profiles::<ColorProfile>::open(dir).ok()?;
+        match profiles.store.load(chosen) {
             Ok(profile) => Some(profile),
             Err(LoadError::NotFound(_)) => {
-                tracing::debug!(?id, "the session's color profile is gone");
-                None
+                let other = fallback_id(chosen, fallback);
+                tracing::warn!(?chosen, ?other, "the session's color profile is gone");
+                profiles
+                    .store
+                    .load(other?)
+                    .inspect_err(|err| tracing::warn!(error = %err, "color profile unreadable"))
+                    .ok()
             }
             Err(err) => {
-                tracing::warn!(?id, error = %err, "color profile unreadable");
+                tracing::warn!(id = ?chosen, error = %err, "color profile unreadable");
                 None
             }
         }
@@ -53,9 +62,14 @@ impl<'a> ColorProfiles<'a> {
 
     /// Gives `terminal` the colors of the profile `settings` selects; with none, the terminal
     /// follows the app theme again.
-    pub fn apply(&self, terminal: &mut Terminal, settings: &TerminalSettings) {
+    pub fn apply(
+        &self,
+        terminal: &mut Terminal,
+        settings: &TerminalSettings,
+        fallback: Option<ProfileChoice<ColorProfileId>>,
+    ) {
         terminal.set_theme_override(
-            self.for_session(settings)
+            self.for_session(settings, fallback)
                 .map(|profile| Derived::profile_terminal_theme(&profile)),
         );
     }
@@ -64,6 +78,7 @@ impl<'a> ColorProfiles<'a> {
 #[cfg(test)]
 mod tests {
     use transitus_core::model::Rgb;
+    use transitus_core::storage::TypedStore;
     use transitus_term::gate::DenyAll;
     use transitus_term::osc::{ColorSlot, Rgb as TermRgb};
     use transitus_term::reply::NullReply;
@@ -133,8 +148,16 @@ mod tests {
     }
 
     fn applied(dir: &Path, settings: &TerminalSettings) -> Terminal {
+        applied_over(dir, settings, None)
+    }
+
+    fn applied_over(
+        dir: &Path,
+        settings: &TerminalSettings,
+        fallback: Option<ProfileChoice<ColorProfileId>>,
+    ) -> Terminal {
         let mut terminal = terminal();
-        ColorProfiles::new(Some(dir)).apply(&mut terminal, settings);
+        ColorProfiles::new(Some(dir)).apply(&mut terminal, settings, fallback);
         terminal
     }
 
@@ -189,9 +212,12 @@ mod tests {
             ..TerminalSettings::default()
         };
 
-        assert_eq!(ColorProfiles::new(Some(dir.path())).for_session(&off), None);
         assert_eq!(
-            ColorProfiles::new(Some(dir.path())).for_session(&choosing(None)),
+            ColorProfiles::new(Some(dir.path())).for_session(&off, None),
+            None
+        );
+        assert_eq!(
+            ColorProfiles::new(Some(dir.path())).for_session(&choosing(None), None),
             None,
             "an unresolved choice gets no default here: the resolver supplies it"
         );
@@ -256,16 +282,71 @@ mod tests {
         make_default(dir.path(), default.id);
         let gone = choosing(Some(ColorProfileId::random()));
 
-        let found = ColorProfiles::new(Some(dir.path())).for_session(&gone);
+        let found = ColorProfiles::new(Some(dir.path())).for_session(&gone, None);
 
         assert_eq!(found, None);
+    }
+
+    #[test]
+    fn a_deleted_profile_takes_the_colors_of_the_protocol_defaults_choice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let default = profile(33, 10);
+        store(dir.path(), &default);
+        let gone = choosing(Some(ColorProfileId::random()));
+
+        let terminal = applied_over(dir.path(), &gone, Some(ProfileChoice::Use(default.id)));
+
+        assert_eq!(
+            color(&terminal, ColorSlot::Indexed(1)),
+            TermRgb::new(33, 0, 0)
+        );
+        let app = TerminalTheme::default();
+        assert_ne!(terminal.effective_theme(app), app);
+    }
+
+    #[test]
+    fn the_fall_back_stops_at_the_default_and_never_overrides_off_or_an_unreadable_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let default = profile(33, 10);
+        store(dir.path(), &default);
+        let app = TerminalTheme::default();
+        let fallback = Some(ProfileChoice::Use(default.id));
+        let gone = choosing(Some(ColorProfileId::random()));
+
+        let default_off = applied_over(dir.path(), &gone, Some(ProfileChoice::Off));
+        let default_gone = applied_over(
+            dir.path(),
+            &gone,
+            Some(ProfileChoice::Use(ColorProfileId::random())),
+        );
+        let no_default = applied_over(dir.path(), &gone, None);
+        let off = TerminalSettings {
+            color_profile: Some(ProfileChoice::Off),
+            ..TerminalSettings::default()
+        };
+        let chose_off = applied_over(dir.path(), &off, fallback);
+        let broken = ColorProfileId::random();
+        let path = TypedStore::<ColorProfile>::open(dir.path(), 1)
+            .expect("store")
+            .dir()
+            .join(format!("{}.toml", broken.0));
+        std::fs::write(path, "not toml at all {{{").expect("write");
+        let unreadable = applied_over(dir.path(), &choosing(Some(broken)), fallback);
+
+        for terminal in [default_off, default_gone, no_default, chose_off, unreadable] {
+            assert_eq!(terminal.effective_theme(app), app);
+        }
     }
 
     #[test]
     fn without_a_data_directory_the_app_theme_is_kept() {
         let mut terminal = terminal();
 
-        ColorProfiles::new(None).apply(&mut terminal, &choosing(Some(ColorProfileId::random())));
+        ColorProfiles::new(None).apply(
+            &mut terminal,
+            &choosing(Some(ColorProfileId::random())),
+            None,
+        );
 
         let app = TerminalTheme::default();
         assert_eq!(terminal.effective_theme(app), app);

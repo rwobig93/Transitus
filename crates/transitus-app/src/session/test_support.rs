@@ -83,7 +83,7 @@ impl ClosedPort {
     }
 }
 
-/// Polls `condition` until it holds (at most 20 s).
+/// Polls `condition` until it holds (at most 30 s, the [`bounded`] limit).
 pub async fn wait_until(mut condition: impl FnMut() -> bool) {
     bounded(async {
         while !condition() {

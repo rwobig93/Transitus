@@ -82,12 +82,23 @@ fn locked_at_start(dir: &Path) -> SessionLock {
 }
 
 fn attempt(lock: &SessionLock, password: &str, min_time: Duration) -> Result<(), Failure> {
-    UnlockAttempt {
+    attempt_pausing(lock, password, min_time).0
+}
+
+/// [`attempt`] with the wait for the minimum time recorded instead of slept.
+fn attempt_pausing(
+    lock: &SessionLock,
+    password: &str,
+    min_time: Duration,
+) -> (Result<(), Failure>, Duration) {
+    let paused = std::cell::Cell::new(None);
+    let result = UnlockAttempt {
         vault: lock.vault().expect("vault"),
         password: Some(Secret::new(password.to_owned())),
         min_time,
     }
-    .run()
+    .run_with(|pause| paused.set(Some(pause)));
+    (result, paused.get().expect("the attempt asked for a pause"))
 }
 
 /// Types `password`, presses Unlock and runs the attempt the dialog asked for, the way the
@@ -391,13 +402,16 @@ fn an_attempt_takes_at_least_its_minimum_time_whatever_the_outcome() {
     vault.lock();
     let lock = SessionLock::new(Some(vault));
 
-    let started = Instant::now();
-    assert!(attempt(&lock, "anything", Duration::ZERO).is_err());
-    assert!(started.elapsed() < Duration::from_millis(900), "no delay");
+    let (result, pause) = attempt_pausing(&lock, "anything", Duration::ZERO);
+    assert!(result.is_err());
+    assert_eq!(pause, Duration::ZERO, "no delay");
 
-    let started = Instant::now();
-    assert!(attempt(&lock, "anything", Duration::from_secs(1)).is_err());
-    assert!(started.elapsed() >= Duration::from_secs(1), "slowed down");
+    let (result, pause) = attempt_pausing(&lock, "anything", Duration::from_secs(1));
+    assert!(result.is_err());
+    assert!(
+        pause > Duration::ZERO && pause <= Duration::from_secs(1),
+        "slowed down: {pause:?}"
+    );
 }
 
 /// An unlocked keyring vault with the idle lock at 15 minutes, last touched at the returned

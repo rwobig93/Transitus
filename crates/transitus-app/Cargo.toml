@@ -151,6 +151,9 @@ zeroize = "1.9.0"
 # through the `windows-sys` transitus-ssh already uses; `Win32_UI_Accessibility` is the
 # high-contrast query (`os_contrast`). `Win32_UI_Shell` (the comctl32 window subclass calls) and
 # `Win32_UI_Controls` (`WM_MOUSELEAVE`) serve Snap Layouts on the custom title bar (`snap_layouts`).
+# `Win32_System_RemoteDesktop` (session lock notification), `Win32_System_Power` (suspend
+# notification) and `Win32_System_LibraryLoader` (the module handle of its window class) serve the
+# screen lock and suspend events of the vault lock (`os_session`).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
@@ -159,6 +162,9 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_RemoteDesktop",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",
     "Win32_UI_HiDpi",

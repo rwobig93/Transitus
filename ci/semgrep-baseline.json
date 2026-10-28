@@ -105,7 +105,7 @@
     "unsafe-usage": {
       "disposition": "accept",
       "informational": true,
-      "reason": "reviewed FFI files (Win32, WebAuthn, CNG, SSPI, GSSAPI, rlimits, msiexec, the update relaunch and rollback prompt, the RDP shared folder's handle-relative NT calls, the Snap Layouts window subclass, the Open with dialog, the local shell ConPTY) and one bench; every block carries a SAFETY comment, enforced by review. Informational: a new file is printed as a note, not a failure",
+      "reason": "reviewed FFI files (Win32, WebAuthn, CNG, SSPI, GSSAPI, rlimits, msiexec, the update relaunch and rollback prompt, the RDP shared folder's handle-relative NT calls, the Snap Layouts window subclass, the session lock and suspend message window, the Open with dialog, the local shell ConPTY) and one bench; every block carries a SAFETY comment, enforced by review. Informational: a new file is printed as a note, not a failure",
       "files": {
         "crates/transitus-app/src/console.rs": 5,
         "crates/transitus-app/src/keyboard_layout/windows.rs": 2,
@@ -113,6 +113,7 @@
         "crates/transitus-app/src/opener/windows.rs": 3,
         "crates/transitus-app/src/os_contrast/windows.rs": 2,
         "crates/transitus-app/src/os_motion/windows.rs": 1,
+        "crates/transitus-app/src/os_session/windows.rs": 12,
         "crates/transitus-app/src/snap_layouts/windows.rs": 10,
         "crates/transitus-local/src/windows.rs": 14,
         "crates/transitus-rdp/src/channels/drive/windows.rs": 7,

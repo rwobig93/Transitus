@@ -104,6 +104,13 @@ The vault locks in four ways:
 | The screen locks | Where the operating system reports it, while **Settings**, **Credential vault**, **Screen lock** is on (the default). Where it reports nothing, locking the screen does not lock the vault; lock it yourself or rely on the idle lock |
 | The machine suspends | Where the operating system reports the suspend, before the machine sleeps; this does not depend on the **Screen lock** setting. On every platform the app also notices a suspend afterwards because its periodic check comes much later than scheduled (more than 15 seconds) |
 
+What the operating system reports:
+
+| System | Screen lock | Suspend |
+| --- | --- | --- |
+| Windows | Every lock of your Windows session, such as Win+L or Ctrl+Alt+Del and **Lock** | Sleep and hibernation |
+| Other systems | Nothing | Nothing; the periodic check still notices the suspend afterwards |
+
 Reading a credential is not use: connections, reconnects, scripts, button bars and the automation API reading from the vault do not delay the inactivity lock, so automated fetches cannot keep an unattended vault unlocked
 
 Locking wipes the data key from memory. Connections that are already open keep running; the next one that needs a stored credential asks to unlock the vault again

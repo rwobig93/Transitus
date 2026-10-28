@@ -1,9 +1,17 @@
 //! Screen lock and suspend as the operating system reports them, for the vault lock.
 //!
+//! | Platform | Screen lock | Suspend |
+//! | --- | --- | --- |
+//! | Windows | `WM_WTSSESSION_CHANGE` `WTS_SESSION_LOCK` (`WTSRegisterSessionNotification`) | `WM_POWERBROADCAST` `PBT_APMSUSPEND` (`RegisterSuspendResumeNotification`) |
+//! | other | not reported | not reported |
+//!
 //! iced 0.14 and winit 0.30 forward neither, so a [`SessionEventSource`] asks the OS itself.
 //! A source that cannot start (no API on this platform, the OS refused) reports itself
 //! unavailable once at debug level and the vault keeps relying on the resume heuristic
 //! (`session_lock::ResumeDetector`) and the idle lock.
+
+#[cfg(windows)]
+mod windows;
 
 use iced::Subscription;
 use iced::futures::Stream;
@@ -13,8 +21,8 @@ use tokio::sync::mpsc;
 /// What the OS reported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "no platform source constructs them yet")
+    not(any(windows, test)),
+    allow(dead_code, reason = "only the Windows source constructs them")
 )]
 pub enum SessionEvent {
     /// The user's session or screen was locked.
@@ -31,8 +39,10 @@ pub trait SessionEventSource: Send {
 }
 
 /// A platform without a source of its own.
+#[cfg(any(not(windows), test))]
 struct Unavailable;
 
+#[cfg(any(not(windows), test))]
 impl SessionEventSource for Unavailable {
     fn start(&mut self) -> Option<mpsc::UnboundedReceiver<SessionEvent>> {
         None
@@ -45,7 +55,14 @@ pub struct SessionEvents;
 impl SessionEvents {
     /// The source of this platform.
     pub fn system() -> Box<dyn SessionEventSource> {
-        Box::new(Unavailable)
+        #[cfg(windows)]
+        {
+            Box::new(windows::WindowsSource::default())
+        }
+        #[cfg(not(windows))]
+        {
+            Box::new(Unavailable)
+        }
     }
 
     /// The system source's events while the app runs.

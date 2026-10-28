@@ -39,7 +39,7 @@ The manager opens in a window of its own, centered over the main window and open
 | --- | --- |
 | Password | The password, typed into a masked field |
 | SSH key | The private key, with **Paste from clipboard** after copying the whole key text, or the full path of the key file in **Or read from file** (read when you save; a regular file of at most 256 KiB). OpenSSH, PuTTY and PEM keys are accepted. Add the key's passphrase if it has one. To change the passphrase of a stored key, give the key again |
-| Key file reference | The full path of a key file. The path is not secret and is shown when you edit the entry |
+| Key file reference | The full path of a key file, or a path that starts with `~` for your home folder (for example `~/.ssh/id_ed25519`), which is expanded each time the key is read. The path is not secret and is shown when you edit the entry |
 
 A [button bar](button-bars.md) button can type a Password entry's password and, with `{vault-user:...}`, its username into a session. Pick the entry in the button editor instead of typing its id; a locked vault is then unlocked when the button is clicked
 

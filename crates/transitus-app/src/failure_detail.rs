@@ -14,10 +14,10 @@
 //! clipboard and the button reads `Copied` until a later message ends it.
 
 use std::collections::HashMap;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use iced::widget::{column, container, space, text, text_editor};
-use iced::{Element, Font, Length, Task, window};
+use iced::{Element, Length, Task, window};
 use transitus_core::tab_title::TitleContext;
 
 use crate::dialogs::ModalKeys;
@@ -26,11 +26,9 @@ use crate::session::spec::endpoint;
 use crate::strings;
 use crate::style;
 use crate::widgets::failure_panel::FailureReport;
+use crate::widgets::readonly_text::ReadonlyText;
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 use crate::workspace::TabId;
-
-/// How long Copy reads `Copied`.
-const COPIED_FOR: Duration = Duration::from_secs(2);
 
 /// Which session a failure belongs to, as far as its tab knows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -92,25 +90,19 @@ pub struct FailureDetail {
     tab: TabId,
     origin: Origin,
     report: FailureReport,
-    text: String,
-    content: text_editor::Content,
-    /// Copies so far; the latest one's `Copied` mark is the one showing.
-    copies: u32,
-    copied: bool,
+    text: ReadonlyText,
 }
 
 impl FailureDetail {
     /// The detail of `report` for the session of `tab`, as of `at`.
     pub fn new(tab: TabId, origin: Origin, report: FailureReport, at: SystemTime) -> Self {
-        let text = Self::compose(&origin, &report, at);
+        let mut text = ReadonlyText::default();
+        text.set_text(Self::compose(&origin, &report, at));
         Self {
             tab,
             origin,
             report,
-            content: text_editor::Content::with_text(&text),
             text,
-            copies: 0,
-            copied: false,
         }
     }
 
@@ -149,21 +141,9 @@ impl FailureDetail {
     fn update(&mut self, message: Message) -> Update {
         let mut task = Task::none();
         match message {
-            Message::Edit(action) if !action.is_edit() => self.content.perform(action),
-            Message::Edit(_) => {}
-            Message::Copy => {
-                self.copies += 1;
-                self.copied = true;
-                let copy = self.copies;
-                task = Task::batch([
-                    iced::clipboard::write(self.text.clone()),
-                    // The timer starts inside the task: `update` runs outside a runtime.
-                    Task::perform(async { tokio::time::sleep(COPIED_FOR).await }, move |()| {
-                        Message::CopiedEnded(copy)
-                    }),
-                ]);
-            }
-            Message::CopiedEnded(copy) => self.copied &= copy != self.copies,
+            Message::Edit(action) => self.text.perform(action),
+            Message::Copy => task = self.text.copy(Message::CopiedEnded),
+            Message::CopiedEnded(copy) => self.text.copy_ended(copy),
             Message::Cancel | Message::Close => {
                 return Update { task, closed: true };
             }
@@ -182,15 +162,7 @@ impl FailureDetail {
                 .style(crate::theme::secondary_text),
         ]
         .spacing(style::SPACE_XS);
-        let editor = text_editor(&self.content)
-            .on_action(Message::Edit)
-            .style(style::text_editor)
-            .font(Font::MONOSPACE)
-            .size(style::TEXT_BASE)
-            .padding(style::SPACE_SM)
-            .wrapping(text::Wrapping::WordOrGlyph)
-            .height(Length::Fill);
-        let copy = if self.copied {
+        let copy = if self.text.copied() {
             strings::FAILURE_DETAIL_COPIED
         } else {
             strings::FAILURE_DETAIL_COPY
@@ -217,7 +189,7 @@ impl FailureDetail {
             container(heading)
                 .padding(style::SPACE_SM)
                 .width(Length::Fill),
-            editor,
+            self.text.view(Message::Edit),
             buttons
         ]
         .height(Length::Fill);
@@ -379,7 +351,7 @@ mod tests {
             chain.clone(),
         ));
 
-        let text = &detail.text;
+        let text = detail.text.text();
         assert!(text.contains("Session: router"), "{text}");
         assert!(text.contains("Protocol: ssh"), "{text}");
         assert!(text.contains("Server: 10.0.0.5:2222"), "{text}");
@@ -406,9 +378,10 @@ mod tests {
         let origin = Origin::new("quick", None);
         let report = FailureReport::new(FailureReason::NotStarted, "no route");
         let detail = FailureDetail::new(tab(), origin, report, UNIX_EPOCH);
-        assert!(detail.text.starts_with("Session: quick\nShown at:"));
-        assert!(!detail.text.contains("Protocol"));
-        assert!(!detail.text.contains("Server"));
+        let text = detail.text.text();
+        assert!(text.starts_with("Session: quick\nShown at:"));
+        assert!(!text.contains("Protocol"));
+        assert!(!text.contains("Server"));
 
         let serial = TitleContext {
             host: Some("COM3".into()),
@@ -433,18 +406,18 @@ mod tests {
     #[tokio::test]
     async fn copy_writes_exactly_the_shown_text_and_marks_it_copied_until_that_copy_ends() {
         let mut detail = detail_of(FailureReport::new(FailureReason::TimedOut, long_chain()));
-        let shown = detail.text.clone();
+        let shown = detail.text.text().to_owned();
 
         let first = detail.update(Message::Copy);
         assert!(!first.closed);
         assert_eq!(clipboard_writes(first.task), std::slice::from_ref(&shown));
-        assert!(detail.copied);
+        assert!(detail.text.copied());
 
         let _ = detail.update(Message::Copy);
         let _ = detail.update(Message::CopiedEnded(1));
-        assert!(detail.copied, "an older copy's end is ignored");
+        assert!(detail.text.copied(), "an older copy's end is ignored");
         let _ = detail.update(Message::CopiedEnded(2));
-        assert!(!detail.copied);
+        assert!(!detail.text.copied());
     }
 
     #[test]
@@ -470,7 +443,7 @@ mod tests {
         assert!(matches!(&ui.tap(Named::Enter)[..], [Message::Copy]));
         drop(ui);
         let _ = detail.update(Message::Copy);
-        assert!(detail.copied);
+        assert!(detail.text.copied());
         // The label is the only difference; drawing it must not panic.
         drop(detail.view());
     }
@@ -478,10 +451,10 @@ mod tests {
     #[test]
     fn escape_and_close_end_the_window_and_edits_are_dropped() {
         let mut detail = detail_of(FailureReport::new(FailureReason::Closed, "gone"));
-        let before = detail.text.clone();
+        let before = detail.text.text().to_owned();
         let edit = text_editor::Action::Edit(text_editor::Edit::Insert('x'));
         assert!(!detail.update(Message::Edit(edit)).closed);
-        assert_eq!(detail.content.text().trim_end(), before);
+        assert_eq!(detail.text.text(), before);
 
         assert!(detail.update(Message::Close).closed);
         let mut ui = Ui::new(detail.view());
@@ -498,7 +471,7 @@ mod tests {
         let error = format!("sign-in refused with {password:?} / {password}");
         let detail = detail_of(FailureReport::new(FailureReason::SignInFailed, error));
 
-        let text = &detail.text;
+        let text = detail.text.text();
         assert!(!text.contains(password.expose_secret()), "{text}");
         assert!(text.contains("[REDACTED]"), "{text}");
         assert!(!text.contains("alice"), "{text}");
@@ -526,14 +499,19 @@ mod tests {
         let _ = details.update(window, Message::Copy);
         details.show(window, detail_of(report));
         assert!(
-            details.open[&window].copied,
+            details.open[&window].text.copied(),
             "same failure keeps the window as it was"
         );
 
         let changed = FailureReport::new(FailureReason::TimedOut, "timed out after 30s");
         details.show(window, detail_of(changed));
-        assert!(!details.open[&window].copied);
-        assert!(details.open[&window].text.contains("timed out after 30s"));
+        assert!(!details.open[&window].text.copied());
+        assert!(
+            details.open[&window]
+                .text
+                .text()
+                .contains("timed out after 30s")
+        );
         assert_eq!(
             details.title(window),
             strings::failure_detail_title("router", FailureReason::TimedOut)

@@ -32,7 +32,7 @@ impl<'a, M: 'a> SectionCard<'a, M> {
 
     pub fn into_element(self) -> Element<'a, M> {
         let heading = text(self.title)
-            .size(18)
+            .size(style::TEXT_TITLE)
             .line_height(Pixels(24.0))
             .font(Font {
                 weight: Weight::Bold,

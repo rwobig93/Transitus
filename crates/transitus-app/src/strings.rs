@@ -1429,6 +1429,8 @@ pub const TREE_DROP_REFUSE: &str = " (not allowed)";
 pub const SFTP_DROP_HERE: &str = "Drop to transfer here";
 pub const TREE_DELETE_CONFIRM: &str = "Delete";
 pub const TREE_DELETE_TITLE: &str = "Confirm delete";
+pub const TREE_CONNECT_TITLE: &str = "Connect to sessions";
+pub const TREE_CONNECT_CONFIRM: &str = "Connect";
 /// The safe answer of a confirmation popup.
 pub const POPUP_CANCEL: &str = "Cancel";
 pub const TREE_DISMISS: &str = "Dismiss";
@@ -1458,6 +1460,7 @@ pub const fn menu_label(command: MenuCommand) -> &'static str {
         MenuCommand::Delete => "Delete...",
         MenuCommand::ConnectSelected => "Connect to selected",
         MenuCommand::BulkProperties => "Bulk properties...",
+        MenuCommand::ConnectFolder => "Connect to all sessions",
         MenuCommand::BulkPropertiesFolder => "Bulk edit properties...",
         MenuCommand::DeleteSelected => "Delete selected...",
         MenuCommand::PanelNewFolder => TREE_NEW_FOLDER,
@@ -1485,6 +1488,7 @@ pub const fn menu_shortcut(command: MenuCommand) -> Option<&'static str> {
         MenuCommand::Edit
         | MenuCommand::BulkProperties
         | MenuCommand::BulkPropertiesFolder
+        | MenuCommand::ConnectFolder
         | MenuCommand::NewFolder
         | MenuCommand::NewSession
         | MenuCommand::MoveToFolder
@@ -1600,6 +1604,27 @@ pub fn delete_prompt(name: Option<&str>, folders: usize, sessions: usize) -> Str
         ),
     };
     format!("Delete {what}? This cannot be undone here.")
+}
+
+/// The question before many sessions connect together.
+pub fn connect_many_prompt(count: usize) -> String {
+    format!("Connect to {}?", count_noun(count, "session"))
+}
+
+/// The question for a folder whose subfolders hold sessions too.
+pub fn connect_scope_prompt(folder: &str, direct: usize, all: usize) -> String {
+    format!(
+        "{folder} has {} in the folder and {all} in total, including its subfolders. Connect to:",
+        count_noun(direct, "session")
+    )
+}
+
+pub fn connect_scope_direct(count: usize) -> String {
+    format!("Direct sessions ({count})")
+}
+
+pub fn connect_scope_all(count: usize) -> String {
+    format!("All sessions ({count})")
 }
 
 /// The name of a copy: `base (copy)`, then `base (copy 2)` and so on.

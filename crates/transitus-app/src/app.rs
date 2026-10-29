@@ -546,7 +546,9 @@ impl App {
             window_states,
         );
         let mut panels = Panels::default();
-        if let Err(err) = panels.register(SessionTree::new(), Slot::Left) {
+        let mut tree = SessionTree::new();
+        tree.set_confirm_connect_above(settings.effective().connect_confirm_above);
+        if let Err(err) = panels.register(tree, Slot::Left) {
             tracing::error!(error = %err, "the session tree panel could not be registered");
         }
         if let Err(err) = panels.register(CommandPanel::new(), Slot::Bottom) {
@@ -907,6 +909,13 @@ impl App {
                     self.settings.effective().forbid_changed_identity_update,
                 );
                 TipDelay::set_global(self.settings.effective().tooltip_delay_ms);
+                let confirm_above = self.settings.effective().connect_confirm_above;
+                if let Some(tree) = self
+                    .panels
+                    .host_mut::<SessionTree>(&SessionTree::panel_id())
+                {
+                    tree.set_confirm_connect_above(confirm_above);
+                }
                 chrome_keys::ConnectBarChordSetting::set_global(
                     self.settings.effective().connect_bar_chord,
                 );
@@ -10281,5 +10290,39 @@ mod tests {
 
         assert_eq!(closed.units(), 1, "only the focus request for the button");
         assert_eq!(app.keyboard_owner(), KeyboardOwner::Panel);
+    }
+
+    #[test]
+    fn the_connect_confirmation_setting_reaches_the_session_tree_at_start_and_on_a_change() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = |above: u32| {
+            transitus_core::settings::open_store(dir.path())
+                .expect("open store")
+                .update::<(), transitus_core::settings::SettingsError, _>(|current| {
+                    let mut user = current
+                        .map(transitus_core::storage::Loaded::into_value)
+                        .unwrap_or_default();
+                    user.connect_confirm_above = above;
+                    Ok((user, ()))
+                })
+                .expect("save the setting");
+        };
+        let limit = |app: &App| {
+            app.panels
+                .host::<SessionTree>(&SessionTree::panel_id())
+                .expect("the session tree")
+                .confirm_connect_above()
+        };
+        store(9);
+        let mut app = app_in(&dir, LockedFields::default());
+        assert_eq!(limit(&app), 9, "the stored value at start");
+
+        // Any settings message reads the resolved settings again, a policy value included.
+        store(2);
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::TooltipDelaySubmitted,
+        ));
+
+        assert_eq!(limit(&app), 2);
     }
 }

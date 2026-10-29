@@ -103,6 +103,7 @@ use iced::{
     Alignment, Element, Font, Length, Point, Subscription, Task, Theme, event, mouse, time, window,
 };
 use transitus_core::model::{FolderId, Session, SessionId};
+use transitus_core::settings::UserSettings;
 use transitus_script::api::Event;
 
 use self::folder_state::FolderMemory;
@@ -115,7 +116,7 @@ use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
 use super::row_cues::{self, DropEdge};
 use super::state::FolderMode;
 use super::{PanelHost, PanelId, Slot};
-use crate::dialogs::popup::{self, Popup};
+use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::dialogs::session_editor::SessionInfo;
 use crate::style;
 use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
@@ -141,6 +142,8 @@ const TREE_SCROLL_ID: widget::Id = widget::Id::new("session-tree-list");
 const TREE_ID: widget::Id = widget::Id::new("session-tree-rows");
 /// The kind of the delete popup; its Cancel button is focused when it opens: Enter must not delete.
 const DELETE_POPUP: &str = "session-tree-delete";
+/// The kind of the connect popup; its Cancel button is focused when it opens.
+const CONNECT_POPUP: &str = "session-tree-connect";
 
 /// How often the store's directories are checked for outside changes.
 const WATCH_POLL: Duration = Duration::from_millis(500);
@@ -239,6 +242,9 @@ pub enum MenuCommand {
     ConnectSelected,
     /// Edits the selected sessions together; folders in the selection are ignored.
     BulkProperties,
+    /// Connects the sessions of the folder, asking first whether to include its subfolders when
+    /// they hold sessions.
+    ConnectFolder,
     /// Edits every session in the folder and the folders below it together.
     BulkPropertiesFolder,
     /// Deletes every selected row.
@@ -270,6 +276,7 @@ impl MenuCommand {
             ],
             NodeId::Folder(_) => &[
                 &[
+                    Self::ConnectFolder,
                     Self::NewSession,
                     Self::NewFolder,
                     Self::Rename,
@@ -402,6 +409,9 @@ pub enum Message {
     RenameCancel,
     DeleteConfirm,
     DeleteCancel,
+    /// The connect popup's answer: connect the sessions of this scope.
+    ConnectPick(ConnectScope),
+    ConnectCancel,
     DismissNotice,
 }
 
@@ -418,6 +428,24 @@ enum LoadState {
 struct Rename {
     node: NodeId,
     buffer: String,
+}
+
+/// Which sessions of a folder the connect popup connects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectScope {
+    /// Only the sessions placed directly in the folder.
+    Direct,
+    /// The folder and every folder below it.
+    All,
+}
+
+/// A connect waiting for the user's answer: a choice of scope for a folder whose subfolders hold
+/// sessions, otherwise a plain confirmation. The ids are checked again when the answer comes.
+struct PendingConnect {
+    /// The folder being connected when the question is which scope; `None` for a confirmation.
+    folder: Option<FolderId>,
+    direct: Vec<SessionId>,
+    all: Vec<SessionId>,
 }
 
 /// A delete waiting for the user's confirmation. The plan is worked out again when it is shown
@@ -466,6 +494,9 @@ pub struct SessionTree {
     /// menu); `None` opens it below the row.
     menu_at: Option<Point>,
     delete: Option<PendingDelete>,
+    connect: Option<PendingConnect>,
+    /// More sessions than this are confirmed before they are connected together; 0 never asks.
+    confirm_connect_above: u32,
     drag: Drag,
     modifiers: Modifiers,
     scroll: Scroll,
@@ -507,6 +538,8 @@ impl SessionTree {
             menu: None,
             menu_at: None,
             delete: None,
+            connect: None,
+            confirm_connect_above: UserSettings::DEFAULT_CONNECT_CONFIRM_ABOVE,
             drag: Drag::default(),
             modifiers: Modifiers::default(),
             scroll: Scroll {
@@ -550,6 +583,12 @@ impl SessionTree {
     pub fn set_folder_mode(&mut self, mode: FolderMode) {
         self.folders.set_mode(mode);
         self.save_folders();
+    }
+
+    /// Sets how many sessions connect together without a question: more than `n` are confirmed
+    /// first, 0 never asks.
+    pub fn set_confirm_connect_above(&mut self, n: u32) {
+        self.confirm_connect_above = n;
     }
 
     /// Saves the closed folders once the tree is loaded and they differ from the saved ones.
@@ -624,7 +663,11 @@ impl SessionTree {
         // is heard whatever its status.
         if self.rename.is_some() {
             parts.push(event::listen_with(escape_in_rename));
-        } else if self.menu.is_some() || self.delete.is_some() || self.clip.is_some() {
+        } else if self.menu.is_some()
+            || self.delete.is_some()
+            || self.connect.is_some()
+            || self.clip.is_some()
+        {
             parts.push(event::listen_with(escape_event));
         }
         Subscription::batch(parts)
@@ -775,6 +818,14 @@ impl SessionTree {
                 self.delete = None;
                 Self::refocus_tree(Outcome::none())
             }
+            Message::ConnectPick(scope) => {
+                let outcome = self.pick_connect(scope);
+                Self::refocus_tree(outcome)
+            }
+            Message::ConnectCancel => {
+                self.connect = None;
+                Self::refocus_tree(Outcome::none())
+            }
             Message::DismissNotice => {
                 self.notice = None;
                 Outcome::none()
@@ -866,6 +917,14 @@ impl SessionTree {
             pending.nodes.retain(|node| self.model.contains(*node));
             if pending.nodes.is_empty() {
                 self.delete = None;
+            }
+        }
+        if let Some(pending) = &mut self.connect {
+            let known = |id: &SessionId| self.model.contains(NodeId::Session(*id));
+            pending.direct.retain(known);
+            pending.all.retain(known);
+            if pending.all.is_empty() {
+                self.connect = None;
             }
         }
         self.save_folders();
@@ -1289,6 +1348,7 @@ impl SessionTree {
         // `||` stops at the first that was open: one Escape closes one thing.
         let acted = self.rename.take().is_some()
             || self.delete.take().is_some()
+            || self.connect.take().is_some()
             || self.menu.take().is_some()
             || self.clip.take().is_some();
         if acted {
@@ -1491,13 +1551,11 @@ impl SessionTree {
             (MenuCommand::Delete | MenuCommand::DeleteSelected, node) => {
                 Outcome::task(self.request_delete(node))
             }
-            (MenuCommand::ConnectSelected, _) => Outcome::actions(
-                self.selection
-                    .sessions(&self.rows)
-                    .into_iter()
-                    .map(Action::Connect)
-                    .collect(),
-            ),
+            (MenuCommand::ConnectSelected, _) => {
+                let selected = self.selection.sessions(&self.rows);
+                self.connect_many(selected)
+            }
+            (MenuCommand::ConnectFolder, NodeId::Folder(id)) => self.connect_folder(id),
             (MenuCommand::BulkProperties, _) => {
                 Outcome::actions(vec![Action::BulkEdit(self.selection.sessions(&self.rows))])
             }
@@ -1512,7 +1570,8 @@ impl SessionTree {
             | (
                 MenuCommand::NewFolder
                 | MenuCommand::NewSession
-                | MenuCommand::BulkPropertiesFolder,
+                | MenuCommand::BulkPropertiesFolder
+                | MenuCommand::ConnectFolder,
                 NodeId::Session(_),
             )
             | (MenuCommand::ExpandSubtree | MenuCommand::CollapseSubtree, NodeId::Session(_))
@@ -1548,16 +1607,61 @@ impl SessionTree {
 
     /// Connects a session. It acts on the whole selection when the session is part of a
     /// multi-selection (the menu and the Enter key both work this way).
-    fn connect_node(&self, node: NodeId) -> Outcome {
+    fn connect_node(&mut self, node: NodeId) -> Outcome {
         let NodeId::Session(id) = node else {
             return Outcome::none();
         };
         let selected = self.selection.sessions(&self.rows);
         if selected.len() > 1 && self.selection.contains(node) {
-            Outcome::actions(selected.into_iter().map(Action::Connect).collect())
+            self.connect_many(selected)
         } else {
             Outcome::actions(vec![Action::Connect(id)])
         }
+    }
+
+    /// Connects the sessions of `folder`. When a subfolder holds sessions too, asks which set;
+    /// otherwise connects the folder's own at once, after the usual confirmation for many.
+    fn connect_folder(&mut self, folder: FolderId) -> Outcome {
+        let all = self.model.sessions_under(folder);
+        let direct = self.model.direct_sessions(folder);
+        if all.len() > direct.len() {
+            self.connect = Some(PendingConnect {
+                folder: Some(folder),
+                direct,
+                all,
+            });
+            return Outcome::task(popup::focus(CONNECT_POPUP));
+        }
+        self.connect_many(direct)
+    }
+
+    /// Connects `ids` together, asking first when there are more than the setting allows.
+    fn connect_many(&mut self, ids: Vec<SessionId>) -> Outcome {
+        let limit = self.confirm_connect_above as usize;
+        if limit > 0 && ids.len() > limit {
+            self.connect = Some(PendingConnect {
+                folder: None,
+                direct: ids.clone(),
+                all: ids,
+            });
+            return Outcome::task(popup::focus(CONNECT_POPUP));
+        }
+        Outcome::actions(ids.into_iter().map(Action::Connect).collect())
+    }
+
+    /// Connects the pending sessions of `scope` that still exist.
+    fn pick_connect(&mut self, scope: ConnectScope) -> Outcome {
+        let Some(pending) = self.connect.take() else {
+            return Outcome::none();
+        };
+        let ids = match scope {
+            ConnectScope::Direct => pending.direct,
+            ConnectScope::All => pending.all,
+        };
+        let known = ids
+            .into_iter()
+            .filter(|id| self.model.contains(NodeId::Session(*id)));
+        Outcome::actions(known.map(Action::Connect).collect())
     }
 
     /// Asks for confirmation to delete `node`, or the whole selection when it is part of it.
@@ -1722,7 +1826,7 @@ impl SessionTree {
                 item.enabled(false)
                     .disabled_reason(strings::TREE_MENU_NO_SESSION_SELECTED)
             }
-            MenuCommand::BulkPropertiesFolder if matches!(node, Some(NodeId::Folder(id)) if self.model.sessions_under(id).is_empty()) => {
+            MenuCommand::ConnectFolder | MenuCommand::BulkPropertiesFolder if matches!(node, Some(NodeId::Folder(id)) if self.model.sessions_under(id).is_empty()) => {
                 item.enabled(false)
                     .disabled_reason(strings::TREE_MENU_NO_SESSIONS_IN_FOLDER)
             }
@@ -2022,6 +2126,48 @@ impl SessionTree {
         ))
     }
 
+    /// The connect question, while one is pending: which set of a folder's sessions, or a
+    /// confirmation of how many.
+    fn connect_popup(&self) -> Option<Popup<'_, Message>> {
+        let pending = self.connect.as_ref()?;
+        let (direct, all) = (pending.direct.len(), pending.all.len());
+        let cancel = PopupButton::new(strings::POPUP_CANCEL, Message::ConnectCancel).safe();
+        let popup = Popup::new(
+            CONNECT_POPUP,
+            strings::TREE_CONNECT_TITLE,
+            Message::ConnectCancel,
+        );
+        Some(match pending.folder.filter(|_| all > direct) {
+            Some(folder) => {
+                let name = self
+                    .model
+                    .name_of(NodeId::Folder(folder))
+                    .unwrap_or_default();
+                popup
+                    .text(strings::connect_scope_prompt(name, direct, all))
+                    .button(cancel)
+                    .button(
+                        PopupButton::new(
+                            strings::connect_scope_direct(direct),
+                            Message::ConnectPick(ConnectScope::Direct),
+                        )
+                        .enabled(direct > 0),
+                    )
+                    .button(PopupButton::new(
+                        strings::connect_scope_all(all),
+                        Message::ConnectPick(ConnectScope::All),
+                    ))
+            }
+            None => popup
+                .text(strings::connect_many_prompt(all))
+                .button(cancel)
+                .button(PopupButton::new(
+                    strings::TREE_CONNECT_CONFIRM,
+                    Message::ConnectPick(ConnectScope::All),
+                )),
+        })
+    }
+
     fn notice_bar<'a>(&'a self, notice: &'a str) -> Element<'a, Message> {
         container(
             row![
@@ -2197,6 +2343,7 @@ impl PanelHost<crate::app::Message> for SessionTree {
 
     fn popup(&self) -> Option<Element<'_, crate::app::Message>> {
         self.delete_popup()
+            .or_else(|| self.connect_popup())
             .map(|popup| popup.map(crate::app::Message::SessionTree).view())
     }
 
@@ -2229,6 +2376,11 @@ impl PanelHost<crate::app::Message> for SessionTree {
 
 #[cfg(test)]
 impl SessionTree {
+    /// The confirmation threshold, for the app's tests.
+    pub(crate) fn confirm_connect_above(&self) -> u32 {
+        self.confirm_connect_above
+    }
+
     /// The search box's text, for tests outside this module.
     pub(crate) fn search_text(&self) -> &str {
         &self.search
@@ -4379,6 +4531,7 @@ mod tests {
             MenuCommand::PanelCollapseAll,
             MenuCommand::ConnectSelected,
             MenuCommand::BulkPropertiesFolder,
+            MenuCommand::ConnectFolder,
             MenuCommand::BulkProperties,
             MenuCommand::DeleteSelected,
         ];
@@ -4951,7 +5104,7 @@ mod tests {
             .tree
             .menu_entries(MenuCommand::for_node(folder), Some(folder));
 
-        assert_eq!(entry_shape(&entries), "iiii-iiiiiii-i");
+        assert_eq!(entry_shape(&entries), "iiiii-iiiiiii-i");
         assert!(
             !MenuCommand::flatten(MenuCommand::for_node(folder))
                 .any(|command| command == MenuCommand::Duplicate)
@@ -5161,7 +5314,8 @@ mod tests {
         assert!(enabled(&h, "Bulk properties..."));
     }
 
-    const FOLDER_MENU: [&str; 12] = [
+    const FOLDER_MENU: [&str; 13] = [
+        "Connect to all sessions",
         "New session here...",
         "New folder here",
         "Rename",
@@ -6919,5 +7073,363 @@ mod tests {
 
         assert_eq!(h.stored().sessions[0].folder, None);
         assert!(h.tree.notice.is_none());
+    }
+
+    // ---- connecting many sessions ----
+
+    /// `Prod` holds `own` sessions and a `Sub` folder with `nested` more; `Empty` holds only an
+    /// empty folder.
+    struct ConnectTree {
+        h: Harness,
+        prod: Folder,
+        sub: Folder,
+        empty: Folder,
+        own: Vec<Session>,
+        nested: Vec<Session>,
+    }
+
+    fn connect_tree(own: usize, nested: usize) -> ConnectTree {
+        let prod = folder("Prod", None);
+        let sub = folder("Sub", Some(prod.id));
+        let empty = folder("Empty", None);
+        let hollow = folder("Hollow", Some(empty.id));
+        let make = |prefix: &str, count: usize, parent: &Folder| -> Vec<Session> {
+            (0..count)
+                .map(|n| session(&format!("{prefix}{n:02}"), parent.id, "10.0.0.1", &[]))
+                .collect()
+        };
+        let own = make("own", own, &prod);
+        let nested = make("sub", nested, &sub);
+        let sessions: Vec<Session> = own.iter().chain(&nested).cloned().collect();
+        let h = Harness::new(
+            &[prod.clone(), sub.clone(), empty.clone(), hollow],
+            &sessions,
+        );
+        ConnectTree {
+            h,
+            prod,
+            sub,
+            empty,
+            own,
+            nested,
+        }
+    }
+
+    fn connects(ids: impl IntoIterator<Item = SessionId>) -> Vec<Action> {
+        ids.into_iter().map(Action::Connect).collect()
+    }
+
+    fn ids_of(sessions: &[Session]) -> Vec<SessionId> {
+        sessions.iter().map(|session| session.id).collect()
+    }
+
+    /// Every text of the connect question.
+    fn connect_texts(h: &Harness) -> Vec<String> {
+        let popup = h.tree.connect_popup().expect("a connect question");
+        crate::credential_origin::probe::texts(popup.view())
+    }
+
+    fn connect_controls(h: &Harness) -> usize {
+        let popup = h.tree.connect_popup().expect("a connect question");
+        Probe::new(popup.view()).focusable_count()
+    }
+
+    #[test]
+    fn the_folder_menu_leads_with_connect_to_all_sessions_and_sessions_do_not_offer_it() {
+        let mut t = connect_tree(0, 2);
+
+        let _ = t.h.send(Message::OpenMenu(NodeId::Folder(t.prod.id)));
+        assert_eq!(
+            menu_labels(&t.h).first().map(String::as_str),
+            Some("Connect to all sessions")
+        );
+        assert!(
+            enabled(&t.h, "Connect to all sessions"),
+            "its sessions are only in a subfolder"
+        );
+
+        let _ = t.h.send(Message::OpenMenu(NodeId::Folder(t.empty.id)));
+        assert!(!enabled(&t.h, "Connect to all sessions"));
+        let reason = menu_nodes(&t.h).into_iter().find_map(|node| match node {
+            MenuNode::Item { label, reason, .. } if label == "Connect to all sessions" => reason,
+            _ => None,
+        });
+        assert_eq!(
+            reason.as_deref(),
+            Some(strings::TREE_MENU_NO_SESSIONS_IN_FOLDER)
+        );
+
+        let _ = t.h.send(Message::OpenMenu(node_of(&t.nested[0])));
+        assert!(!menu_labels(&t.h).contains(&"Connect to all sessions".to_owned()));
+        let _ = t.h.send(Message::OpenPanelMenu(Point::new(4.0, 4.0)));
+        assert!(!menu_labels(&t.h).contains(&"Connect to all sessions".to_owned()));
+    }
+
+    #[test]
+    fn a_folder_without_sessions_in_subfolders_connects_its_own_at_once() {
+        let mut t = connect_tree(3, 0);
+
+        let actions = choose(
+            &mut t.h,
+            NodeId::Folder(t.prod.id),
+            MenuCommand::ConnectFolder,
+        );
+
+        assert_eq!(actions, connects(ids_of(&t.own)));
+        assert!(t.h.tree.connect_popup().is_none());
+        let none = choose(
+            &mut t.h,
+            NodeId::Folder(t.empty.id),
+            MenuCommand::ConnectFolder,
+        );
+        assert!(none.is_empty() && t.h.tree.connect_popup().is_none());
+    }
+
+    #[test]
+    fn more_sessions_than_the_setting_are_confirmed_with_their_count_first() {
+        let mut t = connect_tree(6, 0);
+
+        let asked = choose(
+            &mut t.h,
+            NodeId::Folder(t.prod.id),
+            MenuCommand::ConnectFolder,
+        );
+
+        assert!(asked.is_empty(), "nothing connects before the answer");
+        let texts = connect_texts(&t.h);
+        assert!(
+            texts.contains(&"Connect to 6 sessions?".to_owned()),
+            "{texts:?}"
+        );
+        assert!(texts.contains(&strings::TREE_CONNECT_CONFIRM.to_owned()));
+        assert!(
+            !texts.iter().any(|text| text.starts_with("Direct")),
+            "{texts:?}"
+        );
+        assert_eq!(connect_controls(&t.h), 2, "Cancel and Connect");
+
+        let connected = t.h.send(Message::ConnectPick(ConnectScope::All));
+
+        assert_eq!(connected, connects(ids_of(&t.own)));
+        assert!(t.h.tree.connect.is_none());
+    }
+
+    #[test]
+    fn the_confirmation_boundary_is_the_setting() {
+        for (count, above, asks) in [(5, 5, false), (6, 5, true), (30, 0, false), (3, 2, true)] {
+            let mut t = connect_tree(count, 0);
+            t.h.tree.set_confirm_connect_above(above);
+
+            let actions = choose(
+                &mut t.h,
+                NodeId::Folder(t.prod.id),
+                MenuCommand::ConnectFolder,
+            );
+
+            assert_eq!(
+                t.h.tree.connect.is_some(),
+                asks,
+                "{count} sessions above {above}"
+            );
+            assert_eq!(actions.len(), if asks { 0 } else { count });
+        }
+    }
+
+    #[test]
+    fn subfolder_sessions_make_the_folder_ask_which_set_whatever_the_setting() {
+        for (own, nested, above) in [(3, 6, 5), (1, 1, 5), (1, 1, 0)] {
+            let mut t = connect_tree(own, nested);
+            t.h.tree.set_confirm_connect_above(above);
+
+            let asked = choose(
+                &mut t.h,
+                NodeId::Folder(t.prod.id),
+                MenuCommand::ConnectFolder,
+            );
+
+            assert!(asked.is_empty());
+            let texts = connect_texts(&t.h);
+            let expected = [
+                strings::connect_scope_prompt("Prod", own, own + nested),
+                strings::connect_scope_direct(own),
+                strings::connect_scope_all(own + nested),
+            ];
+            for text in expected {
+                assert!(texts.contains(&text), "{text:?} in {texts:?}");
+            }
+            assert_eq!(connect_controls(&t.h), 3, "Cancel, Direct and All");
+        }
+    }
+
+    #[test]
+    fn picking_a_scope_connects_exactly_that_set_without_a_second_question() {
+        let mut t = connect_tree(3, 6);
+        let _ = t.h.send(Message::ToggleFolder(t.sub.id));
+        let all = t.h.tree.model.sessions_under(t.prod.id);
+        assert_eq!(all.len(), 9);
+
+        let _ = choose(
+            &mut t.h,
+            NodeId::Folder(t.prod.id),
+            MenuCommand::ConnectFolder,
+        );
+        let direct = t.h.send(Message::ConnectPick(ConnectScope::Direct));
+        assert_eq!(direct, connects(ids_of(&t.own)));
+        assert!(t.h.tree.connect.is_none(), "no second question");
+
+        let _ = choose(
+            &mut t.h,
+            NodeId::Folder(t.prod.id),
+            MenuCommand::ConnectFolder,
+        );
+        let everything = t.h.send(Message::ConnectPick(ConnectScope::All));
+        assert_eq!(
+            everything,
+            connects(all),
+            "display order, the collapsed subfolder included"
+        );
+        assert!(
+            t.h.tree.connect.is_none(),
+            "above the setting, still no second question"
+        );
+    }
+
+    #[test]
+    fn cancelling_or_escape_connects_nothing() {
+        let mut t = connect_tree(3, 6);
+        let folder = NodeId::Folder(t.prod.id);
+
+        let _ = choose(&mut t.h, folder, MenuCommand::ConnectFolder);
+        assert!(t.h.send(Message::ConnectCancel).is_empty());
+        assert!(t.h.tree.connect.is_none());
+
+        let _ = choose(&mut t.h, folder, MenuCommand::ConnectFolder);
+        assert!(t.h.send(Message::Cancel).is_empty());
+        assert!(t.h.tree.connect.is_none());
+    }
+
+    #[test]
+    fn a_folder_with_only_subfolder_sessions_cannot_connect_its_own() {
+        let mut t = connect_tree(0, 4);
+
+        let _ = choose(
+            &mut t.h,
+            NodeId::Folder(t.prod.id),
+            MenuCommand::ConnectFolder,
+        );
+
+        assert_eq!(connect_controls(&t.h), 2, "the Direct button is disabled");
+        assert!(
+            connect_texts(&t.h).contains(&strings::connect_scope_direct(0)),
+            "it still shows both counts"
+        );
+        assert!(
+            t.h.send(Message::ConnectPick(ConnectScope::Direct))
+                .is_empty()
+        );
+    }
+
+    /// Reloads the store without `gone`, as a deletion by another process would.
+    fn reload_without(h: &mut Harness, gone: &[SessionId]) {
+        let mut snapshot = h.stored();
+        snapshot
+            .sessions
+            .retain(|session| !gone.contains(&session.id));
+        let _ = h.send(Message::Loaded(Arc::new(Ok(snapshot))));
+    }
+
+    #[test]
+    fn the_question_follows_sessions_that_disappear_while_it_is_open() {
+        let mut t = connect_tree(3, 6);
+        let _ = choose(
+            &mut t.h,
+            NodeId::Folder(t.prod.id),
+            MenuCommand::ConnectFolder,
+        );
+
+        reload_without(&mut t.h, &ids_of(&t.nested[..2]));
+        let texts = connect_texts(&t.h);
+        assert!(texts.contains(&strings::connect_scope_all(7)), "{texts:?}");
+
+        reload_without(&mut t.h, &ids_of(&t.nested));
+        let texts = connect_texts(&t.h);
+        assert!(
+            texts.contains(&"Connect to 3 sessions?".to_owned()),
+            "the subfolder is empty now, so it is a plain confirmation: {texts:?}"
+        );
+        let picked = t.h.send(Message::ConnectPick(ConnectScope::All));
+        assert_eq!(picked, connects(ids_of(&t.own)));
+
+        let mut t = connect_tree(3, 6);
+        let _ = choose(
+            &mut t.h,
+            NodeId::Folder(t.prod.id),
+            MenuCommand::ConnectFolder,
+        );
+        let everything: Vec<_> = ids_of(&t.own)
+            .into_iter()
+            .chain(ids_of(&t.nested))
+            .collect();
+        reload_without(&mut t.h, &everything);
+        assert!(t.h.tree.connect.is_none(), "nothing is left to ask about");
+    }
+
+    #[test]
+    fn a_session_deleted_while_the_question_is_open_is_not_connected() {
+        let mut t = connect_tree(3, 6);
+        let _ = choose(
+            &mut t.h,
+            NodeId::Folder(t.prod.id),
+            MenuCommand::ConnectFolder,
+        );
+        let gone = t.own[1].id;
+
+        reload_without(&mut t.h, &[gone]);
+        let picked = t.h.send(Message::ConnectPick(ConnectScope::Direct));
+
+        assert_eq!(picked, connects([t.own[0].id, t.own[2].id]));
+    }
+
+    #[test]
+    fn connecting_a_selection_asks_above_the_setting_and_ignores_folders() {
+        let mut t = connect_tree(6, 0);
+        let sessions: Vec<NodeId> = t.own.iter().map(node_of).collect();
+        let mut selection = sessions.clone();
+        selection.push(NodeId::Folder(t.empty.id));
+        ctrl_select(&mut t.h, &selection);
+
+        let asked = choose(&mut t.h, sessions[0], MenuCommand::ConnectSelected);
+
+        assert!(asked.is_empty());
+        assert!(connect_texts(&t.h).contains(&"Connect to 6 sessions?".to_owned()));
+        let _ = t.h.send(Message::ConnectCancel);
+
+        let by_enter = t.h.connect_through_menu(sessions[0]);
+        assert!(by_enter.is_empty(), "Connect inside a selection asks too");
+        let picked = t.h.send(Message::ConnectPick(ConnectScope::All));
+        assert_eq!(picked, connects(ids_of(&t.own)));
+    }
+
+    #[test]
+    fn one_session_and_a_small_selection_never_ask() {
+        let mut t = connect_tree(6, 0);
+        t.h.tree.set_confirm_connect_above(1);
+        let [first, second, ..] = t.own.as_slice() else {
+            panic!("six sessions");
+        };
+
+        assert_eq!(
+            t.h.connect_through_menu(node_of(first)),
+            connects([first.id])
+        );
+        ctrl_select(&mut t.h, &[node_of(first), node_of(second)]);
+        let asked = choose(&mut t.h, node_of(first), MenuCommand::ConnectSelected);
+        assert!(asked.is_empty(), "two sessions are above 1");
+        let _ = t.h.send(Message::ConnectCancel);
+
+        let _ = t.h.send(Message::Pressed(node_of(second)));
+        let _ = t.h.send(Message::Released);
+        let one = choose(&mut t.h, node_of(second), MenuCommand::ConnectSelected);
+        assert_eq!(one, connects([second.id]));
     }
 }

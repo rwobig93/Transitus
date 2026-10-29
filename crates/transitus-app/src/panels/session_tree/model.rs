@@ -752,6 +752,14 @@ impl TreeModel {
         sessions
     }
 
+    /// The sessions placed directly in `folder`, in display order. Empty when `folder` does not
+    /// exist.
+    pub fn direct_sessions(&self, folder: FolderId) -> Vec<SessionId> {
+        let mut sessions = self.sessions_under(folder);
+        sessions.retain(|id| self.parent_of(NodeId::Session(*id)) == Some(folder));
+        sessions
+    }
+
     // ---- rows ----
 
     /// The visible lines in display order.
@@ -1692,6 +1700,34 @@ mod tests {
         let f = fixture();
         assert!(f.model.sessions_under(f.edge.id).is_empty());
         assert!(f.model.sessions_under(FolderId::random()).is_empty());
+    }
+
+    #[test]
+    fn direct_sessions_are_only_the_folders_own_in_display_order() {
+        let mut f = fixture();
+        let deep = folder("Deep", Some(f.edge.id));
+        let tail = session("tail", deep.id, "10.0.0.9", &[]);
+        let own = session("own", f.lab.id, "10.0.0.8", &[]);
+        f.model.apply([
+            Change::Folder(deep),
+            Change::Session(tail.clone()),
+            Change::Session(own.clone()),
+        ]);
+        f.model.toggle_collapsed(f.core.id);
+
+        let direct = f.model.direct_sessions(f.lab.id);
+        let nested: Vec<_> = f
+            .model
+            .sessions_under(f.lab.id)
+            .into_iter()
+            .filter(|id| !direct.contains(id))
+            .collect();
+
+        assert_eq!(direct, [own.id]);
+        assert_eq!(nested, [f.sw1.id, f.sw2.id, tail.id]);
+        assert_eq!(f.model.direct_sessions(f.core.id), [f.sw1.id, f.sw2.id]);
+        assert!(f.model.direct_sessions(f.edge.id).is_empty());
+        assert!(f.model.direct_sessions(FolderId::random()).is_empty());
     }
 
     /// The plan of a drop that only changes the parent.

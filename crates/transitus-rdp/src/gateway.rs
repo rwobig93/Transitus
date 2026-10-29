@@ -38,10 +38,13 @@
 use std::fmt;
 use std::io;
 use std::net::{Ipv6Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 
 use ironrdp_mstsgu::{GwClient, GwConnectTarget, GwErrorKind, gateway_code_label};
 use ironrdp_tls::{CertificateValidation, CertificateValidationCallback};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_rustls::rustls::crypto::ring;
 use transitus_core::logging::Secret;
 use zeroize::Zeroize as _;
@@ -60,6 +63,14 @@ const REDIR_ENABLE_ALL: u32 = 0x8000_0000;
 const REDIR_DISABLE_ALL: u32 = 0x4000_0000;
 const REDIR_DISABLE_DRIVE: u32 = 0x1;
 const REDIR_DISABLE_CLIPBOARD: u32 = 0x8;
+/// The buffer `ironrdp-mstsgu` encodes each outgoing packet into.
+const PACKET_BUFFER: usize = 8192;
+/// Bytes an `HTTP_DATA_PACKET` adds to its payload: the 8-byte packet header and the 2-byte
+/// payload length (MS-TSGU 2.2.10.6).
+const DATA_PACKET_OVERHEAD: usize = 8 + 2;
+/// The most payload one tunnel write may carry: `ironrdp-mstsgu` packs each write into a single
+/// data packet and fails the tunnel on a packet that does not fit its buffer.
+const MAX_TUNNEL_WRITE: usize = PACKET_BUFFER - DATA_PACKET_OVERHEAD;
 /// The facility of an HRESULT that wraps a Win32 error code.
 const WIN32_HRESULT: u32 = 0x8007_0000;
 
@@ -305,7 +316,7 @@ impl Tunnel {
             GatewayLimits::from_redirection_flags(client.tunnel_policy().redirection_flags);
         tracing::info!(%gateway, %server, ?limits, "RD Gateway tunnel open");
         Ok(Connection::through_gateway(
-            sync_stream(client),
+            sync_stream(PacketSizedWrites::new(client)),
             local_addr,
             limits,
         ))
@@ -335,6 +346,48 @@ impl Tunnel {
             Some(untrusted) => RdpError::Untrusted(Box::new(untrusted)),
             None => classify(error.kind(), describe(&error), &self.gateway, &server),
         })
+    }
+}
+
+/// Passes each write on in pieces of at most [`MAX_TUNNEL_WRITE`] bytes; reads, flush and
+/// shutdown go through unchanged. A short write is a valid `AsyncWrite` result, so callers
+/// continue with the rest.
+struct PacketSizedWrites<S> {
+    inner: S,
+}
+
+impl<S> PacketSizedWrites<S> {
+    fn new(inner: S) -> Self {
+        Self { inner }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for PacketSizedWrites<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for PacketSizedWrites<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let piece = &buf[..buf.len().min(MAX_TUNNEL_WRITE)];
+        Pin::new(&mut self.inner).poll_write(cx, piece)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 

@@ -150,6 +150,23 @@ async fn bytes_round_trip_through_a_gateway_with_a_pinned_certificate() {
 }
 
 #[tokio::test]
+async fn a_write_larger_than_one_data_packet_reaches_the_server_intact() {
+    let rig = Rig::start(|_| {}).await;
+    rig.pin_certificate();
+    let mut connection = dial(&rig.dialer()).await;
+
+    let sent: Vec<u8> = (0..20_000u32)
+        .map(|n| u8::try_from(n % 251).expect("byte"))
+        .collect();
+    connection.stream.write_all(&sent).await.expect("write");
+    let mut echoed = vec![0; sent.len()];
+    within("the echo", connection.stream.read_exact(&mut echoed))
+        .await
+        .expect("read");
+    assert_eq!(echoed, sent);
+}
+
+#[tokio::test]
 async fn a_gateway_certificate_nothing_vouches_for_is_untrusted_until_pinned() {
     let rig = Rig::start(|_| {}).await;
     let dialer = rig.dialer();

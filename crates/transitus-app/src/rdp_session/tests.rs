@@ -1396,6 +1396,51 @@ fn the_status_bar_shows_whether_the_display_holds_the_keyboard_while_connected()
     assert!(rdp.segment(&windows, main).is_some());
 }
 
+/// The segment draws no Disconnect button while connected (the tab menu and the chord end the
+/// connection) and Reconnect once the session has ended.
+#[test]
+fn the_rdp_segment_has_no_disconnect_button_and_reconnect_once_it_ended() {
+    use crate::credential_origin::probe::texts;
+
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let main = windows.main_window();
+    let state = |rdp: &mut RdpSessions, windows: &mut WindowModes, state| {
+        let _ = rdp.update(
+            Message::Event {
+                tab,
+                generation: 1,
+                event: RdpEvent::State(state),
+            },
+            windows,
+        );
+    };
+
+    state(&mut rdp, &mut windows, TransportState::Connected);
+    assert!(
+        rdp.offered_actions(tab)
+            .contains(&crate::session::status_bar::BarAction::Disconnect),
+        "the chord and the tab menu still disconnect"
+    );
+    let shown = texts(rdp.segment(&windows, main).expect("segment"));
+    assert!(
+        !shown.contains(&strings::TAB_MENU_DISCONNECT.to_owned()),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.contains(&strings::SESSION_RECONNECT.to_owned()),
+        "{shown:?}"
+    );
+
+    state(&mut rdp, &mut windows, TransportState::Closed);
+    let shown = texts(rdp.segment(&windows, main).expect("segment"));
+    assert!(
+        shown.contains(&strings::SESSION_RECONNECT.to_owned()),
+        "{shown:?}"
+    );
+}
+
 /// A certificate question of `tab`'s session and the receiver its session waits on.
 fn trust_ask(tab: TabId) -> (TrustAsk, tokio::sync::oneshot::Receiver<TrustDecision>) {
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -2091,6 +2136,7 @@ fn a_size_equal_to_the_last_one_is_not_sent_to_the_session_again() {
 
 /// The segment of an RDP tab has the same height with and without a standing warning and with or
 /// without the keyboard cue pill, so the status bar and the desktop never change size.
+/// Both tabs have ended, so each draws the Reconnect button (a connected one draws none).
 #[test]
 fn the_segment_of_an_rdp_tab_has_the_same_height_in_every_state() {
     use crate::dialogs::keys::harness::natural_height;
@@ -2098,6 +2144,17 @@ fn the_segment_of_an_rdp_tab_has_the_same_height_in_every_state() {
     let mut rdp = RdpSessions::default();
     let mut windows = windows();
     let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::TlsOnly));
+    let nla = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    for ended in [tab, nla] {
+        let _ = rdp.update(
+            Message::Event {
+                tab: ended,
+                generation: 1,
+                event: RdpEvent::State(TransportState::Closed),
+            },
+            &mut windows,
+        );
+    }
     let entry = &rdp.entries[&tab];
     assert_eq!(entry.warnings(), [strings::RDP_NLA_OFF_WARNING]);
 
@@ -2108,7 +2165,6 @@ fn the_segment_of_an_rdp_tab_has_the_same_height_in_every_state() {
         "the cue pill adds no line: {cued} with it, {bare} without"
     );
 
-    let nla = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
     let entry = &rdp.entries[&nla];
     assert!(entry.warnings().is_empty());
     let quiet = natural_height(segment_view(nla, entry, None));

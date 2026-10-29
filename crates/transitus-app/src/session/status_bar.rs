@@ -29,6 +29,7 @@ use super::connect::ConnectionState;
 use crate::widgets::icon::Icon;
 use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::{tip, tip_element};
+use crate::widgets::ui::ButtonKind;
 use crate::{strings, style};
 
 /// The id of the Details button, which the popup gives focus back to when it closes.
@@ -284,10 +285,12 @@ impl SessionStatus {
     }
 }
 
-/// What the user can do from the bar.
+/// What the user can do from the session: the actions its shortcuts and tab menu offer, of
+/// which [`BarAction::has_button`] says the bar draws a button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarAction {
     Reconnect,
+    /// Shortcut and tab menu only; the bar has no button for it.
     Disconnect,
     /// Open or close the SFTP panel of an SSH session (the app owns the panel, see
     /// `session::sftp`).
@@ -295,6 +298,14 @@ pub enum BarAction {
     /// Open the popup with every warning, forward and the banner; the app owns it. It has no
     /// shortcut and [`offered_actions`] does not list it.
     Details,
+}
+
+impl BarAction {
+    /// Whether the bar draws a button for this action in its action list; Details has its own
+    /// button.
+    pub fn has_button(self) -> bool {
+        !matches!(self, Self::Disconnect | Self::Details)
+    }
 }
 
 /// Whether the bar offers the SFTP panel, and which way.
@@ -319,10 +330,10 @@ impl SftpButton {
     }
 }
 
-/// The actions the bar offers a session in `state`, in the order the buttons are drawn: the
-/// SFTP toggle when [`SftpButton`] shows one, then Reconnect for a disconnected session or
-/// Disconnect otherwise. The keyboard shortcuts for these actions (`chrome_keys`) apply only to
-/// what this lists, so a shortcut never does what the bar would not offer.
+/// The actions a session in `state` offers, in the order the buttons are drawn: the SFTP
+/// toggle when [`SftpButton`] shows one, then Reconnect for a disconnected session or
+/// Disconnect otherwise. The keyboard shortcuts and the tab menu apply only to what this lists;
+/// the bar draws just the ones with [`BarAction::has_button`].
 pub fn offered_actions(state: &ConnectionState, sftp: SftpButton) -> Vec<BarAction> {
     let mut actions = Vec::new();
     if sftp != SftpButton::Hidden {
@@ -344,23 +355,26 @@ pub fn action_button<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let label = match action {
         BarAction::Reconnect => strings::SESSION_RECONNECT,
-        BarAction::Disconnect => strings::SESSION_DISCONNECT,
         BarAction::Sftp if sftp == SftpButton::Close => strings::SESSION_SFTP_CLOSE,
         BarAction::Sftp => strings::SESSION_SFTP_OPEN,
-        BarAction::Details => strings::SESSION_DETAILS,
+        BarAction::Disconnect | BarAction::Details => {
+            unreachable!("{action:?} has no bar button")
+        }
     };
-    let control = key_button(
+    let kind = if action == BarAction::Reconnect {
+        ButtonKind::Primary
+    } else {
+        ButtonKind::Secondary
+    };
+    key_button(
         text(label)
             .size(style::TEXT_SM)
             .wrapping(text::Wrapping::None),
     )
     .padding([1, 8])
-    .on_press(message);
-    if action == BarAction::Reconnect {
-        control.style(style::button_primary).into()
-    } else {
-        control.style(style::button_secondary).into()
-    }
+    .on_press(message)
+    .style(kind.style())
+    .into()
 }
 
 /// One line of bar text that is cut off at the end of the space it is given instead of
@@ -628,7 +642,7 @@ fn details_button<'a, M: Clone + 'a>(message: Option<M>) -> Element<'a, M> {
     .padding([1, 8])
     .on_press_maybe(message)
     .id(DETAILS_BUTTON)
-    .style(style::button_secondary)
+    .style(ButtonKind::Secondary.style())
     .into()
 }
 
@@ -641,7 +655,10 @@ pub fn view<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let mut segment = SessionSegment::new(SessionDetails::of(status, state))
         .on_details(on_action(BarAction::Details));
-    for action in offered_actions(state, sftp) {
+    for action in offered_actions(state, sftp)
+        .into_iter()
+        .filter(|a| a.has_button())
+    {
         segment = segment.action(action_button(action, sftp, on_action(action)));
     }
     segment.view()
@@ -860,8 +877,17 @@ mod tests {
         assert_eq!(long.chars().count(), 11);
     }
 
+    #[test]
+    fn only_the_actions_with_a_button_are_drawn() {
+        assert!(BarAction::Reconnect.has_button());
+        assert!(BarAction::Sftp.has_button());
+        assert!(!BarAction::Disconnect.has_button());
+        assert!(!BarAction::Details.has_button());
+    }
+
     /// Every state's bar: Tab reaches each button and Enter or Space presses it, and the
-    /// buttons are exactly the actions `offered_actions` lists (the ones the shortcuts use).
+    /// buttons are the actions `offered_actions` lists that have a button (a connected session
+    /// still offers Disconnect to the shortcut and the tab menu but the bar draws none).
     #[test]
     fn the_bar_buttons_are_reached_and_pressed_from_the_keyboard() {
         use iced::keyboard::key::Named;
@@ -904,6 +930,11 @@ mod tests {
                 expected,
                 "{state:?} {sftp:?}"
             );
+            let drawn: Vec<BarAction> = expected
+                .iter()
+                .copied()
+                .filter(|action| action.has_button())
+                .collect();
             for key in [Named::Enter, Named::Space] {
                 let mut probe = Probe::new(view(&status, &state, sftp, |action| action));
                 let pressed: Vec<Vec<BarAction>> = probe.activate_each(key);
@@ -914,7 +945,7 @@ mod tests {
                         messages[0]
                     })
                     .collect();
-                assert_eq!(pressed, expected, "{state:?} {sftp:?} {key:?}");
+                assert_eq!(pressed, drawn, "{state:?} {sftp:?} {key:?}");
             }
         }
     }
@@ -1094,9 +1125,9 @@ mod tests {
                     .map(|messages| messages[0])
                     .collect();
                 let expected = if has_details {
-                    vec![BarAction::Details, BarAction::Disconnect]
+                    vec![BarAction::Details]
                 } else {
-                    vec![BarAction::Disconnect]
+                    Vec::new()
                 };
                 assert_eq!(pressed, expected, "{:?} {key:?}", status.protocol());
             }

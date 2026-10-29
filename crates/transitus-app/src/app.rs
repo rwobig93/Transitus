@@ -2429,19 +2429,15 @@ impl App {
             })
     }
 
-    /// The status bar content of `window`: the ready text and theme, the panels notice when
-    /// `notice` (the main window only), the segment of the active session, and the update
-    /// indicator at the far right.
+    /// The status bar content of `window`: the panels notice when `notice` (the main window
+    /// only), the segment of the active session, and the update indicator at the far right.
     fn status_bar(&self, window: window::Id, notice: bool) -> Element<'_, Message> {
-        let mut status = format!(
-            "{}  |  {}",
-            strings::STATUS_READY,
-            strings::status_theme(&self.active_theme().name)
-        );
-        if let Some(notice) = self.panels.notice().filter(|_| notice) {
-            status.push_str("  |  ");
-            status.push_str(notice);
-        }
+        let status = self
+            .panels
+            .notice()
+            .filter(|_| notice)
+            .unwrap_or_default()
+            .to_owned();
         let bar = layout::StatusBar::new(status).session(self.session_segment(window));
         self.updates.status_line(bar.into(), Message::Updates)
     }
@@ -6015,6 +6011,35 @@ mod tests {
             assert!(!app.session_lock.is_dialog_open());
         }
 
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_connecting_vnc_tab_offers_disconnect_to_the_menu_and_chord_but_not_on_its_bar() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let closed = ClosedPort::reserve();
+            let (mut app, credential) = app_with_locked_vault(&dir);
+            let key = VncKey::Saved(vnc_session(dir.path(), credential, closed.port())).to_string();
+            save_layout(&dir, vec![(key.clone(), vnc_placeholder())]);
+            restore_layout(&mut app, dir.path());
+            let tab = tab_of(&app, &key);
+            skip(&mut app);
+            let main = app.windows.main_window();
+
+            assert!(
+                app.tab_menu_state(tab).enabled(TabAction::Disconnect),
+                "the tab menu and Ctrl+Shift+D can end the connection"
+            );
+            assert!(
+                app.status_bar_message(tab, BarAction::Disconnect).is_none(),
+                "the VNC tab has no status bar action to route"
+            );
+            let shown = crate::credential_origin::probe::texts(app.view(main));
+            assert!(
+                !shown.contains(&strings::TAB_MENU_DISCONNECT.to_owned()),
+                "no Disconnect button on the bar or in the status bar: {shown:?}"
+            );
+            let _ = app.update(Message::Chrome(Some(main), Chord::Disconnect));
+            assert!(app.find_tab(tab).is_some(), "the tab stays");
+        }
+
         /// The running connection number of VNC tab `tab`.
         fn vnc_generation(app: &mut App, tab: TabId) -> u64 {
             let (_, vnc) = app
@@ -8221,27 +8246,37 @@ mod tests {
         crate::credential_origin::probe::texts(app.status_bar(window, notice))
     }
 
-    fn app_text(app: &App) -> String {
-        format!(
-            "{}  |  {}",
-            strings::STATUS_READY,
-            strings::status_theme(&app.active_theme().name)
-        )
+    /// The panels notice the main status bar shows, from an unreadable saved layout.
+    fn with_panels_notice(app: &mut App) -> String {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("panel-layout.toml"), "{{ not toml").expect("write");
+        app.panels.load_persisted(dir.path());
+        app.panels.notice().expect("a notice").to_owned()
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_main_status_bar_shows_the_segment_of_the_active_session_tab_after_the_app_text() {
+    async fn the_main_status_bar_shows_only_the_notice_and_the_segment_of_the_active_session_tab() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_with_links(&dir);
         let main = app.windows.main_window();
-        let disconnect = strings::SESSION_DISCONNECT.to_owned();
-        assert_eq!(status_texts(&app, main, true), [app_text(&app)]);
+        let disconnect = strings::TAB_MENU_DISCONNECT.to_owned();
+        assert!(
+            status_texts(&app, main, true).is_empty(),
+            "no Ready or Theme text without a notice"
+        );
 
         let _ = quick_telnet(&mut app, 23);
 
         let texts = status_texts(&app, main, true);
-        assert_eq!(texts[0], app_text(&app));
-        assert!(texts.contains(&disconnect), "{texts:?}");
+        assert!(!texts.contains(&disconnect), "{texts:?}");
+        assert!(
+            texts.contains(&strings::SESSION_DETAILS.to_owned()),
+            "{texts:?}"
+        );
+
+        let notice = with_panels_notice(&mut app);
+        let texts = status_texts(&app, main, true);
+        assert_eq!(texts[0], notice);
         assert!(
             texts.contains(&strings::SESSION_DETAILS.to_owned()),
             "{texts:?}"
@@ -8261,17 +8296,21 @@ mod tests {
         let tab = quick_telnet(&mut app, 23);
         let window = app.windows.find_tab(tab).expect("the tab's window");
         assert_ne!(window, main);
-        let disconnect = strings::SESSION_DISCONNECT.to_owned();
+        let disconnect = strings::TAB_MENU_DISCONNECT.to_owned();
+        let notice = with_panels_notice(&mut app);
 
         let texts = status_texts(&app, window, false);
-        assert_eq!(
-            texts[0],
-            app_text(&app),
+        assert!(
+            !texts.contains(&notice),
             "no panels notice in a detached window"
         );
-        assert!(texts.contains(&disconnect), "{texts:?}");
         assert!(
-            !status_texts(&app, main, true).contains(&disconnect),
+            texts.contains(&strings::SESSION_DETAILS.to_owned()),
+            "{texts:?}"
+        );
+        assert!(!texts.contains(&disconnect), "{texts:?}");
+        assert!(
+            !status_texts(&app, main, true).contains(&strings::SESSION_DETAILS.to_owned()),
             "the main window has no session tab"
         );
 
@@ -8285,7 +8324,7 @@ mod tests {
             )),
             "the indicator is the last control and opens the update window from any window"
         );
-        assert_eq!(pressed.len(), 3, "Details, Disconnect and the indicator");
+        assert_eq!(pressed.len(), 2, "Details and the indicator");
     }
 
     /// Whether `window` draws the session details popup (its Close button can take focus).
@@ -8379,10 +8418,9 @@ mod tests {
         )));
         let (placement, _) = app.windows.open_session("files", None, files);
 
-        assert_eq!(
-            status_texts(&app, placement.window, false),
-            [app_text(&app)],
-            "a file tab keeps its own bar; the status bar has no segment"
+        assert!(
+            status_texts(&app, placement.window, false).is_empty(),
+            "a file tab keeps its own bar; the status bar has no segment and no text"
         );
     }
 
@@ -10409,7 +10447,6 @@ mod tests {
 
     #[test]
     fn hiding_a_part_removes_it_from_the_main_window() {
-        use crate::credential_origin::probe::texts;
         use crate::widgets::annotated::probe::collect;
         use crate::widgets::named_button::ControlName;
 
@@ -10422,7 +10459,7 @@ mod tests {
                 .map(|control| control.name)
                 .collect()
         };
-        let shows_status = |app: &App| texts(app.view(main)).contains(&app_text(app));
+        let shows_status = |app: &App| status_strips(app, main) > 0;
         let toggle = |app: &mut App, item| {
             let _ = app.update(Message::Panels(panels::Message::ToggleView(item)));
         };
@@ -10475,10 +10512,21 @@ mod tests {
         }
     }
 
+    /// How many status bar strips `window` draws at its bottom edge.
+    fn status_strips(app: &App, window: window::Id) -> usize {
+        use crate::panels::focus_probe::Probe;
+
+        let mut strips = StatusStrips {
+            size: iced::Size::new(900.0, 700.0),
+            found: 0,
+        };
+        Probe::new(app.view(window)).operate(&mut strips);
+        strips.found
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_detached_window_follows_the_status_bar_choice_and_has_no_view_button() {
         use crate::credential_origin::probe::texts;
-        use crate::panels::focus_probe::Probe;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_with_links(&dir);
@@ -10488,16 +10536,8 @@ mod tests {
         let tab = quick_telnet(&mut app, 23);
         let window = app.windows.find_tab(tab).expect("the tab's window");
         assert_ne!(window, main);
-        let strips = |app: &App| {
-            let mut strips = StatusStrips {
-                size: iced::Size::new(900.0, 700.0),
-                found: 0,
-            };
-            Probe::new(app.view(window)).operate(&mut strips);
-            strips.found
-        };
+        let strips = |app: &App| status_strips(app, window);
         assert!(strips(&app) > 0, "the status bar of the window");
-        assert!(texts(app.view(window)).contains(&app_text(&app)));
         assert!(!texts(app.view(window)).contains(&strings::NAV_VIEW.to_owned()));
         assert!(texts(app.view(main)).contains(&strings::NAV_VIEW.to_owned()));
 
@@ -10506,7 +10546,6 @@ mod tests {
         )));
 
         assert_eq!(strips(&app), 0, "the workspace takes its room");
-        assert!(!texts(app.view(window)).contains(&app_text(&app)));
     }
 
     #[test]

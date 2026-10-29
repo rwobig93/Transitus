@@ -263,8 +263,9 @@ pub fn toolbar_row<'a, M: 'a>(
     .into()
 }
 
-/// The status bar's content: the application text on one clipped line and, after a separator,
-/// the segment of the active session when there is one. The text is clipped to its share of the
+/// The status bar's content: the panels notice on one clipped line and, after a separator, the
+/// segment of the active session when there is one. Without a notice the segment fills the row
+/// and no separator is drawn. The text is clipped to its share of the
 /// row ([`APP_TEXT_PORTION`]), so the segment keeps its room. Put it in a [`status_region`], which
 /// the main window's layout does for its status slot.
 pub struct StatusBar<'a, M> {
@@ -289,18 +290,24 @@ impl<'a, M: 'a> StatusBar<'a, M> {
 
 impl<'a, M: 'a> From<StatusBar<'a, M>> for Element<'a, M> {
     fn from(bar: StatusBar<'a, M>) -> Self {
-        let line = text(bar.text).size(13).wrapping(text::Wrapping::None);
-        let content: Element<'a, M> = match bar.session {
-            Some(segment) => row![
-                container(line).width(Length::FillPortion(APP_TEXT_PORTION)),
-                status_separator(),
-                container(segment).width(Length::FillPortion(SEGMENT_PORTION))
-            ]
-            .spacing(style::SPACE_MD)
-            .align_y(Alignment::Center)
-            .width(Length::Fill)
-            .into(),
-            None => line.into(),
+        let content: Element<'a, M> = match (bar.text.is_empty(), bar.session) {
+            (true, Some(segment)) => container(segment).width(Length::Fill).into(),
+            (true, None) => space().into(),
+            (false, session) => {
+                let line = text(bar.text).size(13).wrapping(text::Wrapping::None);
+                match session {
+                    Some(segment) => row![
+                        container(line).width(Length::FillPortion(APP_TEXT_PORTION)),
+                        status_separator(),
+                        container(segment).width(Length::FillPortion(SEGMENT_PORTION))
+                    ]
+                    .spacing(style::SPACE_MD)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill)
+                    .into(),
+                    None => line.into(),
+                }
+            }
         };
         container(content)
             .padding([2.0, PADDING])
@@ -778,30 +785,55 @@ mod tests {
 
         let status = crowded_status();
         let state = ConnectionState::Connected;
-        let long = "Ready  |  Theme: Midnight  |  ".to_owned() + &"notice ".repeat(80);
+        let long = "Panel layout notice  |  ".to_owned() + &"notice ".repeat(80);
+        let segment = || {
+            Some(crate::session::status_bar::view(
+                &status,
+                &state,
+                SftpButton::Open,
+                |_| (),
+            ))
+        };
         for window in [900.0, 700.0, 520.0] {
-            let bare = placed_status(StatusBar::new("Ready".into()), window);
+            let bare = placed_status(StatusBar::new("Notice".into()), window);
             assert!(
                 status_separators(&bare).is_empty(),
                 "no segment, no separator"
             );
             assert!(bare.focusables.is_empty());
 
-            for text in ["Ready  |  Theme: Midnight".to_owned(), long.clone()] {
-                let placed = placed_status(
-                    StatusBar::new(text).session(Some(crate::session::status_bar::view(
-                        &status,
-                        &state,
-                        SftpButton::Open,
-                        |_| (),
-                    ))),
-                    window,
-                );
+            let alone = placed_status(StatusBar::new(String::new()).session(segment()), window);
+            assert!(
+                status_separators(&alone).is_empty(),
+                "no notice, no separator at {window}"
+            );
+            // Details and Open SFTP; the bar has no Disconnect button.
+            assert_eq!(alone.focusables.len(), 2, "{window}");
+            let with_notice =
+                placed_status(StatusBar::new("Notice".into()).session(segment()), window);
+            // The segment sits in a container that spans the row; a notice cell shares the row instead.
+            let spans_row = |placed: &Placed| {
+                placed
+                    .containers
+                    .iter()
+                    .filter(|(_, b)| {
+                        (b.x - PADDING).abs() < 0.5
+                            && (b.width - (window - 2.0 * PADDING)).abs() < 0.5
+                    })
+                    .count()
+            };
+            assert_eq!(
+                spans_row(&alone),
+                spans_row(&with_notice) + 1,
+                "the segment fills the row without a notice at {window}"
+            );
+
+            for text in ["Panel layout notice".to_owned(), long.clone()] {
+                let placed = placed_status(StatusBar::new(text).session(segment()), window);
                 let [separator] = status_separators(&placed)[..] else {
                     panic!("one separator at {window}");
                 };
-                // Details, Open SFTP and Disconnect: all right of the text, all inside the strip.
-                assert_eq!(placed.focusables.len(), 3, "{window}");
+                assert_eq!(placed.focusables.len(), 2, "{window}");
                 for (_, bounds) in &placed.focusables {
                     assert!(bounds.x > separator.x, "after the separator at {window}");
                     assert!(

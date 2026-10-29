@@ -12,7 +12,7 @@ A session is a saved connection: a name, a protocol (SSH, Telnet, serial, local 
 4. Double-click the session in the tree. A tab opens and asks for your user name
 5. Accept the host key if it is the first connection to that host (see [Host keys](#host-keys)), then answer the password or passphrase prompt
 
-The status bar at the bottom of the window shows the active tab's session after a separator, on one line, with the connection state, the first warning and the **Details** button (see [Warnings you may see](#warnings-you-may-see)). The session is connected when it reads **Connected**
+The status bar at the bottom of the window shows the active tab's session on one line, with the connection state, the first warning and the **Details** button (see [Warnings you may see](#warnings-you-may-see)). The session is connected when it reads **Connected**
 
 For a one-off connection without saving anything, use the [connect bar](#connect-bar) at the top of the window
 
@@ -148,7 +148,7 @@ Select several sessions, right-click inside the selection and choose **Bulk prop
 
 - Double-click a session, choose **Connect** in its menu, or select several sessions and press Enter
 - Each connection opens in its own tab. In [Session list mode](window-modes.md) it opens in its own window
-- **Disconnect** ends the connection and keeps the tab and its scrollback. **Reconnect** starts a new connection in the same tab and reads the saved session again, so edits made in its properties window apply on Reconnect. Both are also in the [tab menu](tiling.md#tab-menu). In a disconnected terminal tab, pressing Enter reconnects too (the status bar says so)
+- **Disconnect** ends the connection and keeps the tab and its scrollback; choose it in the [tab menu](tiling.md#tab-menu) or press Ctrl+Shift+D. **Reconnect** starts a new connection in the same tab and reads the saved session again, so edits made in its properties window apply on Reconnect; the status bar shows a **Reconnect** button once the tab is disconnected, and the tab menu and Ctrl+Shift+R do the same. In a disconnected terminal tab, pressing Enter reconnects too (the status bar says so)
 - RDP, VNC and serial tabs also reconnect by themselves, and each automatic attempt reads the saved session again like **Reconnect** does. The retry stops, shows the reason and leaves **Reconnect** when the session was deleted or changed its protocol, no longer validates, or an edit needs you (a changed credential, a locked vault, a password to type, another host or port for an RDP or VNC session). Unlike a manual **Reconnect** on a deleted session, which reconnects with the settings the tab had, an automatic retry does not continue
 - SSH and Telnet do not reconnect by themselves, so a changed host key cannot be hidden by a silent retry. Serial sessions reconnect when the device comes back after being unplugged
 - Closing a tab ends its connection and frees its scrollback

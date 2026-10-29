@@ -73,7 +73,6 @@ pub struct TabMessage {
 #[derive(Clone, Debug)]
 enum Action {
     Reconnect,
-    Disconnect,
     ViewOnly(bool),
     /// Drop the saved certificate and RA2 key pins of the tab's server.
     ForgetIdentity,
@@ -475,7 +474,7 @@ impl VncTab {
         self.recipe.forbid_changed_identity_update
     }
 
-    /// Ends the connection and keeps the tab, as the bar's Disconnect does (8-2's automation).
+    /// Ends the connection and keeps the tab, as the tab menu and Ctrl+Shift+D do.
     pub fn disconnect(&self) {
         if let Some(handle) = self.handle() {
             handle.close();
@@ -788,11 +787,6 @@ impl VncTab {
                     self.hub.send(Message::Reconnect { tab });
                 }
             }
-            Action::Disconnect => {
-                if let Some(handle) = self.handle() {
-                    handle.close();
-                }
-            }
             Action::ViewOnly(view_only) => {
                 self.view_only = view_only;
                 if let Some(handle) = self.handle() {
@@ -1051,15 +1045,12 @@ impl VncTab {
 
     fn bar(&self, keyboard: Option<bool>) -> Element<'_, TabMessage> {
         let closed = matches!(self.state, TabState::Closed { .. } | TabState::Idle);
-        let action = if closed {
+        let action = closed.then(|| -> Element<'_, TabMessage> {
             ButtonKind::Primary
                 .compact(strings::SESSION_RECONNECT)
                 .on_press(self.message(Action::Reconnect))
-        } else {
-            ButtonKind::Secondary
-                .compact(strings::SESSION_DISCONNECT)
-                .on_press(self.message(Action::Disconnect))
-        };
+                .into()
+        });
         let mode = if self.view_only {
             strings::VNC_INTERACTIVE
         } else {
@@ -1083,7 +1074,7 @@ impl VncTab {
                     .on_press(self.message(Action::Monitors(request))),
             );
         }
-        let summary = summary.push(forget).push(toggle).push(action);
+        let summary = summary.push(forget).push(toggle).extend(action);
         let mut lines = column![summary].spacing(2);
         if let Some(note) = &self.identity_note {
             lines = lines.push(ClippedLine::new(note.as_str(), 13).view());
@@ -1813,7 +1804,8 @@ mod tests {
     }
 
     /// 12-44: the bar's buttons take focus and answer Enter, so a keyboard-only user can
-    /// reconnect or disconnect without the chord, switch view only and split the screens.
+    /// reconnect without the chord, switch view only and split the screens; a connected tab has
+    /// no Disconnect button (the tab menu and Ctrl+Shift+D close it).
     #[test]
     fn every_bar_button_is_reached_by_tab_and_pressed_by_enter() {
         let (mut tab, _hub) = tab();
@@ -1825,11 +1817,14 @@ mod tests {
 
         connected(&mut tab, NegotiatedSecurity::VncAuth);
         let pressed = press_every_bar_button(&tab, Some(false));
-        assert_eq!(pressed.len(), 4, "{pressed:?}");
+        assert_eq!(pressed.len(), 3, "{pressed:?}");
         assert!(pressed[0].starts_with("Monitors("), "{pressed:?}");
-        assert_eq!(
-            pressed[1..],
-            ["ForgetIdentity", "ViewOnly(true)", "Disconnect"]
+        assert_eq!(pressed[1..], ["ForgetIdentity", "ViewOnly(true)"]);
+        assert!(
+            !crate::credential_origin::probe::texts(tab.bar(None))
+                .iter()
+                .any(|text| text.contains("Disconnect")),
+            "a connected tab's bar has no Disconnect"
         );
     }
 

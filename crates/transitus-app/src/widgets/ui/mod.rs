@@ -54,10 +54,6 @@ mod tests {
             "the send to sessions drawer still has its own small button",
         ),
         (
-            "session/status_bar.rs",
-            "the status bar still styles its action and details buttons",
-        ),
-        (
             "panels/view.rs",
             "the tab strip still styles its tab buttons",
         ),

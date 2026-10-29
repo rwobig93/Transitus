@@ -82,13 +82,6 @@ pub const VIEW_MENU_SESSION_LIST: &str = "Session List";
 pub const VIEW_MENU_DRAWER: &str = "Extensibility Drawer";
 pub const VIEW_MENU_STATUS_BAR: &str = "Status Bar";
 
-// Status bar
-pub const STATUS_READY: &str = "Ready";
-
-pub fn status_theme(theme_name: &str) -> String {
-    format!("Theme: {theme_name}")
-}
-
 // Settings screen: structure
 pub const SETTINGS_TITLE: &str = "Settings";
 
@@ -3534,7 +3527,6 @@ pub fn ssh_legacy_banner(listed: usize) -> String {
 // Sessions (5-11): status bar
 pub const STATUS_SEPARATOR: &str = "  |  ";
 pub const SESSION_RECONNECT: &str = "Reconnect";
-pub const SESSION_DISCONNECT: &str = "Disconnect";
 pub const SESSION_ENTER_RECONNECT: &str = "Press Enter to reconnect";
 pub const SESSION_NOT_AVAILABLE: &str = "Connecting is not available in this window";
 pub const SESSION_NO_RUNTIME: &str = "Connecting is not available: no async runtime";

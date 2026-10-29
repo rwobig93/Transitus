@@ -2055,7 +2055,10 @@ fn segment_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_
     if let Some(captured) = keyboard {
         segment = segment.lead(remote_display::cue::view(captured));
     }
-    for action in offered_actions(state, SftpButton::Hidden) {
+    for action in offered_actions(state, SftpButton::Hidden)
+        .into_iter()
+        .filter(|a| a.has_button())
+    {
         segment = segment.action(action_button(
             action,
             SftpButton::Hidden,

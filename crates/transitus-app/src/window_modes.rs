@@ -1063,7 +1063,9 @@ impl WindowModes {
             | WindowRole::ThemeEditor
             | WindowRole::FileViewer
             | WindowRole::Update
-            | WindowRole::FailureDetail => {
+            | WindowRole::FailureDetail
+            | WindowRole::ScriptProperties
+            | WindowRole::ScriptRun => {
                 self.children.remember(&closed);
                 Task::none()
             }
@@ -1173,6 +1175,10 @@ impl WindowModes {
             Some(WindowRole::FileViewer) => strings::secondary_window_title(None),
             // The app titles it from the failure it shows (`FailureDetails::title`).
             Some(WindowRole::FailureDetail) => strings::secondary_window_title(None),
+            // The app titles them from the script or run they show (`ScriptWindows::title`).
+            Some(WindowRole::ScriptProperties | WindowRole::ScriptRun) => {
+                strings::secondary_window_title(None)
+            }
             Some(WindowRole::Update) => strings::update_window_title(),
             Some(WindowRole::Main) | None => main_window_title(),
         }

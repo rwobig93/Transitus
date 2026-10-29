@@ -1,0 +1,256 @@
+//! The windows of the Scripts drawer: the properties of one script and the result of one run.
+//!
+//! [`ScriptWindows`] is the owner the app keeps, one state per
+//! [`WindowRole::ScriptProperties`](crate::windows::WindowRole) or
+//! [`WindowRole::ScriptRun`](crate::windows::WindowRole) window. A script or a run has at most
+//! one window: asking again brings it forward (`windows_for`, `show`).
+//!
+//! A properties window shows a snapshot taken when it opened; a run window keeps only the run's
+//! id and reads the live record from the [`ScriptsPanel`], so its output and state keep
+//! updating while it is open.
+
+use std::collections::HashMap;
+
+use iced::widget::space;
+use iced::{Element, Task, window};
+
+use self::properties::PropertiesWindow;
+use self::run::RunWindow;
+use super::panel::{RunId, ScriptsPanel};
+use crate::strings;
+
+pub mod properties;
+pub mod run;
+
+/// What a window shows, which is what makes a second request for it reuse the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Subject {
+    /// The library script of this name (a built-in one with its `builtin:` prefix).
+    Script(String),
+    Run(RunId),
+}
+
+/// A message of one script window.
+#[derive(Clone, Debug)]
+pub enum Message {
+    Properties(properties::Message),
+    Run(run::Message),
+}
+
+/// What one window's update did.
+pub struct Update<M> {
+    pub task: Task<M>,
+    /// The window should close.
+    pub closed: bool,
+}
+
+impl<M: 'static> Update<M> {
+    /// Nothing happens.
+    pub fn none() -> Self {
+        Self {
+            task: Task::none(),
+            closed: false,
+        }
+    }
+
+    /// The window closes.
+    pub fn close() -> Self {
+        Self {
+            task: Task::none(),
+            closed: true,
+        }
+    }
+
+    fn map<N: Send + 'static>(self, wrap: impl Fn(M) -> N + Send + 'static) -> Update<N>
+    where
+        M: Send,
+    {
+        Update {
+            task: self.task.map(wrap),
+            closed: self.closed,
+        }
+    }
+}
+
+/// One open script window.
+pub enum ScriptWindow {
+    Properties(PropertiesWindow),
+    Run(RunWindow),
+}
+
+impl ScriptWindow {
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Properties(window) => Subject::Script(window.script().to_owned()),
+            Self::Run(window) => Subject::Run(window.id()),
+        }
+    }
+}
+
+/// The script windows, one state per window.
+#[derive(Default)]
+pub struct ScriptWindows {
+    open: HashMap<window::Id, ScriptWindow>,
+}
+
+impl ScriptWindows {
+    /// Starts showing `shown` in `window`.
+    pub fn open(&mut self, window: window::Id, shown: ScriptWindow) {
+        self.open.insert(window, shown);
+    }
+
+    /// The windows showing `subject`.
+    pub fn windows_for<'a>(
+        &'a self,
+        subject: &'a Subject,
+    ) -> impl Iterator<Item = window::Id> + 'a {
+        self.open
+            .iter()
+            .filter(move |(_, shown)| shown.subject() == *subject)
+            .map(|(&window, _)| window)
+    }
+
+    /// Shows `shown` in `window`, which already shows the same subject: a properties window
+    /// takes the newer snapshot, a run window reads the live record anyway.
+    pub fn show(&mut self, window: window::Id, shown: ScriptWindow) {
+        match (self.open.get_mut(&window), shown) {
+            (Some(ScriptWindow::Properties(old)), ScriptWindow::Properties(new)) => {
+                old.refresh(new);
+            }
+            (Some(ScriptWindow::Run(_)), ScriptWindow::Run(_)) => {}
+            (_, shown) => self.open(window, shown),
+        }
+    }
+
+    pub fn update(&mut self, window: window::Id, message: Message) -> Update<Message> {
+        match (self.open.get_mut(&window), message) {
+            (Some(ScriptWindow::Properties(shown)), Message::Properties(message)) => {
+                shown.update(message).map(Message::Properties)
+            }
+            (Some(ScriptWindow::Run(shown)), Message::Run(message)) => {
+                shown.update(message).map(Message::Run)
+            }
+            _ => Update::none(),
+        }
+    }
+
+    /// The content of `window`; empty for a window that shows nothing (closing).
+    pub fn view<'a>(
+        &'a self,
+        window: window::Id,
+        panel: Option<&'a ScriptsPanel>,
+    ) -> Element<'a, Message> {
+        match self.open.get(&window) {
+            Some(ScriptWindow::Properties(shown)) => shown.view().map(Message::Properties),
+            Some(ScriptWindow::Run(shown)) => shown.view(panel).map(Message::Run),
+            None => space().into(),
+        }
+    }
+
+    /// The title of `window`.
+    pub fn title(&self, window: window::Id, panel: Option<&ScriptsPanel>) -> String {
+        match self.open.get(&window) {
+            Some(ScriptWindow::Properties(shown)) => shown.title(),
+            Some(ScriptWindow::Run(shown)) => shown.title(panel),
+            None => strings::secondary_window_title(None),
+        }
+    }
+
+    /// Drops the windows `is_open` says are gone.
+    pub fn retain_open(&mut self, is_open: impl Fn(window::Id) -> bool) {
+        self.open.retain(|&window, _| is_open(window));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::keyboard::key::Named;
+    use transitus_script::api::EngineId;
+
+    use super::*;
+    use crate::automation::panel::ScriptDetails;
+    use crate::dialogs::keys::harness::Ui;
+
+    fn details(name: &str) -> ScriptDetails {
+        ScriptDetails {
+            display_name: name.to_owned(),
+            path: std::path::PathBuf::from(name),
+            engine: EngineId::Lua,
+            is_builtin: false,
+        }
+    }
+
+    fn properties(name: &str) -> ScriptWindow {
+        ScriptWindow::Properties(PropertiesWindow::new(name.to_owned(), details(name)))
+    }
+
+    #[test]
+    fn a_window_is_found_by_its_script_or_its_run() {
+        let mut windows = ScriptWindows::default();
+        let (script, run) = (window::Id::unique(), window::Id::unique());
+        windows.open(script, properties("a.lua"));
+        windows.open(run, ScriptWindow::Run(RunWindow::new(RunId(4))));
+
+        let by = |windows: &ScriptWindows, subject: Subject| {
+            windows.windows_for(&subject).collect::<Vec<_>>()
+        };
+        assert_eq!(by(&windows, Subject::Script("a.lua".to_owned())), [script]);
+        assert_eq!(by(&windows, Subject::Run(RunId(4))), [run]);
+        assert!(by(&windows, Subject::Script("b.lua".to_owned())).is_empty());
+        assert!(by(&windows, Subject::Run(RunId(5))).is_empty());
+
+        windows.retain_open(|id| id == run);
+        assert!(by(&windows, Subject::Script("a.lua".to_owned())).is_empty());
+        assert_eq!(
+            windows.title(script, None),
+            strings::secondary_window_title(None)
+        );
+    }
+
+    #[test]
+    fn showing_a_script_again_takes_the_newer_snapshot() {
+        let mut windows = ScriptWindows::default();
+        let window = window::Id::unique();
+        windows.open(window, properties("a.lua"));
+        let mut newer = details("a.lua");
+        newer.display_name = "renamed".to_owned();
+        windows.show(
+            window,
+            ScriptWindow::Properties(PropertiesWindow::new("a.lua".to_owned(), newer)),
+        );
+        assert_eq!(
+            windows.title(window, None),
+            strings::script_properties_title("renamed")
+        );
+    }
+
+    #[test]
+    fn escape_and_close_end_either_window_and_a_stray_message_does_nothing() {
+        let mut windows = ScriptWindows::default();
+        let (script, run) = (window::Id::unique(), window::Id::unique());
+        windows.open(script, properties("a.lua"));
+        windows.open(run, ScriptWindow::Run(RunWindow::new(RunId(4))));
+
+        let closes = |windows: &mut ScriptWindows, id, message| windows.update(id, message).closed;
+        let cancel = Message::Properties(properties::Message::Cancel);
+        let close = Message::Run(run::Message::Close);
+        assert!(closes(&mut windows, script, cancel.clone()));
+        assert!(closes(&mut windows, run, close.clone()));
+        assert!(
+            !closes(&mut windows, run, cancel),
+            "a message for the other kind"
+        );
+        assert!(
+            !closes(&mut windows, window::Id::unique(), close),
+            "an unknown window"
+        );
+
+        for (id, expected) in [(script, "Properties(Cancel)"), (run, "Run(Cancel)")] {
+            let mut ui = Ui::new(windows.view(id, None));
+            assert_eq!(
+                format!("{:?}", ui.tap(Named::Escape)),
+                format!("[{expected}]")
+            );
+        }
+    }
+}

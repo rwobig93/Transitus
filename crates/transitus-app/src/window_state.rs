@@ -53,6 +53,8 @@ pub enum WindowKey {
     FileViewer,
     Update,
     FailureDetail,
+    ScriptProperties,
+    ScriptRun,
 }
 
 impl WindowKey {
@@ -70,6 +72,8 @@ impl WindowKey {
             Self::FileViewer => "file-viewer",
             Self::Update => "update",
             Self::FailureDetail => "failure-detail",
+            Self::ScriptProperties => "script-properties",
+            Self::ScriptRun => "script-run",
         }
     }
 }

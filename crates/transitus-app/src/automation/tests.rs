@@ -1244,6 +1244,34 @@ async fn refreshing_the_scripts_panel_returns_before_any_manifest_is_read() {
     assert_eq!(panel.first_lines(), [strings::SCRIPTS_CAPS_READING; 2]);
 }
 
+/// The messages that ask for a script window leave the automation alone: the app opens the window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_messages_that_open_script_windows_change_nothing_here() {
+    let mut h = Harness::new(OneTransport(Mutex::new(VecDeque::new())));
+    let mut automation = Automation::default();
+    let mut panels = scripts_panel();
+    let mut rdp = RdpSessions::default();
+    for message in [
+        panel::Message::Properties("a.lua".to_owned()),
+        panel::Message::OpenRun(panel::RunId(1)),
+    ] {
+        let outcome = automation.update(
+            Message::Panel(message),
+            &mut h.sessions,
+            &mut rdp,
+            &mut h.windows,
+            &mut panels,
+        );
+        assert_eq!(outcome.task.units(), 0);
+        assert!(outcome.connect.is_none());
+    }
+    let panel = panels
+        .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
+        .expect("scripts panel");
+    assert_eq!(panel.run_count(), 0);
+    assert_eq!(panel.notice(), None);
+}
+
 /// Files dropped on the window are copied into the library root once the drop settles, and the
 /// panel lists them and says what happened.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

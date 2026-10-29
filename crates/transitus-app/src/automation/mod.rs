@@ -54,6 +54,7 @@ pub mod parameters;
 pub mod profile_changes;
 pub mod prompt;
 pub mod python;
+pub mod script_windows;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -555,6 +556,8 @@ impl Automation {
                     };
                 }
             }
+            // The app opens these windows (`App::open_script_properties`, `App::open_script_run`).
+            Message::Panel(panel::Message::Properties(_) | panel::Message::OpenRun(_)) => {}
             Message::Panel(message) => {
                 if let Some(panel) = panel {
                     panel.update(message);

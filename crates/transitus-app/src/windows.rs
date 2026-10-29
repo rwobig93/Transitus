@@ -136,6 +136,12 @@ pub enum WindowRole {
     /// The full output of one failed session, in a window of its own (`failure_detail`); one per
     /// tab. The OS or the title bar closes it directly.
     FailureDetail,
+    /// The properties of one script, in a window of its own (`automation::script_windows`); one
+    /// per script. The OS or the title bar closes it directly.
+    ScriptProperties,
+    /// The result of one script run, in a window of its own (`automation::script_windows`); one
+    /// per run. The OS or the title bar closes it directly.
+    ScriptRun,
 }
 
 impl WindowRole {
@@ -158,6 +164,8 @@ impl WindowRole {
             Self::FileViewer => Some(ChildKind::FileViewer),
             Self::Update => Some(ChildKind::Update),
             Self::FailureDetail => Some(ChildKind::FailureDetail),
+            Self::ScriptProperties => Some(ChildKind::ScriptProperties),
+            Self::ScriptRun => Some(ChildKind::ScriptRun),
             Self::Main | Self::Workspace | Self::RemoteMonitor => None,
         }
     }
@@ -1328,6 +1336,8 @@ mod tests {
             WindowRole::FileViewer,
             WindowRole::Update,
             WindowRole::FailureDetail,
+            WindowRole::ScriptProperties,
+            WindowRole::ScriptRun,
         ];
         for role in titled {
             assert!(

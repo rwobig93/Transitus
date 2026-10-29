@@ -5070,6 +5070,25 @@ pub fn scripts_import_summary(copied: usize, failed: usize, first_problem: Optio
     }
 }
 
+// Script windows (properties and run result)
+
+pub const SCRIPT_WINDOW_CLOSE: &str = "Close";
+
+/// The title of a script's properties window.
+pub fn script_properties_title(name: &str) -> String {
+    format!("{name} - {APP_NAME}")
+}
+
+/// The heading of a run's window: its number and script.
+pub fn script_run_heading(number: u64, name: &str) -> String {
+    format!("#{number} {name}")
+}
+
+/// The title of a run's window.
+pub fn script_run_title(number: u64, name: &str) -> String {
+    format!("{} - {APP_NAME}", script_run_heading(number, name))
+}
+
 // Script prompt dialogs (`ui.*`)
 
 /// The banner when the asking script has no name.

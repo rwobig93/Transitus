@@ -85,7 +85,10 @@ use transitus_term::session_log::SessionLogPolicy;
 use transitus_vault::Vault;
 
 use crate::automation::drops::ScriptDrops;
-use crate::automation::panel::ScriptsPanel;
+use crate::automation::panel::{RunId, ScriptsPanel};
+use crate::automation::script_windows::properties::PropertiesWindow;
+use crate::automation::script_windows::run::RunWindow;
+use crate::automation::script_windows::{self, ScriptWindow, ScriptWindows, Subject};
 use crate::automation::{self, Automation};
 use crate::child_window::{ChildKind, ChildWindows};
 use crate::chrome_keys::{self, Chord};
@@ -240,6 +243,7 @@ pub enum Message {
     Viewer(window::Id, viewer::Message),
     /// The content of a failure detail window.
     FailureDetail(window::Id, failure_detail::Message),
+    ScriptWindow(window::Id, script_windows::Message),
 }
 
 /// The widget id of the toolbar connect bar's input.
@@ -291,6 +295,9 @@ pub struct App {
     viewers: Viewers,
     /// The failure details, one per `WindowRole::FailureDetail` window.
     failure_details: FailureDetails,
+    /// The script properties and run windows, one per `WindowRole::ScriptProperties` or
+    /// `WindowRole::ScriptRun` window.
+    script_windows: ScriptWindows,
     /// The "move to folder" picker, a modal over the main window while a move waits for its
     /// answer.
     folder_picker: Option<MovePicker>,
@@ -590,6 +597,7 @@ impl App {
             theme_editors: ThemeEditors::default(),
             viewers: Viewers::default(),
             failure_details: FailureDetails::default(),
+            script_windows: ScriptWindows::default(),
             folder_picker: None,
             file_picker: NativePicker::shared(),
             sftp: SftpHost::default(),
@@ -1173,6 +1181,22 @@ impl App {
                 }
                 return task;
             }
+            Message::ScriptWindow(window, message) => {
+                let updated = self.script_windows.update(window, message);
+                let task = updated
+                    .task
+                    .map(move |message| Message::ScriptWindow(window, message));
+                if updated.closed
+                    && matches!(
+                        self.windows.role(window),
+                        Some(WindowRole::ScriptProperties | WindowRole::ScriptRun)
+                    )
+                {
+                    let close = self.windows.close_window(window).map(Message::Windows);
+                    return Task::batch([task, close]);
+                }
+                return task;
+            }
             // The OS drop is lost: files dropped on the window never reach what a dialog covers.
             Message::Sftp(sftp_panel::Event::FileDropped(_)) if self.modal_open() => {
                 return Task::none();
@@ -1300,6 +1324,12 @@ impl App {
             Message::Automation(automation::Message::ProfilesChanged) => {
                 self.reapply_profiles();
             }
+            Message::Automation(automation::Message::Panel(
+                automation::panel::Message::Properties(name),
+            )) => return self.open_script_properties(name),
+            Message::Automation(automation::Message::Panel(
+                automation::panel::Message::OpenRun(run),
+            )) => return self.open_script_run(run),
             Message::Automation(message) => {
                 let outcome = self.automation.update(
                     message,
@@ -1950,6 +1980,12 @@ impl App {
             .retain_open(|window| windows.role(window) == Some(WindowRole::FileViewer));
         self.failure_details
             .retain_open(|window| windows.role(window) == Some(WindowRole::FailureDetail));
+        self.script_windows.retain_open(|window| {
+            matches!(
+                windows.role(window),
+                Some(WindowRole::ScriptProperties | WindowRole::ScriptRun)
+            )
+        });
         // The toolbar holds the keyboard like a focused panel does.
         self.windows
             .set_panel_focus(self.panels.dock().focus().is_some() || self.toolbar_has_focus());
@@ -2311,6 +2347,14 @@ impl App {
                     .map(move |message| Message::FailureDetail(window, message));
                 ChildWindows::frame(slim, detail)
             }
+            // Empty while closing; the window's own keys keep Tab inside it.
+            Some(WindowRole::ScriptProperties | WindowRole::ScriptRun) => {
+                let shown = self
+                    .script_windows
+                    .view(window, self.scripts_panel())
+                    .map(move |message| Message::ScriptWindow(window, message));
+                ChildWindows::frame(slim, shown)
+            }
             // A window that is still opening or already closed.
             None => space().into(),
         }
@@ -2546,6 +2590,9 @@ impl App {
             Some(WindowRole::ThemeEditor) => self.theme_editors.title(),
             Some(WindowRole::FileViewer) => self.viewers.title(window),
             Some(WindowRole::FailureDetail) => self.failure_details.title(window),
+            Some(WindowRole::ScriptProperties | WindowRole::ScriptRun) => {
+                self.script_windows.title(window, self.scripts_panel())
+            }
             _ => self.windows.title(window),
         }
     }
@@ -3105,6 +3152,59 @@ impl App {
         }
         let (window, open) = self.open_child(ChildKind::FailureDetail);
         self.failure_details.open(window, detail);
+        open
+    }
+
+    /// The Scripts panel, once it is registered.
+    fn scripts_panel(&self) -> Option<&ScriptsPanel> {
+        self.panels.host::<ScriptsPanel>(&ScriptsPanel::panel_id())
+    }
+
+    /// Opens the properties window of library script `name`, or brings it forward when one is
+    /// open. A script the panel does not list opens nothing.
+    fn open_script_properties(&mut self, name: String) -> Task<Message> {
+        let Some(details) = self.scripts_panel().and_then(|panel| panel.details(&name)) else {
+            return Task::none();
+        };
+        let shown = ScriptWindow::Properties(PropertiesWindow::new(name.clone(), details));
+        self.open_script_window(Subject::Script(name), ChildKind::ScriptProperties, shown)
+    }
+
+    /// Opens the result window of run `id`, or brings it forward when one is open. A run the
+    /// panel does not list opens nothing.
+    fn open_script_run(&mut self, id: RunId) -> Task<Message> {
+        if self
+            .scripts_panel()
+            .and_then(|panel| panel.run(id))
+            .is_none()
+        {
+            return Task::none();
+        }
+        self.open_script_window(
+            Subject::Run(id),
+            ChildKind::ScriptRun,
+            ScriptWindow::Run(RunWindow::new(id)),
+        )
+    }
+
+    fn open_script_window(
+        &mut self,
+        subject: Subject,
+        kind: ChildKind,
+        shown: ScriptWindow,
+    ) -> Task<Message> {
+        let registry = self.windows.registry();
+        let existing = self.script_windows.windows_for(&subject).find(|&id| {
+            registry
+                .info(id)
+                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+        });
+        if let Some(window) = existing {
+            self.script_windows.show(window, shown);
+            return self.windows.focus_window(window).map(Message::Windows);
+        }
+        let (window, open) = self.open_child(kind);
+        self.script_windows.open(window, shown);
         open
     }
 
@@ -6482,6 +6582,127 @@ mod tests {
         );
         show(&mut app, tab);
         assert_eq!(failure_windows(&app).len(), 1, "a closed one opens again");
+    }
+
+    // ---- Script windows ----
+
+    fn script_windows_of(app: &App, role: WindowRole) -> Vec<window::Id> {
+        app.windows.registry().ids_with_role(role).collect()
+    }
+
+    fn with_script_and_run(app: &mut App) -> RunId {
+        use transitus_script::api::{CancelToken, EngineId};
+        use transitus_script::host::LibraryScript;
+
+        let root = std::path::PathBuf::from("scripts");
+        let panel = app
+            .panels
+            .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
+            .expect("scripts panel");
+        let _ = panel.set_library(
+            &root,
+            vec![LibraryScript {
+                name: "a.lua".to_owned(),
+                path: root.join("a.lua"),
+                engine: EngineId::Lua,
+            }],
+        );
+        panel.started(RunId(3), "a.lua".to_owned(), CancelToken::new());
+        RunId(3)
+    }
+
+    fn press(app: &mut App, message: automation::panel::Message) {
+        let _ = app.update(Message::Automation(automation::Message::Panel(message)));
+    }
+
+    #[test]
+    fn a_script_opens_one_properties_window_and_asking_again_only_focuses_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = with_script_and_run(&mut app);
+        let role = WindowRole::ScriptProperties;
+        let properties = |name: &str| automation::panel::Message::Properties(name.to_owned());
+
+        press(&mut app, properties("missing.lua"));
+        assert!(
+            script_windows_of(&app, role).is_empty(),
+            "an unknown script"
+        );
+
+        press(&mut app, properties("a.lua"));
+        let windows = script_windows_of(&app, role);
+        assert_eq!(windows.len(), 1);
+        let window = windows[0];
+        assert_eq!(app.title(window), strings::script_properties_title("a.lua"));
+        drop(app.view(window));
+        assert!(!app.modal_open(), "a window, not a modal");
+
+        press(&mut app, properties("a.lua"));
+        assert_eq!(
+            script_windows_of(&app, role),
+            [window],
+            "the open one is reused"
+        );
+
+        let _ = app.update(Message::ScriptWindow(
+            window,
+            script_windows::Message::Properties(script_windows::properties::Message::Close),
+        ));
+        assert!(closing(&app, window));
+        close_window(&mut app, window);
+        assert!(script_windows_of(&app, role).is_empty());
+        assert_eq!(app.title(window), strings::secondary_window_title(None));
+        press(&mut app, properties("a.lua"));
+        assert_eq!(
+            script_windows_of(&app, role).len(),
+            1,
+            "a closed one opens again"
+        );
+    }
+
+    #[test]
+    fn a_run_opens_one_result_window_and_asking_again_only_focuses_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let run = with_script_and_run(&mut app);
+        let role = WindowRole::ScriptRun;
+
+        press(&mut app, automation::panel::Message::OpenRun(RunId(99)));
+        assert!(script_windows_of(&app, role).is_empty(), "an unknown run");
+
+        press(&mut app, automation::panel::Message::OpenRun(run));
+        let windows = script_windows_of(&app, role);
+        assert_eq!(windows.len(), 1);
+        let window = windows[0];
+        assert_eq!(app.title(window), strings::script_run_title(3, "a.lua"));
+        drop(app.view(window));
+        assert!(!app.modal_open(), "a window, not a modal");
+
+        press(&mut app, automation::panel::Message::OpenRun(run));
+        assert_eq!(
+            script_windows_of(&app, role),
+            [window],
+            "the open one is reused"
+        );
+        assert!(
+            script_windows_of(&app, WindowRole::ScriptProperties).is_empty(),
+            "a run is not a script"
+        );
+
+        let _ = app.update(Message::ScriptWindow(
+            window,
+            script_windows::Message::Run(script_windows::run::Message::Close),
+        ));
+        assert!(closing(&app, window));
+        close_window(&mut app, window);
+        assert!(script_windows_of(&app, role).is_empty());
+        assert_eq!(app.title(window), strings::secondary_window_title(None));
+        press(&mut app, automation::panel::Message::OpenRun(run));
+        assert_eq!(
+            script_windows_of(&app, role).len(),
+            1,
+            "a closed one opens again"
+        );
     }
 
     // ---- Update window ----

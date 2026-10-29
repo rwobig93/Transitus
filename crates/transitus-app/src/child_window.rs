@@ -53,6 +53,12 @@ pub enum ChildKind {
     /// The full output of one failed session; one window per tab. The OS or the title bar
     /// closes it directly.
     FailureDetail,
+    /// The properties of one script; one window per script. The OS or the title bar closes it
+    /// directly.
+    ScriptProperties,
+    /// The result of one script run; one window per run. The OS or the title bar closes it
+    /// directly.
+    ScriptRun,
 }
 
 impl ChildKind {
@@ -68,6 +74,8 @@ impl ChildKind {
             Self::FileViewer => WindowRole::FileViewer,
             Self::Update => WindowRole::Update,
             Self::FailureDetail => WindowRole::FailureDetail,
+            Self::ScriptProperties => WindowRole::ScriptProperties,
+            Self::ScriptRun => WindowRole::ScriptRun,
         }
     }
 
@@ -83,6 +91,8 @@ impl ChildKind {
             Self::FileViewer => WindowKey::FileViewer,
             Self::Update => WindowKey::Update,
             Self::FailureDetail => WindowKey::FailureDetail,
+            Self::ScriptProperties => WindowKey::ScriptProperties,
+            Self::ScriptRun => WindowKey::ScriptRun,
         }
     }
 
@@ -98,6 +108,8 @@ impl ChildKind {
             Self::FileViewer => Size::new(1040.0, 780.0),
             Self::Update => Size::new(820.0, 680.0),
             Self::FailureDetail => Size::new(760.0, 520.0),
+            Self::ScriptProperties => Size::new(720.0, 620.0),
+            Self::ScriptRun => Size::new(920.0, 680.0),
         }
     }
 
@@ -113,6 +125,8 @@ impl ChildKind {
             Self::FileViewer => Size::new(520.0, 360.0),
             Self::Update => Size::new(640.0, 520.0),
             Self::FailureDetail => Size::new(520.0, 360.0),
+            Self::ScriptProperties => Size::new(480.0, 360.0),
+            Self::ScriptRun => Size::new(560.0, 400.0),
         }
     }
 
@@ -245,7 +259,7 @@ mod tests {
 
     use super::*;
 
-    const KINDS: [ChildKind; 9] = [
+    const KINDS: [ChildKind; 11] = [
         ChildKind::Settings,
         ChildKind::SessionProperties,
         ChildKind::Credentials,
@@ -255,6 +269,8 @@ mod tests {
         ChildKind::FileViewer,
         ChildKind::Update,
         ChildKind::FailureDetail,
+        ChildKind::ScriptProperties,
+        ChildKind::ScriptRun,
     ];
     const MONITOR: Size = Size::new(1920.0, 1080.0);
 
@@ -288,6 +304,32 @@ mod tests {
         }
         assert_ne!(KINDS[0].key(), KINDS[1].key());
         assert_eq!(WindowRole::Workspace.child_kind(), None);
+    }
+
+    #[test]
+    fn every_default_size_fits_its_minimum_and_the_script_windows_have_their_own_keys() {
+        for kind in KINDS {
+            let (default, min) = (kind.default_size(), kind.min_size());
+            assert!(
+                default.width >= min.width && default.height >= min.height,
+                "{kind:?}"
+            );
+        }
+        assert_eq!(
+            ChildKind::ScriptProperties.key().name(),
+            "script-properties"
+        );
+        assert_eq!(ChildKind::ScriptRun.key().name(), "script-run");
+        assert_eq!(
+            ChildKind::ScriptProperties.default_size(),
+            Size::new(720.0, 620.0)
+        );
+        assert_eq!(ChildKind::ScriptRun.default_size(), Size::new(920.0, 680.0));
+        assert_eq!(
+            ChildKind::ScriptProperties.min_size(),
+            Size::new(480.0, 360.0)
+        );
+        assert_eq!(ChildKind::ScriptRun.min_size(), Size::new(560.0, 400.0));
     }
 
     #[test]
@@ -422,6 +464,8 @@ mod tests {
         assert!(!asks(ChildKind::Settings));
         assert!(!asks(ChildKind::FileViewer));
         assert!(!asks(ChildKind::Update));
+        assert!(!asks(ChildKind::ScriptProperties));
+        assert!(!asks(ChildKind::ScriptRun));
     }
 
     #[test]

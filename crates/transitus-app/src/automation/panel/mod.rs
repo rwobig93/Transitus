@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 
 use iced::widget::{self, column, container, row, text};
 use iced::{Alignment, Element, Length, Task};
-use transitus_script::api::CancelToken;
-use transitus_script::host::LibraryScript;
+use transitus_script::api::{CancelToken, EngineId};
+use transitus_script::host::{BuiltinLibrary, LibraryScript};
 
 use self::library::{key_small, pending, small_button};
 use super::RunEvent;
 use super::caps::{CapsRead, ScriptCaps};
 use super::drops::ImportReport;
-use super::history::RunHistory;
+use super::history::{RunHistory, RunRecord};
 use crate::panels::{PanelHost, PanelId, Slot};
 use crate::strings;
 use crate::style;
@@ -30,6 +30,16 @@ const GAP: f32 = 4.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunId(pub u64);
 
+/// What the properties window shows of one script.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptDetails {
+    /// The script's name without the `builtin:` prefix.
+    pub display_name: String,
+    pub path: PathBuf,
+    pub engine: EngineId,
+    pub is_builtin: bool,
+}
+
 #[derive(Clone, Debug)]
 pub enum Message {
     Refresh,
@@ -45,6 +55,12 @@ pub enum Message {
     Imported(ImportReport),
     Cancel(RunId),
     Select(RunId),
+    /// Open the properties window of library script `name`.
+    #[allow(dead_code, reason = "the script rows and the run list send it")]
+    Properties(String),
+    /// Open the result window of a run.
+    #[allow(dead_code, reason = "the script rows and the run list send it")]
+    OpenRun(RunId),
     DismissNotice,
     /// The manifests of list generation `generation`, in list order, were read, with the
     /// grants file; `grants_problem` is why that file is invalid.
@@ -85,6 +101,30 @@ impl ScriptsPanel {
             history: RunHistory::new(clock),
             ..Self::default()
         }
+    }
+
+    /// What is known of library or built-in script `name`, if it is listed.
+    pub fn details(&self, name: &str) -> Option<ScriptDetails> {
+        let builtin = self.builtin.iter().any(|(script, _)| script.name == name);
+        let (script, _) = self
+            .library
+            .iter()
+            .chain(&self.builtin)
+            .find(|(script, _)| script.name == name)?;
+        Some(ScriptDetails {
+            display_name: name
+                .strip_prefix(BuiltinLibrary::PREFIX)
+                .unwrap_or(name)
+                .to_owned(),
+            path: script.path.clone(),
+            engine: script.engine,
+            is_builtin: builtin,
+        })
+    }
+
+    /// The record of run `id`, while the list still holds it.
+    pub fn run(&self, id: RunId) -> Option<&RunRecord> {
+        self.history.get(id)
     }
 
     /// How many script runs are still running (the update service counts them as activity, 15-6).
@@ -210,7 +250,9 @@ impl ScriptsPanel {
             | Message::Run(_)
             | Message::RunAsk(_)
             | Message::CopyBuiltin(_)
-            | Message::Dropped(_) => {}
+            | Message::Dropped(_)
+            | Message::Properties(_)
+            | Message::OpenRun(_) => {}
         }
     }
 

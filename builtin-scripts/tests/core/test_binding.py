@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Any, cast
 
 # Local packages
-from transitus import SecretHandle, TransitusClient
-from transitus_sysadmin import CancelledError, Choice, Command, PrivilegeMode, RefusedError, SecretRef, StepFailedError
+from transitus import RpcError, SecretHandle, TransitusClient, TransitusError
+from transitus_sysadmin import CancelledError, Choice, Command, PrivilegeMode, RefusedError, ResultRow, ResultSection, ResultStatus, RunResult, SecretRef, StepFailedError
 from transitus_sysadmin._binding import SdkBinding
 
 from ._stubs import FakeClient, rpc_error
@@ -190,6 +190,99 @@ class BindingTests(unittest.TestCase):
 				continue
 			with self.subTest(module=path.name):
 				self.assertIsNone(SDK_NAMES.search(path.read_text(encoding="utf-8")))
+
+
+class ReporterTests(unittest.TestCase):
+	def binding(self, replies: dict[str, Any]) -> tuple[SdkBinding, FakeClient]:
+		client = FakeClient(replies)
+		return SdkBinding(cast(TransitusClient, client), TAB), client
+
+	def test_progress_sends_only_the_fields_that_are_set(self) -> None:
+		binding, client = self.binding({"run.set_progress": None})
+		binding.reporter.progress(0.5, "half")
+		binding.reporter.progress(None, "working")
+		binding.reporter.progress(0.2, None)
+		binding.reporter.progress(None, None)
+		self.assertEqual(
+			client.calls,
+			[
+				("run.set_progress", {"fraction": 0.5, "message": "half"}),
+				("run.set_progress", {"message": "working"}),
+				("run.set_progress", {"fraction": 0.2}),
+				("run.set_progress", {}),
+			],
+		)
+
+	def test_a_progress_message_is_one_line_cut_to_the_limit(self) -> None:
+		binding, client = self.binding({"run.set_progress": None})
+		binding.reporter.progress(None, "a\nb")
+		binding.reporter.progress(None, "m" * 201)
+		self.assertEqual(client.calls[0][1], {"message": "a b"})
+		message = client.calls[1][1]["message"]
+		self.assertEqual((len(message), message.endswith(" [cut]")), (200, True))
+
+	def test_a_result_sends_the_fields_of_run_set_result(self) -> None:
+		binding, client = self.binding({"run.set_result": None})
+		full = RunResult(ResultStatus.SUCCESS, "done", (ResultRow("a", "1"),), (ResultSection("S", "text", (ResultRow("k", "v"),), True), ResultSection("T")))
+		self.assertIsNone(binding.reporter.result(full))
+		self.assertIsNone(binding.reporter.result(RunResult()))
+		self.assertEqual(
+			client.calls,
+			[
+				(
+					"run.set_result",
+					{
+						"status": "success",
+						"summary": "done",
+						"rows": [{"label": "a", "value": "1"}],
+						"sections": [{"title": "S", "text": "text", "rows": [{"label": "k", "value": "v"}], "monospace": True}, {"title": "T"}],
+					},
+				),
+				("run.set_result", {}),
+			],
+		)
+
+	def test_an_older_transitus_turns_the_reporter_off_for_the_rest_of_the_run(self) -> None:
+		binding, client = self.binding({"run.set_progress": rpc_error("unknown_method", "no method"), "run.set_result": None})
+		binding.reporter.progress(0.1, "a")
+		binding.reporter.progress(0.2, "b")
+		self.assertIsNone(binding.reporter.result(RunResult(summary="x")))
+		self.assertEqual([call[0] for call in client.calls], ["run.set_progress"])
+
+	def test_the_method_not_found_code_also_turns_it_off(self) -> None:
+		binding, client = self.binding({"run.set_result": RpcError(-32601, "no method", None)})
+		self.assertIsNone(binding.reporter.result(RunResult(summary="x")))
+		self.assertIsNone(binding.reporter.result(RunResult(summary="y")))
+		self.assertEqual(len(client.calls), 1)
+
+	def test_another_error_is_swallowed_for_progress_and_a_note_for_a_result(self) -> None:
+		def closed(params: dict[str, Any]) -> None:
+			raise TransitusError("closed")
+
+		binding, client = self.binding({"run.set_progress": rpc_error("invalid_request", "bad fraction"), "run.set_result": rpc_error("invalid_request", "too long")})
+		binding.reporter.progress(0.1, "a")
+		binding.reporter.progress(0.2, "b")
+		note = binding.reporter.result(RunResult(summary="x"))
+		self.assertEqual(note, "Transitus did not take the report: too long (invalid_request)")
+		self.assertEqual(len(client.calls), 3, "a failure does not turn it off")
+		lost, _ = self.binding({"run.set_result": closed})
+		self.assertEqual(lost.reporter.result(RunResult(summary="x")), "Transitus did not take the report: the connection failed (TransitusError)")
+
+	def test_registered_secrets_are_redacted_in_progress_and_in_every_text_of_the_result(self) -> None:
+		binding, client = self.binding({"run.set_progress": None, "run.set_result": None})
+		binding.redactor.register("hunter2")
+		binding.reporter.progress(0.5, "pw hunter2")
+		binding.reporter.result(RunResult(None, "pw hunter2", (ResultRow("hunter2", f"v {HANDLE}"),), (ResultSection("hunter2 title", "hunter2", (ResultRow("k", "hunter2"),)),)))
+		self.assertNotIn("hunter2", repr(client.calls))
+		self.assertNotIn(HANDLE, repr(client.calls))
+		self.assertEqual(client.calls[0][1], {"fraction": 0.5, "message": "pw <secret>"})
+		self.assertEqual(client.calls[1][1]["summary"], "pw <secret>")
+
+	def test_a_busy_tab_is_a_refusal(self) -> None:
+		binding, _ = self.binding({"tabs.run_command": rpc_error("tab_busy", "another script holds this tab")})
+		with self.assertRaises(RefusedError) as caught:
+			binding.remote.run(Command.argv("uptime", mutates=False))
+		self.assertIn("tab_busy", str(caught.exception))
 
 
 # endregion

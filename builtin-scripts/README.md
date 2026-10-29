@@ -123,12 +123,23 @@ The format is described for users in [Script parameters](../docs/user/scripting.
 
 ## The SDK and `_binding.py`
 
-`_binding.py` is the only module that imports or names the SDK (`transitus` client) and the only one that knows `run_command`, `ui.confirm`, `ui.secret` and the other API methods. Everything else works against two small protocols in `protocols.py`:
+`_binding.py` is the only module that imports or names the SDK (`transitus` client) and the only one that knows `run_command`, `ui.confirm`, `ui.secret` and the other API methods. Everything else works against three small protocols in `protocols.py`:
 
 - `Remote` - `run(command, mode=, secret=, secret_prompt=)`, `interrupt()`, `tab_facts()`.
 - `Ui` - `confirm`, `select`, `checklist`, `text`, `secret`.
+- `Reporter` - `progress(fraction, message)` and `result(result)`, over `run.set_progress` and `run.set_result` (needs Transitus API 1.3; an older Transitus turns it off for the run without an error).
 
 A script never names an SDK method and never imports `transitus`. Reasons: a script stays testable with plain stubs, the SDK surface can change in one place, and the mutation gate, tab re-check, timeouts and secret handling in `GuardedRemote` cannot be bypassed. `tests/core/test_binding.py` fails when an SDK method name appears outside `_binding.py`.
+
+## Progress and results
+
+The runner tells Transitus how far a run is and what it found, so a script needs no plumbing of its own:
+
+- Phases are automatic: `Checking the tab`, `Probing the host`, `Planning (dry run)`, `Waiting for your confirmation` (a plan that is not a dry run), then `Step k of n: <title>` with the fraction before and after each step, and `Checking the result`. A read-only task stays indeterminate.
+- `ctx.progress(fraction, message)` reports inside a long probe or apply step. The fraction is clamped to 0..1 or None while unknown; the same report twice in a row is sent once.
+- The result is built from the `RunReport` after the printed summary (also after a refusal, a cancel, a time limit or a failure): status from the outcome (`report.status_override` replaces it, for a read-only report that judges its findings), a summary line, the runner's rows (`Outcome`, `Host`, `Changes applied`, `Reboot needed`, `Took`) and sections (`Steps`, `Notes`, `Next actions`).
+- `report.add_row(label, value)` and `report.add_section(title, text, rows=, monospace=)` add the task's own rows and sections after the runner's; call them in `post_summary`. Keep texts short and use `monospace=True` for command output or a table. `RunResult.to_params` cuts a text past the API limits with ` [cut]` and folds rows or sections past the counts into one `More` entry, so a long result never fails.
+- Tests read `harness.progress` and `harness.result`; `assert_no_secret_leaks` also scans them. `FakeReporter` refuses what Transitus would refuse.
 
 ## Tests
 

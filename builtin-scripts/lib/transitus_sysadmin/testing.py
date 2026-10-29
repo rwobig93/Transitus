@@ -29,7 +29,7 @@ from .command import ENV_PREFIX, Command, PrivilegeMode
 from .errors import RefusedError
 from .facts import HostProbe, TabFacts
 from .formatting import Redactor, SizeParser
-from .protocols import Choice, CommandResult, SecretRef
+from .protocols import RESULT_LIMITS, Choice, CommandResult, ResultLimits, RunResult, SecretRef
 from .task import ExitCode, SysadminRunner, SysadminTask
 
 # endregion
@@ -819,6 +819,14 @@ class _FakeRunNamespace:
 		self.__client.record("run.info", {})
 		return {"tab": self.__client.tab.tab, "any_tab": False, "attended": True, "label": "fake"}
 
+	def set_progress(self, *, fraction: float | None = None, message: str | None = None) -> None:
+		given = {"fraction": fraction, "message": message}
+		self.__client.record("run.set_progress", {name: value for name, value in given.items() if value is not None})
+
+	def set_result(self, *, status: str | None = None, summary: str | None = None, rows: list[dict[str, str]] | None = None, sections: list[dict[str, Any]] | None = None) -> None:
+		given = {"status": status, "summary": summary, "rows": rows, "sections": sections}
+		self.__client.record("run.set_result", {name: value for name, value in given.items() if value is not None})
+
 
 # endregion
 
@@ -942,13 +950,73 @@ class ScriptLoader:
 # region Harness
 
 
-class FakeBinding:
-	"""A `Binding` over a `FakeRemote` and a `FakeUi`; the redactor is empty on purpose, so a leaked secret is not hidden by it."""
+class FakeReporter:
+	"""A `Reporter` that records what the run reported, in order, and refuses what Transitus would refuse: a fraction outside 0..1, or a
+	text, list or total over the limits of `run.set_progress` and `run.set_result`."""
 
-	def __init__(self, remote: FakeRemote, ui: FakeUi) -> None:
+	def __init__(self, limits: ResultLimits = RESULT_LIMITS) -> None:
+		self.limits = limits
+		# Each call as ("progress", (fraction, message)) or ("result", RunResult).
+		self.calls: list[tuple[str, Any]] = []
+
+	@property
+	def progress_calls(self) -> list[tuple[float | None, str | None]]:
+		return [detail for kind, detail in self.calls if kind == "progress"]
+
+	@property
+	def results(self) -> list[RunResult]:
+		return [detail for kind, detail in self.calls if kind == "result"]
+
+	def progress(self, fraction: float | None, message: str | None) -> None:
+		if fraction is not None and not 0.0 <= fraction <= 1.0:
+			raise HarnessError(f"a progress fraction must be from 0 to 1, got {fraction}")
+		if message is not None and (len(message) > self.limits.progress_message or "\n" in message):
+			raise HarnessError(f"a progress message must be one line of at most {self.limits.progress_message} characters")
+		self.calls.append(("progress", (fraction, message)))
+
+	def result(self, result: RunResult) -> str | None:
+		self.__check(result.to_params(self.limits), self.limits)
+		self.calls.append(("result", result))
+		return None
+
+	def texts(self) -> list[str]:
+		"""Every text reported so far."""
+		found = [message for _, message in self.progress_calls if message is not None]
+		for result in self.results:
+			found += result.texts()
+		return found
+
+	@staticmethod
+	def __check(params: dict[str, Any], limits: ResultLimits) -> None:
+		"""The rules of `run.set_result`, applied to what `RunResult.to_params` produced."""
+		total = len(params.get("summary", ""))
+		sections = params.get("sections", [])
+		if total > limits.summary or len(params.get("rows", [])) > limits.rows or len(sections) > limits.sections:
+			raise HarnessError("the summary or a list of the result is over its limit")
+		for rows in [params.get("rows", []), *(section.get("rows", []) for section in sections)]:
+			if len(rows) > limits.rows:
+				raise HarnessError("a list of rows is over its count")
+			for row in rows:
+				if len(row["label"]) > limits.row_label or len(row["value"]) > limits.row_value:
+					raise HarnessError("a row is over its limit")
+				total += len(row["label"]) + len(row["value"])
+		for section in sections:
+			text = section.get("text", "")
+			if len(section["title"]) > limits.section_title or len(text) > limits.section_text:
+				raise HarnessError("a section is over its limit")
+			total += len(section["title"]) + len(text)
+		if total > limits.total:
+			raise HarnessError("the result is over its total")
+
+
+class FakeBinding:
+	"""A `Binding` over a `FakeRemote`, a `FakeUi` and a `FakeReporter`; the redactor is empty on purpose, so a leaked secret is not hidden by it."""
+
+	def __init__(self, remote: FakeRemote, ui: FakeUi, reporter: FakeReporter | None = None) -> None:
 		self.remote = remote
 		self.ui = ui
 		self.redactor = Redactor()
+		self.reporter = reporter or FakeReporter()
 		self.closed = False
 
 	def close(self) -> None:
@@ -964,19 +1032,32 @@ class Harness:
 		self.table = CommandTable(strict=strict)
 		self.ui = FakeUi(log=self.log, vault=self.vault)
 		self.remote = FakeRemote(self.table, tab=tab, probe=ProbeOutput(distro, uid), log=self.log, vault=self.vault)
-		self.binding = FakeBinding(self.remote, self.ui)
+		self.reporter = FakeReporter()
+		self.binding = FakeBinding(self.remote, self.ui, self.reporter)
 		self.output: list[str] = []
 
 	def run(self, task: SysadminTask, argv: Sequence[str] = ()) -> ExitCode:
 		return SysadminRunner(self.binding, argv=argv, out=self.output.append).run(task)
 
+	@property
+	def progress(self) -> list[tuple[float | None, str | None]]:
+		"""What the run reported as progress, in order, as `(fraction, message)`."""
+		return self.reporter.progress_calls
+
+	@property
+	def result(self) -> RunResult | None:
+		"""The last result the run reported, if any."""
+		return self.reporter.results[-1] if self.reporter.results else None
+
 	def assert_no_secret_leaks(self) -> None:
-		"""No secret text in a command line, a dialog text or a line of the run log."""
+		"""No secret text in a command line, a dialog text, a line of the run log, a progress message or a text of the result."""
 		for call in self.remote.calls:
 			self.vault.assert_absent(call.line, "a command line")
 		for text in self.ui.texts():
 			self.vault.assert_absent(text, "a dialog text")
 		self.vault.assert_absent("\n".join(self.output), "the run log")
+		for text in self.reporter.texts():
+			self.vault.assert_absent(text, "a progress message or the result")
 
 
 # endregion

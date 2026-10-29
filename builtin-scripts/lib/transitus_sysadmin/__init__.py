@@ -11,7 +11,7 @@ from .formatting import Redactor, SizeFormatter, SizeParser, Table
 from .params import Params, ParamSet, ParamSpec, ParamType
 from .plan import Plan, Step, StepResult, StepStatus
 from .privilege import Privilege
-from .protocols import Choice, CommandResult, Remote, SecretRef, Ui
+from .protocols import RESULT_LIMITS, Choice, CommandResult, NullReporter, Remote, Reporter, ResultLimits, ResultRow, ResultSection, ResultStatus, RunResult, SecretRef, Ui
 from .task import ExitCode, RunReport, SysadminRunner, SysadminTask, TaskContext
 from .validators import ValidatorKind, Validators
 
@@ -40,6 +40,7 @@ def require_api(version: int) -> None:
 
 __all__ = [
 	"API_VERSION",
+	"RESULT_LIMITS",
 	"SUPPORTED_API_VERSIONS",
 	"ApiVersionError",
 	"CancelledError",
@@ -50,6 +51,7 @@ __all__ = [
 	"ExitCode",
 	"HostFacts",
 	"HostProbe",
+	"NullReporter",
 	"PackageManager",
 	"ParamSet",
 	"ParamSpec",
@@ -61,7 +63,13 @@ __all__ = [
 	"Redactor",
 	"RefusedError",
 	"Remote",
+	"Reporter",
+	"ResultLimits",
+	"ResultRow",
+	"ResultSection",
+	"ResultStatus",
 	"RunReport",
+	"RunResult",
 	"SecretRef",
 	"SizeFormatter",
 	"SizeParser",

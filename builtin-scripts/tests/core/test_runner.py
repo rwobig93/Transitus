@@ -6,6 +6,7 @@ from collections.abc import Sequence
 
 # Local packages
 from transitus_sysadmin import (
+	CancelledError,
 	Command,
 	CommandResult,
 	DistroFamily,
@@ -13,14 +14,21 @@ from transitus_sysadmin import (
 	ParamSpec,
 	ParamType,
 	Plan,
+	ResultRow,
+	ResultSection,
+	ResultStatus,
 	RunReport,
+	RunResult,
 	Step,
+	StepFailedError,
 	StepStatus,
 	SysadminRunner,
 	SysadminTask,
 	TabFacts,
 	TaskContext,
+	TimeLimitError,
 )
+from transitus_sysadmin.testing import FakeReporter
 
 from ._stubs import SENTINEL, SSH_TAB, Events, StubBinding, StubRemote, StubUi, probe_output
 
@@ -441,6 +449,184 @@ class RunnerTests(unittest.TestCase):
 		assert task.summarised is not None
 		self.assertEqual([result.status for result in task.summarised.results], [StepStatus.FAILED, StepStatus.NOT_RUN])
 		self.assertEqual(harness.remote.calls[-1].command.display(), "sudo -k")
+
+
+class ReportingTask(SampleTask):
+	"""A task that adds its own row and section to the result."""
+
+	def post_summary(self, ctx: TaskContext, report: RunReport) -> None:
+		super().post_summary(ctx, report)
+		report.add_row("Extra", 7)
+		report.add_section("Extra section", "line 1\nline 2", rows=[("k", "v")], monospace=True)
+		report.reboot_needed = True
+		report.next_actions.append("reboot soon")
+
+
+class ReportOnlyTask(ReportTask):
+	"""A read-only task that rewrites its outcome and, optionally, forces a status."""
+
+	def __init__(self, override: ResultStatus | None = None) -> None:
+		self.override = override
+
+	def post_summary(self, ctx: TaskContext, report: RunReport) -> None:
+		report.outcome = "report only, nothing was changed"
+		report.status_override = self.override
+
+
+class RaisingTask(ReportTask):
+	"""A read-only task whose probe raises `error`."""
+
+	def __init__(self, error: BaseException) -> None:
+		self.error = error
+
+	def probe(self, ctx: TaskContext) -> None:
+		raise self.error
+
+
+class ProgressTask(ReportTask):
+	"""A read-only task that reports its own progress while it probes."""
+
+	def probe(self, ctx: TaskContext) -> None:
+		for fraction in (-1.0, 0.5, 0.5, 2.0):
+			ctx.progress(fraction, "Measuring")
+		ctx.progress(None, "Measuring")
+		ctx.progress(0.3)
+
+
+class ReportingTests(unittest.TestCase):
+	def test_a_mutating_run_reports_its_phases_and_steps_in_order(self) -> None:
+		harness = Harness(confirms=[True])
+		self.assertEqual(harness.run(SampleTask([FileStep("a"), FileStep("b")])), ExitCode.OK)
+		self.assertEqual(
+			harness.binding.reporter.progress_calls,
+			[
+				(None, "Checking the tab"),
+				(None, "Probing the host"),
+				(None, "Planning (dry run)"),
+				(None, "Waiting for your confirmation"),
+				(0.0, "Step 1 of 2: write a"),
+				(0.5, "Step 1 of 2: write a"),
+				(0.5, "Step 2 of 2: write b"),
+				(1.0, "Step 2 of 2: write b"),
+				(None, "Checking the result"),
+			],
+		)
+
+	def test_a_dry_run_never_waits_for_a_confirmation_and_a_read_only_run_stays_indeterminate(self) -> None:
+		dry = Harness(argv=["dry_run_only=true"])
+		dry.run(SampleTask([FileStep("a")]))
+		self.assertEqual([message for _, message in dry.binding.reporter.progress_calls], ["Checking the tab", "Probing the host", "Planning (dry run)", "Checking the result"])
+		read_only = Harness()
+		read_only.run(ReportTask())
+		self.assertEqual({fraction for fraction, _ in read_only.binding.reporter.progress_calls}, {None})
+
+	def test_a_task_reports_progress_clamped_and_never_the_same_twice_in_a_row(self) -> None:
+		harness = Harness()
+		harness.run(ProgressTask())
+		own = harness.binding.reporter.progress_calls[3:-1]
+		self.assertEqual(own, [(0.0, "Measuring"), (0.5, "Measuring"), (1.0, "Measuring"), (None, "Measuring"), (0.3, None)])
+
+	def test_the_result_carries_the_runner_rows_then_the_tasks_and_is_the_last_call(self) -> None:
+		harness = Harness(confirms=[True], clock=Clock(step=1.0))
+		self.assertEqual(harness.run(ReportingTask([FileStep("a"), FileStep("b")])), ExitCode.OK)
+		reporter = harness.binding.reporter
+		self.assertEqual(reporter.calls[-1][0], "result", "no progress after the result")
+		result = reporter.results[-1]
+		self.assertEqual(result.status, ResultStatus.SUCCESS)
+		self.assertEqual(result.summary, "Sample task: applied")
+		self.assertEqual([row.label for row in result.rows], ["Outcome", "Host", "Changes applied", "Reboot needed", "Took", "Extra"])
+		rows = {row.label: row.value for row in result.rows}
+		self.assertEqual((rows["Outcome"], rows["Changes applied"], rows["Reboot needed"], rows["Extra"]), ("applied", "2 of 2", "yes", "7"))
+		self.assertTrue(rows["Host"].startswith("Rocky Linux 9.4"))
+		self.assertRegex(rows["Took"], r"^\d+ min \d+ s$")
+		self.assertEqual([section.title for section in result.sections], ["Steps", "Notes", "Next actions", "Extra section"])
+		steps, notes, actions, extra = result.sections
+		self.assertTrue(steps.monospace)
+		assert steps.text is not None
+		self.assertIn("write a", steps.text)
+		self.assertIn("applied", steps.text)
+		self.assertEqual((notes.text, actions.text), ("After: everything managed", "reboot soon"))
+		self.assertEqual((extra.text, extra.rows[0].label, extra.rows[0].value, extra.monospace), ("line 1\nline 2", "k", "v", True))
+
+	def test_the_result_status_follows_the_outcome(self) -> None:
+		def status(harness: Harness, task: SysadminTask) -> ResultStatus | None:
+			try:
+				harness.run(task)
+			except KeyError:
+				pass
+			return harness.binding.reporter.results[-1].status
+
+		self.assertEqual(status(Harness(confirms=[True]), SampleTask([FileStep("a")])), ResultStatus.SUCCESS)
+		self.assertEqual(status(Harness(), SampleTask([FileStep("a", satisfied=True)])), ResultStatus.SUCCESS)
+		self.assertEqual(status(Harness(argv=["dry_run_only=true"]), SampleTask([FileStep("a")])), ResultStatus.INFO)
+		self.assertEqual(status(Harness(confirms=[False]), SampleTask([FileStep("a")])), ResultStatus.INFO)
+		self.assertEqual(status(Harness(), ReportOnlyTask()), ResultStatus.INFO)
+		self.assertEqual(status(Harness(probe=probe_output("ID=arch")), SampleTask([FileStep("a")])), ResultStatus.WARNING)
+		self.assertEqual(status(Harness(), RaisingTask(CancelledError("closed"))), ResultStatus.WARNING)
+		self.assertEqual(status(Harness(), RaisingTask(TimeLimitError("too slow"))), ResultStatus.WARNING)
+		self.assertEqual(status(Harness(), RaisingTask(StepFailedError("broke"))), ResultStatus.ERROR)
+		self.assertEqual(status(Harness(), RaisingTask(KeyError("bug"))), ResultStatus.ERROR)
+
+	def test_a_status_override_wins_over_the_outcome(self) -> None:
+		for override in (ResultStatus.WARNING, ResultStatus.ERROR, ResultStatus.SUCCESS):
+			with self.subTest(override=override):
+				harness = Harness()
+				harness.run(ReportOnlyTask(override))
+				self.assertEqual(harness.binding.reporter.results[-1].status, override)
+
+	def test_the_summary_names_the_reason_and_the_limit(self) -> None:
+		refused = Harness(probe=probe_output("ID=arch"))
+		refused.run(SampleTask([FileStep("a")]))
+		summary = refused.binding.reporter.results[-1].summary
+		assert summary is not None
+		self.assertTrue(summary.startswith("Sample task: refused, nothing more was changed\nReason: "))
+		limit = Harness()
+		limit.run(RaisingTask(TimeLimitError("too slow")))
+		summary = limit.binding.reporter.results[-1].summary
+		assert summary is not None
+		self.assertIn("Limit reached", summary)
+		self.assertIn("too slow", summary)
+
+	def test_a_bug_still_sends_a_result_before_the_error_goes_on(self) -> None:
+		harness = Harness()
+		with self.assertRaises(KeyError):
+			harness.run(RaisingTask(KeyError("bug")))
+		reporter = harness.binding.reporter
+		summary = reporter.results[-1].summary
+		assert summary is not None
+		self.assertIn("unexpected KeyError", summary)
+		self.assertEqual(reporter.calls[-1][0], "result")
+
+	def test_the_printed_summary_is_unchanged_by_the_hooks(self) -> None:
+		harness = Harness(confirms=[True])
+		harness.run(ReportingTask([FileStep("a")]))
+		self.assertIn("Outcome: applied", harness.text)
+		self.assertIn("Reboot needed: yes", harness.text)
+		self.assertIn("Next: reboot soon", harness.text)
+		self.assertNotIn("Extra", harness.text)
+
+	def test_a_result_that_could_not_be_delivered_is_noted_in_the_log(self) -> None:
+		class Refusing(FakeReporter):
+			def result(self, result: RunResult) -> str | None:
+				return "Transitus did not take the report: nope"
+
+		harness = Harness()
+		harness.binding.reporter = Refusing()
+		harness.run(ReportTask())
+		self.assertIn("Note: Transitus did not take the report: nope", harness.text)
+
+	def test_rows_accept_pairs_or_rows_and_values_become_text(self) -> None:
+		report = RunReport("T", 0.0)
+		report.add_row("n", 3)
+		report.add_section("S", rows=[("a", "1"), ResultRow("b", "2")])
+		result = report.to_result(5.0)
+		self.assertEqual([(row.label, row.value) for row in result.rows], [("Outcome", "not started"), ("Took", "0 min 5 s"), ("n", "3")])
+		self.assertEqual(result.sections, (ResultSection("S", None, (ResultRow("a", "1"), ResultRow("b", "2"))),))
+
+	def test_changes_applied_shows_only_for_a_mutating_task_with_pending_steps(self) -> None:
+		report = RunReport("T", 0.0)
+		self.assertNotIn("Changes applied", [row.label for row in report.to_result(1.0).rows])
+		self.assertEqual(report.to_result(1.0).status, ResultStatus.INFO)
 
 
 # endregion

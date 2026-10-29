@@ -5,7 +5,7 @@ import dataclasses
 import unittest
 
 # Local packages
-from transitus_sysadmin import Choice, Command, CommandResult, ExitCode, RefusedError, SecretRef
+from transitus_sysadmin import Choice, Command, CommandResult, ExitCode, RefusedError, ResultStatus, SecretRef
 from transitus_sysadmin.privilege import SUDO_PROMPT_REGEX
 from transitus_sysadmin.testing import (
 	SENTINEL,
@@ -114,6 +114,21 @@ class SecretTests(unittest.TestCase):
 		self.assertEqual([event.text for event in harness.log.runs() if event.mutates], [])
 		harness.assert_no_secret_leaks()
 
+	def test_the_harness_records_progress_and_the_result_and_scans_them_for_secrets(self) -> None:
+		harness = Harness()
+		harness.table.add("^cat /etc/", CommandResult(0, ""), mutates=False).add("^sh -c 'umask", CommandResult(0, ""), mutates=True).with_sudo_cached()
+		harness.ui.answer("confirm", True)
+		self.assertEqual(harness.run(WriteFileTask("a")), ExitCode.OK)
+		self.assertEqual(harness.progress[0], (None, "Checking the tab"))
+		self.assertEqual(harness.progress[-1], (None, "Checking the result"))
+		self.assertIn((1.0, "Step 1 of 1: write a"), harness.progress)
+		assert harness.result is not None
+		self.assertEqual((harness.result.status, harness.result.summary), (ResultStatus.SUCCESS, "Write files: applied"))
+		harness.assert_no_secret_leaks()
+		harness.vault.issue()
+		harness.reporter.progress(None, f"password {SENTINEL}")
+		with self.assertRaises(SecretLeak):
+			harness.assert_no_secret_leaks()
 
 class FakeUiTests(unittest.TestCase):
 	def test_answers_come_first_in_first_out_per_kind(self) -> None:

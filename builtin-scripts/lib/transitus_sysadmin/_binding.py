@@ -3,7 +3,8 @@
 # region Imports
 
 # Python native packages
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 # Non-native packages
 from transitus import RpcError, SecretHandle, TransitusClient, TransitusError
@@ -13,7 +14,7 @@ from .command import Command, PrivilegeMode
 from .errors import CancelledError, RefusedError, StepFailedError
 from .facts import TabFacts
 from .formatting import Redactor
-from .protocols import Choice, CommandResult, SecretRef
+from .protocols import RESULT_LIMITS, Choice, CommandResult, RunResult, SecretRef
 
 if TYPE_CHECKING:
 	from collections.abc import Sequence
@@ -25,8 +26,11 @@ if TYPE_CHECKING:
 # region Globals
 
 # Error kinds that mean the run may not or cannot use the tab or ask the user; anything else is a failure.
-REFUSAL_KINDS = frozenset({"tab_not_bound", "tab_out_of_scope", "tab_gone", "unavailable", "permission_denied"})
+REFUSAL_KINDS = frozenset({"tab_not_bound", "tab_out_of_scope", "tab_gone", "tab_busy", "unavailable", "permission_denied"})
 CANCEL_KINDS = frozenset({"cancelled", "timeout"})
+# What a Transitus without `run.set_progress` and `run.set_result` answers.
+UNKNOWN_METHOD_KIND = "unknown_method"
+CODE_METHOD_NOT_FOUND = -32601
 INTERRUPT_KEYS = ["ctrl-c"]
 
 # endregion
@@ -222,6 +226,42 @@ class SdkUi:
 		return _Errors.mapped(error, "dialog")
 
 
+class SdkReporter:
+	"""Progress and result over `run.set_progress` and `run.set_result`. A Transitus that does not know them (`unknown_method`) turns the
+	reporter off for the rest of the run; any other failure drops a progress report and comes back as a note for a result. It never raises."""
+
+	def __init__(self, client: TransitusClient, redactor: Redactor) -> None:
+		self.__client = client
+		self.__redactor = redactor
+		self.__available = True
+
+	def progress(self, fraction: float | None, message: str | None) -> None:
+		params: dict[str, Any] = {}
+		if fraction is not None:
+			params["fraction"] = fraction
+		if message is not None:
+			params["message"] = RESULT_LIMITS.progress_line(self.__redactor.redact(message))
+		self.__send(lambda: self.__client.run.set_progress(**params))
+
+	def result(self, result: RunResult) -> str | None:
+		params = result.mapped(self.__redactor.redact).to_params()
+		return self.__send(lambda: self.__client.run.set_result(**params))
+
+	def __send(self, call: Callable[[], object]) -> str | None:
+		if not self.__available:
+			return None
+		try:
+			call()
+		except RpcError as error:
+			if error.kind == UNKNOWN_METHOD_KIND or error.code == CODE_METHOD_NOT_FOUND:
+				self.__available = False
+				return None
+			return f"Transitus did not take the report: {error.message} ({error.kind or error.code})"
+		except TransitusError as error:
+			return f"Transitus did not take the report: the connection failed ({type(error).__name__})"
+		return None
+
+
 class SdkBinding:
 	"""The connection a script run works through: `SdkBinding.connect()` reads the run's bound tab from `run.info`."""
 
@@ -231,6 +271,7 @@ class SdkBinding:
 		self.__redactor = Redactor()
 		self.__remote = SdkRemote(client, tab, vault)
 		self.__ui = SdkUi(client, vault, self.__redactor)
+		self.__reporter = SdkReporter(client, self.__redactor)
 
 	@property
 	def remote(self) -> SdkRemote:
@@ -243,6 +284,10 @@ class SdkBinding:
 	@property
 	def redactor(self) -> Redactor:
 		return self.__redactor
+
+	@property
+	def reporter(self) -> SdkReporter:
+		return self.__reporter
 
 	@classmethod
 	def connect(cls, client: TransitusClient | None = None) -> "SdkBinding":

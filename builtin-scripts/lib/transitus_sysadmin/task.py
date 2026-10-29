@@ -10,7 +10,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from enum import IntEnum
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, ClassVar, Protocol
 
 # Local packages
 from .command import Command, PrivilegeMode
@@ -20,7 +20,7 @@ from .formatting import Redactor, Table
 from .params import Params, ParamSet, ParamSpec
 from .plan import Plan, PlannedStep, StepResult, StepStatus
 from .privilege import Privilege
-from .protocols import CommandResult, Remote, SecretRef, Ui
+from .protocols import CommandResult, NullReporter, Remote, Reporter, ResultRow, ResultSection, ResultStatus, RunResult, SecretRef, Ui
 from .validators import TerminalText
 
 if TYPE_CHECKING:
@@ -76,6 +76,9 @@ class Binding(Protocol):
 
 	@property
 	def redactor(self) -> Redactor: ...
+
+	@property
+	def reporter(self) -> Reporter: ...
 
 	def close(self) -> None: ...
 
@@ -169,7 +172,17 @@ class GuardedRemote:
 class TaskContext:
 	"""What a task's steps work with. `run` goes through the guarded remote; `out` writes a line to the run log."""
 
-	def __init__(self, remote: GuardedRemote, ui: Ui, facts: HostFacts, privilege: Privilege, params: Params, clock: Callable[[], float], out: Callable[[str], None]) -> None:
+	def __init__(
+		self,
+		remote: GuardedRemote,
+		ui: Ui,
+		facts: HostFacts,
+		privilege: Privilege,
+		params: Params,
+		clock: Callable[[], float],
+		out: Callable[[str], None],
+		progress: Callable[[float | None, str | None], None] | None = None,
+	) -> None:
 		self.__remote = remote
 		self.__ui = ui
 		self.__facts = facts
@@ -177,6 +190,7 @@ class TaskContext:
 		self.__params = params
 		self.__clock = clock
 		self.__out = out
+		self.__progress = progress
 
 	@property
 	def remote(self) -> GuardedRemote:
@@ -205,6 +219,13 @@ class TaskContext:
 	def out(self, text: str) -> None:
 		self.__out(text)
 
+	def progress(self, fraction: float | None = None, message: str | None = None) -> None:
+		"""Tells Transitus how far a long step is: `fraction` from 0 to 1 (clamped), or None while that is not known, and what is going on.
+		The runner reports its own phases and steps already; call this inside a long probe or apply step. The same report twice in a row
+		is sent once."""
+		if self.__progress is not None:
+			self.__progress(fraction, message)
+
 	def run(self, command: Command) -> CommandResult:
 		return self.__remote.run(command, secret=command.secret, secret_prompt=command.secret_prompt)
 
@@ -217,19 +238,40 @@ class TaskContext:
 
 
 class RunReport:
-	"""What the summary shows: step results, before/after notes, reboot, next manual actions, limits and timing."""
+	"""What the summary shows: step results, before/after notes, reboot, next manual actions, limits and timing. `add_row` and
+	`add_section` add to the structured result Transitus shows (`to_result`); the printed summary is unchanged."""
 
-	def __init__(self, title: str, started: float) -> None:
+	# The result status of each outcome the runner sets; anything else reads as information.
+	__STATUS_BY_OUTCOME: ClassVar[dict[str, ResultStatus]] = {
+		"applied": ResultStatus.SUCCESS,
+		"nothing to do": ResultStatus.SUCCESS,
+		"dry run only, nothing was changed": ResultStatus.INFO,
+		"declined, nothing was changed": ResultStatus.INFO,
+		"report only, nothing was changed": ResultStatus.INFO,
+		"refused": ResultStatus.WARNING,
+		"refused, nothing more was changed": ResultStatus.WARNING,
+		"cancelled, nothing more was changed": ResultStatus.WARNING,
+		"stopped at a time limit": ResultStatus.WARNING,
+		"failed": ResultStatus.ERROR,
+	}
+
+	def __init__(self, title: str, started: float, *, mutating: bool = False) -> None:
 		self.title = title
 		self.started = started
+		self.mutating = mutating
 		self.outcome = "not started"
+		self.host: str | None = None
 		self.notes: list[str] = []
 		self.next_actions: list[str] = []
 		self.reboot_needed = False
 		self.limit: str | None = None
 		self.error: str | None = None
+		# Set by a task whose status follows its findings rather than how the run ended (a read-only report).
+		self.status_override: ResultStatus | None = None
 		self.__results: dict[int, StepResult] = {}
 		self.__planned: tuple[PlannedStep, ...] = ()
+		self.__rows: list[ResultRow] = []
+		self.__sections: list[ResultSection] = []
 
 	@property
 	def results(self) -> list[StepResult]:
@@ -255,24 +297,71 @@ class RunReport:
 			if not planned.satisfied and index not in self.__results:
 				self.__results[index] = StepResult(planned.step.title, status)
 
+	@property
+	def __pending(self) -> int:
+		return sum(1 for planned in self.__planned if not planned.satisfied)
+
+	def add_row(self, label: str, value: object) -> None:
+		"""Adds a label and value to the table of the result Transitus shows, after the runner's own rows."""
+		self.__rows.append(ResultRow(label, str(value)))
+
+	def add_section(self, title: str, text: str | None = None, *, rows: Sequence[ResultRow | tuple[str, str]] = (), monospace: bool = False) -> None:
+		"""Adds a titled block to the result Transitus shows, after the runner's own sections. Keep texts short; `monospace` suits command output."""
+		self.__sections.append(ResultSection(title, text, tuple(row if isinstance(row, ResultRow) else ResultRow(*row) for row in rows), monospace))
+
 	def render(self, ended: float) -> str:
 		lines = [f"== Summary: {self.title} ==", f"Outcome: {self.outcome}"]
 		if self.error:
 			lines.append(f"Reason: {self.error}")
 		if self.limit:
-			lines.append(f"Limit reached, {self.applied} of {sum(1 for planned in self.__planned if not planned.satisfied)} changes applied: {self.limit}")
+			lines.append(self.__limit_line())
 		if self.__planned:
-			table = Table(["#", "Step", "Result", "Detail", "Time"])
-			for number, result in enumerate(self.results, 1):
-				table.add(number, result.title, result.status, result.detail, f"{result.seconds:.0f} s" if result.seconds else "")
-			lines.append(table.render())
+			lines.append(self.__steps_table().render())
 		lines += self.notes
 		if self.reboot_needed:
 			lines.append("Reboot needed: yes")
 		lines += [f"Next: {action}" for action in self.next_actions]
-		seconds = max(0, int(ended - self.started))
-		lines.append(f"Took {seconds // 60} min {seconds % 60} s")
+		lines.append(f"Took {self.__took(ended)}")
 		return "\n".join(lines)
+
+	def to_result(self, ended: float) -> RunResult:
+		"""The structured result for Transitus: the status from the outcome (or `status_override`), a summary line, the runner's rows
+		and sections, then those the task added."""
+		summary = [f"{self.title}: {self.outcome}"]
+		if self.error:
+			summary.append(f"Reason: {self.error}")
+		if self.limit:
+			summary.append(self.__limit_line())
+		rows = [ResultRow("Outcome", self.outcome)]
+		if self.host:
+			rows.append(ResultRow("Host", self.host))
+		if self.mutating and self.__pending:
+			rows.append(ResultRow("Changes applied", f"{self.applied} of {self.__pending}"))
+		if self.reboot_needed:
+			rows.append(ResultRow("Reboot needed", "yes"))
+		rows.append(ResultRow("Took", self.__took(ended)))
+		sections: list[ResultSection] = []
+		if self.__planned:
+			sections.append(ResultSection("Steps", self.__steps_table().render(), monospace=True))
+		if self.notes:
+			sections.append(ResultSection("Notes", "\n".join(self.notes)))
+		if self.next_actions:
+			sections.append(ResultSection("Next actions", "\n".join(self.next_actions)))
+		status = self.status_override or self.__STATUS_BY_OUTCOME.get(self.outcome, ResultStatus.INFO)
+		return RunResult(status, "\n".join(summary), (*rows, *self.__rows), (*sections, *self.__sections))
+
+	def __limit_line(self) -> str:
+		return f"Limit reached, {self.applied} of {self.__pending} changes applied: {self.limit}"
+
+	def __steps_table(self) -> Table:
+		table = Table(["#", "Step", "Result", "Detail", "Time"])
+		for number, result in enumerate(self.results, 1):
+			table.add(number, result.title, result.status, result.detail, f"{result.seconds:.0f} s" if result.seconds else "")
+		return table
+
+	def __took(self, ended: float) -> str:
+		seconds = max(0, int(ended - self.started))
+		return f"{seconds // 60} min {seconds % 60} s"
 
 
 class SysadminTask(ABC):
@@ -320,12 +409,13 @@ class SysadminRunner:
 
 	def run(self, task: SysadminTask) -> ExitCode:
 		started = self.__clock()
-		report = RunReport(task.title or task.slug, started)
+		report = RunReport(task.title or task.slug, started, mutating=task.mutating)
 		state = _RunState()
 		code = ExitCode.FAILED
 		try:
 			state.binding = self.__binding or self.__connect()
 			self.__redactor = state.binding.redactor
+			state.progress = _Progress(state.binding.reporter)
 			code = self.__flow(task, report, state, started)
 		except RefusedError as error:
 			code = self.__ended(report, "refused, nothing more was changed", error, ExitCode.REFUSED)
@@ -350,6 +440,7 @@ class SysadminRunner:
 		assert state.binding is not None
 		remote, ui = state.binding.remote, state.binding.ui
 		self.__say(f"== {task.title or task.slug} ==")
+		state.progress.report(None, "Checking the tab")
 		tab = remote.tab_facts()
 		problem = tab.problem(mutating=task.mutating)
 		if problem is not None:
@@ -357,13 +448,16 @@ class SysadminRunner:
 		params = ParamSet(task.parameter_spec()).parse(self.__argv)
 		guarded = GuardedRemote(remote, ui, tab, mutating_task=task.mutating, clock=self.__clock, deadline=started + self.__budget_s, say=self.__say)
 		state.guarded = guarded
+		state.progress.report(None, "Probing the host")
 		facts = HostProbe.run(guarded)
 		self.__say(f"Host: {facts.pretty_name or facts.distro_id or 'unknown'} ({facts.family}), kernel {facts.kernel}, user {facts.user}, shell {facts.shell or 'unknown'}")
+		report.host = f"{facts.pretty_name or facts.distro_id or 'unknown'} ({facts.family})"
 		self.__check_host(task, facts)
+		state.progress.report(None, "Planning (dry run)")
 		privilege = Privilege(facts, self.__clock)
 		state.privilege = privilege
 		guarded.attach(privilege)
-		ctx = TaskContext(guarded, ui, facts, privilege, params, self.__clock, self.__say)
+		ctx = TaskContext(guarded, ui, facts, privilege, params, self.__clock, self.__say, state.progress.report)
 		state.ctx = ctx
 		if task.probe_needs_root:
 			privilege.ensure(guarded, ui)
@@ -384,6 +478,7 @@ class SysadminRunner:
 			report.outcome = "dry run only, nothing was changed"
 			report.mark_remaining(StepStatus.NOT_RUN)
 			return ExitCode.OK
+		state.progress.report(None, "Waiting for your confirmation")
 		if not self.__confirmed(task, plan, ctx):
 			report.outcome = "declined, nothing was changed"
 			report.mark_remaining(StepStatus.DECLINED)
@@ -448,13 +543,15 @@ class SysadminRunner:
 
 	def __apply(self, task: SysadminTask, pending: Sequence[PlannedStep], ctx: TaskContext, report: RunReport) -> ExitCode:
 		title = task.title or task.slug
-		for planned in pending:
+		for number, planned in enumerate(pending, 1):
 			step = planned.step
 			if step.separate_confirm is not None and not ctx.ui.confirm(step.separate_confirm, title=title):
 				report.set_result(step, StepStatus.DECLINED, "declined")
 				report.mark_remaining(StepStatus.NOT_RUN)
 				report.outcome = f"stopped: `{step.title}` was declined"
 				return ExitCode.OK
+			label = f"Step {number} of {len(pending)}: {step.title}"
+			ctx.progress((number - 1) / len(pending), label)
 			self.__say(f"-- {step.title}")
 			begun = self.__clock()
 			try:
@@ -469,12 +566,14 @@ class SysadminRunner:
 				report.mark_remaining(StepStatus.NOT_RUN)
 				raise
 			report.set_result(step, StepStatus.APPLIED, planned.expected, self.__clock() - begun)
+			ctx.progress(number / len(pending), label)
 		report.outcome = "applied"
 		return ExitCode.OK
 
 	def __finish(self, task: SysadminTask, report: RunReport, state: "_RunState") -> None:
 		try:
 			if state.ctx is not None:
+				state.progress.report(None, "Checking the result")
 				task.post_summary(state.ctx, report)
 		except SysadminError as error:
 			report.notes.append(f"Could not collect the after-state: {self.__text(error)}")
@@ -488,8 +587,13 @@ class SysadminRunner:
 			else:
 				report.next_actions.append("run `sudo -k` in the tab to drop the sudo credentials this run cached")
 		report.mark_remaining(StepStatus.NOT_RUN)
-		self.__say(report.render(self.__clock()))
+		ended = self.__clock()
+		self.__say(report.render(ended))
 		if state.binding is not None:
+			state.progress.close()
+			note = state.binding.reporter.result(report.to_result(ended))
+			if note:
+				self.__say(f"Note: {note}")
 			try:
 				state.binding.close()
 			except OSError as error:
@@ -526,6 +630,28 @@ class SysadminRunner:
 		print(text, flush=True)
 
 
+class _Progress:
+	"""The progress of one run: a fraction is clamped to 0..1, a report equal to the one before is not sent again, and nothing is sent
+	after `close`."""
+
+	def __init__(self, reporter: Reporter) -> None:
+		self.__reporter = reporter
+		self.__last: tuple[float | None, str | None] | None = None
+		self.__closed = False
+
+	def report(self, fraction: float | None = None, message: str | None = None) -> None:
+		if fraction is not None:
+			fraction = min(1.0, max(0.0, fraction))
+		update = (fraction, message)
+		if self.__closed or update == self.__last:
+			return
+		self.__last = update
+		self.__reporter.progress(fraction, message)
+
+	def close(self) -> None:
+		self.__closed = True
+
+
 class _RunState:
 	"""What one `run` has set up so far, for the `finally` part."""
 
@@ -534,6 +660,7 @@ class _RunState:
 		self.guarded: GuardedRemote | None = None
 		self.privilege: Privilege | None = None
 		self.ctx: TaskContext | None = None
+		self.progress = _Progress(NullReporter())
 
 
 # endregion

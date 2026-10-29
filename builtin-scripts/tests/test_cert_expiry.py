@@ -393,7 +393,7 @@ class SdkRunTests(CertCase):
 		self.assertEqual(code, ExitCode.OK, lines)
 		self.assertGreater(len(client.terminal.calls), 8)
 		self.assertEqual([call.display for call in client.terminal.calls if call.mutates is not False], [])
-		self.assertEqual([method for method, _ in client.calls if method not in ("tabs.run_command", "tabs.list", "sessions.get", "run.info", "ui.confirm")], [])
+		self.assertEqual([method for method, _ in client.calls if method not in ("tabs.run_command", "tabs.list", "sessions.get", "run.info", "run.set_progress", "run.set_result", "ui.confirm")], [])
 		self.assertIn("== TLS endpoints ==", "\n".join(lines))
 		self.assertIn(SUMMARY_LINE, "\n".join(lines))
 		self.assertTrue(client.closed)

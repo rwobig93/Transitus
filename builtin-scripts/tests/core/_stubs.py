@@ -11,6 +11,7 @@ from typing import Any
 # Local packages
 from transitus import RpcError
 from transitus_sysadmin import Choice, Command, CommandResult, PrivilegeMode, Redactor, SecretRef, TabFacts
+from transitus_sysadmin.testing import FakeReporter
 
 # endregion
 
@@ -149,6 +150,7 @@ class StubBinding:
 		self.remote = remote
 		self.ui = ui
 		self.redactor = Redactor()
+		self.reporter = FakeReporter()
 		self.closed = False
 
 	def close(self) -> None:

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 # Local packages
-from transitus_sysadmin import Choice, Command, CommandResult, PrivilegeMode, SecretRef, TabFacts
+from transitus_sysadmin import Choice, Command, CommandResult, NullReporter, PrivilegeMode, SecretRef, TabFacts
 from transitus_sysadmin.formatting import Redactor
 
 # endregion
@@ -165,6 +165,7 @@ class ExecBinding:
 	remote: ExecRemote
 	ui: ExecUi
 	redactor: Redactor = field(default_factory=Redactor)
+	reporter: NullReporter = field(default_factory=NullReporter)
 	closed: bool = False
 
 	def close(self) -> None:

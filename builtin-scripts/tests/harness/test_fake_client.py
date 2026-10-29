@@ -133,6 +133,19 @@ class FakeClientTests(unittest.TestCase):
 		self.assertEqual(self.client.calls[0], ("run.info", {}))
 		self.assertEqual(binding.remote.tab, SSH_TAB.tab)
 
+	def test_progress_and_result_are_recorded_with_the_real_parameter_names(self) -> None:
+		self.client.run.set_progress(fraction=0.5, message="x")
+		self.client.run.set_progress(message="y")
+		self.client.run.set_result(status="info", summary="s", rows=[{"label": "a", "value": "b"}])
+		self.assertEqual(
+			self.client.calls,
+			[
+				("run.set_progress", {"fraction": 0.5, "message": "x"}),
+				("run.set_progress", {"message": "y"}),
+				("run.set_result", {"status": "info", "summary": "s", "rows": [{"label": "a", "value": "b"}]}),
+			],
+		)
+
 
 class FakeSdkRunTests(unittest.TestCase):
 	"""A whole task through the real runner, the real binding and the fake SDK client."""

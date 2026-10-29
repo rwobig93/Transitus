@@ -24,6 +24,9 @@ const VAULT_IDLE_LOCK_MINUTES: (u32, u32) = (1, 10_080);
 /// The longest tooltip delay, in milliseconds.
 pub const MAX_TOOLTIP_DELAY_MS: u32 = 5_000;
 
+/// The most sessions a multi-connect may open before it asks, the top of the setting's range.
+pub const MAX_CONNECT_CONFIRM_ABOVE: u32 = 1_000;
+
 /// The longest session log retention, in days.
 pub const MAX_SESSION_LOG_RETENTION_DAYS: u16 = 3650;
 
@@ -69,6 +72,9 @@ pub struct EffectiveSettings {
     /// Milliseconds before a tooltip shows (`0` at once), clamped to 0-[`MAX_TOOLTIP_DELAY_MS`];
     /// only the user sets it.
     pub tooltip_delay_ms: u32,
+    /// Sessions a multi-connect may open before it asks first (`0` never asks): the policy value
+    /// when set, else the user's, clamped to 0-[`MAX_CONNECT_CONFIRM_ABOVE`].
+    pub connect_confirm_above: u32,
     pub update_mode: UpdateMode,
     /// Log terminal sessions: the policy value when it manages it (the resolver's policy baseline,
     /// [`crate::profiles::PolicyBaseline`]), else the user's older Settings value, which the
@@ -203,6 +209,8 @@ pub struct LockedFields {
     pub escape_strict_mode: bool,
     /// The admin policy manages `terminal_scrollback_max_lines`.
     pub terminal_scrollback_max_lines: bool,
+    /// The admin policy manages `connect_confirm_above`.
+    pub connect_confirm_above: bool,
     /// The admin policy manages whether unknown SSH hosts prompt (`ssh_host_key_tofu`).
     pub ssh_host_key_tofu: bool,
     /// The admin policy manages whether servers without strict KEX are refused.
@@ -267,6 +275,11 @@ pub fn resolve_settings(
         policy.log_level.as_ref(),
         user.map(|u| &u.log_level),
         &default.log_level,
+    );
+    let (connect_confirm_above, connect_confirm_above_locked) = resolve_field(
+        policy.connect_confirm_above.as_ref(),
+        user.map(|u| &u.connect_confirm_above),
+        &default.connect_confirm_above,
     );
     let (pkcs11_module_path, pkcs11_module_path_locked) = resolve_field(
         policy.pkcs11_module_path.as_ref(),
@@ -348,6 +361,7 @@ pub fn resolve_settings(
                 .unwrap_or(default)
                 .tooltip_delay_ms
                 .min(MAX_TOOLTIP_DELAY_MS),
+            connect_confirm_above: connect_confirm_above.min(MAX_CONNECT_CONFIRM_ABOVE),
             update_mode,
             session_logging_default,
             session_log_retention_days,
@@ -406,6 +420,7 @@ pub fn resolve_settings(
             update_check_interval_hours: policy.update_check_interval_hours.is_some(),
             escape_strict_mode: policy.escape_strict_mode.is_some(),
             terminal_scrollback_max_lines: policy.terminal_scrollback_max_lines.is_some(),
+            connect_confirm_above: connect_confirm_above_locked,
             ssh_host_key_tofu: policy.ssh_host_key.tofu.is_some(),
             ssh_host_key_strict_kex: policy.ssh_host_key.strict_kex_required.is_some(),
             ssh_host_key_legacy: policy.ssh_host_key.allow_legacy_hostkey_algos.is_some(),
@@ -430,6 +445,7 @@ mod tests {
             title_bar: TitleBarStyle::Native,
             connect_bar_chord: ConnectBarChord::Off,
             tooltip_delay_ms: UserSettings::DEFAULT_TOOLTIP_DELAY_MS,
+            connect_confirm_above: UserSettings::DEFAULT_CONNECT_CONFIRM_ABOVE,
             update_mode: UpdateMode::Notify,
             update_checks: false,
             vault_idle_lock_minutes: Some(30),
@@ -703,6 +719,68 @@ mod tests {
             resolve_settings(&policy, None, &default).0.tooltip_delay_ms,
             UserSettings::DEFAULT_TOOLTIP_DELAY_MS
         );
+    }
+
+    #[test]
+    fn the_connect_confirm_threshold_is_the_users_clamped_and_unlocked_without_a_policy() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        let resolve = |value: u32| {
+            let user = UserSettings {
+                connect_confirm_above: value,
+                ..UserSettings::default()
+            };
+            resolve_settings(&policy, Some(&user), &default)
+        };
+
+        for (stored, expected) in [
+            (0, 0),
+            (10, 10),
+            (1000, 1000),
+            (1001, 1000),
+            (u32::MAX, 1000),
+        ] {
+            let (effective, locked) = resolve(stored);
+            assert_eq!(effective.connect_confirm_above, expected, "{stored}");
+            assert!(!locked.connect_confirm_above, "{stored}");
+        }
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert_eq!(effective.connect_confirm_above, 5);
+        assert!(!locked.connect_confirm_above);
+    }
+
+    #[test]
+    fn a_connect_confirm_policy_wins_over_the_user_and_locks_only_itself() {
+        let default = UserSettings::default();
+        let user = UserSettings {
+            connect_confirm_above: 10,
+            ..UserSettings::default()
+        };
+        for policy_value in [3, 0] {
+            let policy = AdminPolicy {
+                connect_confirm_above: Some(policy_value),
+                ..AdminPolicy::default()
+            };
+            let (effective, locked) = resolve_settings(&policy, Some(&user), &default);
+            assert_eq!(effective.connect_confirm_above, policy_value);
+            assert_eq!(
+                locked,
+                LockedFields {
+                    connect_confirm_above: true,
+                    ..LockedFields::default()
+                },
+                "{policy_value}"
+            );
+        }
+
+        let others = AdminPolicy {
+            terminal_scrollback_max_lines: Some(500),
+            update_check_interval_hours: Some(6),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&others, Some(&user), &default);
+        assert_eq!(effective.connect_confirm_above, 10);
+        assert!(!locked.connect_confirm_above);
     }
 
     #[test]

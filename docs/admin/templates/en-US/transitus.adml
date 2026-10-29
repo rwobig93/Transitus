@@ -248,6 +248,12 @@ Stored values are not changed: they apply again when you remove this setting. Th
 
 If you disable or do not configure this setting, each session keeps the history it asks for, up to 100000 lines.</string>
 
+      <string id="ConnectConfirmAbove">Confirm connecting to many sessions above</string>
+      <string id="ConnectConfirmAbove_Help">Sets the number of sessions above which connecting several at once asks first, from 0 to 1000. 0 never asks. It applies to a folder's Connect to all sessions and to connecting a multi-selection from the Sessions panel. Scripts and the local API are never asked.
+
+When you enable this setting, users cannot change it in Transitus.
+
+If you disable or do not configure this setting, each user chooses; the default is 5.</string>
       <string id="ProtocolProfiles">Provide protocol profiles</string>
       <string id="ProtocolProfiles_Help">Gives every user of this computer protocol profiles that they can use but not change.
 
@@ -317,6 +323,9 @@ If you disable or do not configure this setting, the default (Notify) applies.</
       </presentation>
       <presentation id="TerminalScrollbackMaxLines">
         <decimalTextBox refId="TerminalScrollbackMaxLines_Value" defaultValue="100000">Maximum history lines (0 to 100000):</decimalTextBox>
+      </presentation>
+      <presentation id="ConnectConfirmAbove">
+        <decimalTextBox refId="ConnectConfirmAbove_Value" defaultValue="5">Sessions (0 to 1000):</decimalTextBox>
       </presentation>
       <presentation id="ProtocolProfiles">
         <listBox refId="ProtocolProfiles_List">Profiles (value name: a label, value: the profile as one TOML inline table):</listBox>

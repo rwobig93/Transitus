@@ -18,6 +18,7 @@ use serde::Serialize;
 #[cfg(any(windows, test))]
 use uuid::Uuid;
 
+use super::merge::MAX_CONNECT_CONFIRM_ABOVE;
 use super::provided_profiles::{ParsedProfile, ProvidedProfile, ProvidedProfiles};
 use super::user_settings::{
     LogLevel, Osc52Policy, ProxyConfig, ProxyMode, SshHostKeySettings, ThemeChoice, TimeWindow,
@@ -245,6 +246,10 @@ pub struct AdminPolicy {
     /// history to each session.
     pub terminal_scrollback_max_lines: Option<u32>,
 
+    /// Sessions a multi-connect may open before it asks first, within
+    /// 0..=[`MAX_CONNECT_CONFIRM_ABOVE`] (0 never asks). Absent leaves it to the user.
+    pub connect_confirm_above: Option<u32>,
+
     /// SSH host key checking, each field managed on its own: `tofu = Some(false)` refuses unknown
     /// hosts instead of asking, `strict_kex_required = Some(true)` refuses servers without strict
     /// KEX, `allow_legacy_hostkey_algos = Some(false)` forbids legacy host key algorithms. A set
@@ -282,6 +287,18 @@ fn validate_scrollback_cap(raw: u32) -> Result<u32, String> {
     } else {
         Err(format!(
             "scrollback cap must be 0-{SCROLLBACK_MAX_LINES} lines, got {raw}"
+        ))
+    }
+}
+
+/// Validates a connect confirmation threshold without clamping it: a value above
+/// [`MAX_CONNECT_CONFIRM_ABOVE`] is rejected so a typo cannot silently become another limit.
+fn validate_connect_confirm_above(raw: u32) -> Result<u32, String> {
+    if raw <= MAX_CONNECT_CONFIRM_ABOVE {
+        Ok(raw)
+    } else {
+        Err(format!(
+            "must be 0-{MAX_CONNECT_CONFIRM_ABOVE} sessions, got {raw}"
         ))
     }
 }
@@ -394,6 +411,10 @@ fn merge_admin_policy(
         terminal_scrollback_max_lines: merge_field(
             base.terminal_scrollback_max_lines,
             overlay.terminal_scrollback_max_lines,
+        ),
+        connect_confirm_above: merge_field(
+            base.connect_confirm_above,
+            overlay.connect_confirm_above,
         ),
         ssh_host_key: SshHostKeySettings {
             tofu: merge_field(base.ssh_host_key.tofu, overlay.ssh_host_key.tofu),
@@ -529,6 +550,7 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "update_check_interval_hours",
     "escape_strict_mode",
     "terminal_scrollback_max_lines",
+    "connect_confirm_above",
     "ssh_host_key_tofu",
     "ssh_strict_kex_required",
     "ssh_allow_legacy_host_key_algorithms",
@@ -768,6 +790,23 @@ fn build_admin_policy_from_toml(
         }
     });
 
+    let connect_confirm_above =
+        toml_field::<u32>(&mut table, &mut issues, source, "connect_confirm_above").and_then(
+            |sessions| match validate_connect_confirm_above(sessions) {
+                Ok(sessions) => Some(sessions),
+                Err(reason) => {
+                    PolicyIssue::record(
+                        &mut issues,
+                        source,
+                        "connect_confirm_above",
+                        sessions.to_string(),
+                        reason,
+                    );
+                    None
+                }
+            },
+        );
+
     let ssh_host_key = SshHostKeySettings {
         tofu: toml_field::<bool>(&mut table, &mut issues, source, "ssh_host_key_tofu"),
         strict_kex_required: toml_field::<bool>(
@@ -816,6 +855,7 @@ fn build_admin_policy_from_toml(
             update_check_interval_hours,
             escape_strict_mode,
             terminal_scrollback_max_lines,
+            connect_confirm_above,
             ssh_host_key,
             protocol_profiles,
         },
@@ -1461,7 +1501,8 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// locks them on; other values are rejected), `UpdateCheckIntervalHours` (DWORD, 1-720; other
 /// values are rejected), `EscapeStrictMode` (DWORD, 1 turns terminal strict mode on, 0 locks it
 /// off; other values are rejected), `TerminalScrollbackMaxLines` (DWORD, 0-100000 lines; other
-/// values are rejected), `SshHostKeyTofu` (DWORD, 0 refuses unknown SSH hosts, 1
+/// values are rejected), `ConnectConfirmAbove` (DWORD, 0-1000 sessions; other values are
+/// rejected), `SshHostKeyTofu` (DWORD, 0 refuses unknown SSH hosts, 1
 /// locks the prompt on), `SshStrictKexRequired` (DWORD, 1 refuses servers without strict KEX)
 /// and `SshAllowLegacyHostKeyAlgorithms` (DWORD, 0 forbids legacy host key algorithms, 1 allows
 /// them); other values of the three are rejected.
@@ -1586,6 +1627,21 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             }
         });
 
+    let connect_confirm_above = registry_dword(source, &mut issues, "ConnectConfirmAbove")
+        .and_then(|raw| match validate_connect_confirm_above(raw) {
+            Ok(sessions) => Some(sessions),
+            Err(reason) => {
+                PolicyIssue::record(
+                    &mut issues,
+                    "registry",
+                    "ConnectConfirmAbove",
+                    raw.to_string(),
+                    reason,
+                );
+                None
+            }
+        });
+
     // Host key checks are security switches too: only DWORD 0 or 1 is understood.
     let ssh_host_key = SshHostKeySettings {
         tofu: registry_flag(source, &mut issues, "SshHostKeyTofu"),
@@ -1629,6 +1685,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             update_check_interval_hours,
             escape_strict_mode,
             terminal_scrollback_max_lines,
+            connect_confirm_above,
             ssh_host_key,
             protocol_profiles,
         },
@@ -2179,6 +2236,7 @@ mod tests {
             "UpdatesEnabled",
             "UpdateCheckIntervalHours",
             "TerminalScrollbackMaxLines",
+            "ConnectConfirmAbove",
         ] {
             expect_one_issue(wrong_string(key), key, "expected REG_DWORD, found REG_SZ");
         }
@@ -2735,6 +2793,77 @@ mod tests {
         );
         assert_eq!(
             merged.terminal_scrollback_max_lines,
+            Some(0),
+            "a later file wins, 0 included"
+        );
+    }
+
+    /// The threshold is accepted within 0-1000 sessions (0 never asks), never clamped.
+    #[test]
+    fn connect_confirm_above_is_range_checked_in_registry_and_toml() {
+        let registry = |value: u32| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: HashMap::from([("ConnectConfirmAbove", value)]),
+            })
+        };
+        for good in [0, 5, 1000] {
+            let (policy, issues) = registry(good);
+            assert_eq!(policy.connect_confirm_above, Some(good));
+            assert!(issues.is_empty(), "{good}");
+        }
+        for bad in [1001, u32::MAX] {
+            let (policy, issues) = registry(bad);
+            assert_eq!(policy.connect_confirm_above, None, "{bad}");
+            assert_eq!(issues.len(), 1, "{bad}");
+            assert_eq!(issues[0].key, "ConnectConfirmAbove");
+            assert_eq!(issues[0].value, bad.to_string());
+            assert_eq!(
+                issues[0].reason,
+                format!("must be 0-1000 sessions, got {bad}")
+            );
+        }
+        let (unmanaged, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::new(),
+        });
+        assert_eq!(unmanaged.connect_confirm_above, None);
+        assert!(issues.is_empty());
+
+        let toml = |raw: &str| parse_policy_toml(raw, "test.toml").expect("toml");
+        for (raw, expected) in [("0", 0), ("5", 5), ("1000", 1000)] {
+            let (policy, issues) = toml(&format!(
+                "connect_confirm_above = {raw}
+"
+            ));
+            assert_eq!(policy.connect_confirm_above, Some(expected));
+            assert!(issues.is_empty(), "{raw}");
+        }
+        for bad in ["1001", "-1", "\"many\"", "true", "1.5"] {
+            let (policy, issues) = toml(&format!(
+                "connect_confirm_above = {bad}
+"
+            ));
+            assert_eq!(policy.connect_confirm_above, None, "{bad}");
+            assert_eq!(issues.len(), 1, "{bad}");
+            assert_eq!(issues[0].key, "connect_confirm_above");
+        }
+        let merged = merge_admin_policy(
+            toml(
+                "connect_confirm_above = 20
+",
+            )
+            .0,
+            toml(
+                "connect_confirm_above = 0
+",
+            )
+            .0,
+            "second.toml",
+            &mut Vec::new(),
+        );
+        assert_eq!(
+            merged.connect_confirm_above,
             Some(0),
             "a later file wins, 0 included"
         );

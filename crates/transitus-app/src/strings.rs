@@ -311,6 +311,7 @@ pub const fn setting_label(key: transitus_import::SettingKey) -> &'static str {
         SettingKey::Theme => "Theme",
         SettingKey::ConnectBarChord => "Connect bar shortcut",
         SettingKey::TooltipDelay => "Tooltip delay",
+        SettingKey::ConnectConfirm => "Confirm connect above",
         SettingKey::UpdateMode => "Update mode",
         SettingKey::UpdateChecks => "Background update checks",
         SettingKey::VaultIdleLock => "Vault idle lock",

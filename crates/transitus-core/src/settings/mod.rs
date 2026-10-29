@@ -28,7 +28,8 @@ pub use locks::{
 };
 pub use merge::{
     DEFAULT_UPDATE_CHECK_INTERVAL_HOURS, EffectiveSettings, LockedFields,
-    MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, SshAlgorithmPolicy, resolve_settings,
+    MAX_CONNECT_CONFIRM_ABOVE, MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS,
+    SshAlgorithmPolicy, resolve_settings,
 };
 pub use policy::{
     AdminPolicy, DEFAULT_LINUX_POLICY_DIR, DEFAULT_WINDOWS_POLICY_KEY,

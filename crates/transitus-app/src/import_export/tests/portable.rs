@@ -234,6 +234,7 @@ fn export_with_settings(data: &mut Data) -> PathBuf {
         .save(&UserSettings {
             theme: ThemeChoice::Light,
             tooltip_delay_ms: 400,
+            connect_confirm_above: 25,
             ..UserSettings::default()
         })
         .expect("save settings");
@@ -288,6 +289,7 @@ fn imported_settings_are_applied_only_when_ticked_and_the_app_is_told_to_reload(
     let saved = settings_file(adopting_dir.path());
     assert_eq!(saved.theme, ThemeChoice::Light);
     assert_eq!(saved.tooltip_delay_ms, 400);
+    assert_eq!(saved.connect_confirm_above, 25);
     let report: &ImportReport = adopting.wizard.report().expect("done");
     assert!(report.settings_applied.contains(&SettingKey::Theme));
     assert!(report.settings_locked.is_empty());

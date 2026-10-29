@@ -89,6 +89,7 @@ pub enum SettingKey {
     Theme,
     ConnectBarChord,
     TooltipDelay,
+    ConnectConfirm,
     UpdateMode,
     UpdateChecks,
     VaultIdleLock,
@@ -128,6 +129,9 @@ pub struct PortableSettings {
     pub theme: ThemeChoice,
     pub connect_bar_chord: ConnectBarChord,
     pub tooltip_delay_ms: u32,
+    /// An export written before this setting existed imports the app's default.
+    #[serde(default = "connect_confirm_above_default")]
+    pub connect_confirm_above: u32,
     pub update_mode: UpdateMode,
     pub update_checks: bool,
     pub vault_idle_lock_minutes: Option<u32>,
@@ -184,6 +188,9 @@ setting_keys! {
         |s: &PortableSettings| format!("{:?}", s.connect_bar_chord);
     TooltipDelay, "tooltip_delay_ms", tooltip_delay_ms, |_: &LockedFields| false,
         |s: &PortableSettings| format!("{} ms", s.tooltip_delay_ms);
+    ConnectConfirm, "connect_confirm_above", connect_confirm_above,
+        |l: &LockedFields| l.connect_confirm_above,
+        |s: &PortableSettings| format!("{} sessions", s.connect_confirm_above);
     UpdateMode, "update_mode", update_mode, |l: &LockedFields| l.update_mode,
         |s: &PortableSettings| show_update_mode(&s.update_mode);
     UpdateChecks, "update_checks", update_checks, |l: &LockedFields| l.background_checks,
@@ -213,6 +220,10 @@ setting_keys! {
     HostKeyLegacyAlgorithms, "ssh_host_key.allow_legacy_hostkey_algos",
         host_key_allow_legacy_algorithms, |l: &LockedFields| l.ssh_host_key_legacy,
         |s: &PortableSettings| show_choice(s.host_key_allow_legacy_algorithms);
+}
+
+fn connect_confirm_above_default() -> u32 {
+    UserSettings::DEFAULT_CONNECT_CONFIRM_ABOVE
 }
 
 fn lock_on_screen_lock_default() -> bool {
@@ -263,10 +274,11 @@ fn show_proxy(proxy: &ProxyMode) -> String {
 impl PortableSettings {
     /// The `UserSettings` fields an export carries; the guard test keeps this and
     /// [`Self::EXCLUDED`] equal to the fields of [`UserSettings`].
-    pub const INCLUDED: [&'static str; 11] = [
+    pub const INCLUDED: [&'static str; 12] = [
         "theme",
         "connect_bar_chord",
         "tooltip_delay_ms",
+        "connect_confirm_above",
         "update_mode",
         "update_checks",
         "vault_idle_lock_minutes",
@@ -303,6 +315,7 @@ impl PortableSettings {
             theme: user.theme,
             connect_bar_chord: user.connect_bar_chord,
             tooltip_delay_ms: user.tooltip_delay_ms,
+            connect_confirm_above: user.connect_confirm_above,
             update_mode: user.update_mode.clone(),
             update_checks: user.update_checks,
             vault_idle_lock_minutes: user.vault_idle_lock_minutes,
@@ -376,6 +389,7 @@ impl PortableSettings {
         user.theme = portable.theme;
         user.connect_bar_chord = portable.connect_bar_chord;
         user.tooltip_delay_ms = portable.tooltip_delay_ms;
+        user.connect_confirm_above = portable.connect_confirm_above;
         user.update_mode = portable.update_mode;
         user.update_checks = portable.update_checks;
         user.vault_idle_lock_minutes = portable.vault_idle_lock_minutes;

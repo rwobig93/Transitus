@@ -442,6 +442,12 @@ pub struct UserSettings {
     /// [`crate::settings::MAX_TOOLTIP_DELAY_MS`].
     #[serde(default = "default_tooltip_delay_ms")]
     pub tooltip_delay_ms: u32,
+    /// Sessions a multi-connect (a folder's "Connect to all sessions", a multi-selection) may
+    /// open before it asks first; `0` never asks. An admin policy can override it. A file
+    /// written without it loads [`UserSettings::DEFAULT_CONNECT_CONFIRM_ABOVE`]; resolution
+    /// clamps it to [`crate::settings::MAX_CONNECT_CONFIRM_ABOVE`].
+    #[serde(default = "default_connect_confirm_above")]
+    pub connect_confirm_above: u32,
     pub update_mode: UpdateMode,
     /// Whether the app looks for updates by itself, on a schedule (15-8); on by default. A manual
     /// "Check now" does not depend on it. An admin policy `updates_enabled` value wins and locks it
@@ -512,6 +518,11 @@ fn default_tooltip_delay_ms() -> u32 {
     UserSettings::DEFAULT_TOOLTIP_DELAY_MS
 }
 
+/// The serde default of [`UserSettings::connect_confirm_above`].
+fn default_connect_confirm_above() -> u32 {
+    UserSettings::DEFAULT_CONNECT_CONFIRM_ABOVE
+}
+
 /// The serde default of [`UserSettings::update_checks`].
 fn default_update_checks() -> bool {
     true
@@ -558,6 +569,9 @@ impl UserSettings {
 
     /// The default of [`UserSettings::tooltip_delay_ms`].
     pub const DEFAULT_TOOLTIP_DELAY_MS: u32 = 500;
+
+    /// The default of [`UserSettings::connect_confirm_above`].
+    pub const DEFAULT_CONNECT_CONFIRM_ABOVE: u32 = 5;
 }
 
 impl Default for UserSettings {
@@ -569,6 +583,7 @@ impl Default for UserSettings {
             title_bar: TitleBarStyle::default(),
             connect_bar_chord: ConnectBarChord::default(),
             tooltip_delay_ms: default_tooltip_delay_ms(),
+            connect_confirm_above: default_connect_confirm_above(),
             update_mode: UpdateMode::default(),
             update_checks: default_update_checks(),
             vault_idle_lock_minutes: default_vault_idle_lock_minutes(),
@@ -1174,6 +1189,43 @@ mod tests {
     }
 
     #[test]
+    fn the_connect_confirm_threshold_defaults_persists_and_loads_from_an_old_file() {
+        assert_eq!(UserSettings::default().connect_confirm_above, 5);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        let path = dir.path().join("settings.toml");
+
+        for stored in [0, 12, 1000] {
+            store
+                .save(&UserSettings {
+                    connect_confirm_above: stored,
+                    ..UserSettings::default()
+                })
+                .expect("save");
+            let loaded = store.load().expect("load").into_value();
+            assert_eq!(loaded.connect_confirm_above, stored);
+            store.save(&loaded).expect("save again");
+            let text = std::fs::read_to_string(&path).expect("read");
+            assert!(text.contains("schema_version = 1"), "{text}");
+            assert!(
+                text.contains(&format!("connect_confirm_above = {stored}")),
+                "{text}"
+            );
+        }
+
+        let old: String = std::fs::read_to_string(&path)
+            .expect("read")
+            .lines()
+            .filter(|line| !line.contains("connect_confirm_above"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        let loaded = store.load().expect("old file loads").into_value();
+        assert_eq!(loaded.connect_confirm_above, 5);
+    }
+
+    #[test]
     fn a_settings_file_without_a_title_bar_loads_the_custom_title_bar() {
         assert_eq!(UserSettings::default().title_bar, TitleBarStyle::Custom);
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1422,6 +1474,7 @@ mod tests {
             title_bar: TitleBarStyle::Native,
             connect_bar_chord: ConnectBarChord::CtrlShift,
             tooltip_delay_ms: 1300,
+            connect_confirm_above: 12,
             update_mode: UpdateMode::Auto {
                 install_window: TimeWindow {
                     start_hour: 1,
@@ -1491,6 +1544,7 @@ mod tests {
             title_bar: TitleBarStyle::Native,
             connect_bar_chord: ConnectBarChord::Off,
             tooltip_delay_ms: 1300,
+            connect_confirm_above: 12,
             update_mode: UpdateMode::Auto {
                 install_window: TimeWindow {
                     start_hour: 2,

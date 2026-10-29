@@ -25,7 +25,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 
 ## Settings
 
-31 settings, 40 registry values plus the `ProtocolProfiles` subkey. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
+32 settings, 41 registry values plus the `ProtocolProfiles` subkey. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
 
 | Setting | Registry value | TOML key | Allowed values | Unmanaged default |
 | --- | --- | --- | --- | --- |
@@ -54,6 +54,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | Update mode | `UpdateMode` (string), plus five `UpdateInstallWindow*` DWORDs | `update_mode` | `Notify`, or `Auto` with an install window | `Notify` |
 | Terminal escape sequence strict mode | `EscapeStrictMode` (DWORD) | `escape_strict_mode` | `0` or `1`, `false` or `true` | off |
 | Maximum terminal scrollback lines | `TerminalScrollbackMaxLines` (DWORD) | `terminal_scrollback_max_lines` | `0` to `100000` | no cap, sessions keep up to `100000` |
+| Connect confirmation threshold | `ConnectConfirmAbove` (DWORD) | `connect_confirm_above` | `0` to `1000` | users choose, default `5` |
 | SSH unknown host keys | `SshHostKeyTofu` (DWORD) | `ssh_host_key_tofu` | `0` or `1`, `false` or `true` | users choose, prompt |
 | SSH strict key exchange required | `SshStrictKexRequired` (DWORD) | `ssh_strict_kex_required` | `0` or `1`, `false` or `true` | users choose, warn only |
 | SSH legacy host key algorithms | `SshAllowLegacyHostKeyAlgorithms` (DWORD) | `ssh_allow_legacy_host_key_algorithms` | `0` or `1`, `false` or `true` | users choose, refused |
@@ -87,6 +88,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | Update mode | `Notify` announces updates. `Auto` also installs them inside a daily window on chosen days of the week, see below | Yes |
 | Terminal escape sequence strict mode | `1` denies every reply a program in a terminal can ask Transitus for (window title reports, DECRQSS and color queries) and every OSC 52 clipboard action, in every terminal, whatever the user chose. Hyperlinks still ask before opening. `0` locks strict mode off. The Settings window then shows a locked "Strict escapes" row | Yes |
 | Maximum terminal scrollback lines | The most history lines any terminal tab keeps, rejected (never clamped) outside 0 to 100000; `0` keeps no history. A session or protocol profile that asks for more is held to the cap, the editors show the cap and refuse a larger value, and stored values stay on disk. See [terminal-scrollback-policy.md](terminal-scrollback-policy.md) | Yes, new tabs and reconnects, and open tabs when settings are saved |
+| Connect confirmation threshold | The number of sessions a multi-connect may open before it asks first, rejected (never clamped) outside 0 to 1000; `0` never asks. The Settings window shows a locked "Confirm connect above" row. Scripts and the local API are never asked | Yes, at once when settings are saved or the policy reloads |
 | SSH unknown host keys | `0` refuses a host key that is not in a known hosts file, without a prompt (OpenSSH `StrictHostKeyChecking=yes`). `1` keeps the trust-on-first-use prompt and locks it on. A changed key is refused either way | Yes, applies to the next connection |
 | SSH strict key exchange required | `1` refuses SSH servers that do not support strict key exchange. `0` locks the warning-only behaviour | Yes, applies to the next connection |
 | SSH legacy host key algorithms | `0` refuses DSA and short RSA host keys and SHA-1 `ssh-rsa` host key signatures. `1` accepts them and locks that | Yes, applies to the next connection |

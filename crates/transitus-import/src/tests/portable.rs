@@ -418,6 +418,7 @@ pub(super) fn changed_settings(credential: Option<CredentialRef>) -> UserSetting
         theme: ThemeChoice::Light,
         connect_bar_chord: ConnectBarChord::Off,
         tooltip_delay_ms: 5000,
+        connect_confirm_above: 40,
         update_mode: UpdateMode::Auto {
             install_window: TimeWindow::try_new(2, 0, 4, 30).expect("window"),
         },
@@ -528,6 +529,7 @@ fn locked_settings_are_skipped_and_listed() {
         theme: true,
         proxy: true,
         ssh_host_key_tofu: true,
+        connect_confirm_above: true,
         ..LockedFields::default()
     };
 
@@ -548,7 +550,12 @@ fn locked_settings_are_skipped_and_listed() {
         .collect();
     assert_eq!(
         marked,
-        BTreeSet::from(["theme", "proxy", "ssh_host_key.tofu"])
+        BTreeSet::from([
+            "theme",
+            "proxy",
+            "ssh_host_key.tofu",
+            "connect_confirm_above"
+        ])
     );
     let theme = preview
         .settings_changes()
@@ -567,6 +574,10 @@ fn locked_settings_are_skipped_and_listed() {
     assert_eq!(after.proxy, defaults.proxy);
     assert_eq!(after.ssh_host_key.tofu, defaults.ssh_host_key.tofu);
     assert_eq!(after.tooltip_delay_ms, 5000);
+    assert_eq!(
+        after.connect_confirm_above, defaults.connect_confirm_above,
+        "a managed threshold stays"
+    );
     assert_eq!(after.ssh_host_key.strict_kex_required, Some(true));
     let skipped: BTreeSet<_> = report
         .settings_locked
@@ -574,7 +585,7 @@ fn locked_settings_are_skipped_and_listed() {
         .map(|key| key.name())
         .collect();
     assert_eq!(skipped, marked);
-    assert_eq!(report.settings_applied.len(), SettingKey::ALL.len() - 3);
+    assert_eq!(report.settings_applied.len(), SettingKey::ALL.len() - 4);
 }
 
 #[test]
@@ -739,6 +750,18 @@ fn an_export_without_the_screen_lock_switch_imports_it_as_off() {
 }
 
 #[test]
+fn an_export_without_the_connect_confirm_threshold_imports_the_default() {
+    let mut json =
+        serde_json::to_value(PortableSettings::of(&changed_settings(None))).expect("json");
+    assert_eq!(json["connect_confirm_above"], 40);
+    json.as_object_mut()
+        .expect("object")
+        .remove("connect_confirm_above");
+    let old: PortableSettings = serde_json::from_value(json).expect("an older export loads");
+    assert_eq!(old.connect_confirm_above, 5);
+}
+
+#[test]
 fn every_portable_field_has_a_key_and_nothing_else_is_written() {
     let portable = PortableSettings::of(&changed_settings(Some(CredentialRef::random())));
     let changes = portable.changes(&UserSettings::default(), &LockedFields::default());
@@ -764,6 +787,7 @@ fn every_portable_field_has_a_key_and_nothing_else_is_written() {
         theme: _,
         connect_bar_chord: _,
         tooltip_delay_ms: _,
+        connect_confirm_above: _,
         update_mode: _,
         update_checks: _,
         vault_idle_lock_minutes: _,

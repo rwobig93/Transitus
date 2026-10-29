@@ -62,10 +62,11 @@ pub enum RpcErrorCode {
     TabNotBound,
     TabOutOfScope,
     TabGone,
+    TabBusy,
 }
 
 impl RpcErrorCode {
-    const ALL: [RpcErrorCode; 20] = [
+    const ALL: [RpcErrorCode; 21] = [
         Self::ParseError,
         Self::InvalidRequest,
         Self::MethodNotFound,
@@ -86,6 +87,7 @@ impl RpcErrorCode {
         Self::TabNotBound,
         Self::TabOutOfScope,
         Self::TabGone,
+        Self::TabBusy,
     ];
 
     pub const fn code(self) -> i64 {
@@ -110,6 +112,7 @@ impl RpcErrorCode {
             Self::TabNotBound => -32013,
             Self::TabOutOfScope => -32014,
             Self::TabGone => -32015,
+            Self::TabBusy => -32016,
         }
     }
 
@@ -133,6 +136,7 @@ impl RpcErrorCode {
             ErrorKind::TabNotBound => Self::TabNotBound,
             ErrorKind::TabOutOfScope => Self::TabOutOfScope,
             ErrorKind::TabGone => Self::TabGone,
+            ErrorKind::TabBusy => Self::TabBusy,
         }
     }
 
@@ -156,6 +160,7 @@ impl RpcErrorCode {
             Self::TabNotBound => ErrorKind::TabNotBound,
             Self::TabOutOfScope => ErrorKind::TabOutOfScope,
             Self::TabGone => ErrorKind::TabGone,
+            Self::TabBusy => ErrorKind::TabBusy,
         }
     }
 }

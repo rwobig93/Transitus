@@ -103,7 +103,7 @@ async fn a_host_without_text_reading_is_unavailable() {
             &self,
             _: SendTarget<TabId>,
             _: Vec<u8>,
-            _: LocalShellAccess,
+            _: BroadcastCaller,
         ) -> HostFuture<'_, Vec<TabId>> {
             unreachable!()
         }

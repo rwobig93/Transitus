@@ -297,6 +297,7 @@
 ---| "tab_not_bound" # The run is bound to no tab, so it may not act on one: start it from a tab, pass `--tab` to the CLI, or declare the `tabs:any` scope.
 ---| "tab_out_of_scope" # The run is bound to one tab and the call acts on another, or on tabs it cannot name in advance; acting on other tabs needs the `tabs:any` scope. Also a call that types into or runs a command in a local shell tab without the `tabs:local` scope.
 ---| "tab_gone" # The tab the run is bound to is closed, or is a restored tab that has not connected yet.
+---| "tab_busy" # Another script run holds the tab until it ends: Transitus started that run from the tab, and only it may type into, run commands in, press buttons in or disconnect the tab.
 
 ---@class EventSessionCreated
 ---@field event "session_created"

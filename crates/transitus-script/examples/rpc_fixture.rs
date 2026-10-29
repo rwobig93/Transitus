@@ -18,8 +18,8 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::LockedFields;
 use transitus_script::api::{
-    Api, ApiError, CallOrigin, CommandMode, CommandOutput, CompletedBy, ErrorKind, FormFieldType,
-    Host, HostFuture, LocalShellAccess, RunCommandSpec, ScreenText, SecretValue, SendResult, TabId,
+    Api, ApiError, BroadcastCaller, CallOrigin, CommandMode, CommandOutput, CompletedBy, ErrorKind,
+    FormFieldType, Host, HostFuture, RunCommandSpec, ScreenText, SecretValue, SendResult, TabId,
     TabInfo, TabKind, TabState, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_script::rpc::{
@@ -130,7 +130,7 @@ impl Host for FakeGui {
         &self,
         _target: SendTarget<TabId>,
         _bytes: Vec<u8>,
-        _local_shells: LocalShellAccess,
+        _caller: BroadcastCaller,
     ) -> HostFuture<'_, Vec<TabId>> {
         Box::pin(async { Ok(Vec::new()) })
     }

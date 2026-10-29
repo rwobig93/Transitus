@@ -375,7 +375,7 @@ class EndpointSettings(TypedDict):
 EngineId: TypeAlias = Literal["lua", "javascript", "python"]
 
 # What went wrong, shared by API errors and script errors so callers branch on one set.
-ErrorKind: TypeAlias = Literal["invalid_request", "unknown_method", "not_found", "permission_denied", "timeout", "cancelled", "resource_limit", "unavailable", "storage", "script", "tab_not_bound", "tab_out_of_scope", "tab_gone"]
+ErrorKind: TypeAlias = Literal["invalid_request", "unknown_method", "not_found", "permission_denied", "timeout", "cancelled", "resource_limit", "unavailable", "storage", "script", "tab_not_bound", "tab_out_of_scope", "tab_gone", "tab_busy"]
 
 class EventSessionCreated(TypedDict):
 	event: Literal["session_created"]

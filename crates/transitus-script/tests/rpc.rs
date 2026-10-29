@@ -14,9 +14,9 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::{AdminPolicy, LockedFields, UserSettings, resolve_settings};
 use transitus_script::api::{
-    Api, ApiError, ApiVersion, CallOrigin, ErrorKind, Host, HostFuture, LocalShellAccess,
-    ReadTextSpec, RunKey, RunUpdate, ScreenText, SecretHandle, SecretValue, SendResult, TabAccess,
-    TabId, TabInfo, TextPage, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    Api, ApiError, ApiVersion, BroadcastCaller, CallOrigin, ErrorKind, Host, HostFuture,
+    LocalShellAccess, ReadTextSpec, RunKey, RunUpdate, ScreenText, SecretHandle, SecretValue,
+    SendResult, TabAccess, TabId, TabInfo, TextPage, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_script::rpc::{
     Authenticator, BearerToken, Clock, Endpoint, LocalApiState, RateLimit, RpcClient, RpcConfig,
@@ -102,7 +102,7 @@ impl Host for FakeHost {
         &self,
         _target: SendTarget<TabId>,
         _bytes: Vec<u8>,
-        _local_shells: LocalShellAccess,
+        _caller: BroadcastCaller,
     ) -> HostFuture<'_, Vec<TabId>> {
         Box::pin(async { Ok(Vec::new()) })
     }

@@ -38,6 +38,9 @@ pub enum ErrorKind {
     TabOutOfScope,
     /// The tab the run is bound to is closed, or is a restored tab that has not connected yet.
     TabGone,
+    /// Another script run holds the tab until it ends: Transitus started that run from the tab,
+    /// and only it may type into, run commands in, press buttons in or disconnect the tab.
+    TabBusy,
 }
 
 /// An error from one API operation, the same for every language and transport.
@@ -203,6 +206,7 @@ mod tests {
             (ErrorKind::TabNotBound, "tab_not_bound"),
             (ErrorKind::TabOutOfScope, "tab_out_of_scope"),
             (ErrorKind::TabGone, "tab_gone"),
+            (ErrorKind::TabBusy, "tab_busy"),
         ] {
             assert_eq!(serde_json::to_value(kind).expect("json"), wire);
         }

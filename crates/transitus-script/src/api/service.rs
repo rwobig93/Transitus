@@ -14,7 +14,7 @@ use transitus_core::settings::{LockedFields, ProvidedProfiles};
 use super::cancel::CancelToken;
 use super::error::{ApiError, ErrorKind};
 use super::events::Events;
-use super::host::{CallOrigin, Host, HostFuture, RunKey, SecretGrant};
+use super::host::{BroadcastCaller, CallOrigin, Host, HostFuture, RunKey, SecretGrant};
 use super::model::{BroadcastResult, CommandOutput, TabId, VaultRef, WaitMatch};
 use super::policy::SessionPolicy;
 use super::prompt::UiPrompt;
@@ -127,7 +127,8 @@ impl Api {
         let admitted = match self.admit_local_shells(&request, origin, cancel).await {
             Ok(()) => self.admit_text_read(&request, cancel).await,
             Err(err) => Err(err),
-        };
+        }
+        .and_then(|()| self.admit_tab_hold(&request, origin));
         let result = match admitted {
             Ok(()) => self.dispatch(request, origin, cancel).await,
             Err(err) => Err(err),
@@ -199,6 +200,25 @@ impl Api {
             Some(id) if self.store.scripts_read_blocked(id)? => Err(ApiError::new(
                 ErrorKind::PermissionDenied,
                 "this session does not let scripts read its tab",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuses a call that writes to a tab another run holds with `TabBusy`, before the host is
+    /// asked to write. Reads pass. A broadcast's targets are resolved by the host, which gets the
+    /// caller's run with them and leaves a held tab out.
+    fn admit_tab_hold(&self, request: &Request, origin: &CallOrigin) -> Result<(), ApiError> {
+        let HoldReach::Tab(tab) = HoldReach::of(request) else {
+            return Ok(());
+        };
+        match self.host.tab_holder(tab) {
+            Some(holder) if origin.run() != Some(&holder.run) => Err(ApiError::new(
+                ErrorKind::TabBusy,
+                format!(
+                    "tab {} is in use by the script {} until it ends",
+                    tab.0, holder.label
+                ),
             )),
             _ => Ok(()),
         }
@@ -333,7 +353,11 @@ impl Api {
                         .encode_verbatim(&p.text),
                 };
                 let target = p.target.to_send_target();
-                let sent = host.broadcast(target, bytes, origin.local_shells());
+                let caller = BroadcastCaller {
+                    local_shells: origin.local_shells(),
+                    run: origin.run().cloned(),
+                };
+                let sent = host.broadcast(target, bytes, caller);
                 let tabs = live(cancel, sent).await?;
                 to_json(BroadcastResult { tabs })
             }
@@ -543,6 +567,71 @@ impl<'a> LocalShellReach<'a> {
             | R::SetDefaultProfile(_)
             | R::ListTabs(_)
             | R::Disconnect(_)
+            | R::ReadScreen(_)
+            | R::ReadScrollback(_)
+            | R::ReadText(_)
+            | R::WaitFor(_)
+            | R::ListButtonBars(_)
+            | R::ListVault(_)
+            | R::Confirm(_)
+            | R::Select(_)
+            | R::Choose(_)
+            | R::Checklist(_)
+            | R::Input(_)
+            | R::Form(_)
+            | R::Secret(_) => Self::None,
+        }
+    }
+}
+
+/// What a request writes to a tab, which a run holding the tab keeps from everyone else.
+#[derive(Debug, PartialEq, Eq)]
+enum HoldReach {
+    /// Nothing: reads, the store, dialogs, the tab list.
+    None,
+    /// Types into, runs a command in, presses a button in or disconnects this tab.
+    Tab(TabId),
+    /// Types into the tabs the host resolves the target to.
+    Resolved,
+}
+
+impl HoldReach {
+    /// Exhaustive on purpose, like `LocalShellReach::of`: a new method does not compile until it
+    /// is placed here.
+    fn of(request: &Request) -> Self {
+        use Request as R;
+        match request {
+            R::SendText(p) => Self::Tab(p.tab),
+            R::SendKeys(p) => Self::Tab(p.tab),
+            R::RunCommand(p) => Self::Tab(p.spec().tab()),
+            R::InvokeButton(p) => Self::Tab(p.tab),
+            R::Disconnect(p) => Self::Tab(p.tab),
+            R::Broadcast(_) => Self::Resolved,
+            R::Version(_)
+            | R::RunInfo(_)
+            | R::SetProgress(_)
+            | R::SetResult(_)
+            | R::ListSessions(_)
+            | R::GetSession(_)
+            | R::GetEffectiveSession(_)
+            | R::CreateSession(_)
+            | R::UpdateSession(_)
+            | R::MoveSession(_)
+            | R::DeleteSession(_)
+            | R::Connect(_)
+            | R::ListFolders(_)
+            | R::CreateFolder(_)
+            | R::RenameFolder(_)
+            | R::MoveFolder(_)
+            | R::DeleteFolder(_)
+            | R::ListProfiles(_)
+            | R::GetDefaultProfile(_)
+            | R::GetProfile(_)
+            | R::CreateProfile(_)
+            | R::UpdateProfile(_)
+            | R::DeleteProfile(_)
+            | R::SetDefaultProfile(_)
+            | R::ListTabs(_)
             | R::ReadScreen(_)
             | R::ReadScrollback(_)
             | R::ReadText(_)

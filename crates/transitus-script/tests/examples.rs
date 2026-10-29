@@ -12,8 +12,8 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::LockedFields;
 use transitus_script::api::{
-    Api, ApiError, CallOrigin, CancelToken, CommandMode, CommandOutput, CompletedBy, ErrorKind,
-    Host, HostFuture, LocalShellAccess, Request, RunCommandSpec, ScreenText, ScriptError,
+    Api, ApiError, BroadcastCaller, CallOrigin, CancelToken, CommandMode, CommandOutput,
+    CompletedBy, ErrorKind, Host, HostFuture, Request, RunCommandSpec, ScreenText, ScriptError,
     SendResult, TabId, TabInfo, WaitMatch, WaitPattern,
 };
 use transitus_script::host::{
@@ -56,7 +56,7 @@ impl Host for NoGui {
         &self,
         _target: SendTarget<TabId>,
         _bytes: Vec<u8>,
-        _local_shells: LocalShellAccess,
+        _caller: BroadcastCaller,
     ) -> HostFuture<'_, Vec<TabId>> {
         Box::pin(async { Ok(Vec::new()) })
     }

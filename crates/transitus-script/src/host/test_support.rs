@@ -14,10 +14,10 @@ use super::{
     EngineRegistry, Limits, LogSink, MANIFEST_MARKER, MemoryLog, RunOrigin, RunRequest, ScriptHost,
 };
 use crate::api::{
-    Api, ApiError, CallOrigin, CancelToken, CommandMode, CommandOutput, CompletedBy, ErrorKind,
-    FormFieldType, Host, HostFuture, LocalShellAccess, Request, RunCommandSpec, RunKey, ScreenText,
-    ScriptError, SecretValue, SendResult, TabId, TabInfo, UiAnswer, UiPrompt, WaitMatch,
-    WaitPattern,
+    Api, ApiError, BroadcastCaller, CallOrigin, CancelToken, CommandMode, CommandOutput,
+    CompletedBy, ErrorKind, FormFieldType, Host, HostFuture, Request, RunCommandSpec, RunKey,
+    ScreenText, ScriptError, SecretValue, SendResult, TabId, TabInfo, UiAnswer, UiPrompt,
+    WaitMatch, WaitPattern,
 };
 use crate::rpc::Scope;
 
@@ -79,7 +79,7 @@ impl Host for FakeHost {
         &self,
         _target: SendTarget<TabId>,
         _bytes: Vec<u8>,
-        _local_shells: LocalShellAccess,
+        _caller: BroadcastCaller,
     ) -> HostFuture<'_, Vec<TabId>> {
         Box::pin(async { Ok(Vec::new()) })
     }

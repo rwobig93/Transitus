@@ -9,12 +9,12 @@ use transitus_core::model::{self as domain, ButtonBarId, FolderId, SessionId};
 use transitus_core::storage::TypedStore;
 
 use super::*;
-use crate::api::LocalShellAccess;
 use crate::api::model::{CommandOutput, Event, ScreenText, SendResult, Session, TabId, TabInfo};
 use crate::api::prompt::UiAnswer;
 use crate::api::request::{RunCommandSpec, WaitPattern};
 use crate::api::text::{ReadTextSpec, TextPage};
 use crate::api::validators::ProfileValidators;
+use crate::api::{BroadcastCaller, LocalShellAccess, TabHolder};
 
 mod local_shell;
 mod locks;
@@ -26,6 +26,7 @@ mod run_command;
 mod run_report;
 mod secrets;
 mod tab_binding;
+mod tab_hold;
 mod ui;
 
 /// A host that records what it was asked to do; `wait_for` never matches.
@@ -60,6 +61,10 @@ struct FakeHost {
     sessions: Mutex<HashMap<TabId, SessionId>>,
     /// The progress and results that reached the host, by run.
     run_updates: Mutex<Vec<(RunKey, RunUpdate)>>,
+    /// The run holding each tab.
+    holders: Mutex<HashMap<TabId, TabHolder>>,
+    /// Who each broadcast that reached the host came from.
+    broadcast_callers: Mutex<Vec<BroadcastCaller>>,
 }
 
 impl Host for FakeHost {
@@ -140,7 +145,7 @@ impl Host for FakeHost {
         &self,
         target: SendTarget<TabId>,
         bytes: Vec<u8>,
-        local_shells: LocalShellAccess,
+        caller: BroadcastCaller,
     ) -> HostFuture<'_, Vec<TabId>> {
         let resolved = vec![TabId(1), TabId(2)];
         let local: Vec<TabId> = resolved
@@ -148,10 +153,14 @@ impl Host for FakeHost {
             .copied()
             .filter(|tab| self.local.contains(tab))
             .collect();
-        let sent = local_shells.admit_tabs("broadcast.send", &local).map(|()| {
-            self.broadcasts.lock().expect("lock").push((target, bytes));
-            resolved
-        });
+        let sent = caller
+            .local_shells
+            .admit_tabs("broadcast.send", &local)
+            .map(|()| {
+                self.broadcast_callers.lock().expect("lock").push(caller);
+                self.broadcasts.lock().expect("lock").push((target, bytes));
+                resolved
+            });
         Box::pin(async move { sent })
     }
 
@@ -212,6 +221,10 @@ impl Host for FakeHost {
     fn run_update(&self, run: RunKey, update: RunUpdate) -> HostFuture<'_, ()> {
         self.run_updates.lock().expect("lock").push((run, update));
         Box::pin(async { Ok(()) })
+    }
+
+    fn tab_holder(&self, tab: TabId) -> Option<TabHolder> {
+        self.holders.lock().expect("lock").get(&tab).cloned()
     }
 }
 

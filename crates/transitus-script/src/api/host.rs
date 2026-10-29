@@ -285,6 +285,22 @@ impl CallOrigin {
     }
 }
 
+/// The script run that holds a tab: only it may write to the tab until the run ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabHolder {
+    pub run: RunKey,
+    /// The run's name, such as the script's file name, for the message of a refused call.
+    pub label: String,
+}
+
+/// Who asks a host to broadcast.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BroadcastCaller {
+    pub local_shells: LocalShellAccess,
+    /// The run the call belongs to; `None` for a caller that is not a script run.
+    pub run: Option<RunKey>,
+}
+
 /// The live side of the API, implemented by the GUI over its existing session machinery
 /// (5-11's `Sessions`, 6-1's send, 6-2's button execution, the unlocked vault), so a scripted
 /// action is the same action a user takes. [`super::Api`] adds the timeout and cancellation
@@ -335,14 +351,15 @@ pub trait Host: Send + Sync {
     fn wait_for(&self, tab: TabId, pattern: WaitPattern) -> HostFuture<'_, WaitMatch>;
 
     /// Resolves `target` against what is open, as 6-1's command panel does, writes `bytes` to
-    /// each tab and returns the tabs written to. When `local_shells` is refused and the target
-    /// resolves to a local shell tab, nothing is written and the call fails as
-    /// [`LocalShellAccess::admit_tabs`] says.
+    /// each tab and returns the tabs written to. When the caller's `local_shells` is refused and
+    /// the target resolves to a local shell tab, nothing is written and the call fails as
+    /// [`LocalShellAccess::admit_tabs`] says. A tab held by a run other than the caller's
+    /// (see [`Self::tab_holder`]) is left out of the result and written nothing.
     fn broadcast(
         &self,
         target: SendTarget<TabId>,
         bytes: Vec<u8>,
-        local_shells: LocalShellAccess,
+        caller: BroadcastCaller,
     ) -> HostFuture<'_, Vec<TabId>>;
 
     /// Runs button `index` of `bar` against `tab` through 6-2's button execution.
@@ -421,6 +438,13 @@ pub trait Host: Send + Sync {
     /// it must not fail for a run it does not know.
     fn run_update(&self, _run: RunKey, _update: RunUpdate) -> HostFuture<'_, ()> {
         Box::pin(async { Ok(()) })
+    }
+
+    /// The run that holds `tab`, if one does. [`super::Api`] refuses a write to a held tab from
+    /// any caller but the holder with `tab_busy`. The answer comes from shared state, never from
+    /// the UI thread. A host whose tabs no run holds keeps this default.
+    fn tab_holder(&self, _tab: TabId) -> Option<TabHolder> {
+        None
     }
 }
 

@@ -23,8 +23,8 @@ use transitus_core::model::{ButtonBarId, CredentialRef, Session as StoredSession
 use transitus_core::settings::{LockedFields, UserSettings, open_store};
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
-    Api, ApiError, CallOrigin, CancelToken, ErrorKind, Event, FormRequest, FormValue, Host,
-    HostFuture, LocalShellAccess, Request, ScreenText, SendResult, TabId, TabInfo, UiAnswer,
+    Api, ApiError, BroadcastCaller, CallOrigin, CancelToken, ErrorKind, Event, FormRequest,
+    FormValue, Host, HostFuture, Request, ScreenText, SendResult, TabId, TabInfo, UiAnswer,
     UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_script::host::BuiltinLibrary;
@@ -111,7 +111,7 @@ impl Host for GuiTabs {
         &self,
         _target: SendTarget<TabId>,
         _bytes: Vec<u8>,
-        _local_shells: LocalShellAccess,
+        _caller: BroadcastCaller,
     ) -> HostFuture<'_, Vec<TabId>> {
         Box::pin(async { Ok(Vec::new()) })
     }

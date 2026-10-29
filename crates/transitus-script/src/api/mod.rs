@@ -44,7 +44,10 @@ pub use effective::{EffectiveParent, EffectiveSession, EffectiveSettings, ValueS
 pub(crate) use engine_surface::EngineSurface;
 pub use error::{ApiError, EngineId, ErrorKind, Frame, ScriptError};
 pub use events::Events;
-pub use host::{CallOrigin, Host, HostFuture, LocalShellAccess, RunKey, SecretGrant, TabAccess};
+pub use host::{
+    BroadcastCaller, CallOrigin, Host, HostFuture, LocalShellAccess, RunKey, SecretGrant,
+    TabAccess, TabHolder,
+};
 pub use model::{
     BroadcastResult, BroadcastTarget, ButtonBarSummary, CommandMode, CommandOutput, CompletedBy,
     Event, Folder, LineEnding, NewProfile, Profile, ProfileDeleted, ProfileKind, ProfileSummary,

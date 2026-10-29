@@ -458,7 +458,10 @@ async fn a_send_and_a_broadcast_type_into_a_vnc_tab_and_write_bytes_to_a_termina
             HostCall::Broadcast(
                 SendTarget::AllTabsInWindow,
                 bytes(b"x\r"),
-                api::LocalShellAccess::Refused,
+                api::BroadcastCaller {
+                    local_shells: api::LocalShellAccess::Refused,
+                    run: None,
+                },
                 reply,
             )
         },
@@ -531,7 +534,10 @@ async fn a_send_and_a_broadcast_type_into_a_vnc_tab_and_write_bytes_to_a_termina
             HostCall::Broadcast(
                 SendTarget::AllTabsInWindow,
                 bytes(b"ls\r"),
-                api::LocalShellAccess::Refused,
+                api::BroadcastCaller {
+                    local_shells: api::LocalShellAccess::Refused,
+                    run: None,
+                },
                 reply,
             )
         },

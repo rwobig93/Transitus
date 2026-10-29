@@ -17,9 +17,9 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{BroadcastGroup, ButtonBarId, CredentialRef, SessionId};
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
-    self, ApiError, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind, Host, HostFuture,
-    LocalShellAccess, ProfileValidators, ReadTextSpec, RunCommandSpec, ScreenText, SendResult,
-    TabInfo, TabKind, TabState, TextPage, TextRows, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    self, ApiError, BroadcastCaller, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind, Host,
+    HostFuture, ProfileValidators, ReadTextSpec, RunCommandSpec, ScreenText, SendResult, TabInfo,
+    TabKind, TabState, TextPage, TextRows, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_ssh::profile::AlgorithmValidator;
 use transitus_term::grid::{Grid, Row};
@@ -86,7 +86,7 @@ pub enum HostCall {
     Broadcast(
         SendTarget<api::TabId>,
         Bytes,
-        LocalShellAccess,
+        BroadcastCaller,
         Answer<Vec<api::TabId>>,
     ),
     /// Answered by the automation update, which holds the button bar panel.
@@ -167,8 +167,8 @@ impl HostCall {
             Self::Text(tab, reply) => {
                 reply.send(live.text(tab));
             }
-            Self::Broadcast(target, bytes, local_shells, reply) => {
-                reply.send(live.broadcast(&target, &bytes.0, local_shells));
+            Self::Broadcast(target, bytes, caller, reply) => {
+                reply.send(live.broadcast(&target, &bytes.0, &caller));
             }
             Self::CommandTarget(tab, reply) => {
                 reply.send(live.command_target(tab));
@@ -419,12 +419,12 @@ impl Live<'_> {
 
     /// Resolves `target` as 6-1's send panel does and writes to each tab (VNC tabs are typed
     /// into); returns the tabs written to. A tab the write is refused on is left out. Nothing is
-    /// written when the target reaches a local shell `local_shells` refuses.
+    /// written when the target reaches a local shell the caller may not reach.
     fn broadcast(
         &self,
         target: &SendTarget<api::TabId>,
         bytes: &[u8],
-        local_shells: LocalShellAccess,
+        caller: &BroadcastCaller,
     ) -> Result<Vec<api::TabId>, ApiError> {
         let open = OpenTabs::collect(self.windows, self.sessions);
         let by_number: HashMap<u64, TabId> =
@@ -447,7 +447,7 @@ impl Live<'_> {
             .filter(|tab| self.is_local_shell(**tab))
             .map(|tab| api::TabId(tab.get()))
             .collect();
-        local_shells.admit_tabs("broadcast.send", &local)?;
+        caller.local_shells.admit_tabs("broadcast.send", &local)?;
         let tabs = SendTabs::new(self.windows, self.sessions);
         Ok(resolved
             .into_iter()
@@ -674,9 +674,9 @@ impl Host for GuiHost {
         &self,
         target: SendTarget<api::TabId>,
         bytes: Vec<u8>,
-        local_shells: LocalShellAccess,
+        caller: BroadcastCaller,
     ) -> HostFuture<'_, Vec<api::TabId>> {
-        self.ask(move |reply| HostCall::Broadcast(target, Bytes(bytes), local_shells, reply))
+        self.ask(move |reply| HostCall::Broadcast(target, Bytes(bytes), caller, reply))
     }
 
     fn invoke_button(&self, tab: api::TabId, bar: ButtonBarId, index: u32) -> HostFuture<'_, ()> {

@@ -11,6 +11,8 @@ primary = "#6cb6ff"
 success = "#3ddc84"
 warning = "#ffd400"
 danger = "#ff6b6b"
+inactive = "#333333"
+running = "#5a2fc2"
 
 # The 16 ANSI colors, black to bright white. Black (0) is a light grey because the page is black.
 [terminal]

@@ -483,8 +483,12 @@ impl SessionDetails {
     /// the forwards and the banner; a section with nothing in it is left out.
     pub fn view<'a, M: 'a>(&self) -> Element<'a, M> {
         let section = |heading: &'static str, lines: &[String], danger: bool| {
-            let mut block =
-                column![text(heading).size(style::TEXT_SM).style(text::secondary)].spacing(2);
+            let mut block = column![
+                text(heading)
+                    .size(style::TEXT_SM)
+                    .style(crate::theme::secondary_text)
+            ]
+            .spacing(2);
             for line in lines {
                 let line = text(line.clone()).size(style::TEXT_BASE);
                 block = block.push(if danger {

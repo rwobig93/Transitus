@@ -451,7 +451,7 @@ fn tab_reaches_every_control_in_order() {
         spec: sample_spec("sunset", "Sunset"),
         path: fx.themes_dir().join("sunset.toml"),
     };
-    // Name, six colors, the ANSI switch, the "use" box of a new theme, Cancel and Save.
+    // Name, eight colors, the ANSI switch, the "use" box of a new theme, Cancel and Save.
     let mut new = open(new_theme());
     // No "use" box on a stored theme.
     let mut stored = open(existing);
@@ -459,9 +459,9 @@ fn tab_reaches_every_control_in_order() {
     edit(&mut with_ansi, &fx, Edit::AnsiToggled(true));
 
     for (editors, controls) in [
-        (&mut new, 1 + 6 + 1 + 1 + 2),
-        (&mut stored, 1 + 6 + 1 + 2),
-        (&mut with_ansi, 1 + 6 + 1 + ANSI_COUNT + 1 + 2),
+        (&mut new, 1 + 8 + 1 + 1 + 2),
+        (&mut stored, 1 + 8 + 1 + 2),
+        (&mut with_ansi, 1 + 8 + 1 + ANSI_COUNT + 1 + 2),
     ] {
         let mut ui = Ui::new(editors.view().expect("a view"));
         let focusables = ui.focusables();

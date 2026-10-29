@@ -162,6 +162,8 @@ mod tests {
                 success: "#00cc66".to_owned(),
                 warning: "#ffcc00".to_owned(),
                 danger: "#ee2244".to_owned(),
+                inactive: None,
+                running: None,
             },
             terminal: None,
         }

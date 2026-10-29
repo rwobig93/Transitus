@@ -773,6 +773,8 @@ pub const fn theme_key_label(key: ThemeKey) -> &'static str {
         ThemeKey::Success => "Success",
         ThemeKey::Warning => "Warning",
         ThemeKey::Danger => "Failure",
+        ThemeKey::Inactive => "Inactive",
+        ThemeKey::Running => "Running",
     }
 }
 

@@ -111,6 +111,11 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
         ratio: palette.text.relative_contrast(fill),
         min: floors.text,
     };
+    let primary_fill = theme.extended_palette().primary.base.color;
+    let inactive_pill = Derived::inactive(theme, false);
+    let hovered_inactive_pill = Derived::inactive(theme, true);
+    let running_pill = Derived::running(theme, false);
+    let hovered_running_pill = Derived::running(theme, true);
     let secondary = Derived::secondary_text(theme);
     let secondary_on = |name, fill: Color| Check {
         name,
@@ -207,6 +212,20 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
         Check {
             name: "active vs inactive tab fill",
             ratio: active.color.relative_contrast(inactive.color),
+            min: floors.tab,
+        },
+        text_on("text on inactive pill", inactive_pill.color),
+        text_on("text on hovered inactive pill", hovered_inactive_pill.color),
+        Check {
+            name: "active vs inactive pill fill",
+            ratio: primary_fill.relative_contrast(inactive_pill.color),
+            min: floors.tab,
+        },
+        text_on("text on running pill", running_pill.color),
+        text_on("text on hovered running pill", hovered_running_pill.color),
+        Check {
+            name: "active vs running pill fill",
+            ratio: primary_fill.relative_contrast(running_pill.color),
             min: floors.tab,
         },
         Check {
@@ -565,6 +584,59 @@ mod tests {
             lines.iter().any(|line| line.starts_with("failure text")),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn advice_names_a_pill_whose_text_cannot_be_read_on_any_fill() {
+        // Text one step from the page leaves no fill, floor moved or not, that it reads on.
+        let flat = AppTheme::parse(
+            "id = \"flat\"\nname = \"Flat\"\n[palette]\nbackground = \"#808080\"\n\
+             text = \"#888888\"\nprimary = \"#6cb6ff\"\nsuccess = \"#3ddc84\"\n\
+             warning = \"#ffd400\"\ndanger = \"#ff0000\"\n\
+             inactive = \"#888888\"\nrunning = \"#888888\"\n",
+        )
+        .expect("valid theme");
+
+        let lines = advice(&flat);
+
+        for name in [
+            "text on inactive pill",
+            "text on hovered inactive pill",
+            "text on running pill",
+            "text on hovered running pill",
+        ] {
+            assert!(
+                lines.iter().any(|line| line.starts_with(name)),
+                "{name}: {lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_pill_checks_are_part_of_every_built_in_theme_check() {
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let floors = Floors::of(&app_theme.iced());
+            let checked = checks(&app_theme.iced(), &floors);
+            for name in [
+                "text on inactive pill",
+                "text on hovered inactive pill",
+                "active vs inactive pill fill",
+                "text on running pill",
+                "text on hovered running pill",
+                "active vs running pill fill",
+            ] {
+                let check = checked
+                    .iter()
+                    .find(|check| check.name == name)
+                    .unwrap_or_else(|| panic!("no check named {name}"));
+                assert!(
+                    check.passes(),
+                    "{} {name}: {:.2}",
+                    app_theme.id,
+                    check.ratio
+                );
+            }
+        }
     }
 
     #[test]

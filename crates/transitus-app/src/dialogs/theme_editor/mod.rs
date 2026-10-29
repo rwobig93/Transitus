@@ -3,7 +3,7 @@
 //!
 //! # Layout of the code
 //!
-//! - [`form`] is the draft: name, six palette colors and the optional ANSI colors as typed text,
+//! - [`form`] is the draft: name, eight palette colors and the optional ANSI colors as typed text,
 //!   with validation ([`ThemeForm::build`] ends in `ThemeSpec::validate`, the loader's own check);
 //! - `view` draws the window: the fields, a sample of the draft drawn in the draft's own theme and
 //!   the terminal preview;

@@ -1,4 +1,4 @@
-//! The draft of a custom theme: its name, six palette colors and, optionally, the 16 terminal
+//! The draft of a custom theme: its name, eight palette colors and, optionally, the 16 terminal
 //! ANSI colors, each as the text the user typed.
 //!
 //! The draft keeps two copies of the colors. `shown` is what every field holds, valid or not;
@@ -21,7 +21,7 @@ pub const ANSI_COUNT: usize = 16;
 /// The id and name of the theme the preview is built from.
 const PREVIEW: &str = "preview";
 
-/// One of the six palette colors every theme sets.
+/// One of the eight palette colors every theme sets (the last two may be omitted in a file).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Background,
@@ -30,16 +30,20 @@ pub enum Key {
     Success,
     Warning,
     Danger,
+    Inactive,
+    Running,
 }
 
 impl Key {
-    pub const ALL: [Key; 6] = [
+    pub const ALL: [Key; 8] = [
         Key::Background,
         Key::Text,
         Key::Primary,
         Key::Success,
         Key::Warning,
         Key::Danger,
+        Key::Inactive,
+        Key::Running,
     ];
 
     fn index(self) -> usize {
@@ -76,7 +80,7 @@ impl Field {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Content {
     name: String,
-    palette: [String; 6],
+    palette: [String; 8],
     ansi_enabled: bool,
     ansi: [String; ANSI_COUNT],
 }
@@ -101,6 +105,8 @@ impl Content {
                 p.success.clone(),
                 p.warning.clone(),
                 p.danger.clone(),
+                p.inactive_hex(),
+                p.running_hex(),
             ],
             ansi_enabled: spec.terminal.is_some(),
             ansi,
@@ -134,7 +140,16 @@ impl Content {
     }
 
     fn spec(&self, id: &str, name: &str) -> ThemeSpec {
-        let [background, text, primary, success, warning, danger] = self.palette.clone();
+        let [
+            background,
+            text,
+            primary,
+            success,
+            warning,
+            danger,
+            inactive,
+            running,
+        ] = self.palette.clone();
         ThemeSpec {
             id: id.to_owned(),
             name: name.to_owned(),
@@ -145,6 +160,8 @@ impl Content {
                 success,
                 warning,
                 danger,
+                inactive: Some(inactive),
+                running: Some(running),
             },
             terminal: self.ansi_enabled.then(|| TerminalSpec {
                 ansi: self.ansi.to_vec(),
@@ -306,6 +323,8 @@ pub(super) fn sample_spec(id: &str, name: &str) -> ThemeSpec {
             success: "#00cc66".to_owned(),
             warning: "#ffcc00".to_owned(),
             danger: "#ff6b81".to_owned(),
+            inactive: Some("#304050".to_owned()),
+            running: Some("#8855cc".to_owned()),
         },
         terminal: None,
     }
@@ -323,6 +342,8 @@ mod tests {
 
     const TEXT: Field = Field::Palette(Key::Text);
     const BACKGROUND: Field = Field::Palette(Key::Background);
+    const INACTIVE: Field = Field::Palette(Key::Inactive);
+    const RUNNING: Field = Field::Palette(Key::Running);
 
     #[test]
     fn a_new_theme_starts_from_the_active_theme() {
@@ -368,6 +389,52 @@ mod tests {
         }
         assert!(form.is_invalid(BACKGROUND));
         assert!(!form.is_invalid(TEXT));
+    }
+
+    #[test]
+    fn a_theme_without_pill_colors_opens_with_the_derived_ones_and_is_not_dirty() {
+        let mut spec = sample_spec("old", "Old");
+        spec.palette.inactive = None;
+        spec.palette.running = None;
+        let (inactive, running) = (spec.palette.inactive_hex(), spec.palette.running_hex());
+
+        let form = ThemeForm::edit(&spec);
+
+        assert_eq!(form.text(INACTIVE), inactive);
+        assert_eq!(form.text(RUNNING), running);
+        assert!(parse_hex(&inactive).is_some() && parse_hex(&running).is_some());
+        assert!(!form.is_dirty());
+        assert!(!form.is_invalid(INACTIVE) && !form.is_invalid(RUNNING));
+    }
+
+    #[test]
+    fn editing_the_pill_colors_saves_them() {
+        let (_dir, catalog) = catalog();
+        let mut form = ThemeForm::edit(&sample_spec("sunset", "Sunset"));
+
+        form.set_text(INACTIVE, "#112233".to_owned());
+        form.set_text(RUNNING, "#445566".to_owned());
+
+        assert!(form.is_dirty());
+        let built = form.build(&catalog).expect("valid");
+        assert_eq!(built.palette.inactive.as_deref(), Some("#112233"));
+        assert_eq!(built.palette.running.as_deref(), Some("#445566"));
+        assert_eq!(form.swatch(RUNNING), Color::from_rgb8(0x44, 0x55, 0x66));
+    }
+
+    #[test]
+    fn invalid_pill_colors_are_reported_with_the_others() {
+        let (_dir, catalog) = catalog();
+        let mut form = ThemeForm::new(&sample_spec("base", "Base"));
+        form.set_text(INACTIVE, "grey".to_owned());
+        form.set_text(RUNNING, "#12".to_owned());
+
+        let problems = form.build(&catalog).expect_err("blocked");
+
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        for field in [INACTIVE, RUNNING] {
+            assert!(problems.contains(&strings::theme_invalid_field(&field.label())));
+        }
     }
 
     #[test]

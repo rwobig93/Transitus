@@ -1438,7 +1438,7 @@ impl ButtonBarPanel {
         {
             body = body.push(
                 ClippedLine::new(strings::button_bars_target(title), TEXT_SIZE)
-                    .style(text::secondary)
+                    .style(crate::theme::secondary_text)
                     .view(),
             );
         }

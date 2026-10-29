@@ -7,13 +7,15 @@
 //! id = "dark"          # lowercase ascii letters, digits, `-` and `_`
 //! name = "Dark"        # shown in the UI
 //!
-//! [palette]            # every key is required, `#rrggbb` only
+//! [palette]            # the first six keys are required, `#rrggbb` only
 //! background = "#0a0a0b"
 //! text = "#e4e4e7"
 //! primary = "#4f8cff"
 //! success = "#3fb97a"
 //! warning = "#e0a030"
 //! danger = "#f0616d"
+//! inactive = "#3f3f46" # optional: fill of inactive pills; default: the page toward the text
+//! running = "#6b46c1"  # optional: fill of running pills; default: primary halfway to danger
 //!
 //! [terminal]           # optional: the terminal's 16 ANSI colors, black to bright white
 //! ansi = ["#000000", ...]   # exactly 16 entries; without it the terminal keeps xterm's
@@ -142,6 +144,47 @@ pub struct PaletteSpec {
     pub success: String,
     pub warning: String,
     pub danger: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inactive: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<String>,
+}
+
+impl PaletteSpec {
+    /// The inactive color as `#rrggbb`: the declared one, else the derived default. Blank when
+    /// the colors it derives from are not colors.
+    pub fn inactive_hex(&self) -> String {
+        self.inactive.clone().unwrap_or_else(|| {
+            let colors = (
+                parse_color("background", &self.background),
+                parse_color("text", &self.text),
+            );
+            match colors {
+                (Ok(background), Ok(text)) => hex(Derived::default_inactive(background, text)),
+                _ => String::new(),
+            }
+        })
+    }
+
+    /// The running color as `#rrggbb`: the declared one, else the derived default. Blank when
+    /// the colors it derives from are not colors.
+    pub fn running_hex(&self) -> String {
+        self.running.clone().unwrap_or_else(|| {
+            let colors = (
+                parse_color("primary", &self.primary),
+                parse_color("danger", &self.danger),
+            );
+            match colors {
+                (Ok(primary), Ok(danger)) => hex(Derived::default_running(primary, danger)),
+                _ => String::new(),
+            }
+        })
+    }
+}
+
+fn hex(color: Color) -> String {
+    let [r, g, b, _] = color.into_rgba8();
+    format!("#{r:02x}{g:02x}{b:02x}")
 }
 
 impl ThemeSpec {
@@ -164,6 +207,10 @@ pub struct AppTheme {
     /// The user theme file this theme was loaded from; `None` for a built-in.
     pub path: Option<PathBuf>,
     iced: iced::Theme,
+    /// The `inactive` and `running` colors as declared, for [`Self::spec`]; the theme itself
+    /// carries the derived default when they are absent.
+    inactive: Option<Color>,
+    running: Option<Color>,
     /// The terminal's ANSI colors when the theme sets them (`[terminal] ansi`).
     ansi: Option<[Rgb; ANSI_COLORS]>,
 }
@@ -187,28 +234,61 @@ impl AppTheme {
             warning: parse_color("warning", &p.warning)?,
             danger: parse_color("danger", &p.danger)?,
         };
+        let inactive = p
+            .inactive
+            .as_deref()
+            .map(|value| parse_color("inactive", value))
+            .transpose()?;
+        let running = p
+            .running
+            .as_deref()
+            .map(|value| parse_color("running", value))
+            .transpose()?;
         let ansi = file
             .terminal
             .as_ref()
             .map(|terminal| parse_ansi(&terminal.ansi))
             .transpose()?;
-        let iced = iced::Theme::custom(file.name.clone(), palette);
+        let iced = iced::Theme::custom_with_fn(file.name.clone(), palette, |palette| {
+            Self::extended(palette, inactive, running)
+        });
         Ok(Self {
             id: file.id,
             name: file.name,
             path: None,
             iced,
+            inactive,
+            running,
             ansi,
         })
+    }
+
+    /// iced's extended palette with `secondary` carrying the pill fills (see [`Derived::inactive`]
+    /// and [`Derived::running`]): base is the inactive fill, weak the running fill, strong the
+    /// hovered inactive fill.
+    fn extended(
+        palette: Palette,
+        inactive: Option<Color>,
+        running: Option<Color>,
+    ) -> palette::Extended {
+        let inactive =
+            inactive.unwrap_or_else(|| Derived::default_inactive(palette.background, palette.text));
+        let running =
+            running.unwrap_or_else(|| Derived::default_running(palette.primary, palette.danger));
+        let text = palette.text;
+        palette::Extended {
+            secondary: palette::Secondary {
+                base: palette::Pair::new(inactive, text),
+                weak: palette::Pair::new(running, text),
+                strong: palette::Pair::new(Derived::pill_hover(inactive, text), text),
+            },
+            ..palette::Extended::generate(palette)
+        }
     }
 
     /// The theme as file contents, with every color as lowercase `#rrggbb`.
     pub fn spec(&self) -> ThemeSpec {
         let palette = self.iced.palette();
-        let hex = |color: Color| {
-            let [r, g, b, _] = color.into_rgba8();
-            format!("#{r:02x}{g:02x}{b:02x}")
-        };
         ThemeSpec {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -219,6 +299,8 @@ impl AppTheme {
                 success: hex(palette.success),
                 warning: hex(palette.warning),
                 danger: hex(palette.danger),
+                inactive: self.inactive.map(hex),
+                running: self.running.map(hex),
             },
             terminal: self.ansi.map(|ansi| TerminalSpec {
                 ansi: ansi
@@ -386,8 +468,9 @@ pub enum TabStatus {
 /// palette that already clears its floor keeps iced's look.
 ///
 /// iced derives `secondary`, `background.weak/strong` and `primary.weak` from the page color
-/// alone (`secondary.base` is also the fill of the stock secondary button), so the six palette colors
-/// cannot lift them independently.
+/// alone, so the six palette colors cannot lift them independently. The theme's own `secondary`
+/// is replaced by the pill fills (`base` inactive, `weak` running, `strong` hovered inactive),
+/// which [`Self::inactive`] and [`Self::running`] read; iced's stock secondary styles are unused.
 pub struct Derived;
 
 impl Derived {
@@ -400,6 +483,12 @@ impl Derived {
     const RAISED_MIX: f32 = 0.08;
     const HOVER_MIX: f32 = 0.14;
     const BORDER_MIX: f32 = 0.16;
+    /// How far the page moves toward the body text for the default inactive pill fill.
+    const INACTIVE_MIX: f32 = 0.22;
+    /// How far primary moves toward danger for the default running pill fill.
+    const RUNNING_MIX: f32 = 0.5;
+    /// How far a pill fill moves toward the body text while hovered.
+    const PILL_HOVER_MIX: f32 = 0.12;
     /// Starting alphas of the section title glass: the text-colored frost at the top and the
     /// accent tint at the bottom.
     const GLASS_FROST: f32 = 0.22;
@@ -468,7 +557,9 @@ impl Derived {
             Self::hover_fill(theme),
         ];
         Self::toward(
-            theme.extended_palette().secondary.base.color,
+            palette::Secondary::generate(palette.background, palette.text)
+                .base
+                .color,
             palette.text,
             |color| {
                 fills
@@ -595,6 +686,58 @@ impl Derived {
             Self::toward(strongest, theme.palette().text, apart)
         };
         palette::Pair::new(fill, background.strong.text)
+    }
+
+    /// The fill of an inactive pill (a drawer tab that is not selected), hovered or not:
+    /// `secondary.base` (`secondary.strong` when hovered) moved toward the page until the body
+    /// text reaches the text floor on it.
+    pub fn inactive(theme: &iced::Theme, hovered: bool) -> palette::Pair {
+        let secondary = &theme.extended_palette().secondary;
+        Self::pill_fill(
+            theme,
+            if hovered {
+                secondary.strong
+            } else {
+                secondary.base
+            },
+        )
+    }
+
+    /// The fill of a running pill (work in progress), hovered or not: `secondary.weak` (blended
+    /// toward the text when hovered) moved toward the page until the body text reaches the text
+    /// floor on it.
+    pub fn running(theme: &iced::Theme, hovered: bool) -> palette::Pair {
+        let running = theme.extended_palette().secondary.weak;
+        let start = if hovered {
+            Self::pill_hover(running.color, theme.palette().text)
+        } else {
+            running.color
+        };
+        Self::pill_fill(theme, palette::Pair::new(start, running.text))
+    }
+
+    fn pill_fill(theme: &iced::Theme, start: palette::Pair) -> palette::Pair {
+        let palette = theme.palette();
+        let min = Level::of(theme).text + Self::MARGIN;
+        let fill = Self::toward(start.color, palette.background, |color| {
+            palette.text.relative_contrast(color) >= min
+        });
+        palette::Pair::new(fill, palette.text)
+    }
+
+    /// The default inactive fill: the page moved toward the text.
+    fn default_inactive(background: Color, text: Color) -> Color {
+        Self::blend(background, text, Self::INACTIVE_MIX)
+    }
+
+    /// The default running fill: primary moved toward danger, a hue none of the four status
+    /// colors has.
+    fn default_running(primary: Color, danger: Color) -> Color {
+        Self::blend(primary, danger, Self::RUNNING_MIX)
+    }
+
+    fn pill_hover(fill: Color, text: Color) -> Color {
+        Self::blend(fill, text, Self::PILL_HOVER_MIX)
     }
 
     /// `from` moved toward `to` by `amount` (0 to 1), mixed in sRGB so a small amount is a small
@@ -1273,9 +1416,177 @@ mod tests {
                 success: "#00cc66".to_owned(),
                 warning: "#ffcc00".to_owned(),
                 danger: "#ee2244".to_owned(),
+                inactive: Some("#405060".to_owned()),
+                running: Some("#7040c0".to_owned()),
             },
             terminal: ansi.map(|ansi| TerminalSpec { ansi }),
         }
+    }
+
+    fn without_pill_colors(mut spec: ThemeSpec) -> ThemeSpec {
+        spec.palette.inactive = None;
+        spec.palette.running = None;
+        spec
+    }
+
+    fn built_in(id: &str) -> iced::Theme {
+        ThemeCatalog::builtin()
+            .get(id)
+            .expect("built-in theme")
+            .iced()
+    }
+
+    const BUILT_IN_IDS: [&str; 4] = [
+        DARK_ID,
+        LIGHT_ID,
+        HIGH_CONTRAST_DARK_ID,
+        HIGH_CONTRAST_LIGHT_ID,
+    ];
+
+    #[test]
+    fn a_theme_without_pill_colors_loads_and_gets_the_derived_defaults() {
+        let original = without_pill_colors(spec("sunset", None));
+        let text = original.to_toml();
+        assert!(!text.contains("inactive") && !text.contains("running"));
+
+        let parsed = AppTheme::parse(&text).expect("the file loads");
+
+        assert_eq!(parsed.spec(), original, "absent colors stay absent");
+        let theme = parsed.iced();
+        let palette = theme.palette();
+        let secondary = theme.extended_palette().secondary;
+        assert_eq!(
+            secondary.base.color,
+            Derived::default_inactive(palette.background, palette.text)
+        );
+        assert_eq!(
+            secondary.weak.color,
+            Derived::default_running(palette.primary, palette.danger)
+        );
+        let declared = spec("sunset", None).validate().expect("valid").iced();
+        assert_eq!(
+            declared.extended_palette().secondary.base.color,
+            Color::from_rgb8(0x40, 0x50, 0x60)
+        );
+        assert_eq!(
+            declared.extended_palette().secondary.weak.color,
+            Color::from_rgb8(0x70, 0x40, 0xc0)
+        );
+    }
+
+    #[test]
+    fn an_invalid_pill_color_is_rejected_by_name() {
+        for field in ["inactive", "running"] {
+            let mut bad = spec("sunset", None);
+            match field {
+                "inactive" => bad.palette.inactive = Some("nope".to_owned()),
+                _ => bad.palette.running = Some("nope".to_owned()),
+            }
+            assert!(
+                matches!(
+                    bad.validate(),
+                    Err(ThemeError::InvalidColor { field: f, ref value }) if f == field && value == "nope"
+                ),
+                "{field}"
+            );
+        }
+        let unknown = format!("{}glow = \"#ffffff\"\n", spec("sunset", None).to_toml());
+        assert!(matches!(
+            AppTheme::parse(&unknown),
+            Err(ThemeError::Parse(_))
+        ));
+    }
+
+    #[test]
+    fn built_in_themes_declare_both_pill_colors_and_the_floor_leaves_them_alone() {
+        for id in BUILT_IN_IDS {
+            let theme = built_in(id);
+            let spec = ThemeCatalog::builtin().get(id).expect("built in").spec();
+            let color = |value: Option<String>| {
+                parse_color("pill", &value.expect("declared in the theme file")).expect("a color")
+            };
+            let (inactive, running) = (color(spec.palette.inactive), color(spec.palette.running));
+
+            assert_eq!(Derived::inactive(&theme, false).color, inactive, "{id}");
+            assert_eq!(Derived::running(&theme, false).color, running, "{id}");
+            assert_ne!(
+                Derived::inactive(&theme, true).color,
+                Derived::inactive(&theme, false).color,
+                "{id}"
+            );
+            assert_ne!(
+                Derived::running(&theme, true).color,
+                Derived::running(&theme, false).color,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_running_fill_is_none_of_the_accent_or_status_colors() {
+        for id in BUILT_IN_IDS {
+            let theme = built_in(id);
+            let palette = theme.palette();
+            let running = Derived::running(&theme, false).color;
+            for other in [
+                palette.primary,
+                palette.success,
+                palette.warning,
+                palette.danger,
+            ] {
+                assert_ne!(running, other, "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn secondary_text_and_the_two_pill_fills_do_not_depend_on_each_other() {
+        let themed = |inactive: &str, running: &str| {
+            let mut spec = spec("sunset", None);
+            spec.palette.inactive = Some(inactive.to_owned());
+            spec.palette.running = Some(running.to_owned());
+            spec.validate().expect("valid").iced()
+        };
+        let (a, b) = (themed("#ff00ff", "#202020"), themed("#00ff00", "#cccccc"));
+
+        assert_eq!(Derived::secondary_text(&a), Derived::secondary_text(&b));
+        let same_running = (themed("#ff00ff", "#123456"), themed("#00ff00", "#123456"));
+        assert_eq!(
+            Derived::running(&same_running.0, false),
+            Derived::running(&same_running.1, false)
+        );
+        assert_eq!(
+            Derived::running(&same_running.0, true),
+            Derived::running(&same_running.1, true)
+        );
+        let same_inactive = (themed("#336699", "#ff00ff"), themed("#336699", "#00ff00"));
+        assert_eq!(
+            Derived::inactive(&same_inactive.0, false),
+            Derived::inactive(&same_inactive.1, false)
+        );
+        assert_eq!(
+            Derived::inactive(&same_inactive.0, true),
+            Derived::inactive(&same_inactive.1, true)
+        );
+    }
+
+    #[test]
+    fn a_missing_running_color_is_primary_halfway_to_danger_and_still_meets_the_floor() {
+        let mut spec = without_pill_colors(spec("sunset", None));
+        // Primary and danger blend to a mid grey; the body text barely reads on it.
+        spec.palette.primary = "#808080".to_owned();
+        spec.palette.danger = "#808080".to_owned();
+        spec.palette.text = "#c0c0c0".to_owned();
+        spec.palette.background = "#000000".to_owned();
+        let theme = spec.validate().expect("valid").iced();
+        let palette = theme.palette();
+        let blend = Derived::default_running(palette.primary, palette.danger);
+
+        assert_eq!(theme.extended_palette().secondary.weak.color, blend);
+        assert!(palette.text.relative_contrast(blend) < floor::TEXT);
+        let moved = Derived::running(&theme, false);
+        assert_ne!(moved.color, blend);
+        assert!(moved.text.relative_contrast(moved.color) >= floor::TEXT);
     }
 
     fn sixteen_colors() -> Vec<String> {
@@ -1286,7 +1597,11 @@ mod tests {
 
     #[test]
     fn a_theme_spec_round_trips_through_toml_and_the_loader() {
-        for original in [spec("sunset", None), spec("sunset", Some(sixteen_colors()))] {
+        for original in [
+            spec("sunset", None),
+            spec("sunset", Some(sixteen_colors())),
+            without_pill_colors(spec("sunset", None)),
+        ] {
             let text = original.to_toml();
             assert_eq!(text.contains("[terminal]"), original.terminal.is_some());
 

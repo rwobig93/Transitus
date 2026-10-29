@@ -102,7 +102,7 @@ impl ThemeEditor {
         card.into_element()
     }
 
-    /// The six palette colors.
+    /// The eight palette colors.
     fn colors(&self) -> Element<'_, Message> {
         let mut card = SectionCard::new(strings::THEME_EDITOR_COLORS);
         for key in Key::ALL {

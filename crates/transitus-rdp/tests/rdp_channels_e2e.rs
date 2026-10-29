@@ -56,6 +56,7 @@ fn start(channels: ChannelConfig) -> (RdpSession, mpsc::Receiver<RdpEvent>) {
     let env = SessionEnv {
         dialer: Dialer::tcp(host, port),
         trust: Arc::new(CertificateTrust::new(Arc::new(MemoryPinStore::default()))),
+        gateway_trust: None,
         prompter: Arc::new(AcceptOnce),
         reconnect: ReconnectPolicy {
             enabled: false,

@@ -1,7 +1,7 @@
 //! Where the RDP byte stream comes from: a [`Dialer`] opens one per connection attempt, a
 //! direct TCP connection ([`Dialer::tcp`]) or anything else that carries bytes to the server,
 //! such as a 5-4 SSH tunnel (`transitus_ssh::tunnel::TunnelStream`, via [`Dialer::new`] and
-//! [`sync_stream`]).
+//! [`sync_stream`]) or an RD Gateway tunnel ([`crate::gateway::GatewayDialer`]).
 
 use std::fmt;
 use std::io;
@@ -15,6 +15,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
 use crate::BoxFuture;
+use crate::gateway::GatewayLimits;
 
 /// TCP keepalive idle time, so a silently dead link surfaces as a read error (and a
 /// reconnect) instead of a frozen desktop. RDP itself has no keepalive PDU.
@@ -29,15 +30,39 @@ impl<T: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static> RdpStream for T 
 pub struct Connection {
     pub stream: Box<dyn RdpStream>,
     pub local_addr: SocketAddr,
+    gateway_limits: Option<GatewayLimits>,
 }
 
 impl Connection {
-    /// A stream with no meaningful local address (a tunnel).
-    pub fn tunnelled(stream: Box<dyn RdpStream>) -> Self {
+    pub fn new(stream: Box<dyn RdpStream>, local_addr: SocketAddr) -> Self {
         Self {
             stream,
-            local_addr: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+            local_addr,
+            gateway_limits: None,
         }
+    }
+
+    /// A stream with no meaningful local address (a tunnel).
+    pub fn tunnelled(stream: Box<dyn RdpStream>) -> Self {
+        Self::new(stream, SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
+    }
+
+    /// A stream through an RD Gateway, which set `limits` for this connection.
+    pub(crate) fn through_gateway(
+        stream: Box<dyn RdpStream>,
+        local_addr: SocketAddr,
+        limits: GatewayLimits,
+    ) -> Self {
+        Self {
+            gateway_limits: Some(limits),
+            ..Self::new(stream, local_addr)
+        }
+    }
+
+    /// The device redirection limits of the RD Gateway the stream goes through; `None` without
+    /// a gateway.
+    pub fn gateway_limits(&self) -> Option<GatewayLimits> {
+        self.gateway_limits
     }
 }
 
@@ -101,10 +126,7 @@ impl Dialer {
                     tracing::debug!(error = %err, "TCP keepalive could not be enabled");
                 }
                 let local_addr = stream.local_addr()?;
-                Ok(Connection {
-                    stream: Box::new(stream),
-                    local_addr,
-                })
+                Ok(Connection::new(Box::new(stream), local_addr))
             })
         })
     }

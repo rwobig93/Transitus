@@ -33,3 +33,8 @@ targets = [
     "aarch64-unknown-linux-gnu",
 ]
 ignore-dev-dependencies = true
+
+# 53-09: the Unlicense of portpicker (sspi `network_client`, for the RD Gateway transport), for
+# that crate only, like its deny.toml exception.
+[portpicker]
+accepted = ["Unlicense"]

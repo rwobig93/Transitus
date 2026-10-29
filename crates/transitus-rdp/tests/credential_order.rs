@@ -120,6 +120,7 @@ async fn connect(
     let env = SessionEnv {
         dialer: Dialer::tcp("127.0.0.1".to_owned(), port),
         trust: Arc::new(CertificateTrust::new(Arc::new(MemoryPinStore::default()))),
+        gateway_trust: None,
         prompter: prompter.clone(),
         reconnect: ReconnectPolicy {
             enabled: false,

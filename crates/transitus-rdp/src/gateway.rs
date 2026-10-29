@@ -1,0 +1,465 @@
+//! The RDP byte stream through a Microsoft RD Gateway (MS-TSGU over HTTPS) on
+//! `ironrdp-mstsgu`: [`GatewayDialer`] builds a session's [`Dialer`].
+//!
+//! # Route
+//!
+//! The gateway is reached directly. `ironrdp-mstsgu` opens its own TCP connections (a second one
+//! for the dual HTTP fallback, more for reauthentication) and only honours `HTTPS_PROXY` and
+//! `NO_PROXY` from the environment, so a gateway cannot be combined with a jump host, a proxy or
+//! the app-wide custom proxy; the app refuses such a session instead of going direct. A
+//! WebSocket tunnel is tried first, the dual HTTP channel second. The gateway account signs in
+//! with Negotiate (Kerberos when sspi finds a KDC, else NTLM), NTLM or Basic, whichever the
+//! gateway offers; smart card and pluggable (PAA) sign-in are not supported. A consent message
+//! is accepted without asking (the library cannot ask on its validating connect path).
+//!
+//! The RDP leg inside the tunnel is unchanged: TLS, pins and CredSSP still name the RDP server,
+//! and a server redirection keeps the gateway and tunnels to the new server
+//! ([`Dialer::redirected`]).
+//!
+//! # Trust
+//!
+//! The gateway certificate is checked by `ironrdp-tls` (webpki over the OS's native roots, no
+//! revocation checks), not by [`crate::tls`], because `ironrdp-mstsgu` secures its connections
+//! itself. When those roots do not vouch for it, the callback accepts the gateway's pin or a
+//! certificate accepted once this session, both kept in the gateway's own
+//! [`CertificateTrust`] (`<data>/rdp/gateway-certificates`), and refuses anything else as an
+//! [`UntrustedCertificate`] of [`CertificateRole::Gateway`], which goes to the certificate
+//! question like a server's. `ironrdp-tls` writes this leg's TLS secrets to the file
+//! `SSLKEYLOGFILE` names, when that variable is set.
+//!
+//! # Limits
+//!
+//! The gateway's device redirection flags turn the clipboard and the shared folder off for that
+//! connection ([`GatewayLimits`]); smart cards stay, as RD Gateway never includes them. The
+//! gateway's idle timeout is not enforced. `ironrdp-mstsgu` still asserts on some gateway
+//! packets: the connect runs on a task of its own and the established tunnel on the library's
+//! task, so a malformed packet fails the connect or ends the stream, never the session thread.
+
+use std::fmt;
+use std::io;
+use std::net::{Ipv6Addr, SocketAddr};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use ironrdp_mstsgu::{GwClient, GwConnectTarget, GwErrorKind, gateway_code_label};
+use ironrdp_tls::{CertificateValidation, CertificateValidationCallback};
+use tokio_rustls::rustls::crypto::ring;
+use transitus_core::logging::Secret;
+use zeroize::Zeroize as _;
+
+use crate::BoxFuture;
+use crate::config::endpoint_of;
+use crate::error::{RdpError, describe};
+use crate::pins::Fingerprint;
+use crate::stream::{Connection, Dialer, sync_stream};
+use crate::tls::{CertificateRole, CertificateTrust, KnownCertificates, UntrustedCertificate};
+
+/// Longest DNS host name.
+const MAX_HOST_LEN: usize = 253;
+/// `HTTP_TUNNEL_REDIR_*` flags of the tunnel authorization response (`redirFlags`, MS-TSGU).
+const REDIR_ENABLE_ALL: u32 = 0x8000_0000;
+const REDIR_DISABLE_ALL: u32 = 0x4000_0000;
+const REDIR_DISABLE_DRIVE: u32 = 0x1;
+const REDIR_DISABLE_CLIPBOARD: u32 = 0x8;
+/// The facility of an HRESULT that wraps a Win32 error code.
+const WIN32_HRESULT: u32 = 0x8007_0000;
+
+/// Installs `ring` as the process's default rustls provider unless one is installed already.
+/// `ironrdp-tls` builds its configuration from the process default, which rustls cannot choose
+/// on its own while both `ring` (this crate) and `aws-lc-rs` (sspi's HTTP client) are compiled in.
+pub fn ensure_process_provider() {
+    // Fails only when a provider is installed already, which serves as well.
+    let _ = ring::default_provider().install_default();
+}
+
+/// Where the gateway listens. The host is a name or an IP address (an IPv6 address with or
+/// without brackets); the port defaults to 443.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GatewayEndpoint {
+    host: String,
+    port: u16,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum GatewayEndpointError {
+    #[error("the RD Gateway host is empty")]
+    Empty,
+    #[error("the RD Gateway host is longer than {MAX_HOST_LEN} bytes")]
+    TooLong,
+    #[error(
+        "the RD Gateway host must be a host name or address, without a scheme, path, user name or spaces"
+    )]
+    Invalid,
+    #[error("the RD Gateway port cannot be 0")]
+    PortZero,
+}
+
+impl GatewayEndpoint {
+    pub const DEFAULT_PORT: u16 = 443;
+
+    pub fn new(host: &str, port: Option<u16>) -> Result<Self, GatewayEndpointError> {
+        let host = host.trim();
+        let bare = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            Some(inner) if inner.parse::<Ipv6Addr>().is_ok() => inner,
+            Some(_) => return Err(GatewayEndpointError::Invalid),
+            None => host,
+        };
+        if bare.is_empty() {
+            return Err(GatewayEndpointError::Empty);
+        }
+        if bare.len() > MAX_HOST_LEN {
+            return Err(GatewayEndpointError::TooLong);
+        }
+        let refused = |c: char| c.is_whitespace() || c.is_control() || "/\\@:?#[]".contains(c);
+        if bare.parse::<Ipv6Addr>().is_err() && bare.chars().any(refused) {
+            return Err(GatewayEndpointError::Invalid);
+        }
+        if port == Some(0) {
+            return Err(GatewayEndpointError::PortZero);
+        }
+        Ok(Self {
+            host: bare.to_owned(),
+            port: port.unwrap_or(Self::DEFAULT_PORT),
+        })
+    }
+
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// `host:port` with an IPv6 host in brackets: what the gateway is dialled and pinned as.
+    pub fn authority(&self) -> String {
+        endpoint_of(&self.host, self.port)
+    }
+}
+
+impl fmt::Display for GatewayEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.authority())
+    }
+}
+
+/// The account that signs in to the gateway: `DOMAIN\user`, a UPN or a bare user name. The
+/// password never appears in `Debug` output.
+#[derive(Debug)]
+pub struct GatewayCredentials {
+    account: String,
+    password: Secret<String>,
+}
+
+impl GatewayCredentials {
+    pub fn new(account: &str, password: Secret<String>) -> Self {
+        Self {
+            account: account.trim().to_owned(),
+            password,
+        }
+    }
+
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+}
+
+/// Device redirection the gateway turned off for a connection. This client redirects no
+/// printers, ports or Plug and Play devices, and smart cards are never turned off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GatewayLimits {
+    pub clipboard_off: bool,
+    pub drive_off: bool,
+}
+
+impl GatewayLimits {
+    /// The limits of a tunnel's redirection flags (none without flags). "Disable all" wins over
+    /// a contradictory "enable all".
+    pub fn from_redirection_flags(flags: Option<u32>) -> Self {
+        let Some(flags) = flags else {
+            return Self::default();
+        };
+        if flags & REDIR_DISABLE_ALL != 0 {
+            return Self {
+                clipboard_off: true,
+                drive_off: true,
+            };
+        }
+        if flags & REDIR_ENABLE_ALL != 0 {
+            return Self::default();
+        }
+        Self {
+            clipboard_off: flags & REDIR_DISABLE_CLIPBOARD != 0,
+            drive_off: flags & REDIR_DISABLE_DRIVE != 0,
+        }
+    }
+
+    /// Whether anything is turned off.
+    pub fn any(self) -> bool {
+        self.clipboard_off || self.drive_off
+    }
+}
+
+/// A gateway connect failure, already classified for the session, carried inside the
+/// `io::Error` of a [`Dialer`] ([`RdpError::from_dial`] takes it out again).
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct GatewayFailure(RdpError);
+
+impl GatewayFailure {
+    pub(crate) fn into_error(self) -> RdpError {
+        self.0
+    }
+
+    fn into_io(self) -> io::Error {
+        io::Error::other(self)
+    }
+}
+
+/// Builds the [`Dialer`] of a session behind an RD Gateway (see the module docs).
+pub struct GatewayDialer {
+    gateway: GatewayEndpoint,
+    credentials: Arc<GatewayCredentials>,
+    trust: Arc<CertificateTrust>,
+    client_name: String,
+    open: Box<OpenFn>,
+}
+
+type OpenFn = dyn Fn(Tunnel) -> BoxFuture<'static, io::Result<Connection>> + Send + Sync;
+
+impl GatewayDialer {
+    /// A dialer to `server_host:server_port` through `gateway`, signing in with `credentials`
+    /// and checking the gateway certificate against `trust` (the gateway's own, not the
+    /// servers'). `client_name` is what the gateway logs for this client.
+    pub fn dialer(
+        gateway: GatewayEndpoint,
+        credentials: GatewayCredentials,
+        trust: Arc<CertificateTrust>,
+        client_name: impl Into<String>,
+        server_host: impl Into<String>,
+        server_port: u16,
+    ) -> Dialer {
+        Self {
+            gateway,
+            credentials: Arc::new(credentials),
+            trust,
+            client_name: client_name.into(),
+            open: Box::new(|tunnel| Box::pin(tunnel.open())),
+        }
+        .route(server_host, server_port)
+    }
+
+    fn route(self, server_host: impl Into<String>, server_port: u16) -> Dialer {
+        let this = Arc::new(self);
+        Dialer::routed(server_host, server_port, move |host, port| {
+            let this = this.clone();
+            let host = host.to_owned();
+            Box::pin(async move { this.dial(host, port).await })
+        })
+    }
+
+    async fn dial(&self, server_host: String, server_port: u16) -> io::Result<Connection> {
+        ensure_process_provider();
+        let endpoint = self.gateway.authority();
+        // The callback runs inside the handshake and cannot read the pins, so they are read now.
+        let known = self
+            .trust
+            .known(&endpoint)
+            .map_err(|error| GatewayFailure(error).into_io())?;
+        (self.open)(Tunnel {
+            gateway: self.gateway.clone(),
+            credentials: self.credentials.clone(),
+            client_name: self.client_name.clone(),
+            server_host,
+            server_port,
+            check: GatewayCertificateCheck::new(endpoint, known),
+        })
+        .await
+    }
+}
+
+/// One tunnel to open: through `gateway` to `server_host:server_port`.
+struct Tunnel {
+    gateway: GatewayEndpoint,
+    credentials: Arc<GatewayCredentials>,
+    client_name: String,
+    server_host: String,
+    server_port: u16,
+    check: GatewayCertificateCheck,
+}
+
+impl Tunnel {
+    async fn open(self) -> io::Result<Connection> {
+        let gateway = self.gateway.clone();
+        let server = endpoint_of(&self.server_host, self.server_port);
+        let mut task = AbortOnDrop(tokio::spawn(self.connect()));
+        let (client, local_addr) = match (&mut task.0).await {
+            Ok(connected) => connected.map_err(|error| GatewayFailure(error).into_io())?,
+            Err(_) => {
+                return Err(GatewayFailure(RdpError::Protocol(format!(
+                    "the RD Gateway {gateway} sent a message this client cannot read"
+                )))
+                .into_io());
+            }
+        };
+        let limits =
+            GatewayLimits::from_redirection_flags(client.tunnel_policy().redirection_flags);
+        tracing::info!(%gateway, %server, ?limits, "RD Gateway tunnel open");
+        Ok(Connection::through_gateway(
+            sync_stream(client),
+            local_addr,
+            limits,
+        ))
+    }
+
+    async fn connect(self) -> Result<(GwClient, SocketAddr), RdpError> {
+        let server = endpoint_of(&self.server_host, self.server_port);
+        // `GwConnectTarget`'s `Debug` prints the password: it is built here only and never
+        // formatted or logged.
+        let mut target = GwConnectTarget {
+            gw_endpoint: self.gateway.authority(),
+            gw_user: self.credentials.account.clone(),
+            gw_pass: self.credentials.password.expose_secret().clone(),
+            smart_card: None,
+            server: self.server_host,
+        };
+        let connected = GwClient::connect_with_port_and_certificate_validation(
+            &target,
+            &self.client_name,
+            self.server_port,
+            CertificateValidation::Strict,
+            Some(self.check.callback()),
+        )
+        .await;
+        target.gw_pass.zeroize();
+        connected.map_err(|error| match self.check.refused() {
+            Some(untrusted) => RdpError::Untrusted(Box::new(untrusted)),
+            None => classify(error.kind(), describe(&error), &self.gateway, &server),
+        })
+    }
+}
+
+/// Aborts the connect task when the dial is dropped (the connect timed out or the session ended).
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The gateway certificate check behind `ironrdp-tls`'s callback, which runs only once the OS
+/// roots refused the certificate.
+#[derive(Clone)]
+struct GatewayCertificateCheck {
+    endpoint: String,
+    known: KnownCertificates,
+    refused: Arc<Mutex<Option<UntrustedCertificate>>>,
+}
+
+impl GatewayCertificateCheck {
+    fn new(endpoint: String, known: KnownCertificates) -> Self {
+        Self {
+            endpoint,
+            known,
+            refused: Arc::default(),
+        }
+    }
+
+    /// Accepts a pinned or accepted-once certificate; records any other for the question.
+    fn check(&self, der: &[u8], reason: &str) -> bool {
+        if self.known.vouch_for(Fingerprint::of(der)) {
+            return true;
+        }
+        let untrusted = self.known.untrusted(
+            &self.endpoint,
+            der,
+            reason.to_owned(),
+            CertificateRole::Gateway,
+        );
+        *self.refused.lock().unwrap_or_else(PoisonError::into_inner) = Some(untrusted);
+        false
+    }
+
+    fn refused(&self) -> Option<UntrustedCertificate> {
+        self.refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    fn callback(&self) -> CertificateValidationCallback {
+        let check = self.clone();
+        Arc::new(move |der, _endpoint, reason| check.check(der, reason))
+    }
+}
+
+/// Sorts a gateway connect error (`detail` describes it) for the session. Texts name the
+/// gateway and the server, never the account.
+fn classify(
+    kind: &GwErrorKind,
+    detail: String,
+    gateway: &GatewayEndpoint,
+    server: &str,
+) -> RdpError {
+    match kind {
+        GwErrorKind::HttpStatus(status @ (401 | 403)) => RdpError::GatewayAuthentication(format!(
+            "{gateway} answered HTTP {status}, check the gateway account"
+        )),
+        GwErrorKind::GatewayCode(code) if is_refusal(*code) => {
+            let label = gateway_code_label(*code).unwrap_or("access denied");
+            RdpError::GatewayAuthentication(format!("{gateway} answered {label} (0x{code:08x})"))
+        }
+        GwErrorKind::UnsupportedExtendedAuthentication(_) | GwErrorKind::UnsupportedFeature => {
+            RdpError::Negotiation(format!(
+                "the RD Gateway {gateway} asks for a sign-in this client does not support (smart card or PAA)"
+            ))
+        }
+        GwErrorKind::GatewayCode(code) if unsupported_sign_in(*code) => RdpError::Negotiation(
+            format!("the RD Gateway {gateway} asks for a sign-in this client does not support"),
+        ),
+        GwErrorKind::InvalidGwTarget
+        | GwErrorKind::InvalidCertificateValidation
+        | GwErrorKind::ConsentDeclined
+        | GwErrorKind::Encode
+        | GwErrorKind::Decode => RdpError::Protocol(format!("RD Gateway {gateway}: {detail}")),
+        _ => RdpError::Connect {
+            endpoint: format!("{server} through the RD Gateway {gateway}"),
+            source: io::Error::other(detail),
+        },
+    }
+}
+
+/// A Win32 code, whether bare or wrapped in an HRESULT.
+fn win32_code(code: u32) -> u32 {
+    if code & 0xFFFF_0000 == WIN32_HRESULT {
+        code & 0xFFFF
+    } else {
+        code
+    }
+}
+
+/// The gateway's authorization and policy refusals (MS-TSGU 2.2.6): the gateway account, its
+/// connection (CAP) or resource (RAP) authorization policy, or a failed reauthentication.
+fn is_refusal(code: u32) -> bool {
+    matches!(
+        win32_code(code),
+        0x0000_0005 // ERROR_ACCESS_DENIED
+            | 0x0000_59DA // E_PROXY_RAP_ACCESSDENIED
+            | 0x0000_59DB // E_PROXY_NAP_ACCESSDENIED (CAP)
+            | 0x0000_59ED // E_PROXY_QUARANTINE_ACCESSDENIED
+            | 0x0000_59F8 // E_PROXY_COOKIE_AUTHENTICATION_ACCESS_DENIED
+            | 0x0000_59FA
+            ..=0x0000_59FC // E_PROXY_REAUTH_{AUTHN,CAP,RAP}_FAILED
+            | 0x0000_5A00 // E_PROXY_REAUTH_NAP_FAILED
+            | 0x8009_030C // SEC_E_LOGON_DENIED
+    )
+}
+
+/// E_PROXY_UNSUPPORTED_AUTHENTICATION_METHOD.
+fn unsupported_sign_in(code: u32) -> bool {
+    win32_code(code) == 0x0000_59F9
+}
+
+#[cfg(test)]
+#[path = "gateway/tests.rs"]
+mod tests;

@@ -64,6 +64,7 @@ fn start(reader: &str) -> (RdpSession, mpsc::Receiver<RdpEvent>) {
     let env = SessionEnv {
         dialer: Dialer::tcp(host, port),
         trust: Arc::new(CertificateTrust::new(Arc::new(MemoryPinStore::default()))),
+        gateway_trust: None,
         prompter: Arc::new(AcceptOnce),
         reconnect: ReconnectPolicy {
             enabled: false,
@@ -160,6 +161,7 @@ async fn rdp_smartcard_e2e_card_sign_in_connects_without_nla() {
     let env = SessionEnv {
         dialer: Dialer::tcp(host, port),
         trust: Arc::new(CertificateTrust::new(Arc::new(MemoryPinStore::default()))),
+        gateway_trust: None,
         prompter: Arc::new(AcceptOnce),
         reconnect: ReconnectPolicy {
             enabled: false,

@@ -119,6 +119,7 @@ fn start_with_trust(
     let session_env = SessionEnv {
         dialer,
         trust: Arc::new(trust),
+        gateway_trust: None,
         prompter,
         reconnect,
         scale_override: None,
@@ -744,6 +745,7 @@ async fn rdp_e2e_a_multi_monitor_layout_fills_each_monitors_framebuffer() {
     let session_env = SessionEnv {
         dialer: Dialer::tcp(env.host.clone(), env.tls_port),
         trust: Arc::new(CertificateTrust::new(Arc::new(MemoryPinStore::default()))),
+        gateway_trust: None,
         prompter: Prompter::new(TrustDecision::AcceptOnce),
         reconnect: no_reconnect(),
         scale_override: None,

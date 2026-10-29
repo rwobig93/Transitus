@@ -7,6 +7,8 @@
 //! - **Server certificate.** Validated against the OS trust store, then the user's pins
 //!   ([`FilePinStore`]); an unknown or changed certificate fails the handshake and goes to the
 //!   [`TrustPrompter`]. Nothing is accepted silently ([`tls`]).
+//! - **RD Gateway certificate.** The OS's native roots, then the gateway's own pins; anything
+//!   else goes to the [`TrustPrompter`] as a gateway certificate ([`gateway`]).
 //! - **NLA.** [`RdpSecurity::Nla`] (the default) offers only CredSSP, so a server without NLA
 //!   fails instead of downgrading; [`RdpSecurity::TlsOnly`] is the per-session opt-out, which
 //!   the UI must flag for the whole session. CredSSP uses NTLM, or Kerberos when sspi finds a
@@ -16,16 +18,17 @@
 //! - **Credentials** arrive per connection in [`Credentials`] (the password is a
 //!   `transitus_core::logging::Secret`) and are never logged by this crate. IronRDP's own
 //!   `Debug` of its connector config would show the password, so that config is built only
-//!   inside the connect call and never formatted.
+//!   inside the connect call and never formatted; the same holds for the gateway's connect
+//!   target, whose `Debug` shows the gateway password.
 //!
 //! # IronRDP findings (versions pinned 2026-09, see Cargo.toml)
 //!
-//! - `ironrdp-tls` accepts any certificate and enables `SSLKEYLOGFILE`; not used.
-//! - RD Gateway: `ironrdp-mstsgu` 0.0.1 skips gateway certificate validation, sends the gateway
-//!   password as HTTP Basic auth to that unverified endpoint, supports no NTLM/Kerberos gateway
-//!   auth, panics (`assert!`) on a short packet and ignores the RDP port. Not used: gateway
-//!   support is a follow-up (own MS-TSGU transport over [`Dialer`] with this crate's TLS
-//!   validation). KDC proxy (MS-KKDCP) likewise.
+//! - `ironrdp-tls` validates only against native roots and always enables `SSLKEYLOGFILE`; the
+//!   RDP leg uses our own TLS ([`tls`]).
+//! - RD Gateway: `ironrdp-mstsgu` 0.1 ([`gateway`]) with gateway certificate validation (native
+//!   roots, then our pins through its callback), Negotiate/NTLM/Basic sign-in and the RDP port;
+//!   it opens its own connections, so no jump host or proxy in front of a gateway, and some
+//!   `assert!`s remain on gateway packets. KDC proxy (MS-KKDCP) is not used.
 //! - Codecs: RemoteFX, planar, interleaved RLE and uncompressed bitmaps through
 //!   `ironrdp-session`. EGFX (`ironrdp-egfx` 0.3) only decodes AVC420 (needs an H.264 decoder)
 //!   and uncompressed surfaces itself; not offered. Bulk compression is on (RDP 6.1, decoded by
@@ -41,7 +44,9 @@
 //! A [`Dialer`] may open any byte stream, so an SSH jump chain (5-4 `TunnelStream`, wrapped
 //! with [`sync_stream`]) carries RDP unchanged; TLS and CredSSP still target the RDP host. A
 //! [`Dialer::routed`] route also carries a server redirection to another host (an RD Connection
-//! Broker's session host): the target is checked like any server, see [`session`].
+//! Broker's session host): the target is checked like any server, see [`session`]. An RD Gateway
+//! ([`GatewayDialer`]) is such a route too: a redirect keeps the gateway and tunnels to the new
+//! server.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -51,6 +56,7 @@ pub mod config;
 mod credssp;
 pub mod display;
 pub mod error;
+pub mod gateway;
 pub mod input;
 mod kdc;
 pub mod multimonitor;
@@ -66,14 +72,18 @@ pub use channels::{ChannelConfig, ClipboardFailure, DriveShare, DriveShareError,
 pub use config::{Credentials, DEFAULT_KEYBOARD_LAYOUT, RdpConfig, RoutingCookie};
 pub use display::{DesktopLayout, ResizeNegotiator};
 pub use error::RdpError;
+pub use gateway::{
+    GatewayCredentials, GatewayDialer, GatewayEndpoint, GatewayEndpointError, GatewayLimits,
+    ensure_process_provider,
+};
 pub use multimonitor::MultiMonitor;
 pub use pins::{FilePinStore, Fingerprint, MemoryPinStore, PinStore};
 pub use reconnect::{Reconnector, Refreshed, RetryRefresh, RetryTarget};
 pub use session::{ConnectionInfo, RDP_CONNECT_TIMEOUT, RdpEvent, RdpSession, SessionEnv};
 pub use stream::{Connection, Dialer, RdpStream, sync_stream};
 pub use tls::{
-    CertificateInfo, CertificateTrust, RDP_PROMPT_TIMEOUT, RejectUntrusted, TrustDecision,
-    TrustProblem, TrustPrompter, UntrustedCertificate,
+    CertificateInfo, CertificateRole, CertificateTrust, RDP_PROMPT_TIMEOUT, RejectUntrusted,
+    TrustDecision, TrustProblem, TrustPrompter, UntrustedCertificate,
 };
 pub use transitus_core::model::RdpSecurity;
 

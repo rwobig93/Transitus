@@ -84,6 +84,13 @@ allow = [
 allow = ["MPL-2.0"]
 crate = "serialport"
 
+# 53-09: sspi's `network_client` (required by ironrdp-mstsgu, the RD Gateway transport) picks a
+# free local port with portpicker, released under the Unlicense (OSI approved, public domain
+# dedication). Scoped to that crate; about.toml accepts it for the same crate only.
+[[licenses.exceptions]]
+allow = ["Unlicense"]
+crate = "portpicker"
+
 # This section is considered when running `cargo deny check bans`.
 [bans]
 multiple-versions = "warn"

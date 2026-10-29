@@ -30,14 +30,19 @@ const LOG_FILE_PREFIX: &str = "transitus";
 ///   trace session and sub-session keys and the plain authenticator.
 /// - `ironrdp_session::x224`: logs the whole Save Session Info PDU, whose auto-reconnect cookie
 ///   (`random_bits`) is a session secret (`x224/mod.rs:403`, debug).
+/// - `tungstenite`, `tokio_tungstenite`: the RD Gateway WebSocket (`ironrdp-mstsgu` 0.1.0,
+///   tungstenite 0.29.0) traces every frame with its payload in hex (`protocol/frame/mod.rs:228`,
+///   `:257`, trace): the gateway's NTLM extended-auth tokens and the tunnelled RDP bytes.
 ///
 /// `ci/logging-audit.toml` records the audited crate versions and `cargo xtask lint` fails when
-/// the lock differs, so re-audit this list on every sspi, IronRDP or picky upgrade.
+/// the lock differs, so re-audit this list on every sspi, IronRDP, picky or tungstenite upgrade.
 const CONTENT_LOGGING_TARGETS: &[&str] = &[
     "ironrdp_rdpdr",
     "ironrdp_rdpsnd",
     "sspi",
     "ironrdp_session::x224",
+    "tungstenite",
+    "tokio_tungstenite",
 ];
 
 /// Graphics targets that flood the default INFO log, each capped at WARN so warnings and errors
@@ -450,6 +455,10 @@ mod tests {
             tracing::trace!(target: "sspi::kerberos::client::generators", "krb-key-trace-probe");
             tracing::debug!(target: "sspi", "sspi-root-debug-probe");
             tracing::debug!(target: "ironrdp_session::x224", "reconnect-cookie-debug-probe");
+            tracing::trace!(target: "tungstenite::protocol::frame", "gateway-frame-trace-probe");
+            tracing::trace!(target: "tokio_tungstenite", "gateway-stream-trace-probe");
+            tracing::warn!(target: "ironrdp_mstsgu", "gateway-service-message-probe");
+            tracing::debug!(target: "ironrdp_mstsgu::http_auth", "gateway-fallback-debug-probe");
             tracing::info!(target: "sspi::credssp", "sspi-info-probe");
             tracing::info!(target: "ironrdp_session::x224", "session-info-probe");
             tracing::debug!(target: "ironrdp_session::fast_path", "session-graphics-debug-probe");
@@ -463,6 +472,8 @@ mod tests {
             "krb-key-trace-probe",
             "sspi-root-debug-probe",
             "reconnect-cookie-debug-probe",
+            "gateway-frame-trace-probe",
+            "gateway-stream-trace-probe",
         ] {
             assert!(!contents.contains(leaked), "{leaked} reached the log");
         }
@@ -470,6 +481,8 @@ mod tests {
             "sspi-info-probe",
             "session-info-probe",
             "session-graphics-debug-probe",
+            "gateway-service-message-probe",
+            "gateway-fallback-debug-probe",
         ] {
             assert!(contents.contains(kept), "{kept} is missing from the log");
         }

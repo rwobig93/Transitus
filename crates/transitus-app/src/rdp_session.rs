@@ -1098,6 +1098,7 @@ impl RdpSessions {
         let env = SessionEnv {
             dialer,
             trust,
+            gateway_trust: None,
             prompter: Arc::new(AppPrompter {
                 asks: self.trust_asks.clone(),
                 tab,

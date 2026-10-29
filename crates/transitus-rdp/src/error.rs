@@ -8,6 +8,7 @@ use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp_session::SessionError;
 use transitus_proto::transport::ErrorKind;
 
+use crate::gateway::GatewayFailure;
 use crate::tls::UntrustedCertificate;
 
 /// How IronRDP starts the description of every licensing `ServerSetErrorInfo` code.
@@ -15,15 +16,15 @@ const LICENSING_PREFIX: &str = "[Protocol independent licensing error] ";
 
 #[derive(Debug, thiserror::Error)]
 pub enum RdpError {
-    /// The TCP connection (or tunnel) could not be opened.
+    /// The TCP connection (or tunnel, or RD Gateway) could not be opened.
     #[error("could not connect to {endpoint}: {source}")]
     Connect { endpoint: String, source: io::Error },
     /// The connect did not reach the active stage within the connect timeout.
     #[error("connecting timed out after {} s", .0.as_secs())]
     ConnectTimedOut(std::time::Duration),
-    /// Neither the OS trust store nor a pin vouches for the server certificate. The session
-    /// asks its prompter; only an explicit acceptance lets a retry through.
-    #[error("the server certificate of {} is not trusted", .0.info.endpoint)]
+    /// Neither the OS trust store nor a pin vouches for the server (or RD Gateway) certificate.
+    /// The session asks its prompter; only an explicit acceptance lets a retry through.
+    #[error("the {} certificate of {} is not trusted", .0.role.noun(), .0.info.endpoint)]
     Untrusted(Box<UntrustedCertificate>),
     /// The user rejected the server certificate.
     #[error("the server certificate was rejected")]
@@ -40,6 +41,10 @@ pub enum RdpError {
     /// The credentials were refused.
     #[error("authentication failed: {0}")]
     Authentication(String),
+    /// The RD Gateway refused the gateway account or its policies refused the connection; the
+    /// gateway account needs attention, not the server's.
+    #[error("the RD Gateway refused the sign-in: {0}")]
+    GatewayAuthentication(String),
     /// The connection broke.
     #[error("connection lost: {0}")]
     Io(String),
@@ -67,7 +72,7 @@ impl RdpError {
             Self::Connect { .. } | Self::ConnectTimedOut(_) => ErrorKind::Connect,
             Self::Io(_) => ErrorKind::Io,
             Self::Protocol(_) => ErrorKind::Protocol,
-            Self::Authentication(_) => ErrorKind::Auth,
+            Self::Authentication(_) | Self::GatewayAuthentication(_) => ErrorKind::Auth,
             Self::Untrusted(_)
             | Self::CertificateRejected
             | Self::CertificatePromptTimedOut
@@ -97,6 +102,15 @@ impl RdpError {
     /// follow, because it opens a stream to one fixed destination.
     pub(crate) fn redirect_not_routable() -> Self {
         Self::Protocol("this connection's route cannot follow a server redirection".into())
+    }
+
+    /// A [`crate::Dialer`] failure toward `endpoint`; an RD Gateway dialer has classified its own
+    /// failures already ([`GatewayFailure`]).
+    pub(crate) fn from_dial(endpoint: String, source: io::Error) -> Self {
+        match source.downcast::<GatewayFailure>() {
+            Ok(failure) => failure.into_error(),
+            Err(source) => Self::Connect { endpoint, source },
+        }
     }
 
     pub(crate) fn from_connector(error: &ConnectorError) -> Self {
@@ -140,7 +154,7 @@ impl RdpError {
 
 /// The error's context, kind and causes, without the source location IronRDP puts in its
 /// `Display` (`[context @ file:line] kind`).
-fn describe(error: &dyn std::error::Error) -> String {
+pub(crate) fn describe(error: &dyn std::error::Error) -> String {
     let display = error.to_string();
     let mut text = match display
         .strip_prefix('[')

@@ -57,6 +57,7 @@ pub use self::drive::{DriveShare, DriveShareError};
 use self::smartcard::{Reply, SmartCardRedirect};
 pub use self::smartcard::{SMARTCARD_DEVICE_ID, SmartCardShare};
 use crate::error::RdpError;
+use crate::gateway::GatewayLimits;
 use crate::session::RdpEvent;
 
 /// The largest message any static virtual channel may reassemble from chunks. Clipboard text
@@ -186,26 +187,43 @@ impl Channels {
         }
     }
 
-    /// Adds the enabled channels to a new connection. `client_name` is what the server shows
-    /// next to the drive.
-    pub(crate) fn attach(&mut self, connector: &mut ClientConnector, client_name: &str) {
+    /// Adds the enabled channels to a new connection, except those the RD Gateway of this
+    /// connection turned off (`limits`). `client_name` is what the server shows next to the
+    /// drive.
+    pub(crate) fn attach(
+        &mut self,
+        connector: &mut ClientConnector,
+        client_name: &str,
+        limits: GatewayLimits,
+    ) {
         self.optional.clear();
         self.control.clear();
         self.reassembly.clear();
         // Answers still due on the previous connection are dropped with its channel.
         self.smartcard_replies = None;
-        if let Some(clipboard) = &mut self.clipboard {
+        let clipboard_off = limits.clipboard_off && self.clipboard.is_some();
+        let drive_off = limits.drive_off && self.drive.is_some();
+        if clipboard_off || drive_off {
+            tracing::info!(
+                clipboard_off,
+                drive_off,
+                "the RD Gateway turned off device redirection for this connection"
+            );
+        }
+        if let Some(clipboard) = self.clipboard.as_mut().filter(|_| !limits.clipboard_off) {
             connector.attach_static_channel(clipboard.processor());
         }
-        if let Some(rdpdr) = self.rdpdr(client_name) {
+        if let Some(rdpdr) = self.rdpdr(client_name, limits) {
             connector.attach_static_channel(rdpdr);
             connector.attach_static_channel(Rdpsnd::new(Box::new(NoopRdpsndBackend)));
         }
     }
 
-    /// The RDPDR channel for a new connection, when a drive or a smart card is redirected.
-    fn rdpdr(&mut self, client_name: &str) -> Option<RdpdrChannel> {
-        if self.drive.is_none() && self.smartcard.is_none() {
+    /// The RDPDR channel for a new connection, when a drive the gateway allows or a smart card
+    /// is redirected.
+    fn rdpdr(&mut self, client_name: &str, limits: GatewayLimits) -> Option<RdpdrChannel> {
+        let drive = self.drive.clone().filter(|_| !limits.drive_off);
+        if drive.is_none() && self.smartcard.is_none() {
             return None;
         }
         let smartcard = self.smartcard.as_ref().map(|share| {
@@ -213,12 +231,14 @@ impl Channels {
             self.smartcard_replies = Some(receiver);
             SmartCardRedirect::new(share, replies)
         });
-        let devices = Devices {
-            drive: self.drive.clone().map(DriveBackend::new),
-            smartcard,
-        };
-        let mut rdpdr = Rdpdr::new(Box::new(devices), client_name.to_owned());
-        if let Some(share) = &self.drive {
+        let mut rdpdr = Rdpdr::new(
+            Box::new(Devices {
+                drive: drive.clone().map(DriveBackend::new),
+                smartcard,
+            }),
+            client_name.to_owned(),
+        );
+        if let Some(share) = &drive {
             let drives = vec![(DRIVE_DEVICE_ID, share.name().to_owned())];
             rdpdr = rdpdr.with_drives(Some(drives));
         }
@@ -432,7 +452,7 @@ mod tests {
         assert!(channels.smartcard.is_none());
         let mut channels = Channels::new(&ChannelConfig::default());
         assert!(
-            channels.rdpdr("client").is_none(),
+            channels.rdpdr("client", GatewayLimits::default()).is_none(),
             "no RDPDR without a device"
         );
         let on = Channels::new(&ChannelConfig {
@@ -454,6 +474,79 @@ mod tests {
         > {
             Err(transitus_smartcard::redirect::ScardCode::NO_SERVICE)
         }
+    }
+
+    /// What a new connection offers: the clipboard channel, and the drive and smart card
+    /// devices of its RDPDR channel.
+    fn offered(channels: &mut Channels, limits: GatewayLimits) -> (bool, Option<(bool, bool)>) {
+        use crate::config::{Credentials, RdpConfig};
+        use crate::display::DesktopLayout;
+
+        let config = RdpConfig::new("h", 3389, Credentials::new("alice", "pw".to_owned().into()))
+            .connector_config(DesktopLayout::default(), None)
+            .expect("config");
+        let mut connector = ClientConnector::new(config, "127.0.0.1:3389".parse().expect("addr"));
+        channels.attach(&mut connector, "client", limits);
+        let devices = connector
+            .static_channels
+            .get_by_type::<RdpdrChannel>()
+            .and_then(|channel| channel.channel_processor_downcast_ref::<RdpdrChannel>())
+            .and_then(|rdpdr| rdpdr.0.downcast_backend::<Devices>())
+            .map(|devices| (devices.drive.is_some(), devices.smartcard.is_some()));
+        let clipboard = connector
+            .static_channels
+            .get_by_type::<CliprdrClient>()
+            .is_some();
+        (clipboard, devices)
+    }
+
+    /// The RD Gateway's device redirection limits apply to the connection through it; the smart
+    /// card is never among them, and the next connection starts from the session's channels.
+    #[test]
+    fn a_gateway_limit_drops_the_clipboard_and_the_drive_but_keeps_the_smart_card() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut channels = Channels::new(&ChannelConfig {
+            clipboard: ClipboardSharing::Both,
+            drive: Some(DriveShare::new(dir.path()).expect("share")),
+            smartcard: Some(SmartCardShare::with_host(
+                "Reader",
+                std::sync::Arc::new(NoService),
+            )),
+        });
+        let everything = (true, Some((true, true)));
+        assert_eq!(offered(&mut channels, GatewayLimits::default()), everything);
+
+        let limited = GatewayLimits {
+            clipboard_off: true,
+            drive_off: true,
+        };
+        assert_eq!(
+            offered(&mut channels, limited),
+            (false, Some((false, true)))
+        );
+        let drive_only = GatewayLimits {
+            drive_off: true,
+            ..GatewayLimits::default()
+        };
+        assert_eq!(
+            offered(&mut channels, drive_only),
+            (true, Some((false, true)))
+        );
+        assert_eq!(offered(&mut channels, GatewayLimits::default()), everything);
+    }
+
+    #[test]
+    fn a_gateway_limit_on_the_only_device_leaves_no_rdpdr_channel() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut channels = Channels::new(&ChannelConfig {
+            drive: Some(DriveShare::new(dir.path()).expect("share")),
+            ..ChannelConfig::default()
+        });
+        let drive_off = GatewayLimits {
+            drive_off: true,
+            ..GatewayLimits::default()
+        };
+        assert_eq!(offered(&mut channels, drive_off), (false, None));
     }
 
     /// An `SCardEstablishContext` IRP for the smart card device as the server sends it.
@@ -498,7 +591,9 @@ mod tests {
             smartcard: Some(share),
             ..ChannelConfig::default()
         });
-        let mut rdpdr = channels.rdpdr("client").expect("RDPDR for the smart card");
+        let mut rdpdr = channels
+            .rdpdr("client", GatewayLimits::default())
+            .expect("RDPDR for the smart card");
         let sent = rdpdr
             .process(&establish_context_irp(SMARTCARD_DEVICE_ID, 7))
             .expect("decoded");

@@ -435,6 +435,7 @@ fn a_redirect_shows_where_the_session_went_until_it_connects_to_the_saved_server
             security: RdpSecurity::Nla,
             certificate: transitus_rdp::Fingerprint::of(b"certificate"),
             endpoint: endpoint.to_owned(),
+            gateway_limits: None,
         })
     };
     let summary = |rdp: &RdpSessions| rdp.status(tab).expect("status").0;
@@ -1409,6 +1410,7 @@ fn trust_ask(tab: TabId) -> (TrustAsk, tokio::sync::oneshot::Receiver<TrustDecis
             problem: transitus_rdp::TrustProblem::Unknown {
                 reason: "self-signed".into(),
             },
+            role: transitus_rdp::CertificateRole::Server,
         },
         reply: TrustReply::new(tx),
         tab,

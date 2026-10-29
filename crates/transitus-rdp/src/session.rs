@@ -9,18 +9,20 @@
 //! backoff ([`Reconnector`]) until connected again or `Failed`. Only a connection that drew the
 //! desktop counts as established, so a link lost before that (a server dropping a refused
 //! sign-in) is `Failed` at once; a server refusing the account (`ServerSetErrorInfo`, see
-//! [`RdpError::denial_from_reason`]) ends as `Failed(Auth)`, never retried. An untrusted server
-//! certificate stops the attempt and goes to the [`TrustPrompter`]; only an explicit
-//! acceptance retries. A session spawned with a [`RetryRefresh`]
+//! [`RdpError::denial_from_reason`]) ends as `Failed(Auth)`, never retried, and so does an RD
+//! Gateway refusing the gateway account. An untrusted server (or RD Gateway) certificate stops
+//! the attempt and goes to the [`TrustPrompter`]; only an explicit acceptance retries, decided
+//! on the trust of that certificate's role. A session spawned with a [`RetryRefresh`]
 //! ([`RdpSession::spawn_refreshing`]) asks it after each backoff where the reconnect goes; a
 //! stop ends the session as `Failed(Connect)` with the hook's reason, without another attempt.
 //! Dropping the [`RdpSession`] cancels everything.
 //!
 //! # Connection sequence
 //!
-//! Dial ([`Dialer`]) -> X.224 negotiation (NLA offers CredSSP only) -> TLS with our
-//! verification (`tls`) -> CredSSP (NTLM, or Kerberos when a KDC is found) -> capabilities and
-//! channel join -> active stage. The desktop arrives as bitmap updates (RemoteFX, planar,
+//! Dial ([`Dialer`], possibly through an RD Gateway, see [`crate::gateway`]) -> X.224
+//! negotiation (NLA offers CredSSP only) -> TLS with our verification (`tls`) -> CredSSP (NTLM,
+//! or Kerberos when a KDC is found) -> capabilities and channel join (minus the channels an RD
+//! Gateway turned off) -> active stage. The desktop arrives as bitmap updates (RemoteFX, planar,
 //! interleaved RLE, uncompressed; decoded by `ironrdp-session`), pointer shapes and
 //! Deactivate-Reactivate sequences (resolution changes).
 //!
@@ -76,6 +78,7 @@ use crate::config::{RdpConfig, Target};
 use crate::credssp::run_credssp;
 use crate::display::{DesktopLayout, ResizeNegotiator};
 use crate::error::RdpError;
+use crate::gateway::GatewayLimits;
 use crate::input::InputEncoder;
 use crate::kdc::KdcClient;
 use crate::multimonitor::{self, MultiMonitor};
@@ -84,7 +87,9 @@ use crate::pins::Fingerprint;
 use crate::reconnect::{Next, Reconnector, Refreshed, RetryRefresh, RetryTarget};
 use crate::redirect::{RedirectChain, RedirectHop};
 use crate::stream::{Dialer, RdpStream};
-use crate::tls::{CertificateTrust, RDP_PROMPT_TIMEOUT, TrustPrompter, public_key};
+use crate::tls::{
+    CertificateRole, CertificateTrust, RDP_PROMPT_TIMEOUT, TrustPrompter, public_key,
+};
 
 /// Queued input and display requests; input beyond this is dropped (never blocks the UI).
 const COMMAND_CAPACITY: usize = 512;
@@ -137,6 +142,8 @@ pub struct ConnectionInfo {
     pub certificate: Fingerprint,
     /// The server actually connected to (`host:port`): the saved one, or a redirect target.
     pub endpoint: String,
+    /// What the RD Gateway the connection goes through turned off; `None` without a gateway.
+    pub gateway_limits: Option<GatewayLimits>,
 }
 
 /// Everything a session needs besides its [`RdpConfig`].
@@ -144,6 +151,8 @@ pub struct ConnectionInfo {
 pub struct SessionEnv {
     pub dialer: Dialer,
     pub trust: Arc<CertificateTrust>,
+    /// The RD Gateway certificates, when the dialer goes through a gateway ([`crate::gateway`]).
+    pub gateway_trust: Option<Arc<CertificateTrust>>,
     pub prompter: Arc<dyn TrustPrompter>,
     pub reconnect: ReconnectPolicy,
     /// Desktop scale override in percent (see `display`).
@@ -222,6 +231,7 @@ impl RdpSession {
         let driver = RdpDriver::new(config, env.dialer, env.trust.clone(), surfaces);
         let supervisor = Supervisor {
             trust: env.trust,
+            gateway_trust: env.gateway_trust,
             prompter: env.prompter,
             prompt_timeout: RDP_PROMPT_TIMEOUT,
             connect_timeout: RDP_CONNECT_TIMEOUT,
@@ -367,6 +377,7 @@ pub(crate) trait Driver {
 /// Connect, prompt, reconnect: the session's state machine (see the module docs).
 struct Supervisor {
     trust: Arc<CertificateTrust>,
+    gateway_trust: Option<Arc<CertificateTrust>>,
     prompter: Arc<dyn TrustPrompter>,
     /// How long a certificate question may stay unanswered before it counts as rejected.
     prompt_timeout: Duration,
@@ -435,23 +446,29 @@ impl Supervisor {
                     }
                 }
                 Err(Some(RdpError::Untrusted(certificate))) => {
-                    let decision = tokio::select! {
-                        () = cx.close.cancelled() => {
-                            return cx.emit(RdpEvent::State(TransportState::Closed)).await;
+                    match self.trust_for(certificate.role) {
+                        // Nowhere to keep a decision: never ask, never accept.
+                        None => RdpError::CertificateRejected,
+                        Some(trust) => {
+                            let decision = tokio::select! {
+                                () = cx.close.cancelled() => {
+                                    return cx.emit(RdpEvent::State(TransportState::Closed)).await;
+                                }
+                                decision = tokio::time::timeout(
+                                    self.prompt_timeout,
+                                    self.prompter.ask((*certificate).clone()),
+                                ) => decision,
+                            };
+                            match decision {
+                                Ok(decision) => match trust.decide(&certificate, decision).await {
+                                    // Accepted: try again right away.
+                                    Ok(()) => continue,
+                                    Err(error) => error,
+                                },
+                                // The dropped question withdraws its dialog.
+                                Err(_) => RdpError::CertificatePromptTimedOut,
+                            }
                         }
-                        decision = tokio::time::timeout(
-                            self.prompt_timeout,
-                            self.prompter.ask((*certificate).clone()),
-                        ) => decision,
-                    };
-                    match decision {
-                        Ok(decision) => match self.trust.decide(&certificate, decision).await {
-                            // Accepted: try again right away.
-                            Ok(()) => continue,
-                            Err(error) => error,
-                        },
-                        // The dropped question withdraws its dialog.
-                        Err(_) => RdpError::CertificatePromptTimedOut,
                     }
                 }
                 Err(Some(error)) => error,
@@ -490,6 +507,14 @@ impl Supervisor {
                         .await;
                 }
             }
+        }
+    }
+
+    /// The trust that decides on a certificate of `role`.
+    fn trust_for(&self, role: CertificateRole) -> Option<Arc<CertificateTrust>> {
+        match role {
+            CertificateRole::Server => Some(self.trust.clone()),
+            CertificateRole::Gateway => self.gateway_trust.clone(),
         }
     }
 
@@ -650,6 +675,7 @@ struct Established {
     monitors_announced: bool,
     layout: DesktopLayout,
     endpoint: String,
+    gateway_limits: Option<GatewayLimits>,
 }
 
 /// The real [`Driver`]: IronRDP over the dialled stream.
@@ -682,10 +708,11 @@ impl Attempt for RdpDriver {
     ) -> Result<Attempted<Established>, RdpError> {
         let endpoint = target.endpoint();
         let layout = cx.negotiator.connect_layout();
-        let connection = dialer.dial().await.map_err(|source| RdpError::Connect {
-            endpoint: endpoint.clone(),
-            source,
-        })?;
+        let connection = dialer
+            .dial()
+            .await
+            .map_err(|source| RdpError::from_dial(endpoint.clone(), source))?;
+        let gateway_limits = connection.gateway_limits();
         let display_control = Arc::new(AtomicBool::new(false));
         let ready = display_control.clone();
         let drdynvc =
@@ -701,8 +728,11 @@ impl Attempt for RdpDriver {
             )
             .with_static_channel(drdynvc),
         );
-        self.channels
-            .attach(&mut connector, &self.config.client_name);
+        self.channels.attach(
+            &mut connector,
+            &self.config.client_name,
+            gateway_limits.unwrap_or_default(),
+        );
         let connector_error = |e: ironrdp_connector::ConnectorError| RdpError::from_connector(&e);
 
         let mut framed = TokioFramed::new(connection.stream);
@@ -762,6 +792,7 @@ impl Attempt for RdpDriver {
             monitors_announced,
             layout,
             endpoint,
+            gateway_limits,
         }))
     }
 }
@@ -813,6 +844,7 @@ impl RdpDriver {
             monitors_announced,
             layout,
             endpoint,
+            gateway_limits,
         } = established;
         self.channels.connected(&result);
 
@@ -845,6 +877,7 @@ impl RdpDriver {
             security: self.config.security_in_use(),
             certificate,
             endpoint,
+            gateway_limits,
         }))
         .await;
         cx.emit(desktop_event(size.width, size.height, &cx.negotiator))
@@ -1376,7 +1409,7 @@ mod tests {
     use transitus_display::{Framebuffer, SharedFramebuffer};
 
     use super::*;
-    use crate::pins::MemoryPinStore;
+    use crate::pins::{MemoryPinStore, PinStore as _};
     use crate::tls::{
         CertificateInfo, RejectUntrusted, TrustDecision, TrustProblem, UntrustedCertificate,
     };
@@ -1495,6 +1528,7 @@ mod tests {
             problem: TrustProblem::Unknown {
                 reason: "self-signed".into(),
             },
+            role: CertificateRole::Server,
         }))
     }
 
@@ -1548,6 +1582,25 @@ mod tests {
         prompt_timeout: Duration,
         refresh: Option<Box<dyn RetryRefresh>>,
     ) -> (Vec<RdpEvent>, Vec<Instant>) {
+        let supervisor = Supervisor {
+            trust: Arc::new(CertificateTrust::pins_only(Arc::new(
+                MemoryPinStore::default(),
+            ))),
+            gateway_trust: None,
+            prompter,
+            prompt_timeout,
+            connect_timeout: RDP_CONNECT_TIMEOUT,
+            reconnector: Reconnector::new(Reconnector::policy(max_attempts)),
+            refresh,
+        };
+        run_supervised(driver, supervisor).await
+    }
+
+    /// Runs `supervisor` over `driver`.
+    async fn run_supervised(
+        driver: FakeDriver,
+        supervisor: Supervisor,
+    ) -> (Vec<RdpEvent>, Vec<Instant>) {
         let attempts = driver.attempts.clone();
         let (_commands, command_rx) = mpsc::channel(8);
         let (events, mut event_rx) = mpsc::channel(256);
@@ -1557,16 +1610,6 @@ mod tests {
             negotiator: ResizeNegotiator::new(DesktopLayout::default(), None),
             close: CancellationToken::new(),
             shown: false,
-        };
-        let supervisor = Supervisor {
-            trust: Arc::new(CertificateTrust::pins_only(Arc::new(
-                MemoryPinStore::default(),
-            ))),
-            prompter,
-            prompt_timeout,
-            connect_timeout: RDP_CONNECT_TIMEOUT,
-            reconnector: Reconnector::new(Reconnector::policy(max_attempts)),
-            refresh,
         };
         supervisor.run(driver, &mut cx).await;
         drop(cx);
@@ -1897,6 +1940,87 @@ mod tests {
         assert_eq!(attempts.len(), 2, "accepted: retried at once");
         assert_eq!(attempts[1], attempts[0], "without backoff");
         assert!(states(&events).contains(&TransportState::Connected));
+    }
+
+    fn untrusted_gateway() -> RdpError {
+        let RdpError::Untrusted(mut certificate) = untrusted() else {
+            unreachable!("untrusted() builds an Untrusted error");
+        };
+        certificate.info.endpoint = "gw:443".into();
+        certificate.role = CertificateRole::Gateway;
+        RdpError::Untrusted(certificate)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_gateway_certificate_is_decided_on_the_gateway_trust_and_an_accept_retries() {
+        let server_pins = Arc::new(MemoryPinStore::default());
+        let gateway_pins = Arc::new(MemoryPinStore::default());
+        let asked = Arc::new(Mutex::new(0));
+        let supervisor = Supervisor {
+            trust: Arc::new(CertificateTrust::pins_only(server_pins.clone())),
+            gateway_trust: Some(Arc::new(CertificateTrust::pins_only(gateway_pins.clone()))),
+            prompter: Arc::new(Prompter(TrustDecision::AcceptAndRemember, asked.clone())),
+            prompt_timeout: RDP_PROMPT_TIMEOUT,
+            connect_timeout: RDP_CONNECT_TIMEOUT,
+            reconnector: Reconnector::new(Reconnector::policy(5)),
+            refresh: None,
+        };
+        let driver = FakeDriver::new(
+            vec![Err(untrusted_gateway()), Ok(())],
+            Vec::new(),
+            vec![drawn(Ended::Closed)],
+        );
+
+        let (events, attempts) = run_supervised(driver, supervisor).await;
+
+        assert_eq!(*asked.lock().expect("count"), 1);
+        assert_eq!(attempts.len(), 2, "accepted: retried at once");
+        assert!(states(&events).contains(&TransportState::Connected));
+        assert_eq!(
+            gateway_pins.pinned("gw:443").expect("pins"),
+            Some(Fingerprint::of(b"cert"))
+        );
+        assert_eq!(server_pins.pinned("gw:443").expect("pins"), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_gateway_certificate_without_a_gateway_trust_is_refused_without_asking() {
+        let asked = Arc::new(Mutex::new(0));
+        let (events, attempts) = supervise(
+            vec![Err(untrusted_gateway()), Ok(())],
+            vec![drawn(Ended::Closed)],
+            5,
+            Arc::new(Prompter(TrustDecision::AcceptAndRemember, asked.clone())),
+        )
+        .await;
+        assert_eq!(*asked.lock().expect("count"), 0);
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(
+            states(&events).last(),
+            Some(&TransportState::Failed(ErrorKind::Connect))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_gateway_sign_in_fails_as_auth_and_is_never_retried() {
+        let (events, attempts) = supervise(
+            vec![
+                Ok(()),
+                Err(RdpError::GatewayAuthentication(
+                    "gw:443 answered HTTP 401".into(),
+                )),
+                Ok(()),
+            ],
+            vec![drawn(Ended::Lost(lost()))],
+            5,
+            Arc::new(RejectUntrusted),
+        )
+        .await;
+        assert_eq!(attempts.len(), 2, "the connect and one reconnect, no more");
+        assert_eq!(
+            states(&events).last(),
+            Some(&TransportState::Failed(ErrorKind::Auth))
+        );
     }
 
     /// Never answers; flags when the question is dropped.
@@ -2509,6 +2633,7 @@ mod tests {
             trust: Arc::new(CertificateTrust::pins_only(Arc::new(
                 MemoryPinStore::default(),
             ))),
+            gateway_trust: None,
             prompter: Arc::new(RejectUntrusted),
             reconnect: Reconnector::policy(3),
             scale_override: None,

@@ -507,6 +507,7 @@ mod tests {
                 not_after: "2030".into(),
             },
             problem,
+            role: transitus_rdp::CertificateRole::Server,
         }
     }
 

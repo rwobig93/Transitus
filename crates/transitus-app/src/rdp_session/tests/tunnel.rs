@@ -248,6 +248,7 @@ async fn rdp_e2e_a_session_connects_and_draws_through_a_jump_host() {
     let env = SessionEnv {
         dialer,
         trust: Arc::new(CertificateTrust::new(pins.clone())),
+        gateway_trust: None,
         prompter: Arc::new(Accept),
         reconnect: ReconnectPolicy {
             enabled: false,

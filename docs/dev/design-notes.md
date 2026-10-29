@@ -48,6 +48,7 @@ Decision: no-go. Smart card NLA (PKINIT through sspi-rs inside IronRDP's CredSSP
 
 Why
 
+- RDP always sends Client Cluster Data (`REDIRECTION_SUPPORTED`, version 6): without it an RD Connection Broker refuses a client it cannot redirect. A redirected connect adds the redirected session id, the routing token as `load_balance_info` and the password cookie of the redirect PDU (`redirect.rs`). The cookie replaces the password in the Client Info PDU only; CredSSP still uses the saved password. A cookie encrypted for RDSTLS (`PASSWORD_IS_PK_ENCRYPTED`) is dropped, so a farm that needs it falls back to the sign-in screen or CredSSP
 - IronRDP cannot pass a real card to sspi. `ironrdp-connector` 0.12.0 `CredsspSequence::init` still parses `Credentials::SmartCard` config with `PrivateKey::from_pkcs1` and always builds `SmartCardType::Emulated`. A PIV card never exports its private key, so only Devolutions' emulated software cards work. Going further needs a connector patch, and Transitus no longer vendors the connector
 - sspi 0.22.1 has `SmartCardType::SystemProvided { pkcs11_module_path }` and `WindowsNative`, with limits:
   - smart card Negotiate forces Kerberos and needs a KDC for the certificate's realm; NTLM refuses smart cards

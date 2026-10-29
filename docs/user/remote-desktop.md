@@ -112,6 +112,10 @@ The server is told about all your monitors while connecting, so each window show
 
 An RDP session with a [jump host or proxy](sessions.md#jump-hosts-and-proxies), and every RDP session while an app-wide custom proxy is set or the [system proxy](settings.md#proxy) applies to the server, connects through that chain. The status bar shows the route as **via hop -> server**, and every reconnect opens the chain again. The SSH hops log in with your local user name and ask for what they need in the usual SSH dialogs. The server's certificate, NLA and Kerberos still refer to the RDP server, not to the last hop. A session whose chain cannot be opened does not connect directly
 
+### Server redirection
+
+A server behind a Remote Desktop Connection Broker can answer the connection by sending you to the session host that holds your session, while connecting or later. Transitus follows up to 3 such redirects in a row, through the same jump host or proxy, and the status bar shows **redirected to host:port** next to the server you saved. The session host's certificate is checked like any server's, and the certificate question names that host, so your password goes to it only after you trust it; the certificate the broker sends along is not trusted. After a lost connection the reconnect starts at the saved server again, which sends you back to your session
+
 ### Limits
 
 - Only the clipboard, one shared folder and one smart card reader can be configured for redirection

@@ -347,11 +347,21 @@ impl RdpTarget {
 
     /// A dialer that opens `chain` anew for each attempt, reconnects included. A tunnel has no
     /// local socket address, so the server is told an unspecified one.
+    /// A server redirection is followed through the same hops to the new destination (the system
+    /// proxy bypass list is not asked again for it).
     pub fn chain_dialer(connector: ChainConnector, chain: ProxyChain) -> Dialer {
-        Dialer::new(move || {
+        let destination = chain.destination();
+        let (host, port) = (destination.host.clone(), destination.port);
+        Dialer::routed(host, port, move |host, port| {
             let connector = connector.clone();
-            let chain = chain.clone();
+            let destination = chain.destination();
+            let chain = if (destination.host.as_str(), destination.port) == (host, port) {
+                Ok(chain.clone())
+            } else {
+                ProxyChain::new(chain.hops().to_vec(), host, port)
+            };
             Box::pin(async move {
+                let chain = chain.map_err(io::Error::other)?;
                 let tunnel = connector.open(&chain).await.map_err(io::Error::other)?;
                 Ok(Connection::tunnelled(sync_stream(tunnel)))
             })
@@ -506,6 +516,8 @@ struct Entry {
     request: Option<DisplayRequest>,
     desktop: Option<(u32, u32, f32)>,
     reconnect: Option<(u32, u32)>,
+    /// The server the connection was redirected to (`host:port`), when it is not the saved one.
+    redirected: Option<String>,
     /// The latest reason the server or the connection gave.
     reason: Option<String>,
     /// 7-3: the monitors the desktop is shown on instead of the tab, and their windows while
@@ -1523,8 +1535,15 @@ impl RdpSessions {
                 entry.connection.set_connect_error(Some(reason));
                 entry.sync_chrome(tab);
             }
-            RdpEvent::Connected(_) => {
+            RdpEvent::Connected(info) => {
                 entry.reason = None;
+                // A reconnect after a lost link starts at the saved server again.
+                entry.redirected =
+                    (info.endpoint != entry.target.endpoint()).then_some(info.endpoint);
+                entry.sync_chrome(tab);
+            }
+            RdpEvent::Redirecting { endpoint } => {
+                entry.redirected = Some(endpoint);
                 entry.sync_chrome(tab);
             }
             RdpEvent::Reconnecting {
@@ -1844,6 +1863,7 @@ impl Entry {
             request: None,
             desktop: None,
             reconnect: None,
+            redirected: None,
             reason: None,
             monitors: None,
             group: None,
@@ -1919,9 +1939,12 @@ impl Entry {
         let mut parts = vec![
             strings::RDP_PROTOCOL_LABEL.to_owned(),
             self.target.endpoint(),
-            strings::connection_state_label(state),
-            strings::rdp_security_label(self.security()).to_owned(),
         ];
+        if let Some(endpoint) = &self.redirected {
+            parts.push(strings::rdp_redirected(endpoint));
+        }
+        parts.push(strings::connection_state_label(state));
+        parts.push(strings::rdp_security_label(self.security()).to_owned());
         if let Some(route) = self.target.route() {
             parts.push(strings::session_route(&route));
         }

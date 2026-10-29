@@ -42,10 +42,23 @@ impl Connection {
 }
 
 type DialFn = dyn Fn() -> BoxFuture<'static, io::Result<Connection>> + Send + Sync;
+type RouteFn = dyn Fn(&str, u16) -> BoxFuture<'static, io::Result<Connection>> + Send + Sync;
 
 /// Opens a fresh stream for every connection attempt (reconnects included).
 #[derive(Clone)]
-pub struct Dialer(Arc<DialFn>);
+pub struct Dialer(Destination);
+
+/// What a [`Dialer`] opens: a fixed destination, or a route to any host and port that a
+/// server redirection can point elsewhere.
+#[derive(Clone)]
+enum Destination {
+    Fixed(Arc<DialFn>),
+    To {
+        dial: Arc<RouteFn>,
+        host: String,
+        port: u16,
+    },
+}
 
 impl fmt::Debug for Dialer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -54,18 +67,31 @@ impl fmt::Debug for Dialer {
 }
 
 impl Dialer {
+    /// A dialer for one fixed destination; a server redirection cannot be followed through it.
     pub fn new<F>(dial: F) -> Self
     where
         F: Fn() -> BoxFuture<'static, io::Result<Connection>> + Send + Sync + 'static,
     {
-        Self(Arc::new(dial))
+        Self(Destination::Fixed(Arc::new(dial)))
+    }
+
+    /// A dialer for `host:port` through `dial`, which opens a stream to any host and port, so
+    /// a server redirection ([`Self::redirected`]) can reach another destination the same way.
+    pub fn routed<F>(host: impl Into<String>, port: u16, dial: F) -> Self
+    where
+        F: Fn(&str, u16) -> BoxFuture<'static, io::Result<Connection>> + Send + Sync + 'static,
+    {
+        Self(Destination::To {
+            dial: Arc::new(dial),
+            host: host.into(),
+            port,
+        })
     }
 
     /// A direct TCP connection with Nagle off and TCP keepalive on.
     pub fn tcp(host: impl Into<String>, port: u16) -> Self {
-        let host: String = host.into();
-        Self::new(move || {
-            let host = host.clone();
+        Self::routed(host, port, |host, port| {
+            let host = host.to_owned();
             Box::pin(async move {
                 let stream = TcpStream::connect((host.as_str(), port)).await?;
                 stream.set_nodelay(true)?;
@@ -83,9 +109,24 @@ impl Dialer {
         })
     }
 
+    /// The same route to another destination; `None` for a dialer of a fixed destination.
+    pub fn redirected(&self, host: &str, port: u16) -> Option<Self> {
+        match &self.0 {
+            Destination::Fixed(_) => None,
+            Destination::To { dial, .. } => Some(Self(Destination::To {
+                dial: dial.clone(),
+                host: host.to_owned(),
+                port,
+            })),
+        }
+    }
+
     /// Opens one stream; the session calls this for the first connect and every reconnect.
     pub async fn dial(&self) -> io::Result<Connection> {
-        (self.0)().await
+        match &self.0 {
+            Destination::Fixed(dial) => dial().await,
+            Destination::To { dial, host, port } => dial(host, *port).await,
+        }
     }
 }
 
@@ -216,5 +257,49 @@ mod tests {
         let port = socket.local_addr().expect("addr").port();
         assert!(Dialer::tcp("127.0.0.1", port).dial().await.is_err());
         drop(socket);
+    }
+
+    #[tokio::test]
+    async fn a_redirected_tcp_dialer_dials_the_new_endpoint() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let target = listener.local_addr().expect("addr").port();
+        // The original destination is a bound, never listening port: dialling it would fail.
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket
+            .bind("127.0.0.1:0".parse().expect("address"))
+            .expect("bind");
+        let unreachable = socket.local_addr().expect("addr").port();
+        let dialer = Dialer::tcp("127.0.0.1", unreachable);
+        assert!(dialer.dial().await.is_err());
+
+        let redirected = dialer.redirected("127.0.0.1", target).expect("routed");
+
+        let (accepted, dialled) = tokio::join!(listener.accept(), redirected.dial());
+        accepted.expect("accept");
+        dialled.expect("dial the target");
+    }
+
+    #[tokio::test]
+    async fn a_routed_dialer_hands_the_destination_to_its_route() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let dialer = Dialer::routed("first", 1, move |host, port| {
+            log.lock().expect("log").push(format!("{host}:{port}"));
+            Box::pin(async { Err(io::Error::other("no route")) })
+        });
+
+        let _ = dialer.dial().await;
+        let _ = dialer.redirected("second", 2).expect("routed").dial().await;
+
+        assert_eq!(*seen.lock().expect("log"), ["first:1", "second:2"]);
+    }
+
+    #[test]
+    fn a_dialer_of_a_fixed_destination_cannot_be_redirected() {
+        let dialer = Dialer::new(|| Box::pin(async { Err(io::Error::other("closed")) }));
+
+        assert!(dialer.redirected("h", 1).is_none());
     }
 }

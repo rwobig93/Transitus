@@ -708,38 +708,11 @@ mod tests {
         config: ironrdp_connector::Config,
         extended_client_data: bool,
     ) -> ironrdp_connector::ConnectorResult<ironrdp_pdu::gcc::ClientGccBlocks> {
-        use ironrdp_connector::{ClientConnector, Sequence as _};
-        use ironrdp_core::{WriteBuf, decode};
-        use ironrdp_pdu::nego::{ConnectionConfirm, ResponseFlags, SecurityProtocol};
-        use ironrdp_pdu::x224::{X224, X224Data};
-
-        let mut connector = ClientConnector::new(config, "127.0.0.1:3389".parse().expect("addr"));
-        let mut probe = crate::negotiation::ResponseFlagsProbe::new(&mut connector);
-        let mut out = WriteBuf::new();
-        probe.step(&[], None, &mut out)?;
-        let confirm = encode_vec(&X224(ConnectionConfirm::Response {
-            flags: if extended_client_data {
-                ResponseFlags::EXTENDED_CLIENT_DATA_SUPPORTED
-            } else {
-                ResponseFlags::empty()
-            },
-            protocol: SecurityProtocol::SSL,
-        }))
-        .expect("confirm");
-        probe.step(&confirm, None, &mut out)?;
-        assert_eq!(
-            probe
-                .flags()
-                .contains(ResponseFlags::EXTENDED_CLIENT_DATA_SUPPORTED),
-            extended_client_data
+        let connector = ironrdp_connector::ClientConnector::new(
+            config,
+            "127.0.0.1:3389".parse().expect("addr"),
         );
-        connector.mark_security_upgrade_as_done();
-        out.clear();
-        connector.step(&[], None, &mut out)?;
-        let packet = decode::<X224<X224Data<'_>>>(out.filled()).expect("x224");
-        let initial = decode::<ironrdp_pdu::mcs::ConnectInitial>(packet.0.data.as_ref())
-            .expect("connect initial");
-        Ok(initial.conference_create_request.gcc_blocks().clone())
+        crate::negotiation::client_blocks(connector, extended_client_data)
     }
 
     fn tls_config(monitors: Option<MultiMonitor>) -> crate::RdpConfig {

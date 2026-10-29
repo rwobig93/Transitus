@@ -23,6 +23,17 @@
 //! channel join -> active stage. The desktop arrives as bitmap updates (RemoteFX, planar,
 //! interleaved RLE, uncompressed; decoded by `ironrdp-session`), pointer shapes and
 //! Deactivate-Reactivate sequences (resolution changes).
+//!
+//! # Server redirection
+//!
+//! A load-balanced deployment (an RD Connection Broker) redirects the client with a Server
+//! Redirection PDU, during the connect or in the middle of a session. The client connects again
+//! to the target through the same route ([`Dialer::redirected`]), with the routing token,
+//! session and redirected account the PDU names (`redirect`), and checks the target's
+//! certificate like any server's before the account reaches it ([`RdpEvent::Redirecting`]
+//! announces each hop). At most 3 redirects are followed in a row; a mid-session redirect
+//! reconnects at once and costs no reconnect attempt, and a lost link later reconnects to the
+//! saved server.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +56,7 @@ use ironrdp_pdu::nego::ResponseFlags;
 use ironrdp_pdu::rdp::headers::{
     ShareControlHeader, ShareControlPdu, ShareDataHeader, ShareDataPdu,
 };
+use ironrdp_pdu::rdp::server_redirection::ServerRedirectionPdu;
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_tokio::{FramedWrite as _, TokioFramed, split_tokio_framed};
@@ -60,7 +72,7 @@ use transitus_proto::lifecycle::ReconnectPolicy;
 use transitus_proto::transport::{ErrorKind, TransportState};
 
 use crate::channels::{Channels, ClipboardCommand, ClipboardFailure};
-use crate::config::RdpConfig;
+use crate::config::{RdpConfig, Target};
 use crate::credssp::run_credssp;
 use crate::display::{DesktopLayout, ResizeNegotiator};
 use crate::error::RdpError;
@@ -70,6 +82,7 @@ use crate::multimonitor::{self, MultiMonitor};
 use crate::negotiation;
 use crate::pins::Fingerprint;
 use crate::reconnect::{Next, Reconnector, Refreshed, RetryRefresh, RetryTarget};
+use crate::redirect::{RedirectChain, RedirectHop};
 use crate::stream::{Dialer, RdpStream};
 use crate::tls::{CertificateTrust, RDP_PROMPT_TIMEOUT, TrustPrompter, public_key};
 
@@ -107,6 +120,11 @@ pub enum RdpEvent {
         max_attempts: u32,
         delay: Duration,
     },
+    /// The server redirected the connection to `endpoint` (`host:port`); the connection that
+    /// follows is to that server.
+    Redirecting {
+        endpoint: String,
+    },
     /// The server's clipboard holds text the session may bring home
     /// ([`RdpSession::request_clipboard`]); only sent when that direction is on.
     ClipboardOffered,
@@ -117,6 +135,8 @@ pub enum RdpEvent {
 pub struct ConnectionInfo {
     pub security: RdpSecurity,
     pub certificate: Fingerprint,
+    /// The server actually connected to (`host:port`): the saved one, or a redirect target.
+    pub endpoint: String,
 }
 
 /// Everything a session needs besides its [`RdpConfig`].
@@ -327,6 +347,8 @@ pub(crate) enum Ended {
     /// The server ended it on purpose (logoff, another client took over, admin disconnect).
     Terminated(String),
     Lost(RdpError),
+    /// The server redirected the session to another server.
+    Redirected(RedirectHop),
 }
 
 /// One connection's protocol work, behind a seam so the supervisor is testable without a
@@ -338,6 +360,8 @@ pub(crate) trait Driver {
     async fn run(&mut self, cx: &mut Context) -> Ended;
     /// Points the next attempts at `target`'s endpoint, security and dialer.
     fn retarget(&mut self, target: RetryTarget);
+    /// Points the next attempt at the target of a mid-session redirect.
+    fn redirect(&mut self, hop: RedirectHop);
 }
 
 /// Connect, prompt, reconnect: the session's state machine (see the module docs).
@@ -397,6 +421,17 @@ impl Supervisor {
                             return cx.emit(RdpEvent::State(state)).await;
                         }
                         Ended::Lost(error) => error,
+                        Ended::Redirected(hop) => {
+                            // Not a failure: straight to the target, no backoff.
+                            tracing::info!(endpoint = %hop.endpoint(), "RDP server redirected the session");
+                            cx.emit(RdpEvent::Redirecting {
+                                endpoint: hop.endpoint(),
+                            })
+                            .await;
+                            driver.redirect(hop);
+                            cx.emit(RdpEvent::State(TransportState::Connecting)).await;
+                            continue;
+                        }
                     }
                 }
                 Err(Some(RdpError::Untrusted(certificate))) => {
@@ -477,6 +512,13 @@ impl Supervisor {
 type Reader = TokioFramed<ReadHalf<Box<dyn RdpStream>>>;
 type Writer = TokioFramed<WriteHalf<Box<dyn RdpStream>>>;
 
+/// How a Deactivation-Reactivation sequence ended.
+enum Reactivated {
+    /// The new desktop size, and the slow-path updates that arrived before it finished.
+    Desktop(u16, u16, Vec<Vec<u8>>),
+    Redirected(Box<ServerRedirectionPdu>),
+}
+
 /// The IronRDP state of one live connection.
 struct Active {
     reader: Reader,
@@ -491,6 +533,125 @@ struct Active {
     monitors_announced: bool,
 }
 
+/// Where the next connect goes: the saved server, or the target of a redirect that is not
+/// connected yet. It also counts the redirects of the current chain.
+#[derive(Default)]
+struct Route {
+    chain: RedirectChain,
+    /// A redirect target not reached yet: a mid-session redirect, or a target whose
+    /// certificate is being asked about.
+    pending: Option<RedirectHop>,
+}
+
+/// How one connection attempt ended when it did not fail.
+enum Attempted<T> {
+    Connected(T),
+    Redirected(Box<ServerRedirectionPdu>),
+}
+
+/// One connection attempt to a target, behind a seam so the redirect hops are testable
+/// without a server.
+trait Attempt {
+    type Connected;
+
+    async fn attempt(
+        &mut self,
+        target: &Target,
+        dialer: &Dialer,
+        cx: &mut Context,
+    ) -> Result<Attempted<Self::Connected>, RdpError>;
+}
+
+impl Route {
+    /// Connects to `saved`, or to the pending redirect target, following the redirects the
+    /// servers answer with. An untrusted certificate at a target keeps that target pending,
+    /// so the retry after an accepted certificate goes straight to it; any other failure
+    /// starts the next attempt at `saved`.
+    async fn connect<A: Attempt>(
+        &mut self,
+        attempts: &mut A,
+        saved: Target,
+        dialer: Dialer,
+        cx: &mut Context,
+    ) -> Result<(A::Connected, Target), RdpError> {
+        let (mut target, mut dialer) = match self.pending.take() {
+            Some(hop) => match dialer.redirected(&hop.host, hop.port) {
+                Some(routed) => (saved.redirected(hop), routed),
+                None => {
+                    self.clear();
+                    return Err(RdpError::redirect_not_routable());
+                }
+            },
+            None => (saved, dialer),
+        };
+        loop {
+            let pdu = match attempts.attempt(&target, &dialer, cx).await {
+                Ok(Attempted::Connected(connected)) => return Ok((connected, target)),
+                Ok(Attempted::Redirected(pdu)) => pdu,
+                Err(error) => return Err(self.failed(&target, error)),
+            };
+            match self.follow(&pdu, &target, &dialer) {
+                Ok((hop, routed)) => {
+                    tracing::info!(endpoint = %hop.endpoint(), "RDP server redirected the connection");
+                    cx.emit(RdpEvent::Redirecting {
+                        endpoint: hop.endpoint(),
+                    })
+                    .await;
+                    target = target.redirected(hop);
+                    dialer = routed;
+                }
+                Err(error) => return Err(self.failed(&target, error)),
+            }
+        }
+    }
+
+    /// The hop a Server Redirection PDU from the connection to `current` asks for, counted,
+    /// and `dialer` toward it.
+    fn follow(
+        &mut self,
+        pdu: &ServerRedirectionPdu,
+        current: &Target,
+        dialer: &Dialer,
+    ) -> Result<(RedirectHop, Dialer), RdpError> {
+        let hop = self.chain.follow(pdu, &current.host, current.port)?;
+        let routed = dialer
+            .redirected(&hop.host, hop.port)
+            .ok_or_else(RdpError::redirect_not_routable)?;
+        Ok((hop, routed))
+    }
+
+    fn failed(&mut self, target: &Target, error: RdpError) -> RdpError {
+        if matches!(error, RdpError::Untrusted(_)) {
+            self.pending.clone_from(&target.hop);
+        } else {
+            self.clear();
+        }
+        error
+    }
+
+    /// A connection drew the desktop: the redirects it took are behind it.
+    fn drew(&mut self) {
+        self.chain.reset();
+    }
+
+    /// The next attempt starts at the saved server, with a new chain.
+    fn clear(&mut self) {
+        self.pending = None;
+        self.chain.reset();
+    }
+}
+
+/// What a successful attempt leaves for the active stage.
+struct Established {
+    result: ConnectionResult,
+    framed: TokioFramed<Box<dyn RdpStream>>,
+    certificate: Fingerprint,
+    display_control: Arc<AtomicBool>,
+    monitors_announced: bool,
+    layout: DesktopLayout,
+    endpoint: String,
+}
+
 /// The real [`Driver`]: IronRDP over the dialled stream.
 struct RdpDriver {
     config: RdpConfig,
@@ -503,38 +664,28 @@ struct RdpDriver {
     active: Option<Active>,
     /// Clipboard and drive (7-4), smart card (7-11).
     channels: Channels,
+    /// The server the live connection goes to.
+    target: Target,
+    route: Route,
 }
 
-impl RdpDriver {
-    fn new(
-        config: RdpConfig,
-        dialer: Dialer,
-        trust: Arc<CertificateTrust>,
-        surfaces: DesktopSurfaces,
-    ) -> Self {
-        Self {
-            channels: Channels::new(&config.channels),
-            config,
-            dialer,
-            trust,
-            surfaces,
-            origin: (0, 0),
-            active: None,
-        }
-    }
+impl Attempt for RdpDriver {
+    type Connected = Established;
 
-    async fn establish(&mut self, cx: &mut Context) -> Result<(), RdpError> {
-        self.active = None;
-        let endpoint = self.config.endpoint();
+    /// Connects to `target` through `dialer`: up to the active stage, or to the Server
+    /// Redirection PDU that sends the client elsewhere.
+    async fn attempt(
+        &mut self,
+        target: &Target,
+        dialer: &Dialer,
+        cx: &mut Context,
+    ) -> Result<Attempted<Established>, RdpError> {
+        let endpoint = target.endpoint();
         let layout = cx.negotiator.connect_layout();
-        let connection = self
-            .dialer
-            .dial()
-            .await
-            .map_err(|source| RdpError::Connect {
-                endpoint: endpoint.clone(),
-                source,
-            })?;
+        let connection = dialer.dial().await.map_err(|source| RdpError::Connect {
+            endpoint: endpoint.clone(),
+            source,
+        })?;
         let display_control = Arc::new(AtomicBool::new(false));
         let ready = display_control.clone();
         let drdynvc =
@@ -542,12 +693,14 @@ impl RdpDriver {
                 ready.store(true, Ordering::Release);
                 Ok(Vec::new())
             }));
-        let mut connector = ClientConnector::new(
-            self.config
-                .connector_config(layout, cx.negotiator.scale_override())?,
-            connection.local_addr,
-        )
-        .with_static_channel(drdynvc);
+        let mut connector = target.connector(
+            ClientConnector::new(
+                self.config
+                    .connector_config_for(target, layout, cx.negotiator.scale_override())?,
+                connection.local_addr,
+            )
+            .with_static_channel(drdynvc),
+        );
         self.channels
             .attach(&mut connector, &self.config.client_name);
         let connector_error = |e: ironrdp_connector::ConnectorError| RdpError::from_connector(&e);
@@ -565,16 +718,15 @@ impl RdpDriver {
             cx.negotiator.scale_override(),
         );
         let (stream, leftover) = framed.into_inner();
-        let (tls, certificate) = self
-            .trust
-            .upgrade(stream, &self.config.host, &endpoint)
-            .await?;
+        // The target is checked like any server before the account reaches it; the
+        // certificate inside a redirect PDU is never taken as trust.
+        let (tls, certificate) = self.trust.upgrade(stream, &target.host, &endpoint).await?;
         let nla = self.config.security_in_use() == RdpSecurity::Nla;
         let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
         let server_key = public_key(&certificate)?;
         let stream: Box<dyn RdpStream> = Box::new(tls);
         let mut framed = TokioFramed::new_with_leftover(stream, leftover);
-        let server_name = ServerName::new(self.config.host.clone());
+        let server_name = ServerName::new(target.host.clone());
         if connector.should_perform_credssp() {
             run_credssp(
                 &mut connector,
@@ -582,7 +734,7 @@ impl RdpDriver {
                 &mut KdcClient,
                 server_name.clone(),
                 server_key.clone(),
-                self.kerberos(),
+                self.kerberos(target),
             )
             .await
             .map_err(|e| RdpError::from_credssp(&e, nla))?;
@@ -594,11 +746,74 @@ impl RdpDriver {
             &mut KdcClient,
             server_name,
             server_key,
-            self.kerberos(),
+            self.kerberos(target),
         )
         .await
         .map_err(connector_error)?;
-        let result = connected(outcome)?;
+        let result = match outcome {
+            ConnectionOutcome::Connected(result) => result,
+            ConnectionOutcome::Redirected(pdu) => return Ok(Attempted::Redirected(pdu)),
+        };
+        Ok(Attempted::Connected(Established {
+            result,
+            framed,
+            certificate: Fingerprint::of(&certificate),
+            display_control,
+            monitors_announced,
+            layout,
+            endpoint,
+        }))
+    }
+}
+
+impl RdpDriver {
+    fn new(
+        config: RdpConfig,
+        dialer: Dialer,
+        trust: Arc<CertificateTrust>,
+        surfaces: DesktopSurfaces,
+    ) -> Self {
+        Self {
+            channels: Channels::new(&config.channels),
+            target: Target::saved(&config),
+            config,
+            dialer,
+            trust,
+            surfaces,
+            origin: (0, 0),
+            active: None,
+            route: Route::default(),
+        }
+    }
+
+    async fn establish(&mut self, cx: &mut Context) -> Result<(), RdpError> {
+        self.active = None;
+        let saved = Target::saved(&self.config);
+        let dialer = self.dialer.clone();
+        // A connect that is dropped (timed out) leaves the route empty: the next one starts over.
+        let mut route = std::mem::take(&mut self.route);
+        let connected = route.connect(self, saved, dialer, cx).await;
+        self.route = route;
+        let (established, target) = connected?;
+        self.target = target;
+        self.activate(established, cx).await
+    }
+
+    /// Starts the active stage of a connected attempt.
+    async fn activate(
+        &mut self,
+        established: Established,
+        cx: &mut Context,
+    ) -> Result<(), RdpError> {
+        let Established {
+            result,
+            framed,
+            certificate,
+            display_control,
+            monitors_announced,
+            layout,
+            endpoint,
+        } = established;
         self.channels.connected(&result);
 
         let size = result.desktop_size;
@@ -628,7 +843,8 @@ impl RdpDriver {
         });
         cx.emit(RdpEvent::Connected(ConnectionInfo {
             security: self.config.security_in_use(),
-            certificate: Fingerprint::of(&certificate),
+            certificate,
+            endpoint,
         }))
         .await;
         cx.emit(desktop_event(size.width, size.height, &cx.negotiator))
@@ -636,15 +852,25 @@ impl RdpDriver {
         Ok(())
     }
 
-    /// Kerberos (SPNEGO) when a KDC is known for the account's realm, plain NTLM otherwise:
-    /// SPNEGO-wrapped NTLM is refused by some servers (FreeRDP 2), raw NTLM by none.
-    fn kerberos(&self) -> Option<KerberosConfig> {
-        let realm = crate::kdc::realm(&self.config.credentials)?;
+    /// Kerberos (SPNEGO) when a KDC is known for the realm of the account signing in to
+    /// `target`, plain NTLM otherwise: SPNEGO-wrapped NTLM is refused by some servers
+    /// (FreeRDP 2), raw NTLM by none.
+    fn kerberos(&self, target: &Target) -> Option<KerberosConfig> {
+        let (username, domain) = self.config.account(target);
+        let realm = crate::kdc::realm(username, domain)?;
         ironrdp_connector::sspi::detect_kdc_url(&realm)?;
         Some(KerberosConfig {
             kdc_proxy_url: None,
             hostname: self.config.client_name.clone(),
         })
+    }
+
+    /// Ends the active loop with the hop a mid-session Server Redirection PDU asks for.
+    fn redirected(&mut self, pdu: &ServerRedirectionPdu) -> Ended {
+        match self.route.follow(pdu, &self.target, &self.dialer) {
+            Ok((hop, _)) => Ended::Redirected(hop),
+            Err(error) => Ended::Lost(error),
+        }
     }
 
     fn resize_framebuffer(&mut self, width: u16, height: u16) -> Result<(), RdpError> {
@@ -704,10 +930,7 @@ impl RdpDriver {
 
     /// The Deactivation-Reactivation sequence (MS-RDPBCGR 1.3.1.3): a new desktop size, and
     /// the updates that arrived before it finished (7-3, see [`reactivation_step`]).
-    async fn reactivate(
-        &mut self,
-        active: &mut Active,
-    ) -> Result<(u16, u16, Vec<Vec<u8>>), RdpError> {
+    async fn reactivate(&mut self, active: &mut Active) -> Result<Reactivated, RdpError> {
         let mut sequence = active.activation.create();
         let mut buf = WriteBuf::new();
         let mut early = Vec::new();
@@ -724,8 +947,8 @@ impl RdpDriver {
                     .map_err(|e| RdpError::Io(e.to_string()))?;
             }
             let state = sequence.connection_activation_state();
-            if let ConnectionActivationState::Redirected { .. } = state {
-                return Err(RdpError::redirected());
+            if let ConnectionActivationState::Redirected { redirection } = state {
+                return Ok(Reactivated::Redirected(redirection.clone()));
             }
             if let ConnectionActivationState::Finalized {
                 desktop_size,
@@ -752,7 +975,11 @@ impl RdpDriver {
                     ));
                 }
                 self.resize_framebuffer(desktop_size.width, desktop_size.height)?;
-                return Ok((desktop_size.width, desktop_size.height, early));
+                return Ok(Reactivated::Desktop(
+                    desktop_size.width,
+                    desktop_size.height,
+                    early,
+                ));
             }
         }
     }
@@ -880,7 +1107,8 @@ impl RdpDriver {
                         }
                     }
                     ActiveStageOutput::DeactivateAll => match self.reactivate(active).await {
-                        Ok((width, height, early)) => {
+                        Ok(Reactivated::Redirected(pdu)) => return self.redirected(&pdu),
+                        Ok(Reactivated::Desktop(width, height, early)) => {
                             cx.emit(desktop_event(width, height, &cx.negotiator)).await;
                             if let Err(err) = self.replay(active, &early) {
                                 return Ended::Lost(err);
@@ -892,9 +1120,7 @@ impl RdpDriver {
                     ActiveStageOutput::Terminate(reason) => {
                         return Ended::Terminated(reason.description());
                     }
-                    ActiveStageOutput::ServerRedirection(_) => {
-                        return Ended::Lost(RdpError::redirected());
-                    }
+                    ActiveStageOutput::ServerRedirection(pdu) => return self.redirected(&pdu),
                     ActiveStageOutput::PointerPosition { .. }
                     | ActiveStageOutput::MultitransportRequest(_)
                     | ActiveStageOutput::AutoDetect(_) => {}
@@ -942,6 +1168,9 @@ impl RdpDriver {
                 let (width, height) = (active.image.width(), active.image.height());
                 cx.emit(desktop_event(width, height, &cx.negotiator)).await;
             }
+            if drew && !cx.shown {
+                self.route.drew();
+            }
             cx.shown |= drew;
             if drew && frame_due.is_none() {
                 let now = Instant::now();
@@ -965,7 +1194,12 @@ impl Driver for RdpDriver {
         let Some(mut active) = self.active.take() else {
             return Ended::Lost(RdpError::Protocol("not connected".into()));
         };
-        self.active_loop(&mut active, cx).await
+        let ended = self.active_loop(&mut active, cx).await;
+        // A lost link reconnects to the saved server; only a redirect goes elsewhere.
+        if !matches!(ended, Ended::Redirected(_)) {
+            self.route.clear();
+        }
+        ended
     }
 
     fn retarget(&mut self, target: RetryTarget) {
@@ -973,14 +1207,11 @@ impl Driver for RdpDriver {
         self.config.port = target.port;
         self.config.security = target.security;
         self.dialer = target.dialer;
+        self.route.clear();
     }
-}
 
-/// The connection of a finished connect; a server redirection is not followed yet.
-fn connected(outcome: ConnectionOutcome) -> Result<ConnectionResult, RdpError> {
-    match outcome {
-        ConnectionOutcome::Connected(result) => Ok(result),
-        ConnectionOutcome::Redirected(_) => Err(RdpError::redirected()),
+    fn redirect(&mut self, hop: RedirectHop) {
+        self.route.pending = Some(hop);
     }
 }
 
@@ -1162,6 +1393,8 @@ mod tests {
         endpoint: String,
         /// The endpoint of each attempt.
         endpoints: Arc<Mutex<Vec<String>>>,
+        /// Where the next attempt goes after a mid-session redirect.
+        redirected: Option<String>,
     }
 
     impl FakeDriver {
@@ -1173,6 +1406,7 @@ mod tests {
                 attempts: Arc::default(),
                 endpoint: "h:3389".into(),
                 endpoints: Arc::default(),
+                redirected: None,
             }
         }
     }
@@ -1180,10 +1414,11 @@ mod tests {
     impl Driver for FakeDriver {
         async fn connect(&mut self, _cx: &mut Context) -> Result<(), RdpError> {
             self.attempts.lock().expect("attempts").push(Instant::now());
-            self.endpoints
-                .lock()
-                .expect("endpoints")
-                .push(self.endpoint.clone());
+            let endpoint = self
+                .redirected
+                .take()
+                .unwrap_or_else(|| self.endpoint.clone());
+            self.endpoints.lock().expect("endpoints").push(endpoint);
             if let Some(delay) = self.delays.pop_front() {
                 tokio::time::sleep(delay).await;
             }
@@ -1203,6 +1438,10 @@ mod tests {
 
         fn retarget(&mut self, target: RetryTarget) {
             self.endpoint = format!("{}:{}", target.host, target.port);
+        }
+
+        fn redirect(&mut self, hop: RedirectHop) {
+            self.redirected = Some(hop.endpoint());
         }
     }
 
@@ -1833,17 +2072,346 @@ mod tests {
         .expect("encode")
     }
 
-    #[test]
-    fn a_server_redirection_fails_the_connect_with_a_protocol_error() {
-        let outcome = ConnectionOutcome::Redirected(Box::default());
-        let error = connected(outcome).expect_err("not followed");
-        assert!(
-            matches!(&error, RdpError::Protocol(reason) if reason.contains("redirected")),
-            "{error:?}"
-        );
-        assert!(!error.is_transient(), "never retried");
+    fn hop_to(host: &str) -> RedirectHop {
+        RedirectHop {
+            host: host.into(),
+            port: 3389,
+            routing_token: None,
+            session_id: 5,
+            username: None,
+            domain: None,
+            password_cookie: None,
+        }
     }
 
+    fn redirection_to(host: &str) -> Box<ServerRedirectionPdu> {
+        Box::new(ServerRedirectionPdu {
+            session_id: 5,
+            target_fqdn: Some(host.into()),
+            ..ServerRedirectionPdu::default()
+        })
+    }
+
+    fn test_context() -> (Context, mpsc::Receiver<RdpEvent>) {
+        let (_commands, command_rx) = mpsc::channel(8);
+        let (events, event_rx) = mpsc::channel(256);
+        let cx = Context {
+            commands: command_rx,
+            events,
+            negotiator: ResizeNegotiator::new(DesktopLayout::default(), None),
+            close: CancellationToken::new(),
+            shown: false,
+        };
+        (cx, event_rx)
+    }
+
+    fn redirecting(events: &mut mpsc::Receiver<RdpEvent>) -> Vec<String> {
+        let mut seen = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let RdpEvent::Redirecting { endpoint } = event {
+                seen.push(endpoint);
+            }
+        }
+        seen
+    }
+
+    /// Answers each attempt with the next scripted outcome and records its target.
+    struct ScriptedAttempts {
+        script: VecDeque<Result<Attempted<String>, RdpError>>,
+        targets: Vec<String>,
+    }
+
+    impl ScriptedAttempts {
+        fn new(script: Vec<Result<Attempted<String>, RdpError>>) -> Self {
+            Self {
+                script: script.into(),
+                targets: Vec::new(),
+            }
+        }
+    }
+
+    impl Attempt for ScriptedAttempts {
+        type Connected = String;
+
+        async fn attempt(
+            &mut self,
+            target: &Target,
+            dialer: &Dialer,
+            _cx: &mut Context,
+        ) -> Result<Attempted<String>, RdpError> {
+            self.targets.push(target.endpoint());
+            // Records where the route points the dialer.
+            let _ = dialer.dial().await;
+            self.script
+                .pop_front()
+                .unwrap_or_else(|| Err(RdpError::Io("script ended".into())))
+        }
+    }
+
+    fn redirected_to(host: &str) -> Result<Attempted<String>, RdpError> {
+        Ok(Attempted::Redirected(redirection_to(host)))
+    }
+
+    fn reached() -> Result<Attempted<String>, RdpError> {
+        Ok(Attempted::Connected("done".into()))
+    }
+
+    /// A dialer that records its destinations and never connects.
+    fn recording_dialer(dialled: &Arc<Mutex<Vec<String>>>) -> Dialer {
+        let dialled = dialled.clone();
+        Dialer::routed("farm", 3389, move |host, port| {
+            dialled
+                .lock()
+                .expect("dialled")
+                .push(format!("{host}:{port}"));
+            Box::pin(async { Err(std::io::Error::other("closed")) })
+        })
+    }
+
+    fn farm() -> Target {
+        Target {
+            host: "farm".into(),
+            port: 3389,
+            hop: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn redirects_are_followed_hop_by_hop_through_the_same_route() {
+        let dialled = Arc::default();
+        let mut attempts = ScriptedAttempts::new(vec![
+            redirected_to("host1"),
+            redirected_to("host2"),
+            reached(),
+        ]);
+        let (mut cx, mut events) = test_context();
+
+        let (connected, target) = Route::default()
+            .connect(&mut attempts, farm(), recording_dialer(&dialled), &mut cx)
+            .await
+            .expect("connected");
+
+        assert_eq!(connected, "done");
+        assert_eq!(target.endpoint(), "host2:3389");
+        let hops = ["farm:3389", "host1:3389", "host2:3389"];
+        assert_eq!(attempts.targets, hops);
+        assert_eq!(*dialled.lock().expect("dialled"), hops, "the route follows");
+        assert_eq!(redirecting(&mut events), ["host1:3389", "host2:3389"]);
+    }
+
+    #[tokio::test]
+    async fn the_fourth_redirect_of_a_connect_fails() {
+        let dialled = Arc::default();
+        let mut attempts = ScriptedAttempts::new(vec![
+            redirected_to("a"),
+            redirected_to("b"),
+            redirected_to("c"),
+            redirected_to("d"),
+            reached(),
+        ]);
+        let (mut cx, _events) = test_context();
+
+        let error = Route::default()
+            .connect(&mut attempts, farm(), recording_dialer(&dialled), &mut cx)
+            .await
+            .expect_err("too many redirects");
+
+        assert!(
+            matches!(&error, RdpError::Protocol(reason) if reason.contains("more than 3 times")),
+            "{error:?}"
+        );
+        assert_eq!(
+            attempts.targets.len(),
+            4,
+            "the fourth redirect is not followed"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_untrusted_certificate_at_a_target_keeps_it_for_the_retry() {
+        let dialled = Arc::default();
+        let mut route = Route::default();
+        let (mut cx, _events) = test_context();
+        let mut first = ScriptedAttempts::new(vec![redirected_to("host1"), Err(untrusted())]);
+        let error = route
+            .connect(&mut first, farm(), recording_dialer(&dialled), &mut cx)
+            .await
+            .expect_err("untrusted");
+        assert!(matches!(error, RdpError::Untrusted(_)));
+
+        let mut retry = ScriptedAttempts::new(vec![reached()]);
+        route
+            .connect(&mut retry, farm(), recording_dialer(&dialled), &mut cx)
+            .await
+            .expect("connected");
+
+        assert_eq!(retry.targets, ["host1:3389"], "straight to the target");
+        assert_eq!(
+            dialled.lock().expect("dialled").last().map(String::as_str),
+            Some("host1:3389")
+        );
+    }
+
+    #[tokio::test]
+    async fn any_other_failure_sends_the_next_attempt_to_the_saved_server() {
+        let dialled = Arc::default();
+        let mut route = Route::default();
+        let (mut cx, _events) = test_context();
+        let mut first = ScriptedAttempts::new(vec![redirected_to("host1"), Err(lost())]);
+        route
+            .connect(&mut first, farm(), recording_dialer(&dialled), &mut cx)
+            .await
+            .expect_err("lost");
+
+        let mut retry = ScriptedAttempts::new(vec![reached()]);
+        route
+            .connect(&mut retry, farm(), recording_dialer(&dialled), &mut cx)
+            .await
+            .expect("connected");
+
+        assert_eq!(retry.targets, ["farm:3389"]);
+    }
+
+    #[tokio::test]
+    async fn an_untrusted_certificate_at_the_saved_server_leaves_no_target_behind() {
+        let dialled = Arc::default();
+        let mut route = Route::default();
+        let (mut cx, _events) = test_context();
+        let mut first = ScriptedAttempts::new(vec![Err(untrusted())]);
+        route
+            .connect(&mut first, farm(), recording_dialer(&dialled), &mut cx)
+            .await
+            .expect_err("untrusted");
+
+        let mut retry = ScriptedAttempts::new(vec![reached()]);
+        route
+            .connect(&mut retry, farm(), recording_dialer(&dialled), &mut cx)
+            .await
+            .expect("connected");
+
+        assert_eq!(retry.targets, ["farm:3389"]);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_through_a_fixed_route_fails_clearly() {
+        let mut attempts = ScriptedAttempts::new(vec![redirected_to("host1"), reached()]);
+        let fixed = Dialer::new(|| Box::pin(async { Err(std::io::Error::other("closed")) }));
+        let (mut cx, _events) = test_context();
+
+        let error = Route::default()
+            .connect(&mut attempts, farm(), fixed, &mut cx)
+            .await
+            .expect_err("cannot follow");
+
+        assert!(
+            matches!(&error, RdpError::Protocol(reason) if reason.contains("cannot follow")),
+            "{error:?}"
+        );
+        assert_eq!(attempts.targets, ["farm:3389"]);
+    }
+
+    #[test]
+    fn a_mid_session_redirect_needs_a_route_that_can_follow() {
+        let pdu = redirection_to("host1");
+        let fixed = Dialer::new(|| Box::pin(async { Err(std::io::Error::other("closed")) }));
+        let routed = Dialer::tcp("farm", 3389);
+
+        let fixed = Route::default().follow(&pdu, &farm(), &fixed);
+        let routed = Route::default().follow(&pdu, &farm(), &routed);
+
+        assert!(fixed.is_err());
+        assert_eq!(routed.expect("followed").0.endpoint(), "host1:3389");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_mid_session_redirect_reconnects_to_the_target_at_once() {
+        let driver = FakeDriver::new(
+            vec![Ok(()), Ok(())],
+            Vec::new(),
+            vec![
+                drawn(Ended::Redirected(hop_to("target"))),
+                drawn(Ended::Closed),
+            ],
+        );
+        let endpoints = driver.endpoints.clone();
+
+        let (events, attempts) =
+            run_supervisor(driver, 3, Arc::new(RejectUntrusted), RDP_PROMPT_TIMEOUT).await;
+
+        assert_eq!(
+            *endpoints.lock().expect("endpoints"),
+            ["h:3389", "target:3389"]
+        );
+        assert_eq!(attempts[0], attempts[1], "no backoff sleep");
+        assert_eq!(
+            states(&events),
+            [
+                TransportState::Connecting,
+                TransportState::Connected,
+                TransportState::Connecting,
+                TransportState::Connected,
+                TransportState::Closed,
+            ]
+        );
+        assert!(events.iter().any(
+            |event| matches!(event, RdpEvent::Redirecting { endpoint } if endpoint == "target:3389")
+        ));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, RdpEvent::Reconnecting { .. }))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_redirect_does_not_use_up_a_reconnect_attempt() {
+        // Two attempts allowed: the lost link is the first, the refused target the second.
+        let driver = FakeDriver::new(
+            vec![Ok(()), Ok(()), Err(refused()), Ok(())],
+            Vec::new(),
+            vec![
+                drawn(Ended::Lost(lost())),
+                blank(Ended::Redirected(hop_to("target"))),
+            ],
+        );
+
+        let (events, _) =
+            run_supervisor(driver, 2, Arc::new(RejectUntrusted), RDP_PROMPT_TIMEOUT).await;
+
+        let counts: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                RdpEvent::Reconnecting { attempt, .. } => Some(*attempt),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            counts,
+            [1, 2],
+            "the redirect between them counts for nothing"
+        );
+        assert_eq!(states(&events).last(), Some(&TransportState::Closed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_link_after_a_redirect_reconnects_to_the_saved_server() {
+        let driver = FakeDriver::new(
+            vec![Ok(()), Ok(()), Ok(())],
+            Vec::new(),
+            vec![
+                drawn(Ended::Redirected(hop_to("target"))),
+                drawn(Ended::Lost(lost())),
+            ],
+        );
+        let endpoints = driver.endpoints.clone();
+
+        run_supervisor(driver, 3, Arc::new(RejectUntrusted), RDP_PROMPT_TIMEOUT).await;
+
+        assert_eq!(
+            *endpoints.lock().expect("endpoints"),
+            ["h:3389", "target:3389", "h:3389"]
+        );
+    }
     #[test]
     fn xrdps_short_deactivate_all_is_recognised_and_nothing_else() {
         // totalLength 6, pduType DEACTIVATEALL | version 1, pduSource 1002.

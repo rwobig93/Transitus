@@ -39,7 +39,9 @@
 //! # Tunnels
 //!
 //! A [`Dialer`] may open any byte stream, so an SSH jump chain (5-4 `TunnelStream`, wrapped
-//! with [`sync_stream`]) carries RDP unchanged; TLS and CredSSP still target the RDP host.
+//! with [`sync_stream`]) carries RDP unchanged; TLS and CredSSP still target the RDP host. A
+//! [`Dialer::routed`] route also carries a server redirection to another host (an RD Connection
+//! Broker's session host): the target is checked like any server, see [`session`].
 
 use std::future::Future;
 use std::pin::Pin;
@@ -55,6 +57,7 @@ pub mod multimonitor;
 mod negotiation;
 pub mod pins;
 pub mod reconnect;
+mod redirect;
 pub mod session;
 pub mod stream;
 pub mod tls;

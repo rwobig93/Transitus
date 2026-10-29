@@ -80,6 +80,54 @@ where
     Ok((ironrdp_tokio::skip_connect_begin(connector), flags))
 }
 
+/// The X.224 Connection Request `connector` sends first.
+#[cfg(test)]
+pub(crate) fn connection_request(connector: &mut ClientConnector) -> Vec<u8> {
+    let mut out = WriteBuf::new();
+    connector
+        .step(&[], None, &mut out)
+        .expect("connection request");
+    out.filled().to_vec()
+}
+
+/// The GCC blocks `connector` sends in its Connect Initial toward a server that did
+/// (`extended_client_data`) or did not set EXTENDED_CLIENT_DATA_SUPPORTED, decoded from it.
+#[cfg(test)]
+pub(crate) fn client_blocks(
+    mut connector: ClientConnector,
+    extended_client_data: bool,
+) -> ConnectorResult<ironrdp_pdu::gcc::ClientGccBlocks> {
+    use ironrdp_core::encode_vec;
+    use ironrdp_pdu::x224::X224Data;
+
+    let mut probe = ResponseFlagsProbe::new(&mut connector);
+    let mut out = WriteBuf::new();
+    probe.step(&[], None, &mut out)?;
+    let confirm = encode_vec(&X224(ConnectionConfirm::Response {
+        flags: if extended_client_data {
+            ResponseFlags::EXTENDED_CLIENT_DATA_SUPPORTED
+        } else {
+            ResponseFlags::empty()
+        },
+        protocol: ironrdp_pdu::nego::SecurityProtocol::SSL,
+    }))
+    .expect("confirm");
+    probe.step(&confirm, None, &mut out)?;
+    assert_eq!(
+        probe
+            .flags()
+            .contains(ResponseFlags::EXTENDED_CLIENT_DATA_SUPPORTED),
+        extended_client_data
+    );
+    connector.mark_security_upgrade_as_done();
+    out.clear();
+    connector.step(&[], None, &mut out)?;
+    let packet = decode::<X224<X224Data<'_>>>(out.filled()).expect("x224");
+    let initial = decode::<ironrdp_pdu::mcs::ConnectInitial>(packet.0.data.as_ref())
+        .expect("connect initial");
+    Ok(initial.conference_create_request.gcc_blocks().clone())
+}
+
 #[cfg(test)]
 mod tests {
     use ironrdp_core::encode_vec;

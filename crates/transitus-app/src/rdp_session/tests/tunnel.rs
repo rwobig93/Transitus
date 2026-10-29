@@ -126,6 +126,36 @@ async fn the_dialer_reads_the_server_through_the_jump_host_and_dials_anew_to_rec
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redirected_dialer_opens_the_same_jump_chain_to_the_new_destination() {
+    let ssh = SshServer::start().await;
+    let (first, first_accepted) = greeter().await;
+    let (second, second_accepted) = greeter().await;
+    let dialer = through(&ssh, first)
+        .dialer(Some(&chains(&ssh)), TabId::test(1))
+        .expect("a dialer");
+
+    let redirected = dialer
+        .redirected("127.0.0.1", second)
+        .expect("a chain follows a redirect");
+
+    assert_eq!(
+        bounded(greeting(&redirected)).await.expect("dialed"),
+        GREETING
+    );
+    assert_eq!(second_accepted.load(Ordering::SeqCst), 1);
+    assert_eq!(first_accepted.load(Ordering::SeqCst), 0);
+    let log = ssh.log();
+    assert!(
+        log.contains(&format!("direct-tcpip:127.0.0.1:{second}")),
+        "through the jump host: {log:?}"
+    );
+    assert!(
+        !log.contains(&format!("direct-tcpip:127.0.0.1:{first}")),
+        "the original destination is left alone: {log:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_jump_host_fails_the_dial_with_an_error() {
     let ssh = SshServer::start().await;
     let (port, accepted) = greeter().await;

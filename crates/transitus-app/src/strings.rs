@@ -4670,6 +4670,11 @@ pub fn rdp_reconnect_attempt(attempt: u32, max: u32) -> String {
     format!("reconnect attempt {attempt} of {max}")
 }
 
+/// The status bar part of a session the server redirected to another server.
+pub fn rdp_redirected(endpoint: &str) -> String {
+    format!("redirected to {endpoint}")
+}
+
 pub fn rdp_server_reason(reason: &str) -> String {
     format!("Last reason: {reason}")
 }

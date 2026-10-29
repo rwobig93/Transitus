@@ -12,8 +12,6 @@ use ironrdp_connector::{ConnectorResult, custom_err, general_err};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpStream, UdpSocket};
 
-use crate::config::Credentials;
-
 /// Longest KDC reply accepted.
 const MAX_REPLY: usize = 64 * 1024;
 /// How long one KDC exchange may take.
@@ -22,15 +20,9 @@ const KERBEROS_PORT: u16 = 88;
 
 /// The Kerberos realm of an account: its domain (`CORP\user`) or the UPN suffix
 /// (`user@corp.example`), upper-cased; `None` for a bare user name (NTLM only).
-pub(crate) fn realm(credentials: &Credentials) -> Option<String> {
-    credentials
-        .domain()
-        .or_else(|| {
-            credentials
-                .username()
-                .rsplit_once('@')
-                .map(|(_, realm)| realm)
-        })
+pub(crate) fn realm(username: &str, domain: Option<&str>) -> Option<String> {
+    domain
+        .or_else(|| username.rsplit_once('@').map(|(_, realm)| realm))
         .filter(|realm| !realm.is_empty())
         .map(str::to_uppercase)
 }
@@ -116,6 +108,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::config::Credentials;
 
     fn request(protocol: NetworkProtocol, url: &str, data: &[u8]) -> NetworkRequest {
         NetworkRequest {
@@ -156,10 +149,9 @@ mod tests {
     #[test]
     fn the_realm_comes_from_the_domain_or_the_upn_suffix() {
         let realm = |account: &str| {
-            realm(&Credentials::new(
-                account,
-                transitus_core::logging::Secret::new(String::new()),
-            ))
+            let credentials =
+                Credentials::new(account, transitus_core::logging::Secret::new(String::new()));
+            realm(credentials.username(), credentials.domain())
         };
         assert_eq!(realm(r"corp\alice").as_deref(), Some("CORP"));
         assert_eq!(realm("alice@corp.example").as_deref(), Some("CORP.EXAMPLE"));

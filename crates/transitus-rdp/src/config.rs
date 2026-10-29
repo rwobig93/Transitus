@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use ironrdp_connector::{BitmapConfig, DesktopSize};
+use ironrdp_connector::{BitmapConfig, ClientConnector, DesktopSize};
 use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
 use ironrdp_pdu::nego::NegoRequestData;
 use ironrdp_pdu::rdp::capability_sets::{
@@ -16,6 +16,7 @@ use crate::channels::ChannelConfig;
 use crate::display::DesktopLayout;
 use crate::error::RdpError;
 use crate::multimonitor::MultiMonitor;
+use crate::redirect::RedirectHop;
 
 /// US English, the keyboard layout sent when the platform's is unknown. Keys go out as
 /// scancodes, which the server maps with this layout.
@@ -83,6 +84,64 @@ pub enum RoutingCookie {
     Empty,
 }
 
+/// `host:port`, the host bracketed when it is an IPv6 address.
+pub(crate) fn endpoint_of(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+/// The server one connection attempt goes to: the saved one, or the target of a server
+/// redirection with what the redirect carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Target {
+    pub host: String,
+    pub port: u16,
+    pub hop: Option<RedirectHop>,
+}
+
+impl Target {
+    pub(crate) fn saved(config: &RdpConfig) -> Self {
+        Self {
+            host: config.host.clone(),
+            port: config.port,
+            hop: None,
+        }
+    }
+
+    /// The target `hop` names.
+    pub(crate) fn redirected(&self, hop: RedirectHop) -> Self {
+        Self {
+            host: hop.host.clone(),
+            port: hop.port,
+            hop: Some(hop),
+        }
+    }
+
+    pub(crate) fn endpoint(&self) -> String {
+        endpoint_of(&self.host, self.port)
+    }
+
+    /// `connector` with the Client Cluster Data (redirection is always supported, so a broker
+    /// redirects instead of refusing) and, for a redirect target, its routing token, session
+    /// and password cookie.
+    pub(crate) fn connector(&self, connector: ClientConnector) -> ClientConnector {
+        let mut connector =
+            connector.with_cluster_data(RedirectHop::cluster_data(self.hop.as_ref()));
+        if let Some(hop) = &self.hop {
+            if let Some(token) = &hop.routing_token {
+                connector = connector.with_load_balance_info(token.clone());
+            }
+            if let Some(cookie) = &hop.password_cookie {
+                connector = connector.with_redirection_password_cookie(cookie.clone());
+            }
+        }
+        connector
+    }
+}
+
 /// One RDP connection's settings. Build per connection; nothing here is persisted.
 #[derive(Debug)]
 pub struct RdpConfig {
@@ -125,11 +184,19 @@ impl RdpConfig {
 
     /// `host:port` for messages and the certificate pin.
     pub fn endpoint(&self) -> String {
-        if self.host.contains(':') {
-            format!("[{}]:{}", self.host, self.port)
-        } else {
-            format!("{}:{}", self.host, self.port)
-        }
+        endpoint_of(&self.host, self.port)
+    }
+
+    /// The user name and domain a connection to `target` signs in with: the saved account, or
+    /// the one a redirect names (the password is always the saved one).
+    pub(crate) fn account<'a>(&'a self, target: &'a Target) -> (&'a str, Option<&'a str>) {
+        let hop = target.hop.as_ref();
+        (
+            hop.and_then(|hop| hop.username.as_deref())
+                .unwrap_or(&self.credentials.username),
+            hop.and_then(|hop| hop.domain.as_deref())
+                .or(self.credentials.domain()),
+        )
     }
 
     /// Whether this session signs in with its redirected smart card at the server's sign-in
@@ -181,17 +248,30 @@ impl RdpConfig {
         false
     }
 
+    /// [`Self::connector_config_for`] toward the saved server.
+    #[cfg(test)]
+    pub(crate) fn connector_config(
+        &self,
+        desktop: DesktopLayout,
+        scale_override: Option<u32>,
+    ) -> Result<ironrdp_connector::Config, RdpError> {
+        self.connector_config_for(&Target::saved(self), desktop, scale_override)
+    }
+
     /// The IronRDP connector settings. NLA offers only CredSSP (HYBRID/HYBRID_EX), so a
     /// server that picks plain TLS fails the negotiation instead of silently downgrading;
     /// the TLS-only opt-out offers only TLS and logs on through the server's own screen
     /// (with auto-logon when a password is known). Smart card sign-in (7-12) is TLS only
     /// with neither auto-logon nor a password: the card signs in at the server's screen.
     /// Fails on a monitor list the client monitor data cannot carry ([`crate::multimonitor::ConnectMonitors::blocks`]).
-    pub(crate) fn connector_config(
+    /// `target` decides the account: a redirect may name another user and domain.
+    pub(crate) fn connector_config_for(
         &self,
+        target: &Target,
         desktop: DesktopLayout,
         scale_override: Option<u32>,
     ) -> Result<ironrdp_connector::Config, RdpError> {
+        let (username, domain) = self.account(target);
         let nla = self.security_in_use() == RdpSecurity::Nla;
         let card = self.signs_in_with_card();
         let password = if card {
@@ -200,7 +280,7 @@ impl RdpConfig {
             self.credentials.password().to_owned()
         };
         let credentials = ironrdp_connector::Credentials::UsernamePassword {
-            username: self.credentials.username.clone(),
+            username: username.to_owned(),
             password,
         };
         let codecs = client_codecs_capabilities(&[]).unwrap_or_default();
@@ -231,7 +311,7 @@ impl RdpConfig {
             enable_credssp: nla,
             enable_standard_rdp_security: false,
             credentials,
-            domain: self.credentials.domain.clone(),
+            domain: domain.map(str::to_owned),
             // A modern build number, as FreeRDP 3 sends: servers treat builds up to 419 as
             // clients that cannot be resized (xrdp then changes the size without the
             // Deactivate-Reactivate sequence). IronRDP's default is 0.
@@ -451,5 +531,132 @@ mod tests {
         let c = || Credentials::new("u", secret("pw"));
         assert_eq!(RdpConfig::new("::1", 3389, c()).endpoint(), "[::1]:3389");
         assert_eq!(RdpConfig::new("h", 3390, c()).endpoint(), "h:3390");
+    }
+
+    fn tls_only() -> RdpConfig {
+        let mut config = RdpConfig::new("farm", 3389, Credentials::new("u", secret("pw")));
+        config.security = RdpSecurity::TlsOnly;
+        config
+    }
+
+    fn hop() -> RedirectHop {
+        RedirectHop {
+            host: "host1".into(),
+            port: 3389,
+            routing_token: Some("Cookie: msts=11.22.0000".into()),
+            session_id: 9,
+            username: None,
+            domain: None,
+            password_cookie: None,
+        }
+    }
+
+    fn connector_for(config: &RdpConfig, target: &Target) -> ClientConnector {
+        target.connector(ClientConnector::new(
+            config
+                .connector_config_for(target, DesktopLayout::default(), None)
+                .expect("config"),
+            "127.0.0.1:3389".parse().expect("address"),
+        ))
+    }
+
+    fn contains(bytes: &[u8], needle: &[u8]) -> bool {
+        bytes.windows(needle.len()).any(|window| window == needle)
+    }
+
+    #[test]
+    fn the_first_connection_request_carries_the_cookie_and_no_routing_token() {
+        let mut config = tls_only();
+        let target = Target::saved(&config);
+
+        let user = crate::negotiation::connection_request(&mut connector_for(&config, &target));
+        config.routing_cookie = RoutingCookie::Empty;
+        let empty = crate::negotiation::connection_request(&mut connector_for(&config, &target));
+
+        assert!(contains(&user, b"Cookie: mstshash=u\r\n"));
+        assert!(contains(&empty, b"Cookie: mstshash=\r\n"));
+        assert!(!contains(&user, b"msts="));
+    }
+
+    #[test]
+    fn a_redirected_connection_request_carries_the_routing_token_and_no_cookie() {
+        let config = tls_only();
+        let target = Target::saved(&config).redirected(hop());
+
+        let request = crate::negotiation::connection_request(&mut connector_for(&config, &target));
+
+        assert!(contains(&request, b"Cookie: msts=11.22.0000\r\n"));
+        assert!(!contains(&request, b"mstshash"));
+    }
+
+    #[test]
+    fn a_redirect_without_a_token_keeps_the_routing_cookie_setting() {
+        let mut config = tls_only();
+        config.routing_cookie = RoutingCookie::Empty;
+        let target = Target::saved(&config).redirected(RedirectHop {
+            routing_token: None,
+            ..hop()
+        });
+
+        let request = crate::negotiation::connection_request(&mut connector_for(&config, &target));
+
+        assert!(contains(&request, b"Cookie: mstshash=\r\n"));
+    }
+
+    #[test]
+    fn the_cluster_data_announces_redirection_and_carries_the_redirected_session() {
+        use ironrdp_pdu::gcc::{RedirectionFlags, RedirectionVersion};
+
+        let config = tls_only();
+        let saved = Target::saved(&config);
+        let redirected = saved.redirected(hop());
+
+        let first = crate::negotiation::client_blocks(connector_for(&config, &saved), true)
+            .expect("blocks")
+            .cluster
+            .expect("cluster data");
+        let second = crate::negotiation::client_blocks(connector_for(&config, &redirected), true)
+            .expect("blocks")
+            .cluster
+            .expect("cluster data");
+
+        assert_eq!(first.flags, RedirectionFlags::REDIRECTION_SUPPORTED);
+        assert_eq!(first.redirection_version, RedirectionVersion::V6);
+        assert_eq!(
+            second.flags,
+            RedirectionFlags::REDIRECTION_SUPPORTED
+                | RedirectionFlags::REDIRECTED_SESSION_FIELD_VALID
+        );
+        assert_eq!(second.redirected_session_id, 9);
+    }
+
+    #[test]
+    fn a_redirect_target_signs_in_as_the_account_it_names_with_the_saved_password() {
+        let config = RdpConfig::new("farm", 3389, Credentials::new(r"OLD\u", secret("pw")));
+        let named = Target::saved(&config).redirected(RedirectHop {
+            username: Some("alice".into()),
+            domain: Some("CORP".into()),
+            ..hop()
+        });
+        let unnamed = Target::saved(&config).redirected(hop());
+
+        let named = config
+            .connector_config_for(&named, DesktopLayout::default(), None)
+            .expect("config");
+        let unnamed = config
+            .connector_config_for(&unnamed, DesktopLayout::default(), None)
+            .expect("config");
+
+        assert_eq!(named.domain.as_deref(), Some("CORP"));
+        assert!(matches!(
+            &named.credentials,
+            ironrdp_connector::Credentials::UsernamePassword { username, password }
+                if username == "alice" && password == "pw"
+        ));
+        assert_eq!(unnamed.domain.as_deref(), Some("OLD"));
+        assert!(matches!(
+            &unnamed.credentials,
+            ironrdp_connector::Credentials::UsernamePassword { username, .. } if username == "u"
+        ));
     }
 }

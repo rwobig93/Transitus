@@ -93,12 +93,10 @@ impl RdpError {
             .then(|| Self::Authentication(reason.to_owned()))
     }
 
-    /// A Server Redirection PDU (MS-RDPBCGR 2.2.13), during the connect or later: this client
-    /// does not follow it yet.
-    pub(crate) fn redirected() -> Self {
-        Self::Protocol(
-            "the server redirected the connection to another server, which is not supported".into(),
-        )
+    /// A Server Redirection PDU (MS-RDPBCGR 2.2.13) the connection's [`crate::Dialer`] cannot
+    /// follow, because it opens a stream to one fixed destination.
+    pub(crate) fn redirect_not_routable() -> Self {
+        Self::Protocol("this connection's route cannot follow a server redirection".into())
     }
 
     pub(crate) fn from_connector(error: &ConnectorError) -> Self {

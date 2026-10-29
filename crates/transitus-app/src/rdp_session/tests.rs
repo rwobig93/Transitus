@@ -420,6 +420,69 @@ fn session_events_drive_the_shared_state_machine_and_stale_ones_are_ignored() {
 }
 
 #[test]
+fn a_redirect_shows_where_the_session_went_until_it_connects_to_the_saved_server_again() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let saved_endpoint = rdp.entries.get(&tab).expect("entry").target.endpoint();
+    let event = |generation, event| Message::Event {
+        tab,
+        generation,
+        event,
+    };
+    let connected_to = |endpoint: &str| {
+        RdpEvent::Connected(transitus_rdp::ConnectionInfo {
+            security: RdpSecurity::Nla,
+            certificate: transitus_rdp::Fingerprint::of(b"certificate"),
+            endpoint: endpoint.to_owned(),
+        })
+    };
+    let summary = |rdp: &RdpSessions| rdp.status(tab).expect("status").0;
+    assert!(!summary(&rdp).contains(&strings::rdp_redirected("")));
+
+    let _ = rdp.update(
+        event(
+            1,
+            RdpEvent::Redirecting {
+                endpoint: "host1:3389".into(),
+            },
+        ),
+        &mut windows,
+    );
+    assert!(summary(&rdp).contains(&strings::rdp_redirected("host1:3389")));
+    assert!(
+        summary(&rdp).contains(&saved_endpoint),
+        "the saved server stays named"
+    );
+
+    let _ = rdp.update(event(1, connected_to("host1:3389")), &mut windows);
+    assert!(summary(&rdp).contains(&strings::rdp_redirected("host1:3389")));
+
+    // After a lost link the reconnect starts at the saved server.
+    let _ = rdp.update(event(1, connected_to(&saved_endpoint)), &mut windows);
+    assert!(!summary(&rdp).contains(&strings::rdp_redirected("host1:3389")));
+
+    // A manual reconnect is a new session: nothing of the redirect stays.
+    let _ = rdp.update(
+        event(
+            1,
+            RdpEvent::Redirecting {
+                endpoint: "host2:3389".into(),
+            },
+        ),
+        &mut windows,
+    );
+    let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
+    for message in [
+        prompt::Message::Password("pw".into()),
+        prompt::Message::Submit,
+    ] {
+        let _ = rdp.update(Message::Prompt(message), &mut windows);
+    }
+    assert!(!summary(&rdp).contains(&strings::rdp_redirected("host2:3389")));
+}
+
+#[test]
 fn a_user_disconnect_is_final_and_closing_the_tab_forgets_the_session() {
     let mut rdp = RdpSessions::default();
     let mut windows = windows();

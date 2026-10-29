@@ -26,22 +26,18 @@
 use std::rc::Rc;
 
 use iced::advanced::widget::Id;
-use iced::widget::{button, column, container, row, space, text};
-use iced::{Element, Length, Task, Theme};
+use iced::widget::{column, container};
+use iced::{Element, Length, Task};
 
 use super::{ModalKeys, modal};
 use crate::strings;
 use crate::style;
-use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
+use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 const DEFAULT_WIDTH: f32 = 500.0;
 const PADDING: f32 = 16.0;
 const SPACING: f32 = 12.0;
-const BUTTON_SPACING: f32 = 8.0;
-const TITLE_SIZE: f32 = 18.0;
-
-type ButtonStyle = fn(&Theme, button::Status) -> button::Style;
 
 /// The widget id of the control a popup of kind `scope` focuses by default.
 pub fn focus_id(scope: &'static str) -> Id {
@@ -69,11 +65,11 @@ enum Tone {
 }
 
 impl Tone {
-    fn style(self) -> ButtonStyle {
+    fn kind(self) -> ButtonKind {
         match self {
-            Self::Safe => style::button_secondary,
-            Self::Primary => style::button_primary,
-            Self::Danger => style::button_danger,
+            Self::Safe => ButtonKind::Secondary,
+            Self::Primary => ButtonKind::Primary,
+            Self::Danger => ButtonKind::Danger,
         }
     }
 }
@@ -320,7 +316,7 @@ impl<'a, M: Clone + 'a> Popup<'a, M> {
             }
         };
 
-        let mut content = column![text(self.title).size(TITLE_SIZE)].spacing(SPACING);
+        let mut content = column![WindowHeader::new(self.title)].spacing(SPACING);
         if let Some(body) = self.body {
             content = content.push(body);
         }
@@ -334,10 +330,12 @@ impl<'a, M: Clone + 'a> Popup<'a, M> {
         }
         let mut index = 0;
         for buttons in self.rows {
-            let mut line = row![space::horizontal()].spacing(BUTTON_SPACING);
+            let mut line = ButtonRow::new();
             for popup_button in buttons {
-                let mut widget = key_button(text(popup_button.label))
-                    .style(popup_button.tone.style())
+                let mut widget = popup_button
+                    .tone
+                    .kind()
+                    .button(popup_button.label)
                     .on_press_maybe(popup_button.enabled.then_some(popup_button.message));
                 if focused == Some(index) {
                     widget = widget.id(focus_id(self.scope));
@@ -358,10 +356,11 @@ impl<'a, M: Clone + 'a> Popup<'a, M> {
 #[cfg(test)]
 mod tests {
     use iced::keyboard::key::Named;
-    use iced::widget::{column, text_input};
+    use iced::widget::{column, text, text_input};
 
     use super::*;
     use crate::dialogs::keys::harness::{Ui, natural_height, press, release};
+    use crate::widgets::key_button::key_button;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Msg {
@@ -405,6 +404,17 @@ mod tests {
         let mut ui = Ui::new(over(base(), popup));
         ui.focus(focus_id(SCOPE));
         ui
+    }
+
+    #[test]
+    fn the_title_is_a_window_title() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::ui::Part;
+
+        assert_eq!(
+            collect::<Part, _>(over(base(), confirm())),
+            [Part::WindowTitle("Delete".to_owned())]
+        );
     }
 
     #[test]

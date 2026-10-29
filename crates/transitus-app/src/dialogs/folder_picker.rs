@@ -12,7 +12,7 @@
 //! when there is none, and goes back to where it was on close.
 
 use iced::advanced::widget::Id;
-use iced::widget::{column, container, row, space, text};
+use iced::widget::{column, container, text};
 use iced::{Element, Length, Task, widget};
 use transitus_core::model::FolderId;
 
@@ -21,6 +21,7 @@ use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
+use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 const FILTER_ID: widget::Id = widget::Id::new("folder-picker-filter");
 const CANCEL_ID: widget::Id = widget::Id::new("folder-picker-cancel");
@@ -31,7 +32,6 @@ const LIST_HEIGHT: f32 = 280.0;
 const PADDING: f32 = 16.0;
 const SPACING: f32 = 12.0;
 const ROW_SPACING: f32 = 4.0;
-const TITLE_SIZE: f32 = 18.0;
 
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -151,7 +151,7 @@ impl FolderPicker {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let mut content = column![text(self.subject.as_str()).size(TITLE_SIZE)].spacing(SPACING);
+        let mut content = column![WindowHeader::new(self.subject.as_str())].spacing(SPACING);
         if self.shows_filter() {
             content = content.push(
                 style::text_field(strings::FOLDER_PICKER_FILTER_PLACEHOLDER, &self.filter)
@@ -167,16 +167,17 @@ impl FolderPicker {
         };
         content = content.push(container(style::scroll(list)).max_height(LIST_HEIGHT));
         content = content.push(
-            row![
-                space::horizontal(),
-                key_button(text(strings::FOLDER_PICKER_MOVE))
-                    .on_press_maybe(self.selected.map(|_| Message::Confirm)),
-                key_button(text(strings::FOLDER_PICKER_CANCEL))
-                    .id(CANCEL_ID)
-                    .on_press(Message::Cancel)
-                    .style(style::button_secondary),
-            ]
-            .spacing(ROW_SPACING * 2.0),
+            ButtonRow::new()
+                .push(
+                    key_button(text(strings::FOLDER_PICKER_MOVE))
+                        .on_press_maybe(self.selected.map(|_| Message::Confirm)),
+                )
+                .push(
+                    ButtonKind::Secondary
+                        .button(strings::FOLDER_PICKER_CANCEL)
+                        .id(CANCEL_ID)
+                        .on_press(Message::Cancel),
+                ),
         );
         let dialog = container(content)
             .padding(PADDING)
@@ -195,11 +196,14 @@ impl FolderPicker {
         key_button(marked(text(label), picked, DEFAULT_TEXT_SIZE))
             .width(Length::Fill)
             .on_press_maybe((!choice.here).then_some(Message::Pick(choice.folder)))
-            .style(if picked {
-                style::button_primary
-            } else {
-                style::button_secondary
-            })
+            .style(
+                if picked {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Secondary
+                }
+                .style(),
+            )
             .into()
     }
 }
@@ -325,6 +329,19 @@ mod tests {
         assert!(
             matches!(messages.as_slice(), [Message::Confirm]),
             "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn the_subject_is_the_window_title() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::ui::Part;
+
+        let picker = FolderPicker::new("Move", &folders(&["Lab"]), None);
+
+        assert_eq!(
+            collect::<Part, _>(picker.view()),
+            [Part::WindowTitle("Move".to_owned())]
         );
     }
 

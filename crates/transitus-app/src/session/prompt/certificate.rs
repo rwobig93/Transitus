@@ -9,15 +9,14 @@
 //! offers Close only. Certificate names come from the server and are shown as plain text with
 //! control characters removed.
 
-use iced::widget::{Column, column, row, space, text};
+use iced::widget::{Column, column, row, text};
 use iced::{Element, Font, Length};
 use transitus_ftp::{TrustDecision, TrustProblem, UntrustedCertificate};
 
 use super::{Message, PROMPT_INPUT_ID};
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
-use crate::style;
-use crate::widgets::key_button::key_button;
+use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 /// Longest certificate name shown, in characters.
 const MAX_NAME: usize = 300;
@@ -77,7 +76,7 @@ pub fn view(request: &CertificateRequest, forbidden: bool) -> Element<'_, Messag
     };
     let content = match &request.certificate.problem {
         TrustProblem::Unknown { reason } => with_sign_in(column![
-            text(strings::RDP_CERT_UNKNOWN_TITLE).size(18),
+            WindowHeader::new(strings::RDP_CERT_UNKNOWN_TITLE),
             text(strings::rdp_cert_unknown_intro(
                 &clean(&info.endpoint),
                 &clean(reason)
@@ -98,9 +97,7 @@ pub fn view(request: &CertificateRequest, forbidden: bool) -> Element<'_, Messag
                 .width(Length::FillPortion(1))
             };
             let mut changed = with_sign_in(column![
-                text(strings::rdp_cert_changed_title(&clean(&info.endpoint)))
-                    .size(18)
-                    .style(text::danger),
+                WindowHeader::new(strings::rdp_cert_changed_title(&clean(&info.endpoint))).danger(),
                 text(strings::IDENTITY_CHANGED_WARNING)
                     .size(13)
                     .style(text::danger),
@@ -141,13 +138,18 @@ fn buttons(request: &CertificateRequest, forbidden: bool) -> Element<'_, Message
         ],
         (true, true) => &[(strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject)],
     };
-    let mut buttons = row![space::horizontal()].spacing(8);
+    let mut buttons = ButtonRow::new();
     for (index, (label, decision)) in choices.iter().copied().enumerate() {
-        let button = key_button(text(label)).on_press(Message::Certificate(decision));
-        buttons = buttons.push(match (index, request.changed()) {
-            (0, _) => button.id(PROMPT_INPUT_ID).style(style::button_primary),
-            (_, true) => button.style(style::button_danger),
-            (_, false) => button.style(style::button_secondary),
+        let kind = match (index, request.changed()) {
+            (0, _) => ButtonKind::Primary,
+            (_, true) => ButtonKind::Danger,
+            (_, false) => ButtonKind::Secondary,
+        };
+        let button = kind.button(label).on_press(Message::Certificate(decision));
+        buttons = buttons.push(if index == 0 {
+            button.id(PROMPT_INPUT_ID)
+        } else {
+            button
         });
     }
     buttons.into()
@@ -267,6 +269,25 @@ mod tests {
         asking.abort();
         queue.on_hub(bounded(rx.recv()).await.expect("withdrawn"));
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn the_question_is_headed_by_a_window_title() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::ui::Part;
+
+        assert_eq!(
+            collect::<Part, _>(view(&unknown(), false)),
+            [Part::WindowTitle(
+                strings::RDP_CERT_UNKNOWN_TITLE.to_owned()
+            )]
+        );
+        assert_eq!(
+            collect::<Part, _>(view(&changed(), false)),
+            [Part::WindowTitle(strings::rdp_cert_changed_title(
+                "files.example:21"
+            ))]
+        );
     }
 
     #[test]

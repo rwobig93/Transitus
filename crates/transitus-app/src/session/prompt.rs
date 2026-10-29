@@ -74,6 +74,7 @@ use crate::remote_prompt::Reply;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
+use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 use crate::workspace::TabId;
 
 /// Longest server-supplied prompt text shown, in characters.
@@ -869,7 +870,7 @@ fn auth_view<'a>(
     answers: &'a [Zeroizing<String>],
 ) -> Element<'a, Message> {
     let mut content = column![
-        text(strings::prompt_auth_title(&request.kind)).size(18),
+        WindowHeader::new(strings::prompt_auth_title(&request.kind)),
         text(strings::prompt_for(
             &clean_remote_text(&request.username, 100),
             &clean_remote_text(&request.host, 255)
@@ -897,9 +898,9 @@ fn auth_view<'a>(
         content = content.push(column![text(plain(&field.text)), input].spacing(4));
     }
     let touch = matches!(request.kind, PromptKind::Touch { .. });
-    let mut buttons = row![space::horizontal()].spacing(8);
-    let cancel = key_button(text(strings::PROMPT_CANCEL))
-        .style(style::button_secondary)
+    let mut buttons = ButtonRow::new();
+    let cancel = ButtonKind::Secondary
+        .button(strings::PROMPT_CANCEL)
         .on_press(Message::Cancel);
     // With no field to type in (a security key touch) Cancel is what gets focus.
     buttons = buttons.push(if request.fields.is_empty() {
@@ -918,7 +919,7 @@ fn host_key_view<'a>(
     sign_in: Option<&'a str>,
 ) -> Element<'a, Message> {
     let mut content = column![
-        text(strings::HOSTKEY_UNKNOWN_TITLE).size(18),
+        WindowHeader::new(strings::HOSTKEY_UNKNOWN_TITLE),
         text(strings::hostkey_unknown_intro(
             &clean_remote_text(&request.host, 255),
             request.port
@@ -942,51 +943,54 @@ fn host_key_view<'a>(
     content = content.push(text(strings::HOSTKEY_VERIFY_ADVICE).size(13));
     content
         .push(
-            row![
-                space::horizontal(),
+            ButtonRow::new()
                 // Reject has focus and is what Escape answers; it is also the emphasised
                 // button. Accepting means moving focus to an accept button and pressing it.
-                key_button(text(strings::HOSTKEY_REJECT))
-                    .id(PROMPT_INPUT_ID)
-                    .style(style::button_primary)
-                    .on_press(Message::HostKey(HostKeyPromptResponse::Reject)),
-                key_button(text(strings::HOSTKEY_ACCEPT_ONCE))
-                    .style(style::button_secondary)
-                    .on_press(Message::HostKey(HostKeyPromptResponse::AcceptOnce)),
-                key_button(text(strings::HOSTKEY_ACCEPT_STORE))
-                    .style(style::button_secondary)
-                    .on_press(Message::HostKey(HostKeyPromptResponse::AcceptAndStore)),
-            ]
-            .spacing(8),
+                .push(
+                    ButtonKind::Primary
+                        .button(strings::HOSTKEY_REJECT)
+                        .id(PROMPT_INPUT_ID)
+                        .on_press(Message::HostKey(HostKeyPromptResponse::Reject)),
+                )
+                .push(
+                    ButtonKind::Secondary
+                        .button(strings::HOSTKEY_ACCEPT_ONCE)
+                        .on_press(Message::HostKey(HostKeyPromptResponse::AcceptOnce)),
+                )
+                .push(
+                    ButtonKind::Secondary
+                        .button(strings::HOSTKEY_ACCEPT_STORE)
+                        .on_press(Message::HostKey(HostKeyPromptResponse::AcceptAndStore)),
+                ),
         )
         .into()
 }
 
 fn trusted_x11_view(request: &TrustedX11Request) -> Element<'_, Message> {
     column![
-        text(strings::trusted_x11_title(
+        WindowHeader::new(strings::trusted_x11_title(
             &clean_remote_text(&request.host, 255),
             request.port
-        ))
-        .size(18),
+        )),
         text(request.warning),
         text(strings::trusted_x11_timeout_note(
             TRUSTED_PROMPT_TIMEOUT.as_secs()
         ))
         .size(12),
-        row![
-            space::horizontal(),
+        ButtonRow::new()
             // Deny has focus and is what Escape answers; forwarding means moving focus to the
             // other button and pressing it. Nothing is remembered for the next connection.
-            key_button(text(strings::TRUSTED_X11_DENY))
-                .id(PROMPT_INPUT_ID)
-                .style(style::button_primary)
-                .on_press(Message::TrustedX11(false)),
-            key_button(text(strings::TRUSTED_X11_ALLOW))
-                .style(style::button_danger)
-                .on_press(Message::TrustedX11(true)),
-        ]
-        .spacing(8),
+            .push(
+                ButtonKind::Primary
+                    .button(strings::TRUSTED_X11_DENY)
+                    .id(PROMPT_INPUT_ID)
+                    .on_press(Message::TrustedX11(false)),
+            )
+            .push(
+                ButtonKind::Danger
+                    .button(strings::TRUSTED_X11_ALLOW)
+                    .on_press(Message::TrustedX11(true)),
+            ),
     ]
     .spacing(8)
     .into()
@@ -1000,9 +1004,7 @@ fn changed_view<'a>(
     forbidden: bool,
 ) -> Element<'a, Message> {
     let mut content = column![
-        text(strings::HOSTKEY_CHANGED_TITLE)
-            .size(18)
-            .style(text::danger),
+        WindowHeader::new(strings::HOSTKEY_CHANGED_TITLE).danger(),
         text(strings::hostkey_changed_intro(
             &clean_remote_text(change.host(), 255),
             change.port(),
@@ -1026,14 +1028,12 @@ fn changed_view<'a>(
         return content
             .push(text(strings::CHANGED_IDENTITY_FORBIDDEN).size(13))
             .push(
-                row![
-                    space::horizontal(),
-                    key_button(text(strings::PROMPT_CLOSE))
+                ButtonRow::new().push(
+                    ButtonKind::Primary
+                        .button(strings::PROMPT_CLOSE)
                         .id(PROMPT_INPUT_ID)
-                        .style(style::button_primary)
                         .on_press(Message::Dismiss),
-                ]
-                .spacing(8),
+                ),
             )
             .into();
     }
@@ -1052,7 +1052,7 @@ fn changed_view<'a>(
         Some(Err(refused)) => content = content.push(text(refused.as_str()).style(text::danger)),
         None => {}
     }
-    let override_button = key_button(text(strings::HOSTKEY_OVERRIDE)).style(style::button_danger);
+    let override_button = ButtonKind::Danger.button(strings::HOSTKEY_OVERRIDE);
     let override_button = if busy || typed.trim().is_empty() {
         override_button
     } else {
@@ -1060,16 +1060,15 @@ fn changed_view<'a>(
     };
     content
         .push(
-            row![
-                space::horizontal(),
+            ButtonRow::new()
                 // Close has focus on open (not the field), so Enter can only dismiss.
-                key_button(text(strings::PROMPT_CLOSE))
-                    .id(PROMPT_INPUT_ID)
-                    .style(style::button_secondary)
-                    .on_press(Message::Dismiss),
-                override_button,
-            ]
-            .spacing(8),
+                .push(
+                    ButtonKind::Secondary
+                        .button(strings::PROMPT_CLOSE)
+                        .id(PROMPT_INPUT_ID)
+                        .on_press(Message::Dismiss),
+                )
+                .push(override_button),
         )
         .into()
 }
@@ -1082,20 +1081,19 @@ fn username_view<'a>(spec: &'a ConnectSpec, input: &'a str) -> Element<'a, Messa
         submit.on_press(Message::Submit)
     };
     column![
-        text(strings::prompt_username_title(&spec.title)).size(18),
+        WindowHeader::new(strings::prompt_username_title(&spec.title)),
         text(strings::PROMPT_USERNAME_HINT).size(13),
         style::text_field(strings::PROMPT_USERNAME_PLACEHOLDER, input)
             .id(PROMPT_INPUT_ID)
             .on_input(|value| Message::Input(0, value))
             .on_submit(Message::Submit),
-        row![
-            space::horizontal(),
-            key_button(text(strings::PROMPT_CANCEL))
-                .style(style::button_secondary)
-                .on_press(Message::Cancel),
-            submit,
-        ]
-        .spacing(8),
+        ButtonRow::new()
+            .push(
+                ButtonKind::Secondary
+                    .button(strings::PROMPT_CANCEL)
+                    .on_press(Message::Cancel),
+            )
+            .push(submit),
     ]
     .spacing(8)
     .width(Length::Fill)
@@ -1243,6 +1241,29 @@ mod tests {
             queue.update(Message::Override),
             Outcome::Override { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn the_host_key_dialogs_are_headed_by_a_window_title() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::ui::Part;
+
+        let mut queue = PromptQueue::default();
+        assert_eq!(queue.on_hub(changed_key_event().await), Outcome::Focus);
+        let titles = collect::<Part, _>(queue.view().expect("dialog shown"));
+        assert_eq!(
+            titles,
+            [Part::WindowTitle(strings::HOSTKEY_CHANGED_TITLE.to_owned())]
+        );
+
+        let (event, _decision) = unknown_key().await;
+        let mut queue = PromptQueue::default();
+        assert_eq!(queue.on_hub(event), Outcome::Focus);
+        let titles = collect::<Part, _>(queue.view().expect("dialog shown"));
+        assert_eq!(
+            titles,
+            [Part::WindowTitle(strings::HOSTKEY_UNKNOWN_TITLE.to_owned())]
+        );
     }
 
     #[tokio::test]

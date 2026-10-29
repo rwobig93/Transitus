@@ -24,10 +24,10 @@ use iced::{Element, Length};
 use super::popup::{Popup, PopupButton};
 use crate::strings;
 use crate::style;
-use crate::widgets::key_button::key_button;
 use crate::widgets::terminal::{
     PREVIEW_LINES, PreparedPaste, count_invisible, preview, remove_invisible,
 };
+use crate::widgets::ui::ButtonKind;
 use crate::workspace::TabId;
 
 /// The popup kind (widget state resets when it changes).
@@ -208,8 +208,8 @@ impl PasteReview {
             .align_y(iced::Alignment::Center);
             if self.is_editable() {
                 warning = warning.push(
-                    key_button(text(strings::PASTE_REVIEW_REMOVE_INVISIBLE))
-                        .style(style::button_secondary)
+                    ButtonKind::Secondary
+                        .button(strings::PASTE_REVIEW_REMOVE_INVISIBLE)
                         .on_press(Message::RemoveInvisible(tab)),
                 );
             }
@@ -322,6 +322,7 @@ mod tests {
     use super::*;
     use crate::dialogs::keys::harness::{Ui, press};
     use crate::dialogs::popup::{focus_id, over};
+    use crate::widgets::key_button::key_button;
 
     fn tab() -> TabId {
         TabId::test(1)

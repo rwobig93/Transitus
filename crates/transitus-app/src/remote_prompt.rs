@@ -25,14 +25,14 @@
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use iced::widget::{Column, column, container, row, space, text};
+use iced::widget::{Column, column, container, row, text};
 use iced::{Element, Font, Length};
 use tokio::sync::oneshot;
 
 use crate::dialogs::ModalKeys;
 use crate::strings;
 use crate::style;
-use crate::widgets::key_button::key_button;
+use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 /// The width of a connect dialog.
 const DIALOG_WIDTH: f32 = 640.0;
@@ -202,16 +202,14 @@ impl IdentityQuestion {
         answer: impl Fn(D) -> M,
     ) -> Element<'a, M> {
         let changed = self.is_changed();
-        let mut buttons = row![space::horizontal()].spacing(8);
+        let mut buttons = ButtonRow::new();
         for (index, (label, decision)) in self.choices::<D>().into_iter().enumerate() {
-            let style = match (index, changed) {
-                (0, _) => style::button_primary,
-                (_, true) => style::button_danger,
-                (_, false) => style::button_secondary,
+            let kind = match (index, changed) {
+                (0, _) => ButtonKind::Primary,
+                (_, true) => ButtonKind::Danger,
+                (_, false) => ButtonKind::Secondary,
             };
-            let choice = key_button(text(label))
-                .style(style)
-                .on_press(answer(decision));
+            let choice = kind.button(label).on_press(answer(decision));
             buttons = buttons.push(if index == 0 {
                 choice.id(focus_id)
             } else {
@@ -230,7 +228,7 @@ impl IdentityQuestion {
 }
 
 fn unknown_view<'a, M: 'a>(shown: UnknownIdentity) -> Column<'a, M> {
-    let mut content = column![text(shown.title).size(18)].spacing(8);
+    let mut content = column![WindowHeader::new(shown.title)].spacing(8);
     for line in shown.lines {
         content = content.push(text(line));
     }
@@ -255,7 +253,7 @@ fn changed_view<'a, M: 'a>(shown: ChangedIdentity) -> Column<'a, M> {
         lines
     };
     let mut content = column![
-        text(shown.title).size(18).style(text::danger),
+        WindowHeader::new(shown.title).danger(),
         text(strings::IDENTITY_CHANGED_WARNING)
             .size(13)
             .style(text::danger),

@@ -435,6 +435,22 @@ fn enter_in_a_text_field_does_not_accept() {
 }
 
 #[test]
+fn a_dialog_with_a_title_shows_it_as_a_window_title() {
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::ui::Part;
+
+    let (fx, _pending) = Fixture::armed(UiPrompt::Confirm(ConfirmRequest {
+        title: Some("Remove the backup".into()),
+        ..ConfirmRequest::default()
+    }));
+
+    assert_eq!(
+        collect::<Part, _>(fx.prompts.view().expect("a dialog")),
+        [Part::WindowTitle("Remove the backup".to_owned())]
+    );
+}
+
+#[test]
 fn a_destructive_confirm_starts_on_no_and_enter_there_says_no() {
     let (fx, _pending) = Fixture::armed(confirm(true));
     let mut ui = fx.ui();

@@ -73,6 +73,7 @@ use super::Message;
 use super::overlay::display_uri;
 use crate::strings;
 use crate::style;
+use crate::widgets::ui::{ButtonKind, WindowHeader};
 
 /// Bracketed paste start marker (DECSET 2004).
 pub const PASTE_START: &[u8] = b"\x1b[200~";
@@ -557,7 +558,6 @@ pub fn prompt_view<'a>(
     pending: usize,
     answer: impl Fn(bool) -> Message,
 ) -> Element<'a, Message> {
-    let title = |content: String| text(content).size(15);
     let body = |content: String| text(content).size(13);
     let preview_box = |content: String| {
         container(style::scroll(text(content).size(12)).width(Length::Fill))
@@ -568,7 +568,7 @@ pub fn prompt_view<'a>(
     let (mut items, accept, decline): (Vec<Element<'a, Message>>, _, _) = match prompt {
         Prompt::ClipboardWrite { kinds, text, .. } => (
             vec![
-                title(strings::TERMINAL_CLIPBOARD_TITLE.to_owned()).into(),
+                WindowHeader::new(strings::TERMINAL_CLIPBOARD_TITLE).into(),
                 body(strings::terminal_clipboard_targets(
                     kinds.contains(&ClipboardKind::Standard),
                     kinds.contains(&ClipboardKind::Primary),
@@ -582,7 +582,7 @@ pub fn prompt_view<'a>(
         ),
         Prompt::OpenLink { uri } => (
             vec![
-                title(strings::TERMINAL_LINK_TITLE.to_owned()).into(),
+                WindowHeader::new(strings::TERMINAL_LINK_TITLE).into(),
                 body(display_uri(uri)).into(),
             ],
             Some(strings::TERMINAL_LINK_OPEN),
@@ -605,7 +605,7 @@ pub fn prompt_view<'a>(
     }
     buttons = buttons.push(
         button(text(decline).size(13))
-            .style(style::button_secondary)
+            .style(ButtonKind::Secondary.style())
             .on_press(answer(false)),
     );
     if pending > 0 {
@@ -642,7 +642,7 @@ pub fn paste_banner<'a>(job: &PasteJob, paused: bool, cancel: Message) -> Elemen
     let bar = row![
         text(status).size(12),
         button(text(strings::TERMINAL_PASTE_CANCEL).size(12))
-            .style(style::button_secondary)
+            .style(ButtonKind::Secondary.style())
             .on_press(cancel),
     ]
     .spacing(8)

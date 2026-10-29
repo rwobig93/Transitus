@@ -32,6 +32,7 @@ use crate::remote_prompt::{
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
+use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 use crate::workspace::TabId;
 
 /// Id of the control a question starts on: Reject (Close), or the password field.
@@ -382,25 +383,24 @@ fn password_view(ask: &PasswordAsk) -> Element<'_, Message> {
         .on_submit(Message::Submit);
     let connect = key_button(text(strings::VNC_CONNECT));
     column![
-        text(ask.title.as_str()).size(18),
+        WindowHeader::new(ask.title.as_str()),
         text(ask.summary.as_str())
             .size(13)
             .style(crate::theme::secondary_text),
         row![text(strings::VNC_PASSWORD_LABEL), input]
             .spacing(8)
             .align_y(Alignment::Center),
-        row![
-            space::horizontal(),
-            key_button(text(strings::PROMPT_CANCEL))
-                .style(style::button_secondary)
-                .on_press(Message::Cancel),
-            if ask.draft.is_empty() {
+        ButtonRow::new()
+            .push(
+                ButtonKind::Secondary
+                    .button(strings::PROMPT_CANCEL)
+                    .on_press(Message::Cancel),
+            )
+            .push(if ask.draft.is_empty() {
                 connect
             } else {
                 connect.on_press(Message::Submit)
-            },
-        ]
-        .spacing(8),
+            }),
     ]
     .spacing(10)
     .into()
@@ -669,6 +669,22 @@ mod tests {
                 )),
                 ["Trust(Reject)"]
             );
+        }
+    }
+
+    #[test]
+    fn the_identity_question_is_headed_by_a_window_title() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::ui::Part;
+
+        for previous in [None, Some(Fingerprint::of(b"old"))] {
+            let (ask, _rx) = identity(1, previous, false);
+            let title = match ask.question().presented {
+                Presented::Unknown(ref shown) => shown.title.clone(),
+                Presented::Changed(ref shown) => shown.title.clone(),
+            };
+            let parts = collect::<Part, _>(ask.question().view(INPUT_ID, Message::Trust));
+            assert_eq!(parts, [Part::WindowTitle(title)], "{previous:?}");
         }
     }
 

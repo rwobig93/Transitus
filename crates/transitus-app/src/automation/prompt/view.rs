@@ -19,12 +19,12 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_hook::key_hook;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
+use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 const DIALOG_WIDTH: f32 = 540.0;
 const BODY_MAX_HEIGHT: f32 = 420.0;
 const EDITOR_HEIGHT: f32 = 120.0;
 const PADDING: f32 = 16.0;
-const TITLE_SIZE: f32 = 18.0;
 /// The longest script name the banner shows, in characters.
 const MAX_BANNER_LABEL: usize = 60;
 
@@ -108,7 +108,7 @@ pub(super) fn dialog(item: &Item, waiting: usize) -> Element<'_, Message> {
         .map(plain)
         .filter(|title| !title.trim().is_empty())
     {
-        head = head.push(text(title).size(TITLE_SIZE));
+        head = head.push(WindowHeader::new(title));
     }
     if let Some(message) = prompt
         .message()
@@ -136,8 +136,8 @@ pub(super) fn dialog(item: &Item, waiting: usize) -> Element<'_, Message> {
 }
 
 fn cancel_button<'a>(focus: bool) -> Element<'a, Message> {
-    let button = key_button(text(strings::SCRIPT_PROMPT_CANCEL))
-        .style(style::button_secondary)
+    let button = ButtonKind::Secondary
+        .button(strings::SCRIPT_PROMPT_CANCEL)
         .on_press(Message::Cancel);
     if focus {
         button.id(FOCUS_ID).into()
@@ -146,37 +146,38 @@ fn cancel_button<'a>(focus: bool) -> Element<'a, Message> {
     }
 }
 
+/// The look of a pick row: the picked one is emphasised.
+fn pick_kind(picked: bool) -> ButtonKind {
+    if picked {
+        ButtonKind::Primary
+    } else {
+        ButtonKind::Secondary
+    }
+}
+
 fn accept_button<'a>(label: String, enabled: bool) -> Element<'a, Message> {
-    key_button(text(label))
-        .style(style::button_primary)
+    ButtonKind::Primary
+        .button(label)
         .on_press_maybe(enabled.then_some(Message::Submit))
         .into()
 }
 
-fn button_row<'a>(buttons: Vec<Element<'a, Message>>) -> Element<'a, Message> {
-    let mut line = row![space::horizontal()].spacing(style::SPACE_SM);
-    for button in buttons {
-        line = line.push(button);
-    }
-    line.into()
-}
-
 fn confirm(request: &ConfirmRequest) -> Parts<'_> {
-    let no = key_button(text(labelled(
-        request.no_label.as_deref(),
-        strings::SCRIPT_PROMPT_NO,
-    )))
-    .style(style::button_secondary)
-    .on_press(Message::Cancel);
-    let yes = key_button(text(labelled(
+    let no = ButtonKind::Secondary
+        .button(labelled(
+            request.no_label.as_deref(),
+            strings::SCRIPT_PROMPT_NO,
+        ))
+        .on_press(Message::Cancel);
+    let yes = if request.danger {
+        ButtonKind::Danger
+    } else {
+        ButtonKind::Primary
+    }
+    .button(labelled(
         request.yes_label.as_deref(),
         strings::SCRIPT_PROMPT_YES,
-    )))
-    .style(if request.danger {
-        style::button_danger
-    } else {
-        style::button_primary
-    })
+    ))
     .on_press(Message::Yes);
     // A destructive Yes never has the focus: No does.
     let (no, yes) = if request.danger {
@@ -186,7 +187,7 @@ fn confirm(request: &ConfirmRequest) -> Parts<'_> {
     };
     Parts {
         content: space().height(0).into(),
-        buttons: button_row(vec![no.into(), yes.into()]),
+        buttons: ButtonRow::new().push(no).push(yes).into(),
     }
 }
 
@@ -194,14 +195,15 @@ fn choose(request: &ChooseRequest) -> Parts<'_> {
     let mut choices = row![].spacing(style::SPACE_SM);
     for button in &request.buttons {
         let is_default = request.default.as_deref() == Some(button.value.as_str());
-        let widget = key_button(text(labelled(button.label.as_deref(), &button.value)))
-            .style(if button.danger == Some(true) {
-                style::button_danger
-            } else if is_default {
-                style::button_primary
-            } else {
-                style::button_secondary
-            })
+        let kind = if button.danger == Some(true) {
+            ButtonKind::Danger
+        } else if is_default {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Secondary
+        };
+        let widget = kind
+            .button(labelled(button.label.as_deref(), &button.value))
             .on_press(Message::Choose(button.value.clone()));
         choices = choices.push(if is_default {
             widget.id(FOCUS_ID)
@@ -212,7 +214,9 @@ fn choose(request: &ChooseRequest) -> Parts<'_> {
     let cancel_has_focus = request.default.is_none();
     Parts {
         content: choices.wrap().into(),
-        buttons: button_row(vec![cancel_button(cancel_has_focus)]),
+        buttons: ButtonRow::new()
+            .push(cancel_button(cancel_has_focus))
+            .into(),
     }
 }
 
@@ -244,11 +248,7 @@ fn select<'a>(
         let enabled = option.disabled != Some(true);
         let mut row = key_button(marked(label, is_picked, DEFAULT_TEXT_SIZE))
             .width(Length::Fill)
-            .style(if is_picked {
-                style::button_primary
-            } else {
-                style::button_secondary
-            })
+            .style(pick_kind(is_picked).style())
             .on_press_maybe(enabled.then(|| Message::Pick(option.value.clone())));
         if focus_value == Some(option.value.as_str()) {
             row = row.id(FOCUS_ID);
@@ -274,10 +274,13 @@ fn select<'a>(
             Message::Step(key == crate::widgets::key_hook::ArrowKey::Down)
         })
         .into(),
-        buttons: button_row(vec![
-            cancel_button(focus_value.is_none() && !shows_filter),
-            accept_button(strings::SCRIPT_PROMPT_OK.to_owned(), can_accept),
-        ]),
+        buttons: ButtonRow::new()
+            .push(cancel_button(focus_value.is_none() && !shows_filter))
+            .push(accept_button(
+                strings::SCRIPT_PROMPT_OK.to_owned(),
+                can_accept,
+            ))
+            .into(),
     }
 }
 
@@ -303,11 +306,11 @@ fn checklist<'a>(request: &'a ChecklistRequest, flags: &[bool], can_accept: bool
     }
     let count = flags.iter().filter(|checked| **checked).count();
     let all_buttons = row![
-        key_button(text(strings::SCRIPT_PROMPT_SELECT_ALL))
-            .style(style::button_secondary)
+        ButtonKind::Secondary
+            .button(strings::SCRIPT_PROMPT_SELECT_ALL)
             .on_press(Message::CheckAll(true)),
-        key_button(text(strings::SCRIPT_PROMPT_SELECT_NONE))
-            .style(style::button_secondary)
+        ButtonKind::Secondary
+            .button(strings::SCRIPT_PROMPT_SELECT_NONE)
             .on_press(Message::CheckAll(false)),
     ]
     .spacing(style::SPACE_SM);
@@ -324,10 +327,13 @@ fn checklist<'a>(request: &'a ChecklistRequest, flags: &[bool], can_accept: bool
     .spacing(style::SPACE_SM);
     Parts {
         content: content.into(),
-        buttons: button_row(vec![
-            cancel_button(!focus.0),
-            accept_button(strings::SCRIPT_PROMPT_OK.to_owned(), can_accept),
-        ]),
+        buttons: ButtonRow::new()
+            .push(cancel_button(!focus.0))
+            .push(accept_button(
+                strings::SCRIPT_PROMPT_OK.to_owned(),
+                can_accept,
+            ))
+            .into(),
     }
 }
 
@@ -393,10 +399,13 @@ fn input<'a>(request: &'a InputRequest, draft: &'a Draft, can_accept: bool) -> P
     }
     Parts {
         content: content.into(),
-        buttons: button_row(vec![
-            cancel_button(false),
-            accept_button(strings::SCRIPT_PROMPT_OK.to_owned(), can_accept),
-        ]),
+        buttons: ButtonRow::new()
+            .push(cancel_button(false))
+            .push(accept_button(
+                strings::SCRIPT_PROMPT_OK.to_owned(),
+                can_accept,
+            ))
+            .into(),
     }
 }
 
@@ -441,10 +450,13 @@ fn secret<'a>(
     content = content.push(secret_note());
     Parts {
         content: content.into(),
-        buttons: button_row(vec![
-            cancel_button(false),
-            accept_button(strings::SCRIPT_PROMPT_OK.to_owned(), can_accept),
-        ]),
+        buttons: ButtonRow::new()
+            .push(cancel_button(false))
+            .push(accept_button(
+                strings::SCRIPT_PROMPT_OK.to_owned(),
+                can_accept,
+            ))
+            .into(),
     }
 }
 
@@ -457,10 +469,10 @@ fn form<'a>(request: &'a FormRequest, entries: &'a [Entry], can_accept: bool) ->
     let submit = labelled(request.submit_label.as_deref(), strings::SCRIPT_PROMPT_OK);
     Parts {
         content: content.into(),
-        buttons: button_row(vec![
-            cancel_button(!focus.0),
-            accept_button(submit, can_accept),
-        ]),
+        buttons: ButtonRow::new()
+            .push(cancel_button(!focus.0))
+            .push(accept_button(submit, can_accept))
+            .into(),
     }
 }
 
@@ -526,11 +538,7 @@ fn choice_rows<'a>(
             DEFAULT_TEXT_SIZE,
         ))
         .width(Length::Fill)
-        .style(if is_picked {
-            style::button_primary
-        } else {
-            style::button_secondary
-        })
+        .style(pick_kind(is_picked).style())
         .on_press(Message::Edit(index, Edit::Pick(choice.value.clone())));
         if focus.take() {
             row = row.id(FOCUS_ID);

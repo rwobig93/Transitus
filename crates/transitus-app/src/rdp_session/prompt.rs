@@ -40,6 +40,7 @@ use crate::session::status_bar::clean_remote_text;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
+use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 use crate::workspace::TabId;
 
 /// Id of the first input of the dialog, for focusing it.
@@ -381,7 +382,7 @@ fn account_view<'a>(
     monitors: &'a MonitorPicker,
 ) -> Element<'a, Message> {
     let mut content = column![
-        text(strings::RDP_ACCOUNT_TITLE).size(18),
+        WindowHeader::new(strings::RDP_ACCOUNT_TITLE),
         text(strings::rdp_account_intro(&request.target.endpoint())).size(13),
         style::text_field(strings::RDP_USERNAME_PLACEHOLDER, username)
             .id(INPUT_ID)
@@ -407,18 +408,17 @@ fn account_view<'a>(
     let submit = key_button(text(strings::RDP_CONNECT));
     content
         .push(
-            row![
-                space::horizontal(),
-                key_button(text(strings::PROMPT_CANCEL))
-                    .style(style::button_secondary)
-                    .on_press(Message::Cancel),
-                if username.trim().is_empty() || !monitors.is_ready() {
+            ButtonRow::new()
+                .push(
+                    ButtonKind::Secondary
+                        .button(strings::PROMPT_CANCEL)
+                        .on_press(Message::Cancel),
+                )
+                .push(if username.trim().is_empty() || !monitors.is_ready() {
                     submit
                 } else {
                     submit.on_press(Message::Submit)
-                },
-            ]
-            .spacing(8),
+                }),
         )
         .into()
 }

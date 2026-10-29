@@ -7,27 +7,23 @@
 //! timeout counts. [`ConnectingView`] draws it in a centred card; the app redraws every
 //! [`TICK`] only while a tab is connecting.
 
-use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use iced::advanced::layout::{self, Layout};
-use iced::advanced::renderer::{self, Quad};
-use iced::advanced::widget::{Tree, Widget};
 use iced::widget::{Column, column, container, mouse_area, text};
-use iced::{Alignment, Border, Color, Element, Length, Point, Rectangle, Size, Theme, mouse};
+use iced::{Alignment, Element, Length, mouse};
 
 use super::annotated::annotate;
+use super::progress_ring::{self, ProgressRing, frame_at};
 use super::ui::WindowHeader;
 use crate::strings;
 use crate::style;
 
 /// How often a connecting tab redraws its spinner and clock.
-pub const TICK: Duration = Duration::from_millis(100);
+pub const TICK: Duration = progress_ring::FRAME;
 /// Widest a connecting or failure card grows.
 pub const CARD_WIDTH: f32 = 520.0;
 const SPINNER_SIZE: f32 = 28.0;
-const DOT_SIZE: f32 = 5.0;
 const DOTS: usize = 8;
 
 /// How long a connect has taken, leaving out the time prompts waited on the user.
@@ -141,9 +137,11 @@ impl<'a, M: Clone + 'a> ConnectingView<'a, M> {
             paused: self.clock.is_some_and(|clock| clock.is_paused()),
         };
         let mut lines = column![
-            Element::new(Spinner {
-                frame: spinner_frame(self.now)
-            }),
+            Element::from(
+                ProgressRing::indeterminate(spinner_frame(self.now))
+                    .size(SPINNER_SIZE)
+                    .dots(DOTS)
+            ),
             WindowHeader::new(self.heading).view(),
         ]
         .spacing(style::SPACE_SM)
@@ -181,72 +179,7 @@ pub fn centred_card<'a, M: Clone + 'a>(content: Column<'a, M>) -> Element<'a, M>
 fn spinner_frame(now: Instant) -> usize {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
     let since = now.saturating_duration_since(*EPOCH.get_or_init(|| now));
-    let steps = since.as_millis() / TICK.as_millis();
-    usize::try_from(steps % DOTS as u128).unwrap_or_default()
-}
-
-/// A ring of dots whose brightest one moves on with every frame.
-struct Spinner {
-    frame: usize,
-}
-
-impl Spinner {
-    /// How bright dot `dot` is at this frame: the head is solid, the tail fades.
-    fn alpha(&self, dot: usize) -> f32 {
-        let behind = (self.frame + DOTS - dot % DOTS) % DOTS;
-        1.0 - behind as f32 / DOTS as f32 * 0.85
-    }
-}
-
-impl<Message, Renderer: renderer::Renderer> Widget<Message, Theme, Renderer> for Spinner {
-    fn size(&self) -> Size<Length> {
-        Size::new(Length::Fixed(SPINNER_SIZE), Length::Fixed(SPINNER_SIZE))
-    }
-
-    fn layout(
-        &mut self,
-        _tree: &mut Tree,
-        _renderer: &Renderer,
-        _limits: &layout::Limits,
-    ) -> layout::Node {
-        layout::Node::new(Size::new(SPINNER_SIZE, SPINNER_SIZE))
-    }
-
-    fn draw(
-        &self,
-        _tree: &Tree,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        _style: &renderer::Style,
-        layout: Layout<'_>,
-        _cursor: mouse::Cursor,
-        _viewport: &Rectangle,
-    ) {
-        let center = layout.bounds().center();
-        let radius = (SPINNER_SIZE - DOT_SIZE) / 2.0;
-        let base = theme.extended_palette().primary.strong.color;
-        for dot in 0..DOTS {
-            let angle = dot as f32 / DOTS as f32 * TAU - FRAC_PI_2;
-            let at = Point::new(
-                center.x + radius * angle.cos() - DOT_SIZE / 2.0,
-                center.y + radius * angle.sin() - DOT_SIZE / 2.0,
-            );
-            renderer.fill_quad(
-                Quad {
-                    bounds: Rectangle::new(at, Size::new(DOT_SIZE, DOT_SIZE)),
-                    border: Border {
-                        radius: (DOT_SIZE / 2.0).into(),
-                        ..Border::default()
-                    },
-                    ..Quad::default()
-                },
-                Color {
-                    a: self.alpha(dot),
-                    ..base
-                },
-            );
-        }
-    }
+    frame_at(since, DOTS)
 }
 
 #[cfg(test)]
@@ -266,6 +199,7 @@ pub(crate) mod probe {
 mod tests {
     use super::*;
     use crate::widgets::annotated::probe::collect;
+    use crate::widgets::progress_ring::RingShown;
     use crate::widgets::ui::Part;
 
     fn secs(n: f64) -> Duration {
@@ -316,21 +250,25 @@ mod tests {
     }
 
     #[test]
-    fn the_spinner_head_moves_on_with_each_frame_and_the_tail_fades() {
-        let spinner = Spinner { frame: 3 };
-        assert!((spinner.alpha(3) - 1.0).abs() < f32::EPSILON, "the head");
-        assert!(
-            spinner.alpha(2) > spinner.alpha(1),
-            "fading behind the head"
-        );
-        assert!(
-            spinner.alpha(4) < spinner.alpha(1),
-            "the far end of the tail"
-        );
+    fn the_spinner_frame_moves_on_every_tick_and_comes_round() {
         // Later than any epoch another test may have set.
         let now = Instant::now() + Duration::from_secs(3600);
         let first = spinner_frame(now);
         assert_eq!(spinner_frame(now + TICK), (first + 1) % DOTS);
+        assert_eq!(spinner_frame(now + TICK * DOTS as u32), first);
+    }
+
+    #[test]
+    fn the_view_draws_a_moving_ring() {
+        let view: Element<'_, ()> = ConnectingView::new("Connecting", None, Instant::now()).view();
+
+        assert_eq!(
+            collect::<RingShown, ()>(view),
+            [RingShown {
+                fraction: None,
+                moving: true
+            }]
+        );
     }
 
     #[test]

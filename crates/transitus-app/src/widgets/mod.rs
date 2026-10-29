@@ -20,6 +20,7 @@ pub mod key_select;
 pub mod menu_key;
 pub mod named_button;
 pub mod pane_keys;
+pub mod progress_ring;
 pub mod remote_display;
 pub mod section_card;
 pub mod selection_cue;

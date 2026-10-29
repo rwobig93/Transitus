@@ -31,7 +31,10 @@
 //! key. Confirmations (OSC 52 writes the policy wants confirmed, OSC 8 links) and the progress
 //! of a large paste are drawn over the terminal and answered through the same messages. A
 //! multi-line paste is held as the pending paste instead ([`Terminal::pending_paste`]): the app
-//! reviews it in a popup over the window and answers with [`Terminal::resolve_paste`].
+//! reviews it in a popup over the window and answers with [`Terminal::resolve_paste`]. A
+//! scrollbar in the reserved right gutter (`scrollbar`) shows where the view sits in the history
+//! and scrolls it by drag or by a click on the track, without touching selection or mouse
+//! reports.
 //!
 //! # Frame flow
 //!
@@ -61,6 +64,7 @@ mod ime;
 mod input;
 mod menu;
 mod overlay;
+mod scrollbar;
 pub use transitus_term::stored_rules as rules;
 
 use std::cell::{Cell, RefCell};
@@ -107,6 +111,7 @@ use input::{
 pub use input::{InputConfig, InputSink, LinkOpener};
 use menu::{MenuFacts, TerminalMenu};
 use overlay::{CursorOverlay, OverlayInputs, SelectionRange};
+use scrollbar::Scrollbar;
 
 /// Logical pixels between the widget edge and the grid.
 const PADDING: f32 = 4.0;
@@ -261,7 +266,6 @@ enum Kind {
     /// Scroll the view by pages.
     ScrollPage(isize),
     /// Move the viewport top to this many rows below the oldest history row.
-    #[allow(dead_code, reason = "sent by the scrollbar layer")]
     ScrollTo(u64),
     /// Stop the paste in flight.
     CancelPaste,
@@ -437,7 +441,6 @@ pub struct ScrollMetrics {
     pub top: u64,
 }
 
-#[allow(dead_code, reason = "read by the scrollbar layer")]
 impl ScrollMetrics {
     /// The thumb inside a track `track` px long, as (offset, length) in px: the length is the
     /// share of all rows the viewport shows, never below `min_thumb` or above the track; the
@@ -781,7 +784,6 @@ impl Terminal {
 
     /// Where the viewport sits in the history, for a scrollbar; `None` on the alternate screen
     /// and while there is no history.
-    #[allow(dead_code, reason = "read by the scrollbar layer")]
     pub fn scroll_metrics(&self) -> Option<ScrollMetrics> {
         let (grid, sb) = (self.parser.grid(), self.parser.scrollback());
         let history = sb.len() as u64;
@@ -960,9 +962,10 @@ impl Terminal {
 
     /// The widget, with the hovered link's real target shown in its bottom-left corner.
     pub fn view(&self, theme: TerminalTheme) -> Element<'_, Message> {
+        let theme = self.effective_theme(theme);
         let widget = Shader::new(TerminalWidget {
             terminal: self,
-            theme: self.effective_theme(theme),
+            theme,
         })
         .width(Length::Fill)
         .height(Length::Fill);
@@ -987,7 +990,7 @@ impl Terminal {
             None => space::horizontal().into(),
         };
         let message = |kind| Message { id: self.id, kind };
-        // Always four layers, so the shader keeps its widget state as the others toggle.
+        // Always five layers, so the shader keeps its widget state as the others toggle.
         let progress: Element<'_, Message> = match &self.paste {
             Some(job) => clipboard::paste_banner(job, self.modal, message(Kind::CancelPaste)),
             None => space::horizontal().into(),
@@ -1001,6 +1004,7 @@ impl Terminal {
         let layers = Stack::new()
             .push(widget)
             .push(label)
+            .push(Scrollbar::new(self.id, self.scroll_metrics(), &theme))
             .push(progress)
             .push(prompt)
             .width(Length::Fill)
@@ -3002,6 +3006,28 @@ mod tests {
         let generation = terminal.generation;
         send(&mut terminal, Kind::ScrollTo(0));
         assert_eq!(terminal.generation, generation, "already there");
+    }
+
+    #[test]
+    fn scroll_to_shows_the_first_history_row_follows_live_and_clearing_hides_the_bar() {
+        let mut terminal = terminal(10, 20);
+        terminal.feed(&lines(100));
+        let history = terminal.parser.scrollback().len() as u64;
+        let first = terminal.parser.scrollback().first_abs();
+
+        send(&mut terminal, Kind::ScrollTo(0));
+        terminal.ensure_frame();
+        assert_eq!(terminal.lock_shared().frame.top_abs, first);
+        assert_eq!(terminal.scroll_metrics().map(|m| m.top), Some(0));
+
+        send(&mut terminal, Kind::ScrollTo(history));
+        terminal.ensure_frame();
+        assert_eq!(terminal.lock_shared().frame.top_abs, terminal.live_abs());
+        assert_eq!(terminal.scroll_anchor, None);
+
+        send(&mut terminal, Kind::ScrollTo(3));
+        send(&mut terminal, Kind::ClearScrollback);
+        assert_eq!(terminal.scroll_metrics(), None);
     }
 
     #[test]

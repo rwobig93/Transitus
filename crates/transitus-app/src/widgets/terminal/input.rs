@@ -3029,7 +3029,7 @@ mod tests {
 
 /// The input layer on a real (software) renderer, under a modal dialog (12-43).
 #[cfg(test)]
-mod modal_tests {
+pub(super) mod modal_tests {
     use std::time::Instant;
 
     use iced::advanced::clipboard;
@@ -3054,7 +3054,7 @@ mod modal_tests {
         ime: InputMethod,
     }
 
-    pub(super) fn renderer() -> iced::Renderer {
+    pub(in crate::widgets::terminal) fn renderer() -> iced::Renderer {
         // The software backend is ready at once, so one poll is enough.
         let creating = std::pin::pin!(<iced::Renderer as Headless>::new(
             Font::default(),

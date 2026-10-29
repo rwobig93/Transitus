@@ -72,6 +72,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 #   APPIMAGETOOL_TAG release, so `file` stays).
 # - desktop-file-utils: `desktop-file-validate`, to check packaging/appimage/transitus.desktop
 #   against the desktop entry specification.
+# - dbus-daemon: the private bus of the transitus-app logind test (a fake systemd-logind in
+#   os_session/linux.rs); TRANSITUS_REQUIRE_DBUS=1 (set below) turns a missing daemon into a
+#   test failure instead of a skip.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
@@ -84,6 +87,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         xz-utils \
         file \
         desktop-file-utils \
+        dbus-daemon \
     && rm -rf /var/lib/apt/lists/*
 
 # Rust toolchain via rustup, pinned to RUST_VERSION, matching /rust-toolchain.toml.
@@ -236,6 +240,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 ENV TRANSITUS_REQUIRE_SOFTHSM=1
+
+# The logind test of transitus-app (os_session/linux.rs) starts a private dbus-daemon; with this
+# set a missing daemon fails the test instead of printing SKIPPED.
+ENV TRANSITUS_REQUIRE_DBUS=1
 
 # --- Python interpreter for transitus-script's Python tests (python::tests and transitus-cli
 # tests/run_script.rs), which need CPython 3.11+; the Ubuntu 22.04 system python3 is 3.10.

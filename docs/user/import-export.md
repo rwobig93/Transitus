@@ -170,6 +170,6 @@ The file is refused when it is not text, has a line that does not start with a k
 | Preview says the import cannot go ahead because a script hook is not registered | A button bar in the source runs a script your library does not have | Put the script in the [script library](scripting.md) and press **Preview** again |
 | The PuTTY folder or Remmina folder is empty | The program keeps its data elsewhere on this computer | **Browse...** to the folder it uses |
 | The **Credentials** box cannot be ticked | The vault is locked, or there is no vault | Press **Unlock** next to it, or [create a vault](vault.md) |
-| Export says the vault is locked | The vault locked (idle time, sleep) after the window opened | Unlock it, or untick **Credentials**, and export again |
+| Export says the vault is locked | The vault locked (idle time, screen lock or sleep) after the window opened | Unlock it, or untick **Credentials**, and export again |
 | No save dialog appears on Linux | The desktop has no XDG desktop portal for file choosers, and `zenity` is not installed either | Install your desktop's portal package (for example `xdg-desktop-portal-gtk` or `xdg-desktop-portal-kde`) or `zenity`. The Debian package recommends one of them, so `apt install` normally pulls it in |
 | Imported sessions ask for a user name | **Import user names** was not ticked, or the source holds no name (or a refused one, which the preview reports) | Import again with **Import user names** ticked, or enter it when you connect |

@@ -423,8 +423,10 @@ impl UnlockAttempt {
         self.run_with(std::thread::sleep)
     }
 
-    /// [`Self::run`] with the wait for the minimum time done by `pause`. The vault is free again
-    /// by then, so the toolbar, the idle check and other readers are not held up by the wait.
+    /// [`Self::run`] with the wait for the minimum time done by `pause`. The vault is held for the
+    /// whole key derivation, so a reader on the UI thread (an RDP or VNC credential read) waits
+    /// for it. The vault is free again by the wait, so the toolbar, the idle check and other
+    /// readers are not held up by it.
     fn run_with(self, pause: impl FnOnce(Duration)) -> Result<(), Failure> {
         let started = Instant::now();
         let Self {

@@ -62,6 +62,7 @@ docker run --rm transitus-ci-linux:local appimagetool --appimage-extract-and-run
 docker run --rm transitus-ci-linux:local cargo about --version
 docker run --rm transitus-ci-linux:local file --version
 docker run --rm transitus-ci-linux:local desktop-file-validate --help
+docker run --rm transitus-ci-linux:local sh -c 'command -v dbus-daemon; echo "$TRANSITUS_REQUIRE_DBUS"'
 docker run --rm transitus-ci-linux:local /opt/python/bin/python3 --version
 docker run --rm transitus-ci-linux:local sh -c 'echo "$TRANSITUS_PYTHON $TRANSITUS_REQUIRE_PYTHON"'
 docker run --rm transitus-ci-linux:local minisign -v
@@ -87,6 +88,7 @@ docker run --rm transitus-ci-linux:local glab --version
 | cargo-about | 0.9.2 | [EmbarkStudios/cargo-about releases](https://github.com/EmbarkStudios/cargo-about/releases/tag/0.9.2) |
 | file | apt package, no separate version pin | Ubuntu 22.04 `file` package (installed alongside the other apt packages above; appimagetool needed it when observed with the continuous build, not re-checked for the pinned release) |
 | desktop-file-utils | apt package, no separate version pin | Ubuntu 22.04 `desktop-file-utils` package (provides `desktop-file-validate`) |
+| dbus-daemon | apt package, no separate version pin; `TRANSITUS_REQUIRE_DBUS=1` is set | Ubuntu 22.04 `dbus-daemon` package (the private bus of the transitus-app logind test) |
 | Python | CPython 3.12.14 from python-build-standalone release `20260924` (`install_only_stripped` Linux asset), pinned by asset sha256, installed to `/opt/python`; `TRANSITUS_PYTHON` and `TRANSITUS_REQUIRE_PYTHON=1` are set | [python-build-standalone releases](https://github.com/astral-sh/python-build-standalone/releases/tag/20260924) |
 | minisign | 0.12 | [jedisct1/minisign releases](https://github.com/jedisct1/minisign/releases/tag/0.12) |
 | glab | 1.119.0 | [gitlab-org/cli releases](https://gitlab.com/gitlab-org/cli/-/releases/v1.119.0) |
@@ -113,6 +115,7 @@ To bump it:
 The three `PYTHON_STANDALONE_*` build args in `ci/linux/Dockerfile` must stay in step with the Linux target in `packaging/python-runtime/manifest.toml` (release, asset name and sha256), because the build context `ci/linux` cannot read the manifest
 When bumping, take the asset checksum from the release's `SHA256SUMS` on the release page, update the manifest and the Dockerfile together, and rebuild the image
 `TRANSITUS_REQUIRE_PYTHON=1` makes `test:linux` fail instead of skipping when the interpreter is missing or older than 3.11
+`TRANSITUS_REQUIRE_DBUS=1` makes the transitus-app logind test fail instead of printing `SKIPPED: no dbus-daemon` when the `dbus-daemon` package is missing from the image
 
 ### iced system dependencies
 

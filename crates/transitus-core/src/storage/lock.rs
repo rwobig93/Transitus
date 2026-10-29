@@ -41,6 +41,10 @@ pub struct FileLock {
 impl FileLock {
     /// Blocks until the lock on `dir`'s `.lock` file is acquired or
     /// `timeout` elapses.
+    ///
+    /// The calling thread sleeps while another thread or instance holds the lock, up to
+    /// `timeout`, so async code must reach this (and every store, vault, pin file or
+    /// known-hosts write that takes the lock) only through `spawn_blocking`.
     pub fn acquire_timeout(dir: &Path, timeout: Duration) -> Result<Self, LockError> {
         let path = dir.join(LOCK_FILE_NAME);
         let file = OpenOptions::new()

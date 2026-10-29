@@ -3936,6 +3936,7 @@ mod tests {
                     label,
                     enabled,
                     reason,
+                    ..
                 } => Some((label, enabled, reason)),
                 MenuNode::Menu { .. } => None,
             })

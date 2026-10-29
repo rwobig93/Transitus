@@ -91,6 +91,9 @@ use crate::theme::Derived;
 const MIN_WIDTH: f32 = 160.0;
 /// Height of a separator row; its line is [`BORDER`] thick in the middle.
 const SEPARATOR_HEIGHT: f32 = SPACE_SM + BORDER;
+/// The box drawn before the label of a checked item, and of an unchecked one.
+const CHECKED_BOX: &str = "[x]";
+const UNCHECKED_BOX: &str = "[ ]";
 
 /// One action of a menu.
 #[derive(Clone, Debug)]
@@ -100,6 +103,7 @@ pub struct MenuItem<Message> {
     enabled: bool,
     shortcut: Option<String>,
     reason: Option<String>,
+    checked: Option<bool>,
 }
 
 impl<Message> MenuItem<Message> {
@@ -111,6 +115,7 @@ impl<Message> MenuItem<Message> {
             enabled: true,
             shortcut: None,
             reason: None,
+            checked: None,
         }
     }
 
@@ -132,6 +137,14 @@ impl<Message> MenuItem<Message> {
     #[must_use]
     pub fn disabled_reason(mut self, reason: impl Into<String>) -> Self {
         self.reason = Some(reason.into());
+        self
+    }
+
+    /// Shows a box before the label, ticked when `on`. The item still just publishes its message
+    /// and closes the menu; the host flips the state it passes in next time.
+    #[must_use]
+    pub fn checked(mut self, on: bool) -> Self {
+        self.checked = Some(on);
         self
     }
 
@@ -221,6 +234,7 @@ struct RowText<'a> {
     label: &'a str,
     enabled: bool,
     hint: Option<&'a str>,
+    check: Option<bool>,
 }
 
 impl<Message> MenuEntry<Message> {
@@ -244,11 +258,13 @@ impl<Message> MenuEntry<Message> {
                 label: &item.label,
                 enabled: item.enabled,
                 hint: item.hint(),
+                check: item.checked,
             }),
             Self::Submenu(menu) => Some(RowText {
                 label: &menu.label,
                 enabled: menu.enabled,
                 hint: Some(menu.hint()),
+                check: None,
             }),
             Self::Separator => None,
         }
@@ -265,6 +281,7 @@ impl<Message> MenuEntry<Message> {
         Some(MenuNode::Item {
             label: row.label.to_owned(),
             enabled: row.enabled,
+            checked: row.check,
             reason: if row.enabled { None } else { reason.clone() },
         })
     }
@@ -290,6 +307,8 @@ pub enum MenuNode {
         enabled: bool,
         /// Why the item is disabled; `None` while it is enabled.
         reason: Option<String>,
+        /// The box state of a checkable item; `None` for a plain one.
+        checked: Option<bool>,
     },
 }
 
@@ -928,6 +947,24 @@ fn measure<Renderer: advanced_text::Renderer>(renderer: &Renderer, content: &str
         .width
 }
 
+/// The room the boxes of checkable items take before every label of a menu (the labels of the
+/// plain items line up with them), so a ticked box never moves the text; none when no item has a
+/// box.
+fn check_room<Message, Renderer: advanced_text::Renderer>(
+    renderer: &Renderer,
+    entries: &[MenuEntry<Message>],
+) -> f32 {
+    let checkable = entries
+        .iter()
+        .filter_map(MenuEntry::row_text)
+        .any(|row| row.check.is_some());
+    if checkable {
+        measure(renderer, CHECKED_BOX).max(measure(renderer, UNCHECKED_BOX)) + SPACE_SM
+    } else {
+        0.0
+    }
+}
+
 fn text_of<Renderer: advanced_text::Renderer, C>(
     renderer: &Renderer,
     content: C,
@@ -954,6 +991,7 @@ where
     /// The menu node holds one node per entry; a row's node holds its label and hint nodes.
     fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
         let marker = measure(renderer, selection_cue::MARKER);
+        let check = check_room(renderer, self.entries);
         let rows = || self.entries.iter().filter_map(MenuEntry::row_text);
         let label_width = rows()
             .map(|row| measure(renderer, row.label))
@@ -967,7 +1005,7 @@ where
         } else {
             0.0
         };
-        let width = (SPACE_SM + marker + label_width + hint_room + SPACE_SM)
+        let width = (SPACE_SM + marker + check + label_width + hint_room + SPACE_SM)
             .max(MIN_WIDTH - 2.0 * SPACE_XS);
         let row_height = LineHeight::default().to_absolute(Pixels(TEXT_BASE)).0 + 2.0 * SPACE_XS;
 
@@ -984,7 +1022,7 @@ where
                             Size::new(width, row_height),
                             vec![
                                 layout::Node::new(Size::new(label_width, row_height))
-                                    .move_to(Point::new(SPACE_SM + marker, 0.0)),
+                                    .move_to(Point::new(SPACE_SM + marker + check, 0.0)),
                                 layout::Node::new(Size::new(hint, row_height))
                                     .move_to(Point::new(width - SPACE_SM - hint, 0.0)),
                             ],
@@ -1027,6 +1065,7 @@ where
             },
             menu.background,
         );
+        let check = check_room(renderer, self.entries);
         for (index, (entry, row)) in self.entries.iter().zip(layout.children()).enumerate() {
             let row_bounds = row.bounds();
             let Some(text) = entry.row_text() else {
@@ -1064,6 +1103,10 @@ where
             };
             if !look.marker.is_empty() {
                 put(look.marker, row_bounds.x + SPACE_SM, look.label);
+            }
+            if let Some(on) = text.check {
+                let glyph = if on { CHECKED_BOX } else { UNCHECKED_BOX };
+                put(glyph, label_at.x - check, look.label);
             }
             put(text.label, label_at.x, look.label);
             if let Some(hint) = text.hint {
@@ -1650,6 +1693,7 @@ mod tests {
             label: label.to_owned(),
             enabled,
             reason: reason.map(str::to_owned),
+            checked: None,
         };
         assert_eq!(
             collect::<MenuNode, Msg>(menu(fill(), &state)),
@@ -1907,6 +1951,7 @@ mod tests {
             label: "More".to_owned(),
             enabled: false,
             reason: Some(REASON.to_owned()),
+            checked: None,
         }));
         assert!(
             !nodes
@@ -2105,6 +2150,75 @@ mod tests {
             submenu_origin(row(2.0, 30.0), Size::new(390.0, 80.0), window).x,
             0.0,
             "kept inside on the left"
+        );
+    }
+
+    fn toggles(first: bool) -> Vec<MenuEntry<Msg>> {
+        vec![
+            MenuItem::new("Wrap", Msg::Act("wrap"))
+                .checked(first)
+                .into(),
+            MenuItem::new("Ruler", Msg::Act("ruler"))
+                .checked(false)
+                .into(),
+            MenuItem::new("Plain", Msg::Act("plain")).into(),
+        ]
+    }
+
+    #[test]
+    fn a_checked_item_reports_its_box_state_and_a_plain_one_none() {
+        let state = opened(|s| s.open_at(Point::new(10.0, 10.0)));
+        let view = context_menu(fill(), toggles(true), &state).on_close(Msg::Close);
+
+        let reported: Vec<(String, Option<bool>)> = collect::<MenuNode, Msg>(view.into())
+            .into_iter()
+            .filter_map(|node| match node {
+                MenuNode::Item { label, checked, .. } => Some((label, checked)),
+                MenuNode::Menu { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            reported,
+            [
+                ("Wrap".to_owned(), Some(true)),
+                ("Ruler".to_owned(), Some(false)),
+                ("Plain".to_owned(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_boxes_take_room_but_ticking_one_never_changes_the_menu_width() {
+        let state = opened(|s| s.open_at(Point::new(10.0, 10.0)));
+        let width = |entries: Vec<MenuEntry<Msg>>| {
+            let mut probe = Probe::new(context_menu(fill(), entries, &state).into());
+            menus(&mut probe)[0].width
+        };
+
+        // Long enough that the label, not the minimum width, sizes the menu.
+        const LONG: &str = "A label that is wider than the narrowest menu can be on its own";
+        let long = |first: Option<bool>| {
+            let item = MenuItem::new(LONG, Msg::Act("long"));
+            vec![MenuEntry::from(match first {
+                Some(on) => item.checked(on),
+                None => item,
+            })]
+        };
+        let (on, off) = (width(long(Some(true))), width(long(Some(false))));
+        assert_eq!(on, off, "the text stays where it is");
+        assert!(on > width(long(None)), "the boxes have their own room");
+    }
+
+    #[test]
+    fn down_then_enter_on_a_checked_item_publishes_it_once_and_closes() {
+        let state = opened(ContextMenuState::open_on_content);
+        let mut ui = nested_over_button(toggles(true), &state);
+
+        assert!(key(&mut ui, Named::ArrowDown).is_empty());
+        assert_eq!(key(&mut ui, Named::Enter), [Msg::Act("ruler"), Msg::Close]);
+        assert!(
+            key(&mut ui, Named::Enter).is_empty(),
+            "a closed menu is silent"
         );
     }
 }

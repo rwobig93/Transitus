@@ -326,6 +326,7 @@ mod tests {
             label: label.to_owned(),
             enabled,
             reason: reason.map(str::to_owned),
+            checked: None,
         }
     }
 

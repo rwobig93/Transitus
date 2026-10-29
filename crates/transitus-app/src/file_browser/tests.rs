@@ -4396,6 +4396,7 @@ fn menu_items(panel: &FileBrowser) -> Vec<Item> {
                 label,
                 enabled,
                 reason,
+                ..
             } => Some((label, enabled, reason)),
             MenuNode::Menu { .. } => None,
         })

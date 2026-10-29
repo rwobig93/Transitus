@@ -121,8 +121,8 @@ use crate::style;
 use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
 use crate::widgets::hover_row::hover_row;
 use crate::widgets::icon::Icon;
-use crate::widgets::key_button::key_button;
-use crate::widgets::named_button::{named_icon, tip};
+use crate::widgets::named_button::tip;
+use crate::widgets::ui::ButtonKind;
 use crate::windows::FromWindow;
 use crate::{strings, theme};
 
@@ -161,7 +161,6 @@ const DEFAULT_VIEWPORT_HEIGHT: f32 = 1000.0;
 const MIN_BUILT_HEIGHT: f32 = 2000.0;
 const TEXT_SIZE: f32 = 13.0;
 const SMALL_TEXT_SIZE: f32 = 11.0;
-const HEADER_ICON_SIZE: f32 = 14.0;
 const GAP: f32 = 4.0;
 
 /// What the app must do because of something the user did in the panel.
@@ -1612,10 +1611,9 @@ impl SessionTree {
             (Icon::Pin, strings::SESSION_HEADER_PIN)
         };
         let button = |icon, name, message| {
-            named_icon(icon, name, Some(message))
-                .size(HEADER_ICON_SIZE)
+            ButtonKind::Secondary
+                .icon(icon, name, Some(message))
                 .padding([3.0, 6.0])
-                .style(style::button_secondary)
         };
         row![
             button(pin_icon, pin_name, Message::TogglePinned),
@@ -1649,10 +1647,11 @@ impl SessionTree {
             .width(Length::Fill);
         let mut bar = row![input].spacing(GAP).align_y(Alignment::Center);
         if !self.search.is_empty() {
-            bar = bar.push(small_button(
-                strings::TREE_CLEAR_SEARCH,
-                Some(Message::SearchCleared),
-            ));
+            bar = bar.push(
+                ButtonKind::Secondary
+                    .compact(strings::TREE_CLEAR_SEARCH)
+                    .on_press(Message::SearchCleared),
+            );
         }
         bar.into()
     }
@@ -1810,8 +1809,12 @@ impl SessionTree {
                     .size(TEXT_SIZE)
                     .padding(1.0)
                     .width(Length::Fill),
-                small_button(strings::TREE_RENAME_OK, Some(Message::RenameSubmit)),
-                small_button(strings::TREE_RENAME_CANCEL, Some(Message::RenameCancel)),
+                ButtonKind::Secondary
+                    .compact(strings::TREE_RENAME_OK)
+                    .on_press(Message::RenameSubmit),
+                ButtonKind::Secondary
+                    .compact(strings::TREE_RENAME_CANCEL)
+                    .on_press(Message::RenameCancel),
             ]
             .spacing(GAP)
             .height(ROW_HEIGHT)
@@ -1827,7 +1830,7 @@ impl SessionTree {
                     button(icon)
                         .padding(0.0)
                         .width(ICON_WIDTH)
-                        .style(style::button_ghost)
+                        .style(ButtonKind::Ghost.style())
                         .on_press(Message::ToggleFolder(id))
                         .into()
                 } else {
@@ -2023,7 +2026,9 @@ impl SessionTree {
         container(
             row![
                 text(notice).size(SMALL_TEXT_SIZE).width(Length::Fill),
-                small_button(strings::TREE_DISMISS, Some(Message::DismissNotice)),
+                ButtonKind::Secondary
+                    .compact(strings::TREE_DISMISS)
+                    .on_press(Message::DismissNotice),
             ]
             .spacing(GAP)
             .align_y(Alignment::Center),
@@ -2033,22 +2038,6 @@ impl SessionTree {
         .style(style::card_danger)
         .into()
     }
-}
-
-/// A compact button with a text label. Keyboard focusable: Tab reaches it, Enter and Space
-/// press it.
-fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
-    small_key_button(label, on_press).into()
-}
-
-fn small_key_button<'a>(
-    label: &str,
-    on_press: Option<Message>,
-) -> crate::widgets::key_button::KeyButton<'a, Message> {
-    key_button(text(label.to_owned()).size(SMALL_TEXT_SIZE))
-        .padding([2.0, 6.0])
-        .style(style::button_secondary)
-        .on_press_maybe(on_press)
 }
 
 /// The icon of a folder row: open while its children show, closed otherwise.

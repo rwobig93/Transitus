@@ -4664,3 +4664,70 @@ async fn the_typed_pane_menu_disables_what_needs_sftp_and_says_why() {
         "the local pane keeps its own operations without SFTP"
     );
 }
+
+/// The bounds of every text and of every focusable in a view.
+struct Boxes {
+    texts: Vec<(iced::Rectangle, String)>,
+    focusables: Vec<iced::Rectangle>,
+}
+
+impl iced::advanced::widget::Operation for Boxes {
+    fn text(&mut self, _: Option<&widget::Id>, bounds: iced::Rectangle, text: &str) {
+        self.texts.push((bounds, text.to_owned()));
+    }
+
+    fn focusable(
+        &mut self,
+        _: Option<&widget::Id>,
+        bounds: iced::Rectangle,
+        _: &mut dyn iced::advanced::widget::operation::focusable::Focusable,
+    ) {
+        self.focusables.push(bounds);
+    }
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        operate(self);
+    }
+}
+
+#[tokio::test]
+async fn the_pane_buttons_are_as_tall_as_a_compact_button() {
+    use crate::panels::focus_probe::Probe;
+    use crate::widgets::ui::ButtonKind;
+
+    let rig = Rig::new().await;
+    let mut boxes = Boxes {
+        texts: Vec::new(),
+        focusables: Vec::new(),
+    };
+    Probe::new(rig.browser.view()).operate(&mut boxes);
+
+    let mut expected = Boxes {
+        texts: Vec::new(),
+        focusables: Vec::new(),
+    };
+    let compact: iced::Element<'_, Message> = ButtonKind::Secondary
+        .compact(strings::SFTP_REFRESH)
+        .on_press(Message::Refresh(Side::Local))
+        .into();
+    Probe::new(compact).operate(&mut expected);
+    let [compact] = expected.focusables[..] else {
+        panic!("one focusable");
+    };
+
+    let refreshes: Vec<_> = boxes
+        .texts
+        .iter()
+        .filter(|(_, text)| text == strings::SFTP_REFRESH)
+        .collect();
+    assert_eq!(refreshes.len(), 2, "one Refresh per pane");
+    for (text, _) in refreshes {
+        let button = boxes
+            .focusables
+            .iter()
+            .filter(|bounds| bounds.contains(text.center()))
+            .min_by(|a, b| a.height.total_cmp(&b.height))
+            .expect("the button around the label");
+        assert_eq!(button.height, compact.height);
+    }
+}

@@ -20,18 +20,9 @@ use crate::dialogs::ModalKeys;
 use crate::dialogs::popup::{Popup, PopupButton};
 use crate::panels::row_cues;
 use crate::widgets::hover_row::hover_row;
-use crate::widgets::key_button::key_button;
 use crate::widgets::pane_keys::{PaneCommand, pane_keys};
+use crate::widgets::ui::ButtonKind;
 use crate::{strings, style, theme};
-
-/// A small button the keyboard reaches: Tab focuses it and Enter or Space press it.
-fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
-    key_button(text(label.to_owned()).size(SMALL_TEXT_SIZE))
-        .padding([1.0, 6.0])
-        .style(style::button_secondary)
-        .on_press_maybe(on_press)
-        .into()
-}
 
 /// The message a pane's key command stands for. Transfers, opening and going up are the
 /// messages the mouse paths send, so the keyboard cannot reach anything they do not.
@@ -145,7 +136,9 @@ impl FileBrowser {
         container(
             row![
                 text(notice).size(SMALL_TEXT_SIZE).width(Length::Fill),
-                small_button(strings::SFTP_DISMISS, Some(Message::DismissNotice)),
+                ButtonKind::Secondary
+                    .compact(strings::SFTP_DISMISS)
+                    .on_press(Message::DismissNotice),
             ]
             .spacing(GAP)
             .align_y(Alignment::Center),
@@ -233,22 +226,22 @@ impl FileBrowser {
             .padding(2.0)
             .width(Length::Fill);
         let transfers = row![
-            small_button(
-                strings::SFTP_TYPED_DOWNLOAD,
-                usable.then_some(Message::Transfer(Side::Remote))
-            ),
-            small_button(
-                strings::SFTP_TYPED_UPLOAD,
-                (usable && self.local.selection_len() > 0)
-                    .then_some(Message::Transfer(Side::Local))
-            ),
+            ButtonKind::Secondary
+                .compact(strings::SFTP_TYPED_DOWNLOAD)
+                .on_press_maybe(usable.then_some(Message::Transfer(Side::Remote))),
+            ButtonKind::Secondary
+                .compact(strings::SFTP_TYPED_UPLOAD)
+                .on_press_maybe(
+                    (usable && self.local.selection_len() > 0)
+                        .then_some(Message::Transfer(Side::Local))
+                ),
         ]
         .spacing(GAP);
         let disabled = row![
-            small_button(strings::SFTP_NEW_FOLDER, None),
-            small_button(strings::SFTP_RENAME, None),
-            small_button(strings::SFTP_DELETE, None),
-            small_button(strings::SFTP_COLUMN_PERMISSIONS, None),
+            ButtonKind::Secondary.compact(strings::SFTP_NEW_FOLDER),
+            ButtonKind::Secondary.compact(strings::SFTP_RENAME),
+            ButtonKind::Secondary.compact(strings::SFTP_DELETE),
+            ButtonKind::Secondary.compact(strings::SFTP_COLUMN_PERMISSIONS),
         ]
         .spacing(GAP);
         let mut content = column![
@@ -295,7 +288,9 @@ impl FileBrowser {
             Side::Remote => strings::SFTP_REMOTE_HEADING,
         };
         let bar = row![
-            small_button(strings::SFTP_UP, pane.parent().map(|_| Message::Up(side))),
+            ButtonKind::Secondary
+                .compact(strings::SFTP_UP)
+                .on_press_maybe(pane.parent().map(|_| Message::Up(side))),
             style::text_field(strings::SFTP_PATH_PLACEHOLDER, pane.input())
                 .id(self.path_input_id(side))
                 .on_input(move |input| Message::PathEdited(side, input))
@@ -303,7 +298,9 @@ impl FileBrowser {
                 .size(TEXT_SIZE)
                 .padding(2.0)
                 .width(Length::Fill),
-            small_button(strings::SFTP_REFRESH, Some(Message::Refresh(side))),
+            ButtonKind::Secondary
+                .compact(strings::SFTP_REFRESH)
+                .on_press(Message::Refresh(side)),
         ]
         .spacing(GAP)
         .align_y(Alignment::Center);
@@ -322,10 +319,11 @@ impl FileBrowser {
                         .size(TEXT_SIZE)
                         .padding(2.0)
                         .width(Length::Fill),
-                    small_button(
-                        strings::SFTP_FILTER_CLEAR,
-                        (!pane.filter().is_empty()).then_some(Message::FilterClear(side))
-                    ),
+                    ButtonKind::Secondary
+                        .compact(strings::SFTP_FILTER_CLEAR)
+                        .on_press_maybe(
+                            (!pane.filter().is_empty()).then_some(Message::FilterClear(side))
+                        ),
                 ]
                 .spacing(GAP)
                 .align_y(Alignment::Center)
@@ -496,7 +494,9 @@ impl FileBrowser {
                     .size(TEXT_SIZE)
                     .padding(2.0)
                     .width(64.0),
-                small_button(strings::SFTP_CHMOD_APPLY, Some(Message::ChmodApply)),
+                ButtonKind::Secondary
+                    .compact(strings::SFTP_CHMOD_APPLY)
+                    .on_press(Message::ChmodApply),
                 text(
                     entry
                         .mode
@@ -525,18 +525,15 @@ impl FileBrowser {
     pub(super) fn edit_bar(&self, side: Side) -> Element<'_, Message> {
         let pane = self.pane(side);
         let buttons = row![
-            small_button(
-                strings::SFTP_NEW_FOLDER,
-                (!pane.path().is_empty()).then_some(Message::NewFolderStart(side))
-            ),
-            small_button(
-                strings::SFTP_RENAME,
-                pane.selected().map(|_| Message::RenameStart(side))
-            ),
-            small_button(
-                strings::SFTP_DELETE,
-                (pane.selection_len() > 0).then_some(Message::DeleteStart(side))
-            ),
+            ButtonKind::Secondary
+                .compact(strings::SFTP_NEW_FOLDER)
+                .on_press_maybe((!pane.path().is_empty()).then_some(Message::NewFolderStart(side))),
+            ButtonKind::Secondary
+                .compact(strings::SFTP_RENAME)
+                .on_press_maybe(pane.selected().map(|_| Message::RenameStart(side))),
+            ButtonKind::Secondary
+                .compact(strings::SFTP_DELETE)
+                .on_press_maybe((pane.selection_len() > 0).then_some(Message::DeleteStart(side))),
         ]
         .spacing(GAP);
         let mut bar = column![buttons].spacing(GAP);
@@ -561,8 +558,12 @@ impl FileBrowser {
                     .size(TEXT_SIZE)
                     .padding(2.0)
                     .width(Length::Fill),
-                small_button(apply, Some(Message::EditApply)),
-                small_button(strings::SFTP_CANCEL, Some(Message::EditCancel)),
+                ButtonKind::Secondary
+                    .compact(apply)
+                    .on_press(Message::EditApply),
+                ButtonKind::Secondary
+                    .compact(strings::SFTP_CANCEL)
+                    .on_press(Message::EditCancel),
             ]
             .spacing(GAP)
             .align_y(Alignment::Center);
@@ -591,9 +592,8 @@ impl FileBrowser {
     /// question before it is [`Self::delete_popup`]. Escape cancels.
     pub(super) fn delete_row<'a>(&self, ask: &'a DeleteAsk) -> Element<'a, Message> {
         let words = text(ask.words()).size(SMALL_TEXT_SIZE).width(Length::Fill);
-        let cancel = key_button(text(strings::SFTP_CANCEL).size(SMALL_TEXT_SIZE))
-            .padding([1.0, 6.0])
-            .style(style::button_secondary)
+        let cancel = ButtonKind::Secondary
+            .compact(strings::SFTP_CANCEL)
             .on_press(Message::DeleteCancel)
             .id(self.delete_cancel_id(ask.side));
         let line = row![words, cancel].spacing(GAP).align_y(Alignment::Center);
@@ -694,10 +694,9 @@ impl FileBrowser {
                 .size(SMALL_TEXT_SIZE)
                 .style(theme::secondary_text)
                 .width(Length::Fill),
-            small_button(
-                strings::SFTP_CLEAR_FINISHED,
-                finished.then_some(Message::ClearFinished)
-            ),
+            ButtonKind::Secondary
+                .compact(strings::SFTP_CLEAR_FINISHED)
+                .on_press_maybe(finished.then_some(Message::ClearFinished)),
         ]
         .spacing(GAP)
         .align_y(Alignment::Center);
@@ -735,10 +734,12 @@ pub(super) fn job_row(job: &TransferJob) -> Element<'static, Message> {
     let total = job.bytes_total.map(format_size);
     let buttons: Vec<Element<'static, Message>> = match &job.state {
         TransferState::Queued | TransferState::Running => {
-            vec![small_button(
-                strings::SFTP_CANCEL,
-                Some(Message::Cancel(job.id)),
-            )]
+            vec![
+                ButtonKind::Secondary
+                    .compact(strings::SFTP_CANCEL)
+                    .on_press(Message::Cancel(job.id))
+                    .into(),
+            ]
         }
         TransferState::Cancelling => Vec::new(),
         TransferState::Failed(_) | TransferState::Cancelled => {
@@ -751,25 +752,36 @@ pub(super) fn job_row(job: &TransferJob) -> Element<'static, Message> {
             };
             let mut buttons = Vec::new();
             if resumable {
-                buttons.push(small_button(
-                    strings::SFTP_RESUME,
-                    Some(Message::Resume(job.id)),
-                ));
+                buttons.push(
+                    ButtonKind::Secondary
+                        .compact(strings::SFTP_RESUME)
+                        .on_press(Message::Resume(job.id))
+                        .into(),
+                );
             }
-            buttons.push(small_button(again, Some(Message::Retry(job.id))));
-            buttons.push(small_button(
-                strings::SFTP_REMOVE,
-                Some(Message::Remove(job.id)),
-            ));
+            buttons.push(
+                ButtonKind::Secondary
+                    .compact(again)
+                    .on_press(Message::Retry(job.id))
+                    .into(),
+            );
+            buttons.push(
+                ButtonKind::Secondary
+                    .compact(strings::SFTP_REMOVE)
+                    .on_press(Message::Remove(job.id))
+                    .into(),
+            );
             buttons
         }
         TransferState::Completed
         | TransferState::CompletedWithWarnings(_)
         | TransferState::Skipped => {
-            vec![small_button(
-                strings::SFTP_REMOVE,
-                Some(Message::Remove(job.id)),
-            )]
+            vec![
+                ButtonKind::Secondary
+                    .compact(strings::SFTP_REMOVE)
+                    .on_press(Message::Remove(job.id))
+                    .into(),
+            ]
         }
     };
     let first = row![

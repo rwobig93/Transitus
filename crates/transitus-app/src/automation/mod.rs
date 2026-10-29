@@ -150,6 +150,46 @@ pub struct Outcome {
     pub task: Task<Message>,
     /// Open this saved session as the session tree does, then call [`Automation::connected`].
     pub connect: Option<PendingConnect>,
+    /// A run pressed in the Scripts panel was attempted, whatever came of it.
+    pub attempted_from_panel: bool,
+}
+
+impl Outcome {
+    fn of(task: Task<Message>) -> Self {
+        Self {
+            task,
+            connect: None,
+            attempted_from_panel: false,
+        }
+    }
+
+    fn attempted(mut self, attempted: bool) -> Self {
+        self.attempted_from_panel = attempted;
+        self
+    }
+}
+
+/// What settling a [`Launch`] came to.
+struct Launched {
+    task: Task<Message>,
+    /// The run was decided, which a form still asking for values has not been.
+    attempted: bool,
+}
+
+impl Launched {
+    fn attempted(task: Task<Message>) -> Self {
+        Self {
+            task,
+            attempted: true,
+        }
+    }
+
+    fn waiting(task: Task<Message>) -> Self {
+        Self {
+            task,
+            attempted: false,
+        }
+    }
 }
 
 /// The scripting state of the app. See the module docs.
@@ -348,12 +388,12 @@ impl Automation {
                 let mut live = self.live(sessions, rdp, windows);
                 let before = live.tabs().into_iter().map(|tab| tab.id.0).collect();
                 return Outcome {
-                    task: Task::none(),
                     connect: Some(PendingConnect {
                         session,
                         before,
                         reply,
                     }),
+                    ..Outcome::of(Task::none())
                 };
             }
             Message::Event(Event::Host(HostCall::InvokeButton(
@@ -382,17 +422,11 @@ impl Automation {
                 return match invoked {
                     Ok(task) => {
                         reply.send(Ok(()));
-                        Outcome {
-                            task: task.map(Message::Bars),
-                            connect: None,
-                        }
+                        Outcome::of(task.map(Message::Bars))
                     }
                     Err(err) => {
                         reply.send(Err(err));
-                        Outcome {
-                            task: Task::none(),
-                            connect: None,
-                        }
+                        Outcome::of(Task::none())
                     }
                 };
             }
@@ -410,36 +444,25 @@ impl Automation {
                     .and_then(|tab| self.live(sessions, rdp, windows).open_tab(tab))
                     .map_or(DialogOwner::Recent, DialogOwner::Tab);
                 let outcome = self.prompts.push(id, origin, owner, prompt, reply);
-                return Outcome {
-                    task: self.prompt_task(outcome, windows),
-                    connect: None,
-                };
+                return Outcome::of(self.prompt_task(outcome, windows));
             }
             Message::Event(Event::Host(HostCall::UiWithdrawn(id))) => {
                 let outcome = self.prompts.withdraw(id);
-                return Outcome {
-                    task: self.prompt_task(outcome, windows),
-                    connect: None,
-                };
+                return Outcome::of(self.prompt_task(outcome, windows));
             }
             Message::Prompt(message) => {
                 let outcome = self.prompts.update(message);
-                return Outcome {
-                    task: self.prompt_task(outcome, windows),
-                    connect: None,
-                };
+                return Outcome::of(self.prompt_task(outcome, windows));
             }
             Message::Event(Event::Host(call)) => {
                 call.answer(&mut self.live(sessions, rdp, windows))
             }
             Message::Bars(message) => {
                 if let Some(bars) = panels.host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id()) {
-                    return Outcome {
-                        task: bars
-                            .update(message, &SendTabs::new(windows, sessions))
+                    return Outcome::of(
+                        bars.update(message, &SendTabs::new(windows, sessions))
                             .map(Message::Bars),
-                        connect: None,
-                    };
+                    );
                 }
             }
             Message::Event(Event::Hook(name, args, ask, tab)) => {
@@ -456,7 +479,7 @@ impl Automation {
                         .or_else(|| invoking_tab(windows));
                     let launch = Launch::new(name, asking, tab).with_values(args.to_map());
                     let task = match self.launch(launch, windows, panel) {
-                        Ok(task) => task,
+                        Ok(launched) => launched.task,
                         Err(notice) => {
                             // The press happened in the bar, so that is where it is answered.
                             if let Some(bars) =
@@ -467,10 +490,7 @@ impl Automation {
                             Task::none()
                         }
                     };
-                    return Outcome {
-                        task,
-                        connect: None,
-                    };
+                    return Outcome::of(task);
                 }
             }
             Message::Event(Event::Run(id, event)) => {
@@ -485,28 +505,23 @@ impl Automation {
                 return self.pressed(name, Asking::Always, windows, panel);
             }
             Message::Parameters(answered) => {
-                self.parameters_answered(answered, panel);
+                let attempted = self.parameters_answered(answered, panel);
+                return Outcome::of(Task::none()).attempted(attempted);
             }
             Message::Panel(panel::Message::Refresh) => {
                 if let Some(panel) = panel {
-                    return Outcome {
-                        task: self.refresh(panel),
-                        connect: None,
-                    };
+                    return Outcome::of(self.refresh(panel));
                 }
             }
             Message::Panel(panel::Message::CopyBuiltin(name)) => {
                 if let Some(panel) = panel {
                     // The copy is listed in the library at once.
                     let copied = self.copy_builtin(&name, panel);
-                    return Outcome {
-                        task: if copied {
-                            self.refresh(panel)
-                        } else {
-                            Task::none()
-                        },
-                        connect: None,
-                    };
+                    return Outcome::of(if copied {
+                        self.refresh(panel)
+                    } else {
+                        Task::none()
+                    });
                 }
             }
             Message::Panel(panel::Message::Dropped(path)) => {
@@ -514,46 +529,37 @@ impl Automation {
                     let first = self.dropped.is_empty();
                     self.dropped.push(path);
                     if first {
-                        return Outcome {
-                            task: Task::future(async {
-                                tokio::time::sleep(drops::SETTLE).await;
-                                Message::ImportDrops
-                            }),
-                            connect: None,
-                        };
+                        return Outcome::of(Task::future(async {
+                            tokio::time::sleep(drops::SETTLE).await;
+                            Message::ImportDrops
+                        }));
                     }
                 }
             }
             Message::ImportDrops => {
                 let import = self.take_drops();
                 if let Some(panel) = panel {
-                    return Outcome {
-                        task: match import {
-                            Some(import) => Task::future(async move {
-                                tokio::task::spawn_blocking(move || import.run()).await.ok()
+                    return Outcome::of(match import {
+                        Some(import) => Task::future(async move {
+                            tokio::task::spawn_blocking(move || import.run()).await.ok()
+                        })
+                        .then(|report| {
+                            report.map_or_else(Task::none, |report| {
+                                Task::done(Message::Panel(panel::Message::Imported(report)))
                             })
-                            .then(|report| {
-                                report.map_or_else(Task::none, |report| {
-                                    Task::done(Message::Panel(panel::Message::Imported(report)))
-                                })
-                            }),
-                            None => {
-                                panel.set_notice(strings::SCRIPTS_UNAVAILABLE.to_owned());
-                                Task::none()
-                            }
-                        },
-                        connect: None,
-                    };
+                        }),
+                        None => {
+                            panel.set_notice(strings::SCRIPTS_UNAVAILABLE.to_owned());
+                            Task::none()
+                        }
+                    });
                 }
             }
             Message::Panel(panel::Message::Imported(report)) => {
                 if let Some(panel) = panel {
                     panel.update(panel::Message::Imported(report));
                     // The copies are listed at once.
-                    return Outcome {
-                        task: self.refresh(panel),
-                        connect: None,
-                    };
+                    return Outcome::of(self.refresh(panel));
                 }
             }
             // The app opens these windows (`App::open_script_properties`, `App::open_script_run`).
@@ -566,10 +572,7 @@ impl Automation {
             // The app owns the tabs: it reapplies their profiles before this update.
             Message::ProfilesChanged => {}
         }
-        Outcome {
-            task: Task::none(),
-            connect: None,
-        }
+        Outcome::of(Task::none())
     }
 
     /// A Run or Run... press of the panel, bound to the tab active now.
@@ -580,20 +583,17 @@ impl Automation {
         windows: &WindowModes,
         panel: Option<&mut ScriptsPanel>,
     ) -> Outcome {
-        let task = match panel {
-            Some(panel) => {
-                let launch = Launch::new(name, asking, invoking_tab(windows));
-                self.launch(launch, windows, panel)
-                    .unwrap_or_else(|notice| {
-                        panel.set_notice(notice);
-                        Task::none()
-                    })
-            }
-            None => Task::none(),
+        let Some(panel) = panel else {
+            return Outcome::of(Task::none());
         };
-        Outcome {
-            task,
-            connect: None,
+        let launch = Launch::new(name, asking, invoking_tab(windows)).in_panel();
+        match self.launch(launch, windows, panel) {
+            Ok(launched) => Outcome::of(launched.task).attempted(launched.attempted),
+            // A refusal is an attempt too: the notice stays on the panel.
+            Err(notice) => {
+                panel.set_notice(notice);
+                Outcome::of(Task::none()).attempted(true)
+            }
         }
     }
 
@@ -771,7 +771,7 @@ impl Automation {
         launch: Launch,
         windows: &WindowModes,
         panel: &mut ScriptsPanel,
-    ) -> Result<Task<Message>, String> {
+    ) -> Result<Launched, String> {
         let (Some(library), Some(scripts), Some(api), Some(host)) =
             (&self.library, &self.scripts, &self.api, &self.host)
         else {
@@ -787,7 +787,7 @@ impl Automation {
             Decision::Run(args) => {
                 let origin = RunOrigin::default().with_tab(launch.tab);
                 self.spawn(&launch.name, args, origin, panel);
-                Ok(Task::none())
+                Ok(Launched::attempted(Task::none()))
             }
             Decision::Refuse(reason) => Err(strings::scripts_not_started(&launch.name, &reason)),
             Decision::Ask(fields) => {
@@ -800,19 +800,26 @@ impl Automation {
                     form.prompt(),
                     crate::vnc::Reply::new(tx),
                 );
-                Ok(Task::batch([
+                Ok(Launched::waiting(Task::batch([
                     self.prompt_task(outcome, windows),
                     Task::future(form.answered(rx)).map(Message::Parameters),
-                ]))
+                ])))
             }
         }
     }
 
     /// A parameter form was answered: the run starts as the key its secrets were kept under.
-    fn parameters_answered(&mut self, answered: Answered, panel: Option<&mut ScriptsPanel>) {
+    /// Returns whether a run pressed in the Scripts panel was attempted, which a dismissed form
+    /// was not.
+    fn parameters_answered(
+        &mut self,
+        answered: Answered,
+        panel: Option<&mut ScriptsPanel>,
+    ) -> bool {
         let Answered {
             script,
             tab,
+            from_panel,
             run,
             result,
         } = answered;
@@ -822,12 +829,19 @@ impl Automation {
         }
         .with_tab(tab);
         match (result, panel) {
-            (Ok(Some(args)), Some(panel)) => self.spawn(&script, args, origin, panel),
+            (Ok(Some(args)), Some(panel)) => {
+                self.spawn(&script, args, origin, panel);
+                from_panel
+            }
             (Err(reason), Some(panel)) => {
                 self.forget(&origin.run);
                 panel.set_notice(strings::scripts_not_started(&script, &reason));
+                from_panel
             }
-            (_, _) => self.forget(&origin.run),
+            (_, _) => {
+                self.forget(&origin.run);
+                false
+            }
         }
     }
 

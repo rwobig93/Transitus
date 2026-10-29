@@ -361,6 +361,10 @@ impl PanelHost<crate::app::Message> for ScriptsPanel {
             Task::none()
         }
     }
+
+    fn offers_close_on_action(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

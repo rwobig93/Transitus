@@ -53,6 +53,8 @@ pub struct Launch {
     /// The tab the run is bound to.
     pub tab: Option<TabId>,
     pub asking: Asking,
+    /// Pressed in the Scripts panel, whose drawer may close once the run is attempted.
+    pub from_panel: bool,
 }
 
 impl Launch {
@@ -62,7 +64,15 @@ impl Launch {
             provided: BTreeMap::new(),
             tab,
             asking,
+            from_panel: false,
         }
+    }
+
+    /// The same run, pressed in the Scripts panel.
+    #[must_use]
+    pub fn in_panel(mut self) -> Self {
+        self.from_panel = true;
+        self
     }
 
     /// The same run with `values` given with it.
@@ -164,6 +174,7 @@ impl Declared {
         FormRun {
             script: launch.name.clone(),
             tab: launch.tab,
+            from_panel: launch.from_panel,
             run: RunKey::generate(),
             prompt: UiPrompt::Form(FormRequest {
                 title: Some(launch.name.clone()),
@@ -194,6 +205,7 @@ fn reason(error: ParamError) -> String {
 pub struct FormRun {
     script: String,
     tab: Option<TabId>,
+    from_panel: bool,
     /// The key of the run the form is for: a typed secret is kept under it before the run
     /// starts, and the run starts as this key.
     run: RunKey,
@@ -224,6 +236,7 @@ impl FormRun {
         Answered {
             script: self.script,
             tab: self.tab,
+            from_panel: self.from_panel,
             run: self.run,
             result,
         }
@@ -254,6 +267,8 @@ impl FormRun {
 pub struct Answered {
     pub script: String,
     pub tab: Option<TabId>,
+    /// The form belongs to a run pressed in the Scripts panel.
+    pub from_panel: bool,
     pub run: RunKey,
     /// The arguments to start with; `None` when the form was cancelled; the reason a submitted
     /// form did not give a run.

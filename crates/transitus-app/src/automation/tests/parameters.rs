@@ -35,6 +35,8 @@ struct Rig {
     rdp: RdpSessions,
     rx: mpsc::UnboundedReceiver<Event>,
     clock: Arc<ManualClock>,
+    /// Whether the last update reported a run attempted from the panel.
+    attempted: bool,
 }
 
 impl Rig {
@@ -67,6 +69,7 @@ impl Rig {
             rdp: RdpSessions::default(),
             rx,
             clock,
+            attempted: false,
         }
     }
 
@@ -76,15 +79,15 @@ impl Rig {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        self.automation
-            .update(
-                message,
-                &mut self.h.sessions,
-                &mut self.rdp,
-                &mut self.h.windows,
-                &mut self.panels,
-            )
-            .task
+        let outcome = self.automation.update(
+            message,
+            &mut self.h.sessions,
+            &mut self.rdp,
+            &mut self.h.windows,
+            &mut self.panels,
+        );
+        self.attempted = outcome.attempted_from_panel;
+        outcome.task
     }
 
     fn run(&mut self, name: &str) -> Task<Message> {
@@ -566,4 +569,100 @@ async fn a_broken_parameter_block_is_reported_and_starts_nothing() {
         "{notice}"
     );
     assert!(rig.nothing_started());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_without_parameters_pressed_in_the_panel_counts_as_attempted() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("plain.lua", "print('x')\n");
+
+    let _ = rig.run("plain.lua");
+
+    assert!(rig.attempted);
+    let _ = rig.finished().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_form_counts_as_attempted_only_once_it_is_confirmed() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("find.lua", &lua("", FOLDER, "print(transitus.args.folder)"));
+
+    let task = rig.run("find.lua");
+    assert!(!rig.attempted, "the form is still asking");
+    rig.answer([
+        prompt::Message::Edit(0, Edit::Text("Lab".into())),
+        prompt::Message::Submit,
+    ]);
+    assert!(!rig.attempted, "typing is not an attempt");
+    rig.deliver(task);
+
+    assert!(rig.attempted, "the confirmed form starts the run");
+    let _ = rig.finished().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirmed_run_with_a_form_counts_as_attempted() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("mode.lua", &lua("", MODE, "print(transitus.args.mode)"));
+
+    let task = rig.run_with_form("mode.lua");
+    assert!(!rig.attempted);
+    rig.answer([prompt::Message::Submit]);
+    rig.deliver(task);
+
+    assert!(rig.attempted);
+    let _ = rig.finished().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_form_is_not_an_attempt() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("find.lua", &lua("", FOLDER, "print(transitus.args.folder)"));
+
+    let task = rig.run("find.lua");
+    rig.answer([prompt::Message::Cancel]);
+    rig.deliver(task);
+
+    assert!(!rig.attempted);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_run_counts_as_attempted_and_leaves_its_notice() {
+    let mut rig = Rig::new(no_tab());
+    rig.write(
+        "never.lua",
+        &lua("", &format!("ask = \"never\"\n{FOLDER}"), "print('x')"),
+    );
+
+    let _ = rig.run("never.lua");
+
+    assert!(rig.attempted);
+    assert!(rig.notice().expect("a notice").contains("`folder`"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_cannot_start_counts_as_attempted_and_leaves_its_notice() {
+    let mut rig = Rig::new(no_tab());
+    rig.automation.library = None;
+
+    let _ = rig.run("gone.lua");
+
+    assert!(rig.attempted);
+    assert_eq!(rig.notice().as_deref(), Some(strings::SCRIPTS_UNAVAILABLE));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn other_panel_messages_and_hook_runs_are_not_attempts() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("plain.lua", "print('x')\n");
+
+    let _ = rig.update(Message::Panel(panel::Message::Refresh));
+    assert!(!rig.attempted);
+    let _ = rig.update(Message::Panel(panel::Message::Properties(
+        "plain.lua".to_owned(),
+    )));
+    assert!(!rig.attempted);
+    let _ = rig.update(pressed("plain.lua", &[], false, None));
+    assert!(!rig.attempted, "a button bar press is not the drawer's");
+    let _ = rig.finished().await;
 }

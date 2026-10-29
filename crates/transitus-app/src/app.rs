@@ -1357,6 +1357,12 @@ impl App {
                     &mut self.panels,
                 );
                 let task = outcome.task.map(Message::Automation);
+                // A run pressed in the Scripts drawer was attempted: Close on action applies.
+                let task = if outcome.attempted_from_panel {
+                    Task::batch([task, self.panels.action_done(&ScriptsPanel::panel_id())])
+                } else {
+                    task
+                };
                 let Some(connect) = outcome.connect else {
                     return task;
                 };
@@ -4866,6 +4872,77 @@ mod tests {
             app.panels.dock().drawer(),
             Some(&CommandPanel::panel_id()),
             "a press in the strip leaves another drawer open"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_scripts_run_closes_its_drawer_only_with_close_on_action_and_even_when_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let _ = app.automation.open(
+            dir.path(),
+            dir.path(),
+            &dir.path()
+                .join(transitus_script::host::ScriptLibrary::DIR_NAME),
+            LockedFields::default(),
+            PolicyBaseline::default(),
+            VaultSlot::default(),
+            &mut app.panels,
+        );
+        let library = dir
+            .path()
+            .join(transitus_script::host::ScriptLibrary::DIR_NAME);
+        std::fs::write(library.join("plain.lua"), "print('x')\n").expect("script");
+        std::fs::write(
+            library.join("never.lua"),
+            "-- transitus:parameters\n-- ask = \"never\"\n-- [[parameter]]\n\
+             -- name = \"folder\"\n-- type = \"string\"\n-- required = true\nprint('x')\n",
+        )
+        .expect("script");
+        std::fs::write(
+            library.join("asks.lua"),
+            "-- transitus:parameters\n-- [[parameter]]\n-- name = \"folder\"\n\
+             -- type = \"string\"\n-- required = true\nprint('x')\n",
+        )
+        .expect("script");
+        let id = ScriptsPanel::panel_id();
+        let run = |app: &mut App, name: &str| {
+            let _ = app.update(Message::Automation(automation::Message::Panel(
+                automation::panel::Message::Run(name.to_owned()),
+            )));
+        };
+
+        let _ = app.panels.open_drawer(&id);
+        run(&mut app, "plain.lua");
+        assert_eq!(app.panels.dock().drawer(), Some(&id), "off: stays open");
+
+        let _ = app.update(Message::Panels(panels::Message::ToggleCloseOnAction(
+            id.clone(),
+        )));
+        run(&mut app, "asks.lua");
+        assert_eq!(
+            app.panels.dock().drawer(),
+            Some(&id),
+            "a form still asking is not an attempt"
+        );
+        run(&mut app, "plain.lua");
+        assert_eq!(app.panels.dock().drawer(), None, "on: the run closes it");
+
+        let _ = app.panels.open_drawer(&id);
+        run(&mut app, "never.lua");
+        assert_eq!(app.panels.dock().drawer(), None, "a refused run closes it");
+        let notice = app
+            .panels
+            .host::<ScriptsPanel>(&id)
+            .and_then(|panel| panel.notice().map(str::to_owned));
+        assert!(notice.is_some_and(|notice| notice.contains("`folder`")));
+
+        let _ = app.panels.open_drawer(&CommandPanel::panel_id());
+        run(&mut app, "plain.lua");
+        assert_eq!(
+            app.panels.dock().drawer(),
+            Some(&CommandPanel::panel_id()),
+            "a run leaves another drawer open"
         );
     }
 

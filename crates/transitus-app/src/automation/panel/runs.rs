@@ -1,82 +1,226 @@
-//! The runs half of the Scripts panel: the list of this session's runs with their state and a
-//! Cancel button, and the log of the selected run.
+//! The runs half of the Scripts panel: the Script Run History list, one item per run with its
+//! status pill and, while it runs, a Cancel button.
+
+use std::time::Instant;
 
 use iced::widget::{column, row, text};
 use iced::{Alignment, Element, Length};
-use transitus_script::host::LogStream;
 
-use super::{GAP, Message, ScriptsPanel, TEXT_SIZE};
-use crate::strings;
-use crate::style;
-use crate::widgets::key_button::key_button;
-use crate::widgets::selection_cue::marked;
-use crate::widgets::ui::ButtonKind;
+use super::{GAP, Message, RUNS_PORTION, ScriptsPanel, TEXT_SIZE};
+use crate::automation::history::RunRecord;
+use crate::local_time::LocalTime;
+use crate::strings::{self, ScriptRunState};
+use crate::style::{self, PillKind};
+use crate::widgets::ui::{ButtonKind, Pill};
+
+/// The status pill of `record` at `now`: the state in words, with the elapsed time while it
+/// runs.
+pub(crate) fn run_pill(record: &RunRecord, now: Instant) -> Pill<'static, Message> {
+    match record.state {
+        ScriptRunState::Running => Pill::new(PillKind::Running, strings::SCRIPTS_RUNNING)
+            .trailing(strings::scripts_elapsed(record.elapsed(now))),
+        ScriptRunState::Succeeded => Pill::new(PillKind::Success, strings::SCRIPTS_RUN_FINISHED),
+        ScriptRunState::Failed => Pill::new(PillKind::Danger, strings::SCRIPTS_RUN_FAILED),
+        ScriptRunState::Cancelled => Pill::new(PillKind::Warning, strings::SCRIPTS_RUN_CANCELLED),
+    }
+}
 
 impl ScriptsPanel {
     pub(super) fn runs_view(&self) -> Element<'_, Message> {
-        let runs = self.history.newest_first().map(|run| {
-            let label = strings::scripts_run_label(&run.name, run.state);
-            let cancel = run.is_running().then_some(Message::Cancel(run.id));
-            let chosen = self.selected == Some(run.id);
-            row![
-                key_button(marked(text(label).size(TEXT_SIZE), chosen, TEXT_SIZE))
-                    .style(if chosen {
-                        style::button_primary
-                    } else {
-                        style::button_ghost
-                    })
-                    .padding([2.0, 6.0])
-                    .width(Length::Fill)
-                    .on_press(Message::Select(run.id)),
-                ButtonKind::Secondary
-                    .compact(strings::SCRIPTS_CANCEL)
-                    .on_press_maybe(cancel),
-            ]
-            .spacing(GAP)
-            .align_y(Alignment::Center)
-            .into()
-        });
-        let log = self
-            .selected
-            .and_then(|id| self.history.get(id))
-            .map(|run| {
-                column(run.log.iter().map(|(stream, line)| {
-                    let line = match stream {
-                        LogStream::Output => line.clone(),
-                        LogStream::Error => strings::scripts_error_line(line),
-                    };
-                    text(line).size(TEXT_SIZE).into()
-                }))
-            })
-            .unwrap_or_else(|| column![text(strings::SCRIPTS_NO_RUNS).size(TEXT_SIZE)]);
+        let now = self.history.now();
+        let mut items = column![].spacing(GAP);
+        for run in self.history.newest_first() {
+            items = items.push(Self::run_item(run, now));
+        }
+        if self.history.len() == 0 {
+            items = items.push(text(strings::SCRIPTS_NO_RUNS).size(TEXT_SIZE));
+        }
         column![
-            style::scroll(column(runs).spacing(GAP)).height(Length::FillPortion(1)),
-            style::scroll(log.spacing(1.0).width(Length::Fill)).height(Length::FillPortion(2)),
+            text(strings::SCRIPTS_HISTORY_TITLE).size(style::TEXT_HEADING),
+            style::scroll(items.width(Length::Fill)).height(Length::Fill),
         ]
         .spacing(GAP)
-        .width(Length::FillPortion(2))
+        .width(Length::FillPortion(RUNS_PORTION))
         .into()
+    }
+
+    /// One run: the button that opens its result, the status pill and, while it runs, Cancel.
+    fn run_item(run: &RunRecord, now: Instant) -> Element<'_, Message> {
+        let label =
+            strings::scripts_run_item(run.number(), &LocalTime::format(run.started_at), &run.name);
+        let mut item = row![
+            ButtonKind::Ghost
+                .compact(label)
+                .width(Length::Fill)
+                .on_press(Message::OpenRun(run.id)),
+            run_pill(run, now),
+        ]
+        .spacing(GAP)
+        .align_y(Alignment::Center);
+        if run.is_running() {
+            item = item.push(
+                ButtonKind::Secondary
+                    .compact(strings::SCRIPTS_CANCEL)
+                    .on_press_maybe((!run.cancel_requested).then_some(Message::Cancel(run.id))),
+            );
+        }
+        item.into()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use iced::keyboard::key::Named;
     use transitus_script::api::CancelToken;
+    use transitus_script::host::LogStream;
 
     use super::*;
+    use crate::automation::RunEvent;
+    use crate::automation::history::{ManualRunClock, RunClock};
     use crate::automation::panel::RunId;
+    use crate::credential_origin::probe::texts;
+    use crate::panels::focus_probe::Probe;
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::ui::Part;
+
+    fn panel_at(clock: &std::sync::Arc<ManualRunClock>) -> ScriptsPanel {
+        ScriptsPanel::with_clock(clock.clone())
+    }
+
+    fn start(panel: &mut ScriptsPanel, id: u64, name: &str) {
+        panel.started(RunId(id), name.to_owned(), CancelToken::new());
+    }
+
+    fn pressed(panel: &ScriptsPanel) -> Vec<String> {
+        Probe::new(panel.runs_view())
+            .activate_each(Named::Enter)
+            .into_iter()
+            .map(|messages| format!("{messages:?}"))
+            .collect()
+    }
+
+    fn pills(panel: &ScriptsPanel) -> Vec<(PillKind, String)> {
+        collect::<Part, _>(panel.runs_view())
+            .into_iter()
+            .filter_map(|part| match part {
+                Part::Pill(kind, label) => Some((kind, label)),
+                _ => None,
+            })
+            .collect()
+    }
 
     #[test]
-    fn the_selected_run_has_a_marker_the_others_lack() {
-        use crate::widgets::selection_cue::{Shape, probe::flags};
+    fn each_run_is_one_item_newest_first_with_its_number_time_and_name() {
+        let clock = ManualRunClock::new();
+        let mut panel = panel_at(&clock);
+        start(&mut panel, 1, "one.lua");
+        start(&mut panel, 2, "two.lua");
+        let at = LocalTime::format(clock.wall());
 
-        let mut panel = ScriptsPanel::default();
-        panel.started(RunId(1), "one.lua".to_owned(), CancelToken::new());
-        panel.started(RunId(2), "two.lua".to_owned(), CancelToken::new());
+        let shown = texts(panel.runs_view());
 
-        // The list shows the newest run first.
-        assert_eq!(flags(panel.content(), Shape::Marker), [true, false]);
-        panel.update(Message::Select(RunId(1)));
-        assert_eq!(flags(panel.content(), Shape::Marker), [false, true]);
+        assert_eq!(
+            shown[..3],
+            [
+                strings::SCRIPTS_HISTORY_TITLE.to_owned(),
+                format!("#2  {at}  two.lua"),
+                strings::SCRIPTS_RUNNING.to_owned()
+            ]
+        );
+        assert!(shown.contains(&format!("#1  {at}  one.lua")), "{shown:?}");
+        assert_eq!(pressed(&panel).len(), 4, "two items and two Cancel buttons");
+    }
+
+    #[test]
+    fn a_running_item_offers_open_then_cancel_and_a_finished_one_only_open() {
+        let clock = ManualRunClock::new();
+        let mut panel = panel_at(&clock);
+        start(&mut panel, 7, "a.lua");
+        assert_eq!(
+            pressed(&panel),
+            ["[OpenRun(RunId(7))]", "[Cancel(RunId(7))]"]
+        );
+
+        panel.update(Message::Cancel(RunId(7)));
+        assert_eq!(
+            pressed(&panel),
+            ["[OpenRun(RunId(7))]"],
+            "a run being cancelled cannot be cancelled again"
+        );
+
+        panel.on_run_event(RunId(7), RunEvent::Finished { succeeded: false });
+        assert_eq!(pressed(&panel), ["[OpenRun(RunId(7))]"]);
+    }
+
+    #[test]
+    fn the_pill_follows_the_state_and_the_running_one_counts_the_time() {
+        let clock = ManualRunClock::new();
+        let mut panel = panel_at(&clock);
+        start(&mut panel, 1, "a.lua");
+        let running = |panel: &ScriptsPanel| {
+            texts(panel.runs_view())
+                .into_iter()
+                .skip_while(|text| text != strings::SCRIPTS_RUNNING)
+                .take(2)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(running(&panel), ["Running", "0:00"]);
+        clock.advance(Duration::from_secs(65));
+        assert_eq!(running(&panel), ["Running", "1:05"]);
+        assert_eq!(
+            pills(&panel),
+            [(PillKind::Running, strings::SCRIPTS_RUNNING.to_owned())]
+        );
+
+        panel.on_run_event(RunId(1), RunEvent::Finished { succeeded: true });
+        clock.advance(Duration::from_secs(30));
+        let shown = texts(panel.runs_view());
+        assert!(!shown.contains(&"1:35".to_owned()), "frozen: {shown:?}");
+        assert!(!shown.contains(&"1:05".to_owned()), "no clock: {shown:?}");
+        assert_eq!(
+            pills(&panel),
+            [(PillKind::Success, strings::SCRIPTS_RUN_FINISHED.to_owned())]
+        );
+
+        for (id, cancel, expected) in [
+            (2, false, (PillKind::Danger, strings::SCRIPTS_RUN_FAILED)),
+            (3, true, (PillKind::Warning, strings::SCRIPTS_RUN_CANCELLED)),
+        ] {
+            let mut panel = panel_at(&clock);
+            start(&mut panel, id, "b.lua");
+            if cancel {
+                panel.update(Message::Cancel(RunId(id)));
+            }
+            panel.on_run_event(RunId(id), RunEvent::Finished { succeeded: false });
+            assert_eq!(pills(&panel), [(expected.0, expected.1.to_owned())]);
+        }
+    }
+
+    #[test]
+    fn the_log_of_a_run_is_not_drawn_in_the_panel() {
+        let clock = ManualRunClock::new();
+        let mut panel = panel_at(&clock);
+        start(&mut panel, 1, "a.lua");
+        panel.on_run_event(
+            RunId(1),
+            RunEvent::Line(LogStream::Output, "some output line".to_owned()),
+        );
+
+        let shown = texts(panel.content());
+
+        assert!(
+            !shown.iter().any(|text| text.contains("some output line")),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_history_says_so() {
+        let panel = ScriptsPanel::default();
+
+        assert!(texts(panel.runs_view()).contains(&strings::SCRIPTS_NO_RUNS.to_owned()));
     }
 }

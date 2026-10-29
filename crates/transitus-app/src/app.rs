@@ -234,6 +234,8 @@ pub enum Message {
     ViewerRequest(ViewerRequest),
     /// Redraws the connecting views while a tab is connecting.
     ConnectTick,
+    /// Redraws the elapsed time of the script runs on show.
+    ScriptsTick,
     /// Moves the pulse of the application name's glow while an update is on offer.
     GlowTick(iced::time::Instant),
     /// The screenshot run (dev-only `screenshots` feature, `dev_screenshots`).
@@ -1159,6 +1161,7 @@ impl App {
             Message::ViewerRequest(request) => return self.open_viewer(request),
             // `update` moves the connect clocks on after every message.
             Message::ConnectTick => return Task::none(),
+            Message::ScriptsTick => return Task::none(),
             Message::Viewer(window, message) => {
                 let updated = self.viewers.update(window, message);
                 let task = updated
@@ -2622,6 +2625,7 @@ impl App {
                 .subscription()
                 .map(|(window, message)| Message::Viewer(window, message)),
             self.connect_tick_subscription(),
+            self.scripts_tick_subscription(),
             self.glow_subscription(),
         ])
     }
@@ -2660,6 +2664,21 @@ impl App {
             .any(|tab| tab.connection() == workspace::ConnState::Connecting);
         if connecting || self.rdp.has_trust_question() {
             iced::time::every(crate::widgets::connecting::TICK).map(|_| Message::ConnectTick)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    /// Whether a running script's elapsed time is on screen.
+    fn scripts_ticking(&self) -> bool {
+        self.scripts_panel()
+            .is_some_and(|panel| panel.wants_tick(self.script_windows.has_run_windows()))
+    }
+
+    /// Redraws once a second while a running script's elapsed time is on screen.
+    fn scripts_tick_subscription(&self) -> Subscription<Message> {
+        if self.scripts_ticking() {
+            iced::time::every(ScriptsPanel::TICK).map(|_| Message::ScriptsTick)
         } else {
             Subscription::none()
         }
@@ -6660,6 +6679,24 @@ mod tests {
             1,
             "a closed one opens again"
         );
+    }
+
+    #[test]
+    fn the_scripts_clock_ticks_only_while_a_run_runs_and_its_time_is_on_screen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        assert!(!app.scripts_ticking(), "no run");
+        let run = with_script_and_run(&mut app);
+        assert!(!app.scripts_ticking(), "the drawer is not shown");
+
+        press(&mut app, automation::panel::Message::OpenRun(run));
+        assert!(app.scripts_ticking(), "a run window shows the clock");
+
+        app.panels
+            .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
+            .expect("scripts panel")
+            .on_run_event(run, automation::RunEvent::Finished { succeeded: true });
+        assert!(!app.scripts_ticking(), "the run ended");
     }
 
     #[test]

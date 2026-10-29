@@ -41,10 +41,6 @@ mod tests {
             "window chrome buttons carry their own states",
         ),
         (
-            "automation/panel/",
-            "the scripts panel still has its own small buttons and run buttons",
-        ),
-        (
             "panels/button_bar_panel.rs",
             "the button bars drawer still has its own small buttons",
         ),

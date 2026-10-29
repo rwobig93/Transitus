@@ -1,7 +1,8 @@
-//! The scripts panel: the library folder's scripts with a Run button each, the runs of this
-//! session with their state and a Cancel button, and the log of the selected run.
+//! The scripts panel: the library folder's scripts with their Run buttons, and the Script Run
+//! History of this session with each run's state and a Cancel button.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use iced::widget::{self, column, container, row, text};
 use iced::{Alignment, Element, Length, Task};
@@ -28,6 +29,9 @@ const REFRESH_ID: widget::Id = widget::Id::new("scripts-refresh");
 const FILTER_ID: widget::Id = widget::Id::new("scripts-filter");
 const TEXT_SIZE: f32 = 12.0;
 const GAP: f32 = 4.0;
+/// The shares of the pane width of the script list and the run history.
+const LIST_PORTION: u16 = 2;
+const RUNS_PORTION: u16 = 3;
 
 /// Identifies a run for the life of the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,11 +69,9 @@ pub enum Message {
     /// The dropped files were copied into the library (or refused).
     Imported(ImportReport),
     Cancel(RunId),
-    Select(RunId),
     /// Open the properties window of library script `name`.
     Properties(String),
     /// Open the result window of a run.
-    #[allow(dead_code, reason = "the run list sends it")]
     OpenRun(RunId),
     /// The filter text changed.
     FilterChanged(String),
@@ -93,7 +95,8 @@ pub struct ScriptsPanel {
     generation: u64,
     filter: ScriptFilter,
     history: RunHistory,
-    selected: Option<RunId>,
+    /// The panel is docked or shown, so its clocks are on screen.
+    visible: bool,
     notice: Option<String>,
     /// The notice on show came from an invalid grants file.
     grants_notice: bool,
@@ -201,10 +204,17 @@ impl ScriptsPanel {
         }
     }
 
-    /// A run started; it is selected so its log shows.
     pub fn started(&mut self, id: RunId, name: String, cancel: CancelToken) {
         self.history.start(id, name, cancel);
-        self.selected = Some(id);
+    }
+
+    /// How often a clock on show moves.
+    pub const TICK: Duration = Duration::from_secs(1);
+
+    /// Whether the elapsed time of a running script is on screen (in the drawer or in a run
+    /// window) and so needs a redraw every [`Self::TICK`].
+    pub fn wants_tick(&self, run_window_open: bool) -> bool {
+        self.history.running() > 0 && (self.visible || run_window_open)
     }
 
     pub fn on_run_event(&mut self, id: RunId, event: RunEvent) {
@@ -214,7 +224,6 @@ impl ScriptsPanel {
     pub fn update(&mut self, message: Message) {
         match message {
             Message::Cancel(id) => self.history.request_cancel(id),
-            Message::Select(id) => self.selected = Some(id),
             Message::FilterChanged(text) => self.filter = ScriptFilter::new(text),
             Message::Imported(report) => self.set_notice(report.notice()),
             Message::DismissNotice => {
@@ -335,6 +344,11 @@ impl PanelHost<crate::app::Message> for ScriptsPanel {
         Some(refresh.map(|message| crate::app::Message::Automation(super::Message::Panel(message))))
     }
 
+    fn visibility_changed(&mut self, visible: bool) -> Task<crate::app::Message> {
+        self.visible = visible;
+        Task::none()
+    }
+
     fn focus_changed(&mut self, focused: bool) -> Task<crate::app::Message> {
         if focused {
             widget::operation::focus(FILTER_ID)
@@ -382,7 +396,7 @@ mod tests {
                     "[]",
                     "[Run(\"backup.lua\")]",
                     "[Properties(\"backup.lua\")]",
-                    "[Select(RunId(7))]",
+                    "[OpenRun(RunId(7))]",
                     "[Cancel(RunId(7))]",
                 ],
                 "{key:?}"
@@ -497,10 +511,24 @@ mod tests {
         let state = |id| panel.history.get(RunId(id)).expect("run").state;
         assert_eq!(state(1), ScriptRunState::Cancelled);
         assert_eq!(state(2), ScriptRunState::Failed);
-        assert_eq!(
-            strings::scripts_run_label("a.lua", ScriptRunState::Cancelled),
-            "a.lua - cancelled"
-        );
+    }
+
+    #[test]
+    fn the_clock_ticks_only_while_a_run_is_running_and_on_screen() {
+        let mut panel = ScriptsPanel::default();
+        let _ = PanelHost::visibility_changed(&mut panel, true);
+        assert!(!panel.wants_tick(true), "no runs");
+
+        panel.started(RunId(1), "a.lua".to_owned(), CancelToken::new());
+        assert!(panel.wants_tick(false), "visible with a run");
+
+        let _ = PanelHost::visibility_changed(&mut panel, false);
+        assert!(!panel.wants_tick(false), "hidden, no run window");
+        assert!(panel.wants_tick(true), "hidden, but a run window shows it");
+
+        let _ = PanelHost::visibility_changed(&mut panel, true);
+        panel.on_run_event(RunId(1), RunEvent::Finished { succeeded: true });
+        assert!(!panel.wants_tick(true), "only finished runs");
     }
 
     #[test]

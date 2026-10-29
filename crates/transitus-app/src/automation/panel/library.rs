@@ -5,7 +5,7 @@ use iced::widget::{column, row, text};
 use iced::{Alignment, Element, Length};
 use transitus_script::host::{BuiltinLibrary, LibraryScript};
 
-use super::{FILTER_ID, GAP, Message, ScriptsPanel, TEXT_SIZE};
+use super::{FILTER_ID, GAP, LIST_PORTION, Message, ScriptsPanel, TEXT_SIZE};
 use crate::automation::caps::ScriptCaps;
 use crate::strings;
 use crate::style;
@@ -129,7 +129,7 @@ impl ScriptsPanel {
         }
         column![self.filter_row(), style::scroll(list).height(Length::Fill)]
             .spacing(GAP)
-            .width(Length::FillPortion(1))
+            .width(Length::FillPortion(LIST_PORTION))
             .into()
     }
 

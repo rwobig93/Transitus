@@ -156,6 +156,13 @@ impl ScriptWindows {
         }
     }
 
+    /// Whether a run window is open, which shows a clock that must keep moving.
+    pub fn has_run_windows(&self) -> bool {
+        self.open
+            .values()
+            .any(|shown| matches!(shown, ScriptWindow::Run(_)))
+    }
+
     /// Drops the windows `is_open` says are gone.
     pub fn retain_open(&mut self, is_open: impl Fn(window::Id) -> bool) {
         self.open.retain(|&window, _| is_open(window));
@@ -210,6 +217,20 @@ mod tests {
             windows.title(script, None),
             strings::secondary_window_title(None)
         );
+    }
+
+    #[test]
+    fn only_a_run_window_counts_as_showing_a_clock() {
+        let mut windows = ScriptWindows::default();
+        windows.open(window::Id::unique(), properties("a.lua"));
+        assert!(!windows.has_run_windows());
+
+        let run = window::Id::unique();
+        windows.open(run, ScriptWindow::Run(RunWindow::new(RunId(4))));
+        assert!(windows.has_run_windows());
+
+        windows.retain_open(|id| id != run);
+        assert!(!windows.has_run_windows());
     }
 
     #[test]

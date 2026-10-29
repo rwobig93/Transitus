@@ -4947,16 +4947,32 @@ pub enum ScriptRunState {
     Cancelled,
 }
 
-pub fn scripts_run_label(name: &str, state: ScriptRunState) -> String {
-    let state = match state {
-        ScriptRunState::Running => "running",
-        ScriptRunState::Succeeded => "finished",
-        ScriptRunState::Failed => "failed",
-        ScriptRunState::Cancelled => "cancelled",
-    };
-    format!("{name} - {state}")
+pub const SCRIPTS_HISTORY_TITLE: &str = "Script Run History";
+pub const SCRIPTS_RUNNING: &str = "Running";
+pub const SCRIPTS_RUN_FINISHED: &str = "Finished";
+pub const SCRIPTS_RUN_FAILED: &str = "Failed";
+pub const SCRIPTS_RUN_CANCELLED: &str = "Cancelled";
+
+/// A run in the history list: its number, when it started and the script.
+pub fn scripts_run_item(number: u64, started: &str, name: &str) -> String {
+    format!("#{number}  {started}  {name}")
 }
 
+/// How long a run took as `m:ss`, or `h:mm:ss` from one hour; whole seconds.
+pub fn scripts_elapsed(elapsed: std::time::Duration) -> String {
+    let secs = elapsed.as_secs();
+    let (hours, minutes, seconds) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+#[allow(
+    dead_code,
+    reason = "the run result window prefixes error lines with it"
+)]
 pub fn scripts_error_line(text: &str) -> String {
     format!("Error: {text}")
 }
@@ -6229,6 +6245,19 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn the_elapsed_time_of_a_run_reads_as_minutes_and_seconds_then_hours() {
+        let read = |secs: f64| scripts_elapsed(std::time::Duration::from_secs_f64(secs));
+
+        assert_eq!(read(0.0), "0:00");
+        assert_eq!(read(0.9), "0:00", "sub-second rounds down");
+        assert_eq!(read(59.0), "0:59");
+        assert_eq!(read(61.0), "1:01");
+        assert_eq!(read(3599.0), "59:59");
+        assert_eq!(read(3600.0), "1:00:00");
+        assert_eq!(read(3661.0), "1:01:01");
+    }
 
     #[test]
     fn an_unset_algorithm_unit_reads_as_the_builtin_modern_set() {

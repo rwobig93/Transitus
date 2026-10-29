@@ -13,6 +13,11 @@
 # gets /dev/fuse, CAP_SYS_ADMIN and no seccomp/AppArmor profile (Docker's default seccomp profile
 # blocks the mount) because xrdp mounts redirected drives with FUSE.
 #
+# Then the RD Gateway tests (crates/transitus-rdp/tests/gateway_e2e.rs): a whole session
+# through an in-process fake gateway (Basic sign-in, WebSocket, MS-TSGU packets) to the same xrdp,
+# and a gateway that turns the clipboard off. No real RD Gateway runs here; NTLM and Kerberos
+# gateway sign-in stay a manual check.
+#
 # Last, the app's tunnel test (crates/transitus-app/src/rdp_session/tests/tunnel.rs): the same
 # xrdp reached through an SSH jump host.
 #
@@ -81,6 +86,10 @@ if [ "${#drive_filter[@]}" -eq 0 ]; then
 fi
 cargo test --locked -p transitus-rdp --test rdp_channels_e2e -- --ignored --test-threads=1 \
     "${drive_filter[@]}"
+
+# A session through the in-process fake RD Gateway to the published xrdp port: the gateway and the
+# server certificate are each asked about once, and the gateway's clipboard limit holds.
+cargo test --locked -p transitus-rdp --test gateway_e2e -- --ignored --test-threads=1
 
 # 17-69: a session through an in-process SSH jump host (a loopback direct-tcpip channel to the
 # published xrdp port), certificate pin keyed by the RDP endpoint.

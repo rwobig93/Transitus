@@ -67,9 +67,15 @@ rustix = { version = "1.1.5", features = ["fs"] }
 windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 
 [dev-dependencies]
+base64ct = { version = "1.8.3", features = ["alloc"] }
+# The fake RD Gateway (tests/support/fake_gateway.rs) speaks WebSocket with the versions
+# `ironrdp-mstsgu` resolves to already. Its HTTP is hand written: hyper's server side would add
+# `httpdate` to the lock.
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 # Throwaway self-signed certificates for the TLS trust tests.
 rcgen = "0.14.10"
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 # 7-12: the PIN log scan captures every tracing event of the test process.
 tracing-subscriber = "0.3.23"

@@ -225,6 +225,24 @@ fn an_unreadable_session_file_blocks_the_delete() {
 }
 
 #[test]
+fn an_unreadable_protocol_profile_file_blocks_the_delete() {
+    let data = Data::new();
+    let colors = data.profiles::<ColorProfile>();
+    let doomed = add(&colors, "doomed");
+    let protocols = TypedStore::<SshProtocolProfile>::open(data.dir.path(), 1).expect("open");
+    let path = protocols
+        .dir()
+        .join(format!("{}.toml", SessionId::random().0));
+    std::fs::write(path, "not toml at all {{{").expect("write");
+
+    assert!(matches!(
+        colors.store.delete(doomed.id, None),
+        Err(DeleteError::Failed(_))
+    ));
+    assert!(colors.store.load(doomed.id).is_ok());
+}
+
+#[test]
 fn a_color_profile_is_guarded_over_the_terminal_settings_only() {
     let data = Data::new();
     let colors = data.profiles::<ColorProfile>();

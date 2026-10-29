@@ -184,6 +184,7 @@ A profile is drawn exactly as you set it, even when its text is hard to read. If
 | --- | --- | --- |
 | "Sessions still use that profile" | Deleting a profile that sessions reference | Choose the replacement under **Those sessions will use**, then **Reassign and delete** |
 | "A session file cannot be read, so it is not known whether a session uses that profile" | A damaged session file blocks the safety check | Repair or remove the file, then retry |
+| "The profile could not be deleted: a protocol profile file could not be read" | A damaged protocol profile file blocks the safety check that looks for profiles using the one you delete | Repair or remove the damaged file in `profiles/protocol/<protocol>` in the data folder (the log names the profile that could not be read), then retry |
 | "Another profile already has that name" | Names are unique per kind | Rename |
 | Legacy algorithm cannot be saved | **Allow legacy algorithms** is off | Turn it on only for the equipment that needs it |
 | "Saving would make sessions connect through each other: ..." | A jump host or a profile's connect through leads back to a session | Choose another hop, or **Set S to connect directly** on the session the message names |

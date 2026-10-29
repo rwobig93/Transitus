@@ -16,8 +16,8 @@
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
-use iced::widget::{column, container, row, space, text, text_editor};
-use iced::{Alignment, Element, Font, Length, Task, window};
+use iced::widget::{column, container, space, text, text_editor};
+use iced::{Element, Font, Length, Task, window};
 use transitus_core::tab_title::TitleContext;
 
 use crate::dialogs::ModalKeys;
@@ -26,7 +26,7 @@ use crate::session::spec::endpoint;
 use crate::strings;
 use crate::style;
 use crate::widgets::failure_panel::FailureReport;
-use crate::widgets::key_button::key_button;
+use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 use crate::workspace::TabId;
 
 /// How long Copy reads `Copied`.
@@ -176,7 +176,7 @@ impl FailureDetail {
 
     fn view(&self) -> Element<'_, Message> {
         let heading = column![
-            text(self.report.reason.heading()).size(16),
+            WindowHeader::new(self.report.reason.heading()),
             text(self.origin.session.as_str())
                 .size(style::TEXT_BASE)
                 .style(crate::theme::secondary_text),
@@ -196,19 +196,19 @@ impl FailureDetail {
             strings::FAILURE_DETAIL_COPY
         };
         let buttons = container(
-            row![
-                space::horizontal(),
-                key_button(text(copy))
-                    .id(COPY_ID)
-                    .style(style::button_primary)
-                    .on_press(Message::Copy),
-                key_button(text(strings::FAILURE_DETAIL_CLOSE))
-                    .id(CLOSE_ID)
-                    .style(style::button_secondary)
-                    .on_press(Message::Close),
-            ]
-            .spacing(style::SPACE_SM)
-            .align_y(Alignment::Center),
+            ButtonRow::new()
+                .push(
+                    ButtonKind::Primary
+                        .button(copy)
+                        .id(COPY_ID)
+                        .on_press(Message::Copy),
+                )
+                .push(
+                    ButtonKind::Secondary
+                        .button(strings::FAILURE_DETAIL_CLOSE)
+                        .id(CLOSE_ID)
+                        .on_press(Message::Close),
+                ),
         )
         .padding(style::SPACE_SM)
         .width(Length::Fill)
@@ -445,6 +445,21 @@ mod tests {
         assert!(detail.copied, "an older copy's end is ignored");
         let _ = detail.update(Message::CopiedEnded(2));
         assert!(!detail.copied);
+    }
+
+    #[test]
+    fn the_window_is_headed_by_the_reason() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::ui::Part;
+
+        let detail = detail_of(FailureReport::new(FailureReason::Closed, "gone"));
+
+        assert_eq!(
+            collect::<Part, _>(detail.view()),
+            [Part::WindowTitle(
+                FailureReason::Closed.heading().to_owned()
+            )]
+        );
     }
 
     #[test]

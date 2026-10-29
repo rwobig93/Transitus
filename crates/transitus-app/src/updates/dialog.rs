@@ -71,13 +71,11 @@ use crate::dialogs::{FocusRestore, ModalKeys};
 use crate::opener::{self, Opener, SystemOpener};
 use crate::strings;
 use crate::style;
-use crate::widgets::key_button::key_button;
 use crate::widgets::section_card::SectionCard;
+use crate::widgets::ui::{ButtonKind, WindowHeader};
 
 /// "Remind me tomorrow".
 const REMIND_DELAY: Duration = Duration::from_secs(24 * 60 * 60);
-/// Text size of the window's title.
-const TITLE_SIZE: f32 = 20.0;
 
 /// Widget ids of the buttons, so focus can be asked for the safe one.
 mod ids {
@@ -224,14 +222,15 @@ impl Button {
     }
 
     fn view<'a>(self) -> Element<'a, Message> {
-        let widget = key_button(text(self.label))
-            .id(self.id)
-            .on_press_maybe(self.enabled.then_some(self.message));
-        if self.primary {
-            widget.into()
+        let kind = if self.primary {
+            ButtonKind::Primary
         } else {
-            widget.style(style::button_secondary).into()
-        }
+            ButtonKind::Secondary
+        };
+        kind.button(self.label)
+            .id(self.id)
+            .on_press_maybe(self.enabled.then_some(self.message))
+            .into()
     }
 }
 
@@ -728,7 +727,7 @@ impl Model {
     /// Draws the window's content with its key contract: the sections at the top, the changelog
     /// filling the space left and the buttons at the bottom.
     pub fn into_view<'a>(self) -> Element<'a, Message> {
-        let mut content = column![text(self.title).size(TITLE_SIZE)].spacing(style::SPACE_MD);
+        let mut content = column![WindowHeader::new(self.title)].spacing(style::SPACE_MD);
         for line in self.lines {
             content = content.push(text(line).size(style::TEXT_BASE));
         }
@@ -760,9 +759,9 @@ impl Model {
                     .push(style::scroll(notes).height(Length::Fill));
                 if self.notes_link {
                     changelog = changelog.push(
-                        key_button(text(strings::UPDATE_NOTES_RELEASE_PAGE))
+                        ButtonKind::Secondary
+                            .button(strings::UPDATE_NOTES_RELEASE_PAGE)
                             .id(ids::NOTES_RELEASE)
-                            .style(style::button_secondary)
                             .on_press(Message::ReleasePage),
                     );
                 }

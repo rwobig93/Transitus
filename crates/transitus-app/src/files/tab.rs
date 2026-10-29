@@ -25,7 +25,7 @@ use crate::file_browser::{self, BrowserSpec, FileBrowser, FileCache, LocalFs};
 use crate::strings;
 use crate::style;
 use crate::viewer::ViewerRequest;
-use crate::widgets::key_button::key_button;
+use crate::widgets::ui::ButtonKind;
 use crate::workspace::ConnState;
 
 static NEXT_TAB: AtomicU64 = AtomicU64::new(1);
@@ -344,8 +344,8 @@ impl FilesTab {
         .align_y(Alignment::Center);
         if matches!(self.status, Status::Down(_)) {
             summary = summary.push(
-                key_button(text(strings::FILES_RECONNECT).size(style::TEXT_SM))
-                    .style(style::button_primary)
+                ButtonKind::Primary
+                    .compact(strings::FILES_RECONNECT)
                     .on_press(TabMessage::reconnect(self.id)),
             );
         }

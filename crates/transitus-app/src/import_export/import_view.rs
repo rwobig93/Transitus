@@ -14,10 +14,10 @@ use crate::session_lock::VaultState;
 use crate::strings;
 use crate::style;
 use crate::theme::secondary_text;
-use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::section_card::SectionCard;
+use crate::widgets::ui::{ButtonKind, ButtonRow};
 
 const SHOW_ID: &str = "import-show";
 const PASSWORDS_ID: &str = "import-passwords";
@@ -34,7 +34,7 @@ impl ImportWizard {
             Step::Applying(_) => column![
                 text(strings::IMPORT_APPLYING),
                 space::vertical(),
-                buttons([close_button()]),
+                ButtonRow::new().push(close_button()),
             ]
             .spacing(style::SPACE_MD)
             .height(Length::Fill)
@@ -45,7 +45,7 @@ impl ImportWizard {
                     .push(text(error.as_str()).style(text::danger))
                     .into_element(),
                 space::vertical(),
-                buttons([back_button(), close_button()]),
+                ButtonRow::new().push(back_button()).push(close_button()),
             ]
             .spacing(style::SPACE_MD)
             .height(Length::Fill)
@@ -148,9 +148,9 @@ impl ImportWizard {
         } else if self.picking {
             notes = notes.push(text(strings::IMPORT_PICKING));
         }
-        let preview = key_button(text(strings::IMPORT_PREVIEW_BUTTON))
+        let preview = ButtonKind::Primary
+            .button(strings::IMPORT_PREVIEW_BUTTON)
             .id(IMPORT_ID)
-            .style(style::button_primary)
             .on_press_maybe(editable.then_some(Message::Preview));
         column![
             style::scroll(
@@ -163,7 +163,7 @@ impl ImportWizard {
             )
             .height(Length::Fill),
             notes,
-            buttons([close_button(), preview.into()]),
+            ButtonRow::new().push(close_button()).push(preview),
         ]
         .spacing(style::SPACE_MD)
         .height(Length::Fill)
@@ -234,14 +234,17 @@ impl ImportWizard {
         if unresolved > 0 {
             notes = notes.push(text(strings::import_unresolved(unresolved)).style(text::danger));
         }
-        let import = key_button(text(strings::IMPORT_BUTTON))
+        let import = ButtonKind::Primary
+            .button(strings::IMPORT_BUTTON)
             .id(IMPORT_ID)
-            .style(style::button_primary)
             .on_press_maybe(review.can_import().then_some(Message::Import));
         column![
             style::scroll(parts).height(Length::Fill),
             notes,
-            buttons([back_button(), close_button(), import.into()]),
+            ButtonRow::new()
+                .push(back_button())
+                .push(close_button())
+                .push(import),
         ]
         .spacing(style::SPACE_MD)
         .height(Length::Fill)
@@ -254,17 +257,17 @@ impl ImportWizard {
             VaultState::Missing => strings::IMPORT_CREDENTIALS_NO_VAULT,
             VaultState::Locked | VaultState::Unlocked => strings::IMPORT_CREDENTIALS_LOCKED,
         };
-        let mut actions = row![space::horizontal()].spacing(style::SPACE_SM);
+        let mut actions = ButtonRow::new();
         if self.vault == VaultState::Locked {
             actions = actions.push(
-                key_button(text(strings::EXPORT_UNLOCK))
-                    .style(style::button_secondary)
+                ButtonKind::Secondary
+                    .button(strings::EXPORT_UNLOCK)
                     .on_press(Message::Unlock),
             );
         }
         actions = actions.push(
-            key_button(text(strings::IMPORT_WITHOUT_CREDENTIALS))
-                .style(style::button_secondary)
+            ButtonKind::Secondary
+                .button(strings::IMPORT_WITHOUT_CREDENTIALS)
                 .on_press(Message::WithoutCredentials),
         );
         SectionCard::new(strings::IMPORT_CREDENTIALS)
@@ -284,8 +287,8 @@ impl ImportWizard {
     ) -> SectionCard<'a, Message> {
         let expanded = self.expanded.contains(&group);
         let card = card.push(
-            key_button(text(strings::import_group(group, count, expanded)))
-                .style(style::button_ghost)
+            ButtonKind::Ghost
+                .button(strings::import_group(group, count, expanded))
                 .on_press(Message::GroupToggled(group)),
         );
         if !expanded {
@@ -308,8 +311,8 @@ impl ImportWizard {
         let expanded = self.expanded.contains(&group);
         let count = lines.len();
         let card = card.push(
-            key_button(text(strings::import_group(group, count, expanded)))
-                .style(style::button_ghost)
+            ButtonKind::Ghost
+                .button(strings::import_group(group, count, expanded))
                 .on_press(Message::GroupToggled(group)),
         );
         if !expanded {
@@ -426,14 +429,14 @@ fn done_view(report: &ImportReport) -> Element<'_, Message> {
     column![
         card.into_element(),
         space::vertical(),
-        buttons([
-            key_button(text(strings::IMPORT_MORE))
-                .id(BACK_ID)
-                .style(style::button_secondary)
-                .on_press(Message::Back)
-                .into(),
-            close_button(),
-        ]),
+        ButtonRow::new()
+            .push(
+                ButtonKind::Secondary
+                    .button(strings::IMPORT_MORE)
+                    .id(BACK_ID)
+                    .on_press(Message::Back),
+            )
+            .push(close_button()),
     ]
     .spacing(style::SPACE_MD)
     .height(Length::Fill)
@@ -471,8 +474,8 @@ fn path_row<'a>(
             .id(id)
             .on_input_maybe(editable.then_some(on_input))
             .on_submit_maybe(editable.then_some(Message::Preview)),
-        key_button(text(strings::IMPORT_BROWSE))
-            .style(style::button_secondary)
+        ButtonKind::Secondary
+            .button(strings::IMPORT_BROWSE)
             .on_press_maybe(editable.then_some(Message::Browse(field))),
     ]
     .spacing(style::SPACE_SM)
@@ -493,26 +496,17 @@ fn note<'a>(note: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
 
 /// The window's Close button; the window asks first while an import runs.
 fn close_button<'a>() -> Element<'a, Message> {
-    key_button(text(strings::IMPORT_EXPORT_CLOSE))
+    ButtonKind::Secondary
+        .button(strings::IMPORT_EXPORT_CLOSE)
         .id(CLOSE_ID)
-        .style(style::button_secondary)
         .on_press(Message::Close)
         .into()
 }
 
 fn back_button<'a>() -> Element<'a, Message> {
-    key_button(text(strings::IMPORT_BACK))
+    ButtonKind::Secondary
+        .button(strings::IMPORT_BACK)
         .id(BACK_ID)
-        .style(style::button_secondary)
         .on_press(Message::Back)
         .into()
-}
-
-/// Buttons on the right of the bottom row.
-fn buttons<'a, const N: usize>(buttons: [Element<'a, Message>; N]) -> Element<'a, Message> {
-    let mut bar = row![space::horizontal()].spacing(style::SPACE_SM);
-    for button in buttons {
-        bar = bar.push(button);
-    }
-    bar.into()
 }

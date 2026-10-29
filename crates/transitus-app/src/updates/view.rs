@@ -42,8 +42,8 @@ use transitus_update::{
 use super::Message;
 use crate::os_motion::SystemMotion;
 use crate::strings;
-use crate::style;
 use crate::widgets::key_button::key_button;
+use crate::widgets::ui::ButtonKind;
 
 /// Id of the indicator button, so closing a dialog can give it focus back.
 pub const INDICATOR_ID: &str = "update-indicator";
@@ -143,7 +143,7 @@ impl Indicator {
         )
         .id(INDICATOR_ID)
         .padding([0.0, 8.0])
-        .style(style::button_ghost)
+        .style(ButtonKind::Ghost.style())
         .on_press(Message::Open)
         .into()
     }

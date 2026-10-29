@@ -481,6 +481,22 @@ fn missing_notes_say_so() {
 }
 
 #[test]
+fn the_window_is_headed_by_the_models_title() {
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::ui::Part;
+
+    let mut rig = Rig::new(portable());
+    rig.open(available());
+    let model = rig.model();
+    let title = model.title.clone();
+
+    assert_eq!(
+        collect::<Part, _>(model.into_view()),
+        [Part::WindowTitle(title)]
+    );
+}
+
+#[test]
 fn missing_notes_link_to_a_valid_release_page_from_the_changelog() {
     let mut rig = Rig::new(portable());
     rig.open(available_with(None, Some(RELEASE_PAGE)));

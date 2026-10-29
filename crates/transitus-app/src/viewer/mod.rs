@@ -53,8 +53,8 @@ use crate::opener::{FileOpener, SystemOpener};
 use crate::strings;
 use crate::style;
 use crate::theme;
-use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::with_reason;
+use crate::widgets::ui::ButtonKind;
 
 /// What the rest of the app can ask of the viewer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -580,24 +580,20 @@ impl FileViewer {
 
     /// A toolbar button that cannot be pressed now.
     fn disabled_tool<'a>(label: &'static str) -> Element<'a, Message> {
-        key_button(text(label).size(style::TEXT_SM))
-            .style(style::button_secondary)
+        ButtonKind::Secondary
+            .compact(label)
             .on_press_maybe(None)
             .into()
     }
 
     /// A toolbar button; `active` marks the view or option in use.
     fn tool<'a>(label: &'static str, on_press: Message, active: bool) -> Element<'a, Message> {
-        let look: fn(&iced::Theme, iced::widget::button::Status) -> iced::widget::button::Style =
-            if active {
-                style::button_primary
-            } else {
-                style::button_secondary
-            };
-        key_button(text(label).size(style::TEXT_SM))
-            .style(look)
-            .on_press(on_press)
-            .into()
+        let kind = if active {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Secondary
+        };
+        kind.compact(label).on_press(on_press).into()
     }
 
     fn find_bar<'a>(&self, ready: &'a Ready) -> Element<'a, Message> {
@@ -620,14 +616,14 @@ impl FileViewer {
                 text(count)
                     .size(style::TEXT_SM)
                     .style(theme::secondary_text),
-                key_button(text(strings::VIEWER_FIND_PREVIOUS).size(style::TEXT_SM))
-                    .style(style::button_secondary)
+                ButtonKind::Secondary
+                    .compact(strings::VIEWER_FIND_PREVIOUS)
                     .on_press_maybe(has_matches.then_some(Message::FindPrevious)),
-                key_button(text(strings::VIEWER_FIND_NEXT).size(style::TEXT_SM))
-                    .style(style::button_secondary)
+                ButtonKind::Secondary
+                    .compact(strings::VIEWER_FIND_NEXT)
                     .on_press_maybe(has_matches.then_some(Message::FindNext)),
-                key_button(text(strings::VIEWER_FIND_CLOSE).size(style::TEXT_SM))
-                    .style(style::button_secondary)
+                ButtonKind::Secondary
+                    .compact(strings::VIEWER_FIND_CLOSE)
                     .on_press(Message::Cancel),
             ]
             .spacing(style::SPACE_SM)

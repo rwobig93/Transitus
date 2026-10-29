@@ -27,9 +27,9 @@ use crate::session_lock::VaultState;
 use crate::strings;
 use crate::style;
 use crate::theme::secondary_text;
-use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::section_card::SectionCard;
+use crate::widgets::ui::{ButtonKind, ButtonRow};
 
 /// The widget id of the first category checkbox, focused when the mode opens.
 pub const FIRST_ID: &str = "export-first-category";
@@ -391,15 +391,12 @@ impl ExportState {
             Phase::Exporting(_) => notes = notes.push(text(strings::EXPORT_RUNNING)),
             Phase::Editing | Phase::Done(_) => {}
         }
-        let buttons = row![
-            space::horizontal(),
-            close_button(),
-            key_button(text(strings::EXPORT_BUTTON))
+        let buttons = ButtonRow::new().push(close_button()).push(
+            ButtonKind::Primary
+                .button(strings::EXPORT_BUTTON)
                 .id(EXPORT_ID)
-                .style(style::button_primary)
                 .on_press_maybe(self.can_edit().then_some(Message::Export)),
-        ]
-        .spacing(style::SPACE_SM);
+        );
         column![scrolled, notes, buttons]
             .spacing(style::SPACE_MD)
             .height(Length::Fill)
@@ -456,8 +453,8 @@ impl ExportState {
                 key_check(false).label(label),
                 row![
                     note(strings::EXPORT_CREDENTIALS_LOCKED).width(Length::Fill),
-                    key_button(text(strings::EXPORT_UNLOCK))
-                        .style(style::button_secondary)
+                    ButtonKind::Secondary
+                        .button(strings::EXPORT_UNLOCK)
                         .on_press_maybe(editable.then_some(Message::Unlock)),
                 ]
                 .spacing(style::SPACE_SM)
@@ -485,13 +482,13 @@ impl ExportState {
                 for group in preview.groups().iter().filter(|g| !g.names.is_empty()) {
                     let expanded = self.expanded.contains(&group.kind);
                     card = card.push(
-                        key_button(text(strings::export_group(
-                            group.kind,
-                            group.names.len(),
-                            expanded,
-                        )))
-                        .style(style::button_ghost)
-                        .on_press(Message::GroupToggled(group.kind)),
+                        ButtonKind::Ghost
+                            .button(strings::export_group(
+                                group.kind,
+                                group.names.len(),
+                                expanded,
+                            ))
+                            .on_press(Message::GroupToggled(group.kind)),
                     );
                     if group.referenced {
                         card = card.push(
@@ -575,15 +572,12 @@ impl ExportState {
         column![
             card.into_element(),
             space::vertical(),
-            row![
-                space::horizontal(),
-                close_button(),
-                key_button(text(strings::EXPORT_ANOTHER))
+            ButtonRow::new().push(close_button()).push(
+                ButtonKind::Primary
+                    .button(strings::EXPORT_ANOTHER)
                     .id(EXPORT_ID)
-                    .style(style::button_primary)
                     .on_press(Message::ExportAnother),
-            ]
-            .spacing(style::SPACE_SM),
+            ),
         ]
         .spacing(style::SPACE_MD)
         .height(Length::Fill)
@@ -629,8 +623,8 @@ impl ExportState {
 
 /// The window's Close button; the window asks first while an export runs.
 fn close_button<'a>() -> Element<'a, Message> {
-    key_button(text(strings::IMPORT_EXPORT_CLOSE))
-        .style(style::button_secondary)
+    ButtonKind::Secondary
+        .button(strings::IMPORT_EXPORT_CLOSE)
         .on_press(Message::Close)
         .into()
 }

@@ -137,7 +137,8 @@ class Command:
 		"""Writes `lines` to `path`: a private temporary file next to it (umask 077), then an atomic rename. A file that
 		already exists keeps its owner, group, SELinux context and (without `mode`) its permissions, because the temporary
 		file starts as a copy of it; a new file gets `mode` (octal, such as `0644`; default `0644`). With `mode`, the
-		permissions are always set to it. At most 2 KiB of content; every line travels as one argument."""
+		permissions are always set to it. At most 2 KiB of content; every line travels as one argument. Needs GNU `cp`: every
+		supported family ships it and other hosts are refused by the family check."""
 		Validators.abs_path(path)
 		if path == "/" or path.endswith("/"):
 			raise ValidationError(f"write_file: `{TerminalText.preview(path)}` is not a file path")

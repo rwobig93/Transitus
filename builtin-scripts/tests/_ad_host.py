@@ -295,6 +295,9 @@ class SimulatedAdHost:
 		return Answer(CommandResult(0, f" * Resolving: {SRV_NAME}\n * Successfully enrolled machine in realm\n"), mutates=True, prompt=f"Password for {user}: ")
 
 	def __permit(self, args: tuple[str, ...]) -> Answer:
+		if args[:1] != ("-R",) or len(args) < 3 or args[1] != DOMAIN:
+			return self.__done(1, "realm: No such realm found\n", False)
+		args = args[2:]
 		if args == ("--all",):
 			self.policy, self.permitted_groups, self.permitted_logins = "allow-realm-logins", [], []
 		elif args[:1] == ("-g",):

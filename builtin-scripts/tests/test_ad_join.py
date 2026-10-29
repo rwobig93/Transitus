@@ -208,10 +208,19 @@ class RerunTests(JoinCase):
 		self.assertEqual(code, ExitCode.OK, run.text)
 		self.assertEqual(
 			[change for change in run.changes() if not change.startswith("sh -c")],
-			["realm permit -g linux-admins@corp.example.com dba@corp.example.com", "realm permit carol@corp.example.com"],
+			[f"realm permit -R {DOMAIN} -g linux-admins@corp.example.com dba@corp.example.com", f"realm permit -R {DOMAIN} carol@corp.example.com"],
 		)
 		self.assertEqual(host.policy, "allow-permitted-logins")
 		self.assertEqual(len(run.log.prompts("secret")), 1)
+
+	def test_permitting_everyone_names_the_joined_realm(self) -> None:
+		host = SimulatedAdHost.joined_host("rhel9")
+		host.policy, host.permitted_groups = "allow-permitted-logins", ["linux-admins@corp.example.com"]
+		run = AdRun(host)
+		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("confirm", True)
+		self.assertEqual(run.run(JOIN.AdJoinTask(), BASE), ExitCode.OK, run.text)
+		self.assertEqual([change for change in run.changes() if not change.startswith("sh -c")], [f"realm permit -R {DOMAIN} --all"])
+		self.assertEqual((host.policy, host.permitted_groups), ("allow-realm-logins", []))
 
 
 class PreflightTests(JoinCase):

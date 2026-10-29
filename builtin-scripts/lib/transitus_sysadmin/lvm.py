@@ -778,7 +778,8 @@ class UnusedDiskFinder:
 
 	@staticmethod
 	def wipefs_types(text: str) -> list[str] | None:
-		"""The TYPE column of `wipefs -n` (empty when it printed nothing), or None when the output is not the table it prints."""
+		"""The TYPE column of `wipefs -n` (empty when it printed nothing), or None when the output is not the table it prints.
+		An older util-linux that prints another layout gives `None`, which refuses the disk."""
 		lines = [line for line in text.splitlines() if line.strip()]
 		if not lines:
 			return []

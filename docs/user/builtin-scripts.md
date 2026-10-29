@@ -164,7 +164,7 @@ Runs a preflight table first (host name, DNS and SRV records, clock offset, port
 | Home directories | `authselect enable-feature with-mkhomedir` or `authselect select sssd with-mkhomedir`, then `systemctl enable --now oddjobd.service` | RHEL |
 | | `pam-auth-update --enable mkhomedir` | Debian |
 | | `pam-config -a --mkhomedir` | SUSE |
-| Who may log in | `realm permit --all`, or `realm permit -g <groups>` and `realm permit <users>` | All |
+| Who may log in | `realm permit -R <realm> --all`, or `realm permit -R <realm> -g <groups>` and `realm permit -R <realm> <users>` | All |
 | SSSD drop-in | Writes `/etc/sssd/conf.d/50-transitus.conf` (0600), checks it with `sssctl config-check`, removes it again when the check fails, then `systemctl restart sssd.service` and `sss_cache -E` | All |
 | Sudo group | Writes `/etc/sudoers.d/transitus-ad` through a temporary file checked with `visudo -cf` | All |
 | Verify | `getent passwd` and `id` for `probe_user`, `klist -k`, `systemctl is-active sssd.service` | All |

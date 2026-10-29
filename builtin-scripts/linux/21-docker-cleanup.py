@@ -90,6 +90,7 @@ from transitus_sysadmin.validators import TerminalText
 # region Globals
 
 SLUG = "docker-cleanup"
+# `volume prune` takes `label!=` on Docker only; Podman 4.3 rejects it, which is why Podman volumes stay hidden (see `selective_volume_prune`).
 KEEP_LABEL = "label!=transitus.keep"
 ENGINES = ("docker", "podman")
 BUILTIN_NETWORKS = frozenset({"bridge", "host", "none"})

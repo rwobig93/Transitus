@@ -929,10 +929,10 @@ class HomeDirectoryStep(JoinStep):
 
 
 class LoginPolicyStep(JoinStep):
-	"""`realm permit --all`, or `realm permit` for the listed groups and users. Never `realm deny`."""
+	"""`realm permit -R <realm> --all`, or `realm permit -R <realm>` for the listed groups and users. Never `realm deny`."""
 
 	title = "Set who may log in"
-	undo_hint = "realm permit --all, or realm permit -x for a listed name"
+	undo_hint = "realm permit -R <realm> --all, or realm permit -R <realm> -x for a listed name"
 
 	def satisfied_by(self, realms: RealmList) -> bool:
 		entry = realms.find(self.settings.domain)
@@ -951,15 +951,16 @@ class LoginPolicyStep(JoinStep):
 		realms = RealmList.parse(self.run_checked(ctx, HostCommands.realm_list()).output)
 		if self.satisfied_by(realms):
 			return []
+		realm = self.settings.section
 		if self.settings.login_policy is LoginPolicy.ALL:
-			return [Command.argv("realm", "permit", "--all", mutates=True, needs_root=True)]
+			return [Command.argv("realm", "permit", "-R", realm, "--all", mutates=True, needs_root=True)]
 		commands: list[Command] = []
 		if self.settings.permit_groups:
 			groups = [self.settings.qualified(name) for name in self.settings.permit_groups]
-			commands.append(Command.argv("realm", "permit", "-g", *groups, mutates=True, needs_root=True))
+			commands.append(Command.argv("realm", "permit", "-R", realm, "-g", *groups, mutates=True, needs_root=True))
 		if self.settings.permit_users:
 			users = [self.settings.qualified(name) for name in self.settings.permit_users]
-			commands.append(Command.argv("realm", "permit", *users, mutates=True, needs_root=True))
+			commands.append(Command.argv("realm", "permit", "-R", realm, *users, mutates=True, needs_root=True))
 		return commands
 
 	def verify(self, ctx: TaskContext) -> bool:

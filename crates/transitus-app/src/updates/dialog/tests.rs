@@ -1684,3 +1684,59 @@ fn the_window_content_fills_the_window_with_the_buttons_at_the_bottom() {
         );
     }
 }
+
+/// Where the changelog scroll area and the full-width button row end.
+#[derive(Default)]
+struct Edges {
+    scroll_right: Option<f32>,
+    buttons_right: Option<f32>,
+}
+
+impl iced::advanced::widget::Operation for Edges {
+    fn container(&mut self, id: Option<&iced::advanced::widget::Id>, bounds: iced::Rectangle) {
+        if id == Some(&iced::advanced::widget::Id::new(ids::BUTTONS)) {
+            self.buttons_right = Some(bounds.x + bounds.width);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        _: Option<&iced::advanced::widget::Id>,
+        bounds: iced::Rectangle,
+        _: iced::Rectangle,
+        _: iced::Vector,
+        _: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        self.scroll_right = Some(bounds.x + bounds.width);
+    }
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        operate(self);
+    }
+}
+
+#[test]
+fn the_changelog_scroll_area_spans_the_section_whatever_the_notes_say() {
+    let tall = "A line of release notes\n".repeat(60);
+    let long = "Words that run on and on. ".repeat(80);
+    for notes in ["Fixes\nMore fixes", long.as_str(), tall.as_str()] {
+        let mut rig = Rig::new(portable());
+        let _ = rig.event(available_with(Some(notes), None));
+        let mut probe = crate::panels::focus_probe::Probe::sized(
+            rig.model().into_view(),
+            iced::Size::new(900.0, 700.0),
+        );
+        let mut edges = Edges::default();
+        probe.operate(&mut edges);
+
+        let card_inner_right = edges.buttons_right.expect("the button row")
+            - crate::style::BORDER
+            - crate::style::SPACE_MD;
+        let scroll_right = edges.scroll_right.expect("the changelog scroll area");
+        assert!(
+            (scroll_right - card_inner_right).abs() < 0.5,
+            "{scroll_right} against {card_inner_right} for {:?}",
+            notes.lines().next()
+        );
+    }
+}

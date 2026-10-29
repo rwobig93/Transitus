@@ -754,9 +754,13 @@ impl Model {
             Some(notes) => {
                 // The right padding keeps the scroll bar off the text.
                 let notes = container(text(notes).size(style::TEXT_BASE))
+                    .width(Length::Fill)
                     .padding(Padding::ZERO.right(style::SPACE_MD));
-                let mut changelog = SectionCard::new(strings::UPDATE_NOTES_HEADING)
-                    .push(style::scroll(notes).height(Length::Fill));
+                let mut changelog = SectionCard::new(strings::UPDATE_NOTES_HEADING).push(
+                    style::scroll(notes)
+                        .width(Length::Fill)
+                        .height(Length::Fill),
+                );
                 if self.notes_link {
                     changelog = changelog.push(
                         ButtonKind::Secondary

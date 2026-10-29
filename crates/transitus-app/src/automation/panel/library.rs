@@ -118,6 +118,7 @@ pub(super) fn small_button<'a>(label: &str, on_press: Option<Message>) -> Elemen
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::automation::panel::Location;
     use crate::automation::panel::tests::library_script;
     use crate::panels::PanelHost;
     use crate::panels::focus_probe::Probe;
@@ -257,6 +258,43 @@ mod tests {
 
         let _ = panel.set_builtin(Vec::new());
         assert_eq!(pressed(&panel), ["[Refresh]", "[Run(\"mine.lua\")]"]);
+    }
+
+    #[test]
+    fn details_name_the_script_its_location_and_its_permissions() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = ScriptsPanel::default();
+        let _ = panel.set_library(dir.path(), vec![library_script(dir.path(), "mine.lua", "")]);
+        let mut builtin = library_script(
+            dir.path(),
+            "a.lua",
+            "-- transitus:capabilities
+-- api = [\"sessions:read\"]
+",
+        );
+        builtin.name = "builtin:a.lua".to_owned();
+        let read = panel.set_builtin(vec![builtin]);
+        let pending = panel.details("mine.lua").expect("listed");
+        assert!(pending.caps.pending, "the manifest is not read yet");
+        panel.update(read.load());
+
+        let mine = panel.details("mine.lua").expect("library script");
+        assert_eq!(
+            (mine.display_name.as_str(), mine.location),
+            ("mine.lua", Location::Library)
+        );
+        assert_eq!(mine.path, dir.path().join("mine.lua"));
+        let builtin = panel.details("builtin:a.lua").expect("built-in script");
+        assert_eq!(
+            (builtin.display_name.as_str(), builtin.location),
+            ("a.lua", Location::Builtin)
+        );
+        assert_eq!(builtin.caps.permissions[0].name, "sessions:read");
+        assert_eq!(
+            panel.details("a.lua"),
+            None,
+            "the built-in is listed by its prefixed name"
+        );
     }
 
     #[test]

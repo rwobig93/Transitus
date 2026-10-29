@@ -10,7 +10,7 @@ use transitus_script::host::{BuiltinLibrary, LibraryScript};
 
 use self::library::{key_small, pending, small_button};
 use super::RunEvent;
-use super::caps::{CapsRead, ScriptCaps};
+use super::caps::{CapsDetails, CapsRead, ScriptCaps};
 use super::drops::ImportReport;
 use super::history::{RunHistory, RunRecord};
 use crate::panels::{PanelHost, PanelId, Slot};
@@ -30,14 +30,22 @@ const GAP: f32 = 4.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunId(pub u64);
 
+/// Where a listed script lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Location {
+    Library,
+    Builtin,
+}
+
 /// What the properties window shows of one script.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptDetails {
     /// The script's name without the `builtin:` prefix.
     pub display_name: String,
+    pub location: Location,
     pub path: PathBuf,
     pub engine: EngineId,
-    pub is_builtin: bool,
+    pub caps: CapsDetails,
 }
 
 #[derive(Clone, Debug)]
@@ -105,12 +113,16 @@ impl ScriptsPanel {
 
     /// What is known of library or built-in script `name`, if it is listed.
     pub fn details(&self, name: &str) -> Option<ScriptDetails> {
-        let builtin = self.builtin.iter().any(|(script, _)| script.name == name);
-        let (script, _) = self
+        let (location, (script, caps)) = self
             .library
             .iter()
-            .chain(&self.builtin)
-            .find(|(script, _)| script.name == name)?;
+            .map(|listed| (Location::Library, listed))
+            .chain(
+                self.builtin
+                    .iter()
+                    .map(|listed| (Location::Builtin, listed)),
+            )
+            .find(|(_, (script, _))| script.name == name)?;
         Some(ScriptDetails {
             display_name: name
                 .strip_prefix(BuiltinLibrary::PREFIX)
@@ -118,7 +130,8 @@ impl ScriptsPanel {
                 .to_owned(),
             path: script.path.clone(),
             engine: script.engine,
-            is_builtin: builtin,
+            location,
+            caps: caps.details(),
         })
     }
 

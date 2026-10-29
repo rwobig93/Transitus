@@ -1,9 +1,9 @@
 //! What a library script's manifest asks for, shown beside its Run button before it runs; for a
 //! script without a manifest, what the grants file grants it.
 
-use transitus_script::api::{ApiError, EngineId};
+use transitus_script::api::{ApiError, EngineId, FormField, FormFieldType, FormValue};
 use transitus_script::host::{
-    Capabilities, GrantLookup, LibraryScript, LoadedGrants, Manifest, Parameters, Script,
+    AskMode, Capabilities, GrantLookup, LibraryScript, LoadedGrants, Manifest, Parameters, Script,
     ScriptGrants,
 };
 use transitus_script::python::PythonManifest;
@@ -14,7 +14,7 @@ use crate::strings;
 
 /// Where a script's capabilities come from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-enum Origin {
+pub enum GrantStatus {
     /// Its own manifest.
     #[default]
     Manifest,
@@ -28,7 +28,7 @@ enum Origin {
     },
 }
 
-impl Origin {
+impl GrantStatus {
     fn of(lookup: &GrantLookup, script: &Script) -> Self {
         let problem = match lookup {
             GrantLookup::Granted(_) => return Self::Granted,
@@ -43,6 +43,59 @@ impl Origin {
     }
 }
 
+/// One declared parameter, as the Properties window lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParamSummary {
+    pub name: String,
+    pub label: Option<String>,
+    pub kind: &'static str,
+    pub required: bool,
+    /// Never set for a secret.
+    pub default: Option<String>,
+    pub description: Option<String>,
+}
+
+impl ParamSummary {
+    fn of(field: &FormField) -> Self {
+        let secret = field.field_type == FormFieldType::Secret;
+        Self {
+            name: field.name.clone(),
+            label: field.label.clone(),
+            kind: strings::script_props_kind(field.field_type),
+            required: field.required == Some(true),
+            default: field
+                .default
+                .as_ref()
+                .filter(|_| !secret)
+                .map(FormValue::to_arg),
+            description: field.description.clone(),
+        }
+    }
+}
+
+/// One API scope a script asks for, with what it lets the script do when the name alone does
+/// not say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Permission {
+    pub name: String,
+    pub hint: Option<&'static str>,
+}
+
+/// What the Properties window shows of a script's manifest and parameters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapsDetails {
+    /// The API scopes, in the order the row listed them.
+    pub permissions: Vec<Permission>,
+    /// The grants beyond the API: what they allow and how many entries.
+    pub extras: Vec<(&'static str, usize)>,
+    pub parameters: Vec<ParamSummary>,
+    pub ask: AskMode,
+    pub grant: GrantStatus,
+    pub error: Option<String>,
+    /// The manifest has not been read yet.
+    pub pending: bool,
+}
+
 /// The declared capabilities of one script, or why its manifest could not be read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScriptCaps {
@@ -51,9 +104,10 @@ pub struct ScriptCaps {
     exec: usize,
     network: usize,
     vault: usize,
-    /// Names of the declared parameters, in declaration order.
-    parameters: Vec<String>,
-    origin: Origin,
+    /// The declared parameters, in declaration order.
+    parameters: Vec<ParamSummary>,
+    ask: AskMode,
+    grant: GrantStatus,
     error: Option<String>,
     /// The manifest has not been read yet.
     pending: bool,
@@ -87,7 +141,8 @@ impl ScriptCaps {
         let declared = Parameters::parse(script.source(), comment).map_err(|err| err.message);
         match (parsed, declared) {
             (Ok(caps), Ok(declared)) => Self {
-                parameters: declared.names().map(str::to_owned).collect(),
+                parameters: declared.fields().iter().map(ParamSummary::of).collect(),
+                ask: declared.ask(),
                 ..caps
             },
             (Err(err), _) => Self::failed(err.message),
@@ -96,35 +151,35 @@ impl ScriptCaps {
     }
 
     fn in_process(script: &Script, comment: &str, grants: &LoadedGrants) -> Result<Self, ApiError> {
-        let (manifest, origin) = match Manifest::parse_if_present(script.source(), comment)? {
-            Some(manifest) => (manifest, Origin::Manifest),
+        let (manifest, grant) = match Manifest::parse_if_present(script.source(), comment)? {
+            Some(manifest) => (manifest, GrantStatus::Manifest),
             None => {
                 let lookup = grants.for_script(script);
-                let origin = Origin::of(&lookup, script);
-                (lookup.into_manifest(), origin)
+                let grant = GrantStatus::of(&lookup, script);
+                (lookup.into_manifest(), grant)
             }
         };
         Capabilities::grant(&manifest, script.folder())?;
         Ok(Self {
-            origin,
+            grant,
             ..Self::from_manifest(manifest)
         })
     }
 
     fn python(script: &Script, grants: &LoadedGrants) -> Result<Self, ApiError> {
-        let (manifest, origin) = match PythonManifest::parse_if_present(script.source())? {
-            Some(manifest) => (manifest, Origin::Manifest),
+        let (manifest, grant) = match PythonManifest::parse_if_present(script.source())? {
+            Some(manifest) => (manifest, GrantStatus::Manifest),
             None => {
                 let lookup = grants.for_script(script);
                 (
                     PythonManifest::from_grant(&lookup)?,
-                    Origin::of(&lookup, script),
+                    GrantStatus::of(&lookup, script),
                 )
             }
         };
         Ok(Self {
             scopes: manifest.scopes,
-            origin,
+            grant,
             ..Self::default()
         })
     }
@@ -155,6 +210,41 @@ impl ScriptCaps {
         !self.parameters.is_empty()
     }
 
+    /// The in-process grants beyond the API scopes, each with how many entries the manifest
+    /// declares; only the ones it declares.
+    fn extras(&self) -> Vec<(&'static str, usize)> {
+        [
+            (strings::SCRIPTS_ALSO_EXEC, self.exec),
+            (strings::SCRIPTS_ALSO_FILES, self.filesystem),
+            (strings::SCRIPTS_ALSO_NETWORK, self.network),
+            (strings::SCRIPTS_ALSO_VAULT, self.vault),
+        ]
+        .into_iter()
+        .filter(|(_, count)| *count > 0)
+        .collect()
+    }
+
+    /// Everything known about the script's permissions and parameters, for the Properties
+    /// window.
+    pub fn details(&self) -> CapsDetails {
+        CapsDetails {
+            permissions: self
+                .scopes
+                .iter()
+                .map(|scope| Permission {
+                    name: scope.as_str().to_owned(),
+                    hint: strings::scripts_scope_hint(*scope),
+                })
+                .collect(),
+            extras: self.extras(),
+            parameters: self.parameters.clone(),
+            ask: self.ask,
+            grant: self.grant.clone(),
+            error: self.error.clone(),
+            pending: self.pending,
+        }
+    }
+
     /// The lines under the script's name: what it asks for, or the manifest error.
     pub fn lines(&self) -> Vec<String> {
         if self.pending {
@@ -164,25 +254,18 @@ impl ScriptCaps {
             return vec![strings::scripts_manifest_error(error)];
         }
         let mut lines = vec![strings::scripts_declared(&self.scopes)];
-        let extras: Vec<&str> = [
-            (self.exec, strings::SCRIPTS_ALSO_EXEC),
-            (self.filesystem, strings::SCRIPTS_ALSO_FILES),
-            (self.network, strings::SCRIPTS_ALSO_NETWORK),
-            (self.vault, strings::SCRIPTS_ALSO_VAULT),
-        ]
-        .into_iter()
-        .filter_map(|(count, text)| (count > 0).then_some(text))
-        .collect();
+        let extras: Vec<&str> = self.extras().into_iter().map(|(text, _)| text).collect();
         if !extras.is_empty() {
             lines.push(strings::scripts_also(&extras));
         }
         if !self.parameters.is_empty() {
-            lines.push(strings::scripts_prompts_for(&self.parameters));
+            let names: Vec<String> = self.parameters.iter().map(|p| p.name.clone()).collect();
+            lines.push(strings::scripts_prompts_for(&names));
         }
-        match &self.origin {
-            Origin::Manifest => {}
-            Origin::Granted => lines.push(strings::SCRIPTS_GRANTED.to_owned()),
-            Origin::Ungranted { problem, sha256 } => {
+        match &self.grant {
+            GrantStatus::Manifest => {}
+            GrantStatus::Granted => lines.push(strings::SCRIPTS_GRANTED.to_owned()),
+            GrantStatus::Ungranted { problem, sha256 } => {
                 lines.extend(problem.clone());
                 lines.push(strings::scripts_no_manifest(sha256));
             }
@@ -453,6 +536,127 @@ mod tests {
         assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
     }
 
+    fn details_of(engine: EngineId, source: &str) -> CapsDetails {
+        ScriptCaps::from_source(engine, source, Path::new(".")).details()
+    }
+
+    #[test]
+    fn details_list_the_scopes_with_hints_and_the_counts_of_the_other_grants() {
+        let source = "-- transitus:capabilities
+            -- api = [\"tabs:any\", \"tabs:exec\", \"sessions:read\", \"vault:list\"]
+            -- exec = [\"ssh\", \"ping\"]
+            -- vault = [\"6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10\"]
+";
+
+        let details = details_of(EngineId::Lua, source);
+
+        let permissions: Vec<(&str, Option<&str>)> = details
+            .permissions
+            .iter()
+            .map(|permission| (permission.name.as_str(), permission.hint))
+            .collect();
+        assert!(
+            permissions.contains(&("tabs:any", Some("can act on any tab"))),
+            "{details:?}"
+        );
+        assert!(permissions.contains(&("tabs:exec", Some("can run commands on tabs"))));
+        assert!(permissions.contains(&("sessions:read", None)));
+        assert_eq!(permissions.len(), 4);
+        assert_eq!(
+            details.extras,
+            [
+                (strings::SCRIPTS_ALSO_EXEC, 2),
+                (strings::SCRIPTS_ALSO_VAULT, 1)
+            ]
+        );
+        assert_eq!(details.grant, GrantStatus::Manifest);
+        assert_eq!((details.error, details.pending), (None, false));
+        assert_eq!(details.parameters, []);
+    }
+
+    #[test]
+    fn details_keep_every_parameter_and_never_a_secret_default() {
+        let source = "-- transitus:parameters
+            -- ask = \"always\"
+            -- [[parameter]]
+            -- name = \"folder\"
+            -- type = \"string\"
+            -- label = \"Folder\"
+            -- description = \"Where to look\"
+            -- required = true
+            -- [[parameter]]
+            -- name = \"mode\"
+            -- type = \"choice\"
+            -- choices = [\"fast\", \"safe\"]
+            -- default = \"safe\"
+            -- [[parameter]]
+            -- name = \"token\"
+            -- type = \"secret\"
+            -- required = true
+            -- [[parameter]]
+            -- name = \"count\"
+            -- type = \"integer\"
+            -- default = 3
+";
+
+        let details = details_of(EngineId::Lua, source);
+
+        assert_eq!(details.ask, AskMode::Always);
+        let summary = |index: usize| {
+            let p = &details.parameters[index];
+            (p.name.as_str(), p.kind, p.required, p.default.as_deref())
+        };
+        assert_eq!(summary(0), ("folder", "text", true, None));
+        assert_eq!(summary(1), ("mode", "one choice", false, Some("safe")));
+        assert_eq!(summary(2), ("token", "secret", true, None));
+        assert_eq!(summary(3), ("count", "whole number", false, Some("3")));
+        assert_eq!(details.parameters[0].label.as_deref(), Some("Folder"));
+        assert_eq!(
+            details.parameters[0].description.as_deref(),
+            Some("Where to look")
+        );
+        let never = details_of(
+            EngineId::Lua,
+            "-- transitus:parameters
+-- ask = \"never\"
+-- [[parameter]]
+-- name = \"a\"
+-- type = \"string\"
+",
+        );
+        assert_eq!(never.ask, AskMode::Never);
+        assert_eq!(
+            details_of(
+                EngineId::Lua,
+                "print(1)
+"
+            )
+            .ask,
+            AskMode::Missing
+        );
+    }
+
+    #[test]
+    fn details_of_a_broken_or_unread_manifest_carry_only_that_state() {
+        let broken = details_of(
+            EngineId::Python,
+            "# transitus:parameters
+# [[parameter]]
+# name = \"a\"
+# type = \"date\"
+",
+        );
+        assert!(
+            broken.error.as_deref().is_some_and(|e| e.contains("date")),
+            "{broken:?}"
+        );
+        assert_eq!((broken.permissions.len(), broken.parameters.len()), (0, 0));
+
+        let pending = ScriptCaps::pending().details();
+        assert!(pending.pending && pending.error.is_none());
+        assert!(pending.permissions.is_empty() && pending.extras.is_empty());
+    }
+
     /// A library folder with a grants file beside it.
     struct Granting {
         dir: tempfile::TempDir,
@@ -494,6 +698,72 @@ mod tests {
         fn lines(&self, script: &LibraryScript) -> Vec<String> {
             ScriptCaps::load(script, &self.grants().load()).lines()
         }
+
+        fn details(&self, script: &LibraryScript) -> CapsDetails {
+            ScriptCaps::load(script, &self.grants().load()).details()
+        }
+    }
+
+    #[test]
+    fn details_tell_a_granted_script_from_one_that_needs_its_hash_pinned() {
+        let lab = Granting::new();
+        let granted = lab.script(
+            "list.lua",
+            EngineId::Lua,
+            "print(1)
+",
+        );
+        lab.grant(
+            &granted,
+            "print(1)
+",
+            "api = [\"sessions:read\"]
+exec = [\"ping\"]",
+        );
+        let details = lab.details(&granted);
+        assert_eq!(details.grant, GrantStatus::Granted);
+        assert_eq!(details.permissions.len(), 1);
+        assert_eq!(details.extras, [(strings::SCRIPTS_ALSO_EXEC, 1)]);
+
+        let plain = lab.script(
+            "other.lua",
+            EngineId::Lua,
+            "print(2)
+",
+        );
+        let sha256 = Script::new(
+            &plain.path,
+            "print(2)
+",
+        )
+        .sha256();
+        assert_eq!(
+            lab.details(&plain).grant,
+            GrantStatus::Ungranted {
+                problem: None,
+                sha256: sha256.clone()
+            }
+        );
+
+        let changed = lab.script(
+            "list.lua",
+            EngineId::Lua,
+            "print(3)
+",
+        );
+        assert_eq!(
+            lab.details(&changed).grant,
+            GrantStatus::Ungranted {
+                problem: Some(strings::SCRIPTS_GRANT_VOID.to_owned()),
+                sha256: Script::new(
+                    &changed.path,
+                    "print(3)
+"
+                )
+                .sha256()
+            },
+            "a changed script voids its grant"
+        );
     }
 
     #[test]

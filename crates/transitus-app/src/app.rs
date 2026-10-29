@@ -3166,7 +3166,8 @@ impl App {
         let Some(details) = self.scripts_panel().and_then(|panel| panel.details(&name)) else {
             return Task::none();
         };
-        let shown = ScriptWindow::Properties(PropertiesWindow::new(name.clone(), details));
+        let shown =
+            ScriptWindow::Properties(Box::new(PropertiesWindow::new(name.clone(), details)));
         self.open_script_window(Subject::Script(name), ChildKind::ScriptProperties, shown)
     }
 

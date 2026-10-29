@@ -74,7 +74,7 @@ impl<M: 'static> Update<M> {
 
 /// One open script window.
 pub enum ScriptWindow {
-    Properties(PropertiesWindow),
+    Properties(Box<PropertiesWindow>),
     Run(RunWindow),
 }
 
@@ -115,7 +115,7 @@ impl ScriptWindows {
     pub fn show(&mut self, window: window::Id, shown: ScriptWindow) {
         match (self.open.get_mut(&window), shown) {
             (Some(ScriptWindow::Properties(old)), ScriptWindow::Properties(new)) => {
-                old.refresh(new);
+                old.refresh(*new);
             }
             (Some(ScriptWindow::Run(_)), ScriptWindow::Run(_)) => {}
             (_, shown) => self.open(window, shown),
@@ -168,20 +168,25 @@ mod tests {
     use transitus_script::api::EngineId;
 
     use super::*;
-    use crate::automation::panel::ScriptDetails;
+    use crate::automation::caps::ScriptCaps;
+    use crate::automation::panel::{Location, ScriptDetails};
     use crate::dialogs::keys::harness::Ui;
 
     fn details(name: &str) -> ScriptDetails {
         ScriptDetails {
             display_name: name.to_owned(),
             path: std::path::PathBuf::from(name),
+            location: Location::Library,
             engine: EngineId::Lua,
-            is_builtin: false,
+            caps: ScriptCaps::pending().details(),
         }
     }
 
     fn properties(name: &str) -> ScriptWindow {
-        ScriptWindow::Properties(PropertiesWindow::new(name.to_owned(), details(name)))
+        ScriptWindow::Properties(Box::new(PropertiesWindow::new(
+            name.to_owned(),
+            details(name),
+        )))
     }
 
     #[test]
@@ -216,7 +221,7 @@ mod tests {
         newer.display_name = "renamed".to_owned();
         windows.show(
             window,
-            ScriptWindow::Properties(PropertiesWindow::new("a.lua".to_owned(), newer)),
+            ScriptWindow::Properties(Box::new(PropertiesWindow::new("a.lua".to_owned(), newer))),
         );
         assert_eq!(
             windows.title(window, None),

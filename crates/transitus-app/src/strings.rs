@@ -5070,6 +5070,62 @@ pub fn scripts_import_summary(copied: usize, failed: usize, first_problem: Optio
     }
 }
 
+// Script properties window
+
+pub const SCRIPT_PROPS_OVERVIEW: &str = "Overview";
+pub const SCRIPT_PROPS_PERMISSIONS: &str = "Permissions";
+pub const SCRIPT_PROPS_PARAMETERS: &str = "Parameters";
+pub const SCRIPT_PROPS_NAME: &str = "Name";
+pub const SCRIPT_PROPS_LOCATION: &str = "Location";
+pub const SCRIPT_PROPS_PATH: &str = "Path";
+pub const SCRIPT_PROPS_LANGUAGE: &str = "Language";
+pub const SCRIPT_PROPS_LIBRARY: &str = "Library";
+pub const SCRIPT_PROPS_OWN_MANIFEST: &str = "Declared by the script's own manifest";
+pub const SCRIPT_PROPS_NO_MANIFEST: &str =
+    "The script has no manifest, so it gets no access until the grants file pins this SHA-256";
+pub const SCRIPT_PROPS_SHA256: &str = "SHA-256";
+pub const SCRIPT_PROPS_COPY: &str = "Copy SHA-256";
+pub const SCRIPT_PROPS_NO_PARAMETERS: &str = "Prompts for no values";
+pub const SCRIPT_PROPS_REQUIRED: &str = "required";
+pub const SCRIPT_PROPS_OPTIONAL: &str = "optional";
+pub const SCRIPT_PROPS_ASK_MISSING: &str = "Asks only when a required value is missing";
+pub const SCRIPT_PROPS_ASK_ALWAYS: &str = "Asks on every run";
+pub const SCRIPT_PROPS_ASK_NEVER: &str = "Never asks";
+
+/// The type of a declared parameter.
+pub fn script_props_kind(kind: transitus_script::api::FormFieldType) -> &'static str {
+    use transitus_script::api::FormFieldType;
+    match kind {
+        FormFieldType::String => "text",
+        FormFieldType::Integer => "whole number",
+        FormFieldType::Number => "number",
+        FormFieldType::Boolean => "yes or no",
+        FormFieldType::Choice => "one choice",
+        FormFieldType::Multichoice => "several choices",
+        FormFieldType::Secret => "secret",
+    }
+}
+
+/// How the script's `ask` mode reads.
+pub fn script_props_ask(ask: transitus_script::host::AskMode) -> &'static str {
+    use transitus_script::host::AskMode;
+    match ask {
+        AskMode::Missing => SCRIPT_PROPS_ASK_MISSING,
+        AskMode::Always => SCRIPT_PROPS_ASK_ALWAYS,
+        AskMode::Never => SCRIPT_PROPS_ASK_NEVER,
+    }
+}
+
+/// A grant beyond the API scopes: what it allows and how many entries the manifest lists.
+pub fn script_props_extra(allows: &str, count: usize) -> String {
+    format!("Also {allows}: {count}")
+}
+
+/// A parameter's default value.
+pub fn script_props_default(value: &str) -> String {
+    format!("Default: {value}")
+}
+
 // Script windows (properties and run result)
 
 pub const SCRIPT_WINDOW_CLOSE: &str = "Close";

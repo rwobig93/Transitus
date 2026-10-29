@@ -44,6 +44,7 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::named_button::{tip, tip_element};
 use crate::widgets::terminal::rules::{CompiledRules, ProfileFailure};
+use crate::widgets::ui::ButtonKind;
 
 /// Lines of the sample that are matched; the rest are ignored.
 pub const MAX_SAMPLE_LINES: usize = 200;
@@ -663,15 +664,15 @@ impl HighlightEditor {
             style::text_field(strings::HIGHLIGHT_PLACEHOLDER_PATTERN, &draft.rule.regex)
                 .on_input(move |pattern| Edit::Pattern(index, pattern))
                 .font(MONO_FONT),
-            key_button(text(strings::HIGHLIGHT_MOVE_UP))
-                .on_press_maybe((index > 0).then_some(Edit::MoveUp(index)))
-                .style(style::button_secondary),
-            key_button(text(strings::HIGHLIGHT_MOVE_DOWN))
-                .on_press_maybe((index + 1 < count).then_some(Edit::MoveDown(index)))
-                .style(style::button_secondary),
-            key_button(text(strings::HIGHLIGHT_REMOVE))
-                .on_press(Edit::RemoveRule(index))
-                .style(style::button_danger),
+            ButtonKind::Secondary
+                .button(strings::HIGHLIGHT_MOVE_UP)
+                .on_press_maybe((index > 0).then_some(Edit::MoveUp(index))),
+            ButtonKind::Secondary
+                .button(strings::HIGHLIGHT_MOVE_DOWN)
+                .on_press_maybe((index + 1 < count).then_some(Edit::MoveDown(index))),
+            ButtonKind::Danger
+                .button(strings::HIGHLIGHT_REMOVE)
+                .on_press(Edit::RemoveRule(index)),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center);

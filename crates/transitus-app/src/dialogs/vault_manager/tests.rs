@@ -1402,3 +1402,29 @@ mod keyboard {
 }
 
 mod unattended;
+
+#[test]
+fn each_page_of_the_credential_manager_is_headed_by_a_window_title() {
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::ui::Part;
+
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    let title = |manager: &VaultManager| {
+        collect::<Part, _>(manager.view().expect("dialog"))
+            .into_iter()
+            .next()
+    };
+
+    assert_eq!(
+        title(&manager),
+        Some(Part::WindowTitle(strings::VAULT_MANAGER_TITLE.to_owned()))
+    );
+    send(&mut manager, &vault, Message::New);
+    assert_eq!(
+        title(&manager),
+        Some(Part::WindowTitle(
+            strings::VAULT_MANAGER_NEW_TITLE.to_owned()
+        ))
+    );
+}

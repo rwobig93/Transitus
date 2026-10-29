@@ -26,7 +26,7 @@ use std::fmt;
 use std::time::Duration;
 
 use iced::advanced::widget::Id;
-use iced::widget::{column, container, row, space, text};
+use iced::widget::{column, container, text};
 use iced::{Element, Task};
 use transitus_core::logging::Secret;
 use transitus_vault::{Slot, Vault, VaultError};
@@ -36,6 +36,7 @@ use super::{FocusRestore, ModalKeys};
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
+use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 /// The password field.
 pub const PASSWORD_ID: &str = "vault-unlock-password";
@@ -350,7 +351,7 @@ impl VaultUnlock {
         let Wording { intro, skip_label } = Wording::of(open.method, open.opened);
         let can_unlock = Self::can_unlock(open);
         let mut content =
-            column![text(strings::VAULT_UNLOCK_TITLE).size(18), text(intro)].spacing(10);
+            column![WindowHeader::new(strings::VAULT_UNLOCK_TITLE), text(intro)].spacing(10);
         if open.method == UnlockMethod::Password {
             let field = style::text_field(strings::VAULT_UNLOCK_PLACEHOLDER, &open.draft)
                 .id(PASSWORD_ID)
@@ -369,14 +370,12 @@ impl VaultUnlock {
         if open.busy {
             content = content.push(text(strings::VAULT_UNLOCK_BUSY));
         }
-        let mut buttons = row![
-            space::horizontal(),
-            key_button(text(skip_label))
+        let mut buttons = ButtonRow::new().push(
+            ButtonKind::Secondary
+                .button(skip_label)
                 .id(SKIP_ID)
-                .style(style::button_secondary)
                 .on_press_maybe(ready.then_some(Message::Skip)),
-        ]
-        .spacing(8);
+        );
         if open.method != UnlockMethod::Unavailable {
             buttons = buttons.push(
                 key_button(text(strings::VAULT_UNLOCK_BUTTON))
@@ -405,6 +404,19 @@ mod tests {
 
     fn names(messages: &[Message]) -> Vec<String> {
         messages.iter().map(|m| format!("{m:?}")).collect()
+    }
+
+    #[test]
+    fn the_dialog_is_headed_by_a_window_title() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::ui::Part;
+
+        let dialog = opened(UnlockMethod::Password);
+
+        assert_eq!(
+            collect::<Part, _>(dialog.view().expect("open")),
+            [Part::WindowTitle(strings::VAULT_UNLOCK_TITLE.to_owned())]
+        );
     }
 
     #[test]

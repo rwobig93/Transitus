@@ -95,6 +95,7 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
+use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 pub const NEW_ID: &str = "vault-manager-new";
 pub const EDIT_ID: &str = "vault-manager-edit";
@@ -976,7 +977,7 @@ impl VaultManager {
     }
 
     fn list_view(open: &Open) -> iced::widget::Column<'_, Message> {
-        let mut content = column![text(strings::VAULT_MANAGER_TITLE).size(18)]
+        let mut content = column![WindowHeader::new(strings::VAULT_MANAGER_TITLE)]
             .spacing(10)
             .height(Length::Fill);
         if open.entries.is_empty() {
@@ -988,11 +989,14 @@ impl VaultManager {
                 key_button(marked(text(entry.display()), selected, DEFAULT_TEXT_SIZE))
                     .id(row_id(index))
                     .width(Length::Fill)
-                    .style(if selected {
-                        style::button_primary
-                    } else {
-                        style::button_secondary
-                    })
+                    .style(
+                        if selected {
+                            ButtonKind::Primary
+                        } else {
+                            ButtonKind::Secondary
+                        }
+                        .style(),
+                    )
                     .on_press(Message::Select(entry.id))
                     .into()
             });
@@ -1004,9 +1008,9 @@ impl VaultManager {
         }
         let chosen = open.selected.is_some();
         let pick = |label, id, message| {
-            key_button(text(label))
+            ButtonKind::Secondary
+                .button(label)
                 .id(id)
-                .style(style::button_secondary)
                 .on_press_maybe(chosen.then_some(message))
         };
         content
@@ -1019,13 +1023,13 @@ impl VaultManager {
                     pick(strings::VAULT_MANAGER_RENAME, RENAME_ID, Message::Rename),
                     pick(strings::VAULT_MANAGER_DELETE, DELETE_ID, Message::Delete),
                     space::horizontal(),
-                    key_button(text(strings::VAULT_LOCK_BUTTON))
+                    ButtonKind::Secondary
+                        .button(strings::VAULT_LOCK_BUTTON)
                         .id(LOCK_ID)
-                        .style(style::button_secondary)
                         .on_press(Message::Lock),
-                    key_button(text(strings::VAULT_UNLOCK_CLOSE))
+                    ButtonKind::Secondary
+                        .button(strings::VAULT_UNLOCK_CLOSE)
                         .id(CLOSE_ID)
-                        .style(style::button_secondary)
                         .on_press(Message::Close),
                 ]
                 .spacing(8),
@@ -1045,9 +1049,9 @@ impl VaultManager {
                     strings::VAULT_MANAGER_UNATTENDED_ON
                 })
                 .width(Length::Fill),
-                key_button(text(strings::VAULT_MANAGER_TURN_OFF))
+                ButtonKind::Secondary
+                    .button(strings::VAULT_MANAGER_TURN_OFF)
                     .id(TURN_OFF_ID)
-                    .style(style::button_secondary)
                     .on_press(Message::TurnOff),
             ]
             .spacing(8)
@@ -1090,7 +1094,7 @@ impl VaultManager {
         };
         let editing = form.target.is_some();
         let mut content = column![
-            text(title).size(18),
+            WindowHeader::new(title),
             Self::labelled(
                 strings::VAULT_ENTRY_NAME,
                 style::text_field(strings::VAULT_ENTRY_NAME_PLACEHOLDER, &form.name)
@@ -1134,9 +1138,9 @@ impl VaultManager {
             }
             EntryChoice::SshKey => {
                 let mut key = row![
-                    key_button(text(strings::VAULT_ENTRY_PASTE_KEY))
+                    ButtonKind::Secondary
+                        .button(strings::VAULT_ENTRY_PASTE_KEY)
                         .id(PASTE_ID)
-                        .style(style::button_secondary)
                         .on_press(Message::PasteKey)
                 ]
                 .spacing(8)
@@ -1145,9 +1149,9 @@ impl VaultManager {
                     key = key
                         .push(text(strings::vault_key_pasted(pasted.len())))
                         .push(
-                            key_button(text(strings::VAULT_ENTRY_CLEAR_KEY))
+                            ButtonKind::Secondary
+                                .button(strings::VAULT_ENTRY_CLEAR_KEY)
                                 .id(CLEAR_KEY_ID)
-                                .style(style::button_secondary)
                                 .on_press(Message::ClearKey),
                         );
                 }
@@ -1200,7 +1204,7 @@ impl VaultManager {
 
     fn rename_view(name: &str) -> iced::widget::Column<'_, Message> {
         column![
-            text(strings::VAULT_MANAGER_RENAME_TITLE).size(18),
+            WindowHeader::new(strings::VAULT_MANAGER_RENAME_TITLE),
             Self::labelled(
                 strings::VAULT_ENTRY_NAME,
                 style::text_field(strings::VAULT_ENTRY_NAME_PLACEHOLDER, name)
@@ -1227,18 +1231,19 @@ impl VaultManager {
 
     /// Back and Save.
     fn editing_buttons<'a>() -> Element<'a, Message> {
-        row![
-            space::horizontal(),
-            key_button(text(strings::VAULT_MANAGER_BACK))
-                .id(BACK_ID)
-                .style(style::button_secondary)
-                .on_press(Message::Back),
-            key_button(text(strings::VAULT_MANAGER_SAVE))
-                .id(SAVE_ID)
-                .on_press(Message::Save),
-        ]
-        .spacing(8)
-        .into()
+        ButtonRow::new()
+            .push(
+                ButtonKind::Secondary
+                    .button(strings::VAULT_MANAGER_BACK)
+                    .id(BACK_ID)
+                    .on_press(Message::Back),
+            )
+            .push(
+                key_button(text(strings::VAULT_MANAGER_SAVE))
+                    .id(SAVE_ID)
+                    .on_press(Message::Save),
+            )
+            .into()
     }
 
     /// The question before unattended unlock is turned off; "Keep" is the safe answer.

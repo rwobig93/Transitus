@@ -33,6 +33,7 @@ use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
+use crate::widgets::ui::ButtonKind;
 
 const LIST_WIDTH: f32 = 210.0;
 
@@ -1038,11 +1039,14 @@ impl<E: ProfileEditor> Shell<E> {
             let chosen = selected == Some(entry.id) && !self.is_new();
             key_button(marked(text(label), chosen, DEFAULT_TEXT_SIZE))
                 .width(Length::Fill)
-                .style(if chosen {
-                    style::button_primary
-                } else {
-                    style::button_secondary
-                })
+                .style(
+                    if chosen {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Secondary
+                    }
+                    .style(),
+                )
                 .on_press(ShellMessage::Select(entry.id))
                 .into()
         });
@@ -1130,24 +1134,24 @@ impl<E: ProfileEditor> Shell<E> {
         }
         if Env::<E::Profile>::KEEPS_DEFAULT {
             actions = actions.push(
-                key_button(text(default_label))
-                    .on_press_maybe((!current.is_new).then_some(ShellMessage::ToggleDefault))
-                    .style(style::button_secondary),
+                ButtonKind::Secondary
+                    .button(default_label)
+                    .on_press_maybe((!current.is_new).then_some(ShellMessage::ToggleDefault)),
             );
         }
         if E::Profile::DUPLICABLE {
             actions = actions.push(
-                key_button(text(strings::PROFILES_DUPLICATE))
-                    .on_press_maybe((!current.is_new).then_some(ShellMessage::Duplicate))
-                    .style(style::button_secondary),
+                ButtonKind::Secondary
+                    .button(strings::PROFILES_DUPLICATE)
+                    .on_press_maybe((!current.is_new).then_some(ShellMessage::Duplicate)),
             );
         }
         actions = actions.push(space::horizontal());
         if current.read_only.is_none() {
             actions = actions.push(
-                key_button(text(strings::PROFILES_DELETE))
-                    .on_press(ShellMessage::Delete)
-                    .style(style::button_danger),
+                ButtonKind::Danger
+                    .button(strings::PROFILES_DELETE)
+                    .on_press(ShellMessage::Delete),
             );
         }
         actions.into()

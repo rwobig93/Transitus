@@ -35,6 +35,7 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::named_button::{tip, tip_element};
+use crate::widgets::ui::{ButtonKind, SectionHeader};
 
 /// The most buttons a bar holds.
 pub const MAX_BUTTONS: usize = 64;
@@ -699,7 +700,7 @@ impl ProfileEditor for ButtonBarEditor {
     fn view(&self) -> Element<'_, Edit> {
         let count = self.buttons.len();
         let mut list = column![
-            text(strings::BAR_BUTTONS_HEADING),
+            SectionHeader::new(strings::BAR_BUTTONS_HEADING),
             text(strings::bar_button_count(count, MAX_BUTTONS))
                 .size(12)
                 .style(secondary_text),
@@ -748,18 +749,18 @@ impl ButtonBarEditor {
             .placeholder(strings::BAR_PLACEHOLDER_CREDENTIAL)
             .id(draft.id(Part::Credential))
             .width(CREDENTIAL_WIDTH),
-            key_button(text(strings::BAR_INSERT_PASSWORD))
+            ButtonKind::Secondary
+                .button(strings::BAR_INSERT_PASSWORD)
                 .id(draft.id(Part::InsertPassword))
-                .on_press_maybe(acts(Edit::InsertPassword(index)))
-                .style(style::button_secondary),
-            key_button(text(strings::BAR_INSERT_USERNAME))
+                .on_press_maybe(acts(Edit::InsertPassword(index))),
+            ButtonKind::Secondary
+                .button(strings::BAR_INSERT_USERNAME)
                 .id(draft.id(Part::InsertUsername))
-                .on_press_maybe(acts(Edit::InsertUsername(index)))
-                .style(style::button_secondary),
-            key_button(text(strings::BAR_PASSWORD_ENTER))
+                .on_press_maybe(acts(Edit::InsertUsername(index))),
+            ButtonKind::Secondary
+                .button(strings::BAR_PASSWORD_ENTER)
                 .id(draft.id(Part::PasswordEnter))
-                .on_press_maybe(acts(Edit::PasswordEnter(index)))
-                .style(style::button_secondary),
+                .on_press_maybe(acts(Edit::PasswordEnter(index))),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -783,20 +784,20 @@ impl ButtonBarEditor {
                         .on_input(move |value| Edit::ArgValue(index, arg, value))
                         .font(MONO_FONT)
                         .width(Length::Fill),
-                    key_button(text(strings::BAR_ARG_REMOVE))
+                    ButtonKind::Danger
+                        .button(strings::BAR_ARG_REMOVE)
                         .id(draft.arg_id(arg, "remove"))
-                        .on_press(Edit::RemoveArg(index, arg))
-                        .style(style::button_danger),
+                        .on_press(Edit::RemoveArg(index, arg)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             );
         }
         args.push(
-            key_button(text(strings::BAR_ARG_ADD))
+            ButtonKind::Secondary
+                .button(strings::BAR_ARG_ADD)
                 .id(draft.id(Part::AddArg))
-                .on_press_maybe((draft.args.len() < HookArgs::MAX).then_some(Edit::AddArg(index)))
-                .style(style::button_secondary),
+                .on_press_maybe((draft.args.len() < HookArgs::MAX).then_some(Edit::AddArg(index))),
         )
         .into()
     }
@@ -831,18 +832,18 @@ impl ButtonBarEditor {
             .id(draft.id(Part::Kind))
             .width(KIND_WIDTH),
             action,
-            key_button(text(strings::BAR_BUTTON_UP))
+            ButtonKind::Secondary
+                .button(strings::BAR_BUTTON_UP)
                 .id(draft.id(Part::Up))
-                .on_press_maybe((index > 0).then_some(Edit::MoveUp(index)))
-                .style(style::button_secondary),
-            key_button(text(strings::BAR_BUTTON_DOWN))
+                .on_press_maybe((index > 0).then_some(Edit::MoveUp(index))),
+            ButtonKind::Secondary
+                .button(strings::BAR_BUTTON_DOWN)
                 .id(draft.id(Part::Down))
-                .on_press_maybe((index + 1 < count).then_some(Edit::MoveDown(index)))
-                .style(style::button_secondary),
-            key_button(text(strings::BAR_BUTTON_REMOVE))
+                .on_press_maybe((index + 1 < count).then_some(Edit::MoveDown(index))),
+            ButtonKind::Danger
+                .button(strings::BAR_BUTTON_REMOVE)
                 .id(draft.id(Part::Remove))
-                .on_press(Edit::RemoveButton(index))
-                .style(style::button_danger),
+                .on_press(Edit::RemoveButton(index)),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -1135,6 +1136,17 @@ mod tests {
         let reopened = editor_over(&bar, &LIBRARY);
         assert!(!reopened.is_dirty());
         assert_eq!(saved_args(&reopened, 0), ["target=a=b"]);
+    }
+
+    #[test]
+    fn the_tab_is_headed_by_a_section_title() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::ui::Part;
+
+        assert_eq!(
+            collect::<Part, _>(empty_editor().view()),
+            [Part::SectionTitle(strings::BAR_BUTTONS_HEADING.to_owned())]
+        );
     }
 
     #[test]

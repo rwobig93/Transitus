@@ -52,8 +52,8 @@ use crate::import_export::picker::FilePicker;
 use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
-use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
+use crate::widgets::ui::ButtonKind;
 
 /// Rotating backups kept per session, the same as the other 2-2 stores.
 const MAX_BACKUPS: usize = 5;
@@ -566,8 +566,8 @@ impl<K: EditedKind> ProtocolEditor<K> {
         }
         for step in &self.loop_fixes {
             content = content.push(
-                key_button(text(strings::editor_connect_directly(&step.name)))
-                    .style(style::button_secondary)
+                ButtonKind::Secondary
+                    .button(strings::editor_connect_directly(&step.name))
                     .on_press(FormEdit::ConnectDirectly(step.id)),
             );
         }

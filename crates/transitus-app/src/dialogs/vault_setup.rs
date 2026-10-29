@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use iced::advanced::widget::Id;
-use iced::widget::{column, container, row, space, text};
+use iced::widget::{column, container, text};
 use iced::{Element, Task};
 use transitus_core::logging::Secret;
 use transitus_vault::{
@@ -50,6 +50,7 @@ use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
+use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 pub const PROTECTION_ID: &str = "vault-setup-protection";
 pub const PASSWORD_ID: &str = "vault-setup-password";
@@ -483,14 +484,13 @@ impl VaultSetup {
         let open = self.open.as_ref()?;
         let content = if open.exists {
             column![
-                text(strings::VAULT_SETUP_TITLE).size(18),
+                WindowHeader::new(strings::VAULT_SETUP_TITLE),
                 text(strings::VAULT_SETUP_EXISTS),
-                row![
-                    space::horizontal(),
+                ButtonRow::new().push(
                     key_button(text(strings::VAULT_UNLOCK_CLOSE))
                         .id(CANCEL_ID)
                         .on_press(Message::Cancel)
-                ],
+                ),
             ]
             .spacing(10)
         } else {
@@ -511,7 +511,7 @@ impl VaultSetup {
         let ready = !open.busy;
         let can_create = Self::can_create(open);
         let mut content = column![
-            text(strings::VAULT_SETUP_TITLE).size(18),
+            WindowHeader::new(strings::VAULT_SETUP_TITLE),
             text(strings::VAULT_SETUP_INTRO),
             key_select(
                 Protection::ALL.to_vec(),
@@ -569,17 +569,18 @@ impl VaultSetup {
             content = content.push(text(strings::VAULT_SETUP_BUSY));
         }
         content.push(
-            row![
-                space::horizontal(),
-                key_button(text(strings::VAULT_SETUP_CANCEL))
-                    .id(CANCEL_ID)
-                    .style(style::button_secondary)
-                    .on_press_maybe(ready.then_some(Message::Cancel)),
-                key_button(text(strings::VAULT_SETUP_CREATE))
-                    .id(CREATE_ID)
-                    .on_press_maybe(can_create.then_some(Message::Create)),
-            ]
-            .spacing(8),
+            ButtonRow::new()
+                .push(
+                    ButtonKind::Secondary
+                        .button(strings::VAULT_SETUP_CANCEL)
+                        .id(CANCEL_ID)
+                        .on_press_maybe(ready.then_some(Message::Cancel)),
+                )
+                .push(
+                    key_button(text(strings::VAULT_SETUP_CREATE))
+                        .id(CREATE_ID)
+                        .on_press_maybe(can_create.then_some(Message::Create)),
+                ),
         )
     }
 }

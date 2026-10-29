@@ -74,7 +74,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iced::advanced::widget::Id;
-use iced::widget::{column, container, row, space, text};
+use iced::widget::{column, container, text};
 use iced::{Element, Length, Task, window};
 
 pub use self::protocol::ProtocolChange;
@@ -86,10 +86,9 @@ use crate::import_export::picker::{FilePicker, NativePicker};
 use crate::layout;
 use crate::session_lock::CredentialName;
 use crate::strings;
-use crate::style;
 use crate::widgets::icon::Icon;
-use crate::widgets::key_button::key_button;
 use crate::widgets::tab_strip::{tab_pane, tab_strip};
+use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 const PADDING: f32 = 16.0;
 
@@ -671,15 +670,16 @@ impl Dialog {
         };
         let dialog = container(
             column![
-                text(strings::PROFILES_TITLE).size(20),
+                WindowHeader::new(strings::PROFILES_TITLE),
                 body,
-                container(row![
-                    space::horizontal(),
-                    key_button(text(strings::EDITOR_CLOSE))
-                        .id(CLOSE_ID)
-                        .on_press(Message::Close)
-                        .style(style::button_secondary),
-                ])
+                container(
+                    ButtonRow::new().push(
+                        ButtonKind::Secondary
+                            .button(strings::EDITOR_CLOSE)
+                            .id(CLOSE_ID)
+                            .on_press(Message::Close),
+                    )
+                )
                 .id(FOOTER_ID),
             ]
             .spacing(12),
@@ -1138,6 +1138,26 @@ mod tests {
         assert_eq!(tabs, 1, "one tab button is the way in");
         ui.focus(TAB_ID);
         assert_eq!(ui.focused(), Some(Ui::<Message>::named(TAB_ID)));
+    }
+
+    #[test]
+    fn the_window_is_headed_by_one_window_title() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::ui::Part;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::Color));
+
+        let parts = collect::<Part, _>(editors.dialog.as_ref().expect("open").view());
+
+        assert_eq!(
+            parts
+                .iter()
+                .filter(|part| matches!(part, Part::WindowTitle(_)))
+                .collect::<Vec<_>>(),
+            [&Part::WindowTitle(strings::PROFILES_TITLE.to_owned())]
+        );
     }
 
     #[test]

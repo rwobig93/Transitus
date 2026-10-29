@@ -53,6 +53,7 @@ pub use transitus_display::KeyCombo;
 use super::annotated::annotate;
 use super::named_button::{ControlName, tip, tip_element};
 use super::remote_display;
+use super::ui::ButtonKind;
 use crate::strings;
 use crate::style::{self, SPACE_XS, TEXT_SM};
 use crate::workspace::{self, ChromeMessage};
@@ -278,7 +279,7 @@ impl<L: Copy + Send + 'static> ActionBar<L> {
         };
         let face = button(text(label).size(TEXT_SM))
             .on_press(Message::Pressed(action))
-            .style(style::button_ghost)
+            .style(ButtonKind::Ghost.style())
             .width(width);
         let named = annotate(
             face,

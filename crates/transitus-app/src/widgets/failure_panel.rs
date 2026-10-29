@@ -8,7 +8,7 @@ use iced::widget::{column, row, text};
 
 use super::annotated::annotate;
 use super::connecting::centred_card;
-use super::key_button::key_button;
+use super::ui::{ButtonKind, WindowHeader};
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
 use crate::style;
@@ -114,7 +114,7 @@ impl<'a, M: Clone + 'a> FailurePanel<'a, M> {
 
     pub fn view(self) -> Element<'a, M> {
         let mut lines =
-            column![text(self.report.reason.heading()).size(16)].spacing(style::SPACE_SM);
+            column![WindowHeader::new(self.report.reason.heading())].spacing(style::SPACE_SM);
         if !self.report.short.is_empty() {
             lines = lines.push(text(self.report.short.clone()).style(crate::theme::secondary_text));
         }
@@ -123,22 +123,17 @@ impl<'a, M: Clone + 'a> FailurePanel<'a, M> {
         }
         let mut buttons = row![].spacing(style::SPACE_SM);
         for (index, (label, id, message)) in self.actions.into_iter().enumerate() {
-            let style = if index == 0 {
-                style::button_primary
+            let kind = if index == 0 {
+                ButtonKind::Primary
             } else {
-                style::button_secondary
+                ButtonKind::Secondary
             };
-            buttons = buttons.push(
-                key_button(text(label))
-                    .id(id)
-                    .style(style)
-                    .on_press(message),
-            );
+            buttons = buttons.push(kind.button(label).id(id).on_press(message));
         }
         buttons = buttons.push(
-            key_button(text(strings::FAILURE_SHOW_DETAIL))
+            ButtonKind::Secondary
+                .button(strings::FAILURE_SHOW_DETAIL)
                 .id(SHOW_DETAIL_ID)
-                .style(style::button_secondary)
                 .on_press(self.show_detail),
         );
         annotate(centred_card(lines.push(buttons)), self.report)
@@ -164,6 +159,8 @@ mod tests {
 
     use super::*;
     use crate::dialogs::keys::harness::Ui;
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::ui::Part;
 
     #[test]
     fn the_panel_line_is_cleaned_and_cut_but_the_detail_keeps_everything() {
@@ -203,6 +200,12 @@ mod tests {
                 .view()
         };
         assert_eq!(probe::reports(panel()), std::slice::from_ref(&report));
+        assert_eq!(
+            collect::<Part, Pressed>(panel()),
+            [Part::WindowTitle(
+                strings::failure_heading(FailureReason::TimedOut).into()
+            )]
+        );
 
         let mut ui = Ui::new(panel());
         ui.focus(RETRY_ID);

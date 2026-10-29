@@ -18,6 +18,7 @@ use iced::widget::{Column, column, container, mouse_area, text};
 use iced::{Alignment, Border, Color, Element, Length, Point, Rectangle, Size, Theme, mouse};
 
 use super::annotated::annotate;
+use super::ui::WindowHeader;
 use crate::strings;
 use crate::style;
 
@@ -143,7 +144,7 @@ impl<'a, M: Clone + 'a> ConnectingView<'a, M> {
             Element::new(Spinner {
                 frame: spinner_frame(self.now)
             }),
-            text(self.heading).size(16),
+            WindowHeader::new(self.heading).view(),
         ]
         .spacing(style::SPACE_SM)
         .align_x(Alignment::Center);
@@ -264,6 +265,8 @@ pub(crate) mod probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::ui::Part;
 
     fn secs(n: f64) -> Duration {
         Duration::from_secs_f64(n)
@@ -348,5 +351,14 @@ mod tests {
         clock.set_paused(true, t0 + secs(2.0));
         let view: Element<'_, ()> = ConnectingView::new("Connecting", Some(&clock), t0).view();
         assert!(probe::connecting(view)[0].paused);
+    }
+
+    #[test]
+    fn the_heading_is_a_window_title() {
+        let view: Element<'_, ()> = ConnectingView::new("Connecting", None, Instant::now()).view();
+        assert_eq!(
+            collect::<Part, ()>(view),
+            [Part::WindowTitle("Connecting".into())]
+        );
     }
 }

@@ -52,8 +52,8 @@ use crate::style;
 use crate::widgets::action_bar::{KeyCombo, TabBar};
 use crate::widgets::connecting::{ConnectClock, ConnectingView};
 use crate::widgets::failure_panel::{self, FailurePanel, FailureReason, FailureReport};
-use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay, cue};
+use crate::widgets::ui::ButtonKind;
 use crate::workspace::{self, Chrome, ChromeMessage, ConnState, TabId, TabSignal, TitleRule};
 
 /// The name of a VNC tab in the saved layout; a restored one is a placeholder until
@@ -1052,13 +1052,12 @@ impl VncTab {
     fn bar(&self, keyboard: Option<bool>) -> Element<'_, TabMessage> {
         let closed = matches!(self.state, TabState::Closed { .. } | TabState::Idle);
         let action = if closed {
-            key_button(text(strings::SESSION_RECONNECT).size(12))
-                .padding([1, 8])
+            ButtonKind::Primary
+                .compact(strings::SESSION_RECONNECT)
                 .on_press(self.message(Action::Reconnect))
         } else {
-            key_button(text(strings::SESSION_DISCONNECT).size(12))
-                .padding([1, 8])
-                .style(style::button_secondary)
+            ButtonKind::Secondary
+                .compact(strings::SESSION_DISCONNECT)
                 .on_press(self.message(Action::Disconnect))
         };
         let mode = if self.view_only {
@@ -1066,13 +1065,11 @@ impl VncTab {
         } else {
             strings::VNC_VIEW_ONLY
         };
-        let toggle = key_button(text(mode).size(12))
-            .padding([1, 8])
-            .style(style::button_secondary)
+        let toggle = ButtonKind::Secondary
+            .compact(mode)
             .on_press(self.message(Action::ViewOnly(!self.view_only)));
-        let forget = key_button(text(strings::VNC_FORGET_IDENTITY).size(12))
-            .padding([1, 8])
-            .style(style::button_secondary)
+        let forget = ButtonKind::Secondary
+            .compact(strings::VNC_FORGET_IDENTITY)
             .on_press(self.message(Action::ForgetIdentity));
         let mut summary = row![].spacing(8).align_y(Alignment::Center);
         if let Some(captured) = keyboard {
@@ -1081,9 +1078,8 @@ impl VncTab {
         summary = summary.push(ClippedLine::new(self.summary(), 13).view());
         for (label, request) in self.monitor_buttons() {
             summary = summary.push(
-                key_button(text(label).size(12))
-                    .padding([1, 8])
-                    .style(style::button_secondary)
+                ButtonKind::Secondary
+                    .compact(label)
                     .on_press(self.message(Action::Monitors(request))),
             );
         }

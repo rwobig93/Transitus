@@ -25,7 +25,8 @@ use crate::widgets::context_menu::context_menu;
 use crate::widgets::hover_row::hover_row;
 use crate::widgets::icon::Icon;
 use crate::widgets::menu_key::menu_key;
-use crate::widgets::named_button::{ControlName, named_icon, named_icon_button, tip};
+use crate::widgets::named_button::{ControlName, named_icon_button, tip};
+use crate::widgets::ui::ButtonKind;
 
 /// Text size of tab titles and of the markers beside them.
 const TAB_TEXT_SIZE: f32 = 13.0;
@@ -408,15 +409,15 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
     let mut tabs = Vec::with_capacity(tile.tabs().len());
 
     bar = bar.push(
-        named_icon(
-            Icon::Plus,
-            strings::TAB_NEW_HINT,
-            Some(Message::NewTab(pane)),
-        )
-        .size(NEW_TAB_ICON_SIZE)
-        .width(NEW_TAB_SIZE)
-        .height(NEW_TAB_SIZE)
-        .style(style::button_ghost),
+        ButtonKind::Ghost
+            .icon(
+                Icon::Plus,
+                strings::TAB_NEW_HINT,
+                Some(Message::NewTab(pane)),
+            )
+            .size(NEW_TAB_ICON_SIZE)
+            .width(NEW_TAB_SIZE)
+            .height(NEW_TAB_SIZE),
     );
 
     for (index, tab) in tile.tabs().iter().enumerate() {
@@ -428,8 +429,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
             Some(Message::CloseTab(tab.id())),
         )
         .size(12.0)
-        .padding([0.0, 4.0])
-        .style(style::button_ghost);
+        .padding([0.0, 4.0]);
         let status = tab.status();
         let mut face = Row::new()
             .spacing(6)

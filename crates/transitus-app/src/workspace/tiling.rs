@@ -28,9 +28,9 @@ use super::tab_scroll::CLOSE_WIDTH;
 use super::tabs::{BarContext, DropTarget, DropZone, TabDrag, Tile, tab_bar};
 use crate::theme::Derived;
 use crate::widgets::connect_bar::{ConnectBar, Placement};
-use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::named_icon_button;
 use crate::widgets::terminal::TerminalTheme;
+use crate::widgets::ui::ButtonKind;
 use crate::{strings, style};
 
 pub use pane_grid::Pane;
@@ -441,8 +441,8 @@ fn empty_tile<'a>(pane: Pane) -> Element<'a, Message> {
     container(
         column![
             text(strings::WORKSPACE_EMPTY_TILE).style(crate::theme::secondary_text),
-            key_button(text(strings::CONNECT_BAR_OPEN))
-                .style(style::button_secondary)
+            ButtonKind::Secondary
+                .button(strings::CONNECT_BAR_OPEN)
                 .on_press(Message::NewTab(pane)),
         ]
         .spacing(8)
@@ -525,7 +525,6 @@ fn icon_button<'a>(
     named_icon_button(glyph, hint, on_press)
         .size(13.0)
         .padding([2.0, 6.0])
-        .style(style::button_ghost)
         .into()
 }
 

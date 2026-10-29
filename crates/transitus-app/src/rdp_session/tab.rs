@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use iced::widget::{row, text};
+use iced::widget::row;
 use iced::{Element, Task};
 use tokio::sync::mpsc;
 use transitus_core::model::RdpBarPosition;
@@ -23,8 +23,8 @@ use crate::style;
 use crate::widgets::action_bar::{KeyCombo, TabBar};
 use crate::widgets::connecting::{ConnectClock, ConnectingView};
 use crate::widgets::failure_panel::{FailurePanel, FailureReport};
-use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::RemoteDisplay;
+use crate::widgets::ui::ButtonKind;
 use crate::workspace::{self, Chrome, ChromeMessage, TabId};
 
 /// The saved layout keeps the content's kind, so layouts saved before the tab had a chrome
@@ -290,9 +290,9 @@ impl RdpTab {
             }
             let buttons = snapshot.actions().iter().map(|action| {
                 Element::from(
-                    key_button(text(action.label()))
+                    ButtonKind::Primary
+                        .button(action.label())
                         .id(action.id())
-                        .style(style::button_primary)
                         .on_press(press(*action)),
                 )
             });

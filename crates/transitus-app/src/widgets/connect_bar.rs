@@ -70,6 +70,7 @@ use super::key_hook::{ArrowKey, has_focus, key_hook};
 use super::key_select::key_select;
 use super::named_button::{ControlName, tip, tip_element, with_reason};
 use super::selection_cue;
+use super::ui::ButtonKind;
 use crate::dialogs::session_editor::SessionInfo;
 use crate::panels::session_tree::{self, QuickConnect, QuickConnectError, QuickProtocol};
 use crate::panels::state::{
@@ -381,8 +382,8 @@ impl ConnectBar {
             key_select(QuickProtocol::ALL, Some(self.protocol), Message::Protocol)
                 .text_size(TEXT_BASE),
             input,
-            key_button(text(strings::CONNECT_BAR_GO).size(TEXT_BASE))
-                .style(style::button_secondary)
+            ButtonKind::Secondary
+                .button(strings::CONNECT_BAR_GO)
                 .on_press(Message::Submit),
         ]
         .spacing(SPACE_XS)
@@ -464,7 +465,7 @@ impl ConnectBar {
             key_button(label)
                 .width(Length::Fill)
                 .padding([2.0, SPACE_XS])
-                .style(style::button_ghost)
+                .style(ButtonKind::Ghost.style())
                 .on_press(Message::Pick(info.id))
                 .into()
         });

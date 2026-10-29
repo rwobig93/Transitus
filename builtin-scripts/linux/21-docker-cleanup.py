@@ -484,7 +484,9 @@ class LogScanner:
 			return []
 		ids = [line.strip() for line in self.__ctx.output_of(self.__access.command("ps", "-aq")).splitlines() if Validators.is_valid(ValidatorKind.HEX_ID, line.strip())]
 		candidates: list[tuple[str, str, str]] = []
-		for start in range(0, len(ids), INSPECT_BATCH):
+		batches = -(-len(ids) // INSPECT_BATCH)
+		for number, start in enumerate(range(0, len(ids), INSPECT_BATCH), start=1):
+			self.__ctx.progress(number / batches, f"Inspecting containers (batch {number} of {batches})")
 			batch = ids[start : start + INSPECT_BATCH]
 			result = self.__ctx.run(self.__access.command("inspect", "--format", "{{.Name}} {{.HostConfig.LogConfig.Type}} {{.LogPath}}", *batch))
 			candidates += self.__candidates(result.output, batch, root)
@@ -830,10 +832,17 @@ class DockerCleanupTask(SysadminTask):
 			total += step.reclaimed or 0
 			table.add(step.area.value, SizeText.show(step.reclaimed) if step.reclaimed is not None else "not reported", step.measured)
 		report.notes.append(f"Reclaimed per area:\n{table.render()}\nTotal reclaimed: {SizeText.show(total)}")
+		report.add_row("Engine", access.engine)
+		report.add_row("Total reclaimed", SizeText.show(total))
+		report.add_row("Areas cleaned", len(applied))
+		report.add_section("Reclaimed per area", table.render(), monospace=True)
 		if self.__before is not None:
+			ctx.progress(None, f"Reading {access.engine} system df after the cleanup")
 			try:
 				after = DfSnapshot.read(ctx, access)
-				report.notes.append(f"{access.engine} system df, before and after:\n{self.__before.comparison(after)}")
+				comparison = self.__before.comparison(after)
+				report.notes.append(f"{access.engine} system df, before and after:\n{comparison}")
+				report.add_section(f"{access.engine} system df before and after", comparison, monospace=True)
 			except SysadminError as error:
 				report.notes.append(f"Could not read {access.engine} system df after the cleanup: {TerminalText.clean(str(error), 200)}")
 		if any(step.area is Area.CONTAINERS for step in applied) and any(step.area in (Area.VOLUMES, Area.UNUSED_IMAGES, Area.DANGLING_IMAGES, Area.NETWORKS) for step in applied):

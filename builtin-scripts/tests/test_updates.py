@@ -8,9 +8,10 @@ and a second run on the post-state. Authored fixtures are in `tests/fixtures/<di
 import unittest
 from dataclasses import dataclass, field
 from types import ModuleType
+from typing import Any
 
 # Local packages
-from transitus_sysadmin import CommandResult, ExitCode, TabFacts
+from transitus_sysadmin import CommandResult, ExitCode, ResultStatus, TabFacts
 from transitus_sysadmin.testing import Answer, FixtureSet, Harness, Invocation, ScriptLoader
 
 # endregion
@@ -678,6 +679,57 @@ class ApplyTests(unittest.TestCase):
 		self.assertIn("0 pending package updates", run.text)
 		self.assertIn("skipped", run.text)
 		self.assertEqual(host.applied, [])
+
+
+class ResultTests(unittest.TestCase):
+	@staticmethod
+	def rows(run: UpdatesRun) -> dict[str, str]:
+		assert run.harness.result is not None
+		return {row.label: row.value for row in run.harness.result.rows}
+
+	@staticmethod
+	def section(run: UpdatesRun, title: str) -> Any:
+		assert run.harness.result is not None
+		return next((section for section in run.harness.result.sections if section.title == title), None)
+
+	def test_a_report_run_has_status_information_the_counts_and_the_pending_table(self) -> None:
+		run = UpdatesRun(UpdatesHost("ubuntu2404"))
+		self.assertEqual(run.run(), ExitCode.OK, run.text)
+		assert run.harness.result is not None
+		self.assertEqual(run.harness.result.status, ResultStatus.INFO)
+		rows = self.rows(run)
+		self.assertEqual((rows["Mode"], rows["Pending before"], rows["Security updates"]), ("report", "5", "3"))
+		self.assertNotIn("Installed", rows)
+		pending = self.section(run, "Pending updates")
+		self.assertTrue(pending.monospace)
+		self.assertRegex(pending.text.splitlines()[0], r"Package\s+Installed\s+Available\s+Security\s+Source")
+		self.assertIsNone(self.section(run, "Installed"))
+
+	def test_an_apply_run_reports_the_installed_count_and_names(self) -> None:
+		run = UpdatesRun(UpdatesHost("ubuntu2404"))
+		self.assertEqual(run.run("mode=apply", confirm=True), ExitCode.OK, run.text)
+		assert run.harness.result is not None
+		self.assertEqual(run.harness.result.status, ResultStatus.SUCCESS)
+		rows = self.rows(run)
+		self.assertEqual((rows["Mode"], rows["Installed"]), ("apply", "5"))
+		self.assertEqual(sorted(self.section(run, "Installed").text.split(", ")), ["libc6", "linux-image-generic", "openssh-server", "tzdata", "vim-tiny"])
+		run.harness.assert_no_secret_leaks()
+
+	def test_a_declined_apply_installs_nothing_and_reports_no_installed_row(self) -> None:
+		run = UpdatesRun(UpdatesHost("debian12"))
+		self.assertEqual(run.run("mode=apply", confirm=False), ExitCode.OK, run.text)
+		assert run.harness.result is not None
+		self.assertEqual(run.harness.result.status, ResultStatus.INFO)
+		self.assertNotIn("Installed", self.rows(run))
+
+	def test_each_apt_batch_reports_progress_before_it_runs(self) -> None:
+		many = [Pkg(f"lib{index:03d}-with-a-long-package-name-for-batching", "amd64", "1", "2", True, "noble-security") for index in range(120)]
+		run = UpdatesRun(UpdatesHost("ubuntu2404", pending=many))
+		self.assertEqual(run.run("mode=apply", "scope=security", confirm=True), ExitCode.OK, run.text)
+		total = len(run.host.applied)
+		self.assertGreater(total, 3)
+		steps = [(fraction, message) for fraction, message in run.harness.progress if message is not None and message.startswith("Installing batch")]
+		self.assertEqual(steps, [(number / total, f"Installing batch {number + 1} of {total}") for number in range(total)])
 
 
 class FailureTests(unittest.TestCase):

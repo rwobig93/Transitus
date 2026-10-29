@@ -60,6 +60,7 @@ from transitus_sysadmin import (
 	RunReport,
 	Step,
 	StepFailedError,
+	StepStatus,
 	SysadminRunner,
 	SysadminTask,
 	Table,
@@ -187,6 +188,12 @@ class UpdateList:
 	def selected(self, scope: Scope) -> tuple[Update, ...]:
 		"""The updates the run would install for `scope`."""
 		return tuple(update for update in self.updates if not update.held and (scope is Scope.ALL or update.security))
+
+	def names(self, scope: Scope) -> list[str]:
+		"""The names of the units the apply command works on for `scope`."""
+		if self.patches is not None:
+			return [patch.name for patch in self.patches if scope is Scope.ALL or patch.security]
+		return [update.name for update in self.selected(scope)]
 
 	def count(self, scope: Scope) -> int:
 		"""How many units the apply command works on for `scope`."""
@@ -376,7 +383,9 @@ class DnfSource(PackageSource):
 		"""The installed versions of the updated packages (several for a kernel, which is installed next to the old one)."""
 		valid = sorted({name for name in names if Validators.is_valid("package", name)})
 		versions: dict[str, list[str]] = {}
-		for batch in Batches.of(valid):
+		batches = Batches.of(valid)
+		for number, batch in enumerate(batches, start=1):
+			ctx.progress(number / len(batches), f"Reading installed versions (batch {number} of {len(batches)})")
 			result = ctx.run(Command.argv("rpm", "-q", "--qf", "%{NAME}.%{ARCH} %{VERSION}-%{RELEASE}\\n", *batch, mutates=False, max_output_bytes=QUERY_OUTPUT_BYTES))
 			for line in result.output.splitlines():
 				key, _, version = line.strip().partition(" ")
@@ -570,7 +579,9 @@ class ApplyUpdatesStep(Step):
 
 	def apply(self, ctx: TaskContext) -> list[Command]:
 		state = self.state
-		for command in state.source.apply_commands(state.before, state.scope):
+		commands = state.source.apply_commands(state.before, state.scope)
+		for number, command in enumerate(commands):
+			ctx.progress(number / len(commands), f"Installing batch {number + 1} of {len(commands)}")
 			result = ctx.run(command)
 			if result.exit_code == ZYPPER_REBOOT_NEEDED and ZYPPER_REBOOT_NEEDED in state.source.apply_ok:
 				state.reboot_from_apply = True
@@ -611,6 +622,7 @@ class UpdatesTask(SysadminTask):
 	def probe(self, ctx: TaskContext) -> None:
 		source = PackageSource.for_host(ctx.facts)
 		refresh = ctx.params.flag("refresh")
+		ctx.progress(None, f"Listing the pending updates ({source.label})")
 		updates = source.collect(ctx, refresh=refresh)
 		self.__state = UpdatesState(source, Scope(ctx.params.require_text("scope")), ctx.params.require_text("mode"), updates)
 		ctx.out(f"Updates ({source.label}): {updates.header()}")
@@ -646,6 +658,14 @@ class UpdatesTask(SysadminTask):
 			return
 		before = state.before
 		report.notes.append(f"Pending before this run: {before.header()}")
+		report.add_row("Mode", state.mode)
+		report.add_row("Pending before", before.count(state.scope))
+		report.add_row("Security updates", before.security_count if before.security_known else "unknown")
+		if before.updates:
+			report.add_section("Pending updates", before.table(), monospace=True)
+		if any(result.status is StepStatus.APPLIED for result in report.results):
+			report.add_row("Installed", before.count(state.scope))
+			report.add_section("Installed", ", ".join(before.names(state.scope)))
 		if state.mode != "apply" and before.updates and report.outcome == "nothing to do":
 			report.outcome = "report only, nothing was changed"
 		if report.limit is not None:

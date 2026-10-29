@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 # Local packages
-from transitus_sysadmin import Command, CommandResult, ExitCode, PrivilegeMode, RefusedError
+from transitus_sysadmin import Command, CommandResult, ExitCode, PrivilegeMode, RefusedError, ResultStatus
 from transitus_sysadmin.testing import GIB, SCRIPT_ROOT, Answer, FixtureSet, Harness, InvalidAnswer, Invocation, ScriptLoader
 
 from .test_script_lint import ScriptLint
@@ -510,6 +510,42 @@ class SummaryTests(DiskCleanupCase):
 				self.assertEqual(result.world.sim.applied, [])
 				self.assertEqual(len(re.findall(r"\bskipped\b", result.log)), len(ticked) - (1 if distro == "debian12" else 0), result.log)
 				self.assertNotIn("applied", result.log.split("== Summary")[1])
+
+
+class ResultTests(DiskCleanupCase):
+	def test_an_applied_run_reports_the_free_space_and_the_per_area_table(self) -> None:
+		world = World("debian12", sim=HostSim(free_before=10 * GIB, free_after=10 * GIB + 1_610_612_736))
+		result = self.run_task("debian12", ["temp", "journal", "package_caches"], world=world)
+		self.assertEqual(result.code, ExitCode.OK, result.log)
+		assert result.harness.result is not None
+		rows = {row.label: row.value for row in result.harness.result.rows}
+		self.assertEqual(
+			(rows["Free space on / before"], rows["Free space on / after"], rows["Reclaimed"], rows["Areas cleaned"]),
+			("10.0 GiB", "11.5 GiB", "1.5 GiB", "3"),
+		)
+		section = next(section for section in result.harness.result.sections if section.title == "Reclaimed per area")
+		self.assertTrue(section.monospace)
+		lines = (section.text or "").splitlines()
+		self.assertRegex(lines[0], r"Area\s+Before\s+After\s+Reclaimed")
+		self.assertRegex(section.text or "", r"Temp files\s+1\.2 GiB\s+0 B\s+1\.2 GiB")
+		result.harness.assert_no_secret_leaks()
+
+	def test_a_declined_run_reports_information_and_no_reclaimed_row(self) -> None:
+		result = self.run_task("debian12", ["temp"], confirm=False)
+		assert result.harness.result is not None
+		self.assertEqual(result.harness.result.status, ResultStatus.INFO)
+		self.assertNotIn("Reclaimed", {row.label for row in result.harness.result.rows})
+
+	def test_measuring_reports_each_area_with_a_rising_fraction_that_ends_at_one(self) -> None:
+		result = self.run_task("debian12", ["temp"])
+		measuring = [(fraction, message) for fraction, message in result.harness.progress if message is not None and message.startswith("Measuring ")]
+		total = len(measuring)
+		self.assertGreater(total, 1)
+		self.assertEqual([fraction for fraction, _ in measuring], [(index + 1) / total for index in range(total)])
+		self.assertTrue(all(message.endswith(f"({index + 1} of {total})") for index, (_, message) in enumerate(measuring) if message is not None))
+		self.assertEqual(measuring[-1][0], 1.0)
+		messages = [message for _, message in result.harness.progress]
+		self.assertLess(messages.index(measuring[-1][1] or ""), messages.index("Re-measuring the cleaned areas"))
 
 
 class SafetyTests(DiskCleanupCase):

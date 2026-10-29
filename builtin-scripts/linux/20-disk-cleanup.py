@@ -1078,9 +1078,11 @@ class DiskCleanupTask(SysadminTask):
 		env = CleanupEnv(ctx)
 		self.__env = env
 		self.__areas = [area_type(env) for area_type in AREAS]
-		for area in self.__areas:
+		for index, area in enumerate(self.__areas, start=1):
+			ctx.progress(index / len(self.__areas), f"Measuring {area.title} ({index} of {len(self.__areas)})")
 			area.prepare()
 		self.__free_before = env.free_bytes()
+		ctx.progress(None, "Looking for deleted files that are still open")
 		open_files = OpenFiles(env)
 		open_files.scan()
 		self.__open = open_files
@@ -1124,6 +1126,7 @@ class DiskCleanupTask(SysadminTask):
 		env = self.__env
 		if env is None or not any(result.status in (StepStatus.APPLIED, StepStatus.FAILED) for result in report.results):
 			return
+		ctx.progress(None, "Re-measuring the cleaned areas")
 		table = Table(["Area", "Before", "After", "Reclaimed"])
 		for area in self.__chosen:
 			if area.size is None:
@@ -1132,7 +1135,12 @@ class DiskCleanupTask(SysadminTask):
 			after = area.remeasure() or 0
 			table.add(area.title, SizeFormatter.format(area.size), SizeFormatter.format(after), SizeFormatter.format(area.size - after))
 		report.notes.append(table.render())
+		report.add_section("Reclaimed per area", table.render(), monospace=True)
 		free_after = env.free_bytes()
+		report.add_row("Free space on / before", SizeFormatter.format(self.__free_before))
+		report.add_row("Free space on / after", SizeFormatter.format(free_after))
+		report.add_row("Reclaimed", SizeFormatter.format(free_after - self.__free_before))
+		report.add_row("Areas cleaned", report.applied)
 		report.notes.append(
 			f"Free space on /: {SizeFormatter.format(self.__free_before)} before, {SizeFormatter.format(free_after)} after, {SizeFormatter.format(free_after - self.__free_before)} reclaimed"
 		)

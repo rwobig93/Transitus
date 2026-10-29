@@ -14,7 +14,7 @@ from types import ModuleType
 from typing import Any, ClassVar
 
 # Local packages
-from transitus_sysadmin import CommandResult, ExitCode, PrivilegeMode
+from transitus_sysadmin import CommandResult, ExitCode, PrivilegeMode, ResultStatus
 from transitus_sysadmin.testing import CommandTable, Fixture, FixtureSet, Harness, InvalidAnswer, Invocation, Reply, ScriptLoader
 
 # endregion
@@ -610,6 +610,43 @@ class ReclaimedTests(DockerCase):
 		harness.ui.answer("checklist", ["logs"]).answer("confirm", True)
 		self.run_task(harness, "truncate_logs=true")
 		self.assertRegex(self.output(harness), r"logs\s+2\.8 GB\s+estimated from the log size at preview")
+
+
+class ResultTests(DockerCase):
+	def test_an_applied_run_reports_the_engine_the_total_and_both_tables(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", [*DEFAULT_AREAS, "unused_images", "volumes"]).answer("confirm", True)
+		self.assertEqual(self.run_task(harness), ExitCode.OK)
+		result = harness.result
+		assert result is not None
+		rows = {row.label: row.value for row in result.rows}
+		self.assertEqual((rows["Engine"], rows["Total reclaimed"], rows["Areas cleaned"]), ("docker", "4.8 GB", "6"))
+		sections = {section.title: section for section in result.sections}
+		per_area = sections["Reclaimed per area"]
+		self.assertTrue(per_area.monospace)
+		self.assertRegex(per_area.text or "", r"Area\s+Reclaimed\s+How measured")
+		self.assertRegex(per_area.text or "", r"containers\s+120\.4 MB\s+from the prune output")
+		df = sections["docker system df before and after"]
+		self.assertTrue(df.monospace)
+		self.assertRegex(df.text or "", r"Images\s+2\.6 GB\s+1\.0 GB\s+1\.2 GB\s+0 B")
+		harness.assert_no_secret_leaks()
+
+	def test_a_declined_run_reports_information_and_no_total(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", list(DEFAULT_AREAS)).answer("confirm", False)
+		self.run_task(harness)
+		result = harness.result
+		assert result is not None
+		self.assertEqual(result.status, ResultStatus.INFO)
+		self.assertNotIn("Total reclaimed", {row.label for row in result.rows})
+
+	def test_the_log_scan_reports_one_progress_step_per_inspect_batch(self) -> None:
+		ids = [f"{number:012x}" for number in range(1, 46)]
+		harness = self.host(rules=[(re.compile(r"^docker ps -aq"), CommandResult(0, "\n".join(ids) + "\n")), (re.compile(r"^docker inspect --format"), CommandResult(0, ""))])
+		harness.ui.answer("checklist", None)
+		self.run_task(harness, "truncate_logs=true")
+		steps = [(fraction, message) for fraction, message in harness.progress if message is not None and message.startswith("Inspecting containers")]
+		self.assertEqual(steps, [(1 / 3, "Inspecting containers (batch 1 of 3)"), (2 / 3, "Inspecting containers (batch 2 of 3)"), (1.0, "Inspecting containers (batch 3 of 3)")])
 
 
 class RecordedOutputTests(DockerCase):

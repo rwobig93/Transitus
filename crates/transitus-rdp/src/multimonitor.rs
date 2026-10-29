@@ -6,9 +6,11 @@
 //! - **Supported:** `ironrdp-displaycontrol` 0.10 builds the MS-RDPEDISP monitor layout PDU,
 //!   each monitor with its position, size, orientation and desktop scale factor (exactly one
 //!   primary, at (0, 0), no overlaps, every monitor touching another). `ActiveStage::encode_resize`
-//!   only sends one primary monitor, so the layout is encoded here and sent with
-//!   `ActiveStage::encode_dvc_messages` once the server opened the display control channel. A
-//!   local layout with gaps between its monitors (possible on Linux) is not a valid display
+//!   only sends one primary monitor, so the layout is sent with
+//!   `ActiveStage::encode_monitor_layout` once the server opened the display control channel,
+//!   after [`ServerLimits`] fitted it to the capabilities the server advertised: monitors
+//!   beyond its maximum count are dropped (the primary stays) and stay black like any part of
+//!   the desktop the server does not cover. A local layout with gaps between its monitors (possible on Linux) is not a valid display
 //!   control layout: the primary monitor is then sent alone.
 //! - **Connect-time monitor data** (TS_UD_CS_MONITOR and _EX): the connector's
 //!   `Config::monitor_layout` and `Config::monitor_extended_layout`, built and checked by
@@ -35,9 +37,8 @@
 //!   the other windows stay black. Span mode connects at the bounding box directly, so it
 //!   needs no display control.
 //! - A server given monitor data may answer the Demand Active PDU with its own Monitor Layout
-//!   PDU (xrdp does); the connector accepts it during activation and the session drops it
-//!   later on, and the maximum monitor count of the display control capabilities is not
-//!   applied: the layout asked for is the one shown locally, and a server that picks another
+//!   PDU (xrdp does); the connector accepts it during activation and the session only logs a
+//!   later one: the layout asked for is the one shown locally, and a server that picks another
 //!   desktop size leaves the part of a monitor it does not cover black.
 //!
 //! # Scale
@@ -47,17 +48,15 @@
 //! pixels, so the windows draw the desktop 1:1. The device scale factor stays 100 %, as
 //! IronRDP's own single-monitor PDU sends it.
 
-use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_displaycontrol::pdu::{
-    DeviceScaleFactor, DisplayControlMonitorLayout, DisplayControlPdu, MonitorLayoutEntry,
+    DeviceScaleFactor, DisplayControlCapabilities, DisplayControlMonitorLayout, MonitorLayoutEntry,
     MonitorOrientation,
 };
 use ironrdp_pdu::gcc::{
     ClientMonitorData, ClientMonitorExtendedData, ExtendedMonitorInfo, Monitor as GccMonitor,
     MonitorFlags, MonitorOrientation as GccOrientation,
 };
-use ironrdp_session::{ActiveStage, SessionError, SessionErrorExt as _, SessionResult};
-use ironrdp_svc::ChannelFlags;
+use ironrdp_session::{ActiveStage, SessionResult};
 use transitus_display::{Monitor, MonitorLayout, RemoteInputEvent};
 
 use crate::display::DesktopLayout;
@@ -406,27 +405,80 @@ fn entry(
         .with_device_scale_factor(DeviceScaleFactor::Scale100Percent))
 }
 
-/// The frame carrying `layout` on the display control channel; `None` while the channel is
-/// not open.
+/// What the server's display control capabilities allow a monitor layout to be.
+pub(crate) struct ServerLimits(DisplayControlCapabilities);
+
+impl ServerLimits {
+    pub(crate) fn new(capabilities: DisplayControlCapabilities) -> Self {
+        Self(capabilities)
+    }
+
+    /// `layout` within the limits: monitors beyond the maximum count are dropped (the primary
+    /// stays), an oversized single monitor is scaled down. A multi-monitor layout over the
+    /// maximum area is reduced to the primary monitor; `None` when not even that fits, in
+    /// which case nothing should be sent.
+    pub(crate) fn fit(
+        &self,
+        layout: &DisplayControlMonitorLayout,
+    ) -> Option<DisplayControlMonitorLayout> {
+        let fitted = layout.fit_to_capabilities(&self.0).or_else(|err| {
+            tracing::warn!(error = %err, "the monitors exceed the server's limits, the server gets the primary monitor alone");
+            let [primary, ..] = layout.monitors() else {
+                return Err(err);
+            };
+            DisplayControlMonitorLayout::new(std::slice::from_ref(primary))
+                .and_then(|primary| primary.fit_to_capabilities(&self.0))
+        });
+        let fitted = fitted
+            .inspect_err(|err| tracing::warn!(error = %err, "no monitor layout fits the server's limits, none is sent"))
+            .ok()?;
+        let (requested, accepted) = (layout.monitors().len(), fitted.monitors().len());
+        if accepted < requested {
+            tracing::info!(
+                requested,
+                accepted,
+                "the server takes fewer monitors than requested, the others stay black"
+            );
+        }
+        Some(fitted)
+    }
+}
+
+/// The frame carrying `layout`, within the server's limits, on the display control channel;
+/// `None` while the channel is not open or when no layout fits.
 pub(crate) fn encode(
     stage: &mut ActiveStage,
-    layout: DisplayControlMonitorLayout,
+    layout: &DisplayControlMonitorLayout,
 ) -> Option<SessionResult<Vec<u8>>> {
-    let channel_id = stage.get_dvc::<DisplayControlClient>()?.channel_id();
+    let limits = ServerLimits::new(stage.display_control_capabilities()?);
+    let layout = limits.fit(layout)?;
     tracing::debug!(
         monitors = layout.monitors().len(),
         "requesting an RDP monitor layout"
     );
-    let pdu = DisplayControlPdu::from(layout);
-    let messages = match ironrdp_dvc::encode_dvc_messages(
-        channel_id,
-        vec![Box::new(pdu)],
-        ChannelFlags::empty(),
-    ) {
-        Ok(messages) => messages,
-        Err(err) => return Some(Err(SessionError::encode(err))),
+    stage.encode_monitor_layout(&layout)
+}
+
+/// The monitors a server reports in its Monitor Layout PDU (MS-RDPBCGR 2.2.12.1).
+pub(crate) fn log_server_layout(monitors: &[GccMonitor]) {
+    let (width, height) = server_extent(monitors);
+    tracing::debug!(
+        monitors = monitors.len(),
+        width,
+        height,
+        "the server reported its monitor layout"
+    );
+}
+
+/// The size of the bounding box of `monitors` (edges inclusive); (0, 0) for none.
+fn server_extent(monitors: &[GccMonitor]) -> (i64, i64) {
+    let span = |low: fn(&GccMonitor) -> i32, high: fn(&GccMonitor) -> i32| {
+        let from = monitors.iter().map(low).min();
+        let to = monitors.iter().map(high).max();
+        from.zip(to)
+            .map_or(0, |(from, to)| i64::from(to) - i64::from(from) + 1)
     };
-    Some(stage.encode_dvc_messages(messages))
+    (span(|m| m.left, |m| m.right), span(|m| m.top, |m| m.bottom))
 }
 
 #[cfg(test)]
@@ -1225,5 +1277,78 @@ mod tests {
             sequence.step(&frame, None, &mut out).expect("server pdu");
         }
         assert_eq!(sequence.state().name(), "Finished");
+    }
+
+    fn limits(max_monitors: u32, factor_a: u32, factor_b: u32) -> ServerLimits {
+        ServerLimits::new(
+            DisplayControlCapabilities::new(max_monitors, factor_a, factor_b).expect("caps"),
+        )
+    }
+
+    fn full_layout() -> DisplayControlMonitorLayout {
+        MultiMonitor::new(mixed(), false)
+            .monitor_layout(None)
+            .expect("layout")
+    }
+
+    #[test]
+    fn a_server_limit_of_two_monitors_drops_the_third_and_keeps_the_primary() {
+        let full = full_layout();
+        assert_eq!(full.monitors().len(), 3);
+
+        let fitted = limits(2, 8192, 8192).fit(&full).expect("fits");
+
+        let sent = wire(&fitted);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent.iter().filter(|m| m.0).count(), 1, "the primary stays");
+        assert_eq!(
+            sent,
+            wire(&full)[..2],
+            "the others keep their order and place"
+        );
+    }
+
+    #[test]
+    fn a_server_limit_above_the_monitor_count_sends_every_monitor() {
+        let full = full_layout();
+
+        let fitted = limits(16, 8192, 8192).fit(&full).expect("fits");
+
+        assert_eq!(wire(&fitted), wire(&full));
+    }
+
+    #[test]
+    fn a_layout_over_the_servers_area_limit_is_reduced_to_the_primary_within_it() {
+        let full = full_layout();
+
+        let fitted = limits(3, 1024, 768).fit(&full).expect("primary fits");
+
+        let monitors = fitted.monitors();
+        assert_eq!(monitors.len(), 1);
+        assert!(monitors[0].is_primary());
+        let (width, height) = monitors[0].dimensions();
+        assert!(u64::from(width) * u64::from(height) <= 3 * 1024 * 768);
+    }
+
+    #[test]
+    fn a_server_that_accepts_no_monitors_gets_no_layout() {
+        assert!(limits(0, 8192, 8192).fit(&full_layout()).is_none());
+    }
+
+    #[test]
+    fn the_servers_monitor_layout_is_measured_by_its_inclusive_edges() {
+        let monitor = |left, top, right, bottom| GccMonitor {
+            left,
+            top,
+            right,
+            bottom,
+            flags: MonitorFlags::empty(),
+        };
+
+        assert_eq!(
+            server_extent(&[monitor(0, 0, 1023, 767), monitor(-800, -100, -1, 499)]),
+            (1824, 868)
+        );
+        assert_eq!(server_extent(&[]), (0, 0));
     }
 }

@@ -8,7 +8,7 @@ use ironrdp_pdu::nego::NegoRequestData;
 use ironrdp_pdu::rdp::capability_sets::{
     MajorPlatformType, RailSupportLevel, client_codecs_capabilities,
 };
-use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
+use ironrdp_pdu::rdp::client_info::{CompressionType, PerformanceFlags, TimezoneInfo};
 use transitus_core::logging::Secret;
 use transitus_core::model::RdpSecurity;
 
@@ -267,8 +267,9 @@ impl RdpConfig {
             performance_flags: PerformanceFlags::default(),
             license_cache: None,
             timezone_info: TimezoneInfo::default(),
-            // Bulk compression stays off: IronRDP only wires it for fast-path updates.
-            compression_type: None,
+            // The highest level (XCRUSH): IronRDP decompresses fast-path and slow-path updates
+            // with one history that survives a Deactivate-Reactivate sequence.
+            compression_type: Some(CompressionType::Rdp61),
             enable_server_pointer: true,
             pointer_software_rendering: false,
             multitransport_flags: None,
@@ -431,6 +432,18 @@ mod tests {
         );
         let codecs = connector.bitmap.expect("bitmap settings").codecs;
         assert!(!codecs.0.is_empty(), "RemoteFX is offered");
+    }
+
+    #[test]
+    fn the_connector_offers_rdp61_bulk_compression() {
+        let config = RdpConfig::new("h", 3389, Credentials::new("u", secret("pw")));
+        let desktop = DesktopLayout {
+            width: 1024,
+            height: 768,
+            scale_percent: 100,
+        };
+        let connector = config.connector_config(desktop, None).expect("config");
+        assert_eq!(connector.compression_type, Some(CompressionType::Rdp61));
     }
 
     #[test]

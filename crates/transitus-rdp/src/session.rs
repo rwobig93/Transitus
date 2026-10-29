@@ -46,7 +46,7 @@ use ironrdp_pdu::rdp::headers::{
     ShareControlHeader, ShareControlPdu, ShareDataHeader, ShareDataPdu,
 };
 use ironrdp_session::image::DecodedImage;
-use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput, fast_path};
+use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_tokio::{FramedWrite as _, TokioFramed, split_tokio_framed};
 use tokio::io::{ReadHalf, WriteHalf};
 use tokio::sync::{mpsc, oneshot};
@@ -738,28 +738,19 @@ impl RdpDriver {
             {
                 active.image =
                     DecodedImage::new(PixelFormat::RgbA32, desktop_size.width, desktop_size.height);
-                active.stage.set_fastpath_processor(
-                    fast_path::ProcessorBuilder {
-                        io_channel_id: sequence.io_channel_id(),
-                        user_channel_id: sequence.user_channel_id(),
-                        share_id,
-                        enable_server_pointer,
-                        pointer_software_rendering,
-                    }
-                    .build(),
-                );
-                if !active
-                    .stage
-                    .set_static_channel_chunk_size(static_channel_chunk_size)
-                {
+                // Keeps the bulk decompression history across the sequence.
+                if !active.stage.reactivate(
+                    sequence.io_channel_id(),
+                    sequence.user_channel_id(),
+                    share_id,
+                    enable_server_pointer,
+                    pointer_software_rendering,
+                    static_channel_chunk_size,
+                ) {
                     return Err(RdpError::Protocol(
                         "invalid virtual channel chunk size".into(),
                     ));
                 }
-                active.stage.set_share_id(share_id);
-                active
-                    .stage
-                    .set_enable_server_pointer(enable_server_pointer);
                 self.resize_framebuffer(desktop_size.width, desktop_size.height)?;
                 return Ok((desktop_size.width, desktop_size.height, early));
             }
@@ -810,11 +801,6 @@ impl RdpDriver {
                         match active.stage.process(&mut active.image, action, &payload, received_at) {
                             Err(_) if is_short_deactivate_all(&payload) => {
                                 Ok(vec![ActiveStageOutput::DeactivateAll])
-                            }
-                            // Remove once ironrdp-session handles the Monitor Layout PDU itself.
-                            Err(_) if is_monitor_layout(&payload) => {
-                                tracing::debug!("monitor layout PDU ignored");
-                                Ok(Vec::new())
                             }
                             // A clipboard or drive fault costs that message, not the session.
                             Err(err) if optional.is_some() => {
@@ -912,9 +898,13 @@ impl RdpDriver {
                     ActiveStageOutput::PointerPosition { .. }
                     | ActiveStageOutput::MultitransportRequest(_)
                     | ActiveStageOutput::AutoDetect(_) => {}
+                    // The layout asked for stays the one shown; a server that picks another
+                    // desktop size leaves the part of a monitor it does not cover black.
+                    ActiveStageOutput::MonitorLayout(monitors) => {
+                        multimonitor::log_server_layout(&monitors);
+                    }
                     // Not used yet; never logged with their content (session info carries secrets).
-                    ActiveStageOutput::MonitorLayout(_)
-                    | ActiveStageOutput::SaveSessionInfo { .. }
+                    ActiveStageOutput::SaveSessionInfo { .. }
                     | ActiveStageOutput::SessionId(_)
                     | ActiveStageOutput::LogonErrors(_)
                     | ActiveStageOutput::AutoReconnectCookie(_)
@@ -1025,24 +1015,6 @@ fn is_slow_path_update(frame: &[u8]) -> bool {
     )
 }
 
-/// Whether `frame` is a Monitor Layout PDU (Share Data on the IO channel), which ironrdp-session
-/// rejects as an unhandled PDU.
-fn is_monitor_layout(frame: &[u8]) -> bool {
-    let Ok(indication) = ironrdp_pdu::mcs::decode_send_data_indication(frame) else {
-        return false;
-    };
-    matches!(
-        indication.decode_user_data::<ShareControlHeader>(),
-        Ok(ShareControlHeader {
-            share_control_pdu: ShareControlPdu::Data(ShareDataHeader {
-                share_data_pdu: ShareDataPdu::MonitorLayout(_),
-                ..
-            }),
-            ..
-        })
-    )
-}
-
 /// `single_sequence_step_read` for the reactivation sequence, keeping slow-path updates in
 /// `early` for [`RdpDriver::replay`]: xrdp sends them before its Synchronize PDU when it applies
 /// a multi-monitor layout (7-3), and the connector's finalization refuses them.
@@ -1109,7 +1081,7 @@ async fn send_monitor_layout(
     scale_override: Option<u32>,
 ) -> Result<(), RdpError> {
     let layout = monitors.monitor_layout(scale_override)?;
-    let Some(frame) = crate::multimonitor::encode(&mut active.stage, layout) else {
+    let Some(frame) = crate::multimonitor::encode(&mut active.stage, &layout) else {
         return Ok(());
     };
     let frame = frame.map_err(|err| RdpError::from_session(&err))?;
@@ -1919,23 +1891,38 @@ mod tests {
     }
 
     #[test]
-    fn only_a_monitor_layout_pdu_is_recognised_as_one() {
+    fn a_servers_monitor_layout_pdu_is_a_stage_output_and_no_error() {
         const MONITOR_LAYOUT: u8 = 0x37;
-        // A monitor count of 1 followed by one 20-byte monitor definition.
+        // A monitor count of 1 followed by one 20-byte monitor definition: (0, 0) to
+        // (1023, 767), primary.
         let mut one = 1_u32.to_le_bytes().to_vec();
-        one.extend([0; 20]);
-        assert!(is_monitor_layout(&share_data(
-            MONITOR_LAYOUT,
-            &[0, 0, 0, 0]
-        )));
-        assert!(is_monitor_layout(&share_data(MONITOR_LAYOUT, &one)));
-        assert!(!is_monitor_layout(&share_data(0x02, &[1, 0, 0, 0])));
-        assert!(!is_monitor_layout(&share_data(0x1F, &[1, 0, 0xEA, 0x03])));
-        assert!(!is_monitor_layout(&[3, 0, 0, 4]));
-        assert!(!is_slow_path_update(&share_data(
-            MONITOR_LAYOUT,
-            &[0, 0, 0, 0]
-        )));
+        for edge in [0_i32, 0, 1023, 767] {
+            one.extend(edge.to_le_bytes());
+        }
+        one.extend(1_u32.to_le_bytes());
+        let frame = share_data(MONITOR_LAYOUT, &one);
+        assert!(!is_slow_path_update(&frame));
+        let mut stage = ActiveStageBuilder {
+            static_channels: ironrdp_svc::StaticChannelSet::new(),
+            user_channel_id: 1007,
+            io_channel_id: 1003,
+            message_channel_id: None,
+            share_id: 0x0001_03EA,
+            compression_type: None,
+            enable_server_pointer: true,
+            pointer_software_rendering: false,
+        }
+        .build();
+        let mut image = DecodedImage::new(PixelFormat::RgbA32, 16, 16);
+
+        let outputs = stage
+            .process(&mut image, Action::X224, &frame, None)
+            .expect("the stage takes the Monitor Layout PDU");
+
+        assert!(
+            matches!(outputs.as_slice(), [ActiveStageOutput::MonitorLayout(monitors)] if monitors.len() == 1),
+            "{outputs:?}"
+        );
     }
 
     #[tokio::test]

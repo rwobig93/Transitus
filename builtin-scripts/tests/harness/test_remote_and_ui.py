@@ -130,6 +130,7 @@ class SecretTests(unittest.TestCase):
 		with self.assertRaises(SecretLeak):
 			harness.assert_no_secret_leaks()
 
+
 class FakeUiTests(unittest.TestCase):
 	def test_answers_come_first_in_first_out_per_kind(self) -> None:
 		ui = FakeUi().answer("confirm", True, False).answer("select", "b")

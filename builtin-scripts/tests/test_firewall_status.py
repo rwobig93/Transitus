@@ -392,7 +392,14 @@ class SdkRunTests(FirewallCase):
 		self.assertEqual(code, ExitCode.OK, lines)
 		self.assertGreater(len(client.terminal.calls), 4)
 		self.assertEqual([call.display for call in client.terminal.calls if call.mutates is not False], [])
-		self.assertEqual([method for method, _ in client.calls if method not in ("tabs.run_command", "tabs.list", "sessions.get", "run.info", "run.set_progress", "run.set_result", "ui.confirm")], [])
+		self.assertEqual(
+			[
+				method
+				for method, _ in client.calls
+				if method not in ("tabs.run_command", "tabs.list", "sessions.get", "run.info", "run.set_progress", "run.set_result", "ui.confirm")
+			],
+			[],
+		)
 		self.assertIn("Active firewall: ufw", "\n".join(lines))
 		self.assertTrue(client.closed)
 		client.vault.assert_absent("\n".join(lines) + repr(client.calls), "the run log or the SDK calls")

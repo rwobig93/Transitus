@@ -1181,7 +1181,14 @@ class SdkRunTests(UsersCase):
 		)
 		self.assertEqual(host.files["/home/carol/.ssh/authorized_keys"].content, EC1 + "\n")
 		self.assertTrue(client.closed)
-		self.assertEqual([method for method, _ in client.calls if method not in ("tabs.run_command", "tabs.list", "sessions.get", "run.info", "run.set_progress", "run.set_result", "ui.confirm")], [])
+		self.assertEqual(
+			[
+				method
+				for method, _ in client.calls
+				if method not in ("tabs.run_command", "tabs.list", "sessions.get", "run.info", "run.set_progress", "run.set_result", "ui.confirm")
+			],
+			[],
+		)
 		ui.assert_all_used()
 
 

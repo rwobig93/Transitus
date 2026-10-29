@@ -2124,6 +2124,15 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
             "The desktop scale is a whole percentage from 100 to 500, or empty"
         }
         ErrorKind::RdpReconnectsInvalid => "Reconnect attempts are a whole number from 0 to 20",
+        ErrorKind::RdpGatewayHostEmpty => "Enter the gateway host",
+        ErrorKind::RdpGatewayHostInvalid => "That is not a valid gateway host name or address",
+        ErrorKind::RdpGatewayPortInvalid => "The gateway port must be a number from 1 to 65535",
+        ErrorKind::RdpGatewayCredentialMissing => {
+            "Choose the vault entry that signs in to the gateway"
+        }
+        ErrorKind::RdpGatewayWithJump => {
+            "An RD Gateway cannot be combined with a jump host or proxy: connect directly here or use no gateway"
+        }
         ErrorKind::RdpDrive(problem) => problem.message(),
         ErrorKind::RdpMonitors(error) => {
             use transitus_core::model::RdpMonitorChoiceError as Error;
@@ -2240,6 +2249,30 @@ pub fn rdp_bar_position_label(position: transitus_core::model::RdpBarPosition) -
         P::Top => "Top",
         P::Right => "Right",
         P::Bottom => "Bottom",
+    }
+}
+
+// RD Gateway rows of the RDP tab
+
+pub const EDITOR_GROUP_RDP_GATEWAY: &str = "RD Gateway";
+pub const EDITOR_RDP_GATEWAY: &str = "Gateway";
+pub const EDITOR_RDP_GATEWAY_HOST: &str = "Gateway host";
+pub const EDITOR_RDP_GATEWAY_PORT: &str = "Gateway port";
+pub const EDITOR_RDP_GATEWAY_PORT_PLACEHOLDER: &str = "443";
+pub const EDITOR_RDP_GATEWAY_SIGN_IN: &str = "Gateway sign-in";
+pub const EDITOR_RDP_GATEWAY_VAULT: &str = "Gateway credential";
+
+pub const EDITOR_RDP_GATEWAY_NONE: &str = "None";
+pub const EDITOR_RDP_GATEWAY_CUSTOM: &str = "Custom";
+pub const EDITOR_RDP_GATEWAY_SAME: &str = "Same as the session";
+pub const EDITOR_RDP_GATEWAY_ASK: &str = "Ask at connect";
+pub const EDITOR_RDP_GATEWAY_VAULT_ENTRY: &str = "Vault entry";
+
+/// What a gateway reads as in a caption: none, or `host:port`.
+pub fn rdp_gateway_words(choice: &transitus_core::model::RdpGatewayChoice) -> String {
+    match choice.via() {
+        Some(gateway) => format!("{}:{}", gateway.host, gateway.dial_port()),
+        None => EDITOR_RDP_GATEWAY_NONE.to_owned(),
     }
 }
 

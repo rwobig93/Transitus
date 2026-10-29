@@ -51,6 +51,9 @@ use transitus_core::model::{
     RdpScale, RdpShare, RdpSmartCardShare,
 };
 use transitus_core::model::{
+    CredentialRef, GatewayCredential, RdpGateway, RdpGatewayChoice, RdpGatewayError,
+};
+use transitus_core::model::{
     DataBits, FlowControl, FtpSecurity, FtpSessionConfig, LocalShellConfig, Parity, ProtocolConfig,
     RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SerialSessionConfig, SshAuthMethod,
     SshConfigProfileId, SshSessionConfig, StopBits, TelnetSessionConfig, TransferMode,
@@ -62,6 +65,7 @@ use super::Message;
 use super::fields::{Choice, FieldView, ROW_GAP, check_line, framed};
 use super::form::SessionForm;
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
+use super::general::credential_options;
 use super::inherit::Inherited;
 use super::port_knock::{self, KnockEdit, KnockForm};
 use super::profiles::profile_options;
@@ -74,6 +78,7 @@ use crate::rdp_session::monitor_picker;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::widgets::key_button::key_button;
+use crate::widgets::ui::SectionHeader;
 
 /// The protocols a session can use, one tab each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -161,7 +166,7 @@ impl fmt::Display for ProtocolKind {
 /// takes back to the inherited value through [`ProtocolEdit::Reset`]. The other SSH tab units
 /// (the forwards, X11, the smart card key and the algorithms) keep drafts of their own shape and
 /// reset through `SshForm::reset` too.
-const UNIT_FIELDS: [FieldId; 30] = [
+const UNIT_FIELDS: [FieldId; 31] = [
     FieldId::SshUsername,
     FieldId::SshAuthMethod,
     FieldId::SshDelegation,
@@ -189,6 +194,7 @@ const UNIT_FIELDS: [FieldId; 30] = [
     FieldId::RdpSmartCard,
     FieldId::RdpActionBar,
     FieldId::RdpActionBarPosition,
+    FieldId::RdpGateway,
     FieldId::FtpSecurity,
     FieldId::FtpUsername,
     FieldId::FtpPassive,
@@ -679,6 +685,14 @@ pub enum RdpEdit {
     ActionBar(bool),
     /// The edge of the remote desktop the action bar sits on.
     ActionBarPosition(RdpBarPosition),
+    /// The gateway unit: none, or a custom one.
+    GatewayMode(GatewayMode),
+    GatewayHost(String),
+    /// Kept as typed; empty is the default port.
+    GatewayPort(String),
+    GatewaySignIn(GatewaySignIn),
+    /// The vault entry that signs in to the gateway.
+    GatewayVault(Option<CredentialRef>),
 }
 
 impl RdpEdit {
@@ -695,6 +709,11 @@ impl RdpEdit {
             Self::SmartCardSignIn(_) => FieldId::RdpSmartCardSignIn,
             Self::ActionBar(_) => FieldId::RdpActionBar,
             Self::ActionBarPosition(_) => FieldId::RdpActionBarPosition,
+            Self::GatewayMode(_) => FieldId::RdpGateway,
+            Self::GatewayHost(_) => FieldId::RdpGatewayHost,
+            Self::GatewayPort(_) => FieldId::RdpGatewayPort,
+            Self::GatewaySignIn(_) => FieldId::RdpGatewaySignIn,
+            Self::GatewayVault(_) => FieldId::RdpGatewayVault,
         }
     }
 }
@@ -799,6 +818,187 @@ impl DriveForm {
     }
 }
 
+/// What the gateway unit of a session sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GatewayMode {
+    /// Connect without a gateway.
+    None,
+    /// Connect through the gateway typed below.
+    Custom,
+}
+
+impl GatewayMode {
+    pub const ALL: [Self; 2] = [Self::None, Self::Custom];
+
+    const fn of(choice: &RdpGatewayChoice) -> Self {
+        match choice {
+            RdpGatewayChoice::None => Self::None,
+            RdpGatewayChoice::Via(_) => Self::Custom,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::None => strings::EDITOR_RDP_GATEWAY_NONE,
+            Self::Custom => strings::EDITOR_RDP_GATEWAY_CUSTOM,
+        }
+    }
+}
+
+/// Whose credential signs in to a custom gateway.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GatewaySignIn {
+    #[default]
+    SameAsSession,
+    Ask,
+    Vault,
+}
+
+impl GatewaySignIn {
+    pub const ALL: [Self; 3] = [Self::SameAsSession, Self::Ask, Self::Vault];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::SameAsSession => strings::EDITOR_RDP_GATEWAY_SAME,
+            Self::Ask => strings::EDITOR_RDP_GATEWAY_ASK,
+            Self::Vault => strings::EDITOR_RDP_GATEWAY_VAULT_ENTRY,
+        }
+    }
+}
+
+/// The RD Gateway of the RDP tab: the unit (inherit, none or custom) and the draft of the custom
+/// gateway. The draft is kept while the unit is set to none, so switching back loses nothing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GatewayForm {
+    pub mode: Unit<GatewayMode>,
+    pub host: String,
+    /// As typed; empty is the default port.
+    pub port: String,
+    pub sign_in: GatewaySignIn,
+    pub vault: Option<CredentialRef>,
+}
+
+impl GatewayForm {
+    fn from_config(stored: Option<&RdpGatewayChoice>) -> Self {
+        let mut form = Self {
+            mode: Unit::new(stored.map(GatewayMode::of)),
+            ..Self::default()
+        };
+        if let Some(gateway) = stored.and_then(RdpGatewayChoice::via) {
+            form.host.clone_from(&gateway.host);
+            form.port = gateway
+                .port
+                .map(|port| port.to_string())
+                .unwrap_or_default();
+            (form.sign_in, form.vault) = match gateway.credential {
+                GatewayCredential::SameAsSession => (GatewaySignIn::SameAsSession, None),
+                GatewayCredential::Ask => (GatewaySignIn::Ask, None),
+                GatewayCredential::Use(id) => (GatewaySignIn::Vault, Some(id)),
+            };
+        }
+        form
+    }
+
+    /// Whether the unit sets a custom gateway.
+    pub fn is_custom(&self) -> bool {
+        self.mode == GatewayMode::Custom
+    }
+
+    /// The port the draft names: `Ok(None)` for the default.
+    fn port(&self) -> Result<Option<u16>, ()> {
+        let text = self.port.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        text.parse::<u16>()
+            .ok()
+            .filter(|port| *port != 0)
+            .map(Some)
+            .ok_or(())
+    }
+
+    /// The gateway the draft describes, or what is wrong with it.
+    fn gateway(&self) -> Result<RdpGateway, Vec<ErrorKind>> {
+        let mut problems = Vec::new();
+        let port = self.port().unwrap_or_else(|()| {
+            problems.push(ErrorKind::RdpGatewayPortInvalid);
+            None
+        });
+        let credential = match self.sign_in {
+            GatewaySignIn::SameAsSession => GatewayCredential::SameAsSession,
+            GatewaySignIn::Ask => GatewayCredential::Ask,
+            GatewaySignIn::Vault => self.vault.map_or_else(
+                || {
+                    problems.push(ErrorKind::RdpGatewayCredentialMissing);
+                    GatewayCredential::SameAsSession
+                },
+                GatewayCredential::Use,
+            ),
+        };
+        let gateway = RdpGateway {
+            host: self.host.trim().to_owned(),
+            port,
+            credential,
+        };
+        match gateway.validate() {
+            Ok(()) => {}
+            Err(RdpGatewayError::EmptyHost) => problems.push(ErrorKind::RdpGatewayHostEmpty),
+            Err(RdpGatewayError::HostTooLong | RdpGatewayError::HostNotBare) => {
+                problems.push(ErrorKind::RdpGatewayHostInvalid);
+            }
+            // The port was checked above.
+            Err(RdpGatewayError::ZeroPort) => {}
+        }
+        if problems.is_empty() {
+            Ok(gateway)
+        } else {
+            Err(problems)
+        }
+    }
+
+    fn edit(&mut self, edit: RdpEdit) {
+        match edit {
+            RdpEdit::GatewayMode(mode) => self.mode.set(mode),
+            RdpEdit::GatewayHost(host) => self.host = host,
+            RdpEdit::GatewayPort(port) => self.port = port,
+            RdpEdit::GatewaySignIn(sign_in) => self.sign_in = sign_in,
+            RdpEdit::GatewayVault(vault) => self.vault = vault,
+            _ => {}
+        }
+    }
+
+    fn apply(&self, config: &mut RdpSessionConfig) {
+        match self.mode.get() {
+            None => config.gateway = None,
+            Some(GatewayMode::None) => config.gateway = Some(RdpGatewayChoice::None),
+            // A draft that is wrong is refused by `validate` before anything is saved.
+            Some(GatewayMode::Custom) => {
+                if let Ok(gateway) = self.gateway() {
+                    config.gateway = Some(RdpGatewayChoice::Via(gateway));
+                }
+            }
+        }
+    }
+
+    fn validate(&self, errors: &mut Vec<FormError>) {
+        if !self.is_custom() {
+            return;
+        }
+        if let Err(problems) = self.gateway() {
+            errors.extend(problems.into_iter().map(|problem| {
+                FormError::new(
+                    match problem {
+                        ErrorKind::RdpGatewayPortInvalid => FieldId::RdpGatewayPort,
+                        ErrorKind::RdpGatewayCredentialMissing => FieldId::RdpGatewayVault,
+                        _ => FieldId::RdpGatewayHost,
+                    },
+                    problem,
+                )
+            }));
+        }
+    }
+}
+
 /// The most auto-reconnect attempts a session may ask for.
 const MAX_RDP_RECONNECTS: u32 = transitus_core::model::RDP_MAX_RECONNECT_ATTEMPTS;
 
@@ -826,6 +1026,8 @@ pub struct RdpForm {
     pub action_bar: Unit<bool>,
     /// The edge of the remote desktop the action bar sits on; the left one by default.
     pub action_bar_position: Unit<RdpBarPosition>,
+    /// The RD Gateway the session connects through.
+    pub gateway: GatewayForm,
 }
 
 impl RdpForm {
@@ -858,6 +1060,7 @@ impl RdpForm {
             smartcard_sign_in: sign_in,
             action_bar: Unit::new(config.action_bar),
             action_bar_position: Unit::new(config.action_bar_position),
+            gateway: GatewayForm::from_config(config.gateway.as_ref()),
         }
     }
 
@@ -891,6 +1094,7 @@ impl RdpForm {
             RdpEdit::SmartCardSignIn(on) => self.smartcard_sign_in = on,
             RdpEdit::ActionBar(on) => self.action_bar.set(on),
             RdpEdit::ActionBarPosition(position) => self.action_bar_position.set(position),
+            edit => self.gateway.edit(edit),
         }
     }
 
@@ -908,6 +1112,7 @@ impl RdpForm {
             }
             FieldId::RdpActionBar => self.action_bar.reset(),
             FieldId::RdpActionBarPosition => self.action_bar_position.reset(),
+            FieldId::RdpGateway => self.gateway.mode.reset(),
             _ => {}
         }
     }
@@ -1007,6 +1212,9 @@ impl RdpForm {
         if policy.allows(FieldId::RdpActionBarPosition) {
             config.action_bar_position = self.action_bar_position.stored();
         }
+        if policy.allows(FieldId::RdpGateway) {
+            self.gateway.apply(config);
+        }
     }
 
     fn validate(&self, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
@@ -1037,6 +1245,9 @@ impl RdpForm {
                 FieldId::RdpDrive,
                 ErrorKind::RdpDrive(problem),
             ));
+        }
+        if policy.allows(FieldId::RdpGateway) {
+            self.gateway.validate(errors);
         }
     }
 }
@@ -1855,6 +2066,7 @@ fn rdp_view<'a>(
             strings::EDITOR_INHERIT_NONE,
             |value| ProtocolEdit::Rdp(RdpEdit::Reconnects(value)),
         ))
+        .push(rdp_gateway_rows(fields, form, context))
         .push(rdp_monitor_rows(fields, form, &context.monitors))
         .push(rdp_channel_rows(fields, form))
         .push(rdp_smartcard_rows(fields, form, &context.smartcard_readers))
@@ -1867,6 +2079,131 @@ fn rdp_view<'a>(
         ))
         .push(rdp_bar_position_row(fields, form))
         .into()
+}
+
+/// The RD Gateway group of the RDP tab: the unit's pick (inherit, none or custom) and, once the
+/// session sets a custom gateway, its host, port and sign-in.
+fn rdp_gateway_rows<'a>(
+    fields: &FieldView<'_>,
+    form: &RdpForm,
+    context: &EditorContext,
+) -> Element<'a, Message> {
+    let gateway = &form.gateway;
+    let rows = UnitRows::new(fields);
+    let inherited = rows.inherited(
+        fields.form.resolution().effective().rdp.as_ref(),
+        RdpSettings::builtin,
+        |s| &s.gateway,
+        |r| r.gateway,
+    );
+    let edit = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
+    let mode = *gateway.mode.shown(&GatewayMode::of(&inherited.value));
+    let state = state(
+        gateway.mode.is_set(),
+        &strings::rdp_gateway_words(&inherited.value),
+        &inherited.source,
+    );
+    let modes: Vec<Choice<GatewayMode>> = GatewayMode::ALL
+        .into_iter()
+        .map(|value| Choice {
+            value,
+            label: value.label().to_owned(),
+        })
+        .collect();
+    let mut group = column![
+        SectionHeader::new(strings::EDITOR_GROUP_RDP_GATEWAY),
+        fields.unit_row(
+            FieldId::RdpGateway,
+            strings::EDITOR_RDP_GATEWAY,
+            &state,
+            mode.label().to_owned(),
+            move || fields.choice(FieldId::RdpGateway, modes, Some(&mode), move |value| {
+                edit(RdpEdit::GatewayMode(value))
+            }),
+        ),
+    ]
+    .spacing(ROW_GAP);
+    if !gateway.is_custom() || !fields.applies(FieldId::RdpGateway) {
+        return group.into();
+    }
+    // The rows below belong to the unit, so they are drawn as typed even in a bulk edit.
+    let below = fields.dependent();
+    let (host, port) = (gateway.host.clone(), gateway.port.clone());
+    group = group
+        .push(below.row(
+            FieldId::RdpGatewayHost,
+            strings::EDITOR_RDP_GATEWAY_HOST,
+            gateway.host.clone(),
+            move || {
+                below
+                    .input(
+                        FieldId::RdpGatewayHost,
+                        strings::EDITOR_PLACEHOLDER_HOST,
+                        &host,
+                    )
+                    .on_input(move |value| edit(RdpEdit::GatewayHost(value)))
+                    .into()
+            },
+        ))
+        .push(below.row(
+            FieldId::RdpGatewayPort,
+            strings::EDITOR_RDP_GATEWAY_PORT,
+            gateway.port.clone(),
+            move || {
+                below
+                    .input(
+                        FieldId::RdpGatewayPort,
+                        strings::EDITOR_RDP_GATEWAY_PORT_PLACEHOLDER,
+                        &port,
+                    )
+                    .on_input(move |value| edit(RdpEdit::GatewayPort(value)))
+                    .into()
+            },
+        ));
+    let sign_ins: Vec<Choice<GatewaySignIn>> = GatewaySignIn::ALL
+        .into_iter()
+        .map(|value| Choice {
+            value,
+            label: value.label().to_owned(),
+        })
+        .collect();
+    let sign_in = gateway.sign_in;
+    group = group.push(below.row(
+        FieldId::RdpGatewaySignIn,
+        strings::EDITOR_RDP_GATEWAY_SIGN_IN,
+        sign_in.label().to_owned(),
+        move || {
+            below.choice(
+                FieldId::RdpGatewaySignIn,
+                sign_ins,
+                Some(&sign_in),
+                move |value| edit(RdpEdit::GatewaySignIn(value)),
+            )
+        },
+    ));
+    if sign_in == GatewaySignIn::Vault {
+        let vault = gateway.vault;
+        let credentials = credential_options(context, vault);
+        let shown = credentials
+            .iter()
+            .find(|choice| choice.value == vault)
+            .map(|choice| choice.label.clone())
+            .unwrap_or_default();
+        group = group.push(below.row(
+            FieldId::RdpGatewayVault,
+            strings::EDITOR_RDP_GATEWAY_VAULT,
+            shown,
+            move || {
+                below.choice(
+                    FieldId::RdpGatewayVault,
+                    credentials,
+                    Some(&vault),
+                    move |value| edit(RdpEdit::GatewayVault(value)),
+                )
+            },
+        ));
+    }
+    group.into()
 }
 
 /// The edge the remote action bar sits on, on the RDP tab only (the VNC bar has one place).
@@ -3113,6 +3450,167 @@ mod tests {
             assert_eq!(reset, ProtocolConfig::Rdp(stored.clone()), "{position:?}");
         }
     }
+    fn saved_rdp(forms: &ProtocolForms, stored: RdpSessionConfig) -> RdpSessionConfig {
+        let mut config = ProtocolConfig::Rdp(stored);
+        forms.apply(&mut config, &none());
+        let ProtocolConfig::Rdp(saved) = config else {
+            panic!("rdp config");
+        };
+        saved
+    }
+
+    fn gateway_edit(forms: &mut ProtocolForms, edit: RdpEdit) {
+        forms.edit(ProtocolEdit::Rdp(edit));
+    }
+
+    #[test]
+    fn the_gateway_inherits_until_chosen_and_none_and_custom_round_trip_and_reset() {
+        use transitus_core::model::{
+            CredentialRef, GatewayCredential, RdpGateway, RdpGatewayChoice,
+        };
+
+        let stored = stored_rdp();
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
+        assert!(!forms.rdp.gateway.mode.is_set(), "inherited until chosen");
+        assert_eq!(saved_rdp(&forms, stored.clone()).gateway, None);
+
+        gateway_edit(&mut forms, RdpEdit::GatewayMode(GatewayMode::None));
+        assert_eq!(
+            saved_rdp(&forms, stored.clone()).gateway,
+            Some(RdpGatewayChoice::None)
+        );
+
+        gateway_edit(&mut forms, RdpEdit::GatewayMode(GatewayMode::Custom));
+        gateway_edit(&mut forms, RdpEdit::GatewayHost(" gw.example.com ".into()));
+        gateway_edit(&mut forms, RdpEdit::GatewayPort("8443".into()));
+        gateway_edit(&mut forms, RdpEdit::GatewaySignIn(GatewaySignIn::Ask));
+        assert!(forms.validate(ProtocolKind::Rdp, &none()).is_empty());
+        let saved = saved_rdp(&forms, stored.clone());
+        assert_eq!(
+            saved.gateway,
+            Some(RdpGatewayChoice::Via(RdpGateway {
+                host: "gw.example.com".into(),
+                port: Some(8443),
+                credential: GatewayCredential::Ask,
+            }))
+        );
+        let reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(saved.clone()));
+        assert!(reopened.rdp.gateway.is_custom());
+        assert_eq!(
+            (
+                reopened.rdp.gateway.host.as_str(),
+                reopened.rdp.gateway.port.as_str(),
+                reopened.rdp.gateway.sign_in
+            ),
+            ("gw.example.com", "8443", GatewaySignIn::Ask)
+        );
+
+        let id = CredentialRef::random();
+        gateway_edit(&mut forms, RdpEdit::GatewayPort(String::new()));
+        gateway_edit(&mut forms, RdpEdit::GatewaySignIn(GatewaySignIn::Vault));
+        gateway_edit(&mut forms, RdpEdit::GatewayVault(Some(id)));
+        let vaulted = saved_rdp(&forms, stored.clone());
+        let via = vaulted.gateway.as_ref().and_then(RdpGatewayChoice::via);
+        let via = via.expect("a gateway");
+        assert_eq!(
+            (via.port, via.credential),
+            (None, GatewayCredential::Use(id)),
+            "an empty port is the default one"
+        );
+
+        forms.edit(ProtocolEdit::Reset(FieldId::RdpGateway));
+        assert_eq!(saved_rdp(&forms, vaulted), stored, "back to inheriting");
+    }
+
+    #[test]
+    fn a_bad_gateway_blocks_saving_and_is_never_written() {
+        let stored = stored_rdp();
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
+        let problems = |forms: &ProtocolForms| -> Vec<(FieldId, ErrorKind)> {
+            forms
+                .validate(ProtocolKind::Rdp, &none())
+                .into_iter()
+                .map(|error| (error.field, error.kind))
+                .collect()
+        };
+        gateway_edit(&mut forms, RdpEdit::GatewayMode(GatewayMode::Custom));
+        assert_eq!(
+            problems(&forms),
+            [(FieldId::RdpGatewayHost, ErrorKind::RdpGatewayHostEmpty)]
+        );
+
+        gateway_edit(
+            &mut forms,
+            RdpEdit::GatewayHost("https://gw.example.com".into()),
+        );
+        assert_eq!(
+            problems(&forms),
+            [(FieldId::RdpGatewayHost, ErrorKind::RdpGatewayHostInvalid)]
+        );
+
+        gateway_edit(&mut forms, RdpEdit::GatewayHost("gw.example.com".into()));
+        for port in ["0", "65536", "x"] {
+            gateway_edit(&mut forms, RdpEdit::GatewayPort(port.into()));
+            assert_eq!(
+                problems(&forms),
+                [(FieldId::RdpGatewayPort, ErrorKind::RdpGatewayPortInvalid)],
+                "{port}"
+            );
+        }
+        gateway_edit(&mut forms, RdpEdit::GatewayPort("443".into()));
+
+        gateway_edit(&mut forms, RdpEdit::GatewaySignIn(GatewaySignIn::Vault));
+        assert_eq!(
+            problems(&forms),
+            [(
+                FieldId::RdpGatewayVault,
+                ErrorKind::RdpGatewayCredentialMissing
+            )]
+        );
+        assert_eq!(
+            saved_rdp(&forms, stored.clone()),
+            stored,
+            "a draft that is wrong is not written"
+        );
+
+        gateway_edit(&mut forms, RdpEdit::GatewayMode(GatewayMode::None));
+        assert_eq!(
+            problems(&forms),
+            [],
+            "a draft that is not in use is not checked"
+        );
+    }
+
+    #[test]
+    fn a_session_with_its_own_gateway_cannot_also_connect_through_a_hop() {
+        use super::super::proxy_hop::JumpKind;
+
+        let mut form = SessionForm::new_session(None, none());
+        form.edit(Edit::Kind(ProtocolKind::Rdp)).expect("kind");
+        let rdp = |edit| Edit::Protocol(ProtocolEdit::Rdp(edit));
+        form.edit(rdp(RdpEdit::GatewayMode(GatewayMode::Custom)))
+            .expect("mode");
+        form.edit(rdp(RdpEdit::GatewayHost("gw.example.com".into())))
+            .expect("host");
+        let conflict = |form: &SessionForm| {
+            form.validate(&EditorContext::default())
+                .into_iter()
+                .any(|error| error.kind == ErrorKind::RdpGatewayWithJump)
+        };
+
+        assert!(!conflict(&form), "inheriting the hop");
+        for kind in [JumpKind::Session, JumpKind::Http, JumpKind::Socks] {
+            form.edit(Edit::JumpKind(kind)).expect("hop");
+            assert!(conflict(&form), "{kind:?}");
+        }
+        form.edit(Edit::JumpKind(JumpKind::Direct)).expect("direct");
+        assert!(!conflict(&form), "connecting directly");
+
+        form.edit(Edit::JumpKind(JumpKind::Http)).expect("hop");
+        form.edit(rdp(RdpEdit::GatewayMode(GatewayMode::None)))
+            .expect("none");
+        assert!(!conflict(&form), "no gateway");
+    }
 
     /// A unit is stored once the user sets it, also to the value it inherits, and only a reset
     /// takes it back: an untouched save of a new session stores nothing.
@@ -3978,6 +4476,7 @@ mod tests {
             (Rdp, rdp(RdpEdit::SmartCardReader(None))),
             (Rdp, rdp(RdpEdit::ActionBar(true))),
             (Rdp, rdp(RdpEdit::ActionBarPosition(RdpBarPosition::Left))),
+            (Rdp, rdp(RdpEdit::GatewayMode(GatewayMode::None))),
             (
                 Ftp,
                 ProtocolEdit::Ftp(FtpEdit::Security(FtpSecurity::ExplicitTls)),
@@ -4212,6 +4711,86 @@ mod tests {
             let shown = tab_texts(&by_default, &context);
             let source = strings::editor_protocol_profile_default_named("Quiet");
             assert!(shown.contains(&caption("ops", &source)), "{shown:?}");
+        }
+        #[test]
+        fn the_rdp_tab_has_an_rd_gateway_group_whose_rows_follow_the_unit() {
+            use crate::widgets::annotated::probe::collect;
+            use crate::widgets::ui::Part;
+
+            let context = EditorContext::default();
+            let mut form = session_of(ProtocolKind::Rdp, None);
+            let rdp = |edit| Edit::Protocol(ProtocolEdit::Rdp(edit));
+
+            let parts = collect::<Part, _>(view(&FieldView::new(&form, &[]), &form, &context));
+            let title = Part::SectionTitle(strings::EDITOR_GROUP_RDP_GATEWAY.to_owned());
+            assert!(parts.contains(&title), "{parts:?}");
+            let shown = tab_texts(&form, &context);
+            assert!(
+                shown.contains(&caption("None", strings::EDITOR_SOURCE_BUILTIN)),
+                "{shown:?}"
+            );
+            assert!(!shown.contains(&strings::EDITOR_RDP_GATEWAY_HOST.to_owned()));
+
+            form.edit(rdp(RdpEdit::GatewayMode(GatewayMode::Custom)))
+                .expect("custom");
+            let shown = tab_texts(&form, &context);
+            for label in [
+                strings::EDITOR_RDP_GATEWAY_HOST,
+                strings::EDITOR_RDP_GATEWAY_PORT,
+                strings::EDITOR_RDP_GATEWAY_SIGN_IN,
+            ] {
+                assert!(shown.contains(&label.to_owned()), "{label}: {shown:?}");
+            }
+            assert!(!shown.contains(&strings::EDITOR_RDP_GATEWAY_VAULT.to_owned()));
+
+            form.edit(rdp(RdpEdit::GatewaySignIn(GatewaySignIn::Vault)))
+                .expect("vault");
+            let shown = tab_texts(&form, &context);
+            assert!(
+                shown.contains(&strings::EDITOR_RDP_GATEWAY_VAULT.to_owned()),
+                "{shown:?}"
+            );
+
+            form.edit(rdp(RdpEdit::GatewayMode(GatewayMode::None)))
+                .expect("none");
+            let shown = tab_texts(&form, &context);
+            assert!(!shown.contains(&strings::EDITOR_RDP_GATEWAY_HOST.to_owned()));
+        }
+
+        #[test]
+        fn an_inherited_gateway_is_named_by_its_address_and_its_profile() {
+            use transitus_core::model::{GatewayCredential, RdpGateway, RdpGatewayChoice};
+
+            let (dir, _store) = store_with(&[], &[]);
+            let profile = RdpProtocolProfile {
+                rdp: RdpOverrides {
+                    gateway: Some(RdpGatewayChoice::Via(RdpGateway {
+                        host: "gw.example.com".into(),
+                        port: None,
+                        credential: GatewayCredential::Ask,
+                    })),
+                    ..RdpOverrides::default()
+                },
+                ..RdpProtocolProfile::empty("Desks".into())
+            };
+            ProfileStore::<RdpProtocolProfile>::open(dir.path())
+                .expect("open")
+                .save(&profile)
+                .expect("save");
+            let context = context_in(dir.path());
+            let mut form = session_of(ProtocolKind::Rdp, Some(profile.id));
+            form.set_parents(context.parents.clone());
+
+            let shown = tab_texts(&form, &context);
+
+            assert!(
+                shown.contains(&caption("gw.example.com:443", "Desks")),
+                "{shown:?}"
+            );
+            assert!(
+                !shown.contains(&strings::EDITOR_RDP_GATEWAY_HOST.to_owned()),
+                "an inherited gateway has no rows of its own"
+            );
         }
 
         #[test]

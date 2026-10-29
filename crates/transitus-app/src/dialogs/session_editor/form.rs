@@ -122,6 +122,12 @@ pub enum FieldId {
     RdpActionBar,
     /// The edge of the display the remote action bar sits on.
     RdpActionBarPosition,
+    /// The RD Gateway of the session: none or a custom one.
+    RdpGateway,
+    RdpGatewayHost,
+    RdpGatewayPort,
+    RdpGatewaySignIn,
+    RdpGatewayVault,
     // FTP tab
     FtpSecurity,
     FtpUsername,
@@ -177,6 +183,10 @@ impl FieldId {
             | Self::ProxyCredential
             | Self::ProxyVersion => Self::Jump,
             Self::RdpDriveReadOnly => Self::RdpDrive,
+            Self::RdpGatewayHost
+            | Self::RdpGatewayPort
+            | Self::RdpGatewaySignIn
+            | Self::RdpGatewayVault => Self::RdpGateway,
             other => other,
         }
     }
@@ -369,6 +379,13 @@ pub enum ErrorKind {
     ScrollbackAboveCap,
     RdpScaleInvalid,
     RdpReconnectsInvalid,
+    RdpGatewayHostEmpty,
+    RdpGatewayHostInvalid,
+    RdpGatewayPortInvalid,
+    /// "Vault entry" is chosen as the gateway's sign-in but no entry is.
+    RdpGatewayCredentialMissing,
+    /// A custom gateway on a session that itself connects through a jump host or proxy.
+    RdpGatewayWithJump,
     RdpDrive(DriveProblem),
     RdpMonitors(transitus_core::model::RdpMonitorChoiceError),
     Forward(RowError),
@@ -793,7 +810,27 @@ impl SessionForm {
         let mut errors = self.general.validate(self.id, &self.policy, refs);
         errors.extend(self.general.terminal.validate(self.kind(), &self.policy));
         errors.extend(self.protocols.validate(self.kind(), &self.policy));
+        if self.gateway_with_jump() {
+            errors.push(FormError::new(
+                FieldId::RdpGateway,
+                ErrorKind::RdpGatewayWithJump,
+            ));
+        }
         errors
+    }
+
+    /// Whether a session sets a custom RD Gateway and itself connects through a jump host or
+    /// proxy, which a connect refuses. A profile is checked when a session connects.
+    fn gateway_with_jump(&self) -> bool {
+        self.mode == EditorMode::Session
+            && self.kind() == ProtocolKind::Rdp
+            && self.policy.allows(FieldId::RdpGateway)
+            && self.protocols.rdp.gateway.is_custom()
+            && self
+                .general
+                .jump
+                .kind()
+                .is_some_and(|kind| kind != JumpKind::Direct)
     }
 
     /// Writes the form into `session` (an existing session, or one made by

@@ -274,7 +274,12 @@ impl BulkForm {
             | FieldId::RdpSmartCard
             | FieldId::RdpSmartCardSignIn
             | FieldId::RdpActionBar
-            | FieldId::RdpActionBarPosition => only(ProtocolKind::Rdp),
+            | FieldId::RdpActionBarPosition
+            | FieldId::RdpGateway
+            | FieldId::RdpGatewayHost
+            | FieldId::RdpGatewayPort
+            | FieldId::RdpGatewaySignIn
+            | FieldId::RdpGatewayVault => only(ProtocolKind::Rdp),
         }
     }
 
@@ -566,6 +571,7 @@ impl BulkForm {
                 FieldId::RdpActionBarPosition => {
                     protocols.rdp.action_bar_position = typed.rdp.action_bar_position;
                 }
+                FieldId::RdpGateway => protocols.rdp.gateway.clone_from(&typed.rdp.gateway),
                 // Each session checks the acceptance against its own stored share.
                 FieldId::RdpDrive => {
                     protocols
@@ -598,6 +604,10 @@ impl BulkForm {
                 | FieldId::ProxyUser
                 | FieldId::ProxyCredential
                 | FieldId::ProxyVersion
+                | FieldId::RdpGatewayHost
+                | FieldId::RdpGatewayPort
+                | FieldId::RdpGatewaySignIn
+                | FieldId::RdpGatewayVault
                 | FieldId::TerminalCopyOnSelect
                 | FieldId::TerminalConfirmPaste
                 | FieldId::TerminalAlternateScroll => {}
@@ -628,6 +638,10 @@ const fn group(field: FieldId) -> FieldId {
         | FieldId::ProxyUser
         | FieldId::ProxyCredential
         | FieldId::ProxyVersion => FieldId::Jump,
+        FieldId::RdpGatewayHost
+        | FieldId::RdpGatewayPort
+        | FieldId::RdpGatewaySignIn
+        | FieldId::RdpGatewayVault => FieldId::RdpGateway,
         other => other,
     }
 }
@@ -1918,6 +1932,54 @@ mod tests {
             of_kind(ProtocolKind::Vnc, lab.id),
         ]);
         assert!(!mixed.applies_to_all(FieldId::RdpActionBarPosition));
+    }
+    #[test]
+    fn the_gateway_is_set_or_reset_on_rdp_selections_only() {
+        use super::super::protocol_tabs::GatewayMode;
+
+        let lab = folder("Lab", None);
+        let mut one = of_kind(ProtocolKind::Rdp, lab.id);
+        one.name = "one".to_owned();
+        let mut two = of_kind(ProtocolKind::Rdp, lab.id);
+        two.id = SessionId::random();
+        two.name = "two".to_owned();
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[one.clone(), two.clone()]);
+        let mut bulk = form(&[one.clone(), two.clone()]);
+        assert!(bulk.applies_to_all(FieldId::RdpGateway));
+        let gateway = |dir: &Path, id| match stored(dir, id).protocol {
+            ProtocolConfig::Rdp(config) => config.gateway,
+            other => panic!("rdp, found {other:?}"),
+        };
+        let rdp = |edit| Edit::Protocol(ProtocolEdit::Rdp(edit));
+
+        bulk.edit(rdp(RdpEdit::GatewayMode(GatewayMode::Custom)))
+            .expect("mode");
+        bulk.edit(rdp(RdpEdit::GatewayHost("gw.example.com".to_owned())))
+            .expect("host");
+        bulk.edit(rdp(RdpEdit::GatewayPort("8443".to_owned())))
+            .expect("port");
+        store.save_bulk(&bulk).expect("valid");
+        for id in [one.id, two.id] {
+            let saved = gateway(dir.path(), id).expect("a gateway");
+            let via = saved.via().expect("through a gateway");
+            assert_eq!(
+                (via.host.as_str(), via.port),
+                ("gw.example.com", Some(8443))
+            );
+        }
+
+        bulk.edit(reset(FieldId::RdpGateway)).expect("reset");
+        store.save_bulk(&bulk).expect("valid");
+        assert_eq!(gateway(dir.path(), one.id), None);
+        assert_eq!(gateway(dir.path(), two.id), None);
+
+        let vnc = form(&[of_kind(ProtocolKind::Vnc, lab.id)]);
+        assert!(!vnc.applies_to_all(FieldId::RdpGateway));
+        let mixed = form(&[
+            of_kind(ProtocolKind::Rdp, lab.id),
+            of_kind(ProtocolKind::Vnc, lab.id),
+        ]);
+        assert!(!mixed.applies_to_all(FieldId::RdpGateway));
     }
 
     #[test]

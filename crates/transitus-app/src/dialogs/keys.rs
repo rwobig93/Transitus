@@ -586,15 +586,15 @@ pub(crate) mod harness {
         })
     }
 
-    /// The height `view` takes at the top of a 900x700 window, with all the width and its own
-    /// height as its content wants.
+    /// The height `view` takes at the top of a 900-wide window tall enough for any content, with
+    /// all the width and its own height as its content wants.
     pub fn natural_height<M>(view: Element<'_, M, Theme, iced::Renderer>) -> f32 {
         let view = iced::widget::column![
             iced::widget::container(view).id("natural-height"),
             iced::widget::space::vertical()
         ]
         .into();
-        Ui::new(view)
+        Ui::build(view, Cache::default(), Size::new(900.0, 4000.0))
             .bounds_of("natural-height")
             .expect("laid out")
             .height
@@ -608,8 +608,13 @@ pub(crate) mod harness {
         /// Builds `view` on the widget state `cache` kept from an earlier [`Self::into_cache`],
         /// as iced does between two frames.
         pub fn rebuild(view: Element<'a, M, Theme, iced::Renderer>, cache: Cache) -> Self {
+            Self::build(view, cache, Size::new(900.0, 700.0))
+        }
+
+        /// Builds `view` in a window of `size`.
+        fn build(view: Element<'a, M, Theme, iced::Renderer>, cache: Cache, size: Size) -> Self {
             let mut renderer = renderer();
-            let ui = UserInterface::build(view, Size::new(900.0, 700.0), cache, &mut renderer);
+            let ui = UserInterface::build(view, size, cache, &mut renderer);
             Self {
                 ui: Some(ui),
                 renderer,

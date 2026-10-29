@@ -621,4 +621,41 @@ mod tests {
         form.write_profile(&mut rdp);
         assert_eq!(rdp.rdp.action_bar_position, None);
     }
+    #[test]
+    fn the_gateway_of_an_rdp_profile_goes_through_the_form_and_resets() {
+        use transitus_core::model::RdpGatewayChoice;
+
+        use super::super::protocol_tabs::{GatewayMode, ProtocolEdit, RdpEdit};
+
+        let mut rdp = RdpProtocolProfile::empty("Desks".to_owned());
+        let mut form = SessionForm::for_profile(&rdp, FieldPolicy::default());
+        let edit = |form: &mut SessionForm, edit| {
+            form.edit(Edit::Protocol(ProtocolEdit::Rdp(edit)))
+                .expect("rdp");
+        };
+
+        edit(&mut form, RdpEdit::GatewayMode(GatewayMode::Custom));
+        edit(&mut form, RdpEdit::GatewayHost("gw.example.com".to_owned()));
+        assert!(
+            form.validate(&EditorContext::default()).is_empty(),
+            "a profile is checked against a jump host when a session connects"
+        );
+        form.write_profile(&mut rdp);
+        let gateway = rdp.rdp.gateway.clone().expect("a gateway");
+        assert_eq!(gateway.via().expect("gateway").host, "gw.example.com");
+
+        let reopened = SessionForm::for_profile(&rdp, FieldPolicy::default());
+        let mut copy = rdp.clone();
+        reopened.write_profile(&mut copy);
+        assert_eq!(copy, rdp, "read back as it was saved");
+
+        edit(&mut form, RdpEdit::GatewayMode(GatewayMode::None));
+        form.write_profile(&mut rdp);
+        assert_eq!(rdp.rdp.gateway, Some(RdpGatewayChoice::None));
+
+        form.edit(Edit::inherit(FieldId::RdpGateway))
+            .expect("reset");
+        form.write_profile(&mut rdp);
+        assert_eq!(rdp.rdp.gateway, None);
+    }
 }

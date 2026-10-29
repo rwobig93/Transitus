@@ -8,7 +8,7 @@ use iced::{Alignment, Element, Length, Task};
 use transitus_script::api::{CancelToken, EngineId};
 use transitus_script::host::{BuiltinLibrary, LibraryScript};
 
-use self::library::{key_small, pending, small_button};
+use self::library::{ScriptFilter, pending};
 use super::RunEvent;
 use super::caps::{CapsDetails, CapsRead, ScriptCaps};
 use super::drops::ImportReport;
@@ -16,13 +16,16 @@ use super::history::{RunHistory, RunRecord};
 use crate::panels::{PanelHost, PanelId, Slot};
 use crate::strings;
 use crate::style;
+use crate::widgets::ui::ButtonKind;
 
 mod library;
 mod runs;
 
 const PANEL_ID: &str = "scripts";
-/// The Refresh button, the control that takes keyboard focus when the panel is focused (F6).
+/// The Refresh button in the drawer header.
 const REFRESH_ID: widget::Id = widget::Id::new("scripts-refresh");
+/// The name filter, the control that takes keyboard focus when the panel is focused (F6).
+const FILTER_ID: widget::Id = widget::Id::new("scripts-filter");
 const TEXT_SIZE: f32 = 12.0;
 const GAP: f32 = 4.0;
 
@@ -64,11 +67,12 @@ pub enum Message {
     Cancel(RunId),
     Select(RunId),
     /// Open the properties window of library script `name`.
-    #[allow(dead_code, reason = "the script rows and the run list send it")]
     Properties(String),
     /// Open the result window of a run.
-    #[allow(dead_code, reason = "the script rows and the run list send it")]
+    #[allow(dead_code, reason = "the run list sends it")]
     OpenRun(RunId),
+    /// The filter text changed.
+    FilterChanged(String),
     DismissNotice,
     /// The manifests of list generation `generation`, in list order, were read, with the
     /// grants file; `grants_problem` is why that file is invalid.
@@ -87,6 +91,7 @@ pub struct ScriptsPanel {
     builtin: Vec<(LibraryScript, ScriptCaps)>,
     /// Counts the lists set, so a late manifest read for an older list is dropped.
     generation: u64,
+    filter: ScriptFilter,
     history: RunHistory,
     selected: Option<RunId>,
     notice: Option<String>,
@@ -184,24 +189,6 @@ impl ScriptsPanel {
         self.history.len()
     }
 
-    /// The first line under each script's name.
-    #[cfg(test)]
-    pub fn first_lines(&self) -> Vec<String> {
-        self.library
-            .iter()
-            .map(|(_, caps)| caps.lines().remove(0))
-            .collect()
-    }
-
-    /// The first line under each built-in script's name.
-    #[cfg(test)]
-    pub fn builtin_lines(&self) -> Vec<String> {
-        self.builtin
-            .iter()
-            .map(|(_, caps)| caps.lines().remove(0))
-            .collect()
-    }
-
     pub fn set_notice(&mut self, notice: String) {
         self.grants_notice = false;
         self.notice = Some(notice);
@@ -228,6 +215,7 @@ impl ScriptsPanel {
         match message {
             Message::Cancel(id) => self.history.request_cancel(id),
             Message::Select(id) => self.selected = Some(id),
+            Message::FilterChanged(text) => self.filter = ScriptFilter::new(text),
             Message::Imported(report) => self.set_notice(report.notice()),
             Message::DismissNotice => {
                 self.notice = None;
@@ -270,18 +258,14 @@ impl ScriptsPanel {
     }
 
     fn content(&self) -> Element<'_, Message> {
-        let folder = self
-            .root
-            .as_deref()
-            .map_or_else(String::new, strings::scripts_folder);
+        let hint = self.root.as_deref().map_or_else(
+            || strings::SCRIPTS_DROP_HINT.to_owned(),
+            strings::scripts_folder_hint,
+        );
         let mut body = column![
-            row![
-                text(folder).size(TEXT_SIZE).width(Length::Fill),
-                key_small(strings::SCRIPTS_REFRESH, Some(Message::Refresh)).id(REFRESH_ID),
-            ]
-            .spacing(GAP)
-            .align_y(Alignment::Center),
-            text(strings::SCRIPTS_DROP_HINT).size(TEXT_SIZE - 1.0),
+            text(hint)
+                .size(TEXT_SIZE)
+                .style(crate::theme::secondary_text)
         ]
         .spacing(GAP);
         if let Some(notice) = &self.notice {
@@ -289,7 +273,9 @@ impl ScriptsPanel {
                 container(
                     row![
                         text(notice.as_str()).size(TEXT_SIZE).width(Length::Fill),
-                        small_button(strings::SCRIPTS_DISMISS, Some(Message::DismissNotice)),
+                        ButtonKind::Secondary
+                            .compact(strings::SCRIPTS_DISMISS)
+                            .on_press(Message::DismissNotice),
                     ]
                     .spacing(GAP)
                     .align_y(Alignment::Center),
@@ -340,9 +326,18 @@ impl PanelHost<crate::app::Message> for ScriptsPanel {
         )
     }
 
+    fn header_actions(&self) -> Option<Element<'_, crate::app::Message>> {
+        let refresh: Element<'_, Message> = ButtonKind::Header
+            .compact(strings::SCRIPTS_REFRESH)
+            .id(REFRESH_ID)
+            .on_press(Message::Refresh)
+            .into();
+        Some(refresh.map(|message| crate::app::Message::Automation(super::Message::Panel(message))))
+    }
+
     fn focus_changed(&mut self, focused: bool) -> Task<crate::app::Message> {
         if focused {
-            widget::operation::focus(REFRESH_ID)
+            widget::operation::focus(FILTER_ID)
         } else {
             Task::none()
         }
@@ -352,6 +347,7 @@ impl PanelHost<crate::app::Message> for ScriptsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::credential_origin::probe::texts;
     use crate::panels::focus_probe::{Probe, named};
 
     /// Every control of the panel, including the run list's select buttons, is reached by Tab
@@ -382,9 +378,10 @@ mod tests {
             assert_eq!(
                 pressed,
                 [
-                    "[Refresh]",
                     "[DismissNotice]",
+                    "[]",
                     "[Run(\"backup.lua\")]",
+                    "[Properties(\"backup.lua\")]",
                     "[Select(RunId(7))]",
                     "[Cancel(RunId(7))]",
                 ],
@@ -472,9 +469,10 @@ mod tests {
         let fresh = panel.set_library(dir.path(), new);
         panel.update(stale.load());
 
-        assert_eq!(panel.first_lines(), [strings::SCRIPTS_CAPS_READING]);
+        assert!(panel.details("new.lua").expect("listed").caps.pending);
         panel.update(fresh.load());
-        assert_eq!(panel.first_lines(), ["Asks for no API access"]);
+        assert!(!panel.details("new.lua").expect("listed").caps.pending);
+        assert_eq!(panel.details("old.lua"), None);
     }
 
     #[test]
@@ -506,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn focusing_the_panel_lands_on_the_refresh_button() {
+    fn focusing_the_panel_lands_on_the_filter() {
         let mut panel = ScriptsPanel::default();
         let gained = PanelHost::focus_changed(&mut panel, true);
         let lost = PanelHost::focus_changed(&mut panel, false);
@@ -515,6 +513,27 @@ mod tests {
         assert_eq!(probe.focused(), None, "nothing is focused before the hook");
         assert_eq!(probe.apply(lost), 0, "losing focus does not touch widgets");
         assert_eq!(probe.apply(gained), 1);
-        assert_eq!(probe.focused(), Some(named("scripts-refresh")));
+        assert_eq!(probe.focused(), Some(named("scripts-filter")));
+    }
+
+    #[test]
+    fn refresh_is_a_header_control_and_not_part_of_the_panel_content() {
+        use iced::keyboard::key::Named;
+
+        let panel = ScriptsPanel::default();
+
+        let header = PanelHost::header_actions(&panel).expect("header actions");
+        let mut probe = Probe::new(header);
+        let pressed: Vec<String> = probe
+            .activate_each(Named::Enter)
+            .into_iter()
+            .map(|messages| format!("{messages:?}"))
+            .collect();
+        assert_eq!(pressed, ["[Automation(Panel(Refresh))]"]);
+        let content = texts(panel.content());
+        assert!(
+            !content.contains(&strings::SCRIPTS_REFRESH.to_owned()),
+            "{content:?}"
+        );
     }
 }

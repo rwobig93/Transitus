@@ -1247,7 +1247,8 @@ async fn refreshing_the_scripts_panel_returns_before_any_manifest_is_read() {
     let panel = panels
         .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
         .expect("scripts panel");
-    assert_eq!(panel.first_lines(), [strings::SCRIPTS_CAPS_READING; 2]);
+    let pending = |name: &str| panel.details(name).expect("listed").caps.pending;
+    assert!(pending("api.lua") && pending("plain.py"));
 }
 
 /// The messages that ask for a script window leave the automation alone: the app opens the window.
@@ -1343,7 +1344,7 @@ async fn dropped_files_are_copied_into_the_library_and_listed() {
     let panel = panels
         .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
         .expect("scripts panel");
-    assert_eq!(panel.first_lines().len(), 1, "the new script is listed");
+    assert!(panel.details("a.lua").is_some(), "the new script is listed");
     let notice = panel.notice().expect("a notice");
     assert!(notice.starts_with("Added 1, not added 2"), "{notice}");
     assert!(notice.contains("notes.txt"), "the first problem: {notice}");

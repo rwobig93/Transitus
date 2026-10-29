@@ -1406,7 +1406,7 @@ mod tests {
         let expected = |panel: &PanelId| match panel.as_str() {
             "command-panel" => named("command-panel-input"),
             "button-bars" => named("button-bars-import"),
-            "scripts" => named("scripts-refresh"),
+            "scripts" => named("scripts-filter"),
             other => panic!("unexpected panel {other}"),
         };
         let mut panels = Panels::<crate::app::Message>::default();

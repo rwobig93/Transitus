@@ -244,34 +244,6 @@ impl ScriptCaps {
             pending: self.pending,
         }
     }
-
-    /// The lines under the script's name: what it asks for, or the manifest error.
-    pub fn lines(&self) -> Vec<String> {
-        if self.pending {
-            return vec![strings::SCRIPTS_CAPS_READING.to_owned()];
-        }
-        if let Some(error) = &self.error {
-            return vec![strings::scripts_manifest_error(error)];
-        }
-        let mut lines = vec![strings::scripts_declared(&self.scopes)];
-        let extras: Vec<&str> = self.extras().into_iter().map(|(text, _)| text).collect();
-        if !extras.is_empty() {
-            lines.push(strings::scripts_also(&extras));
-        }
-        if !self.parameters.is_empty() {
-            let names: Vec<String> = self.parameters.iter().map(|p| p.name.clone()).collect();
-            lines.push(strings::scripts_prompts_for(&names));
-        }
-        match &self.grant {
-            GrantStatus::Manifest => {}
-            GrantStatus::Granted => lines.push(strings::SCRIPTS_GRANTED.to_owned()),
-            GrantStatus::Ungranted { problem, sha256 } => {
-                lines.extend(problem.clone());
-                lines.push(strings::scripts_no_manifest(sha256));
-            }
-        }
-        lines
-    }
 }
 
 /// The manifests of one generation of the panel's list, to read off the UI thread.
@@ -335,8 +307,24 @@ mod tests {
         }
     }
 
-    fn lua_lines(source: &str, folder: &Path) -> Vec<String> {
-        ScriptCaps::from_source(EngineId::Lua, source, folder).lines()
+    fn lua_details(source: &str, folder: &Path) -> CapsDetails {
+        ScriptCaps::from_source(EngineId::Lua, source, folder).details()
+    }
+
+    /// The scopes of `details` with their hints.
+    fn scopes(details: &CapsDetails) -> Vec<(&str, Option<&str>)> {
+        details
+            .permissions
+            .iter()
+            .map(|permission| (permission.name.as_str(), permission.hint))
+            .collect()
+    }
+
+    /// The manifest error of `details`, which carries nothing else.
+    fn error_of(details: &CapsDetails) -> &str {
+        assert_eq!(scopes(details), [], "{details:?}");
+        assert_eq!(details.extras, [], "{details:?}");
+        details.error.as_deref().expect("a manifest error")
     }
 
     #[test]
@@ -347,13 +335,17 @@ mod tests {
             -- network = [\"10.0.0.1:22\"]\n\
             print('x')\n";
 
-        let lines = lua_lines(source, Path::new("."));
+        let details = lua_details(source, Path::new("."));
 
         assert_eq!(
-            lines,
+            scopes(&details),
+            [("sessions:read", None), ("tabs:write", None)]
+        );
+        assert_eq!(
+            details.extras,
             [
-                "Asks for: sessions:read, tabs:write",
-                "Also: runs programs, opens network connections"
+                (strings::SCRIPTS_ALSO_EXEC, 1),
+                (strings::SCRIPTS_ALSO_NETWORK, 1)
             ]
         );
     }
@@ -363,13 +355,14 @@ mod tests {
         let source = "# transitus:capabilities\n\
             # api = [\"tabs:exec\", \"tabs:read\", \"tabs:write\"]\n";
 
-        let caps = ScriptCaps::from_source(EngineId::Python, source, Path::new("."));
+        let details = ScriptCaps::from_source(EngineId::Python, source, Path::new(".")).details();
 
         assert_eq!(
-            caps.lines(),
+            scopes(&details),
             [
-                "Asks for: tabs:read (can read terminal output), tabs:write, \
-                 tabs:exec (can run commands on tabs)"
+                ("tabs:read", Some("can read terminal output")),
+                ("tabs:write", None),
+                ("tabs:exec", Some("can run commands on tabs")),
             ]
         );
     }
@@ -381,11 +374,14 @@ mod tests {
                 "{comment} transitus:capabilities\n{comment} api = [\"tabs:any\", \"tabs:write\"]\n"
             );
 
-            let caps = ScriptCaps::from_source(engine, &source, Path::new("."));
+            let details = ScriptCaps::from_source(engine, &source, Path::new(".")).details();
 
             assert_eq!(
-                caps.lines(),
-                ["Asks for: tabs:write, tabs:any (can act on any tab)"],
+                scopes(&details),
+                [
+                    ("tabs:write", None),
+                    ("tabs:any", Some("can act on any tab"))
+                ],
                 "{engine}"
             );
         }
@@ -395,27 +391,33 @@ mod tests {
     fn a_script_that_reaches_local_shells_says_so() {
         let source = "-- transitus:capabilities\n-- api = [\"tabs:local\", \"tabs:write\"]\n";
 
-        let caps = ScriptCaps::from_source(EngineId::Lua, source, Path::new("."));
+        let details = ScriptCaps::from_source(EngineId::Lua, source, Path::new(".")).details();
 
         assert_eq!(
-            caps.lines(),
+            scopes(&details),
             [
-                "Asks for: tabs:write, tabs:local (can run commands in local shells on this computer)"
+                ("tabs:write", None),
+                (
+                    "tabs:local",
+                    Some("can run commands in local shells on this computer")
+                )
             ]
         );
     }
 
     #[test]
     fn a_python_script_without_a_manifest_asks_for_no_api_access() {
-        let caps = ScriptCaps::from_source(EngineId::Python, "print('x')\n", Path::new("."));
+        let details =
+            ScriptCaps::from_source(EngineId::Python, "print('x')\n", Path::new(".")).details();
 
         let sha256 = Script::new(Path::new("x.py"), "print('x')\n").sha256();
+        assert_eq!(scopes(&details), []);
         assert_eq!(
-            caps.lines(),
-            [
-                "Asks for no API access".to_owned(),
-                format!("No manifest - SHA-256 {sha256}")
-            ]
+            details.grant,
+            GrantStatus::Ungranted {
+                problem: None,
+                sha256
+            }
         );
     }
 
@@ -423,11 +425,10 @@ mod tests {
     fn a_manifest_with_a_typo_shows_the_error_and_nothing_else() {
         let source = "// transitus:capabilities\n// apy = [\"sessions:read\"]\n";
 
-        let lines = ScriptCaps::from_source(EngineId::JavaScript, source, Path::new(".")).lines();
+        let details =
+            ScriptCaps::from_source(EngineId::JavaScript, source, Path::new(".")).details();
 
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
-        assert!(lines[0].contains("apy"), "{lines:?}");
+        assert!(error_of(&details).contains("apy"), "{details:?}");
     }
 
     #[test]
@@ -443,15 +444,14 @@ mod tests {
             -- type = \"boolean\"\n\
             print('x')\n";
 
-        let lines = lua_lines(source, Path::new("."));
+        let details = lua_details(source, Path::new("."));
 
         assert_eq!(
-            lines,
-            [
-                "Asks for: tabs:read (can read terminal output)",
-                "Prompts for: folder, mode"
-            ]
+            scopes(&details),
+            [("tabs:read", Some("can read terminal output"))]
         );
+        let names: Vec<&str> = details.parameters.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["folder", "mode"]);
     }
 
     #[test]
@@ -461,20 +461,18 @@ mod tests {
             # name = \"a\"\n\
             # type = \"date\"\n";
 
-        let lines = ScriptCaps::from_source(EngineId::Python, source, Path::new(".")).lines();
+        let details = ScriptCaps::from_source(EngineId::Python, source, Path::new(".")).details();
 
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
-        assert!(lines[0].contains("date"), "{lines:?}");
+        assert!(error_of(&details).contains("date"), "{details:?}");
     }
 
     #[test]
     fn a_python_manifest_with_in_process_keys_is_an_error() {
         let source = "# transitus:capabilities\n# exec = [\"ssh\"]\n";
 
-        let lines = ScriptCaps::from_source(EngineId::Python, source, Path::new(".")).lines();
+        let details = ScriptCaps::from_source(EngineId::Python, source, Path::new(".")).details();
 
-        assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
+        assert!(details.error.is_some(), "{details:?}");
     }
 
     #[test]
@@ -482,15 +480,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let source = "-- transitus:capabilities\n-- filesystem = [\"data\"]\n";
 
-        let missing = lua_lines(source, dir.path());
+        let missing = lua_details(source, dir.path());
         std::fs::create_dir(dir.path().join("data")).expect("folder");
-        let present = lua_lines(source, dir.path());
+        let present = lua_details(source, dir.path());
 
-        assert_eq!(missing.len(), 1);
-        assert!(missing[0].starts_with("Manifest error: "), "{missing:?}");
-        assert!(missing[0].contains("data"), "{missing:?}");
-        assert_eq!(present[0], "Asks for no API access");
-        assert_eq!(present.len(), 2, "{present:?}");
+        assert!(error_of(&missing).contains("data"), "{missing:?}");
+        assert_eq!(present.error, None);
+        assert_eq!(present.extras, [(strings::SCRIPTS_ALSO_FILES, 1)]);
     }
 
     #[test]
@@ -498,19 +494,18 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let source = "// transitus:capabilities\n// filesystem = [\"data\"]\n";
 
-        let lines = ScriptCaps::from_source(EngineId::JavaScript, source, dir.path()).lines();
+        let details = ScriptCaps::from_source(EngineId::JavaScript, source, dir.path()).details();
 
-        assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
+        assert!(details.error.is_some(), "{details:?}");
     }
 
     #[test]
     fn a_bad_network_endpoint_is_a_manifest_error() {
         let source = "-- transitus:capabilities\n-- network = [\"10.0.0.1:99999\"]\n";
 
-        let lines = lua_lines(source, Path::new("."));
+        let details = lua_details(source, Path::new("."));
 
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
+        error_of(&details);
     }
 
     #[test]
@@ -519,7 +514,7 @@ mod tests {
 
         let caps = ScriptCaps::from_source(EngineId::Python, source, Path::new("no-such-folder"));
 
-        assert_eq!(caps.lines(), ["Asks for: sessions:read"]);
+        assert_eq!(scopes(&caps.details()), [("sessions:read", None)]);
     }
 
     #[test]
@@ -531,9 +526,9 @@ mod tests {
             engine: EngineId::Lua,
         };
 
-        let lines = ScriptCaps::load(&script, &LoadedGrants::default()).lines();
+        let details = ScriptCaps::load(&script, &LoadedGrants::default()).details();
 
-        assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
+        error_of(&details);
     }
 
     fn details_of(engine: EngineId, source: &str) -> CapsDetails {
@@ -695,10 +690,6 @@ mod tests {
             .expect("grants");
         }
 
-        fn lines(&self, script: &LibraryScript) -> Vec<String> {
-            ScriptCaps::load(script, &self.grants().load()).lines()
-        }
-
         fn details(&self, script: &LibraryScript) -> CapsDetails {
             ScriptCaps::load(script, &self.grants().load()).details()
         }
@@ -776,14 +767,11 @@ exec = [\"ping\"]",
             "api = [\"sessions:read\"]\nexec = [\"ping\"]",
         );
 
-        assert_eq!(
-            lab.lines(&script),
-            [
-                "Asks for: sessions:read",
-                "Also: runs programs",
-                "Granted by the grants file"
-            ]
-        );
+        let details = lab.details(&script);
+
+        assert_eq!(scopes(&details), [("sessions:read", None)]);
+        assert_eq!(details.extras, [(strings::SCRIPTS_ALSO_EXEC, 1)]);
+        assert_eq!(details.grant, GrantStatus::Granted);
     }
 
     #[test]
@@ -793,13 +781,15 @@ exec = [\"ping\"]",
         lab.grant(&script, "print(1)\n", "api = [\"sessions:read\"]");
 
         let sha256 = Script::new(&script.path, "print(2)\n").sha256();
+        let details = lab.details(&script);
+
+        assert_eq!(scopes(&details), []);
         assert_eq!(
-            lab.lines(&script),
-            [
-                "Asks for no API access".to_owned(),
-                "Grant void: the script changed since it was granted".to_owned(),
-                format!("No manifest - SHA-256 {sha256}"),
-            ]
+            details.grant,
+            GrantStatus::Ungranted {
+                problem: Some(strings::SCRIPTS_GRANT_VOID.to_owned()),
+                sha256
+            }
         );
     }
 
@@ -809,14 +799,17 @@ exec = [\"ping\"]",
         let script = lab.script("list.js", EngineId::JavaScript, "x\n");
         lab.grant(&script, "x\n", "apy = []");
 
-        let lines = lab.lines(&script);
+        let details = lab.details(&script);
 
-        assert_eq!(lines[0], "Asks for no API access");
+        assert_eq!(scopes(&details), []);
+        let GrantStatus::Ungranted { problem, .. } = details.grant else {
+            panic!("{details:?}");
+        };
+        let problem = problem.expect("why the grant was not used");
         assert!(
-            lines[1].starts_with("Grants file invalid: ") && lines[1].contains("apy"),
-            "{lines:?}"
+            problem.starts_with("Grants file invalid: ") && problem.contains("apy"),
+            "{problem}"
         );
-        assert!(lines[2].starts_with("No manifest - SHA-256 "), "{lines:?}");
     }
 
     #[test]
@@ -826,10 +819,13 @@ exec = [\"ping\"]",
         let script = lab.script("own.lua", EngineId::Lua, source);
         lab.grant(&script, source, "api = [\"sessions:write\"]");
 
+        let details = lab.details(&script);
+
         assert_eq!(
-            lab.lines(&script),
-            ["Asks for: tabs:read (can read terminal output)"]
+            scopes(&details),
+            [("tabs:read", Some("can read terminal output"))]
         );
+        assert_eq!(details.grant, GrantStatus::Manifest);
     }
 
     #[test]
@@ -838,9 +834,8 @@ exec = [\"ping\"]",
         let script = lab.script("files.py", EngineId::Python, "x = 1\n");
         lab.grant(&script, "x = 1\n", "filesystem = [\".\"]");
 
-        let lines = lab.lines(&script);
+        let details = lab.details(&script);
 
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].contains("`filesystem`"), "{lines:?}");
+        assert!(error_of(&details).contains("`filesystem`"), "{details:?}");
     }
 }

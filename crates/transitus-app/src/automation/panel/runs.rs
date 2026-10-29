@@ -5,12 +5,12 @@ use iced::widget::{column, row, text};
 use iced::{Alignment, Element, Length};
 use transitus_script::host::LogStream;
 
-use super::library::small_button;
 use super::{GAP, Message, ScriptsPanel, TEXT_SIZE};
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::selection_cue::marked;
+use crate::widgets::ui::ButtonKind;
 
 impl ScriptsPanel {
     pub(super) fn runs_view(&self) -> Element<'_, Message> {
@@ -28,7 +28,9 @@ impl ScriptsPanel {
                     .padding([2.0, 6.0])
                     .width(Length::Fill)
                     .on_press(Message::Select(run.id)),
-                small_button(strings::SCRIPTS_CANCEL, cancel),
+                ButtonKind::Secondary
+                    .compact(strings::SCRIPTS_CANCEL)
+                    .on_press_maybe(cancel),
             ]
             .spacing(GAP)
             .align_y(Alignment::Center)

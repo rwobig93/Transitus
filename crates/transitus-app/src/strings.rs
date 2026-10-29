@@ -4925,6 +4925,11 @@ pub fn scripts_folder(root: &Path) -> String {
     format!("Folder: {}", root.display())
 }
 
+/// The folder the scripts come from and how to add more, as one line.
+pub fn scripts_folder_hint(root: &Path) -> String {
+    format!("{} - {SCRIPTS_DROP_HINT}", scripts_folder(root))
+}
+
 pub fn scripts_list_error(error: &std::io::Error) -> String {
     format!("The scripts folder could not be read: {error}")
 }
@@ -4974,35 +4979,23 @@ pub fn scripts_scope_hint(scope: transitus_script::rpc::Scope) -> Option<&'stati
     }
 }
 
-/// The API scopes a script's manifest declares, each with its hint, or that it declares none.
-pub fn scripts_declared(scopes: &[transitus_script::rpc::Scope]) -> String {
-    if scopes.is_empty() {
-        return SCRIPTS_NO_API.to_owned();
-    }
-    let scopes: Vec<String> = scopes
-        .iter()
-        .map(|scope| match scripts_scope_hint(*scope) {
-            Some(hint) => format!("{scope} ({hint})"),
-            None => scope.as_str().to_owned(),
-        })
-        .collect();
-    format!("Asks for: {}", scopes.join(", "))
-}
+// Scripts panel list
 
-/// The in-process grants of a manifest beyond its API scopes.
-pub fn scripts_also(extras: &[&str]) -> String {
-    format!("Also: {}", extras.join(", "))
-}
+pub const SCRIPTS_LIST_RUN_DEFAULTS: &str = "Run (Defaults)";
+/// Opens the parameter form whatever the script's `ask` mode says.
+pub const SCRIPTS_LIST_RUN_PROMPT_ALL: &str = "Run (Prompt All)";
+pub const SCRIPTS_LIST_PROPERTIES: &str = "Properties";
+pub const SCRIPTS_LIST_FILTER_PLACEHOLDER: &str = "Filter scripts";
+pub const SCRIPTS_LIST_FILTER_CLEAR: &str = "Clear";
+pub const SCRIPTS_NO_MATCH: &str = "No scripts match";
 
-/// The parameters a script asks the user for before it runs.
-pub fn scripts_prompts_for(names: &[String]) -> String {
-    format!("Prompts for: {}", names.join(", "))
+/// The list's empty text for a filter that matches nothing.
+pub fn scripts_no_match(filter: &str) -> String {
+    format!("{SCRIPTS_NO_MATCH} \"{filter}\"")
 }
 
 // Scripts panel parameters
 
-/// Opens the parameter form whatever the script's `ask` mode says.
-pub const SCRIPTS_RUN_ASK: &str = "Run...";
 /// Shown once when a run starts with no tab open.
 pub const SCRIPTS_NO_TAB_HINT: &str =
     "No tab is open: calls that act on a tab will fail with tab_not_bound";
@@ -5029,11 +5022,6 @@ pub const SCRIPTS_GRANT_VOID: &str = "Grant void: the script changed since it wa
 
 pub fn scripts_grants_invalid(problem: &str) -> String {
     format!("Grants file invalid: {problem}")
-}
-
-/// A script without a manifest, with the hash a grant for it must pin.
-pub fn scripts_no_manifest(sha256: &str) -> String {
-    format!("No manifest - SHA-256 {sha256}")
 }
 
 pub fn scripts_grants_notice(problem: &str) -> String {

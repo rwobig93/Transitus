@@ -47,6 +47,7 @@ pub mod caps;
 pub mod command;
 pub mod drops;
 pub mod history;
+pub mod holds;
 pub mod host;
 pub mod local_api;
 pub mod panel;
@@ -76,6 +77,7 @@ use transitus_script::host::{
 use transitus_script::python::PythonRunner;
 
 use self::drops::ScriptImport;
+use self::holds::{Hold, TabHolds};
 pub use self::host::{GuiHost, HostCall, Live, UiCall};
 use self::local_api::LocalApi;
 use self::panel::{RunId, ScriptsPanel};
@@ -215,6 +217,8 @@ pub struct Automation {
     next_run: u64,
     /// The runs that take updates, by the key their API calls carry.
     run_keys: HashMap<RunKey, RunId>,
+    /// The tabs the runs started here hold.
+    holds: TabHolds,
     /// The dropped files waiting for the rest of their drop before they are copied.
     dropped: Vec<PathBuf>,
     /// The dialogs of the scripts' `ui.*` questions.
@@ -241,6 +245,7 @@ impl Default for Automation {
             data_dir: None,
             next_run: 1,
             run_keys: HashMap::new(),
+            holds: TabHolds::default(),
             dropped: Vec::new(),
             prompts: ScriptPrompts::default(),
             scrollback_cap: None,
@@ -269,7 +274,8 @@ impl Automation {
         vault: VaultSlot,
         panels: &mut Panels<crate::app::Message>,
     ) -> Task<Message> {
-        let host = Arc::new(GuiHost::new(self.events.clone(), vault));
+        let host =
+            Arc::new(GuiHost::new(self.events.clone(), vault).with_holds(self.holds.clone()));
         let library = ScriptLibrary::new(library_root.to_owned());
         let builtin = BuiltinLibrary::installed(&current_exe_dir());
         let grants = ScriptGrants::in_config_dir(config_dir, library_root);
@@ -484,7 +490,7 @@ impl Automation {
                         .map(|tab| api::TabId(tab.0))
                         .or_else(|| invoking_tab(windows));
                     let launch = Launch::new(name, asking, tab).with_values(args.to_map());
-                    let task = match self.launch(launch, windows, panel) {
+                    let task = match self.launch(launch, windows, sessions, panel) {
                         Ok(launched) => launched.task,
                         Err(notice) => {
                             // The press happened in the bar, so that is where it is answered.
@@ -509,7 +515,7 @@ impl Automation {
                     panel.on_run_event(id, event);
                 }
                 if finished {
-                    self.forget_run_key(id);
+                    self.run_ended(id);
                 }
             }
             Message::Event(Event::RunUpdates) => {
@@ -518,13 +524,13 @@ impl Automation {
                 }
             }
             Message::Panel(panel::Message::Run(name)) => {
-                return self.pressed(name, Asking::ByScript, windows, panel);
+                return self.pressed(name, Asking::ByScript, windows, sessions, panel);
             }
             Message::Panel(panel::Message::RunAsk(name)) => {
-                return self.pressed(name, Asking::Always, windows, panel);
+                return self.pressed(name, Asking::Always, windows, sessions, panel);
             }
             Message::Parameters(answered) => {
-                let attempted = self.parameters_answered(answered, panel);
+                let attempted = self.parameters_answered(answered, windows, sessions, panel);
                 return Outcome::of(Task::none()).attempted(attempted);
             }
             Message::Panel(panel::Message::Refresh) => {
@@ -600,13 +606,14 @@ impl Automation {
         name: String,
         asking: Asking,
         windows: &WindowModes,
+        sessions: &Sessions,
         panel: Option<&mut ScriptsPanel>,
     ) -> Outcome {
         let Some(panel) = panel else {
             return Outcome::of(Task::none());
         };
         let launch = Launch::new(name, asking, invoking_tab(windows)).in_panel();
-        match self.launch(launch, windows, panel) {
+        match self.launch(launch, windows, sessions, panel) {
             Ok(launched) => Outcome::of(launched.task).attempted(launched.attempted),
             // A refusal is an attempt too: the notice stays on the panel.
             Err(notice) => {
@@ -691,6 +698,7 @@ impl Automation {
             rdp,
             windows,
             data_dir: self.data_dir.as_deref(),
+            holds: self.holds.clone(),
         }
     }
 
@@ -789,8 +797,12 @@ impl Automation {
         &mut self,
         launch: Launch,
         windows: &WindowModes,
+        sessions: &Sessions,
         panel: &mut ScriptsPanel,
     ) -> Result<Launched, String> {
+        if let Some(holder) = launch.tab.and_then(|tab| self.holds.holder(tab)) {
+            return Err(strings::scripts_tab_busy(&holder.script));
+        }
         let (Some(library), Some(scripts), Some(api), Some(host)) =
             (&self.library, &self.scripts, &self.api, &self.host)
         else {
@@ -805,7 +817,7 @@ impl Automation {
         match declared.decide(&launch.provided, launch.asking) {
             Decision::Run(args) => {
                 let origin = RunOrigin::default().with_tab(launch.tab);
-                self.spawn(&launch.name, args, origin, panel);
+                self.spawn(&launch.name, args, origin, windows, sessions, panel);
                 Ok(Launched::attempted(Task::none()))
             }
             Decision::Refuse(reason) => Err(strings::scripts_not_started(&launch.name, &reason)),
@@ -833,6 +845,8 @@ impl Automation {
     fn parameters_answered(
         &mut self,
         answered: Answered,
+        windows: &WindowModes,
+        sessions: &Sessions,
         panel: Option<&mut ScriptsPanel>,
     ) -> bool {
         let Answered {
@@ -849,7 +863,13 @@ impl Automation {
         .with_tab(tab);
         match (result, panel) {
             (Ok(Some(args)), Some(panel)) => {
-                self.spawn(&script, args, origin, panel);
+                match tab.and_then(|tab| self.holds.holder(tab)) {
+                    Some(holder) => {
+                        self.forget(&origin.run);
+                        panel.set_notice(strings::scripts_tab_busy(&holder.script));
+                    }
+                    None => self.spawn(&script, args, origin, windows, sessions, panel),
+                }
                 from_panel
             }
             (Err(reason), Some(panel)) => {
@@ -879,13 +899,24 @@ impl Automation {
         name: &str,
         args: BTreeMap<String, String>,
         origin: RunOrigin,
+        windows: &WindowModes,
+        sessions: &Sessions,
         panel: &mut ScriptsPanel,
     ) {
         let run = origin.run.clone();
+        let tab = origin.tab;
         let unbound = origin.tab.is_none();
         match self.try_spawn(name, args, origin) {
             Ok((id, cancel)) => {
                 panel.started(id, name.to_owned(), cancel);
+                if let Some(tab) = tab.filter(|tab| holds::can_hold(windows, sessions, *tab)) {
+                    let hold = Hold {
+                        run: id,
+                        key: run.clone(),
+                        script: name.to_owned(),
+                    };
+                    self.holds.hold(tab, hold);
+                }
                 if unbound {
                     panel.hint_no_tab();
                 }
@@ -964,8 +995,19 @@ impl Automation {
         }
     }
 
-    /// Stops taking updates for run `id`, which ended.
-    fn forget_run_key(&mut self, id: RunId) {
+    /// Tab `tab` is gone: the run that held it is cancelled, whichever way the tab closed.
+    pub fn tab_closed(&mut self, tab: crate::workspace::TabId, panel: Option<&mut ScriptsPanel>) {
+        let Some(hold) = self.holds.release_tab(api::TabId(tab.get())) else {
+            return;
+        };
+        if let Some(panel) = panel {
+            panel.update(panel::Message::Cancel(hold.run));
+        }
+    }
+
+    /// Stops taking updates for run `id`, which ended, and lets go of the tab it held.
+    fn run_ended(&mut self, id: RunId) {
+        self.holds.release_run(id);
         let keys: Vec<RunKey> = self
             .run_keys
             .iter()

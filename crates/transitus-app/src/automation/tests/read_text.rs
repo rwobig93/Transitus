@@ -47,6 +47,7 @@ fn read(
         rdp: &mut rdp,
         windows: &mut h.windows,
         data_dir: None,
+        holds: TabHolds::default(),
     };
     ask(
         |reply| HostCall::ReadText(request.tab, spec, reply),

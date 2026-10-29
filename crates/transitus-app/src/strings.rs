@@ -5009,6 +5009,11 @@ pub fn scripts_running_trailing(fraction: Option<f32>, elapsed: std::time::Durat
     }
 }
 
+/// Why a script cannot start in a tab another script is running in.
+pub fn scripts_tab_busy(script: &str) -> String {
+    format!("A script is running in this tab: {script}. Wait for it to end or cancel it first")
+}
+
 pub fn scripts_error_line(text: &str) -> String {
     format!("Error: {text}")
 }

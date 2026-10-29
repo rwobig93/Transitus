@@ -2066,6 +2066,11 @@ impl App {
                         .close(*tab, &mut self.sftp, &mut self.panels),
                 );
                 self.files.tab_closed(*tab);
+                self.automation.tab_closed(
+                    *tab,
+                    self.panels
+                        .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id()),
+                );
             }
             // 7-14: VNC tabs raise the same remote display events as RDP ones.
             tasks.push(
@@ -4944,6 +4949,55 @@ mod tests {
             Some(&CommandPanel::panel_id()),
             "a run leaves another drawer open"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_the_tab_a_script_holds_cancels_the_script() {
+        use crate::session::test_support::RecordingTransport;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_linked_by(&dir, Box::new(SharedLink(RecordingTransport::new())));
+        let _ = app.automation.open(
+            dir.path(),
+            dir.path(),
+            &dir.path()
+                .join(transitus_script::host::ScriptLibrary::DIR_NAME),
+            LockedFields::default(),
+            PolicyBaseline::default(),
+            VaultSlot::default(),
+            &mut app.panels,
+        );
+        let library = dir
+            .path()
+            .join(transitus_script::host::ScriptLibrary::DIR_NAME);
+        // The run waits on a host call nobody answers here, so it is still running when the
+        // tab closes.
+        std::fs::write(
+            library.join("wait.lua"),
+            "-- transitus:capabilities\n-- api = [\"tabs:read\"]\ntransitus.tabs.list()\n",
+        )
+        .expect("script");
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        let id = ScriptsPanel::panel_id();
+        let _ = app.update(Message::Automation(automation::Message::Panel(
+            automation::panel::Message::Run("wait.lua".to_owned()),
+        )));
+        let cancelled = |app: &App| {
+            app.panels
+                .host::<ScriptsPanel>(&id)
+                .and_then(|panel| panel.run(RunId(1)))
+                .map(|run| run.cancel.is_cancelled())
+        };
+        assert_eq!(cancelled(&app), Some(false), "running in the tab");
+
+        let main = app.windows.main_window();
+        let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+            main,
+            crate::workspace::Message::CloseTab(tab),
+        )));
+
+        assert_eq!(cancelled(&app), Some(true), "the closed tab cancelled it");
     }
 
     fn held_bar_sends(app: &App) -> usize {

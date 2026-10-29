@@ -25,6 +25,7 @@ mod parameters;
 mod read_text;
 mod run_command;
 mod run_updates;
+mod tab_holds;
 
 /// Hands the one connection its recording transport.
 struct OneTransport(Mutex<VecDeque<RecordingTransport>>);
@@ -106,6 +107,7 @@ async fn the_host_lists_tabs_and_refuses_text_on_remote_displays_and_unknown_tab
         rdp: &mut rdp,
         windows: &mut h.windows,
         data_dir: None,
+        holds: TabHolds::default(),
     };
 
     let tabs = ask(HostCall::Tabs, &mut live).expect("tabs");
@@ -152,6 +154,7 @@ async fn the_host_lists_file_manager_tabs_with_their_state_and_refuses_text_on_t
         rdp: &mut rdp,
         windows: &mut h.windows,
         data_dir: None,
+        holds: TabHolds::default(),
     };
     let id = api::TabId(files.get());
     let listed = |live: &mut Live<'_>| {
@@ -260,6 +263,7 @@ async fn a_script_drives_a_terminal_tab_through_the_gui_host() {
                         rdp: &mut rdp,
                         windows: &mut h.windows,
                         data_dir: None,
+                        holds: TabHolds::default(),
                     });
                 }
             }
@@ -390,6 +394,7 @@ async fn an_invoke_names_the_kind_of_what_went_wrong() {
         rdp: &mut rdp,
         windows: &mut h.windows,
         data_dir: None,
+        holds: TabHolds::default(),
     };
 
     assert_eq!(live.terminal(api::TabId(tab.get())), Ok(tab));
@@ -446,6 +451,7 @@ async fn a_send_and_a_broadcast_type_into_a_vnc_tab_and_write_bytes_to_a_termina
                 rdp: &mut rdp,
                 windows: &mut h.windows,
                 data_dir: None,
+                holds: TabHolds::default(),
             }
         };
     }
@@ -751,6 +757,7 @@ async fn a_local_api_client_lists_sessions_and_tabs_through_the_gui_host() {
                         rdp: &mut rdp,
                         windows: &mut h.windows,
                         data_dir: None,
+                        holds: TabHolds::default(),
                     });
                 }
             }

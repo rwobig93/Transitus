@@ -10,7 +10,7 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Hands the UI thread what the run sends until its end has been applied. With `wakes` false
 /// the wake-ups for updates are lost, as if the UI thread had not got to them before the end.
-async fn settle(rig: &mut Rig, wakes: bool) {
+pub(super) async fn settle(rig: &mut Rig, wakes: bool) {
     loop {
         let event = tokio::time::timeout(RUN_TIMEOUT, rig.rx.recv())
             .await

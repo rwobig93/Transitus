@@ -1,0 +1,241 @@
+//! The tabs a run started in the GUI holds: who holds what, what a second launch, a broadcast
+//! and a closed tab do about it.
+
+use transitus_core::broadcast::SendTarget;
+use transitus_script::api::{BroadcastCaller, LocalShellAccess};
+
+use super::parameters::{FOLDER, Rig, lua, no_tab, pressed};
+use super::run_updates::settle;
+use super::*;
+
+/// A script that waits on a host call the test has not answered yet, so its run goes on until
+/// the test lets it.
+const WAITING: &str =
+    "-- transitus:capabilities\n-- api = [\"tabs:read\"]\ntransitus.tabs.list()\nprint('done')\n";
+
+async fn held() -> (Rig, TabId) {
+    let (h, tab, _transport) = connected().await;
+    let rig = Rig::new(h);
+    rig.write("wait.lua", WAITING);
+    (rig, tab)
+}
+
+fn holder(rig: &Rig, tab: TabId) -> Option<holds::Hold> {
+    rig.automation.holds.holder(api::TabId(tab.get()))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_drawer_run_holds_its_terminal_tab_until_it_ends() {
+    let (mut rig, tab) = held().await;
+
+    let _ = rig.run("wait.lua");
+
+    let hold = holder(&rig, tab).expect("held while it runs");
+    assert_eq!((hold.run, hold.script.as_str()), (RunId(1), "wait.lua"));
+    settle(&mut rig, true).await;
+    assert_eq!(holder(&rig, tab), None, "released at the end");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_bound_to_no_tab_holds_nothing() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("wait.lua", WAITING);
+
+    let _ = rig.run("wait.lua");
+
+    assert_eq!(rig.automation.holds.release_run(RunId(1)), None);
+    settle(&mut rig, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_terminal_and_vnc_tabs_can_be_held() {
+    let (mut rig, terminal) = held().await;
+    let main = rig.h.windows.main_window();
+    let display = rig
+        .h
+        .windows
+        .workspace_mut(main)
+        .expect("main workspace")
+        .open_content(
+            "desk",
+            None,
+            Content::RemoteDisplay(Box::new(RemoteDisplay::blank())),
+        );
+    let can_hold = |rig: &Rig, tab: TabId| {
+        holds::can_hold(&rig.h.windows, &rig.h.sessions, api::TabId(tab.get()))
+    };
+
+    assert!(can_hold(&rig, terminal));
+    assert!(!can_hold(&rig, display));
+
+    let _ = rig.run("wait.lua");
+    assert_eq!(
+        rig.automation.holds.release_run(RunId(1)),
+        None,
+        "the active tab is a remote display"
+    );
+    settle(&mut rig, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_script_with_tabs_any_still_holds_the_tab_it_started_in() {
+    let (mut rig, tab) = held().await;
+    rig.write(
+        "any.lua",
+        "-- transitus:capabilities\n-- api = [\"tabs:read\", \"tabs:any\"]\n\
+         transitus.tabs.list()\n",
+    );
+
+    let _ = rig.run("any.lua");
+
+    assert_eq!(
+        holder(&rig, tab).map(|hold| hold.script),
+        Some("any.lua".to_owned())
+    );
+    settle(&mut rig, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_launch_on_a_held_tab_is_refused_with_a_notice_and_spawns_nothing() {
+    let (mut rig, tab) = held().await;
+    rig.write("other.lua", "print('x')\n");
+    let _ = rig.run("wait.lua");
+
+    let second = rig.run("other.lua");
+
+    assert_eq!(second.units(), 0);
+    assert_eq!(rig.panel().run_count(), 1, "only the first run");
+    assert_eq!(
+        rig.notice(),
+        Some(strings::scripts_tab_busy("wait.lua")),
+        "the notice names the running script"
+    );
+    assert!(rig.attempted, "the press counts for Close on action");
+    assert_eq!(holder(&rig, tab).map(|hold| hold.run), Some(RunId(1)));
+    settle(&mut rig, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_button_hook_on_a_held_tab_is_refused_in_the_bar() {
+    let (mut rig, tab) = held().await;
+    rig.write("other.lua", "print('x')\n");
+    let _ = rig.run("wait.lua");
+
+    let _ = rig.update(pressed("other.lua", &[], false, Some(tab)));
+
+    assert_eq!(
+        rig.bar_notice(),
+        Some(strings::scripts_tab_busy("wait.lua"))
+    );
+    assert_eq!(rig.panel().run_count(), 1);
+    settle(&mut rig, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_form_answered_after_the_tab_became_held_starts_nothing() {
+    let (mut rig, _tab) = held().await;
+    rig.write("form.lua", &lua("", FOLDER, "print(transitus.args.folder)"));
+    let form = rig.run("form.lua");
+    assert!(rig.automation.has_prompt(), "the form is open");
+    let _ = rig.run("wait.lua");
+    assert_eq!(rig.panel().run_count(), 1);
+
+    rig.answer([
+        prompt::Message::Edit(0, prompt::Edit::Text("Lab".into())),
+        prompt::Message::Submit,
+    ]);
+    rig.deliver(form);
+
+    assert_eq!(rig.panel().run_count(), 1, "the form's run did not start");
+    assert_eq!(rig.notice(), Some(strings::scripts_tab_busy("wait.lua")));
+    settle(&mut rig, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_host_names_the_holder_and_a_broadcast_leaves_a_held_tab_out_for_everyone_else() {
+    let (mut rig, tab) = held().await;
+    let _ = rig.run("wait.lua");
+    let hold = holder(&rig, tab).expect("held");
+    let host = rig.automation.host.clone().expect("host");
+    let tab_number = api::TabId(tab.get());
+    let broadcast = |rig: &mut Rig, run: Option<api::RunKey>| {
+        let mut rdp = RdpSessions::default();
+        let mut live = Live {
+            sessions: &mut rig.h.sessions,
+            rdp: &mut rdp,
+            windows: &mut rig.h.windows,
+            data_dir: None,
+            holds: rig.automation.holds.clone(),
+        };
+        ask(
+            |reply| {
+                HostCall::Broadcast(
+                    SendTarget::AllTabsInWindow,
+                    host::Bytes(b"x".to_vec()),
+                    BroadcastCaller {
+                        local_shells: LocalShellAccess::Refused,
+                        run,
+                    },
+                    reply,
+                )
+            },
+            &mut live,
+        )
+        .expect("broadcast")
+    };
+
+    let named = host.tab_holder(tab_number).expect("holder");
+    assert_eq!(
+        (named.run, named.label),
+        (hold.key.clone(), "wait.lua".to_owned())
+    );
+    assert_eq!(broadcast(&mut rig, None), [], "an anonymous caller");
+    assert_eq!(
+        broadcast(&mut rig, Some(api::RunKey::generate())),
+        [],
+        "another run"
+    );
+    assert_eq!(
+        broadcast(&mut rig, Some(hold.key)),
+        [tab_number],
+        "the holder"
+    );
+    settle(&mut rig, true).await;
+    assert_eq!(
+        broadcast(&mut rig, None),
+        [tab_number],
+        "free again once the run ended"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tab_that_is_gone_cancels_its_run_and_releases_the_hold() {
+    let (mut rig, tab) = held().await;
+    let _ = rig.run("wait.lua");
+    let cancel = rig.panel().run(RunId(1)).expect("run").cancel.clone();
+    assert!(!cancel.is_cancelled());
+
+    rig.automation.tab_closed(
+        tab,
+        rig.panels
+            .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id()),
+    );
+
+    assert!(cancel.is_cancelled());
+    assert!(rig.panel().run(RunId(1)).expect("run").cancel_requested);
+    assert_eq!(holder(&rig, tab), None);
+    settle(&mut rig, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_a_tab_that_holds_nothing_changes_nothing() {
+    let (mut rig, tab) = held().await;
+
+    rig.automation.tab_closed(
+        tab,
+        rig.panels
+            .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id()),
+    );
+
+    assert_eq!(rig.panel().run_count(), 0);
+}

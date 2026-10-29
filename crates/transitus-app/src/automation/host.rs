@@ -19,8 +19,8 @@ use transitus_core::storage::TypedStore;
 use transitus_script::api::{
     self, ApiError, BroadcastCaller, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind, Host,
     HostFuture, ProfileValidators, ReadTextSpec, RunCommandSpec, RunKey, RunUpdate, ScreenText,
-    SendResult, TabInfo, TabKind, TabState, TextPage, TextRows, UiAnswer, UiPrompt, WaitMatch,
-    WaitPattern,
+    SendResult, TabHolder, TabInfo, TabKind, TabState, TextPage, TextRows, UiAnswer, UiPrompt,
+    WaitMatch, WaitPattern,
 };
 use transitus_ssh::profile::AlgorithmValidator;
 use transitus_term::grid::{Grid, Row};
@@ -31,6 +31,7 @@ use transitus_vault::{EntryKind, Vault, VaultError};
 
 use super::Event;
 use super::command::{CaptureStart, CommandRun, CommandTarget};
+use super::holds::TabHolds;
 use super::prompt::PromptId;
 use super::run_board::RunBoard;
 use crate::files::{self, FilesTab};
@@ -123,6 +124,7 @@ pub struct Live<'a> {
     pub rdp: &'a mut RdpSessions,
     pub windows: &'a mut WindowModes,
     pub data_dir: Option<&'a Path>,
+    pub holds: TabHolds,
 }
 
 impl HostCall {
@@ -451,11 +453,19 @@ impl Live<'_> {
             .collect();
         caller.local_shells.admit_tabs("broadcast.send", &local)?;
         let tabs = SendTabs::new(self.windows, self.sessions);
+        // A tab another run holds takes nothing from this caller.
+        let held_by_other = |tab: TabId| {
+            self.holds
+                .holder(api::TabId(tab.get()))
+                .is_some_and(|hold| caller.run.as_ref() != Some(&hold.key))
+        };
         Ok(resolved
             .into_iter()
             .filter(|tab| {
-                tabs.kind(*tab)
-                    .is_some_and(|kind| Self::deliver(&tabs, *tab, kind, bytes).is_ok())
+                !held_by_other(*tab)
+                    && tabs
+                        .kind(*tab)
+                        .is_some_and(|kind| Self::deliver(&tabs, *tab, kind, bytes).is_ok())
             })
             .map(|tab| api::TabId(tab.get()))
             .collect())
@@ -529,6 +539,8 @@ pub struct GuiHost {
     next_prompt: AtomicU64,
     /// Numbers the shell-mode captures of `tabs.run_command`.
     next_capture: AtomicU64,
+    /// The tabs the app's own runs hold, which broadcasts leave out and writes respect.
+    holds: TabHolds,
     /// Where the updates of runs wait for the UI thread.
     board: RunBoard,
 }
@@ -552,8 +564,16 @@ impl GuiHost {
             vault,
             next_prompt: AtomicU64::new(1),
             next_capture: AtomicU64::new(1),
+            holds: TabHolds::default(),
             board: RunBoard::default(),
         }
+    }
+
+    /// Shares `holds` with the app, which fills them.
+    #[must_use]
+    pub fn with_holds(mut self, holds: TabHolds) -> Self {
+        self.holds = holds;
+        self
     }
 
     /// The board the runs' progress and results are posted to.
@@ -632,6 +652,13 @@ pub(super) async fn ask_ui<T>(
 }
 
 impl Host for GuiHost {
+    fn tab_holder(&self, tab: api::TabId) -> Option<TabHolder> {
+        self.holds.holder(tab).map(|hold| TabHolder {
+            run: hold.key,
+            label: hold.script,
+        })
+    }
+
     fn run_update(&self, run: RunKey, update: RunUpdate) -> HostFuture<'_, ()> {
         if self.board.post(&run, update) {
             let _ = self.calls.send(Event::RunUpdates);

@@ -56,6 +56,7 @@ impl Ui {
                     rdp: &mut self.rdp,
                     windows: &mut self.h.windows,
                     data_dir: None,
+                    holds: TabHolds::default(),
                 });
                 self.answered += 1;
             }

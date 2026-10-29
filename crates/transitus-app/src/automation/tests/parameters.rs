@@ -7,13 +7,14 @@ use crate::file_browser::tests::outputs;
 
 const RUN_TIMEOUT: Duration = Duration::from_secs(20);
 
-const FOLDER: &str = "[[parameter]]\nname = \"folder\"\ntype = \"string\"\nrequired = true\n";
+pub(super) const FOLDER: &str =
+    "[[parameter]]\nname = \"folder\"\ntype = \"string\"\nrequired = true\n";
 const MODE: &str = "[[parameter]]\nname = \"mode\"\ntype = \"choice\"\n\
     choices = [\"fast\", \"safe\"]\ndefault = \"safe\"\n";
 const PASSWORD: &str = "[[parameter]]\nname = \"password\"\ntype = \"secret\"\nrequired = true\n";
 
 /// A Lua script with `parameters` (TOML) declared and `body` after them.
-fn lua(header: &str, parameters: &str, body: &str) -> String {
+pub(super) fn lua(header: &str, parameters: &str, body: &str) -> String {
     let comment =
         |text: &str| -> String { text.lines().map(|line| format!("-- {line}\n")).collect() };
     format!(
@@ -29,14 +30,14 @@ pub(super) fn no_tab() -> Harness {
 
 /// The scripts panel and the automation over a harness.
 pub(super) struct Rig {
-    h: Harness,
+    pub(super) h: Harness,
     pub(super) automation: Automation,
-    panels: Panels<crate::app::Message>,
+    pub(super) panels: Panels<crate::app::Message>,
     rdp: RdpSessions,
     pub(super) rx: mpsc::UnboundedReceiver<Event>,
     clock: Arc<ManualClock>,
     /// Whether the last update reported a run attempted from the panel.
-    attempted: bool,
+    pub(super) attempted: bool,
 }
 
 impl Rig {
@@ -104,12 +105,12 @@ impl Rig {
             .expect("scripts panel")
     }
 
-    fn notice(&mut self) -> Option<String> {
+    pub(super) fn notice(&mut self) -> Option<String> {
         self.panel().notice().map(str::to_owned)
     }
 
     /// The notice of the button bar, where a press that does not start is answered.
-    fn bar_notice(&mut self) -> Option<String> {
+    pub(super) fn bar_notice(&mut self) -> Option<String> {
         self.panels
             .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
             .expect("button bar panel")
@@ -118,7 +119,7 @@ impl Rig {
     }
 
     /// Answers the dialog on screen once it has been there long enough.
-    fn answer(&mut self, messages: impl IntoIterator<Item = prompt::Message>) {
+    pub(super) fn answer(&mut self, messages: impl IntoIterator<Item = prompt::Message>) {
         self.clock.advance(prompt::ARMING_DELAY);
         for message in messages {
             let _ = self.update(Message::Prompt(message));
@@ -127,7 +128,7 @@ impl Rig {
 
     /// Delivers what the form's task yields once its dialog is answered; the messages are
     /// returned as they were delivered.
-    fn deliver(&mut self, task: Task<Message>) -> Vec<Message> {
+    pub(super) fn deliver(&mut self, task: Task<Message>) -> Vec<Message> {
         let messages = outputs(task);
         for message in messages.clone() {
             let _ = self.update(message);
@@ -145,7 +146,11 @@ impl Rig {
                 .expect("open")
             {
                 Event::Run(_, RunEvent::Line(_, line)) => lines.push(line),
-                Event::Run(_, RunEvent::Finished { succeeded }) => return (succeeded, lines),
+                // The UI thread sees the end, which lets go of what the run held.
+                event @ Event::Run(_, RunEvent::Finished { succeeded }) => {
+                    let _ = self.update(Message::Event(event));
+                    return (succeeded, lines);
+                }
                 // The UI thread answers what the script asks the app.
                 event @ Event::Host(_) => {
                     let _ = self.update(Message::Event(event));
@@ -155,7 +160,7 @@ impl Rig {
         }
     }
 
-    fn nothing_started(&mut self) -> bool {
+    pub(super) fn nothing_started(&mut self) -> bool {
         self.panel().run_count() == 0 && self.rx.try_recv().is_err()
     }
 }
@@ -351,7 +356,7 @@ fn hook_args(pairs: &[&str]) -> HookArgs {
 }
 
 /// A button press as the bar reports it: `ask` is the button's flag, `tab` the pressing tab.
-fn pressed(name: &str, args: &[&str], ask: bool, tab: Option<TabId>) -> Message {
+pub(super) fn pressed(name: &str, args: &[&str], ask: bool, tab: Option<TabId>) -> Message {
     Message::Event(Event::Hook(
         name.to_owned(),
         hook_args(args),
@@ -360,7 +365,7 @@ fn pressed(name: &str, args: &[&str], ask: bool, tab: Option<TabId>) -> Message 
     ))
 }
 
-const HOOKED: &str = "print(transitus.args.folder, transitus.args.mode)";
+pub(super) const HOOKED: &str = "print(transitus.args.folder, transitus.args.mode)";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_button_hook_gets_its_values_checked_but_never_a_form() {

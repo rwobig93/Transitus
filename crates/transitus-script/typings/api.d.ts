@@ -382,7 +382,7 @@ export type ErrorKind =
 	| "tab_not_bound"
 	/** The run is bound to one tab and the call acts on another, or on tabs it cannot name in advance; acting on other tabs needs the `tabs:any` scope. Also a call that types into or runs a command in a local shell tab without the `tabs:local` scope. */
 	| "tab_out_of_scope"
-	/** The tab the run is bound to was closed. */
+	/** The tab the run is bound to is closed, or is a restored tab that has not connected yet. */
 	| "tab_gone";
 
 /** A runtime change, delivered to every subscriber (scripts, RPC clients, the GUI). Events carry ids, not contents: a subscriber reads what it needs. */

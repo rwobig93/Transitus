@@ -175,6 +175,7 @@ async fn a_call_after_the_bound_tab_closed_is_tab_gone() {
     let gone = gone.expect_err("closed");
     assert_eq!(gone.kind, ErrorKind::TabGone);
     assert!(gone.message.contains("tab 1"), "{gone}");
+    assert!(gone.message.contains("has not connected yet"), "{gone}");
     assert_eq!(kind(store), ErrorKind::NotFound, "not about a tab");
     assert!(read.is_ok());
 }

@@ -36,7 +36,7 @@ pub enum ErrorKind {
     /// advance; acting on other tabs needs the `tabs:any` scope. Also a call that types into or
     /// runs a command in a local shell tab without the `tabs:local` scope.
     TabOutOfScope,
-    /// The tab the run is bound to was closed.
+    /// The tab the run is bound to is closed, or is a restored tab that has not connected yet.
     TabGone,
 }
 

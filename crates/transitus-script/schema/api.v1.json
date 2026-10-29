@@ -1408,7 +1408,7 @@
         },
         {
           "const": "tab_gone",
-          "description": "The tab the run is bound to was closed.",
+          "description": "The tab the run is bound to is closed, or is a restored tab that has not connected yet.",
           "type": "string"
         }
       ]

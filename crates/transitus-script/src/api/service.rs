@@ -209,7 +209,10 @@ impl Api {
         (!tabs.iter().any(|tab| tab.id == bound)).then(|| {
             ApiError::new(
                 ErrorKind::TabGone,
-                format!("tab {}, which this run is bound to, was closed", bound.0),
+                format!(
+                    "tab {}, which this run is bound to, is closed or has not connected yet",
+                    bound.0
+                ),
             )
         })
     }

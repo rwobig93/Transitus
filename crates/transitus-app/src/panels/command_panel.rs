@@ -45,11 +45,11 @@ use crate::session::Sessions;
 use crate::strings;
 use crate::style;
 use crate::vnc::input::Refusal;
-use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_hook::{ArrowKey, key_hook};
 use crate::widgets::key_select::{KeySelect, key_select};
 use crate::widgets::named_button::with_reason;
+use crate::widgets::ui::ButtonKind;
 use crate::window_modes::WindowModes;
 use crate::workspace::TabId;
 
@@ -857,10 +857,13 @@ impl CommandPanel {
             .placeholder(strings::COMMAND_HISTORY_PLACEHOLDER)
             .text_size(SMALL_TEXT_SIZE),
         );
-        options = options.push(small_button(
-            strings::COMMAND_CLEAR_HISTORY,
-            (!self.prefs.history.entries().is_empty()).then_some(Message::ClearHistory),
-        ));
+        options = options.push(
+            ButtonKind::Secondary
+                .compact(strings::COMMAND_CLEAR_HISTORY)
+                .on_press_maybe(
+                    (!self.prefs.history.entries().is_empty()).then_some(Message::ClearHistory),
+                ),
+        );
         options = options.push(
             key_check(self.prefs.record_history)
                 .label(strings::COMMAND_RECORD_HISTORY)
@@ -888,10 +891,11 @@ impl CommandPanel {
                 .text_size(SMALL_TEXT_SIZE)
                 .on_toggle(Message::NoRecordToggled),
             with_reason(
-                small_button(
-                    strings::COMMAND_SEND,
-                    (!targets.is_empty() && raw_problem.is_none()).then_some(Message::Send)
-                ),
+                ButtonKind::Secondary
+                    .compact(strings::COMMAND_SEND)
+                    .on_press_maybe(
+                        (!targets.is_empty() && raw_problem.is_none()).then_some(Message::Send)
+                    ),
                 targets
                     .is_empty()
                     .then_some(strings::SEND_DISABLED_NO_TARGETS),
@@ -938,9 +942,12 @@ impl CommandPanel {
     /// Chips that add a key token to the end of the input; the text input has no caret API, so
     /// a token always lands after what is already typed.
     fn key_chips(&self) -> Element<'_, Message> {
-        row(strings::COMMAND_KEY_CHIPS
-            .iter()
-            .map(|(label, key)| small_button(label, Some(Message::InsertKey(*key)))))
+        row(strings::COMMAND_KEY_CHIPS.iter().map(|(label, key)| {
+            ButtonKind::Secondary
+                .compact(*label)
+                .on_press(Message::InsertKey(*key))
+                .into()
+        }))
         .spacing(GAP)
         .wrap()
         .into()
@@ -955,7 +962,9 @@ impl CommandPanel {
                 .size(SMALL_TEXT_SIZE)
                 .padding(2.0)
                 .width(Length::Fill),
-            small_button(strings::COMMAND_SAVE_GROUP, Some(Message::SaveGroup)),
+            ButtonKind::Secondary
+                .compact(strings::COMMAND_SAVE_GROUP)
+                .on_press(Message::SaveGroup),
         ]
         .spacing(GAP)
         .align_y(Alignment::Center)
@@ -975,12 +984,15 @@ impl CommandPanel {
             .size(SMALL_TEXT_SIZE)
             .padding(2.0)
             .width(Length::Fill),
-            small_button(strings::COMMAND_RENAME_GROUP, Some(Message::RenameGroup)),
-            small_button(
-                strings::COMMAND_GROUP_USE_SELECTED,
-                Some(Message::UseSelectedAsMembers)
-            ),
-            small_button(strings::COMMAND_DELETE_GROUP, Some(Message::DeleteGroup)),
+            ButtonKind::Secondary
+                .compact(strings::COMMAND_RENAME_GROUP)
+                .on_press(Message::RenameGroup),
+            ButtonKind::Secondary
+                .compact(strings::COMMAND_GROUP_USE_SELECTED)
+                .on_press(Message::UseSelectedAsMembers),
+            ButtonKind::Secondary
+                .compact(strings::COMMAND_DELETE_GROUP)
+                .on_press(Message::DeleteGroup),
         ]
         .spacing(GAP)
         .align_y(Alignment::Center)
@@ -1051,14 +1063,6 @@ impl CommandPanel {
     }
 }
 
-fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
-    key_button(text(label.to_owned()).size(SMALL_TEXT_SIZE))
-        .padding([2.0, 6.0])
-        .style(style::button_secondary)
-        .on_press_maybe(on_press)
-        .into()
-}
-
 impl PanelHost<crate::app::Message> for CommandPanel {
     fn id(&self) -> PanelId {
         Self::panel_id()
@@ -1078,6 +1082,10 @@ impl PanelHost<crate::app::Message> for CommandPanel {
 
     fn view(&self) -> Element<'_, crate::app::Message> {
         self.content().map(crate::app::Message::CommandPanel)
+    }
+
+    fn offers_close_on_action(&self) -> bool {
+        true
     }
 
     fn quick_actions(&self) -> Option<Element<'_, crate::app::Message>> {

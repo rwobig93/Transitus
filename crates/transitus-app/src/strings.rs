@@ -957,6 +957,7 @@ pub fn panel_layout_save_failed(reason: &str) -> String {
 // Extensibility drawer (18-16)
 /// The header button that closes the open Extensibility drawer.
 pub const DRAWER_CLOSE: &str = "Close";
+pub const DRAWER_CLOSE_ON_ACTION: &str = "Close on action";
 
 // Session list hover (18-20)
 /// The pin button of a left panel's header shows the panel's state: a marker and a word on its

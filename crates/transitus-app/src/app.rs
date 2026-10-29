@@ -1275,7 +1275,14 @@ impl App {
                     return Task::none();
                 };
                 let tabs = SendTabs::new(&self.windows, &self.sessions);
-                return bars.update(message, &tabs).map(Message::ButtonBar);
+                let task = bars.update(message, &tabs).map(Message::ButtonBar);
+                if bars.take_acted() {
+                    return Task::batch([
+                        task,
+                        self.panels.action_done(&ButtonBarPanel::panel_id()),
+                    ]);
+                }
+                return task;
             }
             Message::RemoteDisplay(message) => {
                 crate::widgets::remote_display::demo::route(&mut self.panels, message);
@@ -1828,8 +1835,10 @@ impl App {
             return Task::none();
         };
         let was_asking = panel.is_asking();
+        let mut attempted = false;
         if let Some(dispatch) = panel.update(message) {
             panel.delivered(dispatch.deliver(&SendTabs::new(&self.windows, &self.sessions)));
+            attempted = true;
         }
         let focus = if panel.is_asking() && !was_asking {
             CommandPanel::question_focus().map(Message::CommandPanel)
@@ -1843,6 +1852,10 @@ impl App {
                 .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
         {
             bars.refresh_groups();
+        }
+        // Every delivery counts as an attempt, whether or not a session was reached.
+        if attempted {
+            return Task::batch([focus, self.panels.action_done(&CommandPanel::panel_id())]);
         }
         focus
     }
@@ -4793,6 +4806,67 @@ mod tests {
             .map(|tab| tab.label_parts().main.to_owned());
         assert_eq!(target(&app), shown, "the newly active tab");
         assert_ne!(target(&app).as_deref(), Some("ops@core"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_button_bar_press_closes_its_drawer_only_with_close_on_action() {
+        use transitus_core::button_bar::{BarExport, ButtonAction, EscapedString};
+        use transitus_core::model::{Button, ButtonBar, ButtonBarId};
+
+        use crate::session::test_support::{RecordingTransport, wait_until};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transport = RecordingTransport::new();
+        let mut app = app_linked_by(&dir, Box::new(SharedLink(transport.clone())));
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        let id = ButtonBarPanel::panel_id();
+        app.panels
+            .host_mut::<ButtonBarPanel>(&id)
+            .expect("registered")
+            .open(
+                dir.path(),
+                dir.path(),
+                crate::session_lock::VaultSlot::default(),
+            );
+        let bar = ButtonBar {
+            id: ButtonBarId::random(),
+            name: "Ops".into(),
+            buttons: vec![Button {
+                label: "Go".into(),
+                action: ButtonAction::SendString(EscapedString::parse("go").expect("parses")),
+                hook_args: Default::default(),
+                hook_ask: false,
+            }],
+            schema_version: ButtonBar::SCHEMA_VERSION,
+        };
+        let export = BarExport::from_bars([&bar]).to_toml().expect("export");
+        let _ = app.update(Message::ButtonBar(
+            button_bar_panel::Message::ClipboardRead(Some(export)),
+        ));
+        let _ = app.after_windows_changed();
+        let press = |app: &mut App| {
+            let _ = app.update(Message::ButtonBar(button_bar_panel::Message::Pressed(0)));
+        };
+
+        let _ = app.panels.open_drawer(&id);
+        press(&mut app);
+        assert_eq!(app.panels.dock().drawer(), Some(&id), "off: stays open");
+
+        let _ = app.update(Message::Panels(panels::Message::ToggleCloseOnAction(
+            id.clone(),
+        )));
+        press(&mut app);
+        assert_eq!(app.panels.dock().drawer(), None, "on: the press closes it");
+        wait_until(|| transport.written() == b"gogo").await;
+
+        let _ = app.panels.open_drawer(&CommandPanel::panel_id());
+        press(&mut app);
+        assert_eq!(
+            app.panels.dock().drawer(),
+            Some(&CommandPanel::panel_id()),
+            "a press in the strip leaves another drawer open"
+        );
     }
 
     fn held_bar_sends(app: &App) -> usize {
@@ -10083,6 +10157,86 @@ mod tests {
         let task = app.update(Message::CommandPanel(command_panel::Message::Cancel));
         assert!(!app.panels.has_popup());
         assert_eq!(task.units(), 0);
+    }
+
+    /// Switches Close on action of the send drawer on, opens the drawer and types `show`.
+    fn arm_the_send_drawer(app: &mut App, close_on_action: bool) {
+        let id = CommandPanel::panel_id();
+        if app.panels.dock().close_on_action(&id) != close_on_action {
+            let _ = app.update(Message::Panels(panels::Message::ToggleCloseOnAction(
+                id.clone(),
+            )));
+        }
+        let _ = app.panels.open_drawer(&id);
+        for message in [
+            command_panel::Message::TargetChosen(command_panel::TargetChoice::Window),
+            command_panel::Message::InputChanged(command_panel::Typed("show".to_owned())),
+        ] {
+            let _ = app.update(Message::CommandPanel(message));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_send_closes_the_send_drawer_only_with_close_on_action_and_even_when_it_failed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let id = CommandPanel::panel_id();
+        let tab = quick_telnet(&mut app, 23);
+        assert!(!app.sessions.is_connected(tab), "the write will fail");
+
+        arm_the_send_drawer(&mut app, false);
+        let _ = app.update(Message::CommandPanel(command_panel::Message::Send));
+        assert_eq!(app.panels.dock().drawer(), Some(&id), "off: stays open");
+
+        arm_the_send_drawer(&mut app, true);
+        let _ = app.update(Message::CommandPanel(command_panel::Message::Send));
+        assert_eq!(
+            app.panels.dock().drawer(),
+            None,
+            "on: an attempted send closes it"
+        );
+        let panel = app.panels.host::<CommandPanel>(&id).expect("registered");
+        assert_eq!(
+            panel.notice(),
+            Some(strings::command_sent(0, 1).as_str()),
+            "the failure stays readable after the drawer closed"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_send_that_needs_confirming_closes_the_drawer_only_after_the_confirm() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let id = CommandPanel::panel_id();
+        app.panels
+            .host_mut::<CommandPanel>(&id)
+            .expect("registered")
+            .open(dir.path(), &dir.path().join("data"));
+        for port in [23, 24] {
+            let _ = quick_telnet(&mut app, port);
+        }
+        for message in [
+            settings_screen::Message::SendThresholdEdited("1".to_owned()),
+            settings_screen::Message::SendThresholdSubmitted,
+        ] {
+            let _ = app.update(Message::Settings(message));
+        }
+        arm_the_send_drawer(&mut app, true);
+
+        let _ = app.update(Message::CommandPanel(command_panel::Message::Send));
+        assert!(app.panels.has_popup(), "the question is up");
+        assert_eq!(app.panels.dock().drawer(), Some(&id), "nothing sent yet");
+
+        let _ = app.update(Message::CommandPanel(command_panel::Message::Cancel));
+        assert_eq!(app.panels.dock().drawer(), Some(&id), "a declined confirm");
+
+        let _ = app.update(Message::CommandPanel(command_panel::Message::Send));
+        let _ = app.update(Message::CommandPanel(command_panel::Message::Confirm));
+        assert_eq!(
+            app.panels.dock().drawer(),
+            None,
+            "the confirmed send closes it"
+        );
     }
 
     // ---- Settings rows owned by the panels ----

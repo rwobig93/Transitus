@@ -285,6 +285,12 @@ pub trait PanelHost<M: 'static>: Any {
     /// The dock's pinned state of a panel that [owns its pin](Self::owns_pin): called on every
     /// [`Panels::sync`], including the first one after the saved layout was applied.
     fn pinned_changed(&mut self, _pinned: bool) {}
+
+    /// The panel offers the header toggle that closes the drawer after an action in it (see
+    /// [`Panels::action_done`]). Only bottom panels have a drawer to close.
+    fn offers_close_on_action(&self) -> bool {
+        false
+    }
 }
 
 /// Why [`Panels::register`] refused a panel.
@@ -344,6 +350,8 @@ pub enum Message {
     ResizeDivider(Heading),
     /// The View menu showed or hid a part of the window.
     ToggleView(ViewItem),
+    /// The Close on action toggle of a drawer header was switched.
+    ToggleCloseOnAction(PanelId),
 }
 
 /// The panels of the main window: the registered hosts plus the dock state around them.
@@ -544,6 +552,10 @@ impl<M: Send + 'static> Panels<M> {
                 let view = self.dock.layout().view.toggled(item);
                 self.dock.set_view(view);
             }
+            Message::ToggleCloseOnAction(id) => {
+                let on = !self.dock.close_on_action(&id);
+                self.dock.set_close_on_action(&id, on);
+            }
             Message::ResizeDivider(heading) => {
                 // The slot of the panel with keyboard focus, when that panel is docked or the
                 // open drawer: the keyboard has no pointer to say which divider it means.
@@ -560,6 +572,16 @@ impl<M: Send + 'static> Panels<M> {
             }
         }
         self.persist();
+        self.sync()
+    }
+
+    /// Tells the panels that an action in drawer panel `id` was attempted, whatever its outcome:
+    /// the drawer closes when `id` is the open drawer and its Close on action switch is on.
+    pub fn action_done(&mut self, id: &PanelId) -> Task<M> {
+        if self.dock.close_on_action(id) && self.dock.drawer() == Some(id) {
+            self.dock.close_drawer();
+            self.persist();
+        }
         self.sync()
     }
 
@@ -1206,6 +1228,54 @@ mod tests {
         let _ = panels.sync();
         assert_eq!(log(&panels, "b").len(), 8, "opened and closed again");
         assert_eq!(log(&panels, "a").len(), 4, "a heard nothing more");
+    }
+
+    #[test]
+    fn an_attempted_action_closes_the_drawer_only_when_the_panel_asked_for_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panels = panels_with(&[("cmd", Slot::Bottom), ("bars", Slot::Bottom)]);
+        panels.load_persisted(dir.path());
+        let open = |panels: &mut Panels<()>, name: &str| {
+            let _ = panels.update(Message::TabClicked(id(name)));
+        };
+
+        open(&mut panels, "cmd");
+        let _ = panels.action_done(&id("cmd"));
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")), "off by default");
+
+        let _ = panels.update(Message::ToggleCloseOnAction(id("cmd")));
+        assert!(panels.dock().close_on_action(&id("cmd")));
+        assert!(!panels.dock().close_on_action(&id("bars")), "per drawer");
+        let _ = panels.action_done(&id("bars"));
+        assert_eq!(
+            panels.dock().drawer(),
+            Some(&id("cmd")),
+            "an action in another panel leaves the open drawer"
+        );
+        let _ = panels.action_done(&id("cmd"));
+        assert_eq!(panels.dock().drawer(), None);
+        let _ = panels.action_done(&id("cmd"));
+        assert_eq!(panels.dock().drawer(), None, "a closed drawer stays closed");
+
+        let mut restarted = panels_with(&[("cmd", Slot::Bottom), ("bars", Slot::Bottom)]);
+        restarted.load_persisted(dir.path());
+        assert!(restarted.dock().close_on_action(&id("cmd")), "saved");
+
+        let _ = panels.update(Message::ToggleCloseOnAction(id("cmd")));
+        open(&mut panels, "cmd");
+        let _ = panels.action_done(&id("cmd"));
+        assert_eq!(
+            panels.dock().drawer(),
+            Some(&id("cmd")),
+            "switched off again"
+        );
+    }
+
+    #[test]
+    fn a_docked_panel_has_no_close_on_action() {
+        let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        let _ = panels.update(Message::ToggleCloseOnAction(id("tree")));
+        assert!(!panels.dock().close_on_action(&id("tree")));
     }
 
     #[test]

@@ -50,10 +50,6 @@ mod tests {
             "the button bars drawer still has its own small buttons",
         ),
         (
-            "panels/command_panel.rs",
-            "the send to sessions drawer still has its own small button",
-        ),
-        (
             "panels/view.rs",
             "the tab strip still styles its tab buttons",
         ),

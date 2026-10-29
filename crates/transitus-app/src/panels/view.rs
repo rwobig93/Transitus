@@ -200,6 +200,14 @@ impl<M: Clone + Send + 'static> Panels<M> {
             header = header.lead(actions);
         }
         header = if self.dock.slot_of(&id) == Some(Slot::Bottom) {
+            if host.offers_close_on_action() {
+                let target = id.clone();
+                header = header.toggle(
+                    strings::DRAWER_CLOSE_ON_ACTION,
+                    self.dock.close_on_action(&id),
+                    move |_| wrap(Message::ToggleCloseOnAction(target.clone())),
+                );
+            }
             header.close(strings::DRAWER_CLOSE, wrap(Message::CloseDrawer))
         } else {
             let close_label = if docked {
@@ -558,6 +566,56 @@ mod tests {
             slots = layout::Slots::default();
             panels.fill_slots(&mut slots, |message| message);
         }
+    }
+
+    /// A bottom panel that offers the Close on action switch.
+    struct Closing(&'static str);
+
+    impl PanelHost<Message> for Closing {
+        fn id(&self) -> PanelId {
+            PanelId::new(self.0)
+        }
+        fn title(&self) -> &str {
+            self.0
+        }
+        fn icon(&self) -> &str {
+            "C"
+        }
+        fn slots(&self) -> &[Slot] {
+            &[Slot::Bottom]
+        }
+        fn view(&self) -> Element<'_, Message> {
+            space::horizontal().into()
+        }
+        fn offers_close_on_action(&self) -> bool {
+            true
+        }
+    }
+
+    /// The drawer header holds the Close on action switch before Close only for a panel that offers
+    /// it, and the switch is reached by Tab and pressed by Space.
+    #[test]
+    fn the_drawer_header_has_the_close_on_action_switch_only_for_a_panel_that_offers_it() {
+        use iced::keyboard::key::Named;
+
+        let mut panels = Panels::<Message>::default();
+        panels
+            .register(Closing("send"), Slot::Bottom)
+            .expect("bottom");
+        panels.register(Blank("log"), Slot::Bottom).expect("bottom");
+        let pressed = |panels: &mut Panels<Message>, drawer: &str| {
+            let _ = panels.update(Message::TabClicked(PanelId::new(drawer)));
+            let mut slots = layout::Slots::default();
+            panels.fill_slots(&mut slots, |message| message);
+            let drawer = slots.overlay.take().expect("the open drawer floats");
+            debug(Probe::new(drawer).activate_each(Named::Space))
+        };
+
+        assert_eq!(
+            pressed(&mut panels, "send"),
+            ["[ToggleCloseOnAction(PanelId(\"send\"))]", "[CloseDrawer]"]
+        );
+        assert_eq!(pressed(&mut panels, "log"), ["[CloseDrawer]"]);
     }
 
     /// Panels `tree` (left, collapsed to an edge tab) and `log` (bottom, a closed drawer tab).

@@ -67,6 +67,8 @@ pub struct PanelPref {
     pub pinned: bool,
     /// A collapsed pinned panel is reduced to an edge tab until expanded.
     pub collapsed: bool,
+    /// A drawer panel that closes the drawer once an action in it was attempted.
+    pub close_on_action: bool,
 }
 
 impl Default for PanelPref {
@@ -74,6 +76,7 @@ impl Default for PanelPref {
         Self {
             pinned: true,
             collapsed: false,
+            close_on_action: false,
         }
     }
 }
@@ -417,6 +420,7 @@ mod tests {
         *layout.panel_mut(&PanelId::new("tree")) = PanelPref {
             pinned: false,
             collapsed: true,
+            ..PanelPref::default()
         };
         layout
     }
@@ -459,6 +463,32 @@ mod tests {
         assert_eq!(outcome.layout.left_open_on, OpenOn::Click);
         assert_eq!(outcome.layout.connect_width, None);
         assert_eq!(outcome.layout.connect_width(), CONNECT_WIDTH_DEFAULT);
+    }
+
+    #[test]
+    fn close_on_action_is_off_by_default_round_trips_and_an_old_file_loads_without_it() {
+        assert!(!PanelPref::default().close_on_action);
+        let id = PanelId::new("cmd");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut layout = sample();
+        layout.panel_mut(&id).close_on_action = true;
+        store(&dir).save(&layout).expect("save");
+        assert!(store(&dir).load().layout.panel(&id).close_on_action);
+
+        let old = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            old.path().join(LAYOUT_FILE_NAME),
+            "schema_version = 2
+[panels.cmd]
+pinned = false
+",
+        )
+        .expect("write");
+        let outcome = store(&old).load();
+        assert!(outcome.notice.is_none(), "{:?}", outcome.notice);
+        let pref = outcome.layout.panel(&id);
+        assert!(!pref.pinned && !pref.close_on_action);
     }
 
     #[test]
@@ -617,6 +647,7 @@ mod tests {
         PanelPref {
             pinned: false,
             collapsed: false,
+            close_on_action: false,
         }
     }
 

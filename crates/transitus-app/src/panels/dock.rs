@@ -237,6 +237,19 @@ impl Dock {
         self.layout.panel(id).collapsed
     }
 
+    /// Whether the drawer panel `id` closes the drawer once an action in it was attempted.
+    pub fn close_on_action(&self, id: &PanelId) -> bool {
+        self.layout.panel(id).close_on_action
+    }
+
+    /// Sets [`close_on_action`](Self::close_on_action) of a bottom panel; other panels have no
+    /// drawer to close.
+    pub fn set_close_on_action(&mut self, id: &PanelId, on: bool) {
+        if self.slot_of(id) == Some(Slot::Bottom) {
+            self.layout.panel_mut(id).close_on_action = on;
+        }
+    }
+
     #[allow(dead_code, reason = "API for panels registered later")]
     pub fn is_slot_visible(&self, slot: Slot) -> bool {
         self.layout.slot(slot).visible
@@ -1491,6 +1504,7 @@ mod tests {
         *saved.panel_mut(&id("cmd")) = crate::panels::state::PanelPref {
             pinned: false,
             collapsed: true,
+            ..Default::default()
         };
         let mut dock = Dock::new(saved);
         dock.register(id("cmd"), Slot::Bottom).expect("register");

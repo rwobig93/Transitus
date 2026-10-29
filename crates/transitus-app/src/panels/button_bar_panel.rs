@@ -645,6 +645,8 @@ pub struct ButtonBarPanel {
     visible: bool,
     /// Sends whose delay ended while a modal dialog was open.
     modal: ModalGate<SendPlan>,
+    /// A press or send was attempted since [`take_acted`](Self::take_acted) last asked.
+    acted: bool,
 }
 
 impl Default for ButtonBarPanel {
@@ -667,6 +669,7 @@ impl Default for ButtonBarPanel {
             unreadable_notice: None,
             visible: false,
             modal: ModalGate::default(),
+            acted: false,
         }
     }
 }
@@ -945,6 +948,12 @@ impl ButtonBarPanel {
         self.notice.as_deref()
     }
 
+    /// Whether an action was attempted since the last call; the app then tells the dock, which
+    /// closes the drawer when the user asked for that.
+    pub fn take_acted(&mut self) -> bool {
+        std::mem::take(&mut self.acted)
+    }
+
     pub fn update(&mut self, message: Message, sink: &dyn SendSink) -> Task<Message> {
         match message {
             Message::Tick => self.reload_external(),
@@ -1043,10 +1052,11 @@ impl ButtonBarPanel {
             ButtonAction::RunScriptHook(hook) => {
                 // The run is bound to the tab the bar acts on, the one a text would go to.
                 let tab = self.active.as_ref().map(|active| HookTab(active.tab.get()));
-                if let Err(err) = self
+                let ran = self
                     .hooks
-                    .run(&hook, &button.hook_args, button.hook_ask, tab)
-                {
+                    .run(&hook, &button.hook_args, button.hook_ask, tab);
+                self.acted = true;
+                if let Err(err) = ran {
                     self.notice = Some(strings::button_bars_hook_error(&err));
                 }
                 Task::none()
@@ -1179,6 +1189,7 @@ impl ButtonBarPanel {
     /// Starts every plan of `send` and reports how it went when more than one session is
     /// involved or one was skipped.
     fn deliver(&mut self, send: GroupSend, sink: &dyn SendSink) -> Task<Message> {
+        self.acted = true;
         let (mut tasks, mut failure, mut failed, mut skipped) = (Vec::new(), None, 0, 0);
         let mut locked = Vec::new();
         for plan in &send.plans {
@@ -1663,6 +1674,10 @@ impl PanelHost<crate::app::Message> for ButtonBarPanel {
 
     fn view(&self) -> Element<'_, crate::app::Message> {
         self.content().map(crate::app::Message::ButtonBar)
+    }
+
+    fn offers_close_on_action(&self) -> bool {
+        true
     }
 
     fn quick_actions(&self) -> Option<Element<'_, crate::app::Message>> {
@@ -2680,6 +2695,113 @@ mod tests {
 
         assert!(sink.written().is_empty());
         assert!(panel.pending.is_none());
+    }
+
+    #[test]
+    fn a_plain_press_is_an_attempt() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(&dir, vec![bar("Net", &[("Go", send("go"))])]);
+        panel.set_active(Some(active(None)));
+        let sink = Recorder::default();
+        assert!(!panel.take_acted(), "nothing pressed yet");
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+        assert!(panel.take_acted());
+        assert!(!panel.take_acted(), "asking clears it");
+
+        let _ = panel.update(Message::Tick, &sink);
+        assert!(!panel.take_acted(), "other messages are not attempts");
+    }
+
+    #[test]
+    fn a_press_with_no_session_to_send_to_is_not_an_attempt() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(&dir, vec![bar("Net", &[("Go", send("go"))])]);
+        let sink = Recorder::default();
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert!(!panel.take_acted());
+        assert_eq!(
+            panel.notice.as_deref(),
+            Some(strings::BUTTON_BARS_NO_SESSION)
+        );
+    }
+
+    #[test]
+    fn a_prompt_is_an_attempt_only_once_it_is_submitted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(&dir, vec![bar("Net", &[("V", send("{prompt:Id}"))])]);
+        panel.set_active(Some(active(None)));
+        let sink = Recorder::default();
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+        assert!(!panel.take_acted(), "the question is open");
+        let _ = panel.update(Message::PromptCancelled, &sink);
+        assert!(!panel.take_acted(), "cancelled");
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+        let _ = panel.update(Message::PromptSubmitted, &sink);
+        assert!(panel.take_acted());
+    }
+
+    #[test]
+    fn a_group_send_is_an_attempt_only_once_it_is_confirmed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        set_threshold(&dir, 1);
+        let ids = [SessionId::random(), SessionId::random()];
+        let members = [
+            member(1, "sw1", ids[0], true),
+            member(2, "sw2", ids[1], true),
+        ];
+        let mut panel = group_panel(
+            &dir,
+            vec![bar("Diag", &[("Go", send("go"))])],
+            &members,
+            &ids,
+        );
+        let sink = Recorder::with_sessions(members.to_vec());
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+        assert!(panel.pending.is_some() && !panel.take_acted(), "asks first");
+        let _ = panel.update(Message::PromptCancelled, &sink);
+        assert!(!panel.take_acted(), "declined");
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+        let _ = panel.update(Message::Confirmed, &sink);
+        assert!(panel.take_acted());
+    }
+
+    #[test]
+    fn a_vault_locked_send_and_a_script_hook_are_attempts() {
+        let mut rig = LockedRig::new("a{vault:ID}", false, false);
+        let sink = Recorder::default();
+        let _ = rig.panel.update(Message::Pressed(0), &sink);
+        assert!(rig.panel.take_acted(), "asking to unlock is an attempt");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let hook = ButtonAction::RunScriptHook(ScriptHookId("backup".into()));
+        let mut panel = panel_with(&dir, vec![bar("Ops", &[("Backup", hook)])]);
+        let _ = panel.update(Message::Pressed(0), &sink);
+        assert!(panel.take_acted(), "a hook the engine refused");
+        panel.set_hooks(Box::new(RecordingHooks::default()));
+        let _ = panel.update(Message::Pressed(0), &sink);
+        assert!(panel.take_acted(), "a hook that ran");
+    }
+
+    #[test]
+    fn invoke_is_not_a_click() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ops = bar("Ops", &[("Go", send("go"))]);
+        let ops_id = ops.id;
+        let mut panel = panel_with(&dir, vec![ops]);
+        let sink = Recorder::with_sessions(vec![active(None)]);
+
+        let _ = panel
+            .invoke(TabId::test(1), ops_id, 0, None, &sink)
+            .expect("invoked");
+
+        assert!(!panel.take_acted(), "automation never closes the drawer");
     }
 
     #[test]

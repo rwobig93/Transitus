@@ -431,6 +431,23 @@ impl transitus_ssh::verifier::HostKeyVerifier for SlowVerifier {
             self.inner.verify(context, key).await
         })
     }
+
+    fn verify_noted<'a>(
+        &'a self,
+        context: &'a transitus_ssh::verifier::HostKeyContext,
+        key: &'a russh::keys::PublicKeyOrCertificate,
+    ) -> transitus_ssh::BoxFuture<
+        'a,
+        (
+            transitus_ssh::verifier::HostKeyDecision,
+            Vec<transitus_ssh::events::SshWarning>,
+        ),
+    > {
+        Box::pin(async move {
+            tokio::time::sleep(self.delay).await;
+            self.inner.verify_noted(context, key).await
+        })
+    }
 }
 
 #[tokio::test]

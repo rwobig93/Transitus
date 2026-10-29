@@ -1467,3 +1467,42 @@ impl transitus_ssh::jump::ChainEnvironment for NoHops {
         Box::pin(async { Err(transitus_ssh::jump::HopSetupError("no hops".into())) })
     }
 }
+
+/// A host key verifier that accepts every key and reports one degraded-condition warning from
+/// `verify_noted`, to check that a wrapping verifier forwards the warnings.
+pub struct WarningVerifier;
+
+impl WarningVerifier {
+    pub fn warning() -> transitus_ssh::events::SshWarning {
+        transitus_ssh::events::SshWarning::KnownHostsUnreadable("unreadable".into())
+    }
+}
+
+impl transitus_ssh::verifier::HostKeyVerifier for WarningVerifier {
+    fn verify<'a>(
+        &'a self,
+        _context: &'a transitus_ssh::verifier::HostKeyContext,
+        _key: &'a russh::keys::PublicKeyOrCertificate,
+    ) -> transitus_ssh::BoxFuture<'a, transitus_ssh::verifier::HostKeyDecision> {
+        Box::pin(async { transitus_ssh::verifier::HostKeyDecision::Accept })
+    }
+
+    fn verify_noted<'a>(
+        &'a self,
+        _context: &'a transitus_ssh::verifier::HostKeyContext,
+        _key: &'a russh::keys::PublicKeyOrCertificate,
+    ) -> transitus_ssh::BoxFuture<
+        'a,
+        (
+            transitus_ssh::verifier::HostKeyDecision,
+            Vec<transitus_ssh::events::SshWarning>,
+        ),
+    > {
+        Box::pin(async {
+            (
+                transitus_ssh::verifier::HostKeyDecision::Accept,
+                vec![Self::warning()],
+            )
+        })
+    }
+}

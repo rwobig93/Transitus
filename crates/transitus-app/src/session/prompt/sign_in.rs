@@ -117,7 +117,7 @@ mod tests {
 
     use super::super::{HubEvent, PromptHub};
     use super::*;
-    use crate::session::test_support::bounded;
+    use crate::session::test_support::{WarningVerifier, bounded};
 
     /// The host key question `verifier` asks about `host`:`port`, answered with Reject, and
     /// the decision the connection got.
@@ -176,5 +176,27 @@ mod tests {
         let plain = NotedVerifier::wrap(inner, "dest.lan", 22, None);
         let (note, _) = asked(plain, rx, "dest.lan", 22).await;
         assert_eq!(note, None);
+    }
+
+    #[tokio::test]
+    async fn a_noted_verifier_forwards_the_warnings_of_its_verifier() {
+        let noted = NotedVerifier::wrap(
+            Arc::new(WarningVerifier),
+            "dest.lan",
+            22,
+            Some("sign in note".into()),
+        );
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("key");
+        let presented = PublicKeyOrCertificate::from(key.public_key().clone());
+
+        for host in ["dest.lan", "jump.lan"] {
+            let context = HostKeyContext {
+                host: host.into(),
+                port: 22,
+            };
+            let (decision, warnings) = noted.verify_noted(&context, &presented).await;
+            assert!(matches!(decision, HostKeyDecision::Accept), "{host}");
+            assert_eq!(warnings, [WarningVerifier::warning()], "{host}");
+        }
     }
 }

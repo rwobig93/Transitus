@@ -55,8 +55,8 @@ pub trait HostKeyVerifier: Send + Sync {
 
     /// [`verify`](Self::verify) plus warnings for the UI about a decision taken under degraded
     /// conditions (the accepted key could not be stored, a known_hosts source was unreadable).
-    /// The connection handler calls this one; a wrapping verifier should forward it. Default:
-    /// `verify` with no warnings.
+    /// The connection handler calls this one, so a wrapping verifier (a test double included)
+    /// must forward it or the warnings are lost. Default: `verify` with no warnings.
     fn verify_noted<'a>(
         &'a self,
         context: &'a HostKeyContext,

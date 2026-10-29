@@ -123,7 +123,7 @@ mod tests {
 
     use super::super::{Asker, HubEvent, PromptHub, PromptQueue};
     use super::*;
-    use crate::session::test_support::bounded;
+    use crate::session::test_support::{WarningVerifier, bounded};
 
     fn password_request() -> PromptRequest {
         PromptRequest {
@@ -235,5 +235,21 @@ mod tests {
             bounded(checking).await.expect("task"),
             HostKeyDecision::Reject { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn a_tab_verifier_forwards_the_warnings_of_its_verifier() {
+        let verifier = TabVerifier::new(TabId::test(9), Arc::new(WarningVerifier));
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("key");
+        let presented = PublicKeyOrCertificate::from(key.public_key().clone());
+        let context = HostKeyContext {
+            host: "router".into(),
+            port: 22,
+        };
+
+        let (decision, warnings) = verifier.verify_noted(&context, &presented).await;
+
+        assert!(matches!(decision, HostKeyDecision::Accept));
+        assert_eq!(warnings, [WarningVerifier::warning()]);
     }
 }

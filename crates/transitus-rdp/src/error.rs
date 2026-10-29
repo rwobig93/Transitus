@@ -93,6 +93,14 @@ impl RdpError {
             .then(|| Self::Authentication(reason.to_owned()))
     }
 
+    /// A Server Redirection PDU (MS-RDPBCGR 2.2.13), during the connect or later: this client
+    /// does not follow it yet.
+    pub(crate) fn redirected() -> Self {
+        Self::Protocol(
+            "the server redirected the connection to another server, which is not supported".into(),
+        )
+    }
+
     pub(crate) fn from_connector(error: &ConnectorError) -> Self {
         let text = describe(error);
         match error.kind() {

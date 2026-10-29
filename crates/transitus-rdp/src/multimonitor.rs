@@ -1,26 +1,31 @@
 //! Multi-monitor sessions (7-3): the desktop spread over several local monitors, one monitor
 //! window each ([`MultiMonitor`]).
 //!
-//! # Spike findings (IronRDP 2026-07 release train, versions pinned in Cargo.toml)
+//! # Spike findings (IronRDP 2026-10 release train, versions pinned in Cargo.toml)
 //!
-//! - **Supported:** `ironrdp-displaycontrol` 0.8 builds the MS-RDPEDISP monitor layout PDU for
-//!   up to 16 monitors, each with its position, size, orientation and desktop scale factor
-//!   (exactly one primary, at (0, 0)). `ActiveStage::encode_resize` only sends one primary
-//!   monitor, so the layout is encoded here and sent with `ActiveStage::encode_dvc_messages`
-//!   once the server opened the display control channel.
-//! - **Connect-time monitor data** (TS_UD_CS_MONITOR and _EX): the stock connector sends none,
-//!   so `vendor/ironrdp-connector` takes the monitors in its `Config` ([`MultiMonitor::connect_monitors`]).
-//!   A layout of two or more monitors connects at its bounding box with the monitors announced,
-//!   so the server starts with the real layout: no display control and no Deactivate-Reactivate
-//!   sequence is needed (the layout is not sent again once display control opens). The monitors
-//!   are the ones the display control layout would carry, so both agree. xrdp 0.9 ignores a
-//!   display control layout of the current desktop size, which is why the monitors have to
-//!   travel with the connect.
+//! - **Supported:** `ironrdp-displaycontrol` 0.10 builds the MS-RDPEDISP monitor layout PDU,
+//!   each monitor with its position, size, orientation and desktop scale factor (exactly one
+//!   primary, at (0, 0), no overlaps, every monitor touching another). `ActiveStage::encode_resize`
+//!   only sends one primary monitor, so the layout is encoded here and sent with
+//!   `ActiveStage::encode_dvc_messages` once the server opened the display control channel. A
+//!   local layout with gaps between its monitors (possible on Linux) is not a valid display
+//!   control layout: the primary monitor is then sent alone.
+//! - **Connect-time monitor data** (TS_UD_CS_MONITOR and _EX): the connector's
+//!   `Config::monitor_layout` and `Config::monitor_extended_layout`, built and checked by
+//!   [`ConnectMonitors`] ([`MultiMonitor::connect_monitors`]; the connector itself only checks
+//!   the count). A layout of two or more monitors connects at its bounding box with the
+//!   monitors announced, so the server starts with the real layout: no display control and no
+//!   Deactivate-Reactivate sequence is needed (the layout is not sent again once display
+//!   control opens). The monitors are the ones the display control layout would carry, so both
+//!   agree. xrdp 0.9 ignores a display control layout of the current desktop size, which is why
+//!   the monitors have to travel with the connect.
 //! - **Fallback:** a layout whose bounding box exceeds 8192 px sends no monitor data, and
 //!   neither does a connection to a server that did not set EXTENDED_CLIENT_DATA_SUPPORTED in
 //!   its RDP Negotiation Response (MS-RDPBCGR 2.2.1.2.1; a client must not send extended client
-//!   data to it, 2.2.1.3.6): the session drops the monitors and shrinks the connect desktop
-//!   right after the Connection Confirm (`RdpConfig::settle_monitors`). The
+//!   data to it, 2.2.1.3.6). The connector keeps that flag to itself, so
+//!   `negotiation::ResponseFlagsProbe` reads it from the Connection Confirm, and the session
+//!   drops the monitors and shrinks the connect desktop right after it
+//!   (`RdpConfig::settle_monitors`; the connector gates the blocks on the same flag). The
 //!   session then connects with the primary monitor alone and switches to the layout as soon
 //!   as display control opens: the desktop grows to the bounding box in a Deactivate-Reactivate
 //!   sequence. Until then (and for good on a server without display control: before Windows
@@ -30,10 +35,10 @@
 //!   the other windows stay black. Span mode connects at the bounding box directly, so it
 //!   needs no display control.
 //! - A server given monitor data may answer the Demand Active PDU with its own Monitor Layout
-//!   PDU (xrdp does); the vendored connector accepts it during activation but does not surface
-//!   it, and the maximum monitor count of the display control capabilities is private in
-//!   `ironrdp-displaycontrol`: the layout asked for is the one shown locally, and a server
-//!   that picks another desktop size leaves the part of a monitor it does not cover black.
+//!   PDU (xrdp does); the connector accepts it during activation and the session drops it
+//!   later on, and the maximum monitor count of the display control capabilities is not
+//!   applied: the layout asked for is the one shown locally, and a server that picks another
+//!   desktop size leaves the part of a monitor it does not cover black.
 //!
 //! # Scale
 //!
@@ -42,11 +47,14 @@
 //! pixels, so the windows draw the desktop 1:1. The device scale factor stays 100 %, as
 //! IronRDP's own single-monitor PDU sends it.
 
-use ironrdp_connector::DesktopMonitor;
 use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_displaycontrol::pdu::{
     DeviceScaleFactor, DisplayControlMonitorLayout, DisplayControlPdu, MonitorLayoutEntry,
     MonitorOrientation,
+};
+use ironrdp_pdu::gcc::{
+    ClientMonitorData, ClientMonitorExtendedData, ExtendedMonitorInfo, Monitor as GccMonitor,
+    MonitorFlags, MonitorOrientation as GccOrientation,
 };
 use ironrdp_session::{ActiveStage, SessionError, SessionErrorExt as _, SessionResult};
 use ironrdp_svc::ChannelFlags;
@@ -54,6 +62,132 @@ use transitus_display::{Monitor, MonitorLayout, RemoteInputEvent};
 
 use crate::display::DesktopLayout;
 use crate::error::RdpError;
+
+/// One monitor of the desktop announced in the connection sequence. Positions are relative to
+/// the primary monitor, whose top-left corner is (0, 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopMonitor {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+    pub primary: bool,
+    /// Desktop scale factor in percent (100 to 500).
+    pub desktop_scale_factor: u32,
+}
+
+/// The monitors announced in the connection sequence (TS_UD_CS_MONITOR and _EX); empty when the
+/// session connects with one desktop.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectMonitors(Vec<DesktopMonitor>);
+
+impl ConnectMonitors {
+    /// The most monitors the client monitor data may hold (MS-RDPBCGR 2.2.1.3.6).
+    pub const MAX: usize = 16;
+
+    pub fn new(monitors: Vec<DesktopMonitor>) -> Self {
+        Self(monitors)
+    }
+
+    pub fn monitors(&self) -> &[DesktopMonitor] {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The size of the desktop holding the monitors: their bounding box, the width rounded up
+    /// to an even number.
+    pub fn bounding_box(&self) -> (u32, u32) {
+        let (mut left, mut top, mut right, mut bottom) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+        for monitor in &self.0 {
+            left = left.min(i64::from(monitor.left));
+            top = top.min(i64::from(monitor.top));
+            right = right.max(i64::from(monitor.left) + i64::from(monitor.width));
+            bottom = bottom.max(i64::from(monitor.top) + i64::from(monitor.height));
+        }
+        let extent = |from: i64, to: i64| u32::try_from(to.saturating_sub(from)).unwrap_or(0);
+        (
+            extent(left, right).saturating_add(1) & !1,
+            extent(top, bottom),
+        )
+    }
+
+    /// The client monitor data blocks: 1 to [`Self::MAX`] monitors, exactly one primary at
+    /// (0, 0), none with an empty area. The right and bottom edges are inclusive.
+    pub fn blocks(&self) -> Result<(ClientMonitorData, ClientMonitorExtendedData), RdpError> {
+        let invalid =
+            |reason: String| RdpError::Protocol(format!("invalid monitor list: {reason}"));
+        if !(1..=Self::MAX).contains(&self.0.len()) {
+            return Err(invalid(format!(
+                "{} monitors (1 to {})",
+                self.0.len(),
+                Self::MAX
+            )));
+        }
+        let primary_at_origin = self
+            .0
+            .iter()
+            .filter(|monitor| monitor.primary)
+            .map(|monitor| (monitor.left, monitor.top))
+            .eq([(0, 0)]);
+        if !primary_at_origin {
+            return Err(invalid("not exactly one primary, at (0, 0)".to_owned()));
+        }
+        let mut monitors = Vec::with_capacity(self.0.len());
+        let mut extended = Vec::with_capacity(self.0.len());
+        for monitor in &self.0 {
+            let edge = |origin: i32, extent: u32| {
+                i32::try_from(extent)
+                    .ok()
+                    .filter(|extent| *extent > 0)
+                    .and_then(|extent| origin.checked_add(extent - 1))
+            };
+            let (Some(right), Some(bottom)) = (
+                edge(monitor.left, monitor.width),
+                edge(monitor.top, monitor.height),
+            ) else {
+                return Err(invalid(format!(
+                    "area {}x{} at ({}, {})",
+                    monitor.width, monitor.height, monitor.left, monitor.top
+                )));
+            };
+            monitors.push(GccMonitor {
+                left: monitor.left,
+                top: monitor.top,
+                right,
+                bottom,
+                flags: if monitor.primary {
+                    MonitorFlags::PRIMARY
+                } else {
+                    MonitorFlags::empty()
+                },
+            });
+            extended.push(ExtendedMonitorInfo {
+                physical_width: 0,
+                physical_height: 0,
+                orientation: if monitor.width >= monitor.height {
+                    GccOrientation::Landscape
+                } else {
+                    GccOrientation::Portrait
+                },
+                desktop_scale_factor: monitor.desktop_scale_factor,
+                device_scale_factor: if (100..=500).contains(&monitor.desktop_scale_factor) {
+                    100
+                } else {
+                    0
+                },
+            });
+        }
+        Ok((
+            ClientMonitorData { monitors },
+            ClientMonitorExtendedData {
+                extended_monitors_info: extended,
+            },
+        ))
+    }
+}
 
 /// How a multi-monitor session shows its desktop.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,35 +214,36 @@ impl MultiMonitor {
     /// The monitors to announce in the connection sequence (see the module docs); empty when
     /// the session connects with one desktop (a single monitor, span mode, or a layout whose
     /// bounding box the connect-time desktop cannot hold).
-    pub fn connect_monitors(&self, scale_override: Option<u32>) -> Vec<DesktopMonitor> {
+    pub fn connect_monitors(&self, scale_override: Option<u32>) -> ConnectMonitors {
         if self.span || self.layout.len() < 2 {
-            return Vec::new();
+            return ConnectMonitors::default();
         }
-        let Ok(layout) = self.monitor_layout(scale_override) else {
-            return Vec::new();
+        let Ok(entries) = self.entries(scale_override) else {
+            return ConnectMonitors::default();
         };
-        let monitors: Vec<_> = layout
-            .monitors()
-            .iter()
-            .filter_map(|monitor| {
-                let (left, top) = monitor.position()?;
-                let (width, height) = monitor.dimensions();
-                Some(DesktopMonitor {
-                    left,
-                    top,
-                    width,
-                    height,
-                    primary: monitor.is_primary(),
-                    desktop_scale_factor: monitor.desktop_scale_factor()?,
+        let monitors = ConnectMonitors::new(
+            entries
+                .iter()
+                .filter_map(|monitor| {
+                    let (left, top) = monitor.position()?;
+                    let (width, height) = monitor.dimensions();
+                    Some(DesktopMonitor {
+                        left,
+                        top,
+                        width,
+                        height,
+                        primary: monitor.is_primary(),
+                        desktop_scale_factor: monitor.desktop_scale_factor()?,
+                    })
                 })
-            })
-            .collect();
-        let (width, height) = bounding_box(&monitors);
+                .collect(),
+        );
+        let (width, height) = monitors.bounding_box();
         let fits = |side: u32| side <= DesktopLayout::MAX_SIDE;
-        if monitors.len() == self.layout.len() && fits(width) && fits(height) {
+        if monitors.monitors().len() == self.layout.len() && fits(width) && fits(height) {
             monitors
         } else {
-            Vec::new()
+            ConnectMonitors::default()
         }
     }
 
@@ -119,7 +254,7 @@ impl MultiMonitor {
         if monitors.is_empty() {
             self.fallback_desktop(scale_override)
         } else {
-            self.desktop_of(bounding_box(&monitors), scale_override)
+            self.desktop_of(monitors.bounding_box(), scale_override)
         }
     }
 
@@ -165,45 +300,56 @@ impl MultiMonitor {
     }
 
     /// The monitor layout PDU: positions relative to the primary, even widths within
-    /// 200..=8192, each monitor's scale (or `scale_override`) within 100..=500 %.
+    /// 200..=8192, each monitor's scale (or `scale_override`) within 100..=500 %. A layout
+    /// with gaps or overlaps sends the primary monitor alone (see the module docs).
     pub fn monitor_layout(
         &self,
         scale_override: Option<u32>,
     ) -> Result<DisplayControlMonitorLayout, RdpError> {
-        let encode = |e: ironrdp_core::EncodeError| RdpError::Protocol(e.to_string());
-        let entries = if self.span {
+        let entries = self.entries(scale_override)?;
+        DisplayControlMonitorLayout::new(&entries).or_else(|err| {
+            tracing::warn!(error = %err, "the monitors do not form one desktop, the server gets the primary monitor alone");
+            DisplayControlMonitorLayout::new(&entries[..1]).map_err(encode_error)
+        })
+    }
+
+    /// The entries of [`Self::monitor_layout`], the primary first.
+    fn entries(&self, scale_override: Option<u32>) -> Result<Vec<MonitorLayoutEntry>, RdpError> {
+        if self.span {
             let (width, height) = self.layout.size();
-            vec![
+            return Ok(vec![
                 entry(
                     width,
                     height,
                     true,
                     scale_of(self.layout.primary(), scale_override),
                 )
-                .map_err(encode)?,
-            ]
-        } else {
-            let mut entries = Vec::with_capacity(self.layout.len());
-            for (index, monitor) in self.layout.monitors().iter().enumerate() {
-                let entry = entry(
-                    monitor.width,
-                    monitor.height,
-                    index == 0,
-                    scale_of(monitor, scale_override),
-                )
-                .map_err(encode)?;
-                let entry = match self.layout.offset_from_primary(index) {
-                    Some((left, top)) if index > 0 => {
-                        entry.with_position(left, top).map_err(encode)?
-                    }
-                    _ => entry,
-                };
-                entries.push(entry);
-            }
-            entries
-        };
-        DisplayControlMonitorLayout::new(&entries).map_err(encode)
+                .map_err(encode_error)?,
+            ]);
+        }
+        let mut entries = Vec::with_capacity(self.layout.len());
+        for (index, monitor) in self.layout.monitors().iter().enumerate() {
+            let entry = entry(
+                monitor.width,
+                monitor.height,
+                index == 0,
+                scale_of(monitor, scale_override),
+            )
+            .map_err(encode_error)?;
+            let entry = match self.layout.offset_from_primary(index) {
+                Some((left, top)) if index > 0 => {
+                    entry.with_position(left, top).map_err(encode_error)?
+                }
+                _ => entry,
+            };
+            entries.push(entry);
+        }
+        Ok(entries)
     }
+}
+
+fn encode_error(err: ironrdp_core::EncodeError) -> RdpError {
+    RdpError::Protocol(err.to_string())
 }
 
 /// `events` with their pointer positions (layout desktop pixels) moved into a server desktop
@@ -228,23 +374,6 @@ pub(crate) fn to_server(
         }
     }
     events
-}
-
-/// The size of the desktop holding `monitors`: their bounding box, the width rounded up to an
-/// even number.
-fn bounding_box(monitors: &[DesktopMonitor]) -> (u32, u32) {
-    let (mut left, mut top, mut right, mut bottom) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
-    for monitor in monitors {
-        left = left.min(i64::from(monitor.left));
-        top = top.min(i64::from(monitor.top));
-        right = right.max(i64::from(monitor.left) + i64::from(monitor.width));
-        bottom = bottom.max(i64::from(monitor.top) + i64::from(monitor.height));
-    }
-    let extent = |from: i64, to: i64| u32::try_from(to.saturating_sub(from)).unwrap_or(0);
-    (
-        extent(left, right).saturating_add(1) & !1,
-        extent(top, bottom),
-    )
 }
 
 /// A monitor's desktop scale in percent, within what the server accepts.
@@ -283,9 +412,7 @@ pub(crate) fn encode(
     stage: &mut ActiveStage,
     layout: DisplayControlMonitorLayout,
 ) -> Option<SessionResult<Vec<u8>>> {
-    let channel_id = stage
-        .get_dvc::<DisplayControlClient>()
-        .and_then(|channel| channel.channel_id())?;
+    let channel_id = stage.get_dvc::<DisplayControlClient>()?.channel_id();
     tracing::debug!(
         monitors = layout.monitors().len(),
         "requesting an RDP monitor layout"
@@ -320,13 +447,13 @@ mod tests {
         }
     }
 
-    /// A 150 % primary, a 100 % monitor to its left sitting 200 px lower (odd width), and a
-    /// portrait 125 % monitor to the right, 300 px higher.
+    /// A 150 % primary, a 100 % monitor to its left sitting 200 px lower, and a portrait 125 %
+    /// monitor to the right, 300 px higher (odd width).
     fn mixed() -> MonitorLayout {
         MonitorLayout::new([
-            monitor(2880, -300, 1440, 2560, 1.25, false),
+            monitor(2880, -300, 1441, 2560, 1.25, false),
             monitor(0, 0, 2880, 1800, 1.5, true),
-            monitor(-1921, 200, 1921, 1080, 1.0, false),
+            monitor(-1920, 200, 1920, 1080, 1.0, false),
         ])
         .expect("layout")
     }
@@ -366,8 +493,8 @@ mod tests {
             wire(&pdu),
             [
                 (true, (0, 0), (2880, 1800), 150),
+                (false, (-1920, 200), (1920, 1080), 100),
                 // The odd width is rounded down; the position stays.
-                (false, (-1921, 200), (1920, 1080), 100),
                 (false, (2880, -300), (1440, 2560), 125),
             ]
         );
@@ -399,7 +526,7 @@ mod tests {
     fn span_mode_sends_one_primary_monitor_covering_the_bounding_box() {
         let span = MultiMonitor::new(mixed(), true);
         let pdu = span.monitor_layout(None).expect("layout pdu");
-        // Bounds: x -1921..4320, y -300..2260; the width is capped at 8192 and even.
+        // Bounds: x -1920..4321, y -300..2260; the width is capped at 8192 and even.
         assert_eq!(wire(&pdu), [(true, (0, 0), (6240, 2560), 150)]);
         assert!(span.is_span());
     }
@@ -407,11 +534,11 @@ mod tests {
     #[test]
     fn separate_monitors_connect_at_their_bounding_box_and_span_too() {
         let multi = MultiMonitor::new(mixed(), false);
-        // x -1921..4320 (odd, rounded up to even), y -300..2260.
+        // x -1920..4320 (the odd width rounded down first), y -300..2260.
         assert_eq!(
             multi.connect_desktop(None),
             DesktopLayout {
-                width: 6242,
+                width: 6240,
                 height: 2560,
                 scale_percent: 150
             }
@@ -438,8 +565,9 @@ mod tests {
     /// What the announced monitors say: area (left, top, width, height), primary, scale.
     type Announced = ((i32, i32, u32, u32), bool, u32);
 
-    fn announced(monitors: &[DesktopMonitor]) -> Vec<Announced> {
+    fn announced(monitors: &ConnectMonitors) -> Vec<Announced> {
         monitors
+            .monitors()
             .iter()
             .map(|m| {
                 (
@@ -460,7 +588,7 @@ mod tests {
             announced(&multi.connect_monitors(None)),
             [
                 ((0, 0, 2880, 1800), true, 150),
-                ((-1921, 200, 1920, 1080), false, 100),
+                ((-1920, 200, 1920, 1080), false, 100),
                 ((2880, -300, 1440, 2560), false, 125),
             ]
         );
@@ -509,8 +637,8 @@ mod tests {
             .expect("layout");
         let multi = MultiMonitor::new(row, false);
         let monitors = multi.connect_monitors(None);
-        assert_eq!(monitors.len(), 16);
-        assert_eq!(monitors.iter().filter(|m| m.primary).count(), 1);
+        assert_eq!(monitors.monitors().len(), 16);
+        assert_eq!(monitors.monitors().iter().filter(|m| m.primary).count(), 1);
         let desktop = multi.connect_desktop(None);
         assert_eq!((desktop.width, desktop.height), (8192, 300));
     }
@@ -534,8 +662,9 @@ mod tests {
         use ironrdp_pdu::x224::{X224, X224Data};
 
         let mut connector = ClientConnector::new(config, "127.0.0.1:3389".parse().expect("addr"));
+        let mut probe = crate::negotiation::ResponseFlagsProbe::new(&mut connector);
         let mut out = WriteBuf::new();
-        connector.step(&[], &mut out)?;
+        probe.step(&[], None, &mut out)?;
         let confirm = encode_vec(&X224(ConnectionConfirm::Response {
             flags: if extended_client_data {
                 ResponseFlags::EXTENDED_CLIENT_DATA_SUPPORTED
@@ -545,14 +674,16 @@ mod tests {
             protocol: SecurityProtocol::SSL,
         }))
         .expect("confirm");
-        connector.step(&confirm, &mut out)?;
+        probe.step(&confirm, None, &mut out)?;
         assert_eq!(
-            connector.extended_client_data_supported(),
+            probe
+                .flags()
+                .contains(ResponseFlags::EXTENDED_CLIENT_DATA_SUPPORTED),
             extended_client_data
         );
         connector.mark_security_upgrade_as_done();
         out.clear();
-        connector.step(&[], &mut out)?;
+        connector.step(&[], None, &mut out)?;
         let packet = decode::<X224<X224Data<'_>>>(out.filled()).expect("x224");
         let initial = decode::<ironrdp_pdu::mcs::ConnectInitial>(packet.0.data.as_ref())
             .expect("connect initial");
@@ -574,7 +705,9 @@ mod tests {
 
         let multi = MultiMonitor::new(mixed(), false);
         let desktop = multi.connect_desktop(None);
-        let config = tls_config(Some(multi)).connector_config(desktop, None);
+        let config = tls_config(Some(multi))
+            .connector_config(desktop, None)
+            .expect("config");
         let blocks = client_blocks(config).expect("blocks");
 
         assert_eq!(
@@ -583,7 +716,7 @@ mod tests {
                 blocks.core.desktop_height,
                 blocks.core.optional_data.desktop_scale_factor
             ),
-            (6242, 2560, Some(150))
+            (6240, 2560, Some(150))
         );
         let monitors = blocks.monitor.expect("monitor data").monitors;
         let areas: Vec<_> = monitors
@@ -595,7 +728,7 @@ mod tests {
             areas,
             [
                 (0, 0, 2879, 1799, MonitorFlags::PRIMARY),
-                (-1921, 200, -2, 1279, MonitorFlags::empty()),
+                (-1920, 200, -1, 1279, MonitorFlags::empty()),
                 (2880, -300, 4319, 2259, MonitorFlags::empty()),
             ]
         );
@@ -629,42 +762,48 @@ mod tests {
     }
 
     #[test]
-    fn monitor_blocks_come_with_the_monitor_layout_early_capability_flag() {
+    fn the_monitor_layout_early_capability_flag_follows_extended_client_data() {
         let multi = MultiMonitor::new(mixed(), false);
         let desktop = multi.connect_desktop(None);
-        let config = tls_config(Some(multi)).connector_config(desktop, None);
+        let config = tls_config(Some(multi))
+            .connector_config(desktop, None)
+            .expect("config");
         let blocks = client_blocks_for(config, true).expect("blocks");
         assert!(blocks.monitor.is_some() && blocks.monitor_extended.is_some());
         assert!(announces_layout_support(&blocks));
 
-        let plain = tls_config(None).connector_config(DesktopLayout::default(), None);
-        let blocks = client_blocks_for(plain, true).expect("blocks");
-        assert!(!announces_layout_support(&blocks), "no monitors, no flag");
+        // The connector announces it to every server that takes extended client data.
+        let plain = || {
+            tls_config(None)
+                .connector_config(DesktopLayout::default(), None)
+                .expect("config")
+        };
+        let blocks = client_blocks_for(plain(), true).expect("blocks");
+        assert!(blocks.monitor.is_none());
+        assert!(announces_layout_support(&blocks));
+        let blocks = client_blocks_for(plain(), false).expect("blocks");
+        assert!(!announces_layout_support(&blocks));
     }
 
     #[test]
     fn a_server_without_extended_client_data_gets_no_monitor_blocks() {
         let multi = MultiMonitor::new(mixed(), false);
         let desktop = multi.connect_desktop(None);
-        let config = tls_config(Some(multi)).connector_config(desktop, None);
-        assert_eq!(config.desktop_monitors.len(), 3);
+        let config = tls_config(Some(multi))
+            .connector_config(desktop, None)
+            .expect("config");
+        assert_eq!(
+            config
+                .monitor_layout
+                .as_ref()
+                .map(|data| data.monitors.len()),
+            Some(3)
+        );
 
         // Even with the monitors still in the config, nothing goes out.
         let blocks = client_blocks_for(config, false).expect("blocks");
         assert!(blocks.monitor.is_none() && blocks.monitor_extended.is_none());
         assert!(!announces_layout_support(&blocks));
-
-        // A bad list is refused whatever the server supports.
-        let mut bad = tls_config(None).connector_config(DesktopLayout::default(), None);
-        bad.desktop_monitors = vec![DesktopMonitor {
-            left: 0,
-            top: 0,
-            width: 800,
-            height: 600,
-            primary: false,
-            desktop_scale_factor: 100,
-        }];
-        assert!(client_blocks_for(bad, false).is_err());
     }
 
     fn announces_autodetect(blocks: &ironrdp_pdu::gcc::ClientGccBlocks) -> bool {
@@ -679,7 +818,9 @@ mod tests {
     }
 
     fn multitransport_config() -> ironrdp_connector::Config {
-        let mut config = tls_config(None).connector_config(DesktopLayout::default(), None);
+        let mut config = tls_config(None)
+            .connector_config(DesktopLayout::default(), None)
+            .expect("config");
         config.multitransport_flags =
             Some(ironrdp_pdu::gcc::MultiTransportFlags::TRANSPORT_TYPE_UDP_FECR);
         config
@@ -705,7 +846,8 @@ mod tests {
         let blocks = client_blocks_for(multitransport_config(), false).expect("blocks");
         assert!(blocks.message_channel.is_none());
         assert!(blocks.multi_transport_channel.is_none());
-        assert!(!announces_autodetect(&blocks));
+        // The connector announces network auto-detect whatever the server supports.
+        assert!(announces_autodetect(&blocks));
     }
 
     #[test]
@@ -713,16 +855,20 @@ mod tests {
         let multi = MultiMonitor::new(mixed(), false);
         let desktop = multi.connect_desktop(None);
         let session = tls_config(Some(multi));
-        let announced = session.connector_config(desktop, None);
+        let announced = session.connector_config(desktop, None).expect("config");
         assert_eq!(
             (announced.desktop_size.width, announced.desktop_size.height),
-            (6242, 2560)
+            (6240, 2560)
         );
 
         // The server took extended client data: the monitors and the bounding box stay.
         let mut kept = announced.clone();
         assert!(session.settle_monitors(&mut kept, true, None));
-        assert_eq!(kept.desktop_monitors.len(), 3);
+        assert_eq!(kept.monitor_layout, announced.monitor_layout);
+        assert_eq!(
+            kept.monitor_extended_layout,
+            announced.monitor_extended_layout
+        );
         assert_eq!(kept.desktop_size, announced.desktop_size);
         let blocks = client_blocks_for(kept, true).expect("blocks");
         assert!(blocks.monitor.is_some() && announces_layout_support(&blocks));
@@ -731,7 +877,7 @@ mod tests {
         // layout once that channel opens.
         let mut fallback = announced;
         assert!(!session.settle_monitors(&mut fallback, false, None));
-        assert!(fallback.desktop_monitors.is_empty());
+        assert!(fallback.monitor_layout.is_none() && fallback.monitor_extended_layout.is_none());
         assert_eq!(
             (fallback.desktop_size.width, fallback.desktop_size.height),
             (2880, 1800)
@@ -748,7 +894,9 @@ mod tests {
 
     #[test]
     fn sessions_without_announced_monitors_leave_the_settings_alone() {
-        let mut config = tls_config(None).connector_config(DesktopLayout::default(), None);
+        let mut config = tls_config(None)
+            .connector_config(DesktopLayout::default(), None)
+            .expect("config");
         let before = config.desktop_size;
         assert!(!tls_config(None).settle_monitors(&mut config, false, None));
         assert_eq!(config.desktop_size, before);
@@ -762,29 +910,31 @@ mod tests {
             Some(MultiMonitor::new(mixed(), true)),
             Some(MultiMonitor::new(single, false)),
         ] {
-            let config = tls_config(monitors).connector_config(DesktopLayout::default(), None);
-            assert!(config.desktop_monitors.is_empty());
+            let config = tls_config(monitors)
+                .connector_config(DesktopLayout::default(), None)
+                .expect("config");
+            assert!(config.monitor_layout.is_none() && config.monitor_extended_layout.is_none());
             let blocks = client_blocks(config).expect("blocks");
             assert!(blocks.monitor.is_none() && blocks.monitor_extended.is_none());
         }
     }
 
-    #[test]
-    fn the_connector_refuses_an_invalid_monitor_list() {
-        let at = |left: i32, top: i32, primary: bool| DesktopMonitor {
+    fn at(left: i32, top: i32, primary: bool) -> DesktopMonitor {
+        DesktopMonitor {
             left,
             top,
             width: 800,
             height: 600,
             primary,
             desktop_scale_factor: 100,
-        };
-        let build = |monitors: Vec<DesktopMonitor>| {
-            let mut config = tls_config(None).connector_config(DesktopLayout::default(), None);
-            config.desktop_monitors = monitors;
-            client_blocks(config)
-        };
+        }
+    }
+
+    #[test]
+    fn an_invalid_monitor_list_is_refused() {
+        let build = |monitors: Vec<DesktopMonitor>| ConnectMonitors::new(monitors).blocks();
         assert!(build(vec![at(0, 0, true), at(800, 0, false)]).is_ok());
+        assert!(build(Vec::new()).is_err(), "no monitors");
         assert!(
             build(vec![at(0, 0, false), at(800, 0, false)]).is_err(),
             "no primary"
@@ -807,10 +957,74 @@ mod tests {
     }
 
     #[test]
+    fn the_basic_and_extended_blocks_describe_the_same_monitors() {
+        use ironrdp_pdu::gcc::MonitorOrientation as Orientation;
+
+        let portrait = DesktopMonitor {
+            width: 600,
+            height: 800,
+            desktop_scale_factor: 150,
+            ..at(-600, -100, false)
+        };
+        let (basic, extended) =
+            ConnectMonitors::new(vec![at(0, 0, true), at(800, 0, false), portrait])
+                .blocks()
+                .expect("blocks");
+        let areas: Vec<_> = basic
+            .monitors
+            .iter()
+            .map(|m| (m.left, m.top, m.right, m.bottom, m.flags))
+            .collect();
+        assert_eq!(
+            areas,
+            [
+                (0, 0, 799, 599, MonitorFlags::PRIMARY),
+                (800, 0, 1599, 599, MonitorFlags::empty()),
+                (-600, -100, -1, 699, MonitorFlags::empty()),
+            ]
+        );
+        let info: Vec<_> = extended
+            .extended_monitors_info
+            .iter()
+            .map(|m| (m.orientation, m.desktop_scale_factor, m.device_scale_factor))
+            .collect();
+        assert_eq!(
+            info,
+            [
+                (Orientation::Landscape, 100, 100),
+                (Orientation::Landscape, 100, 100),
+                (Orientation::Portrait, 150, 100),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_layout_with_a_gap_sends_the_primary_alone_to_display_control() {
+        let gapped = MonitorLayout::new([
+            monitor(0, 0, 1920, 1080, 1.0, true),
+            monitor(2000, 0, 1280, 1024, 1.25, false),
+        ])
+        .expect("layout");
+        let multi = MultiMonitor::new(gapped, false);
+        assert_eq!(
+            wire(&multi.monitor_layout(None).expect("layout pdu")),
+            [(true, (0, 0), (1920, 1080), 100)]
+        );
+        // The connect-time monitor data has no such rule: both monitors are announced.
+        assert_eq!(
+            announced(&multi.connect_monitors(None)),
+            [
+                ((0, 0, 1920, 1080), true, 100),
+                ((2000, 0, 1280, 1024), false, 125),
+            ]
+        );
+    }
+
+    #[test]
     fn a_primary_only_desktop_sits_at_the_primarys_place_in_the_layout() {
         let multi = MultiMonitor::new(mixed(), false);
-        // Connected (or no display control): the primary alone, 1921 px right, 300 px down.
-        assert_eq!(multi.server_origin((2880, 1800)), (1921, 300));
+        // Connected (or no display control): the primary alone, 1920 px right, 300 px down.
+        assert_eq!(multi.server_origin((2880, 1800)), (1920, 300));
         // The layout was applied: the server desktop is the bounding box.
         assert_eq!(multi.server_origin((6240, 2560)), (0, 0));
         assert_eq!(
@@ -982,7 +1196,7 @@ mod tests {
         // Synchronize, Control (Cooperate), Control (Request Control), Font List.
         for _ in 0..4 {
             out.clear();
-            sequence.step(&[], &mut out).expect("client pdu");
+            sequence.step(&[], None, &mut out).expect("client pdu");
         }
         let control = |action, grant_id, control_id| {
             share_data(ShareDataPdu::Control(ControlPdu {
@@ -1008,7 +1222,7 @@ mod tests {
         ];
         for frame in server {
             out.clear();
-            sequence.step(&frame, &mut out).expect("server pdu");
+            sequence.step(&frame, None, &mut out).expect("server pdu");
         }
         assert_eq!(sequence.state().name(), "Finished");
     }

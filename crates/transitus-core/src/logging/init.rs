@@ -22,14 +22,14 @@ const LOG_FILE_PREFIX: &str = "transitus";
 ///
 /// - `ironrdp_rdpdr`: the file data and paths of a redirected drive.
 /// - `ironrdp_rdpsnd`: audio data.
-/// - `sspi`: the CredSSP/NLA credential path (sspi 0.22.1). `#[instrument(ret)]` on
+/// - `sspi`: the CredSSP/NLA credential path (sspi 0.23.0). `#[instrument(ret)]` on
 ///   `write_password_credentials` (`credssp/ts_request/mod.rs:320`, debug) and
 ///   `write_smart_card_credentials` (`:256`, debug) logs the encoded TSCredentials, which hold
 ///   the password or smart card PIN in the clear; `write_ts_credentials` (`:293`, trace) does the
 ///   same; the smart card identity's `Debug` prints its private key PEM; and the Kerberos paths
 ///   trace session and sub-session keys and the plain authenticator.
 /// - `ironrdp_session::x224`: logs the whole Save Session Info PDU, whose auto-reconnect cookie
-///   (`random_bits`) is a session secret (`x224/mod.rs:155`, debug).
+///   (`random_bits`) is a session secret (`x224/mod.rs:403`, debug).
 ///
 /// `ci/logging-audit.toml` records the audited crate versions and `cargo xtask lint` fails when
 /// the lock differs, so re-audit this list on every sspi, IronRDP or picky upgrade.

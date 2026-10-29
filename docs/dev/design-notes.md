@@ -48,7 +48,7 @@ Decision: no-go. Smart card NLA (PKINIT through sspi-rs inside IronRDP's CredSSP
 
 Why
 
-- IronRDP cannot pass a real card to sspi. `ironrdp-connector` 0.10.0 `CredsspSequence::init` parses `Credentials::SmartCard` config with `PrivateKey::from_pkcs1` and always builds `SmartCardType::Emulated`. A PIV card never exports its private key, so only Devolutions' emulated software cards work. IronRDP `master` was unchanged on 2026-09-30. Going further needs a connector patch, which adds to the divergence of the already patched vendored crate
+- IronRDP cannot pass a real card to sspi. `ironrdp-connector` 0.12.0 `CredsspSequence::init` still parses `Credentials::SmartCard` config with `PrivateKey::from_pkcs1` and always builds `SmartCardType::Emulated`. A PIV card never exports its private key, so only Devolutions' emulated software cards work. Going further needs a connector patch, and Transitus no longer vendors the connector
 - sspi 0.22.1 has `SmartCardType::SystemProvided { pkcs11_module_path }` and `WindowsNative`, with limits:
   - smart card Negotiate forces Kerberos and needs a KDC for the certificate's realm; NTLM refuses smart cards
   - the PKCS#11 signer picks the slot by exact reader name and signs with the first RSA private key that `C_Sign` accepts, not the key matching the certificate, so a PIV card with several RSA keys (9a, 9c, 9d, 9e) may sign with the wrong one

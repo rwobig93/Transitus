@@ -59,7 +59,7 @@ pub(crate) fn lenient_call(
 }
 
 fn invalid(field: &'static str, reason: &'static str) -> DecodeError {
-    invalid_field_err("NDR", field, reason)
+    invalid_field_err("NDR", field, reason, None)
 }
 
 /// A reader over the NDR body of one call (after the RPCE headers).
@@ -86,7 +86,12 @@ impl<'a> Ndr<'a> {
 
     fn need(&self, bytes: usize) -> DecodeResult<()> {
         if self.src.len() < bytes {
-            return Err(not_enough_bytes_err("NDR", self.src.len(), bytes));
+            return Err(not_enough_bytes_err(
+                "NDR",
+                self.src.len(),
+                bytes,
+                Some(self.src.pos()),
+            ));
         }
         Ok(())
     }
@@ -321,7 +326,7 @@ mod tests {
             panic!("{call:?}");
         };
         assert_eq!(call.reader, READER);
-        assert_eq!(call.common.context.value, 9);
+        assert_eq!(call.common.context.value(), 9);
         assert_eq!(call.common.share_mode, 2);
         assert_eq!(call.common.preferred_protocols.bits(), 3);
     }

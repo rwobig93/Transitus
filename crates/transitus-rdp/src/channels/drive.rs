@@ -59,13 +59,14 @@ use ironrdp_pdu::PduResult;
 use ironrdp_rdpdr::RdpdrBackend;
 use ironrdp_rdpdr::pdu::RdpdrPdu;
 use ironrdp_rdpdr::pdu::efs::{
-    Boolean, Characteristics, ClientDriveQueryDirectoryResponse,
-    ClientDriveQueryInformationResponse, ClientDriveQueryVolumeInformationResponse,
-    ClientDriveSetInformationResponse, CreateDisposition, CreateOptions, DesiredAccess,
+    Boolean, Characteristics, ClientDriveLockControlResponse, ClientDriveQueryDirectoryResponse,
+    ClientDriveQueryInformationResponse, ClientDriveQuerySecurityResponse,
+    ClientDriveQueryVolumeInformationResponse, ClientDriveSetInformationResponse,
+    ClientDriveSetSecurityResponse, CreateDisposition, CreateOptions, DesiredAccess,
     DeviceCloseRequest, DeviceCloseResponse, DeviceControlRequest, DeviceControlResponse,
-    DeviceCreateRequest, DeviceCreateResponse, DeviceIoRequest, DeviceIoResponse,
-    DeviceReadRequest, DeviceReadResponse, DeviceWriteRequest, DeviceWriteResponse,
-    FileAttributeTagInformation, FileAttributes, FileBasicInformation,
+    DeviceCreateRequest, DeviceCreateResponse, DeviceFlushBuffersResponse, DeviceIoRequest,
+    DeviceIoResponse, DeviceReadRequest, DeviceReadResponse, DeviceWriteRequest,
+    DeviceWriteResponse, FileAttributeTagInformation, FileAttributes, FileBasicInformation,
     FileBothDirectoryInformation, FileDirectoryInformation, FileFsAttributeInformation,
     FileFsDeviceInformation, FileFsFullSizeInformation, FileFsSizeInformation,
     FileFsVolumeInformation, FileFullDirectoryInformation, FileInformationClass,
@@ -106,6 +107,11 @@ const FILE_DEVICE_DISK: u32 = 0x0000_0007;
 const FILETIME_UNIX_OFFSET: u64 = 11_644_473_600;
 fn status(code: u32) -> NtStatus {
     NtStatus::from(code)
+}
+
+/// The completion of a request this drive refuses.
+fn not_supported(request: DeviceIoRequest) -> DeviceIoResponse {
+    DeviceIoResponse::new(request, NtStatus::NOT_SUPPORTED)
 }
 
 /// Why a folder cannot be shared.
@@ -277,8 +283,6 @@ struct Handle {
 #[derive(Debug)]
 enum Response {
     Pdu(RdpdrPdu),
-    /// A PDU ironrdp-rdpdr has no type for, encoded here.
-    Raw(Vec<u8>),
     /// Nothing yet (change notifications stay pending).
     Pending,
 }
@@ -337,8 +341,31 @@ impl DriveBackend {
             ServerDriveIoRequest::ServerDriveNotifyChangeDirectoryRequest(_) => {
                 return Ok(Response::Pending);
             }
+            // Granted without being taken, as FreeRDP does.
             ServerDriveIoRequest::ServerDriveLockControlRequest(req) => {
-                return Ok(Response::Raw(lock_response(&req.device_io_request)));
+                RdpdrPdu::ClientDriveLockControlResponse(ClientDriveLockControlResponse::new(
+                    req.device_io_request,
+                    NtStatus::SUCCESS,
+                ))
+            }
+            // Refused, never applied: nothing is cached to flush, and the share keeps the
+            // local permissions (security is not announced, so a server should not ask).
+            ServerDriveIoRequest::DeviceFlushBuffersRequest(req) => {
+                RdpdrPdu::DeviceFlushBuffersResponse(DeviceFlushBuffersResponse {
+                    device_io_response: not_supported(req.device_io_request),
+                })
+            }
+            ServerDriveIoRequest::ServerDriveQuerySecurityRequest(req) => {
+                RdpdrPdu::ClientDriveQuerySecurityResponse(ClientDriveQuerySecurityResponse {
+                    device_io_response: not_supported(req.device_io_request),
+                    security_descriptor: None,
+                })
+            }
+            ServerDriveIoRequest::ServerDriveSetSecurityRequest(req) => {
+                RdpdrPdu::ClientDriveSetSecurityResponse(
+                    ClientDriveSetSecurityResponse::new(&req, NtStatus::NOT_SUPPORTED)
+                        .map_err(|err| ironrdp_pdu::encode_err!(err))?,
+                )
             }
         };
         Ok(Response::Pdu(pdu))
@@ -820,34 +847,17 @@ impl RdpdrBackend for DriveBackend {
         &mut self,
         _: DeviceControlRequest<ScardIoCtlCode>,
         _: ScardCall,
-    ) -> PduResult<()> {
+    ) -> PduResult<Vec<SvcMessage>> {
         // Smart card calls go to `super::smartcard` (7-11); `super::Devices` routes them.
-        Ok(())
+        Ok(Vec::new())
     }
 
     fn handle_drive_io_request(&mut self, req: ServerDriveIoRequest) -> PduResult<Vec<SvcMessage>> {
         Ok(match self.respond(req)? {
             Response::Pdu(pdu) => vec![SvcMessage::from(pdu)],
-            Response::Raw(pdu) => vec![SvcMessage::from(pdu)],
             Response::Pending => Vec::new(),
         })
     }
-}
-
-/// DR_DRIVE_LOCK_RSP (MS-RDPEFS 2.2.3.4.12), which ironrdp-rdpdr has no type for: the shared
-/// header, the device I/O response and 5 bytes of padding. Locks are granted without being
-/// taken, as FreeRDP does.
-fn lock_response(req: &DeviceIoRequest) -> Vec<u8> {
-    const RDPDR_CTYP_CORE: u16 = 0x4472;
-    const PAKID_CORE_DEVICE_IOCOMPLETION: u16 = 0x4943;
-    let mut pdu = Vec::with_capacity(21);
-    pdu.extend_from_slice(&RDPDR_CTYP_CORE.to_le_bytes());
-    pdu.extend_from_slice(&PAKID_CORE_DEVICE_IOCOMPLETION.to_le_bytes());
-    pdu.extend_from_slice(&req.device_id.to_le_bytes());
-    pdu.extend_from_slice(&req.completion_id.to_le_bytes());
-    pdu.extend_from_slice(&u32::from(NtStatus::SUCCESS).to_le_bytes());
-    pdu.extend_from_slice(&[0; 5]);
-    pdu
 }
 
 /// DOS-style wildcard match: `*` any run, `?` one character, case-insensitive; `*.*` is `*`.
@@ -965,8 +975,10 @@ mod tests {
     use std::path::PathBuf;
 
     use ironrdp_rdpdr::pdu::efs::{
-        FileAllocationInformation, FileDispositionInformation, FileEndOfFileInformation,
-        FileRenameInformation, MajorFunction, MinorFunction, SharedAccess,
+        DeviceFlushBuffersRequest, FileAllocationInformation, FileDispositionInformation,
+        FileEndOfFileInformation, FileRenameInformation, LockOperation, MajorFunction,
+        MinorFunction, RdpLockInfo, SecurityInformation, ServerDriveLockControlRequest,
+        ServerDriveQuerySecurityRequest, ServerDriveSetSecurityRequest, SharedAccess,
     };
 
     use super::*;
@@ -2431,18 +2443,73 @@ mod tests {
     }
 
     #[test]
-    fn wildcards_match_like_dos_and_locks_get_their_own_response() {
+    fn wildcards_match_like_dos() {
         assert!(matches_pattern("*", "anything"));
         assert!(matches_pattern("*.*", "no-dot"));
         assert!(matches_pattern("*.TXT", "notes.txt"));
         assert!(matches_pattern("n?tes.*", "notes.md"));
         assert!(!matches_pattern("*.txt", "notes.md"));
         assert!(matches_pattern("inside.txt", "INSIDE.TXT"));
+    }
 
-        let response = lock_response(&io(3, MajorFunction::LockControl));
-        assert_eq!(response.len(), 21);
-        assert_eq!(&response[..4], &[0x72, 0x44, 0x43, 0x49]);
-        assert_eq!(&response[8..12], &7u32.to_le_bytes(), "the completion id");
+    #[test]
+    fn locks_are_granted_without_being_taken() {
+        let mut f = fixture();
+        let lock = ServerDriveLockControlRequest {
+            device_io_request: io(3, MajorFunction::LockControl),
+            operation: LockOperation::Exclusive,
+            wait: false,
+            locks: vec![RdpLockInfo {
+                length: 10,
+                offset: 0,
+            }],
+        };
+        let response = pdu(f.backend.respond(lock.into()));
+        let bytes = ironrdp_core::encode_vec(&response).expect("encode");
+        // DR_DRIVE_LOCK_RSP: the shared header, the completion and 5 bytes of padding.
+        assert_eq!(bytes.len(), 21);
+        assert_eq!(&bytes[..4], &[0x72, 0x44, 0x43, 0x49]);
+        assert_eq!(&bytes[8..12], &7u32.to_le_bytes(), "the completion id");
+        assert_eq!(&bytes[12..16], &0u32.to_le_bytes(), "STATUS_SUCCESS");
+    }
+
+    #[test]
+    fn flush_and_security_requests_are_refused() {
+        let mut f = fixture();
+        let file = f.backend.open_at("\\inside.txt").expect("open");
+        let refused = |response: RdpdrPdu| match response {
+            RdpdrPdu::DeviceFlushBuffersResponse(r) => r.device_io_response.io_status,
+            RdpdrPdu::ClientDriveQuerySecurityResponse(r) => {
+                assert_eq!(r.security_descriptor, None);
+                r.device_io_response.io_status
+            }
+            RdpdrPdu::ClientDriveSetSecurityResponse(r) => r.device_io_response.io_status,
+            other => panic!("{other:?}"),
+        };
+        let requests = [
+            ServerDriveIoRequest::from(DeviceFlushBuffersRequest {
+                device_io_request: io(file, MajorFunction::FlushBuffers),
+            }),
+            ServerDriveIoRequest::from(ServerDriveQuerySecurityRequest {
+                device_io_request: io(file, MajorFunction::QuerySecurity),
+                security_information: SecurityInformation::DACL,
+            }),
+            ServerDriveIoRequest::from(ServerDriveSetSecurityRequest {
+                device_io_request: io(file, MajorFunction::SetSecurity),
+                security_information: SecurityInformation::DACL,
+                security_descriptor: vec![1, 0, 4, 0x80],
+            }),
+        ];
+        for request in requests {
+            assert_eq!(
+                refused(pdu(f.backend.respond(request))),
+                NtStatus::NOT_SUPPORTED
+            );
+        }
+        assert_eq!(
+            fs::read(f.share.join("inside.txt")).expect("read"),
+            b"inside"
+        );
     }
 
     #[test]

@@ -52,6 +52,7 @@ pub mod error;
 pub mod input;
 mod kdc;
 pub mod multimonitor;
+mod negotiation;
 pub mod pins;
 pub mod reconnect;
 pub mod session;

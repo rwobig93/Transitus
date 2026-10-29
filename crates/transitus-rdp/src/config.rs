@@ -3,15 +3,18 @@
 use std::fmt;
 
 use ironrdp_connector::{BitmapConfig, DesktopSize};
-use ironrdp_pdu::gcc::KeyboardType;
+use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
 use ironrdp_pdu::nego::NegoRequestData;
-use ironrdp_pdu::rdp::capability_sets::{MajorPlatformType, client_codecs_capabilities};
+use ironrdp_pdu::rdp::capability_sets::{
+    MajorPlatformType, RailSupportLevel, client_codecs_capabilities,
+};
 use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
 use transitus_core::logging::Secret;
 use transitus_core::model::RdpSecurity;
 
 use crate::channels::ChannelConfig;
 use crate::display::DesktopLayout;
+use crate::error::RdpError;
 use crate::multimonitor::MultiMonitor;
 
 /// US English, the keyboard layout sent when the platform's is unknown. Keys go out as
@@ -159,13 +162,14 @@ impl RdpConfig {
         extended_client_data: bool,
         scale_override: Option<u32>,
     ) -> bool {
-        if config.desktop_monitors.is_empty() {
+        if config.monitor_layout.is_none() {
             return false;
         }
         if extended_client_data {
             return true;
         }
-        config.desktop_monitors.clear();
+        config.monitor_layout = None;
+        config.monitor_extended_layout = None;
         if let Some(monitors) = &self.monitors {
             let desktop = monitors.fallback_desktop(scale_override);
             config.desktop_size = DesktopSize {
@@ -182,11 +186,12 @@ impl RdpConfig {
     /// the TLS-only opt-out offers only TLS and logs on through the server's own screen
     /// (with auto-logon when a password is known). Smart card sign-in (7-12) is TLS only
     /// with neither auto-logon nor a password: the card signs in at the server's screen.
+    /// Fails on a monitor list the client monitor data cannot carry ([`crate::multimonitor::ConnectMonitors::blocks`]).
     pub(crate) fn connector_config(
         &self,
         desktop: DesktopLayout,
         scale_override: Option<u32>,
-    ) -> ironrdp_connector::Config {
+    ) -> Result<ironrdp_connector::Config, RdpError> {
         let nla = self.security_in_use() == RdpSecurity::Nla;
         let card = self.signs_in_with_card();
         let password = if card {
@@ -199,14 +204,32 @@ impl RdpConfig {
             password,
         };
         let codecs = client_codecs_capabilities(&[]).unwrap_or_default();
-        ironrdp_connector::Config {
+        let monitors = self
+            .monitors
+            .as_ref()
+            .map(|monitors| monitors.connect_monitors(scale_override))
+            .unwrap_or_default();
+        let (monitor_layout, monitor_extended_layout) = if monitors.is_empty() {
+            (None, None)
+        } else {
+            let (layout, extended) = monitors.blocks()?;
+            (Some(layout), Some(extended))
+        };
+        Ok(ironrdp_connector::Config {
             desktop_size: DesktopSize {
                 width: desktop.width,
                 height: desktop.height,
             },
+            monitor_layout,
+            monitor_extended_layout,
             desktop_scale_factor: desktop.scale_percent,
+            desktop_physical_size: None,
+            desktop_orientation: None,
+            device_scale_factor: None,
+            relative_mouse_input: false,
             enable_tls: !nla,
             enable_credssp: nla,
+            enable_standard_rdp_security: false,
             credentials,
             domain: self.credentials.domain.clone(),
             // A modern build number, as FreeRDP 3 sends: servers treat builds up to 419 as
@@ -214,10 +237,11 @@ impl RdpConfig {
             // Deactivate-Reactivate sequence). IronRDP's default is 0.
             client_build: CLIENT_BUILD,
             client_name: self.client_name.chars().take(MAX_CLIENT_NAME).collect(),
-            keyboard_type: KeyboardType::IbmEnhanced,
+            keyboard_type: KeyboardType::IBM_ENHANCED,
             keyboard_subtype: 0,
             keyboard_functional_keys_count: 12,
             keyboard_layout: self.keyboard_layout,
+            connection_type: ConnectionType::Lan,
             ime_file_name: String::new(),
             bitmap: Some(BitmapConfig {
                 lossy_compression: true,
@@ -228,6 +252,8 @@ impl RdpConfig {
             client_dir: String::new(),
             alternate_shell: String::new(),
             work_dir: String::new(),
+            remote_application_mode: false,
+            rail_support_level: RailSupportLevel::empty(),
             platform: platform(),
             hardware_id: None,
             // Without request data IronRDP sends the user name as the cookie.
@@ -237,6 +263,7 @@ impl RdpConfig {
             },
             autologon: !nla && !card && !self.credentials.password().is_empty(),
             enable_audio_playback: false,
+            enable_audio_capture: false,
             performance_flags: PerformanceFlags::default(),
             license_cache: None,
             timezone_info: TimezoneInfo::default(),
@@ -245,10 +272,8 @@ impl RdpConfig {
             enable_server_pointer: true,
             pointer_software_rendering: false,
             multitransport_flags: None,
-            desktop_monitors: self.monitors.as_ref().map_or_else(Vec::new, |monitors| {
-                monitors.connect_monitors(scale_override)
-            }),
-        }
+            support_dyn_vc_gfx_protocol: false,
+        })
     }
 }
 
@@ -300,11 +325,15 @@ mod tests {
         // The X.224 Connection Request, the first bytes on the wire.
         let sent = |config: &RdpConfig| {
             use ironrdp_connector::{ClientConnector, Sequence as _};
-            let config = config.connector_config(DesktopLayout::default(), None);
+            let config = config
+                .connector_config(DesktopLayout::default(), None)
+                .expect("config");
             let mut connector =
                 ClientConnector::new(config, "127.0.0.1:3389".parse().expect("addr"));
             let mut out = ironrdp_core::WriteBuf::new();
-            connector.step(&[], &mut out).expect("connection request");
+            connector
+                .step(&[], None, &mut out)
+                .expect("connection request");
             String::from_utf8_lossy(out.filled()).into_owned()
         };
         assert!(
@@ -320,11 +349,15 @@ mod tests {
     #[test]
     fn nla_offers_credssp_only_and_the_opt_out_tls_only() {
         let mut config = RdpConfig::new("h", 3389, Credentials::new("u", secret("pw")));
-        let nla = config.connector_config(DesktopLayout::default(), None);
+        let nla = config
+            .connector_config(DesktopLayout::default(), None)
+            .expect("config");
         assert!(nla.enable_credssp && !nla.enable_tls && !nla.autologon);
 
         config.security = RdpSecurity::TlsOnly;
-        let tls = config.connector_config(DesktopLayout::default(), None);
+        let tls = config
+            .connector_config(DesktopLayout::default(), None)
+            .expect("config");
         assert!(!tls.enable_credssp && tls.enable_tls && tls.autologon);
     }
 
@@ -350,7 +383,9 @@ mod tests {
         assert_eq!(signing_in.security, RdpSecurity::Nla, "the stored choice");
         assert!(signing_in.signs_in_with_card());
         assert_eq!(signing_in.security_in_use(), RdpSecurity::TlsOnly);
-        let connector = signing_in.connector_config(DesktopLayout::default(), None);
+        let connector = signing_in
+            .connector_config(DesktopLayout::default(), None)
+            .expect("config");
         assert!(!connector.enable_credssp && connector.enable_tls);
         assert!(!connector.autologon, "the card signs in, not a password");
         let ironrdp_connector::Credentials::UsernamePassword { username, password } =
@@ -370,7 +405,9 @@ mod tests {
         ] {
             assert!(!other.signs_in_with_card());
             assert_eq!(other.security_in_use(), RdpSecurity::Nla);
-            let connector = other.connector_config(DesktopLayout::default(), None);
+            let connector = other
+                .connector_config(DesktopLayout::default(), None)
+                .expect("config");
             assert!(connector.enable_credssp && !connector.enable_tls);
         }
     }
@@ -383,7 +420,7 @@ mod tests {
             height: 1080,
             scale_percent: 150,
         };
-        let connector = config.connector_config(desktop, None);
+        let connector = config.connector_config(desktop, None).expect("config");
         assert_eq!(
             (
                 connector.desktop_size.width,

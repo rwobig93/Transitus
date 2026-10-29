@@ -24,9 +24,8 @@ const RGBA_LEN: usize = SAMPLES * 4;
 /// Where the LL3 subband starts in a coefficient plane; it is stored as differences.
 const LL3_START: usize = 4032;
 const ENCODED_CAPACITY: usize = SAMPLES * 4;
-/// RLGR3 is what Windows servers use; the upstream RLGR1 encoder does not round-trip sparse planes
-/// (verified with ironrdp-graphics 0.9.0), so it cannot build the tile set.
-const ENTROPY: EntropyAlgorithm = EntropyAlgorithm::Rlgr3;
+/// The entropy coding the timing uses; RLGR1 round-trips since ironrdp-graphics 0.10 (PR 1179).
+const ENTROPY: EntropyAlgorithm = EntropyAlgorithm::Rlgr1;
 /// The encoder floors instead of rounding, so the default (server) quantisation is too coarse to
 /// compare pixels; the round-trip test uses the finest step, the timing the server default.
 const FINE_QUANT: Quant = Quant {
@@ -138,11 +137,12 @@ impl Work {
 
 struct Codec {
     quant: Quant,
+    entropy: EntropyAlgorithm,
 }
 
 impl Codec {
-    fn new(quant: Quant) -> Self {
-        Self { quant }
+    fn new(quant: Quant, entropy: EntropyAlgorithm) -> Self {
+        Self { quant, entropy }
     }
 
     /// The three RLGR streams (Y, Cb, Cr) of an RGBA tile.
@@ -165,7 +165,7 @@ impl Codec {
             quantization::encode(&mut plane, &self.quant);
             subband_reconstruction::encode(&mut plane[LL3_START..]);
             let mut stream = vec![0u8; ENCODED_CAPACITY];
-            let len = rlgr::encode(ENTROPY, &plane, &mut stream).expect("RLGR encode");
+            let len = rlgr::encode(self.entropy, &plane, &mut stream).expect("RLGR encode");
             stream.truncate(len);
             stream
         })
@@ -181,7 +181,7 @@ impl Codec {
     ) {
         for (stream, plane) in streams.iter().zip(work.planes.iter_mut()) {
             let started = Instant::now();
-            rlgr::decode(ENTROPY, stream, plane).expect("RLGR decode");
+            rlgr::decode(self.entropy, stream, plane).expect("RLGR decode");
             stages.rlgr += started.elapsed();
 
             let started = Instant::now();
@@ -207,8 +207,8 @@ struct TileSet {
 
 impl TileSet {
     /// `per_kind` tiles of every kind, as (encoded streams, source RGBA).
-    fn new(quant: Quant, per_kind: usize) -> Self {
-        let codec = Codec::new(quant);
+    fn new(quant: Quant, entropy: EntropyAlgorithm, per_kind: usize) -> Self {
+        let codec = Codec::new(quant, entropy);
         let mut rng = Rng(SEED);
         let mut tiles = Vec::new();
         for kind in Kind::ALL {
@@ -234,21 +234,27 @@ fn micros_per_tile(total: Duration, tiles: usize) -> f64 {
 
 #[test]
 fn decoded_tiles_match_the_source_within_the_quantisation_error() {
-    let set = TileSet::new(FINE_QUANT, 2);
+    for entropy in [EntropyAlgorithm::Rlgr1, EntropyAlgorithm::Rlgr3] {
+        round_trip(entropy);
+    }
+}
+
+fn round_trip(entropy: EntropyAlgorithm) {
+    let set = TileSet::new(FINE_QUANT, entropy, 2);
     let mut work = Work::new();
     let mut stages = Stages::default();
     for (kind, pair) in Kind::ALL.iter().zip(set.tiles.chunks(2)) {
         for (streams, source) in pair {
             assert!(
                 streams.iter().all(|stream| !stream.is_empty()),
-                "{kind:?} encoded to nothing"
+                "{entropy:?} {kind:?} encoded to nothing"
             );
             // A skipped decode leaves the sentinel, whose alpha is never 255.
             let mut rgba = vec![0xA5; RGBA_LEN];
             set.codec.decode(streams, &mut work, &mut rgba, &mut stages);
             assert!(
                 rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255),
-                "{kind:?} was not decoded"
+                "{entropy:?} {kind:?} was not decoded"
             );
             let (mut worst, mut sum) = (0u32, 0u64);
             for (decoded, original) in rgba
@@ -266,7 +272,7 @@ fn decoded_tiles_match_the_source_within_the_quantisation_error() {
             let mean = sum as f64 / (SAMPLES * 3) as f64;
             assert!(
                 worst <= 24 && mean <= 4.0,
-                "{kind:?}: worst {worst}, mean {mean:.2}"
+                "{entropy:?} {kind:?}: worst {worst}, mean {mean:.2}"
             );
         }
     }
@@ -277,7 +283,7 @@ fn decoded_tiles_match_the_source_within_the_quantisation_error() {
 #[ignore = "timing harness: cargo test --release -p transitus-rdp --test rfx_decode_timing -- --ignored --nocapture"]
 fn rfx_decode_timing() {
     println!("debug_assertions: {}", cfg!(debug_assertions));
-    let set = TileSet::new(Quant::default(), TILES_PER_KIND);
+    let set = TileSet::new(Quant::default(), ENTROPY, TILES_PER_KIND);
     let tiles = set.tiles.len() * ROUNDS;
     let mut work = Work::new();
     let mut rgba = vec![0u8; RGBA_LEN];

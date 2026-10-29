@@ -8,9 +8,9 @@ use ironrdp_core::encode_vec;
 use ironrdp_rdpdr::pdu::RdpdrPdu;
 use ironrdp_rdpdr::pdu::efs::{DeviceIoRequest, MajorFunction, MinorFunction};
 use ironrdp_rdpdr::pdu::esc::{
-    ConnectCommon, ContextCall, EstablishContextCall, GetDeviceTypeIdCall, HCardAndDispositionCall,
-    ListReadersCall, ReadCacheCommon, ReaderState, SCardIORequest, Scope, StatusCall,
-    WriteCacheCommon,
+    ConnectCommon, ContextCall, ControlCall, EstablishContextCall, GetDeviceTypeIdCall,
+    HCardAndDispositionCall, ListReadersCall, ReadCacheCommon, ReaderState, SCardIORequest, Scope,
+    StatusCall, WriteCacheCommon,
 };
 use transitus_smartcard::redirect::{CardStatusInfo, ScardResult};
 
@@ -616,11 +616,20 @@ async fn server_supplied_sizes_are_bounded() {
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_without_a_local_counterpart_are_answered_directly() {
     let mut h = Harness::new();
-    assert_eq!(
-        h.call(ScardIoCtlCode::Control, ScardCall::Unsupported)
-            .await,
-        Answer::Long(ReturnCode::UnsupportedFeature)
-    );
+    // A PIN pad reader's feature query (CM_IOCTL_GET_FEATURE_REQUEST), decoded by IronRDP.
+    let control = ScardCall::ControlCall(ControlCall {
+        handle: ScardHandle::new(ScardContext::new(1), 2),
+        control_code: 0x0031_3520,
+        in_buffer: Vec::new(),
+        out_buffer_is_null: false,
+        out_buffer_size: 1024,
+    });
+    for call in [ScardCall::Unsupported, control] {
+        assert_eq!(
+            h.call(ScardIoCtlCode::Control, call).await,
+            Answer::Long(ReturnCode::UnsupportedFeature)
+        );
+    }
     let direct = ScardCall::ConnectCall(ConnectCall {
         reader: SELECTED.to_owned(),
         common: ConnectCommon {

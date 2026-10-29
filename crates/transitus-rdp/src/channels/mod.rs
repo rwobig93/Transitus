@@ -3,18 +3,19 @@
 //! ([`smartcard`], 7-11). Every channel is off unless the session turns it on
 //! ([`ChannelConfig`]), and a channel that is off is not offered to the server at all.
 //!
-//! # IronRDP channel crates (2026-07 release train, read 2026-09)
+//! # IronRDP channel crates (2026-10 release train, read 2026-10)
 //!
-//! - `ironrdp-cliprdr` 0.7: a complete CLIPRDR state machine (text, file lists and streams,
+//! - `ironrdp-cliprdr` 0.9: a complete CLIPRDR state machine (text, file lists and streams,
 //!   locks, bounded lock and request tables); used for text only, file copy is not negotiated.
-//! - `ironrdp-rdpdr` 0.7: device announce and bounds-checked I/O request decoding; the
+//! - `ironrdp-rdpdr` 0.9: device announce and bounds-checked I/O request decoding; the
 //!   filesystem is the caller's. The drive backend here is our own (see [`drive`] for why
-//!   `ironrdp-rdpdr-native` is not used). Smart card calls (MS-RDPESC) are decoded too; what
-//!   it leaves out is listed in [`smartcard`].
-//! - `ironrdp-rdpsnd` 0.9: audio output is not offered (its client only plays the version 8
-//!   `Wave2` PDU; older servers such as xrdp send `WaveInfo` + `Wave`, which it misparses into a
-//!   session-ending error). A silent rdpsnd channel with no formats rides along with RDPDR,
-//!   because Windows servers only use RDPDR when rdpsnd is present too.
+//!   `ironrdp-rdpdr-native` is not used); requests it does not implement (flush, security,
+//!   newer IRPs) are refused, and IronRDP itself refuses unknown information classes. Smart
+//!   card calls (MS-RDPESC) are decoded too; what it leaves out is listed in [`smartcard`].
+//! - `ironrdp-rdpsnd` 0.11: audio output is not offered (0.9 only played the version 8 `Wave2`
+//!   PDU; 0.11 also takes the `WaveInfo` + `Wave` of older servers such as xrdp, not yet tried
+//!   here). A silent rdpsnd channel with no formats rides along with RDPDR, because Windows
+//!   servers only use RDPDR when rdpsnd is present too.
 //!
 //! # Robustness
 //!
@@ -104,12 +105,13 @@ impl RdpdrBackend for Devices {
         &mut self,
         req: DeviceControlRequest<ScardIoCtlCode>,
         call: ScardCall,
-    ) -> PduResult<()> {
+    ) -> PduResult<Vec<SvcMessage>> {
         // Only announced devices are addressed, so a smart card call means one is redirected.
         if let Some(smartcard) = &mut self.smartcard {
             smartcard.call(req, call);
         }
-        Ok(())
+        // Its one reply goes out of band (`Channels::smartcard_replies`).
+        Ok(Vec::new())
     }
 
     fn handle_drive_io_request(&mut self, req: ServerDriveIoRequest) -> PduResult<Vec<SvcMessage>> {

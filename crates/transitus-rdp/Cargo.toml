@@ -9,26 +9,27 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-# IronRDP (Devolutions, MIT OR Apache-2.0), 2026-07 release train (umbrella crate 0.17.0). Only
+# IronRDP (Devolutions, MIT OR Apache-2.0), 2026-10 release train (no umbrella release). Only
 # the sans-IO connector/session crates and the tokio framing are used: `ironrdp-tls` accepts
 # every server certificate (and honours SSLKEYLOGFILE), `ironrdp-mstsgu` 0.0.1 does the same for
 # the gateway and `ironrdp-client` builds on both, so TLS is our own (`tls` module).
 # Virtual channels (7-4, `channels` module): cliprdr for clipboard text, rdpdr with our own drive
 # backend (`ironrdp-rdpdr-native` escapes the shared folder), rdpsnd only as the silent companion
 # Windows needs next to rdpdr (its client cannot play pre-v8 audio; no audio output yet).
-ironrdp-cliprdr = "0.7.0"
-ironrdp-connector = "0.10.0"
-ironrdp-core = "0.2.1"
-ironrdp-displaycontrol = "0.8.0"
-ironrdp-dvc = "0.8.0"
-ironrdp-graphics = "0.9.0"
-ironrdp-pdu = "0.9.0"
-ironrdp-rdpdr = "0.7.0"
-ironrdp-rdpsnd = "0.9.0"
-ironrdp-session = "0.11.0"
+ironrdp-cliprdr = "0.9.0"
+# sspi stays 0.23.0 until a connector release pins picky >= 7.0.0-rc.27 (sspi 0.23.1 needs it).
+ironrdp-connector = "0.12.0"
+ironrdp-core = "0.3.1"
+ironrdp-displaycontrol = "0.10.0"
+ironrdp-dvc = "0.10.0"
+ironrdp-graphics = "0.11.0"
+ironrdp-pdu = "0.11.0"
+ironrdp-rdpdr = "0.9.0"
+ironrdp-rdpsnd = "0.11.0"
+ironrdp-session = "0.13.0"
 # 7-3: `ChannelFlags` for the multi-monitor layout PDU (encode_dvc_messages); already in the tree.
-ironrdp-svc = "0.8.0"
-ironrdp-tokio = "0.10.0"
+ironrdp-svc = "0.10.0"
+ironrdp-tokio = "0.12.0"
 # Server certificate validation: the OS trust store, then the pinned fingerprints. `ring` as the
 # crypto provider (aws-lc-sys carries the OpenSSL license, which deny.toml does not allow).
 rustls-platform-verifier = "0.7.1"
@@ -44,7 +45,7 @@ transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
 transitus-smartcard = { version = "0.1.0", path = "../transitus-smartcard" }
 # The certificate's public key for CredSSP and its names for the trust prompt; the version the
 # IronRDP crates already pull in.
-x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
+x509-cert = { version = "0.3.0", default-features = false, features = ["std"] }
 zeroize = "1.9.0"
 
 # The shared folder is resolved relative to its open descriptor without following links

@@ -43,14 +43,14 @@ pub struct CertificateInfo {
 impl CertificateInfo {
     fn from_der(endpoint: &str, der: &[u8]) -> Self {
         let parsed = x509_cert::Certificate::from_der(der).ok();
-        let tbs = parsed.as_ref().map(|cert| &cert.tbs_certificate);
+        let tbs = parsed.as_ref().map(x509_cert::Certificate::tbs_certificate);
         let unknown = || "?".to_owned();
         Self {
             endpoint: endpoint.to_owned(),
             fingerprint: Fingerprint::of(der),
-            subject: tbs.map_or_else(unknown, |tbs| tbs.subject.to_string()),
-            issuer: tbs.map_or_else(unknown, |tbs| tbs.issuer.to_string()),
-            not_after: tbs.map_or_else(unknown, |tbs| tbs.validity.not_after.to_string()),
+            subject: tbs.map_or_else(unknown, |tbs| tbs.subject().to_string()),
+            issuer: tbs.map_or_else(unknown, |tbs| tbs.issuer().to_string()),
+            not_after: tbs.map_or_else(unknown, |tbs| tbs.validity().not_after.to_string()),
         }
     }
 }
@@ -310,8 +310,8 @@ impl CertificateTrust {
 pub(crate) fn public_key(der: &[u8]) -> Result<Vec<u8>, RdpError> {
     let cert = x509_cert::Certificate::from_der(der)
         .map_err(|err| RdpError::Tls(format!("unreadable server certificate: {err}")))?;
-    cert.tbs_certificate
-        .subject_public_key_info
+    cert.tbs_certificate()
+        .subject_public_key_info()
         .subject_public_key
         .as_bytes()
         .map(<[u8]>::to_vec)

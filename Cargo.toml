@@ -45,14 +45,10 @@ all = "warn"
 [workspace.metadata.transitus]
 dev-only-features = ["transitus-vault/test-util", "transitus-app/screenshots"]
 
-# 7-2: IronRDP's connector with sspi 0.22 until an IronRDP release has it; every published
-# ironrdp-connector conflicts with russh over curve25519-dalek. Remove with vendor/ once a
-# release depends on sspi >= 0.22 (see vendor/ironrdp-connector/Cargo.toml).
 # 14-2: cryoglyph 0.1.0 (iced_wgpu 0.14) with lru 0.18.2 to clear RUSTSEC-2026-0253; no 0.16.x
 # lru has the fix. Remove with vendor/ once iced depends on a cryoglyph release that requires
 # lru >= 0.18.2 (the iced migration or a cryoglyph 0.1.x; see vendor/cryoglyph/Cargo.toml).
 [patch.crates-io]
-ironrdp-connector = { path = "vendor/ironrdp-connector" }
 cryoglyph = { path = "vendor/cryoglyph" }
 
 # Dependencies build without debug info to keep target/ small; workspace crates keep full debug info.

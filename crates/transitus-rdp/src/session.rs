@@ -30,7 +30,10 @@ use std::time::Duration;
 
 use ironrdp_connector::connection_activation::ConnectionActivationState;
 use ironrdp_connector::credssp::KerberosConfig;
-use ironrdp_connector::{ClientConnector, ConnectorResult, Sequence, ServerName, Written};
+use ironrdp_connector::{
+    ClientConnector, ConnectionOutcome, ConnectionResult, ConnectorResult, Sequence, ServerName,
+    Written,
+};
 use ironrdp_core::WriteBuf;
 use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_dvc::DrdynvcClient;
@@ -38,6 +41,7 @@ use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_graphics::pointer::DecodedPointer;
 use ironrdp_pdu::Action;
 use ironrdp_pdu::geometry::{InclusiveRectangle, Rectangle as _};
+use ironrdp_pdu::nego::ResponseFlags;
 use ironrdp_pdu::rdp::headers::{
     ShareControlHeader, ShareControlPdu, ShareDataHeader, ShareDataPdu,
 };
@@ -63,6 +67,7 @@ use crate::error::RdpError;
 use crate::input::InputEncoder;
 use crate::kdc::KdcClient;
 use crate::multimonitor::{self, MultiMonitor};
+use crate::negotiation;
 use crate::pins::Fingerprint;
 use crate::reconnect::{Next, Reconnector, Refreshed, RetryRefresh, RetryTarget};
 use crate::stream::{Dialer, RdpStream};
@@ -539,7 +544,7 @@ impl RdpDriver {
             }));
         let mut connector = ClientConnector::new(
             self.config
-                .connector_config(layout, cx.negotiator.scale_override()),
+                .connector_config(layout, cx.negotiator.scale_override())?,
             connection.local_addr,
         )
         .with_static_channel(drdynvc);
@@ -548,10 +553,12 @@ impl RdpDriver {
         let connector_error = |e: ironrdp_connector::ConnectorError| RdpError::from_connector(&e);
 
         let mut framed = TokioFramed::new(connection.stream);
-        let should_upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector)
-            .await
-            .map_err(connector_error)?;
-        let extended_client_data = connector.extended_client_data_supported();
+        let (should_upgrade, response_flags) =
+            negotiation::connect_begin(&mut framed, &mut connector)
+                .await
+                .map_err(connector_error)?;
+        let extended_client_data =
+            response_flags.contains(ResponseFlags::EXTENDED_CLIENT_DATA_SUPPORTED);
         let monitors_announced = self.config.settle_monitors(
             &mut connector.config,
             extended_client_data,
@@ -580,7 +587,7 @@ impl RdpDriver {
             .await
             .map_err(|e| RdpError::from_credssp(&e, nla))?;
         }
-        let result = ironrdp_tokio::connect_finalize(
+        let outcome = ironrdp_tokio::connect_finalize(
             upgraded,
             connector,
             &mut framed,
@@ -591,6 +598,7 @@ impl RdpDriver {
         )
         .await
         .map_err(connector_error)?;
+        let result = connected(outcome)?;
         self.channels.connected(&result);
 
         let size = result.desktop_size;
@@ -715,12 +723,18 @@ impl RdpDriver {
                     .await
                     .map_err(|e| RdpError::Io(e.to_string()))?;
             }
+            let state = sequence.connection_activation_state();
+            if let ConnectionActivationState::Redirected { .. } = state {
+                return Err(RdpError::redirected());
+            }
             if let ConnectionActivationState::Finalized {
                 desktop_size,
                 share_id,
+                static_channel_chunk_size,
                 enable_server_pointer,
                 pointer_software_rendering,
-            } = sequence.connection_activation_state()
+                ..
+            } = state
             {
                 active.image =
                     DecodedImage::new(PixelFormat::RgbA32, desktop_size.width, desktop_size.height);
@@ -731,10 +745,17 @@ impl RdpDriver {
                         share_id,
                         enable_server_pointer,
                         pointer_software_rendering,
-                        bulk_decompressor: None,
                     }
                     .build(),
                 );
+                if !active
+                    .stage
+                    .set_static_channel_chunk_size(static_channel_chunk_size)
+                {
+                    return Err(RdpError::Protocol(
+                        "invalid virtual channel chunk size".into(),
+                    ));
+                }
                 active.stage.set_share_id(share_id);
                 active
                     .stage
@@ -750,7 +771,10 @@ impl RdpDriver {
     /// reactivation anyway).
     fn replay(&self, active: &mut Active, early: &[Vec<u8>]) -> Result<(), RdpError> {
         for frame in early {
-            match active.stage.process(&mut active.image, Action::X224, frame) {
+            match active
+                .stage
+                .process(&mut active.image, Action::X224, frame, None)
+            {
                 Ok(outputs) => {
                     for output in outputs {
                         if let ActiveStageOutput::GraphicsUpdate(region) = output {
@@ -782,7 +806,8 @@ impl RdpDriver {
                             Ok(optional) => optional,
                             Err(err) => return Ended::Lost(err),
                         };
-                        match active.stage.process(&mut active.image, action, &payload) {
+                        let received_at = active.reader.last_read_at();
+                        match active.stage.process(&mut active.image, action, &payload, received_at) {
                             Err(_) if is_short_deactivate_all(&payload) => {
                                 Ok(vec![ActiveStageOutput::DeactivateAll])
                             }
@@ -881,9 +906,23 @@ impl RdpDriver {
                     ActiveStageOutput::Terminate(reason) => {
                         return Ended::Terminated(reason.description());
                     }
+                    ActiveStageOutput::ServerRedirection(_) => {
+                        return Ended::Lost(RdpError::redirected());
+                    }
                     ActiveStageOutput::PointerPosition { .. }
                     | ActiveStageOutput::MultitransportRequest(_)
                     | ActiveStageOutput::AutoDetect(_) => {}
+                    // Not used yet; never logged with their content (session info carries secrets).
+                    ActiveStageOutput::MonitorLayout(_)
+                    | ActiveStageOutput::SaveSessionInfo { .. }
+                    | ActiveStageOutput::SessionId(_)
+                    | ActiveStageOutput::LogonErrors(_)
+                    | ActiveStageOutput::AutoReconnectCookie(_)
+                    | ActiveStageOutput::AutoReconnectFailed
+                    | ActiveStageOutput::WindowingOrders(_)
+                    | ActiveStageOutput::WindowSurfaceUpdates(_) => {
+                        tracing::trace!("RDP session output ignored");
+                    }
                 }
             }
             match self.channels.pump(&mut active.stage) {
@@ -944,6 +983,14 @@ impl Driver for RdpDriver {
         self.config.port = target.port;
         self.config.security = target.security;
         self.dialer = target.dialer;
+    }
+}
+
+/// The connection of a finished connect; a server redirection is not followed yet.
+fn connected(outcome: ConnectionOutcome) -> Result<ConnectionResult, RdpError> {
+    match outcome {
+        ConnectionOutcome::Connected(result) => Ok(result),
+        ConnectionOutcome::Redirected(_) => Err(RdpError::redirected()),
     }
 }
 
@@ -1017,7 +1064,7 @@ async fn reactivation_step(
         // Checked before stepping: a refused frame leaves the sequence consumed, and an update
         // is never part of the activation sequence itself.
         if !is_slow_path_update(&pdu) {
-            return sequence.step(&pdu, buf);
+            return sequence.step(&pdu, reader.last_read_at(), buf);
         }
         early.push(pdu.to_vec());
     }
@@ -1086,7 +1133,12 @@ async fn shutdown(active: &mut Active) {
     }
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, async {
         while let Ok((action, payload)) = active.reader.read_pdu().await {
-            let Ok(outputs) = active.stage.process(&mut active.image, action, &payload) else {
+            let received_at = active.reader.last_read_at();
+            let Ok(outputs) =
+                active
+                    .stage
+                    .process(&mut active.image, action, &payload, received_at)
+            else {
                 return;
             };
             if outputs
@@ -1807,6 +1859,17 @@ mod tests {
             },
         ))
         .expect("encode")
+    }
+
+    #[test]
+    fn a_server_redirection_fails_the_connect_with_a_protocol_error() {
+        let outcome = ConnectionOutcome::Redirected(Box::default());
+        let error = connected(outcome).expect_err("not followed");
+        assert!(
+            matches!(&error, RdpError::Protocol(reason) if reason.contains("redirected")),
+            "{error:?}"
+        );
+        assert!(!error.is_transient(), "never retried");
     }
 
     #[test]

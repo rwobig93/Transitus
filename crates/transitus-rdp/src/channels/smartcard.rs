@@ -4,29 +4,29 @@
 //! PIN prompt of its own; the PIN reaches the card as an APDU and never passes through this
 //! application's UI.
 //!
-//! # IronRDP (`ironrdp-rdpdr` 0.7, read 2026-09)
+//! # IronRDP (`ironrdp-rdpdr` 0.9, read 2026-10)
 //!
 //! `ironrdp-rdpdr` announces a smart card device (`Rdpdr::with_smartcard`) and decodes the
 //! IOCTL calls of MS-RDPESC 2.2.2 into `ScardCall`s with the input bounds-checked (the APDU of
 //! a Transmit and every string are read only as far as the message goes). What it leaves to
 //! the backend, and how this module handles it:
 //!
-//! - `RdpdrBackend::handle_scard_call` returns nothing, so replies go out of band: every call
-//!   ends in exactly one [`Reply`] on a channel the session loop drains
-//!   ([`super::Channels::smartcard_replies`]).
+//! - `RdpdrBackend::handle_scard_call` may return completions at once, but most calls wait on
+//!   PC/SC, so every reply goes out of band instead: each call returns none and ends in exactly
+//!   one [`Reply`] on a channel the session loop drains ([`super::Channels::smartcard_replies`]).
 //! - PC/SC calls block (a status change waits for card events, by default forever), so they
 //!   run on worker threads: one per server context (reader list and status changes, which the
 //!   server cancels with `SCardCancel`) and one per connected card, each with its own local
 //!   context (pcsc-lite serialises the calls of one context, so a card must not share the one a
 //!   status change is blocked on). A card thread holds a transaction open between the server's
 //!   `BeginTransaction` and `EndTransaction`.
-//! - Calls it does not decode (`Control`, `GetAttrib`, `SetAttrib`, `Reconnect`, `State`,
-//!   `LocateCards*`, reader groups) arrive as `ScardCall::Unsupported` and are answered with
-//!   `SCARD_E_UNSUPPORTED_FEATURE`; PIN pad readers (`Control`) therefore cannot verify a PIN
-//!   on the reader. An IOCTL code it does not know fails to decode and gets no reply (the
-//!   message is dropped as for any optional channel).
-//! - Its `ListReaders_Return` is always UTF-16, also for `ListReadersA`; [`ReaderList`]
-//!   encodes both.
+//! - Calls it decodes but this module does not implement (`Control`, `GetAttrib`, `SetAttrib`,
+//!   `Reconnect`, `State`, `LocateCards*`, reader groups) and `ScardCall::Unsupported` are
+//!   answered with `SCARD_E_UNSUPPORTED_FEATURE`; PIN pad readers (`Control`) therefore cannot
+//!   verify a PIN on the reader. An IOCTL code it does not know fails to decode and gets no
+//!   reply (the message is dropped as for any optional channel).
+//! - Its `ListReaders_Return` takes a character set since 0.9 (UTF-16 only before);
+//!   [`ReaderList`] encodes both and stays.
 //! - Its NDR strings end at the first NUL whatever their count says, which misreads xrdp's
 //!   `Connect` and `GetStatusChange` calls; [`decode`] reads those two instead
 //!   ([`super::RdpdrChannel`] puts it in front of IronRDP).
@@ -248,7 +248,7 @@ impl Answer {
             ),
             ScardCall::ConnectCall(call) => Self::Connect {
                 code,
-                context: call.common.context.value,
+                context: call.common.context.value(),
                 handle: 0,
                 protocol: 0,
             },
@@ -567,7 +567,7 @@ impl SmartCardRedirect {
             ScardCall::AccessStartedEventCall(_) => Answer::Long(ReturnCode::Success),
             ScardCall::EstablishContextCall(_) => return self.establish(req.clone(), call),
             ScardCall::ContextCall(context) => {
-                let context = context.context.value;
+                let context = context.context.value();
                 let known = self.contexts.contains_key(&context);
                 let result = match code {
                     ScardIoCtlCode::ReleaseContext if known => {
@@ -584,14 +584,14 @@ impl SmartCardRedirect {
                 Answer::Long(result)
             }
             ScardCall::ListReadersCall(list) => {
-                let context = list.context.value;
+                let context = list.context.value();
                 return self.route_to_context(context, req.clone(), call);
             }
             ScardCall::GetStatusChangeCall(change) => {
                 if change.states.len() > MAX_READER_STATES {
                     Answer::failed(&call, ReturnCode::InvalidParameter)
                 } else {
-                    let context = change.context.value;
+                    let context = change.context.value();
                     return self.route_to_context(context, req.clone(), call);
                 }
             }
@@ -606,7 +606,7 @@ impl SmartCardRedirect {
                 return self.route_to_card(&card.handle, req.clone(), op, &call);
             }
             ScardCall::TransmitCall(transmit) => {
-                let handle = transmit.handle.clone();
+                let handle = transmit.handle;
                 return self.route_to_card(
                     &handle,
                     req.clone(),
@@ -618,7 +618,7 @@ impl SmartCardRedirect {
                 return self.route_to_card(&status.handle, req.clone(), CardOp::Status, &call);
             }
             ScardCall::GetDeviceTypeIdCall(device) => {
-                Answer::DeviceType(if !self.contexts.contains_key(&device.context.value) {
+                Answer::DeviceType(if !self.contexts.contains_key(&device.context.value()) {
                     ReturnCode::InvalidHandle
                 } else if device.reader_name == *self.reader {
                     ReturnCode::Success
@@ -627,21 +627,33 @@ impl SmartCardRedirect {
                 })
             }
             ScardCall::ReadCacheCall(read) => {
-                if self.contexts.contains_key(&read.common.context.value) {
+                if self.contexts.contains_key(&read.common.context.value()) {
                     self.cache.read(read)
                 } else {
                     Answer::failed(&call, ReturnCode::InvalidHandle)
                 }
             }
-            ScardCall::WriteCacheCall(write) => {
-                Answer::Long(if self.contexts.contains_key(&write.common.context.value) {
+            ScardCall::WriteCacheCall(write) => Answer::Long(
+                if self.contexts.contains_key(&write.common.context.value()) {
                     self.cache.write(write)
                 } else {
                     ReturnCode::InvalidHandle
-                })
-            }
+                },
+            ),
             ScardCall::GetReaderIconCall(_) => Answer::Icon(ReturnCode::UnsupportedFeature),
-            ScardCall::Unsupported => Answer::Long(ReturnCode::UnsupportedFeature),
+            // Decoded by IronRDP but not implemented here (see the module docs).
+            ScardCall::ListReaderGroupsCall(_)
+            | ScardCall::LocateCardsCall(_)
+            | ScardCall::LocateCardsByAtrCall(_)
+            | ScardCall::ReconnectCall(_)
+            | ScardCall::StateCall(_)
+            | ScardCall::ControlCall(_)
+            | ScardCall::GetAttribCall(_)
+            | ScardCall::SetAttribCall(_)
+            | ScardCall::GetTransmitCountCall(_)
+            | ScardCall::ContextAndStringCall(_)
+            | ScardCall::ContextAndTwoStringCall(_)
+            | ScardCall::Unsupported => Answer::Long(ReturnCode::UnsupportedFeature),
         };
         Some(answer)
     }
@@ -734,7 +746,7 @@ impl SmartCardRedirect {
         let ScardCall::ConnectCall(connect) = &call else {
             return None;
         };
-        let context = connect.common.context.value;
+        let context = connect.common.context.value();
         if !self.contexts.contains_key(&context) {
             return Some(Answer::failed(&call, ReturnCode::InvalidHandle));
         }
@@ -772,11 +784,11 @@ impl SmartCardRedirect {
         op: CardOp,
         call: &ScardCall,
     ) -> Option<Answer> {
-        let id = handle.value;
+        let id = handle.value();
         let Some(slot) = self
             .cards
             .get(&id)
-            .filter(|slot| slot.context == handle.context.value)
+            .filter(|slot| slot.context == handle.context().value())
         else {
             return Some(Answer::failed(call, ReturnCode::InvalidHandle));
         };

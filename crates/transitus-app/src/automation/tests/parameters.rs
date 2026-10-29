@@ -23,24 +23,24 @@ fn lua(header: &str, parameters: &str, body: &str) -> String {
     )
 }
 
-fn no_tab() -> Harness {
+pub(super) fn no_tab() -> Harness {
     Harness::new(OneTransport(Mutex::new(VecDeque::new())))
 }
 
 /// The scripts panel and the automation over a harness.
-struct Rig {
+pub(super) struct Rig {
     h: Harness,
-    automation: Automation,
+    pub(super) automation: Automation,
     panels: Panels<crate::app::Message>,
     rdp: RdpSessions,
-    rx: mpsc::UnboundedReceiver<Event>,
+    pub(super) rx: mpsc::UnboundedReceiver<Event>,
     clock: Arc<ManualClock>,
     /// Whether the last update reported a run attempted from the panel.
     attempted: bool,
 }
 
 impl Rig {
-    fn new(h: Harness) -> Self {
+    pub(super) fn new(h: Harness) -> Self {
         let mut automation = Automation::default();
         let mut panels = Panels::<crate::app::Message>::default();
         panels
@@ -73,12 +73,12 @@ impl Rig {
         }
     }
 
-    fn write(&self, name: &str, source: &str) {
+    pub(super) fn write(&self, name: &str, source: &str) {
         let library = self.automation.library.as_ref().expect("library");
         std::fs::write(library.root().join(name), source).expect("script");
     }
 
-    fn update(&mut self, message: Message) -> Task<Message> {
+    pub(super) fn update(&mut self, message: Message) -> Task<Message> {
         let outcome = self.automation.update(
             message,
             &mut self.h.sessions,
@@ -90,7 +90,7 @@ impl Rig {
         outcome.task
     }
 
-    fn run(&mut self, name: &str) -> Task<Message> {
+    pub(super) fn run(&mut self, name: &str) -> Task<Message> {
         self.update(Message::Panel(panel::Message::Run(name.to_owned())))
     }
 
@@ -98,7 +98,7 @@ impl Rig {
         self.update(Message::Panel(panel::Message::RunAsk(name.to_owned())))
     }
 
-    fn panel(&mut self) -> &mut ScriptsPanel {
+    pub(super) fn panel(&mut self) -> &mut ScriptsPanel {
         self.panels
             .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
             .expect("scripts panel")

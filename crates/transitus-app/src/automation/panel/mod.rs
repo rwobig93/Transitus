@@ -226,6 +226,14 @@ impl ScriptsPanel {
         self.history.apply(id, event);
     }
 
+    pub fn set_progress(&mut self, id: RunId, progress: transitus_script::api::RunProgress) {
+        self.history.set_progress(id, progress);
+    }
+
+    pub fn set_result(&mut self, id: RunId, result: transitus_script::api::RunResult) {
+        self.history.set_result(id, result);
+    }
+
     pub fn update(&mut self, message: Message) {
         match message {
             Message::Cancel(id) => self.history.request_cancel(id),

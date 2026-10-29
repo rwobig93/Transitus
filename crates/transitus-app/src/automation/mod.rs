@@ -54,9 +54,10 @@ pub mod parameters;
 pub mod profile_changes;
 pub mod prompt;
 pub mod python;
+pub mod run_board;
 pub mod script_windows;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -67,7 +68,7 @@ use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, Scr
 use transitus_core::model::SessionId;
 use transitus_core::profiles::PolicyBaseline;
 use transitus_core::settings::{EffectiveSettings, LockedFields};
-use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host};
+use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host, RunKey};
 use transitus_script::host::{
     BuiltinLibrary, EngineRegistry, LibraryScript, LogSink, LogStream, RunOrigin, RunRequest,
     ScriptGrants, ScriptHost, ScriptLibrary,
@@ -104,6 +105,8 @@ pub enum Event {
     /// for the values first (`true`), bound to the tab the button was pressed in.
     Hook(String, HookArgs, bool, Option<HookTab>),
     Run(RunId, RunEvent),
+    /// Runs reported progress or a result; take them from the [`run_board::RunBoard`].
+    RunUpdates,
 }
 
 #[derive(Clone, Debug)]
@@ -210,6 +213,8 @@ pub struct Automation {
     grants: Option<ScriptGrants>,
     data_dir: Option<PathBuf>,
     next_run: u64,
+    /// The runs that take updates, by the key their API calls carry.
+    run_keys: HashMap<RunKey, RunId>,
     /// The dropped files waiting for the rest of their drop before they are copied.
     dropped: Vec<PathBuf>,
     /// The dialogs of the scripts' `ui.*` questions.
@@ -235,6 +240,7 @@ impl Default for Automation {
             grants: None,
             data_dir: None,
             next_run: 1,
+            run_keys: HashMap::new(),
             dropped: Vec::new(),
             prompts: ScriptPrompts::default(),
             scrollback_cap: None,
@@ -494,8 +500,21 @@ impl Automation {
                 }
             }
             Message::Event(Event::Run(id, event)) => {
+                let finished = matches!(event, RunEvent::Finished { .. });
                 if let Some(panel) = panel {
+                    // What the run reported last is kept before it is marked finished.
+                    if finished {
+                        self.run_updates(panel);
+                    }
                     panel.on_run_event(id, event);
+                }
+                if finished {
+                    self.forget_run_key(id);
+                }
+            }
+            Message::Event(Event::RunUpdates) => {
+                if let Some(panel) = panel {
+                    self.run_updates(panel);
                 }
             }
             Message::Panel(panel::Message::Run(name)) => {
@@ -905,16 +924,64 @@ impl Automation {
             }),
             origin,
         };
+        let key = request.origin.run.clone();
         let scripts = scripts.clone();
         let events = self.events.clone();
-        std::thread::Builder::new()
+        // Registered before the thread starts, so its first update is not lost.
+        if let Some(host) = &self.host {
+            host.board().register(&key);
+        }
+        let spawned = std::thread::Builder::new()
             .name("script-run".into())
             .spawn(move || {
                 let succeeded = scripts.run(request).is_ok();
                 let _ = events.send(Event::Run(id, RunEvent::Finished { succeeded }));
             })
-            .map_err(|err| strings::scripts_start_error(&err))?;
+            .map_err(|err| strings::scripts_start_error(&err));
+        if let Err(err) = spawned {
+            self.unregister_run(&key);
+            return Err(err);
+        }
+        self.run_keys.insert(key, id);
         Ok((id, cancel))
+    }
+
+    /// Gives the history what the runs reported since it was last asked.
+    fn run_updates(&self, panel: &mut ScriptsPanel) {
+        let Some(host) = &self.host else {
+            return;
+        };
+        for (key, pending) in host.board().take() {
+            let Some(&id) = self.run_keys.get(&key) else {
+                continue;
+            };
+            if let Some(progress) = pending.progress {
+                panel.set_progress(id, progress);
+            }
+            if let Some(result) = pending.result {
+                panel.set_result(id, result);
+            }
+        }
+    }
+
+    /// Stops taking updates for run `id`, which ended.
+    fn forget_run_key(&mut self, id: RunId) {
+        let keys: Vec<RunKey> = self
+            .run_keys
+            .iter()
+            .filter(|(_, run)| **run == id)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            self.run_keys.remove(&key);
+            self.unregister_run(&key);
+        }
+    }
+
+    fn unregister_run(&self, key: &RunKey) {
+        if let Some(host) = &self.host {
+            host.board().unregister(key);
+        }
     }
 }
 

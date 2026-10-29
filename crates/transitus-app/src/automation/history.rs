@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use transitus_script::api::CancelToken;
+use transitus_script::api::{CancelToken, RunProgress, RunResult};
 use transitus_script::host::LogStream;
 
 use super::RunEvent;
@@ -86,6 +86,10 @@ pub struct RunRecord {
     pub started: Instant,
     pub started_at: SystemTime,
     pub finished: Option<Instant>,
+    /// How far the run says it is; gone when the run ends.
+    pub progress: Option<RunProgress>,
+    /// What the run reported as its result, kept after it ends.
+    pub result: Option<RunResult>,
     pub log: VecDeque<(LogStream, String)>,
 }
 
@@ -156,6 +160,8 @@ impl RunHistory {
             started: self.clock.now(),
             started_at: self.clock.wall(),
             finished: None,
+            progress: None,
+            result: None,
             log: VecDeque::new(),
         });
     }
@@ -180,8 +186,29 @@ impl RunHistory {
                     (false, false) => ScriptRunState::Failed,
                 };
                 run.finished = Some(now);
+                run.progress = None;
             }
         }
+    }
+
+    /// Shows how far run `id` is; a run that is not running ignores it.
+    pub fn set_progress(&mut self, id: RunId, progress: RunProgress) {
+        if let Some(run) = self.running_mut(id) {
+            run.progress = Some(progress);
+        }
+    }
+
+    /// Keeps the result run `id` reported; a run that is not running ignores it.
+    pub fn set_result(&mut self, id: RunId, result: RunResult) {
+        if let Some(run) = self.running_mut(id) {
+            run.result = Some(result);
+        }
+    }
+
+    fn running_mut(&mut self, id: RunId) -> Option<&mut RunRecord> {
+        self.runs
+            .iter_mut()
+            .find(|run| run.id == id && run.is_running())
     }
 
     /// Asks run `id` to stop; a failed end then counts as cancelled.
@@ -219,6 +246,7 @@ impl RunHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use transitus_script::api::{RunProgress, RunResult};
 
     fn history() -> (RunHistory, Arc<ManualRunClock>) {
         let clock = ManualRunClock::new();
@@ -360,6 +388,67 @@ mod tests {
             run.started_at,
             SystemTime::UNIX_EPOCH + ManualRunClock::WALL_BASE + Duration::from_secs(90)
         );
+    }
+
+    fn progress(fraction: f32) -> RunProgress {
+        RunProgress {
+            fraction: Some(fraction),
+            message: None,
+        }
+    }
+
+    fn result(summary: &str) -> RunResult {
+        RunResult {
+            status: None,
+            summary: Some(summary.to_owned()),
+            rows: Vec::new(),
+            sections: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn progress_ends_with_the_run_and_the_result_stays() {
+        let (mut history, _) = history();
+        start(&mut history, 1);
+
+        history.set_progress(RunId(1), progress(0.5));
+        history.set_result(RunId(1), result("done"));
+        let run = history.get(RunId(1)).expect("run");
+        assert_eq!(run.progress, Some(progress(0.5)));
+        assert_eq!(run.result, Some(result("done")));
+
+        finish(&mut history, 1, true);
+        let run = history.get(RunId(1)).expect("run");
+        assert_eq!(run.progress, None, "no longer in progress");
+        assert_eq!(run.result, Some(result("done")));
+    }
+
+    #[test]
+    fn a_finished_or_unknown_run_takes_no_updates() {
+        let (mut history, _) = history();
+        start(&mut history, 1);
+        finish(&mut history, 1, true);
+
+        history.set_progress(RunId(1), progress(0.5));
+        history.set_result(RunId(1), result("late"));
+        history.set_progress(RunId(9), progress(0.5));
+
+        let run = history.get(RunId(1)).expect("run");
+        assert_eq!((run.progress.clone(), run.result.clone()), (None, None));
+        assert_eq!(history.len(), 1);
+    }
+
+    #[test]
+    fn a_result_goes_with_its_record() {
+        let (mut history, _) = history();
+        for number in 1..=(MAX_RUNS as u64 + 1) {
+            start(&mut history, number);
+            history.set_result(RunId(number), result("r"));
+            finish(&mut history, number, true);
+        }
+
+        assert!(history.get(RunId(1)).is_none());
+        assert_eq!(history.len(), MAX_RUNS);
     }
 
     #[test]

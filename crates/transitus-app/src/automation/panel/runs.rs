@@ -15,7 +15,18 @@ use crate::widgets::ui::{ButtonKind, Pill};
 
 /// The status pill of `record` at `now`.
 pub(crate) fn run_pill(record: &RunRecord, now: Instant) -> Pill<'static, Message> {
-    status_pill(record.state, record.elapsed(now))
+    let elapsed = record.elapsed(now);
+    match record
+        .progress
+        .as_ref()
+        .and_then(|progress| progress.fraction)
+    {
+        Some(fraction) if record.is_running() => {
+            Pill::new(PillKind::Running, strings::SCRIPTS_RUNNING)
+                .trailing(strings::scripts_running_trailing(Some(fraction), elapsed))
+        }
+        _ => status_pill(record.state, elapsed),
+    }
 }
 
 /// The pill of a run in `state` that has taken `elapsed`: the state in words, with the elapsed
@@ -205,6 +216,34 @@ mod tests {
             panel.on_run_event(RunId(id), RunEvent::Finished { succeeded: false });
             assert_eq!(pills(&panel), [(expected.0, expected.1.to_owned())]);
         }
+    }
+
+    #[test]
+    fn a_running_pill_shows_the_percent_the_run_reported_before_the_time() {
+        let clock = ManualRunClock::new();
+        let mut panel = panel_at(&clock);
+        start(&mut panel, 1, "a.lua");
+        let running = |panel: &ScriptsPanel| {
+            texts(panel.runs_view())
+                .into_iter()
+                .skip_while(|text| text != strings::SCRIPTS_RUNNING)
+                .take(2)
+                .collect::<Vec<_>>()
+        };
+        let progress = |fraction| transitus_script::api::RunProgress {
+            fraction,
+            message: Some("busy".to_owned()),
+        };
+
+        clock.advance(Duration::from_secs(12));
+        panel.set_progress(RunId(1), progress(None));
+        assert_eq!(running(&panel), ["Running", "0:12"], "no fraction");
+        panel.set_progress(RunId(1), progress(Some(0.4)));
+        assert_eq!(running(&panel), ["Running", "40% 0:12"]);
+
+        panel.on_run_event(RunId(1), RunEvent::Finished { succeeded: true });
+        let shown = texts(panel.runs_view());
+        assert!(!shown.iter().any(|text| text.contains('%')), "{shown:?}");
     }
 
     #[test]

@@ -24,6 +24,7 @@ use transitus_core::button_bar::HookArg;
 mod parameters;
 mod read_text;
 mod run_command;
+mod run_updates;
 
 /// Hands the one connection its recording transport.
 struct OneTransport(Mutex<VecDeque<RecordingTransport>>);

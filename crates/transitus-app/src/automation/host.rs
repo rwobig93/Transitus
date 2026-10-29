@@ -18,8 +18,9 @@ use transitus_core::model::{BroadcastGroup, ButtonBarId, CredentialRef, SessionI
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
     self, ApiError, BroadcastCaller, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind, Host,
-    HostFuture, ProfileValidators, ReadTextSpec, RunCommandSpec, ScreenText, SendResult, TabInfo,
-    TabKind, TabState, TextPage, TextRows, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    HostFuture, ProfileValidators, ReadTextSpec, RunCommandSpec, RunKey, RunUpdate, ScreenText,
+    SendResult, TabInfo, TabKind, TabState, TextPage, TextRows, UiAnswer, UiPrompt, WaitMatch,
+    WaitPattern,
 };
 use transitus_ssh::profile::AlgorithmValidator;
 use transitus_term::grid::{Grid, Row};
@@ -31,6 +32,7 @@ use transitus_vault::{EntryKind, Vault, VaultError};
 use super::Event;
 use super::command::{CaptureStart, CommandRun, CommandTarget};
 use super::prompt::PromptId;
+use super::run_board::RunBoard;
 use crate::files::{self, FilesTab};
 use crate::panels::button_bar_panel::InvokeError;
 use crate::panels::command_panel::OpenTabs;
@@ -527,6 +529,8 @@ pub struct GuiHost {
     next_prompt: AtomicU64,
     /// Numbers the shell-mode captures of `tabs.run_command`.
     next_capture: AtomicU64,
+    /// Where the updates of runs wait for the UI thread.
+    board: RunBoard,
 }
 
 /// Tells the UI thread a question stopped waiting when the future that asked it is dropped.
@@ -548,7 +552,13 @@ impl GuiHost {
             vault,
             next_prompt: AtomicU64::new(1),
             next_capture: AtomicU64::new(1),
+            board: RunBoard::default(),
         }
+    }
+
+    /// The board the runs' progress and results are posted to.
+    pub fn board(&self) -> &RunBoard {
+        &self.board
     }
 
     /// A number for a dialog that no host call asks for, unique among the ones calls ask for.
@@ -622,6 +632,13 @@ pub(super) async fn ask_ui<T>(
 }
 
 impl Host for GuiHost {
+    fn run_update(&self, run: RunKey, update: RunUpdate) -> HostFuture<'_, ()> {
+        if self.board.post(&run, update) {
+            let _ = self.calls.send(Event::RunUpdates);
+        }
+        Box::pin(async { Ok(()) })
+    }
+
     fn profile_validators(&self) -> ProfileValidators {
         ProfileValidators::default()
             .with_highlight(HighlightValidator)

@@ -4995,6 +4995,20 @@ pub fn scripts_elapsed(elapsed: std::time::Duration) -> String {
     }
 }
 
+/// The trailing text of a running pill: the percent done when the run says, then the elapsed
+/// time. The percent is rounded down, so a run never shows 100% before it is done.
+pub fn scripts_running_trailing(fraction: Option<f32>, elapsed: std::time::Duration) -> String {
+    let elapsed = scripts_elapsed(elapsed);
+    match fraction {
+        // The small lift keeps 0.29 (stored as 0.28999999) at 29.
+        Some(fraction) => format!(
+            "{}% {elapsed}",
+            ((f64::from(fraction) * 100.0 + 1e-4).floor() as u32).min(100)
+        ),
+        None => elapsed,
+    }
+}
+
 pub fn scripts_error_line(text: &str) -> String {
     format!("Error: {text}")
 }
@@ -6329,6 +6343,19 @@ mod tests {
         assert_eq!(read(3599.0), "59:59");
         assert_eq!(read(3600.0), "1:00:00");
         assert_eq!(read(3661.0), "1:01:01");
+    }
+
+    #[test]
+    fn a_running_run_shows_the_percent_rounded_down_before_the_time() {
+        let read =
+            |fraction| scripts_running_trailing(fraction, std::time::Duration::from_secs(12));
+
+        assert_eq!(read(None), "0:12");
+        assert_eq!(read(Some(0.0)), "0% 0:12");
+        assert_eq!(read(Some(0.004)), "0% 0:12");
+        assert_eq!(read(Some(0.29)), "29% 0:12");
+        assert_eq!(read(Some(0.999)), "99% 0:12");
+        assert_eq!(read(Some(1.0)), "100% 0:12");
     }
 
     #[test]

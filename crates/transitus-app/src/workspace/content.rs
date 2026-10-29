@@ -520,9 +520,13 @@ impl Tab {
         self.changed = changed;
     }
 
-    /// Records what the app reports about the tab's session (a chrome's own signal wins).
+    /// Records what the app reports about the tab's session (a chrome's own signal wins). A
+    /// terminal draws a disconnected session's cursor hollow and steady.
     pub fn set_signal(&mut self, signal: TabSignal) {
         self.signal = signal;
+        if let Some(terminal) = self.content.terminal_mut() {
+            terminal.set_session_ended(signal.connection == ConnState::Down);
+        }
     }
 
     /// Draws `overlay` over the content (the app's connecting view or failure panel).

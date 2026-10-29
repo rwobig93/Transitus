@@ -117,7 +117,7 @@ An [administrator's locks](../admin/policy-reference.md#locks-and-protocol-profi
 
 ### Terminal settings
 
-An SSH, Telnet or Serial profile sets **Cursor blinks** and **Blinking text** (both on unless a profile or session turns them off) and **Scrollback lines** (10,000, at most 100,000, 0 keeps no history) for its sessions, next to the color, highlight and keepalive profiles and **Logging**. A session that sets neither inherits them, and the default profile of a protocol decides for every session that names no other profile. A change saved in a profile reaches the open tabs that inherit it at once, and a smaller scrollback removes the oldest history of those tabs. The settings are explained in [Cursor and scrollback](sessions.md#cursor-and-scrollback) and [Blinking text](sessions.md#blinking-text)
+An SSH, Telnet or Serial profile sets **Cursor blinks** and **Blinking text** (both on unless a profile or session turns them off) and **Scrollback lines** (10,000, at most 100,000, 0 keeps no history) for its sessions, next to the color, highlight and keepalive profiles and **Logging**. A session that sets neither inherits them, and the default profile of a protocol decides for every session that names no other profile. A change saved in a profile reaches the open tabs that inherit it at once, and a smaller scrollback removes the oldest history of those tabs. While a session is disconnected its cursor is drawn as a hollow box and does not blink; after a reconnect it is solid again and blinks as configured. The settings are explained in [Cursor and scrollback](sessions.md#cursor-and-scrollback) and [Blinking text](sessions.md#blinking-text)
 
 ## After upgrading
 

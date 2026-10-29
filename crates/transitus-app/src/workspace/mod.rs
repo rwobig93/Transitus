@@ -2346,6 +2346,36 @@ mod tests {
     }
 
     #[test]
+    fn a_down_session_marks_its_terminal_ended_and_a_reconnect_clears_it() {
+        let mut workspace = empty();
+        let shell = workspace.open_terminal("shell", None, Terminal::interim(policy()));
+        let other = open(&mut workspace, "files");
+        let ended = |workspace: &Workspace| {
+            tab_of(workspace, shell)
+                .content()
+                .terminal()
+                .expect("terminal")
+                .is_session_ended()
+        };
+        let state = |connection| TabSignal {
+            connection,
+            prompting: false,
+        };
+
+        assert!(!ended(&workspace));
+        workspace.set_tab_signals(|_| state(ConnState::Live));
+        assert!(!ended(&workspace));
+        workspace.set_tab_signals(|_| state(ConnState::Down));
+        assert!(ended(&workspace));
+        assert!(tab_of(&workspace, other).content().terminal().is_none());
+        workspace.set_tab_signals(|_| state(ConnState::Connecting));
+        assert!(!ended(&workspace), "reconnecting is not down");
+        workspace.set_tab_signals(|_| state(ConnState::Down));
+        workspace.set_tab_signals(|_| TabSignal::default());
+        assert!(!ended(&workspace), "a tab that is no session is not ended");
+    }
+
+    #[test]
     fn broadcast_members_are_replaced_not_added_to() {
         let mut workspace = empty();
         let (a, b) = (open(&mut workspace, "a"), open(&mut workspace, "b"));

@@ -8660,6 +8660,29 @@ mod tests {
         let _ = app.update(Message::Chrome(Some(main), Chord::Reconnect));
         connected(&mut app, active).await;
     }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_disconnected_session_tab_ends_its_terminal_cursor_and_a_reconnect_restores_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        let ended = |app: &App| {
+            app.windows
+                .workspace(main)
+                .and_then(|workspace| workspace.tabs().find(|t| t.id() == tab))
+                .and_then(|t| t.content().terminal())
+                .map(crate::widgets::terminal::Terminal::is_session_ended)
+        };
+        assert_eq!(ended(&app), Some(false));
+
+        let _ = app.update(Message::Chrome(Some(main), Chord::Disconnect));
+        assert_eq!(ended(&app), Some(true));
+
+        let _ = app.update(Message::Chrome(Some(main), Chord::Reconnect));
+        connected(&mut app, tab).await;
+        assert_eq!(ended(&app), Some(false));
+    }
 
     /// Types Enter into the main window's view and hands the messages it publishes to the app.
     fn press_enter(app: &mut App) {

@@ -41,7 +41,8 @@
 //! ([`cell_pipeline::SyncState`]). Cursor blink redraws on a timer and re-uploads only the
 //! overlay; blinking text (cells with the blink attribute) shares that rhythm and re-uploads
 //! only the uniforms. A static screen with a steady cursor and no visible blinking text
-//! requests no redraws at all.
+//! requests no redraws at all. The cursor of a disconnected session ([`Terminal::set_session_ended`])
+//! is the hollow, steady one of an unfocused terminal.
 //!
 //! # Scale factor
 //!
@@ -434,6 +435,9 @@ pub struct Terminal {
     /// The colors of this terminal's color profile; they win over the app theme.
     theme_override: Option<TerminalTheme>,
     focused: bool,
+    /// The session behind the terminal is disconnected: the cursor is drawn hollow and steady
+    /// while keyboard focus stays as it is.
+    session_ended: bool,
     /// The cursor shown while the host has set none.
     default_cursor: CursorStyle,
     /// Blinking text (SGR 5, 6 and highlight rules) blinks; off draws it steadily.
@@ -526,6 +530,7 @@ impl Terminal {
             theme: None,
             theme_override: None,
             focused: true,
+            session_ended: false,
             default_cursor: DEFAULT_CURSOR,
             text_blink: true,
             reduced_motion: false,
@@ -643,6 +648,22 @@ impl Terminal {
     /// the window's own focus is not part of it.
     pub fn is_focused(&self) -> bool {
         self.focused
+    }
+
+    /// Marks the session behind the terminal as disconnected (or live again after a reconnect).
+    /// A disconnected terminal draws the hollow cursor of an unfocused one and does not blink it;
+    /// keyboard focus, IME and focus reports are not touched.
+    pub fn set_session_ended(&mut self, ended: bool) {
+        if self.session_ended != ended {
+            self.session_ended = ended;
+            self.changed();
+        }
+    }
+
+    /// Whether the session behind the terminal is disconnected
+    /// ([`set_session_ended`](Self::set_session_ended)).
+    pub(crate) fn is_session_ended(&self) -> bool {
+        self.session_ended
     }
 
     /// After a focus change, makes the terminal that has keyboard focus reset the platform IME
@@ -981,7 +1002,10 @@ impl Terminal {
     }
 
     fn cursor_blinks(&self) -> bool {
-        self.has_focus() && self.parser.modes().cursor_visible && self.cursor_style().blinking
+        self.has_focus()
+            && !self.session_ended
+            && self.parser.modes().cursor_visible
+            && self.cursor_style().blinking
     }
 
     /// A blinking cell is on screen and nothing asks for steady text, so the text phase needs
@@ -1147,7 +1171,7 @@ impl Terminal {
                     row,
                     col: position.col.min(frame.cols.saturating_sub(1)),
                     shape: self.cursor_style().shape,
-                    focused: self.has_focus(),
+                    focused: self.has_focus() && !self.session_ended,
                     color: rgba(self.parser.palette().get(ColorSlot::Cursor), 255),
                 })
             })
@@ -3902,6 +3926,68 @@ mod tests {
         assert!(blink_timer(&mut terminal, &mut state, off).is_some());
         assert!(!state.cursor_hidden, "the cursor stays steady");
         assert!(state.text_hidden);
+    }
+
+    #[test]
+    fn a_disconnected_session_stops_the_cursor_blink_until_it_reconnects() {
+        let mut terminal = terminal(4, 20);
+        terminal.set_focused(true);
+        terminal.set_default_cursor_blink(true);
+        terminal.feed(b"plain");
+        let start = Instant::now();
+        let off = start + BLINK_INTERVAL;
+
+        let mut state = WidgetState::default();
+        blink_timer(&mut terminal, &mut state, start);
+        assert!(blink_timer(&mut terminal, &mut state, off).is_some());
+        assert!(state.cursor_hidden);
+
+        let before = terminal.generation;
+        terminal.set_session_ended(true);
+        assert_eq!(terminal.generation, before + 1, "the look changes");
+        terminal.set_session_ended(true);
+        assert_eq!(terminal.generation, before + 1, "no change, no redraw");
+        assert!(terminal.is_session_ended());
+
+        let mut state = WidgetState::default();
+        blink_timer(&mut terminal, &mut state, start);
+        assert_eq!(blink_timer(&mut terminal, &mut state, off), None);
+        assert!(!state.cursor_hidden, "a disconnected cursor stays shown");
+
+        terminal.feed(b"\x1b[1 q");
+        let mut state = WidgetState::default();
+        blink_timer(&mut terminal, &mut state, start);
+        assert_eq!(
+            blink_timer(&mut terminal, &mut state, off),
+            None,
+            "a host-set blinking shape stays steady too"
+        );
+        assert!(!state.cursor_hidden);
+
+        terminal.set_session_ended(false);
+        let mut state = WidgetState::default();
+        blink_timer(&mut terminal, &mut state, start);
+        assert!(blink_timer(&mut terminal, &mut state, off).is_some());
+        assert!(state.cursor_hidden, "a reconnect restores the blink");
+    }
+
+    #[test]
+    fn a_disconnected_session_draws_the_hollow_cursor_and_keeps_keyboard_focus() {
+        let mut terminal = terminal(4, 20);
+        terminal.set_focused(true);
+        for shape in [&b"\x1b[2 q"[..], b"\x1b[4 q", b"\x1b[6 q"] {
+            terminal.feed(shape);
+            terminal.set_session_ended(false);
+            assert_eq!(terminal.primitive(true).overlay.top, 1, "{shape:?} solid");
+
+            terminal.set_session_ended(true);
+            assert_eq!(terminal.primitive(true).overlay.top, 4, "{shape:?} hollow");
+            assert!(terminal.is_focused(), "the tab keeps keyboard focus");
+            assert!(terminal.has_focus());
+
+            terminal.set_session_ended(false);
+            assert_eq!(terminal.primitive(true).overlay.top, 1, "{shape:?} again");
+        }
     }
 
     #[test]

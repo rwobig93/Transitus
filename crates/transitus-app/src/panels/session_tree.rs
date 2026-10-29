@@ -123,11 +123,12 @@ use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, contex
 use crate::widgets::hover_row::hover_row;
 use crate::widgets::icon::Icon;
 use crate::widgets::named_button::tip;
+use crate::widgets::protocol_tag::{ProtocolTag, secondary_in_row};
 use crate::widgets::ui::ButtonKind;
 use crate::windows::FromWindow;
 use crate::{strings, theme};
 
-pub use self::model::{MoveError, MoveRequest, NameError, host_of, validate_name};
+pub use self::model::{ConnectMatch, MoveError, MoveRequest, NameError, host_of, validate_name};
 pub use self::quick_connect::{
     QuickConnect, QuickConnectError, QuickProtocol, is_local_shell_entry, key_address,
     parse as parse_quick_connect, parse_key_address,
@@ -563,7 +564,7 @@ impl SessionTree {
     /// (see [`model::TreeModel::ranked_sessions`]); none until the store is loaded. A hidden
     /// panel keeps applying the watcher's changes (see `subscription`), so it searches a
     /// current copy too.
-    pub fn connect_matches(&self, text: &str, limit: usize) -> Vec<SessionInfo> {
+    pub fn connect_matches(&self, text: &str, limit: usize) -> Vec<ConnectMatch> {
         if matches!(self.load, LoadState::Ready { .. }) {
             self.model.ranked_sessions(text, limit)
         } else {
@@ -1961,9 +1962,9 @@ impl SessionTree {
             }
             NodeId::Session(id) => match self.model.session(id) {
                 Some(session) => row![
-                    text(strings::protocol_label(&session.protocol))
-                        .size(SMALL_TEXT_SIZE)
-                        .style(move |theme: &Theme| secondary_in_row(theme, selected)),
+                    ProtocolTag::new(strings::protocol_label(&session.protocol))
+                        .selected(selected)
+                        .view(),
                     text(session.name.as_str())
                         .size(TEXT_SIZE)
                         .wrapping(text::Wrapping::None),
@@ -2243,18 +2244,6 @@ fn row_style(theme: &Theme, selected: bool, drop: Option<bool>, hovered: bool) -
     container::Style {
         background: Some(iced::Background::Color(background)),
         ..container::Style::default()
-    }
-}
-
-/// Secondary text inside a row. On a selected row it takes the row's own text color: the
-/// secondary color is derived for the page, and on the selection fill it would all but vanish.
-fn secondary_in_row(theme: &Theme, selected: bool) -> text::Style {
-    if selected {
-        text::Style {
-            color: Some(theme::Derived::selected_row(theme).text),
-        }
-    } else {
-        theme::secondary_text(theme)
     }
 }
 

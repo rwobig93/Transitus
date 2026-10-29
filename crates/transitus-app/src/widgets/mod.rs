@@ -21,6 +21,7 @@ pub mod menu_key;
 pub mod named_button;
 pub mod pane_keys;
 pub mod progress_ring;
+pub mod protocol_tag;
 pub mod readonly_text;
 pub mod remote_display;
 pub mod section_card;

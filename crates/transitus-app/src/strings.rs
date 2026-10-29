@@ -5705,6 +5705,33 @@ pub fn connect_bar_chord_label(choice: transitus_core::settings::ConnectBarChord
     Chord::ConnectBar.label_with(choice).unwrap_or("Off")
 }
 pub const CONNECT_BAR_LIST_NAME: &str = "Matching sessions";
+/// The longest parent folder name a connect bar match shows before it is cut with an ellipsis.
+pub const CONNECT_MATCH_FOLDER_MAX: usize = 24;
+/// The parent folder of a connect bar match with its separator: `/` at the top level, and a
+/// long folder name cut on a character boundary.
+pub fn connect_match_prefix(parent: Option<&str>) -> String {
+    let Some(folder) = parent else {
+        return "/".to_owned();
+    };
+    let mut shown: String = folder.chars().take(CONNECT_MATCH_FOLDER_MAX).collect();
+    if folder.chars().count() > CONNECT_MATCH_FOLDER_MAX {
+        shown.push('…');
+    }
+    shown.push('/');
+    shown
+}
+/// What a screen reader says for a connect bar match: protocol, name, folder, host.
+pub fn connect_match_name(protocol: &str, parent: Option<&str>, name: &str, host: &str) -> String {
+    let place = match parent {
+        Some(folder) => format!("in folder {folder}"),
+        None => "at the top level".to_owned(),
+    };
+    if host.is_empty() {
+        format!("{protocol}, {name}, {place}")
+    } else {
+        format!("{protocol}, {name}, {place}, host {host}")
+    }
+}
 pub const CONNECT_BAR_TILE_HEADING: &str =
     "Open a saved session or connect to a host. Esc closes this";
 /// The empty-tile button that shows the connect bar in the tile.
@@ -6302,6 +6329,39 @@ mod tests {
         assert_eq!(read(3599.0), "59:59");
         assert_eq!(read(3600.0), "1:00:00");
         assert_eq!(read(3661.0), "1:01:01");
+    }
+
+    #[test]
+    fn a_connect_match_prefix_names_the_folder_or_the_root_and_cuts_a_long_name() {
+        assert_eq!(connect_match_prefix(None), "/");
+        assert_eq!(connect_match_prefix(Some("prod")), "prod/");
+        let exact = "x".repeat(CONNECT_MATCH_FOLDER_MAX);
+        assert_eq!(connect_match_prefix(Some(&exact)), format!("{exact}/"));
+        let long = "y".repeat(40);
+        assert_eq!(
+            connect_match_prefix(Some(&long)),
+            format!("{}…/", "y".repeat(CONNECT_MATCH_FOLDER_MAX))
+        );
+        let wide = "日本語".repeat(10);
+        let cut = connect_match_prefix(Some(&wide));
+        assert_eq!(cut.chars().count(), CONNECT_MATCH_FOLDER_MAX + 2);
+        assert!(cut.ends_with("…/"));
+    }
+
+    #[test]
+    fn a_connect_match_name_reads_protocol_name_place_and_host() {
+        assert_eq!(
+            connect_match_name("SSH", Some("prod"), "web", "10.0.0.1"),
+            "SSH, web, in folder prod, host 10.0.0.1"
+        );
+        assert_eq!(
+            connect_match_name("RDP", None, "web", "10.0.0.1"),
+            "RDP, web, at the top level, host 10.0.0.1"
+        );
+        assert_eq!(
+            connect_match_name("Local shell", None, "here", ""),
+            "Local shell, here, at the top level"
+        );
     }
 
     #[test]

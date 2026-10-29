@@ -166,9 +166,8 @@ use tabs::{DragOutcome, DropTarget, TabDrag};
 pub use tiling::Pane;
 use tiling::{GridContext, Tiling};
 
-use crate::dialogs::session_editor::SessionInfo;
 use crate::files::{FilesTab, TabMessage};
-use crate::panels::session_tree::QuickConnect;
+use crate::panels::session_tree::{ConnectMatch, QuickConnect};
 use crate::strings;
 use crate::style;
 use crate::viewer::ViewerRequest;
@@ -1229,7 +1228,7 @@ impl Workspace {
     }
 
     /// The host's answer to [`take_prompt_query`](Self::take_prompt_query).
-    pub fn set_prompt_matches(&mut self, matches: Vec<SessionInfo>) {
+    pub fn set_prompt_matches(&mut self, matches: Vec<ConnectMatch>) {
         if let Some(prompt) = &mut self.prompt {
             prompt.bar.set_matches(matches);
         }
@@ -2691,7 +2690,13 @@ mod tests {
             .next()
             .expect("tile");
         assert_ne!(workspace.focused_pane(), first);
-        let saved = SessionInfo::new(SessionId::random(), "web", "web.example", None);
+        let saved = ConnectMatch {
+            id: SessionId::random(),
+            name: "web".into(),
+            host: "web.example".into(),
+            protocol: "SSH",
+            parent: Some("prod".into()),
+        };
 
         send(&mut workspace, Message::NewTab(first));
         assert_eq!(workspace.focused_pane(), first);

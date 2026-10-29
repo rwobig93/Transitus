@@ -69,10 +69,12 @@ use super::key_button::{is_pointer_press, key_button};
 use super::key_hook::{ArrowKey, has_focus, key_hook};
 use super::key_select::key_select;
 use super::named_button::{ControlName, tip, tip_element, with_reason};
+use super::protocol_tag::ProtocolTag;
 use super::selection_cue;
 use super::ui::ButtonKind;
-use crate::dialogs::session_editor::SessionInfo;
-use crate::panels::session_tree::{self, QuickConnect, QuickConnectError, QuickProtocol};
+use crate::panels::session_tree::{
+    self, ConnectMatch, QuickConnect, QuickConnectError, QuickProtocol,
+};
 use crate::panels::state::{
     CONNECT_WIDTH_DEFAULT, CONNECT_WIDTH_MAX, CONNECT_WIDTH_MIN, PanelLayout,
 };
@@ -147,7 +149,7 @@ pub struct ConnectBar {
     input_id: widget::Id,
     protocol: QuickProtocol,
     input: String,
-    matches: Vec<SessionInfo>,
+    matches: Vec<ConnectMatch>,
     highlight: Option<usize>,
     error: Option<QuickConnectError>,
     /// The search the host has not answered yet.
@@ -337,7 +339,7 @@ impl ConnectBar {
 
     /// The saved sessions that match the search, best first; more than [`MAX_ROWS`] are cut.
     /// The first is highlighted.
-    pub fn set_matches(&mut self, mut matches: Vec<SessionInfo>) {
+    pub fn set_matches(&mut self, mut matches: Vec<ConnectMatch>) {
         matches.truncate(MAX_ROWS);
         self.highlight = (!matches.is_empty()).then_some(0);
         self.matches = matches;
@@ -449,25 +451,43 @@ impl ConnectBar {
             } else {
                 Font::default()
             };
+            let name = row![
+                ProtocolTag::new(info.protocol).view(),
+                text(strings::connect_match_prefix(info.parent.as_deref()))
+                    .size(TEXT_BASE)
+                    .style(theme::secondary_text)
+                    .wrapping(text::Wrapping::None),
+                text(info.name.as_str())
+                    .size(TEXT_BASE)
+                    .font(font)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(SPACE_XS)
+            .align_y(Alignment::Center);
             let label = row![
-                selection_cue::marked(
-                    text(info.name.as_str()).size(TEXT_BASE).font(font),
-                    chosen,
-                    TEXT_BASE
-                ),
+                selection_cue::marked(name, chosen, TEXT_BASE),
                 space::horizontal(),
                 text(info.host.as_str())
                     .size(TEXT_SM)
-                    .style(theme::secondary_text),
+                    .style(theme::secondary_text)
+                    .wrapping(text::Wrapping::None),
             ]
             .spacing(SPACE_SM)
             .align_y(Alignment::Center);
-            key_button(label)
+            let pick = key_button(label)
                 .width(Length::Fill)
                 .padding([2.0, SPACE_XS])
                 .style(ButtonKind::Ghost.style())
-                .on_press(Message::Pick(info.id))
-                .into()
+                .on_press(Message::Pick(info.id));
+            named(
+                pick,
+                &strings::connect_match_name(
+                    info.protocol,
+                    info.parent.as_deref(),
+                    &info.name,
+                    &info.host,
+                ),
+            )
         });
         details.push(named(
             Column::with_children(rows),
@@ -478,7 +498,7 @@ impl ConnectBar {
 
 #[cfg(test)]
 impl ConnectBar {
-    pub fn matches(&self) -> &[SessionInfo] {
+    pub fn matches(&self) -> &[ConnectMatch] {
         &self.matches
     }
 
@@ -857,12 +877,27 @@ mod tests {
 
     const INPUT: &str = "test-connect-input";
 
-    fn info(name: &str, host: &str) -> SessionInfo {
-        SessionInfo::new(SessionId::random(), name, host, None)
+    fn info(name: &str, host: &str) -> ConnectMatch {
+        match_in(name, host, "SSH", None)
+    }
+
+    fn match_in(
+        name: &str,
+        host: &str,
+        protocol: &'static str,
+        parent: Option<&str>,
+    ) -> ConnectMatch {
+        ConnectMatch {
+            id: SessionId::random(),
+            name: name.to_owned(),
+            host: host.to_owned(),
+            protocol,
+            parent: parent.map(str::to_owned),
+        }
     }
 
     /// A bar with `typed` entered and the host's answer to the search.
-    fn typed(typed: &str, matches: Vec<SessionInfo>) -> ConnectBar {
+    fn typed(typed: &str, matches: Vec<ConnectMatch>) -> ConnectBar {
         let mut bar = ConnectBar::new(INPUT);
         assert_eq!(bar.update(Message::Input(typed.to_owned())), Outcome::None);
         assert_eq!(bar.take_query().as_deref(), Some(typed.trim()));
@@ -923,7 +958,7 @@ mod tests {
         );
     }
 
-    fn local_bar(input: &str, matches: Vec<SessionInfo>) -> ConnectBar {
+    fn local_bar(input: &str, matches: Vec<ConnectMatch>) -> ConnectBar {
         let mut bar = typed(input, matches);
         bar.set_local_shells(true);
         bar
@@ -1107,6 +1142,54 @@ mod tests {
             .collect();
         assert!(names.contains(&strings::connect_bar_name()));
         assert!(names.contains(&strings::CONNECT_BAR_LIST_NAME.to_owned()));
+    }
+
+    #[test]
+    fn a_match_row_reads_protocol_folder_name_and_host_and_names_them_for_a_screen_reader() {
+        use crate::credential_origin::probe::texts;
+
+        let prod = match_in("web", "10.0.0.1", "SSH", Some("prod"));
+        let top = match_in("web", "10.0.0.2", "RDP", None);
+        let bar = typed("web", vec![prod, top]);
+
+        let shown: Vec<String> = texts(bar.view(Placement::Tile))
+            .into_iter()
+            .filter(|text| text.trim() != selection_cue::MARKER.trim() && !text.trim().is_empty())
+            .collect();
+        let rows = [
+            "SSH", "prod/", "web", "10.0.0.1", "RDP", "/", "web", "10.0.0.2",
+        ];
+        assert!(
+            shown.windows(rows.len()).any(|window| window == rows),
+            "{shown:?}"
+        );
+
+        let names: Vec<String> = collect::<ControlName, Message>(bar.view(Placement::Tile))
+            .into_iter()
+            .map(|name| name.name)
+            .collect();
+        for expected in [
+            "SSH, web, in folder prod, host 10.0.0.1",
+            "RDP, web, at the top level, host 10.0.0.2",
+        ] {
+            assert!(names.contains(&expected.to_owned()), "{names:?}");
+        }
+    }
+
+    #[test]
+    fn a_very_long_folder_or_session_name_keeps_the_match_on_one_line() {
+        use crate::dialogs::keys::harness::natural_height;
+
+        let height = |parent: &str, name: &str| {
+            let bar = typed("w", vec![match_in(name, "host", "SSH", Some(parent))]);
+            natural_height(bar.view(Placement::Toolbar))
+        };
+
+        let short = height("prod", "web");
+        assert!(
+            (height(&"p".repeat(300), &"n".repeat(300)) - short).abs() < 0.01,
+            "one line whatever the names"
+        );
     }
 
     fn pressed_at(bar: &ConnectBar, x: f32) -> Vec<Message> {

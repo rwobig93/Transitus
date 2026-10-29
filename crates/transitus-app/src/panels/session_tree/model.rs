@@ -163,6 +163,18 @@ struct Children {
     sessions: Vec<SessionId>,
 }
 
+/// A saved session as a connect bar match shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectMatch {
+    pub id: SessionId,
+    pub name: String,
+    pub host: String,
+    /// The protocol label the Sessions panel shows.
+    pub protocol: &'static str,
+    /// The name of the session's direct parent folder; `None` is top level.
+    pub parent: Option<String>,
+}
+
 /// The address a session connects to: the host, the device path for a serial session, or
 /// `localhost` for a local shell.
 pub fn host_of(session: &Session) -> &str {
@@ -468,8 +480,9 @@ impl TreeModel {
 
     /// The sessions matching `text` (trimmed, case-insensitive, by the filter's rule), best
     /// first: the exact name, a name that starts with it, a name that contains it, then the
-    /// host, then a tag; within each, by name and then id. At most `limit`.
-    pub fn ranked_sessions(&self, text: &str, limit: usize) -> Vec<SessionInfo> {
+    /// host, then a tag; within each, by name and then id. At most `limit`. The folder name and the
+    /// protocol are shown, not matched.
+    pub fn ranked_sessions(&self, text: &str, limit: usize) -> Vec<ConnectMatch> {
         let needle = text.trim().to_lowercase();
         if needle.is_empty() {
             return Vec::new();
@@ -488,8 +501,22 @@ impl TreeModel {
         ranked
             .into_iter()
             .take(limit)
-            .map(|(_, entry)| SessionInfo::of(&entry.session))
+            .map(|(_, entry)| self.connect_match(&entry.session))
             .collect()
+    }
+
+    fn connect_match(&self, session: &Session) -> ConnectMatch {
+        let parent = self
+            .parent_of(NodeId::Session(session.id))
+            .and_then(|id| self.folder(id))
+            .map(|folder| folder.name.clone());
+        ConnectMatch {
+            id: session.id,
+            name: session.name.clone(),
+            host: host_of(session).to_owned(),
+            protocol: strings::protocol_label(&session.protocol),
+            parent,
+        }
     }
 
     pub fn contains(&self, node: NodeId) -> bool {
@@ -2059,6 +2086,45 @@ mod tests {
         assert_eq!(ranked("w", 1), [f.web.id]);
         assert!(ranked("  ", 20).is_empty());
         assert!(ranked("nothing", 20).is_empty());
+    }
+
+    #[test]
+    fn a_connect_match_carries_the_protocol_and_only_the_direct_parent_folder() {
+        let mut f = fixture();
+        let mut shell = session("web", f.cloud.id, "", &[]);
+        shell.protocol = ProtocolConfig::LocalShell(Default::default());
+        let mut top = session("web", f.cloud.id, "top.example", &[]);
+        top.folder = None;
+        let mut stray = session("web", f.cloud.id, "stray.example", &[]);
+        stray.folder = Some(FolderId::random());
+        f.model.apply([
+            Change::Session(shell.clone()),
+            Change::Session(top.clone()),
+            Change::Session(stray.clone()),
+        ]);
+
+        let matches = f.model.ranked_sessions("web", 20);
+        let of = |id: SessionId| matches.iter().find(|m| m.id == id).expect("a match");
+
+        assert_eq!(of(f.web.id).protocol, "SSH");
+        assert_eq!(of(shell.id).protocol, "Local shell");
+        assert_eq!(of(f.web.id).parent.as_deref(), Some("Cloud"));
+        assert_eq!(of(top.id).parent, None, "the top level");
+        assert_eq!(of(stray.id).parent, None, "a folder that is gone");
+        assert_eq!(of(f.web.id).host, "web.example.com");
+
+        // `Lab` > `core` > `sw-1` names `core`, not the path.
+        let nested = f.model.ranked_sessions("sw-1", 20);
+        assert_eq!(nested[0].parent.as_deref(), Some("core"));
+    }
+
+    #[test]
+    fn a_folder_name_and_a_protocol_are_shown_in_a_connect_match_but_not_searched() {
+        let f = fixture();
+
+        assert!(f.model.ranked_sessions("core", 20).is_empty(), "a folder");
+        assert!(f.model.ranked_sessions("Lab", 20).is_empty(), "a folder");
+        assert!(f.model.ranked_sessions("ssh", 20).is_empty(), "a protocol");
     }
 
     #[test]

@@ -112,7 +112,7 @@ use iced::keyboard::{self, Key};
 use iced::{Element, Point, Subscription, Task, event, mouse, window};
 
 use dock::{Dock, DockError};
-use state::{FolderMode, LayoutStore, OpenOn, PanelLayout};
+use state::{FolderMode, LayoutStore, OpenOn, PanelLayout, ViewItem, ViewPrefs};
 
 use crate::strings;
 use crate::widgets::focus_ops::unfocus_all;
@@ -342,6 +342,9 @@ pub enum Message {
     ResizeEnded,
     /// The resize shortcut moved the divider of the focused panel's slot by [`RESIZE_STEP`].
     ResizeDivider(Heading),
+    /// The View menu showed or hid a part of the window.
+    #[allow(dead_code, reason = "sent by the View menu")]
+    ToggleView(ViewItem),
 }
 
 /// The panels of the main window: the registered hosts plus the dock state around them.
@@ -538,6 +541,10 @@ impl<M: Send + 'static> Panels<M> {
             Message::ResizeEnded => {
                 self.dock.end_resize();
             }
+            Message::ToggleView(item) => {
+                let view = self.dock.layout().view.toggled(item);
+                self.dock.set_view(view);
+            }
             Message::ResizeDivider(heading) => {
                 // The slot of the panel with keyboard focus, when that panel is docked or the
                 // open drawer: the keyboard has no pointer to say which divider it means.
@@ -720,6 +727,12 @@ impl<M: Send + 'static> Panels<M> {
 }
 
 impl<M: Send + 'static> Panels<M> {
+    /// Which parts of the window are shown. One setting for every window.
+    #[allow(dead_code, reason = "read by the windows that draw the status bar")]
+    pub fn view_prefs(&self) -> ViewPrefs {
+        self.dock.layout().view
+    }
+
     /// The width of the toolbar's connect bar: the saved one, or the default.
     pub fn connect_width(&self) -> f32 {
         self.dock.layout().connect_width()
@@ -1358,7 +1371,7 @@ mod tests {
         let _ = panels.update(Message::PointerMoved(Point::new(0.0, 470.0)));
         let _ = panels.update(Message::ResizeEnded);
         let text = std::fs::read_to_string(dir.path().join("panel-layout.toml")).expect("saved");
-        assert!(!text.contains("drawer"), "{text}");
+        assert!(!text.contains("drawer = \""), "{text}");
         let mut restarted = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
         restarted.load_persisted(dir.path());
         assert_eq!(restarted.dock().drawer(), None, "not restored");
@@ -1867,6 +1880,41 @@ mod tests {
         let saved = store.load().layout.panels;
         assert!(!saved.contains_key("closing"));
         assert!(saved.contains_key("old-custom"));
+    }
+
+    #[test]
+    fn toggling_a_view_item_saves_it_and_tells_the_hidden_panel_it_is_gone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panels = panels_with(&[("tree", Slot::Left), ("drawer", Slot::Bottom)]);
+        panels.load_persisted(dir.path());
+        let _ = panels.update(Message::TabClicked(id("drawer")));
+        assert_eq!(log(&panels, "drawer"), ["visible=true", "focus=true"]);
+        let saved = || {
+            LayoutStore::open(dir.path())
+                .expect("open")
+                .load()
+                .layout
+                .view
+        };
+        assert_eq!(saved(), ViewPrefs::default());
+
+        let _ = panels.update(Message::ToggleView(ViewItem::Drawer));
+
+        assert!(!panels.view_prefs().shows(ViewItem::Drawer));
+        assert!(panels.view_prefs().shows(ViewItem::SessionList));
+        assert_eq!(
+            log(&panels, "drawer"),
+            ["visible=true", "focus=true", "visible=false", "focus=false"],
+            "sync tells the hidden panel"
+        );
+        assert_eq!(saved(), panels.view_prefs());
+
+        let _ = panels.update(Message::ToggleView(ViewItem::StatusBar));
+        let mut again = panels_with(&[("tree", Slot::Left), ("drawer", Slot::Bottom)]);
+        again.load_persisted(dir.path());
+        assert_eq!(again.view_prefs(), panels.view_prefs());
+        assert!(!again.view_prefs().shows(ViewItem::StatusBar));
+        assert!(again.dock().plan(Slot::Bottom).is_empty());
     }
 
     #[test]

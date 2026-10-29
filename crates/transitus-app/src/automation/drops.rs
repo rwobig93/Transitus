@@ -120,6 +120,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::panels::state::ViewItem;
     use crate::panels::{Message, Slot};
 
     fn panels_with(slot: Slot) -> Panels<crate::app::Message> {
@@ -141,6 +142,18 @@ mod tests {
         let _ = drawer.update(Message::CloseDrawer);
         assert!(!ScriptDrops::takes_drop(&drawer));
         assert!(ScriptDrops::takes_drop(&panels_with(Slot::Left)), "docked");
+    }
+
+    #[test]
+    fn a_hidden_drawer_takes_no_drops_even_when_asked_to_open() {
+        let mut drawer = panels_with(Slot::Bottom);
+        let _ = drawer.update(Message::TabClicked(ScriptsPanel::panel_id()));
+        assert!(ScriptDrops::takes_drop(&drawer));
+
+        let _ = drawer.update(Message::ToggleView(ViewItem::Drawer));
+        assert!(!ScriptDrops::takes_drop(&drawer), "hiding closes it");
+        let _ = drawer.update(Message::TabClicked(ScriptsPanel::panel_id()));
+        assert!(!ScriptDrops::takes_drop(&drawer), "it cannot be opened");
     }
 
     #[test]

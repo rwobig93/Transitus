@@ -78,6 +78,76 @@ impl Default for PanelPref {
     }
 }
 
+/// A part of the main window the View menu shows or hides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "StatusBar is read by the windows that draw the status bar"
+)]
+pub enum ViewItem {
+    SessionList,
+    Drawer,
+    StatusBar,
+}
+
+/// Which parts of the window are shown, one app-wide setting. A value that is not a boolean
+/// counts as shown, so a damaged entry never hides part of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewPrefs {
+    #[serde(deserialize_with = "shown_unless_false")]
+    session_list: bool,
+    #[serde(deserialize_with = "shown_unless_false")]
+    drawer: bool,
+    #[serde(deserialize_with = "shown_unless_false")]
+    status_bar: bool,
+}
+
+impl Default for ViewPrefs {
+    fn default() -> Self {
+        Self {
+            session_list: true,
+            drawer: true,
+            status_bar: true,
+        }
+    }
+}
+
+impl ViewPrefs {
+    pub fn shows(self, item: ViewItem) -> bool {
+        match item {
+            ViewItem::SessionList => self.session_list,
+            ViewItem::Drawer => self.drawer,
+            ViewItem::StatusBar => self.status_bar,
+        }
+    }
+
+    /// These preferences with `item` flipped.
+    #[must_use]
+    pub fn toggled(mut self, item: ViewItem) -> Self {
+        let shown = match item {
+            ViewItem::SessionList => &mut self.session_list,
+            ViewItem::Drawer => &mut self.drawer,
+            ViewItem::StatusBar => &mut self.status_bar,
+        };
+        *shown = !*shown;
+        self
+    }
+
+    /// Whether the panels of `slot` are shown: the session list is the left slot, the
+    /// Extensibility drawer the bottom one.
+    pub fn shows_slot(self, slot: Slot) -> bool {
+        match slot {
+            Slot::Left => self.shows(ViewItem::SessionList),
+            Slot::Bottom => self.shows(ViewItem::Drawer),
+        }
+    }
+}
+
+fn shown_unless_false<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    Ok(bool::deserialize(deserializer).unwrap_or(true))
+}
+
 /// What opens an auto-hiding panel: the pointer reaching its edge tab, or a click on it. F6 and
 /// the keyboard shortcuts open it either way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +198,8 @@ pub struct PanelLayout {
     pub connect_width: Option<f32>,
     pub left: SlotPref,
     pub bottom: SlotPref,
+    /// Which parts of the window the View menu shows.
+    pub view: ViewPrefs,
     /// Preferences by panel id.
     pub panels: BTreeMap<String, PanelPref>,
 }
@@ -243,6 +315,7 @@ impl Default for PanelLayout {
                 visible: true,
                 size: Slot::Bottom.default_size(),
             },
+            view: ViewPrefs::default(),
             left_open_on: OpenOn::Hover,
             bottom_open_on: OpenOn::Click,
             folder_mode: FolderMode::default(),
@@ -456,6 +529,66 @@ mod tests {
         }
     }
 
+    fn loaded_from(text: &str) -> LoadOutcome {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join(LAYOUT_FILE_NAME), text).expect("write");
+        store(&dir).load()
+    }
+
+    #[test]
+    fn every_part_of_the_window_is_shown_by_default_and_a_file_without_view_keeps_it_so() {
+        let all = [ViewItem::SessionList, ViewItem::Drawer, ViewItem::StatusBar];
+        let view = PanelLayout::default().view;
+        assert!(all.iter().all(|item| view.shows(*item)));
+        assert!(Slot::ALL.iter().all(|slot| view.shows_slot(*slot)));
+
+        let outcome = loaded_from("schema_version = 2\nleft_open_on = \"click\"\n");
+        assert!(outcome.notice.is_none(), "{:?}", outcome.notice);
+        assert_eq!(outcome.layout.view, ViewPrefs::default());
+
+        let partial = loaded_from("schema_version = 2\n\n[view]\ndrawer = false\n");
+        assert!(partial.notice.is_none(), "{:?}", partial.notice);
+        assert!(!partial.layout.view.shows(ViewItem::Drawer));
+        assert!(partial.layout.view.shows(ViewItem::SessionList));
+        assert!(partial.layout.view.shows(ViewItem::StatusBar));
+    }
+
+    #[test]
+    fn the_view_preferences_round_trip_through_the_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut layout = sample();
+        layout.view = ViewPrefs::default()
+            .toggled(ViewItem::SessionList)
+            .toggled(ViewItem::StatusBar);
+
+        store(&dir).save(&layout).expect("save");
+        let loaded = store(&dir).load().layout;
+
+        assert_eq!(loaded, layout);
+        assert!(!loaded.view.shows_slot(Slot::Left));
+        assert!(loaded.view.shows_slot(Slot::Bottom));
+        assert!(!loaded.view.shows(ViewItem::StatusBar));
+        assert_eq!(
+            loaded
+                .view
+                .toggled(ViewItem::StatusBar)
+                .toggled(ViewItem::StatusBar),
+            loaded.view
+        );
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_boolean_counts_as_shown_without_a_load_failure() {
+        let outcome = loaded_from(
+            "schema_version = 2\n\n[view]\nsession_list = \"no\"\ndrawer = false\nstatus_bar = 3\n",
+        );
+
+        assert!(outcome.notice.is_none(), "{:?}", outcome.notice);
+        assert!(outcome.layout.view.shows(ViewItem::SessionList));
+        assert!(!outcome.layout.view.shows(ViewItem::Drawer));
+        assert!(outcome.layout.view.shows(ViewItem::StatusBar));
+    }
+
     #[test]
     fn an_unset_connect_width_is_not_written() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -648,7 +781,11 @@ mod tests {
         assert_eq!(outcome.layout.bottom.size, 200.0);
 
         store.save(&outcome.layout).expect("save");
-        assert!(!written(&dir).contains("drawer"), "{}", written(&dir));
+        assert!(
+            !written(&dir).contains("drawer = \"scripts\""),
+            "{}",
+            written(&dir)
+        );
         assert!(
             written(&dir).contains("schema_version = 2"),
             "{}",

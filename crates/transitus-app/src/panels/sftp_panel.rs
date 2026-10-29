@@ -473,6 +473,7 @@ mod tests {
     use super::*;
     use crate::file_browser::tests::{Hold, sftp_queue};
     use crate::panels;
+    use crate::panels::state::ViewItem;
 
     fn spec(key: &str, fs: &MemoryFs, queue: &TransferQueue, local: &Path) -> OpenSpec {
         let remote: Arc<dyn RemoteFs> = Arc::new(fs.clone());
@@ -709,6 +710,22 @@ mod tests {
         let mut empty = SftpHost::default();
         assert_eq!(empty.drop_target(&panels), None);
         drop(empty.update(&mut panels, Event::FileDropped(PathBuf::from("x"))));
+    }
+
+    #[tokio::test]
+    async fn a_hidden_drawer_takes_no_dropped_files() {
+        let mut panels = Panels::<app::Message>::default();
+        let mut host = SftpHost::default();
+        let dir = tempfile::tempdir().unwrap();
+        let fs = MemoryFs::new();
+        let _ = host
+            .open_for_session(&mut panels, spec("a", &fs, &sftp_queue(&fs), dir.path()))
+            .unwrap();
+        assert!(host.takes_drop(&panels));
+
+        drop(panels.update(panels::Message::ToggleView(ViewItem::Drawer)));
+
+        assert!(!host.takes_drop(&panels));
     }
 
     #[tokio::test]

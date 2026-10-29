@@ -224,7 +224,11 @@ impl<L: Copy + Send + 'static> ActionBar<L> {
                     .width(BUTTONS_WIDTH)
                     .into()
             } else {
-                row(leading.chain(combos)).spacing(SPACE_XS).into()
+                row(leading.chain(combos))
+                    .spacing(SPACE_XS)
+                    .wrap()
+                    .vertical_spacing(SPACE_XS)
+                    .into()
             };
             container(buttons)
                 .padding(SPACE_XS)
@@ -757,6 +761,55 @@ mod tests {
                     .contains(&Msg::Under),
                 "{position:?}: the rest of the display gets the pointer"
             );
+        }
+    }
+
+    #[test]
+    fn a_top_or_bottom_bar_wraps_its_buttons_in_a_narrow_window() {
+        TipDelay::instant_on_this_thread();
+        let narrow = Size::new(400.0, 300.0);
+        for position in [RdpBarPosition::Top, RdpBarPosition::Bottom] {
+            for fullscreen in [false, true] {
+                let mut bar = positioned(position);
+                if fullscreen {
+                    bar = bar.with_leading(Lead::Exit, "Exit", "Leave full screen");
+                }
+                let _ = bar.update(Message::Hovered(true), Instant::now());
+                let mut probe = Probe::sized(view(&bar, true), narrow);
+
+                let buttons = names(&mut probe);
+
+                let expected: Vec<&str> = fullscreen
+                    .then_some("Exit")
+                    .into_iter()
+                    .chain(KeyCombo::ALL.map(strings::key_combo_label))
+                    .collect();
+                assert_eq!(
+                    buttons
+                        .iter()
+                        .map(|(name, _)| name.as_str())
+                        .collect::<Vec<_>>(),
+                    expected,
+                    "{position:?} fullscreen {fullscreen}: every button, in chord order"
+                );
+                for (name, bounds) in &buttons {
+                    assert!(
+                        bounds.x >= 0.0 && bounds.x + bounds.width <= narrow.width,
+                        "{position:?} {name} is inside the window: {bounds:?}"
+                    );
+                }
+                let ys: Vec<f32> = buttons.iter().map(|(_, bounds)| bounds.y).collect();
+                let mut lines = ys.clone();
+                lines.dedup();
+                assert!(
+                    lines.len() >= 2,
+                    "{position:?} fullscreen {fullscreen}: wrapped onto more lines"
+                );
+                assert!(
+                    ys.windows(2).all(|pair| pair[0] <= pair[1]),
+                    "{position:?}: row-major order {ys:?}"
+                );
+            }
         }
     }
 

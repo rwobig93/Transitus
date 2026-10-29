@@ -65,6 +65,7 @@ use crate::widgets::named_button::{named_icon, with_reason};
 use crate::widgets::section_card::SectionCard;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
 use crate::widgets::tab_strip::{TAB_GAP, TAB_PADDING};
+use crate::widgets::ui::ButtonKind;
 
 /// The install window offered when the user first picks Automatic: 02:00 to 04:00.
 const DEFAULT_INSTALL_WINDOW: TimeWindow = TimeWindow {
@@ -2420,8 +2421,8 @@ impl SettingsModel {
                     .style(secondary_text),
             );
         }
-        let use_button = key_button(text(strings::BUTTON_THEME_USE))
-            .style(style::button_secondary)
+        let use_button = ButtonKind::Secondary
+            .button(strings::BUTTON_THEME_USE)
             .on_press_maybe(
                 reason
                     .is_none()
@@ -2430,11 +2431,11 @@ impl SettingsModel {
         row![
             container(name).width(Length::Fill),
             with_reason(use_button, reason, Position::Top),
-            key_button(text(strings::BUTTON_THEME_EDIT))
-                .style(style::button_secondary)
+            ButtonKind::Secondary
+                .button(strings::BUTTON_THEME_EDIT)
                 .on_press(Message::EditCustomTheme(theme.id.clone())),
-            key_button(text(strings::BUTTON_THEME_DELETE))
-                .style(style::button_danger)
+            ButtonKind::Danger
+                .button(strings::BUTTON_THEME_DELETE)
                 .on_press(Message::DeleteCustomTheme(theme.id.clone())),
         ]
         .spacing(style::SPACE_SM)
@@ -2541,8 +2542,8 @@ impl SettingsModel {
 
     fn custom_themes_card<'a>(&'a self, themes: &'a ThemeCatalog) -> SectionCard<'a, Message> {
         let mut card = SectionCard::new(SettingsSection::CustomThemes.title()).push(
-            key_button(text(strings::BUTTON_NEW_CUSTOM_THEME))
-                .style(style::button_primary)
+            ButtonKind::Primary
+                .button(strings::BUTTON_NEW_CUSTOM_THEME)
                 .on_press(Message::NewCustomTheme),
         );
         if themes.errors.is_empty() && themes.custom().next().is_none() {
@@ -2559,8 +2560,8 @@ impl SettingsModel {
                             .style(text::danger)
                     )
                     .width(Length::Fill),
-                    key_button(text(strings::BUTTON_THEME_DELETE))
-                        .style(style::button_danger)
+                    ButtonKind::Danger
+                        .button(strings::BUTTON_THEME_DELETE)
                         .on_press(Message::DeleteBrokenTheme(failure.path.clone())),
                 ]
                 .spacing(style::SPACE_SM)
@@ -2923,8 +2924,8 @@ const SECTION_LIST_WIDTH: f32 = 232.0;
 /// why it is unavailable while the folder does not exist.
 fn folder_view<'a>(folder: &FolderRow) -> Element<'a, Message> {
     let reason = (!folder.exists).then_some(strings::FOLDER_MISSING);
-    let open = key_button(text(strings::BUTTON_OPEN_FOLDER))
-        .style(style::button_secondary)
+    let open = ButtonKind::Secondary
+        .button(strings::BUTTON_OPEN_FOLDER)
         .on_press_maybe(folder.exists.then_some(Message::OpenFolder(folder.kind)));
     row![
         text(folder.kind.label()).width(140),
@@ -2951,8 +2952,8 @@ fn protocol_defaults_card<'a>() -> SectionCard<'a, Message> {
                 .style(secondary_text),
         )
         .push(
-            key_button(text(strings::BUTTON_OPEN_PROTOCOL_PROFILES))
-                .style(style::button_secondary)
+            ButtonKind::Secondary
+                .button(strings::BUTTON_OPEN_PROTOCOL_PROFILES)
                 .on_press(Message::OpenProtocolProfiles),
         )
 }
@@ -2960,8 +2961,8 @@ fn protocol_defaults_card<'a>() -> SectionCard<'a, Message> {
 fn import_export_card<'a>() -> SectionCard<'a, Message> {
     let button = |direction: Direction, label: &'static str| {
         let available = direction.is_available();
-        let button = key_button(text(label))
-            .style(style::button_secondary)
+        let button = ButtonKind::Secondary
+            .button(label)
             .on_press_maybe(available.then_some(Message::OpenImportExport(direction)));
         let reason = (!available).then_some(strings::IMPORT_NOT_AVAILABLE);
         with_reason(button, reason, Position::Top)

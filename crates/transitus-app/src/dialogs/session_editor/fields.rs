@@ -19,10 +19,10 @@ use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
 use crate::widgets::annotated::annotate;
-use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::tri_state::tri_state;
+use crate::widgets::ui::ButtonKind;
 
 /// Width of the label column of a field row; the control takes the rest of the line.
 pub const LABEL_WIDTH: f32 = 240.0;
@@ -446,8 +446,8 @@ impl<'f> FieldView<'f> {
             text(strings::BULK_UNCHANGED)
                 .style(crate::theme::secondary_text)
                 .width(Length::Fill),
-            key_button(text(strings::BULK_CHANGE))
-                .style(style::button_secondary)
+            ButtonKind::Secondary
+                .button(strings::BULK_CHANGE)
                 .on_press(Message::Touch(field)),
         ]
         .spacing(LABEL_GAP)
@@ -457,8 +457,8 @@ impl<'f> FieldView<'f> {
 
     /// The button that takes the unit of `field` back to inheriting.
     fn inherit_button<'a>(field: FieldId) -> Element<'a, Message> {
-        key_button(text(strings::EDITOR_RESET_INHERITED))
-            .style(style::button_secondary)
+        ButtonKind::Secondary
+            .button(strings::EDITOR_RESET_INHERITED)
             .on_press(Message::Edit(Edit::inherit(field)))
             .into()
     }
@@ -482,8 +482,8 @@ impl<'f> FieldView<'f> {
         {
             if bulk.is_touched(field) {
                 line = line.push(
-                    key_button(text(strings::BULK_RESET))
-                        .style(style::button_secondary)
+                    ButtonKind::Secondary
+                        .button(strings::BULK_RESET)
                         .on_press(Message::Reset(field)),
                 );
             }

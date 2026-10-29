@@ -33,7 +33,7 @@ use super::unit::{Unit, UnitRows};
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
-use crate::widgets::key_button::key_button;
+use crate::widgets::ui::{ButtonKind, SectionHeader};
 
 /// The most forwards one session may carry.
 pub const MAX_FORWARDS: usize = 32;
@@ -552,7 +552,7 @@ pub fn view<'a>(
     );
 
     column![
-        text(strings::EDITOR_GROUP_FORWARDING),
+        SectionHeader::new(strings::EDITOR_GROUP_FORWARDING),
         forwards_row(
             fields,
             &quiet,
@@ -631,8 +631,8 @@ fn inherited_view<'a>(inherited: Vec<PortForwardSpec>) -> Element<'a, Message> {
         list = list.push(note(strings::editor_forward_line(spec)));
     }
     list.push(
-        key_button(text(strings::EDITOR_FORWARDS_OVERRIDE))
-            .style(style::button_secondary)
+        ButtonKind::Secondary
+            .button(strings::EDITOR_FORWARDS_OVERRIDE)
             .on_press(message(ForwardingEdit::Override(inherited))),
     )
     .into()
@@ -658,8 +658,8 @@ fn forwards_view<'a>(
             .collect();
         list = list.push(forward_view(index, context, draft, &problems));
     }
-    let add = key_button(text(strings::EDITOR_FORWARD_ADD))
-        .style(style::button_secondary)
+    let add = ButtonKind::Secondary
+        .button(strings::EDITOR_FORWARD_ADD)
         .on_press_maybe(form.can_add().then(|| message(ForwardingEdit::Add)));
     let mut footer = column![add].spacing(4);
     if !form.can_add() {
@@ -760,8 +760,8 @@ fn forward_view<'a>(
         );
     }
     block = block.push(
-        key_button(text(strings::EDITOR_FORWARD_REMOVE))
-            .style(style::button_secondary)
+        ButtonKind::Secondary
+            .button(strings::EDITOR_FORWARD_REMOVE)
             .on_press(message(ForwardingEdit::Remove(index))),
     );
     container(block)

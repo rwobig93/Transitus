@@ -4,7 +4,7 @@
 //! derives from the draft palette exactly as the app would. The window around it keeps the app's
 //! theme.
 
-use iced::widget::{button, column, container, row, space, text, themer};
+use iced::widget::{button, column, container, row, text, themer};
 use iced::{Background, Element, Length};
 
 use super::form::{ANSI_COUNT, Field, Key};
@@ -14,10 +14,9 @@ use crate::strings;
 use crate::style;
 use crate::theme::{Derived, secondary_text};
 use crate::widgets::color_field::color_field;
-use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::section_card::SectionCard;
-use crate::widgets::ui::{Pill, PillKind};
+use crate::widgets::ui::{ButtonKind, ButtonRow, Pill, PillKind};
 
 const PADDING: f32 = 16.0;
 const PREVIEW_HEIGHT: f32 = 190.0;
@@ -42,17 +41,18 @@ impl ThemeEditor {
         for error in &self.errors {
             notes = notes.push(text(error).style(text::danger));
         }
-        let buttons = row![
-            space::horizontal(),
-            key_button(text(strings::EDITOR_CANCEL))
-                .on_press(Message::Cancel)
-                .style(style::button_secondary),
-            key_button(text(strings::EDITOR_SAVE))
-                .id(SAVE_ID)
-                .on_press(Message::Save)
-                .style(style::button_primary),
-        ]
-        .spacing(style::SPACE_SM);
+        let buttons = ButtonRow::new()
+            .push(
+                ButtonKind::Secondary
+                    .button(strings::EDITOR_CANCEL)
+                    .on_press(Message::Cancel),
+            )
+            .push(
+                ButtonKind::Primary
+                    .button(strings::EDITOR_SAVE)
+                    .id(SAVE_ID)
+                    .on_press(Message::Save),
+            );
 
         let form: Element<'_, Message> = container(
             column![scrolled, notes, buttons]
@@ -223,11 +223,11 @@ fn sample<'a>(theme: &iced::Theme) -> Element<'a, Message> {
         )
         .push(
             row![
-                button(text(strings::THEME_SAMPLE_PRIMARY))
-                    .style(style::button_primary)
+                button(text(strings::THEME_SAMPLE_PRIMARY).size(style::TEXT_BASE))
+                    .style(ButtonKind::Primary.style())
                     .on_press(tap.clone()),
-                button(text(strings::THEME_SAMPLE_SECONDARY_BUTTON))
-                    .style(style::button_secondary)
+                button(text(strings::THEME_SAMPLE_SECONDARY_BUTTON).size(style::TEXT_BASE))
+                    .style(ButtonKind::Secondary.style())
                     .on_press(tap),
             ]
             .spacing(style::SPACE_SM),

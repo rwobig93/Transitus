@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use iced::widget::{column, container, row, space, text};
+use iced::widget::{column, container, space, text};
 use iced::{Element, Length, Task, window};
 use transitus_core::model::SessionId;
 
@@ -44,8 +44,8 @@ use crate::dialogs::{FocusRestore, ModalKeys};
 use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
-use crate::widgets::key_button::key_button;
 use crate::widgets::tab_strip::{tab_pane, tab_strip};
+use crate::widgets::ui::{ButtonKind, ButtonRow};
 
 /// The kind of the discard question popup.
 const DISCARD_POPUP: &str = "bulk-properties-discard";
@@ -174,9 +174,9 @@ impl BulkEditor {
             State::Loading => text(strings::EDITOR_LOADING).into(),
             State::Failed(reason) => column![
                 text(reason).style(text::danger),
-                key_button(text(strings::EDITOR_CLOSE))
+                ButtonKind::Secondary
+                    .button(strings::EDITOR_CLOSE)
                     .id(self.ids.close.clone())
-                    .style(style::button_secondary)
                     .on_press(Message::Cancel),
             ]
             .spacing(style::SPACE_MD)
@@ -391,17 +391,18 @@ fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message>
         }
     }
 
-    let buttons = row![
-        space::horizontal(),
-        key_button(text(strings::EDITOR_CANCEL))
-            .on_press(Message::Cancel)
-            .style(style::button_secondary),
-        key_button(text(strings::EDITOR_SAVE))
-            .id(ids.save.clone())
-            .on_press(Message::Save)
-            .style(style::button_primary),
-    ]
-    .spacing(style::SPACE_SM);
+    let buttons = ButtonRow::new()
+        .push(
+            ButtonKind::Secondary
+                .button(strings::EDITOR_CANCEL)
+                .on_press(Message::Cancel),
+        )
+        .push(
+            ButtonKind::Primary
+                .button(strings::EDITOR_SAVE)
+                .id(ids.save.clone())
+                .on_press(Message::Save),
+        );
     let form = column![intro, body, notes, buttons]
         .spacing(style::SPACE_MD)
         .height(Length::Fill)

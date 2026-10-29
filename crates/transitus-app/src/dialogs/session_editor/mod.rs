@@ -80,7 +80,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iced::advanced::widget::Id;
-use iced::widget::{column, container, row, space, text};
+use iced::widget::{column, container, space, text};
 use iced::{Element, Length, Subscription, Task, window};
 use transitus_core::model::{FolderId, SessionId};
 use transitus_ssh::smartcard::CardKeyInfo;
@@ -95,8 +95,8 @@ use crate::session_lock::CredentialName;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
-use crate::widgets::key_button::key_button;
 use crate::widgets::tab_strip::{tab_pane, tab_strip};
+use crate::widgets::ui::{ButtonKind, ButtonRow};
 
 pub use self::bulk_editor::BulkEditors;
 pub use self::fields::Choice;
@@ -870,9 +870,9 @@ impl Dialog {
             DialogState::Loading => text(strings::EDITOR_LOADING).into(),
             DialogState::Failed(reason) => column![
                 text(reason).style(text::danger),
-                key_button(text(strings::EDITOR_CLOSE))
+                ButtonKind::Secondary
+                    .button(strings::EDITOR_CLOSE)
                     .id(ids.close.clone())
-                    .style(style::button_secondary)
                     .on_press(Message::Cancel),
             ]
             .spacing(style::SPACE_MD)
@@ -939,23 +939,24 @@ fn ready_view<'a>(
     }
     if let Some(name) = state.loop_fix() {
         notes = notes.push(
-            key_button(text(strings::editor_connect_directly(name)))
-                .style(style::button_secondary)
+            ButtonKind::Secondary
+                .button(strings::editor_connect_directly(name))
                 .on_press(Message::ConnectDirectly),
         );
     }
 
-    let buttons = row![
-        space::horizontal(),
-        key_button(text(strings::EDITOR_CANCEL))
-            .on_press(Message::Cancel)
-            .style(style::button_secondary),
-        key_button(text(strings::EDITOR_SAVE))
-            .id(ids.save.clone())
-            .on_press(Message::Save)
-            .style(style::button_primary),
-    ]
-    .spacing(style::SPACE_SM);
+    let buttons = ButtonRow::new()
+        .push(
+            ButtonKind::Secondary
+                .button(strings::EDITOR_CANCEL)
+                .on_press(Message::Cancel),
+        )
+        .push(
+            ButtonKind::Primary
+                .button(strings::EDITOR_SAVE)
+                .id(ids.save.clone())
+                .on_press(Message::Save),
+        );
     let form = column![body, notes, buttons]
         .spacing(style::SPACE_MD)
         .height(Length::Fill)

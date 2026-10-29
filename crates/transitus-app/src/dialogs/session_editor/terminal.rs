@@ -12,7 +12,7 @@
 //! session neither shows nor changes these values.
 
 use iced::Element;
-use iced::widget::{column, text};
+use iced::widget::column;
 use transitus_core::model::{
     ColorProfileId, HighlightProfileId, KeepaliveProfileId, ProfileChoice, SCROLLBACK_MAX_LINES,
     Session, SessionLogging, TerminalGroupSettings, TerminalSettings,
@@ -28,6 +28,7 @@ use super::protocol_tabs::ProtocolKind;
 use super::store::EditorContext;
 use super::unit::UnitRows;
 use crate::strings;
+use crate::widgets::ui::SectionHeader;
 
 /// One edit of the terminal choices. `None` unsets the unit, so it inherits.
 #[derive(Clone, Debug, PartialEq)]
@@ -269,7 +270,7 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
     let builtin = TerminalGroupSettings::builtin();
     let logging = settings.logging;
     column![
-        text(strings::EDITOR_GROUP_TERMINAL),
+        SectionHeader::new(strings::EDITOR_GROUP_TERMINAL),
         ProfileRow {
             field: FieldId::TerminalColor,
             label: strings::EDITOR_LABEL_COLOR_PROFILE,

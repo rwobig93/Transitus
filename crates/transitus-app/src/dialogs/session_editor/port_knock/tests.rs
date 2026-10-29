@@ -448,6 +448,28 @@ fn a_session_with_a_sequence_saves_it_unchanged_through_every_ssh_family_form() 
 }
 
 #[test]
+fn the_ssh_tab_groups_are_section_titles() {
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::ui::Part;
+
+    let (dir, _store) = store_with(&[], &[]);
+    let context = context_in(dir.path());
+    let form = session_form(ProtocolKind::Ssh, None);
+
+    let parts = collect::<Part, _>(tab_view(&form, &context, &[]));
+
+    for group in [
+        strings::EDITOR_GROUP_FORWARDING,
+        strings::EDITOR_GROUP_KNOCK,
+    ] {
+        assert!(
+            parts.contains(&Part::SectionTitle(group.to_owned())),
+            "{group}: {parts:?}"
+        );
+    }
+}
+
+#[test]
 fn the_group_shows_the_inherited_sequence_read_only_with_its_source() {
     let (dir, _store) = store_with(&[], &[]);
     let profile = SshProtocolProfile {

@@ -182,6 +182,28 @@ fn the_general_tab_of_a_local_shell_shows_target_and_shell_instead_of_the_networ
 }
 
 #[test]
+fn the_general_tab_groups_are_section_titles() {
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::ui::Part;
+
+    let mut form = new_form();
+    form.edit(Edit::Kind(ProtocolKind::LocalShell))
+        .expect("kind");
+
+    let parts = collect::<Part, _>(general_view(&form, &shell_context()));
+
+    for group in [
+        strings::EDITOR_GROUP_TERMINAL,
+        strings::EDITOR_GROUP_TAB_TITLE,
+    ] {
+        assert!(
+            parts.contains(&Part::SectionTitle(group.to_owned())),
+            "{group}: {parts:?}"
+        );
+    }
+}
+
+#[test]
 fn a_local_shell_has_only_the_general_tab() {
     assert_eq!(Tab::strip(ProtocolKind::LocalShell), [Tab::General]);
     assert_eq!(

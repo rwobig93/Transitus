@@ -25,7 +25,7 @@ use super::protocol_tabs::{ProtocolEdit, SshEdit};
 use super::unit::UnitRows;
 use crate::strings;
 use crate::style;
-use crate::widgets::key_button::key_button;
+use crate::widgets::ui::{ButtonKind, SectionHeader};
 
 /// The pause a new step starts with, in milliseconds.
 const NEW_STEP_DELAY_MS: u32 = 100;
@@ -411,7 +411,8 @@ pub fn view<'a>(fields: &FieldView<'_>, form: &KnockForm) -> Element<'a, Message
             column![choice, body].spacing(4).into()
         },
     );
-    let mut content = column![text(strings::EDITOR_GROUP_KNOCK), row_view].spacing(ROW_GAP);
+    let mut content =
+        column![SectionHeader::new(strings::EDITOR_GROUP_KNOCK), row_view].spacing(ROW_GAP);
     if !bulk
         && fields
             .form
@@ -461,8 +462,8 @@ fn steps_view<'a>(fields: &FieldView<'_>, form: &KnockForm) -> Element<'a, Messa
                 .style(text::danger),
         );
     }
-    let add = key_button(text(strings::EDITOR_KNOCK_ADD))
-        .style(style::button_secondary)
+    let add = ButtonKind::Secondary
+        .button(strings::EDITOR_KNOCK_ADD)
         .on_press_maybe(form.can_add().then(|| message(KnockEdit::Add)));
     let mut footer = column![add].spacing(4);
     if !form.can_add() {
@@ -485,8 +486,8 @@ fn step_view<'a>(
         })
         .to_vec();
     let button = |label: &'static str, press: Option<KnockEdit>| {
-        key_button(text(label))
-            .style(style::button_secondary)
+        ButtonKind::Secondary
+            .button(label)
             .on_press_maybe(press.map(message))
     };
     let mut block = column![

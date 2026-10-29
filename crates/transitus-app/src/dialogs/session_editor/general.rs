@@ -54,7 +54,7 @@ use crate::session_lock::CredentialName;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
-use crate::widgets::key_button::key_button;
+use crate::widgets::ui::ButtonKind;
 
 /// The longest host name DNS allows.
 const MAX_HOST_LEN: usize = 253;
@@ -842,9 +842,9 @@ pub fn view<'a>(
                 .push(text(strings::EDITOR_NO_CREDENTIALS).style(crate::theme::secondary_text));
         }
         content = content.push(
-            key_button(text(strings::EDITOR_MANAGE_CREDENTIALS))
+            ButtonKind::Secondary
+                .button(strings::EDITOR_MANAGE_CREDENTIALS)
                 .id(ids.manage_credentials.clone())
-                .style(style::button_secondary)
                 .on_press(Message::ManageCredentials),
         );
     }

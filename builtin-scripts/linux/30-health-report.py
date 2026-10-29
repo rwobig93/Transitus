@@ -66,6 +66,7 @@ from transitus_sysadmin import (
 	ParamType,
 	Plan,
 	RefusedError,
+	ResultStatus,
 	RunReport,
 	SizeFormatter,
 	SizeParser,
@@ -803,7 +804,8 @@ class HealthReportTask(SysadminTask):
 		name = ctx.run(self.HOSTNAME)
 		self.__hostname = name.output.strip().splitlines()[0].strip() if name.ok and name.output.strip() else UNKNOWN_HOST
 		ctx.out(self.__header(ctx))
-		for section in wanted:
+		for index, section in enumerate(wanted, start=1):
+			ctx.progress(index / len(wanted), f"Section {index} of {len(wanted)}: {section.title}")
 			report = section.collect(ctx, scan)
 			self.__reports.append(report)
 			ctx.out(report.render())
@@ -825,6 +827,15 @@ class HealthReportTask(SysadminTask):
 			report.reboot_needed = True
 		if self.__saved is not None:
 			report.notes.append(f"Report saved to {self.__saved}")
+			report.add_row("Saved to", str(self.__saved))
+		warnings = sum(1 for finding in findings if finding.severity is Severity.WARN)
+		failures = len(findings) - warnings
+		report.add_row("Findings", f"{warnings} warning{'' if warnings == 1 else 's'}, {failures} failure{'' if failures == 1 else 's'}")
+		report.status_override = ResultStatus.ERROR if failures else ResultStatus.WARNING if warnings else ResultStatus.SUCCESS
+		for section in self.__reports:
+			report.add_section(section.title, "\n".join(section.blocks) or None, monospace=True)
+		if findings:
+			report.add_section("Findings", "\n".join(finding.line() for finding in findings))
 
 	def __decide_root(self, ctx: TaskContext, wanted: list[Section]) -> bool:
 		"""Asks once before sudo is used for the sections that show more with root; declining or no sudo runs them without root."""

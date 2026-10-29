@@ -56,6 +56,7 @@ from transitus_sysadmin import (
 	ParamSpec,
 	ParamType,
 	Plan,
+	ResultStatus,
 	RunReport,
 	SysadminRunner,
 	SysadminTask,
@@ -291,6 +292,17 @@ class Discovery:
 		return [line.strip() for line in output.splitlines() if line.strip().startswith("/")]
 
 
+class CertificateTable:
+	"""The table of certificates the log and the result both show."""
+
+	@staticmethod
+	def render(certificates: Sequence[Certificate]) -> str:
+		table = Table(["Certificate", "Subject", "Expires (UTC)", "Days left", "Status"])
+		for certificate in certificates:
+			table.add(certificate.source, certificate.subject, f"{certificate.not_after:%Y-%m-%d %H:%M}", certificate.days, certificate.status)
+		return table.render()
+
+
 class SectionReport:
 	"""What one section found: text blocks for the run log, its certificates, the files that are not certificates and its findings."""
 
@@ -304,10 +316,7 @@ class SectionReport:
 		self.unreadable: list[str] = []
 
 	def table(self, certificates: Sequence[Certificate]) -> None:
-		table = Table(["Certificate", "Subject", "Expires (UTC)", "Days left", "Status"])
-		for certificate in certificates:
-			table.add(certificate.source, certificate.subject, f"{certificate.not_after:%Y-%m-%d %H:%M}", certificate.days, certificate.status)
-		self.blocks.append(table.render())
+		self.blocks.append(CertificateTable.render(certificates))
 
 	def note(self, text: str) -> None:
 		self.blocks.append(f"Note: {TerminalText.clean(text, MAX_NOTE_CHARS)}")
@@ -346,7 +355,8 @@ class FilesSection(Section):
 		paths = self.discover(ctx, report, settings)
 		if paths is None:
 			return report
-		for path in paths:
+		for index, path in enumerate(paths, start=1):
+			ctx.progress(index / len(paths), f"Reading {TerminalText.clean(path, MAX_NOTE_CHARS)} ({index} of {len(paths)})")
 			if not self.read(ctx, report, settings, path):
 				return report
 		if report.certificates:
@@ -414,7 +424,8 @@ class EndpointsSection(Section):
 		if not settings.endpoints:
 			report.note("no endpoint was given")
 			return report
-		for endpoint in settings.endpoints:
+		for index, endpoint in enumerate(settings.endpoints, start=1):
+			ctx.progress(index / len(settings.endpoints), f"Connecting to {endpoint} ({index} of {len(settings.endpoints)})")
 			# Only the checked endpoint and host name reach the shell, and only as positional arguments.
 			result = ctx.run(
 				Command.sh(
@@ -506,6 +517,17 @@ class CertExpiryTask(SysadminTask):
 		report.notes.append(line)
 		findings = self.findings
 		report.notes += [finding.line() for finding in findings] if findings else ["Findings: none, no warnings or failures"]
+		report.add_row("Certificates checked", len(certificates))
+		for status, label in ((Status.EXPIRED, "Expired"), (Status.CRITICAL, "Critical"), (Status.WARNING, "Warning"), (Status.OK, "OK")):
+			report.add_row(label, counts[status])
+		report.add_row("Not certificates", len(self.not_certificates))
+		report.add_row("Unreadable", len(self.unreadable))
+		report.status_override = ResultStatus.ERROR if any(finding.severity == "FAIL" for finding in findings) else ResultStatus.WARNING if findings else ResultStatus.SUCCESS
+		expiring = [item for item in certificates if item.status is not Status.OK]
+		if expiring:
+			report.add_section("Expiring soon", CertificateTable.render(expiring), monospace=True)
+		if certificates:
+			report.add_section("All certificates", CertificateTable.render(certificates), monospace=True)
 
 	@staticmethod
 	def __days(ctx: TaskContext, name: str, default: int) -> int:

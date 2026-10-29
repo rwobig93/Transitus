@@ -13,7 +13,7 @@ from typing import Any, cast
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import Command, CommandResult, ExitCode, HostProbe, SysadminRunner, TaskContext
+from transitus_sysadmin import Command, CommandResult, ExitCode, HostProbe, ResultStatus, SysadminRunner, TaskContext
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.testing import SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, FixtureSet, Harness, ProbeOutput, ScriptLoader
 
@@ -380,6 +380,68 @@ class DegradeTests(FirewallCase):
 		code, _ = self.status(harness, "show_ports=yes")
 		self.assertEqual(code, ExitCode.REFUSED)
 		self.assertEqual([display for display in self.displays(harness) if display != HostProbe.command().display()], [])
+
+
+class ResultTests(FirewallCase):
+	def run_status(self, distro: str, *arguments: str, overrides: Mapping[str, CommandResult] | None = None) -> Harness:
+		harness = self.prepare(distro, overrides=overrides)
+		harness.ui.answer("confirm", True, matching=USE_SUDO)
+		code, _ = self.status(harness, *arguments)
+		self.assertEqual(code, ExitCode.OK, harness.output)
+		return harness
+
+	@staticmethod
+	def rows(harness: Harness) -> dict[str, str]:
+		assert harness.result is not None
+		return {row.label: row.value for row in harness.result.rows}
+
+	def test_an_active_firewall_is_a_success_with_one_section_per_report_in_order(self) -> None:
+		harness = self.run_status("rhel9")
+		assert harness.result is not None
+		self.assertEqual(harness.result.status, ResultStatus.SUCCESS)
+		rows = self.rows(harness)
+		self.assertEqual((rows["Active firewall"], rows["Findings"]), ("firewalld, nftables, iptables", "0 warnings, 0 failures"))
+		sections = {section.title: section for section in harness.result.sections}
+		titles = [section.title for section in harness.result.sections if section.title in ("firewalld", "nftables", "iptables", "Listening ports")]
+		self.assertEqual(titles, ["firewalld", "nftables", "iptables", "Listening ports"])
+		self.assertTrue((sections["nftables"].text or "").startswith("2 tables, 5 rules"))
+		self.assertTrue(sections["nftables"].monospace)
+		self.assertRegex(sections["Listening ports"].text or "", r"tcp\s+22\s+0\.0\.0\.0, \[::\]\s+exposed\s+this session")
+		self.assertNotIn("Findings", sections)
+
+	def test_no_active_firewall_is_a_warning_verdict_with_a_findings_section(self) -> None:
+		overrides = {
+			SYSTEMCTL: CommandResult(3, "inactive"),
+			command_v("ufw"): CommandResult(1, ""),
+			command_v("nft"): CommandResult(1, ""),
+			command_v("iptables"): CommandResult(1, ""),
+		}
+		harness = self.run_status("rhel9", overrides=overrides)
+		assert harness.result is not None
+		self.assertEqual(harness.result.status, ResultStatus.WARNING)
+		rows = self.rows(harness)
+		self.assertEqual((rows["Active firewall"], rows["Findings"]), ("none found", "1 warning, 0 failures"))
+		findings = next(section for section in harness.result.sections if section.title == "Findings")
+		self.assertEqual(findings.text, "WARN [firewall] no active firewall was found on this host")
+
+	def test_every_checked_part_reports_progress_ending_at_one(self) -> None:
+		harness = self.run_status("rhel9")
+		steps = [(fraction, message) for fraction, message in harness.progress if message is not None and message.startswith("Checking ") and message.endswith(")")]
+		self.assertEqual(
+			steps,
+			[
+				(1 / 5, "Checking firewalld (1 of 5)"),
+				(2 / 5, "Checking ufw (2 of 5)"),
+				(3 / 5, "Checking nftables (3 of 5)"),
+				(4 / 5, "Checking iptables (4 of 5)"),
+				(1.0, "Checking Listening ports (5 of 5)"),
+			],
+		)
+
+	def test_without_the_ports_the_progress_counts_only_the_firewalls(self) -> None:
+		harness = self.run_status("debian12", "show_ports=false")
+		messages = [message for _, message in harness.progress if message is not None and message.startswith("Checking ") and message.endswith(")")]
+		self.assertEqual(messages[-1], "Checking iptables (4 of 4)")
 
 
 class SdkRunTests(FirewallCase):

@@ -19,7 +19,7 @@ from typing import Any, cast
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import Command, CommandResult, ExitCode, HostProbe, SysadminRunner, TaskContext
+from transitus_sysadmin import Command, CommandResult, ExitCode, HostProbe, ResultStatus, SysadminRunner, TaskContext
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.testing import DISTROS, SENTINEL, SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, FixtureSet, Harness, ProbeOutput, ScriptLoader
 
@@ -568,6 +568,70 @@ class SaveTests(HealthCase):
 		harness = self.prepare("fedora41")
 		_, task = self.report(harness, "sections=services", f"save_dir={folder}")
 		self.assertIn("WARN [services] failed unit NetworkManager-wait-online.service", Path(task.saved_path).read_text(encoding="utf-8"))
+
+
+class ResultTests(HealthCase):
+	DF_TABLE = (
+		"Filesystem          Type  Size  Used Avail Use% Mounted on\n"
+		"/dev/mapper/rl-root xfs    17G   14G  2.4G  85% /\n"
+		"/dev/mapper/rl-var  xfs    20G   17G  2.8G  86% /var\n"
+		"/dev/mapper/rl-home xfs    20G   19G  0.8G  95% /home\n"
+		"/dev/mapper/rl-data xfs   100G   96G  4.0G  96% /data\n"
+	)
+
+	@staticmethod
+	def rows(harness: Harness) -> dict[str, str]:
+		assert harness.result is not None
+		return {row.label: row.value for row in harness.result.rows}
+
+	def titles(self, harness: Harness) -> list[str]:
+		assert harness.result is not None
+		return [section.title for section in harness.result.sections]
+
+	def test_a_failure_makes_the_verdict_an_error_and_lists_the_findings(self) -> None:
+		harness = self.prepare(overrides={DF: CommandResult(0, self.DF_TABLE)})
+		self.assertEqual(self.report(harness, "sections=disks")[0], ExitCode.OK)
+		assert harness.result is not None
+		self.assertEqual(harness.result.status, ResultStatus.ERROR)
+		self.assertEqual(self.rows(harness)["Findings"], "2 warnings, 1 failure")
+		findings = next(section for section in harness.result.sections if section.title == "Findings")
+		self.assertEqual(
+			(findings.text or "").splitlines(),
+			["WARN [disks] /var is 86% full (17G of 20G)", "WARN [disks] /home is 95% full (19G of 20G)", "FAIL [disks] /data is 96% full (96G of 100G)"],
+		)
+
+	def test_a_warning_alone_makes_the_verdict_a_warning(self) -> None:
+		harness = self.prepare("fedora41")
+		self.report(harness, "sections=services")
+		assert harness.result is not None
+		self.assertEqual(harness.result.status, ResultStatus.WARNING)
+		self.assertRegex(self.rows(harness)["Findings"], r"^1 warning, 0 failures$")
+
+	def test_a_clean_report_is_a_success_with_one_section_per_report_section_in_order(self) -> None:
+		harness = self.prepare()
+		self.report(harness, "sections=load,memory")
+		assert harness.result is not None
+		self.assertEqual(harness.result.status, ResultStatus.SUCCESS)
+		self.assertEqual(self.rows(harness)["Findings"], "0 warnings, 0 failures")
+		reports = [section for section in harness.result.sections if section.title in ("Load and uptime", "Memory")]
+		self.assertEqual([section.title for section in reports], ["Load and uptime", "Memory"])
+		self.assertTrue(all(section.monospace for section in reports))
+		self.assertIn("Load average (1, 5, 15 min)", reports[0].text or "")
+		self.assertNotIn("Findings", self.titles(harness))
+		self.assertNotIn("Saved to", self.rows(harness))
+
+	def test_a_saved_report_adds_its_path_row(self) -> None:
+		temp = tempfile.TemporaryDirectory(prefix="transitus-health-")
+		self.addCleanup(temp.cleanup)
+		harness = self.prepare()
+		_, task = self.report(harness, "sections=load", f"save_dir={temp.name}")
+		self.assertEqual(self.rows(harness)["Saved to"], str(task.saved_path))
+
+	def test_each_section_reports_progress_ending_at_one(self) -> None:
+		harness = self.prepare()
+		self.report(harness, "sections=load,memory,time")
+		steps = [(fraction, message) for fraction, message in harness.progress if message is not None and message.startswith("Section ")]
+		self.assertEqual(steps, [(1 / 3, "Section 1 of 3: Load and uptime"), (2 / 3, "Section 2 of 3: Memory"), (1.0, "Section 3 of 3: Time and synchronisation")])
 
 
 class SdkRunTests(HealthCase):

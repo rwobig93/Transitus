@@ -15,7 +15,7 @@ from typing import Any, cast
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import Command, CommandResult, ExitCode, HostProbe, SysadminRunner, TaskContext
+from transitus_sysadmin import Command, CommandResult, ExitCode, HostProbe, ResultStatus, SysadminRunner, TaskContext
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.testing import SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, FixtureSet, Harness, ProbeOutput, ScriptLoader
 
@@ -381,6 +381,80 @@ class ValidationTests(CertCase):
 		self.assertEqual(self.script.Targets.endpoints(None), ())
 		self.assertEqual(self.script.Targets.endpoints("[::1]:443"), ("[::1]:443",))
 		self.assertEqual(self.script.Targets.host_of("[::1]:443"), "::1")
+
+
+class ResultTests(CertCase):
+	CLEAN = (
+		(r"^find /etc/pki/tls/certs ", CommandResult(0, "/etc/pki/tls/certs/ok.pem\n")),
+		(r"^openssl x509 -noout -enddate", CommandResult(0, "notAfter=Jan 10 00:00:00 2031 GMT\nsubject=CN = fine")),
+		(r"^openssl x509 -noout -checkend", CommandResult(0, "Certificate will not expire")),
+	)
+
+	@staticmethod
+	def rows(harness: Harness) -> dict[str, str]:
+		assert harness.result is not None
+		return {row.label: row.value for row in harness.result.rows}
+
+	@staticmethod
+	def section(harness: Harness, title: str) -> Any:
+		assert harness.result is not None
+		return next((section for section in harness.result.sections if section.title == title), None)
+
+	def test_the_counts_and_the_error_verdict_follow_the_fixture(self) -> None:
+		harness = self.prepare("rhel9")
+		self.audit(harness, ENDPOINT_ARGUMENT)
+		assert harness.result is not None
+		self.assertEqual(harness.result.status, ResultStatus.ERROR)
+		rows = self.rows(harness)
+		self.assertEqual(
+			[rows[label] for label in ("Certificates checked", "Expired", "Critical", "Warning", "OK", "Not certificates", "Unreadable")],
+			["8", "1", "1", "1", "5", "1", "0"],
+		)
+
+	def test_the_expiring_section_holds_only_the_certificates_that_need_attention(self) -> None:
+		harness = self.prepare("rhel9")
+		self.audit(harness, ENDPOINT_ARGUMENT)
+		expiring = self.section(harness, "Expiring soon")
+		self.assertTrue(expiring.monospace)
+		for source in ("old.example.org", "api.example.net", "example.com/fullchain.pem"):
+			self.assertIn(source, expiring.text)
+		self.assertNotIn("sep.example.dev", expiring.text)
+		self.assertRegex(expiring.text.splitlines()[0], r"Certificate\s+Subject\s+Expires \(UTC\)\s+Days left\s+Status")
+		everything = self.section(harness, "All certificates")
+		self.assertTrue(everything.monospace)
+		self.assertIn("sep.example.dev", everything.text)
+		assert harness.result is not None
+		titles = [section.title for section in harness.result.sections]
+		self.assertLess(titles.index("Expiring soon"), titles.index("All certificates"))
+
+	def test_a_clean_audit_is_a_success_without_an_expiring_section(self) -> None:
+		harness = self.prepare("rhel9", rules=[(pattern, result) for pattern, result in self.CLEAN])
+		self.audit(harness, "dirs=/etc/pki/tls/certs")
+		assert harness.result is not None
+		self.assertEqual(harness.result.status, ResultStatus.SUCCESS)
+		self.assertEqual(self.rows(harness)["OK"], "1")
+		self.assertIsNone(self.section(harness, "Expiring soon"))
+		self.assertIsNotNone(self.section(harness, "All certificates"))
+
+	def test_an_unreadable_endpoint_alone_is_a_warning_verdict(self) -> None:
+		rules = [*self.CLEAN, (r"transitus-sh example\.com:443 example\.com$", CommandResult(1, "unable to load certificate"))]
+		harness = self.prepare("rhel9", rules=rules)
+		self.audit(harness, "dirs=/etc/pki/tls/certs", ENDPOINT_ARGUMENT)
+		assert harness.result is not None
+		self.assertEqual(harness.result.status, ResultStatus.WARNING)
+		self.assertEqual(self.rows(harness)["Unreadable"], "1")
+
+	def test_every_file_and_endpoint_reports_progress_ending_at_one(self) -> None:
+		harness = self.prepare("rhel9")
+		self.audit(harness, ENDPOINT_ARGUMENT)
+		files = [(fraction, message) for fraction, message in harness.progress if message is not None and message.startswith("Reading ")]
+		self.assertEqual(len(files), 8)
+		count = len(files)
+		self.assertEqual([fraction for fraction, _ in files], [(index + 1) / count for index in range(count)])
+		self.assertTrue(all(message.endswith(f"of {count})") for _, message in files if message is not None))
+		self.assertEqual(files[-1][0], 1.0)
+		endpoints = [step for step in harness.progress if step[1] is not None and step[1].startswith("Connecting to ")]
+		self.assertEqual(endpoints, [(1.0, "Connecting to example.com:443 (1 of 1)")])
 
 
 class SdkRunTests(CertCase):

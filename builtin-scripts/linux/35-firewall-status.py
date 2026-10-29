@@ -38,6 +38,7 @@ from transitus_sysadmin import (
 	ParamType,
 	Plan,
 	RefusedError,
+	ResultStatus,
 	RunReport,
 	SysadminRunner,
 	SysadminTask,
@@ -506,9 +507,9 @@ class FirewallStatusTask(SysadminTask):
 		]
 		use_root = self.__decide_root(ctx, asks)
 		survey = Survey(use_root, with_process, firewalld, present)
-		for section in self.__sections:
-			if section.key == "ports" and not show_ports:
-				continue
+		wanted = [section for section in self.__sections if show_ports or section.key != "ports"]
+		for index, section in enumerate(wanted, start=1):
+			ctx.progress(index / len(wanted), f"Checking {section.title} ({index} of {len(wanted)})")
 			report = section.collect(ctx, survey)
 			self.__reports.append(report)
 			if report.blocks:
@@ -529,6 +530,17 @@ class FirewallStatusTask(SysadminTask):
 		if not active:
 			findings.append(Finding("WARN", "firewall", "no active firewall was found on this host"))
 		report.notes += [finding.line() for finding in findings] if findings else ["Findings: none, no warnings or failures"]
+		report.add_row("Active firewall", ", ".join(active) if active else "none found")
+		warnings = sum(1 for finding in findings if finding.severity == "WARN")
+		failures = len(findings) - warnings
+		report.add_row("Findings", f"{warnings} warning{'' if warnings == 1 else 's'}, {failures} failure{'' if failures == 1 else 's'}")
+		report.status_override = ResultStatus.ERROR if failures else ResultStatus.WARNING if warnings else ResultStatus.SUCCESS
+		for item in self.__reports:
+			text = "\n".join(filter(None, [item.detail, *item.blocks]))
+			if text:
+				report.add_section(item.title, text, monospace=True)
+		if findings:
+			report.add_section("Findings", "\n".join(finding.line() for finding in findings))
 
 	def __decide_root(self, ctx: TaskContext, names: list[str]) -> bool:
 		"""Asks once before sudo is used for the commands that show more with root; declining runs them as the login user."""

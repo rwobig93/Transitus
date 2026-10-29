@@ -14,7 +14,7 @@ from typing import cast
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import CommandResult, ExitCode, PrivilegeMode, SysadminRunner
+from transitus_sysadmin import CommandResult, ExitCode, PrivilegeMode, ResultStatus, SysadminRunner
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.testing import (
 	DISTROS,
@@ -420,6 +420,55 @@ class RestartTests(ServicesCase):
 				self.assertEqual(self.run_task(harness, "action=reload"), ExitCode.REFUSED, harness.output)
 				self.assertIn(reason, self.text(harness))
 				self.assertEqual(host.changes, [])
+
+
+class ResultTests(ServicesCase):
+	@staticmethod
+	def rows(harness: Harness) -> dict[str, str]:
+		assert harness.result is not None
+		return {row.label: row.value for row in harness.result.rows}
+
+	def test_a_restart_reports_the_service_the_states_and_the_action(self) -> None:
+		harness = self.pick(self.prepare(host=ServicesHost()), "httpd.service", True)
+		self.assertEqual(self.run_task(harness, "action=restart"), ExitCode.OK, harness.output)
+		self.assertEqual(
+			{label: value for label, value in self.rows(harness).items() if label in ("Service", "Enabled", "Active before", "Active after", "Action")},
+			{"Service": "httpd.service", "Enabled": "enabled", "Active before": "failed", "Active after": "active", "Action": "restart (0 s)"},
+		)
+		assert harness.result is not None
+		self.assertEqual([section.title for section in harness.result.sections if section.title == "Why it is not active"], [])
+		harness.assert_no_secret_leaks()
+
+	def test_an_inspect_run_reports_the_state_without_an_after(self) -> None:
+		harness = self.pick(self.prepare(), "httpd.service")
+		self.assertEqual(self.run_task(harness), ExitCode.OK, harness.output)
+		rows = self.rows(harness)
+		self.assertEqual((rows["Service"], rows["Action"]), ("httpd.service", "inspect"))
+		self.assertNotIn("Active after", rows)
+
+	def test_a_unit_that_stays_down_adds_the_why_section_with_status_and_journal(self) -> None:
+		harness = self.pick(self.prepare(host=ServicesHost(["failed"])), "httpd.service", True)
+		self.assertEqual(self.run_task(harness, "action=restart"), ExitCode.FAILED, harness.output)
+		assert harness.result is not None
+		self.assertEqual(harness.result.status, ResultStatus.ERROR)
+		self.assertEqual(self.rows(harness)["Active after"], "failed")
+		why = next(section for section in harness.result.sections if section.title == "Why it is not active")
+		self.assertTrue(why.monospace)
+		self.assertIn("systemctl status httpd.service:", why.text or "")
+		self.assertIn("journalctl -u httpd.service -n 30:", why.text or "")
+		self.assertIn("Failed to start The Apache HTTP Server.", why.text or "")
+
+	def test_the_polling_reports_each_poll_with_a_rising_fraction(self) -> None:
+		harness = self.pick(self.prepare(host=ServicesHost(["activating", "activating", "failed"])), "httpd.service", True)
+		self.run_task(harness, "action=restart")
+		waiting = [(fraction, message) for fraction, message in harness.progress if message is not None and message.startswith("Waiting for httpd")]
+		self.assertEqual(waiting, [(1 / 3, "Waiting for httpd.service (1 of 3)"), (2 / 3, "Waiting for httpd.service (2 of 3)"), (1.0, "Waiting for httpd.service (3 of 3)")])
+
+	def test_a_unit_that_is_active_on_the_first_poll_stops_polling(self) -> None:
+		harness = self.pick(self.prepare(host=ServicesHost()), "httpd.service", True)
+		self.run_task(harness, "action=restart")
+		waiting = [message for _, message in harness.progress if message is not None and message.startswith("Waiting for httpd")]
+		self.assertEqual(waiting, ["Waiting for httpd.service (1 of 3)"])
 
 
 class SshGuardTests(ServicesCase):

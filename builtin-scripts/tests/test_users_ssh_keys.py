@@ -20,7 +20,7 @@ from typing import ClassVar, cast
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import CommandResult, ExitCode, PrivilegeMode, SysadminRunner
+from transitus_sysadmin import CommandResult, ExitCode, PrivilegeMode, ResultStatus, RunResult, SysadminRunner
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.testing import (
 	SSH_TAB,
@@ -29,6 +29,7 @@ from transitus_sysadmin.testing import (
 	EventLog,
 	FakeBinding,
 	FakeRemote,
+	FakeReporter,
 	FakeTransitusClient,
 	FakeUi,
 	Fixture,
@@ -445,6 +446,7 @@ class UsersRun:
 		self.ui = FakeUi(log=self.log, vault=self.vault)
 		self.remote = FakeRemote(self.table, probe=ProbeOutput(host.distro, uid, login), log=self.log, vault=self.vault)
 		self.output: list[str] = []
+		self.reporter = FakeReporter()
 		self.code = ExitCode.FAILED
 
 	@property
@@ -452,8 +454,16 @@ class UsersRun:
 		return "\n".join(self.output)
 
 	def run(self, *argv: str) -> ExitCode:
-		self.code = SysadminRunner(FakeBinding(self.remote, self.ui), argv=list(argv), out=self.output.append).run(SCRIPT.UsersKeysTask())
+		self.code = SysadminRunner(FakeBinding(self.remote, self.ui, self.reporter), argv=list(argv), out=self.output.append).run(SCRIPT.UsersKeysTask())
 		return self.code
+
+	@property
+	def result(self) -> RunResult:
+		assert self.reporter.results, "the run reported no result"
+		return self.reporter.results[-1]
+
+	def rows(self) -> dict[str, str]:
+		return {row.label: row.value for row in self.result.rows}
 
 	def displays(self) -> list[str]:
 		return [call.display for call in self.remote.calls]
@@ -1157,6 +1167,34 @@ class GroupTests(UsersCase):
 		self.assertEqual(declined.changes(), [])
 		declined.log.assert_nothing_applied_after_decline()
 		self.assertEqual(host.groups["carol"], ["carol"])
+
+
+class ResultTests(UsersCase):
+	def test_an_added_key_reports_the_action_the_user_count_the_key_count_and_the_table(self) -> None:
+		run = self.answered(self.host("rhel9"), "action=add_key", "user=carol", f"public_key={EC1}")
+		self.assertEqual(run.code, ExitCode.OK, run.text)
+		rows = run.rows()
+		self.assertEqual((rows["Action"], rows["Users"], rows["Keys after"]), ("add_key", "1", "1"))
+		after = next(section for section in run.result.sections if section.title == "After the change")
+		self.assertTrue(after.monospace)
+		self.assertRegex(after.text or "", r"User\s+Password\s+Groups\s+Keys")
+		self.assertRegex(after.text or "", r"(?m)carol\s+\S+\s+.*1\s*$")
+		for text in run.reporter.texts():
+			run.vault.assert_absent(text, "the result")
+			self.assertNotIn(EC1.split()[1], text)
+
+	def test_a_lock_reports_no_key_count(self) -> None:
+		run = self.answered(self.host("rhel9"), "action=lock", "user=carol")
+		self.assertEqual(run.code, ExitCode.OK, run.text)
+		rows = run.rows()
+		self.assertEqual((rows["Action"], rows["Users"]), ("lock", "1"))
+		self.assertNotIn("Keys after", rows)
+
+	def test_a_declined_change_reports_information_and_no_after_table(self) -> None:
+		run = self.answered(self.host("rhel9"), "action=lock", "user=carol", confirm=False)
+		self.assertEqual(run.result.status, ResultStatus.INFO)
+		self.assertNotIn("Users", run.rows())
+		self.assertEqual([section.title for section in run.result.sections if section.title == "After the change"], [])
 
 
 class SdkRunTests(UsersCase):

@@ -301,7 +301,8 @@ class ServiceActionStep(Step):
 
 	def verify(self, ctx: TaskContext) -> bool:
 		unit = self.__view.unit
-		for _ in range(POLLS):
+		for poll in range(1, POLLS + 1):
+			ctx.progress(poll / POLLS, f"Waiting for {unit} ({poll} of {POLLS})")
 			ctx.run(ServiceCommands.pause())
 			result = ctx.run(ServiceCommands.is_active(unit))
 			self.__run.after = Text.last(result.output) or "unknown"
@@ -379,11 +380,17 @@ class ServicesTask(SysadminTask):
 		if view is None:
 			return
 		report.notes.append(f"Service: {view.unit}, {self.__state.enabled or 'enablement unknown'}")
+		report.add_row("Service", view.unit)
+		report.add_row("Enabled", state.enabled or "unknown")
+		report.add_row("Active before", view.active)
 		if state.after:
 			report.notes.append(f"is-active before: {view.active}, after: {state.after} ({state.action}, {state.seconds:.0f} s)")
+			report.add_row("Active after", state.after)
+		report.add_row("Action", f"{state.action} ({state.seconds:.0f} s)" if state.after else state.action)
 		if state.failure:
 			report.notes.append(f"{view.unit} is not active after the {state.action}:")
 			report.notes += [f"  {line}" for line in state.failure]
+			report.add_section("Why it is not active", "\n".join(state.failure), monospace=True)
 		if state.after and not state.failure:
 			report.notes.append(f"{view.unit} is active again")
 

@@ -685,12 +685,18 @@ class UsersKeysTask(SysadminTask):
 	def post_summary(self, ctx: TaskContext, report: RunReport) -> None:
 		if report.outcome != "applied" or self.__reader is None or not self.__states:
 			return
+		ctx.progress(None, "Reading the account after the change")
 		table = Table(["User", "Password", "Groups", "Keys"])
+		key_action = self.__action in (ADD_KEY, REMOVE_KEY)
 		for before in self.__states:
-			key_action = self.__action in (ADD_KEY, REMOVE_KEY)
 			after = self.__reader.state(before.account, files=key_action)
 			keys = str(len(after.fingerprints)) if key_action else "-"
 			table.add(after.account.name, after.lock_text, " ".join(after.groups), keys)
+			if key_action:
+				report.add_row("Keys after", keys)
+		report.add_row("Action", self.__action)
+		report.add_row("Users", len(self.__states))
+		report.add_section("After the change", table.render(), monospace=True)
 		report.notes.append(f"After the change:\n{table.render()}")
 		if self.__action == LOCK:
 			report.notes.append(LOCK_NOTE)

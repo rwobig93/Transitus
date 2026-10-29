@@ -25,6 +25,8 @@ pub enum Icon {
     Pin,
     PinOff,
     FolderPlus,
+    ChevronRight,
+    ChevronDown,
     ChevronsDown,
     ChevronsUp,
     Plus,
@@ -47,10 +49,12 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, for tests that check them against the font.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 23] = [
         Self::Pin,
         Self::PinOff,
         Self::FolderPlus,
+        Self::ChevronRight,
+        Self::ChevronDown,
         Self::ChevronsDown,
         Self::ChevronsUp,
         Self::Plus,
@@ -78,6 +82,8 @@ impl Icon {
             Self::Pin => '\u{e259}',
             Self::PinOff => '\u{e2b6}',
             Self::FolderPlus => '\u{e0d9}',
+            Self::ChevronRight => '\u{e06f}',
+            Self::ChevronDown => '\u{e06d}',
             Self::ChevronsDown => '\u{e071}',
             Self::ChevronsUp => '\u{e074}',
             Self::Plus => '\u{e13d}',

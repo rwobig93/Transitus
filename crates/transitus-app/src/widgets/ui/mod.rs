@@ -5,10 +5,13 @@
 //! view shows with `annotated::probe::collect::<Part, _>`.
 
 mod button;
+mod collapsible;
 mod header;
 mod pill;
 
 pub use button::{ButtonKind, ButtonRow};
+#[allow(unused_imports, reason = "the run result window uses it")]
+pub use collapsible::Collapsible;
 pub use header::{DrawerHeader, SectionHeader, WindowHeader};
 pub use pill::Pill;
 
@@ -21,6 +24,8 @@ pub enum Part {
     SectionTitle(String),
     DrawerTitle(String),
     Pill(PillKind, String),
+    /// A collapsible section: its title and whether it is expanded.
+    Collapsible(String, bool),
 }
 
 #[cfg(test)]

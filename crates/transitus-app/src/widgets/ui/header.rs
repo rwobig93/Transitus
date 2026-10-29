@@ -187,6 +187,12 @@ impl<'a, M: 'a> From<WindowHeader<'a, M>> for Element<'a, M> {
     }
 }
 
+/// The font of a heading.
+pub(super) const HEADING_FONT: Font = Font {
+    weight: Weight::Bold,
+    ..Font::DEFAULT
+};
+
 /// The bold heading of a group inside a window or pane.
 pub struct SectionHeader<'a, M> {
     title: Cow<'a, str>,
@@ -194,12 +200,6 @@ pub struct SectionHeader<'a, M> {
 }
 
 impl<'a, M: 'a> SectionHeader<'a, M> {
-    /// The font of the heading.
-    const FONT: Font = Font {
-        weight: Weight::Bold,
-        ..Font::DEFAULT
-    };
-
     pub fn new(title: impl text::IntoFragment<'a>) -> Self {
         Self {
             title: title.into_fragment(),
@@ -216,7 +216,9 @@ impl<'a, M: 'a> SectionHeader<'a, M> {
 
     pub fn view(self) -> Element<'a, M> {
         let part = Part::SectionTitle(self.title.to_string());
-        let title = text(self.title).size(style::TEXT_HEADING).font(Self::FONT);
+        let title = text(self.title)
+            .size(style::TEXT_HEADING)
+            .font(HEADING_FONT);
         annotate(titled(title.into(), self.trailing), part)
     }
 }
@@ -416,7 +418,7 @@ mod tests {
 
     #[test]
     fn the_section_header_is_bold_and_sized_for_a_heading() {
-        const { assert!(matches!(SectionHeader::<&str>::FONT.weight, Weight::Bold)) };
+        const { assert!(matches!(HEADING_FONT.weight, Weight::Bold)) };
         let window = Size::new(400.0, 100.0);
         let measured = |size: f32| {
             bounds_of(

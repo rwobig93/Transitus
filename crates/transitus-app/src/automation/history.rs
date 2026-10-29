@@ -1,0 +1,372 @@
+//! The script runs of this session: their numbers, start and end times, state and capped log.
+//! [`RunHistory`] owns the list and takes its time from a [`RunClock`], so elapsed times are
+//! tested without waiting.
+
+#![allow(dead_code, reason = "the run list reads these")]
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use transitus_script::api::CancelToken;
+use transitus_script::host::LogStream;
+
+use super::RunEvent;
+use super::panel::RunId;
+use crate::strings::ScriptRunState;
+
+/// Runs kept in the list; the oldest finished ones go first.
+pub const MAX_RUNS: usize = 20;
+/// Log lines kept per run.
+pub const MAX_LOG_LINES: usize = 500;
+
+/// Where the history gets the time from: a monotonic reading for elapsed times and the wall
+/// clock for the time a run started at.
+pub trait RunClock: Send + Sync {
+    fn now(&self) -> Instant;
+    fn wall(&self) -> SystemTime;
+}
+
+/// The real time.
+pub struct SystemRunClock;
+
+impl RunClock for SystemRunClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn wall(&self) -> SystemTime {
+        SystemTime::now()
+    }
+}
+
+/// A clock the tests move by hand, starting at a fixed wall time.
+#[cfg(test)]
+pub(crate) struct ManualRunClock {
+    start: Instant,
+    elapsed: std::sync::Mutex<Duration>,
+}
+
+#[cfg(test)]
+impl ManualRunClock {
+    /// The wall time at the start of every manual clock.
+    pub(crate) const WALL_BASE: Duration = Duration::from_secs(1_700_000_000);
+
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            start: Instant::now(),
+            elapsed: std::sync::Mutex::new(Duration::ZERO),
+        })
+    }
+
+    pub(crate) fn advance(&self, by: Duration) {
+        *self.elapsed.lock().expect("lock") += by;
+    }
+}
+
+#[cfg(test)]
+impl RunClock for ManualRunClock {
+    fn now(&self) -> Instant {
+        self.start + *self.elapsed.lock().expect("lock")
+    }
+
+    fn wall(&self) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Self::WALL_BASE + *self.elapsed.lock().expect("lock")
+    }
+}
+
+/// One run: what it is called, how it ended and what it printed.
+pub struct RunRecord {
+    pub id: RunId,
+    pub name: String,
+    pub state: ScriptRunState,
+    pub cancel: CancelToken,
+    /// Cancel was asked for, so a failed end counts as cancelled.
+    pub cancel_requested: bool,
+    pub started: Instant,
+    pub started_at: SystemTime,
+    pub finished: Option<Instant>,
+    pub log: VecDeque<(LogStream, String)>,
+}
+
+impl RunRecord {
+    /// The run's number, which grows with every run of the app's life.
+    pub fn number(&self) -> u64 {
+        self.id.0
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.state == ScriptRunState::Running
+    }
+
+    /// How long the run has taken at `now`: frozen at the end of a finished run.
+    pub fn elapsed(&self, now: Instant) -> Duration {
+        self.finished
+            .unwrap_or(now)
+            .saturating_duration_since(self.started)
+    }
+
+    /// The last error line of the log: why a failed run failed.
+    pub fn error_line(&self) -> Option<&str> {
+        self.log
+            .iter()
+            .rev()
+            .find_map(|(stream, line)| (*stream == LogStream::Error).then_some(line.as_str()))
+    }
+
+    pub fn log_len(&self) -> usize {
+        self.log.len()
+    }
+}
+
+/// The runs of the session, oldest first, capped at [`MAX_RUNS`].
+pub struct RunHistory {
+    runs: Vec<RunRecord>,
+    clock: Arc<dyn RunClock>,
+}
+
+impl Default for RunHistory {
+    fn default() -> Self {
+        Self::new(Arc::new(SystemRunClock))
+    }
+}
+
+impl RunHistory {
+    pub fn new(clock: Arc<dyn RunClock>) -> Self {
+        Self {
+            runs: Vec::new(),
+            clock,
+        }
+    }
+
+    /// Records the start of run `id`, making room first: when the list is full the oldest run
+    /// that is not running goes.
+    pub fn start(&mut self, id: RunId, name: String, cancel: CancelToken) {
+        if self.runs.len() >= MAX_RUNS
+            && let Some(oldest) = self.runs.iter().position(|run| !run.is_running())
+        {
+            self.runs.remove(oldest);
+        }
+        self.runs.push(RunRecord {
+            id,
+            name,
+            state: ScriptRunState::Running,
+            cancel,
+            cancel_requested: false,
+            started: self.clock.now(),
+            started_at: self.clock.wall(),
+            finished: None,
+            log: VecDeque::new(),
+        });
+    }
+
+    /// Applies what a run reported; an unknown run is ignored.
+    pub fn apply(&mut self, id: RunId, event: RunEvent) {
+        let now = self.clock.now();
+        let Some(run) = self.runs.iter_mut().find(|run| run.id == id) else {
+            return;
+        };
+        match event {
+            RunEvent::Line(stream, line) => {
+                if run.log.len() == MAX_LOG_LINES {
+                    run.log.pop_front();
+                }
+                run.log.push_back((stream, line));
+            }
+            RunEvent::Finished { succeeded } => {
+                run.state = match (succeeded, run.cancel_requested) {
+                    (true, _) => ScriptRunState::Succeeded,
+                    (false, true) => ScriptRunState::Cancelled,
+                    (false, false) => ScriptRunState::Failed,
+                };
+                run.finished = Some(now);
+            }
+        }
+    }
+
+    /// Asks run `id` to stop; a failed end then counts as cancelled.
+    pub fn request_cancel(&mut self, id: RunId) {
+        if let Some(run) = self.runs.iter_mut().find(|run| run.id == id) {
+            run.cancel_requested = true;
+            run.cancel.cancel();
+        }
+    }
+
+    pub fn get(&self, id: RunId) -> Option<&RunRecord> {
+        self.runs.iter().find(|run| run.id == id)
+    }
+
+    pub fn newest_first(&self) -> impl Iterator<Item = &RunRecord> {
+        self.runs.iter().rev()
+    }
+
+    /// How many runs are still running.
+    pub fn running(&self) -> usize {
+        self.runs.iter().filter(|run| run.is_running()).count()
+    }
+
+    /// How many runs the list holds, finished or not.
+    pub fn len(&self) -> usize {
+        self.runs.len()
+    }
+
+    /// The clock's monotonic reading, for the elapsed time of a running record.
+    pub fn now(&self) -> Instant {
+        self.clock.now()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn history() -> (RunHistory, Arc<ManualRunClock>) {
+        let clock = ManualRunClock::new();
+        (RunHistory::new(clock.clone()), clock)
+    }
+
+    fn start(history: &mut RunHistory, number: u64) -> CancelToken {
+        let cancel = CancelToken::new();
+        history.start(RunId(number), format!("run-{number}"), cancel.clone());
+        cancel
+    }
+
+    fn finish(history: &mut RunHistory, number: u64, succeeded: bool) {
+        history.apply(RunId(number), RunEvent::Finished { succeeded });
+    }
+
+    #[test]
+    fn numbers_stay_unique_and_increasing_across_eviction() {
+        let (mut history, _) = history();
+        for number in 1..=(MAX_RUNS as u64 + 5) {
+            start(&mut history, number);
+            finish(&mut history, number, true);
+        }
+
+        let numbers: Vec<u64> = history.newest_first().map(RunRecord::number).collect();
+        assert_eq!(numbers.len(), MAX_RUNS);
+        assert_eq!(numbers.first(), Some(&(MAX_RUNS as u64 + 5)));
+        assert!(
+            numbers.windows(2).all(|pair| pair[0] > pair[1]),
+            "{numbers:?}"
+        );
+    }
+
+    #[test]
+    fn a_full_list_drops_the_oldest_finished_run_and_never_a_running_one() {
+        let (mut history, _) = history();
+        for number in 1..=MAX_RUNS as u64 {
+            start(&mut history, number);
+        }
+        finish(&mut history, 2, true);
+        finish(&mut history, 3, true);
+
+        start(&mut history, 100);
+
+        assert!(history.get(RunId(1)).is_some(), "running, so it stays");
+        assert!(
+            history.get(RunId(2)).is_none(),
+            "the oldest finished one goes"
+        );
+        assert!(history.get(RunId(3)).is_some());
+        assert_eq!(history.len(), MAX_RUNS);
+
+        for number in 101..=130 {
+            start(&mut history, number);
+        }
+        assert_eq!(
+            history.running(),
+            history.len(),
+            "only running runs are left"
+        );
+        assert!(history.get(RunId(1)).is_some());
+        assert!(history.len() > MAX_RUNS, "all running: nothing is dropped");
+    }
+
+    #[test]
+    fn elapsed_advances_with_the_clock_while_running_and_freezes_at_the_end() {
+        let (mut history, clock) = history();
+        start(&mut history, 1);
+
+        clock.advance(Duration::from_secs(5));
+        let run = history.get(RunId(1)).expect("run");
+        assert_eq!(run.elapsed(history.now()), Duration::from_secs(5));
+        clock.advance(Duration::from_secs(3));
+        let run = history.get(RunId(1)).expect("run");
+        assert_eq!(run.elapsed(history.now()), Duration::from_secs(8));
+
+        finish(&mut history, 1, true);
+        clock.advance(Duration::from_secs(60));
+        let run = history.get(RunId(1)).expect("run");
+        assert_eq!(run.elapsed(history.now()), Duration::from_secs(8));
+    }
+
+    #[test]
+    fn a_failed_end_is_cancelled_only_after_a_cancel_request() {
+        let (mut history, _) = history();
+        for number in 1..=4 {
+            start(&mut history, number);
+        }
+        let token = history.get(RunId(2)).expect("run").cancel.clone();
+        history.request_cancel(RunId(2));
+        history.request_cancel(RunId(3));
+        assert!(token.is_cancelled(), "the request reaches the run");
+
+        finish(&mut history, 1, false);
+        finish(&mut history, 2, false);
+        finish(&mut history, 3, true);
+        finish(&mut history, 4, true);
+
+        let state = |number| history.get(RunId(number)).expect("run").state;
+        assert_eq!(state(1), ScriptRunState::Failed);
+        assert_eq!(state(2), ScriptRunState::Cancelled);
+        assert_eq!(state(3), ScriptRunState::Succeeded, "it finished anyway");
+        assert_eq!(state(4), ScriptRunState::Succeeded);
+    }
+
+    #[test]
+    fn the_log_drops_its_oldest_line_at_the_cap_and_reports_the_last_error() {
+        let (mut history, _) = history();
+        start(&mut history, 1);
+        let line = |text: String| RunEvent::Line(LogStream::Output, text);
+        for index in 0..=MAX_LOG_LINES {
+            history.apply(RunId(1), line(format!("line {index}")));
+        }
+        history.apply(RunId(1), RunEvent::Line(LogStream::Error, "first".into()));
+        history.apply(RunId(1), line("after".into()));
+        history.apply(RunId(1), RunEvent::Line(LogStream::Error, "second".into()));
+
+        let run = history.get(RunId(1)).expect("run");
+        assert_eq!(run.log_len(), MAX_LOG_LINES);
+        assert_eq!(
+            run.log.front().map(|(_, text)| text.as_str()),
+            Some("line 4")
+        );
+        assert_eq!(run.error_line(), Some("second"));
+
+        start(&mut history, 2);
+        assert_eq!(history.get(RunId(2)).expect("run").error_line(), None);
+    }
+
+    #[test]
+    fn a_run_records_the_wall_time_it_started_at() {
+        let (mut history, clock) = history();
+        clock.advance(Duration::from_secs(90));
+        start(&mut history, 1);
+        clock.advance(Duration::from_secs(10));
+
+        let run = history.get(RunId(1)).expect("run");
+        assert_eq!(
+            run.started_at,
+            SystemTime::UNIX_EPOCH + ManualRunClock::WALL_BASE + Duration::from_secs(90)
+        );
+    }
+
+    #[test]
+    fn events_of_an_unknown_run_are_ignored() {
+        let (mut history, _) = history();
+        history.apply(RunId(9), RunEvent::Line(LogStream::Output, "x".into()));
+        history.request_cancel(RunId(9));
+        assert_eq!(history.len(), 0);
+    }
+}

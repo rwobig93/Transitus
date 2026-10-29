@@ -1,32 +1,30 @@
 //! The scripts panel: the library folder's scripts with a Run button each, the runs of this
 //! session with their state and a Cancel button, and the log of the selected run.
 
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use iced::widget::{self, column, container, row, text};
 use iced::{Alignment, Element, Length, Task};
 use transitus_script::api::CancelToken;
-use transitus_script::host::{BuiltinLibrary, LibraryScript, LogStream};
+use transitus_script::host::LibraryScript;
 
+use self::library::{key_small, pending, small_button};
 use super::RunEvent;
 use super::caps::{CapsRead, ScriptCaps};
 use super::drops::ImportReport;
+use super::history::RunHistory;
 use crate::panels::{PanelHost, PanelId, Slot};
-use crate::strings::{self, ScriptRunState};
+use crate::strings;
 use crate::style;
-use crate::widgets::key_button::{KeyButton, key_button};
-use crate::widgets::selection_cue::marked;
+
+mod library;
+mod runs;
 
 const PANEL_ID: &str = "scripts";
 /// The Refresh button, the control that takes keyboard focus when the panel is focused (F6).
 const REFRESH_ID: widget::Id = widget::Id::new("scripts-refresh");
 const TEXT_SIZE: f32 = 12.0;
 const GAP: f32 = 4.0;
-/// Runs kept in the list; the oldest finished ones go first.
-const MAX_RUNS: usize = 20;
-/// Log lines kept per run.
-const MAX_LOG_LINES: usize = 500;
 
 /// Identifies a run for the life of the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,14 +55,6 @@ pub enum Message {
     },
 }
 
-struct Run {
-    id: RunId,
-    name: String,
-    state: ScriptRunState,
-    cancel: CancelToken,
-    log: VecDeque<(LogStream, String)>,
-}
-
 #[derive(Default)]
 pub struct ScriptsPanel {
     root: Option<PathBuf>,
@@ -73,7 +63,7 @@ pub struct ScriptsPanel {
     builtin: Vec<(LibraryScript, ScriptCaps)>,
     /// Counts the lists set, so a late manifest read for an older list is dropped.
     generation: u64,
-    runs: Vec<Run>,
+    history: RunHistory,
     selected: Option<RunId>,
     notice: Option<String>,
     /// The notice on show came from an invalid grants file.
@@ -87,12 +77,19 @@ impl ScriptsPanel {
         PanelId::new(PANEL_ID)
     }
 
+    /// A panel whose runs take their time from `clock`.
+    #[cfg(test)]
+    #[allow(dead_code, reason = "the run list tests drive time with it")]
+    pub fn with_clock(clock: std::sync::Arc<dyn super::history::RunClock>) -> Self {
+        Self {
+            history: RunHistory::new(clock),
+            ..Self::default()
+        }
+    }
+
     /// How many script runs are still running (the update service counts them as activity, 15-6).
     pub fn running(&self) -> usize {
-        self.runs
-            .iter()
-            .filter(|run| run.state == ScriptRunState::Running)
-            .count()
+        self.history.running()
     }
 
     /// Shows `scripts` with their manifests pending; the returned read fills them in.
@@ -131,7 +128,7 @@ impl ScriptsPanel {
     /// How many runs the list holds, finished or not.
     #[cfg(test)]
     pub fn run_count(&self) -> usize {
-        self.runs.len()
+        self.history.len()
     }
 
     /// The first line under each script's name.
@@ -166,47 +163,17 @@ impl ScriptsPanel {
 
     /// A run started; it is selected so its log shows.
     pub fn started(&mut self, id: RunId, name: String, cancel: CancelToken) {
-        if self.runs.len() >= MAX_RUNS
-            && let Some(oldest) = self
-                .runs
-                .iter()
-                .position(|run| run.state != ScriptRunState::Running)
-        {
-            self.runs.remove(oldest);
-        }
-        self.runs.push(Run {
-            id,
-            name,
-            state: ScriptRunState::Running,
-            cancel,
-            log: VecDeque::new(),
-        });
+        self.history.start(id, name, cancel);
         self.selected = Some(id);
     }
 
     pub fn on_run_event(&mut self, id: RunId, event: RunEvent) {
-        let Some(run) = self.runs.iter_mut().find(|run| run.id == id) else {
-            return;
-        };
-        match event {
-            RunEvent::Line(stream, line) => {
-                if run.log.len() == MAX_LOG_LINES {
-                    run.log.pop_front();
-                }
-                run.log.push_back((stream, line));
-            }
-            RunEvent::Finished { succeeded: true } => run.state = ScriptRunState::Succeeded,
-            RunEvent::Finished { succeeded: false } => run.state = ScriptRunState::Failed,
-        }
+        self.history.apply(id, event);
     }
 
     pub fn update(&mut self, message: Message) {
         match message {
-            Message::Cancel(id) => {
-                if let Some(run) = self.runs.iter().find(|run| run.id == id) {
-                    run.cancel.cancel();
-                }
-            }
+            Message::Cancel(id) => self.history.request_cancel(id),
             Message::Select(id) => self.selected = Some(id),
             Message::Imported(report) => self.set_notice(report.notice()),
             Message::DismissNotice => {
@@ -282,152 +249,6 @@ impl ScriptsPanel {
             .height(Length::Fill)
             .into()
     }
-
-    fn library_view(&self) -> Element<'_, Message> {
-        let mut list = column![].spacing(GAP);
-        if self.library.is_empty() {
-            list = list.push(text(strings::SCRIPTS_EMPTY_LIBRARY).size(TEXT_SIZE));
-        }
-        for (script, caps) in &self.library {
-            list = list.push(script_row(script, caps, false));
-        }
-        if !self.builtin.is_empty() {
-            list = list.push(text(strings::SCRIPTS_BUILTIN_HEADING).size(TEXT_SIZE));
-            for (script, caps) in &self.builtin {
-                list = list.push(script_row(script, caps, true));
-            }
-        }
-        style::scroll(list)
-            .width(Length::FillPortion(1))
-            .height(Length::Fill)
-            .into()
-    }
-
-    /// One button per library script for the drawer strip: a script with parameters opens its
-    /// form, any other runs at once. The built-in group stays in the drawer.
-    fn quick_buttons(&self) -> Vec<Element<'_, Message>> {
-        self.library
-            .iter()
-            .map(|(script, caps)| {
-                let name = script.name.clone();
-                small_button(
-                    &script.name,
-                    Some(if caps.has_parameters() {
-                        Message::RunAsk(name)
-                    } else {
-                        Message::Run(name)
-                    }),
-                )
-            })
-            .collect()
-    }
-
-    fn runs_view(&self) -> Element<'_, Message> {
-        let runs = self.runs.iter().rev().map(|run| {
-            let label = strings::scripts_run_label(&run.name, run.state);
-            let cancel = (run.state == ScriptRunState::Running).then_some(Message::Cancel(run.id));
-            let chosen = self.selected == Some(run.id);
-            row![
-                key_button(marked(text(label).size(TEXT_SIZE), chosen, TEXT_SIZE))
-                    .style(if chosen {
-                        style::button_primary
-                    } else {
-                        style::button_ghost
-                    })
-                    .padding([2.0, 6.0])
-                    .width(Length::Fill)
-                    .on_press(Message::Select(run.id)),
-                small_button(strings::SCRIPTS_CANCEL, cancel),
-            ]
-            .spacing(GAP)
-            .align_y(Alignment::Center)
-            .into()
-        });
-        let log = self
-            .runs
-            .iter()
-            .find(|run| Some(run.id) == self.selected)
-            .map(|run| {
-                column(run.log.iter().map(|(stream, line)| {
-                    let line = match stream {
-                        LogStream::Output => line.clone(),
-                        LogStream::Error => strings::scripts_error_line(line),
-                    };
-                    text(line).size(TEXT_SIZE).into()
-                }))
-            })
-            .unwrap_or_else(|| column![text(strings::SCRIPTS_NO_RUNS).size(TEXT_SIZE)]);
-        column![
-            style::scroll(column(runs).spacing(GAP)).height(Length::FillPortion(1)),
-            style::scroll(log.spacing(1.0).width(Length::Fill)).height(Length::FillPortion(2)),
-        ]
-        .spacing(GAP)
-        .width(Length::FillPortion(2))
-        .into()
-    }
-}
-
-/// The scripts of a list with their manifests still to be read.
-fn pending(scripts: Vec<LibraryScript>) -> Vec<(LibraryScript, ScriptCaps)> {
-    scripts
-        .into_iter()
-        .map(|script| (script, ScriptCaps::pending()))
-        .collect()
-}
-
-/// One script of the library or, with `builtin`, of the built-in group: its name and what it
-/// declares, with Run, Run... for one that takes parameters, and for a built-in one a button
-/// that copies it into the library (it cannot be edited where it is).
-fn script_row<'a>(
-    script: &'a LibraryScript,
-    caps: &ScriptCaps,
-    builtin: bool,
-) -> Element<'a, Message> {
-    let declared = column(
-        caps.lines()
-            .into_iter()
-            .map(|line| text(line).size(TEXT_SIZE - 1.0).into()),
-    );
-    let mut buttons = row![small_button(
-        strings::SCRIPTS_RUN,
-        Some(Message::Run(script.name.clone()))
-    )]
-    .spacing(GAP);
-    if caps.has_parameters() {
-        buttons = buttons.push(small_button(
-            strings::SCRIPTS_RUN_ASK,
-            Some(Message::RunAsk(script.name.clone())),
-        ));
-    }
-    if builtin {
-        buttons = buttons.push(small_button(
-            strings::SCRIPTS_COPY_BUILTIN,
-            Some(Message::CopyBuiltin(script.name.clone())),
-        ));
-    }
-    let shown = script
-        .name
-        .strip_prefix(BuiltinLibrary::PREFIX)
-        .filter(|_| builtin)
-        .unwrap_or(&script.name);
-    row![
-        column![text(shown).size(TEXT_SIZE), declared.spacing(1.0)].width(Length::Fill),
-        buttons,
-    ]
-    .spacing(GAP)
-    .align_y(Alignment::Center)
-    .into()
-}
-
-fn key_small<'a>(label: &str, on_press: Option<Message>) -> KeyButton<'a, Message> {
-    key_button(text(label.to_owned()).size(TEXT_SIZE))
-        .padding([2.0, 6.0])
-        .style(style::button_secondary)
-        .on_press_maybe(on_press)
-}
-
-fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
-    key_small(label, on_press).into()
 }
 
 impl PanelHost<crate::app::Message> for ScriptsPanel {
@@ -517,150 +338,13 @@ mod tests {
         }
     }
 
-    fn library_script(dir: &Path, name: &str, source: &str) -> LibraryScript {
+    pub(super) fn library_script(dir: &Path, name: &str, source: &str) -> LibraryScript {
         std::fs::write(dir.join(name), source).expect("script");
         LibraryScript {
             name: name.to_owned(),
             path: dir.join(name),
             engine: transitus_script::api::EngineId::Lua,
         }
-    }
-
-    #[test]
-    fn rows_show_as_reading_until_their_manifests_arrive() {
-        let dir = tempfile::tempdir().expect("dir");
-        let scripts = vec![library_script(
-            dir.path(),
-            "api.lua",
-            "-- transitus:capabilities
--- api = [\"sessions:read\"]
-",
-        )];
-        let mut panel = ScriptsPanel::default();
-
-        let read = panel.set_library(dir.path(), scripts);
-
-        assert_eq!(panel.first_lines(), [strings::SCRIPTS_CAPS_READING]);
-        panel.update(read.load());
-        assert_eq!(panel.first_lines(), ["Asks for: sessions:read"]);
-    }
-
-    #[test]
-    fn only_a_script_with_parameters_offers_run_with_a_form() {
-        use iced::keyboard::key::Named;
-
-        let dir = tempfile::tempdir().expect("dir");
-        let scripts = vec![
-            library_script(dir.path(), "plain.lua", "print('x')\n"),
-            library_script(
-                dir.path(),
-                "asks.lua",
-                "-- transitus:parameters\n-- [[parameter]]\n-- name = \"folder\"\n\
-                 -- type = \"string\"\nprint('x')\n",
-            ),
-        ];
-        let mut panel = ScriptsPanel::default();
-        let read = panel.set_library(dir.path(), scripts);
-        panel.update(read.load());
-
-        let pressed: Vec<String> = Probe::new(panel.content())
-            .activate_each(Named::Enter)
-            .into_iter()
-            .map(|messages| format!("{messages:?}"))
-            .collect();
-
-        assert_eq!(
-            pressed,
-            [
-                "[Refresh]",
-                "[Run(\"plain.lua\")]",
-                "[Run(\"asks.lua\")]",
-                "[RunAsk(\"asks.lua\")]"
-            ]
-        );
-    }
-
-    #[test]
-    fn the_strip_runs_library_scripts_and_asks_for_the_parameters_of_one_that_has_them() {
-        use iced::keyboard::key::Named;
-
-        let dir = tempfile::tempdir().expect("dir");
-        let mut panel = ScriptsPanel::default();
-        let quick = |panel: &ScriptsPanel| {
-            Probe::new(PanelHost::quick_actions(panel).expect("quick actions"))
-                .activate_each(Named::Enter)
-                .into_iter()
-                .flatten()
-                .map(|message| format!("{message:?}"))
-                .collect::<Vec<_>>()
-        };
-        let _ = panel.set_library(dir.path(), Vec::new());
-        assert!(quick(&panel).is_empty(), "an empty library has no buttons");
-
-        let scripts = vec![
-            library_script(dir.path(), "a.lua", "print('x')\n"),
-            library_script(
-                dir.path(),
-                "b.lua",
-                "-- transitus:parameters\n-- [[parameter]]\n-- name = \"folder\"\n\
-                 -- type = \"string\"\nprint('x')\n",
-            ),
-        ];
-        let read = panel.set_library(dir.path(), scripts);
-        panel.update(read.load());
-        let mut builtin = library_script(dir.path(), "c.lua", "");
-        builtin.name = "builtin:c.lua".to_owned();
-        let read = panel.set_builtin(vec![builtin]);
-        panel.update(read.load());
-
-        assert_eq!(
-            quick(&panel),
-            [
-                "Automation(Panel(Run(\"a.lua\")))",
-                "Automation(Panel(RunAsk(\"b.lua\")))"
-            ],
-            "built-in scripts are not in the strip"
-        );
-    }
-
-    #[test]
-    fn the_builtin_group_has_run_and_copy_rows_and_is_absent_when_empty() {
-        use iced::keyboard::key::Named;
-
-        let dir = tempfile::tempdir().expect("dir");
-        let mut panel = ScriptsPanel::default();
-        let _ = panel.set_library(dir.path(), vec![library_script(dir.path(), "mine.lua", "")]);
-        let pressed = |panel: &ScriptsPanel| -> Vec<String> {
-            Probe::new(panel.content())
-                .activate_each(Named::Enter)
-                .into_iter()
-                .map(|messages| format!("{messages:?}"))
-                .collect()
-        };
-        assert_eq!(pressed(&panel), ["[Refresh]", "[Run(\"mine.lua\")]"]);
-
-        let mut script = library_script(
-            dir.path(),
-            "a.lua",
-            "-- transitus:capabilities\n-- api = [\"sessions:read\"]\n",
-        );
-        script.name = "builtin:a.lua".to_owned();
-        let read = panel.set_builtin(vec![script]);
-        panel.update(read.load());
-
-        assert_eq!(
-            pressed(&panel),
-            [
-                "[Refresh]",
-                "[Run(\"mine.lua\")]",
-                "[Run(\"builtin:a.lua\")]",
-                "[CopyBuiltin(\"builtin:a.lua\")]",
-            ]
-        );
-        assert_eq!(panel.builtin_lines(), ["Asks for: sessions:read"]);
-
-        let _ = panel.set_builtin(Vec::new());
-        assert_eq!(pressed(&panel), ["[Refresh]", "[Run(\"mine.lua\")]"]);
     }
 
     #[test]
@@ -739,62 +423,31 @@ mod tests {
     }
 
     #[test]
-    fn each_library_row_carries_the_capabilities_its_script_declares() {
-        use transitus_script::api::EngineId;
+    fn cancelling_a_run_makes_its_failed_end_read_as_cancelled() {
+        use super::super::history::ManualRunClock;
+        use crate::strings::ScriptRunState;
 
-        let dir = tempfile::tempdir().expect("dir");
-        let script = |name: &str, engine, source: Option<&str>| {
-            let path = dir.path().join(name);
-            if let Some(source) = source {
-                std::fs::write(&path, source).expect("script");
-            }
-            LibraryScript {
-                name: name.to_owned(),
-                path,
-                engine,
-            }
-        };
-        let mut panel = ScriptsPanel::default();
-        let read = panel.set_library(
-            dir.path(),
-            vec![
-                script(
-                    "api.lua",
-                    EngineId::Lua,
-                    Some("-- transitus:capabilities\n-- api = [\"sessions:read\"]\n"),
-                ),
-                script("plain.py", EngineId::Python, Some("print('x')\n")),
-                script(
-                    "typo.js",
-                    EngineId::JavaScript,
-                    Some("// transitus:capabilities\n// apy = []\n"),
-                ),
-                script("gone.lua", EngineId::Lua, None),
-            ],
+        let clock = ManualRunClock::new();
+        let mut panel = ScriptsPanel::with_clock(clock.clone());
+        let cancel = CancelToken::new();
+        panel.started(RunId(1), "a.lua".to_owned(), cancel.clone());
+        panel.started(RunId(2), "b.lua".to_owned(), CancelToken::new());
+        assert_eq!(panel.running(), 2);
+
+        panel.update(Message::Cancel(RunId(1)));
+        clock.advance(std::time::Duration::from_secs(2));
+        panel.on_run_event(RunId(1), RunEvent::Finished { succeeded: false });
+        panel.on_run_event(RunId(2), RunEvent::Finished { succeeded: false });
+
+        assert!(cancel.is_cancelled());
+        assert_eq!(panel.running(), 0);
+        let state = |id| panel.history.get(RunId(id)).expect("run").state;
+        assert_eq!(state(1), ScriptRunState::Cancelled);
+        assert_eq!(state(2), ScriptRunState::Failed);
+        assert_eq!(
+            strings::scripts_run_label("a.lua", ScriptRunState::Cancelled),
+            "a.lua - cancelled"
         );
-
-        panel.update(read.load());
-
-        let first_lines = panel.first_lines();
-        assert_eq!(first_lines[0], "Asks for: sessions:read");
-        assert_eq!(first_lines[1], "Asks for no API access");
-        for error in &first_lines[2..] {
-            assert!(error.starts_with("Manifest error: "), "{first_lines:?}");
-        }
-    }
-
-    #[test]
-    fn the_selected_run_has_a_marker_the_others_lack() {
-        use crate::widgets::selection_cue::{Shape, probe::flags};
-
-        let mut panel = ScriptsPanel::default();
-        panel.started(RunId(1), "one.lua".to_owned(), CancelToken::new());
-        panel.started(RunId(2), "two.lua".to_owned(), CancelToken::new());
-
-        // The list shows the newest run first.
-        assert_eq!(flags(panel.content(), Shape::Marker), [true, false]);
-        panel.update(Message::Select(RunId(1)));
-        assert_eq!(flags(panel.content(), Shape::Marker), [false, true]);
     }
 
     #[test]

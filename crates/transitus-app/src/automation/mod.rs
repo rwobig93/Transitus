@@ -46,6 +46,7 @@
 pub mod caps;
 pub mod command;
 pub mod drops;
+pub mod history;
 pub mod host;
 pub mod local_api;
 pub mod panel;

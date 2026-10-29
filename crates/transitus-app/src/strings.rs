@@ -4902,6 +4902,7 @@ pub enum ScriptRunState {
     Running,
     Succeeded,
     Failed,
+    Cancelled,
 }
 
 pub fn scripts_run_label(name: &str, state: ScriptRunState) -> String {
@@ -4909,6 +4910,7 @@ pub fn scripts_run_label(name: &str, state: ScriptRunState) -> String {
         ScriptRunState::Running => "running",
         ScriptRunState::Succeeded => "finished",
         ScriptRunState::Failed => "failed",
+        ScriptRunState::Cancelled => "cancelled",
     };
     format!("{name} - {state}")
 }

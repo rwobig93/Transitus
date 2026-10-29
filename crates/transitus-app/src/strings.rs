@@ -4233,6 +4233,12 @@ pub const BUTTON_BARS_MAKE_DEFAULT: &str = "Make default";
 pub const BUTTON_BARS_EXPORT: &str = "Export";
 pub const BUTTON_BARS_IMPORT: &str = "Import";
 pub const BUTTON_BARS_EDIT: &str = "Edit bars...";
+/// Opens the editor on the bar the drawer shows.
+pub const BUTTON_BARS_EDIT_BAR: &str = "Edit bar";
+/// The tooltip of that button, naming the bar.
+pub fn button_bars_edit_bar_tip(name: &str) -> String {
+    format!("Edit the bar {name} in the button bar editor")
+}
 pub const BAR_NEW_NAME: &str = "New button bar";
 pub const BAR_BUTTONS_HEADING: &str = "Buttons";
 pub const BAR_BUTTON_ADD: &str = "Add button";

@@ -875,7 +875,7 @@ fn drag_event(
 #[cfg(test)]
 mod tests {
     use iced::keyboard::{Location, Modifiers, key};
-    use iced::widget::space;
+    use iced::widget::{column, space};
 
     use super::dock::TabKind;
     use super::*;
@@ -1495,7 +1495,10 @@ mod tests {
             let focus = panels.dock().focus().expect("a panel has focus").clone();
             let view = match focus.as_str() {
                 "command-panel" => panels.host::<CommandPanel>(&focus).expect("host").view(),
-                "button-bars" => panels.host::<ButtonBarPanel>(&focus).expect("host").view(),
+                "button-bars" => {
+                    let host = panels.host::<ButtonBarPanel>(&focus).expect("host");
+                    column![host.header_actions().expect("header"), host.view()].into()
+                }
                 _ => panels.host::<ScriptsPanel>(&focus).expect("host").view(),
             };
             let mut probe = Probe::new(view);

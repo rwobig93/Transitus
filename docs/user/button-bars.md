@@ -6,6 +6,8 @@ A button bar is a named row of buttons in the **Button bars** panel, which opens
 
 Switch on **Close on action** in the panel header to close the panel after a button was pressed. A button that asks questions or a group confirmation closes it once you answered, and cancelling leaves it open; a press with no session to send to leaves it open and shows the reason
 
+The panel header holds **Use default**, **Export**, **Import** and **Edit bars...**. Below it the **Choose a bar** list is followed by **Make default** and **Edit bar** for the shown bar. The buttons of the bar run down the panel and continue in further columns to the right when the panel is too short; a scroll bar at the bottom reaches the columns that do not fit
+
 ## Status
 
 Bars are created and managed with **Edit bars...** (see [Managing bars](#managing-bars)), or come into Transitus by **Import**, from text on the clipboard in the format shown below, and leave by **Export**. The buttons of a bar are edited in the same dialog (see [Editing the buttons of a bar](#editing-the-buttons-of-a-bar)) or come from an import. Scripts can list bars and click their buttons on a given tab through the [automation API](scripting.md) (`button_bars.invoke`) but cannot create bars. A script answers the `{prompt:...}` questions of a button through the `answers` parameter of `button_bars.invoke`, an object of answers by prompt label (at most 16, each label and value at most 256 bytes with no control characters), and no dialog is shown. A prompt it leaves unanswered fails with an invalid request error naming the labels unless the call sets `use_defaults` to true, which gives it its default; an answer for a label the button does not ask is an invalid request error too. An unknown bar, button or tab is `not_found`, and a tab that is not connected is `unavailable`. The first chunk of the string is written at once, also while a dialog is open; the pieces after a `{delay:...}` wait for the dialog to close
@@ -29,7 +31,7 @@ Bars are created and managed with **Edit bars...** (see [Managing bars](#managin
    action = { SendString = 'ping {prompt:Address|10.0.0.1}\r' }
    ```
 
-2. In the **Button bars** panel choose **Import**. The notice reads `Imported 1 button bar`
+2. In the header of the **Button bars** panel choose **Import**. The notice reads `Imported 1 button bar`
 3. Choose the bar in the **Choose a bar** list and choose **Make default** to show it for every session
 4. Connect to a session and click **Show version**. The string is typed into the active session
 5. Click **Ping a host**. The panel asks for **Address** with `10.0.0.1` filled in. Answer it, then choose **Send**
@@ -63,14 +65,15 @@ Script buttons run once, whatever **Send to** says
 | Choice | Effect |
 | --- | --- |
 | **Choose a bar** | Sets the bar for the active saved session, or the default bar when the active tab is not a saved session |
-| **Use default** | Clears that override, so the session shows the default bar |
+| **Use default** (panel header) | Clears that override, so the session shows the default bar |
 | **Make default** | Makes the shown bar the default for sessions without an override |
+| **Edit bar** | Opens the editor on the shown bar |
 
-A quick connect session has no override, so it always shows the default bar. Assignments are kept in `button-bar-assignments.toml` in the data folder, so assigning a bar never rewrites a session file. **Export** copies the shown bar to the clipboard as TOML
+A quick connect session has no override, so it always shows the default bar. Assignments are kept in `button-bar-assignments.toml` in the data folder, so assigning a bar never rewrites a session file. **Export** in the panel header copies the shown bar to the clipboard as TOML
 
 ## Managing bars
 
-**Edit bars...** in the panel opens the **Button bar** tab of the profile editors window (also reachable from the **Profiles** toolbar button). The list on the left holds your bars
+**Edit bars...** in the panel header opens the **Button bar** tab of the profile editors window (also reachable from the **Profiles** toolbar button). The list on the left holds your bars
 
 | Action | Effect |
 | --- | --- |

@@ -1267,6 +1267,9 @@ impl App {
                     profile_editors::ProfileType::ButtonBar,
                 )));
             }
+            Message::ButtonBar(button_bar_panel::Message::EditBar(bar)) => {
+                return self.edit_button_bar(bar);
+            }
             Message::ButtonBar(message) => {
                 let Some(bars) = self
                     .panels
@@ -3303,6 +3306,24 @@ impl App {
                 .info(id)
                 .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
         })
+    }
+
+    /// Opens the button bar editor on `bar`. An editor already open on another tab asks about
+    /// unsaved changes first and then shows that tab, so the bar is chosen only when the editor
+    /// is already on the button bar tab or opens fresh.
+    fn edit_button_bar(&mut self, bar: transitus_core::model::ButtonBarId) -> Task<Message> {
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+
+        let ty = profile_editors::ProfileType::ButtonBar;
+        let open = if self.profile_editors.is_showing(ty) {
+            Task::none()
+        } else {
+            self.route(Message::ProfileEditors(profile_editors::Message::Open(ty)))
+        };
+        let select = self.route(Message::ProfileEditors(
+            profile_editors::Message::ButtonBar(ShellMessage::Select(bar)),
+        ));
+        Task::batch([open, select])
     }
 
     /// Hands a message to the profile editors. Opening them opens their window, or focuses it
@@ -8358,6 +8379,55 @@ mod tests {
 
         assert!(!app.profile_editors.is_open());
         assert_eq!(shown(&mut app).as_deref(), Some(strings::BAR_NEW_NAME));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn edit_bar_opens_the_editor_on_that_bar_and_selects_it_when_the_editor_is_open() {
+        use transitus_core::button_bar::{BarExport, ButtonAction, EscapedString};
+        use transitus_core::model::{Button, ButtonBar, ButtonBarId};
+
+        use crate::dialogs::profile_editors::ProfileType;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.profile_editors.set_data_dir(dir.path());
+        let id = ButtonBarPanel::panel_id();
+        app.panels
+            .host_mut::<ButtonBarPanel>(&id)
+            .expect("panel")
+            .open(dir.path(), dir.path(), VaultSlot::default());
+        let bars: Vec<ButtonBar> = ["Lab", "Prod"]
+            .into_iter()
+            .map(|name| ButtonBar {
+                id: ButtonBarId::random(),
+                name: name.into(),
+                buttons: vec![Button {
+                    label: "Go".into(),
+                    action: ButtonAction::SendString(EscapedString::parse("go").expect("parses")),
+                    hook_args: Default::default(),
+                    hook_ask: false,
+                }],
+                schema_version: ButtonBar::SCHEMA_VERSION,
+            })
+            .collect();
+        let export = BarExport::from_bars(&bars).to_toml().expect("export");
+        let _ = app.update(Message::ButtonBar(
+            button_bar_panel::Message::ClipboardRead(Some(export)),
+        ));
+        let panel = app.panels.host::<ButtonBarPanel>(&id).expect("panel");
+        let imported = |name: &str| panel.bar_id_named(name).expect("an imported bar");
+        let (lab, prod) = (imported("Lab"), imported("Prod"));
+
+        let _ = app.update(Message::ButtonBar(button_bar_panel::Message::EditBar(prod)));
+        assert_eq!(
+            app.profile_editors.shown_type(),
+            Some(ProfileType::ButtonBar)
+        );
+        assert_eq!(app.profile_editors.button_bar_shown(), Some(prod));
+
+        // Already open: only the selection changes.
+        let _ = app.update(Message::ButtonBar(button_bar_panel::Message::EditBar(lab)));
+        assert_eq!(app.profile_editors.button_bar_shown(), Some(lab));
     }
 
     #[test]

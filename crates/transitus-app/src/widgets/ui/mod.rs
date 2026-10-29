@@ -45,10 +45,6 @@ mod tests {
             "window chrome buttons carry their own states",
         ),
         (
-            "panels/button_bar_panel.rs",
-            "the button bars drawer still has its own small buttons",
-        ),
-        (
             "panels/view.rs",
             "the tab strip still styles its tab buttons",
         ),

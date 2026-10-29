@@ -434,6 +434,18 @@ impl ProfileEditors {
         }
     }
 
+    /// The id of the bar the open button bar editor holds; `None` unless that editor is open.
+    #[cfg(test)]
+    pub(crate) fn button_bar_shown(&self) -> Option<transitus_core::model::ButtonBarId> {
+        match &self.dialog {
+            Some(Dialog {
+                state: State::Ready(Open::ButtonBar(pane)),
+                ..
+            }) => pane.shell.current_id(),
+            _ => None,
+        }
+    }
+
     fn open_type(&self, ty: ProfileType) -> State {
         let Some(dir) = self.data_dir.as_deref() else {
             return State::Failed(strings::PROFILES_STORE_UNAVAILABLE.to_owned());
@@ -626,6 +638,14 @@ impl ProfileEditors {
     /// Whether the editors are open (the app keeps a window for them while they are).
     pub fn is_open(&self) -> bool {
         self.dialog.is_some()
+    }
+
+    /// Whether the editors are open on the tab `ty`.
+    pub fn is_showing(&self, ty: ProfileType) -> bool {
+        matches!(
+            &self.dialog,
+            Some(Dialog { state: State::Ready(open), .. }) if open.ty() == ty
+        )
     }
 
     /// How many open editors (zero or one) hold changes that are not saved.

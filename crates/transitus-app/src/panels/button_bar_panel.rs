@@ -70,7 +70,8 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use iced::futures::future::BoxFuture;
-use iced::widget::{self, column, container, row, text};
+use iced::widget::tooltip::Position;
+use iced::widget::{self, column, container, row, scrollable, space, text};
 use iced::{Alignment, Element, Length, Subscription, Task, time};
 use transitus_core::broadcast::{BroadcastPrefs, SendTarget};
 use transitus_core::button_bar::{
@@ -103,8 +104,9 @@ use crate::strings;
 use crate::style;
 use crate::vnc::input::Refusal;
 use crate::vnc::tab::VncTab;
-use crate::widgets::key_button::{KeyButton, key_button};
 use crate::widgets::key_select::{KeySelect, key_select};
+use crate::widgets::named_button::with_reason;
+use crate::widgets::ui::ButtonKind;
 use crate::window_modes::WindowModes;
 use crate::workspace::{Tab, TabId};
 
@@ -511,6 +513,8 @@ pub enum Message {
     Tick,
     /// Open the bar editor (a tab of the profile editors dialog); `App` handles it.
     EditBars,
+    /// Open the bar editor on this bar; `App` handles it.
+    EditBar(ButtonBarId),
     /// Read every bar and the assignments again, as the bar editor may have changed any of them.
     Reload,
     /// A modal dialog opened (`true`) or the last one closed; `App` sends it.
@@ -541,6 +545,7 @@ impl std::fmt::Debug for Message {
             Self::DismissNotice => f.write_str("DismissNotice"),
             Self::Tick => f.write_str("Tick"),
             Self::EditBars => f.write_str("EditBars"),
+            Self::EditBar(bar) => f.debug_tuple("EditBar").field(bar).finish(),
             Self::Reload => f.write_str("Reload"),
             Self::ModalChanged(open) => f.debug_tuple("ModalChanged").field(open).finish(),
         }
@@ -948,6 +953,15 @@ impl ButtonBarPanel {
         self.notice.as_deref()
     }
 
+    /// The id of the bar called `name`.
+    #[cfg(test)]
+    pub fn bar_id_named(&self, name: &str) -> Option<ButtonBarId> {
+        self.bars
+            .iter()
+            .find(|bar| bar.name == name)
+            .map(|bar| bar.id)
+    }
+
     /// Whether an action was attempted since the last call; the app then tells the dock, which
     /// closes the drawer when the user asked for that.
     pub fn take_acted(&mut self) -> bool {
@@ -958,8 +972,8 @@ impl ButtonBarPanel {
         match message {
             Message::Tick => self.reload_external(),
             Message::Reload => self.reload(),
-            // `App` opens the dialog before the panel sees this.
-            Message::EditBars => {}
+            // `App` opens the dialog before the panel sees these.
+            Message::EditBars | Message::EditBar(_) => {}
             Message::Pressed(index) => return self.press(index, sink),
             Message::BarPicked(choice) => {
                 match self.active.as_ref().and_then(|active| active.session) {
@@ -1443,22 +1457,17 @@ impl ButtonBarPanel {
 
     fn content(&self) -> Element<'_, Message> {
         let mut body = column![self.switcher()].spacing(GAP);
-        // A group decides its own targets, so the line only names the followed tab.
-        if self.send_to == SendChoice::ThisSession
-            && let Some(title) = &self.target_title
-        {
-            body = body.push(
-                ClippedLine::new(strings::button_bars_target(title), TEXT_SIZE)
-                    .style(crate::theme::secondary_text)
-                    .view(),
-            );
+        if let Some(line) = self.target_line() {
+            body = body.push(line);
         }
         if let Some(notice) = &self.notice {
             body = body.push(
                 container(
                     row![
                         text(notice.as_str()).size(TEXT_SIZE).width(Length::Fill),
-                        small_button(strings::BUTTON_BARS_DISMISS, Some(Message::DismissNotice)),
+                        ButtonKind::Secondary
+                            .compact(strings::BUTTON_BARS_DISMISS)
+                            .on_press(Message::DismissNotice),
                     ]
                     .spacing(GAP)
                     .align_y(Alignment::Center),
@@ -1501,15 +1510,40 @@ impl ButtonBarPanel {
         }
     }
 
+    /// The bar select with the buttons that act on the shown bar.
     fn switcher(&self) -> Element<'_, Message> {
-        let has_override = self
-            .active
-            .as_ref()
-            .and_then(|active| active.session)
-            .is_some_and(|session| self.assignments.has_override(session));
-        let shown = self.shown().is_some();
-        let mut send_to = row![].spacing(GAP).align_y(Alignment::Center);
-        if !self.groups.is_empty() {
+        let shown = self.shown();
+        let tip = shown.map(|bar| strings::button_bars_edit_bar_tip(&bar.name));
+        row![
+            self.bar_select(Some(PICKER_ID)).width(Length::Fill),
+            ButtonKind::Secondary
+                .compact(strings::BUTTON_BARS_MAKE_DEFAULT)
+                .on_press_maybe(shown.map(|_| Message::MakeDefault)),
+            with_reason(
+                ButtonKind::Secondary
+                    .compact(strings::BUTTON_BARS_EDIT_BAR)
+                    .on_press_maybe(shown.map(|bar| Message::EditBar(bar.id))),
+                tip.as_deref(),
+                Position::Bottom,
+            ),
+        ]
+        .spacing(GAP)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    /// The tab the buttons follow and, when groups exist, the choice of where a button sends to.
+    fn target_line(&self) -> Option<Element<'_, Message>> {
+        // A group decides its own targets, so the line only names the followed tab.
+        let target = (self.send_to == SendChoice::ThisSession)
+            .then_some(self.target_title.as_ref())
+            .flatten()
+            .map(|title| {
+                ClippedLine::new(strings::button_bars_target(title), TEXT_SIZE)
+                    .style(crate::theme::secondary_text)
+                    .view()
+            });
+        let send_to = (!self.groups.is_empty()).then(|| {
             let options = iter::once(SendChoice::ThisSession)
                 .chain(
                     self.groups
@@ -1517,47 +1551,39 @@ impl ButtonBarPanel {
                         .map(|group| SendChoice::Group(group.id, group.name.clone())),
                 )
                 .collect::<Vec<_>>();
-            send_to = send_to
-                .push(text(strings::BUTTON_BARS_SEND_TO).size(TEXT_SIZE))
-                .push(
-                    key_select(options, Some(self.send_to.clone()), Message::SendToPicked)
-                        .text_size(TEXT_SIZE),
-                );
+            row![
+                text(strings::BUTTON_BARS_SEND_TO).size(TEXT_SIZE),
+                key_select(options, Some(self.send_to.clone()), Message::SendToPicked)
+                    .text_size(TEXT_SIZE),
+            ]
+            .spacing(GAP)
+            .align_y(Alignment::Center)
+        });
+        if target.is_none() && send_to.is_none() {
+            return None;
         }
-        row![
-            self.bar_select(Some(PICKER_ID)).width(Length::Fill),
-            send_to,
-            small_button(
-                strings::BUTTON_BARS_USE_DEFAULT,
-                has_override.then_some(Message::UseDefault)
-            ),
-            small_button(
-                strings::BUTTON_BARS_MAKE_DEFAULT,
-                shown.then_some(Message::MakeDefault)
-            ),
-            small_button(
-                strings::BUTTON_BARS_EXPORT,
-                shown.then_some(Message::Export)
-            ),
-            key_small(strings::BUTTON_BARS_IMPORT, Some(Message::Import)).id(IMPORT_ID),
-            small_button(strings::BUTTON_BARS_EDIT, Some(Message::EditBars)),
-        ]
-        .spacing(GAP)
-        .align_y(Alignment::Center)
-        .wrap()
-        .into()
+        let line = row![]
+            .spacing(GAP)
+            .align_y(Alignment::Center)
+            .push(target.unwrap_or_else(|| space::horizontal().into()))
+            .extend(send_to.map(Element::from));
+        Some(line.into())
     }
 
     fn buttons<'a>(&'a self, bar: &'a ButtonBar) -> Element<'a, Message> {
         if bar.buttons.is_empty() {
             return text(strings::BUTTON_BARS_EMPTY_BAR).size(TEXT_SIZE).into();
         }
+        // The list runs down and continues in the next column to the right once the drawer is
+        // too short, so only the horizontal rail is needed.
+        let rail = scrollable::Scrollbar::new();
         style::scroll(
-            row(self.button_items(bar))
+            column(self.button_items(bar))
                 .spacing(GAP)
-                .width(Length::Fill)
-                .wrap(),
+                .wrap()
+                .horizontal_spacing(GAP),
         )
+        .direction(scrollable::Direction::Horizontal(rail))
         .height(Length::Fill)
         .into()
     }
@@ -1573,7 +1599,10 @@ impl ButtonBarPanel {
             .map(|(index, entry)| {
                 // A script hook needs no session; a string needs a connected one.
                 let enabled = matches!(entry.action, ButtonAction::RunScriptHook(_)) || connected;
-                small_button(&entry.label, enabled.then_some(Message::Pressed(index)))
+                ButtonKind::Secondary
+                    .compact(&entry.label)
+                    .on_press_maybe(enabled.then_some(Message::Pressed(index)))
+                    .into()
             })
             .collect()
     }
@@ -1644,17 +1673,6 @@ fn sleep(delay: Duration, plan: SendPlan) -> Task<Message> {
     )
 }
 
-fn key_small<'a>(label: &str, on_press: Option<Message>) -> KeyButton<'a, Message> {
-    key_button(text(label.to_owned()).size(TEXT_SIZE))
-        .padding([2.0, 6.0])
-        .style(style::button_secondary)
-        .on_press_maybe(on_press)
-}
-
-fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
-    key_small(label, on_press).into()
-}
-
 impl PanelHost<crate::app::Message> for ButtonBarPanel {
     fn id(&self) -> PanelId {
         Self::panel_id()
@@ -1674,6 +1692,28 @@ impl PanelHost<crate::app::Message> for ButtonBarPanel {
 
     fn view(&self) -> Element<'_, crate::app::Message> {
         self.content().map(crate::app::Message::ButtonBar)
+    }
+
+    fn header_actions(&self) -> Option<Element<'_, crate::app::Message>> {
+        let shown = self.shown().is_some();
+        let has_override = self
+            .active
+            .as_ref()
+            .and_then(|active| active.session)
+            .is_some_and(|session| self.assignments.has_override(session));
+        let header = |label| ButtonKind::Header.compact(label);
+        let controls = row![
+            header(strings::BUTTON_BARS_USE_DEFAULT)
+                .on_press_maybe(has_override.then_some(Message::UseDefault)),
+            header(strings::BUTTON_BARS_EXPORT).on_press_maybe(shown.then_some(Message::Export)),
+            header(strings::BUTTON_BARS_IMPORT)
+                .id(IMPORT_ID)
+                .on_press(Message::Import),
+            header(strings::BUTTON_BARS_EDIT).on_press(Message::EditBars),
+        ]
+        .spacing(GAP)
+        .align_y(Alignment::Center);
+        Some(Element::from(controls).map(crate::app::Message::ButtonBar))
     }
 
     fn offers_close_on_action(&self) -> bool {
@@ -2695,6 +2735,194 @@ mod tests {
 
         assert!(sink.written().is_empty());
         assert!(panel.pending.is_none());
+    }
+
+    /// The bounds of every focusable control, in tree order.
+    #[derive(Default)]
+    struct Bounds(Vec<iced::Rectangle>);
+
+    impl iced::advanced::widget::Operation for Bounds {
+        fn focusable(
+            &mut self,
+            _: Option<&widget::Id>,
+            bounds: iced::Rectangle,
+            _: &mut dyn iced::advanced::widget::operation::Focusable,
+        ) {
+            self.0.push(bounds);
+        }
+
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+    }
+
+    fn bounds_of(view: Element<'_, Message>, size: iced::Size) -> Vec<iced::Rectangle> {
+        let mut probe = crate::panels::focus_probe::Probe::sized(view, size);
+        let mut bounds = Bounds::default();
+        probe.operate(&mut bounds);
+        bounds.0
+    }
+
+    /// What Enter presses on each enabled control of `view`, as debug text.
+    fn presses<M: std::fmt::Debug + 'static>(view: Element<'_, M>) -> Vec<String> {
+        crate::panels::focus_probe::Probe::new(view)
+            .activate_each(iced::keyboard::key::Named::Enter)
+            .into_iter()
+            .map(|messages| {
+                let named: Vec<String> = messages.iter().map(|m| format!("{m:?}")).collect();
+                named.join(", ")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_header_holds_the_bar_wide_actions_and_the_body_the_actions_of_the_shown_bar() {
+        use crate::credential_origin::probe::texts;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Go", send("go"))]);
+        let lab_id = lab.id;
+        let mut panel = panel_with(&dir, vec![lab]);
+        panel.set_active(Some(active(None)));
+
+        let header = PanelHost::header_actions(&panel).expect("header controls");
+        assert_eq!(
+            texts(header),
+            [
+                strings::BUTTON_BARS_USE_DEFAULT,
+                strings::BUTTON_BARS_EXPORT,
+                strings::BUTTON_BARS_IMPORT,
+                strings::BUTTON_BARS_EDIT
+            ]
+        );
+        let body = texts(PanelHost::view(&panel));
+        for label in [
+            strings::BUTTON_BARS_MAKE_DEFAULT,
+            strings::BUTTON_BARS_EDIT_BAR,
+        ] {
+            assert!(body.contains(&label.to_owned()), "{label}: {body:?}");
+        }
+        for label in [
+            strings::BUTTON_BARS_USE_DEFAULT,
+            strings::BUTTON_BARS_EXPORT,
+            strings::BUTTON_BARS_IMPORT,
+            strings::BUTTON_BARS_EDIT,
+        ] {
+            assert!(
+                !body.contains(&label.to_owned()),
+                "{label} is in the header"
+            );
+        }
+
+        // Use default waits for a per-session choice; the rest act on the shown bar.
+        let header = presses(PanelHost::header_actions(&panel).expect("header controls"));
+        assert_eq!(
+            header,
+            [
+                "ButtonBar(Export)",
+                "ButtonBar(Import)",
+                "ButtonBar(EditBars)"
+            ]
+        );
+        let body = presses(panel.content());
+        assert!(body.contains(&"MakeDefault".to_owned()), "{body:?}");
+        assert!(body.contains(&format!("EditBar({lab_id:?})")), "{body:?}");
+
+        let session = SessionId::random();
+        panel.set_active(Some(active(Some(session))));
+        panel.assignments.set_override(session, lab_id);
+        let header = presses(PanelHost::header_actions(&panel).expect("header controls"));
+        assert_eq!(header[0], "ButtonBar(UseDefault)");
+    }
+
+    #[test]
+    fn without_a_bar_only_import_and_edit_bars_are_available() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let panel = panel_with(&dir, Vec::new());
+
+        let header = presses(PanelHost::header_actions(&panel).expect("header controls"));
+        assert_eq!(header, ["ButtonBar(Import)", "ButtonBar(EditBars)"]);
+        let body = presses(panel.content());
+        assert!(
+            !body
+                .iter()
+                .any(|p| p.contains("MakeDefault") || p.contains("EditBar(")),
+            "{body:?}"
+        );
+    }
+
+    #[test]
+    fn the_bar_select_make_default_and_edit_bar_share_the_first_line() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(&dir, vec![bar("Lab", &[("Go", send("go"))])]);
+        panel.set_active(Some(active(None)));
+
+        let bounds = bounds_of(panel.content(), iced::Size::new(600.0, 300.0));
+
+        let [select, make_default, edit_bar, ..] = bounds[..] else {
+            panic!("select, Make default, Edit bar and the bar's buttons: {bounds:?}");
+        };
+        let middle = |b: iced::Rectangle| b.y + b.height / 2.0;
+        assert!((middle(select) - middle(make_default)).abs() < 0.5);
+        assert!((middle(make_default) - middle(edit_bar)).abs() < 0.5);
+        assert!(select.x < make_default.x && make_default.x < edit_bar.x);
+        assert!(
+            edit_bar.x + edit_bar.width > 590.0 - 8.0,
+            "the buttons sit at the end of the line"
+        );
+    }
+
+    #[test]
+    fn the_buttons_run_down_and_continue_in_columns_to_the_right() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let many: Vec<(String, ButtonAction)> =
+            (0..40).map(|n| (format!("B{n}"), send("x"))).collect();
+        let refs: Vec<(&str, ButtonAction)> = many
+            .iter()
+            .map(|(label, action)| (label.as_str(), action.clone()))
+            .collect();
+        let mut panel = panel_with(&dir, vec![bar("Lab", &refs), bar("Few", &refs[..3])]);
+        panel.set_active(Some(active(None)));
+        let size = iced::Size::new(500.0, 200.0);
+        let pick = |panel: &mut ButtonBarPanel, name: &str| {
+            let id = panel
+                .bars
+                .iter()
+                .find(|bar| bar.name == name)
+                .map(|bar| bar.id)
+                .expect("bar");
+            let choice = BarChoice {
+                id,
+                name: name.into(),
+            };
+            let _ = panel.update(Message::BarPicked(choice), &Recorder::default());
+        };
+        pick(&mut panel, "Lab");
+        let buttons = |panel: &ButtonBarPanel, count: usize| {
+            let bounds = bounds_of(panel.content(), size);
+            bounds[bounds.len() - count..].to_vec()
+        };
+
+        let columns = buttons(&panel, 40);
+        let mut xs: Vec<f32> = columns.iter().map(|b| b.x).collect();
+        xs.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        assert!(xs.len() > 1, "more than one column: {xs:?}");
+        assert!(xs.windows(2).all(|pair| pair[0] < pair[1]), "left to right");
+        assert!(
+            columns.iter().all(|b| b.y + b.height <= size.height),
+            "no button crosses the drawer's bottom"
+        );
+        assert!(columns[1].y > columns[0].y, "the first column runs down");
+
+        pick(&mut panel, "Few");
+        let few = buttons(&panel, 3);
+        assert!(
+            few.iter().all(|b| (b.x - few[0].x).abs() < 0.5),
+            "one column"
+        );
     }
 
     #[test]
@@ -3836,13 +4064,22 @@ mod tests {
         );
     }
 
+    /// The drawer as it is on screen: the header controls above the body.
+    fn header_and_body(panel: &ButtonBarPanel) -> Element<'_, crate::app::Message> {
+        iced::widget::column![
+            PanelHost::header_actions(panel).expect("header controls"),
+            PanelHost::view(panel)
+        ]
+        .into()
+    }
+
     /// The widget that holds keyboard focus after the panel's `focus_changed(true)` task ran
     /// against its real view.
     fn focused_after_focus_gained(panel: &mut ButtonBarPanel) -> Option<String> {
         use crate::panels::focus_probe::Probe;
 
         let gained = PanelHost::focus_changed(panel, true);
-        let mut probe = Probe::new(PanelHost::view(panel));
+        let mut probe = Probe::new(header_and_body(panel));
         probe.apply(gained);
         probe.focused()
     }

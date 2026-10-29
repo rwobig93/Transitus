@@ -1,7 +1,7 @@
 //! The runs half of the Scripts panel: the Script Run History list, one item per run with its
 //! status pill and, while it runs, a Cancel button.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iced::widget::{column, row, text};
 use iced::{Alignment, Element, Length};
@@ -13,12 +13,20 @@ use crate::strings::{self, ScriptRunState};
 use crate::style::{self, PillKind};
 use crate::widgets::ui::{ButtonKind, Pill};
 
-/// The status pill of `record` at `now`: the state in words, with the elapsed time while it
-/// runs.
+/// The status pill of `record` at `now`.
 pub(crate) fn run_pill(record: &RunRecord, now: Instant) -> Pill<'static, Message> {
-    match record.state {
+    status_pill(record.state, record.elapsed(now))
+}
+
+/// The pill of a run in `state` that has taken `elapsed`: the state in words, with the elapsed
+/// time while it runs.
+pub(crate) fn status_pill<'a, M: Clone + 'a>(
+    state: ScriptRunState,
+    elapsed: Duration,
+) -> Pill<'a, M> {
+    match state {
         ScriptRunState::Running => Pill::new(PillKind::Running, strings::SCRIPTS_RUNNING)
-            .trailing(strings::scripts_elapsed(record.elapsed(now))),
+            .trailing(strings::scripts_elapsed(elapsed)),
         ScriptRunState::Succeeded => Pill::new(PillKind::Success, strings::SCRIPTS_RUN_FINISHED),
         ScriptRunState::Failed => Pill::new(PillKind::Danger, strings::SCRIPTS_RUN_FAILED),
         ScriptRunState::Cancelled => Pill::new(PillKind::Warning, strings::SCRIPTS_RUN_CANCELLED),

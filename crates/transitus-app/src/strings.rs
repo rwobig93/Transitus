@@ -4969,10 +4969,6 @@ pub fn scripts_elapsed(elapsed: std::time::Duration) -> String {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "the run result window prefixes error lines with it"
-)]
 pub fn scripts_error_line(text: &str) -> String {
     format!("Error: {text}")
 }
@@ -5150,6 +5146,29 @@ pub fn script_run_heading(number: u64, name: &str) -> String {
 /// The title of a run's window.
 pub fn script_run_title(number: u64, name: &str) -> String {
     format!("{} - {APP_NAME}", script_run_heading(number, name))
+}
+
+pub const SCRIPT_RUN_SCRIPT: &str = "Script";
+pub const SCRIPT_RUN_NUMBER: &str = "Run number";
+pub const SCRIPT_RUN_STARTED: &str = "Started";
+pub const SCRIPT_RUN_FINISHED_AT: &str = "Finished";
+pub const SCRIPT_RUN_STILL_RUNNING: &str = "Still running";
+pub const SCRIPT_RUN_DURATION: &str = "Duration";
+pub const SCRIPT_RUN_RESULT: &str = "Result";
+pub const SCRIPT_RUN_OUTPUT: &str = "Output";
+pub const SCRIPT_RUN_NO_OUTPUT: &str = "No output";
+pub const SCRIPT_RUN_COPY: &str = "Copy output";
+pub const SCRIPT_RUN_COPIED: &str = "Copied";
+pub const SCRIPT_RUN_GONE: &str = "This run is no longer kept in the history";
+
+/// How a run ended, as a sentence.
+pub fn script_run_result(state: ScriptRunState) -> &'static str {
+    match state {
+        ScriptRunState::Running => "Running",
+        ScriptRunState::Succeeded => "Finished successfully",
+        ScriptRunState::Failed => "Failed",
+        ScriptRunState::Cancelled => "Cancelled by you",
+    }
 }
 
 // Script prompt dialogs (`ui.*`)

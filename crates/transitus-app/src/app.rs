@@ -640,6 +640,7 @@ impl App {
         self.refresh_tab_status();
         self.sync_session_details();
         self.refresh_update_activity();
+        self.sync_script_runs();
         if self.settings_window().is_some() {
             self.settings.sync_updates(&self.updates);
             self.sync_settings_panels();
@@ -654,6 +655,13 @@ impl App {
             self.sync_paste_reviews(),
             self.sync_modal_keyboard(),
         ])
+    }
+
+    /// Shows the open run windows the latest state of their runs.
+    fn sync_script_runs(&mut self) {
+        if let Some(panel) = self.panels.host::<ScriptsPanel>(&ScriptsPanel::panel_id()) {
+            self.script_windows.sync_runs(panel);
+        }
     }
 
     /// Keeps the profile editors and their window together: the window closes once the editors
@@ -2354,7 +2362,7 @@ impl App {
             Some(WindowRole::ScriptProperties | WindowRole::ScriptRun) => {
                 let shown = self
                     .script_windows
-                    .view(window, self.scripts_panel())
+                    .view(window)
                     .map(move |message| Message::ScriptWindow(window, message));
                 ChildWindows::frame(slim, shown)
             }
@@ -2594,7 +2602,7 @@ impl App {
             Some(WindowRole::FileViewer) => self.viewers.title(window),
             Some(WindowRole::FailureDetail) => self.failure_details.title(window),
             Some(WindowRole::ScriptProperties | WindowRole::ScriptRun) => {
-                self.script_windows.title(window, self.scripts_panel())
+                self.script_windows.title(window)
             }
             _ => self.windows.title(window),
         }

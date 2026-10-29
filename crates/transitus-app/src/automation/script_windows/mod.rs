@@ -135,24 +135,29 @@ impl ScriptWindows {
     }
 
     /// The content of `window`; empty for a window that shows nothing (closing).
-    pub fn view<'a>(
-        &'a self,
-        window: window::Id,
-        panel: Option<&'a ScriptsPanel>,
-    ) -> Element<'a, Message> {
+    pub fn view(&self, window: window::Id) -> Element<'_, Message> {
         match self.open.get(&window) {
             Some(ScriptWindow::Properties(shown)) => shown.view().map(Message::Properties),
-            Some(ScriptWindow::Run(shown)) => shown.view(panel).map(Message::Run),
+            Some(ScriptWindow::Run(shown)) => shown.view().map(Message::Run),
             None => space().into(),
         }
     }
 
     /// The title of `window`.
-    pub fn title(&self, window: window::Id, panel: Option<&ScriptsPanel>) -> String {
+    pub fn title(&self, window: window::Id) -> String {
         match self.open.get(&window) {
             Some(ScriptWindow::Properties(shown)) => shown.title(),
-            Some(ScriptWindow::Run(shown)) => shown.title(panel),
+            Some(ScriptWindow::Run(shown)) => shown.title(),
             None => strings::secondary_window_title(None),
+        }
+    }
+
+    /// Reads every open run's record from `panel`, so the run windows show its latest state.
+    pub fn sync_runs(&mut self, panel: &ScriptsPanel) {
+        for shown in self.open.values_mut() {
+            if let ScriptWindow::Run(window) = shown {
+                window.sync(panel);
+            }
         }
     }
 
@@ -213,10 +218,7 @@ mod tests {
 
         windows.retain_open(|id| id == run);
         assert!(by(&windows, Subject::Script("a.lua".to_owned())).is_empty());
-        assert_eq!(
-            windows.title(script, None),
-            strings::secondary_window_title(None)
-        );
+        assert_eq!(windows.title(script), strings::secondary_window_title(None));
     }
 
     #[test]
@@ -245,7 +247,7 @@ mod tests {
             ScriptWindow::Properties(Box::new(PropertiesWindow::new("a.lua".to_owned(), newer))),
         );
         assert_eq!(
-            windows.title(window, None),
+            windows.title(window),
             strings::script_properties_title("renamed")
         );
     }
@@ -272,7 +274,7 @@ mod tests {
         );
 
         for (id, expected) in [(script, "Properties(Cancel)"), (run, "Run(Cancel)")] {
-            let mut ui = Ui::new(windows.view(id, None));
+            let mut ui = Ui::new(windows.view(id));
             assert_eq!(
                 format!("{:?}", ui.tap(Named::Escape)),
                 format!("[{expected}]")

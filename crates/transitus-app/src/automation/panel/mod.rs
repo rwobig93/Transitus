@@ -20,7 +20,7 @@ use crate::style;
 use crate::widgets::ui::ButtonKind;
 
 mod library;
-mod runs;
+pub(crate) mod runs;
 
 const PANEL_ID: &str = "scripts";
 /// The Refresh button in the drawer header.
@@ -146,6 +146,11 @@ impl ScriptsPanel {
     /// The record of run `id`, while the list still holds it.
     pub fn run(&self, id: RunId) -> Option<&RunRecord> {
         self.history.get(id)
+    }
+
+    /// The panel clock's monotonic reading, which a running record's elapsed time is read at.
+    pub fn now(&self) -> std::time::Instant {
+        self.history.now()
     }
 
     /// How many script runs are still running (the update service counts them as activity, 15-6).

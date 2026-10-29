@@ -145,6 +145,7 @@ class LvmAddDiskTask(SysadminTask):
 		self.__grow = GrowBy.parse(ctx.params.require_text("grow_by"))
 		reader = LvmStateReader(ctx.run)
 		self.__check_lvm2(ctx, reader)
+		ctx.progress(None, "Reading the volume groups and logical volumes")
 		blocks = reader.blocks()
 		pvs, vgs, lvs = reader.pvs(), reader.vgs(), reader.lvs()
 		vg = self.__choose_vg(ctx, ctx.params.text("vg"), vgs)
@@ -153,6 +154,7 @@ class LvmAddDiskTask(SysadminTask):
 		mount = self.__mount_of(reader, choice)
 		df = reader.df(choice.mountpoint)
 		tools = reader.tools()
+		ctx.progress(None, "Surveying the disks")
 		disk = self.__choose_disk(ctx, vg)
 		ours = disk.pv is not None and disk.pv.vg == vg.name
 		member = Member(disk.device, disk.name, None, disk.pv_capacity, 0, 0, PvInfo(disk.device, vg.name, disk.pv_capacity if ours else 0, 0))
@@ -193,10 +195,15 @@ class LvmAddDiskTask(SysadminTask):
 		if state is None:
 			return
 		applied = any(result.status is StepStatus.APPLIED for result in report.results)
-		report.notes.append(self.__sizes(ctx, state, after=applied))
+		report.notes.append(self.__sizes(ctx, state, report, after=applied))
+		assert state.vg is not None
+		report.add_row("Disk", state.disk_device)
+		report.add_row("Volume group", state.vg.name)
+		report.add_row("VG size before", SizeFormatter.format(state.vg.size))
 		backup = self.__backup_step
 		if backup is not None and any(result.title == backup.title and result.status is StepStatus.APPLIED for result in report.results):
 			report.notes.append(f"LVM metadata backup: {backup.path} (LVM also keeps its own copies in /etc/lvm/backup)")
+			report.add_row("Metadata backup", backup.path)
 		if applied and state.vg is not None:
 			report.next_actions.append(
 				f"nothing to add to /etc/fstab: LVM finds {state.disk_device} at boot. To take the disk out again, move its data off with "
@@ -209,7 +216,8 @@ class LvmAddDiskTask(SysadminTask):
 			manager = ctx.facts.package_manager
 			hint = LVM2_INSTALL.get(manager, "install the lvm2 package") if manager is not None else "install the lvm2 package"
 			raise RefusedError(f"`{missing[0]}` is not installed, so there is no LVM to add a disk to. Install lvm2 as root ({hint}) and run this script again")
-		for tool in PROBE_TOOLS:
+		for index, tool in enumerate(PROBE_TOOLS):
+			ctx.progress(index / len(PROBE_TOOLS), f"Checking that `{tool}` is installed")
 			if not reader.has_tool(tool):
 				raise RefusedError(f"`{tool}` is not installed, so this script cannot prove that a disk is blank; install util-linux")
 
@@ -348,7 +356,7 @@ class LvmAddDiskTask(SysadminTask):
 		]
 
 	@staticmethod
-	def __sizes(ctx: TaskContext, before: LvmState, *, after: bool) -> str:
+	def __sizes(ctx: TaskContext, before: LvmState, report: RunReport, *, after: bool) -> str:
 		assert before.vg is not None and before.lv is not None
 		vg, lv, disk = before.vg, before.lv, before.disk_device
 		pv = before.members[0].pv
@@ -369,6 +377,8 @@ class LvmAddDiskTask(SysadminTask):
 		pv_now = next((row for row in reader.pvs() if row.device == disk), None)
 		vg_now = next((row for row in reader.vgs() if row.name == vg.name), None)
 		lv_now = next((row for row in reader.lvs() if row.path == lv.path), None)
+		if vg_now is not None:
+			report.add_row("VG size after", fmt(vg_now.size))
 		new: list[int | None] = [
 			pv_now.size if pv_now is not None else None,
 			vg_now.size if vg_now is not None else None,

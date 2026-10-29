@@ -11,7 +11,7 @@ from typing import cast
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import ExitCode, SysadminRunner
+from transitus_sysadmin import ExitCode, ResultStatus, SysadminRunner
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.testing import SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, ProbeOutput
 
@@ -184,6 +184,53 @@ class ManagedFileTests(LeaveCase):
 		self.assertEqual(code, ExitCode.OK, run.text)
 		self.assertFalse(any(change.startswith("authselect") for change in run.changes()))
 		self.assertIn("restore it by hand", run.text)
+
+
+class ResultTests(LeaveCase):
+	def test_a_local_leave_reports_the_domain_and_what_was_removed(self) -> None:
+		run, code = self.leave(self.joined("rhel9"))
+		self.assertEqual(code, ExitCode.OK, run.text)
+		rows = run.rows()
+		self.assertEqual((rows["Domain left"], rows["Removed"]), (DOMAIN, "2"))
+		self.assertEqual(run.section("Removed and left alone").text, "removed: Remove the SSSD drop-in\nremoved: Remove the sudoers drop-in")
+		run.assert_no_secret_leaks()
+
+	def test_files_left_alone_are_listed_next_to_the_removed_count(self) -> None:
+		host = self.joined("rhel9", record=False)
+		host.files[JOIN.SUDOERS] = HostFile("%admins ALL=(ALL) ALL", "0440")
+		run, code = self.leave(host, restore=False)
+		self.assertEqual(code, ExitCode.OK, run.text)
+		self.assertEqual(run.rows()["Removed"], "1")
+		self.assertEqual(
+			run.section("Removed and left alone").text,
+			f"removed: Remove the SSSD drop-in\nleft alone: {JOIN.SUDOERS} is left alone: it is not managed by transitus",
+		)
+
+	def test_a_host_that_is_not_joined_reports_it_and_has_no_section(self) -> None:
+		run = AdRun(SimulatedAdHost("rhel9", packages_installed=True))
+		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG)
+		self.assertEqual(run.run(LEAVE.AdLeaveTask(), BASE), ExitCode.OK, run.text)
+		rows = run.rows()
+		self.assertEqual((rows["Domain left"], rows["Removed"]), ("none (the host was not joined)", "0"))
+		self.assertFalse([section for section in run.result.sections if section.title == "Removed and left alone"])
+
+	def test_a_declined_plan_reports_information_and_no_leave(self) -> None:
+		run = AdRun(self.joined("ubuntu2404"))
+		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("confirm", False)
+		run.run(LEAVE.AdLeaveTask(), BASE)
+		self.assertEqual(run.result.status, ResultStatus.INFO)
+		self.assertNotIn("Domain left", run.rows())
+
+	def test_the_probe_reports_its_reads_in_order(self) -> None:
+		run, _ = self.leave(self.joined("rhel9"))
+		messages = [message for _, message in run.progress]
+		wanted = [f"Checking the membership of {DOMAIN}", "Reading the files the join manages"]
+		self.assertEqual([message for message in messages if message in wanted], wanted)
+
+	def test_the_computer_account_password_never_reaches_the_result(self) -> None:
+		run, code = self.leave(self.joined("ubuntu2404"), "remove_account=true", restore=False, remove_secret=REMOVE_SECRET)
+		self.assertEqual(code, ExitCode.OK, run.text)
+		run.assert_no_secret_leaks()
 
 
 class RoundTripTests(unittest.TestCase):

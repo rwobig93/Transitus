@@ -16,7 +16,7 @@ from typing import Any, cast
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import Command, CommandResult, ExitCode, SysadminRunner, ValidationError
+from transitus_sysadmin import Command, CommandResult, ExitCode, ResultStatus, SysadminRunner, ValidationError
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.lvm import DiskVerdict, GrowBy, LvmCommands, UnusedDiskFinder
 from transitus_sysadmin.testing import (
@@ -570,6 +570,41 @@ class ConfirmationTests(LvmAddDiskCase):
 		harness.assert_no_secret_leaks()
 		self.assertEqual(harness.remote.secret_feeds, 1)
 		self.assertEqual(mutating(harness), FIRST_RUN)
+
+
+class ResultTests(LvmAddDiskCase):
+	@staticmethod
+	def rows(harness: Harness) -> dict[str, str]:
+		assert harness.result is not None
+		return {row.label: row.value for row in harness.result.rows}
+
+	def test_an_applied_run_reports_the_disk_the_group_the_sizes_and_the_backup(self) -> None:
+		code, harness = Rig().run()
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		rows = self.rows(harness)
+		self.assertEqual((rows["Disk"], rows["Volume group"]), (DISK, "rhel"))
+		self.assertEqual((rows["VG size before"], rows["VG size after"]), ("19.0 GiB", "29.0 GiB"))
+		self.assertEqual(rows["Metadata backup"], BACKUP)
+		harness.assert_no_secret_leaks()
+
+	def test_a_declined_run_reports_the_current_size_and_no_size_after(self) -> None:
+		harness = Rig().session()
+		harness.ui.answer("select", DISK).answer("confirm", False)
+		harness.run(LvmAddDiskTask(lambda: FIXED_NOW), [])
+		assert harness.result is not None
+		self.assertEqual(harness.result.status, ResultStatus.INFO)
+		rows = self.rows(harness)
+		self.assertEqual(rows["VG size before"], "19.0 GiB")
+		self.assertNotIn("VG size after", rows)
+		self.assertNotIn("Metadata backup", rows)
+
+	def test_the_survey_reports_progress_per_probe_tool_and_then_without_a_fraction(self) -> None:
+		_, harness = Rig().run()
+		steps = [(fraction, message) for fraction, message in harness.progress if message is not None and ("is installed" in message or "disks" in message)]
+		self.assertEqual(
+			steps,
+			[(0.0, "Checking that `wipefs` is installed"), (0.5, "Checking that `blkid` is installed"), (None, "Surveying the disks")],
+		)
 
 
 class ParameterTests(LvmAddDiskCase):

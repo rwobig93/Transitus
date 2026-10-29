@@ -15,7 +15,7 @@ from typing import Any, cast
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import Command, CommandResult, ExitCode, SysadminRunner, ValidationError
+from transitus_sysadmin import Command, CommandResult, ExitCode, ResultStatus, SysadminRunner, ValidationError
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.lvm import BlockTree, GrowBy, LvmCommands, PartedDisk
 from transitus_sysadmin.testing import (
@@ -572,6 +572,45 @@ class ConfirmationTests(LvmExpandCase):
 		harness.assert_no_secret_leaks()
 		self.assertEqual(harness.remote.secret_feeds, 1)
 		self.assertEqual(rig.sim.vg_free("rhel"), 0)
+
+
+class ResultTests(LvmExpandCase):
+	@staticmethod
+	def rows(harness: Harness) -> dict[str, str]:
+		assert harness.result is not None
+		return {row.label: row.value for row in harness.result.rows}
+
+	def test_an_applied_run_reports_the_sizes_before_and_after_and_the_backup(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+		code, harness = rig.run()
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		rows = self.rows(harness)
+		self.assertEqual(rows["Target"], f"/ ({ROOT_LV})")
+		self.assertEqual((rows["Size before"], rows["Size after"]), ("18.9 GiB", "28.9 GiB"))
+		self.assertEqual(rows["Metadata backup"], BACKUP)
+		harness.assert_no_secret_leaks()
+
+	def test_a_declined_run_reports_the_current_size_and_no_size_after(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+		harness = rig.session()
+		harness.ui.answer("confirm", False)
+		harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		assert harness.result is not None
+		self.assertEqual(harness.result.status, ResultStatus.INFO)
+		rows = self.rows(harness)
+		self.assertEqual(rows["Size before"], "18.9 GiB")
+		self.assertNotIn("Size after", rows)
+		self.assertNotIn("Metadata backup", rows)
+
+	def test_each_layer_read_is_reported_as_progress_in_order(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+		_, harness = rig.run()
+		messages = [message for _, message in harness.progress]
+		wanted = ["Probing the host", "Reading the filesystem, partitions and volumes of /", "Checking the request and the tools"]
+		self.assertEqual([message for message in messages if message in wanted], wanted)
 
 
 class FailureTests(LvmExpandCase):

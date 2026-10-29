@@ -6,18 +6,19 @@ scripts write, answering the scripts' exact command words (not a shell). Read-on
 
 # Python native packages
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from types import ModuleType
 
 # Local packages
-from transitus_sysadmin import Command, CommandResult, ExitCode, PrivilegeMode, SecretRef, SysadminRunner, SysadminTask
+from transitus_sysadmin import Command, CommandResult, ExitCode, PrivilegeMode, ResultSection, RunResult, SecretRef, SysadminRunner, SysadminTask
 from transitus_sysadmin.testing import (
 	Answer,
 	CommandTable,
 	EventLog,
 	FakeBinding,
 	FakeRemote,
+	FakeReporter,
 	FakeUi,
 	Fixture,
 	FixtureSet,
@@ -463,24 +464,42 @@ class RecordingUi(FakeUi):
 class AdRun:
 	"""One run of a script against a `SimulatedAdHost`: sudo needs a password unless `uid` is 0."""
 
-	def __init__(self, host: SimulatedAdHost, *, uid: int = 1000, user: str = "alice") -> None:
+	def __init__(self, host: SimulatedAdHost, *, uid: int = 1000, user: str = "alice", overrides: Sequence[Callable[[Invocation], Answer | None]] = ()) -> None:
 		self.host = host
 		self.log = EventLog()
 		self.vault = SecretVault()
 		self.table = CommandTable()
 		if uid != 0:
 			self.table.with_sudo_password()
+		for override in overrides:
+			self.table.add_handler(override)
 		self.table.add_handler(host)
 		self.ui = RecordingUi(log=self.log, vault=self.vault)
 		self.remote = RecordingRemote(self.table, probe=ProbeOutput(host.distro, uid, user), log=self.log, vault=self.vault)
 		self.output: list[str] = []
+		self.reporter = FakeReporter()
 
 	@property
 	def text(self) -> str:
 		return "\n".join(self.output)
 
 	def run(self, task: SysadminTask, *argv: str) -> ExitCode:
-		return SysadminRunner(FakeBinding(self.remote, self.ui), argv=list(argv), out=self.output.append).run(task)
+		return SysadminRunner(FakeBinding(self.remote, self.ui, self.reporter), argv=list(argv), out=self.output.append).run(task)
+
+	@property
+	def progress(self) -> list[tuple[float | None, str | None]]:
+		return self.reporter.progress_calls
+
+	@property
+	def result(self) -> RunResult:
+		assert self.reporter.results, "the run reported no result"
+		return self.reporter.results[-1]
+
+	def rows(self) -> dict[str, str]:
+		return {row.label: row.value for row in self.result.rows}
+
+	def section(self, title: str) -> ResultSection:
+		return next(section for section in self.result.sections if section.title == title)
 
 	def displays(self) -> list[str]:
 		return [call.display for call in self.remote.calls]
@@ -509,6 +528,8 @@ class AdRun:
 		for text in self.ui.texts():
 			self.vault.assert_absent(text, "a dialog text")
 		self.vault.assert_absent(self.text, "the run log")
+		for text in self.reporter.texts():
+			self.vault.assert_absent(text, "a progress message or the result")
 
 	def assert_never_forbidden(self) -> None:
 		"""Never `realm deny`, never forced authselect, never a password in a command."""

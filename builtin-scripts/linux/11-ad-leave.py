@@ -289,6 +289,7 @@ class AdLeaveTask(SysadminTask):
 
 	def __init__(self) -> None:
 		self.__state: LeaveState | None = None
+		self.__left_alone: list[str] = []
 		self.__domain = ""
 
 	def parameter_spec(self) -> list[ParamSpec]:
@@ -303,6 +304,7 @@ class AdLeaveTask(SysadminTask):
 		domain = Validators.domain(ctx.params.require_text("domain"))
 		self.__domain = domain
 		state = LeaveState()
+		ctx.progress(None, f"Checking the membership of {domain}")
 		realms = ctx.run(Command.argv("realm", "list", mutates=False))
 		if realms.ok:
 			parsed = RealmList.parse(realms.output)
@@ -310,6 +312,7 @@ class AdLeaveTask(SysadminTask):
 			state.other_domains = [name for name in parsed.joined_domains() if name != domain.lower()]
 		elif realms.exit_code != NOT_FOUND:
 			raise StepFailedError(f"`realm list` failed (exit {realms.exit_code}): {Output.tail(realms.output)}")
+		ctx.progress(None, "Reading the files the join manages")
 		state.drop_in = Files.read(ctx, DROP_IN)
 		state.sudoers = Files.read(ctx, SUDOERS)
 		if ctx.facts.family is DistroFamily.RHEL:
@@ -324,19 +327,23 @@ class AdLeaveTask(SysadminTask):
 		domain = self.__domain
 		steps: list[Step] = [LeaveStep(domain, ctx.params.flag("remove_account"), Validators.username(ctx.params.require_text("join_user")), state)]
 		notes = list(state.notes)
+		self.__left_alone = []
 		section = f"[domain/{domain.lower()}]"
 		if Files.managed(state.drop_in) and section in (state.drop_in or "").splitlines():
 			steps.append(RemoveManagedFileStep(DROP_IN, "Remove the SSSD drop-in", [Command.argv("systemctl", "try-restart", "sssd.service", mutates=True, needs_root=True)]))
 		elif state.drop_in is not None:
-			notes.append(f"{DROP_IN} is left alone: it is not the transitus drop-in of {domain}")
+			self.__left_alone.append(f"{DROP_IN} is left alone: it is not the transitus drop-in of {domain}")
+			notes.append(self.__left_alone[-1])
 		if Files.managed(state.sudoers):
 			steps.append(RemoveManagedFileStep(SUDOERS, "Remove the sudoers drop-in", []))
 		elif state.sudoers is not None:
-			notes.append(f"{SUDOERS} is left alone: it is not managed by transitus")
+			self.__left_alone.append(f"{SUDOERS} is left alone: it is not managed by transitus")
+			notes.append(self.__left_alone[-1])
 		if state.record is not None and state.record.restorable:
 			steps.append(RestoreAuthselectStep(state, state.record))
 		elif state.record is not None and state.record.profile is not None:
-			notes.append(f"the authselect profile recorded before the join ({TerminalText.preview(state.record.describe())}) is a custom one: restore it by hand")
+			self.__left_alone.append(f"the authselect profile recorded before the join ({TerminalText.preview(state.record.describe())}) is a custom one: restore it by hand")
+			notes.append(self.__left_alone[-1])
 		if ctx.facts.family in MANUAL_PAM:
 			notes.append(f"home directory creation stays on; to turn it off run `{MANUAL_PAM[ctx.facts.family]}` as root")
 		return Plan(steps, notes=notes)
@@ -347,6 +354,14 @@ class AdLeaveTask(SysadminTask):
 		removed = [result.title for result in report.results if result.status is StepStatus.APPLIED and result.title.startswith("Remove")]
 		if removed:
 			report.notes.append("Removed: " + ", ".join(removed))
+		report.add_row(
+			"Domain left",
+			self.__domain if any(result.title == LeaveStep.title and result.status is StepStatus.APPLIED for result in report.results) else "none (the host was not joined)",
+		)
+		report.add_row("Removed", len(removed))
+		lines = [*(f"removed: {title}" for title in removed), *(f"left alone: {note}" for note in self.__left_alone)]
+		if lines:
+			report.add_section("Removed and left alone", "\n".join(lines))
 		report.notes.append("Reboot: not required")
 		if ctx.facts.family in MANUAL_PAM:
 			report.next_actions.append(f"if domain users no longer log in here, turn off home directory creation: `{MANUAL_PAM[ctx.facts.family]}`")

@@ -133,8 +133,10 @@ class LvmExpandTask(SysadminTask):
 		self.__force_rescan = ctx.params.flag("force_rescan")
 		if self.__force_rescan and not self.__rescan:
 			raise ValidationError("force_rescan=true and rescan=false contradict each other; choose one")
+		ctx.progress(None, f"Reading the filesystem, partitions and volumes of {target}")
 		state = LvmStateReader(ctx.run).read(target)
 		self.__state = state
+		ctx.progress(None, "Checking the request and the tools")
 		self.__check_request(state)
 		self.__check_tools(ctx, state)
 		stamp = self.__now().strftime("%Y%m%d-%H%M%S")
@@ -181,9 +183,14 @@ class LvmExpandTask(SysadminTask):
 		if applied:
 			after = LvmStateReader(ctx.run, StepFailedError).read(state.target)
 		report.notes.append(self.__sizes(state, after))
+		report.add_row("Target", f"{state.target} ({state.lv.path})" if state.lv else state.target)
+		report.add_row("Size before", SizeFormatter.format(state.df.size))
+		if after is not None:
+			report.add_row("Size after", SizeFormatter.format(after.df.size))
 		backup = self.__backup_step
 		if backup is not None and any(result.title == backup.title and result.status is StepStatus.APPLIED for result in report.results):
 			report.notes.append(f"LVM metadata backup: {backup.path} (LVM also keeps its own copies in /etc/lvm/backup)")
+			report.add_row("Metadata backup", backup.path)
 		if after is not None and self.__more_to_grow(after):
 			report.next_actions.append("run this script again: the kernel now shows more space to grow")
 		elif report.outcome == "nothing to do" and self.__rescan and not self.__force_rescan:

@@ -532,11 +532,15 @@ class JoinPreflight:
 
 	def run(self) -> HostState:
 		state = HostState(self.__stamp())
+		self.__ctx.progress(None, "Checking the host name")
 		self.__hostname(state)
+		self.__ctx.progress(None, f"Discovering the domain controllers of {self.__settings.domain}")
 		self.__dns()
 		dc = self.__srv()
+		self.__ctx.progress(None, "Checking the time and the domain controller ports")
 		self.__time()
 		self.__ports(dc)
+		self.__ctx.progress(None, "Reading the join state, packages and PAM")
 		self.__membership(state)
 		self.__packages(state)
 		self.__pam(state)
@@ -1106,11 +1110,16 @@ class AdJoinTask(SysadminTask):
 		settings, state = self.__settings, self.__state
 		if any(result.title == BackupStep.title and result.status is StepStatus.APPLIED for result in report.results):
 			report.notes.append(f"Backup of the files the join changes: {state.backup_dir}")
+			report.add_row("Backup", state.backup_dir)
 		report.next_actions += list(dict.fromkeys(state.manual))
 		if report.outcome not in ("applied", "nothing to do"):
 			return
 		report.notes.append("Reboot: not required")
-		JoinVerifier(ctx, settings).verify(report)
+		report.add_row("Domain", settings.domain)
+		report.add_row("Computer account", settings.computer_name or "named after the host")
+		report.add_row("Login policy", "all domain users" if settings.login_policy is LoginPolicy.ALL else "only the listed groups and users")
+		ctx.progress(None, "Verifying the join")
+		report.add_row("Verified", "yes" if JoinVerifier(ctx, settings).verify(report) else "no")
 		example = settings.probe_user or "a domain user"
 		report.next_actions.append(f"log in as {example} ({settings.domain}) in a second SSH session before you close this one")
 
@@ -1142,13 +1151,16 @@ class AdJoinTask(SysadminTask):
 
 
 class JoinVerifier:
-	"""The read-only checks after a join; each result is a note of the summary."""
+	"""The read-only checks after a join; each result is a note of the summary and a line of the Verification section."""
 
 	def __init__(self, ctx: TaskContext, settings: JoinSettings) -> None:
 		self.__ctx = ctx
 		self.__settings = settings
+		self.__lines: list[str] = []
+		self.__passed = True
 
-	def verify(self, report: RunReport) -> None:
+	def verify(self, report: RunReport) -> bool:
+		"""Runs the checks; True when every one passed."""
 		settings = self.__settings
 		realms = self.__ctx.run(HostCommands.realm_list())
 		joined = realms.ok and RealmList.parse(realms.output).joined_to(settings.domain)
@@ -1161,10 +1173,14 @@ class JoinVerifier:
 		self.__note(report, "klist -k lists the host keytab", keytab.ok)
 		active = self.__ctx.run(Command.argv("systemctl", "is-active", "sssd.service", mutates=False))
 		self.__note(report, "sssd is active", active.ok and active.output.strip() == "active")
+		report.add_section("Verification", "\n".join(self.__lines), monospace=True)
+		return self.__passed
 
-	@staticmethod
-	def __note(report: RunReport, what: str, passed: bool) -> None:
-		report.notes.append(f"Verify: {what}: {'ok' if passed else 'FAILED'}")
+	def __note(self, report: RunReport, what: str, passed: bool) -> None:
+		line = f"{what}: {'ok' if passed else 'FAILED'}"
+		report.notes.append(f"Verify: {line}")
+		self.__lines.append(line)
+		self.__passed = self.__passed and passed
 
 
 # endregion

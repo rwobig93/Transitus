@@ -11,10 +11,10 @@ from typing import Any, cast
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import ExitCode, HostProbe, SysadminRunner
+from transitus_sysadmin import CommandResult, ExitCode, HostProbe, ResultStatus, SysadminRunner
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.privilege import SUDO_PROMPT_REGEX
-from transitus_sysadmin.testing import SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, ProbeOutput
+from transitus_sysadmin.testing import SSH_TAB, Answer, CommandTable, FakeTransitusClient, FakeUi, Invocation, ProbeOutput
 
 from ._ad_host import DOMAIN, JOIN, STAMP, AdRun, HostFile, SimulatedAdHost
 
@@ -484,6 +484,72 @@ class ParserTests(unittest.TestCase):
 		state = JOIN.AuthselectState.parse(SimulatedAdHost("rhel9").fixtures["authselect-current"].output)
 		self.assertEqual((state.profile, state.features, state.mkhomedir), ("sssd", ("with-silent-lastlog",), False))
 		self.assertFalse(JOIN.AuthselectState.parse("No existing configuration detected.\n").managed)
+
+
+class ResultTests(JoinCase):
+	def test_a_join_reports_the_domain_policy_backup_and_the_verification(self) -> None:
+		run, code = self.full_run(SimulatedAdHost("rhel9"), "computer_name=WEB01", "probe_user=alice")
+		self.assertEqual(code, ExitCode.OK, run.text)
+		self.assertEqual(
+			{label: value for label, value in run.rows().items() if label in ("Domain", "Computer account", "Login policy", "Backup", "Verified")},
+			{
+				"Domain": DOMAIN,
+				"Computer account": "WEB01",
+				"Login policy": "all domain users",
+				"Backup": f"/root/transitus-backup-{STAMP}",
+				"Verified": "yes",
+			},
+		)
+		verification = run.section("Verification")
+		self.assertTrue(verification.monospace)
+		self.assertEqual(
+			verification.text,
+			"\n".join(
+				[
+					f"realm list shows {DOMAIN} as kerberos-member: ok",
+					f"getent passwd alice@{DOMAIN}: ok",
+					f"id alice@{DOMAIN}: ok",
+					"klist -k lists the host keytab: ok",
+					"sssd is active: ok",
+				]
+			),
+		)
+		self.assertSafe(run)
+
+	def test_the_policy_row_names_a_restricted_login(self) -> None:
+		run, code = self.full_run(SimulatedAdHost("rhel9"), "login_policy=groups_users", "permit_groups=linux-admins")
+		self.assertEqual(code, ExitCode.OK, run.text)
+		self.assertEqual(run.rows()["Login policy"], "only the listed groups and users")
+
+	def test_a_failed_check_is_reported_as_not_verified(self) -> None:
+		def no_keytab(invocation: Invocation) -> Answer | None:
+			return Answer(CommandResult(1, "klist: no keytab\n"), mutates=False) if invocation.words[:2] == ("klist", "-k") else None
+
+		host = SimulatedAdHost("rhel9")
+		run = AdRun(host, overrides=[no_keytab])
+		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("secret", JOIN_SECRET, matching=JOIN_DIALOG).answer("confirm", True, True)
+		self.assertEqual(run.run(JOIN.AdJoinTask(), BASE), ExitCode.OK, run.text)
+		self.assertEqual(run.rows()["Verified"], "no")
+		self.assertIn("klist -k lists the host keytab: FAILED", run.section("Verification").text or "")
+
+	def test_a_declined_plan_reports_information_and_no_verification(self) -> None:
+		run = AdRun(SimulatedAdHost("rhel9"))
+		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("confirm", False)
+		run.run(JOIN.AdJoinTask(), BASE)
+		self.assertEqual(run.result.status, ResultStatus.INFO)
+		self.assertNotIn("Verified", run.rows())
+		self.assertEqual([section.title for section in run.result.sections if section.title == "Verification"], [])
+
+	def test_the_preflight_and_the_verifier_report_progress_in_order(self) -> None:
+		run, _ = self.full_run(SimulatedAdHost("rhel9"))
+		wanted = [
+			"Checking the host name",
+			f"Discovering the domain controllers of {DOMAIN}",
+			"Checking the time and the domain controller ports",
+			"Reading the join state, packages and PAM",
+			"Verifying the join",
+		]
+		self.assertEqual([message for _, message in run.progress if message in wanted], wanted)
 
 
 class FakeSdkTests(unittest.TestCase):

@@ -11,6 +11,7 @@
 //! | Ctrl+Shift+P | Open the settings window, or focus it when it is open (from any window) |
 //! | Ctrl+Shift+B | Focus the main window's workspace (and the keyboard to its terminal), from any window |
 //! | Ctrl+Shift+A | Open the profile editors |
+//! | Ctrl+Shift+M | Open the main window's View menu (from the main window only) |
 //! | Ctrl+Shift+R | Reconnect the session of the active tab (when its bar offers Reconnect) |
 //! | Ctrl+Shift+D | Disconnect the session of the active tab (when its bar offers Disconnect) |
 //! | Ctrl+Shift+F | Open or close the SFTP panel of the active SSH tab (when its bar offers it) |
@@ -125,10 +126,11 @@ pub enum Chord {
     Disconnect,
     Sftp,
     ConnectBar,
+    View,
 }
 
 impl Chord {
-    pub const ALL: [Chord; 7] = [
+    pub const ALL: [Chord; 8] = [
         Chord::Settings,
         Chord::Workspace,
         Chord::ProfileEditors,
@@ -136,6 +138,7 @@ impl Chord {
         Chord::Disconnect,
         Chord::Sftp,
         Chord::ConnectBar,
+        Chord::View,
     ];
 
     /// The letter that, with this chord's modifiers, makes it, under `connect`. A connect bar
@@ -145,6 +148,7 @@ impl Chord {
             Chord::Settings => 'p',
             Chord::Workspace => 'b',
             Chord::ProfileEditors => 'a',
+            Chord::View => 'm',
             Chord::Reconnect => 'r',
             Chord::Disconnect => 'd',
             Chord::Sftp => 'f',
@@ -182,6 +186,7 @@ impl Chord {
             Chord::Settings => "Ctrl+Shift+P",
             Chord::Workspace => "Ctrl+Shift+B",
             Chord::ProfileEditors => "Ctrl+Shift+A",
+            Chord::View => "Ctrl+Shift+M",
             Chord::Reconnect => "Ctrl+Shift+R",
             Chord::Disconnect => "Ctrl+Shift+D",
             Chord::Sftp => "Ctrl+Shift+F",
@@ -275,7 +280,11 @@ impl Chord {
             Chord::Reconnect => Some(BarAction::Reconnect),
             Chord::Disconnect => Some(BarAction::Disconnect),
             Chord::Sftp => Some(BarAction::Sftp),
-            Chord::Settings | Chord::Workspace | Chord::ProfileEditors | Chord::ConnectBar => None,
+            Chord::Settings
+            | Chord::Workspace
+            | Chord::ProfileEditors
+            | Chord::ConnectBar
+            | Chord::View => None,
         }
     }
 
@@ -283,7 +292,7 @@ impl Chord {
     /// from any window; the session chords act on the window the keys were pressed in: its
     /// session, or its connect prompt).
     pub const fn is_main_window_only(self) -> bool {
-        matches!(self, Chord::ProfileEditors)
+        matches!(self, Chord::ProfileEditors | Chord::View)
     }
 }
 
@@ -346,6 +355,7 @@ mod tests {
             ("d", Chord::Disconnect),
             ("f", Chord::Sftp),
             ("r", Chord::ConnectBar),
+            ("m", Chord::View),
         ];
         for (letter, chord) in expected {
             let modifiers = own_modifiers(chord);
@@ -603,13 +613,14 @@ mod tests {
                 Some(BarAction::Disconnect),
                 Some(BarAction::Sftp),
                 None,
+                None,
             ]
         );
         for chord in Chord::ALL {
             assert_eq!(
                 chord.is_main_window_only(),
-                chord == Chord::ProfileEditors,
-                "{chord:?}: only the profile editors need the main window's toolbar"
+                matches!(chord, Chord::ProfileEditors | Chord::View),
+                "{chord:?}: only the profile editors and the View menu need the main window's toolbar"
             );
         }
     }

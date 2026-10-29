@@ -55,6 +55,7 @@ The **View** button in the toolbar, left of **Settings**, opens a menu with a ch
 - Hiding the status bar removes it from the main window and from every extra window, and with it the session segment and the remote keyboard indicator; their shortcuts still work. Extra windows have no toolbar, so the main window's **View** menu is the one switch
 - While a part is hidden, Ctrl+Alt+Left (session list) and Ctrl+Alt+Down (drawer) do nothing, F6 skips it and Ctrl+Shift+F (Open SFTP) does nothing unless an SFTP panel is already open to close
 - In Session list mode the session list is the window itself and there is no drawer, so the menu offers **Status Bar** only
+- A terminal or remote desktop that holds the keyboard keeps Tab for itself, so Ctrl+Shift+M opens the menu from anywhere in the main window. The arrow keys move, Enter toggles an item and closing the menu returns the keyboard to the workspace; a menu opened with the button returns it to the **View** button. A remote host never receives Ctrl+Shift+M
 
 ## Title bar
 

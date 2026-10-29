@@ -327,6 +327,9 @@ pub struct App {
     session_details: Option<TabId>,
     /// The toolbar's View menu: shows and hides the session list, the drawer and the status bar.
     view_menu: ContextMenuState,
+    /// Whether the open View menu was opened by its chord, so closing it returns the keyboard to
+    /// the workspace instead of the View button.
+    view_menu_by_chord: bool,
     /// The screenshot run, when the environment asks for one.
     #[cfg(feature = "screenshots")]
     screenshots: Option<dev_screenshots::Run>,
@@ -601,6 +604,7 @@ impl App {
             paste_reviews: PasteReviews::default(),
             session_details: None,
             view_menu: ContextMenuState::new(layout::VIEW_BUTTON),
+            view_menu_by_chord: false,
             #[cfg(feature = "screenshots")]
             screenshots: None,
             #[cfg(test)]
@@ -845,8 +849,18 @@ impl App {
     fn route(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::OpenSettings => return self.open_settings(),
-            Message::OpenViewMenu => self.view_menu.open_on_content(),
-            Message::CloseViewMenu => return self.view_menu.close(),
+            Message::OpenViewMenu => {
+                self.view_menu_by_chord = false;
+                self.view_menu.open_on_content();
+            }
+            Message::CloseViewMenu => {
+                let focus = self.view_menu.close();
+                return if std::mem::take(&mut self.view_menu_by_chord) {
+                    self.focus_main_workspace()
+                } else {
+                    focus
+                };
+            }
             Message::Settings(message) => {
                 let local_api = matches!(message, settings_screen::Message::LocalApiToggled(_));
                 let stepped = matches!(message, settings_screen::Message::SectionStepped(_));
@@ -1315,6 +1329,19 @@ impl App {
         Task::none()
     }
 
+    /// Brings the main window forward and gives the keyboard back to the workspace's terminal, as
+    /// when it is clicked.
+    fn focus_main_workspace(&mut self) -> Task<Message> {
+        let main = self.windows.main_window();
+        let shown = self
+            .windows
+            .focus_window(main)
+            .map(Message::Windows)
+            .chain(self.panels.focus_workspace());
+        let sessions = self.after_windows_changed();
+        Task::batch([shown, sessions])
+    }
+
     /// Runs a chrome shortcut (12-44) the way the matching toolbar or status bar button would.
     /// Dropped while a dialog covers `window` or the main window (12-43): a chord already in
     /// flight when the dialog opened must not act on what is behind it.
@@ -1327,19 +1354,15 @@ impl App {
         }
         match chord {
             Chord::Settings => self.open_settings(),
-            Chord::Workspace => {
-                let main = self.windows.main_window();
-                // The keyboard goes back to the workspace's terminal, as when it is clicked.
-                let shown = self
-                    .windows
-                    .focus_window(main)
-                    .map(Message::Windows)
-                    .chain(self.panels.focus_workspace());
-                let sessions = self.after_windows_changed();
-                Task::batch([shown, sessions])
-            }
+            Chord::Workspace => self.focus_main_workspace(),
             Chord::ProfileEditors => {
                 self.route(Message::ProfileEditors(profile_editors::Message::Show))
+            }
+            Chord::View => {
+                let main = self.windows.main_window();
+                self.view_menu_by_chord = true;
+                self.view_menu.open_on_content();
+                self.windows.focus_window(main).map(Message::Windows)
             }
             Chord::Reconnect => self.active_tab_action(window, TabAction::Reconnect),
             Chord::Disconnect => self.active_tab_action(window, TabAction::Disconnect),
@@ -10207,5 +10230,56 @@ mod tests {
 
         assert_eq!(strips(&app), 0, "the workspace takes its room");
         assert!(!texts(app.view(window)).contains(&app_text(&app)));
+    }
+
+    #[test]
+    fn the_view_chord_opens_the_menu_from_the_main_window_only_and_not_over_a_modal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+
+        let _ = app.update(Message::Chrome(Some(window::Id::unique()), Chord::View));
+        assert!(!app.view_menu.is_open(), "another window has no toolbar");
+
+        open_modal(&mut app);
+        let _ = app.update(Message::Chrome(Some(main), Chord::View));
+        assert!(!app.view_menu.is_open(), "a dialog covers the chord");
+        close_modal(&mut app);
+
+        let _ = app.update(Message::Chrome(Some(main), Chord::View));
+        assert!(app.view_menu.is_open());
+    }
+
+    #[test]
+    fn a_menu_opened_by_the_chord_hands_the_keyboard_to_the_workspace_when_it_closes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let _ = app.update(Message::Panels(panels::Message::FocusNext));
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Panel);
+
+        let _ = app.update(Message::Chrome(Some(main), Chord::View));
+        let _ = app.update(Message::CloseViewMenu);
+
+        assert!(!app.view_menu.is_open());
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+        assert!(main_terminal_focused(&app));
+    }
+
+    #[test]
+    fn a_menu_opened_by_the_button_leaves_the_keyboard_with_the_panel_when_it_closes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let _ = app.update(Message::Chrome(Some(main), Chord::View));
+        let _ = app.update(Message::CloseViewMenu);
+        let _ = app.update(Message::Panels(panels::Message::FocusNext));
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Panel);
+
+        let _ = app.update(Message::OpenViewMenu);
+        let closed = app.update(Message::CloseViewMenu);
+
+        assert_eq!(closed.units(), 1, "only the focus request for the button");
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Panel);
     }
 }

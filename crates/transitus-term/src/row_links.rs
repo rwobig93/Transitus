@@ -5,7 +5,9 @@
 //! re-pointed at the destination's table (see `Row::push_from`). A row holds
 //! at most [`MAX_ROW_LINKS`] distinct links: slots are one byte, which keeps
 //! [`Cell`] at 8 bytes, and the bound keeps a hostile stream from growing a
-//! row without limit. A link that does not fit is not stored.
+//! row without limit. A link that does not fit is not stored. While the table holds 255 links
+//! that cells still use, each further distinct link re-compacts the table (O(columns)) and is
+//! still not stored; the work is bounded by the escape sequences sent.
 
 use std::sync::Arc;
 

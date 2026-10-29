@@ -35,7 +35,9 @@
 //! cleared and reused instead: its glyphs are forgotten, the epoch stays, and the uploads of
 //! new glyphs overwrite the page's texels on the GPU (nearest sampling of exact glyph
 //! rectangles never reads the stale texels around them). Only when every page holds a glyph
-//! of the current build does the atlas report [`AtlasFull`].
+//! of the current build does the atlas report [`AtlasFull`]. A bitmap larger than one page can
+//! never be stored and is reported as [`AtlasFull`] too; the fixed 14 px font at any display
+//! scale stays far below a page, so a configurable font size must revisit this.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};

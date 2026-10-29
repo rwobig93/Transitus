@@ -260,6 +260,9 @@ enum Kind {
     Paste(String),
     /// Scroll the view by pages.
     ScrollPage(isize),
+    /// Move the viewport top to this many rows below the oldest history row.
+    #[allow(dead_code, reason = "sent by the scrollbar layer")]
+    ScrollTo(u64),
     /// Stop the paste in flight.
     CancelPaste,
     /// Time to send the next paste chunk.
@@ -319,6 +322,7 @@ impl std::fmt::Debug for Kind {
             Self::Copy => f.write_str("Copy"),
             Self::Paste(text) => write!(f, "Paste({} bytes)", text.len()),
             Self::ScrollPage(pages) => f.debug_tuple("ScrollPage").field(pages).finish(),
+            Self::ScrollTo(top) => f.debug_tuple("ScrollTo").field(top).finish(),
             Self::CancelPaste => f.write_str("CancelPaste"),
             Self::PasteTick => f.write_str("PasteTick"),
             Self::Pointer(input) => f.debug_tuple("Pointer").field(input).finish(),
@@ -421,6 +425,50 @@ struct RenderState {
     /// The IME preedit's glyphs, rasterized with the frame.
     preedit: Vec<PreeditGlyph>,
 }
+
+/// Where the viewport sits in the scrollback, in rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollMetrics {
+    /// Rows of history above the live screen.
+    pub history: u64,
+    /// Rows the viewport shows.
+    pub rows: u64,
+    /// Rows between the oldest history row and the viewport top; `history` follows output.
+    pub top: u64,
+}
+
+#[allow(dead_code, reason = "read by the scrollbar layer")]
+impl ScrollMetrics {
+    /// The thumb inside a track `track` px long, as (offset, length) in px: the length is the
+    /// share of all rows the viewport shows, never below `min_thumb` or above the track; the
+    /// offset runs from 0 at the oldest row to `track - length` at the live position.
+    pub fn thumb(self, track: f32, min_thumb: f32) -> (f32, f32) {
+        let track = f64::from(track.max(0.0));
+        let total = self.history.saturating_add(self.rows).max(1) as f64;
+        let len = (track * self.rows as f64 / total).clamp(f64::from(min_thumb).min(track), track);
+        let travel = track - len;
+        let offset = if self.history == 0 {
+            0.0
+        } else {
+            travel * self.top.min(self.history) as f64 / self.history as f64
+        };
+        (offset as f32, len as f32)
+    }
+
+    /// The `top` for a thumb whose offset is `offset` px in the same track, the inverse of
+    /// [`thumb`](Self::thumb), clamped to the history.
+    pub fn top_for(self, offset: f32, track: f32, min_thumb: f32) -> u64 {
+        let travel = f64::from(track) - f64::from(self.thumb(track, min_thumb).1);
+        if !travel.is_finite() || travel <= 0.0 {
+            return 0;
+        }
+        let share = (f64::from(offset) / travel).clamp(0.0, 1.0);
+        (share * self.history as f64).round() as u64
+    }
+}
+
+/// Logical pixels at the right edge reserved for the scrollbar.
+pub(crate) const SCROLLBAR_GUTTER: f32 = 10.0;
 
 /// One terminal: parser state plus its render cache. See the module docs.
 pub struct Terminal {
@@ -731,6 +779,27 @@ impl Terminal {
         }
     }
 
+    /// Where the viewport sits in the history, for a scrollbar; `None` on the alternate screen
+    /// and while there is no history.
+    #[allow(dead_code, reason = "read by the scrollbar layer")]
+    pub fn scroll_metrics(&self) -> Option<ScrollMetrics> {
+        let (grid, sb) = (self.parser.grid(), self.parser.scrollback());
+        let history = sb.len() as u64;
+        (!grid.is_alt() && history > 0).then(|| ScrollMetrics {
+            history,
+            rows: grid.rows() as u64,
+            top: self.top_abs() - sb.first_abs(),
+        })
+    }
+
+    /// Moves the viewport top to `top` rows below the oldest history row
+    /// ([`ScrollMetrics::top`]); the live position follows output again.
+    pub fn scroll_to(&mut self, top: u64) {
+        let target = self.parser.scrollback().first_abs().saturating_add(top);
+        let delta = i128::from(target) - i128::from(self.top_abs());
+        self.scroll_display(delta.clamp(isize::MIN as i128, isize::MAX as i128) as isize);
+    }
+
     /// The hyperlink under the pointer, as stored by the parser (show `uri`, never cell text).
     pub fn hovered_link(&self) -> Option<&Hyperlink> {
         self.hovered.as_ref()
@@ -784,6 +853,10 @@ impl Terminal {
             Kind::ScrollPage(pages) => {
                 let rows = isize::try_from(self.grid_size().0).unwrap_or(isize::MAX);
                 self.scroll_display(pages.saturating_mul(rows));
+                None
+            }
+            Kind::ScrollTo(top) => {
+                self.scroll_to(top);
                 None
             }
             Kind::CancelPaste => {
@@ -1053,7 +1126,13 @@ impl Terminal {
 
     /// Grid size that fits `size` (logical) at `scale`; `None` when too small to matter.
     fn fit(&self, size: Size, scale: f32) -> Option<(usize, usize)> {
-        fit_grid(size, scale, &self.measure(scale), padding_px(scale))
+        fit_grid(
+            size,
+            scale,
+            &self.measure(scale),
+            padding_px(scale),
+            gutter_px(scale),
+        )
     }
 
     /// Rebuilds the shared frame if anything changed since the last build.
@@ -2005,12 +2084,26 @@ fn padding_px(scale: f32) -> u16 {
     (PADDING * scale).round().clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// Rows and columns of `metrics` cells fitting `size` (logical) at `scale` inside `padding`
-/// (physical); `None` when not even one cell fits (a minimized or collapsed widget), so the
-/// grid is left alone instead of being re-wrapped to its minimum.
-fn fit_grid(size: Size, scale: f32, metrics: &CellMetrics, padding: u16) -> Option<(usize, usize)> {
+/// The scrollbar gutter in physical pixels at `scale`.
+fn gutter_px(scale: f32) -> u16 {
+    (SCROLLBAR_GUTTER * scale)
+        .round()
+        .clamp(0.0, f32::from(u16::MAX)) as u16
+}
+
+/// Rows and columns of `metrics` cells fitting `size` (logical) at `scale` inside `padding` and
+/// beside the scrollbar `gutter` (physical, taken from the width only); `None` when not even one
+/// cell fits (a minimized or collapsed widget), so the grid is left alone instead of being
+/// re-wrapped to its minimum.
+fn fit_grid(
+    size: Size,
+    scale: f32,
+    metrics: &CellMetrics,
+    padding: u16,
+    gutter: u16,
+) -> Option<(usize, usize)> {
     let pad = 2.0 * f32::from(padding);
-    let width = size.width * scale - pad;
+    let width = size.width * scale - pad - f32::from(gutter);
     let height = size.height * scale - pad;
     let (cw, ch) = (f32::from(metrics.width), f32::from(metrics.height));
     if !(width >= cw && height >= ch) {
@@ -2707,19 +2800,229 @@ mod tests {
         for scale in [1.0, 1.25, 1.5] {
             let m = fonts.with(|f| f.metrics(DEFAULT_FONT_SIZE, scale));
             let pad = padding_px(scale);
-            let (rows, cols) = fit_grid(Size::new(801.0, 403.0), scale, &m, pad).expect("fits");
-            let used_w = cols as f32 * f32::from(m.width) + 2.0 * f32::from(pad);
+            let gutter = gutter_px(scale);
+            let (rows, cols) =
+                fit_grid(Size::new(801.0, 403.0), scale, &m, pad, gutter).expect("fits");
+            let used_w =
+                cols as f32 * f32::from(m.width) + 2.0 * f32::from(pad) + f32::from(gutter);
             let used_h = rows as f32 * f32::from(m.height) + 2.0 * f32::from(pad);
             assert!(used_w <= 801.0 * scale && used_w + f32::from(m.width) > 801.0 * scale);
             assert!(used_h <= 403.0 * scale && used_h + f32::from(m.height) > 403.0 * scale);
         }
         let m = fonts.with(|f| f.metrics(DEFAULT_FONT_SIZE, 1.0));
-        assert_eq!(fit_grid(Size::new(0.0, 0.0), 1.0, &m, 4), None);
-        assert_eq!(fit_grid(Size::new(800.0, 5.0), 1.0, &m, 4), None);
-        assert_eq!(fit_grid(Size::new(f32::NAN, 100.0), 1.0, &m, 4), None);
+        assert_eq!(fit_grid(Size::new(0.0, 0.0), 1.0, &m, 4, 10), None);
+        assert_eq!(fit_grid(Size::new(800.0, 5.0), 1.0, &m, 4, 10), None);
+        assert_eq!(fit_grid(Size::new(f32::NAN, 100.0), 1.0, &m, 4, 10), None);
         // One cell wide still clamps to the grid minimum instead of looping on resize.
-        let narrow = fit_grid(Size::new(20.0, 100.0), 1.0, &m, 4).expect("one column");
+        let one_cell = Size::new(18.0 + f32::from(m.width) + 1.0, 100.0);
+        let narrow = fit_grid(one_cell, 1.0, &m, 4, 10).expect("one column");
         assert_eq!(narrow.1, transitus_term::grid::MIN_COLS);
+    }
+
+    fn lines(count: usize) -> Vec<u8> {
+        (0..count)
+            .flat_map(|n| format!("line {n}\r\n").into_bytes())
+            .collect()
+    }
+
+    #[test]
+    fn scroll_metrics_follow_the_viewport_and_hide_without_history() {
+        let mut terminal = terminal(10, 20);
+        assert_eq!(terminal.scroll_metrics(), None, "no history yet");
+
+        terminal.feed(&lines(50));
+        let history = terminal.parser.scrollback().len() as u64;
+        assert!(history > 0);
+        assert_eq!(
+            terminal.scroll_metrics(),
+            Some(ScrollMetrics {
+                history,
+                rows: 10,
+                top: history
+            }),
+            "following output the top is the live row"
+        );
+
+        terminal.scroll_display(-5);
+        assert_eq!(terminal.scroll_metrics().map(|m| m.top), Some(history - 5));
+        terminal.scroll_display(isize::MIN / 2);
+        assert_eq!(terminal.scroll_metrics().map(|m| m.top), Some(0));
+
+        terminal.feed(b"\x1b[?1049h");
+        assert_eq!(terminal.scroll_metrics(), None, "hidden on the alt screen");
+        terminal.feed(b"\x1b[?1049l");
+        assert!(terminal.scroll_metrics().is_some());
+    }
+
+    #[test]
+    fn scroll_metrics_keep_the_top_inside_the_history_while_old_rows_are_evicted() {
+        let mut terminal = terminal(10, 20);
+        terminal.set_scrollback(ScrollbackConfig::for_lines(20));
+        terminal.feed(&lines(100));
+        let metrics = terminal.scroll_metrics().expect("history");
+        assert_eq!(metrics.history, 20);
+        assert_eq!(metrics.top, 20);
+
+        terminal.scroll_display(-8);
+        let first = terminal.parser.scrollback().first_abs();
+        let before = terminal.scroll_metrics().expect("history");
+        assert_eq!(before.top, 12);
+
+        terminal.feed(&lines(3));
+        let evicted = terminal.parser.scrollback().first_abs() - first;
+        assert_eq!(evicted, 3);
+        let after = terminal.scroll_metrics().expect("history");
+        assert!(after.top <= after.history);
+        assert_eq!(after.top, before.top - evicted, "the anchored row moves up");
+
+        terminal.feed(&lines(500));
+        let evicted_all = terminal.scroll_metrics().expect("history");
+        assert_eq!(
+            evicted_all.top, 0,
+            "an evicted anchor stays at the oldest row"
+        );
+    }
+
+    #[test]
+    fn the_thumb_is_proportional_never_tiny_and_runs_the_whole_track() {
+        let at = |top| ScrollMetrics {
+            history: 90,
+            rows: 10,
+            top,
+        };
+        let (offset, len) = at(0).thumb(200.0, 24.0);
+        assert_eq!(
+            (offset, len),
+            (0.0, 24.0),
+            "10% of 200 is below the minimum"
+        );
+        let (offset, len) = at(90).thumb(1000.0, 24.0);
+        assert_eq!((offset, len), (900.0, 100.0), "live sits at the end");
+        assert_eq!(at(45).thumb(1000.0, 24.0), (450.0, 100.0));
+        assert_eq!(at(0).thumb(1000.0, 24.0).0, 0.0);
+        let (offset, len) = at(90).thumb(200.0, 24.0);
+        assert_eq!(
+            offset + len,
+            200.0,
+            "the minimum thumb still ends at the track end"
+        );
+
+        let tiny = at(45);
+        assert_eq!(
+            tiny.thumb(0.0, 24.0),
+            (0.0, 0.0),
+            "no track, no divide by zero"
+        );
+        assert_eq!(
+            tiny.thumb(10.0, 24.0),
+            (0.0, 10.0),
+            "a thumb never exceeds the track"
+        );
+        assert_eq!(tiny.top_for(5.0, 0.0, 24.0), 0);
+        assert_eq!(tiny.top_for(5.0, 10.0, 24.0), 0, "no room to travel");
+    }
+
+    #[test]
+    fn the_thumb_offset_maps_back_to_the_row_and_clamps_past_the_ends() {
+        for (history, track) in [(1, 300.0), (90, 600.0), (100_000, 600.0), (3, 100.0)] {
+            let metrics = |top| ScrollMetrics {
+                history,
+                rows: 10,
+                top,
+            };
+            for top in [0, history / 3, history / 2, history - history / 7, history] {
+                let (offset, _) = metrics(top).thumb(track, 24.0);
+                let back = metrics(top).top_for(offset, track, 24.0);
+                assert!(
+                    back.abs_diff(top) <= 1,
+                    "{history}: {top} came back as {back}"
+                );
+            }
+            let any = metrics(0);
+            assert_eq!(any.top_for(-50.0, track, 24.0), 0);
+            assert_eq!(any.top_for(track * 2.0, track, 24.0), history);
+        }
+
+        let huge = ScrollMetrics {
+            history: u64::from(u32::MAX),
+            rows: u64::from(u32::MAX),
+            top: u64::from(u32::MAX),
+        };
+        let (offset, len) = huge.thumb(600.0, 24.0);
+        assert!(offset >= 0.0 && offset + len <= 600.0 + 1e-3);
+        assert_eq!(huge.top_for(f32::MAX, 600.0, 24.0), u64::from(u32::MAX));
+        let enormous = ScrollMetrics {
+            history: u64::MAX,
+            rows: u64::MAX,
+            top: u64::MAX,
+        };
+        assert!(enormous.thumb(600.0, 24.0).1 <= 600.0);
+    }
+
+    #[test]
+    fn scroll_to_sets_the_anchor_follows_at_the_end_and_clamps() {
+        let mut terminal = terminal(10, 20);
+        terminal.feed(&lines(100));
+        let history = terminal.parser.scrollback().len() as u64;
+        let first = terminal.parser.scrollback().first_abs();
+
+        terminal.scroll_to(0);
+        assert_eq!(terminal.top_abs(), first);
+        assert_eq!(terminal.scroll_metrics().map(|m| m.top), Some(0));
+        terminal.scroll_to(7);
+        assert_eq!(terminal.scroll_anchor, Some(first + 7));
+
+        terminal.scroll_to(history);
+        assert_eq!(terminal.scroll_anchor, None, "the live row follows output");
+        terminal.scroll_to(3);
+        terminal.scroll_to(u64::MAX);
+        assert_eq!(terminal.scroll_anchor, None, "out of range clamps to live");
+        terminal.scroll_to(0);
+        terminal.scroll_to(history + 10);
+        assert_eq!(terminal.top_abs(), terminal.live_abs());
+
+        terminal.feed(b"\x1b[?1049h");
+        let generation = terminal.generation;
+        terminal.scroll_to(0);
+        assert_eq!(
+            terminal.generation, generation,
+            "no history on the alt screen"
+        );
+    }
+
+    #[test]
+    fn a_scroll_to_message_moves_the_viewport_and_redraws() {
+        let mut terminal = terminal(10, 20);
+        terminal.feed(&lines(100));
+        let generation = terminal.generation;
+
+        send(&mut terminal, Kind::ScrollTo(0));
+        assert!(terminal.generation > generation);
+        assert_eq!(terminal.scroll_metrics().map(|m| m.top), Some(0));
+        let generation = terminal.generation;
+        send(&mut terminal, Kind::ScrollTo(0));
+        assert_eq!(terminal.generation, generation, "already there");
+    }
+
+    #[test]
+    fn the_scrollbar_gutter_is_taken_from_the_width_before_whole_cells_are_counted() {
+        let fonts = Fonts::embedded();
+        for scale in [1.0, 1.25, 1.5] {
+            let m = fonts.with(|f| f.metrics(DEFAULT_FONT_SIZE, scale));
+            let (pad, gutter) = (padding_px(scale), gutter_px(scale));
+            assert_eq!(gutter, (SCROLLBAR_GUTTER * scale).round() as u16);
+            let cells = 40.0 * f32::from(m.width);
+            let exact = (cells + 2.0 * f32::from(pad) + f32::from(gutter)) / scale;
+            let cols = |width: f32| fit_grid(Size::new(width, 400.0), scale, &m, pad, gutter);
+            assert_eq!(cols(exact).map(|dims| dims.1), Some(40), "{scale}");
+            assert_eq!(
+                cols(exact - 1.0 / scale).map(|dims| dims.1),
+                Some(39),
+                "one pixel less loses a column at {scale}"
+            );
+            let without = fit_grid(Size::new(exact, 400.0), scale, &m, pad, 0).expect("fits");
+            assert!(without.1 >= 40, "{scale}");
+        }
     }
 
     #[test]
@@ -3800,7 +4103,7 @@ mod tests {
             let pad = 2.0 * f32::from(shared.padding);
             let (rows, cols) = terminal.grid_size();
             Size::new(
-                cols as f32 * f32::from(metrics.width) + pad,
+                cols as f32 * f32::from(metrics.width) + pad + f32::from(gutter_px(terminal.scale)),
                 rows as f32 * f32::from(metrics.height) + pad,
             )
         };

@@ -302,6 +302,7 @@ mod tests {
                 channels: channels.into(),
                 action_bar: None,
                 action_bar_position: None,
+                gateway: None,
             }),
             schema_version: Session::SCHEMA_VERSION,
             description: String::new(),

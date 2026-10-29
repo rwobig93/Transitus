@@ -558,6 +558,9 @@ class FtpSettings(TypedDict):
 	passive: bool
 	security: FtpSecurity
 
+# Whose credential signs in to the RD Gateway: "same_as_session" (the credential the session signs in with, the default), "ask" (asked for each time) or the id of a vault entry.
+GatewayCredential: TypeAlias = Literal["same_as_session"] | Literal["ask"] | VaultId
+
 class GetDefaultProfileRequest(TypedDict):
 	kind: ProfileKind
 
@@ -1175,6 +1178,8 @@ class ProtocolConfigRdp(TypedDict):
 	"""The vault entry the session signs in with; absent inherits (none)."""
 	display: NotRequired[RdpDisplayOverrides]
 	"""Scale and monitors; a unit left out, or the whole table, inherits."""
+	gateway: NotRequired[RdpGatewayChoice | None]
+	"""The RD Gateway the session reaches the server through; absent inherits (none)."""
 	host: str
 	port: NotRequired[int | None]
 	"""The port; absent inherits (3389)."""
@@ -1337,6 +1342,18 @@ class RdpDriveShare(TypedDict):
 
 RdpDriveShareChoice: TypeAlias = Literal["off"] | RdpDriveShare
 
+class RdpGateway(TypedDict):
+	"""An RD Gateway: the host and port dialed over HTTPS, and whose credential signs in to it."""
+
+	credential: NotRequired[GatewayCredential]
+	"""Whose credential signs in to the gateway; absent means the session's own."""
+	host: str
+	"""A host name, an IPv4 address or a bracketed IPv6 address, without scheme, path or port."""
+	port: NotRequired[int | None]
+	"""The port dialed; absent means 443."""
+
+RdpGatewayChoice: TypeAlias = Literal["none"] | RdpGateway
+
 class RdpMonitorChoice(TypedDict):
 	"""The local monitors an RDP session uses. Monitors are remembered by OS name and the ones left out are stored, so a monitor plugged in later starts selected."""
 
@@ -1354,6 +1371,8 @@ class RdpOverrides(TypedDict):
 	"""The edge of the desktop the remote action bar sits on."""
 	clipboard: NotRequired[VncClipboard | None]
 	drive: NotRequired[RdpDriveShareChoice | None]
+	gateway: NotRequired[RdpGatewayChoice | None]
+	"""The RD Gateway the session reaches the server through; none connects directly."""
 	monitors: NotRequired[RdpMonitorChoice | None]
 	reconnect_attempts: NotRequired[int | None]
 	"""Retries of a lost connection; 0 turns auto-reconnect off."""
@@ -1390,6 +1409,8 @@ class RdpSessionConfig(TypedDict):
 	"""The vault entry the session signs in with; absent inherits (none)."""
 	display: NotRequired[RdpDisplayOverrides]
 	"""Scale and monitors; a unit left out, or the whole table, inherits."""
+	gateway: NotRequired[RdpGatewayChoice | None]
+	"""The RD Gateway the session reaches the server through; absent inherits (none)."""
 	host: str
 	port: NotRequired[int | None]
 	"""The port; absent inherits (3389)."""
@@ -1407,6 +1428,8 @@ class RdpSettings(TypedDict):
 	"""The edge of the desktop the remote action bar sits on."""
 	clipboard: VncClipboard
 	drive: RdpDriveShareChoice
+	gateway: RdpGatewayChoice
+	"""The RD Gateway the session reaches the server through; none connects directly."""
 	monitors: RdpMonitorChoice
 	reconnect_attempts: int
 	"""Retries of a lost connection; 0 turns auto-reconnect off."""

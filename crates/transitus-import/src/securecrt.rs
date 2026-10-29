@@ -862,6 +862,7 @@ impl MappedSession {
                 channels: RdpChannelSettings::default().into(),
                 action_bar: None,
                 action_bar_position: None,
+                gateway: None,
             }),
             Kind::Serial => unreachable!("serial sessions are mapped by `serial`"),
             Kind::LocalShell => unreachable!("local shell sessions are mapped by `local_shell`"),

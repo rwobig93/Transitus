@@ -136,7 +136,15 @@ impl Sources {
                     .flatten()
                     .any(|forward| forward.socks_credential() == Some(id))
             });
-            if session.protocol.credential() == Some(id) || proxy == Some(id) || forward {
+            let gateway = session
+                .protocol
+                .rdp_gateway()
+                .and_then(|gateway| gateway.credential.id());
+            if session.protocol.credential() == Some(id)
+                || proxy == Some(id)
+                || gateway == Some(id)
+                || forward
+            {
                 count += 1;
             }
         }

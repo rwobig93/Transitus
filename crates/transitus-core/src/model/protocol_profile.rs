@@ -12,8 +12,8 @@ use crate::model::{
     CleartextOverrides, CleartextSettings, ConnectThroughOverrides, ConnectThroughSettings,
     CredentialChoice, CredentialRef, EndpointOverrides, EndpointSettings, FtpOverrides,
     FtpSettings, KeepaliveOverrides, KeepaliveSettings, KnockSequence, LoginOverrides,
-    LoginSettings, PortForwardSpec, ProtocolConfig, ProxyChoice, RdpOverrides, RdpScale,
-    RdpSettings, RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SerialLineOverrides,
+    LoginSettings, PortForwardSpec, ProtocolConfig, ProxyChoice, RdpGatewayChoice, RdpOverrides,
+    RdpScale, RdpSettings, RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SerialLineOverrides,
     SerialLineSettings, SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides,
     SshExtrasSettings, TabTitleOverrides, TabTitleSettings, TelnetOverrides, TelnetSettings,
     TerminalGroupSettings, TerminalOverrides, VncOverrides, VncSettings, id_type,
@@ -150,7 +150,7 @@ pub trait ProtocolProfile {
     fn problems(&self) -> Vec<String>;
 
     /// The vault entries this profile holds: its credential, the credential of its connect-through
-    /// hop and the logins of its dynamic forwards.
+    /// hop, the logins of its dynamic forwards and the credential of its RD Gateway.
     fn credentials(&self) -> Vec<CredentialRef>;
 
     fn terminal(&self) -> Option<&TerminalOverrides> {
@@ -182,6 +182,10 @@ pub trait ProtocolProfile {
     }
 
     fn remote_desktop_mut(&mut self) -> Option<&mut RemoteDesktopUiOverrides> {
+        None
+    }
+
+    fn rdp_mut(&mut self) -> Option<&mut RdpOverrides> {
         None
     }
 }
@@ -328,6 +332,11 @@ impl OverlayCheck for RdpOverrides {
                 "the reconnect attempts must be at most {RDP_MAX_RECONNECT_ATTEMPTS}"
             ));
         }
+        if let Some(RdpGatewayChoice::Via(gateway)) = &self.gateway
+            && let Err(err) = gateway.validate()
+        {
+            problems.push(err.to_string());
+        }
     }
 }
 
@@ -341,6 +350,14 @@ impl OverlayCredentials for ConnectThroughOverrides {
     fn collect_credentials(&self, found: &mut Vec<CredentialRef>) {
         if let Some(ProxyChoice::Via(proxy)) = &self.connect_through {
             found.extend(proxy.credential());
+        }
+    }
+}
+
+impl OverlayCredentials for RdpOverrides {
+    fn collect_credentials(&self, found: &mut Vec<CredentialRef>) {
+        if let Some(RdpGatewayChoice::Via(gateway)) = &self.gateway {
+            found.extend(gateway.credential.id());
         }
     }
 }
@@ -369,7 +386,6 @@ no_credentials!(
     TabTitleOverrides,
     TelnetOverrides,
     SerialLineOverrides,
-    RdpOverrides,
     VncOverrides,
     RemoteDesktopUiOverrides,
     FtpOverrides,
@@ -428,6 +444,11 @@ macro_rules! group_accessors {
     (remote_desktop) => {
         fn remote_desktop_mut(&mut self) -> Option<&mut RemoteDesktopUiOverrides> {
             Some(&mut self.remote_desktop)
+        }
+    };
+    (rdp) => {
+        fn rdp_mut(&mut self) -> Option<&mut RdpOverrides> {
+            Some(&mut self.rdp)
         }
     };
     ($other:ident) => {};

@@ -2,11 +2,12 @@
 
 use transitus_core::model::ProtocolProfile;
 use transitus_core::model::{
-    AlgorithmChoice, CredentialChoice, FtpProtocolProfile, LocalShellProtocolProfile,
-    PortForwardSpec, ProfileChoice, ProfileProtocol, ProtocolProfileId, ProxyChoice,
-    RdpBarPosition, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile,
-    SftpProtocolProfile, SshProtocolProfile, TabTitle, TabTitleMode, TelnetProtocolProfile,
-    VncProtocolProfile,
+    AlgorithmChoice, CredentialChoice, FtpProtocolProfile, GatewayCredential,
+    LocalShellProtocolProfile, PortForwardSpec, ProfileChoice, ProfileProtocol, ProtocolProfileId,
+    ProxyChoice, RdpBarPosition, RdpChannelOverrides, RdpDisplayOverrides, RdpGateway,
+    RdpGatewayChoice, RdpProtocolProfile, RdpSessionConfig, ScpProtocolProfile,
+    SerialProtocolProfile, SftpProtocolProfile, SshProtocolProfile, TabTitle, TabTitleMode,
+    TelnetProtocolProfile, VncProtocolProfile,
 };
 use transitus_core::profiles::protocol::ProtocolDefaults;
 
@@ -710,6 +711,11 @@ fn every_credential_a_profile_reports_can_be_cleared() {
     telnet.connect_through.connect_through = hop();
     let mut rdp = profile_of!(RdpProtocolProfile);
     rdp.connect_through.connect_through = hop();
+    rdp.rdp.gateway = Some(RdpGatewayChoice::Via(RdpGateway {
+        host: "gw.example.com".into(),
+        port: None,
+        credential: GatewayCredential::Use(held),
+    }));
     let mut vnc = profile_of!(VncProtocolProfile);
     vnc.connect_through.connect_through = hop();
     let mut ftp = profile_of!(FtpProtocolProfile);
@@ -797,6 +803,96 @@ fn session_dynamic_forward_logins_are_cleared_and_listed() {
         .map(|field| (field.item.as_str(), field.field.as_str()))
         .collect();
     assert_eq!(listed, [("tunnel", "credential")]);
+}
+
+/// An RDP session whose gateway signs in with `credential`.
+fn gateway_session(name: &str, credential: GatewayCredential) -> Session {
+    let mut session = ssh_session(name, None);
+    session.protocol = ProtocolConfig::Rdp(RdpSessionConfig {
+        host: format!("{name}.example"),
+        port: None,
+        display: RdpDisplayOverrides::default(),
+        credential: None,
+        proxy: None,
+        security: None,
+        reconnect_attempts: None,
+        channels: RdpChannelOverrides::default(),
+        action_bar: None,
+        action_bar_position: None,
+        gateway: Some(RdpGatewayChoice::Via(RdpGateway {
+            host: "gw.example.com".into(),
+            port: None,
+            credential,
+        })),
+    });
+    session
+}
+
+#[test]
+fn a_session_exports_the_vault_entry_of_its_rd_gateway_and_only_that() {
+    let mut source = Install::new();
+    let entry = VaultEntry::new(EntryKind::Password(Secret::new("gateway secret".into())));
+    source.vault.put_entry(&entry).expect("put entry");
+    let used = gateway_session("office", GatewayCredential::Use(entry.id));
+    let shared = gateway_session("shared", GatewayCredential::SameAsSession);
+    source.save(&used);
+    source.save(&shared);
+    let export = |sessions: Vec<SessionId>| {
+        let selection = Selection {
+            sessions,
+            include_credentials: true,
+            ..Selection::default()
+        };
+        Exporter::new(&source.stores)
+            .with_vault(&source.vault)
+            .bundle(&selection)
+            .expect("bundle")
+    };
+
+    let ids = |bundle: &ImportBundle| bundle.credentials.iter().map(|e| e.id).collect::<Vec<_>>();
+    assert_eq!(ids(&export(vec![used.id])), [entry.id]);
+    assert!(ids(&export(vec![shared.id])).is_empty());
+}
+
+#[test]
+fn a_gateway_credential_left_out_becomes_ask_and_is_listed() {
+    let (left_out, kept) = (CredentialRef::random(), CredentialRef::random());
+    let asking = gateway_session("asks", GatewayCredential::Ask);
+    let mut bundle = ImportBundle {
+        entities: Entities {
+            sessions: vec![
+                gateway_session("office", GatewayCredential::Use(left_out)),
+                gateway_session("branch", GatewayCredential::Use(kept)),
+                asking.clone(),
+            ],
+            ..Entities::default()
+        },
+        ..ImportBundle::default()
+    };
+
+    let unmapped = bundle.without_credential_refs(&HashSet::from([left_out]));
+
+    let gateways: Vec<GatewayCredential> = bundle
+        .entities
+        .sessions
+        .iter()
+        .map(|session| session.protocol.rdp_gateway().expect("gateway").credential)
+        .collect();
+    assert_eq!(
+        gateways,
+        [
+            GatewayCredential::Ask,
+            GatewayCredential::Use(kept),
+            GatewayCredential::Ask
+        ],
+        "an explicit ask, never the session login"
+    );
+    assert_eq!(bundle.entities.sessions[2], asking);
+    let listed: Vec<(&str, &str)> = unmapped
+        .iter()
+        .map(|field| (field.item.as_str(), field.field.as_str()))
+        .collect();
+    assert_eq!(listed, [("office", "credential")]);
 }
 
 /// The empty "Default" profile of every protocol and its default pointer, as a fresh install

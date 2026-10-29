@@ -937,6 +937,7 @@ mod from_v1 {
                 },
                 action_bar: None,
                 action_bar_position: None,
+                gateway: None,
             }),
             ProtocolConfigV1::Vnc(c) => ProtocolConfig::Vnc(VncSessionConfig {
                 host: c.host,
@@ -1111,6 +1112,7 @@ mod written {
                 channels: RdpChannelOverrides::default(),
                 action_bar: None,
                 action_bar_position: None,
+                gateway: None,
             }),
             "vnc" => ProtocolConfig::Vnc(VncSessionConfig {
                 host: "h".into(),

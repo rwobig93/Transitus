@@ -90,6 +90,7 @@ fn config(protocol: ProfileProtocol) -> ProtocolConfig {
             channels: RdpChannelSettings::default().into(),
             action_bar: None,
             action_bar_position: None,
+            gateway: None,
         }),
         ProfileProtocol::Vnc => ProtocolConfig::Vnc(VncSessionConfig {
             host: "h".to_owned(),
@@ -982,6 +983,46 @@ fn blink_and_scrollback_round_trip_on_the_terminal_kinds() {
     check::<TelnetProtocolProfile>(&data, set);
     check::<SerialProtocolProfile>(&data, set);
     check::<LocalShellProtocolProfile>(&data, set);
+}
+
+#[test]
+fn the_gateway_round_trips_on_the_rdp_kind_checks_its_host_and_an_older_profile_leaves_it_unset() {
+    use crate::model::{GatewayCredential, RdpGateway, RdpGatewayChoice};
+
+    let data = Data::new();
+    let rdp = data.profiles::<RdpProtocolProfile>();
+    let mut profile = RdpProtocolProfile::blank("Office".to_owned());
+    let older = toml::to_string(&profile).expect("toml");
+    assert!(!older.contains("gateway"), "{older}");
+    assert_eq!(profile.rdp.gateway, None);
+    let credential = CredentialRef::random();
+    let via = RdpGatewayChoice::Via(RdpGateway {
+        host: "gw.example.com".to_owned(),
+        port: Some(8443),
+        credential: GatewayCredential::Use(credential),
+    });
+    profile.rdp.gateway = Some(via.clone());
+    rdp.store.save(&profile).expect("save");
+    assert_eq!(rdp.store.load(profile.id).expect("load"), profile);
+    assert_eq!(profile.credentials(), [credential]);
+    assert!(profile.problems().is_empty(), "{:?}", profile.problems());
+    let reloaded: RdpProtocolProfile = toml::from_str(&older).expect("an older file loads");
+    assert_eq!(reloaded.rdp.gateway, None);
+    assert_eq!(
+        RdpProtocolProfile::builtin_profile().rdp.gateway,
+        Some(RdpGatewayChoice::None),
+        "the built-in profile spells out the baseline"
+    );
+
+    profile.rdp.gateway = Some(RdpGatewayChoice::Via(RdpGateway {
+        host: "https://gw".to_owned(),
+        port: None,
+        credential: GatewayCredential::Ask,
+    }));
+    let problems = profile.problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("gateway host"), "{problems:?}");
+    assert!(profile.credentials().is_empty(), "asking holds no entry");
 }
 
 #[test]

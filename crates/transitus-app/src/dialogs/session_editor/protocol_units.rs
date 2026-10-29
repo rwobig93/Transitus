@@ -145,8 +145,10 @@ impl ProtocolUnits for RdpProtocolProfile {
                 drive,
                 smartcard,
                 action_bar_position,
+                gateway,
             } = self.rdp.clone();
             config.action_bar_position = action_bar_position;
+            config.gateway = gateway;
             config.security = security;
             config.reconnect_attempts = reconnect_attempts;
             config.display.scale_percent = scale;

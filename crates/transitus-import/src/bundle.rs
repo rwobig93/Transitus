@@ -5,12 +5,12 @@ use serde::{Deserialize, Serialize};
 use transitus_core::button_bar::{BarAssignments, ButtonAction};
 use transitus_core::model::{
     AlgorithmChoice, BroadcastGroup, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId,
-    CredentialChoice, CredentialRef, Folder, FtpProtocolProfile, HighlightProfile,
-    HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, LocalShellProtocolProfile,
-    ProfileChoice, ProfileProtocol, ProtocolProfileId, ProxyChoice, ProxyRef, RdpProtocolProfile,
-    ScpProtocolProfile, SerialProtocolProfile, Session, SessionId, SftpProtocolProfile,
-    SshConfigProfile, SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile,
-    VncProtocolProfile,
+    CredentialChoice, CredentialRef, Folder, FtpProtocolProfile, GatewayCredential,
+    HighlightProfile, HighlightProfileId, KeepaliveProfile, KeepaliveProfileId,
+    LocalShellProtocolProfile, ProfileChoice, ProfileProtocol, ProtocolProfileId, ProxyChoice,
+    ProxyRef, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, Session, SessionId,
+    SftpProtocolProfile, SshConfigProfile, SshConfigProfileId, SshProtocolProfile,
+    TelnetProtocolProfile, VncProtocolProfile,
 };
 use transitus_core::profiles::ProfileKind;
 use transitus_core::profiles::protocol::ProtocolDefaults;
@@ -204,8 +204,8 @@ impl ImportBundle {
         Ok(())
     }
 
-    /// Clears the session and proxy references to the credentials in `ids`, which an import
-    /// leaves out, and lists every cleared reference. Button strings are not rewritten: each
+    /// Clears the session, proxy and gateway references to the credentials in `ids`, which an
+    /// import leaves out, and lists every cleared reference. Button strings are not rewritten: each
     /// button that reads one of the credentials is listed and fails when it is sent.
     pub fn without_credential_refs(&mut self, ids: &HashSet<CredentialRef>) -> Vec<UnmappedField> {
         let mut cleared = Vec::new();
@@ -219,6 +219,13 @@ impl ImportBundle {
             ))) = session.protocol.proxy_mut()
             {
                 count += usize::from(clear(credential, ids));
+            }
+            if let Some(gateway) = session.protocol.rdp_gateway_mut()
+                && gateway.credential.id().is_some_and(|id| ids.contains(&id))
+            {
+                // Asking is explicit, so the session neither inherits nor reuses the session login.
+                gateway.credential = GatewayCredential::Ask;
+                count += 1;
             }
             if let Some(ssh) = session.protocol.ssh_mut() {
                 count += clear_forward_credentials(ssh.options.forwards.iter_mut().flatten(), ids);

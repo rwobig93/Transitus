@@ -1,0 +1,354 @@
+//! The RD Gateway an RDP session reaches its server through: a host and port to dial over HTTPS,
+//! and whose credential signs in to the gateway. It is one inheritable unit
+//! ([`RdpGatewayChoice`]), so a protocol profile can hand a gateway to every session that uses it.
+
+use std::net::Ipv6Addr;
+
+use serde::de::IntoDeserializer;
+use serde::de::value::{Error as ValueError, StrDeserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::model::credential_ref::CredentialRef;
+use crate::model::inherit::{Wire, wire_json_schema};
+
+/// The port a gateway is dialed on when the session names none.
+pub const RDP_GATEWAY_PORT: u16 = 443;
+
+/// Longest gateway host name, in bytes (the DNS limit).
+pub const MAX_RDP_GATEWAY_HOST_LEN: usize = 253;
+
+const SAME_AS_SESSION: &str = "same_as_session";
+const ASK: &str = "ask";
+
+/// Whose credential signs in to the gateway.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GatewayCredential {
+    /// The credential the session signs in to the server with. The default.
+    #[default]
+    SameAsSession,
+    /// Ask for a user name and password each time the gateway needs them.
+    Ask,
+    /// This vault entry.
+    Use(CredentialRef),
+}
+
+impl GatewayCredential {
+    /// The vault entry chosen; `None` when the session's own credential is used or each time asked.
+    pub fn id(self) -> Option<CredentialRef> {
+        match self {
+            Self::Use(credential) => Some(credential),
+            Self::SameAsSession | Self::Ask => None,
+        }
+    }
+}
+
+// Wire: "same_as_session", "ask" or the vault id.
+impl Serialize for GatewayCredential {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::SameAsSession => serializer.serialize_str(SAME_AS_SESSION),
+            Self::Ask => serializer.serialize_str(ASK),
+            Self::Use(credential) => credential.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for GatewayCredential {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        match text.as_str() {
+            SAME_AS_SESSION => Ok(Self::SameAsSession),
+            ASK => Ok(Self::Ask),
+            other => {
+                let id: StrDeserializer<'_, ValueError> = other.into_deserializer();
+                CredentialRef::deserialize(id).map(Self::Use).map_err(|_| {
+                    serde::de::Error::custom(
+                        "expected \"same_as_session\", \"ask\" or a credential id",
+                    )
+                })
+            }
+        }
+    }
+}
+
+#[cfg(feature = "jsonschema")]
+impl schemars::JsonSchema for GatewayCredential {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "GatewayCredential".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "Whose credential signs in to the RD Gateway: \"same_as_session\" \
+                (the credential the session signs in with, the default), \"ask\" (asked for \
+                each time) or the id of a vault entry.",
+            "anyOf": [
+                { "type": "string", "const": SAME_AS_SESSION },
+                { "type": "string", "const": ASK },
+                generator.subschema_for::<CredentialRef>(),
+            ]
+        })
+    }
+}
+
+/// Why an [`RdpGateway`] cannot be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RdpGatewayError {
+    #[error("the gateway host must not be empty")]
+    EmptyHost,
+    #[error("the gateway host is longer than {MAX_RDP_GATEWAY_HOST_LEN} bytes")]
+    HostTooLong,
+    #[error(
+        "the gateway host must be a bare host name or address, without a scheme, path, user \
+         name, port, spaces or control characters"
+    )]
+    HostNotBare,
+    #[error("the gateway port must not be 0")]
+    ZeroPort,
+}
+
+/// An RD Gateway: the host and port dialed over HTTPS, and whose credential signs in to it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+pub struct RdpGateway {
+    /// A host name, an IPv4 address or a bracketed IPv6 address, without scheme, path or port.
+    pub host: String,
+    /// The port dialed; absent means 443.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// Whose credential signs in to the gateway; absent means the session's own.
+    #[serde(default)]
+    pub credential: GatewayCredential,
+}
+
+impl RdpGateway {
+    /// The port a connection dials: the gateway's own, else 443.
+    pub fn dial_port(&self) -> u16 {
+        self.port.unwrap_or(RDP_GATEWAY_PORT)
+    }
+
+    /// Checks the host (not empty, at most 253 bytes, a bare name or address) and the port (not 0).
+    pub fn validate(&self) -> Result<(), RdpGatewayError> {
+        let host = self.host.as_str();
+        if host.trim().is_empty() {
+            return Err(RdpGatewayError::EmptyHost);
+        }
+        if host.len() > MAX_RDP_GATEWAY_HOST_LEN {
+            return Err(RdpGatewayError::HostTooLong);
+        }
+        let bare = match host.strip_prefix('[') {
+            Some(rest) => rest
+                .strip_suffix(']')
+                .is_some_and(|address| address.parse::<Ipv6Addr>().is_ok()),
+            None => !host.contains([':', '/', '\\', '@', '?', '#']),
+        };
+        if !bare || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(RdpGatewayError::HostNotBare);
+        }
+        if self.port == Some(0) {
+            return Err(RdpGatewayError::ZeroPort);
+        }
+        Ok(())
+    }
+}
+
+/// The gateway unit: connect without a gateway ("none"), or through this one (a table).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RdpGatewayChoice {
+    /// Connect to the server directly.
+    None,
+    /// Connect through this RD Gateway.
+    Via(RdpGateway),
+}
+
+// Wire: "none" or the gateway table; v1 stores the table, or no key for "none".
+impl Serialize for RdpGatewayChoice {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::None => serializer.serialize_str("none"),
+            Self::Via(gateway) => gateway.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RdpGatewayChoice {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(
+            match Wire::<RdpGateway, RdpGateway>::read(
+                deserializer,
+                Some("none"),
+                "\"none\" or a gateway table",
+            )? {
+                Wire::Keyword => Self::None,
+                Wire::Scalar(gateway) | Wire::Table(gateway) => Self::Via(gateway),
+            },
+        )
+    }
+}
+
+wire_json_schema!(RdpGatewayChoice, Some("none"), RdpGateway);
+
+impl From<RdpGateway> for RdpGatewayChoice {
+    fn from(gateway: RdpGateway) -> Self {
+        Self::Via(gateway)
+    }
+}
+
+impl RdpGatewayChoice {
+    /// The gateway connected through; `None` connects without one.
+    pub fn via(&self) -> Option<&RdpGateway> {
+        match self {
+            Self::None => None,
+            Self::Via(gateway) => Some(gateway),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gateway(host: &str, port: Option<u16>) -> RdpGateway {
+        RdpGateway {
+            host: host.to_owned(),
+            port,
+            credential: GatewayCredential::SameAsSession,
+        }
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Holder {
+        gateway: RdpGatewayChoice,
+    }
+
+    fn holder(choice: RdpGatewayChoice) -> Holder {
+        Holder { gateway: choice }
+    }
+
+    #[test]
+    fn every_credential_choice_round_trips_through_toml_and_json() {
+        let id = CredentialRef::random();
+        for credential in [
+            GatewayCredential::SameAsSession,
+            GatewayCredential::Ask,
+            GatewayCredential::Use(id),
+        ] {
+            let original = RdpGateway {
+                credential,
+                ..gateway("gw.example.com", Some(8443))
+            };
+            let toml = toml::to_string(&original).expect("toml");
+            assert_eq!(toml::from_str::<RdpGateway>(&toml).expect("read"), original);
+            let json = serde_json::to_string(&original).expect("json");
+            assert_eq!(
+                serde_json::from_str::<RdpGateway>(&json).expect("read"),
+                original
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&GatewayCredential::SameAsSession).unwrap(),
+            "\"same_as_session\""
+        );
+        assert_eq!(
+            serde_json::to_string(&GatewayCredential::Ask).unwrap(),
+            "\"ask\""
+        );
+        assert_eq!(
+            serde_json::to_string(&GatewayCredential::Use(id)).unwrap(),
+            serde_json::to_string(&id).unwrap(),
+            "a vault entry is a bare id"
+        );
+    }
+
+    #[test]
+    fn a_credential_that_is_neither_keyword_nor_id_is_refused() {
+        for bad in ["\"sameassession\"", "\"\"", "\"Ask\"", "7", "{}"] {
+            assert!(
+                serde_json::from_str::<GatewayCredential>(bad).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_choice_is_none_or_a_gateway_table() {
+        let via = RdpGatewayChoice::Via(RdpGateway {
+            credential: GatewayCredential::Ask,
+            ..gateway("gw.example.com", None)
+        });
+        for choice in [RdpGatewayChoice::None, via.clone()] {
+            let text = toml::to_string(&holder(choice.clone())).expect("toml");
+            assert_eq!(
+                toml::from_str::<Holder>(&text).expect("read").gateway,
+                choice
+            );
+            let json = serde_json::to_string(&holder(choice.clone())).expect("json");
+            assert_eq!(
+                serde_json::from_str::<Holder>(&json).expect("read").gateway,
+                choice
+            );
+        }
+        assert_eq!(
+            toml::to_string(&holder(RdpGatewayChoice::None))
+                .unwrap()
+                .trim(),
+            "gateway = \"none\""
+        );
+        assert!(serde_json::from_str::<RdpGatewayChoice>("\"direct\"").is_err());
+        assert!(serde_json::from_str::<RdpGatewayChoice>("3").is_err());
+        assert_eq!(via.via().map(RdpGateway::dial_port), Some(443));
+        assert_eq!(RdpGatewayChoice::None.via(), None);
+    }
+
+    #[test]
+    fn a_gateway_table_without_a_credential_uses_the_session_credential() {
+        let read: RdpGateway = toml::from_str("host = \"gw\"").expect("read");
+        assert_eq!(read.credential, GatewayCredential::SameAsSession);
+        assert_eq!(read.port, None);
+        let text = toml::to_string(&read).expect("toml");
+        assert!(!text.contains("port"), "{text}");
+    }
+
+    #[test]
+    fn validate_accepts_bare_hosts_and_refuses_the_rest() {
+        assert_eq!(gateway("gw.example.com", None).validate(), Ok(()));
+        assert_eq!(gateway("gw.example.com", Some(8443)).validate(), Ok(()));
+        assert_eq!(gateway("10.0.0.7", None).validate(), Ok(()));
+        assert_eq!(gateway("[2001:db8::1]", None).validate(), Ok(()));
+        assert_eq!(gateway(&"a".repeat(253), None).validate(), Ok(()));
+
+        for host in ["", "  "] {
+            assert_eq!(
+                gateway(host, None).validate(),
+                Err(RdpGatewayError::EmptyHost)
+            );
+        }
+        assert_eq!(
+            gateway(&"a".repeat(254), None).validate(),
+            Err(RdpGatewayError::HostTooLong)
+        );
+        for host in [
+            "https://gw",
+            "user@gw",
+            "gw/path",
+            "gw example.com",
+            "gw.example.com ",
+            "gw\n",
+            "gw:443",
+            "2001:db8::1",
+            "[2001:db8::1",
+            "[not-an-address]",
+            "gw?x",
+        ] {
+            assert_eq!(
+                gateway(host, None).validate(),
+                Err(RdpGatewayError::HostNotBare),
+                "{host:?}"
+            );
+        }
+        assert_eq!(
+            gateway("gw", Some(0)).validate(),
+            Err(RdpGatewayError::ZeroPort)
+        );
+    }
+}

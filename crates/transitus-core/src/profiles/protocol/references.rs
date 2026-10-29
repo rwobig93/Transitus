@@ -25,8 +25,8 @@ pub struct ProfileHolder {
     pub name: String,
     /// The profile is the default of its protocol.
     pub is_default: bool,
-    /// Its credential, the credential of its connect-through hop and the logins of its dynamic
-    /// forwards.
+    /// Its credential, the credential of its connect-through hop, the logins of its dynamic
+    /// forwards and the credential of its RD Gateway.
     pub credentials: Vec<CredentialRef>,
 }
 
@@ -222,6 +222,42 @@ mod tests {
             );
         }
         assert!(holding(&holders, ProfileProtocol::Ssh, credential(8)).is_empty());
+    }
+
+    #[test]
+    fn only_a_gateway_with_a_vault_entry_holds_it() {
+        use crate::model::{GatewayCredential, RdpGateway, RdpGatewayChoice};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let id = credential(9);
+        let gateway = |credential| {
+            Some(RdpGatewayChoice::Via(RdpGateway {
+                host: "gw.example.com".to_owned(),
+                port: None,
+                credential,
+            }))
+        };
+        for (name, choice) in [
+            ("vault", gateway(GatewayCredential::Use(id))),
+            (
+                "other entry",
+                gateway(GatewayCredential::Use(credential(10))),
+            ),
+            ("shared", gateway(GatewayCredential::SameAsSession)),
+            ("asks", gateway(GatewayCredential::Ask)),
+            ("direct", Some(RdpGatewayChoice::None)),
+            ("inherits", None),
+        ] {
+            let mut profile = RdpProtocolProfile::empty(name.to_owned());
+            profile.rdp.gateway = choice;
+            save(root, &profile);
+        }
+
+        let holders = ProtocolProfileUses::scan(root).expect("scan");
+
+        assert_eq!(holding(&holders, ProfileProtocol::Rdp, id), ["vault"]);
+        assert_eq!(holders.len(), 6);
     }
 
     #[test]

@@ -437,6 +437,11 @@ fn valid_protocol(protocol: &ProtocolConfig) -> Result<(), ApiError> {
             .validate()
             .map_err(|err| ApiError::invalid(format!("port knock: {err}")))?;
     }
+    if let Some(gateway) = protocol.rdp_gateway() {
+        gateway
+            .validate()
+            .map_err(|err| ApiError::invalid(format!("invalid RD Gateway: {err}")))?;
+    }
     match protocol {
         ProtocolConfig::Ftp(ftp) => ftp
             .validate()

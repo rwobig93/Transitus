@@ -1403,6 +1403,7 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
             proxy: None,
             action_bar: None,
             action_bar_position: None,
+            gateway: None,
         }),
         ProtocolKind::Vnc => ProtocolConfig::Vnc(VncSessionConfig {
             host: String::new(),

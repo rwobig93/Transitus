@@ -4,8 +4,9 @@
 
 use tokio::net::TcpListener;
 use transitus_core::model::{
-    ClipboardSharing, CredentialRef, ProfileProtocol, ProxyChoice, RdpBarPosition, RdpDriveShare,
-    RdpMonitorChoice, RdpProtocolProfile, RdpShare, RdpSmartCardShare,
+    ClipboardSharing, CredentialRef, GatewayCredential, ProfileProtocol, ProxyChoice,
+    RdpBarPosition, RdpDriveShare, RdpGateway, RdpGatewayChoice, RdpMonitorChoice,
+    RdpProtocolProfile, RdpShare, RdpSmartCardShare,
 };
 use transitus_core::profiles::Profiles;
 use transitus_rdp::{Refreshed, RetryRefresh as _};
@@ -26,6 +27,7 @@ fn bare(host: &str) -> Session {
         channels: Default::default(),
         action_bar: None,
         action_bar_position: None,
+        gateway: None,
     }))
 }
 
@@ -105,6 +107,51 @@ fn app_proxy() -> ProxyMode {
         username: None,
         socks_version: SocksVersion::V5,
     })
+}
+
+#[test]
+fn a_session_that_resolves_to_a_gateway_refuses_to_connect_instead_of_going_direct() {
+    let desk = Desk::new();
+    let gateway = RdpGatewayChoice::Via(RdpGateway {
+        host: "gw.example.com".into(),
+        port: None,
+        credential: GatewayCredential::SameAsSession,
+    });
+    let refused = Err(strings::RDP_GATEWAY_NOT_WIRED.to_owned());
+
+    let own = bare("own.example");
+    let mut with_own = own.clone();
+    set_rdp(&mut with_own, |config| {
+        config.gateway = Some(gateway.clone())
+    });
+    desk.save(&with_own);
+    assert_eq!(
+        desk.target_with(&with_own, &ProxyMode::System, false)
+            .map(|_| ()),
+        refused,
+        "the session's own gateway"
+    );
+
+    let inheriting = bare("inherits.example");
+    desk.save(&inheriting);
+    desk.default_profile(|profile| profile.rdp.gateway = Some(gateway.clone()));
+    assert_eq!(
+        desk.target_with(&inheriting, &ProxyMode::System, false)
+            .map(|_| ()),
+        refused,
+        "the gateway of its protocol profile"
+    );
+
+    let mut direct = bare("direct.example");
+    set_rdp(&mut direct, |config| {
+        config.gateway = Some(RdpGatewayChoice::None);
+    });
+    desk.save(&direct);
+    assert_eq!(
+        desk.target(&direct).host,
+        "direct.example",
+        "none overrides it"
+    );
 }
 
 #[test]

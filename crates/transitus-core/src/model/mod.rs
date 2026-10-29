@@ -15,6 +15,7 @@ mod port_knock;
 mod protocol_profile;
 mod protocol_settings;
 mod proxy_ref;
+mod rdp_gateway;
 mod resolve;
 mod session;
 mod ssh_config_profile;
@@ -64,6 +65,10 @@ pub use protocol_settings::{
 };
 pub use protocol_settings::{SCROLLBACK_DEFAULT_LINES, SCROLLBACK_MAX_LINES};
 pub use proxy_ref::{MAX_PROXY_USERNAME_LEN, ProxyChoice, ProxyRef, ProxyRefError, SocksVersion};
+pub use rdp_gateway::{
+    GatewayCredential, MAX_RDP_GATEWAY_HOST_LEN, RDP_GATEWAY_PORT, RdpGateway, RdpGatewayChoice,
+    RdpGatewayError,
+};
 pub use resolve::{ProfileResolver, resolve};
 pub use session::{
     ClipboardSharing, RdpChannelGate, RdpChannelOverrides, RdpChannelSettings, RdpDriveShare,

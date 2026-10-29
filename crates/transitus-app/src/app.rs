@@ -5780,6 +5780,7 @@ mod tests {
                     channels: Default::default(),
                     action_bar: None,
                     action_bar_position: None,
+                    gateway: None,
                 }),
             )
         }

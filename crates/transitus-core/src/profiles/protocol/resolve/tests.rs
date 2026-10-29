@@ -5,10 +5,11 @@ use uuid::Uuid;
 use super::*;
 use crate::model::{
     ColorProfileId, CredentialChoice, CredentialRef, FtpSecurity, FtpSessionConfig,
-    HighlightProfileId, InlineAlgorithms, KeepaliveProfileId, LocalShellConfig, PortForwardSpec,
-    ProfileChoice, ProxyRef, RdpBarPosition, RdpSessionConfig, SerialSessionConfig, SessionId,
-    SocksVersion, SshAuthMethod, SshConfigProfileId, SshSessionConfig, TabTitle, TabTitleMode,
-    TelnetSessionConfig, TerminalSettings, VncSecurityPreference, VncSessionConfig,
+    GatewayCredential, HighlightProfileId, InlineAlgorithms, KeepaliveProfileId, LocalShellConfig,
+    PortForwardSpec, ProfileChoice, ProxyRef, RdpBarPosition, RdpGateway, RdpGatewayChoice,
+    RdpSessionConfig, SerialSessionConfig, SessionId, SocksVersion, SshAuthMethod,
+    SshConfigProfileId, SshSessionConfig, TabTitle, TabTitleMode, TelnetSessionConfig,
+    TerminalSettings, VncSecurityPreference, VncSessionConfig,
 };
 use crate::settings::{AdminPolicy, TerminalInputSettings, UserSettings, resolve_settings};
 
@@ -63,6 +64,7 @@ pub(in crate::profiles::protocol) fn blank(protocol: ProfileProtocol) -> Session
             channels: Default::default(),
             action_bar: None,
             action_bar_position: None,
+            gateway: None,
         }),
         Vnc => ProtocolConfig::Vnc(VncSessionConfig {
             host: "h".into(),
@@ -125,6 +127,8 @@ enum Unit {
     Plain,
     /// The RDP action bar edge: a second enum unit of the RDP group.
     BarPosition,
+    /// The RD Gateway: a whole-value unit of the RDP group.
+    Gateway,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -144,10 +148,11 @@ enum Value {
     VncSecurity(VncSecurityPreference),
     FtpSecurity(FtpSecurity),
     BarPosition(RdpBarPosition),
+    Gateway(RdpGatewayChoice),
 }
 
 impl Unit {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Port,
         Self::Credential,
         Self::UserName,
@@ -158,6 +163,7 @@ impl Unit {
         Self::Forwards,
         Self::Plain,
         Self::BarPosition,
+        Self::Gateway,
     ];
 
     /// Whether sessions and profiles of `protocol` both carry the unit.
@@ -170,7 +176,7 @@ impl Unit {
             Self::Keepalive => matches!(protocol, Ssh | Sftp | Scp | Telnet),
             Self::Colour => matches!(protocol, Ssh | Telnet | Serial | LocalShell),
             Self::Forwards => protocol == Ssh,
-            Self::BarPosition => protocol == Rdp,
+            Self::BarPosition | Self::Gateway => protocol == Rdp,
         }
     }
 
@@ -199,6 +205,11 @@ impl Unit {
                 2 => RdpBarPosition::Right,
                 _ => RdpBarPosition::Bottom,
             }),
+            Self::Gateway => Value::Gateway(RdpGatewayChoice::Via(RdpGateway {
+                host: format!("gw{n}.example.com"),
+                port: None,
+                credential: GatewayCredential::SameAsSession,
+            })),
             Self::Plain => match protocol {
                 Ssh | Sftp | Scp => Value::AuthMethod(
                     [
@@ -244,6 +255,7 @@ impl Unit {
             Self::Colour => Value::Colour(ProfileChoice::Off),
             Self::Forwards => Value::Forwards(Vec::new()),
             Self::BarPosition => Value::BarPosition(RdpBarPosition::Left),
+            Self::Gateway => Value::Gateway(RdpGatewayChoice::None),
             Self::Plain => match protocol {
                 Ssh | Sftp | Scp => Value::AuthMethod(SshAuthMethod::PublicKey),
                 Telnet => Value::TerminalType("xterm-256color".into()),
@@ -305,6 +317,13 @@ impl Unit {
                 (
                     Value::BarPosition(rdp.settings.action_bar_position),
                     rdp.sources.action_bar_position,
+                )
+            }
+            Self::Gateway => {
+                let rdp = e.rdp.as_ref().expect("rdp");
+                (
+                    Value::Gateway(rdp.settings.gateway.clone()),
+                    rdp.sources.gateway,
                 )
             }
             Self::Plain => match e.protocol {
@@ -374,6 +393,7 @@ impl Value {
             Self::VncSecurity(security) => layer.vnc.security = Some(security),
             Self::FtpSecurity(security) => layer.ftp.security = Some(security),
             Self::BarPosition(position) => layer.rdp.action_bar_position = Some(position),
+            Self::Gateway(choice) => layer.rdp.gateway = Some(choice),
         }
     }
 
@@ -419,6 +439,7 @@ impl Value {
             (Self::BarPosition(position), ProtocolConfig::Rdp(c)) => {
                 c.action_bar_position = Some(position);
             }
+            (Self::Gateway(choice), ProtocolConfig::Rdp(c)) => c.gateway = Some(choice),
             (value, _) => panic!("{value:?} does not apply"),
         }
     }

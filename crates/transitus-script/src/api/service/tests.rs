@@ -328,8 +328,10 @@ async fn plain_tables_with_every_protocol_setting_are_stored_and_read_back_uncha
         json!({
             "protocol": "Rdp", "host": "desk", "port": 3389, "security": "TlsOnly",
             "display": { "monitors": { "on_monitors": true, "left_out": ["DISPLAY2"], "span": true } },
-            "channels": { "clipboard": "Both", "drive": { "path": "/share", "read_only": true } }
+            "channels": { "clipboard": "Both", "drive": { "path": "/share", "read_only": true } },
+            "gateway": { "host": "gw.example.com", "port": 8443, "credential": "ask" }
         }),
+        json!({ "protocol": "Rdp", "host": "desk", "gateway": "none" }),
         json!({
             "protocol": "Vnc", "host": "kvm", "port": 5900,
             "display": { "security": "Ra2", "view_only": true, "scale": "Fit" }
@@ -811,6 +813,39 @@ async fn forbidding_ssh_forwarding_rejects_creating_and_updating_sessions_that_u
         err.message,
         "SSH port forwarding is locked by the administrator policy"
     );
+}
+
+#[tokio::test]
+async fn an_rdp_session_is_saved_with_a_valid_gateway_only() {
+    let f = fixture();
+    let rdp = |gateway: Value| json!({ "protocol": "Rdp", "host": "desk", "gateway": gateway });
+
+    let created = f
+        .call(
+            "sessions.create",
+            json!({ "name": "ok", "protocol": rdp(json!({ "host": "gw.example.com" })) }),
+        )
+        .await
+        .expect("a valid gateway");
+    assert_eq!(
+        created["protocol"]["gateway"],
+        json!({ "host": "gw.example.com", "credential": "same_as_session" })
+    );
+
+    for gateway in [
+        json!({ "host": "https://gw" }),
+        json!({ "host": "gw", "port": 0 }),
+        json!({ "host": "gw", "credential": "sometimes" }),
+    ] {
+        let refused = f
+            .call(
+                "sessions.create",
+                json!({ "name": "bad", "protocol": rdp(gateway) }),
+            )
+            .await
+            .expect_err("refused");
+        assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+    }
 }
 
 #[tokio::test]

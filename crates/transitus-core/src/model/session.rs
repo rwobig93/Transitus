@@ -6,12 +6,12 @@ use crate::model::{
     AlgorithmChoice, CleartextOverrides, CleartextSettings, ConnectThroughOverrides,
     ConnectThroughSettings, CredentialChoice, EndpointOverrides, EndpointSettings, FtpOverrides,
     FtpSettings, LoginOverrides, LoginSettings, ProtocolProfileId, ProxyChoice, RDP_PORT,
-    RdpOverrides, RdpScale, RdpSettings, RdpShare, RemoteDesktopUiOverrides,
-    RemoteDesktopUiSettings, SSH_PORT, SerialLineOverrides, SerialLineSettings,
-    SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides, SshExtrasSettings,
-    TELNET_PORT, TelnetOverrides, TelnetSettings, VNC_PORT, VncOverrides, VncSettings,
-    credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef, ssh_options::SshSessionOptions,
-    terminal_settings::TerminalSettings,
+    RdpGateway, RdpGatewayChoice, RdpOverrides, RdpScale, RdpSettings, RdpShare,
+    RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SSH_PORT, SerialLineOverrides,
+    SerialLineSettings, SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides,
+    SshExtrasSettings, TELNET_PORT, TelnetOverrides, TelnetSettings, VNC_PORT, VncOverrides,
+    VncSettings, credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef,
+    ssh_options::SshSessionOptions, terminal_settings::TerminalSettings,
 };
 
 id_type!(SessionId, "Unique id of a [`Session`].");
@@ -333,6 +333,26 @@ impl ProtocolConfig {
             ProtocolConfig::Rdp(c) => Some(&mut c.proxy),
             ProtocolConfig::Vnc(c) => Some(&mut c.proxy),
             ProtocolConfig::Ftp(c) => Some(&mut c.proxy),
+        }
+    }
+
+    /// The RD Gateway an RDP session itself connects through: its stored unit, not what a protocol
+    /// profile gives it.
+    pub fn rdp_gateway(&self) -> Option<&RdpGateway> {
+        match self {
+            ProtocolConfig::Rdp(c) => c.gateway.as_ref()?.via(),
+            _ => None,
+        }
+    }
+
+    /// [`Self::rdp_gateway`] for changing it.
+    pub fn rdp_gateway_mut(&mut self) -> Option<&mut RdpGateway> {
+        match self {
+            ProtocolConfig::Rdp(c) => match c.gateway.as_mut()? {
+                RdpGatewayChoice::Via(gateway) => Some(gateway),
+                RdpGatewayChoice::None => None,
+            },
+            _ => None,
         }
     }
 
@@ -947,6 +967,9 @@ pub struct RdpSessionConfig {
     /// The edge the action bar sits on; absent inherits (left).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_bar_position: Option<RdpBarPosition>,
+    /// The RD Gateway the session reaches the server through; absent inherits (none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<RdpGatewayChoice>,
 }
 
 impl RdpSessionConfig {
@@ -966,6 +989,7 @@ impl RdpSessionConfig {
             drive: self.channels.drive.clone(),
             smartcard: self.channels.smartcard.clone(),
             action_bar_position: self.action_bar_position,
+            gateway: self.gateway.clone(),
         }
     }
 
@@ -1471,9 +1495,9 @@ impl FtpSessionConfig {
 mod tests {
     use super::*;
     use crate::model::{
-        ColorProfileId, HighlightProfileId, InlineAlgorithms, InlineCompression,
-        KeepaliveProfileId, PortForwardSpec, ProfileChoice, SessionLogging, SmartCardKeyChoice,
-        TabTitle, TabTitleMode, X11Mode, X11Settings,
+        ColorProfileId, GatewayCredential, HighlightProfileId, InlineAlgorithms, InlineCompression,
+        KeepaliveProfileId, PortForwardSpec, ProfileChoice, RdpGateway, SessionLogging,
+        SmartCardKeyChoice, TabTitle, TabTitleMode, X11Mode, X11Settings,
     };
 
     fn sample_session() -> Session {
@@ -2078,6 +2102,11 @@ mod tests {
             .into(),
             action_bar: None,
             action_bar_position: Some(RdpBarPosition::Bottom),
+            gateway: Some(RdpGatewayChoice::Via(RdpGateway {
+                host: "gw.example.com".into(),
+                port: None,
+                credential: GatewayCredential::Use(CredentialRef::random()),
+            })),
         };
         let text = toml::to_string(&config).expect("serialize");
         assert_eq!(toml::from_str::<RdpSessionConfig>(&text).unwrap(), config);
@@ -2124,6 +2153,49 @@ mod tests {
         }
         assert!(RdpBarPosition::Left.is_vertical() && RdpBarPosition::Right.is_vertical());
         assert!(!RdpBarPosition::Top.is_vertical() && !RdpBarPosition::Bottom.is_vertical());
+    }
+
+    #[test]
+    fn an_rdp_session_without_a_gateway_inherits_none_and_a_file_without_the_key_loads() {
+        let older = "host = \"win.example\"
+port = 3389
+";
+        let config: RdpSessionConfig = toml::from_str(older).expect("an older file loads");
+        assert_eq!(config.gateway, None);
+        assert_eq!(config.settings().gateway, RdpGatewayChoice::None);
+        let text = toml::to_string(&config).expect("serialize");
+        assert!(!text.contains("gateway"), "{text}");
+    }
+
+    #[test]
+    fn an_rdp_gateway_is_stored_as_a_table_and_none_overrides_an_inherited_one() {
+        let credential = CredentialRef::random();
+        let gateway = RdpGateway {
+            host: "gw.example.com".into(),
+            port: Some(8443),
+            credential: GatewayCredential::Use(credential),
+        };
+        let mut config: RdpSessionConfig = toml::from_str(
+            "host = \"win.example\"
+",
+        )
+        .expect("load");
+        config.gateway = Some(RdpGatewayChoice::Via(gateway.clone()));
+        let text = toml::to_string(&config).expect("serialize");
+        assert!(text.contains("[gateway]"), "{text}");
+        assert!(text.contains("host = \"gw.example.com\""), "{text}");
+        assert!(text.contains("port = 8443"), "{text}");
+        assert_eq!(toml::from_str::<RdpSessionConfig>(&text).unwrap(), config);
+        assert_eq!(
+            config.settings().gateway,
+            RdpGatewayChoice::Via(gateway),
+            "the session's own gateway is what the unit resolves to"
+        );
+
+        config.gateway = Some(RdpGatewayChoice::None);
+        let text = toml::to_string(&config).expect("serialize");
+        assert!(text.contains("gateway = \"none\""), "{text}");
+        assert_eq!(toml::from_str::<RdpSessionConfig>(&text).unwrap(), config);
     }
 
     #[test]
@@ -2283,6 +2355,7 @@ mod tests {
             channels: RdpChannelOverrides::default(),
             action_bar: None,
             action_bar_position: None,
+            gateway: None,
         }
         .settings();
         let channels = unset.channels();
@@ -2371,6 +2444,7 @@ mod tests {
                 channels: RdpChannelSettings::default().into(),
                 action_bar: None,
                 action_bar_position: None,
+                gateway: None,
             }),
             ProtocolConfig::Vnc(VncSessionConfig {
                 host: "host".into(),

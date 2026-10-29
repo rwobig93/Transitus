@@ -314,6 +314,12 @@ impl<'a> Exporter<'a> {
             {
                 refs.extend(*credential);
             }
+            refs.extend(
+                session
+                    .protocol
+                    .rdp_gateway()
+                    .and_then(|gateway| gateway.credential.id()),
+            );
             if let Some(ssh) = session.protocol.ssh() {
                 refs.extend(
                     ssh.options

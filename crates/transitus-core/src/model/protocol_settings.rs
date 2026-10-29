@@ -11,9 +11,9 @@ use crate::model::{
     AlgorithmChoice, ClipboardSharing, ColorProfileId, CredentialChoice, DataBits, FlowControl,
     FtpSecurity, HighlightProfileId, KeepaliveProfileId, KnockSequence, Parity, PortForwardSpec,
     ProfileChoice, ProxyChoice, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpBarPosition, RdpChannelSettings,
-    RdpDriveShare, RdpMonitorChoice, RdpScale, RdpSecurity, RdpShare, RdpSmartCardShare,
-    SessionLogging, SmartCardKey, Source, SshAuthMethod, StopBits, TabTitle, TransferMode,
-    VncClipboard, VncScaleMode, VncSecurityPreference, X11Settings,
+    RdpDriveShare, RdpGatewayChoice, RdpMonitorChoice, RdpScale, RdpSecurity, RdpShare,
+    RdpSmartCardShare, SessionLogging, SmartCardKey, Source, SshAuthMethod, StopBits, TabTitle,
+    TransferMode, VncClipboard, VncScaleMode, VncSecurityPreference, X11Settings,
 };
 
 inheritable! {
@@ -289,6 +289,8 @@ inheritable! {
         smartcard: plain RdpShare<RdpSmartCardShare>,
         /// The edge of the desktop the remote action bar sits on.
         action_bar_position: plain RdpBarPosition,
+        /// The RD Gateway the session reaches the server through; none connects directly.
+        gateway: plain RdpGatewayChoice,
     }
 }
 
@@ -303,6 +305,7 @@ impl RdpSettings {
             drive: RdpShare::Off,
             smartcard: RdpShare::Off,
             action_bar_position: RdpBarPosition::default(),
+            gateway: RdpGatewayChoice::None,
         }
     }
 
@@ -417,8 +420,8 @@ mod tests {
 
     use super::*;
     use crate::model::{
-        CredentialRef, InlineAlgorithms, KnockProtocol, KnockStep, ProxyRef, SessionId,
-        SmartCardKeyChoice, Source, TabTitleMode, X11Mode,
+        CredentialRef, GatewayCredential, InlineAlgorithms, KnockProtocol, KnockStep, ProxyRef,
+        RdpGateway, SessionId, SmartCardKeyChoice, Source, TabTitleMode, X11Mode,
     };
 
     // The groups are embedded with `#[serde(flatten)]` inside an enum tagged like
@@ -720,6 +723,11 @@ mod tests {
                 sign_in_without_nla: true,
             }),
             action_bar_position: RdpBarPosition::Bottom,
+            gateway: RdpGatewayChoice::Via(RdpGateway {
+                host: "gw.example.com".into(),
+                port: Some(8443),
+                credential: GatewayCredential::Ask,
+            }),
         }
     }
 
@@ -1388,6 +1396,7 @@ mod tests {
                 drive: RdpShare::Off,
                 smartcard: RdpShare::Off,
                 action_bar_position: RdpBarPosition::Left,
+                gateway: RdpGatewayChoice::None,
             }
         );
         assert_eq!(

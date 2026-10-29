@@ -2118,6 +2118,22 @@
       ],
       "type": "object"
     },
+    "GatewayCredential": {
+      "anyOf": [
+        {
+          "const": "same_as_session",
+          "type": "string"
+        },
+        {
+          "const": "ask",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/VaultId"
+        }
+      ],
+      "description": "Whose credential signs in to the RD Gateway: \"same_as_session\" (the credential the session signs in with, the default), \"ask\" (asked for each time) or the id of a vault entry."
+    },
     "GetDefaultProfileRequest": {
       "additionalProperties": false,
       "properties": {
@@ -4267,6 +4283,45 @@
         }
       ]
     },
+    "RdpGateway": {
+      "description": "An RD Gateway: the host and port dialed over HTTPS, and whose credential signs in to it.",
+      "properties": {
+        "credential": {
+          "$ref": "#/$defs/GatewayCredential",
+          "default": "same_as_session",
+          "description": "Whose credential signs in to the gateway; absent means the session's own."
+        },
+        "host": {
+          "description": "A host name, an IPv4 address or a bracketed IPv6 address, without scheme, path or port.",
+          "type": "string"
+        },
+        "port": {
+          "description": "The port dialed; absent means 443.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "host"
+      ],
+      "type": "object"
+    },
+    "RdpGatewayChoice": {
+      "anyOf": [
+        {
+          "const": "none",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/RdpGateway"
+        }
+      ]
+    },
     "RdpMonitorChoice": {
       "description": "The local monitors an RDP session uses. Monitors are remembered by OS name and the ones\nleft out are stored, so a monitor plugged in later starts selected.",
       "properties": {
@@ -4325,6 +4380,17 @@
               "type": "null"
             }
           ]
+        },
+        "gateway": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RdpGatewayChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The RD Gateway the session reaches the server through; none connects directly."
         },
         "monitors": {
           "anyOf": [
@@ -4486,6 +4552,17 @@
           "$ref": "#/$defs/RdpDisplayOverrides",
           "description": "Scale and monitors; a unit left out, or the whole table, inherits."
         },
+        "gateway": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RdpGatewayChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The RD Gateway the session reaches the server through; absent inherits (none)."
+        },
         "host": {
           "type": "string"
         },
@@ -4549,6 +4626,10 @@
         "drive": {
           "$ref": "#/$defs/RdpDriveShareChoice"
         },
+        "gateway": {
+          "$ref": "#/$defs/RdpGatewayChoice",
+          "description": "The RD Gateway the session reaches the server through; none connects directly."
+        },
         "monitors": {
           "$ref": "#/$defs/RdpMonitorChoice"
         },
@@ -4576,7 +4657,8 @@
         "clipboard",
         "drive",
         "smartcard",
-        "action_bar_position"
+        "action_bar_position",
+        "gateway"
       ],
       "type": "object"
     },

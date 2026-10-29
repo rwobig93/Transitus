@@ -214,11 +214,14 @@ impl RdpTarget {
         let ProtocolConfig::Rdp(rdp) = &session.protocol else {
             return None;
         };
+        let settings = rdp.settings();
+        if settings.gateway.via().is_some() {
+            return Some(Err(strings::RDP_GATEWAY_NOT_WIRED.to_owned()));
+        }
         let chain = match session_chain(session, lookup, proxy, locked_proxy) {
             Ok(chain) => chain,
             Err(err) => return Some(Err(err.to_string())),
         };
-        let settings = rdp.settings();
         let connection = session.protocol.effective_connection();
         Some(Ok(Self {
             key: RdpKey::Saved(session.id),

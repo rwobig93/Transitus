@@ -449,6 +449,9 @@
 ---@field passive boolean
 ---@field security FtpSecurity
 
+--- Whose credential signs in to the RD Gateway: "same_as_session" (the credential the session signs in with, the default), "ask" (asked for each time) or the id of a vault entry.
+---@alias GatewayCredential "same_as_session"|"ask"|VaultId
+
 ---@class GetDefaultProfileRequest
 ---@field kind ProfileKind
 
@@ -1022,6 +1025,7 @@
 ---@field channels? RdpChannelOverrides # Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field display? RdpDisplayOverrides # Scale and monitors; a unit left out, or the whole table, inherits.
+---@field gateway? RdpGatewayChoice # The RD Gateway the session reaches the server through; absent inherits (none).
 ---@field host string
 ---@field port? integer # The port; absent inherits (3389).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
@@ -1139,6 +1143,14 @@
 
 ---@alias RdpDriveShareChoice "off"|RdpDriveShare
 
+--- An RD Gateway: the host and port dialed over HTTPS, and whose credential signs in to it.
+---@class RdpGateway
+---@field credential? GatewayCredential # Whose credential signs in to the gateway; absent means the session's own.
+---@field host string # A host name, an IPv4 address or a bracketed IPv6 address, without scheme, path or port.
+---@field port? integer # The port dialed; absent means 443.
+
+---@alias RdpGatewayChoice "none"|RdpGateway
+
 --- The local monitors an RDP session uses. Monitors are remembered by OS name and the ones left out are stored, so a monitor plugged in later starts selected.
 ---@class RdpMonitorChoice
 ---@field left_out? string[] # Names of the monitors not used for full screen.
@@ -1150,6 +1162,7 @@
 ---@field action_bar_position? RdpBarPosition # The edge of the desktop the remote action bar sits on.
 ---@field clipboard? VncClipboard
 ---@field drive? RdpDriveShareChoice
+---@field gateway? RdpGatewayChoice # The RD Gateway the session reaches the server through; none connects directly.
 ---@field monitors? RdpMonitorChoice
 ---@field reconnect_attempts? integer # Retries of a lost connection; 0 turns auto-reconnect off.
 ---@field scale? RdpScale
@@ -1181,6 +1194,7 @@
 ---@field channels? RdpChannelOverrides # Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field display? RdpDisplayOverrides # Scale and monitors; a unit left out, or the whole table, inherits.
+---@field gateway? RdpGatewayChoice # The RD Gateway the session reaches the server through; absent inherits (none).
 ---@field host string
 ---@field port? integer # The port; absent inherits (3389).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
@@ -1192,6 +1206,7 @@
 ---@field action_bar_position RdpBarPosition # The edge of the desktop the remote action bar sits on.
 ---@field clipboard VncClipboard
 ---@field drive RdpDriveShareChoice
+---@field gateway RdpGatewayChoice # The RD Gateway the session reaches the server through; none connects directly.
 ---@field monitors RdpMonitorChoice
 ---@field reconnect_attempts integer # Retries of a lost connection; 0 turns auto-reconnect off.
 ---@field scale RdpScale

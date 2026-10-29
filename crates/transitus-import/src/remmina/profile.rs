@@ -277,6 +277,7 @@ impl<'a> ProfileMapper<'a> {
             channels: channels.into(),
             action_bar: None,
             action_bar_position: None,
+            gateway: None,
         }))
     }
 

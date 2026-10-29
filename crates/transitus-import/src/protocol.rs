@@ -7,11 +7,11 @@ use std::collections::HashSet;
 
 use transitus_core::model::{
     AlgorithmChoice, ColorProfileId, ConnectThroughOverrides, CredentialChoice, CredentialRef,
-    FtpProtocolProfile, HighlightProfileId, KeepaliveProfileId, LocalShellProtocolProfile,
-    LoginOverrides, PortForwardSpec, ProfileChoice, ProtocolProfile, ProxyChoice, ProxyRef,
-    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, Session, SessionId,
-    SftpProtocolProfile, SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile,
-    VncProtocolProfile,
+    FtpProtocolProfile, GatewayCredential, HighlightProfileId, KeepaliveProfileId,
+    LocalShellProtocolProfile, LoginOverrides, PortForwardSpec, ProfileChoice, ProtocolProfile,
+    ProxyChoice, ProxyRef, RdpGatewayChoice, RdpOverrides, RdpProtocolProfile, ScpProtocolProfile,
+    SerialProtocolProfile, Session, SessionId, SftpProtocolProfile, SshConfigProfileId,
+    SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 
 /// Calls `$callback!` with the (field, type, protocol) list of every kind, so a place that
@@ -63,7 +63,7 @@ pub(crate) trait ProfileLinks: ProtocolProfile {
     }
 
     /// Clears every credential of `ids` the profile holds, to "no credential" where the profile
-    /// would otherwise inherit one, and returns how many it cleared.
+    /// would otherwise inherit one (an RD Gateway's to "ask"), and returns how many it cleared.
     fn clear_credentials(&mut self, ids: &HashSet<CredentialRef>) -> usize {
         let held = |id: CredentialRef| ids.contains(&id);
         let mut cleared = 0;
@@ -80,6 +80,15 @@ pub(crate) trait ProfileLinks: ProtocolProfile {
             && credential.is_some_and(held)
         {
             *credential = None;
+            cleared += 1;
+        }
+        if let Some(RdpOverrides {
+            gateway: Some(RdpGatewayChoice::Via(gateway)),
+            ..
+        }) = self.rdp_mut()
+            && gateway.credential.id().is_some_and(held)
+        {
+            gateway.credential = GatewayCredential::Ask;
             cleared += 1;
         }
         cleared + clear_forward_credentials(self.forwards_mut().into_iter().flatten(), ids)

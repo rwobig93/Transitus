@@ -545,6 +545,9 @@ export interface FtpSettings {
 	security: FtpSecurity;
 }
 
+/** Whose credential signs in to the RD Gateway: "same_as_session" (the credential the session signs in with, the default), "ask" (asked for each time) or the id of a vault entry. */
+export type GatewayCredential = "same_as_session" | "ask" | VaultId;
+
 export interface GetDefaultProfileRequest {
 	kind: ProfileKind;
 }
@@ -847,7 +850,7 @@ export type ProtocolConfig =
 	| { protocol: "Ssh"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
 	| { protocol: "Telnet"; allow_cleartext_credential?: boolean | null; credential?: CredentialChoice | null; host: string; port?: number | null; proxy?: ProxyChoice | null; terminal_type?: string | null }
 	| { protocol: "Serial"; baud_rate?: number | null; credential?: CredentialChoice | null; data_bits?: DataBits | null; flow_control?: FlowControl | null; parity?: Parity | null; port: string; stop_bits?: StopBits | null }
-	| { protocol: "Rdp"; action_bar?: boolean | null; action_bar_position?: RdpBarPosition | null; channels?: RdpChannelOverrides; credential?: CredentialChoice | null; display?: RdpDisplayOverrides; host: string; port?: number | null; proxy?: ProxyChoice | null; reconnect_attempts?: number | null; security?: RdpSecurity | null }
+	| { protocol: "Rdp"; action_bar?: boolean | null; action_bar_position?: RdpBarPosition | null; channels?: RdpChannelOverrides; credential?: CredentialChoice | null; display?: RdpDisplayOverrides; gateway?: RdpGatewayChoice | null; host: string; port?: number | null; proxy?: ProxyChoice | null; reconnect_attempts?: number | null; security?: RdpSecurity | null }
 	| { protocol: "Vnc"; action_bar?: boolean | null; allow_cleartext_credential?: boolean | null; credential?: CredentialChoice | null; display?: VncDisplayOverrides; host: string; port?: number | null; proxy?: ProxyChoice | null }
 	/** A file session over SFTP. It connects like [`Self::Ssh`] (same settings, jump hosts and admin locks); the terminal-only settings and `transfer_mode` are not used. */
 	| { protocol: "Sftp"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
@@ -922,6 +925,18 @@ export interface RdpDriveShare {
 
 export type RdpDriveShareChoice = "off" | RdpDriveShare;
 
+/** An RD Gateway: the host and port dialed over HTTPS, and whose credential signs in to it. */
+export interface RdpGateway {
+	/** Whose credential signs in to the gateway; absent means the session's own. */
+	credential?: GatewayCredential;
+	/** A host name, an IPv4 address or a bracketed IPv6 address, without scheme, path or port. */
+	host: string;
+	/** The port dialed; absent means 443. */
+	port?: number | null;
+}
+
+export type RdpGatewayChoice = "none" | RdpGateway;
+
 /** The local monitors an RDP session uses. Monitors are remembered by OS name and the ones left out are stored, so a monitor plugged in later starts selected. */
 export interface RdpMonitorChoice {
 	/** Names of the monitors not used for full screen. */
@@ -938,6 +953,8 @@ export interface RdpOverrides {
 	action_bar_position?: RdpBarPosition | null;
 	clipboard?: VncClipboard | null;
 	drive?: RdpDriveShareChoice | null;
+	/** The RD Gateway the session reaches the server through; none connects directly. */
+	gateway?: RdpGatewayChoice | null;
 	monitors?: RdpMonitorChoice | null;
 	/** Retries of a lost connection; 0 turns auto-reconnect off. */
 	reconnect_attempts?: number | null;
@@ -979,6 +996,8 @@ export interface RdpSessionConfig {
 	credential?: CredentialChoice | null;
 	/** Scale and monitors; a unit left out, or the whole table, inherits. */
 	display?: RdpDisplayOverrides;
+	/** The RD Gateway the session reaches the server through; absent inherits (none). */
+	gateway?: RdpGatewayChoice | null;
 	host: string;
 	/** The port; absent inherits (3389). */
 	port?: number | null;
@@ -996,6 +1015,8 @@ export interface RdpSettings {
 	action_bar_position: RdpBarPosition;
 	clipboard: VncClipboard;
 	drive: RdpDriveShareChoice;
+	/** The RD Gateway the session reaches the server through; none connects directly. */
+	gateway: RdpGatewayChoice;
 	monitors: RdpMonitorChoice;
 	/** Retries of a lost connection; 0 turns auto-reconnect off. */
 	reconnect_attempts: number;

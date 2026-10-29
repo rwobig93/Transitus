@@ -5,7 +5,8 @@ use std::sync::Mutex;
 use transitus_core::button_bar::NoScriptEngine;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    ClipboardSharing, CredentialRef, Folder, ProtocolConfig, RdpSecurity, Session, SshAuthMethod,
+    ClipboardSharing, CredentialRef, Folder, GatewayCredential, ProtocolConfig, RdpGateway,
+    RdpGatewayChoice, RdpSecurity, Session, SshAuthMethod,
 };
 use transitus_import::{
     ImportBundle, ImportError, ImportPreview, ImportTarget, Importer, ItemStatus, RemminaImporter,
@@ -524,13 +525,8 @@ fn a_profile_without_a_server_is_skipped_and_reported() {
 }
 
 #[test]
-fn a_gateway_a_repeater_and_a_legacy_tunnel_flag_skip_the_profile() {
+fn a_repeater_and_a_legacy_tunnel_flag_skip_the_profile() {
     for (protocol, lines, field) in [
-        (
-            "RDP",
-            "server=h.test\ngateway_server=gw.test",
-            "gateway_server",
-        ),
         ("VNC", "server=h.test\nproxy=repeater.test:5500", "proxy"),
         ("VNC", "server=ID:1234", "server"),
         ("SSH", "server=h.test\nssh_enabled=1", "ssh_tunnel_enabled"),
@@ -539,6 +535,228 @@ fn a_gateway_a_repeater_and_a_legacy_tunnel_flag_skip_the_profile() {
         assert!(bundle.entities.sessions.is_empty(), "{lines}");
         assert_eq!(unmapped(&bundle, "p"), [field], "{lines}");
     }
+}
+
+// --- RD Gateway ---------------------------------------------------------------------------
+
+fn rdp_profile(lines: &str) -> String {
+    profile("RDP", &format!("server=h.test\n{lines}"))
+}
+
+fn gateway_of(bundle: &ImportBundle) -> RdpGateway {
+    let [session] = bundle.entities.sessions.as_slice() else {
+        panic!("one session, found {:?}", bundle.entities.sessions);
+    };
+    let ProtocolConfig::Rdp(rdp) = &session.protocol else {
+        panic!("an RDP session");
+    };
+    rdp.gateway
+        .as_ref()
+        .and_then(RdpGatewayChoice::via)
+        .cloned()
+        .expect("a gateway")
+}
+
+/// The stored password of the RDP fixture, which the fixture secret decrypts.
+fn encrypted_password() -> String {
+    String::from_utf8(fixture(
+        "datacenter-ops_rdp_win-jump_win-jump.example.test.remmina",
+    ))
+    .expect("text")
+    .lines()
+    .find_map(|line| line.strip_prefix("password=").map(str::to_owned))
+    .expect("the fixture stores a password")
+}
+
+fn with_everything(text: &str) -> ImportBundle {
+    RemminaImporter::new()
+        .with_usernames(true)
+        .with_password_decryption(secret())
+        .parse(text.as_bytes())
+        .expect("parse")
+}
+
+#[test]
+fn a_gateway_server_becomes_the_gateway_with_its_port_and_the_sessions_credential() {
+    for (server, host, port) in [
+        ("gw.test", "gw.test", 443),
+        ("gw.test:8443", "gw.test", 8443),
+        ("[2001:db8::1]:444", "[2001:db8::1]", 444),
+        ("[2001:db8::1]", "[2001:db8::1]", 443),
+        ("2001:db8::1", "[2001:db8::1]", 443),
+    ] {
+        let bundle = parse(&rdp_profile(&format!("gateway_server={server}"))).expect("parse");
+
+        let gateway = gateway_of(&bundle);
+        assert_eq!((gateway.host.as_str(), gateway.port), (host, Some(port)));
+        assert_eq!(gateway.credential, GatewayCredential::SameAsSession);
+        assert!(unmapped(&bundle, "p").is_empty(), "{server}");
+        bundle.validate().expect("a consistent bundle");
+    }
+}
+
+#[test]
+fn separate_gateway_credentials_become_a_vault_entry_with_the_account_name() {
+    let text = rdp_profile(&format!(
+        "gateway_server=gw.test\ngateway_username=alice\ngateway_domain=CONTOSO\ngateway_password={}\nwebsockets=1",
+        encrypted_password()
+    ));
+
+    let bundle = with_everything(&text);
+
+    let GatewayCredential::Use(id) = gateway_of(&bundle).credential else {
+        panic!("a vault entry");
+    };
+    assert_eq!(password_of(&bundle, id), RDP_PASSWORD);
+    let entry = bundle
+        .credentials
+        .iter()
+        .find(|entry| entry.id == id)
+        .expect("the entry");
+    assert_eq!(
+        entry
+            .username
+            .as_ref()
+            .map(|name| name.expose_secret().as_str()),
+        Some(r"CONTOSO\alice")
+    );
+    assert!(unmapped(&bundle, "p").is_empty(), "websockets is dropped");
+    bundle.validate().expect("a consistent bundle");
+
+    let again = with_everything(&text);
+    assert_eq!(
+        gateway_of(&again).credential,
+        GatewayCredential::Use(id),
+        "a re-import derives the same entry"
+    );
+    let without_domain = with_everything(&text.replace("gateway_domain=CONTOSO\n", ""));
+    let GatewayCredential::Use(id) = gateway_of(&without_domain).credential else {
+        panic!("a vault entry");
+    };
+    let name = without_domain
+        .credentials
+        .iter()
+        .find(|entry| entry.id == id)
+        .and_then(|entry| entry.username.as_ref())
+        .map(|name| name.expose_secret().clone());
+    assert_eq!(name.as_deref(), Some("alice"));
+}
+
+#[test]
+fn a_gateway_account_that_cannot_be_imported_asks_and_is_reported_by_key_name() {
+    let account = format!(
+        "gateway_server=gw.test\ngateway_username=alice\ngateway_domain=CONTOSO\ngateway_password={}",
+        encrypted_password()
+    );
+    let all = ["gateway_username", "gateway_domain", "gateway_password"];
+
+    // No secret: the password stays encrypted.
+    let no_secret = RemminaImporter::new()
+        .with_usernames(true)
+        .parse(rdp_profile(&account).as_bytes())
+        .expect("parse");
+    assert_eq!(gateway_of(&no_secret).credential, GatewayCredential::Ask);
+    assert_eq!(unmapped(&no_secret, "p"), all);
+    assert!(no_secret.credentials.is_empty());
+
+    // User names are not imported unless asked.
+    let names_off = RemminaImporter::new()
+        .with_password_decryption(secret())
+        .parse(rdp_profile(&account).as_bytes())
+        .expect("parse");
+    assert_eq!(gateway_of(&names_off).credential, GatewayCredential::Ask);
+    assert_eq!(unmapped(&names_off, "p"), all);
+    assert!(names_off.credentials.is_empty(), "no secret is kept unused");
+
+    // A keyring placeholder has nothing to decrypt.
+    let keyring = with_everything(&rdp_profile(
+        "gateway_server=gw.test\ngateway_username=alice\ngateway_password=.",
+    ));
+    assert_eq!(gateway_of(&keyring).credential, GatewayCredential::Ask);
+    assert_eq!(
+        unmapped(&keyring, "p"),
+        ["gateway_username", "gateway_password"]
+    );
+
+    // A password without an account name signs in as nobody.
+    let nameless = with_everything(&rdp_profile(&format!(
+        "gateway_server=gw.test\ngateway_password={}",
+        encrypted_password()
+    )));
+    assert_eq!(gateway_of(&nameless).credential, GatewayCredential::Ask);
+    assert_eq!(unmapped(&nameless, "p"), ["gateway_password"]);
+}
+
+#[test]
+fn the_session_credentials_flag_wins_over_separate_gateway_keys() {
+    let bundle = with_everything(&rdp_profile(&format!(
+        "gateway_server=gw.test\nbase-cred-for-gw=1\ngateway_username=alice\ngateway_password={}",
+        encrypted_password()
+    )));
+
+    assert_eq!(
+        gateway_of(&bundle).credential,
+        GatewayCredential::SameAsSession
+    );
+    assert!(unmapped(&bundle, "p").is_empty());
+    assert!(bundle.credentials.is_empty());
+}
+
+#[test]
+fn gateway_settings_transitus_cannot_express_are_reported_by_key_name() {
+    let bundle = parse(&rdp_profile(
+        "gateway_server=gw.test\ngateway_usage=1\ngwtransp=rpc\ngatewayaccesstoken=secret-token-value",
+    ))
+    .expect("parse");
+
+    assert_eq!(gateway_of(&bundle).host, "gw.test");
+    assert_eq!(
+        unmapped(&bundle, "p"),
+        ["gateway_usage", "gwtransp", "gatewayaccesstoken"]
+    );
+    assert!(
+        !format!("{:?}", bundle.unmapped).contains("secret-token-value"),
+        "no values"
+    );
+
+    for supported in [
+        "gwtransp=http",
+        "gwtransp=auto",
+        "gateway_usage=0",
+        "websockets=1",
+    ] {
+        let bundle = parse(&rdp_profile(&format!(
+            "gateway_server=gw.test\n{supported}"
+        )))
+        .expect("parse");
+        assert!(unmapped(&bundle, "p").is_empty(), "{supported}");
+    }
+}
+
+#[test]
+fn a_gateway_that_cannot_be_read_leaves_the_profile_out_instead_of_connecting_around_it() {
+    for server in [
+        "gw test",
+        "gw.test:0",
+        "gw.test:99999",
+        "gw.test:http",
+        "[gw.test",
+        "a/b",
+    ] {
+        let bundle = parse(&rdp_profile(&format!("gateway_server={server}"))).expect("parse");
+
+        assert!(bundle.entities.sessions.is_empty(), "{server}");
+        assert_eq!(unmapped(&bundle, "p"), ["gateway_server"], "{server}");
+    }
+}
+
+#[test]
+fn a_tunnelled_profile_with_a_gateway_still_skips() {
+    let bundle =
+        parse(&rdp_profile("gateway_server=gw.test\nssh_tunnel_enabled=1")).expect("parse");
+
+    assert!(bundle.entities.sessions.is_empty());
+    assert_eq!(unmapped(&bundle, "p"), ["ssh_tunnel_enabled"]);
 }
 
 #[test]

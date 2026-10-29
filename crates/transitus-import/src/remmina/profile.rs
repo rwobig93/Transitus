@@ -1,11 +1,13 @@
 use std::path::PathBuf;
 
+use transitus_core::logging::Secret;
 use transitus_core::model::{
-    ClipboardSharing, CredentialRef, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS,
-    RdpChannelSettings, RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SshAuthMethod,
-    SshSessionConfig, TransferMode, VncDisplaySettings, VncSessionConfig,
+    ClipboardSharing, CredentialRef, GatewayCredential, ProtocolConfig,
+    RDP_DEFAULT_RECONNECT_ATTEMPTS, RDP_GATEWAY_PORT, RdpChannelSettings, RdpDisplayOverrides,
+    RdpGateway, RdpGatewayChoice, RdpSecurity, RdpSessionConfig, SshAuthMethod, SshSessionConfig,
+    TransferMode, VncDisplaySettings, VncSessionConfig,
 };
-use transitus_vault::{EntryKind, EntryLabel, VaultEntry};
+use transitus_vault::{EntryKind, EntryLabel, EntryUsername, VaultEntry};
 
 use crate::error::{ImportError, Result};
 use crate::login::LoginNames;
@@ -245,9 +247,7 @@ impl<'a> ProfileMapper<'a> {
         extra: &mut Vec<String>,
         credentials: &mut Vec<VaultEntry>,
     ) -> Step<ProtocolConfig> {
-        if file.take("gateway_server").is_some() {
-            return Err(Stop::Skip("gateway_server"));
-        }
+        let gateway = self.gateway(file, key, extra, credentials)?;
         // Transitus has no RDP user name; `domain` stays in the leftovers.
         if file.take("username").is_some() {
             extra.push("username".to_owned());
@@ -277,8 +277,109 @@ impl<'a> ProfileMapper<'a> {
             channels: channels.into(),
             action_bar: None,
             action_bar_position: None,
-            gateway: None,
+            gateway,
         }))
+    }
+
+    /// The RD Gateway of the profile, from `gateway_server` and the keys that say who signs in
+    /// to it. A gateway that cannot be read leaves the profile out, because importing it
+    /// without the gateway would connect around it; the keys Transitus cannot express are
+    /// reported by name.
+    fn gateway(
+        &self,
+        file: &mut ProfileFile,
+        key: &str,
+        extra: &mut Vec<String>,
+        credentials: &mut Vec<VaultEntry>,
+    ) -> Step<Option<RdpGatewayChoice>> {
+        let Some(server) = file.take("gateway_server") else {
+            return Ok(None);
+        };
+        let (host, port) = Endpoint::parse_at(server, RDP_GATEWAY_PORT, false)
+            .map_err(|_| Stop::Skip("gateway_server"))?;
+        let host = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host
+        };
+        let credential = self.gateway_credential(file, key, extra, credentials)?;
+        let gateway = RdpGateway {
+            host,
+            port: Some(port),
+            credential,
+        };
+        gateway
+            .validate()
+            .map_err(|_| Stop::Skip("gateway_server"))?;
+        // Transitus connects through a set gateway always, over HTTP or WebSocket.
+        let usage = file.take("gateway_usage");
+        let transport = file.take("gwtransp");
+        let token = file.take("gatewayaccesstoken");
+        for (name, unsupported) in [
+            (
+                "gateway_usage",
+                usage.is_some_and(|usage| usage.trim() != "0"),
+            ),
+            (
+                "gwtransp",
+                transport.is_some_and(|mode| !matches!(mode.trim(), "http" | "auto")),
+            ),
+            ("gatewayaccesstoken", token.is_some()),
+        ] {
+            if unsupported {
+                extra.push(name.to_owned());
+            }
+        }
+        file.take("websockets");
+        Ok(Some(RdpGatewayChoice::Via(gateway)))
+    }
+
+    /// Whose credential signs in to the gateway. The session's own unless the profile names a
+    /// separate account; a separate one becomes a vault entry only when its password decrypts and
+    /// its user name may be imported, else the gateway asks and the keys are reported.
+    fn gateway_credential(
+        &self,
+        file: &mut ProfileFile,
+        key: &str,
+        extra: &mut Vec<String>,
+        credentials: &mut Vec<VaultEntry>,
+    ) -> Step<GatewayCredential> {
+        let same = file.take_flag("base-cred-for-gw")?;
+        let user = file.take("gateway_username");
+        let domain = file.take("gateway_domain");
+        let stored = file.take("gateway_password");
+        if same || (user.is_none() && domain.is_none() && stored.is_none()) {
+            return Ok(GatewayCredential::SameAsSession);
+        }
+        let account = user.as_ref().map(|user| match &domain {
+            Some(domain) => format!("{domain}\\{user}"),
+            None => user.clone(),
+        });
+        let username = account
+            .as_deref()
+            .and_then(|account| self.names.accept(account))
+            .and_then(|account| EntryUsername::parse(&account).ok());
+        let password = stored.as_deref().and_then(|stored| self.decrypted(stored));
+        let (Some(username), Some(password)) = (username, password) else {
+            for (name, present) in [
+                ("gateway_username", user.is_some()),
+                ("gateway_domain", domain.is_some()),
+                ("gateway_password", stored.is_some()),
+            ] {
+                if present {
+                    extra.push(name.to_owned());
+                }
+            }
+            return Ok(GatewayCredential::Ask);
+        };
+        let id = CredentialRef(IDS.id("gateway_password", key));
+        credentials.push(VaultEntry {
+            id,
+            kind: EntryKind::Password(password),
+            label: None,
+            username: Some(Secret::new(username)),
+        });
+        Ok(GatewayCredential::Use(id))
     }
 
     fn vnc(
@@ -386,6 +487,14 @@ impl<'a> ProfileMapper<'a> {
         })
     }
 
+    /// The password behind a stored value, only when a secret was supplied; a keyring
+    /// placeholder has nothing to decrypt.
+    fn decrypted(&self, stored: &str) -> Option<Secret<String>> {
+        self.secret
+            .filter(|_| stored != KEYRING_PLACEHOLDER)
+            .and_then(|secret| secret.decrypt(stored))
+    }
+
     /// A key file becomes a vault reference to the path; the file is never opened.
     fn key_file(key: &str, path: String) -> Step<VaultEntry> {
         if path.len() > MAX_PATH_BYTES {
@@ -414,11 +523,7 @@ impl<'a> ProfileMapper<'a> {
         credentials: &mut Vec<VaultEntry>,
     ) -> Option<CredentialRef> {
         let stored = file.take("password")?;
-        let password = self
-            .secret
-            .filter(|_| stored != KEYRING_PLACEHOLDER)
-            .and_then(|secret| secret.decrypt(&stored));
-        let Some(password) = password else {
+        let Some(password) = self.decrypted(&stored) else {
             extra.push("password".to_owned());
             return None;
         };
@@ -439,6 +544,12 @@ struct Endpoint;
 
 impl Endpoint {
     fn parse(text: String, kind: Kind) -> Step<(String, u16)> {
+        Self::parse_at(text, kind.default_port(), kind == Kind::Vnc)
+    }
+
+    /// `text` as a host and port, at `default_port` when it names none; `display_numbers` reads
+    /// a short port as a VNC display number.
+    fn parse_at(text: String, default_port: u16, display_numbers: bool) -> Step<(String, u16)> {
         // `ID:n` is a VNC repeater id, not a host.
         if text
             .get(..3)
@@ -465,22 +576,22 @@ impl Endpoint {
             return Err(Self::bad().into());
         }
         let port = match port {
-            None => kind.default_port(),
-            Some(digits) => Self::port(digits, kind)?,
+            None => default_port,
+            Some(digits) => Self::port(digits, display_numbers)?,
         };
         Ok((host.to_owned(), port))
     }
 
-    fn port(digits: &str, kind: Kind) -> Result<u16, ImportError> {
+    fn port(digits: &str, display_numbers: bool) -> Result<u16, ImportError> {
         let port = digits
             .bytes()
             .all(|b| b.is_ascii_digit())
             .then(|| digits.parse::<u16>().ok())
             .flatten()
             .ok_or_else(Self::bad)?;
-        match (kind, port) {
+        match (display_numbers, port) {
             // VNC's short form is a display number.
-            (Kind::Vnc, 0..100) => Ok(VNC_BASE_PORT + port),
+            (true, 0..100) => Ok(VNC_BASE_PORT + port),
             (_, 0) => Err(Self::bad()),
             _ => Ok(port),
         }

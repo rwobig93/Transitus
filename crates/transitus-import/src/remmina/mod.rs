@@ -8,9 +8,12 @@
 //! session model has no field for is listed in [`ImportBundle::unmapped`] by key name, never
 //! with its value: RDP resolution and color depth, window and view settings, and the user
 //! names of RDP sessions (VNC has one, and SSH and SFTP keep theirs only after
-//! [`RemminaImporter::with_usernames`]). A profile that goes through an SSH
-//! tunnel, an RD gateway or a VNC repeater cannot be expressed, so it is left out and
-//! reported, because importing it would connect around that hop. Other protocols (SPICE, NX,
+//! [`RemminaImporter::with_usernames`]). An RDP profile's `gateway_server` becomes the
+//! session's RD Gateway; separate gateway credentials become a vault entry when the password
+//! decrypts and the user name may be imported, else the gateway asks and the keys are
+//! reported. A profile that goes through an SSH tunnel or a VNC repeater, or whose gateway
+//! cannot be read, cannot be expressed, so it is left out and reported, because importing it
+//! would connect around that hop. Other protocols (SPICE, NX,
 //! X2Go, WWW, ...) are skipped and reported as an unmapped `protocol`, and a profile
 //! with no `server` as an unmapped `server`. The `notes_text` becomes the session notes.
 //!

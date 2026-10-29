@@ -47,6 +47,15 @@ The settings and session properties windows open centered over the main window, 
 
 The mode is saved before the running app switches. If saving fails, or an administrator locks the setting, the app does not switch
 
+## View menu
+
+The **View** button in the toolbar, left of **Settings**, opens a menu with a check box for each part of the main window you can hide: **Session List**, **Extensibility Drawer** and **Status Bar**. Choose an item to hide or show it; the choice is saved and applies at the next start too. Everything starts shown
+
+- Hiding the session list also removes its tab at the left edge, and hiding the drawer removes the tabs along the bottom edge. Neither keeps the keyboard, an open overlay or a drop target while hidden
+- Hiding the status bar removes it from the main window and from every extra window, and with it the session segment and the remote keyboard indicator; their shortcuts still work. Extra windows have no toolbar, so the main window's **View** menu is the one switch
+- While a part is hidden, Ctrl+Alt+Left (session list) and Ctrl+Alt+Down (drawer) do nothing, F6 skips it and Ctrl+Shift+F (Open SFTP) does nothing unless an SFTP panel is already open to close
+- In Session list mode the session list is the window itself and there is no drawer, so the menu offers **Status Bar** only
+
 ## Title bar
 
 By default Transitus draws the title bar of the main window, the extra windows and the session properties windows itself, in the theme's colors. In the main window the toolbar is part of it. Windows that show one monitor of a remote desktop are not changed

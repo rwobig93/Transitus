@@ -24,8 +24,8 @@ Done when the tab shows your shell prompt. More: [Local shell](sessions.md#local
 | **Sessions** panel (left) | Your saved connections in a [folder tree](folders.md). Double-click one to open it in a tab |
 | Workspace (middle) | Your open sessions as tabs and [tiles](tiling.md), side by side if you split them |
 | Tabs along the bottom edge | The Extensibility drawer: **Send to sessions**, **Button bars**, **Scripts** and SFTP. Click a tab to open its panel, Esc closes it |
-| Toolbar (top) | The [connect bar](sessions.md#connect-bar), the vault buttons and **Settings** (Ctrl+Shift+P) |
-| Status bar (bottom) | The state of the active session, warnings and update notices |
+| Toolbar (top) | The [connect bar](sessions.md#connect-bar), the vault buttons, the **View** menu and **Settings** (Ctrl+Shift+P) |
+| Status bar (bottom) | The state of the active session, warnings and update notices. Hide it from the [View menu](window-modes.md#view-menu) |
 
 ![The Transitus main window with the session tree on the left and a terminal tab in the middle](../assets/screenshots/main-dark.png)
 

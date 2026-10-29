@@ -343,7 +343,6 @@ pub enum Message {
     /// The resize shortcut moved the divider of the focused panel's slot by [`RESIZE_STEP`].
     ResizeDivider(Heading),
     /// The View menu showed or hid a part of the window.
-    #[allow(dead_code, reason = "sent by the View menu")]
     ToggleView(ViewItem),
 }
 
@@ -728,7 +727,6 @@ impl<M: Send + 'static> Panels<M> {
 
 impl<M: Send + 'static> Panels<M> {
     /// Which parts of the window are shown. One setting for every window.
-    #[allow(dead_code, reason = "read by the windows that draw the status bar")]
     pub fn view_prefs(&self) -> ViewPrefs {
         self.dock.layout().view
     }

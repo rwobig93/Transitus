@@ -80,10 +80,6 @@ impl Default for PanelPref {
 
 /// A part of the main window the View menu shows or hides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "StatusBar is read by the windows that draw the status bar"
-)]
 pub enum ViewItem {
     SessionList,
     Drawer,

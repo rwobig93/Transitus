@@ -51,6 +51,8 @@ The first icon button in the row at the top of the Sessions panel is the pin. It
 
 An auto-hidden list leaves a blank bar at the left edge. By default, point at any part of the bar and the list opens over the sessions without taking the keyboard from the session you are typing in. Move the pointer off the list and it closes. Click inside the list, press F6 or click its tab to keep it open: it then stays until you press Escape, click outside it or move the keyboard elsewhere. Drag the list's right edge to change its width. Pointing is optional: F6 opens and focuses the list and Escape closes it. Set **Session list opens on** to **Click** under **Panel opening** in [Settings](settings.md) and pointing opens nothing: a click on the bar or its tab opens the list and gives it the keyboard, and a second click closes it
 
+The **View** menu in the toolbar can hide the session list altogether, rail and tab included; see [View menu](window-modes.md#view-menu). Hidden is different from auto-hidden: nothing of the list is drawn and F6 skips it
+
 New and existing installs start pinned
 
 ### Keyboard

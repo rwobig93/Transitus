@@ -14,16 +14,17 @@
 //!
 //! [`view`] takes a [`Slots`] value with one optional element per region. The toolbar,
 //! workspace and status bar show a labelled placeholder when left as `None`; the left and bottom
-//! panel regions are not drawn at all. An item fills its region by setting one field where
-//! `App::view` builds the slots. The panel regions are filled by the panel framework
-//! (`panels/`), which also sets their sizes in [`Extents`] and the [`Slots::overlay`] drawn over
-//! the workspace.
+//! panel regions are not drawn at all, and neither is the status bar when
+//! [`Slots::status_visible`] is false. An item fills its region by setting one field where
+//! `App::view` builds the slots. The panel regions are filled by the panel framework (`panels/`),
+//! which also sets their sizes in [`Extents`] and the [`Slots::overlay`] drawn over the workspace.
 
 use iced::widget::{column, container, row, space, stack, text};
 use iced::{Alignment, Element, Length, Theme};
 
 use crate::widgets::icon::Icon;
 use crate::widgets::named_button::{NamedButton, named_icon};
+use crate::widgets::ui::ButtonKind;
 use crate::{strings, style};
 
 /// A named region of the main window.
@@ -64,6 +65,8 @@ pub struct Slots<'a, M> {
     pub bottom: Option<Element<'a, M>>,
     pub workspace: Option<Element<'a, M>>,
     pub status: Option<Element<'a, M>>,
+    /// Whether the status bar strip is drawn at all; hidden, the workspace takes its room.
+    pub status_visible: bool,
     /// Sizes of the panel slots.
     pub extents: Extents,
     /// Drawn over the workspace only (an auto-hide panel sliding in), so it never changes the
@@ -79,6 +82,7 @@ impl<M> Default for Slots<'_, M> {
             bottom: None,
             workspace: None,
             status: None,
+            status_visible: true,
             extents: Extents::default(),
             overlay: None,
         }
@@ -127,25 +131,30 @@ pub fn view<'a, M: 'a>(slots: Slots<'a, M>) -> Element<'a, M> {
                 .height(slots.extents.bottom),
         )
     });
-    let status = status_region(fill(slots.status, Region::StatusBar));
+    let status = slots
+        .status_visible
+        .then(|| Element::from(status_region(fill(slots.status, Region::StatusBar))));
 
     let centre = column![workspace].extend(bottom).width(Length::Fill);
     let body = row![].extend(left).push(centre).height(Length::Fill);
 
-    column![toolbar, body, status].into()
+    column![toolbar, body].extend(status).into()
 }
 
 /// Arranges only the toolbar, workspace and status bar of `slots`, without panel regions: the
 /// main window in Session-list mode, where the session list is the content.
 pub fn view_without_panels<'a, M: 'a>(slots: Slots<'a, M>) -> Element<'a, M> {
     let fill = |slot: Option<Element<'a, M>>, region| slot.unwrap_or_else(|| placeholder(region));
+    let status = slots
+        .status_visible
+        .then(|| Element::from(status_region(fill(slots.status, Region::StatusBar))));
     column![
         toolbar_region(fill(slots.toolbar, Region::MenuToolbar)),
         container(fill(slots.workspace, Region::Workspace))
             .width(Length::Fill)
             .height(Length::Fill),
-        status_region(fill(slots.status, Region::StatusBar)),
     ]
+    .extend(status)
     .into()
 }
 
@@ -188,6 +197,19 @@ pub fn toolbar_icon<'a, M: Clone + 'a>(
 /// The toolbar's Settings button, sending `open_settings`.
 pub fn settings_button<M: Clone + 'static>(open_settings: M) -> Element<'static, M> {
     toolbar_icon(Icon::Settings, strings::NAV_SETTINGS, open_settings).into()
+}
+
+/// The id of the toolbar's View button, which a closing View menu returns focus to.
+pub const VIEW_BUTTON: &str = "toolbar-view";
+
+/// The toolbar's View button, sending `open`.
+pub fn view_button<M: Clone + 'static>(open: M) -> Element<'static, M> {
+    ButtonKind::Ghost
+        .button(strings::NAV_VIEW)
+        .padding(PADDING)
+        .on_press(open)
+        .id(VIEW_BUTTON)
+        .into()
 }
 
 /// The vertical line between two toolbar groups, centered in a [`TOOLBAR_GAP`] wide slot.
@@ -318,6 +340,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_view_button_works_from_the_keyboard() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::Probe;
+
+        for key in [Named::Enter, Named::Space] {
+            let mut probe = Probe::new(view_button("view"));
+            let pressed = probe.activate_each(key);
+
+            assert_eq!(pressed, [vec!["view"]], "{key:?}");
+        }
+    }
+
     /// What a laid out toolbar reports: every focusable widget in order and every container.
     #[derive(Default)]
     struct Placed {
@@ -404,7 +440,7 @@ mod tests {
                             other => panic!("unexpected {other:?}"),
                         })
                     }))
-                    .chain([settings_button("settings")]),
+                    .chain([view_button("view"), settings_button("settings")]),
             );
             toolbar_row(
                 leading,
@@ -448,13 +484,13 @@ mod tests {
         let parts = Parts::new(CONNECT_WIDTH_MAX);
         for window in [1280.0, 700.0] {
             let placed = parts.placed(window);
-            let [profiles, credentials, lock, settings] = placed.focusables
-                [placed.focusables.len() - 4..]
+            let [profiles, credentials, lock, view, settings] = placed.focusables
+                [placed.focusables.len() - 5..]
                 .iter()
                 .map(|(_, bounds)| *bounds)
                 .collect::<Vec<_>>()
                 .try_into()
-                .expect("four right buttons");
+                .expect("five right buttons");
             let connect = region(&placed);
 
             assert!(
@@ -469,7 +505,12 @@ mod tests {
             );
             assert_eq!(
                 lock.x - (credentials.x + credentials.width),
-                settings.x - (lock.x + lock.width),
+                view.x - (lock.x + lock.width),
+                "{window}: even spacing to View"
+            );
+            assert_eq!(
+                view.x - (lock.x + lock.width),
+                settings.x - (view.x + view.width),
                 "{window}: even spacing to Settings"
             );
             assert_eq!(
@@ -529,7 +570,7 @@ mod tests {
         let placed = parts.placed(1280.0);
         let separators = placed.separators();
         let connect = region(&placed);
-        let profiles = placed.focusables[placed.focusables.len() - 4].1;
+        let profiles = placed.focusables[placed.focusables.len() - 5].1;
 
         assert_eq!(separators.len(), 1);
         assert!(
@@ -554,23 +595,30 @@ mod tests {
         let mut probe = Probe::new(parts.row());
         let pressed = probe.activate_each(iced::keyboard::key::Named::Enter);
 
-        assert_eq!(pressed.len(), connect_controls + 4);
+        assert_eq!(pressed.len(), connect_controls + 5);
         // The connect bar may publish as focus leaves it; each button's own press comes last.
         let last = |at: usize| pressed[at].last().copied();
         let end = pressed.len();
         assert_eq!(
-            [last(end - 4), last(end - 3), last(end - 2), last(end - 1)],
+            [
+                last(end - 5),
+                last(end - 4),
+                last(end - 3),
+                last(end - 2),
+                last(end - 1)
+            ],
             [
                 Some("profiles"),
                 Some("credentials"),
                 Some("lock"),
+                Some("view"),
                 Some("settings")
             ]
         );
     }
 
-    /// The four buttons are icons whose names are their tooltips, and the vault's state is told
-    /// by the shape of its icon.
+    /// The four icon buttons are named by their tooltips, and the vault's state is told by the
+    /// shape of its icon. The View button is text and has no tooltip name.
     #[test]
     fn the_right_buttons_are_named_icons_and_the_vault_state_is_told_by_shape() {
         use crate::widgets::named_button::ControlName;
@@ -637,6 +685,7 @@ mod tests {
             bottom: Some(space::horizontal().into()),
             workspace: Some(space::horizontal().into()),
             status: Some(StatusBar::new(String::new()).into()),
+            status_visible: true,
             extents: Extents {
                 left: 30.0,
                 bottom: 50.0,
@@ -650,6 +699,46 @@ mod tests {
             ..Slots::default()
         });
         drop(without_panels);
+    }
+
+    /// The height of the workspace region of the main window layout, with or without panel
+    /// regions and with the status bar shown or hidden.
+    fn workspace_height(with_panels: bool, status_visible: bool) -> f32 {
+        let workspace: container::Container<()> = container(space())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .id("layout-test-workspace");
+        let slots = Slots {
+            workspace: Some(workspace.into()),
+            status_visible,
+            ..Slots::default()
+        };
+        let arranged = if with_panels {
+            view(slots)
+        } else {
+            view_without_panels(slots)
+        };
+        let mut probe = crate::panels::focus_probe::Probe::new(arranged);
+        let mut placed = Placed::default();
+        probe.operate(&mut placed);
+        placed
+            .containers
+            .iter()
+            .find(|(id, _)| {
+                id.as_ref() == Some(&iced::advanced::widget::Id::new("layout-test-workspace"))
+            })
+            .map(|(_, bounds)| bounds.height)
+            .expect("the workspace")
+    }
+
+    #[test]
+    fn a_hidden_status_bar_gives_its_strip_to_the_workspace() {
+        for with_panels in [true, false] {
+            let shown = workspace_height(with_panels, true);
+            let hidden = workspace_height(with_panels, false);
+
+            assert_eq!(hidden - shown, STATUS_BAR_HEIGHT);
+        }
     }
 
     /// The status strip holding `bar` in a window `window` wide, laid out.

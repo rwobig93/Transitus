@@ -77,6 +77,10 @@ pub const fn region_label(region: Region) -> &'static str {
 
 // Toolbar
 pub const NAV_SETTINGS: &str = "Settings";
+pub const NAV_VIEW: &str = "View";
+pub const VIEW_MENU_SESSION_LIST: &str = "Session List";
+pub const VIEW_MENU_DRAWER: &str = "Extensibility Drawer";
+pub const VIEW_MENU_STATUS_BAR: &str = "Status Bar";
 
 // Status bar
 pub const STATUS_READY: &str = "Ready";

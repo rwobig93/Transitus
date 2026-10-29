@@ -109,6 +109,7 @@ use crate::panels::command_panel::{self, CommandPanel};
 use crate::panels::send_sink::SendTabs;
 use crate::panels::session_tree::{self, SessionTree};
 use crate::panels::sftp_panel::{self, SftpHost};
+use crate::panels::state::ViewItem;
 use crate::panels::{self, PanelHost, Panels, Slot};
 use crate::rdp_session::tab::TabAction as RdpTabAction;
 use crate::rdp_session::{self, RdpSessions};
@@ -132,6 +133,7 @@ use crate::vnc::tab::VncTab;
 use crate::widgets::action_bar::KeyCombo;
 use crate::widgets::chord_guard::chord_guard;
 use crate::widgets::connect_bar::{self, ConnectBar, Placement};
+use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
 use crate::widgets::failure_panel::FailureReport;
 use crate::widgets::focus_ops::unfocus_all;
 use crate::widgets::focus_report::focus_report;
@@ -149,6 +151,10 @@ mod dev_screenshots;
 pub enum Message {
     /// The toolbar's Settings button: opens the settings window or focuses it.
     OpenSettings,
+    /// The toolbar's View button or its chord: opens the View menu.
+    OpenViewMenu,
+    /// The View menu closed itself.
+    CloseViewMenu,
     /// The settings window.
     Settings(settings_screen::Message),
     /// The vault's lock: the periodic check, user activity, the toolbar button and unlock
@@ -319,6 +325,8 @@ pub struct App {
     paste_reviews: PasteReviews,
     /// The tab whose details popup is open (one at a time, drawn in the tab's window).
     session_details: Option<TabId>,
+    /// The toolbar's View menu: shows and hides the session list, the drawer and the status bar.
+    view_menu: ContextMenuState,
     /// The screenshot run, when the environment asks for one.
     #[cfg(feature = "screenshots")]
     screenshots: Option<dev_screenshots::Run>,
@@ -592,6 +600,7 @@ impl App {
             glow: updates::GlowPulse::default(),
             paste_reviews: PasteReviews::default(),
             session_details: None,
+            view_menu: ContextMenuState::new(layout::VIEW_BUTTON),
             #[cfg(feature = "screenshots")]
             screenshots: None,
             #[cfg(test)]
@@ -836,6 +845,8 @@ impl App {
     fn route(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::OpenSettings => return self.open_settings(),
+            Message::OpenViewMenu => self.view_menu.open_on_content(),
+            Message::CloseViewMenu => return self.view_menu.close(),
             Message::Settings(message) => {
                 let local_api = matches!(message, settings_screen::Message::LocalApiToggled(_));
                 let stepped = matches!(message, settings_screen::Message::SectionStepped(_));
@@ -2163,13 +2174,18 @@ impl App {
                 self.unlock_overlay(window, main)
             }
             Some(WindowRole::Workspace) => {
+                let status = self
+                    .panels
+                    .view_prefs()
+                    .shows(ViewItem::StatusBar)
+                    .then(|| Element::from(layout::status_region(self.status_bar(window, false))));
                 let content = column![
                     slim,
                     self.windows
                         .workspace_window_view(window, theme)
                         .map(Message::Windows),
-                    layout::status_region(self.status_bar(window, false)),
                 ]
+                .extend(status)
                 .height(Length::Fill);
                 let content = self.paste_review_overlay(window, content.into());
                 let content = self.session_details_overlay(window, content);
@@ -2369,6 +2385,38 @@ impl App {
             .confirm_multiline_paste
     }
 
+    /// The toolbar's View button with its menu.
+    fn view_button(&self) -> Element<'_, Message> {
+        context_menu(
+            layout::view_button(Message::OpenViewMenu),
+            self.view_entries(),
+            &self.view_menu,
+        )
+        .on_close(Message::CloseViewMenu)
+        .into()
+    }
+
+    /// The View menu: one checkbox per part of the window. The session list and the drawer exist
+    /// only in Central mode, so in Session list mode the menu holds the status bar alone.
+    fn view_entries(&self) -> Vec<MenuEntry<Message>> {
+        let prefs = self.panels.view_prefs();
+        let entry = |label: &str, item: ViewItem| {
+            MenuItem::new(label, Message::Panels(panels::Message::ToggleView(item)))
+                .checked(prefs.shows(item))
+                .into()
+        };
+        let mut entries = Vec::new();
+        if self.windows.mode() != WindowMode::SessionList {
+            entries.push(entry(
+                strings::VIEW_MENU_SESSION_LIST,
+                ViewItem::SessionList,
+            ));
+            entries.push(entry(strings::VIEW_MENU_DRAWER, ViewItem::Drawer));
+        }
+        entries.push(entry(strings::VIEW_MENU_STATUS_BAR, ViewItem::StatusBar));
+        entries
+    }
+
     fn main_view(&self, theme: TerminalTheme) -> Element<'_, Message> {
         let session_list = self.windows.mode() == WindowMode::SessionList;
         let content = if session_list {
@@ -2379,6 +2427,7 @@ impl App {
                 .map(|view| view.map(Message::Windows))
         };
         let workspace = Some(content.unwrap_or_else(|| space().into()));
+        let status_visible = self.panels.view_prefs().shows(ViewItem::StatusBar);
         // The connect bar takes the room up to the icon buttons on the right (at most its
         // width), in both modes. Settings is the last of them, next to the window controls.
         let right = layout::button_group(
@@ -2389,7 +2438,10 @@ impl App {
                         .toolbar()
                         .map(|vault| vault.map(Message::SessionLock)),
                 )
-                .chain([layout::settings_button(Message::OpenSettings)]),
+                .chain([
+                    self.view_button(),
+                    layout::settings_button(Message::OpenSettings),
+                ]),
         );
         // The system title bar cannot show the name, so while an update waits the toolbar does.
         let main = self.windows.main_window();
@@ -2418,7 +2470,8 @@ impl App {
         let mut slots = layout::Slots {
             toolbar: Some(toolbar.into()),
             workspace,
-            status: Some(self.status_bar(main, true)),
+            status: status_visible.then(|| self.status_bar(main, true)),
+            status_visible,
             ..layout::Slots::default()
         };
         let base = if session_list {
@@ -9934,5 +9987,225 @@ mod tests {
         assert!(!app.automation.local_api_running());
         assert!(app.sessions.has_prompt());
         drop(app.view(app.windows.main_window()));
+    }
+
+    // ---- View menu ----
+
+    /// The items of the View menu as its view reports them: label and box state.
+    fn view_menu_items(app: &App) -> Vec<(String, Option<bool>)> {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::context_menu::MenuNode;
+
+        collect::<MenuNode, Message>(app.view_button())
+            .into_iter()
+            .filter_map(|node| match node {
+                MenuNode::Item { label, checked, .. } => Some((label, checked)),
+                MenuNode::Menu { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Picks item `index` of the open View menu with the keyboard and gives the app what the
+    /// menu published.
+    fn pick_view_item(app: &mut App, index: usize) {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::Probe;
+
+        let sent = {
+            let mut probe = Probe::new(app.view_button());
+            for _ in 0..index {
+                assert!(probe.tap(Named::ArrowDown).is_empty());
+            }
+            probe.tap(Named::Enter)
+        };
+        for message in sent {
+            let _ = app.update(message);
+        }
+    }
+
+    fn saved_layout(dir: &tempfile::TempDir) -> String {
+        std::fs::read_to_string(dir.path().join("panel-layout.toml")).expect("the layout file")
+    }
+
+    fn view_item_row(label: &str, shown: bool) -> (String, Option<bool>) {
+        (label.to_owned(), Some(shown))
+    }
+
+    #[test]
+    fn the_view_menu_toggles_each_part_and_saves_the_choice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.panels.load_persisted(dir.path());
+        let labels = [
+            strings::VIEW_MENU_SESSION_LIST,
+            strings::VIEW_MENU_DRAWER,
+            strings::VIEW_MENU_STATUS_BAR,
+        ];
+        let _ = app.update(Message::OpenViewMenu);
+        assert!(app.view_menu.is_open());
+        assert_eq!(
+            view_menu_items(&app),
+            labels.map(|label| view_item_row(label, true))
+        );
+
+        let parts = [
+            (ViewItem::SessionList, "session_list = false"),
+            (ViewItem::Drawer, "drawer = false"),
+            (ViewItem::StatusBar, "status_bar = false"),
+        ];
+        for (index, (item, saved)) in parts.into_iter().enumerate() {
+            let _ = app.update(Message::OpenViewMenu);
+            pick_view_item(&mut app, index);
+
+            assert!(!app.panels.view_prefs().shows(item), "{item:?}");
+            assert!(!app.view_menu.is_open(), "{item:?}: the pick closes it");
+            let text = saved_layout(&dir);
+            assert!(text.contains(saved), "{item:?}: {text}");
+        }
+
+        let _ = app.update(Message::OpenViewMenu);
+        assert_eq!(
+            view_menu_items(&app),
+            labels.map(|label| view_item_row(label, false))
+        );
+        pick_view_item(&mut app, 1);
+        assert!(app.panels.view_prefs().shows(ViewItem::Drawer));
+        assert!(saved_layout(&dir).contains("drawer = true"));
+    }
+
+    #[test]
+    fn closing_the_view_menu_gives_focus_back_to_the_view_button() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(Message::OpenViewMenu);
+
+        let closed = app.update(Message::CloseViewMenu);
+
+        assert!(!app.view_menu.is_open());
+        assert_eq!(closed.units(), 1, "only the focus request");
+    }
+
+    #[test]
+    fn in_session_list_mode_the_view_menu_offers_only_the_status_bar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.panels.load_persisted(dir.path());
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        assert_eq!(app.windows.mode(), WindowMode::SessionList);
+
+        let _ = app.update(Message::OpenViewMenu);
+
+        assert_eq!(
+            view_menu_items(&app),
+            [view_item_row(strings::VIEW_MENU_STATUS_BAR, true)],
+            "the other two are absent, not disabled"
+        );
+        pick_view_item(&mut app, 0);
+        assert!(!app.panels.view_prefs().shows(ViewItem::StatusBar));
+        assert!(saved_layout(&dir).contains("status_bar = false"));
+    }
+
+    #[test]
+    fn hiding_a_part_removes_it_from_the_main_window() {
+        use crate::credential_origin::probe::texts;
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::named_button::ControlName;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let tabs = |app: &App| -> Vec<String> {
+            collect::<ControlName, Message>(app.main_view(app.active_theme().terminal_theme()))
+                .into_iter()
+                .map(|control| control.name)
+                .collect()
+        };
+        let shows_status = |app: &App| texts(app.view(main)).contains(&app_text(app));
+        let toggle = |app: &mut App, item| {
+            let _ = app.update(Message::Panels(panels::Message::ToggleView(item)));
+        };
+        let sessions = strings::SESSION_HEADER_UNPIN.to_owned();
+        let drawer = strings::COMMAND_PANEL_TITLE.to_owned();
+        assert!(
+            tabs(&app).contains(&sessions) && tabs(&app).contains(&drawer),
+            "{:?}",
+            tabs(&app)
+        );
+        assert!(shows_status(&app));
+
+        toggle(&mut app, ViewItem::SessionList);
+        assert!(!tabs(&app).contains(&sessions), "no session list");
+        assert!(tabs(&app).contains(&drawer));
+
+        toggle(&mut app, ViewItem::Drawer);
+        assert!(!tabs(&app).contains(&drawer), "no bottom strip");
+        assert!(shows_status(&app));
+
+        toggle(&mut app, ViewItem::StatusBar);
+        assert!(!shows_status(&app));
+        toggle(&mut app, ViewItem::SessionList);
+        assert!(tabs(&app).contains(&sessions), "shown again");
+    }
+
+    /// How far the window frame's border keeps its content from the window edge.
+    const WINDOW_BORDER: f32 = 2.0;
+
+    /// Counts the containers of the status bar's height at the bottom edge of a window of `size`.
+    struct StatusStrips {
+        size: iced::Size,
+        found: usize,
+    }
+
+    impl iced::advanced::widget::Operation for StatusStrips {
+        fn container(&mut self, _: Option<&iced::advanced::widget::Id>, bounds: iced::Rectangle) {
+            if bounds.height == layout::STATUS_BAR_HEIGHT
+                && bounds.y + bounds.height >= self.size.height - WINDOW_BORDER
+            {
+                self.found += 1;
+            }
+        }
+
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_detached_window_follows_the_status_bar_choice_and_has_no_view_button() {
+        use crate::credential_origin::probe::texts;
+        use crate::panels::focus_probe::Probe;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        let tab = quick_telnet(&mut app, 23);
+        let window = app.windows.find_tab(tab).expect("the tab's window");
+        assert_ne!(window, main);
+        let strips = |app: &App| {
+            let mut strips = StatusStrips {
+                size: iced::Size::new(900.0, 700.0),
+                found: 0,
+            };
+            Probe::new(app.view(window)).operate(&mut strips);
+            strips.found
+        };
+        assert!(strips(&app) > 0, "the status bar of the window");
+        assert!(texts(app.view(window)).contains(&app_text(&app)));
+        assert!(!texts(app.view(window)).contains(&strings::NAV_VIEW.to_owned()));
+        assert!(texts(app.view(main)).contains(&strings::NAV_VIEW.to_owned()));
+
+        let _ = app.update(Message::Panels(panels::Message::ToggleView(
+            ViewItem::StatusBar,
+        )));
+
+        assert_eq!(strips(&app), 0, "the workspace takes its room");
+        assert!(!texts(app.view(window)).contains(&app_text(&app)));
     }
 }

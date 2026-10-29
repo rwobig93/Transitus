@@ -10,7 +10,7 @@
 //! - while focused it turns key presses into [`TreeKey`]s (see [`TreeKey::from_press`]) and
 //!   publishes them with the list's current scroll [`Span`], so the panel can scroll the current
 //!   row into view even before the scrollable has reported its size
-//! - while focused it outlines the *current row* (the one the keys act on) with a 2 px frame
+//! - while focused it outlines the *current row* (the one the keys act on) with a thin frame
 //!   ([`row_outline`]); the shape is the cue, not a color
 //!
 //! # Keys
@@ -52,9 +52,8 @@ use iced::{
 };
 
 use super::model::{Direction, Step};
-use crate::widgets::key_button::{
-    ActivationKey, FOCUS_RING_WIDTH, KeyOutcome, KeyState, is_pointer_press,
-};
+use crate::style::FocusRing;
+use crate::widgets::key_button::{ActivationKey, KeyOutcome, KeyState, is_pointer_press};
 
 /// Marks a row that waits to be pasted. Text, so it does not depend on color.
 pub const CUT_MARK: &str = " (cut)";
@@ -160,7 +159,7 @@ pub struct Span {
 }
 
 /// The frame drawn around the current row: `row_height` tall, `index` rows below the top of the
-/// list at `bounds`, [`FOCUS_RING_WIDTH`] wide, in the theme's `primary.strong`.
+/// list at `bounds`, [`FocusRing::width`] wide, in the theme's `primary.strong`.
 pub fn row_outline(bounds: Rectangle, index: usize, row_height: f32, theme: &Theme) -> Quad {
     Quad {
         bounds: Rectangle {
@@ -171,7 +170,7 @@ pub fn row_outline(bounds: Rectangle, index: usize, row_height: f32, theme: &The
         },
         border: Border {
             color: theme.extended_palette().primary.strong.color,
-            width: FOCUS_RING_WIDTH,
+            width: FocusRing::of(theme).width,
             radius: 2.0.into(),
         },
         ..Quad::default()
@@ -963,7 +962,7 @@ mod tests {
     // ---- the current-row frame ----
 
     #[test]
-    fn the_current_row_frame_is_a_thick_outline_on_that_row_in_both_themes() {
+    fn the_current_row_frame_is_the_focus_ring_width_on_that_row_in_every_theme() {
         let catalog = ThemeCatalog::builtin();
         let list = Rectangle::new(Point::new(10.0, 20.0), Size::new(200.0, 960.0));
         for app_theme in catalog.themes() {
@@ -975,9 +974,10 @@ mod tests {
             assert_eq!(quad.bounds.height, ROW);
             assert_eq!(quad.bounds.x, list.x);
             assert_eq!(quad.bounds.width, list.width);
-            assert!(
-                quad.border.width >= 2.0,
-                "{}: a shape cue, not a hairline",
+            assert_eq!(
+                quad.border.width,
+                FocusRing::of(&theme).width,
+                "{}",
                 app_theme.id
             );
             let ratio = quad

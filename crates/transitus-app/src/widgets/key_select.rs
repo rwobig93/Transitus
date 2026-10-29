@@ -8,7 +8,8 @@
 //! - focus participation: `operate` reports the list to `operation.focusable`, so `focus_next`,
 //!   `focus_previous` and `focus(id)` reach it in visual order; a list with no options is not
 //!   reported
-//! - the shared focus ring (a 2 px outline with a 2 px gap in the theme's `primary.strong`)
+//! - the shared focus ring (a thin outline, 2 px in high-contrast themes, with an equal gap in the
+//!   theme's `primary.strong`)
 //! - a dashed outline and a `NotAllowed` pointer on a list with no options, so it does not read
 //!   as available by its muted color alone (12-53)
 //! - a left click or touch focuses it; a press anywhere else unfocuses it

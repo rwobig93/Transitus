@@ -505,6 +505,12 @@ impl Derived {
             .unwrap_or(target)
     }
 
+    /// Whether the body text reaches [`floor::HIGH_BODY_RATIO`] on the page, which holds the
+    /// theme to the stricter `floor::HIGH_*` levels.
+    pub fn high_contrast(theme: &iced::Theme) -> bool {
+        Level::of(theme).high
+    }
+
     /// The terminal colors of a color profile. Its background, foreground and ANSI colors are the
     /// user's choice and are drawn as they are. The cursor and selection follow the profile too,
     /// unless its foreground falls below [`floor::TEXT`] on its background: then the selection

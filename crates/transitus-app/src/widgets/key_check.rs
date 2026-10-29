@@ -11,7 +11,8 @@
 //!   key is armed by a non-repeat press and the box toggles once on the matching release, so a
 //!   held Space cannot flip a setting back and forth and a release whose press happened before
 //!   the box had focus is ignored (the shared [`KeyState`] machine)
-//! - the shared focus ring (a 2 px outline with a 2 px gap in the theme's `primary.strong`)
+//! - the shared focus ring (a thin outline, 2 px in high-contrast themes, with an equal gap in the
+//!   theme's `primary.strong`)
 //! - a left click or touch focuses the box; a press anywhere else unfocuses it
 //!
 //! The checked state is the checkmark glyph inside the box, the focus is the ring around box
@@ -375,12 +376,13 @@ where
 
 #[cfg(test)]
 mod tests {
+    use super::super::key_button::focus_ring;
     use super::super::key_button::test_support::{
         Recorder, Ui, assert_outline_added, build, draw_quads, focus_next, focus_previous,
         interaction_at, key_event, key_event_with, named, send, snapshot, tap,
     };
-    use super::super::key_button::{FOCUS_RING_GAP, FOCUS_RING_WIDTH, focus_ring};
     use super::*;
+    use crate::style::FocusRing;
     use crate::theme::ThemeCatalog;
     use iced::Point;
     use iced::advanced::renderer::Quad;
@@ -628,7 +630,8 @@ mod tests {
             let ring = *focused.last().expect("ring is drawn last");
             // The ring is clear of the box on every side by at least ring width plus gap (it
             // wraps the whole widget, box and label).
-            let outset = FOCUS_RING_GAP + FOCUS_RING_WIDTH;
+            let ring_size = FocusRing::of(&theme);
+            let outset = ring_size.gap + ring_size.width;
             let inner = plain
                 .iter()
                 .map(|quad| quad.bounds)
@@ -643,7 +646,7 @@ mod tests {
                 ring.border.color,
                 theme.extended_palette().primary.strong.color
             );
-            assert!(ring.border.width >= 2.0);
+            assert_eq!(ring.border.width, ring_size.width);
         }
     }
 

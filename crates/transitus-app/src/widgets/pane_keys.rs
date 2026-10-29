@@ -8,7 +8,8 @@
 //! - focus participation: `operate` reports the region to `operation.focusable`, so Tab
 //!   (`focus_next`/`focus_previous`) and `focus(id)` reach it between the path box and the
 //!   transfer buttons
-//! - the shared focus ring (a 2 px outline with a 2 px gap in `primary.strong`) around the whole
+//! - the shared focus ring (a thin outline, 2 px in high-contrast themes, with an equal gap in
+//!   `primary.strong`) around the whole
 //!   list, so the focused pane is marked by a shape and not by color alone
 //! - a left press on the list focuses it and a press anywhere else unfocuses it
 //!

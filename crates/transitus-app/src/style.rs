@@ -56,6 +56,34 @@ fn outlined(color: Color, radius: f32) -> Border {
     }
 }
 
+/// The width of a focus outline and the gap between it and the control it surrounds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FocusRing {
+    pub width: f32,
+    pub gap: f32,
+}
+
+impl FocusRing {
+    /// The ring of the standard themes.
+    pub const THIN: Self = Self {
+        width: 1.0,
+        gap: 1.0,
+    };
+    /// The ring of a high-contrast theme, thick enough to meet the 2 px perimeter of WCAG 2.4.13.
+    pub const HIGH_CONTRAST: Self = Self {
+        width: 2.0,
+        gap: 2.0,
+    };
+
+    pub fn of(theme: &Theme) -> Self {
+        if Derived::high_contrast(theme) {
+            Self::HIGH_CONTRAST
+        } else {
+            Self::THIN
+        }
+    }
+}
+
 /// The flat body of a panel.
 pub fn panel(theme: &Theme) -> container::Style {
     container::Style {
@@ -346,7 +374,8 @@ pub fn text_field<'a, Message: Clone + 'a>(
 }
 
 /// A multi-line text editor in the [`input`] look: the page fill, a 1 px outline that turns to
-/// the accent and thickens to 2 px while focused, and a fill that keeps the text readable as the selection.
+/// the accent while focused (thickening to the [`FocusRing`] width in a high-contrast theme), and
+/// a fill that keeps the text readable as the selection.
 pub fn text_editor(theme: &Theme, status: editor::Status) -> editor::Style {
     let palette = theme.palette();
     let secondary = Derived::secondary_text(theme);
@@ -368,7 +397,7 @@ pub fn text_editor(theme: &Theme, status: editor::Status) -> editor::Style {
         editor::Status::Focused { .. } => (
             palette.background,
             theme.extended_palette().primary.strong.color,
-            BORDER * 2.0,
+            FocusRing::of(theme).width,
             palette.text,
             secondary,
         ),
@@ -833,7 +862,27 @@ mod tests {
     }
 
     #[test]
-    fn a_focused_editor_differs_from_an_active_one_by_more_than_color() {
+    fn the_focus_ring_is_thin_except_in_the_high_contrast_themes() {
+        for (id, theme) in themes() {
+            let high = id.starts_with("high-contrast");
+            let ring = FocusRing::of(&theme);
+            assert_eq!(
+                ring,
+                if high {
+                    FocusRing::HIGH_CONTRAST
+                } else {
+                    FocusRing::THIN
+                },
+                "{id}"
+            );
+            assert_eq!(ring.width, if high { 2.0 } else { 1.0 }, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_focused_editor_is_told_from_an_active_one_by_color_and_thickens_only_in_high_contrast() {
+        use crate::theme::floor;
+
         for (id, theme) in themes() {
             let active = text_editor(&theme, editor::Status::Active);
             let focused = text_editor(&theme, editor::Status::Focused { is_hovered: false });
@@ -843,7 +892,20 @@ mod tests {
                 "{id}"
             );
             assert_ne!(focused.border.color, active.border.color, "{id}");
-            assert!(focused.border.width > active.border.width, "{id}");
+            assert!(
+                focused
+                    .border
+                    .color
+                    .relative_contrast(theme.palette().background)
+                    >= floor::SELECTION,
+                "{id}"
+            );
+            assert_eq!(focused.border.width, FocusRing::of(&theme).width, "{id}");
+            if id.starts_with("high-contrast") {
+                assert!(focused.border.width > active.border.width, "{id}");
+            } else {
+                assert_eq!(focused.border.width, active.border.width, "{id}");
+            }
             assert_ne!(
                 text_editor(&theme, editor::Status::Hovered).border.color,
                 active.border.color,

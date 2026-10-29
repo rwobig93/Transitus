@@ -11,9 +11,10 @@
 //!   once on the matching release; key repeat never fires and a release that has no armed press
 //!   (the key went down before the button had focus) is ignored, so holding Enter cannot confirm
 //!   a security decision more than once nor confirm one that was not asked for
-//! - a focus ring: a 2 px outline in the theme's `primary.strong`, drawn outside the button with
-//!   a 2 px gap in its own layer so a neighbour or a parent's padding cannot hide it. The shape
-//!   (a gap and an outline around the button) is the cue, not only the color
+//! - a focus ring: a thin outline (2 px in high-contrast themes) in the theme's `primary.strong`,
+//!   drawn outside the button with an equal gap in its own layer so a neighbour or a parent's
+//!   padding cannot hide it. The shape (a gap and an outline around the button) is the cue, not
+//!   only the color
 //! - a left click focuses the button; a click anywhere else, or the window losing focus,
 //!   disarms and (for clicks) unfocuses it
 //! - a dashed outline around a disabled button (12-53): the muted fill and text alone are a
@@ -53,13 +54,8 @@ use iced::{
     Renderer as IcedRenderer, Size, Theme, Vector, border, keyboard, mouse, touch, window,
 };
 
-use crate::style::RADIUS_SM;
+use crate::style::{FocusRing, RADIUS_SM};
 use crate::theme::Derived;
-
-/// Width of the focus outline in logical pixels.
-pub const FOCUS_RING_WIDTH: f32 = 2.0;
-/// Gap between the button and its focus outline in logical pixels.
-pub const FOCUS_RING_GAP: f32 = 2.0;
 
 /// The keys that activate a [`KeyButton`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,16 +288,17 @@ impl operation::Focusable for KeyState {
 }
 
 /// The focus outline for a button with the given bounds: an unfilled quad whose border is
-/// [`FOCUS_RING_WIDTH`] wide, [`FOCUS_RING_GAP`] outside the button, in the theme's
+/// [`FocusRing::width`] wide, [`FocusRing::gap`] outside the button, in the theme's
 /// `primary.strong`.
 pub fn focus_ring(bounds: Rectangle, theme: &Theme) -> Quad {
     let color = theme.extended_palette().primary.strong.color;
-    let outset = FOCUS_RING_GAP + FOCUS_RING_WIDTH;
+    let ring = FocusRing::of(theme);
+    let outset = ring.gap + ring.width;
     Quad {
         bounds: bounds.expand(Padding::new(outset)),
         border: Border {
             color,
-            width: FOCUS_RING_WIDTH,
+            width: ring.width,
             radius: border::radius(2.0 + outset),
         },
         ..Quad::default()
@@ -1200,19 +1197,19 @@ mod tests {
             let ring = focus_ring(bounds, &theme);
             let palette = theme.extended_palette();
 
-            // Shape cues that do not depend on color: at least 2 px wide, at least 2 px clear of
-            // the button on every side, an unfilled frame (the button's own fill is untouched).
-            assert!(
-                ring.border.width >= 2.0,
-                "{}: outline >= 2 px",
-                app_theme.id
-            );
-            let outset = FOCUS_RING_GAP + FOCUS_RING_WIDTH;
+            // Shape cues that do not depend on color: 1 px wide and clear of the button on every
+            // side (2 px each in a high-contrast theme), an unfilled frame (the button's own fill
+            // is untouched).
+            let (width, outset) = if app_theme.id.starts_with("high-contrast") {
+                (2.0, 4.0)
+            } else {
+                (1.0, 2.0)
+            };
+            assert_eq!(ring.border.width, width, "{}", app_theme.id);
             assert_eq!(ring.bounds.x, bounds.x - outset);
             assert_eq!(ring.bounds.y, bounds.y - outset);
             assert_eq!(ring.bounds.width, bounds.width + 2.0 * outset);
             assert_eq!(ring.bounds.height, bounds.height + 2.0 * outset);
-            const { assert!(FOCUS_RING_GAP >= 2.0) };
 
             // And the color is primary.strong, which is also 3:1 against the page background.
             assert_eq!(ring.border.color, palette.primary.strong.color);
@@ -1540,9 +1537,9 @@ mod tests {
             assert_eq!(layers, 1, "the ring is drawn in its own layer");
             let (button, ring) = (quads[0], quads[1]);
             assert_eq!(ring, focus_ring(button.bounds, &theme));
-            assert!(ring.border.width >= 2.0);
-            // At least a 2 px gap clear of the button on all four sides.
-            let gap = FOCUS_RING_GAP;
+            assert_eq!(ring.border.width, FocusRing::of(&theme).width);
+            // The gap is clear of the button on all four sides.
+            let gap = FocusRing::of(&theme).gap;
             assert!(ring.bounds.x + ring.border.width + gap <= button.bounds.x);
             assert!(ring.bounds.y + ring.border.width + gap <= button.bounds.y);
             assert!(

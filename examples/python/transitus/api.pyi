@@ -1,4 +1,4 @@
-# Transitus automation API 1.2 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+# Transitus automation API 1.3 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 import builtins
 from typing import Any, Literal, NotRequired, TypeAlias, TypedDict
@@ -1458,6 +1458,29 @@ class RenameFolderRequest(TypedDict):
 	id: FolderId
 	name: str
 
+class ResultRow(TypedDict):
+	"""One line of a result table."""
+
+	label: str
+	"""Up to 80 characters on one line."""
+	value: str
+	"""Up to 1000 characters on one line."""
+
+class ResultSection(TypedDict):
+	"""A titled block of a result."""
+
+	monospace: NotRequired[bool]
+	"""True to show the text in a fixed-width font, for command output."""
+	rows: NotRequired[list[ResultRow]]
+	"""Label and value pairs, up to 40."""
+	text: NotRequired[str | None]
+	"""Free text, up to 65536 characters; line breaks and tabs are kept."""
+	title: str
+	"""Up to 120 characters on one line."""
+
+# How a run went, as the result shows it.
+ResultStatus: TypeAlias = Literal["success", "warning", "error", "info"]
+
 class Rgb(TypedDict):
 	"""A packed 24-bit RGB color."""
 
@@ -1665,6 +1688,26 @@ class SetDefaultProfileRequest(TypedDict):
 	id: NotRequired[ProfileId | None]
 	"""The new default; there is none when absent."""
 	kind: ProfileKind
+
+class SetProgressRequest(TypedDict):
+	"""How far the calling run is. Needs no scope. Each call replaces the previous one; a caller that is not a Transitus run is accepted and nothing is shown."""
+
+	fraction: NotRequired[float | None]
+	"""How much of the work is done, from 0.0 to 1.0; absent when the run cannot tell, which shows it as working."""
+	message: NotRequired[str | None]
+	"""What the run is doing now, on one line of at most 200 characters; line breaks and control characters are removed."""
+
+class SetResultRequest(TypedDict):
+	"""What the calling run found. Needs no scope. Each call replaces the previous one; a caller that is not a Transitus run is accepted and nothing is shown."""
+
+	rows: NotRequired[list[ResultRow]]
+	"""Label and value pairs shown as a table, up to 40."""
+	sections: NotRequired[list[ResultSection]]
+	"""Titled blocks of text or rows shown below the table, up to 16."""
+	status: NotRequired[ResultStatus | None]
+	"""How the run went; absent leaves it to the outcome of the run."""
+	summary: NotRequired[str | None]
+	"""A short account of the result, up to 4000 characters; line breaks are kept."""
 
 class SftpProtocolProfile(TypedDict):
 	"""The defaults of SFTP file sessions (independent of the SSH profiles)."""
@@ -2123,6 +2166,10 @@ class TransitusApi:
 class TransitusRun:
 	def info(self) -> RunInfo:
 		"""The calling run's own binding: its tab, whether it may act on every tab, whether a user is attending and its label. Needs no scope, as it reveals only the caller's own origin."""
+	def set_progress(self, *, fraction: float | None = ..., message: str | None = ...) -> None:
+		"""Tells Transitus how far the calling run is and what it is doing, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead."""
+	def set_result(self, *, rows: builtins.list[ResultRow] = ..., sections: builtins.list[ResultSection] = ..., status: ResultStatus | None = ..., summary: str | None = ...) -> None:
+		"""Tells Transitus what the calling run found, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead."""
 
 class TransitusSessions:
 	def list(self, *, folder: FolderId | None = ...) -> builtins.list[Session]:

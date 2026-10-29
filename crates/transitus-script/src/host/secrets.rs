@@ -16,6 +16,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 
+use crate::api::ui::MASKED;
 use crate::api::{ApiError, ErrorKind, MAX_SECRET_BYTES, RunKey, SecretHandle, SecretValue};
 
 /// The typed secrets of every live run, by run.
@@ -94,6 +95,22 @@ impl RunSecrets {
     /// How many secrets `run` holds.
     pub fn held(&self, run: &RunKey) -> usize {
         self.runs().get(run).map_or(0, HashMap::len)
+    }
+
+    /// `text` with every exact occurrence of a secret typed for `run` replaced by [`MASKED`]; a
+    /// longer secret goes first, so one that holds another is hidden whole.
+    pub fn mask(&self, run: &RunKey, text: &str) -> String {
+        let runs = self.runs();
+        let mut values: Vec<&str> = runs
+            .get(run)
+            .into_iter()
+            .flat_map(|held| held.values().map(SecretValue::expose_secret))
+            .filter(|value| !value.is_empty())
+            .collect();
+        values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        values.into_iter().fold(text.to_owned(), |masked, value| {
+            masked.replace(value, MASKED)
+        })
     }
 
     fn new_handle() -> Result<SecretHandle, ApiError> {
@@ -250,6 +267,29 @@ mod tests {
 
         assert_ne!(handles[0], handles[1]);
         assert_eq!(store.held(&run), 2);
+    }
+
+    #[test]
+    fn mask_hides_the_exact_values_typed_for_that_run_only() {
+        let store = RunSecrets::new();
+        let (mine, other) = (RunKey::generate(), RunKey::generate());
+        store
+            .keep(
+                &mine,
+                vec![typed("hunter2"), typed("hunter2-long"), typed("")],
+            )
+            .expect("kept");
+        store.keep(&other, vec![typed("elsewhere")]).expect("kept");
+
+        let masked = store.mask(&mine, "a hunter2 b hunter2-long c elsewhere hunter2");
+
+        assert_eq!(masked, "a <secret> b <secret> c elsewhere <secret>");
+        assert_eq!(store.mask(&mine, "nothing to hide"), "nothing to hide");
+        assert_eq!(
+            store.mask(&RunKey::generate(), "hunter2"),
+            "hunter2",
+            "a run without secrets masks nothing"
+        );
     }
 
     #[test]

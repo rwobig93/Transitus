@@ -1,4 +1,4 @@
-// Transitus automation API 1.2 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+// Transitus automation API 1.3 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 export type AlgorithmChoice = string | InlineAlgorithms;
 
@@ -1048,6 +1048,29 @@ export interface RenameFolderRequest {
 	name: string;
 }
 
+/** One line of a result table. */
+export interface ResultRow {
+	/** Up to 80 characters on one line. */
+	label: string;
+	/** Up to 1000 characters on one line. */
+	value: string;
+}
+
+/** A titled block of a result. */
+export interface ResultSection {
+	/** True to show the text in a fixed-width font, for command output. */
+	monospace?: boolean;
+	/** Label and value pairs, up to 40. */
+	rows?: ResultRow[];
+	/** Free text, up to 65536 characters; line breaks and tabs are kept. */
+	text?: string | null;
+	/** Up to 120 characters on one line. */
+	title: string;
+}
+
+/** How a run went, as the result shows it. */
+export type ResultStatus = "success" | "warning" | "error" | "info";
+
 /** A packed 24-bit RGB color. */
 export interface Rgb {
 	b: number;
@@ -1277,6 +1300,26 @@ export interface SetDefaultProfileRequest {
 	/** The new default; there is none when absent. */
 	id?: ProfileId | null;
 	kind: ProfileKind;
+}
+
+/** How far the calling run is. Needs no scope. Each call replaces the previous one; a caller that is not a Transitus run is accepted and nothing is shown. */
+export interface SetProgressRequest {
+	/** How much of the work is done, from 0.0 to 1.0; absent when the run cannot tell, which shows it as working. */
+	fraction?: number | null;
+	/** What the run is doing now, on one line of at most 200 characters; line breaks and control characters are removed. */
+	message?: string | null;
+}
+
+/** What the calling run found. Needs no scope. Each call replaces the previous one; a caller that is not a Transitus run is accepted and nothing is shown. */
+export interface SetResultRequest {
+	/** Label and value pairs shown as a table, up to 40. */
+	rows?: ResultRow[];
+	/** Titled blocks of text or rows shown below the table, up to 16. */
+	sections?: ResultSection[];
+	/** How the run went; absent leaves it to the outcome of the run. */
+	status?: ResultStatus | null;
+	/** A short account of the result, up to 4000 characters; line breaks are kept. */
+	summary?: string | null;
 }
 
 /** The defaults of SFTP file sessions (independent of the SSH profiles). */
@@ -1820,6 +1863,10 @@ export interface Transitus {
 	run: {
 		/** The calling run's own binding: its tab, whether it may act on every tab, whether a user is attending and its label. Needs no scope, as it reveals only the caller's own origin. */
 		info(): Promise<RunInfo>;
+		/** Tells Transitus how far the calling run is and what it is doing, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead. */
+		set_progress(params?: SetProgressRequest): Promise<void>;
+		/** Tells Transitus what the calling run found, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead. */
+		set_result(params?: SetResultRequest): Promise<void>;
 	};
 	sessions: {
 		/** Saved sessions, optionally only those directly in one folder. */

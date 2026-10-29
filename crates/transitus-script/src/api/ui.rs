@@ -685,6 +685,9 @@ impl Eq for SecretValue {}
 const SECRET_PREFIX: &str = "sec_";
 const SECRET_HEX_LEN: usize = 32;
 
+/// What stands in for a secret in text a run reports.
+pub const MASKED: &str = "<secret>";
+
 /// An opaque reference to a secret the host holds. The wire form is a string a script can hold
 /// and pass back but never read the secret from; nothing here prints or converts it by accident.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -723,11 +726,30 @@ impl SecretHandle {
 
     /// Whether `text` holds something shaped like a handle anywhere.
     pub fn occurs_in(text: &str) -> bool {
-        text.match_indices(SECRET_PREFIX).any(|(at, _)| {
-            text.as_bytes()[at + SECRET_PREFIX.len()..]
-                .get(..SECRET_HEX_LEN)
-                .is_some_and(|hex| hex.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-        })
+        text.match_indices(SECRET_PREFIX)
+            .any(|(at, _)| Self::is_handle_at(text, at))
+    }
+
+    /// `text` with everything shaped like a handle replaced by [`MASKED`].
+    pub fn mask_in(text: &str) -> String {
+        let mut masked = String::with_capacity(text.len());
+        let mut copied = 0;
+        for (at, _) in text.match_indices(SECRET_PREFIX) {
+            if Self::is_handle_at(text, at) {
+                masked.push_str(&text[copied..at]);
+                masked.push_str(MASKED);
+                copied = at + SECRET_PREFIX.len() + SECRET_HEX_LEN;
+            }
+        }
+        masked.push_str(&text[copied..]);
+        masked
+    }
+
+    /// Whether the prefix found at byte `at` of `text` is followed by a handle's hex digits.
+    fn is_handle_at(text: &str, at: usize) -> bool {
+        text.as_bytes()[at + SECRET_PREFIX.len()..]
+            .get(..SECRET_HEX_LEN)
+            .is_some_and(|hex| hex.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
     }
 }
 
@@ -1138,6 +1160,24 @@ mod tests {
         assert!(SecretHandle::parse(&format!("sec_{}", &HEX[1..])).is_err());
         assert!(SecretHandle::parse(&format!("sec_{HEX}0")).is_err());
         assert!(SecretHandle::parse(&format!("sec_{}g", &HEX[1..])).is_err());
+    }
+
+    #[test]
+    fn mask_in_replaces_every_handle_shaped_text_and_nothing_else() {
+        let short = &HEX[1..];
+        let text = format!("é sec_{HEX} b sec_{HEX}sec_{HEX} sec_{short} sec_ é");
+
+        assert_eq!(
+            SecretHandle::mask_in(&text),
+            format!("é <secret> b <secret><secret> sec_{short} sec_ é")
+        );
+        assert_eq!(SecretHandle::mask_in("no handle"), "no handle");
+        let upper = format!("sec_{}", HEX.to_uppercase());
+        assert_eq!(
+            SecretHandle::mask_in(&upper),
+            upper,
+            "upper case is no handle"
+        );
     }
 
     #[test]

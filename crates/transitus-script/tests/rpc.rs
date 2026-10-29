@@ -15,8 +15,8 @@ use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::{AdminPolicy, LockedFields, UserSettings, resolve_settings};
 use transitus_script::api::{
     Api, ApiError, ApiVersion, CallOrigin, ErrorKind, Host, HostFuture, LocalShellAccess,
-    ReadTextSpec, RunKey, ScreenText, SecretHandle, SecretValue, SendResult, TabAccess, TabId,
-    TabInfo, TextPage, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    ReadTextSpec, RunKey, RunUpdate, ScreenText, SecretHandle, SecretValue, SendResult, TabAccess,
+    TabId, TabInfo, TextPage, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_script::rpc::{
     Authenticator, BearerToken, Clock, Endpoint, LocalApiState, RateLimit, RpcClient, RpcConfig,
@@ -42,6 +42,10 @@ struct FakeHost {
     wait_dropped: Arc<AtomicBool>,
     /// The origin of every prompt that reached the host; each is confirmed.
     prompts: Mutex<Vec<CallOrigin>>,
+    /// The progress and results that reached the host, by run.
+    run_updates: Mutex<Vec<(RunKey, RunUpdate)>>,
+    /// The bytes of every send, in order.
+    sent_bytes: Mutex<Vec<Vec<u8>>>,
 }
 
 impl Host for FakeHost {
@@ -57,9 +61,10 @@ impl Host for FakeHost {
         Box::pin(async { Ok(()) })
     }
 
-    fn send(&self, tab: TabId, _bytes: Vec<u8>) -> HostFuture<'_, SendResult> {
+    fn send(&self, tab: TabId, bytes: Vec<u8>) -> HostFuture<'_, SendResult> {
         self.sends.fetch_add(1, Ordering::SeqCst);
         self.sent_to.lock().expect("lock").push(tab.0);
+        self.sent_bytes.lock().expect("lock").push(bytes);
         Box::pin(async { Ok(SendResult::default()) })
     }
 
@@ -128,6 +133,11 @@ impl Host for FakeHost {
             _ => UiAnswer::Confirm(true),
         };
         Box::pin(async { Ok(answer) })
+    }
+
+    fn run_update(&self, run: RunKey, update: RunUpdate) -> HostFuture<'_, ()> {
+        self.run_updates.lock().expect("lock").push((run, update));
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -1236,4 +1246,220 @@ async fn run_info_reports_the_binding_a_token_or_an_owner_origin_carries() {
         set,
         json!({ "tab": 3, "any_tab": false, "attended": false, "label": "cron.lua" })
     );
+}
+
+impl Fixture {
+    fn run_updates(&self) -> Vec<(RunKey, RunUpdate)> {
+        self.host.run_updates.lock().expect("lock").clone()
+    }
+
+    /// A client connected with a new scoped token (by default one that holds only `vault:list`, which
+    /// the reports do not need), and the token's text.
+    async fn issue_with_token(&self, claims: Value) -> (String, RpcClient) {
+        let mut params = json!({ "scopes": ["vault:list"], "ttl_secs": 60 });
+        params
+            .as_object_mut()
+            .expect("object")
+            .extend(claims.as_object().expect("claims").clone());
+        let issued = self
+            .owner()
+            .await
+            .call("rpc.issue_token", params)
+            .await
+            .expect("issue");
+        let token = issued["token"].as_str().expect("token").to_owned();
+        let client = RpcClient::connect(&self.endpoint, &token)
+            .await
+            .expect("scoped connects");
+        (token, client)
+    }
+}
+
+/// A `run.set_result` and a `run.set_progress` that carry `token` in every text.
+fn reports_carrying(token: &str) -> (Value, Value) {
+    let result = json!({
+        "status": "info",
+        "summary": format!("key {token}"),
+        "rows": [{ "label": format!("{token} label"), "value": format!("a{token}b{token}") }],
+        "sections": [{
+            "title": format!("t {token}"),
+            "text": format!("x {token}\ny {token}"),
+            "rows": [{ "label": token, "value": format!("v{token}") }],
+        }],
+    });
+    let progress = json!({ "fraction": 0.25, "message": format!("m {token}") });
+    (result, progress)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_without_a_scope_for_it_reports_progress_and_a_result_as_its_run() {
+    let f = Fixture::start(RpcConfig::default());
+    let (_, mut client) = f
+        .issue_with_token(json!({ "label": "job.py", "run": RUN }))
+        .await;
+
+    let progress = client
+        .call(
+            "run.set_progress",
+            json!({ "fraction": 0.5, "message": "half" }),
+        )
+        .await
+        .expect("progress");
+    let result = client
+        .call("run.set_result", json!({ "summary": "done" }))
+        .await
+        .expect("result");
+
+    assert_eq!((progress, result), (Value::Null, Value::Null));
+    let key = RunKey::parse(RUN).expect("key");
+    let updates = f.run_updates();
+    assert_eq!(updates.len(), 2, "{updates:?}");
+    assert!(updates.iter().all(|(run, _)| *run == key), "{updates:?}");
+    assert!(matches!(updates[0].1, RunUpdate::Progress(_)));
+    assert!(matches!(updates[1].1, RunUpdate::Result(_)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_is_no_run_is_accepted_and_the_host_sees_nothing() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut owner = f.owner().await;
+
+    let progress = owner
+        .call("run.set_progress", json!({ "fraction": 0.5 }))
+        .await
+        .expect("progress");
+
+    assert_eq!(progress, Value::Null);
+    assert!(f.run_updates().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scoped_connection_never_passes_its_own_token_to_the_host_in_a_report() {
+    let f = Fixture::start(RpcConfig::default());
+    let (token, mut client) = f
+        .issue_with_token(json!({ "label": "job.py", "run": RUN }))
+        .await;
+    let (result, progress) = reports_carrying(&token);
+
+    client.call("run.set_result", result).await.expect("result");
+    client
+        .call("run.set_progress", progress)
+        .await
+        .expect("progress");
+
+    assert_token_masked(&f, &token);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_connection_never_passes_its_own_token_to_the_host_in_a_report() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut owner = f.owner().await;
+    owner
+        .call(
+            "rpc.set_origin",
+            json!({ "label": "cli", "attended": true, "run": RUN }),
+        )
+        .await
+        .expect("origin");
+    let (result, progress) = reports_carrying(&f.owner);
+
+    owner.call("run.set_result", result).await.expect("result");
+    owner
+        .call("run.set_progress", progress)
+        .await
+        .expect("progress");
+
+    assert_token_masked(&f, &f.owner);
+}
+
+/// The host got both reports with `<secret>` where the token was, and the token nowhere.
+fn assert_token_masked(f: &Fixture, token: &str) {
+    let updates = f.run_updates();
+    let shown = format!("{updates:?}");
+    assert_eq!(updates.len(), 2, "{shown}");
+    assert!(!shown.contains(token), "{shown}");
+    let RunUpdate::Result(result) = &updates[0].1 else {
+        panic!("a result first: {shown}");
+    };
+    assert_eq!(result.summary.as_deref(), Some("key <secret>"));
+    assert_eq!(result.rows[0].label, "<secret> label");
+    assert_eq!(result.rows[0].value, "a<secret>b<secret>");
+    assert_eq!(result.sections[0].title, "t <secret>");
+    assert_eq!(
+        result.sections[0].text.as_deref(),
+        Some("x <secret>\ny <secret>")
+    );
+    assert_eq!(result.sections[0].rows[0].label, "<secret>");
+    assert_eq!(result.sections[0].rows[0].value, "v<secret>");
+    let RunUpdate::Progress(progress) = &updates[1].1 else {
+        panic!("progress second: {shown}");
+    };
+    assert_eq!(progress.message.as_deref(), Some("m <secret>"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_connections_own_token_is_masked_and_only_in_run_calls() {
+    let f = Fixture::start(RpcConfig::default());
+    let (token, mut client) = f
+        .issue_with_token(json!({
+            "scopes": ["tabs:write", "tabs:any"],
+            "label": "job.py",
+            "run": RUN,
+        }))
+        .await;
+
+    client
+        .call(
+            "run.set_result",
+            json!({ "summary": format!("owner {} own {token}", f.owner) }),
+        )
+        .await
+        .expect("result");
+    client
+        .call(
+            "tabs.send_text",
+            json!({ "tab": 1, "text": format!("echo {token}") }),
+        )
+        .await
+        .expect("send");
+
+    let updates = f.run_updates();
+    let RunUpdate::Result(result) = &updates[0].1 else {
+        panic!("a result: {updates:?}");
+    };
+    assert_eq!(
+        result.summary.as_deref(),
+        Some(format!("owner {} own <secret>", f.owner).as_str()),
+        "another connection's token is not this one's to mask"
+    );
+    let sent = f.host.sent_bytes.lock().expect("lock").clone();
+    assert_eq!(sent, [format!("echo {token}").into_bytes()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_limits_apply_to_the_text_after_the_token_is_masked() {
+    let f = Fixture::start(RpcConfig::default());
+    let (token, mut client) = f
+        .issue_with_token(json!({ "label": "job.py", "run": RUN }))
+        .await;
+    // Longer than the 1000 characters a value may hold until the token is masked.
+    let value = token.repeat(1000 / token.len() + 2);
+    assert!(value.chars().count() > 1000);
+
+    client
+        .call(
+            "run.set_result",
+            json!({ "rows": [{ "label": "k", "value": value }] }),
+        )
+        .await
+        .expect("fits once masked");
+    let too_long = client
+        .call(
+            "run.set_result",
+            json!({ "rows": [{ "label": "k", "value": "x".repeat(1001) }] }),
+        )
+        .await;
+
+    assert_eq!(code(too_long), RpcErrorCode::InvalidParams);
+    assert_eq!(f.run_updates().len(), 1);
 }

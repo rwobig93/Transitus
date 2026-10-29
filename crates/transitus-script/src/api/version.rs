@@ -16,7 +16,7 @@ pub struct ApiVersion {
 
 impl ApiVersion {
     /// The version this build serves.
-    pub const CURRENT: Self = Self { major: 1, minor: 2 };
+    pub const CURRENT: Self = Self { major: 1, minor: 3 };
 
     /// Whether a client written against `required` can use this version: same major, and
     /// nothing newer than this version's minor.
@@ -41,34 +41,34 @@ mod tests {
     use super::*;
 
     const V1_0: ApiVersion = ApiVersion { major: 1, minor: 0 };
-    const V1_2: ApiVersion = ApiVersion { major: 1, minor: 2 };
+    const V1_3: ApiVersion = ApiVersion { major: 1, minor: 3 };
     const V2_0: ApiVersion = ApiVersion { major: 2, minor: 0 };
 
     #[test]
     fn a_newer_minor_serves_clients_of_an_older_minor_but_not_the_reverse() {
-        assert!(V1_2.supports(V1_0));
-        assert!(V1_2.supports(V1_2));
-        assert!(!V1_0.supports(V1_2));
+        assert!(V1_3.supports(V1_0));
+        assert!(V1_3.supports(V1_3));
+        assert!(!V1_0.supports(V1_3));
     }
 
     #[test]
     fn a_different_major_is_never_supported() {
         assert!(!V2_0.supports(V1_0));
-        assert!(!V1_2.supports(V2_0));
+        assert!(!V1_3.supports(V2_0));
     }
 
     #[test]
     fn only_the_major_names_the_schema_file() {
         assert_eq!(V1_0.schema_file_name(), "api.v1.json");
-        assert_eq!(V1_2.schema_file_name(), "api.v1.json");
+        assert_eq!(V1_3.schema_file_name(), "api.v1.json");
         assert_eq!(V2_0.schema_file_name(), "api.v2.json");
     }
 
     #[test]
     fn serializes_as_major_and_minor_numbers() {
-        let json = serde_json::to_value(V1_2).expect("serialize");
+        let json = serde_json::to_value(V1_3).expect("serialize");
 
-        assert_eq!(json, serde_json::json!({ "major": 1, "minor": 2 }));
-        assert_eq!(V1_2.to_string(), "1.2");
+        assert_eq!(json, serde_json::json!({ "major": 1, "minor": 3 }));
+        assert_eq!(V1_3.to_string(), "1.3");
     }
 }

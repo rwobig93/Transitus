@@ -28,6 +28,7 @@ mod host;
 mod model;
 mod policy;
 mod prompt;
+mod report;
 mod request;
 mod schema;
 mod service;
@@ -52,6 +53,11 @@ pub use model::{
 };
 pub use policy::SessionPolicy;
 pub use prompt::{SecretKeeper, UiAnswer, UiPrompt};
+pub use report::{
+    MAX_PROGRESS_MESSAGE, MAX_RESULT_CHARS, MAX_ROW_LABEL, MAX_ROW_VALUE, MAX_ROWS,
+    MAX_SECTION_TEXT, MAX_SECTION_TITLE, MAX_SECTIONS, MAX_SUMMARY, ResultRow, ResultSection,
+    ResultStatus, RunProgress, RunResult, RunUpdate, SetProgressRequest, SetResultRequest,
+};
 pub use request::{
     BroadcastRequest, ButtonAnswers, Checked, ChecklistRequest, ChooseRequest, ConfirmRequest,
     Confirmed, CreateFolderRequest, CreateProfileRequest, CreateSessionRequest,

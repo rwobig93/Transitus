@@ -346,7 +346,15 @@ pub fn manifest(comment: &str, scopes: &[Scope], extra: &[&str]) -> String {
     block
 }
 
-/// 12-2: one call of every API method but `api.version` and `run.info`, with valid params, and the scope it
+/// The methods that need no scope, so [`api_cases`] has none for them.
+pub const FREE_METHODS: [&str; 4] = [
+    "api.version",
+    "run.info",
+    "run.set_progress",
+    "run.set_result",
+];
+
+/// 12-2: one call of every API method that needs a scope, with valid params, and the scope it
 /// needs; `folder` and `session` name a saved folder and Telnet session. The engine tests check
 /// it covers [`Request::METHODS`], so a new method needs a case here.
 pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Value, Scope)> {
@@ -528,10 +536,10 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
     ]
 }
 
-/// Fails unless `cases` has one entry for every API method but `api.version` and `run.info`.
+/// Fails unless `cases` has one entry for every API method that is not in [`FREE_METHODS`].
 pub fn assert_cases_cover_the_api(cases: &[(&'static str, Value, Scope)]) {
     let mut covered: Vec<_> = cases.iter().map(|(method, _, _)| *method).collect();
-    covered.extend(["api.version", "run.info"]);
+    covered.extend(FREE_METHODS);
     covered.sort_unstable();
     let mut all: Vec<_> = Request::METHODS.iter().map(|info| info.name).collect();
     all.sort_unstable();
@@ -635,7 +643,7 @@ impl Lang {
         err
     }
 
-    /// Every method but `api.version` and `run.info` is denied with no scope and with every scope
+    /// Every method but [`FREE_METHODS`] is denied with no scope and with every scope
     /// but its own, naming the missing scope, and leaves the store and tabs alone; its own scope
     /// lets it through.
     pub fn assert_every_method_needs_its_scope(&self) {
@@ -644,7 +652,7 @@ impl Lang {
         let cases = api_cases(folder, session);
         assert_cases_cover_the_api(&cases);
 
-        for free in ["api.version", "run.info"] {
+        for free in FREE_METHODS {
             (self.run)(&fixture, &(self.call)(free, &Value::Null)).expect("no scope");
         }
         for (method, params, scope) in &cases {

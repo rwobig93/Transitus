@@ -21,6 +21,7 @@ use super::auth::{
     TokenBucket, TokenId,
 };
 use super::protocol::{self, Frame, Incoming, RpcErrorCode, RpcFault};
+use super::redact::TokenRedactor;
 use super::{Endpoint, Listener, RpcError};
 use crate::api::{
     Api, CallOrigin, CancelToken, LocalShellAccess, Request, RunKey, TabAccess, TabId,
@@ -205,6 +206,7 @@ where
         reader: BufReader::new(read),
         writer,
         principal: None,
+        redactor: None,
         origin: CallOrigin::anonymous(),
         runs: HashSet::new(),
         cancel,
@@ -230,6 +232,8 @@ struct Connection<S> {
     reader: BufReader<ReadHalf<S>>,
     writer: WriteHalf<S>,
     principal: Option<Principal>,
+    /// Masks the token this connection authenticated with in the params of `run.*` calls.
+    redactor: Option<TokenRedactor>,
     /// Who an owner connection's calls are made as; `rpc.set_origin` changes it.
     origin: CallOrigin,
     /// Every run an owner connection made calls as; their secrets go when it closes.
@@ -349,8 +353,9 @@ where
             self.reply(incoming.id, Err(fault)).await?;
             return Ok(Flow::Close);
         }
-        let principal = serde_json::from_value::<AuthenticateParams>(incoming.params)
-            .ok()
+        let params = serde_json::from_value::<AuthenticateParams>(incoming.params).ok();
+        let principal = params
+            .as_ref()
             .and_then(|params| self.shared.auth.authenticate(&params.token));
         let Some(principal) = principal else {
             tracing::warn!("local API: rejected a connection with a missing or invalid token");
@@ -360,6 +365,7 @@ where
         };
         let scopes = self.shared.auth.scopes(&principal);
         self.principal = Some(principal);
+        self.redactor = params.and_then(|params| TokenRedactor::new(params.token));
         self.reply(incoming.id, Ok(json!({ "scopes": scopes })))
             .await?;
         Ok(Flow::Continue)
@@ -461,7 +467,7 @@ where
         &mut self,
         principal: &Principal,
         method: &str,
-        params: Value,
+        mut params: Value,
     ) -> Option<Result<Value, RpcFault>> {
         if method.starts_with("rpc.") {
             let fault = RpcFault::new(
@@ -469,6 +475,11 @@ where
                 format!("no method `{method}`"),
             );
             return Some(Err(fault));
+        }
+        if method.starts_with("run.")
+            && let Some(redactor) = &self.redactor
+        {
+            redactor.scrub(&mut params);
         }
         let request = match Request::from_json(method, params) {
             Ok(request) => request,

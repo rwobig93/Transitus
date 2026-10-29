@@ -4712,6 +4712,70 @@
       ],
       "type": "object"
     },
+    "ResultRow": {
+      "additionalProperties": false,
+      "description": "One line of a result table.",
+      "properties": {
+        "label": {
+          "description": "Up to 80 characters on one line.",
+          "type": "string"
+        },
+        "value": {
+          "description": "Up to 1000 characters on one line.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "value"
+      ],
+      "type": "object"
+    },
+    "ResultSection": {
+      "additionalProperties": false,
+      "description": "A titled block of a result.",
+      "properties": {
+        "monospace": {
+          "default": false,
+          "description": "True to show the text in a fixed-width font, for command output.",
+          "type": "boolean"
+        },
+        "rows": {
+          "default": [],
+          "description": "Label and value pairs, up to 40.",
+          "items": {
+            "$ref": "#/$defs/ResultRow"
+          },
+          "type": "array"
+        },
+        "text": {
+          "default": null,
+          "description": "Free text, up to 65536 characters; line breaks and tabs are kept.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "Up to 120 characters on one line.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "ResultStatus": {
+      "description": "How a run went, as the result shows it.",
+      "enum": [
+        "success",
+        "warning",
+        "error",
+        "info"
+      ],
+      "type": "string"
+    },
     "Rgb": {
       "description": "A packed 24-bit RGB color.",
       "properties": {
@@ -5521,6 +5585,73 @@
       "required": [
         "kind"
       ],
+      "type": "object"
+    },
+    "SetProgressRequest": {
+      "additionalProperties": false,
+      "description": "How far the calling run is. Needs no scope. Each call replaces the previous one; a caller\nthat is not a Transitus run is accepted and nothing is shown.",
+      "properties": {
+        "fraction": {
+          "default": null,
+          "description": "How much of the work is done, from 0.0 to 1.0; absent when the run cannot tell, which\nshows it as working.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "message": {
+          "default": null,
+          "description": "What the run is doing now, on one line of at most 200 characters; line breaks and\ncontrol characters are removed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SetResultRequest": {
+      "additionalProperties": false,
+      "description": "What the calling run found. Needs no scope. Each call replaces the previous one; a caller\nthat is not a Transitus run is accepted and nothing is shown.",
+      "properties": {
+        "rows": {
+          "default": [],
+          "description": "Label and value pairs shown as a table, up to 40.",
+          "items": {
+            "$ref": "#/$defs/ResultRow"
+          },
+          "type": "array"
+        },
+        "sections": {
+          "default": [],
+          "description": "Titled blocks of text or rows shown below the table, up to 16.",
+          "items": {
+            "$ref": "#/$defs/ResultSection"
+          },
+          "type": "array"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResultStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How the run went; absent leaves it to the outcome of the run."
+        },
+        "summary": {
+          "default": null,
+          "description": "A short account of the result, up to 4000 characters; line breaks are kept.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "SftpProtocolProfile": {
@@ -7180,7 +7311,7 @@
   "title": "Transitus automation API",
   "x-api-version": {
     "major": 1,
-    "minor": 2
+    "minor": 3
   },
   "x-errors": {
     "api": {
@@ -7212,6 +7343,26 @@
       },
       "result": {
         "$ref": "#/$defs/RunInfo"
+      }
+    },
+    {
+      "description": "Tells Transitus how far the calling run is and what it is doing, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead.",
+      "name": "run.set_progress",
+      "params": {
+        "$ref": "#/$defs/SetProgressRequest"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
+    {
+      "description": "Tells Transitus what the calling run found, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead.",
+      "name": "run.set_result",
+      "params": {
+        "$ref": "#/$defs/SetResultRequest"
+      },
+      "result": {
+        "type": "null"
       }
     },
     {

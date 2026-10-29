@@ -107,7 +107,7 @@ impl Scope {
     pub fn required_for(request: &Request) -> Option<Scope> {
         use Request as R;
         match request {
-            R::Version(_) | R::RunInfo(_) => None,
+            R::Version(_) | R::RunInfo(_) | R::SetProgress(_) | R::SetResult(_) => None,
             R::ListSessions(_)
             | R::GetSession(_)
             | R::GetEffectiveSession(_)

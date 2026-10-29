@@ -1,5 +1,5 @@
 ---@meta
--- Transitus automation API 1.2 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+-- Transitus automation API 1.3 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 ---@alias AlgorithmChoice string|InlineAlgorithms
 
@@ -1229,6 +1229,21 @@
 ---@field id FolderId
 ---@field name string
 
+--- One line of a result table.
+---@class ResultRow
+---@field label string # Up to 80 characters on one line.
+---@field value string # Up to 1000 characters on one line.
+
+--- A titled block of a result.
+---@class ResultSection
+---@field monospace? boolean # True to show the text in a fixed-width font, for command output.
+---@field rows? ResultRow[] # Label and value pairs, up to 40.
+---@field text? string # Free text, up to 65536 characters; line breaks and tabs are kept.
+---@field title string # Up to 120 characters on one line.
+
+--- How a run went, as the result shows it.
+---@alias ResultStatus "success"|"warning"|"error"|"info"
+
 --- A packed 24-bit RGB color.
 ---@class Rgb
 ---@field b integer
@@ -1392,6 +1407,18 @@
 ---@class SetDefaultProfileRequest
 ---@field id? ProfileId # The new default; there is none when absent.
 ---@field kind ProfileKind
+
+--- How far the calling run is. Needs no scope. Each call replaces the previous one; a caller that is not a Transitus run is accepted and nothing is shown.
+---@class SetProgressRequest
+---@field fraction? number # How much of the work is done, from 0.0 to 1.0; absent when the run cannot tell, which shows it as working.
+---@field message? string # What the run is doing now, on one line of at most 200 characters; line breaks and control characters are removed.
+
+--- What the calling run found. Needs no scope. Each call replaces the previous one; a caller that is not a Transitus run is accepted and nothing is shown.
+---@class SetResultRequest
+---@field rows? ResultRow[] # Label and value pairs shown as a table, up to 40.
+---@field sections? ResultSection[] # Titled blocks of text or rows shown below the table, up to 16.
+---@field status? ResultStatus # How the run went; absent leaves it to the outcome of the run.
+---@field summary? string # A short account of the result, up to 4000 characters; line breaks are kept.
 
 --- The defaults of SFTP file sessions (independent of the SSH profiles).
 ---@class SftpProtocolProfile
@@ -1812,6 +1839,8 @@
 
 ---@class TransitusRun
 ---@field info fun(): RunInfo # The calling run's own binding: its tab, whether it may act on every tab, whether a user is attending and its label. Needs no scope, as it reveals only the caller's own origin.
+---@field set_progress fun(params?: SetProgressRequest) # Tells Transitus how far the calling run is and what it is doing, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead.
+---@field set_result fun(params?: SetResultRequest) # Tells Transitus what the calling run found, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead.
 
 ---@class TransitusSessions
 ---@field list fun(params?: ListSessionsRequest): Session[] # Saved sessions, optionally only those directly in one folder.

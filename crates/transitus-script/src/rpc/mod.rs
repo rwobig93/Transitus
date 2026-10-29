@@ -26,6 +26,7 @@
 mod auth;
 mod client;
 pub mod protocol;
+mod redact;
 mod server;
 #[cfg(unix)]
 mod transport_unix;

@@ -23,6 +23,7 @@ mod protocol_profiles;
 mod read_block;
 mod read_text;
 mod run_command;
+mod run_report;
 mod secrets;
 mod tab_binding;
 mod ui;
@@ -57,6 +58,8 @@ struct FakeHost {
     skipped: u32,
     /// The saved session behind a tab of `open`; the others are quick connects.
     sessions: Mutex<HashMap<TabId, SessionId>>,
+    /// The progress and results that reached the host, by run.
+    run_updates: Mutex<Vec<(RunKey, RunUpdate)>>,
 }
 
 impl Host for FakeHost {
@@ -204,6 +207,11 @@ impl Host for FakeHost {
                 None => std::future::pending().await,
             }
         })
+    }
+
+    fn run_update(&self, run: RunKey, update: RunUpdate) -> HostFuture<'_, ()> {
+        self.run_updates.lock().expect("lock").push((run, update));
+        Box::pin(async { Ok(()) })
     }
 }
 

@@ -11,6 +11,7 @@ use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use super::error::{ApiError, ErrorKind};
 use super::model::{CommandOutput, RunInfo, ScreenText, SendResult, TabId, TabInfo, WaitMatch};
 use super::prompt::{UiAnswer, UiPrompt};
+use super::report::RunUpdate;
 use super::request::{ButtonAnswers, RunCommandSpec, TabTargets, WaitPattern};
 use super::text::{ReadTextSpec, TextPage};
 use super::validators::ProfileValidators;
@@ -412,6 +413,14 @@ pub trait Host: Send + Sync {
                 "this host cannot run commands on tabs",
             ))
         })
+    }
+
+    /// Shows what `run` reported through `run.set_progress` or `run.set_result` where the host
+    /// shows that run. [`super::Api`] has validated the update and masked secrets in it, and
+    /// calls this only for a caller that is a run. A host without such a view keeps this default;
+    /// it must not fail for a run it does not know.
+    fn run_update(&self, _run: RunKey, _update: RunUpdate) -> HostFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
     }
 }
 

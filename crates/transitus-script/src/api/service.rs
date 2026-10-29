@@ -14,10 +14,11 @@ use transitus_core::settings::{LockedFields, ProvidedProfiles};
 use super::cancel::CancelToken;
 use super::error::{ApiError, ErrorKind};
 use super::events::Events;
-use super::host::{CallOrigin, Host, HostFuture, SecretGrant};
+use super::host::{CallOrigin, Host, HostFuture, RunKey, SecretGrant};
 use super::model::{BroadcastResult, CommandOutput, TabId, VaultRef, WaitMatch};
 use super::policy::SessionPolicy;
 use super::prompt::UiPrompt;
+use super::report::{RunProgress, RunResult, RunUpdate};
 use super::request::{
     ButtonAnswers, MAX_SCROLLBACK_LINES, Request, RunCommandRequest, SecretTyping, TabTargets,
     WaitForRequest,
@@ -217,6 +218,32 @@ impl Api {
         })
     }
 
+    /// Hides what must not reach a report: text shaped like a secret handle and, for a run, the
+    /// secrets the user typed for it.
+    fn masker<'a>(&'a self, run: Option<&'a RunKey>) -> impl Fn(&str) -> String + 'a {
+        move |text| {
+            let masked = SecretHandle::mask_in(text);
+            match run {
+                Some(run) => self.secrets.mask(run, &masked),
+                None => masked,
+            }
+        }
+    }
+
+    /// Hands `update` to the host for the calling run; a caller that is not a run has nothing to
+    /// show it on.
+    async fn report(
+        &self,
+        update: RunUpdate,
+        origin: &CallOrigin,
+        cancel: &CancelToken,
+    ) -> Result<Value, ApiError> {
+        if let Some(run) = origin.run() {
+            live(cancel, self.host.run_update(run.clone(), update)).await?;
+        }
+        Ok(Value::Null)
+    }
+
     async fn dispatch(
         &self,
         request: Request,
@@ -227,6 +254,15 @@ impl Api {
         match request {
             Request::Version(_) => to_json(ApiVersion::CURRENT),
             Request::RunInfo(_) => to_json(origin.info()),
+            Request::SetProgress(p) => {
+                let update = RunProgress::from_request(p, self.masker(origin.run()))?;
+                self.report(RunUpdate::Progress(update), origin, cancel)
+                    .await
+            }
+            Request::SetResult(p) => {
+                let update = RunResult::from_request(p, self.masker(origin.run()))?;
+                self.report(RunUpdate::Result(update), origin, cancel).await
+            }
             Request::ListSessions(p) => to_json(self.store.sessions(p.folder)?),
             Request::GetSession(p) => to_json(self.store.session(p.id)?),
             Request::GetEffectiveSession(p) => to_json(self.store.effective_session(p.id)?),
@@ -486,6 +522,8 @@ impl<'a> LocalShellReach<'a> {
             R::Broadcast(_) => Self::Resolved,
             R::Version(_)
             | R::RunInfo(_)
+            | R::SetProgress(_)
+            | R::SetResult(_)
             | R::ListSessions(_)
             | R::GetSession(_)
             | R::GetEffectiveSession(_)
@@ -544,6 +582,8 @@ impl TextRead {
             R::RunCommand(p) => Self::Tab(p.spec().tab()),
             R::Version(_)
             | R::RunInfo(_)
+            | R::SetProgress(_)
+            | R::SetResult(_)
             | R::ListSessions(_)
             | R::GetSession(_)
             | R::GetEffectiveSession(_)

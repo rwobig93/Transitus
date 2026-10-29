@@ -23,6 +23,7 @@ use super::model::{
     ProfileIdSchema, ProfileKind, ProfileSummary, RunInfo, ScreenText, SendResult, Session,
     SessionIdSchema, TabId, TabInfo, VaultRef, WaitMatch,
 };
+use super::report::{SetProgressRequest, SetResultRequest};
 use super::text::{ReadTextRequest, TextPage};
 use super::ui::{
     CheckOption, ChoiceOption, ChooseButton, DEFAULT_SECRET_LENGTH, FormField, FormFieldType,
@@ -1343,6 +1344,10 @@ methods! {
     Version = "api.version", NoParams => ApiVersion;
     /// The calling run's own binding: its tab, whether it may act on every tab, whether a user is attending and its label. Needs no scope, as it reveals only the caller's own origin.
     RunInfo = "run.info", NoParams => RunInfo;
+    /// Tells Transitus how far the calling run is and what it is doing, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead.
+    SetProgress = "run.set_progress", SetProgressRequest => (), serial;
+    /// Tells Transitus what the calling run found, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead.
+    SetResult = "run.set_result", SetResultRequest => (), serial;
     /// Saved sessions, optionally only those directly in one folder.
     ListSessions = "sessions.list", ListSessionsRequest => Vec<Session>;
     /// One saved session, as stored: a setting the session leaves out inherits from its protocol profile and is absent here, and an explicit `"direct"`, `"none"` or `[]` is overridden to nothing.
@@ -1446,6 +1451,8 @@ impl Request {
         match self {
             R::Version(_)
             | R::RunInfo(_)
+            | R::SetProgress(_)
+            | R::SetResult(_)
             | R::ListSessions(_)
             | R::GetSession(_)
             | R::GetEffectiveSession(_)
@@ -2063,7 +2070,7 @@ mod tests {
             .map(|info| info.name)
             .collect();
 
-        let mut expected = vec!["tabs.run_command"];
+        let mut expected = vec!["run.set_progress", "run.set_result", "tabs.run_command"];
         expected.extend(ui_requests().map(|(method, _)| method));
         assert_eq!(serial, expected, "serial methods");
         assert!(Request::is_serial("ui.form"));
@@ -2098,6 +2105,8 @@ mod tests {
     const REACH: &[(&str, Reach)] = &[
         ("api.version", Reach::NoTab),
         ("run.info", Reach::NoTab),
+        ("run.set_progress", Reach::NoTab),
+        ("run.set_result", Reach::NoTab),
         ("sessions.list", Reach::NoTab),
         ("sessions.get", Reach::NoTab),
         ("sessions.get_effective", Reach::NoTab),
@@ -2155,7 +2164,7 @@ mod tests {
         let cases = cases
             .iter()
             .map(|(name, params, _)| (*name, params.clone()))
-            .chain([("api.version", Value::Null), ("run.info", Value::Null)]);
+            .chain(crate::host::test_support::FREE_METHODS.map(|name| (name, Value::Null)));
         for (name, params) in cases {
             let request = Request::from_json(name, params).expect(name);
             let expected = match REACH.iter().find(|(method, _)| *method == name) {

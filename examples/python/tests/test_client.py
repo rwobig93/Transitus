@@ -101,7 +101,7 @@ class ApiRoundTripTests(ServerTestCase):
 		client = self.connect()
 
 		self.assertEqual(client.scopes, ["sessions:read", "sessions:write", "profiles:write", "tabs:read", "tabs:write", "tabs:exec", "vault:list", "ui:prompt", "tabs:any", "tabs:local"])
-		self.assertEqual(client.api.version(), {"major": 1, "minor": 2})
+		self.assertEqual(client.api.version(), {"major": 1, "minor": 3})
 
 	def test_list_sessions_returns_the_fixture_sessions(self) -> None:
 		client = self.connect()
@@ -179,7 +179,7 @@ class ApiRoundTripTests(ServerTestCase):
 		self.assertEqual((missing.exception.code, missing.exception.kind), (-32003, "not_found"))
 		self.assertEqual(unknown.exception.code, -32601)
 		self.assertEqual(invalid.exception.code, -32602)
-		self.assertEqual(client.api.version(), {"major": 1, "minor": 2}, "the connection survives a method error")
+		self.assertEqual(client.api.version(), {"major": 1, "minor": 3}, "the connection survives a method error")
 
 	def test_wait_for_requires_a_timeout(self) -> None:
 		client = self.connect()
@@ -289,6 +289,15 @@ class ScopeAndAuthTests(ServerTestCase):
 		self.assertEqual(bound, {"tab": 1, "any_tab": False, "attended": True, "label": "bound.py"})
 		self.assertEqual(any_tab, {"tab": None, "any_tab": True, "attended": True, "label": "any.py"})
 		self.assertEqual(unattended, {"tab": None, "any_tab": False, "attended": False, "label": "unattended.py"})
+
+	def test_a_run_reports_progress_and_a_result_without_a_scope(self) -> None:
+		client = self.connect("bound_token")
+
+		progress = client.run.set_progress(fraction=0.5, message="x")
+		result = client.run.set_result(status="success", summary="done", rows=[{"label": "a", "value": "1"}])
+
+		self.assertIsNone(progress)
+		self.assertIsNone(result)
 
 	def test_a_read_only_token_is_refused_a_profile_write_by_the_server(self) -> None:
 		client = self.connect("read_only_token")

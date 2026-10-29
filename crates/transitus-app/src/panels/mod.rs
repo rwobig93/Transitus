@@ -36,7 +36,7 @@
 //! would leave no widget focused. Losing focus needs no task: `sync` unfocuses every widget
 //! itself when a panel loses focus (so a text field does not keep the keys the workspace is
 //! meant to get) and runs that before the next panel's `focus_changed(true)` task. The framework
-//! marks the focused panel with a `>` before the title (`view::panel_header`).
+//! marks the focused panel with a `>` before the title (`ui::DrawerHeader`).
 //!
 //! # What the framework guarantees
 //!
@@ -248,6 +248,13 @@ pub trait PanelHost<M: 'static>: Any {
     /// app message; it must not reuse a widget `Id` that [`view`](Self::view) also uses, because
     /// both can be on screen at once.
     fn quick_actions(&self) -> Option<Element<'_, M>> {
+        None
+    }
+
+    /// Controls drawn in the panel header right after the title, in the left and the bottom
+    /// slot alike. They must not reuse a widget `Id` that [`view`](Self::view) also uses, because
+    /// both are on screen at once.
+    fn header_actions(&self) -> Option<Element<'_, M>> {
         None
     }
 

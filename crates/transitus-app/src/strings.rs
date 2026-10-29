@@ -802,6 +802,8 @@ pub const THEME_SAMPLE_PRIMARY: &str = "Primary";
 pub const THEME_SAMPLE_SECONDARY_BUTTON: &str = "Secondary";
 pub const THEME_SAMPLE_TAB_ACTIVE: &str = "Active tab";
 pub const THEME_SAMPLE_TAB: &str = "Tab";
+pub const THEME_SAMPLE_RUNNING: &str = "Running";
+pub const THEME_SAMPLE_INACTIVE: &str = "Inactive";
 
 // Settings - updates (15-8)
 pub const SECTION_UPDATES: &str = "Updates";

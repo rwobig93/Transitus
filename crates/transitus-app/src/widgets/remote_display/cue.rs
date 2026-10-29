@@ -8,20 +8,19 @@
 
 use iced::widget::tooltip::Position;
 use iced::widget::{container, row, text};
-use iced::{Alignment, Element, Theme};
+use iced::{Alignment, Element};
 
 use crate::strings;
-use crate::style;
+use crate::style::{self, PillKind};
 use crate::theme::secondary_text;
 use crate::widgets::named_button::{tip, tip_element};
+use crate::widgets::ui::Pill;
 
 /// The chord that takes and releases the keyboard, as shown to the user.
 pub const CHORD: &str = "Ctrl+Shift+K";
 
 /// Widest the explanation grows before it wraps.
 const TIP_WIDTH: f32 = 320.0;
-/// Horizontal padding inside the pill, in logical pixels.
-const PILL_PADDING: [f32; 2] = [0.0, 6.0];
 
 /// Whether a display holds the keyboard, and how that is told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,25 +51,22 @@ impl Cue {
         }
     }
 
-    /// The pill's fill: the theme's success color when captured, its danger color when not.
-    pub fn style(self) -> fn(&Theme) -> container::Style {
+    /// The pill's kind: success when captured, danger when not.
+    pub fn kind(self) -> PillKind {
         if self.captured {
-            style::pill_success
+            PillKind::Success
         } else {
-            style::pill_danger
+            PillKind::Danger
         }
     }
 
     /// The filled pill alone.
-    pub fn pill<'a, M: 'a>(self) -> Element<'a, M> {
-        container(text(self.label()).size(style::TEXT_SM))
-            .padding(PILL_PADDING)
-            .style(self.style())
-            .into()
+    pub fn pill<'a, M: Clone + 'a>(self) -> Element<'a, M> {
+        Pill::new(self.kind(), self.label()).view()
     }
 
     /// The pill and the chord, as the first item of a status bar's summary row.
-    pub fn view<'a, M: 'a>(self) -> Element<'a, M> {
+    pub fn view<'a, M: Clone + 'a>(self) -> Element<'a, M> {
         let cue = row![
             self.pill(),
             text(CHORD).size(style::TEXT_SM).style(secondary_text)
@@ -86,7 +82,7 @@ impl Cue {
 }
 
 /// The cue as the first item of a status bar's summary row.
-pub fn view<'a, M: 'a>(captured: bool) -> Element<'a, M> {
+pub fn view<'a, M: Clone + 'a>(captured: bool) -> Element<'a, M> {
     Cue::new(captured).view()
 }
 
@@ -150,7 +146,7 @@ mod tests {
             let theme = theme.iced();
             let palette = theme.extended_palette();
             for (captured, pair) in [(true, palette.success.base), (false, palette.danger.base)] {
-                let style = (Cue::new(captured).style())(&theme);
+                let style = style::pill(&theme, Cue::new(captured).kind());
                 assert_eq!(
                     style.background,
                     Some(Background::Color(pair.color)),

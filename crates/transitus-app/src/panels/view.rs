@@ -2,8 +2,8 @@
 //! tabs exist, whether an overlay is open, how big anything is) comes from a [`SlotPlan`] made
 //! by [`super::dock::Dock`], where it is tested.
 
-use iced::widget::{column, container, mouse_area, row, scrollable, space, stack, text, tooltip};
-use iced::{Alignment, Color, Element, Length, Theme, alignment, mouse};
+use iced::widget::{column, container, mouse_area, row, scrollable, space, stack, tooltip};
+use iced::{Alignment, Element, Length, Theme, alignment, mouse};
 
 use super::dock::{SlotPlan, Tab, TabKind};
 use super::press_observer::press_observer;
@@ -12,6 +12,7 @@ use crate::theme::Derived;
 use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::{ControlName, focus_tip, named_icon_button};
 use crate::widgets::selection_cue::{underlined, underlined_fit};
+use crate::widgets::ui::{ButtonKind, DrawerHeader};
 use crate::{layout, strings, style};
 
 /// Thickness of the draggable resize handle at the docked area's inner edge.
@@ -194,31 +195,26 @@ impl<M: Clone + Send + 'static> Panels<M> {
     ) -> Element<'a, M> {
         let id = host.id();
         let focused = self.dock.focus() == Some(&id);
-        let actions = if self.dock.slot_of(&id) == Some(Slot::Bottom) {
-            vec![header_button(
-                strings::DRAWER_CLOSE,
-                wrap(Message::CloseDrawer),
-            )]
+        let mut header = DrawerHeader::new(host.title()).focused(focused);
+        if let Some(actions) = host.header_actions() {
+            header = header.lead(actions);
+        }
+        header = if self.dock.slot_of(&id) == Some(Slot::Bottom) {
+            header.close(strings::DRAWER_CLOSE, wrap(Message::CloseDrawer))
         } else {
             let close_label = if docked {
                 strings::PANEL_COLLAPSE
             } else {
                 strings::PANEL_HIDE
             };
-            let pin = (!host.owns_pin()).then(|| {
-                pin_button(
+            if !host.owns_pin() {
+                header = header.trail(pin_button(
                     self.dock.is_pinned(&id),
                     wrap(Message::TogglePinned(id.clone())),
-                )
-            });
-            pin.into_iter()
-                .chain([header_button(
-                    close_label,
-                    wrap(Message::ToggleCollapsed(id)),
-                )])
-                .collect()
+                ));
+            }
+            header.close(close_label, wrap(Message::ToggleCollapsed(id)))
         };
-        let header = panel_header(host.title(), focused, actions);
 
         container(
             column![
@@ -238,70 +234,11 @@ impl<M: Clone + Send + 'static> Panels<M> {
     }
 }
 
-/// Leading marker on the focused panel's title. A shape, so the focused panel is identifiable
-/// without color (monochrome display, color blindness).
-pub(super) const FOCUS_MARKER: &str = "> ";
-
-/// The header text of a panel: the title, led by [`FOCUS_MARKER`] while the panel has focus.
-pub(super) fn header_title(title: &str, focused: bool) -> String {
-    if focused {
-        format!("{FOCUS_MARKER}{title}")
-    } else {
-        title.to_owned()
-    }
-}
-
-/// [`header_title`] as the chip shows it: uppercase, for display only.
-fn chip_text(title: &str, focused: bool) -> String {
-    header_title(title, focused).to_uppercase()
-}
-
-/// The color of a header title: the body text while the panel is focused, otherwise secondary
-/// text. The accent is not used: it falls below the text floor on the chip in the light theme.
-fn header_text_color(theme: &Theme, focused: bool) -> Color {
-    if focused {
-        theme.palette().text
-    } else {
-        Derived::secondary_text(theme)
-    }
-}
-
-/// The header row shared by every panel: the title as an uppercase chip (marked and colored
-/// while `focused`) and the `actions` buttons on its right.
-pub(super) fn panel_header<'a, M: 'a>(
-    title: &str,
-    focused: bool,
-    actions: impl IntoIterator<Item = Element<'a, M>>,
-) -> Element<'a, M> {
-    let title = text(chip_text(title, focused))
-        .size(style::TEXT_CHIP)
-        .style(move |theme: &Theme| text::Style {
-            color: Some(header_text_color(theme, focused)),
-        });
-    let chip = container(title)
-        .padding([1.0, style::SPACE_SM])
-        .style(style::chip);
-    row![chip, space::horizontal()]
-        .extend(actions)
-        .spacing(PADDING)
-        .padding(PADDING)
-        .align_y(Alignment::Center)
-        .into()
-}
-
 /// Makes `content` take all the space its parent offers.
 fn fill<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     container(content)
         .width(Length::Fill)
         .height(Length::Fill)
-        .into()
-}
-
-fn header_button<'a, M: Clone + 'a>(label: &'static str, message: M) -> Element<'a, M> {
-    key_button(text(label).size(TAB_TEXT_SIZE))
-        .padding([1.0, PADDING])
-        .style(style::button_header)
-        .on_press(message)
         .into()
 }
 
@@ -316,7 +253,7 @@ fn pin_button<'a, M: Clone + 'a>(pinned: bool, message: M) -> Element<'a, M> {
     named_icon_button(face, name, Some(message))
         .size(TAB_TEXT_SIZE)
         .padding([1.0, PADDING])
-        .style(style::button_header)
+        .style(ButtonKind::Header.style())
         .into()
 }
 
@@ -514,10 +451,10 @@ fn resize_handle<'a, M: Clone + 'a>(slot: Slot, wrap: fn(Message) -> M) -> Eleme
 #[cfg(test)]
 mod tests {
     use iced::Point;
+    use iced::widget::text;
 
     use super::*;
     use crate::panels::focus_probe::Probe;
-    use crate::theme::{ThemeCatalog, floor};
 
     /// A panel with nothing in it, for the framework's own chrome.
     struct Blank(&'static str);
@@ -1257,44 +1194,73 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_focused_header_differs_in_its_text_not_only_its_color() {
-        assert_eq!(header_title("Commands", false), "Commands");
-        assert_eq!(header_title("Commands", true), "> Commands");
-        assert_ne!(
-            header_title("Commands", true),
-            header_title("Commands", false)
-        );
+    /// A panel whose header carries its own controls.
+    struct Acting(&'static str);
+
+    impl PanelHost<Message> for Acting {
+        fn id(&self) -> PanelId {
+            PanelId::new(self.0)
+        }
+        fn title(&self) -> &str {
+            self.0
+        }
+        fn icon(&self) -> &str {
+            "A"
+        }
+        fn slots(&self) -> &[Slot] {
+            &Slot::ALL
+        }
+        fn view(&self) -> Element<'_, Message> {
+            space::horizontal().into()
+        }
+        fn header_actions(&self) -> Option<Element<'_, Message>> {
+            Some(text("header action").into())
+        }
     }
 
-    #[test]
-    fn the_chip_header_text_reads_on_the_chip_fill_in_every_built_in_theme() {
-        for app_theme in ThemeCatalog::builtin().themes() {
-            let theme = app_theme.iced();
-            let chip = style::chip(&theme);
-            let Some(iced::Background::Color(fill)) = chip.background else {
-                panic!("{}: the chip is a flat fill", app_theme.id);
-            };
-            let floor = if app_theme.id.starts_with("high-contrast") {
-                floor::HIGH_TEXT
-            } else {
-                floor::TEXT
-            };
-            for focused in [false, true] {
-                let ratio = header_text_color(&theme, focused).relative_contrast(fill);
-                assert!(
-                    ratio >= floor,
-                    "{} focused={focused}: chip text contrast {ratio:.2}",
-                    app_theme.id
-                );
-            }
+    /// Every text a view shows, in tree order.
+    struct Texts(Vec<String>);
+
+    impl iced::advanced::widget::Operation for Texts {
+        fn text(&mut self, _: Option<&iced::advanced::widget::Id>, _: iced::Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
         }
     }
 
     #[test]
-    fn the_chip_shows_the_uppercase_title_while_header_title_keeps_its_casing() {
-        assert_eq!(chip_text("Send to sessions", true), "> SEND TO SESSIONS");
-        assert_eq!(chip_text("Send to sessions", false), "SEND TO SESSIONS");
-        assert_eq!(header_title("Send to sessions", true), "> Send to sessions");
+    fn a_host_header_actions_sit_between_the_title_and_close_in_both_slots() {
+        let mut panels = Panels::<Message>::default();
+        panels.register(Acting("tree"), Slot::Left).expect("left");
+        panels
+            .register(Acting("log"), Slot::Bottom)
+            .expect("bottom");
+        let _ = panels.update(Message::TabClicked(PanelId::new("log")));
+
+        let mut slots = slots_of(&panels);
+        let left = slots.left.take().expect("the docked panel");
+        let drawer = slots.overlay.take().expect("the open drawer");
+        for (view, title, close) in [
+            (left, "TREE", strings::PANEL_COLLAPSE),
+            (drawer, "LOG", strings::DRAWER_CLOSE),
+        ] {
+            let mut texts = Texts(Vec::new());
+            Probe::new(view).operate(&mut texts);
+            // The focused panel's title carries the focus marker.
+            let at = |wanted: &str| texts.0.iter().position(|text| text.ends_with(wanted));
+            let positions = [at(title), at("header action"), at(close)];
+            assert!(positions.iter().all(Option::is_some), "{:?}", texts.0);
+            assert!(
+                positions[0] < positions[1] && positions[1] < positions[2],
+                "{:?}",
+                texts.0
+            );
+        }
     }
 }

@@ -178,6 +178,10 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
             theme.extended_palette().success.base,
         ),
         pill_contrast("text on failure pill", theme.extended_palette().danger.base),
+        pill_contrast(
+            "text on warning pill",
+            theme.extended_palette().warning.base,
+        ),
         on_page(
             "focus ring",
             theme.extended_palette().primary.strong.color,
@@ -618,6 +622,7 @@ mod tests {
             let floors = Floors::of(&app_theme.iced());
             let checked = checks(&app_theme.iced(), &floors);
             for name in [
+                "text on warning pill",
                 "text on inactive pill",
                 "text on hovered inactive pill",
                 "active vs inactive pill fill",

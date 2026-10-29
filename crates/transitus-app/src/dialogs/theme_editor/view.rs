@@ -16,8 +16,8 @@ use crate::theme::{Derived, secondary_text};
 use crate::widgets::color_field::color_field;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
-use crate::widgets::remote_display::cue::Cue;
 use crate::widgets::section_card::SectionCard;
+use crate::widgets::ui::{Pill, PillKind};
 
 const PADDING: f32 = 16.0;
 const PREVIEW_HEIGHT: f32 = 190.0;
@@ -205,7 +205,16 @@ fn sample<'a>(theme: &iced::Theme) -> Element<'a, Message> {
             ]
             .spacing(style::SPACE_MD),
         )
-        .push(row![Cue::new(true).pill(), Cue::new(false).pill()].spacing(style::SPACE_SM))
+        .push(
+            row![
+                Pill::new(PillKind::Success, strings::THEME_SAMPLE_SUCCESS),
+                Pill::new(PillKind::Danger, strings::THEME_SAMPLE_DANGER),
+                Pill::new(PillKind::Warning, strings::THEME_SAMPLE_WARNING),
+                Pill::new(PillKind::Running, strings::THEME_SAMPLE_RUNNING),
+                Pill::new(PillKind::Inactive, strings::THEME_SAMPLE_INACTIVE),
+            ]
+            .spacing(style::SPACE_SM),
+        )
         .push(
             container(text(strings::THEME_SAMPLE_SELECTED))
                 .padding([style::SPACE_XS, style::SPACE_SM])

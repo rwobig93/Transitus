@@ -30,6 +30,18 @@ pub const TEXT_BASE: f32 = 13.0;
 pub const TEXT_CHIP: f32 = 11.0;
 /// Width and height of the dot in front of the application name while an update waits.
 pub const APP_NAME_DOT: f32 = 6.0;
+/// Size of a window or dialog title.
+pub const TEXT_TITLE: f32 = 18.0;
+/// Size of a section heading, drawn bold.
+pub const TEXT_HEADING: f32 = 14.0;
+/// Sizes of an icon button's glyph.
+pub const ICON_SM: f32 = 14.0;
+#[allow(dead_code, reason = "icon buttons ask for it with `.size`")]
+pub const ICON_MD: f32 = 16.0;
+/// Padding of a small button in a panel, drawer or header.
+pub const COMPACT_PADDING: [f32; 2] = [2.0, 6.0];
+/// Padding inside a pill.
+pub const PILL_PADDING: [f32; 2] = [0.0, 6.0];
 
 fn fill(color: Color) -> Option<Background> {
     Some(Background::Color(color))
@@ -148,25 +160,67 @@ pub fn chip(theme: &Theme) -> container::Style {
     }
 }
 
-/// A compact status pill filled with one of the palette's accent pairs.
-fn pill(theme: &Theme, pair: impl Fn(&Extended) -> Pair) -> container::Style {
-    let pair = pair(theme.extended_palette());
+/// What a pill states, which decides its fill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PillKind {
+    Success,
+    Danger,
+    Warning,
+    /// Work in progress.
+    Running,
+    /// The selected pill of a group.
+    Active,
+    /// An unselected pill of a group; the only kind with an outline.
+    Inactive,
+}
+
+impl PillKind {
+    /// The fill and text of the pill, or of the hovered pill when it can be clicked.
+    fn pair(self, theme: &Theme, hovered: bool) -> Pair {
+        let extended = theme.extended_palette();
+        let pick = |base: Pair, strong: Pair| if hovered { strong } else { base };
+        match self {
+            Self::Success => pick(extended.success.base, extended.success.strong),
+            Self::Danger => pick(extended.danger.base, extended.danger.strong),
+            Self::Warning => pick(extended.warning.base, extended.warning.strong),
+            Self::Active => pick(extended.primary.base, extended.primary.strong),
+            Self::Running => Derived::running(theme, hovered),
+            Self::Inactive => Derived::inactive(theme, hovered),
+        }
+    }
+
+    fn border(self, theme: &Theme) -> Border {
+        match self {
+            Self::Inactive => outline(theme, RADIUS_SM),
+            _ => border::rounded(RADIUS_SM),
+        }
+    }
+}
+
+/// A compact pill filled for its `kind`.
+pub fn pill(theme: &Theme, kind: PillKind) -> container::Style {
+    let pair = kind.pair(theme, false);
     container::Style {
         text_color: Some(pair.text),
         background: fill(pair.color),
-        border: border::rounded(RADIUS_SM),
+        border: kind.border(theme),
         ..container::Style::default()
     }
 }
 
-/// A status pill in the theme's success color.
-pub fn pill_success(theme: &Theme) -> container::Style {
-    pill(theme, |p| p.success.base)
-}
-
-/// A status pill in the theme's danger color.
-pub fn pill_danger(theme: &Theme) -> container::Style {
-    pill(theme, |p| p.danger.base)
+/// A clickable pill of `kind`: the hovered fill under the pointer.
+pub fn pill_button(theme: &Theme, status: button::Status, kind: PillKind) -> button::Style {
+    let pair = match status {
+        button::Status::Active => kind.pair(theme, false),
+        button::Status::Hovered | button::Status::Pressed => kind.pair(theme, true),
+        button::Status::Disabled => return button_disabled(theme),
+    };
+    button::Style {
+        background: fill(pair.color),
+        text_color: pair.text,
+        border: kind.border(theme),
+        ..button::Style::default()
+    }
 }
 
 /// A raised block on a panel.

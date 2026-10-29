@@ -5122,6 +5122,12 @@ pub const DESC_SEND_CONFIRM_THRESHOLD: &str =
 pub const SEND_THRESHOLD_PLACEHOLDER: &str = "Sessions";
 pub const NOTE_SEND_CONFIRM_THRESHOLD_INVALID: &str =
     "Enter a whole number of sessions from 0 to 1000";
+pub const LABEL_CONNECT_CONFIRM: &str = "Confirm connect above";
+pub const DESC_CONNECT_CONFIRM: &str = "Connecting to more than this many sessions at once (several selected sessions, or Connect to all sessions on a folder that has no sessions in subfolders) asks first. 0 never asks. A number from 0 to 1000. An administrator can set this for you. Scripts and the local API are not asked";
+pub const CONNECT_CONFIRM_PLACEHOLDER: &str = "Sessions";
+pub const CONNECT_CONFIRM_UNIT: &str = "sessions";
+pub const CONNECT_CONFIRM_NEVER: &str = "Never asks";
+pub const NOTE_CONNECT_CONFIRM_INVALID: &str = "Enter a whole number of sessions from 0 to 1000";
 
 // Settings screen: panel opening
 pub const SECTION_PANEL_OPENING: &str = "Panel opening";

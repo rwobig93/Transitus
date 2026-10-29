@@ -29,7 +29,7 @@ use transitus_core::broadcast::LineEnding;
 use transitus_core::model::{CredentialRef, SocksVersion};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
-    self, AdminPolicy, ConnectBarChord, EffectiveSettings, LockedFields,
+    self, AdminPolicy, ConnectBarChord, EffectiveSettings, LockedFields, MAX_CONNECT_CONFIRM_ABOVE,
     MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, Osc52Policy, PolicyIssue,
     PolicyTightening, ProxyKind, ProxyMode, SettingsError, ThemeChoice, Tightened, TimeWindow,
     TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
@@ -117,6 +117,8 @@ pub enum RowId {
     VaultScreenLock,
     SendLineEnding,
     SendConfirmThreshold,
+    /// Sessions a multi-connect may open before it asks.
+    ConnectConfirm,
     /// What opens the session list when it is unpinned.
     SessionListOpenOn,
     /// What opens the Extensibility drawer.
@@ -162,7 +164,11 @@ impl RowId {
     ];
 
     /// The rows of the Panels and sending section, in display order.
-    const PANELS: [Self; 2] = [Self::SendLineEnding, Self::SendConfirmThreshold];
+    const PANELS: [Self; 3] = [
+        Self::SendLineEnding,
+        Self::SendConfirmThreshold,
+        Self::ConnectConfirm,
+    ];
 
     /// The rows of the SSH host keys section, in display order.
     const HOST_KEYS: [Self; 3] = [
@@ -207,6 +213,7 @@ impl RowId {
             Self::VaultScreenLock => strings::DESC_VAULT_SCREEN_LOCK,
             Self::SendLineEnding => strings::DESC_SEND_LINE_ENDING,
             Self::SendConfirmThreshold => strings::DESC_SEND_CONFIRM_THRESHOLD,
+            Self::ConnectConfirm => strings::DESC_CONNECT_CONFIRM,
             Self::SessionListOpenOn => strings::DESC_SESSION_LIST_OPEN_ON,
             Self::DrawerOpenOn => strings::DESC_DRAWER_OPEN_ON,
             Self::FolderState => strings::DESC_FOLDER_STATE,
@@ -450,6 +457,20 @@ impl TooltipDelayMs {
     }
 }
 
+/// A connect confirmation threshold typed into the settings: whole sessions up to
+/// [`MAX_CONNECT_CONFIRM_ABOVE`], `0` never asking.
+struct ConnectConfirmAbove;
+
+impl ConnectConfirmAbove {
+    /// The sessions typed in `text`; `None` when it is not a number in range.
+    fn parse(text: &str) -> Option<u32> {
+        text.trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|sessions| *sessions <= MAX_CONNECT_CONFIRM_ABOVE)
+    }
+}
+
 /// A script library folder typed into the settings: empty or the word "Default" restores
 /// `<data dir>/scripts`, anything else is saved as typed (a relative one is reported by the
 /// settings issues line and not used).
@@ -645,6 +666,7 @@ enum Edit {
     WindowMode(WindowMode),
     TitleBar(TitleBarStyle),
     TooltipDelay(u32),
+    ConnectConfirm(u32),
     ConnectBarChord(ConnectBarChord),
     Osc52(Osc52Policy),
     Pkcs11(Option<PathBuf>),
@@ -670,6 +692,7 @@ impl Edit {
             Edit::WindowMode(_) => RowId::WindowMode,
             Edit::TitleBar(_) => RowId::TitleBar,
             Edit::TooltipDelay(_) => RowId::TooltipDelay,
+            Edit::ConnectConfirm(_) => RowId::ConnectConfirm,
             Edit::ConnectBarChord(_) => RowId::ConnectBarChord,
             Edit::Osc52(_) => RowId::Osc52Write,
             Edit::Pkcs11(_) => RowId::Pkcs11Module,
@@ -702,6 +725,7 @@ impl Edit {
             Edit::WindowMode(mode) => user.window_mode = *mode,
             Edit::TitleBar(style) => user.title_bar = *style,
             Edit::TooltipDelay(millis) => user.tooltip_delay_ms = *millis,
+            Edit::ConnectConfirm(sessions) => user.connect_confirm_above = *sessions,
             Edit::ConnectBarChord(chord) => user.connect_bar_chord = *chord,
             Edit::Osc52(policy) => user.osc52_policy = *policy,
             Edit::Pkcs11(path) => user.pkcs11_module_path = path.clone(),
@@ -819,6 +843,9 @@ pub enum Message {
     /// Saved when the draft is a valid delay; the app applies it to every tooltip
     /// (`TipDelay::set_global`).
     TooltipDelaySubmitted,
+    ConnectConfirmEdited(String),
+    /// Saved when the draft is a valid number of sessions.
+    ConnectConfirmSubmitted,
     /// Saved at once; the app applies it to every window (`ConnectBarChordSetting::set_global`).
     ConnectBarChordSelected(ConnectBarChord),
     Osc52Selected(Osc52Policy),
@@ -1026,6 +1053,10 @@ pub struct SettingsModel {
     /// The tooltip delay being typed, and whether the last submitted one was refused.
     tooltip_draft: String,
     tooltip_invalid: bool,
+    /// The connect confirmation threshold being typed, and whether the last submitted one was
+    /// refused.
+    connect_confirm_draft: String,
+    connect_confirm_invalid: bool,
     /// The proxy rows' draft, and the vault credentials its picker offers.
     proxy: ProxyForm,
     credentials: Vec<CredentialName>,
@@ -1076,6 +1107,7 @@ impl SettingsModel {
         let script_library_draft = path_text(effective.script_library_dir.as_deref());
         let retention_draft = RetentionDays::text(effective.session_log_retention_days);
         let tooltip_draft = effective.tooltip_delay_ms.to_string();
+        let connect_confirm_draft = effective.connect_confirm_above.to_string();
         let selected = SettingsSection::first(
             policy_issues.iter().any(|issue| !issue.is_user_setting()),
             policy_issues.iter().any(PolicyIssue::is_user_setting),
@@ -1106,6 +1138,8 @@ impl SettingsModel {
             retention_invalid: false,
             tooltip_draft,
             tooltip_invalid: false,
+            connect_confirm_draft,
+            connect_confirm_invalid: false,
             proxy,
             credentials: Vec::new(),
             requests: Vec::new(),
@@ -1342,6 +1376,7 @@ impl SettingsModel {
             }
             RowId::Pkcs11Module => self.locked.pkcs11_module_path,
             RowId::LocalApi => self.locked.local_api_enabled,
+            RowId::ConnectConfirm => self.locked.connect_confirm_above,
             // No administrator policy governs these.
             RowId::ScriptLibraryDir
             | RowId::TitleBar
@@ -1684,6 +1719,21 @@ impl SettingsModel {
                 self.threshold_invalid
                     .then_some(strings::NOTE_SEND_CONFIRM_THRESHOLD_INVALID),
             ),
+            row(
+                RowId::ConnectConfirm,
+                strings::LABEL_CONNECT_CONFIRM,
+                match self.effective.connect_confirm_above {
+                    0 => strings::CONNECT_CONFIRM_NEVER.to_owned(),
+                    sessions => sessions.to_string(),
+                },
+                if self.connect_confirm_invalid {
+                    Some(strings::NOTE_CONNECT_CONFIRM_INVALID)
+                } else if self.row_state(RowId::ConnectConfirm) == RowState::AdminLocked {
+                    Some(strings::LOCKED_BY_POLICY)
+                } else {
+                    None
+                },
+            ),
         ]
     }
 
@@ -1964,6 +2014,25 @@ impl SettingsModel {
                     return;
                 }
             },
+            Message::ConnectConfirmEdited(draft) => {
+                if self.is_editable(RowId::ConnectConfirm) {
+                    self.connect_confirm_draft = draft;
+                    self.connect_confirm_invalid = false;
+                }
+                return;
+            }
+            Message::ConnectConfirmSubmitted => {
+                if !self.is_editable(RowId::ConnectConfirm) {
+                    return;
+                }
+                match ConnectConfirmAbove::parse(&self.connect_confirm_draft) {
+                    Some(sessions) => Edit::ConnectConfirm(sessions),
+                    None => {
+                        self.connect_confirm_invalid = true;
+                        return;
+                    }
+                }
+            }
             Message::ConnectBarChordSelected(chord) => Edit::ConnectBarChord(chord),
             Message::Osc52Selected(policy) => Edit::Osc52(policy),
             Message::Pkcs11Edited(draft) => {
@@ -2242,6 +2311,8 @@ impl SettingsModel {
         self.retention_invalid = false;
         self.tooltip_draft = effective.tooltip_delay_ms.to_string();
         self.tooltip_invalid = false;
+        self.connect_confirm_draft = effective.connect_confirm_above.to_string();
+        self.connect_confirm_invalid = false;
         // A proxy being typed stays as typed unless the saved proxy changed.
         if effective.proxy != self.effective.proxy {
             self.proxy.follow(&effective.proxy);
@@ -2784,6 +2855,20 @@ impl SettingsModel {
                 key_button(text(strings::BUTTON_APPLY)).on_press(Message::SendThresholdSubmitted),
             ]
             .spacing(8)
+            .into(),
+            (RowId::ConnectConfirm, true) => row![
+                style::text_field(
+                    strings::CONNECT_CONFIRM_PLACEHOLDER,
+                    &self.connect_confirm_draft
+                )
+                .on_input(Message::ConnectConfirmEdited)
+                .on_submit(Message::ConnectConfirmSubmitted)
+                .width(Length::Fixed(100.0)),
+                text(strings::CONNECT_CONFIRM_UNIT),
+                key_button(text(strings::BUTTON_APPLY)).on_press(Message::ConnectConfirmSubmitted),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center)
             .into(),
             (RowId::SessionLogRetention, true) => row![
                 style::text_field(
@@ -4186,6 +4271,153 @@ mod tests {
 
         assert_eq!(model.tooltip_draft, "400");
         assert!(!model.tooltip_invalid);
+    }
+
+    #[test]
+    fn the_connect_confirm_threshold_is_a_whole_number_of_sessions_from_0_to_1000() {
+        for (text, expected) in [
+            ("5", Some(5)),
+            (" 0 ", Some(0)),
+            ("1000", Some(1000)),
+            ("", None),
+            ("-1", None),
+            ("1001", None),
+            ("3.5", None),
+            ("abc", None),
+        ] {
+            assert_eq!(ConnectConfirmAbove::parse(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_connect_confirm_row_saves_the_typed_number_and_zero_never_asks() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::ConnectConfirm);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "5", "the default");
+
+        model.update(Message::ConnectConfirmEdited(" 0 ".to_owned()));
+        model.update(Message::ConnectConfirmSubmitted);
+
+        assert_eq!(model.effective().connect_confirm_above, 0);
+        let row = find(&model, RowId::ConnectConfirm);
+        assert_eq!(
+            (row.value.as_str(), row.status),
+            (strings::CONNECT_CONFIRM_NEVER, None)
+        );
+        assert_eq!(
+            SettingsModel::load(dir.path())
+                .effective()
+                .connect_confirm_above,
+            0,
+            "reached the disk"
+        );
+    }
+
+    #[test]
+    fn a_connect_confirm_number_out_of_range_is_refused_with_a_message_until_it_is_fixed() {
+        let (mut model, dir) = saving_model();
+
+        for bad in ["", "-1", "1001", "3.5", "abc"] {
+            model.update(Message::ConnectConfirmEdited(bad.to_owned()));
+            model.update(Message::ConnectConfirmSubmitted);
+
+            let row = find(&model, RowId::ConnectConfirm);
+            assert_eq!(row.value, "5", "{bad:?} changes nothing");
+            assert_eq!(
+                row.status,
+                Some(strings::NOTE_CONNECT_CONFIRM_INVALID),
+                "{bad:?}"
+            );
+        }
+        assert!(!settings_file_exists(&dir), "nothing was saved");
+
+        model.update(Message::ConnectConfirmEdited("1000".to_owned()));
+        assert_eq!(
+            find(&model, RowId::ConnectConfirm).status,
+            None,
+            "typing again clears the message"
+        );
+        model.update(Message::ConnectConfirmSubmitted);
+        assert_eq!(model.effective().connect_confirm_above, 1000);
+    }
+
+    #[test]
+    fn the_connect_confirm_draft_follows_the_file_on_reload() {
+        let (mut model, dir) = saving_model();
+        model.update(Message::ConnectConfirmEdited("12".to_owned()));
+        settings::open_store(dir.path())
+            .expect("store")
+            .save(&UserSettings {
+                connect_confirm_above: 40,
+                ..UserSettings::default()
+            })
+            .expect("save");
+
+        model.update(Message::Reload);
+
+        assert_eq!(model.connect_confirm_draft, "40");
+        assert!(!model.connect_confirm_invalid);
+    }
+
+    #[test]
+    fn an_administrator_policy_locks_the_connect_confirm_row_to_its_value() {
+        let user = UserSettings {
+            connect_confirm_above: 20,
+            ..UserSettings::default()
+        };
+        let policy = AdminPolicy {
+            connect_confirm_above: Some(3),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) =
+            settings::resolve_settings(&policy, Some(&user), &UserSettings::default());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut model =
+            SettingsModel::from_resolved(dir.path().to_owned(), effective, locked, Vec::new());
+
+        let row = find(&model, RowId::ConnectConfirm);
+        assert_eq!(row.state, RowState::AdminLocked);
+        assert_eq!(
+            (row.value.as_str(), row.status),
+            ("3", Some(strings::LOCKED_BY_POLICY))
+        );
+        assert!(!model.is_editable(RowId::ConnectConfirm));
+        assert_eq!(
+            model.connect_confirm_draft, "3",
+            "the draft shows the policy value"
+        );
+
+        model.update(Message::ConnectConfirmEdited("9".to_owned()));
+        model.update(Message::ConnectConfirmSubmitted);
+        model.apply(Edit::ConnectConfirm(9));
+
+        assert_eq!(model.connect_confirm_draft, "3");
+        assert!(!model.connect_confirm_invalid);
+        assert!(!settings_file_exists(&dir), "nothing was saved");
+    }
+
+    #[test]
+    fn only_a_connect_confirm_policy_locks_the_connect_confirm_row() {
+        let (model, _dir) = model_with(LockedFields {
+            theme: true,
+            window_mode: true,
+            ..LockedFields::default()
+        });
+        assert_eq!(
+            find(&model, RowId::ConnectConfirm).state,
+            RowState::Editable
+        );
+
+        let (model, _dir) = model_with(LockedFields {
+            connect_confirm_above: true,
+            ..LockedFields::default()
+        });
+        assert_eq!(
+            find(&model, RowId::ConnectConfirm).state,
+            RowState::AdminLocked
+        );
+        assert_eq!(find(&model, RowId::Theme).state, RowState::Editable);
     }
 
     #[test]
@@ -6280,8 +6512,9 @@ mod tests {
             (SettingsSection::Network, 1),
             // The session list and drawer trigger lists and the folder state list.
             (SettingsSection::PanelOpening, 3),
-            // The send line ending list, the confirmation threshold field with its Apply button.
-            (SettingsSection::PanelsSending, 3),
+            // The send line ending list, then the send and connect confirmation threshold fields,
+            // each with its Apply button.
+            (SettingsSection::PanelsSending, 5),
             // The Open protocol profiles button.
             (SettingsSection::ProtocolDefaults, 1),
             // The PKCS#11 field and its Apply button.

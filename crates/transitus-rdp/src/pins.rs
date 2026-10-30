@@ -13,6 +13,8 @@ pub use transitus_core::storage::{
 };
 
 const HEADER: &str = "# Transitus RDP server certificates (endpoint sha256:<fingerprint>)\n";
+const GATEWAY_HEADER: &str =
+    "# Transitus RD Gateway certificates (endpoint sha256:<fingerprint>)\n";
 
 /// Pins in a text file (see the module docs). Lines it cannot read are kept as they are.
 #[derive(Debug)]
@@ -23,9 +25,24 @@ impl FilePinStore {
         Self(EndpointPinFile::new(path, HEADER))
     }
 
+    /// The RD Gateway pins under `data_dir` ([`Self::gateway_path`]), kept apart from the
+    /// servers' so a gateway pin never stands in for a server on the same endpoint.
+    pub fn gateways(data_dir: &Path) -> Self {
+        Self(EndpointPinFile::new(
+            Self::gateway_path(data_dir),
+            GATEWAY_HEADER,
+        ))
+    }
+
     /// `<data>/rdp/certificates`, in a directory of its own (the lock is per directory).
     pub fn default_path(data_dir: &Path) -> PathBuf {
         data_dir.join("rdp").join("certificates")
+    }
+
+    /// `<data>/rdp/gateway-certificates`. It shares the directory lock of the server pins; no
+    /// write holds both.
+    pub fn gateway_path(data_dir: &Path) -> PathBuf {
+        data_dir.join("rdp").join("gateway-certificates")
     }
 
     pub fn path(&self) -> &Path {
@@ -66,6 +83,24 @@ mod tests {
         let text = std::fs::read_to_string(store.path()).expect("file");
         assert_eq!(text.lines().filter(|l| l.starts_with("host:")).count(), 1);
         assert!(text.starts_with('#'));
+    }
+
+    #[test]
+    fn gateway_pins_live_in_their_own_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let servers = FilePinStore::new(FilePinStore::default_path(dir.path()));
+        let gateways = FilePinStore::gateways(dir.path());
+        assert_eq!(
+            gateways.path(),
+            dir.path().join("rdp").join("gateway-certificates")
+        );
+        gateways.pin("gw:443", Fingerprint::of(b"gw")).expect("pin");
+        assert_eq!(servers.pinned("gw:443").expect("read"), None);
+        let text = std::fs::read_to_string(gateways.path()).expect("file");
+        assert!(
+            text.starts_with("# Transitus RD Gateway certificates"),
+            "{text}"
+        );
     }
 
     #[test]

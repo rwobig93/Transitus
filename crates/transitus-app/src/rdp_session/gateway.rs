@@ -1,0 +1,142 @@
+//! RDP tabs that reach their server through an RD Gateway.
+//!
+//! A saved session whose resolved settings name a gateway gets a [`GatewayTarget`]. The gateway
+//! is dialled directly: a session that also has a jump host or proxy of its own, or that the
+//! app-wide proxy (custom, or the system's for the gateway's host) would send through a proxy,
+//! is refused with [`strings::RDP_GATEWAY_WITH_HOP`] and never connected around it. Each session
+//! dials through a [`GatewayLeg`]: the gateway's own certificate trust and the gateway account
+//! resolved at connect (the session's account, a vault entry, or typed in the account dialog),
+//! kept for its automatic reconnects and server redirections. The gateway account's password
+//! stays in a [`Secret`] and every copy is wiped when dropped.
+
+use std::fmt;
+use std::sync::Arc;
+
+use transitus_core::logging::Secret;
+use transitus_core::model::{GatewayCredential, RdpGateway};
+use transitus_core::settings::ProxyMode;
+use transitus_rdp::{CertificateTrust, Dialer, GatewayCredentials, GatewayDialer, GatewayEndpoint};
+
+use crate::credential_origin::InheritedUse;
+use crate::session::spec::app_wide_hop;
+use crate::strings;
+
+/// The RD Gateway a target connects through.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GatewayTarget {
+    pub endpoint: GatewayEndpoint,
+    /// Whose credential signs in to the gateway.
+    pub credential: GatewayCredential,
+    /// The credential a protocol profile gave that signs in to the gateway (the session's
+    /// inherited one for "Same as the session"); the gateway certificate question names it.
+    pub inherited: Option<InheritedUse>,
+}
+
+impl GatewayTarget {
+    /// The gateway of a session whose own route goes through a jump host or proxy (`own_route`)
+    /// or not, under the app-wide `proxy`. The error text says why the session is not connected:
+    /// a gateway together with a proxy hop, or a stored gateway that cannot be dialled.
+    pub fn resolve(
+        gateway: &RdpGateway,
+        own_route: bool,
+        proxy: &ProxyMode,
+    ) -> Result<Self, String> {
+        let endpoint = GatewayEndpoint::new(&gateway.host, gateway.port)
+            .map_err(|err| strings::rdp_gateway_invalid(&err))?;
+        // The gateway is dialled first, so the app-wide proxy is asked about its host.
+        if own_route || app_wide_hop(proxy, endpoint.host(), endpoint.port()).is_some() {
+            return Err(strings::RDP_GATEWAY_WITH_HOP.to_owned());
+        }
+        Ok(Self {
+            endpoint,
+            credential: gateway.credential,
+            inherited: None,
+        })
+    }
+
+    /// `RD Gateway gateway -> server` for the status bar.
+    pub fn route(&self, server: &str) -> String {
+        strings::rdp_gateway_route(&self.endpoint.authority(), server)
+    }
+
+    /// The question line about the inherited credential that signs in to the gateway.
+    pub fn sign_in_note(&self) -> Option<String> {
+        InheritedUse::note_of(self.inherited.as_ref())
+    }
+
+    /// Whether `other` is the same gateway signed in to the same way.
+    pub fn same_as(&self, other: &Self) -> bool {
+        self.endpoint == other.endpoint && self.credential == other.credential
+    }
+}
+
+/// The account that signs in to an RD Gateway for one connect. `Debug` hides the password.
+#[derive(Debug)]
+pub struct GatewayAccount {
+    account: String,
+    password: Secret<String>,
+}
+
+impl GatewayAccount {
+    pub fn new(account: &str, password: Secret<String>) -> Self {
+        Self {
+            account: account.trim().to_owned(),
+            password,
+        }
+    }
+
+    /// `user`, `DOMAIN\user` or `user@domain`.
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+
+    #[cfg(test)]
+    pub fn password(&self) -> &str {
+        self.password.expose_secret()
+    }
+}
+
+/// How a session dials through its RD Gateway on every attempt, reconnects and redirections
+/// included: the gateways' certificate trust, the gateway account and the client name the
+/// gateway logs.
+pub struct GatewayLeg {
+    trust: Arc<CertificateTrust>,
+    account: GatewayAccount,
+    client_name: String,
+}
+
+impl fmt::Debug for GatewayLeg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GatewayLeg")
+            .field("account", &self.account)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GatewayLeg {
+    pub fn new(trust: Arc<CertificateTrust>, account: GatewayAccount, client_name: String) -> Self {
+        Self {
+            trust,
+            account,
+            client_name,
+        }
+    }
+
+    /// The trust the session decides gateway certificates on.
+    pub fn trust(&self) -> Arc<CertificateTrust> {
+        self.trust.clone()
+    }
+
+    /// Dials `host:port` through `gateway` with this leg's account and trust.
+    pub fn dialer(&self, gateway: &GatewayTarget, host: &str, port: u16) -> Dialer {
+        let password = Secret::new(self.account.password.expose_secret().clone());
+        GatewayDialer::dialer(
+            gateway.endpoint.clone(),
+            GatewayCredentials::new(&self.account.account, password),
+            self.trust.clone(),
+            self.client_name.clone(),
+            host,
+            port,
+        )
+    }
+}

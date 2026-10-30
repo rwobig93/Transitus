@@ -106,7 +106,7 @@ async fn the_dialer_reads_the_server_through_the_jump_host_and_dials_anew_to_rec
     let ssh = SshServer::start().await;
     let (port, accepted) = greeter().await;
     let dialer = through(&ssh, port)
-        .dialer(Some(&chains(&ssh)), TabId::test(1))
+        .dialer(Some(&chains(&ssh)), TabId::test(1), None)
         .expect("a dialer");
 
     assert_eq!(bounded(greeting(&dialer)).await.expect("first"), GREETING);
@@ -131,7 +131,7 @@ async fn a_redirected_dialer_opens_the_same_jump_chain_to_the_new_destination() 
     let (first, first_accepted) = greeter().await;
     let (second, second_accepted) = greeter().await;
     let dialer = through(&ssh, first)
-        .dialer(Some(&chains(&ssh)), TabId::test(1))
+        .dialer(Some(&chains(&ssh)), TabId::test(1), None)
         .expect("a dialer");
 
     let redirected = dialer
@@ -160,7 +160,7 @@ async fn a_closed_jump_host_fails_the_dial_with_an_error() {
     let ssh = SshServer::start().await;
     let (port, accepted) = greeter().await;
     let dialer = through(&ssh, port)
-        .dialer(Some(&chains(&ssh)), TabId::test(1))
+        .dialer(Some(&chains(&ssh)), TabId::test(1), None)
         .expect("a dialer");
     assert_eq!(bounded(greeting(&dialer)).await.expect("up"), GREETING);
 
@@ -183,7 +183,7 @@ async fn the_jump_hosts_prompts_are_asked_for_the_rdp_tab_and_without_one_for_th
     let tab = TabId::test(41);
     let target = through(&ssh, port);
 
-    let dialer = target.dialer(Some(&chains), tab).expect("a dialer");
+    let dialer = target.dialer(Some(&chains), tab, None).expect("a dialer");
     assert_eq!(bounded(greeting(&dialer)).await.expect("dialed"), GREETING);
     let asked = desk.asked();
     assert!(!asked.is_empty(), "the jump host asked for its password");
@@ -234,7 +234,7 @@ async fn rdp_e2e_a_session_connects_and_draws_through_a_jump_host() {
     target.host = host.clone();
     target.security = RdpSecurity::TlsOnly;
     let dialer = target
-        .dialer(Some(&chains(&ssh)), TabId::test(1))
+        .dialer(Some(&chains(&ssh)), TabId::test(1), None)
         .expect("a dialer");
 
     let pins = Arc::new(MemoryPinStore::default());

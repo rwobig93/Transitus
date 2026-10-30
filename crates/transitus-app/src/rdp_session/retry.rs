@@ -4,12 +4,12 @@
 //! security mode, route (jump hosts, proxy) or reconnect count applies to that retry. What only
 //! a manual Reconnect may ask for stops the retries instead, with the reason as the tab's
 //! failure: a deleted, retyped or unreadable session, another credential, other channel
-//! settings, a security mode the admin policy forbids, another host or port, a route that
-//! cannot be opened.
-//! The certificate trust and the typed account stay the session's; the certificate is checked
-//! on the new endpoint as on any connect. The display scale, the monitors and the tab title are
-//! fixed when the session starts (the resize negotiator, the channels and the tab are wired
-//! then), so an edit of them takes effect on the next manual Reconnect.
+//! settings, a security mode the admin policy forbids, another host or port, another RD Gateway
+//! (or none, or another way to sign in to it), a route that cannot be opened.
+//! The certificate trust, the typed account and the gateway account stay the session's; the
+//! certificate is checked on the new endpoint as on any connect. The display scale, the monitors
+//! and the tab title are fixed when the session starts (the resize negotiator, the channels and
+//! the tab are wired then), so an edit of them takes effect on the next manual Reconnect.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -18,6 +18,7 @@ use transitus_core::settings::ProxyMode;
 use transitus_rdp::{Reconnector, Refreshed, RetryRefresh, RetryTarget};
 
 use super::RdpTarget;
+use super::gateway::GatewayLeg;
 use crate::remote_profiles::ProfileInputs;
 use crate::session::ChainSource;
 use crate::session::spec::{SavedResolver, SavedStop};
@@ -54,9 +55,16 @@ pub struct SavedRetry {
     pub profiles: ProfileInputs,
     pub chains: Option<ChainSource>,
     pub retargeted: Retargeted,
+    /// How the session dials through its RD Gateway, when it has one.
+    pub gateway: Option<Arc<GatewayLeg>>,
 }
 
 impl SavedRetry {
+    /// This hook, dialling through `gateway` when the session has one.
+    pub fn with_gateway(self, gateway: Option<Arc<GatewayLeg>>) -> Self {
+        Self { gateway, ..self }
+    }
+
     /// The target of the coming reconnect: `None` keeps the current one, the error is why the
     /// retries stop.
     fn next(&mut self) -> Result<Option<RetryTarget>, String> {
@@ -86,11 +94,14 @@ impl SavedRetry {
         {
             return Err(strings::RDP_RETRY_STOP_ENDPOINT.to_owned());
         }
+        if !target.same_gateway(&self.running) {
+            return Err(strings::RDP_RETRY_STOP_GATEWAY.to_owned());
+        }
         if target.connects_like(&self.running) {
             return Ok(None);
         }
         let dialer = target
-            .dialer(self.chains.as_ref(), self.tab)
+            .dialer(self.chains.as_ref(), self.tab, self.gateway.as_deref())
             .map_err(|reason| strings::rdp_retry_stop_route(&reason))?;
         self.running.follow(&target);
         self.retargeted.set(self.running.clone());

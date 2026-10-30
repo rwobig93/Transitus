@@ -109,36 +109,42 @@ fn app_proxy() -> ProxyMode {
     })
 }
 
-#[test]
-fn a_session_that_resolves_to_a_gateway_refuses_to_connect_instead_of_going_direct() {
-    let desk = Desk::new();
-    let gateway = RdpGatewayChoice::Via(RdpGateway {
-        host: "gw.example.com".into(),
+fn via(host: &str, credential: GatewayCredential) -> RdpGatewayChoice {
+    RdpGatewayChoice::Via(RdpGateway {
+        host: host.into(),
         port: None,
-        credential: GatewayCredential::SameAsSession,
-    });
-    let refused = Err(strings::RDP_GATEWAY_NOT_WIRED.to_owned());
+        credential,
+    })
+}
 
-    let own = bare("own.example");
-    let mut with_own = own.clone();
-    set_rdp(&mut with_own, |config| {
-        config.gateway = Some(gateway.clone())
-    });
-    desk.save(&with_own);
+#[test]
+fn a_session_that_resolves_to_a_gateway_connects_through_it_and_never_through_a_chain() {
+    let desk = Desk::new();
+    let gateway = via("gw.example.com", GatewayCredential::SameAsSession);
+
+    let mut own = bare("own.example");
+    set_rdp(&mut own, |config| config.gateway = Some(gateway.clone()));
+    desk.save(&own);
+    let target = desk.target(&own);
+    let through = target.gateway.as_ref().expect("the session's own gateway");
+    assert_eq!(through.endpoint.authority(), "gw.example.com:443");
+    assert_eq!(through.credential, GatewayCredential::SameAsSession);
+    assert!(target.chain.is_none());
     assert_eq!(
-        desk.target_with(&with_own, &ProxyMode::System, false)
-            .map(|_| ()),
-        refused,
-        "the session's own gateway"
+        target.route().as_deref(),
+        Some("RD Gateway gw.example.com:443 -> own.example:3389")
+    );
+    assert_eq!(
+        (target.host.as_str(), target.port),
+        ("own.example", 3389),
+        "the server stays the destination"
     );
 
     let inheriting = bare("inherits.example");
     desk.save(&inheriting);
     desk.default_profile(|profile| profile.rdp.gateway = Some(gateway.clone()));
-    assert_eq!(
-        desk.target_with(&inheriting, &ProxyMode::System, false)
-            .map(|_| ()),
-        refused,
+    assert!(
+        desk.target(&inheriting).gateway.is_some(),
         "the gateway of its protocol profile"
     );
 
@@ -147,10 +153,132 @@ fn a_session_that_resolves_to_a_gateway_refuses_to_connect_instead_of_going_dire
         config.gateway = Some(RdpGatewayChoice::None);
     });
     desk.save(&direct);
+    let target = desk.target(&direct);
+    assert_eq!(target.gateway, None, "none overrides it");
+    assert_eq!(target.route(), None);
+}
+
+#[test]
+fn a_gateway_with_a_jump_host_or_a_proxy_for_its_host_is_refused_never_connected_around() {
+    use transitus_core::settings::SystemProxy;
+
+    use crate::session::spec::test_proxy::Injected;
+
+    let desk = Desk::new();
+    let refused = Err(strings::RDP_GATEWAY_WITH_HOP.to_owned());
+    let mut session = bare("win.example");
+    set_rdp(&mut session, |config| {
+        config.gateway = Some(via("gw.example.com", GatewayCredential::SameAsSession));
+    });
+    desk.save(&session);
+    let outcome =
+        |proxy: &ProxyMode, locked: bool| desk.target_with(&session, proxy, locked).map(|_| ());
+
+    assert_eq!(outcome(&ProxyMode::System, false), Ok(()));
+    assert_eq!(outcome(&app_proxy(), false), refused, "app-wide custom");
+    assert_eq!(outcome(&app_proxy(), true), refused, "locked custom proxy");
+    {
+        let _system = Injected::new(SystemProxy::from_env(|name| {
+            (name == "HTTPS_PROXY").then(|| "http://corp-proxy:3128".to_owned())
+        }));
+        assert_eq!(
+            outcome(&ProxyMode::System, false),
+            refused,
+            "a system proxy for the gateway's host"
+        );
+    }
+    {
+        let _system = Injected::new(SystemProxy::from_env(|name| match name {
+            "HTTPS_PROXY" => Some("http://corp-proxy:3128".to_owned()),
+            "NO_PROXY" => Some("gw.example.com".to_owned()),
+            _ => None,
+        }));
+        assert_eq!(
+            outcome(&ProxyMode::System, false),
+            Ok(()),
+            "the system bypasses the gateway's host"
+        );
+    }
+
+    let mut own_proxy = session.clone();
+    set_rdp(&mut own_proxy, |config| {
+        config.proxy = Some(ProxyRef::http("proxy", 3128, None).into());
+    });
+    desk.save(&own_proxy);
     assert_eq!(
-        desk.target(&direct).host,
-        "direct.example",
-        "none overrides it"
+        desk.target_with(&own_proxy, &ProxyMode::System, false)
+            .map(|_| ()),
+        refused,
+        "its own proxy"
+    );
+    assert_eq!(
+        desk.target_with(&own_proxy, &ProxyMode::System, true)
+            .map(|_| ()),
+        refused,
+        "its own proxy, even while a lock would ignore it"
+    );
+
+    let jump = super::jump_host("bastion", 22, None);
+    desk.save(&jump);
+    let mut jumped = session.clone();
+    set_rdp(&mut jumped, |config| {
+        config.proxy = Some(ProxyRef::Session(jump.id).into());
+    });
+    desk.save(&jumped);
+    assert_eq!(
+        desk.target_with(&jumped, &ProxyMode::System, false)
+            .map(|_| ()),
+        refused,
+        "its own jump host"
+    );
+    assert_eq!(
+        crate::strings::form_error(crate::dialogs::session_editor::ErrorKind::RdpGatewayWithJump),
+        strings::RDP_GATEWAY_WITH_HOP,
+        "the editor says the same"
+    );
+}
+
+#[test]
+fn a_target_with_a_gateway_is_never_dialled_without_its_gateway_leg() {
+    let desk = Desk::new();
+    let mut session = bare("win.example");
+    set_rdp(&mut session, |config| {
+        config.gateway = Some(via("gw.example.com", GatewayCredential::Ask));
+    });
+    desk.save(&session);
+    let target = desk.target(&session);
+    assert_eq!(
+        target.dialer(None, TabId::test(1), None).map(|_| ()),
+        Err(strings::SESSION_NOT_AVAILABLE.to_owned())
+    );
+}
+
+#[test]
+fn a_gateway_vault_entry_a_profile_chose_is_named_in_the_gateway_question() {
+    let desk = Desk::new();
+    let entry = CredentialRef::random();
+    let session = bare("win.example");
+    desk.save(&session);
+    desk.default_profile(|profile| {
+        profile.rdp.gateway = Some(via("gw.example.com", GatewayCredential::Use(entry)));
+    });
+    let inherited = desk.target(&session).gateway.expect("a gateway");
+    assert!(
+        inherited
+            .sign_in_note()
+            .is_some_and(|note| note.contains("inherited")),
+        "{inherited:?}"
+    );
+
+    let mut own = bare("own.example");
+    set_rdp(&mut own, |config| {
+        config.gateway = Some(via("gw.example.com", GatewayCredential::Use(entry)));
+    });
+    desk.save(&own);
+    assert_eq!(
+        desk.target(&own).gateway.expect("a gateway").sign_in_note(),
+        None,
+        "the session chose it"
     );
 }
 
@@ -399,7 +527,7 @@ async fn the_port_of_the_profile_is_dialled_and_the_port_of_the_session_wins() {
     desk.save_bare(&session);
     let target = desk.target(&session);
 
-    let dialer = target.dialer(None, TabId::test(1)).expect("direct");
+    let dialer = target.dialer(None, TabId::test(1), None).expect("direct");
     let dialed = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(dialer.dial(), server.accept())
     })

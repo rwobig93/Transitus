@@ -28,9 +28,12 @@
 //! jump host, and sessions behind an app-wide custom proxy, connect through the 5-4 chain
 //! (`RdpTarget::dialer`): the certificate pins, NLA and Kerberos still name the RDP host, not
 //! the tunnel, and a session whose chain cannot be opened never falls back to a direct
-//! connection. The clipboard (7-4, [`channels`]) is shared both ways unless the session or
-//! the admin policy turns it off; the shared folder is off unless the session turns it on and
-//! the policy allows it, and is a standing warning. Smart card sign-in (7-12, [`channels`])
+//! connection. A session with an RD Gateway reaches the server through it ([`gateway`]):
+//! never together with a chain, never directly, with the gateway's own certificate pins
+//! (`<data>/rdp/gateway-certificates`) and account. The clipboard (7-4, [`channels`]) is
+//! shared both ways unless the session or the admin policy (or the RD Gateway) turns it off;
+//! the shared folder is off unless the session turns it on and the policy allows it, and is a
+//! standing warning. Smart card sign-in (7-12, [`channels`])
 //! turns NLA off for that session alone, asks for and sends no password, and adds its own
 //! standing warning. A credential the session inherits from a protocol profile is used (the
 //! certificate is checked before CredSSP or the logon), named in the certificate question, and
@@ -47,6 +50,7 @@
 //! ends closes the group; closing the tab does both.
 
 pub mod channels;
+pub mod gateway;
 pub mod monitor_picker;
 pub mod prompt;
 pub mod retry;
@@ -65,9 +69,9 @@ use iced::{Element, Task, window};
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    CredentialRef, ProfileProtocol, ProtocolConfig, RdpBarPosition, RdpChannelGate,
-    RdpChannelSettings, RdpMonitorChoice, RdpSecurity, RdpSettings, RemoteDesktopUiSettings,
-    Session, SessionId,
+    CredentialRef, GatewayCredential, ProfileProtocol, ProtocolConfig, ProxyChoice, RdpBarPosition,
+    RdpChannelGate, RdpChannelSettings, RdpMonitorChoice, RdpSecurity, RdpSettings,
+    RemoteDesktopUiSettings, Session, SessionId,
 };
 use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode, Tightened};
 use transitus_core::tab_title::{TabTitle, TitleContext};
@@ -75,16 +79,17 @@ use transitus_display::{
     ClipboardError, DesktopSurfaces, DisplayRequest, KeyCombo, KeyboardLayout, Monitor,
 };
 use transitus_rdp::{
-    BoxFuture, CertificateTrust, Connection, Credentials, DesktopLayout, Dialer, FilePinStore,
-    MultiMonitor, RdpConfig, RdpEvent, RdpSession, Reconnector, RoutingCookie, SessionEnv,
-    TrustDecision, TrustPrompter, UntrustedCertificate, sync_stream,
+    BoxFuture, CertificateRole, CertificateTrust, Connection, Credentials, DesktopLayout, Dialer,
+    FilePinStore, MultiMonitor, RdpConfig, RdpEvent, RdpSession, Reconnector, RoutingCookie,
+    SessionEnv, TrustDecision, TrustPrompter, UntrustedCertificate, sync_stream,
 };
 use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
 use transitus_vault::EntryKind;
 
 use self::channels::{PASTE_FALLBACK, TabChannels};
+use self::gateway::{GatewayAccount, GatewayLeg, GatewayTarget};
 use self::monitor_picker::{MonitorPicker, MonitorSetup};
-use self::prompt::{AccountRequest, Outcome, PromptQueue, TrustAsk, TrustReply};
+use self::prompt::{AccountRequest, GatewayAsk, Outcome, PromptQueue, TrustAsk, TrustReply};
 use self::retry::{Retargeted, SavedRetry};
 use self::tab::{RdpTab, SharedSnapshot, Snapshot, TabAction};
 use crate::credential_origin::{InheritedCredentialPolicy, InheritedUse, Transport};
@@ -197,6 +202,8 @@ pub struct RdpTarget {
     /// CredSSP or the logon); the certificate question names it and the user name stays out of
     /// the routing cookie sent before the TLS handshake.
     pub inherited_login: Option<InheritedUse>,
+    /// The RD Gateway the server is reached through ([`gateway`]); never together with `chain`.
+    pub gateway: Option<GatewayTarget>,
 }
 
 impl RdpTarget {
@@ -215,14 +222,21 @@ impl RdpTarget {
             return None;
         };
         let settings = rdp.settings();
-        if settings.gateway.via().is_some() {
-            return Some(Err(strings::RDP_GATEWAY_NOT_WIRED.to_owned()));
-        }
-        let chain = match session_chain(session, lookup, proxy, locked_proxy) {
-            Ok(chain) => chain,
-            Err(err) => return Some(Err(err.to_string())),
-        };
         let connection = session.protocol.effective_connection();
+        // A gateway is dialled directly or not at all (a locked proxy refuses it too).
+        let (gateway, chain) = match settings.gateway.via() {
+            Some(gateway) => {
+                let own_route = connection.connect_through != ProxyChoice::Direct;
+                match GatewayTarget::resolve(gateway, own_route, proxy) {
+                    Ok(gateway) => (Some(gateway), None),
+                    Err(refused) => return Some(Err(refused)),
+                }
+            }
+            None => match session_chain(session, lookup, proxy, locked_proxy) {
+                Ok(chain) => (None, chain),
+                Err(err) => return Some(Err(err.to_string())),
+            },
+        };
         Some(Ok(Self {
             key: RdpKey::Saved(session.id),
             title: session.name.clone(),
@@ -240,11 +254,12 @@ impl RdpTarget {
                 .unwrap_or_else(|| RemoteDesktopUiSettings::builtin().action_bar),
             bar_position: settings.action_bar_position,
             inherited_login: None,
+            gateway,
         }))
     }
 
-    /// The target of `resolved`, with what of its login a protocol profile gave; `None` when it
-    /// is not an RDP session.
+    /// The target of `resolved`, with what of its login (and of its gateway's) a protocol
+    /// profile gave; `None` when it is not an RDP session.
     pub fn from_resolved(
         resolved: &ResolvedSession,
         proxy: &ProxyMode,
@@ -258,9 +273,21 @@ impl RdpTarget {
         )?;
         let inherited =
             InheritedCredentialPolicy::decide(Transport::Rdp, resolved.inherited_login.clone());
-        Some(target.map(|target| Self {
-            inherited_login: inherited,
-            ..target
+        Some(target.map(|mut target| {
+            if let Some(gateway) = &mut target.gateway {
+                gateway.inherited = match gateway.credential {
+                    GatewayCredential::SameAsSession => inherited.clone(),
+                    GatewayCredential::Use(_) => InheritedCredentialPolicy::decide(
+                        Transport::Rdp,
+                        resolved.inherited_gateway.clone(),
+                    ),
+                    GatewayCredential::Ask => None,
+                };
+            }
+            Self {
+                inherited_login: inherited,
+                ..target
+            }
         }))
     }
 
@@ -310,6 +337,7 @@ impl RdpTarget {
             action_bar: defaults.action_bar(),
             bar_position: settings.action_bar_position,
             inherited_login: None,
+            gateway: None,
         }))
     }
 
@@ -335,10 +363,21 @@ impl RdpTarget {
         }
     }
 
-    /// Opens the byte stream of every connection attempt: direct TCP, or the chain through
-    /// `chains` (the hops log in as the local user and ask their prompts for `tab`). The server
-    /// is still addressed by `host`, so certificate pins and NLA are not tied to the tunnel.
-    pub fn dialer(&self, chains: Option<&ChainSource>, tab: TabId) -> Result<Dialer, String> {
+    /// Opens the byte stream of every connection attempt: direct TCP, the chain through
+    /// `chains` (the hops log in as the local user and ask their prompts for `tab`), or the RD
+    /// Gateway through `gateway`, the session's gateway leg; a target with a gateway and no leg
+    /// is not dialled at all. The server is still addressed by `host`, so certificate pins and
+    /// NLA are not tied to the tunnel.
+    pub fn dialer(
+        &self,
+        chains: Option<&ChainSource>,
+        tab: TabId,
+        gateway: Option<&GatewayLeg>,
+    ) -> Result<Dialer, String> {
+        if let Some(target) = &self.gateway {
+            let leg = gateway.ok_or_else(|| strings::SESSION_NOT_AVAILABLE.to_owned())?;
+            return Ok(leg.dialer(target, &self.host, self.port));
+        }
         let Some(chain) = &self.chain else {
             return Ok(Dialer::tcp(self.host.clone(), self.port));
         };
@@ -371,19 +410,34 @@ impl RdpTarget {
         })
     }
 
-    /// `hop -> hop -> server` when the connection goes through a chain.
+    /// `hop -> hop -> server` when the connection goes through a chain, `RD Gateway gateway ->
+    /// server` through a gateway.
     pub fn route(&self) -> Option<String> {
+        if let Some(gateway) = &self.gateway {
+            return Some(gateway.route(&self.endpoint()));
+        }
         self.chain.as_deref().map(ProxyChain::describe)
     }
 
-    /// Whether `other` connects the same way: the same endpoint, security mode, route and
-    /// reconnect count.
+    /// Whether `other` connects the same way: the same endpoint, security mode, route, gateway
+    /// and reconnect count.
     pub fn connects_like(&self, other: &Self) -> bool {
         self.host == other.host
             && self.port == other.port
             && self.security == other.security
             && self.chain == other.chain
+            && self.same_gateway(other)
             && self.reconnect_attempts == other.reconnect_attempts
+    }
+
+    /// Whether `other` goes through the same RD Gateway signed in to the same way, or neither
+    /// has one.
+    pub fn same_gateway(&self, other: &Self) -> bool {
+        match (&self.gateway, &other.gateway) {
+            (Some(ours), Some(theirs)) => ours.same_as(theirs),
+            (None, None) => true,
+            _ => false,
+        }
     }
 
     /// Takes `other`'s endpoint, security mode, route and reconnect count (what an automatic
@@ -458,6 +512,14 @@ pub struct DirectConnect {
     monitors: Option<MonitorSetup>,
 }
 
+/// What the account dialog asks for even when the vault has it: the server password after the
+/// server refused the sign-in, the RD Gateway account after the gateway refused its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Retype {
+    password: bool,
+    gateway: bool,
+}
+
 /// What the app has to run after an RDP call: the integration's own task and a task of the
 /// windows (a tab opened in its own window in Session-list mode).
 #[must_use]
@@ -480,21 +542,27 @@ impl Effects {
 }
 
 /// Sends the certificate questions of one tab's session threads to the UI, naming the inherited
-/// credential the session signs in with (`sign_in`).
+/// credential the session signs in to the server with (`sign_in`), or to its RD Gateway with
+/// (`gateway_sign_in`).
 struct AppPrompter {
     asks: mpsc::UnboundedSender<TrustAsk>,
     tab: TabId,
     sign_in: Option<String>,
+    gateway_sign_in: Option<String>,
 }
 
 impl TrustPrompter for AppPrompter {
     fn ask(&self, certificate: UntrustedCertificate) -> BoxFuture<'static, TrustDecision> {
         let (tx, rx) = oneshot::channel();
+        let sign_in = match certificate.role {
+            CertificateRole::Server => self.sign_in.clone(),
+            CertificateRole::Gateway => self.gateway_sign_in.clone(),
+        };
         let sent = self.asks.send(TrustAsk {
             certificate,
             reply: TrustReply::new(tx),
             tab: self.tab,
-            sign_in: self.sign_in.clone(),
+            sign_in,
         });
         Box::pin(async move {
             match sent {
@@ -539,6 +607,11 @@ struct Entry {
     /// The latest attempt ended in a refused sign-in; cleared once connected. Every retry
     /// asks for the password then.
     auth_failed: bool,
+    /// The RD Gateway refused the gateway account (or its policies the connection) this
+    /// session: the next try asks for the gateway account, not the server's password.
+    gateway_refused: bool,
+    /// The gateway account of a session that waits for its display size.
+    gateway_account: Option<GatewayAccount>,
     /// Where an automatic reconnect of a saved session went ([`retry`]).
     retargeted: Retargeted,
     /// What the tab body shows ([`RdpTab`]).
@@ -551,6 +624,8 @@ pub struct RdpSessions {
     data_dir: Option<PathBuf>,
     vault: VaultSlot,
     trust: Option<Arc<CertificateTrust>>,
+    /// The RD Gateways' certificates, kept apart from the servers'.
+    gateway_trust: Option<Arc<CertificateTrust>>,
     trust_asks: mpsc::UnboundedSender<TrustAsk>,
     asks: Option<mpsc::UnboundedReceiver<TrustAsk>>,
     /// The buttons of the tab bodies, and their receiver until the prompt task takes it.
@@ -561,6 +636,8 @@ pub struct RdpSessions {
     /// User names entered this run, by tab key (the model has none); the account dialog
     /// prefills the credential's username before them.
     usernames: HashMap<String, String>,
+    /// RD Gateway user names entered this run, by tab key.
+    gateway_usernames: HashMap<String, String>,
     /// 7-3: the monitor choice made this run that differs from the session's saved one, by tab
     /// key.
     monitor_choices: HashMap<String, RdpMonitorChoice>,
@@ -595,6 +672,7 @@ impl Default for RdpSessions {
             data_dir: None,
             vault: VaultSlot::default(),
             trust: None,
+            gateway_trust: None,
             trust_asks: tx,
             asks: Some(rx),
             tab_actions,
@@ -602,6 +680,7 @@ impl Default for RdpSessions {
             prompts: PromptQueue::default(),
             entries: BTreeMap::new(),
             usernames: HashMap::new(),
+            gateway_usernames: HashMap::new(),
             monitor_choices: HashMap::new(),
             monitor_source: crate::monitors::local_monitors,
             tracker: None,
@@ -615,20 +694,26 @@ impl Default for RdpSessions {
 }
 
 impl RdpSessions {
-    /// Connects for real: saved sessions and certificate pins in `data_dir`, passwords from
-    /// `vault` when unlocked. `forbid_changed_identity_update` is the admin policy of 7-16: the
-    /// trust layer refuses a changed certificate and the prompt offers no update.
+    /// Connects for real: saved sessions and certificate pins in `data_dir` (the RD Gateways'
+    /// apart from the servers'), passwords from `vault` when unlocked.
+    /// `forbid_changed_identity_update` is the admin policy of 7-16: the trust layer refuses a
+    /// changed certificate and the prompt offers no update.
     pub fn open_system(
         &mut self,
         data_dir: &Path,
         vault: VaultSlot,
         forbid_changed_identity_update: bool,
     ) {
-        let pins = FilePinStore::new(FilePinStore::default_path(data_dir));
-        self.trust = Some(Arc::new(
-            CertificateTrust::new(Arc::new(pins))
-                .with_forbid_changed_update(forbid_changed_identity_update),
-        ));
+        let trust = |pins: FilePinStore| {
+            Arc::new(
+                CertificateTrust::new(Arc::new(pins))
+                    .with_forbid_changed_update(forbid_changed_identity_update),
+            )
+        };
+        self.trust = Some(trust(FilePinStore::new(FilePinStore::default_path(
+            data_dir,
+        ))));
+        self.gateway_trust = Some(trust(FilePinStore::gateways(data_dir)));
         self.prompts
             .set_forbid_changed_update(forbid_changed_identity_update);
         self.data_dir = Some(data_dir.to_owned());
@@ -638,7 +723,7 @@ impl RdpSessions {
     /// Applies the admin policy of 7-16 to the certificates decided and the prompts shown from now
     /// on; the pins and certificates accepted so far stay.
     pub fn set_forbid_changed_update(&mut self, forbid: bool) {
-        if let Some(trust) = &self.trust {
+        for trust in self.trust.iter().chain(&self.gateway_trust) {
             trust.set_forbid_changed_update(forbid);
         }
         self.prompts.set_forbid_changed_update(forbid);
@@ -799,6 +884,7 @@ impl RdpSessions {
             profiles: self.profiles.clone(),
             chains: self.chains.clone(),
             retargeted: entry.retargeted.clone(),
+            gateway: None,
         })
     }
 
@@ -862,6 +948,21 @@ impl RdpSessions {
         tab: Option<TabId>,
         force_password: bool,
     ) -> Effects {
+        let retype = Retype {
+            password: force_password,
+            gateway: false,
+        };
+        self.ask_account_retyping(target, tab, retype)
+    }
+
+    /// [`Self::ask_account`], asking for what `retype` names even when the vault has it.
+    fn ask_account_retyping(
+        &mut self,
+        target: Result<RdpTarget, String>,
+        tab: Option<TabId>,
+        retype: Retype,
+    ) -> Effects {
+        let force_password = retype.password;
         let target = match target {
             Ok(target) => target,
             Err(notice) => {
@@ -885,15 +986,18 @@ impl RdpSessions {
             CredentialUsername::read(self.vault.get().as_deref(), target.credential).found();
         let monitors =
             MonitorPicker::new((self.monitor_source)(), &self.monitor_choice(&target.key));
+        let gateway = self.gateway_ask(&target, card_sign_in, retype.gateway);
         let request = AccountRequest {
             target,
             tab,
             needs_password,
             card_sign_in,
+            gateway,
         };
-        // The credential answers everything the dialog would ask: connect without it.
+        // The credentials answer everything the dialog would ask: connect without it.
         if !force_password
             && !needs_password
+            && request.gateway.is_none()
             && let Some(username) = credential_username.clone()
         {
             let direct = DirectConnect {
@@ -922,6 +1026,74 @@ impl RdpSessions {
         }
     }
 
+    /// The user name and password of vault entry `id`, when the vault is unlocked and has both.
+    fn vault_account(&self, id: CredentialRef) -> Option<GatewayAccount> {
+        let username = CredentialUsername::read(self.vault.get().as_deref(), Some(id)).found()?;
+        Some(GatewayAccount::new(
+            &username,
+            self.vault_password(Some(id))?,
+        ))
+    }
+
+    /// The RD Gateway part of the account dialog for `target`; `None` without a gateway or when
+    /// nothing about it needs asking. It is asked each time for "Ask", when the gateway's vault
+    /// entry lacks a user name or a readable password, when the session's own account cannot
+    /// serve (a smart card sign-in has no password), and with `retype` (the gateway refused).
+    fn gateway_ask(
+        &self,
+        target: &RdpTarget,
+        card_sign_in: bool,
+        retype: bool,
+    ) -> Option<GatewayAsk> {
+        let gateway = target.gateway.as_ref()?;
+        let ask = retype
+            || match gateway.credential {
+                GatewayCredential::SameAsSession => card_sign_in,
+                GatewayCredential::Ask => true,
+                GatewayCredential::Use(id) => self.vault_account(id).is_none(),
+            };
+        if !ask {
+            return None;
+        }
+        let username =
+            CredentialUsername::read(self.vault.get().as_deref(), gateway.credential.id())
+                .found()
+                .or_else(|| self.gateway_usernames.get(&target.key.to_string()).cloned())
+                .unwrap_or_default();
+        Some(GatewayAsk {
+            endpoint: gateway.endpoint.authority(),
+            username,
+        })
+    }
+
+    /// The account that signs in to `target`'s RD Gateway: the one the dialog asked for
+    /// (`typed`), else the session's account (`username`, `password`) for "Same as the
+    /// session", else the gateway's vault entry. `Ok(None)` without a gateway; `Err` when it is
+    /// not at hand (the vault locked after the dialog) and has to be asked for.
+    fn gateway_account(
+        &self,
+        target: &RdpTarget,
+        typed: Option<GatewayAccount>,
+        username: &str,
+        password: &Secret<String>,
+        card_sign_in: bool,
+    ) -> Result<Option<GatewayAccount>, ()> {
+        let Some(gateway) = &target.gateway else {
+            return Ok(None);
+        };
+        if let Some(typed) = typed {
+            return Ok(Some(typed));
+        }
+        match gateway.credential {
+            GatewayCredential::SameAsSession if !card_sign_in => Ok(Some(GatewayAccount::new(
+                username,
+                Secret::new(password.expose_secret().clone()),
+            ))),
+            GatewayCredential::Use(id) => self.vault_account(id).map(Some).ok_or(()),
+            GatewayCredential::SameAsSession | GatewayCredential::Ask => Err(()),
+        }
+    }
+
     /// Opens (or reuses) the tab and waits for its display size before connecting (a
     /// multi-monitor session connects at once).
     fn open(
@@ -929,6 +1101,7 @@ impl RdpSessions {
         request: AccountRequest,
         username: String,
         password: Option<Secret<String>>,
+        gateway: Option<GatewayAccount>,
         monitors: Option<MonitorSetup>,
         windows: &mut WindowModes,
     ) -> Effects {
@@ -951,6 +1124,15 @@ impl RdpSessions {
                 }
             }
         };
+        let Ok(gateway) =
+            self.gateway_account(&target, gateway, &username, &password, card_sign_in)
+        else {
+            return self.ask_account(Ok(target), tab, false);
+        };
+        if let Some(gateway) = &gateway {
+            self.gateway_usernames
+                .insert(key.clone(), gateway.account().to_owned());
+        }
         self.usernames.insert(key.clone(), username.clone());
         let credentials = Credentials::new(&username, password);
         let mut window_task = Task::none();
@@ -994,6 +1176,7 @@ impl RdpSessions {
             self.tracker.as_ref().map(LiveTracker::guard),
         );
         entry.waiting = Some(credentials);
+        entry.gateway_account = gateway;
         entry.monitors = monitors;
         if let Some(previous) = previous {
             entry.generation = previous.generation + 1;
@@ -1091,7 +1274,23 @@ impl RdpSessions {
         config.channels = channel_config;
         entry.channels = channels;
         entry.tightened.clear();
-        let dialer = match target.dialer(self.chains.as_ref(), tab) {
+        // The gateway account goes into the leg the session (and its reconnects) dials with.
+        let gateway_account = entry.gateway_account.take();
+        let leg = match (&target.gateway, gateway_account, &self.gateway_trust) {
+            (None, _, _) => None,
+            (Some(_), Some(account), Some(gateway_trust)) => Some(Arc::new(GatewayLeg::new(
+                gateway_trust.clone(),
+                account,
+                config.client_name.clone(),
+            ))),
+            (Some(_), _, _) => {
+                entry
+                    .connection
+                    .not_started(strings::SESSION_NOT_AVAILABLE.to_owned());
+                return Effects::none();
+            }
+        };
+        let dialer = match target.dialer(self.chains.as_ref(), tab, leg.as_deref()) {
             Ok(dialer) => dialer,
             Err(notice) => {
                 entry.connection.not_started(notice);
@@ -1101,19 +1300,26 @@ impl RdpSessions {
         let env = SessionEnv {
             dialer,
             trust,
-            gateway_trust: None,
+            gateway_trust: leg.as_ref().map(|leg| leg.trust()),
             prompter: Arc::new(AppPrompter {
                 asks: self.trust_asks.clone(),
                 tab,
                 sign_in: target.sign_in_note(),
+                gateway_sign_in: target
+                    .gateway
+                    .as_ref()
+                    .and_then(GatewayTarget::sign_in_note),
             }),
             reconnect: Reconnector::policy(target.reconnect_attempts),
             scale_override: target.scale_percent,
         };
         let started = match retry {
-            Some(retry) => {
-                RdpSession::spawn_refreshing(config, env, surfaces.clone(), Box::new(retry))
-            }
+            Some(retry) => RdpSession::spawn_refreshing(
+                config,
+                env,
+                surfaces.clone(),
+                Box::new(retry.with_gateway(leg)),
+            ),
             None => RdpSession::spawn(config, env, surfaces.clone()),
         };
         let (session, events) = match started {
@@ -1222,6 +1428,7 @@ impl RdpSessions {
         if let Some(entry) = self.entries.get_mut(&tab) {
             entry.connection.disconnect_by_user();
             entry.waiting = None;
+            entry.gateway_account = None;
             entry.channels.release(entry.session.as_ref());
             if let Some(session) = &entry.session {
                 session.disconnect();
@@ -1274,8 +1481,13 @@ impl RdpSessions {
                 Effects::none()
             }
             TabAction::Retry | TabAction::EditCredentials => {
-                let force_password = action == TabAction::EditCredentials || entry.auth_failed;
-                self.ask_again(tab, force_password)
+                // After the gateway refused its account, editing asks for that account.
+                let edit = action == TabAction::EditCredentials;
+                let retype = Retype {
+                    password: entry.auth_failed || (edit && !entry.gateway_refused),
+                    gateway: entry.gateway_refused,
+                };
+                self.ask_again(tab, retype)
             }
             TabAction::Send(_) => Effects::none(),
         }
@@ -1331,20 +1543,25 @@ impl RdpSessions {
         let Some(entry) = self.entries.get(&tab) else {
             return Effects::none();
         };
-        self.ask_again(tab, entry.auth_failed)
+        let retype = Retype {
+            password: entry.auth_failed,
+            gateway: entry.gateway_refused,
+        };
+        self.ask_again(tab, retype)
     }
 
-    /// Asks for the account of tab `tab` and connects it to the target it has now: a tab of a
-    /// saved session reads the session again, so edits made since the tab opened apply; a quick
-    /// tab keeps its target, and so does a tab whose session was deleted, with a notice.
-    fn ask_again(&mut self, tab: TabId, force_password: bool) -> Effects {
+    /// Asks for the account of tab `tab` (`retype`: what to ask for even when the vault has it)
+    /// and connects it to the target it has now: a tab of a saved session reads the session
+    /// again, so edits made since the tab opened apply; a quick tab keeps its target, and so
+    /// does a tab whose session was deleted, with a notice.
+    fn ask_again(&mut self, tab: TabId, retype: Retype) -> Effects {
         let Some(entry) = self.entries.get(&tab) else {
             return Effects::none();
         };
         let target = entry.target.clone();
         if let RdpKey::Saved(id) = target.key {
             match self.saved_target(id, &self.proxy, self.locked_proxy) {
-                Some(saved) => return self.ask_account(saved, Some(tab), force_password),
+                Some(saved) => return self.ask_account_retyping(saved, Some(tab), retype),
                 // Without a data directory there is no store to have lost the session from.
                 None if self.data_dir.is_some() => self
                     .prompts
@@ -1352,7 +1569,7 @@ impl RdpSessions {
                 None => {}
             }
         }
-        self.ask_account(Ok(target), Some(tab), force_password)
+        self.ask_account_retyping(Ok(target), Some(tab), retype)
     }
 
     /// Forgets the tab's session: its thread and connection end now.
@@ -1406,17 +1623,19 @@ impl RdpSessions {
                     username,
                     monitors,
                 } = *direct;
-                self.open(request, username, None, monitors, windows)
+                self.open(request, username, None, None, monitors, windows)
             }
             Message::Prompt(message) => match self.prompts.update(message) {
                 Outcome::Connect {
                     request,
                     username,
                     password,
+                    gateway,
                     monitors,
                 } => {
                     self.remember_monitors(&request.target.key, monitors.choice());
-                    self.open(*request, username, password, monitors.setup(), windows)
+                    let monitors = monitors.setup();
+                    self.open(*request, username, password, gateway, monitors, windows)
                 }
                 Outcome::Cancelled { request } => {
                     self.show_cancelled(*request, windows);
@@ -1515,9 +1734,11 @@ impl RdpSessions {
                     ConnectionState::Connected => {
                         entry.reconnect = None;
                         entry.auth_failed = false;
+                        entry.gateway_refused = false;
                     }
+                    // A gateway refusal says nothing about the server's account.
                     ConnectionState::Disconnected(DisconnectReason::AuthFailed { .. }) => {
-                        entry.auth_failed = true;
+                        entry.auth_failed |= !entry.gateway_refused;
                     }
                     _ => {}
                 }
@@ -1541,9 +1762,17 @@ impl RdpSessions {
             }
             RdpEvent::Connected(info) => {
                 entry.reason = None;
+                // What the gateway turned off stays off for this tab's session.
+                if let Some(limits) = info.gateway_limits {
+                    entry.channels.limit(limits, entry.session.as_ref());
+                }
                 // A reconnect after a lost link starts at the saved server again.
                 entry.redirected =
                     (info.endpoint != entry.target.endpoint()).then_some(info.endpoint);
+                entry.sync_chrome(tab);
+            }
+            RdpEvent::GatewaySignInRefused => {
+                entry.gateway_refused = true;
                 entry.sync_chrome(tab);
             }
             RdpEvent::Redirecting { endpoint } => {
@@ -1878,6 +2107,8 @@ impl Entry {
             tightened: Vec::new(),
             first_frame: false,
             auth_failed: false,
+            gateway_refused: false,
+            gateway_account: None,
             retargeted: Retargeted::default(),
             chrome,
             _guard: guard,
@@ -1904,6 +2135,7 @@ impl Entry {
             reconnect: self.reconnect,
             first_frame: self.first_frame,
             awaiting_start: self.waiting.is_some(),
+            gateway_refused: self.gateway_refused,
             clock: self.connection.clock().copied(),
         }
     }
@@ -2001,6 +2233,13 @@ impl Entry {
         }
         if self.channels.shares_smartcard() {
             warnings.push(Cow::Borrowed(strings::RDP_SMARTCARD_SHARED_WARNING));
+        }
+        let limited = self.channels.gateway_limits();
+        if limited.clipboard_off {
+            warnings.push(Cow::Borrowed(strings::RDP_GATEWAY_CLIPBOARD_OFF_WARNING));
+        }
+        if limited.drive_off {
+            warnings.push(Cow::Borrowed(strings::RDP_GATEWAY_DRIVE_OFF_WARNING));
         }
         warnings.extend(
             self.tightened

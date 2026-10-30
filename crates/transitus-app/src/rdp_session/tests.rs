@@ -16,6 +16,7 @@ use super::*;
 use crate::session::spec::SessionKey;
 use crate::session::test_support::policy;
 
+mod gateway;
 mod profiles;
 mod retry;
 mod tunnel;
@@ -308,12 +309,12 @@ fn a_chained_session_shows_its_route_and_never_dials_without_a_chain_source() {
         .expect("resolves");
 
     assert!(
-        chained.dialer(None, TabId::test(1)).is_err(),
+        chained.dialer(None, TabId::test(1), None).is_err(),
         "no direct fallback when the chain cannot be opened"
     );
     assert!(
         target(RdpSecurity::Nla)
-            .dialer(None, TabId::test(1))
+            .dialer(None, TabId::test(1), None)
             .is_ok()
     );
 

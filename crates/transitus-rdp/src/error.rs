@@ -9,7 +9,7 @@ use ironrdp_session::SessionError;
 use transitus_proto::transport::ErrorKind;
 
 use crate::gateway::GatewayFailure;
-use crate::tls::UntrustedCertificate;
+use crate::tls::{CertificateRole, UntrustedCertificate};
 
 /// How IronRDP starts the description of every licensing `ServerSetErrorInfo` code.
 const LICENSING_PREFIX: &str = "[Protocol independent licensing error] ";
@@ -26,9 +26,10 @@ pub enum RdpError {
     /// The session asks its prompter; only an explicit acceptance lets a retry through.
     #[error("the {} certificate of {} is not trusted", .0.role.noun(), .0.info.endpoint)]
     Untrusted(Box<UntrustedCertificate>),
-    /// The user rejected the server certificate.
-    #[error("the server certificate was rejected")]
-    CertificateRejected,
+    /// The user rejected the server (or RD Gateway) certificate, or nothing could keep the
+    /// decision.
+    #[error("the {} certificate was rejected", .0.noun())]
+    CertificateRejected(CertificateRole),
     /// Nobody answered the certificate question in time; the certificate stays untrusted.
     #[error("the certificate question timed out")]
     CertificatePromptTimedOut,
@@ -74,7 +75,7 @@ impl RdpError {
             Self::Protocol(_) => ErrorKind::Protocol,
             Self::Authentication(_) | Self::GatewayAuthentication(_) => ErrorKind::Auth,
             Self::Untrusted(_)
-            | Self::CertificateRejected
+            | Self::CertificateRejected(_)
             | Self::CertificatePromptTimedOut
             | Self::Tls(_)
             | Self::Negotiation(_)
@@ -221,7 +222,7 @@ mod tests {
         assert!(connect.is_transient());
         assert!(RdpError::Io("reset".into()).is_transient());
         for fatal in [
-            RdpError::CertificateRejected,
+            RdpError::CertificateRejected(CertificateRole::Server),
             RdpError::CertificatePromptTimedOut,
             RdpError::Negotiation("no NLA".into()),
             RdpError::Authentication("denied".into()),
@@ -300,8 +301,23 @@ mod tests {
         let refused = RdpError::Authentication("denied".into());
         assert_eq!(refused.kind(), ErrorKind::Auth);
         assert!(!refused.is_transient());
-        assert_eq!(RdpError::CertificateRejected.kind(), ErrorKind::Connect);
+        assert_eq!(
+            RdpError::CertificateRejected(CertificateRole::Server).kind(),
+            ErrorKind::Connect
+        );
         assert_eq!(RdpError::Negotiation("x".into()).kind(), ErrorKind::Connect);
+    }
+
+    #[test]
+    fn a_rejected_certificate_names_whose_it_was() {
+        assert_eq!(
+            RdpError::CertificateRejected(CertificateRole::Server).to_string(),
+            "the server certificate was rejected"
+        );
+        assert_eq!(
+            RdpError::CertificateRejected(CertificateRole::Gateway).to_string(),
+            "the RD Gateway certificate was rejected"
+        );
     }
 
     #[test]

@@ -19,6 +19,9 @@
 //!   the server's sign-in screen (smart card NLA is a no-go). The admin policy can forbid that;
 //!   then the session keeps NLA and its reader, and a session that turned NLA off by itself
 //!   keeps its reader too.
+//! - **RD Gateway limits:** a gateway may turn the clipboard and the shared folder off for its
+//!   connection ([`TabChannels::limit`]); they stay off for the tab's session, with a standing
+//!   warning each. Smart cards are never turned off.
 //!
 //! Directions that are off are refused again by `transitus_rdp` itself. Clipboard text is never
 //! logged.
@@ -32,7 +35,7 @@ use transitus_core::settings::Tightened;
 use transitus_display::{
     ClipboardBridge, ClipboardContent, ClipboardError, KeyEvent, RemoteInputEvent, Scancode,
 };
-use transitus_rdp::{ChannelConfig, DriveShare, RdpSession, SmartCardShare};
+use transitus_rdp::{ChannelConfig, DriveShare, GatewayLimits, RdpSession, SmartCardShare};
 
 use super::Message;
 use crate::strings;
@@ -53,6 +56,8 @@ pub struct TabChannels {
     smartcard: bool,
     /// 7-12: the session turns NLA off to sign in with the card.
     card_sign_in: bool,
+    /// What an RD Gateway turned off that the session would have shared.
+    gateway_off: GatewayLimits,
     bridge: ClipboardBridge,
     /// The text exchanged last, either way: not offered back to where it came from.
     last: Option<String>,
@@ -263,6 +268,28 @@ impl TabChannels {
     /// 7-12).
     pub fn signs_in_with_card(&self) -> bool {
         self.card_sign_in
+    }
+
+    /// The RD Gateway of a connection turned off what `limits` says (`transitus_rdp` already
+    /// left those channels out): the clipboard and the shared folder stay off for this tab's
+    /// session, and input a paste holds goes on to `session` at once.
+    pub fn limit(&mut self, limits: GatewayLimits, session: Option<&RdpSession>) {
+        let clipboard = self.clipboard != ClipboardSharing::Off;
+        if limits.clipboard_off && clipboard {
+            self.clipboard = ClipboardSharing::Off;
+            self.gateway_off.clipboard_off = true;
+            self.release(session);
+        }
+        if limits.drive_off && self.drive {
+            self.drive = false;
+            self.drive_read_only = false;
+            self.gateway_off.drive_off = true;
+        }
+    }
+
+    /// What an RD Gateway turned off that this session would have shared (standing warnings).
+    pub fn gateway_limits(&self) -> GatewayLimits {
+        self.gateway_off
     }
 
     /// Whether this tab shares what `tightened` forbids; gates that are not a channel say no.

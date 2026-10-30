@@ -1,5 +1,6 @@
 //! The RDP connect dialogs: the account (user name, and the password when no vault credential
-//! supplies it) and untrusted server certificates (7-2).
+//! supplies it; the RD Gateway account when the gateway needs one typed) and untrusted server
+//! and RD Gateway certificates (7-2). A gateway certificate question says it is the gateway's.
 //!
 //! # Security
 //!
@@ -7,9 +8,9 @@
 //! question shares (`remote_prompt`): a prompt whose session went away is withdrawn (its reply
 //! is closed), and a *changed* certificate (7-15) gets its own prompt with the previous and the
 //! presented fingerprint side by side, "Close" first and "Update and connect" never the default,
-//! and no trust-once. A typed password becomes a `Secret` on submit and the draft is zeroized
-//! whenever the dialog ends. Certificate names come from the server and are shown as plain text,
-//! control characters removed.
+//! and no trust-once. A typed password (the server's or the gateway's) becomes a `Secret` on
+//! submit and the draft is zeroized whenever the dialog ends. Certificate names come from the
+//! server and are shown as plain text, control characters removed.
 //!
 //! # Keyboard
 //!
@@ -26,10 +27,11 @@ use std::fmt;
 use iced::Element;
 use iced::widget::{column, row, space, text};
 use transitus_core::logging::Secret;
-use transitus_rdp::{TrustDecision, TrustProblem, UntrustedCertificate};
+use transitus_rdp::{CertificateRole, TrustDecision, TrustProblem, UntrustedCertificate};
 use zeroize::Zeroizing;
 
 use super::RdpTarget;
+use super::gateway::GatewayAccount;
 use super::monitor_picker::{self, MonitorPicker};
 use crate::dialogs::ModalKeys;
 use crate::dialogs::home::DialogOwner;
@@ -73,6 +75,24 @@ pub struct AccountRequest {
     /// 7-12: the session signs in with its smart card at the server's screen, so neither a
     /// password nor a user name is needed.
     pub card_sign_in: bool,
+    /// The RD Gateway account to ask for as well; `None` when the gateway needs none typed (or
+    /// there is no gateway).
+    pub gateway: Option<GatewayAsk>,
+}
+
+/// The RD Gateway part of the account dialog.
+#[derive(Clone, Debug)]
+pub struct GatewayAsk {
+    /// The gateway's `host:port`.
+    pub endpoint: String,
+    /// What the gateway user name field starts with.
+    pub username: String,
+}
+
+/// The typed RD Gateway account; the password draft is wiped when the dialog ends.
+struct GatewayDraft {
+    username: String,
+    password: Zeroizing<String>,
 }
 
 enum Pending {
@@ -83,6 +103,7 @@ enum Pending {
         password: Zeroizing<String>,
         /// 7-3: a tab or monitors.
         monitors: MonitorPicker,
+        gateway: Option<GatewayDraft>,
     },
     Trust {
         ask: TrustAsk,
@@ -95,6 +116,9 @@ pub enum Message {
     Username(String),
     /// The typed password: never printed, see `Debug`.
     Password(String),
+    GatewayUsername(String),
+    /// The typed RD Gateway password: never printed, see `Debug`.
+    GatewayPassword(String),
     Submit,
     Cancel,
     Trust(TrustDecision),
@@ -108,6 +132,8 @@ impl fmt::Debug for Message {
         match self {
             Self::Username(name) => f.debug_tuple("Username").field(name).finish(),
             Self::Password(_) => f.write_str("Password(<redacted>)"),
+            Self::GatewayUsername(name) => f.debug_tuple("GatewayUsername").field(name).finish(),
+            Self::GatewayPassword(_) => f.write_str("GatewayPassword(<redacted>)"),
             Self::Submit => f.write_str("Submit"),
             Self::Cancel => f.write_str("Cancel"),
             Self::Trust(decision) => f.debug_tuple("Trust").field(decision).finish(),
@@ -131,6 +157,8 @@ pub enum Outcome {
         username: String,
         /// `None` when the vault supplies it.
         password: Option<Secret<String>>,
+        /// The RD Gateway account typed in the dialog, when it asked for one.
+        gateway: Option<GatewayAccount>,
         /// 7-3: where the desktop goes (`MonitorPicker::setup`) and the choice to remember.
         monitors: Box<MonitorPicker>,
     },
@@ -170,11 +198,16 @@ impl PromptQueue {
         username: String,
         monitors: MonitorPicker,
     ) {
+        let gateway = request.gateway.as_ref().map(|gateway| GatewayDraft {
+            username: gateway.username.clone(),
+            password: Zeroizing::new(String::new()),
+        });
         self.items.push_back(Pending::Account {
             request: Box::new(request),
             username,
             password: Zeroizing::new(String::new()),
             monitors,
+            gateway,
         });
     }
 
@@ -257,10 +290,27 @@ impl PromptQueue {
             }
             (
                 Pending::Account {
-                    request, username, ..
+                    gateway: Some(gateway),
+                    ..
+                },
+                Message::GatewayUsername(value),
+            ) => gateway.username = value,
+            (
+                Pending::Account {
+                    gateway: Some(gateway),
+                    ..
+                },
+                Message::GatewayPassword(value),
+            ) => gateway.password = Zeroizing::new(value),
+            (
+                Pending::Account {
+                    request,
+                    username,
+                    gateway,
+                    ..
                 },
                 Message::Submit,
-            ) if username.trim().is_empty() && !request.card_sign_in => {}
+            ) if !account_complete(request, username, gateway.as_ref()) => {}
             (Pending::Account { monitors, .. }, Message::Submit) if !monitors.is_ready() => {}
             (
                 Pending::Account {
@@ -268,6 +318,7 @@ impl PromptQueue {
                     username,
                     password,
                     monitors,
+                    gateway,
                 },
                 Message::Submit,
             ) => {
@@ -276,13 +327,18 @@ impl PromptQueue {
                 let password = request
                     .needs_password
                     .then(|| Secret::new(std::mem::take(&mut **password)));
+                let gateway = gateway.as_mut().map(|gateway| {
+                    let password = Secret::new(std::mem::take(&mut *gateway.password));
+                    GatewayAccount::new(&gateway.username, password)
+                });
                 let monitors = Box::new(monitors.clone());
-                // Dropping the prompt zeroizes what is left of the draft.
+                // Dropping the prompt zeroizes what is left of the drafts.
                 self.items.pop_front();
                 return Outcome::Connect {
                     request,
                     username,
                     password,
+                    gateway,
                     monitors,
                 };
             }
@@ -351,7 +407,8 @@ impl PromptQueue {
                 username,
                 password,
                 monitors,
-            } => account_view(request, username, password, monitors),
+                gateway,
+            } => account_view(request, username, password, monitors, gateway.as_ref()),
             Pending::Trust { ask } => question(
                 &ask.certificate,
                 ask.sign_in.as_deref(),
@@ -375,11 +432,23 @@ impl PromptQueue {
     }
 }
 
+/// Whether the account dialog has what it needs: a user name (unless the smart card signs in)
+/// and the RD Gateway user name when it asks for the gateway account.
+fn account_complete(
+    request: &AccountRequest,
+    username: &str,
+    gateway: Option<&GatewayDraft>,
+) -> bool {
+    (request.card_sign_in || !username.trim().is_empty())
+        && gateway.is_none_or(|gateway| !gateway.username.trim().is_empty())
+}
+
 fn account_view<'a>(
     request: &'a AccountRequest,
     username: &'a str,
     password: &'a str,
     monitors: &'a MonitorPicker,
+    gateway: Option<&'a GatewayDraft>,
 ) -> Element<'a, Message> {
     let mut content = column![
         WindowHeader::new(strings::RDP_ACCOUNT_TITLE),
@@ -402,10 +471,26 @@ fn account_view<'a>(
     } else {
         content = content.push(text(strings::RDP_PASSWORD_FROM_VAULT).size(13));
     }
+    if let (Some(ask), Some(draft)) = (&request.gateway, gateway) {
+        content = content
+            .push(text(strings::rdp_gateway_account_intro(&ask.endpoint)).size(13))
+            .push(
+                style::text_field(strings::RDP_GATEWAY_ACCOUNT_USERNAME, &draft.username)
+                    .on_input(Message::GatewayUsername)
+                    .on_submit(Message::Submit),
+            )
+            .push(
+                style::text_field(strings::RDP_GATEWAY_ACCOUNT_PASSWORD, &draft.password)
+                    .secure(true)
+                    .on_input(Message::GatewayPassword)
+                    .on_submit(Message::Submit),
+            );
+    }
     if let Some(picker) = monitors.view() {
         content = content.push(picker.map(Message::Monitors));
     }
     let submit = key_button(text(strings::RDP_CONNECT));
+    let gateway_missing = gateway.is_some_and(|draft| draft.username.trim().is_empty());
     content
         .push(
             ButtonRow::new()
@@ -414,11 +499,13 @@ fn account_view<'a>(
                         .button(strings::PROMPT_CANCEL)
                         .on_press(Message::Cancel),
                 )
-                .push(if username.trim().is_empty() || !monitors.is_ready() {
-                    submit
-                } else {
-                    submit.on_press(Message::Submit)
-                }),
+                .push(
+                    if username.trim().is_empty() || gateway_missing || !monitors.is_ready() {
+                        submit
+                    } else {
+                        submit.on_press(Message::Submit)
+                    },
+                ),
         )
         .into()
 }
@@ -439,11 +526,21 @@ fn question(
         strings::rdp_cert_expires(&clean(&info.not_after)),
     ];
     details.extend(sign_in.map(str::to_owned));
+    let gateway = certificate.role == CertificateRole::Gateway;
+    let endpoint = clean(&info.endpoint);
     let presented = match &certificate.problem {
         TrustProblem::Unknown { reason } => {
-            let intro = strings::rdp_cert_unknown_intro(&clean(&info.endpoint), &clean(reason));
+            let (title, named) = if gateway {
+                (
+                    strings::RDP_GATEWAY_CERT_UNKNOWN_TITLE,
+                    strings::rdp_gateway_endpoint(&endpoint),
+                )
+            } else {
+                (strings::RDP_CERT_UNKNOWN_TITLE, endpoint)
+            };
+            let intro = strings::rdp_cert_unknown_intro(&named, &clean(reason));
             Presented::Unknown(UnknownIdentity {
-                title: strings::RDP_CERT_UNKNOWN_TITLE.to_owned(),
+                title: title.to_owned(),
                 lines: std::iter::once(intro).chain(details).collect(),
                 fingerprint: strings::rdp_cert_fingerprint(&info.fingerprint.colon_hex()),
                 notes: vec![strings::RDP_CERT_VERIFY_ADVICE.to_owned()],
@@ -455,7 +552,11 @@ fn question(
             })
         }
         TrustProblem::Changed { pinned } => Presented::Changed(ChangedIdentity {
-            title: strings::rdp_cert_changed_title(&clean(&info.endpoint)),
+            title: if gateway {
+                strings::rdp_gateway_cert_changed_title(&endpoint)
+            } else {
+                strings::rdp_cert_changed_title(&endpoint)
+            },
             previous: pinned.colon_hex(),
             previous_note: None,
             current: info.fingerprint.colon_hex(),
@@ -494,6 +595,7 @@ mod tests {
             action_bar: true,
             bar_position: Default::default(),
             inherited_login: None,
+            gateway: None,
         }
     }
 
@@ -533,6 +635,7 @@ mod tests {
                 tab: None,
                 needs_password: true,
                 card_sign_in: false,
+                gateway: None,
             },
             String::new(),
             MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
@@ -552,6 +655,90 @@ mod tests {
         assert!(queue.is_empty());
     }
 
+    #[test]
+    fn the_gateway_account_is_asked_apart_from_the_servers_and_needs_its_own_user_name() {
+        let mut queue = PromptQueue::default();
+        queue.ask_account(
+            AccountRequest {
+                target: target(),
+                tab: None,
+                needs_password: false,
+                card_sign_in: false,
+                gateway: Some(GatewayAsk {
+                    endpoint: "gw.example.com:443".into(),
+                    username: String::new(),
+                }),
+            },
+            r"CORP\alice".into(),
+            MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
+        );
+        assert!(queue.view().is_some());
+        assert!(
+            matches!(queue.update(Message::Submit), Outcome::None),
+            "the gateway user name is missing"
+        );
+        queue.update(Message::GatewayUsername(r" CORP\gw-alice ".into()));
+        queue.update(Message::GatewayPassword("gateway-secret".into()));
+        let printed = format!("{:?}", Message::GatewayPassword("gateway-secret".into()));
+        assert!(!printed.contains("gateway-secret"), "{printed}");
+
+        let Outcome::Connect {
+            username,
+            password,
+            gateway,
+            ..
+        } = queue.update(Message::Submit)
+        else {
+            panic!("a complete account connects");
+        };
+        assert_eq!(username, r"CORP\alice");
+        assert!(
+            password.is_none(),
+            "the server password comes from the vault"
+        );
+        let gateway = gateway.expect("the typed gateway account");
+        assert_eq!(gateway.account(), r"CORP\gw-alice");
+        assert_eq!(gateway.password(), "gateway-secret");
+        assert!(!format!("{gateway:?}").contains("gateway-secret"));
+    }
+
+    #[test]
+    fn a_gateway_certificate_question_says_it_is_the_gateways() {
+        let mut unknown = certificate(TrustProblem::Unknown {
+            reason: "self-signed".into(),
+        });
+        unknown.role = transitus_rdp::CertificateRole::Gateway;
+        let Presented::Unknown(shown) = question(&unknown, None, false).presented else {
+            panic!("an unknown certificate");
+        };
+        assert_eq!(shown.title, strings::RDP_GATEWAY_CERT_UNKNOWN_TITLE);
+        assert!(
+            shown.lines[0].starts_with("The RD Gateway win:3389 presented"),
+            "{:?}",
+            shown.lines
+        );
+
+        let mut changed = certificate(TrustProblem::Changed {
+            pinned: Fingerprint::of(b"old"),
+        });
+        changed.role = transitus_rdp::CertificateRole::Gateway;
+        let Presented::Changed(shown) = question(&changed, None, false).presented else {
+            panic!("a changed certificate");
+        };
+        assert_eq!(
+            shown.title,
+            strings::rdp_gateway_cert_changed_title("win:3389")
+        );
+
+        let server = certificate(TrustProblem::Unknown {
+            reason: "self-signed".into(),
+        });
+        let Presented::Unknown(shown) = question(&server, None, false).presented else {
+            panic!("an unknown certificate");
+        };
+        assert_eq!(shown.title, strings::RDP_CERT_UNKNOWN_TITLE);
+    }
+
     /// 12-4: the typed password is held in a wiping type and never printed.
     #[test]
     fn the_typed_password_is_zeroizing_and_never_shows_up_in_debug_output() {
@@ -566,6 +753,7 @@ mod tests {
                 tab: None,
                 needs_password: true,
                 card_sign_in: false,
+                gateway: None,
             },
             String::new(),
             MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
@@ -588,6 +776,7 @@ mod tests {
                 tab: None,
                 needs_password: false,
                 card_sign_in: true,
+                gateway: None,
             },
             String::new(),
             MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
@@ -625,6 +814,7 @@ mod tests {
                 tab: None,
                 needs_password: false,
                 card_sign_in: false,
+                gateway: None,
             },
             "alice".into(),
             MonitorPicker::new(
@@ -934,6 +1124,7 @@ mod tests {
                 tab: None,
                 needs_password,
                 card_sign_in: false,
+                gateway: None,
             },
             "alice".into(),
             MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
@@ -989,6 +1180,7 @@ mod tests {
                 tab,
                 needs_password: true,
                 card_sign_in: false,
+                gateway: None,
             },
             String::new(),
             MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),

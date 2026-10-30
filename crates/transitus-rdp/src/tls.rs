@@ -244,11 +244,13 @@ impl CertificateTrust {
         let info = &certificate.info;
         let changed = matches!(certificate.problem, TrustProblem::Changed { .. });
         match decision {
-            TrustDecision::Reject => Err(RdpError::CertificateRejected),
-            TrustDecision::AcceptOnce if changed => Err(RdpError::CertificateRejected),
+            TrustDecision::Reject => Err(RdpError::CertificateRejected(certificate.role)),
+            TrustDecision::AcceptOnce if changed => {
+                Err(RdpError::CertificateRejected(certificate.role))
+            }
             // 7-16: the policy overrides an update; the old pin stays.
             TrustDecision::AcceptAndRemember if changed && self.forbid_changed_update() => {
-                Err(RdpError::CertificateRejected)
+                Err(RdpError::CertificateRejected(certificate.role))
             }
             TrustDecision::AcceptOnce => {
                 self.accept_for_session(info);
@@ -584,7 +586,7 @@ mod tests {
         };
         assert!(matches!(
             trust.decide(&untrusted, TrustDecision::Reject).await,
-            Err(RdpError::CertificateRejected)
+            Err(RdpError::CertificateRejected(CertificateRole::Server))
         ));
 
         trust
@@ -663,7 +665,7 @@ mod tests {
             assert!(
                 matches!(
                     trust.decide(&untrusted, decision).await,
-                    Err(RdpError::CertificateRejected)
+                    Err(RdpError::CertificateRejected(CertificateRole::Server))
                 ),
                 "{decision:?}"
             );
@@ -691,7 +693,7 @@ mod tests {
             trust
                 .decide(&untrusted, TrustDecision::AcceptAndRemember)
                 .await,
-            Err(RdpError::CertificateRejected)
+            Err(RdpError::CertificateRejected(CertificateRole::Server))
         ));
         assert_eq!(pins.pinned(ENDPOINT).expect("pins"), Some(old));
 
@@ -743,7 +745,7 @@ mod tests {
             assert!(
                 matches!(
                     trust.decide(&untrusted, decision).await,
-                    Err(RdpError::CertificateRejected)
+                    Err(RdpError::CertificateRejected(CertificateRole::Server))
                 ),
                 "{decision:?}"
             );

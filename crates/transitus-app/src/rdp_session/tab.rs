@@ -98,6 +98,8 @@ pub struct Snapshot {
     pub awaiting_start: bool,
     /// The connect clock while connecting or reconnecting.
     pub clock: Option<ConnectClock>,
+    /// The refused sign-in was the RD Gateway's, not the server's.
+    pub gateway_refused: bool,
 }
 
 impl Default for Snapshot {
@@ -109,6 +111,7 @@ impl Default for Snapshot {
             first_frame: false,
             awaiting_start: true,
             clock: None,
+            gateway_refused: false,
         }
     }
 }
@@ -162,6 +165,11 @@ impl Snapshot {
     /// before the desktop showed.
     pub fn hint(&self) -> Option<&'static str> {
         match &self.state {
+            ConnectionState::Disconnected(DisconnectReason::AuthFailed { .. })
+                if self.gateway_refused =>
+            {
+                Some(strings::RDP_TAB_HINT_GATEWAY_CREDENTIALS)
+            }
             ConnectionState::Disconnected(DisconnectReason::AuthFailed { .. }) => {
                 Some(strings::RDP_TAB_HINT_CREDENTIALS)
             }

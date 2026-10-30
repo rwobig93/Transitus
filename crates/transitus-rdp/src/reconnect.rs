@@ -178,7 +178,12 @@ mod tests {
             r.on_failure(&RdpError::Authentication("denied".into())),
             Next::GiveUp
         );
-        assert_eq!(r.on_failure(&RdpError::CertificateRejected), Next::GiveUp);
+        assert_eq!(
+            r.on_failure(&RdpError::CertificateRejected(
+                crate::tls::CertificateRole::Server
+            )),
+            Next::GiveUp
+        );
 
         let mut off = Reconnector::new(Reconnector::policy(0));
         off.connected();

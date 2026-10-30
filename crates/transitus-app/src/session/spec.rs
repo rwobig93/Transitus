@@ -2176,6 +2176,7 @@ mod tests {
                 action_bar: true,
                 bar_position: Default::default(),
                 inherited_login: None,
+                gateway: None,
             };
         let cases = [
             (

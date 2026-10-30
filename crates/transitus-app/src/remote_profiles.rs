@@ -69,6 +69,7 @@ impl ProfileInputs {
         let bar_position = bar_position(effective.rdp.as_ref());
         let session = profiles.materialise(&saved.session);
         let inherited_login = InheritedLogin::of(&effective);
+        let inherited_gateway = InheritedLogin::of_gateway(&effective);
         ResolvedSession {
             saved: SavedSession {
                 session,
@@ -77,6 +78,7 @@ impl ProfileInputs {
             action_bar,
             bar_position,
             inherited_login,
+            inherited_gateway,
             profiles,
         }
     }
@@ -141,6 +143,9 @@ pub struct ResolvedSession {
     /// What of the session's login a protocol profile gave, read before the session was
     /// materialised (which makes every unit look like the session's own).
     pub inherited_login: Option<InheritedLogin>,
+    /// The vault entry a protocol profile chose to sign in to the RD Gateway (RDP), read the same
+    /// way.
+    pub inherited_gateway: Option<InheritedLogin>,
     profiles: ProtocolProfileSet,
 }
 

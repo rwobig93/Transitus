@@ -2124,9 +2124,7 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::RdpGatewayCredentialMissing => {
             "Choose the vault entry that signs in to the gateway"
         }
-        ErrorKind::RdpGatewayWithJump => {
-            "An RD Gateway cannot be combined with a jump host or proxy: connect directly here or use no gateway"
-        }
+        ErrorKind::RdpGatewayWithJump => RDP_GATEWAY_WITH_HOP,
         ErrorKind::RdpDrive(problem) => problem.message(),
         ErrorKind::RdpMonitors(error) => {
             use transitus_core::model::RdpMonitorChoiceError as Error;
@@ -4724,9 +4722,47 @@ pub const RDP_CERT_REMEMBER: &str = "Trust and remember";
 pub const RDP_NLA_OFF_WARNING: &str = "Network Level Authentication is off for this session: \
      the server shows its logon screen before anyone authenticates, which exposes it to \
      everyone who can reach it.";
-/// Why a session that resolves to an RD Gateway is not connected.
-pub const RDP_GATEWAY_NOT_WIRED: &str =
-    "This session uses an RD Gateway, which this build cannot connect through yet";
+/// Why a session with an RD Gateway and a jump host or proxy (its own, or the app-wide proxy
+/// for the gateway's host) is not saved or connected: the session editor and the connect say
+/// the same.
+pub const RDP_GATEWAY_WITH_HOP: &str = "An RD Gateway cannot be combined with a jump host or \
+     proxy, the session's own or the app-wide one: connect directly or use no gateway";
+pub const RDP_GATEWAY_ACCOUNT_USERNAME: &str =
+    "Gateway user name (user, DOMAIN\\user or user@domain)";
+pub const RDP_GATEWAY_ACCOUNT_PASSWORD: &str = "Gateway password";
+pub const RDP_GATEWAY_CERT_UNKNOWN_TITLE: &str = "Unknown RD Gateway certificate";
+pub const RDP_GATEWAY_CLIPBOARD_OFF_WARNING: &str =
+    "The RD Gateway turned off the clipboard for this connection";
+pub const RDP_GATEWAY_DRIVE_OFF_WARNING: &str =
+    "The RD Gateway turned off the shared folder for this connection";
+/// Why an RDP tab stopped reconnecting on its own: the RD Gateway of its saved session changed
+/// (another gateway, port or gateway credential, or none), which only a manual reconnect applies.
+pub const RDP_RETRY_STOP_GATEWAY: &str =
+    "The RD Gateway of the saved session changed, so the tab stopped reconnecting";
+
+/// The route of a session through an RD Gateway, after "via".
+pub fn rdp_gateway_route(gateway: &str, server: &str) -> String {
+    format!("RD Gateway {gateway} -> {server}")
+}
+
+/// What the account dialog asks for besides the server's account.
+pub fn rdp_gateway_account_intro(gateway: &str) -> String {
+    format!("Account for the RD Gateway {gateway}")
+}
+
+/// How certificate questions name a gateway endpoint.
+pub fn rdp_gateway_endpoint(endpoint: &str) -> String {
+    format!("The RD Gateway {endpoint}")
+}
+
+pub fn rdp_gateway_cert_changed_title(endpoint: &str) -> String {
+    format!("The TLS certificate of the RD Gateway {endpoint} has changed")
+}
+
+/// Why a session's saved RD Gateway cannot be dialled (a session file edited by hand).
+pub fn rdp_gateway_invalid(reason: &dyn std::fmt::Display) -> String {
+    format!("The RD Gateway of this session cannot be used: {reason}")
+}
 pub const EDITOR_RDP_NLA: &str = "Require Network Level Authentication (recommended)";
 pub const EDITOR_RDP_NLA_OFF: &str = "Without NLA the server's logon screen is exposed before \
      authentication; the session shows a warning while connected.";
@@ -6296,6 +6332,8 @@ pub const RDP_TAB_DISCONNECTED: &str = "Disconnected";
 pub const RDP_TAB_RECONNECTING: &str = "Connection lost, reconnecting";
 pub const RDP_TAB_HINT_CREDENTIALS: &str =
     "Check the user name and password. The next try asks for the password again";
+pub const RDP_TAB_HINT_GATEWAY_CREDENTIALS: &str = "Check the RD Gateway user name and password, \
+     and that the gateway lets this account reach the server. The next try asks for them again";
 pub const RDP_TAB_HINT_NO_DESKTOP: &str =
     "The server closed the connection before it showed a desktop. Check the user name and password";
 pub const RDP_TAB_RETRY: &str = "Retry";

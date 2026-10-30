@@ -63,6 +63,20 @@ impl InheritedLogin {
         })
     }
 
+    /// The vault entry a protocol profile chose to sign in to the RDP session's RD Gateway;
+    /// `None` when the session set its own gateway, or the gateway signs in with the session's
+    /// credential or asks. `effective` must be resolved from the session as stored.
+    pub fn of_gateway(effective: &Effective<'_>) -> Option<Self> {
+        let rdp = effective.rdp.as_ref()?;
+        let gateway = rdp.settings.gateway.via()?;
+        (from_profile(rdp.sources.gateway) && gateway.credential.id().is_some()).then(|| Self {
+            from: effective.source(rdp.sources.gateway),
+            credential: true,
+            user_name: false,
+            cleartext_allowed_by: None,
+        })
+    }
+
     /// The line a trust question adds for a connection that signs in with this login.
     pub fn sign_in_note(&self) -> String {
         strings::inherited_sign_in_note(

@@ -133,6 +133,10 @@ pub enum RdpEvent {
     /// The server's clipboard holds text the session may bring home
     /// ([`RdpSession::request_clipboard`]); only sent when that direction is on.
     ClipboardOffered,
+    /// The RD Gateway refused the gateway account or its policies refused the connection: the
+    /// failure that follows (an authentication failure) needs the gateway account, not the
+    /// server's.
+    GatewaySignInRefused,
 }
 
 /// What a connection negotiated.
@@ -448,7 +452,7 @@ impl Supervisor {
                 Err(Some(RdpError::Untrusted(certificate))) => {
                     match self.trust_for(certificate.role) {
                         // Nowhere to keep a decision: never ask, never accept.
-                        None => RdpError::CertificateRejected,
+                        None => RdpError::CertificateRejected(certificate.role),
                         Some(trust) => {
                             let decision = tokio::select! {
                                 () = cx.close.cancelled() => {
@@ -501,6 +505,9 @@ impl Supervisor {
                 }
                 Next::GiveUp => {
                     tracing::info!(error = %failure, "RDP session failed");
+                    if matches!(failure, RdpError::GatewayAuthentication(_)) {
+                        cx.emit(RdpEvent::GatewaySignInRefused).await;
+                    }
                     cx.emit(RdpEvent::Error(failure.to_string())).await;
                     return cx
                         .emit(RdpEvent::State(TransportState::Failed(failure.kind())))
@@ -1910,6 +1917,12 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, RdpEvent::Error(reason) if *reason == denied))
         );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, RdpEvent::GatewaySignInRefused)),
+            "the server refused, not a gateway"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -2020,6 +2033,14 @@ mod tests {
         assert_eq!(
             states(&events).last(),
             Some(&TransportState::Failed(ErrorKind::Auth))
+        );
+        let refused = events
+            .iter()
+            .position(|e| matches!(e, RdpEvent::GatewaySignInRefused))
+            .expect("the gateway refusal is reported");
+        assert!(
+            matches!(&events[refused + 1], RdpEvent::Error(reason) if reason.contains("RD Gateway")),
+            "before its reason: {events:?}"
         );
     }
 

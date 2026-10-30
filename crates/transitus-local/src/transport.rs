@@ -204,7 +204,9 @@ impl<B: PtyBackend> Transport for LocalShellTransport<B> {
             .process
             .take_halves()
             .expect("a fresh process has its halves");
-        let reader = EndsWithExit::new(reader, shell.process.exit_watch(), CLOSE_GRACE);
+        // The published exit, not the process's: the exit task publishes it after the process
+        // watch fires, and whoever sees the output end must be able to read `exit_status`.
+        let reader = EndsWithExit::new(reader, self.status.exit.subscribe(), CLOSE_GRACE);
         TransportHalves {
             reader: Box::new(reader),
             writer,
@@ -393,6 +395,22 @@ mod tests {
             Some(ShellExit::code(3))
         );
         assert_eq!(fake.kills(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_output_ends_only_once_the_exit_is_readable() {
+        let fake = FakePty::new();
+        let mut transport = connected(&fake).await;
+        let TransportHalves { mut reader, .. } = transport.split();
+
+        fake.exit(0);
+
+        let mut rest = Vec::new();
+        timeout(WAIT, reader.read_to_end(&mut rest))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(transport.exit_status(), Some(ShellExit::code(0)));
     }
 
     #[tokio::test]

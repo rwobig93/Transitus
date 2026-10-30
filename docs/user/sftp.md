@@ -35,14 +35,14 @@ A session whose type is **SFTP**, **SCP** or **FTP** opens a file-manager tab in
 - When the connection ends (the server goes away, the network drops, or you disconnect) the tab, both panes and the queue stay. Running transfers stop as `Failed` and keep what they received, so **Resume** after a reconnect does not start over. SCP transfers have no temporary file and can only be restarted. Before it continues, **Resume** compares the last 64 KiB already received with the source, and starts the file over when they differ; the start of the file is not compared
 - Closing the tab cancels its transfers, deletes the temporary files of transfers that stopped and then closes the connection. A temporary file on a server the tab is no longer connected to stays there
 - After a restart, a restored layout reconnects its file-manager tabs in place
-- A session that uses legacy algorithms shows the same standing warning as an SSH tab, in the tab's top line
+- A session that uses legacy algorithms shows the same standing warning as an SSH tab, in the [warnings pill](sessions.md#warnings-you-may-see) of the status bar
 
 ### FTP and FTPS sessions
 
 An FTP session opens the same file-manager tab, with listing, transfers, **Resume**, rename, delete and new folder. Its top line says `FTPS - user@host:port` for an encrypted session and `FTP - user@host:port` for plain FTP
 
 - **Encryption** on the session's FTP tab picks explicit FTPS (`AUTH TLS`, the default), implicit FTPS or plain FTP. Explicit FTPS never falls back to plain FTP: a server that refuses TLS shows `the server refused TLS` and nothing is signed in. **FTP** in the connect bar always uses explicit FTPS
-- Plain FTP sends the user name, the password and the files unencrypted. Its tab shows a red warning in the top line for as long as it is connected, and the warning cannot be dismissed
+- Plain FTP sends the user name, the password and the files unencrypted. Its tab adds a warning to the warnings pill of the status bar for as long as it is connected, and the warning cannot be dismissed
 - The user name is the session's, else the vault credential's, else `anonymous`. The password comes from the vault credential. Without one, a named user is asked for the password before connecting. If the server refuses the sign-in, Transitus asks for the user name and password again, up to three attempts. What you type is used for that connection only and is never saved; a reconnect asks again
 - The first time an FTPS server presents a certificate this computer does not trust, a dialog shows its fingerprint, subject, issuer and expiry, like an RDP certificate. **Reject** (the default) does not connect, **Trust for this session** trusts it until Transitus closes, and **Trust and remember** saves it in `<data folder>/ftp/certificates`. A remembered certificate that changes is never trusted for one session: **Update and connect** replaces it, and an administrator can remove that choice
 - The session's jump host or proxy carries the connections, including the data connections. Active mode (**Passive mode** off) works only on a direct connection

@@ -48,7 +48,7 @@
 //! - 7-14 (one remote display tab): RDP and VNC tabs are both a [`Content::RemoteDisplay`], so
 //!   they share [`Message::RemoteDisplay`] routing, the keyboard claim and release on focus
 //!   changes, and [`Event::RemoteDisplay`] for input, resize and full screen. What a protocol
-//!   shows besides the display (VNC's bar, standing warnings and in-tab questions) is a
+//!   shows besides the display (VNC's bar and in-tab questions) is a
 //!   [`Chrome`] on the tab ([`Workspace::attach_chrome`]): it draws the tab body, handles its own
 //!   [`ChromeMessage`]s and names the tab in the saved layout. The host that owns the session
 //!   reaches its chrome and display together with [`Workspace::display_tab_mut`]. A protocol

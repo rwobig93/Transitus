@@ -1,6 +1,6 @@
 //! One VNC tab ([`VncTab`], the [`Chrome`] of a workspace remote display tab, 7-14): the
-//! connection behind the display and its bar (state, view-only, disconnect/reconnect, the
-//! standing security warnings).
+//! connection behind the display and its bar (state, view-only, disconnect/reconnect); its
+//! standing security warnings feed the status bar pill.
 //!
 //! The display is the tab's `Content::RemoteDisplay`, routed by the workspace like an RDP one:
 //! its input and resize requests reach the app as `workspace::Event::RemoteDisplay`
@@ -289,6 +289,31 @@ impl VncTab {
         generation == self.generation
     }
 
+    /// Tests: the connection `generation` negotiated `security`.
+    #[cfg(test)]
+    pub(crate) fn negotiated(
+        &mut self,
+        display: &mut RemoteDisplay,
+        generation: u64,
+        security: transitus_rfb::security::NegotiatedSecurity,
+    ) {
+        use transitus_rfb::session::SessionState;
+        use transitus_rfb::version::ProtocolVersion;
+
+        let info = SessionInfo {
+            name: "desk".into(),
+            width: 8,
+            height: 8,
+            state: SessionState {
+                version: ProtocolVersion::Rfb38,
+                security_type: security.security_type(),
+                weak_auth: security.classification().is_weak(),
+            },
+            security,
+        };
+        let _ = self.on_session_event(display, generation, SessionEvent::Connected(info));
+    }
+
     /// The pointer shape the server last sent.
     pub fn last_cursor(&self) -> Option<&CursorImage> {
         self.last_cursor.as_ref()
@@ -304,8 +329,8 @@ impl VncTab {
         self.info.as_ref()
     }
 
-    /// The standing security warnings of the session: shown for its whole life, with no way to
-    /// dismiss them (`security.md` section 4).
+    /// The standing security warnings of the session: listed by the status bar pill for its
+    /// whole life, with no way to dismiss them (`security.md` section 4).
     pub fn warnings(&self) -> Vec<&'static str> {
         let Some(info) = &self.info else {
             return Vec::new();
@@ -1082,9 +1107,6 @@ impl VncTab {
         if let Some(note) = &self.identity_note {
             lines = lines.push(ClippedLine::new(note.as_str(), 13).view());
         }
-        for warning in self.warnings() {
-            lines = lines.push(ClippedLine::new(warning, 13).style(text::warning).view());
-        }
         if let Some(note) = &self.layout_note {
             lines = lines.push(
                 ClippedLine::new(note.as_str(), 13)
@@ -1264,22 +1286,7 @@ mod tests {
     }
 
     fn connected(tab: &mut VncTab, security: NegotiatedSecurity) {
-        let info = SessionInfo {
-            name: "desk".into(),
-            width: 8,
-            height: 8,
-            state: SessionState {
-                version: ProtocolVersion::Rfb38,
-                security_type: security.security_type(),
-                weak_auth: security.classification().is_weak(),
-            },
-            security,
-        };
-        let _ = tab.on_session_event(
-            &mut RemoteDisplay::blank(),
-            0,
-            SessionEvent::Connected(info),
-        );
+        tab.negotiated(&mut RemoteDisplay::blank(), 0, security);
     }
 
     #[test]
@@ -1327,6 +1334,35 @@ mod tests {
             assert!(!warning.contains('\n'), "{warning}");
             assert!(warning.len() <= 90, "short enough for the bar: {warning}");
         }
+    }
+
+    #[test]
+    fn the_bar_draws_no_warning_line_but_keeps_the_identity_and_layout_notes() {
+        use crate::credential_origin::probe::texts;
+
+        let (mut tab, _hub) = tab();
+        connected(&mut tab, NegotiatedSecurity::VncAuth);
+        let warnings = tab.warnings();
+        assert_eq!(warnings.len(), 3, "the pill still gets every warning");
+        tab.identity_note = Some("The server identity changed".to_owned());
+        tab.layout_note = Some("The server refused the layout".to_owned());
+
+        let shown = texts(tab.bar(None));
+
+        for warning in warnings {
+            assert!(
+                !shown.iter().any(|text| text == warning),
+                "{warning}: {shown:?}"
+            );
+        }
+        assert!(
+            shown.contains(&"The server identity changed".to_owned()),
+            "{shown:?}"
+        );
+        assert!(
+            shown.contains(&"The server refused the layout".to_owned()),
+            "{shown:?}"
+        );
     }
 
     fn closed_with(error: &str) -> SessionEvent {

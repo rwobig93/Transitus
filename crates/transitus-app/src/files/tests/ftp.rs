@@ -149,6 +149,12 @@ async fn a_plain_ftp_tab_asks_for_its_password_warns_lists_and_downloads() {
     let files = rig.tab(tab).expect("tab");
     assert_eq!(files.warnings(), [UNENCRYPTED_WARNING.message.to_owned()]);
     assert!(
+        !crate::credential_origin::probe::texts(files.view())
+            .iter()
+            .any(|text| text.contains(UNENCRYPTED_WARNING.message)),
+        "the warning is the status bar pill's, not a line of the tab"
+    );
+    assert!(
         files.status_words().starts_with("FTP - alice@"),
         "{}",
         files.status_words()

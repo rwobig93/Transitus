@@ -2554,9 +2554,19 @@ impl App {
     /// The standing warnings of the session behind `tab`, in full: SSH, Telnet, Serial, local
     /// shell and RDP sessions.
     fn session_warnings_of(&self, tab: TabId) -> Vec<String> {
-        self.session_details_of(tab)
-            .map(|details| details.warning_lines().to_vec())
-            .unwrap_or_default()
+        if let Some(details) = self.session_details_of(tab) {
+            return details.warning_lines().to_vec();
+        }
+        let Some(found) = self.find_tab(tab) else {
+            return Vec::new();
+        };
+        if let Some(vnc) = found.chrome_as::<VncTab>() {
+            return vnc.warnings().into_iter().map(str::to_owned).collect();
+        }
+        found
+            .content()
+            .files()
+            .map_or_else(Vec::new, |files| files.warnings().to_vec())
     }
 
     /// The warnings pill of the active tab of `window`: how many warnings it has, opening their
@@ -7363,6 +7373,110 @@ mod tests {
         let _ = app.update(Message::ConnectTick);
 
         assert!(closing(&app, window), "the sync runs in every update");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_tab_and_a_vnc_tab_feed_the_pill_and_the_window() {
+        use crate::credential_origin::probe::texts;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let mut files = crate::files::FilesTab::new(
+            "alice:22",
+            "FTP",
+            std::sync::Arc::new(crate::file_browser::OsFs),
+            None,
+        );
+        files.set_warnings(vec!["Plain FTP sends everything unencrypted".to_owned()]);
+        let (placement, _) = app.windows.open_session(
+            "files",
+            None,
+            crate::workspace::Content::Files(Box::new(files)),
+        );
+        assert_eq!(
+            app.windows
+                .workspace(main)
+                .and_then(|w| w.active_tab())
+                .map(|t| t.id()),
+            Some(placement.tab)
+        );
+
+        assert_eq!(
+            app.session_warnings_of(placement.tab),
+            ["Plain FTP sends everything unencrypted"]
+        );
+        assert!(
+            status_texts(&app, main, true).contains(&strings::session_warnings_pill(1)),
+            "a file tab shows the pill"
+        );
+        let _ = app.update(Message::OpenSessionWarnings(placement.tab));
+        let window = warnings_windows(&app)[0];
+        assert!(
+            texts(app.view(window)).contains(&"Plain FTP sends everything unencrypted".to_owned())
+        );
+
+        let closed = crate::session::test_support::ClosedPort::reserve();
+        let _ = app.vnc_action(&session_tree::Action::QuickConnect(
+            session_tree::QuickConnect {
+                protocol: session_tree::QuickProtocol::Vnc,
+                username: None,
+                host: "127.0.0.1".into(),
+                port: closed.port(),
+                port_typed: true,
+            },
+        ));
+        let vnc_tab = app
+            .windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .find(|tab| tab.kind() == crate::vnc::tab::KIND)
+            .map(workspace::Tab::id)
+            .expect("the VNC tab");
+        assert!(
+            app.session_warnings_of(vnc_tab).is_empty(),
+            "nothing before it connects"
+        );
+        let (display, vnc) = app
+            .windows
+            .display_tab_mut::<VncTab>(vnc_tab)
+            .expect("the VNC tab");
+        let generation = (0..16).find(|n| vnc.is_current(*n)).expect("a generation");
+        vnc.negotiated(
+            display,
+            generation,
+            transitus_rfb::security::NegotiatedSecurity::Tight(
+                transitus_rfb::security::TightAuth::None,
+            ),
+        );
+
+        assert_eq!(app.session_warnings_of(vnc_tab).len(), 2);
+        let window = app.windows.find_tab(vnc_tab).expect("its window");
+        let _ = app.update(Message::OpenSessionWarnings(vnc_tab));
+        assert!(
+            status_texts(&app, window, true).contains(&strings::session_warnings_pill(2)),
+            "unencrypted plus the tunnel hint"
+        );
+
+        vnc_tab_negotiates_tls(&mut app, vnc_tab, generation);
+        assert!(
+            app.session_warnings_of(vnc_tab).is_empty(),
+            "a TLS session has none"
+        );
+    }
+
+    fn vnc_tab_negotiates_tls(app: &mut App, tab: TabId, generation: u64) {
+        let (display, vnc) = app
+            .windows
+            .display_tab_mut::<VncTab>(tab)
+            .expect("a VNC tab");
+        vnc.negotiated(
+            display,
+            generation,
+            transitus_rfb::security::NegotiatedSecurity::VeNCrypt(
+                transitus_rfb::security::VencryptSubtype::X509Vnc,
+            ),
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

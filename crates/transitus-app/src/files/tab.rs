@@ -218,10 +218,14 @@ impl FilesTab {
             .is_some_and(TransferQueue::has_unfinished)
     }
 
-    /// The standing warnings of the current connection.
-    #[cfg(test)]
+    /// The standing warnings of the current connection, listed by the status bar pill.
     pub fn warnings(&self) -> &[String] {
         &self.warnings
+    }
+
+    #[cfg(test)]
+    pub fn set_warnings(&mut self, warnings: Vec<String>) {
+        self.warnings = warnings;
     }
 
     /// Ends the current connection (if any) and starts counting a new one: the generation the
@@ -349,15 +353,7 @@ impl FilesTab {
                     .on_press(TabMessage::reconnect(self.id)),
             );
         }
-        let mut lines = column![summary].spacing(2);
-        for warning in &self.warnings {
-            lines = lines.push(
-                text(warning.as_str())
-                    .size(style::TEXT_BASE)
-                    .style(text::danger),
-            );
-        }
-        container(lines)
+        container(summary)
             .padding([2, 8])
             .width(Length::Fill)
             .style(style::panel)

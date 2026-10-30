@@ -143,8 +143,8 @@ impl Content {
     }
 }
 
-/// What a protocol puts around its remote display tab: the controls, standing warnings and
-/// questions of the session (7-14). The display stays the tab's [`Content::RemoteDisplay`], so
+/// What a protocol puts around its remote display tab: the controls and questions of the
+/// session (7-14). The display stays the tab's [`Content::RemoteDisplay`], so
 /// the workspace gives it the same focus handling and reports its input the same way
 /// ([`super::Event::RemoteDisplay`]); the chrome only decides what the tab body shows and
 /// answers its own [`ChromeMessage`]s. The host reaches its concrete type with

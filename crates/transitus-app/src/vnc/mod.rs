@@ -6,7 +6,7 @@
 //! - [`connect`] resolves what to connect ([`connect::VncTarget`]: saved session or quick
 //!   connect, 5-4 jump chain, security preference) and how ([`connect::Recipe`]: TCP or tunnel,
 //!   vault credential, pins, the framebuffer sink);
-//! - [`tab`] is the tab's chrome (7-14): connection, bar with the standing warnings, clipboard
+//! - [`tab`] is the tab's chrome (7-14): connection, bar, clipboard
 //!   and view-only; the display itself is the workspace tab's generic `Content::RemoteDisplay`,
 //!   shared with RDP;
 //! - [`prompt`] holds the connect questions (server identity, password) as dialogs drawn over
@@ -39,7 +39,7 @@
 //!
 //! Credentials come from the vault by reference (or are typed into the password dialog, used for
 //! that connection only and kept in memory, zeroized); nothing here logs them. An unencrypted or legacy-crypto session
-//! shows a warning in its bar for the session's life, with no dismiss. Unknown server identities
+//! shows a warning in the status bar pill for the session's life, with no dismiss. Unknown server identities
 //! are asked about in a dialog and pinned in `<data>/vnc/known_servers`; a changed one is asked
 //! about too (both fingerprints side by side, Close first) and only "Update and connect"
 //! replaces the pin - Close, a timeout or a closed tab keeps it and never reconnects.

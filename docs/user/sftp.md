@@ -13,7 +13,7 @@ Each connected SSH session can open a two-pane file browser: your computer on th
 5. Select the file and press F5, or right-click it and choose **Upload**, or drag it onto the **Server** pane
 6. The file appears under **Transfers** as `Transferring`, then `Done`. Choose **Refresh** to see it on the server
 
-Choose **Close SFTP** in the **Open SFTP** tab, or in the header of the SFTP panel itself, when you are done. Ctrl+Shift+F opens and closes SFTP for the active tab too. This cancels unfinished transfers and releases the channel. The panel also closes when its tab closes or the connection ends. If the server has no SFTP, a notice says `SFTP is not available on this server` and the session stays up, unless the session may use SCP: then the panel opens with typed remote paths ([SCP](#scp))
+Choose **Close SFTP** in the **Open SFTP** tab, or in the header of the SFTP panel itself, when you are done. Ctrl+Shift+F opens and closes SFTP for the active tab too; with the Extensibility drawer hidden in the [View menu](window-modes.md#view-menu) it only closes a panel that is already open, so show the drawer first to open one. This cancels unfinished transfers and releases the channel. The panel also closes when its tab closes or the connection ends. If the server has no SFTP, a notice says `SFTP is not available on this server` and the session stays up, unless the session may use SCP: then the panel opens with typed remote paths ([SCP](#scp))
 
 ## File-manager sessions
 

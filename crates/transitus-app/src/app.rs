@@ -1548,9 +1548,17 @@ impl App {
     }
 
     /// The message of the status bar button `action` of session tab `tab`, when the bar of its
-    /// terminal or RDP session offers that button right now.
+    /// terminal or RDP session offers that button right now. Open SFTP is also refused while
+    /// the drawer is hidden.
     fn status_bar_message(&self, tab: TabId, action: BarAction) -> Option<Message> {
         let sftp_open = self.session_sftp.is_open(tab);
+        // A panel opened while the drawer is hidden would run unseen; closing one still works.
+        if action == BarAction::Sftp
+            && !sftp_open
+            && !self.panels.view_prefs().shows(ViewItem::Drawer)
+        {
+            return None;
+        }
         if self
             .sessions
             .offered_actions(tab, sftp_open)
@@ -11102,6 +11110,66 @@ mod tests {
                 .host::<SftpLauncher>(&SftpLauncher::panel_id())
                 .is_some()
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_sftp_chord_opens_nothing_while_the_drawer_is_hidden_but_still_closes_a_panel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let tab = quick_ssh(&mut app, "switch");
+        connected(&mut app, tab).await;
+        let sftp = |app: &App| app.status_bar_message(tab, BarAction::Sftp);
+        let toggle_drawer = |app: &mut App| {
+            let _ = app.update(Message::Panels(panels::Message::ToggleView(
+                ViewItem::Drawer,
+            )));
+        };
+        assert!(sftp(&app).is_some(), "the drawer is shown: the chord opens");
+
+        toggle_drawer(&mut app);
+        assert!(sftp(&app).is_none(), "hidden: nothing to open");
+        assert_eq!(
+            app.update(Message::Chrome(Some(main), Chord::Sftp)).units(),
+            0
+        );
+        assert!(!app.session_sftp.is_open(tab));
+        assert!(!app.sessions.has_prompt(), "it does not even try");
+
+        let key = adopt_sftp_panel(&mut app, dir.path(), tab, "switch");
+        assert!(
+            sftp(&app).is_some(),
+            "an open panel can be closed with the drawer hidden"
+        );
+        let _ = app.update(Message::Chrome(Some(main), Chord::Sftp));
+        assert!(!app.session_sftp.is_open(tab));
+        assert!(app.panels.host::<SftpPanel>(&key.panel_id()).is_none());
+
+        toggle_drawer(&mut app);
+        assert!(sftp(&app).is_some(), "shown again: the chord opens");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_sftp_panel_opened_while_the_drawer_is_shown_is_listed_again_after_hiding_and_showing()
+     {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let tab = quick_ssh(&mut app, "switch");
+        let key = adopt_sftp_panel(&mut app, dir.path(), tab, "switch");
+        let id = key.panel_id();
+        assert!(app.panels.host::<SftpPanel>(&id).is_some(), "registered");
+        // The panel layer alone: the app would also drop a panel whose connection is a stand-in.
+        let toggle_drawer = |app: &mut App| {
+            let _ = app
+                .panels
+                .update(panels::Message::ToggleView(ViewItem::Drawer));
+        };
+
+        toggle_drawer(&mut app);
+        toggle_drawer(&mut app);
+
+        assert!(app.panels.host::<SftpPanel>(&id).is_some());
+        assert_eq!(app.panels.dock().slot_of(&id), Some(Slot::Bottom));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

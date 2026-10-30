@@ -4072,7 +4072,8 @@ pub const COMMAND_PANEL_TITLE: &str = "Send to sessions";
 pub const COMMAND_PANEL_ICON: &str = "B";
 pub const COMMAND_INPUT_PLACEHOLDER: &str = "Text to send";
 pub const COMMAND_SEND: &str = "Send";
-pub const COMMAND_RAW_KEYS: &str = "Raw keys";
+pub const COMMAND_RAW_KEYS: &str = "Send raw";
+pub const COMMAND_LINE_ENDINGS_LABEL: &str = "Line endings:";
 pub const COMMAND_HISTORY_PLACEHOLDER: &str = "History";
 pub const COMMAND_CLEAR_HISTORY: &str = "Clear history";
 pub const COMMAND_GROUP_NAME_PLACEHOLDER: &str = "Group name";
@@ -4182,9 +4183,9 @@ pub fn command_store_failed(reason: &str) -> String {
 }
 
 // 6-1 send history privacy and recall
-pub const COMMAND_RECORD_HISTORY: &str = "Remember sent lines";
-pub const COMMAND_NO_RECORD_NEXT: &str = "Do not record the next line";
-pub const COMMAND_HISTORY_PRIVACY: &str = "Sent lines are stored unencrypted in the config folder. Turn off Remember sent lines before typing a password. Up and Down in the box recall earlier lines";
+pub const COMMAND_RECORD_HISTORY: &str = "Add sent commands to history";
+pub const COMMAND_NO_RECORD_NEXT: &str = "Don't add this send to history";
+pub const COMMAND_RECORD_HISTORY_TIP: &str = "Sent lines are stored unencrypted in the config folder. Turn off Add sent commands to history before typing a password";
 
 // 6-1 raw key tokens and group management
 pub const COMMAND_KEY_CHIPS: [(&str, transitus_core::button_bar::KeyToken); 8] = {

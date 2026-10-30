@@ -18,7 +18,9 @@ A VNC tab is listed with a `VNC` mark before its title. A send types into the re
 - A group can mix SSH and VNC sessions. Only VNC tabs of saved sessions can be saved in a group
 - A send of more than about 1000 characters is refused by a VNC tab as a whole and counted as not delivered
 
-![The Send to sessions panel open at the bottom of the window with the target selector, the raw keys, line ending and history controls, the text box and the send options](../assets/screenshots/extensibility-drawer.png)
+![The Send to sessions panel open at the bottom of the window: the target selector, text box and Send on the left, the options card on the right](../assets/screenshots/extensibility-drawer.png)
+
+The options sit in a card at the right of the panel, in this order: **Add sent commands to history**, **Send raw**, the history list with **Clear history**, **Line endings** and **Group name** with **Save target as group**. In a narrow panel the card moves below the text box
 
 ## Quickstart: run a command on three switches
 
@@ -49,13 +51,13 @@ A send reaches only connected tabs. If some tabs are disconnected or their input
 | Setting | Effect |
 | --- | --- |
 | Line (default) | The text followed by a line ending, as if typed and Enter pressed. The ending is **CR** by default, which is what the Enter key sends; pick **LF** or **CR+LF** for devices that need them |
-| Raw keys | The text as typed, with no ending, so it reaches the program as key input without completing a line. `{key:NAME}` tokens send control and function keys |
+| Send raw (raw mode) | The text as typed, with no ending, so it reaches the program as key input without completing a line. `{key:NAME}` tokens send control and function keys |
 
 The line ending choice is remembered between runs. **Send line ending** under **Panels and sending** in [Settings](settings.md#settings-window) sets the same choice
 
 ### Keys in raw mode
 
-In raw mode a row of buttons under the input adds the common keys: **Esc**, **Tab**, **Ctrl+C**, **Ctrl+D**, **Ctrl+Z**, **Up**, **Down** and **Enter**. A button adds its token to the end of what is typed, not at the cursor. You can also type a token yourself:
+With **Send raw** on, a row of buttons under the text box adds the common keys: **Esc**, **Tab**, **Ctrl+C**, **Ctrl+D**, **Ctrl+Z**, **Up**, **Down** and **Enter**. A button adds its token to the end of what is typed, not at the cursor. You can also type a token yourself:
 
 | Text | Sends |
 | --- | --- |
@@ -97,15 +99,15 @@ In the input box, Up recalls the previous line and Down moves toward the newest 
 
 ### Keep a password out of the history
 
-Sent text is kept in `command-panel.toml` in the config folder, in plain text and unencrypted, and the hosts may log it as ordinary input. Transitus does not write sent text to its own log. Transitus cannot tell when a session is asking for a password, so these switches are the protection:
+Sent text is kept in `command-panel.toml` in the config folder, in plain text and unencrypted, and the hosts may log it as ordinary input. Transitus does not write sent text to its own log. Transitus cannot tell when a session is asking for a password, so these switches are the protection (the same advice shows as a tip on **Add sent commands to history**):
 
 | Control | Effect |
 | --- | --- |
-| **Do not record the next line** (beside **Send**) | The next line you send is not added to the history. The tick clears itself after that send, so the next line is recorded again. It is not remembered between runs |
-| **Remember sent lines** | Untick it to stop recording. This also empties the saved history at once, and the choice is remembered between runs. Tick it again to resume |
+| **Don't add this send to history** (beside **Send**) | The next line you send is not added to the history. The tick clears itself after that send, so the next line is recorded again. It is not remembered between runs |
+| **Add sent commands to history** | Untick it to stop recording. This also empties the saved history at once, and the choice is remembered between runs. Tick it again to resume |
 | **Clear history** | Empties the list and the saved file |
 
-These rules apply to raw keys sends too. If a password was already sent and recorded, use **Clear history**
+These rules apply to **Send raw** sends too. If a password was already sent and recorded, use **Clear history**
 
 ## Scripts
 

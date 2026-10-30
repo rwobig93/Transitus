@@ -16,8 +16,9 @@
 //!   saved group (`BroadcastGroup`, stored one file per group under the data directory).
 //! - A saved group can be renamed and given the saved sessions of the selected tabs as its new
 //!   members; tabs of quick connects have no saved session and are skipped.
-//! - Raw mode reads `{key:NAME}` tokens; chips add the common ones to the end of the input (the
-//!   text input has no caret API), and text that cannot be read shows why and cannot be sent.
+//! - Send raw (raw mode) reads `{key:NAME}` tokens; chips add the common ones to the end of the
+//!   input (the text input has no caret API), and text that cannot be read shows why and cannot
+//!   be sent.
 //! - Each tab row shows whether the next send reaches it and has an exclude toggle that keeps it
 //!   out of any target until toggled back.
 //! - A send to more sessions than the confirmation threshold waits for an explicit confirm in a
@@ -29,7 +30,7 @@ use std::fmt;
 use std::path::Path;
 
 use iced::widget::tooltip::Position;
-use iced::widget::{self, column, row, text};
+use iced::widget::{self, Column, column, container, responsive, row, text};
 use iced::{Alignment, Element, Length, Task};
 use transitus_core::broadcast::{
     BroadcastPrefs, LineEnding, RawError, Recall, RecallStep, SendMode, SendTarget, TargetContext,
@@ -64,6 +65,10 @@ const INPUT_ID: widget::Id = widget::Id::new("command-panel-input");
 const BAR_INPUT_ID: widget::Id = widget::Id::new("command-panel-bar-input");
 /// The least width the strip gives the text box and its neighbours before it scrolls sideways.
 const BAR_MIN_WIDTH: f32 = 360.0;
+/// Width of the options card beside the main column of the drawer.
+const OPTIONS_WIDTH: f32 = 280.0;
+/// The drawer shows the options beside the main column from this width, below it when narrower.
+const TWO_COLUMN_MIN: f32 = 560.0;
 /// The kind of the popup that confirms a send to many sessions.
 const CONFIRM_POPUP: &str = "command-send";
 const TEXT_SIZE: f32 = 13.0;
@@ -873,49 +878,23 @@ impl CommandPanel {
     }
 
     fn content(&self) -> Element<'_, Message> {
-        let targets = self.targets();
-        let mut options = row![self.target_select(TEXT_SIZE)]
-            .spacing(GAP)
-            .align_y(Alignment::Center);
-        options = options.push(
-            key_check(self.raw)
-                .label(strings::COMMAND_RAW_KEYS)
-                .text_size(SMALL_TEXT_SIZE)
-                .on_toggle(Message::RawToggled),
-        );
-        if !self.raw {
-            options = options.push(
-                key_select(
-                    LineEnding::ALL.map(Ending).to_vec(),
-                    Some(Ending(self.prefs.line_ending)),
-                    |ending| Message::EndingChosen(ending.0),
-                )
-                .text_size(SMALL_TEXT_SIZE),
-            );
-        }
-        options = options.push(
-            key_select(
-                self.prefs.history.entries().to_vec(),
-                None::<String>,
-                |line| Message::HistoryChosen(Typed(line)),
-            )
-            .placeholder(strings::COMMAND_HISTORY_PLACEHOLDER)
-            .text_size(SMALL_TEXT_SIZE),
-        );
-        options = options.push(
-            ButtonKind::Secondary
-                .compact(strings::COMMAND_CLEAR_HISTORY)
-                .on_press_maybe(
-                    (!self.prefs.history.entries().is_empty()).then_some(Message::ClearHistory),
-                ),
-        );
-        options = options.push(
-            key_check(self.prefs.record_history)
-                .label(strings::COMMAND_RECORD_HISTORY)
-                .text_size(SMALL_TEXT_SIZE)
-                .on_toggle(Message::RecordToggled),
-        );
+        responsive(move |size| {
+            let wide = size.width >= TWO_COLUMN_MIN;
+            let (main, options) = (self.main_column(), self.options_panel(wide));
+            let body: Element<'_, Message> = if wide {
+                row![main, options].spacing(GAP).into()
+            } else {
+                column![main, options].spacing(GAP).into()
+            };
+            style::scroll(container(body).padding(GAP))
+                .width(Length::Fill)
+                .into()
+        })
+        .into()
+    }
 
+    /// The left of the panel: the target list, the text box and what goes with it, then the tabs.
+    fn main_column(&self) -> Column<'_, Message> {
         let raw_problem = self.raw_problem();
         let input = row![
             key_hook(
@@ -940,14 +919,9 @@ impl CommandPanel {
         .spacing(GAP)
         .align_y(Alignment::Center);
 
-        let mut panel = column![
-            options.wrap(),
-            text(strings::COMMAND_HISTORY_PRIVACY)
-                .size(SMALL_TEXT_SIZE)
-                .style(crate::theme::secondary_text),
-            input
-        ]
-        .spacing(GAP);
+        let mut panel = column![self.target_select(TEXT_SIZE), input]
+            .spacing(GAP)
+            .width(Length::Fill);
         if self.raw {
             panel = panel.push(self.key_chips());
             panel = panel.push(match &raw_problem {
@@ -966,12 +940,72 @@ impl CommandPanel {
                     .style(crate::theme::secondary_text),
             );
         }
-        panel = panel.push(self.group_row());
         if self.chosen_group().is_some() {
             panel = panel.push(self.manage_row());
         }
-        panel = panel.push(self.tab_rows(&targets));
-        style::scroll(panel.padding(GAP)).width(Length::Fill).into()
+        panel.push(self.tab_rows(&self.targets()))
+    }
+
+    /// The options of a send in one card, `OPTIONS_WIDTH` wide beside the main column and as wide
+    /// as the panel below it: history, raw mode, line ending and saving the target as a group.
+    fn options_panel(&self, wide: bool) -> Element<'_, Message> {
+        let history = row![
+            key_select(
+                self.prefs.history.entries().to_vec(),
+                None::<String>,
+                |line| Message::HistoryChosen(Typed(line)),
+            )
+            .placeholder(strings::COMMAND_HISTORY_PLACEHOLDER)
+            .text_size(SMALL_TEXT_SIZE),
+            ButtonKind::Secondary
+                .compact(strings::COMMAND_CLEAR_HISTORY)
+                .on_press_maybe(
+                    (!self.prefs.history.entries().is_empty()).then_some(Message::ClearHistory),
+                ),
+        ]
+        .spacing(GAP)
+        .align_y(Alignment::Center);
+        let mut panel = column![
+            with_reason(
+                key_check(self.prefs.record_history)
+                    .label(strings::COMMAND_RECORD_HISTORY)
+                    .text_size(SMALL_TEXT_SIZE)
+                    .on_toggle(Message::RecordToggled),
+                Some(strings::COMMAND_RECORD_HISTORY_TIP),
+                Position::Left,
+            ),
+            key_check(self.raw)
+                .label(strings::COMMAND_RAW_KEYS)
+                .text_size(SMALL_TEXT_SIZE)
+                .on_toggle(Message::RawToggled),
+            history,
+        ]
+        .spacing(GAP);
+        if !self.raw {
+            panel = panel.push(
+                row![
+                    text(strings::COMMAND_LINE_ENDINGS_LABEL).size(SMALL_TEXT_SIZE),
+                    key_select(
+                        LineEnding::ALL.map(Ending).to_vec(),
+                        Some(Ending(self.prefs.line_ending)),
+                        |ending| Message::EndingChosen(ending.0),
+                    )
+                    .text_size(SMALL_TEXT_SIZE),
+                ]
+                .spacing(GAP)
+                .align_y(Alignment::Center),
+            );
+        }
+        panel = panel.push(self.group_row());
+        container(panel)
+            .padding(GAP)
+            .width(if wide {
+                Length::Fixed(OPTIONS_WIDTH)
+            } else {
+                Length::Fill
+            })
+            .style(style::card)
+            .into()
     }
 
     /// Chips that add a key token to the end of the input; the text input has no caret API, so
@@ -2571,7 +2605,7 @@ mod tests {
     }
 
     impl Stops {
-        fn of(view: Element<'_, crate::app::Message>, size: iced::Size) -> Self {
+        fn of<M>(view: Element<'_, M>, size: iced::Size) -> Self {
             let mut stops = Self::default();
             Probe::sized(view, size).operate(&mut stops);
             stops
@@ -2786,5 +2820,94 @@ mod tests {
         panels.fill_slots(&mut slots, crate::app::Message::Panels);
 
         assert!(slots.bottom.is_none());
+    }
+
+    /// A panel with one tab and one sent line, so the history controls take part in the keyboard
+    /// order.
+    fn panel_with_history() -> CommandPanel {
+        let (mut panel, ..) = fake_tabs(1);
+        send_line(&mut panel, "uptime");
+        panel
+    }
+
+    /// The options card's seven controls, in keyboard order, with the panel `width` wide.
+    fn options_stops(panel: &CommandPanel, width: f32) -> (Vec<Stop>, Vec<Stop>) {
+        let mut stops = Stops::of(panel.content(), iced::Size::new(width, 700.0)).0;
+        let options = stops.split_off(stops.len() - 7);
+        (stops, options)
+    }
+
+    fn middle(stop: &Stop) -> f32 {
+        stop.bounds.y + stop.bounds.height / 2.0
+    }
+
+    #[test]
+    fn the_options_card_sits_right_of_the_main_column_in_the_stated_order() {
+        let (main, options) = options_stops(&panel_with_history(), 900.0);
+        let [record, raw, history, clear, ending, name, save] = &options[..] else {
+            panic!("seven options");
+        };
+
+        assert!(record.bounds.y < raw.bounds.y && raw.bounds.y < history.bounds.y);
+        assert!((middle(history) - middle(clear)).abs() < 1.0, "one row");
+        assert!(clear.bounds.x > history.bounds.x);
+        assert!(clear.bounds.y < ending.bounds.y && ending.bounds.y < name.bounds.y);
+        assert!((middle(name) - middle(save)).abs() < 1.0, "one line");
+        assert!(save.bounds.x > name.bounds.x);
+
+        let card_left = 900.0 - GAP - OPTIONS_WIDTH;
+        for stop in &options {
+            let right = stop.bounds.x + stop.bounds.width;
+            assert!(
+                stop.bounds.x >= card_left && right <= 900.0 - GAP,
+                "{:?}",
+                stop.bounds
+            );
+        }
+        let left_edge = main
+            .iter()
+            .map(|stop| stop.bounds.x + stop.bounds.width)
+            .fold(0.0, f32::max);
+        assert!(
+            left_edge < card_left,
+            "the main column ends first: {left_edge}"
+        );
+
+        // The text box, the history switch beside it and Send share a line.
+        let [_target, input, no_record, send, ..] = &main[..] else {
+            panic!("the main column starts with its controls");
+        };
+        assert!((middle(input) - middle(no_record)).abs() < 1.0);
+        assert!((middle(input) - middle(send)).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_narrow_panel_puts_the_options_card_below_the_main_column() {
+        let (main, options) = options_stops(&panel_with_history(), 300.0);
+        let lowest = main.iter().map(|stop| stop.bounds.y).fold(0.0, f32::max);
+
+        assert!(options[0].bounds.y > lowest, "below every main control");
+        assert!(options[0].bounds.x < 300.0 / 2.0, "starting at the left");
+    }
+
+    #[test]
+    fn the_line_ending_choice_is_offered_only_outside_raw_mode() {
+        let (mut panel, ..) = fake_tabs(1);
+        let endings = |panel: &CommandPanel| {
+            down_taps(PanelHost::view(panel))
+                .iter()
+                .filter(|tap| tap.contains("EndingChosen"))
+                .count()
+        };
+
+        assert_eq!(endings(&panel), 1);
+        let _ = panel.update(Message::RawToggled(true));
+        assert_eq!(endings(&panel), 0);
+    }
+
+    #[test]
+    fn the_history_switch_carries_the_password_advice_as_its_tip() {
+        assert!(strings::COMMAND_RECORD_HISTORY_TIP.contains(strings::COMMAND_RECORD_HISTORY));
+        assert!(strings::COMMAND_RECORD_HISTORY_TIP.contains("password"));
     }
 }

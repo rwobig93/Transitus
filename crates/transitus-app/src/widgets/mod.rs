@@ -9,6 +9,7 @@ pub mod connect_bar;
 pub mod connecting;
 pub mod context_menu;
 pub mod failure_panel;
+pub mod filter_select;
 pub mod focus_ops;
 pub mod focus_report;
 pub mod hover_row;

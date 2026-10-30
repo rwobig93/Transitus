@@ -20,6 +20,7 @@
 //! options, a different interaction from the drop-down the app's call sites present (fixed
 //! enumerations such as the OSC 52 policy or the window mode, where the value is never typed).
 //! Wrapping keeps the look, the `Fn(T) -> Message` call shape and every message type unchanged.
+//! See `super::filter_select` for a list narrowed by typing.
 //!
 //! # Keys (when focused)
 //!

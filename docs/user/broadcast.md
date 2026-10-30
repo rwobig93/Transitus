@@ -93,9 +93,9 @@ By default a send to two or more sessions asks first: `Send to N sessions?` with
 
 ## History
 
-The panel remembers the last 100 lines you sent, newest first, in the **History** list. Choosing **Clear history** empties it. A line is added when it is sent, and repeats move to the top
+The panel remembers the last 100 lines you sent, newest first. The **Search history** box lists them: type part of a command to narrow the list, then choose a line to put it in the text box. Choosing **Clear history** empties the list. A line is added when it is sent, and repeats move to the top
 
-In the input box, Up recalls the previous line and Down moves toward the newest one. Down past the newest line brings back what you were typing. Typing, choosing a line from the list or sending ends the walk, and the next Up starts again at the newest line. Up and Down with Shift, Ctrl, Alt or the Windows key held are not used
+In the text box, Up recalls the previous line and Down moves toward the newest one. Down past the newest line brings back what you were typing. Typing, choosing a line from the list or sending ends the walk, and the next Up starts again at the newest line. Up and Down with Shift, Ctrl, Alt or the Windows key held are not used
 
 ### Keep a password out of the history
 

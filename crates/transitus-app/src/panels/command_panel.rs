@@ -46,6 +46,7 @@ use crate::session::Sessions;
 use crate::strings;
 use crate::style;
 use crate::vnc::input::Refusal;
+use crate::widgets::filter_select::{contains_ignore_case, filter_select};
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_hook::{ArrowKey, key_hook};
 use crate::widgets::key_select::{KeySelect, key_select};
@@ -60,6 +61,8 @@ pub(crate) const PREFS_FILE: &str = "command-panel.toml";
 const BACKUPS: usize = 3;
 /// The command input, the control that takes keyboard focus when the panel is focused (F6).
 const INPUT_ID: widget::Id = widget::Id::new("command-panel-input");
+/// The history search box.
+const HISTORY_ID: widget::Id = widget::Id::new("command-panel-history");
 /// The text box in the bottom strip; a separate id from [`INPUT_ID`] because both are on screen
 /// while the drawer is open.
 const BAR_INPUT_ID: widget::Id = widget::Id::new("command-panel-bar-input");
@@ -127,6 +130,8 @@ pub enum Message {
     Selected(TabId, bool),
     Excluded(TabId, bool),
     HistoryChosen(Typed),
+    /// The history search box changed.
+    HistoryFilterChanged(Typed),
     ClearHistory,
     /// Turns the saved history on or off; off also empties what is saved.
     RecordToggled(bool),
@@ -331,6 +336,8 @@ pub struct CommandPanel {
     recall: Recall,
     /// The next sent line stays out of the history; in memory only, cleared by that send.
     skip_record: bool,
+    /// What the history search box holds; narrows the sent lines it lists.
+    history_filter: String,
     /// The question waiting for the user's answer.
     pending: Option<Question>,
     notice: Option<String>,
@@ -352,6 +359,7 @@ impl CommandPanel {
             prefs: BroadcastPrefs::default(),
             recall: Recall::default(),
             skip_record: false,
+            history_filter: String::new(),
             pending: None,
             notice: None,
             stores: None,
@@ -477,10 +485,16 @@ impl CommandPanel {
             }
         };
         match message {
-            Message::InputChanged(Typed(text)) | Message::HistoryChosen(Typed(text)) => {
+            Message::InputChanged(Typed(text)) => {
                 self.input = text;
                 self.recall.reset();
             }
+            Message::HistoryChosen(Typed(text)) => {
+                self.input = text;
+                self.history_filter.clear();
+                self.recall.reset();
+            }
+            Message::HistoryFilterChanged(Typed(text)) => self.history_filter = text,
             Message::Send => return self.request_send(),
             Message::Confirm => return answered.and_then(|question| self.answer(question)),
             Message::Cancel => {}
@@ -598,6 +612,7 @@ impl CommandPanel {
             Question::Send(dispatch) => return Some(self.commit(dispatch)),
             Question::ClearHistory => {
                 self.prefs.history.clear();
+                self.history_filter.clear();
                 self.recall.reset();
                 self.save_prefs();
             }
@@ -946,17 +961,43 @@ impl CommandPanel {
         panel.push(self.tab_rows(&self.targets()))
     }
 
+    /// The sent lines that contain what the search box holds, newest first.
+    fn history_matches(&self) -> Vec<String> {
+        self.prefs
+            .history
+            .entries()
+            .iter()
+            .filter(|line| contains_ignore_case(line, &self.history_filter))
+            .cloned()
+            .collect()
+    }
+
+    /// The history as a search box: type to narrow the sent lines, choose one to edit and send.
+    fn history_search(&self) -> Element<'_, Message> {
+        let empty = if self.history_filter.trim().is_empty() {
+            strings::COMMAND_HISTORY_EMPTY
+        } else {
+            strings::COMMAND_HISTORY_NO_MATCH
+        };
+        filter_select(
+            self.history_matches(),
+            &self.history_filter,
+            |query| Message::HistoryFilterChanged(Typed(query)),
+            |line| Message::HistoryChosen(Typed(line)),
+        )
+        .id(HISTORY_ID)
+        .placeholder(strings::COMMAND_HISTORY_PLACEHOLDER)
+        .empty_text(empty)
+        .text_size(SMALL_TEXT_SIZE)
+        .padding(2.0)
+        .into()
+    }
+
     /// The options of a send in one card, `OPTIONS_WIDTH` wide beside the main column and as wide
     /// as the panel below it: history, raw mode, line ending and saving the target as a group.
     fn options_panel(&self, wide: bool) -> Element<'_, Message> {
         let history = row![
-            key_select(
-                self.prefs.history.entries().to_vec(),
-                None::<String>,
-                |line| Message::HistoryChosen(Typed(line)),
-            )
-            .placeholder(strings::COMMAND_HISTORY_PLACEHOLDER)
-            .text_size(SMALL_TEXT_SIZE),
+            self.history_search(),
             ButtonKind::Secondary
                 .compact(strings::COMMAND_CLEAR_HISTORY)
                 .on_press_maybe(
@@ -2909,5 +2950,80 @@ mod tests {
     fn the_history_switch_carries_the_password_advice_as_its_tip() {
         assert!(strings::COMMAND_RECORD_HISTORY_TIP.contains(strings::COMMAND_RECORD_HISTORY));
         assert!(strings::COMMAND_RECORD_HISTORY_TIP.contains("password"));
+    }
+
+    /// A panel whose history holds `lines`, the first one sent first.
+    fn panel_remembering(lines: &[&str]) -> CommandPanel {
+        let (mut panel, ..) = fake_tabs(1);
+        for line in lines {
+            send_line(&mut panel, line);
+        }
+        panel
+    }
+
+    fn search_history(panel: &mut CommandPanel, text: &str) {
+        let _ = panel.update(Message::HistoryFilterChanged(Typed(text.to_owned())));
+    }
+
+    #[test]
+    fn the_history_search_lists_the_sent_lines_that_contain_what_was_typed() {
+        let mut panel = panel_remembering(&["ls -la /var", "uptime", "LS"]);
+        assert_eq!(panel.history_matches(), ["LS", "uptime", "ls -la /var"]);
+
+        search_history(&mut panel, "-LA");
+        assert_eq!(panel.history_matches(), ["ls -la /var"]);
+
+        search_history(&mut panel, "zzz");
+        assert!(panel.history_matches().is_empty());
+    }
+
+    #[test]
+    fn choosing_a_found_line_fills_the_text_box_restarts_recall_and_empties_the_search() {
+        let mut panel = panel_remembering(&["ls -la /var", "uptime"]);
+        let _ = panel.update(Message::Recall(RecallStep::Older));
+        let _ = panel.update(Message::Recall(RecallStep::Older));
+        search_history(&mut panel, "-la");
+
+        let mut probe = Probe::new(panel.content());
+        assert_eq!(probe.apply(widget::operation::focus::<()>(HISTORY_ID)), 1);
+        let mut picked = probe.tap(Named::ArrowDown);
+        picked.extend(probe.tap(Named::Enter));
+        drop(probe);
+
+        let [Message::HistoryChosen(Typed(line))] = &picked[..] else {
+            panic!("one line was chosen: {picked:?}");
+        };
+        assert_eq!(line, "ls -la /var", "only the match was offered");
+        for message in picked {
+            let _ = panel.update(message);
+        }
+        assert_eq!(panel.input, "ls -la /var");
+        assert!(panel.history_filter.is_empty());
+        let _ = panel.update(Message::Recall(RecallStep::Older));
+        assert_eq!(panel.input, "uptime", "Up starts again at the newest line");
+    }
+
+    #[test]
+    fn clearing_the_history_clears_the_search_and_its_text_stays_out_of_debug_output() {
+        let mut panel = panel_remembering(&["a"]);
+        search_history(&mut panel, "secret");
+        let message = Message::HistoryFilterChanged(Typed("secret".to_owned()));
+        assert!(!format!("{message:?}").contains("secret"));
+
+        let _ = panel.update(Message::ClearHistory);
+        let _ = panel.update(Message::Confirm);
+
+        assert!(panel.history_filter.is_empty());
+        assert!(panel.prefs.history.entries().is_empty());
+    }
+
+    #[test]
+    fn the_history_search_is_the_third_stop_of_the_options_card() {
+        let (_, options) = options_stops(&panel_remembering(&["a"]), 900.0);
+
+        assert_eq!(options[2].id.as_ref(), Some(&HISTORY_ID));
+        let blank = CommandPanel::new();
+        let empty = Stops::of(blank.content(), iced::Size::new(900.0, 700.0));
+        assert!(empty.with_id(HISTORY_ID).is_some(), "also with no history");
     }
 }

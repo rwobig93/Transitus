@@ -73,4 +73,4 @@
 - Fuzz: `fuzz/src/bundle_check.rs` `assert_valid` is the shared "imported bundle validates" check and a test requires every import harness to call it; `vt_parser` stops feeding after 2^21 `feed_work` units (WorkBudget), so slow-input findings are judged by the work cap, not wall time
 - `cargo xtask docs-links` (also run by lint and pre-push) checks docs links, anchors and the docs/README.md index; code in xtask/src/commands/lint/docs_links.rs
 - window_modes title test fails only under a manual --all-features run (e2e-update-hooks adds TEST BUILD); no gate enables it
-- linux-check.sh installs dbus-daemon and sets TRANSITUS_REQUIRE_DBUS=1; the CI Linux image has no dbus-daemon, so the private-bus logind test prints SKIPPED in test:linux
+- linux-check.sh installs dbus-daemon and sets TRANSITUS_REQUIRE_DBUS=1; the CI Linux image installs dbus-daemon and sets TRANSITUS_REQUIRE_DBUS=1

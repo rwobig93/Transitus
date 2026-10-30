@@ -10,7 +10,7 @@ For the scripting basics (the Scripts panel, parameters, capabilities) see [Scri
 
 The package carries a read-only `builtin-scripts` folder next to the program (where it lands per package: [Deployment](../admin/deployment.md#built-in-scripts))
 
-- The **Scripts** panel lists them in a **Built-in** group below your own scripts. **Run** and **Run...** work as for your own scripts
+- The **Scripts** panel lists them in a **Built-in** group below your own scripts. **Run (Defaults)** and **Run (Prompt All)** work as for your own scripts
 - **Copy to my library** copies one script to `sysadmin/` in your script folder, where you can edit it and run it from your own list
 - `transitus-cli run-script builtin:linux/<script>.py` runs one from the command line, see [Built-in scripts](cli-and-scheduler.md#built-in-scripts)
 - A build run from the source tree has no `builtin-scripts` folder, so the group is absent
@@ -21,10 +21,10 @@ Python scripts need the [local automation API](scripting.md#the-local-automation
 
 1. Open the host from a saved SSH session. A tab opened with quick connect is refused by every script that can change something
 2. Select that tab, then open the **Scripts** panel
-3. In the **Built-in** group choose **Run...** next to the script. The parameter form opens with the defaults filled in
-4. Fill in the values and choose **Run**. The row reads `<script> - running`, and its log fills as the commands run
+3. In the **Built-in** group choose **Run (Prompt All)** under the script. The parameter form opens with the defaults filled in
+4. Fill in the values and choose **Run**. A row for the script appears in **Script Run History** with a **Running** pill; choose it to follow the log as the commands run
 5. Answer the questions as they appear: the sudo password (once) and the confirmation of the plan
-6. Read the summary at the end of the log. It lists every step as applied, skipped, failed or not run
+6. Read the summary at the end of the output. It lists every step as applied, skipped, failed or not run
 
 You can also find a built-in script by name in the **Search scripts** box of the bar beside the drawer tabs while the **Scripts** tab is active: choose it from the list and its **Run (Defaults)**, **Run (Prompt All)** and **Properties** buttons appear beside the box
 

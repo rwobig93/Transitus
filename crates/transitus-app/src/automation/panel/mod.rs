@@ -125,7 +125,6 @@ impl ScriptsPanel {
 
     /// A panel whose runs take their time from `clock`.
     #[cfg(test)]
-    #[allow(dead_code, reason = "the run list tests drive time with it")]
     pub fn with_clock(clock: std::sync::Arc<dyn super::history::RunClock>) -> Self {
         Self {
             history: RunHistory::new(clock),

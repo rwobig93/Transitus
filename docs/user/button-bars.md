@@ -127,7 +127,7 @@ The rules are checked while you type and again when a bar is loaded or imported.
 
 ## Ask for values when pressed
 
-Tick **Ask for values when pressed** on a **Run script** row to have the button open the script's parameter form instead of starting it at once. The form is the one of **Run...** in the [Scripts panel](scripting.md#script-parameters) and shows every parameter the script declares. The button's arguments fill in the matching fields as their defaults, so you can change them before you press **Run**; arguments the script does not declare are passed on unchanged. **Cancel**, Esc or closing the window starts nothing. Hover the box for a short reminder; the keyboard reaches it with Tab and Space ticks it
+Tick **Ask for values when pressed** on a **Run script** row to have the button open the script's parameter form instead of starting it at once. The form is the one of **Run (Prompt All)** in the [Scripts panel](scripting.md#script-parameters) and shows every parameter the script declares. The button's arguments fill in the matching fields as their defaults, so you can change them before you press **Run**; arguments the script does not declare are passed on unchanged. **Cancel**, Esc or closing the window starts nothing. Hover the box for a short reminder; the keyboard reaches it with Tab and Space ticks it
 
 - A script without a `transitus:parameters` block has nothing to ask for: pressing the button starts nothing and the bar says so. Clear the box for such a script
 - An argument that does not fit its declaration (a number that is not a number, a value that is not one of the `choices`) is refused when you press the button, with a notice in the bar naming the parameter, before any form opens

@@ -2,8 +2,6 @@
 //! [`RunHistory`] owns the list and takes its time from a [`RunClock`], so elapsed times are
 //! tested without waiting.
 
-#![allow(dead_code, reason = "the run list reads these")]
-
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};

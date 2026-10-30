@@ -14,7 +14,7 @@ use super::RunEvent;
 use super::caps::{CapsDetails, CapsRead, ScriptCaps};
 use super::drops::ImportReport;
 use super::history::{RunHistory, RunRecord};
-use crate::panels::{PanelHost, PanelId, Slot};
+use crate::panels::{PanelHost, PanelId, QuickLayout, Slot};
 use crate::strings;
 use crate::style;
 use crate::widgets::ui::ButtonKind;
@@ -27,11 +27,19 @@ const PANEL_ID: &str = "scripts";
 const REFRESH_ID: widget::Id = widget::Id::new("scripts-refresh");
 /// The name filter, the control that takes keyboard focus when the panel is focused (F6).
 const FILTER_ID: widget::Id = widget::Id::new("scripts-filter");
+/// The search box in the drawer bar; the drawer filter keeps its own id because both are on screen.
+const BAR_FILTER_ID: widget::Id = widget::Id::new("scripts-bar-filter");
 const TEXT_SIZE: f32 = 12.0;
+const SMALL_TEXT_SIZE: f32 = 11.0;
 const GAP: f32 = 4.0;
 /// The shares of the pane width of the script list and the run history.
 const LIST_PORTION: u16 = 2;
 const RUNS_PORTION: u16 = 3;
+/// The narrowest the bar keeps the search box, the selected name and the buttons; below it the
+/// bar scrolls.
+const BAR_MIN_WIDTH: f32 = 560.0;
+/// The widest the selected script's name grows in the bar.
+const NAME_MAX_WIDTH: f32 = 120.0;
 
 /// Identifies a run for the life of the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +83,10 @@ pub enum Message {
     OpenRun(RunId),
     /// The filter text changed.
     FilterChanged(String),
+    /// Script `name` was chosen in the bar's search box: select it and show its name in the filter.
+    PickScript(String),
+    /// Script `name` was chosen in the drawer list: select it, leaving the filter alone.
+    SelectScript(String),
     DismissNotice,
     /// The manifests of list generation `generation`, in list order, were read, with the
     /// grants file; `grants_problem` is why that file is invalid.
@@ -94,6 +106,8 @@ pub struct ScriptsPanel {
     /// Counts the lists set, so a late manifest read for an older list is dropped.
     generation: u64,
     filter: ScriptFilter,
+    /// The full name of the script whose buttons the bar shows.
+    selected: Option<String>,
     history: RunHistory,
     /// The panel is docked or shown, so its clocks are on screen.
     visible: bool,
@@ -162,6 +176,7 @@ impl ScriptsPanel {
     pub fn set_library(&mut self, root: &Path, scripts: Vec<LibraryScript>) -> CapsRead {
         self.root = Some(root.to_owned());
         self.library = pending(scripts);
+        self.forget_unlisted_selection();
         self.caps_read()
     }
 
@@ -169,7 +184,26 @@ impl ScriptsPanel {
     /// the group. Only the read the latest of this and [`Self::set_library`] returned counts.
     pub fn set_builtin(&mut self, scripts: Vec<LibraryScript>) -> CapsRead {
         self.builtin = pending(scripts);
+        self.forget_unlisted_selection();
         self.caps_read()
+    }
+
+    /// Drops the selection when its script is no longer listed.
+    fn forget_unlisted_selection(&mut self) {
+        if self
+            .selected
+            .as_deref()
+            .is_some_and(|name| !self.is_listed(name))
+        {
+            self.selected = None;
+        }
+    }
+
+    fn is_listed(&self, name: &str) -> bool {
+        self.library
+            .iter()
+            .chain(&self.builtin)
+            .any(|(script, _)| script.name == name)
     }
 
     /// A read of every script on show, the library's first.
@@ -237,7 +271,16 @@ impl ScriptsPanel {
     pub fn update(&mut self, message: Message) {
         match message {
             Message::Cancel(id) => self.history.request_cancel(id),
-            Message::FilterChanged(text) => self.filter = ScriptFilter::new(text),
+            Message::FilterChanged(text) => {
+                self.filter = ScriptFilter::new(text);
+                self.selected = None;
+            }
+            Message::PickScript(name) if self.is_listed(&name) => {
+                self.filter = ScriptFilter::new(library::displayed(&name).to_owned());
+                self.selected = Some(name);
+            }
+            Message::SelectScript(name) if self.is_listed(&name) => self.selected = Some(name),
+            Message::PickScript(_) | Message::SelectScript(_) => {}
             Message::Imported(report) => self.set_notice(report.notice()),
             Message::DismissNotice => {
                 self.notice = None;
@@ -337,15 +380,16 @@ impl PanelHost<crate::app::Message> for ScriptsPanel {
     }
 
     fn quick_actions(&self) -> Option<Element<'_, crate::app::Message>> {
-        let buttons = self.quick_buttons();
-        let controls: Element<'_, Message> = if buttons.is_empty() {
-            text(strings::SCRIPTS_NO_SCRIPTS).size(TEXT_SIZE).into()
-        } else {
-            row(buttons).spacing(GAP).align_y(Alignment::Center).into()
-        };
         Some(
-            controls.map(|message| crate::app::Message::Automation(super::Message::Panel(message))),
+            self.bar()
+                .map(|message| crate::app::Message::Automation(super::Message::Panel(message))),
         )
+    }
+
+    fn quick_layout(&self) -> QuickLayout {
+        QuickLayout::Fill {
+            min_width: BAR_MIN_WIDTH,
+        }
     }
 
     fn header_actions(&self) -> Option<Element<'_, crate::app::Message>> {
@@ -411,6 +455,7 @@ mod tests {
                 [
                     "[DismissNotice]",
                     "[]",
+                    "[SelectScript(\"backup.lua\")]",
                     "[Run(\"backup.lua\")]",
                     "[Properties(\"backup.lua\")]",
                     "[OpenRun(RunId(7))]",

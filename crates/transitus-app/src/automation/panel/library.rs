@@ -1,14 +1,22 @@
 //! The library half of the Scripts panel: the name filter, one two-row item per library and
-//! built-in script, and the drawer strip's quick buttons.
+//! built-in script, and the drawer bar's search box with the buttons of the selected script.
 
-use iced::widget::{column, row, text};
+use std::fmt;
+
+use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length};
 use transitus_script::host::{BuiltinLibrary, LibraryScript};
 
-use super::{FILTER_ID, GAP, LIST_PORTION, Message, ScriptsPanel, TEXT_SIZE};
+use super::{
+    BAR_FILTER_ID, FILTER_ID, GAP, LIST_PORTION, Message, NAME_MAX_WIDTH, SMALL_TEXT_SIZE,
+    ScriptsPanel, TEXT_SIZE,
+};
 use crate::automation::caps::ScriptCaps;
 use crate::strings;
 use crate::style;
+use crate::widgets::filter_select::filter_select;
+use crate::widgets::key_button::key_button;
+use crate::widgets::selection_cue::marked;
 use crate::widgets::ui::ButtonKind;
 
 /// The name filter of the list: a script shows while its displayed name contains the text.
@@ -37,21 +45,36 @@ impl ScriptFilter {
 }
 
 /// The name a script is listed under.
-fn displayed(name: &str) -> &str {
+pub(super) fn displayed(name: &str) -> &str {
     name.strip_prefix(BuiltinLibrary::PREFIX).unwrap_or(name)
 }
 
-/// One script of the list: its name, then its buttons. A built-in script also offers to copy
-/// itself into the library, because it cannot be edited where it is.
+/// One script of the list: its name, then its buttons. The name selects the script. A built-in
+/// script also offers to copy itself into the library, because it cannot be edited where it is.
 struct ScriptRow<'a> {
     script: &'a LibraryScript,
     builtin: bool,
     prompt_all: bool,
+    selected: bool,
 }
 
 impl<'a> ScriptRow<'a> {
     fn view(self) -> Element<'a, Message> {
         let name = || self.script.name.clone();
+        let pick = if self.selected {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Ghost
+        };
+        let title = key_button(marked(
+            text(displayed(&self.script.name)).size(TEXT_SIZE),
+            self.selected,
+            TEXT_SIZE,
+        ))
+        .padding(style::COMPACT_PADDING)
+        .width(Length::Fill)
+        .style(pick.style())
+        .on_press(Message::SelectScript(name()));
         let mut buttons = row![
             ButtonKind::Secondary
                 .compact(strings::SCRIPTS_LIST_RUN_DEFAULTS)
@@ -72,12 +95,7 @@ impl<'a> ScriptRow<'a> {
                     .on_press(Message::CopyBuiltin(name())),
             );
         }
-        column![
-            text(displayed(&self.script.name)).size(TEXT_SIZE),
-            buttons.wrap()
-        ]
-        .spacing(GAP)
-        .into()
+        column![title, buttons.wrap()].spacing(GAP).into()
     }
 }
 
@@ -105,6 +123,7 @@ impl ScriptsPanel {
                     script,
                     builtin,
                     prompt_all: self.can_prompt_all(&script.name),
+                    selected: self.selected.as_deref() == Some(script.name.as_str()),
                 }
                 .view()
             })
@@ -154,23 +173,102 @@ impl ScriptsPanel {
         filter.into()
     }
 
-    /// One button per library script for the drawer strip: a script with parameters opens its
-    /// form, any other runs at once. The built-in group stays in the drawer.
-    pub(super) fn quick_buttons(&self) -> Vec<Element<'_, Message>> {
-        self.library
-            .iter()
-            .map(|(script, caps)| {
-                let name = script.name.clone();
-                ButtonKind::Secondary
-                    .compact(script.name.as_str())
-                    .on_press(if caps.has_parameters() {
-                        Message::RunAsk(name)
-                    } else {
-                        Message::Run(name)
-                    })
-                    .into()
-            })
-            .collect()
+    /// The bar: a search box over every script, then the selected script's name when the box
+    /// does not already hold it, then that script's buttons.
+    pub(super) fn bar(&self) -> Element<'_, Message> {
+        let empty = if self.library.is_empty() && self.builtin.is_empty() {
+            strings::SCRIPTS_NO_SCRIPTS
+        } else {
+            strings::SCRIPTS_NO_MATCH
+        };
+        let search = filter_select(
+            self.choices(),
+            self.filter.text(),
+            Message::FilterChanged,
+            |choice| Message::PickScript(choice.name),
+        )
+        .id(BAR_FILTER_ID)
+        .placeholder(strings::SCRIPTS_SEARCH_PLACEHOLDER)
+        .empty_text(empty)
+        .text_size(TEXT_SIZE)
+        .padding([1.0, 4.0])
+        .width(Length::Fill);
+        let mut bar = row![search].spacing(GAP).align_y(Alignment::Center);
+        let Some(name) = self.selected.as_deref() else {
+            return bar.into();
+        };
+        if self.filter.text().trim() != displayed(name) {
+            bar = bar.push(
+                container(
+                    text(displayed(name))
+                        .size(SMALL_TEXT_SIZE)
+                        .style(crate::theme::secondary_text),
+                )
+                .max_width(NAME_MAX_WIDTH)
+                .clip(true),
+            );
+        }
+        bar.push(
+            ButtonKind::Secondary
+                .compact(strings::SCRIPTS_LIST_RUN_DEFAULTS)
+                .on_press(Message::Run(name.to_owned())),
+        )
+        .push(
+            ButtonKind::Secondary
+                .compact(strings::SCRIPTS_LIST_RUN_PROMPT_ALL)
+                .on_press_maybe(
+                    self.can_prompt_all(name)
+                        .then(|| Message::RunAsk(name.to_owned())),
+                ),
+        )
+        .push(
+            ButtonKind::Secondary
+                .compact(strings::SCRIPTS_LIST_PROPERTIES)
+                .on_press(Message::Properties(name.to_owned())),
+        )
+        .into()
+    }
+
+    /// The scripts the bar's search box offers: the library's then the built-in ones, those the
+    /// filter lets through.
+    fn choices(&self) -> Vec<ScriptChoice> {
+        let listed = |scripts: &[(LibraryScript, ScriptCaps)], builtin| {
+            scripts
+                .iter()
+                .filter(|(script, _)| self.filter.matches(script))
+                .map(|(script, _)| ScriptChoice::of(script, builtin))
+                .collect::<Vec<_>>()
+        };
+        let mut choices = listed(&self.library, false);
+        choices.extend(listed(&self.builtin, true));
+        choices
+    }
+}
+
+/// One entry of the bar's search list: the script's full name and how the list names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ScriptChoice {
+    pub(super) name: String,
+    display: String,
+}
+
+impl ScriptChoice {
+    fn of(script: &LibraryScript, builtin: bool) -> Self {
+        let shown = displayed(&script.name);
+        Self {
+            name: script.name.clone(),
+            display: if builtin {
+                strings::scripts_builtin_choice(shown)
+            } else {
+                shown.to_owned()
+            },
+        }
+    }
+}
+
+impl fmt::Display for ScriptChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.display)
     }
 }
 
@@ -232,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn a_script_row_is_its_name_over_its_buttons_and_says_nothing_of_its_permissions() {
+    fn a_script_row_is_its_name_button_over_its_buttons_and_says_nothing_of_its_permissions() {
         let dir = tempfile::tempdir().expect("dir");
         let mut panel = ScriptsPanel::default();
         let read = panel.set_library(
@@ -250,6 +348,7 @@ mod tests {
         assert_eq!(
             shown,
             [
+                "",
                 "api.lua",
                 strings::SCRIPTS_LIST_RUN_DEFAULTS,
                 strings::SCRIPTS_LIST_RUN_PROMPT_ALL,
@@ -280,8 +379,10 @@ mod tests {
             pressed(&panel),
             [
                 "[]",
+                "[SelectScript(\"plain.lua\")]",
                 "[Run(\"plain.lua\")]",
                 "[Properties(\"plain.lua\")]",
+                "[SelectScript(\"asks.lua\")]",
                 "[Run(\"asks.lua\")]",
                 "[RunAsk(\"asks.lua\")]",
                 "[Properties(\"asks.lua\")]",
@@ -289,40 +390,338 @@ mod tests {
         );
     }
 
+    /// A panel listing library script `mine.lua` (no parameters) and `asks.lua` (parameters),
+    /// manifests read.
+    fn library_panel(dir: &std::path::Path) -> ScriptsPanel {
+        let mut panel = ScriptsPanel::default();
+        let read = panel.set_library(
+            dir,
+            vec![
+                library_script(dir, "mine.lua", "print('x')\n"),
+                library_script(dir, "asks.lua", ASKS),
+            ],
+        );
+        panel.update(read.load());
+        panel
+    }
+
+    fn shown_choices(panel: &ScriptsPanel) -> Vec<String> {
+        panel.choices().iter().map(ToString::to_string).collect()
+    }
+
+    /// The messages each control of the bar sends on Enter, in focus order, past the search box.
+    fn bar_pressed(panel: &ScriptsPanel) -> Vec<String> {
+        use iced::keyboard::key::Named;
+
+        Probe::new(panel.bar())
+            .activate_each(Named::Enter)
+            .into_iter()
+            .skip(1)
+            .map(|messages| format!("{messages:?}"))
+            .collect()
+    }
+
+    const BUTTONS: [&str; 3] = [
+        strings::SCRIPTS_LIST_RUN_DEFAULTS,
+        strings::SCRIPTS_LIST_RUN_PROMPT_ALL,
+        strings::SCRIPTS_LIST_PROPERTIES,
+    ];
+
     #[test]
-    fn the_strip_runs_library_scripts_and_asks_for_the_parameters_of_one_that_has_them() {
+    fn the_bar_searches_builtin_scripts_too_and_never_says_no_scripts_while_one_exists() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = ScriptsPanel::default();
+        let _ = panel.set_library(dir.path(), Vec::new());
+        let _ = panel.set_builtin(vec![
+            builtin_script(dir.path(), "disks.py", ""),
+            builtin_script(dir.path(), "users.py", ""),
+        ]);
+
+        assert_eq!(
+            shown_choices(&panel),
+            ["disks.py - built-in", "users.py - built-in"]
+        );
+        panel.update(Message::FilterChanged("DISK".to_owned()));
+        assert_eq!(shown_choices(&panel), ["disks.py - built-in"]);
+        assert!(!texts(panel.bar()).contains(&strings::SCRIPTS_NO_SCRIPTS.to_owned()));
+
+        panel.update(Message::PickScript("builtin:disks.py".to_owned()));
+        assert_eq!(panel.selected.as_deref(), Some("builtin:disks.py"));
+        assert_eq!(panel.filter.text(), "disks.py");
+        assert_eq!(texts(panel.bar()), BUTTONS);
+    }
+
+    #[test]
+    fn the_bar_offers_what_the_list_filter_lets_through_and_tells_same_named_scripts_apart() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = ScriptsPanel::default();
+        let _ = panel.set_library(
+            dir.path(),
+            vec![
+                named(dir.path(), "Backup.lua"),
+                named(dir.path(), "sync.lua"),
+            ],
+        );
+        let _ = panel.set_builtin(vec![
+            builtin_script(dir.path(), "sync.lua", ""),
+            builtin_script(dir.path(), "builtin.py", ""),
+        ]);
+
+        panel.update(Message::FilterChanged("  SYNC ".to_owned()));
+        assert_eq!(shown_choices(&panel), ["sync.lua", "sync.lua - built-in"]);
+        panel.update(Message::FilterChanged("builtin".to_owned()));
+        assert_eq!(
+            shown_choices(&panel),
+            ["builtin.py - built-in"],
+            "the prefix is not part of the name"
+        );
+        for text in ["", "back", "sync", "zzz"] {
+            panel.update(Message::FilterChanged(text.to_owned()));
+            let listed = |scripts: &[(LibraryScript, ScriptCaps)]| {
+                scripts
+                    .iter()
+                    .filter(|(script, _)| panel.filter.matches(script))
+                    .count()
+            };
+            assert_eq!(
+                panel.choices().len(),
+                listed(&panel.library) + listed(&panel.builtin),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_bar_and_the_drawer_share_one_filter_under_two_ids() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = library_panel(dir.path());
+
+        panel.update(Message::FilterChanged("asks".to_owned()));
+        let drawer = texts(panel.library_view());
+        assert!(drawer.contains(&"asks.lua".to_owned()));
+        assert!(!drawer.contains(&"mine.lua".to_owned()));
+        assert_eq!(shown_choices(&panel), ["asks.lua"]);
+
+        let bar_ids = stops(&panel, 900.0).ids();
+        let mut probe = Probe::new(panel.library_view());
+        let mut drawer_stops = Stops::default();
+        probe.operate(&mut drawer_stops);
+        let drawer_ids = drawer_stops.ids();
+        assert!(bar_ids.contains(&Some(BAR_FILTER_ID)));
+        assert!(drawer_ids.contains(&Some(FILTER_ID)));
+        assert!(
+            bar_ids
+                .iter()
+                .all(|id| id.is_none() || !drawer_ids.contains(id)),
+            "{bar_ids:?} {drawer_ids:?}"
+        );
+    }
+
+    #[test]
+    fn the_buttons_of_a_script_picked_in_the_bar_replace_the_name_label() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = library_panel(dir.path());
+        assert_eq!(
+            bar_pressed(&panel),
+            Vec::<String>::new(),
+            "nothing selected"
+        );
+        assert_eq!(texts(panel.bar()), Vec::<String>::new());
+
+        panel.update(Message::PickScript("asks.lua".to_owned()));
+
+        assert_eq!(panel.filter.text(), "asks.lua");
+        assert_eq!(texts(panel.bar()), BUTTONS, "the box holds the name");
+        assert_eq!(
+            bar_pressed(&panel),
+            [
+                "[Run(\"asks.lua\")]",
+                "[RunAsk(\"asks.lua\")]",
+                "[Properties(\"asks.lua\")]",
+            ]
+        );
+        panel.update(Message::PickScript("unlisted.lua".to_owned()));
+        assert_eq!(panel.selected.as_deref(), Some("asks.lua"));
+    }
+
+    #[test]
+    fn prompt_all_in_the_bar_follows_the_drawer_rule() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = ScriptsPanel::default();
+        let read = panel.set_library(
+            dir.path(),
+            vec![
+                library_script(dir.path(), "mine.lua", "print('x')\n"),
+                library_script(dir.path(), "asks.lua", ASKS),
+            ],
+        );
+        panel.update(Message::PickScript("asks.lua".to_owned()));
+        assert_eq!(
+            bar_pressed(&panel).len(),
+            2,
+            "pending manifest: no form yet"
+        );
+        panel.update(read.load());
+        assert_eq!(bar_pressed(&panel).len(), 3);
+
+        panel.update(Message::PickScript("mine.lua".to_owned()));
+        assert_eq!(
+            bar_pressed(&panel).len(),
+            2,
+            "no parameters, nothing to ask"
+        );
+    }
+
+    #[test]
+    fn editing_the_filter_anywhere_drops_the_selection_and_a_refresh_keeps_a_listed_one() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = library_panel(dir.path());
+        panel.update(Message::PickScript("mine.lua".to_owned()));
+
+        let _ = panel.set_library(
+            dir.path(),
+            vec![library_script(dir.path(), "mine.lua", "print('x')\n")],
+        );
+        assert_eq!(panel.selected.as_deref(), Some("mine.lua"));
+        assert_eq!(panel.filter.text(), "mine.lua");
+
+        let _ = panel.set_library(dir.path(), vec![named(dir.path(), "other.lua")]);
+        assert_eq!(panel.selected, None, "the script is gone");
+
+        panel.update(Message::SelectScript("other.lua".to_owned()));
+        panel.update(Message::FilterChanged("o".to_owned()));
+        assert_eq!(panel.selected, None);
+        assert!(texts(panel.bar()).is_empty());
+    }
+
+    #[test]
+    fn a_script_picked_in_the_drawer_shows_its_name_beside_the_box_and_marks_its_row() {
+        use crate::widgets::selection_cue::{Shape, probe::flags};
+
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = library_panel(dir.path());
+        let marked = |panel: &ScriptsPanel| flags(panel.library_view(), Shape::Marker);
+        assert_eq!(marked(&panel), [false, false]);
+
+        panel.update(Message::SelectScript("asks.lua".to_owned()));
+
+        assert_eq!(panel.filter.text(), "", "the shared filter is left alone");
+        assert_eq!(marked(&panel), [false, true]);
+        let mut shown = vec!["asks.lua"];
+        shown.extend(BUTTONS);
+        assert_eq!(texts(panel.bar()), shown);
+
+        panel.update(Message::SelectScript("mine.lua".to_owned()));
+        assert_eq!(marked(&panel), [true, false]);
+        panel.update(Message::SelectScript("mine.lua".to_owned()));
+        assert_eq!(marked(&panel), [true, false], "clicking it again keeps it");
+
+        panel.update(Message::PickScript("asks.lua".to_owned()));
+        assert_eq!(
+            marked(&panel),
+            [true],
+            "a bar pick marks its row, the only one left"
+        );
+        assert_eq!(texts(panel.bar()), BUTTONS, "the box shows the name");
+    }
+
+    #[test]
+    fn the_drawer_row_name_is_a_tab_stop_before_its_buttons_and_enter_and_space_select_it() {
         use iced::keyboard::key::Named;
 
         let dir = tempfile::tempdir().expect("dir");
-        let mut panel = ScriptsPanel::default();
-        let quick = |panel: &ScriptsPanel| {
-            Probe::new(PanelHost::quick_actions(panel).expect("quick actions"))
-                .activate_each(Named::Enter)
+        let panel = library_panel(dir.path());
+
+        for key in [Named::Enter, Named::Space] {
+            let first: Vec<String> = Probe::new(panel.library_view())
+                .activate_each(key)
                 .into_iter()
-                .flatten()
-                .map(|message| format!("{message:?}"))
-                .collect::<Vec<_>>()
+                .take(5)
+                .map(|messages| format!("{messages:?}"))
+                .collect();
+            assert_eq!(
+                first,
+                [
+                    "[]",
+                    "[SelectScript(\"mine.lua\")]",
+                    "[Run(\"mine.lua\")]",
+                    "[Properties(\"mine.lua\")]",
+                    "[SelectScript(\"asks.lua\")]",
+                ],
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_box_takes_the_free_width_and_leaves_the_buttons_theirs() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = library_panel(dir.path());
+        let alone = stops(&panel, 1200.0);
+        assert_eq!(alone.0.len(), 1);
+        assert!(alone.0[0].1.width > 1100.0, "{:?}", alone.0[0].1);
+
+        panel.update(Message::PickScript("asks.lua".to_owned()));
+        let picked = stops(&panel, 1200.0);
+        let [search, run, ask, properties] = &picked.0[..] else {
+            panic!("the box and three buttons: {:?}", picked.0);
         };
-        let _ = panel.set_library(dir.path(), Vec::new());
-        assert!(quick(&panel).is_empty(), "an empty library has no buttons");
+        let buttons = run.1.width + ask.1.width + properties.1.width;
+        assert!(search.1.width > buttons, "{:?}", picked.0);
+        assert!(search.1.x + search.1.width <= run.1.x);
+        assert!(run.1.x < ask.1.x && ask.1.x < properties.1.x);
+        for (_, bounds) in &picked.0 {
+            assert!(bounds.height <= 22.0, "{bounds:?}");
+        }
 
-        let scripts = vec![
-            library_script(dir.path(), "a.lua", "print('x')\n"),
-            library_script(dir.path(), "b.lua", ASKS),
-        ];
-        let read = panel.set_library(dir.path(), scripts);
-        panel.update(read.load());
-        let read = panel.set_builtin(vec![builtin_script(dir.path(), "c.lua", "")]);
-        panel.update(read.load());
-
-        assert_eq!(
-            quick(&panel),
-            [
-                "Automation(Panel(Run(\"a.lua\")))",
-                "Automation(Panel(RunAsk(\"b.lua\")))"
-            ],
-            "built-in scripts are not in the strip"
+        let mut named_panel = library_panel(dir.path());
+        named_panel.update(Message::SelectScript("asks.lua".to_owned()));
+        let named = stops(&named_panel, 1200.0);
+        assert_eq!(named.0.len(), 4, "the label is not a stop");
+        assert!(
+            named.0[0].1.width < picked.0[0].1.width,
+            "the label takes room"
         );
+        assert_eq!(
+            PanelHost::quick_layout(&panel),
+            crate::panels::QuickLayout::Fill { min_width: 560.0 }
+        );
+    }
+
+    /// Every keyboard stop of a laid out view: its id and bounds, in focus order.
+    #[derive(Default)]
+    struct Stops(Vec<(Option<iced::widget::Id>, iced::Rectangle)>);
+
+    impl Stops {
+        fn ids(&self) -> Vec<Option<iced::widget::Id>> {
+            self.0.iter().map(|(id, _)| id.clone()).collect()
+        }
+    }
+
+    impl iced::advanced::widget::Operation for Stops {
+        fn focusable(
+            &mut self,
+            id: Option<&iced::widget::Id>,
+            bounds: iced::Rectangle,
+            _: &mut dyn iced::advanced::widget::operation::focusable::Focusable,
+        ) {
+            self.0.push((id.cloned(), bounds));
+        }
+
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+    }
+
+    /// The stops of `panel`'s bar in a strip `width` wide.
+    fn stops(panel: &ScriptsPanel, width: f32) -> Stops {
+        let mut probe = Probe::sized(panel.bar(), iced::Size::new(width, 26.0));
+        let mut stops = Stops::default();
+        probe.operate(&mut stops);
+        stops
     }
 
     #[test]
@@ -330,7 +729,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let mut panel = ScriptsPanel::default();
         let _ = panel.set_library(dir.path(), vec![library_script(dir.path(), "mine.lua", "")]);
-        let mine = ["[]", "[Run(\"mine.lua\")]", "[Properties(\"mine.lua\")]"];
+        let mine = [
+            "[]",
+            "[SelectScript(\"mine.lua\")]",
+            "[Run(\"mine.lua\")]",
+            "[Properties(\"mine.lua\")]",
+        ];
         assert_eq!(pressed(&panel), mine);
 
         let script = builtin_script(
@@ -345,8 +749,10 @@ mod tests {
             pressed(&panel),
             [
                 "[]",
+                "[SelectScript(\"mine.lua\")]",
                 "[Run(\"mine.lua\")]",
                 "[Properties(\"mine.lua\")]",
+                "[SelectScript(\"builtin:a.lua\")]",
                 "[Run(\"builtin:a.lua\")]",
                 "[Properties(\"builtin:a.lua\")]",
                 "[CopyBuiltin(\"builtin:a.lua\")]",

@@ -26,6 +26,8 @@ Python scripts need the [local automation API](scripting.md#the-local-automation
 5. Answer the questions as they appear: the sudo password (once) and the confirmation of the plan
 6. Read the summary at the end of the log. It lists every step as applied, skipped, failed or not run
 
+You can also find a built-in script by name in the **Search scripts** box of the bar beside the drawer tabs while the **Scripts** tab is active: choose it from the list and its **Run (Defaults)**, **Run (Prompt All)** and **Properties** buttons appear beside the box
+
 From the command line, name the tab with `--tab`:
 
 ```bash

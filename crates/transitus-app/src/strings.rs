@@ -5090,6 +5090,15 @@ pub fn scripts_no_match(filter: &str) -> String {
     format!("{SCRIPTS_NO_MATCH} \"{filter}\"")
 }
 
+pub const SCRIPTS_SEARCH_PLACEHOLDER: &str = "Search scripts";
+pub const SCRIPTS_BUILTIN_TAG: &str = "built-in";
+
+/// How the bar's search list names a built-in script, so it differs from a library script of
+/// the same name.
+pub fn scripts_builtin_choice(name: &str) -> String {
+    format!("{name} - {SCRIPTS_BUILTIN_TAG}")
+}
+
 // Scripts panel parameters
 
 /// Shown once when a run starts with no tab open.

@@ -1908,13 +1908,15 @@ impl App {
     /// Hands a message to the send panel, then delivers the send it asks for (if any) to its
     /// target sessions. The snapshot of open tabs is refreshed first so the send resolves
     /// against what is open now. The task focuses the confirmation popup when the message
-    /// opened it.
+    /// opened it, and the text box after a key chip.
     fn route_command_panel(&mut self, message: command_panel::Message) -> Task<Message> {
         self.refresh_command_panel();
         let groups_change = matches!(
             message,
             command_panel::Message::SaveGroup | command_panel::Message::DeleteGroup
         );
+        // A key chip takes focus when pressed; typing carries on in the text box.
+        let refocus = matches!(message, command_panel::Message::InsertKey(_));
         let Some(panel) = self
             .panels
             .host_mut::<CommandPanel>(&CommandPanel::panel_id())
@@ -1933,6 +1935,8 @@ impl App {
         }
         let focus = if panel.is_asking() && !was_asking {
             CommandPanel::question_focus().map(Message::CommandPanel)
+        } else if refocus {
+            CommandPanel::input_focus().map(Message::CommandPanel)
         } else {
             Task::none()
         };
@@ -11616,6 +11620,25 @@ mod tests {
         let task = app.update(Message::CommandPanel(command_panel::Message::Cancel));
         assert!(!app.panels.has_popup());
         assert_eq!(task.units(), 0);
+    }
+
+    #[test]
+    fn a_key_chip_press_hands_focus_back_to_the_send_text_box() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(Message::CommandPanel(command_panel::Message::RawToggled(
+            true,
+        )));
+
+        let chip = app.update(Message::CommandPanel(command_panel::Message::InsertKey(
+            transitus_core::button_bar::KeyToken::Tab,
+        )));
+        let typing = app.update(Message::CommandPanel(command_panel::Message::InputChanged(
+            command_panel::Typed("x".to_owned()),
+        )));
+
+        assert_eq!(chip.units(), 1, "the text box takes focus back");
+        assert_eq!(typing.units(), 0, "typing leaves focus alone");
     }
 
     /// Switches Close on action of the send drawer on, opens the drawer and types `show`.

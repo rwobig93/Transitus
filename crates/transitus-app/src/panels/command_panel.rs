@@ -932,6 +932,11 @@ impl CommandPanel {
         popup::focus(CONFIRM_POPUP)
     }
 
+    /// The task that puts the caret back in the drawer's text box.
+    pub fn input_focus() -> Task<Message> {
+        widget::operation::focus(INPUT_ID)
+    }
+
     /// The confirmation of the pending question: Cancel is the safe default, so a stray Enter
     /// sends and removes nothing.
     fn confirm_popup(&self) -> Option<Popup<'_, Message>> {
@@ -3465,6 +3470,14 @@ mod tests {
             "{:?}",
             editor.bounds
         );
+    }
+
+    #[test]
+    fn the_input_focus_task_reaches_the_drawers_text_box() {
+        let (panel, ..) = fake_tabs(1);
+        let mut probe = Probe::sized(panel.content(), iced::Size::new(900.0, 700.0));
+
+        assert_eq!(probe.apply(CommandPanel::input_focus()), 1);
     }
 
     fn char_key(text: &str) -> iced::Event {

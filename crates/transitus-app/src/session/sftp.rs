@@ -2,10 +2,11 @@
 //!
 //! # On demand, not automatic
 //!
-//! A connected SSH tab shows an "Open SFTP" button in its status bar; the panel is created when
-//! the user presses it and the button then reads "Close SFTP". Opening one on every connect
-//! would put a two-pane browser in the bottom drawer for every shell tab (most are never used
-//! for file transfer) and would open an extra SFTP channel on servers that only offer a shell.
+//! The "Open SFTP" tab of the drawer (`panels::sftp_launcher`) offers it for the active tab of the
+//! focused window when that is a connected SSH tab; the panel is created when the user presses
+//! it and the launcher then reads "Close SFTP". Opening one on every connect would put a two-pane
+//! browser in the bottom drawer for every shell tab (most are never used for file transfer) and
+//! would open an extra SFTP channel on servers that only offer a shell.
 //!
 //! # Life of a panel
 //!
@@ -19,9 +20,10 @@
 //!    (and a notice otherwise); a connection that ended or was replaced while opening opens no
 //!    panel, and the session is never touched either way.
 //! 3. The panel closes (its transfers are cancelled and its channel released) when the user
-//!    presses "Close SFTP", when its tab closes ([`SessionSftp::close`], called next to
-//!    `Sessions::close` on every `TabClosed`), and when the connection ends or is replaced by a
-//!    reconnect ([`SessionSftp::reconcile`], called after every session change).
+//!    presses "Close SFTP" (in the launcher or the panel header), when its tab closes
+//!    ([`SessionSftp::close`], called next to `Sessions::close` on every `TabClosed`), and when the
+//!    connection ends or is replaced by a reconnect ([`SessionSftp::reconcile`], called after
+//!    every session change).
 //!
 //! An opened panel becomes a tab of the bottom strip and opens as the bottom drawer. "Close SFTP"
 //! (and Ctrl+Shift+F) always closes the panel, whether or not the drawer shows it, so the
@@ -46,8 +48,8 @@ use transitus_ssh::transfer::{DestinationProbe, TransferProtocol, TransferQueue}
 use super::Sessions;
 use super::status_bar::clean_remote_text;
 use crate::app;
-use crate::panels::Panels;
 use crate::panels::sftp_panel::{OpenSpec, SftpHost, SftpKey, TypedSpec};
+use crate::panels::{PanelId, Panels};
 use crate::strings;
 use crate::workspace::TabId;
 
@@ -162,9 +164,14 @@ fn sftp_unavailable(err: &impl fmt::Display) -> String {
 }
 
 impl SessionSftp {
-    /// Whether `tab` has a panel open (the status bar button reads "Close SFTP").
+    /// Whether `tab` has a panel open (the launcher reads "Close SFTP").
     pub fn is_open(&self, tab: TabId) -> bool {
         self.open.contains_key(&tab)
+    }
+
+    /// The id of the panel `tab` has open.
+    pub fn panel_id(&self, tab: TabId) -> Option<PanelId> {
+        self.open.get(&tab).map(|panel| panel.key.panel_id())
     }
 
     /// Tests: records a panel opened by hand as `tab`'s.
@@ -262,6 +269,7 @@ impl SessionSftp {
             Some(remote) => host.open_for_session(
                 panels,
                 OpenSpec {
+                    tab,
                     key: key.clone(),
                     session_name,
                     remote,
@@ -273,6 +281,7 @@ impl SessionSftp {
             None => host.open_typed_for_session(
                 panels,
                 TypedSpec {
+                    tab,
                     key: key.clone(),
                     session_name,
                     queue: ready.queue,

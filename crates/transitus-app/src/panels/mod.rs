@@ -89,6 +89,8 @@
 pub mod button_bar_panel;
 pub mod dock;
 pub mod session_tree;
+// The Open SFTP tab of the Extensibility drawer.
+pub mod sftp_launcher;
 // 5-7: the per-session SFTP browser and transfer queue.
 pub mod sftp_panel;
 pub mod state;

@@ -3534,6 +3534,14 @@ pub const SESSION_NO_RUNTIME: &str = "Connecting is not available: no async runt
 pub const SESSION_SFTP_OPEN: &str = "Open SFTP";
 pub const SESSION_SFTP_CLOSE: &str = "Close SFTP";
 pub const SESSION_SFTP_NOT_CONNECTED: &str = "SFTP needs a connected SSH session";
+/// The launcher tab: the session it acts on.
+pub fn sftp_launcher_session(title: &str) -> String {
+    format!("Session: {title}")
+}
+/// The launcher tab: the drawer tab of the open SFTP panel.
+pub fn sftp_launcher_open_tab(tab: &str) -> String {
+    format!("Open in the tab {tab}")
+}
 pub const SESSION_DETAILS: &str = "Details";
 pub const SESSION_DETAILS_TITLE: &str = "Session details";
 pub const SESSION_DETAILS_CLOSE: &str = "Close";

@@ -23,7 +23,7 @@ Done when the tab shows your shell prompt. More: [Local shell](sessions.md#local
 | --- | --- |
 | **Sessions** panel (left) | Your saved connections in a [folder tree](folders.md). Double-click one to open it in a tab |
 | Workspace (middle) | Your open sessions as tabs and [tiles](tiling.md), side by side if you split them |
-| Tabs along the bottom edge | The Extensibility drawer: **Send to sessions**, **Button bars**, **Scripts** and SFTP. Click a tab to open its panel, Esc closes it; the **Send to sessions** and **Button bars** panels have a **Close on action** switch in their header |
+| Tabs along the bottom edge | The Extensibility drawer: **Send to sessions**, **Button bars**, **Scripts**, **Open SFTP** and one tab per open SFTP panel. Click a tab to open its panel, Esc closes it; the **Send to sessions** and **Button bars** panels have a **Close on action** switch in their header |
 | Toolbar (top) | The [connect bar](sessions.md#connect-bar), the vault buttons, the **View** menu (Ctrl+Shift+M) and **Settings** (Ctrl+Shift+P) |
 | Status bar (bottom) | The state of the active session, warnings and update notices. Hide it from the [View menu](window-modes.md#view-menu) |
 
@@ -49,7 +49,7 @@ Done when a new tab opens. More: [Connect bar](sessions.md#connect-bar)
 
 ## 5. Transfer files with SFTP
 
-1. With an SSH session connected, choose **Open SFTP** in the status bar. The SFTP panel floats above the terminal
+1. With an SSH session connected, choose **Open SFTP** in the **Open SFTP** tab of the Extensibility drawer. The SFTP panel floats above the terminal
 2. Find the file in the **This computer** pane and open the destination folder in the **Server** pane
 3. Select the file and press F5, or drag it onto the **Server** pane
 4. Watch the file move from `Transferring` to `Done` under **Transfers**

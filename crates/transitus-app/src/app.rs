@@ -111,7 +111,8 @@ use crate::panels::button_bar_panel::{self, ActiveSession, ButtonBarPanel};
 use crate::panels::command_panel::{self, CommandPanel};
 use crate::panels::send_sink::SendTabs;
 use crate::panels::session_tree::{self, SessionTree};
-use crate::panels::sftp_panel::{self, SftpHost};
+use crate::panels::sftp_launcher::{self, SftpLauncher};
+use crate::panels::sftp_panel::{self, SftpHost, SftpPanel};
 use crate::panels::state::ViewItem;
 use crate::panels::{self, PanelHost, Panels, Slot};
 use crate::rdp_session::tab::TabAction as RdpTabAction;
@@ -568,6 +569,9 @@ impl App {
         }
         if let Err(err) = panels.register(ScriptsPanel::default(), Slot::Bottom) {
             tracing::error!(error = %err, "the scripts panel could not be registered");
+        }
+        if let Err(err) = panels.register(SftpLauncher::default(), Slot::Bottom) {
+            tracing::error!(error = %err, "the SFTP launcher panel could not be registered");
         }
         let mut sessions = Sessions::new(escape_policy.clone());
         sessions.set_tracker(windows.live_tracker().clone());
@@ -1242,15 +1246,18 @@ impl App {
                     &mut self.sftp,
                     &mut self.panels,
                 );
+                self.sync_sftp_launcher();
                 return task;
             }
             Message::SessionSftp(message) => {
-                return self.session_sftp.on_message(
+                let task = self.session_sftp.on_message(
                     message,
                     &mut self.sessions,
                     &mut self.sftp,
                     &mut self.panels,
                 );
+                self.sync_sftp_launcher();
+                return task;
             }
             Message::Session(message) => {
                 let effects = self.sessions.update(
@@ -2126,6 +2133,7 @@ impl App {
         );
         tasks.push(self.open_file_sessions());
         self.sync_button_bar();
+        self.sync_sftp_launcher();
         Task::batch(tasks)
     }
 
@@ -2186,6 +2194,36 @@ impl App {
             bars.set_active(active);
             bars.set_target_title(title);
             bars.set_open(open);
+        }
+    }
+
+    /// Tells the SFTP launcher tab which tab it acts on: the active tab of the most recently
+    /// focused window, whatever it holds.
+    fn sync_sftp_launcher(&mut self) {
+        let target = self
+            .windows
+            .registry()
+            .recent_first()
+            .first()
+            .and_then(|window| {
+                let tab = self.windows.workspace(*window)?.active_tab()?;
+                let id = tab.id();
+                let panel = self.session_sftp.panel_id(id).and_then(|panel| {
+                    let host = self.panels.host::<SftpPanel>(&panel)?;
+                    Some(PanelHost::title(host).to_owned())
+                });
+                Some(sftp_launcher::Target {
+                    tab: id,
+                    title: tab.label_parts().main.to_owned(),
+                    button: self.sessions.sftp_button(id, self.session_sftp.is_open(id)),
+                    panel,
+                })
+            });
+        if let Some(launcher) = self
+            .panels
+            .host_mut::<SftpLauncher>(&SftpLauncher::panel_id())
+        {
+            launcher.set_target(target);
         }
     }
 
@@ -2447,7 +2485,7 @@ impl App {
     /// The status bar segment of the session in `window`'s active tab (5-11), if it has one.
     fn session_segment(&self, window: window::Id) -> Option<Element<'_, Message>> {
         self.sessions
-            .segment(&self.windows, window, |tab| self.session_sftp.is_open(tab))
+            .segment(&self.windows, window)
             .map(|segment| segment.map(Message::Session))
             .or_else(|| {
                 self.rdp
@@ -10020,6 +10058,7 @@ mod tests {
             std::sync::Arc::new(transitus_ssh::sftp::MemoryFs::new());
         let spec = sftp_panel::OpenSpec {
             key: key.clone(),
+            tab: TabId::test(1),
             session_name: "prod".to_owned(),
             remote,
             queue: transitus_ssh::transfer::TransferQueue::current(),
@@ -10058,6 +10097,7 @@ mod tests {
         let _ = app
             .open_sftp_for_session(sftp_panel::OpenSpec {
                 key,
+                tab: TabId::test(1),
                 session_name: "prod".to_owned(),
                 remote,
                 queue: transitus_ssh::transfer::TransferQueue::current(),
@@ -10123,6 +10163,7 @@ mod tests {
                 &mut app.panels,
                 sftp_panel::TypedSpec {
                     key,
+                    tab: TabId::test(1),
                     session_name: "router".to_owned(),
                     queue: transitus_ssh::transfer::TransferQueue::current(),
                     local_start: Some(dir.path().to_owned()),
@@ -10185,6 +10226,7 @@ mod tests {
                 &mut app.panels,
                 sftp_panel::TypedSpec {
                     key,
+                    tab: TabId::test(1),
                     session_name: "router".to_owned(),
                     queue: transitus_ssh::transfer::TransferQueue::current(),
                     local_start: Some(dir.path().to_owned()),
@@ -10255,6 +10297,7 @@ mod tests {
         let _ = app
             .open_sftp_for_session(sftp_panel::OpenSpec {
                 key: key.clone(),
+                tab: TabId::test(1),
                 session_name: "switch".to_owned(),
                 remote,
                 queue: transitus_ssh::transfer::TransferQueue::current(),
@@ -10274,6 +10317,209 @@ mod tests {
         assert!(!app.session_sftp.is_open(tab));
         assert!(app.panels.host::<sftp_panel::SftpPanel>(&id).is_none());
         assert_eq!(app.panels.dock().slot_of(&id), None);
+    }
+
+    /// A quick SSH tab to `name`.
+    fn quick_ssh(app: &mut App, name: &str) -> TabId {
+        let before: Vec<_> = app.sessions.tabs().collect();
+        let _ = app.session_tree_action(session_tree::Action::QuickConnect(
+            session_tree::QuickConnect {
+                protocol: session_tree::QuickProtocol::Ssh,
+                username: Some("alice".into()),
+                host: name.into(),
+                port: 22,
+                port_typed: true,
+            },
+        ));
+        app.sessions
+            .tabs()
+            .find(|tab| !before.contains(tab))
+            .expect("a session tab opened")
+    }
+
+    /// Opens an SFTP panel for `tab` and records it as the tab's, as a finished open does.
+    fn adopt_sftp_panel(app: &mut App, dir: &Path, tab: TabId, name: &str) -> sftp_panel::SftpKey {
+        let key = sftp_panel::SftpKey::new(name);
+        let remote: std::sync::Arc<dyn transitus_ssh::sftp::RemoteFs> =
+            std::sync::Arc::new(transitus_ssh::sftp::MemoryFs::new());
+        let _ = app
+            .open_sftp_for_session(sftp_panel::OpenSpec {
+                key: key.clone(),
+                tab,
+                session_name: name.to_owned(),
+                remote,
+                queue: transitus_ssh::transfer::TransferQueue::current(),
+                protocol: transitus_ssh::transfer::TransferProtocol::Sftp,
+                local_start: Some(dir.to_owned()),
+            })
+            .expect("registers");
+        app.session_sftp
+            .adopt(tab, key.clone(), std::sync::Weak::new());
+        app.sync_sftp_launcher();
+        key
+    }
+
+    fn launcher_target(app: &App) -> Option<sftp_launcher::Target> {
+        app.panels
+            .host::<SftpLauncher>(&SftpLauncher::panel_id())
+            .expect("registered")
+            .target()
+            .cloned()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_sftp_launcher_is_the_fourth_bottom_tab_and_sftp_panels_come_after_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let bottom = |app: &App| -> Vec<panels::PanelId> {
+            app.panels
+                .dock()
+                .plan(Slot::Bottom)
+                .tabs
+                .into_iter()
+                .map(|tab| tab.id)
+                .collect()
+        };
+        let launcher = SftpLauncher::panel_id();
+        assert_eq!(bottom(&app).iter().position(|id| *id == launcher), Some(3));
+
+        let tab = quick_ssh(&mut app, "switch");
+        let key = adopt_sftp_panel(&mut app, dir.path(), tab, "switch");
+
+        let order = bottom(&app);
+        assert_eq!(order.iter().position(|id| *id == launcher), Some(3));
+        assert_eq!(order.last(), Some(&key.panel_id()));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_sftp_launcher_follows_the_active_tab_of_the_focused_window() {
+        use crate::session::status_bar::SftpButton;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        assert_eq!(launcher_target(&app), None, "no tab, no target");
+
+        let telnet = quick_telnet(&mut app, 23);
+        let target = launcher_target(&app).expect("the active tab");
+        assert_eq!((target.tab, target.button), (telnet, SftpButton::Hidden));
+
+        let ssh = quick_ssh(&mut app, "switch");
+        adopt_sftp_panel(&mut app, dir.path(), ssh, "switch");
+        let target = launcher_target(&app).expect("the active tab");
+        assert_eq!((target.tab, target.button), (ssh, SftpButton::Close));
+        assert_eq!(target.panel.as_deref(), Some("SFTP - switch"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_sftp_launcher_acts_on_the_focused_window_and_never_on_another_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let [(alpha, alpha_window), (bravo, bravo_window)] =
+            session_windows(&mut app, ["alpha", "bravo"]);
+        let acts_on = |app: &App| launcher_target(app).map(|target| target.tab);
+
+        focus_window(&mut app, alpha_window);
+        assert_eq!(acts_on(&app), Some(alpha));
+        focus_window(&mut app, bravo_window);
+        assert_eq!(acts_on(&app), Some(bravo));
+        focus_window(&mut app, main);
+        assert_eq!(
+            acts_on(&app),
+            None,
+            "the main window has no tab: no fall-through"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_sftp_from_the_launcher_or_a_panel_header_unregisters_only_that_panel() {
+        use crate::session::status_bar::SftpButton;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let first = quick_ssh(&mut app, "alpha");
+        let second = quick_ssh(&mut app, "bravo");
+        let first_key = adopt_sftp_panel(&mut app, dir.path(), first, "alpha");
+        let second_key = adopt_sftp_panel(&mut app, dir.path(), second, "bravo");
+
+        // The header Close SFTP of the panel of `first` while `second` is the active tab.
+        let pressed = {
+            let header = app
+                .panels
+                .host::<SftpPanel>(&first_key.panel_id())
+                .expect("panel")
+                .header_actions()
+                .expect("a header control");
+            crate::panels::focus_probe::Probe::new(header)
+                .activate_each(iced::keyboard::key::Named::Enter)
+        };
+        let [messages] = &pressed[..] else {
+            panic!("one control: {pressed:?}");
+        };
+        for message in messages.clone() {
+            let _ = app.update(message);
+        }
+
+        assert!(!app.session_sftp.is_open(first));
+        assert!(
+            app.panels
+                .host::<SftpPanel>(&first_key.panel_id())
+                .is_none()
+        );
+        assert!(app.session_sftp.is_open(second), "the other panel stays");
+        assert!(
+            app.panels
+                .host::<SftpPanel>(&second_key.panel_id())
+                .is_some()
+        );
+        assert!(
+            app.panels
+                .host::<SftpLauncher>(&SftpLauncher::panel_id())
+                .is_some(),
+            "the launcher stays"
+        );
+
+        // The launcher's own Close SFTP closes the panel of the tab it names.
+        let target = launcher_target(&app).expect("the active tab");
+        assert_eq!(target.tab, second);
+        assert_eq!(target.button, SftpButton::Close);
+        let _ = app.update(Message::Session(session::Message::Bar(
+            second,
+            BarAction::Sftp,
+        )));
+        assert!(!app.session_sftp.is_open(second));
+        assert_eq!(
+            launcher_target(&app).map(|target| target.button),
+            Some(SftpButton::Hidden)
+        );
+        assert!(
+            app.panels
+                .host::<SftpLauncher>(&SftpLauncher::panel_id())
+                .is_some()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_the_ssh_tab_takes_the_launcher_off_it() {
+        use crate::session::status_bar::SftpButton;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let tab = quick_ssh(&mut app, "switch");
+        adopt_sftp_panel(&mut app, dir.path(), tab, "switch");
+        assert_eq!(
+            launcher_target(&app).map(|target| target.button),
+            Some(SftpButton::Close)
+        );
+
+        let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+            main,
+            crate::workspace::Message::CloseTab(tab),
+        )));
+
+        let target = launcher_target(&app);
+        assert!(target.is_none_or(|target| target.tab != tab));
     }
 
     // ---- Multi-session send (6-1) ----

@@ -781,19 +781,11 @@ mod tests {
     #[test]
     fn a_session_segment_sits_after_a_separator_inside_the_strip_at_every_width() {
         use crate::session::connect::ConnectionState;
-        use crate::session::status_bar::SftpButton;
 
         let status = crowded_status();
         let state = ConnectionState::Connected;
         let long = "Panel layout notice  |  ".to_owned() + &"notice ".repeat(80);
-        let segment = || {
-            Some(crate::session::status_bar::view(
-                &status,
-                &state,
-                SftpButton::Open,
-                |_| (),
-            ))
-        };
+        let segment = || Some(crate::session::status_bar::view(&status, &state, |_| ()));
         for window in [900.0, 700.0, 520.0] {
             let bare = placed_status(StatusBar::new("Notice".into()), window);
             assert!(
@@ -807,8 +799,8 @@ mod tests {
                 status_separators(&alone).is_empty(),
                 "no notice, no separator at {window}"
             );
-            // Details and Open SFTP; the bar has no Disconnect button.
-            assert_eq!(alone.focusables.len(), 2, "{window}");
+            // Details only; the bar has no Disconnect or SFTP button.
+            assert_eq!(alone.focusables.len(), 1, "{window}");
             let with_notice =
                 placed_status(StatusBar::new("Notice".into()).session(segment()), window);
             // The segment sits in a container that spans the row; a notice cell shares the row instead.
@@ -833,7 +825,7 @@ mod tests {
                 let [separator] = status_separators(&placed)[..] else {
                     panic!("one separator at {window}");
                 };
-                assert_eq!(placed.focusables.len(), 2, "{window}");
+                assert_eq!(placed.focusables.len(), 1, "{window}");
                 for (_, bounds) in &placed.focusables {
                     assert!(bounds.x > separator.x, "after the separator at {window}");
                     assert!(

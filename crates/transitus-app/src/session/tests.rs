@@ -1522,7 +1522,7 @@ fn without_a_runtime_or_connector_a_session_tab_says_why_it_cannot_connect() {
             DisconnectReason::NotStarted { .. }
         ))
     ));
-    drop(sessions.segment(&windows, windows.main_window(), |_| false));
+    drop(sessions.segment(&windows, windows.main_window()));
 }
 
 #[test]
@@ -1933,7 +1933,7 @@ async fn the_sftp_panel_opens_on_request_and_closes_with_its_tab() {
     // Nothing opens by itself; the bar offers it.
     assert!(!app.is_registered());
     assert_eq!(
-        SftpButton::for_session(Protocol::Ssh, &state(&h, tab), app.sftp.is_open(tab)),
+        h.sessions.sftp_button(tab, app.sftp.is_open(tab)),
         SftpButton::Open
     );
 
@@ -2071,6 +2071,20 @@ fn the_sftp_button_is_only_offered_on_a_connected_ssh_tab() {
     assert_eq!(
         SftpButton::for_session(Protocol::Ssh, &ConnectionState::Connecting, true),
         SftpButton::Close
+    );
+}
+
+#[test]
+fn a_tab_that_is_not_a_session_has_no_sftp_button() {
+    let sessions = Sessions::new(policy());
+
+    assert_eq!(
+        sessions.sftp_button(TabId::test(1), false),
+        SftpButton::Hidden
+    );
+    assert_eq!(
+        sessions.sftp_button(TabId::test(1), true),
+        SftpButton::Hidden
     );
 }
 

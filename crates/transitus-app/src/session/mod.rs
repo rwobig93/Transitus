@@ -1946,24 +1946,16 @@ impl Sessions {
     // ---- View ----
 
     /// The status bar segment of the active session tab of `window`, if its active tab is one.
-    /// `sftp_open` says whether a tab's SFTP panel is open (the app owns the panels).
     pub fn segment(
         &self,
         windows: &WindowModes,
         window: window::Id,
-        sftp_open: impl Fn(TabId) -> bool,
     ) -> Option<Element<'_, Message>> {
         let tab = windows.workspace(window)?.active_tab()?.id();
         let entry = self.entries.get(&tab)?;
-        let sftp = SftpButton::for_session(
-            entry.status.protocol(),
-            entry.connection.state(),
-            sftp_open(tab),
-        );
         Some(status_bar::view(
             &entry.status,
             entry.connection.state(),
-            sftp,
             move |action| Message::Bar(tab, action),
         ))
     }
@@ -1974,16 +1966,22 @@ impl Sessions {
         Some(SessionDetails::of(&entry.status, entry.connection.state()))
     }
 
+    /// What the SFTP launcher offers for tab `tab` (hidden when it is not an SSH session tab).
+    pub fn sftp_button(&self, tab: TabId, panel_open: bool) -> SftpButton {
+        self.entries.get(&tab).map_or(SftpButton::Hidden, |entry| {
+            SftpButton::for_session(
+                entry.status.protocol(),
+                entry.connection.state(),
+                panel_open,
+            )
+        })
+    }
+
     /// The actions the status bar of session tab `tab` offers (none when `tab` is not a
     /// session tab); the keyboard shortcuts act only on these.
     pub fn offered_actions(&self, tab: TabId, sftp_open: bool) -> Vec<BarAction> {
         self.entries.get(&tab).map_or_else(Vec::new, |entry| {
-            let sftp = SftpButton::for_session(
-                entry.status.protocol(),
-                entry.connection.state(),
-                sftp_open,
-            );
-            status_bar::offered_actions(entry.connection.state(), sftp)
+            status_bar::offered_actions(entry.connection.state(), self.sftp_button(tab, sftp_open))
         })
     }
 

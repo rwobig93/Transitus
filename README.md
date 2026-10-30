@@ -48,7 +48,7 @@ The full walk-through is the [Quickstart](docs/user/quickstart.md). In short:
 2. In the Sessions panel choose **New session**, enter a name and a host, choose a protocol and **Save**
 3. Double-click the session to connect. Accept the host key the first time you connect to a host
 4. Press Alt+R to open or connect to anything else from the connect bar
-5. Choose **Open SFTP** in the status bar to move files, or create a vault with the shield button in the toolbar to save passwords
+5. Choose **Open SFTP** in the Extensibility drawer to move files, or create a vault with the shield button in the toolbar to save passwords
 
 ## Documentation
 

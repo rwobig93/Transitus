@@ -40,8 +40,12 @@ use crate::file_browser::{
     BrowserSpec, FileBrowser, FileCache, HostEvent, OsFs, RemoteSide, pick_drop_target,
 };
 pub use crate::file_browser::{Message, NameProblem, PathProblem, Side};
+use crate::session;
+use crate::session::status_bar::BarAction;
 use crate::viewer::ViewerRequest;
+use crate::widgets::ui::ButtonKind;
 use crate::windows::FromWindow;
+use crate::workspace::TabId;
 use crate::{app, strings};
 
 /// Panels of every session share this prefix; the rest is the session's [`SftpKey`].
@@ -67,6 +71,8 @@ impl SftpKey {
 /// What the connect flow hands over to open a session's panel.
 pub struct OpenSpec {
     pub key: SftpKey,
+    /// The session tab the panel belongs to; its header Close SFTP acts on it.
+    pub tab: TabId,
     /// Shown in the panel title.
     pub session_name: String,
     /// The session's SFTP (usually an `Arc<SftpSession>`).
@@ -84,6 +90,8 @@ pub struct OpenSpec {
 /// there is nothing to browse, so no file system.
 pub struct TypedSpec {
     pub key: SftpKey,
+    /// The session tab the panel belongs to; its header Close SFTP acts on it.
+    pub tab: TabId,
     /// Shown in the panel title.
     pub session_name: String,
     /// The session's transfer queue, with the SCP backend registered on it.
@@ -135,6 +143,7 @@ impl From<HostEvent> for Event {
 pub struct SftpPanel {
     id: PanelId,
     title: String,
+    tab: TabId,
     browser: FileBrowser,
 }
 
@@ -142,6 +151,7 @@ impl SftpPanel {
     /// The panel and the task that fills its panes, with this computer as the local side.
     fn open(
         key: &SftpKey,
+        tab: TabId,
         session_name: &str,
         remote: RemoteSide,
         queue: TransferQueue,
@@ -158,7 +168,15 @@ impl SftpPanel {
         });
         let title = strings::sftp_title(&display_safe(session_name));
         let browser = browser.with_cache(cache);
-        (Self { id, title, browser }, load)
+        (
+            Self {
+                id,
+                title,
+                tab,
+                browser,
+            },
+            load,
+        )
     }
 
     pub fn id(&self) -> PanelId {
@@ -192,6 +210,16 @@ impl PanelHost<app::Message> for SftpPanel {
 
     fn view(&self) -> Element<'_, app::Message> {
         self.browser.view().map(Self::route(&self.id))
+    }
+
+    fn header_actions(&self) -> Option<Element<'_, app::Message>> {
+        let close = app::Message::Session(session::Message::Bar(self.tab, BarAction::Sftp));
+        Some(
+            ButtonKind::Header
+                .compact(strings::SESSION_SFTP_CLOSE)
+                .on_press(close)
+                .into(),
+        )
     }
 
     fn popup(&self) -> Option<Element<'_, app::Message>> {
@@ -260,6 +288,7 @@ impl SftpHost {
         };
         let opened = SftpPanel::open(
             &spec.key,
+            spec.tab,
             &spec.session_name,
             remote,
             spec.queue,
@@ -279,6 +308,7 @@ impl SftpHost {
         let remote = RemoteSide::Typed { probe: spec.probe };
         let opened = SftpPanel::open(
             &spec.key,
+            spec.tab,
             &spec.session_name,
             remote,
             spec.queue,
@@ -479,6 +509,7 @@ mod tests {
         let remote: Arc<dyn RemoteFs> = Arc::new(fs.clone());
         OpenSpec {
             key: SftpKey::new(key),
+            tab: TabId::test(1),
             session_name: "test server".to_owned(),
             remote,
             queue: queue.clone(),
@@ -497,6 +528,7 @@ mod tests {
         };
         SftpPanel::open(
             &spec.key,
+            spec.tab,
             &spec.session_name,
             remote,
             spec.queue,
@@ -504,6 +536,31 @@ mod tests {
             &FileCache::unset(),
         )
         .0
+    }
+
+    #[tokio::test]
+    async fn the_header_closes_the_sftp_of_the_panels_own_tab() {
+        use crate::credential_origin::probe::texts;
+
+        let dir = tempfile::tempdir().unwrap();
+        let panel = panel("one", dir.path());
+
+        let header = PanelHost::<app::Message>::header_actions(&panel).expect("a header control");
+        assert_eq!(texts(header), [strings::SESSION_SFTP_CLOSE]);
+        let header = PanelHost::<app::Message>::header_actions(&panel).expect("a header control");
+        let pressed = crate::panels::focus_probe::Probe::new(header)
+            .activate_each(iced::keyboard::key::Named::Enter);
+        let tab = TabId::test(1);
+        assert_eq!(pressed.len(), 1);
+        assert!(
+            matches!(
+                pressed[0][..],
+                [app::Message::Session(session::Message::Bar(pressed, BarAction::Sftp))]
+                    if pressed == tab
+            ),
+            "{:?}",
+            pressed[0]
+        );
     }
 
     #[tokio::test]
@@ -518,6 +575,7 @@ mod tests {
         let mut host = SftpHost::default();
         let typed = TypedSpec {
             key: SftpKey::new("typed"),
+            tab: TabId::test(1),
             session_name: "router".to_owned(),
             queue: TransferQueue::current(),
             local_start: Some(dir.path().to_owned()),

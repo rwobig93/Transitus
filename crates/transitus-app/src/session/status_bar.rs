@@ -293,7 +293,8 @@ pub enum BarAction {
     /// Shortcut and tab menu only; the bar has no button for it.
     Disconnect,
     /// Open or close the SFTP panel of an SSH session (the app owns the panel, see
-    /// `session::sftp`).
+    /// `session::sftp`). Shortcut, tab menu and the SFTP launcher tab only; the bar has no
+    /// button for it.
     Sftp,
     /// Open the popup with every warning, forward and the banner; the app owns it. It has no
     /// shortcut and [`offered_actions`] does not list it.
@@ -304,23 +305,23 @@ impl BarAction {
     /// Whether the bar draws a button for this action in its action list; Details has its own
     /// button.
     pub fn has_button(self) -> bool {
-        !matches!(self, Self::Disconnect | Self::Details)
+        !matches!(self, Self::Disconnect | Self::Sftp | Self::Details)
     }
 }
 
-/// Whether the bar offers the SFTP panel, and which way.
+/// Whether the SFTP launcher offers the SFTP panel, and which way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SftpButton {
     /// Not an SSH session, or not connected.
     Hidden,
-    /// The panel is closed: the button opens it.
+    /// The panel is closed: the launcher opens it.
     Open,
-    /// The panel is open: the button closes it.
+    /// The panel is open: the launcher closes it.
     Close,
 }
 
 impl SftpButton {
-    /// The button an SSH session in `state` shows, given whether its panel is open.
+    /// The launcher button for an SSH session in `state`, given whether its panel is open.
     pub fn for_session(protocol: Protocol, state: &ConnectionState, panel_open: bool) -> Self {
         match (protocol, panel_open) {
             (Protocol::Ssh, true) => Self::Close,
@@ -330,10 +331,10 @@ impl SftpButton {
     }
 }
 
-/// The actions a session in `state` offers, in the order the buttons are drawn: the SFTP
-/// toggle when [`SftpButton`] shows one, then Reconnect for a disconnected session or
-/// Disconnect otherwise. The keyboard shortcuts and the tab menu apply only to what this lists;
-/// the bar draws just the ones with [`BarAction::has_button`].
+/// The actions a session in `state` offers: the SFTP toggle when [`SftpButton`] shows one,
+/// then Reconnect for a disconnected session or Disconnect otherwise. The keyboard shortcuts
+/// and the tab menu apply only to what this lists; the bar draws just the ones with
+/// [`BarAction::has_button`].
 pub fn offered_actions(state: &ConnectionState, sftp: SftpButton) -> Vec<BarAction> {
     let mut actions = Vec::new();
     if sftp != SftpButton::Hidden {
@@ -348,23 +349,12 @@ pub fn offered_actions(state: &ConnectionState, sftp: SftpButton) -> Vec<BarActi
 }
 
 /// One of the bar's buttons: focusable, so Tab reaches it and Enter or Space press it.
-pub fn action_button<'a, M: Clone + 'a>(
-    action: BarAction,
-    sftp: SftpButton,
-    message: M,
-) -> Element<'a, M> {
+pub fn action_button<'a, M: Clone + 'a>(action: BarAction, message: M) -> Element<'a, M> {
     let label = match action {
         BarAction::Reconnect => strings::SESSION_RECONNECT,
-        BarAction::Sftp if sftp == SftpButton::Close => strings::SESSION_SFTP_CLOSE,
-        BarAction::Sftp => strings::SESSION_SFTP_OPEN,
-        BarAction::Disconnect | BarAction::Details => {
+        BarAction::Disconnect | BarAction::Sftp | BarAction::Details => {
             unreachable!("{action:?} has no bar button")
         }
-    };
-    let kind = if action == BarAction::Reconnect {
-        ButtonKind::Primary
-    } else {
-        ButtonKind::Secondary
     };
     key_button(
         text(label)
@@ -373,7 +363,7 @@ pub fn action_button<'a, M: Clone + 'a>(
     )
     .padding([1, 8])
     .on_press(message)
-    .style(kind.style())
+    .style(ButtonKind::Primary.style())
     .into()
 }
 
@@ -583,9 +573,20 @@ impl<'a, M: Clone + 'a> SessionSegment<'a, M> {
         self
     }
 
+    /// The height of the Details button, kept by every line so a session without one is as tall.
+    fn line_height() -> f32 {
+        text::LineHeight::default()
+            .to_absolute(Pixels(style::TEXT_SM))
+            .0
+            + 2.0
+    }
+
     pub fn view(self) -> Element<'a, M> {
         let details = self.details;
-        let mut line = row![].spacing(8).align_y(Alignment::Center);
+        let mut line = row![]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .height(Self::line_height());
         if let Some(lead) = self.lead {
             line = line.push(lead);
         }
@@ -650,16 +651,15 @@ fn details_button<'a, M: Clone + 'a>(message: Option<M>) -> Element<'a, M> {
 pub fn view<'a, M: Clone + 'a>(
     status: &'a SessionStatus,
     state: &'a ConnectionState,
-    sftp: SftpButton,
     on_action: impl Fn(BarAction) -> M,
 ) -> Element<'a, M> {
     let mut segment = SessionSegment::new(SessionDetails::of(status, state))
         .on_details(on_action(BarAction::Details));
-    for action in offered_actions(state, sftp)
+    for action in offered_actions(state, SftpButton::Hidden)
         .into_iter()
         .filter(|a| a.has_button())
     {
-        segment = segment.action(action_button(action, sftp, on_action(action)));
+        segment = segment.action(action_button(action, on_action(action)));
     }
     segment.view()
 }
@@ -880,14 +880,15 @@ mod tests {
     #[test]
     fn only_the_actions_with_a_button_are_drawn() {
         assert!(BarAction::Reconnect.has_button());
-        assert!(BarAction::Sftp.has_button());
+        assert!(!BarAction::Sftp.has_button());
         assert!(!BarAction::Disconnect.has_button());
         assert!(!BarAction::Details.has_button());
     }
 
     /// Every state's bar: Tab reaches each button and Enter or Space presses it, and the
     /// buttons are the actions `offered_actions` lists that have a button (a connected session
-    /// still offers Disconnect to the shortcut and the tab menu but the bar draws none).
+    /// still offers Disconnect and, with a launcher button, Sftp to the shortcut and the tab menu
+    /// but the bar draws none).
     #[test]
     fn the_bar_buttons_are_reached_and_pressed_from_the_keyboard() {
         use iced::keyboard::key::Named;
@@ -936,7 +937,7 @@ mod tests {
                 .filter(|action| action.has_button())
                 .collect();
             for key in [Named::Enter, Named::Space] {
-                let mut probe = Probe::new(view(&status, &state, sftp, |action| action));
+                let mut probe = Probe::new(view(&status, &state, |action| action));
                 let pressed: Vec<Vec<BarAction>> = probe.activate_each(key);
                 let pressed: Vec<BarAction> = pressed
                     .into_iter()
@@ -1058,9 +1059,7 @@ mod tests {
         let state = ConnectionState::Connected;
         let mut crowded = crowded_status();
         crowded.on_ssh_event(&SshEvent::Banner("Welcome".into()));
-        let height = |status: &SessionStatus| {
-            natural_height(view(status, &state, SftpButton::Open, |action| action))
-        };
+        let height = |status: &SessionStatus| natural_height(view(status, &state, |action| action));
 
         let plain = height(&SessionStatus::new(Protocol::Ssh, "alice@h:22"));
 
@@ -1075,9 +1074,7 @@ mod tests {
         use crate::credential_origin::probe::texts;
 
         let state = ConnectionState::Connected;
-        let shown = |status: &SessionStatus| {
-            texts(view(status, &state, SftpButton::Hidden, |action| action))
-        };
+        let shown = |status: &SessionStatus| texts(view(status, &state, |action| action));
 
         let crowded = shown(&crowded_status());
         let first = Warning::Unencrypted {
@@ -1118,7 +1115,7 @@ mod tests {
         ];
         for (status, has_details) in cases {
             for key in [Named::Enter, Named::Space] {
-                let mut probe = Probe::new(view(&status, &state, SftpButton::Hidden, |a| a));
+                let mut probe = Probe::new(view(&status, &state, |a| a));
                 let pressed: Vec<BarAction> = probe
                     .activate_each(key)
                     .into_iter()
@@ -1217,7 +1214,7 @@ mod tests {
         let state = ConnectionState::Connected;
         let height = |width: f32| {
             crate::panels::row_cues::paint::laid_out_height(
-                view(&status, &state, SftpButton::Open, |action| action),
+                view(&status, &state, |action| action),
                 width,
             )
         };
@@ -1236,7 +1233,7 @@ mod tests {
             ConnectionState::Connected,
             ConnectionState::Disconnected(super::super::connect::DisconnectReason::ClosedByUser),
         ] {
-            drop(view(&status, &state, SftpButton::Open, |action| action));
+            drop(view(&status, &state, |action| action));
         }
     }
 }

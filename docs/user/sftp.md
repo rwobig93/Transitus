@@ -7,13 +7,13 @@ Each connected SSH session can open a two-pane file browser: your computer on th
 ## Quickstart: upload a file
 
 1. Connect an SSH session
-2. In the status bar at the bottom of the window choose **Open SFTP**. A tab titled `SFTP - <session name>` joins the tabs along the bottom of the window and its panel is a tab of the Extensibility drawer and floats above them over the session. Esc or a click outside it closes the drawer; click the tab to bring it back (with **Extensibility opens on** set to **Hover** in [Settings](settings.md), pointing at the tab does too)
+2. Open the **Open SFTP** tab of the Extensibility drawer along the bottom of the window and choose **Open SFTP**; it acts on the tab you are working in. A tab titled `SFTP - <session name>` joins the tabs along the bottom of the window and its panel is a tab of the Extensibility drawer and floats above them over the session. Esc or a click outside it closes the drawer; click the tab to bring it back (with **Extensibility opens on** set to **Hover** in [Settings](settings.md), pointing at the tab does too)
 3. In the **This computer** pane, find the file. Double-click a folder to enter it, or type a path into **Folder** and press Enter
 4. In the **Server** pane, open the destination folder
 5. Select the file and press F5, or right-click it and choose **Upload**, or drag it onto the **Server** pane
 6. The file appears under **Transfers** as `Transferring`, then `Done`. Choose **Refresh** to see it on the server
 
-Choose **Close SFTP** in the status bar when you are done. This cancels unfinished transfers and releases the channel. The panel also closes when its tab closes or the connection ends. If the server has no SFTP, a notice says `SFTP is not available on this server` and the session stays up, unless the session may use SCP: then the panel opens with typed remote paths ([SCP](#scp))
+Choose **Close SFTP** in the **Open SFTP** tab, or in the header of the SFTP panel itself, when you are done. Ctrl+Shift+F opens and closes SFTP for the active tab too. This cancels unfinished transfers and releases the channel. The panel also closes when its tab closes or the connection ends. If the server has no SFTP, a notice says `SFTP is not available on this server` and the session stays up, unless the session may use SCP: then the panel opens with typed remote paths ([SCP](#scp))
 
 ## File-manager sessions
 
@@ -210,7 +210,7 @@ The right-hand side is a box for a remote path instead of a listing. **This comp
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| "SFTP needs a connected SSH session" | The tab is disconnected, or not SSH | Connect the session first |
+| "SFTP needs a connected SSH session" | The tab you are working in is disconnected, or not SSH; the **Open SFTP** tab is disabled | Connect the session first, or switch to its tab |
 | "SFTP is not available on this server" | The server does not offer the `sftp` subsystem and the session's **File transfer** is **SFTP** | Choose **SCP** or **SFTP, SCP when there is no SFTP** for that session |
 | "Type the path on the server first" or "A path cannot contain control characters or line breaks" | The typed remote path (servers without SFTP) is empty or not one plain line | Type or fix the path |
 | "Cannot open the folder: ..." | No permission, or the folder is gone | Pick another folder |

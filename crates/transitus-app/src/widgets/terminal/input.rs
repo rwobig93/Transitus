@@ -1672,7 +1672,11 @@ impl Widget<Message, iced::Theme, iced::Renderer> for InputLayer<'_> {
     ) {
         let state = tree.state.downcast_mut::<LayerState>();
         state.focused = self.terminal.focused;
-        operation.focusable(None, layout.bounds(), state);
+        // A locked terminal takes no focus, so Tab moves on to what lies over it (the card of
+        // the script holding the tab) instead of stopping at a terminal that drops it.
+        if !self.terminal.input_locked {
+            operation.focusable(None, layout.bounds(), state);
+        }
         let Some(child) = layout.children().next() else {
             return;
         };

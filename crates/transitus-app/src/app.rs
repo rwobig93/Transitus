@@ -2081,6 +2081,15 @@ impl App {
                 tasks.push(self.open_failure_detail(tab, report));
                 continue;
             }
+            // Cancel script on a held tab's card asks its run to stop.
+            if let workspace::Event::CancelHold { tab } = event {
+                self.automation.cancel_hold(
+                    tab,
+                    self.panels
+                        .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id()),
+                );
+                continue;
+            }
             // Enter in a disconnected terminal reconnects it like the menu's Reconnect.
             if let workspace::Event::ReconnectRequested { tab } = &event {
                 tasks.push(self.tab_action(*tab, TabAction::Reconnect));
@@ -2760,12 +2769,31 @@ impl App {
             .is_some_and(|panel| panel.wants_tick(self.script_windows.has_run_windows()))
     }
 
-    /// Redraws once a second while a running script's elapsed time is on screen.
-    fn scripts_tick_subscription(&self) -> Subscription<Message> {
-        if self.scripts_ticking() {
-            iced::time::every(ScriptsPanel::TICK).map(|_| Message::ScriptsTick)
+    /// How often a running script's progress on screen is redrawn: every ring frame while the
+    /// card of a held tab shown in a tile turns (no fraction reported, motion allowed), once a
+    /// second while a card or a running script's elapsed time is shown, never otherwise.
+    fn scripts_tick_period(&self) -> Option<std::time::Duration> {
+        let shown: Vec<_> = self
+            .windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.visible_tabs())
+            .filter_map(workspace::Tab::hold)
+            .collect();
+        let turning = shown.iter().any(|hold| hold.fraction.is_none());
+        if turning && !self.system_motion.is_reduced() {
+            Some(crate::widgets::progress_ring::FRAME)
+        } else if !shown.is_empty() || self.scripts_ticking() {
+            Some(ScriptsPanel::TICK)
         } else {
-            Subscription::none()
+            None
+        }
+    }
+
+    /// Redraws a running script's progress while it is on screen ([`Self::scripts_tick_period`]).
+    fn scripts_tick_subscription(&self) -> Subscription<Message> {
+        match self.scripts_tick_period() {
+            Some(period) => iced::time::every(period).map(|_| Message::ScriptsTick),
+            None => Subscription::none(),
         }
     }
 
@@ -5075,32 +5103,54 @@ mod tests {
         assert_eq!(cancelled(&app), Some(true), "the closed tab cancelled it");
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_script_run_locks_its_terminal_tab_until_it_ends_while_its_writes_go_out() {
-        use crate::session::test_support::{RecordingTransport, wait_until};
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let transport = RecordingTransport::new();
-        let mut app = app_linked_by(&dir, Box::new(SharedLink(transport.clone())));
+    /// An app with a connected Telnet tab (writing to the returned transport) and the library
+    /// script `wait.lua`, whose run waits on a host call nobody answers here until the test ends
+    /// it ([`run_ended`]).
+    async fn telnet_with_waiting_script(
+        dir: &tempfile::TempDir,
+    ) -> (App, TabId, crate::session::test_support::RecordingTransport) {
+        let transport = crate::session::test_support::RecordingTransport::new();
+        let mut app = app_linked_by(dir, Box::new(SharedLink(transport.clone())));
+        let library = dir
+            .path()
+            .join(transitus_script::host::ScriptLibrary::DIR_NAME);
         let _ = app.automation.open(
             dir.path(),
             dir.path(),
-            &dir.path()
-                .join(transitus_script::host::ScriptLibrary::DIR_NAME),
+            &library,
             LockedFields::default(),
             PolicyBaseline::default(),
             VaultSlot::default(),
             &mut app.panels,
         );
         std::fs::write(
-            dir.path()
-                .join(transitus_script::host::ScriptLibrary::DIR_NAME)
-                .join("wait.lua"),
+            library.join("wait.lua"),
             "-- transitus:capabilities\n-- api = [\"tabs:read\"]\ntransitus.tabs.list()\n",
         )
         .expect("script");
         let tab = quick_telnet(&mut app, 23);
         connected(&mut app, tab).await;
+        (app, tab, transport)
+    }
+
+    fn run_waiting_script(app: &mut App) {
+        let _ = app.update(Message::Automation(automation::Message::Panel(
+            automation::panel::Message::Run("wait.lua".to_owned()),
+        )));
+    }
+
+    fn run_ended(app: &mut App, run: RunId) {
+        let _ = app.update(Message::Automation(automation::Message::Event(
+            automation::Event::Run(run, automation::RunEvent::Finished { succeeded: true }),
+        )));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_script_run_locks_its_terminal_tab_until_it_ends_while_its_writes_go_out() {
+        use crate::session::test_support::wait_until;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, tab, transport) = telnet_with_waiting_script(&dir).await;
         let main = app.windows.main_window();
         let type_x = |app: &mut App| {
             let messages = crate::dialogs::keys::harness::Ui::new(app.view(main))
@@ -5118,9 +5168,7 @@ mod tests {
         type_x(&mut app);
         wait_until(|| transport.written().ends_with(b"x")).await;
 
-        let _ = app.update(Message::Automation(automation::Message::Panel(
-            automation::panel::Message::Run("wait.lua".to_owned()),
-        )));
+        run_waiting_script(&mut app);
         assert!(locked(&mut app), "the run holds the tab");
         let before = transport.written().len();
         type_x(&mut app);
@@ -5132,12 +5180,100 @@ mod tests {
             "the typed key never went out"
         );
 
-        let _ = app.update(Message::Automation(automation::Message::Event(
-            automation::Event::Run(RunId(1), automation::RunEvent::Finished { succeeded: true }),
-        )));
+        run_ended(&mut app, RunId(1));
         assert!(!locked(&mut app), "the end lets go");
         type_x(&mut app);
         wait_until(|| transport.written().ends_with(b"apix")).await;
+    }
+
+    /// The card over the tab of the waiting run in the main window.
+    fn shown_hold(app: &App, tab: TabId) -> Option<crate::widgets::script_hold::ScriptHold> {
+        app.windows
+            .main_workspace()
+            .and_then(|workspace| workspace.tabs().find(|open| open.id() == tab))
+            .and_then(|open| open.hold().cloned())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancel_on_the_card_asks_the_run_to_stop_and_the_card_says_so() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, tab, _transport) = telnet_with_waiting_script(&dir).await;
+        run_waiting_script(&mut app);
+        assert!(shown_hold(&app, tab).is_some_and(|hold| !hold.cancelling));
+
+        let main = app.windows.main_window();
+        let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+            main,
+            crate::workspace::Message::CancelHold(tab),
+        )));
+
+        let run = app
+            .panels
+            .host::<ScriptsPanel>(&ScriptsPanel::panel_id())
+            .and_then(|panel| panel.run(RunId(1)))
+            .expect("the run");
+        assert!(run.cancel_requested && run.cancel.is_cancelled());
+        assert!(
+            shown_hold(&app, tab).is_some_and(|hold| hold.cancelling),
+            "the card shows Cancelling... and the tab stays held until the run ends"
+        );
+        run_ended(&mut app, RunId(1));
+        assert_eq!(shown_hold(&app, tab), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_card_ticks_fast_only_while_its_ring_turns_on_screen() {
+        use std::time::Duration;
+
+        let fast = Some(crate::widgets::progress_ring::FRAME);
+        let slow = Some(Duration::from_secs(1));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, tab, _transport) = telnet_with_waiting_script(&dir).await;
+        assert_eq!(app.scripts_tick_period(), None, "no run");
+
+        run_waiting_script(&mut app);
+        assert_eq!(app.scripts_tick_period(), fast, "a turning ring is shown");
+        assert_eq!(app.scripts_tick_subscription().units(), 1);
+
+        let _ = app.update(Message::SystemMotion(SystemMotion::Reduced));
+        assert_eq!(
+            app.scripts_tick_period(),
+            slow,
+            "reduced motion: a still ring"
+        );
+        let _ = app.update(Message::SystemMotion(SystemMotion::Allowed));
+
+        app.panels
+            .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
+            .expect("scripts panel")
+            .set_progress(
+                RunId(1),
+                transitus_script::api::RunProgress {
+                    fraction: Some(0.4),
+                    message: None,
+                },
+            );
+        let _ = app.update(Message::ScriptsTick);
+        assert_eq!(
+            app.scripts_tick_period(),
+            slow,
+            "a filled ring only shows time"
+        );
+
+        // Another tab in front of the held one: nothing of the run is on screen.
+        let main = app.windows.main_window();
+        let _ = app.windows.workspace_mut(main).expect("main").open_content(
+            "other",
+            None,
+            workspace::Content::Placeholder { kind: "x".into() },
+        );
+        let _ = app.update(Message::ScriptsTick);
+        assert!(shown_hold(&app, tab).is_some(), "still held");
+        assert_eq!(app.scripts_tick_period(), None, "hidden: no ticks");
+        assert_eq!(app.scripts_tick_subscription().units(), 0);
+
+        run_ended(&mut app, RunId(1));
+        assert_eq!(app.scripts_tick_period(), None, "the run ended");
     }
 
     fn held_bar_sends(app: &App) -> usize {

@@ -233,6 +233,18 @@ pub fn card(theme: &Theme) -> container::Style {
     }
 }
 
+/// The light scrim over a tab a script's run holds: the page color, thin enough that the
+/// terminal stays readable behind it.
+pub fn script_hold_scrim(theme: &Theme) -> container::Style {
+    container::Style {
+        background: fill(Color {
+            a: 0.35,
+            ..theme.palette().background
+        }),
+        ..container::Style::default()
+    }
+}
+
 /// A card for an error or refusal: the theme's danger color tinted into the fill, with the body
 /// text kept above the text floor on it, and a danger outline.
 pub fn card_danger(theme: &Theme) -> container::Style {

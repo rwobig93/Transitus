@@ -5269,6 +5269,23 @@ pub fn script_run_result(state: ScriptRunState) -> &'static str {
 pub const SCRIPT_HOLD_BANNER: &str =
     "A script is running in this tab; it takes no input until the script ends";
 
+/// The heading of the card over a held tab.
+pub fn script_hold_heading(script: &str) -> String {
+    format!("Running {script}")
+}
+
+/// The card's line while the script reported nothing about what it does.
+pub const SCRIPT_HOLD_IN_PROGRESS: &str = "In progress";
+
+/// How much of its work the script holding the tab reported done: `40%`.
+pub fn script_hold_percent(fraction: f32) -> String {
+    format!("{}%", percent_done(fraction))
+}
+
+pub const SCRIPT_HOLD_NOTE: &str = "This tab takes no input until the script ends";
+pub const SCRIPT_HOLD_CANCEL: &str = "Cancel script";
+pub const SCRIPT_HOLD_CANCELLING: &str = "Cancelling...";
+
 // Script prompt dialogs (`ui.*`)
 
 /// The banner when the asking script has no name.

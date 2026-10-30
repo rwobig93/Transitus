@@ -226,6 +226,9 @@ pub enum Event {
     ViewFile(ViewerRequest),
     /// A tab's failure panel asks to show the whole report.
     FailureDetail { tab: TabId, report: FailureReport },
+    /// Cancel script was pressed on the card over a tab a script's run holds: the host asks the
+    /// run to stop (the tab stays held until it ends).
+    CancelHold { tab: TabId },
 }
 
 /// A tab taken out of the workspace without being closed ([`Workspace::detach_tab`]).
@@ -309,6 +312,8 @@ pub enum Message {
     Files(TabMessage),
     /// `Show detail` on a tab's failure panel (see [`Event::FailureDetail`]).
     FailureDetail(TabId, FailureReport),
+    /// Cancel script on the card over a held tab (see [`Event::CancelHold`]).
+    CancelHold(TabId),
     /// The pointer entered a tile's tab strip. The workspace ignores it; the app reads it to close
     /// a hover-opened panel overlay.
     TabStripEntered,
@@ -834,6 +839,7 @@ impl Workspace {
                 | Message::TabMenuClose
                 | Message::TabStripEntered
                 | Message::Files(_)
+                | Message::CancelHold(_)
         );
         // The debounce timer saves a divider move that is still unsaved.
         let debounce_elapsed = matches!(message, Message::PersistTick);
@@ -931,6 +937,7 @@ impl Workspace {
             }
             Message::TabAction(tab, action) => self.events.push(Event::TabAction { tab, action }),
             Message::Files(message) => task = self.route_files(message),
+            Message::CancelHold(tab) => self.events.push(Event::CancelHold { tab }),
             Message::FailureDetail(tab, report) => {
                 self.events.push(Event::FailureDetail { tab, report });
             }
@@ -4531,5 +4538,88 @@ mod tests {
                 .keyboard_state()
                 .suspended
         );
+    }
+
+    /// Points all over the body of a lone tile: on the card, on the scrim around it, near the
+    /// corners.
+    const BODY_POINTS: [Point; 4] = [
+        Point::new(450.0, 380.0),
+        Point::new(30.0, 120.0),
+        Point::new(860.0, 660.0),
+        Point::new(450.0, 640.0),
+    ];
+
+    #[test]
+    fn a_held_tile_shows_the_card_and_no_press_in_its_body_reaches_the_terminal() {
+        use crate::panels::focus_probe::Probe;
+        use crate::widgets::annotated::probe::collect;
+
+        let mut workspace = with_terminals(1, 1);
+        let tab = workspace.active_tab().map(Tab::id).expect("tab");
+        workspace.set_keyboard_focus(false);
+        let hold = script_hold(Duration::from_secs(3));
+        workspace.set_tab_holds(|id| (id == tab).then(|| hold.clone()));
+        assert_eq!(
+            collect::<ScriptHold, Message>(workspace.view(TerminalTheme::default())),
+            [hold]
+        );
+
+        let mut probe = Probe::new(workspace.view(TerminalTheme::default()));
+        for at in BODY_POINTS {
+            assert_eq!(
+                probe.interaction_at(at),
+                mouse::Interaction::Idle,
+                "{at:?}: the scrim covers the body"
+            );
+            let messages = probe.send_at(
+                &[
+                    button_press(mouse::Button::Left),
+                    iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                ],
+                at,
+            );
+            assert!(
+                !messages
+                    .iter()
+                    .any(|message| matches!(message, Message::Terminal(_))),
+                "{at:?}: {messages:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cancel_on_the_card_is_reached_by_tab_never_focused_alone_and_reports_the_tab() {
+        use crate::panels::focus_probe::{Probe, named};
+
+        let mut workspace = with_terminals(1, 1);
+        let tab = workspace.active_tab().map(Tab::id).expect("tab");
+        workspace.set_tab_holds(|id| (id == tab).then(|| script_hold(Duration::ZERO)));
+        let cancel = named(tiling::cancel_id(tab));
+
+        let mut probe = Probe::new(workspace.view(TerminalTheme::default()));
+        assert_eq!(probe.focused(), None, "the card takes no focus on its own");
+        let mut visited = Vec::new();
+        for _ in 0..probe.focusable_count() {
+            probe.apply(iced::widget::operation::focus_next::<()>());
+            visited.push(probe.focused());
+            if visited.last() == Some(&Some(cancel.clone())) {
+                break;
+            }
+        }
+        assert_eq!(
+            visited.last(),
+            Some(&Some(cancel.clone())),
+            "Tab reaches Cancel script: {visited:?}"
+        );
+        let pressed = probe.tap(Named::Enter);
+        assert!(
+            matches!(pressed.as_slice(), [Message::CancelHold(id)] if *id == tab),
+            "{pressed:?}"
+        );
+        drop(probe);
+        for message in pressed {
+            send(&mut workspace, message);
+        }
+        assert_eq!(workspace.take_events(), [Event::CancelHold { tab }]);
     }
 }

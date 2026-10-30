@@ -4,10 +4,6 @@
 //! The ring holds no clock. An animated ring is told its frame, which a view works out from the
 //! time it was given with [`frame_at`], so a test sets any frame it likes. It wraps itself with
 //! [`RingShown`], so a test reads what a real view shows with `annotated::probe::collect`.
-#![allow(
-    dead_code,
-    reason = "the hold overlay uses the determinate and still forms"
-)]
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::time::Duration;

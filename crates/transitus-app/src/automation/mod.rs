@@ -1012,6 +1012,14 @@ impl Automation {
         }
     }
 
+    /// Cancel script on the card over held tab `tab`: its run is asked to stop. The tab stays
+    /// held until the run ends.
+    pub fn cancel_hold(&self, tab: crate::workspace::TabId, panel: Option<&mut ScriptsPanel>) {
+        if let (Some(hold), Some(panel)) = (self.holds.holder(api::TabId(tab.get())), panel) {
+            panel.update(panel::Message::Cancel(hold.run));
+        }
+    }
+
     /// What each held tab shows of the run that holds it, read from the run's record in
     /// `panel` at the history's clock; a ring that does not turn when `reduced_motion`. Every
     /// held tab has one, whether or not the record is there.

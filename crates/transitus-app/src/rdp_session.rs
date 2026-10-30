@@ -1635,7 +1635,8 @@ impl RdpSessions {
             | workspace::Event::TabAction { .. }
             | workspace::Event::ReconnectRequested { .. }
             | workspace::Event::ViewFile(_)
-            | workspace::Event::FailureDetail { .. } => Effects::none(),
+            | workspace::Event::FailureDetail { .. }
+            | workspace::Event::CancelHold { .. } => Effects::none(),
         }
     }
 

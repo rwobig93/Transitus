@@ -16,6 +16,7 @@
 
 use std::time::Instant;
 
+use iced::advanced::widget::Id;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::pane_grid::{self, Axis, Configuration, Direction, Node, PaneGrid, Split, State};
 use iced::widget::{column, container, mouse_area, responsive, space, stack, text};
@@ -398,30 +399,40 @@ pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Messag
 }
 
 /// The tile body: the active tab's content under its session overlay (connecting view or
-/// failure panel) and the drop layer, inset from the tile border. Always three layers, so the
-/// content keeps its widget state when a drag starts or ends or the overlay comes and goes.
+/// failure panel), the card of a script's run that holds the tab (over the overlay, whose
+/// Retry it covers) and the drop layer, inset from the tile border. Always four layers, so the
+/// content keeps its widget state when a drag starts or ends or an overlay or the card comes
+/// and goes.
 fn body<'a>(
     pane: Pane,
     tile: &'a Tile,
     ctx: &GridContext<'a>,
     hover: Option<DropZone>,
 ) -> Element<'a, Message> {
-    let (content, overlay) = match (ctx.prompt, tile.active_tab()) {
-        (Some((prompting, bar)), _) if prompting == pane => (prompt_tile(bar), None),
+    let (content, overlay, hold) = match (ctx.prompt, tile.active_tab()) {
+        (Some((prompting, bar)), _) if prompting == pane => (prompt_tile(bar), None, None),
         (_, Some(tab)) => (
             tab.view(ctx.theme),
             tab.overlay()
                 .map(|overlay| overlay.view(tab.id(), Instant::now())),
+            tab.hold()
+                .map(|hold| hold.view(cancel_id(tab.id()), Message::CancelHold(tab.id()))),
         ),
-        (_, None) => (empty_tile(pane), None),
+        (_, None) => (empty_tile(pane), None, None),
     };
     let overlay = overlay.unwrap_or_else(|| space().into());
+    let hold = hold.unwrap_or_else(|| space().into());
     let layer = if ctx.drag.is_some() {
         drop_layer(pane, hover)
     } else {
         space().into()
     };
-    inset(stack![content, overlay, layer].into())
+    inset(stack![content, overlay, hold, layer].into())
+}
+
+/// The id of Cancel script on the card over held tab `tab`.
+pub(super) fn cancel_id(tab: TabId) -> Id {
+    Id::from(format!("script-hold-cancel-{}", tab.get()))
 }
 
 fn inset(content: Element<'_, Message>) -> Element<'_, Message> {
@@ -1502,5 +1513,56 @@ mod tests {
                 "no tab is underlined or marked: {shapes:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_body_keeps_four_layers_as_a_scripts_card_comes_and_goes() {
+        use iced::advanced::widget::Tree;
+
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::script_hold::ScriptHold;
+
+        let tracker = LiveTracker::default();
+        let mut tiling = tiles_with(&tracker, 1, &["a"]);
+        let pane = tiling.focus();
+        let tab = tiling
+            .tile(pane)
+            .and_then(Tile::active_tab)
+            .map(Tab::id)
+            .expect("tab");
+        // The layers of the body (the inset container is not a tree node of its own) and the kind
+        // of widget the content is: an unchanged tree keeps the content's widget state.
+        let layers = |tiling: &Tiling| {
+            let tile = tiling.tile(pane).expect("tile");
+            let tree = Tree::new(body(pane, tile, &plain_ctx(), None));
+            (tree.children.len(), tree.children[0].tag)
+        };
+        let cards = |tiling: &Tiling| {
+            let tile = tiling.tile(pane).expect("tile");
+            collect::<ScriptHold, Message>(body(pane, tile, &plain_ctx(), None))
+        };
+        let plain = layers(&tiling);
+        assert_eq!(plain.0, 4);
+        assert!(cards(&tiling).is_empty());
+
+        let hold = ScriptHold {
+            run: 1,
+            script: "deploy.lua".to_owned(),
+            fraction: None,
+            message: None,
+            elapsed: std::time::Duration::ZERO,
+            frame: 0,
+            still: false,
+            cancelling: false,
+        };
+        tiling
+            .tab_mut(tab)
+            .expect("tab")
+            .set_hold(Some(hold.clone()));
+        assert_eq!(layers(&tiling), plain);
+        assert_eq!(cards(&tiling), [hold]);
+
+        tiling.tab_mut(tab).expect("tab").set_hold(None);
+        assert_eq!(layers(&tiling), plain);
     }
 }

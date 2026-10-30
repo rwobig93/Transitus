@@ -126,6 +126,7 @@ use crate::session::{self, Sessions};
 use crate::session_lock::{
     self, CredentialName, Deferred, ManagerOpening, SessionLock, VaultAtStart,
 };
+use crate::session_warnings::{self, SessionWarningWindows};
 use crate::settings_screen::{self, SettingsModel, SettingsRequest};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
@@ -143,6 +144,7 @@ use crate::widgets::focus_ops::unfocus_all;
 use crate::widgets::focus_report::focus_report;
 use crate::widgets::named_button::TipDelay;
 use crate::widgets::terminal::{Fonts, InputConfig, TerminalTheme};
+use crate::widgets::ui::{Pill, PillKind};
 use crate::window_modes::{self, ModeDecision, WindowModes};
 use crate::windows::{self, Lifecycle, WindowRole};
 use crate::workspace::{self, TabAction, TabId, TabMenuState};
@@ -247,6 +249,10 @@ pub enum Message {
     /// The content of a failure detail window.
     FailureDetail(window::Id, failure_detail::Message),
     ScriptWindow(window::Id, script_windows::Message),
+    /// Opens the warnings window of a tab, or brings the open one forward.
+    OpenSessionWarnings(TabId),
+    /// The content of a session warnings window.
+    SessionWarnings(window::Id, session_warnings::Message),
 }
 
 /// The widget id of the toolbar connect bar's input.
@@ -301,6 +307,8 @@ pub struct App {
     /// The script properties and run windows, one per `WindowRole::ScriptProperties` or
     /// `WindowRole::ScriptRun` window.
     script_windows: ScriptWindows,
+    /// The session warnings windows, one per tab.
+    session_warning_windows: SessionWarningWindows,
     /// The "move to folder" picker, a modal over the main window while a move waits for its
     /// answer.
     folder_picker: Option<MovePicker>,
@@ -604,6 +612,7 @@ impl App {
             viewers: Viewers::default(),
             failure_details: FailureDetails::default(),
             script_windows: ScriptWindows::default(),
+            session_warning_windows: SessionWarningWindows::default(),
             folder_picker: None,
             file_picker: NativePicker::shared(),
             sftp: SftpHost::default(),
@@ -662,6 +671,7 @@ impl App {
             self.sync_profiles_window(),
             self.sync_theme_editor_window(),
             self.sync_update_window(),
+            self.sync_session_warning_windows(),
             self.sync_paste_reviews(),
             self.sync_modal_keyboard(),
         ])
@@ -1217,6 +1227,13 @@ impl App {
                     return Task::batch([task, close]);
                 }
                 return task;
+            }
+            Message::OpenSessionWarnings(tab) => return self.open_session_warnings(tab),
+            Message::SessionWarnings(window, session_warnings::Message::Close) => {
+                if self.windows.role(window) == Some(WindowRole::SessionWarnings) {
+                    return self.windows.close_window(window).map(Message::Windows);
+                }
+                return Task::none();
             }
             // The OS drop is lost: files dropped on the window never reach what a dialog covers.
             Message::Sftp(sftp_panel::Event::FileDropped(_)) if self.modal_open() => {
@@ -2042,6 +2059,8 @@ impl App {
                 Some(WindowRole::ScriptProperties | WindowRole::ScriptRun)
             )
         });
+        self.session_warning_windows
+            .retain_open(|window| windows.role(window) == Some(WindowRole::SessionWarnings));
         // The toolbar holds the keyboard like a focused panel does.
         self.windows
             .set_panel_focus(self.panels.dock().focus().is_some() || self.toolbar_has_focus());
@@ -2456,6 +2475,19 @@ impl App {
                     .map(move |message| Message::ScriptWindow(window, message));
                 ChildWindows::frame(slim, shown)
             }
+            // Empty while closing; the window's own keys keep Tab inside it.
+            Some(WindowRole::SessionWarnings) => {
+                let lines = self
+                    .session_warning_windows
+                    .tab(window)
+                    .map(|tab| self.session_warnings_of(tab))
+                    .unwrap_or_default();
+                let shown = self
+                    .session_warning_windows
+                    .view(window, &lines)
+                    .map(move |message| Message::SessionWarnings(window, message));
+                ChildWindows::frame(slim, shown)
+            }
             // A window that is still opening or already closed.
             None => space().into(),
         }
@@ -2519,8 +2551,30 @@ impl App {
             })
     }
 
+    /// The standing warnings of the session behind `tab`, in full: SSH, Telnet, Serial, local
+    /// shell and RDP sessions.
+    fn session_warnings_of(&self, tab: TabId) -> Vec<String> {
+        self.session_details_of(tab)
+            .map(|details| details.warning_lines().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// The warnings pill of the active tab of `window`: how many warnings it has, opening their
+    /// window; `None` when the tab has none.
+    fn warnings_pill(&self, window: window::Id) -> Option<Element<'_, Message>> {
+        let tab = self.windows.workspace(window)?.active_tab()?.id();
+        let count = self.session_warnings_of(tab).len();
+        (count > 0).then(|| {
+            Pill::new(PillKind::Warning, strings::session_warnings_pill(count))
+                .on_press(Message::OpenSessionWarnings(tab))
+                .id(status_bar::WARNINGS_PILL)
+                .view()
+        })
+    }
+
     /// The status bar content of `window`: the panels notice when `notice` (the main window
-    /// only), the segment of the active session, and the update indicator at the far right.
+    /// only), the segment of the active session, the warnings pill, and the update indicator at
+    /// the far right.
     fn status_bar(&self, window: window::Id, notice: bool) -> Element<'_, Message> {
         let status = self
             .panels
@@ -2528,7 +2582,9 @@ impl App {
             .filter(|_| notice)
             .unwrap_or_default()
             .to_owned();
-        let bar = layout::StatusBar::new(status).session(self.session_segment(window));
+        let bar = layout::StatusBar::new(status)
+            .session(self.session_segment(window))
+            .warnings(self.warnings_pill(window));
         self.updates.status_line(bar.into(), Message::Updates)
     }
 
@@ -2690,6 +2746,14 @@ impl App {
             Some(WindowRole::ScriptProperties | WindowRole::ScriptRun) => {
                 self.script_windows.title(window)
             }
+            Some(WindowRole::SessionWarnings) => self
+                .session_warning_windows
+                .tab(window)
+                .and_then(|tab| self.find_tab(tab))
+                .map_or_else(
+                    || self.windows.title(window),
+                    |tab| strings::session_warnings_window_title(tab.title()),
+                ),
             _ => self.windows.title(window),
         }
     }
@@ -3285,6 +3349,45 @@ impl App {
         let (window, open) = self.open_child(ChildKind::FailureDetail);
         self.failure_details.open(window, detail);
         open
+    }
+
+    /// The live warnings window of `tab`, unless it is closing.
+    fn session_warnings_window(&self, tab: TabId) -> Option<window::Id> {
+        let registry = self.windows.registry();
+        self.session_warning_windows.windows_for(tab).find(|&id| {
+            registry
+                .info(id)
+                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+        })
+    }
+
+    /// Opens the warnings window of `tab`, or brings it forward when one is open.
+    fn open_session_warnings(&mut self, tab: TabId) -> Task<Message> {
+        if let Some(window) = self.session_warnings_window(tab) {
+            return self.windows.focus_window(window).map(Message::Windows);
+        }
+        if self.session_warnings_of(tab).is_empty() {
+            return Task::none();
+        }
+        let (window, open) = self.open_child(ChildKind::SessionWarnings);
+        self.session_warning_windows.open(window, tab);
+        open
+    }
+
+    /// Closes the warnings window of a tab that is gone or has no warnings left.
+    fn sync_session_warning_windows(&mut self) -> Task<Message> {
+        let gone: Vec<window::Id> = self
+            .session_warning_windows
+            .windows()
+            .filter(|&(_, tab)| {
+                self.windows.find_tab(tab).is_none() || self.session_warnings_of(tab).is_empty()
+            })
+            .map(|(window, _)| window)
+            .collect();
+        Task::batch(
+            gone.into_iter()
+                .map(|window| self.windows.close_window(window).map(Message::Windows)),
+        )
     }
 
     /// The Scripts panel, once it is registered.
@@ -7119,6 +7222,169 @@ mod tests {
         assert_eq!(failure_windows(&app).len(), 1, "a closed one opens again");
     }
 
+    // ---- Session warnings windows ----
+
+    fn warnings_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::SessionWarnings)
+            .collect()
+    }
+
+    fn pill_texts(app: &App, window: window::Id) -> Vec<String> {
+        let pill = strings::session_warnings_pill(1);
+        status_texts(app, window, true)
+            .into_iter()
+            .filter(|text| text.contains("Warning"))
+            .inspect(|text| assert_eq!(*text, pill))
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_with_warnings_shows_one_pill_and_no_warning_text_in_the_bar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        assert!(app.warnings_pill(main).is_none(), "no session, no pill");
+
+        let tab = quick_telnet(&mut app, 23);
+
+        let lines = app.session_warnings_of(tab);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(pill_texts(&app, main).len(), 1);
+        assert!(!status_texts(&app, main, true).contains(&lines[0]));
+        assert_eq!(
+            strings::session_warnings_pill(1),
+            "1 Warning for this session"
+        );
+        assert_eq!(
+            strings::session_warnings_pill(3),
+            "3 Warnings for this session"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_pill_opens_one_warnings_window_per_tab_that_lists_every_warning() {
+        use crate::credential_origin::probe::texts;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let tab = quick_telnet(&mut app, 23);
+
+        let _ = app.update(Message::OpenSessionWarnings(tab));
+        let windows = warnings_windows(&app);
+        assert_eq!(windows.len(), 1);
+        let window = windows[0];
+        assert_eq!(
+            app.title(window),
+            strings::session_warnings_window_title(app.find_tab(tab).expect("tab").title())
+        );
+        let shown = texts(app.view(window));
+        for line in app.session_warnings_of(tab) {
+            assert!(shown.contains(&line), "{line}: {shown:?}");
+        }
+        assert!(!app.modal_open(), "a window, not a modal");
+
+        let _ = app.update(Message::OpenSessionWarnings(tab));
+        assert_eq!(
+            warnings_windows(&app),
+            [window],
+            "asking again only focuses it"
+        );
+
+        let _ = app.update(Message::SessionWarnings(
+            window,
+            session_warnings::Message::Close,
+        ));
+        assert!(closing(&app, window));
+        close_window(&mut app, window);
+        assert!(warnings_windows(&app).is_empty());
+        assert_eq!(
+            app.session_warning_windows.tab(window),
+            None,
+            "its state is dropped"
+        );
+        let _ = app.update(Message::OpenSessionWarnings(tab));
+        assert_eq!(warnings_windows(&app).len(), 1, "a closed one opens again");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn escape_closes_the_warnings_window_and_a_tab_without_warnings_opens_none() {
+        use crate::dialogs::keys::harness::Ui;
+        use iced::keyboard::key::Named;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let (plain, _received) = main_terminal(&mut app);
+        let _ = app.update(Message::OpenSessionWarnings(plain));
+        assert!(warnings_windows(&app).is_empty(), "nothing to list");
+
+        let tab = quick_telnet(&mut app, 23);
+        let _ = app.update(Message::OpenSessionWarnings(tab));
+        let window = warnings_windows(&app)[0];
+        let mut ui = Ui::new(app.view(window));
+        let sent = ui.tap(Named::Escape);
+        assert!(matches!(
+            sent.as_slice(),
+            [Message::SessionWarnings(shown, session_warnings::Message::Close)] if *shown == window
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_the_tab_closes_its_warnings_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let tab = quick_telnet(&mut app, 23);
+        let _ = app.update(Message::OpenSessionWarnings(tab));
+        let window = warnings_windows(&app)[0];
+
+        assert!(
+            app.windows
+                .workspace_mut(main)
+                .expect("workspace")
+                .close_tab(tab)
+        );
+        settle(&mut app);
+
+        assert!(closing(&app, window));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_warnings_window_of_a_tab_with_no_warnings_left_is_closed_by_the_next_update() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let (plain, _received) = main_terminal(&mut app);
+        let (window, _open) = app.open_child(ChildKind::SessionWarnings);
+        app.session_warning_windows.open(window, plain);
+        assert!(app.session_warnings_of(plain).is_empty());
+        assert!(!closing(&app, window));
+
+        let _ = app.update(Message::ConnectTick);
+
+        assert!(closing(&app, window), "the sync runs in every update");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_detached_window_shows_the_pill_and_opens_the_same_window_kind() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        let tab = quick_telnet(&mut app, 23);
+        let window = app.windows.find_tab(tab).expect("its window");
+        assert_ne!(window, main);
+
+        assert_eq!(pill_texts(&app, window).len(), 1);
+        assert!(
+            app.warnings_pill(main).is_none(),
+            "the main window has no session tab"
+        );
+        let _ = app.update(Message::OpenSessionWarnings(tab));
+        assert_eq!(warnings_windows(&app).len(), 1);
+    }
+
     // ---- Script windows ----
 
     fn script_windows_of(app: &App, role: WindowRole) -> Vec<window::Id> {
@@ -8800,7 +9066,7 @@ mod tests {
         let texts = status_texts(&app, main, true);
         assert!(!texts.contains(&disconnect), "{texts:?}");
         assert!(
-            texts.contains(&strings::SESSION_DETAILS.to_owned()),
+            texts.contains(&strings::session_warnings_pill(1)),
             "{texts:?}"
         );
 
@@ -8808,7 +9074,7 @@ mod tests {
         let texts = status_texts(&app, main, true);
         assert_eq!(texts[0], notice);
         assert!(
-            texts.contains(&strings::SESSION_DETAILS.to_owned()),
+            texts.contains(&strings::session_warnings_pill(1)),
             "{texts:?}"
         );
     }
@@ -8835,7 +9101,7 @@ mod tests {
             "no panels notice in a detached window"
         );
         assert!(
-            texts.contains(&strings::SESSION_DETAILS.to_owned()),
+            texts.contains(&strings::session_warnings_pill(1)),
             "{texts:?}"
         );
         assert!(!texts.contains(&disconnect), "{texts:?}");
@@ -8854,7 +9120,7 @@ mod tests {
             )),
             "the indicator is the last control and opens the update window from any window"
         );
-        assert_eq!(pressed.len(), 2, "Details and the indicator");
+        assert_eq!(pressed.len(), 2, "the warnings pill and the indicator");
     }
 
     /// Whether `window` draws the session details popup (its Close button can take focus).

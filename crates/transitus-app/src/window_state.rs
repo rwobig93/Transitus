@@ -55,6 +55,7 @@ pub enum WindowKey {
     FailureDetail,
     ScriptProperties,
     ScriptRun,
+    SessionWarnings,
 }
 
 impl WindowKey {
@@ -74,6 +75,7 @@ impl WindowKey {
             Self::FailureDetail => "failure-detail",
             Self::ScriptProperties => "script-properties",
             Self::ScriptRun => "script-run",
+            Self::SessionWarnings => "session-warnings",
         }
     }
 }

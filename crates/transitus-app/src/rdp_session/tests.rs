@@ -336,6 +336,16 @@ fn the_nla_opt_out_shows_a_standing_warning_and_nla_does_not() {
 
     let nla = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
     assert_eq!(rdp.status(nla).expect("status").1, Vec::<&str>::new());
+    assert_eq!(
+        rdp.details(legacy).expect("details").warning_lines(),
+        [strings::RDP_NLA_OFF_WARNING]
+    );
+    assert!(
+        rdp.details(nla)
+            .expect("details")
+            .warning_lines()
+            .is_empty()
+    );
 
     // The warning stays through every state.
     let _ = rdp.update(

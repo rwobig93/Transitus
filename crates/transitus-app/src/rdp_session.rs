@@ -2046,8 +2046,8 @@ fn entry_details(entry: &Entry) -> SessionDetails {
 }
 
 /// The one-line segment led by the keyboard cue (`keyboard`: whether the display holds the
-/// keyboard, when it is shown), with the first standing warning and the action button; the reason
-/// is in the tab body.
+/// keyboard, when it is shown), with the action button; the warnings are the status bar pill and
+/// the reason is in the tab body.
 fn segment_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_, Message> {
     let state = entry.connection.state();
     let details = entry_details(entry);

@@ -265,12 +265,14 @@ pub fn toolbar_row<'a, M: 'a>(
 
 /// The status bar's content: the panels notice on one clipped line and, after a separator, the
 /// segment of the active session when there is one. Without a notice the segment fills the row
-/// and no separator is drawn. The text is clipped to its share of the
-/// row ([`APP_TEXT_PORTION`]), so the segment keeps its room. Put it in a [`status_region`], which
-/// the main window's layout does for its status slot.
+/// and no separator is drawn. The text is clipped to its share of the row
+/// ([`APP_TEXT_PORTION`]), so the segment keeps its room. A warnings pill ends the row and keeps
+/// its width. Put it in a [`status_region`], which the main window's layout does for its status
+/// slot.
 pub struct StatusBar<'a, M> {
     text: String,
     session: Option<Element<'a, M>>,
+    warnings: Option<Element<'a, M>>,
 }
 
 impl<'a, M: 'a> StatusBar<'a, M> {
@@ -278,12 +280,20 @@ impl<'a, M: 'a> StatusBar<'a, M> {
         Self {
             text,
             session: None,
+            warnings: None,
         }
     }
 
     /// Adds the session segment after the text, behind a separator.
     pub fn session(mut self, segment: Option<Element<'a, M>>) -> Self {
         self.session = segment;
+        self
+    }
+
+    /// Adds the warnings pill at the far right. The pill keeps its own width; the text and the
+    /// segment give way to it, so it is never clipped or overlapped.
+    pub fn warnings(mut self, pill: Option<Element<'a, M>>) -> Self {
+        self.warnings = pill;
         self
     }
 }
@@ -308,6 +318,13 @@ impl<'a, M: 'a> From<StatusBar<'a, M>> for Element<'a, M> {
                     None => line.into(),
                 }
             }
+        };
+        let content = match bar.warnings {
+            Some(pill) => row![container(content).width(Length::Fill), pill]
+                .spacing(style::SPACE_MD)
+                .align_y(Alignment::Center)
+                .into(),
+            None => content,
         };
         container(content)
             .padding([2.0, PADDING])
@@ -764,7 +781,20 @@ mod tests {
         let mut status = SessionStatus::new(Protocol::Telnet, "switch:23");
         status.warn(Warning::Unencrypted { message: "second" });
         status.warn(Warning::Unencrypted { message: "third" });
+        // A banner keeps the Details button, which warnings alone no longer bring.
+        status.on_ssh_event(&transitus_ssh::events::SshEvent::Banner("Welcome".into()));
         status
+    }
+
+    /// The warnings pill the status bar tests put at the end of the row.
+    fn pill(count: usize) -> Element<'static, ()> {
+        crate::widgets::ui::Pill::new(
+            style::PillKind::Warning,
+            strings::session_warnings_pill(count),
+        )
+        .on_press(())
+        .id("layout-test-pill")
+        .view()
     }
 
     fn status_separators(placed: &Placed) -> Vec<iced::Rectangle> {
@@ -840,5 +870,64 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_warnings_pill_ends_the_row_and_the_text_and_segment_give_way_at_every_width() {
+        use crate::session::connect::ConnectionState;
+
+        let status = crowded_status();
+        let state = ConnectionState::Connected;
+        let long = "Panel layout notice  |  ".to_owned() + &"notice ".repeat(80);
+        let segment = || Some(crate::session::status_bar::view(&status, &state, |_| ()));
+        let pill_id = iced::advanced::widget::Id::new("layout-test-pill");
+        for window in [900.0, 700.0, 520.0] {
+            for count in [1, 3, 12] {
+                let placed = placed_status(
+                    StatusBar::new(long.clone())
+                        .session(segment())
+                        .warnings(Some(pill(count))),
+                    window,
+                );
+                let pill_bounds = placed
+                    .focusables
+                    .iter()
+                    .find(|(id, _)| id.as_ref() == Some(&pill_id))
+                    .map(|(_, bounds)| *bounds)
+                    .expect("the pill");
+                assert!(
+                    (pill_bounds.x + pill_bounds.width - (window - PADDING)).abs() < 0.5,
+                    "the pill ends at the padding at {window}: {pill_bounds:?}"
+                );
+                assert!(
+                    pill_bounds.y >= 0.0 && pill_bounds.y + pill_bounds.height <= STATUS_BAR_HEIGHT,
+                    "{pill_bounds:?}"
+                );
+                assert_eq!(
+                    placed.focusables.last().map(|(id, _)| id.as_ref()),
+                    Some(Some(&pill_id)),
+                    "the pill follows the segment in the focus order"
+                );
+                let [(_, details)] = &placed.focusables[..placed.focusables.len() - 1] else {
+                    panic!("Details before the pill at {window}");
+                };
+                assert!(
+                    details.x + details.width <= pill_bounds.x,
+                    "no control overlaps the pill at {window}: {details:?} {pill_bounds:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_pill_alone_sits_at_the_right_edge_of_an_empty_bar() {
+        let placed = placed_status(StatusBar::new(String::new()).warnings(Some(pill(2))), 700.0);
+        let [(_, bounds)] = &placed.focusables[..] else {
+            panic!("only the pill");
+        };
+        assert!(
+            (bounds.x + bounds.width - (700.0 - PADDING)).abs() < 0.5,
+            "{bounds:?}"
+        );
     }
 }

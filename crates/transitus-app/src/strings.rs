@@ -3550,6 +3550,21 @@ pub const SESSION_DETAILS_WARNINGS: &str = "Warnings";
 pub const SESSION_DETAILS_FORWARDS: &str = "Forwards";
 pub const SESSION_DETAILS_BANNER: &str = "Banner";
 
+/// The warnings pill of the status bar: how many standing warnings the active session has.
+pub fn session_warnings_pill(count: usize) -> String {
+    if count == 1 {
+        "1 Warning for this session".to_owned()
+    } else {
+        format!("{count} Warnings for this session")
+    }
+}
+pub const SESSION_WARNINGS_TITLE: &str = "Warnings for this session";
+pub const SESSION_WARNINGS_CLOSE: &str = "Close";
+/// The title of the warnings window of the tab titled `tab`.
+pub fn session_warnings_window_title(tab: &str) -> String {
+    format!("Warnings - {tab}")
+}
+
 /// The server refused or failed the `sftp` subsystem; the session itself stays up.
 pub fn session_sftp_unavailable(reason: &str) -> String {
     format!("SFTP is not available on this server: {reason}")
@@ -3762,11 +3777,6 @@ pub fn session_forward_detail(kind: &RunningForward) -> String {
             false,
         ),
     }
-}
-
-/// The `+N` that follows the first warning when the session has `count` more.
-pub fn session_more_warnings(count: usize) -> String {
-    format!("+{count}")
 }
 
 fn session_endpoint(host: &str, port: u16) -> String {

@@ -1104,7 +1104,8 @@ impl WindowModes {
             | WindowRole::Update
             | WindowRole::FailureDetail
             | WindowRole::ScriptProperties
-            | WindowRole::ScriptRun => {
+            | WindowRole::ScriptRun
+            | WindowRole::SessionWarnings => {
                 self.children.remember(&closed);
                 Task::none()
             }
@@ -1218,6 +1219,8 @@ impl WindowModes {
             Some(WindowRole::ScriptProperties | WindowRole::ScriptRun) => {
                 strings::secondary_window_title(None)
             }
+            // The app titles it from the tab it shows (`App::title`).
+            Some(WindowRole::SessionWarnings) => strings::secondary_window_title(None),
             Some(WindowRole::Update) => strings::update_window_title(),
             Some(WindowRole::Main) | None => main_window_title(),
         }

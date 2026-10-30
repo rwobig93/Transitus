@@ -8,9 +8,10 @@
 //! strict KEX, legacy algorithms, agent forwarding, trusted X11, non-loopback forwards, ...).
 //! [`SessionStatus`] keeps each warning for the life of the tab: a warning is never replaced
 //! by another one, never dismissed and never cleared by a reconnect (except the policy notice,
-//! which describes the connection it was raised for), and the bar shows all of
-//! them together whenever the session's tab is active. Warnings are deduplicated by what they
-//! say, so a reconnect that raises the same condition again does not repeat it. Derived
+//! which describes the connection it was raised for), and the status bar counts all of
+//! them in a pill whenever the session's tab is active (the pill opens a window listing
+//! them). Warnings are deduplicated by what they say, so a reconnect that raises the same
+//! condition again does not repeat it. Derived
 //! warnings (the legacy algorithms actually negotiated) are recomputed from the latest
 //! negotiation and keep their own slot.
 //!
@@ -36,6 +37,8 @@ use crate::{strings, style};
 pub const DETAILS_BUTTON: &str = "session-details-button";
 /// The scope of the details popup.
 pub const DETAILS_POPUP: &str = "session-details";
+/// The id of the warnings pill.
+pub const WARNINGS_PILL: &str = "session-warnings-pill";
 
 /// Longest banner excerpt shown in the bar, in characters.
 const MAX_BANNER_CHARS: usize = 240;
@@ -470,9 +473,14 @@ impl SessionDetails {
         self
     }
 
-    /// Whether there is more than the summary to show: a warning, a forward or a banner.
+    /// The standing warnings, in full; the status bar shows them as a pill and a window.
+    pub fn warning_lines(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// Whether there is more than the summary and the warnings to show: a forward or a banner.
     pub fn has_more(&self) -> bool {
-        !(self.warnings.is_empty() && self.forwards.is_empty() && self.banner.is_none())
+        !(self.forwards.is_empty() && self.banner.is_none())
     }
 
     /// The summary tip: the summary, then each forward, then the banner.
@@ -534,9 +542,9 @@ impl SessionDetails {
     }
 }
 
-/// The session's one line of the status bar: an optional leading control, the summary, the first
-/// standing warning with `+N` for the others, a Details button when there is more to read, and
-/// the action buttons. Every part is one line, so the height never depends on the session.
+/// The session's one line of the status bar: an optional leading control, the summary, a Details
+/// button when there is more to read, and the action buttons (the warnings are the pill). Every
+/// part is one line, so the height never depends on the session.
 pub struct SessionSegment<'a, M> {
     details: SessionDetails,
     lead: Option<Element<'a, M>>,
@@ -590,35 +598,11 @@ impl<'a, M: Clone + 'a> SessionSegment<'a, M> {
         if let Some(lead) = self.lead {
             line = line.push(lead);
         }
-        let summary = ClippedLine::new(details.summary.clone(), style::TEXT_BASE)
-            .tip_lines(details.summary_tip());
         line = line.push(
-            if details.warnings.is_empty() {
-                summary
-            } else {
-                summary.width(Length::FillPortion(3))
-            }
-            .view(),
+            ClippedLine::new(details.summary.clone(), style::TEXT_BASE)
+                .tip_lines(details.summary_tip())
+                .view(),
         );
-        if let Some(first) = details.warnings.first() {
-            line = line.push(
-                ClippedLine::new(first.clone(), style::TEXT_BASE)
-                    .style(text::danger)
-                    .width(Length::FillPortion(2))
-                    .tip_lines(details.warnings.clone())
-                    .view(),
-            );
-            let more = details.warnings.len() - 1;
-            if more > 0 {
-                line = line.push(tip(
-                    text(strings::session_more_warnings(more))
-                        .size(style::TEXT_BASE)
-                        .style(text::danger),
-                    lines_tip(&details.warnings),
-                    tooltip::Position::Top,
-                ));
-            }
-        }
         if details.has_more() {
             line = line.push(details_button(self.on_details));
         }
@@ -1070,29 +1054,27 @@ mod tests {
     }
 
     #[test]
-    fn the_line_shows_the_first_warning_and_a_count_of_the_others() {
+    fn the_line_carries_no_warning_text_and_the_warnings_stay_listed_in_full() {
         use crate::credential_origin::probe::texts;
 
         let state = ConnectionState::Connected;
-        let shown = |status: &SessionStatus| texts(view(status, &state, |action| action));
+        let crowded = crowded_status();
+        let shown = texts(view(&crowded, &state, |action| action));
+        let all: Vec<String> = crowded.warnings().iter().map(Warning::text).collect();
 
-        let crowded = shown(&crowded_status());
-        let first = Warning::Unencrypted {
-            message: transitus_telnet::UNENCRYPTED_WARNING.message,
+        assert_eq!(all.len(), 3);
+        for warning in &all {
+            assert!(!shown.contains(warning), "{warning}: {shown:?}");
         }
-        .text();
-        assert!(crowded.contains(&first));
-        assert!(crowded.contains(&"+2".to_owned()), "{crowded:?}");
-        assert!(
-            !crowded.contains(&Warning::Unencrypted { message: "second" }.text()),
-            "only the first warning is on the line"
-        );
+        assert!(!shown.iter().any(|text| text.starts_with('+')), "{shown:?}");
+        let details = SessionDetails::of(&crowded, &state);
+        assert_eq!(details.warning_lines(), all);
 
-        let single = shown(&SessionStatus::new(Protocol::Telnet, "switch:23"));
-        assert!(single.contains(&first));
+        let plain = SessionDetails::of(&SessionStatus::new(Protocol::Telnet, "switch:23"), &state);
+        assert_eq!(plain.warning_lines().len(), 1);
         assert!(
-            !single.iter().any(|text| text.starts_with('+')),
-            "{single:?}"
+            !plain.has_more(),
+            "a warning alone is not a reason for Details"
         );
     }
 
@@ -1109,7 +1091,7 @@ mod tests {
         forwards.set_forwards(vec![ForwardKind::dynamic(1080)]);
         let cases = [
             (SessionStatus::new(Protocol::Ssh, "alice@h:22"), false),
-            (SessionStatus::new(Protocol::Telnet, "switch:23"), true),
+            (SessionStatus::new(Protocol::Telnet, "switch:23"), false),
             (banner, true),
             (forwards, true),
         ];

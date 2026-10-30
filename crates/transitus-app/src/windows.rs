@@ -142,6 +142,9 @@ pub enum WindowRole {
     /// The result of one script run, in a window of its own (`automation::script_windows`); one
     /// per run. The OS or the title bar closes it directly.
     ScriptRun,
+    /// The standing warnings of one session, in a window of its own (`session_warnings`); one per
+    /// tab. The OS or the title bar closes it directly.
+    SessionWarnings,
 }
 
 impl WindowRole {
@@ -166,6 +169,7 @@ impl WindowRole {
             Self::FailureDetail => Some(ChildKind::FailureDetail),
             Self::ScriptProperties => Some(ChildKind::ScriptProperties),
             Self::ScriptRun => Some(ChildKind::ScriptRun),
+            Self::SessionWarnings => Some(ChildKind::SessionWarnings),
             Self::Main | Self::Workspace | Self::RemoteMonitor => None,
         }
     }
@@ -1338,6 +1342,7 @@ mod tests {
             WindowRole::FailureDetail,
             WindowRole::ScriptProperties,
             WindowRole::ScriptRun,
+            WindowRole::SessionWarnings,
         ];
         for role in titled {
             assert!(

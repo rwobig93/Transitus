@@ -12,7 +12,7 @@ A session is a saved connection: a name, a protocol (SSH, Telnet, serial, local 
 4. Double-click the session in the tree. A tab opens and asks for your user name
 5. Accept the host key if it is the first connection to that host (see [Host keys](#host-keys)), then answer the password or passphrase prompt
 
-The status bar at the bottom of the window shows the active tab's session on one line, with the connection state, the first warning and the **Details** button (see [Warnings you may see](#warnings-you-may-see)). The session is connected when it reads **Connected**
+The status bar at the bottom of the window shows the active tab's session on one line, with the connection state, a **Details** button when there are port forwards or a server banner to read, and, at the far right, a warning-colored pill such as **2 Warnings for this session** when the session has warnings (see [Warnings you may see](#warnings-you-may-see)). The session is connected when it reads **Connected**
 
 For a one-off connection without saving anything, use the [connect bar](#connect-bar) at the top of the window
 
@@ -217,13 +217,13 @@ The host key dialog works from the keyboard. **Reject** has focus when it opens,
 
 ### Algorithms and legacy equipment
 
-New sessions use the **Modern** algorithm set. Old network gear that only offers legacy algorithms needs an [algorithm profile](profiles.md) that explicitly allows them. A connection never falls back to a weaker set on its own, and a session that negotiates a legacy algorithm shows a warning in its status bar. If an administrator forbids legacy profiles or lists the allowed ones, a session with any other profile (jump hosts included) fails to start and the tab says which policy refused it
+New sessions use the **Modern** algorithm set. Old network gear that only offers legacy algorithms needs an [algorithm profile](profiles.md) that explicitly allows them. A connection never falls back to a weaker set on its own, and a session that negotiates a legacy algorithm shows a warning in its warnings pill. If an administrator forbids legacy profiles or lists the allowed ones, a session with any other profile (jump hosts included) fails to start and the tab says which policy refused it
 
 To give one session its own algorithms without creating a profile, tick **Custom algorithms** on the SSH tab. The four lists (key exchange, host key, ciphers, MACs) start as a copy of the profile that applies to the session, one name per line in order of preference, a **Compression** choice (**None**, **Zlib** for plain `zlib`, or **Both** for `zlib@openssh.com` first and then `zlib`; uncompressed always stays acceptable) and the **Allow legacy algorithms** opt-in. **None** and **Both** are saved as the old on/off value, so an older Transitus still reads the file; a session saved with **Zlib** cannot be read by a build that predates the choice. The custom set wins over the profile; unticking it applies the profile again. Each problem is shown under its list in the same words as the profile editor, and the session cannot be saved until they are fixed. Administrator policy on algorithms is checked when the session connects, not in this dialog: a custom set that allows legacy algorithms is refused like a legacy profile, and when the administrator lists the allowed profiles a custom set is refused unless the list names it. A session used as a jump host connects to it with its own custom set too. **Kerberos delegation** applies when the session connects, to that server only (never to a jump host, even when the jump host's own session has it on)
 
 ### Warnings you may see
 
-On the status bar line the first warning is shown with `+N` for the others; hover it, or press **Details** (Tab to it, then Enter or Space), for all of them. **Details** opens a popup titled **Session details** with the full summary, every warning, the running port forwards and the server banner; **Close** or Esc closes it and the keyboard goes back to the **Details** button. The status bar keeps these until the session ends: unencrypted Telnet, a profile that allows legacy algorithms, a server without strict key exchange (exposed to the Terrapin attack, CVE-2023-48795), a stopped session log, agent forwarding, a port knock that is not sent through a jump host or proxy (see [Port knocking](#port-knocking)), problems with X11 forwarding, and port forwards that could not start or that listen beyond loopback (see [Forwarding](forwarding.md))
+The warnings pill counts the session's warnings; click it, or Tab to it and press Enter or Space, to open a separate window titled **Warnings for this session** that lists every one. The window is not a dialog: you can keep working in the main window, and it follows the session, so it closes when the tab does or when the last warning is gone. **Close**, Esc or the title bar closes it. **Details** opens a popup titled **Session details** with the full summary, every warning, the running port forwards and the server banner; **Close** or Esc closes it and the keyboard goes back to the **Details** button. The pill keeps these until the session ends: unencrypted Telnet, a profile that allows legacy algorithms, a server without strict key exchange (exposed to the Terrapin attack, CVE-2023-48795), a stopped session log, agent forwarding, a port knock that is not sent through a jump host or proxy (see [Port knocking](#port-knocking)), problems with X11 forwarding, and port forwards that could not start or that listen beyond loopback (see [Forwarding](forwarding.md))
 
 ### Keepalive
 
@@ -268,16 +268,16 @@ Only the host this computer connects to is knocked:
 - A direct connection knocks the destination
 - A connection through a jump host knocks the first jump host, with the sequence of that jump host's own session (its own or the one its protocol profile gives). Later jump hosts and the destination are reached through the SSH connection and are never knocked
 - A destination behind an HTTP or SOCKS proxy, including the app-wide proxy from [Settings](settings.md), is not knocked either
-- While the destination has a sequence that is not sent for one of these reasons, the status bar of the tab keeps the notice "The port knock is not sent: only the first host this computer connects to is knocked". A firewall in front of the first jump host is opened by a sequence on the session of that jump host
+- While the destination has a sequence that is not sent for one of these reasons, the warnings of the tab list the notice "The port knock is not sent: only the first host this computer connects to is knocked". A firewall in front of the first jump host is opened by a sequence on the session of that jump host
 - A quick connection from the [connect bar](#connect-bar) never knocks, even when the default profile of the protocol has a sequence
 
-An administrator can [forbid port knocking](../admin/ssh-port-knocking-policy.md). The group then shows the **Locked** badge and the stored sequence read-only, saving a new or changed sequence is refused, scripts cannot add or change one, and no knock is sent: the status bar of the tab says "Port knocking is turned off by your administrator". A stored sequence stays on the session and is sent again when the policy is removed
+An administrator can [forbid port knocking](../admin/ssh-port-knocking-policy.md). The group then shows the **Locked** badge and the stored sequence read-only, saving a new or changed sequence is refused, scripts cannot add or change one, and no knock is sent: the warnings of the tab say "Port knocking is turned off by your administrator". A stored sequence stays on the session and is sent again when the policy is removed
 
 The sequence is stored in clear text in the session or profile file, like the host name, and is not a vault secret. A [native export](import-export.md) is sealed by its passphrase. Transitus never writes the ports to its logs. The bulk editor changes the sequence as a whole and offers it when every selected session has the same protocol, SSH, SFTP or SCP
 
 ## Telnet
 
-Telnet sends everything, including passwords, unencrypted. A warning that cannot be dismissed stays in the status bar. Transitus negotiates echo, suppress-go-ahead, binary, window size and terminal type. The status bar shows whether the server echoes your input. Use Telnet only on trusted networks, or through a jump host
+Telnet sends everything, including passwords, unencrypted. A warning that cannot be dismissed stays in the warnings pill. Transitus negotiates echo, suppress-go-ahead, binary, window size and terminal type. The status bar shows whether the server echoes your input. Use Telnet only on trusted networks, or through a jump host
 
 ## Serial
 

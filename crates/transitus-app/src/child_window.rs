@@ -59,6 +59,9 @@ pub enum ChildKind {
     /// The result of one script run; one window per run. The OS or the title bar closes it
     /// directly.
     ScriptRun,
+    /// The standing warnings of one session; one window per tab. The OS or the title bar closes
+    /// it directly.
+    SessionWarnings,
 }
 
 impl ChildKind {
@@ -76,6 +79,7 @@ impl ChildKind {
             Self::FailureDetail => WindowRole::FailureDetail,
             Self::ScriptProperties => WindowRole::ScriptProperties,
             Self::ScriptRun => WindowRole::ScriptRun,
+            Self::SessionWarnings => WindowRole::SessionWarnings,
         }
     }
 
@@ -93,6 +97,7 @@ impl ChildKind {
             Self::FailureDetail => WindowKey::FailureDetail,
             Self::ScriptProperties => WindowKey::ScriptProperties,
             Self::ScriptRun => WindowKey::ScriptRun,
+            Self::SessionWarnings => WindowKey::SessionWarnings,
         }
     }
 
@@ -110,6 +115,7 @@ impl ChildKind {
             Self::FailureDetail => Size::new(760.0, 520.0),
             Self::ScriptProperties => Size::new(720.0, 620.0),
             Self::ScriptRun => Size::new(920.0, 680.0),
+            Self::SessionWarnings => Size::new(560.0, 360.0),
         }
     }
 
@@ -127,6 +133,7 @@ impl ChildKind {
             Self::FailureDetail => Size::new(520.0, 360.0),
             Self::ScriptProperties => Size::new(480.0, 360.0),
             Self::ScriptRun => Size::new(560.0, 400.0),
+            Self::SessionWarnings => Size::new(400.0, 240.0),
         }
     }
 
@@ -259,7 +266,7 @@ mod tests {
 
     use super::*;
 
-    const KINDS: [ChildKind; 11] = [
+    const KINDS: [ChildKind; 12] = [
         ChildKind::Settings,
         ChildKind::SessionProperties,
         ChildKind::Credentials,
@@ -271,6 +278,7 @@ mod tests {
         ChildKind::FailureDetail,
         ChildKind::ScriptProperties,
         ChildKind::ScriptRun,
+        ChildKind::SessionWarnings,
     ];
     const MONITOR: Size = Size::new(1920.0, 1080.0);
 
@@ -330,6 +338,7 @@ mod tests {
             Size::new(480.0, 360.0)
         );
         assert_eq!(ChildKind::ScriptRun.min_size(), Size::new(560.0, 400.0));
+        assert_eq!(ChildKind::SessionWarnings.key().name(), "session-warnings");
     }
 
     #[test]
@@ -466,6 +475,7 @@ mod tests {
         assert!(!asks(ChildKind::Update));
         assert!(!asks(ChildKind::ScriptProperties));
         assert!(!asks(ChildKind::ScriptRun));
+        assert!(!asks(ChildKind::SessionWarnings));
     }
 
     #[test]

@@ -41,6 +41,7 @@
 //! widget to return to: they appear whatever the user was doing, and the keyboard owner (the
 //! terminal, a panel, the settings window) is app state that a modal does not change.
 
+pub mod close_held;
 pub mod focus;
 pub mod folder_picker;
 pub mod home;

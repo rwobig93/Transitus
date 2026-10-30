@@ -5330,6 +5330,31 @@ pub const SCRIPT_HOLD_NOTE: &str = "This tab takes no input until the script end
 pub const SCRIPT_HOLD_CANCEL: &str = "Cancel script";
 pub const SCRIPT_HOLD_CANCELLING: &str = "Cancelling...";
 
+pub const CLOSE_HELD_TITLE: &str = "Cancel the running script?";
+pub const CLOSE_HELD_ACCEPT: &str = "Cancel script and close";
+
+/// The question before closing tabs scripts run in; `held` has the script of each held tab.
+pub fn close_held_confirm(held: &[String]) -> String {
+    const LISTED: usize = 3;
+    if let [only] = held {
+        return format!("{only} is running in this tab. Closing the tab cancels it.");
+    }
+    let mut scripts: Vec<&str> = Vec::new();
+    for script in held {
+        if !scripts.contains(&script.as_str()) {
+            scripts.push(script);
+        }
+    }
+    let mut list = scripts[..scripts.len().min(LISTED)].join(", ");
+    if scripts.len() > LISTED {
+        list.push_str(&format!(" and {} more", scripts.len() - LISTED));
+    }
+    format!(
+        "{} tabs have a running script ({list}). Closing them cancels the scripts.",
+        held.len()
+    )
+}
+
 // Script prompt dialogs (`ui.*`)
 
 /// The banner when the asking script has no name.
@@ -6462,6 +6487,30 @@ mod tests {
         assert_eq!(read(3599.0), "59:59");
         assert_eq!(read(3600.0), "1:00:00");
         assert_eq!(read(3661.0), "1:01:01");
+    }
+
+    #[test]
+    fn the_question_before_closing_held_tabs_names_each_script_once_and_cuts_a_long_list() {
+        let held = |scripts: &[&str]| -> Vec<String> {
+            scripts.iter().map(|script| (*script).to_owned()).collect()
+        };
+
+        assert_eq!(
+            close_held_confirm(&held(&["lvm.py"])),
+            "lvm.py is running in this tab. Closing the tab cancels it."
+        );
+        assert_eq!(
+            close_held_confirm(&held(&["lvm.py", "lvm.py"])),
+            "2 tabs have a running script (lvm.py). Closing them cancels the scripts."
+        );
+        assert_eq!(
+            close_held_confirm(&held(&["a.py", "b.py", "c.py"])),
+            "3 tabs have a running script (a.py, b.py, c.py). Closing them cancels the scripts."
+        );
+        assert_eq!(
+            close_held_confirm(&held(&["a.py", "b.py", "c.py", "d.py", "e.py"])),
+            "5 tabs have a running script (a.py, b.py, c.py and 2 more). Closing them cancels the scripts."
+        );
     }
 
     #[test]

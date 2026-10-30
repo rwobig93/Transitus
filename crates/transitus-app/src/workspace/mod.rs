@@ -187,6 +187,16 @@ const RESIZE_SAVE_DELAY: Duration = Duration::from_millis(500);
 /// Space between the banner and the tiles under it.
 const BANNER_GAP: f32 = 4.0;
 
+/// What the user asked to close.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CloseRequest {
+    Tab(TabId),
+    /// The tabs of a bulk close.
+    Tabs(Vec<TabId>),
+    Tile(Pane),
+    All,
+}
+
 /// Something the host of the workspace must act on; drain with [`Workspace::take_events`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -229,6 +239,13 @@ pub enum Event {
     /// Cancel script was pressed on the card over a tab a script's run holds: the host asks the
     /// run to stop (the tab stays held until it ends).
     CancelHold { tab: TabId },
+    /// The user closed tabs a script's run holds: nothing was closed. The host asks first and,
+    /// when answered, closes with [`Workspace::perform_close`]. `held` names each held tab's
+    /// script.
+    CloseHeldRequested {
+        request: CloseRequest,
+        held: Vec<(TabId, String)>,
+    },
 }
 
 /// A tab taken out of the workspace without being closed ([`Workspace::detach_tab`]).
@@ -493,6 +510,50 @@ impl Workspace {
                 true
             }
             None => false,
+        }
+    }
+
+    /// Does what `request` asks, held tabs included.
+    pub fn perform_close(&mut self, request: CloseRequest) {
+        match request {
+            CloseRequest::Tab(id) => {
+                self.close_tab(id);
+            }
+            CloseRequest::Tabs(ids) => {
+                for id in ids {
+                    self.close_tab(id);
+                }
+            }
+            CloseRequest::Tile(pane) => self.close_tile(pane),
+            CloseRequest::All => self.close_all(),
+        }
+    }
+
+    /// A close the user asked for: done at once, unless it takes tabs a script's run holds, in
+    /// which case nothing closes and [`Event::CloseHeldRequested`] asks the host.
+    fn close_asking(&mut self, request: CloseRequest) {
+        let tabs: Vec<&Tab> = match &request {
+            CloseRequest::Tab(id) => self.tiling.tabs().filter(|tab| tab.id() == *id).collect(),
+            CloseRequest::Tabs(ids) => self
+                .tiling
+                .tabs()
+                .filter(|tab| ids.contains(&tab.id()))
+                .collect(),
+            CloseRequest::Tile(pane) => self
+                .tiling
+                .tile(*pane)
+                .map_or_else(Vec::new, |tile| tile.tabs().iter().collect()),
+            CloseRequest::All => self.tiling.tabs().collect(),
+        };
+        let held: Vec<(TabId, String)> = tabs
+            .into_iter()
+            .filter_map(|tab| Some((tab.id(), tab.hold()?.script.clone())))
+            .collect();
+        if held.is_empty() {
+            self.perform_close(request);
+        } else {
+            self.events
+                .push(Event::CloseHeldRequested { request, held });
         }
     }
 
@@ -867,11 +928,9 @@ impl Workspace {
                 }
                 self.drag = Some(TabDrag::new(id));
             }
-            Message::CloseTab(id) => {
-                self.close_tab(id);
-            }
-            Message::CloseTile(pane) => self.close_tile(pane),
-            Message::CloseAll => self.close_all(),
+            Message::CloseTab(id) => self.close_asking(CloseRequest::Tab(id)),
+            Message::CloseTile(pane) => self.close_asking(CloseRequest::Tile(pane)),
+            Message::CloseAll => self.close_asking(CloseRequest::All),
             Message::Split(pane, axis) => self.split(pane, axis),
             Message::ToggleMaximize(pane) => self.tiling.toggle_maximize(pane),
             Message::Action(action) => task = self.act(action),
@@ -925,15 +984,14 @@ impl Workspace {
             Message::TabMenuClose => task = self.tab_menu.close(),
             Message::TabStripEntered => {}
             Message::TabAction(tab, TabAction::Close) => {
-                self.close_tab(tab);
+                self.close_asking(CloseRequest::Tab(tab));
             }
             Message::TabAction(
                 tab,
                 action @ (TabAction::CloseRight | TabAction::CloseLeft | TabAction::CloseOthers),
             ) => {
-                for id in action.bulk_close(&self.tile_order(tab), tab) {
-                    self.close_tab(id);
-                }
+                let ids = action.bulk_close(&self.tile_order(tab), tab);
+                self.close_asking(CloseRequest::Tabs(ids));
             }
             Message::TabAction(tab, action) => self.events.push(Event::TabAction { tab, action }),
             Message::Files(message) => task = self.route_files(message),
@@ -1346,7 +1404,7 @@ impl Workspace {
                     .and_then(Tile::active_tab)
                     .map(Tab::id)
                 {
-                    self.close_tab(id);
+                    self.close_asking(CloseRequest::Tab(id));
                 }
             }
             Action::NextTab | Action::PreviousTab => {
@@ -2191,6 +2249,142 @@ mod tests {
 
         assert_eq!(workspace.tabs().count(), 2);
         assert!(workspace.take_events().is_empty());
+    }
+
+    /// Three tabs in one tile, the last (active) one held by a script's run.
+    fn three_with_the_last_held() -> (Workspace, Vec<TabId>) {
+        let mut workspace = empty();
+        let tabs: Vec<TabId> = ["a", "b", "c"]
+            .into_iter()
+            .map(|title| open(&mut workspace, title))
+            .collect();
+        let last = tabs[2];
+        workspace.set_tab_holds(|id| (id == last).then(|| script_hold(Duration::ZERO)));
+        workspace.take_events();
+        (workspace, tabs)
+    }
+
+    #[test]
+    fn every_user_close_of_a_held_tab_closes_nothing_and_asks_once() {
+        type Case = (
+            &'static str,
+            fn(&[TabId], Pane) -> Message,
+            fn(&[TabId], Pane) -> CloseRequest,
+        );
+        let cases: [Case; 7] = [
+            (
+                "tab button",
+                |tabs, _| Message::CloseTab(tabs[2]),
+                |tabs, _| CloseRequest::Tab(tabs[2]),
+            ),
+            (
+                "menu Close",
+                |tabs, _| Message::TabAction(tabs[2], TabAction::Close),
+                |tabs, _| CloseRequest::Tab(tabs[2]),
+            ),
+            (
+                "Ctrl+W",
+                |_, _| Message::Action(Action::CloseTab),
+                |tabs, _| CloseRequest::Tab(tabs[2]),
+            ),
+            (
+                "Close right",
+                |tabs, _| Message::TabAction(tabs[1], TabAction::CloseRight),
+                |tabs, _| CloseRequest::Tabs(vec![tabs[2]]),
+            ),
+            (
+                "Close others",
+                |tabs, _| Message::TabAction(tabs[0], TabAction::CloseOthers),
+                |tabs, _| CloseRequest::Tabs(vec![tabs[1], tabs[2]]),
+            ),
+            (
+                "Close tile",
+                |_, pane| Message::CloseTile(pane),
+                |_, pane| CloseRequest::Tile(pane),
+            ),
+            (
+                "Close all",
+                |_, _| Message::CloseAll,
+                |_, _| CloseRequest::All,
+            ),
+        ];
+        for (name, message, request) in cases {
+            let (mut workspace, tabs) = three_with_the_last_held();
+            let pane = workspace.focused_pane();
+
+            send(&mut workspace, message(&tabs, pane));
+
+            assert_eq!(workspace.tabs().count(), 3, "{name}: nothing closed");
+            let asked = request(&tabs, pane);
+            assert_eq!(
+                workspace.take_events(),
+                [Event::CloseHeldRequested {
+                    request: asked.clone(),
+                    held: vec![(tabs[2], "deploy.lua".to_owned())],
+                }],
+                "{name}: one question and no TabClosed"
+            );
+
+            workspace.perform_close(asked);
+            assert!(!workspace.contains_tab(tabs[2]), "{name}: answered");
+            assert!(closed(&workspace.take_events()) >= 1);
+        }
+    }
+
+    #[test]
+    fn a_close_that_misses_the_held_tab_goes_ahead_and_a_released_tab_closes_as_before() {
+        let (mut workspace, tabs) = three_with_the_last_held();
+
+        send(
+            &mut workspace,
+            Message::TabAction(tabs[2], TabAction::CloseLeft),
+        );
+        assert_eq!(titles(&workspace), [vec!["c".to_owned()]]);
+        assert_eq!(closed(&workspace.take_events()), 2);
+
+        workspace.set_tab_holds(|_| None);
+        send(&mut workspace, Message::CloseTab(tabs[2]));
+        assert_eq!(workspace.tabs().count(), 0);
+        assert_eq!(closed(&workspace.take_events()), 1);
+    }
+
+    #[test]
+    fn a_question_names_every_held_tab_and_the_programmatic_closes_never_ask() {
+        let mut workspace = empty();
+        let tabs: Vec<TabId> = ["a", "b", "c"]
+            .into_iter()
+            .map(|title| open(&mut workspace, title))
+            .collect();
+        workspace.set_tab_holds(|id| (id != tabs[1]).then(|| script_hold(Duration::ZERO)));
+        workspace.take_events();
+
+        send(&mut workspace, Message::CloseAll);
+        let events = workspace.take_events();
+        assert_eq!(
+            events,
+            [Event::CloseHeldRequested {
+                request: CloseRequest::All,
+                held: vec![
+                    (tabs[0], "deploy.lua".to_owned()),
+                    (tabs[2], "deploy.lua".to_owned())
+                ],
+            }]
+        );
+
+        let detached = workspace.detach_tab(tabs[0]).expect("detaches");
+        assert_eq!(detached.id(), tabs[0]);
+        assert!(
+            workspace.take_events().is_empty(),
+            "moving a tab asks nothing"
+        );
+
+        assert!(workspace.close_tab(tabs[1]));
+        workspace.close_all();
+        assert_eq!(closed(&workspace.take_events()), 2);
+
+        let (mut again, _) = three_with_the_last_held();
+        again.shut_down();
+        assert_eq!(closed(&again.take_events()), 3);
     }
 
     #[test]

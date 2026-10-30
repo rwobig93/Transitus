@@ -92,6 +92,7 @@ use crate::automation::script_windows::{self, ScriptWindow, ScriptWindows, Subje
 use crate::automation::{self, Automation};
 use crate::child_window::{ChildKind, ChildWindows};
 use crate::chrome_keys::{self, Chord};
+use crate::dialogs::close_held::{self, PendingClose};
 use crate::dialogs::folder_picker::{self, FolderPicker};
 use crate::dialogs::paste_review::{self, Answer, PasteReviews};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
@@ -233,6 +234,8 @@ pub enum Message {
     CloseSessionDetails,
     /// The review popup of a multi-line paste: its editor, checkbox and answer.
     PasteReview(paste_review::Message),
+    /// The answer to the question before tabs a script run holds are closed.
+    CloseHeld(close_held::Answer),
     /// Opens a file viewer window for a local file (`viewer`).
     ViewerRequest(ViewerRequest),
     /// Redraws the connecting views while a tab is connecting.
@@ -341,6 +344,8 @@ pub struct App {
     glow: updates::GlowPulse,
     /// Multi-line pastes under review, one popup in the window of each tab.
     paste_reviews: PasteReviews,
+    /// A close of tabs a script run holds, waiting for the user to confirm it.
+    pending_close: Option<PendingClose>,
     /// The tab whose details popup is open (one at a time, drawn in the tab's window).
     session_details: Option<TabId>,
     /// The toolbar's View menu: shows and hides the session list, the drawer and the status bar.
@@ -627,6 +632,7 @@ impl App {
             system_motion: SystemMotion::default(),
             glow: updates::GlowPulse::default(),
             paste_reviews: PasteReviews::default(),
+            pending_close: None,
             session_details: None,
             view_menu: ContextMenuState::new(layout::VIEW_BUTTON),
             view_menu_by_chord: false,
@@ -767,6 +773,20 @@ impl App {
         }
         if let Some(terminal) = self.windows.terminal_mut(tab) {
             terminal.resolve_paste(text);
+        }
+    }
+
+    /// Carries out the answer to the question before tabs a script run holds are closed:
+    /// confirming closes what was asked (the closed tabs cancel their runs), declining leaves
+    /// everything as it was.
+    fn answer_close_held(&mut self, answer: close_held::Answer) {
+        let Some(pending) = self.pending_close.take() else {
+            return;
+        };
+        if answer == close_held::Answer::Confirmed
+            && let Some(workspace) = self.windows.workspace_mut(pending.window())
+        {
+            workspace.perform_close(pending.into_request());
         }
     }
 
@@ -1377,6 +1397,7 @@ impl App {
                 return self.after_windows_changed();
             }
             Message::PasteReview(message) => return self.route_paste_review(message),
+            Message::CloseHeld(answer) => self.answer_close_held(answer),
             Message::Automation(automation::Message::ProfilesChanged) => {
                 self.reapply_profiles();
             }
@@ -2011,6 +2032,12 @@ impl App {
         let held_changed = self
             .windows
             .set_tab_holds(|tab| holds.get(&transitus_script::api::TabId(tab.get())).cloned());
+        // The run the question was about ended: there is nothing left to ask.
+        if self.pending_close.as_ref().is_some_and(|pending| {
+            !pending.any_held(|tab| holds.contains_key(&transitus_script::api::TabId(tab.get())))
+        }) {
+            self.pending_close = None;
+        }
         let held_sessions = self
             .sessions
             .tabs()
@@ -2145,6 +2172,13 @@ impl App {
                     self.panels
                         .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id()),
                 );
+                continue;
+            }
+            // Closing tabs a script run holds waits for the answer; a newer question replaces an
+            // older one.
+            if let workspace::Event::CloseHeldRequested { request, held } = event {
+                self.pending_close = Some(PendingClose::new(window, request, held));
+                tasks.push(popup::focus(close_held::SCOPE));
                 continue;
             }
             // Enter in a disconnected terminal reconnects it like the menu's Reconnect.
@@ -2395,6 +2429,7 @@ impl App {
             Some(WindowRole::Main) => {
                 let main = self.main_view(theme);
                 let main = self.paste_review_overlay(window, main);
+                let main = self.close_held_overlay(window, main);
                 let main = self.session_details_overlay(window, main);
                 let main = self.prompt_overlays(window, main);
                 let main = self.session_lock.overlay_main(main, Message::VaultSetup);
@@ -2419,6 +2454,7 @@ impl App {
                 .extend(status)
                 .height(Length::Fill);
                 let content = self.paste_review_overlay(window, content.into());
+                let content = self.close_held_overlay(window, content);
                 let content = self.session_details_overlay(window, content);
                 let content = self.prompt_overlays(window, content);
                 self.unlock_overlay(window, content)
@@ -2652,6 +2688,23 @@ impl App {
                 let ask = self.confirms_multiline_paste(window, review.tab());
                 popup::over(base, review.popup(ask).map(Message::PasteReview))
             }
+            None => base,
+        }
+    }
+
+    /// The question before closing tabs a script run holds over `base`, in the window that
+    /// raised it only.
+    fn close_held_overlay<'a>(
+        &'a self,
+        window: window::Id,
+        base: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        match self
+            .pending_close
+            .as_ref()
+            .filter(|_| self.close_held_in(window))
+        {
+            Some(pending) => popup::over(base, pending.popup().map(Message::CloseHeld)),
             None => base,
         }
     }
@@ -2954,6 +3007,7 @@ impl App {
         self.main_modal_open()
             || self.session_lock.is_dialog_open()
             || self.paste_reviews.is_open()
+            || self.pending_close.is_some()
             || self.session_details.is_some()
             || self.sessions.has_prompt()
             || self.rdp.has_prompt()
@@ -2985,7 +3039,15 @@ impl App {
                 .flatten()
                 .any(|owner| self.windows.window_for(owner) == window)
             || self.paste_review_in(window).is_some()
+            || self.close_held_in(window)
             || self.session_details_in(window).is_some()
+    }
+
+    /// Whether `window` draws the question before tabs a script run holds are closed.
+    fn close_held_in(&self, window: window::Id) -> bool {
+        self.pending_close
+            .as_ref()
+            .is_some_and(|pending| pending.window() == window)
     }
 
     /// The paste review of a tab in `window`.
@@ -5252,6 +5314,12 @@ mod tests {
             crate::workspace::Message::CloseTab(tab),
         )));
 
+        assert_eq!(cancelled(&app), Some(false), "the question comes first");
+        assert!(app.find_tab(tab).is_some() && app.pending_close.is_some());
+
+        let _ = app.update(Message::CloseHeld(close_held::Answer::Confirmed));
+
+        assert!(app.find_tab(tab).is_none());
         assert_eq!(cancelled(&app), Some(true), "the closed tab cancelled it");
     }
 
@@ -9899,6 +9967,114 @@ mod tests {
         let _ = app.update(Message::PasteReview(paste_review::Message::Paste(tab)));
 
         assert!(received.take().is_empty());
+    }
+
+    /// Closes `tab` the way its close button does, in `window`.
+    fn click_close(app: &mut App, window: window::Id, tab: TabId) {
+        let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+            window,
+            workspace::Message::CloseTab(tab),
+        )));
+    }
+
+    fn release_tab(app: &App, tab: TabId) {
+        app.automation
+            .holds()
+            .release_tab(transitus_script::api::TabId(tab.get()));
+    }
+
+    /// Whether `window` draws the question before a held tab closes.
+    fn shows_close_held(app: &App, window: window::Id) -> bool {
+        let mut ui = crate::dialogs::keys::harness::Ui::new(app.view(window));
+        ui.focus(popup::focus_id(close_held::SCOPE));
+        ui.focused().is_some()
+    }
+
+    #[test]
+    fn closing_a_held_tab_asks_first_and_the_answer_decides() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let (tab, _received) = main_terminal(&mut app);
+        let main = app.windows.main_window();
+        hold_tab(&app, tab);
+        let _ = app.refresh_tab_status();
+
+        click_close(&mut app, main, tab);
+
+        assert!(app.find_tab(tab).is_some(), "nothing closed yet");
+        assert!(app.pending_close.is_some() && app.modal_open() && app.modal_in(main));
+        assert!(shows_close_held(&app, main));
+        let shown = crate::credential_origin::probe::texts(app.view(main));
+        assert!(shown.contains(&strings::close_held_confirm(&["wait.lua".to_owned()])));
+        assert!(shown.contains(&strings::CLOSE_HELD_ACCEPT.to_owned()));
+
+        let _ = app.update(Message::CloseHeld(close_held::Answer::Declined));
+        assert!(app.find_tab(tab).is_some() && app.pending_close.is_none());
+        assert!(!app.modal_open() && !shows_close_held(&app, main));
+        assert!(app.tab_held(tab), "the run is untouched");
+
+        click_close(&mut app, main, tab);
+        let _ = app.update(Message::CloseHeld(close_held::Answer::Confirmed));
+        assert!(app.find_tab(tab).is_none(), "closed once confirmed");
+        assert!(
+            !app.tab_held(tab),
+            "its run was cancelled through the closed tab"
+        );
+        assert!(!app.modal_open());
+    }
+
+    #[test]
+    fn a_newer_question_replaces_an_older_one_and_an_ended_run_drops_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let (first, _received) = main_terminal(&mut app);
+        let main = app.windows.main_window();
+        let second = app.windows.workspace_mut(main).expect("main").open_content(
+            "second",
+            None,
+            workspace::Content::Placeholder { kind: "x".into() },
+        );
+        hold_tab(&app, first);
+        hold_tab(&app, second);
+        let _ = app.refresh_tab_status();
+
+        click_close(&mut app, main, first);
+        click_close(&mut app, main, second);
+        assert_eq!(
+            app.pending_close,
+            Some(PendingClose::new(
+                main,
+                workspace::CloseRequest::Tab(second),
+                vec![(second, "wait.lua".to_owned())]
+            ))
+        );
+
+        release_tab(&app, second);
+        let _ = app.refresh_tab_status();
+        assert!(app.pending_close.is_none(), "the run ended: nothing to ask");
+        assert!(app.find_tab(first).is_some() && app.find_tab(second).is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_question_shows_only_in_the_window_of_the_held_tab() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        let window = app.windows.find_tab(tab).expect("its window");
+        assert_ne!(window, main);
+        hold_tab(&app, tab);
+        let _ = app.refresh_tab_status();
+
+        click_close(&mut app, window, tab);
+
+        assert!(app.modal_open());
+        assert!(shows_close_held(&app, window));
+        assert!(!shows_close_held(&app, main), "not over the main window");
+        assert!(app.find_tab(tab).is_some() && app.sessions.is_connected(tab));
     }
 
     fn main_closing(app: &App) -> bool {

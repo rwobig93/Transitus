@@ -55,6 +55,9 @@ struct Rig {
     account: String,
     password: String,
     pins: Arc<MemoryPinStore>,
+    /// One trust for the dialer and the session, as the app shares it: an accept-once answer
+    /// the session records is what the next dial checks.
+    trust: Arc<CertificateTrust>,
 }
 
 impl Rig {
@@ -68,12 +71,14 @@ impl Rig {
         configure(&mut options);
         let (account, password) = (options.account.clone(), options.password.clone());
         let (endpoint, gateway) = FakeGateway::start(options).await;
+        let pins: Arc<MemoryPinStore> = Arc::default();
         Self {
             endpoint,
             gateway,
             account,
             password,
-            pins: Arc::default(),
+            pins: pins.clone(),
+            trust: Arc::new(CertificateTrust::pins_only(pins)),
         }
     }
 
@@ -95,7 +100,7 @@ impl Rig {
 
     /// The gateway's own trust: its pins only, so the OS store never decides.
     fn trust(&self) -> Arc<CertificateTrust> {
-        Arc::new(CertificateTrust::pins_only(self.pins.clone()))
+        self.trust.clone()
     }
 
     fn dialer_for(&self, server: &str, port: u16, password: &str) -> Dialer {
@@ -604,7 +609,14 @@ async fn gateway_e2e_a_session_connects_and_draws_through_the_gateway() {
         connected.info.gateway_limits,
         Some(GatewayLimits::default())
     );
-    assert_eq!(connected.rig.gateway.channels().len(), 1);
+    // The dial the server certificate question ended, then the one that connected; the
+    // gateway certificate question ends its dial before any channel.
+    let xrdp = Xrdp::from_env();
+    let channel = RequestedChannel {
+        server: xrdp.host.to_string(),
+        port: xrdp.port,
+    };
+    assert_eq!(connected.rig.gateway.channels(), [channel.clone(), channel]);
     connected.session.disconnect();
 }
 

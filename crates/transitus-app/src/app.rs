@@ -3519,22 +3519,12 @@ impl App {
         })
     }
 
-    /// Opens the button bar editor on `bar`. An editor already open on another tab asks about
-    /// unsaved changes first and then shows that tab, so the bar is chosen only when the editor
-    /// is already on the button bar tab or opens fresh.
+    /// Opens the button bar editor on `bar`. An editor open on another tab with unsaved changes
+    /// asks first and, once they are discarded, shows the tab with the bar chosen.
     fn edit_button_bar(&mut self, bar: transitus_core::model::ButtonBarId) -> Task<Message> {
-        use crate::dialogs::profile_editors::shell::ShellMessage;
-
-        let ty = profile_editors::ProfileType::ButtonBar;
-        let open = if self.profile_editors.is_showing(ty) {
-            Task::none()
-        } else {
-            self.route(Message::ProfileEditors(profile_editors::Message::Open(ty)))
-        };
-        let select = self.route(Message::ProfileEditors(
-            profile_editors::Message::ButtonBar(ShellMessage::Select(bar)),
-        ));
-        Task::batch([open, select])
+        self.route(Message::ProfileEditors(profile_editors::Message::EditBar(
+            bar,
+        )))
     }
 
     /// Hands a message to the profile editors. Opening them opens their window, or focuses it
@@ -3543,7 +3533,9 @@ impl App {
     fn route_profile_editors(&mut self, message: profile_editors::Message) -> Task<Message> {
         let opening = matches!(
             message,
-            profile_editors::Message::Open(_) | profile_editors::Message::Show
+            profile_editors::Message::Open(_)
+                | profile_editors::Message::Show
+                | profile_editors::Message::EditBar(_)
         );
         if opening || matches!(message, profile_editors::Message::Switch(_)) {
             self.refresh_profile_editor_offers();
@@ -9079,6 +9071,35 @@ mod tests {
         // Already open: only the selection changes.
         let _ = app.update(Message::ButtonBar(button_bar_panel::Message::EditBar(lab)));
         assert_eq!(app.profile_editors.button_bar_shown(), Some(lab));
+
+        // Open on another tab with unsaved changes: the question comes first, a discard then
+        // shows the button bar tab with the bar chosen, and keeping the changes leaves the editor.
+        let new_color = || {
+            Message::ProfileEditors(profile_editors::Message::Color(
+                crate::dialogs::profile_editors::shell::ShellMessage::New,
+            ))
+        };
+        let answer = |message| Message::ProfileEditors(profile_editors::Message::Color(message));
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Switch(
+            ProfileType::Color,
+        )));
+        let _ = app.update(new_color());
+        let _ = app.update(Message::ButtonBar(button_bar_panel::Message::EditBar(prod)));
+        assert_eq!(app.profile_editors.shown_type(), Some(ProfileType::Color));
+        assert!(app.profile_editors.is_asking());
+
+        let _ = app.update(answer(ShellMessage::KeepEditing));
+        assert_eq!(app.profile_editors.shown_type(), Some(ProfileType::Color));
+        assert!(!app.profile_editors.is_asking());
+
+        let _ = app.update(Message::ButtonBar(button_bar_panel::Message::EditBar(prod)));
+        let _ = app.update(answer(ShellMessage::Discard));
+        assert_eq!(
+            app.profile_editors.shown_type(),
+            Some(ProfileType::ButtonBar)
+        );
+        assert_eq!(app.profile_editors.button_bar_shown(), Some(prod));
     }
 
     #[test]

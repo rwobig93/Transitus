@@ -76,6 +76,7 @@ use std::sync::Arc;
 use iced::advanced::widget::Id;
 use iced::widget::{column, container, text};
 use iced::{Element, Length, Task, window};
+use transitus_core::model::ButtonBarId;
 
 pub use self::protocol::ProtocolChange;
 use self::shell::{Outcome, Pane, PaneOffers, TabPane};
@@ -130,6 +131,9 @@ macro_rules! profile_types {
             Switch(ProfileType),
             /// Close the editors (asks first when the open profile has unsaved changes).
             Close,
+            /// Opens the editors on the button bar tab with that bar selected. Over another tab
+            /// with unsaved changes it asks first, and a discard then shows the tab and the bar.
+            EditBar(ButtonBarId),
             $($variant(<$pane as TabPane>::Message)),+
         }
 
@@ -288,6 +292,8 @@ struct Dialog {
     /// The tab the user clicked while the open profile had unsaved changes; opened when they
     /// choose to discard.
     pending_switch: Option<ProfileType>,
+    /// The button bar to select once `pending_switch` opens its tab.
+    pending_bar: Option<ButtonBarId>,
 }
 
 /// Owns the profile editors, if they are open.
@@ -474,8 +480,21 @@ impl ProfileEditors {
                 self.dialog = Some(Dialog {
                     state: self.open_type(ty),
                     pending_switch: None,
+                    pending_bar: None,
                 });
                 return self.initial_focus();
+            }
+            Message::EditBar(bar) => {
+                let ty = ProfileType::ButtonBar;
+                let select = Message::ButtonBar(shell::ShellMessage::Select(bar));
+                if self.is_showing(ty) {
+                    return self.update(select);
+                }
+                if !was_open {
+                    let open = self.update(Message::Open(ty));
+                    return Task::batch([open, self.update(select)]);
+                }
+                self.leave(Some(ty), Some(bar));
             }
             Message::Show if was_open => return Task::none(),
             Message::Show => return self.update(Message::Open(ProfileType::Color)),
@@ -488,9 +507,9 @@ impl ProfileEditors {
                 {
                     return Task::none();
                 }
-                self.leave(Some(ty));
+                self.leave(Some(ty), None);
             }
-            Message::Close => self.leave(None),
+            Message::Close => self.leave(None, None),
             message => {
                 self.forward(message);
                 focus = self.edit_focus();
@@ -557,29 +576,36 @@ impl ProfileEditors {
         }
     }
 
-    /// Asks the open shell to leave; when it does, opens `switch_to` or closes the editors.
-    fn leave(&mut self, switch_to: Option<ProfileType>) {
+    /// Asks the open shell to leave; when it does, opens `switch_to` (and selects `bar` there)
+    /// or closes the editors.
+    fn leave(&mut self, switch_to: Option<ProfileType>, bar: Option<ButtonBarId>) {
         let outcome = match self.dialog.as_mut() {
             Some(Dialog {
                 state: State::Ready(open),
                 pending_switch,
+                pending_bar,
             }) => {
                 *pending_switch = switch_to;
+                *pending_bar = bar;
                 open.request_leave()
             }
             // Nothing to lose while failed or not open.
             _ => Outcome::Leave,
         };
         if outcome == Outcome::Leave {
-            self.finish_leave(switch_to);
+            self.finish_leave(switch_to, bar);
         }
     }
 
-    fn finish_leave(&mut self, switch_to: Option<ProfileType>) {
+    fn finish_leave(&mut self, switch_to: Option<ProfileType>, bar: Option<ButtonBarId>) {
         self.dialog = switch_to.map(|ty| Dialog {
             state: self.open_type(ty),
             pending_switch: None,
+            pending_bar: None,
         });
+        if let Some(bar) = bar {
+            self.forward(Message::ButtonBar(shell::ShellMessage::Select(bar)));
+        }
     }
 
     /// Hands a per-type message to the open shell.
@@ -588,6 +614,7 @@ impl ProfileEditors {
         let Some(Dialog {
             state: State::Ready(open),
             pending_switch,
+            pending_bar,
         }) = self.dialog.as_mut()
         else {
             return;
@@ -595,8 +622,9 @@ impl ProfileEditors {
         if !keeps_pending {
             // Any other answer (keep editing, another list click) drops the tab switch.
             *pending_switch = None;
+            *pending_bar = None;
         }
-        let switch_to = *pending_switch;
+        let (switch_to, bar) = (*pending_switch, *pending_bar);
         let outcome = open.update(message);
         if open.take_stored_change()
             && matches!(open.ty(), ProfileType::Color | ProfileType::Highlight)
@@ -607,7 +635,7 @@ impl ProfileEditors {
             self.protocol_changes.extend(pane.take_changes());
         }
         if outcome == Outcome::Leave {
-            self.finish_leave(switch_to);
+            self.finish_leave(switch_to, bar);
         }
     }
 
@@ -879,6 +907,96 @@ mod tests {
         let _ = editors.update(Message::Switch(ProfileType::Keepalive));
         send_color(&mut editors, ShellMessage::Discard);
         assert!(matches!(editors.open(), Some(Open::Keepalive(_))));
+    }
+
+    /// Saves two button bars in `dir` and leaves the editors closed.
+    fn two_saved_bars(dir: &tempfile::TempDir) -> [transitus_core::model::ButtonBarId; 2] {
+        let mut editors = dialog(dir);
+        let _ = editors.update(Message::Open(ProfileType::ButtonBar));
+        for name in ["First", "Second"] {
+            let _ = editors.update(Message::ButtonBar(ShellMessage::New));
+            let _ = editors.update(Message::ButtonBar(ShellMessage::Name(name.to_owned())));
+            let _ = editors.update(Message::ButtonBar(ShellMessage::Save));
+        }
+        let listed = ProfileStore::<ButtonBar>::open(dir.path())
+            .expect("open")
+            .list()
+            .expect("list");
+        let [first, second] = &listed[..] else {
+            panic!("two bars");
+        };
+        let _ = editors.update(Message::Close);
+        [first.id, second.id]
+    }
+
+    #[test]
+    fn edit_bar_selects_the_bar_when_the_editors_are_closed_or_already_on_the_bar_tab() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let [first, second] = two_saved_bars(&dir);
+        let mut editors = dialog(&dir);
+
+        let _ = editors.update(Message::EditBar(second));
+        assert_eq!(editors.shown_type(), Some(ProfileType::ButtonBar));
+        assert_eq!(editors.button_bar_shown(), Some(second));
+
+        let _ = editors.update(Message::EditBar(first));
+        assert_eq!(editors.button_bar_shown(), Some(first));
+    }
+
+    #[test]
+    fn edit_bar_over_another_tab_with_unsaved_changes_asks_and_a_discard_shows_the_bar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let [_, bar] = two_saved_bars(&dir);
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::Color));
+        send_color(&mut editors, ShellMessage::New);
+
+        let _ = editors.update(Message::EditBar(bar));
+        assert!(
+            matches!(editors.open(), Some(Open::Color(_))),
+            "still on color"
+        );
+        assert!(color_shell(&editors).is_confirming_discard());
+
+        send_color(&mut editors, ShellMessage::Discard);
+        assert_eq!(editors.shown_type(), Some(ProfileType::ButtonBar));
+        assert_eq!(editors.button_bar_shown(), Some(bar));
+    }
+
+    #[test]
+    fn edit_bar_over_a_clean_tab_switches_at_once_and_selects_the_bar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let [_, bar] = two_saved_bars(&dir);
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::Color));
+
+        let _ = editors.update(Message::EditBar(bar));
+
+        assert_eq!(editors.button_bar_shown(), Some(bar));
+    }
+
+    #[test]
+    fn keeping_the_unsaved_changes_drops_the_bar_with_the_tab_switch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let [_, bar] = two_saved_bars(&dir);
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::Color));
+        send_color(&mut editors, ShellMessage::New);
+        let _ = editors.update(Message::EditBar(bar));
+
+        send_color(&mut editors, ShellMessage::KeepEditing);
+        assert!(
+            matches!(editors.open(), Some(Open::Color(_))),
+            "stays on color"
+        );
+        assert!(!color_shell(&editors).is_confirming_discard());
+
+        let _ = editors.update(Message::Close);
+        send_color(&mut editors, ShellMessage::Discard);
+        assert!(
+            !editors.is_open(),
+            "closed: neither the tab nor the bar come back"
+        );
     }
 
     #[test]

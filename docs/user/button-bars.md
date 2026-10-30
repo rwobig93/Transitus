@@ -67,7 +67,7 @@ Script buttons run once, whatever **Send to** says
 | **Choose a bar** | Sets the bar for the active saved session, or the default bar when the active tab is not a saved session |
 | **Use default** (panel header) | Clears that override, so the session shows the default bar |
 | **Make default** | Makes the shown bar the default for sessions without an override |
-| **Edit bar** | Opens the editor on the shown bar |
+| **Edit bar** | Opens the editor on the shown bar; when the editors are open on another tab with unsaved changes it asks first and, once you discard them, shows the **Button bar** tab with that bar chosen |
 
 A quick connect session has no override, so it always shows the default bar. Assignments are kept in `button-bar-assignments.toml` in the data folder, so assigning a bar never rewrites a session file. **Export** in the panel header copies the shown bar to the clipboard as TOML
 

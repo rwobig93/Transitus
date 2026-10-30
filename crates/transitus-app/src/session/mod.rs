@@ -61,7 +61,7 @@ pub mod status_bar;
 pub mod test_support;
 pub mod transports;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
@@ -355,6 +355,8 @@ pub struct Sessions {
     reduced_motion: bool,
     /// The administrator's cap on the history lines of every terminal; `None` when unmanaged.
     scrollback_cap: Option<u32>,
+    /// Tabs a script run holds: their connection is left as it is until the run ends.
+    held: BTreeSet<TabId>,
     /// Tests: pump receivers kept instead of iced tasks.
     #[cfg(test)]
     collected: Option<Vec<(TabId, u64, mpsc::Receiver<PumpEvent>)>>,
@@ -399,6 +401,7 @@ impl Sessions {
             file_opens: Vec::new(),
             reduced_motion: false,
             scrollback_cap: None,
+            held: BTreeSet::new(),
             #[cfg(test)]
             collected: None,
             #[cfg(test)]
@@ -598,6 +601,11 @@ impl Sessions {
     /// Every session tab, in id order.
     pub fn tabs(&self) -> impl Iterator<Item = TabId> + '_ {
         self.entries.keys().copied()
+    }
+
+    /// Replaces the tabs a script run holds; their Reconnect and Disconnect are not offered.
+    pub fn set_held(&mut self, held: BTreeSet<TabId>) {
+        self.held = held;
     }
 
     pub fn state(&self, tab: TabId) -> Option<&ConnectionState> {
@@ -1612,6 +1620,11 @@ impl Sessions {
                 Outcome::Override { change, typed } => self.run_override(*change, typed),
                 outcome => self.focus(outcome),
             },
+            Message::Bar(tab, BarAction::Reconnect | BarAction::Disconnect)
+                if self.held.contains(&tab) =>
+            {
+                Effects::none()
+            }
             Message::Bar(tab, BarAction::Reconnect) => {
                 self.reconnect(tab, effective, locked, windows)
             }
@@ -1954,9 +1967,10 @@ impl Sessions {
     ) -> Option<Element<'_, Message>> {
         let tab = windows.workspace(window)?.active_tab()?.id();
         let entry = self.entries.get(&tab)?;
-        Some(status_bar::view(
+        Some(status_bar::view_offering(
             &entry.status,
             entry.connection.state(),
+            self.offered_actions(tab, false),
             move |action| Message::Bar(tab, action),
         ))
     }
@@ -1979,10 +1993,20 @@ impl Sessions {
     }
 
     /// The actions the status bar of session tab `tab` offers (none when `tab` is not a
-    /// session tab); the keyboard shortcuts act only on these.
+    /// session tab); the keyboard shortcuts act only on these. A tab a script run
+    /// holds offers no Reconnect or Disconnect.
     pub fn offered_actions(&self, tab: TabId, sftp_open: bool) -> Vec<BarAction> {
         self.entries.get(&tab).map_or_else(Vec::new, |entry| {
-            status_bar::offered_actions(entry.connection.state(), self.sftp_button(tab, sftp_open))
+            let mut actions = status_bar::offered_actions(
+                entry.connection.state(),
+                self.sftp_button(tab, sftp_open),
+            );
+            if self.held.contains(&tab) {
+                actions.retain(|action| {
+                    !matches!(action, BarAction::Reconnect | BarAction::Disconnect)
+                });
+            }
+            actions
         })
     }
 

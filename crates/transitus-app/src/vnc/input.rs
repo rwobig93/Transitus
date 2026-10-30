@@ -61,6 +61,8 @@ pub enum Refusal {
     ViewOnly,
     /// More keys than [`MAX_EVENTS`], or the session's input queue is full.
     QueueFull,
+    /// A script run holds the tab; a user send leaves it alone.
+    Held,
 }
 
 /// Text and keys of a send as the key events a remote desktop gets for typing them, through the

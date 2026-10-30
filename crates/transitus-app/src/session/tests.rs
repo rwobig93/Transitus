@@ -1053,6 +1053,41 @@ async fn disconnect_keeps_the_tab_and_reconnect_starts_a_new_connection() {
     wait_until(|| transport.written().ends_with(b"again")).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_tab_offers_no_reconnect_or_disconnect_and_ignores_them_until_released() {
+    let transport = RecordingTransport::new();
+    let mut h = Harness::new(Recording(transport.clone()));
+    let tab = connect(&mut h, quick(QuickProtocol::Telnet, 23));
+    states_until(&mut h, tab, is_connected).await;
+
+    h.sessions.set_held([tab].into());
+    assert!(h.sessions.offered_actions(tab, false).is_empty());
+    bar(&mut h, tab, BarAction::Disconnect);
+    assert!(is_connected(&state(&h, tab)), "the held session stays up");
+
+    h.sessions.set_held(Default::default());
+    assert_eq!(
+        h.sessions.offered_actions(tab, false),
+        [BarAction::Disconnect]
+    );
+    bar(&mut h, tab, BarAction::Disconnect);
+    assert_eq!(
+        state(&h, tab),
+        ConnectionState::Disconnected(DisconnectReason::ClosedByUser)
+    );
+
+    h.sessions.set_held([tab].into());
+    assert!(h.sessions.offered_actions(tab, false).is_empty());
+    bar(&mut h, tab, BarAction::Reconnect);
+    assert_eq!(transport.connects(), 1, "a held tab is not reconnected");
+
+    h.sessions.set_held(Default::default());
+    assert_eq!(
+        h.sessions.offered_actions(tab, false),
+        [BarAction::Reconnect]
+    );
+}
+
 fn telnet_config(host: &str, port: u16) -> ProtocolConfig {
     ProtocolConfig::Telnet(TelnetSessionConfig {
         host: host.into(),

@@ -8,12 +8,15 @@
 //!   view-only is never typed into.
 //!
 //! [`SendSink`] is the seam the panels write through; [`SendTabs`] is the app's sink and the one
-//! place that knows which open tabs are send targets.
+//! place that knows which open tabs are send targets. [`UserSendTabs`] is what the user's own
+//! send paths write through: it leaves a tab a script run holds alone.
 
 use transitus_core::button_bar::{KeyToken, Piece};
 use transitus_core::model::SessionId;
+use transitus_script::api;
 
 use super::button_bar_panel::ActiveSession;
+use crate::automation::holds::TabHolds;
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
 use crate::vnc::VncKey;
@@ -46,6 +49,12 @@ pub trait SendSink {
 
     /// The session behind `tab`, `None` when it is not a tab that takes sent text.
     fn session(&self, tab: TabId) -> Option<ActiveSession>;
+
+    /// The script whose run holds `tab`. Only the user's send paths report it; the automation
+    /// API checks holds itself.
+    fn held_by(&self, _tab: TabId) -> Option<String> {
+        None
+    }
 }
 
 impl SendSink for Sessions {
@@ -225,6 +234,54 @@ impl SendSink for SendTabs<'_> {
             )),
             None => ActiveSession::from_sessions(tab, self.sessions),
         }
+    }
+}
+
+/// [`SendTabs`] for the user's own send paths (the send panel, button bars, pastes): a tab a
+/// script run holds takes nothing from them. The automation API writes through [`SendTabs`].
+#[derive(Clone, Copy)]
+pub struct UserSendTabs<'a> {
+    tabs: SendTabs<'a>,
+    holds: &'a TabHolds,
+}
+
+impl<'a> UserSendTabs<'a> {
+    pub fn new(windows: &'a WindowModes, sessions: &'a Sessions, holds: &'a TabHolds) -> Self {
+        Self {
+            tabs: SendTabs::new(windows, sessions),
+            holds,
+        }
+    }
+
+    pub fn held(&self, tab: TabId) -> bool {
+        self.holds.is_held(api::TabId(tab.get()))
+    }
+}
+
+impl SendSink for UserSendTabs<'_> {
+    fn kind(&self, tab: TabId) -> Option<TabKind> {
+        self.tabs.kind(tab)
+    }
+
+    fn send(&self, tab: TabId, bytes: &[u8]) -> bool {
+        !self.held(tab) && self.tabs.send(tab, bytes)
+    }
+
+    fn type_pieces(&self, tab: TabId, pieces: &[Piece<'_>]) -> Result<usize, Refusal> {
+        if self.held(tab) {
+            return Err(Refusal::Held);
+        }
+        self.tabs.type_pieces(tab, pieces)
+    }
+
+    fn session(&self, tab: TabId) -> Option<ActiveSession> {
+        self.tabs.session(tab)
+    }
+
+    fn held_by(&self, tab: TabId) -> Option<String> {
+        self.holds
+            .holder(api::TabId(tab.get()))
+            .map(|hold| hold.script)
     }
 }
 

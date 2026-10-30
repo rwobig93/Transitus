@@ -61,6 +61,14 @@ impl TabHolds {
             .cloned()
     }
 
+    /// Whether a run holds `tab`.
+    pub fn is_held(&self, tab: TabId) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&tab)
+    }
+
     /// Every held tab with its holder.
     pub fn held(&self) -> Vec<(TabId, Hold)> {
         self.0

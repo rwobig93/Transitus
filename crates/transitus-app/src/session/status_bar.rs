@@ -631,18 +631,32 @@ fn details_button<'a, M: Clone + 'a>(message: Option<M>) -> Element<'a, M> {
     .into()
 }
 
-/// The segment for one session, for the application status bar.
+/// The segment for one session with the actions its state offers, for tests.
+#[cfg(test)]
 pub fn view<'a, M: Clone + 'a>(
     status: &'a SessionStatus,
     state: &'a ConnectionState,
     on_action: impl Fn(BarAction) -> M,
 ) -> Element<'a, M> {
+    view_offering(
+        status,
+        state,
+        offered_actions(state, SftpButton::Hidden),
+        on_action,
+    )
+}
+
+/// The segment for one session, for the application status bar, with a button for each of the
+/// `offered` actions that has one.
+pub fn view_offering<'a, M: Clone + 'a>(
+    status: &'a SessionStatus,
+    state: &'a ConnectionState,
+    offered: Vec<BarAction>,
+    on_action: impl Fn(BarAction) -> M,
+) -> Element<'a, M> {
     let mut segment = SessionSegment::new(SessionDetails::of(status, state))
         .on_details(on_action(BarAction::Details));
-    for action in offered_actions(state, SftpButton::Hidden)
-        .into_iter()
-        .filter(|a| a.has_button())
-    {
+    for action in offered.into_iter().filter(|a| a.has_button()) {
         segment = segment.action(action_button(action, on_action(action)));
     }
     segment.view()

@@ -109,7 +109,7 @@ use crate::os_contrast::SystemContrast;
 use crate::os_motion::SystemMotion;
 use crate::panels::button_bar_panel::{self, ActiveSession, ButtonBarPanel};
 use crate::panels::command_panel::{self, CommandPanel};
-use crate::panels::send_sink::SendTabs;
+use crate::panels::send_sink::UserSendTabs;
 use crate::panels::session_tree::{self, SessionTree};
 use crate::panels::sftp_launcher::{self, SftpLauncher};
 use crate::panels::sftp_panel::{self, SftpHost, SftpPanel};
@@ -761,6 +761,10 @@ impl App {
     }
 
     fn resolve_paste(&mut self, tab: TabId, text: Option<String>) {
+        // A review answered after a script run took the tab pastes nothing.
+        if self.tab_held(tab) {
+            return;
+        }
         if let Some(terminal) = self.windows.terminal_mut(tab) {
             terminal.resolve_paste(text);
         }
@@ -1307,7 +1311,8 @@ impl App {
                 else {
                     return Task::none();
                 };
-                let tabs = SendTabs::new(&self.windows, &self.sessions);
+                let tabs =
+                    UserSendTabs::new(&self.windows, &self.sessions, self.automation.holds());
                 let task = bars.update(message, &tabs).map(Message::ButtonBar);
                 if bars.take_acted() {
                     return Task::batch([
@@ -1580,13 +1585,22 @@ impl App {
             .find(|candidate| candidate.id() == tab)
     }
 
+    /// Whether a script run holds tab `tab`.
+    fn tab_held(&self, tab: TabId) -> bool {
+        self.automation
+            .holds()
+            .is_held(transitus_script::api::TabId(tab.get()))
+    }
+
     /// What the menu of tab `tab` offers now. Disconnect and Reconnect follow what the tab's
     /// connection can do, as its bar does, so a tab with no session offers neither; Properties
-    /// needs a saved session, which a quick connection is not; Close is always there.
+    /// needs a saved session, which a quick connection is not; Close is always there. A tab a
+    /// script run holds offers neither of them nor Send keys until the run ends.
     fn tab_menu_state(&self, tab: TabId) -> TabMenuState {
         let Some(found) = self.find_tab(tab) else {
             return TabMenuState::default();
         };
+        let held = self.tab_held(tab);
         let bars = |action| {
             self.sessions.offered_actions(tab, false).contains(&action)
                 || self.rdp.offered_actions(tab).contains(&action)
@@ -1595,15 +1609,17 @@ impl App {
         TabMenuState::default()
             .allowing(
                 TabAction::Disconnect,
-                bars(BarAction::Disconnect)
-                    || vnc.is_some_and(VncTab::can_disconnect)
-                    || self.files.can_disconnect(&self.windows, tab),
+                !held
+                    && (bars(BarAction::Disconnect)
+                        || vnc.is_some_and(VncTab::can_disconnect)
+                        || self.files.can_disconnect(&self.windows, tab)),
             )
             .allowing(
                 TabAction::Reconnect,
-                bars(BarAction::Reconnect)
-                    || vnc.is_some_and(VncTab::can_reconnect)
-                    || self.files.can_reconnect(&self.windows, tab),
+                !held
+                    && (bars(BarAction::Reconnect)
+                        || vnc.is_some_and(VncTab::can_reconnect)
+                        || self.files.can_reconnect(&self.windows, tab)),
             )
             .allowing(
                 TabAction::Properties,
@@ -1612,7 +1628,7 @@ impl App {
             )
             .allowing(
                 TabAction::Send(KeyCombo::CtrlAltDel),
-                self.rdp.can_send_keys(tab) || vnc.is_some_and(VncTab::can_send_keys),
+                !held && (self.rdp.can_send_keys(tab) || vnc.is_some_and(VncTab::can_send_keys)),
             )
     }
 
@@ -1679,6 +1695,9 @@ impl App {
 
     /// Ends or restarts the connection of VNC tab `tab`, which has no status bar button.
     fn vnc_connection_action(&mut self, tab: TabId, action: TabAction) -> Task<Message> {
+        if self.tab_held(tab) {
+            return Task::none();
+        }
         if action == TabAction::Disconnect {
             if let Some((_, vnc)) = self.windows.display_tab_mut::<VncTab>(tab) {
                 vnc.disconnect();
@@ -1884,7 +1903,11 @@ impl App {
         let was_asking = panel.is_asking();
         let mut attempted = false;
         if let Some(dispatch) = panel.update(message) {
-            panel.delivered(dispatch.deliver(&SendTabs::new(&self.windows, &self.sessions)));
+            panel.delivered(dispatch.deliver(&UserSendTabs::new(
+                &self.windows,
+                &self.sessions,
+                self.automation.holds(),
+            )));
             attempted = true;
         }
         let focus = if panel.is_asking() && !was_asking {
@@ -1909,7 +1932,8 @@ impl App {
 
     /// Gives the send panel the session tabs that are open.
     fn refresh_command_panel(&mut self) {
-        let open = command_panel::OpenTabs::collect(&self.windows, &self.sessions);
+        let open = command_panel::OpenTabs::collect(&self.windows, &self.sessions)
+            .marking_held(self.automation.holds());
         if let Some(panel) = self
             .panels
             .host_mut::<CommandPanel>(&CommandPanel::panel_id())
@@ -1987,6 +2011,12 @@ impl App {
         let held_changed = self
             .windows
             .set_tab_holds(|tab| holds.get(&transitus_script::api::TabId(tab.get())).cloned());
+        let held_sessions = self
+            .sessions
+            .tabs()
+            .filter(|tab| holds.contains_key(&transitus_script::api::TabId(tab.get())))
+            .collect();
+        self.sessions.set_held(held_sessions);
         let menus: Vec<_> = self
             .windows
             .workspaces()
@@ -2238,7 +2268,8 @@ impl App {
             let tab = workspace.tabs().find(|tab| tab.id() == active.tab)?;
             Some(tab.label_parts().main.to_owned())
         });
-        let open = command_panel::OpenTabs::collect(&self.windows, &self.sessions);
+        let open = command_panel::OpenTabs::collect(&self.windows, &self.sessions)
+            .marking_held(self.automation.holds());
         if let Some(bars) = self
             .panels
             .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
@@ -5414,7 +5445,7 @@ mod tests {
         let mut app = app_linked_by(&dir, Box::new(SharedLink(transport.clone())));
         let tab = quick_telnet(&mut app, 23);
         connected(&mut app, tab).await;
-        let session = SendTabs::new(&app.windows, &app.sessions)
+        let session = crate::panels::send_sink::SendTabs::new(&app.windows, &app.sessions)
             .session(tab)
             .expect("a tab that takes sent text");
         let resume = || {
@@ -6720,6 +6751,33 @@ mod tests {
 
             let _ = app.update(Message::Vnc(crate::vnc::Message::Reconnect { tab }));
             assert!(!app.session_lock.is_dialog_open());
+            assert_eq!(vnc_generation(&mut app, tab), first + 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_reconnect_of_a_vnc_tab_a_script_holds_does_nothing() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let closed = ClosedPort::reserve();
+            let (mut app, _) = app_with_locked_vault(&dir);
+            let key = VncKey::Quick {
+                host: "127.0.0.1".into(),
+                port: closed.port(),
+                username: None,
+            }
+            .to_string();
+            save_layout(&dir, vec![(key.clone(), vnc_placeholder())]);
+            restore_layout(&mut app, dir.path());
+            let tab = tab_of(&app, &key);
+            let first = vnc_generation(&mut app, tab);
+
+            hold_tab(&app, tab);
+            let _ = app.update(Message::Vnc(crate::vnc::Message::Reconnect { tab }));
+            assert_eq!(vnc_generation(&mut app, tab), first, "held: no reconnect");
+
+            app.automation
+                .holds()
+                .release_tab(transitus_script::api::TabId(tab.get()));
+            let _ = app.update(Message::Vnc(crate::vnc::Message::Reconnect { tab }));
             assert_eq!(vnc_generation(&mut app, tab), first + 1);
         }
     }
@@ -9758,6 +9816,89 @@ mod tests {
 
         app.sessions.disconnect(quick);
         assert_eq!(offers(&app, quick), [false, true, false, true], "ended");
+    }
+
+    /// Makes a run of `wait.lua` the holder of `tab`, as the host does when it starts one.
+    fn hold_tab(app: &App, tab: TabId) {
+        app.automation.holds().hold(
+            transitus_script::api::TabId(tab.get()),
+            crate::automation::holds::Hold {
+                run: crate::automation::panel::RunId(1),
+                key: transitus_script::api::RunKey::generate(),
+                script: "wait.lua".into(),
+            },
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tab_a_script_holds_neither_offers_nor_runs_disconnect_reconnect_and_send_keys() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let live = quick_telnet(&mut app, 23);
+        let ended = quick_telnet(&mut app, 23);
+        connected(&mut app, live).await;
+        connected(&mut app, ended).await;
+        app.sessions.disconnect(ended);
+        assert_eq!(offers(&app, live)[..2], [true, false]);
+        assert_eq!(offers(&app, ended)[..2], [false, true]);
+
+        hold_tab(&app, live);
+        hold_tab(&app, ended);
+        let _ = app.refresh_tab_status();
+
+        assert_eq!(
+            offers(&app, live),
+            [false, false, false, true],
+            "Close stays"
+        );
+        assert_eq!(offers(&app, ended), [false, false, false, true]);
+        assert!(
+            app.status_bar_message(live, BarAction::Disconnect)
+                .is_none()
+        );
+        assert!(
+            app.status_bar_message(ended, BarAction::Reconnect)
+                .is_none()
+        );
+        let _ = app.tab_action(live, TabAction::Disconnect);
+        assert!(app.sessions.is_connected(live), "the held session stays up");
+        let _ = app.tab_action(ended, TabAction::Reconnect);
+        assert!(!app.sessions.is_connected(ended), "no reconnect either");
+        let _ = app.update(Message::Session(session::Message::Bar(
+            ended,
+            BarAction::Reconnect,
+        )));
+        assert!(!app.sessions.is_connected(ended), "nor from the bar");
+
+        app.automation
+            .holds()
+            .release_tab(transitus_script::api::TabId(ended.get()));
+        let _ = app.refresh_tab_status();
+        assert_eq!(
+            offers(&app, ended)[..2],
+            [false, true],
+            "back once released"
+        );
+        let _ = app.tab_action(ended, TabAction::Reconnect);
+        connected(&mut app, ended).await;
+    }
+
+    #[test]
+    fn a_review_answered_after_a_script_took_the_tab_pastes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let (tab, received) = main_terminal(&mut app);
+        app.windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .paste("one\ntwo");
+        settle(&mut app);
+        assert!(app.paste_reviews.is_open());
+
+        hold_tab(&app, tab);
+        let _ = app.update(Message::PasteReview(paste_review::Message::Paste(tab)));
+
+        assert!(received.take().is_empty());
     }
 
     fn main_closing(app: &App) -> bool {

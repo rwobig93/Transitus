@@ -1979,6 +1979,25 @@ async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_conn
         [(tab, target.id)],
         "a group finds the tab by its saved session"
     );
+    let holds = crate::automation::holds::TabHolds::default();
+    holds.hold(
+        transitus_script::api::TabId(tab.get()),
+        crate::automation::holds::Hold {
+            run: crate::automation::panel::RunId(1),
+            key: transitus_script::api::RunKey::generate(),
+            script: "wait.lua".into(),
+        },
+    );
+    let user = crate::panels::send_sink::UserSendTabs::new(&windows, &sessions, &holds);
+    assert_eq!(
+        user.type_pieces(tab, &pieces),
+        Err(Refusal::Held),
+        "a user send never types into a held desktop"
+    );
+    assert_eq!(
+        open.clone().marking_held(&holds).rows[0].blocked,
+        Some(Refusal::Held)
+    );
     let tabs = SendTabs::new(&windows, &sessions);
     assert_eq!(tabs.type_pieces(tab, &pieces), Ok(0));
     let (l, s, enter, control, c) = (0x6c, 0x73, 0xFF0D, 0xFFE3, 0x63);

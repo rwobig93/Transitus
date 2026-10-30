@@ -4136,6 +4136,7 @@ pub fn command_blocked(reason: crate::vnc::input::Refusal) -> String {
         Refusal::NotConnected => "not connected yet".to_owned(),
         Refusal::ViewOnly => "view only".to_owned(),
         Refusal::QueueFull => "busy".to_owned(),
+        Refusal::Held => SEND_TAB_BUSY.to_owned(),
     }
 }
 
@@ -4171,6 +4172,7 @@ pub fn vnc_send_refused(reason: crate::vnc::input::Refusal) -> String {
         Refusal::NotConnected => "The VNC tab is not connected".to_owned(),
         Refusal::ViewOnly => "The VNC tab is view only".to_owned(),
         Refusal::QueueFull => "The VNC tab's input is full or the text is too long".to_owned(),
+        Refusal::Held => SEND_TAB_BUSY.to_owned(),
     }
 }
 
@@ -4187,6 +4189,17 @@ pub fn command_sent(sent: usize, failed: usize) -> String {
         format!("Sent to {sent} sessions")
     } else {
         format!("Sent to {sent} sessions; {failed} not connected or busy")
+    }
+}
+
+/// Why a tab a script run holds is not a send target.
+pub const SEND_TAB_BUSY: &str = "A script is running in this tab";
+
+/// The part of the send notice that counts the tabs a script run holds.
+pub fn send_tabs_busy(held: usize) -> String {
+    match held {
+        1 => "1 tab skipped: a script is running in it".to_owned(),
+        _ => format!("{held} tabs skipped: a script is running in them"),
     }
 }
 

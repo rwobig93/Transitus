@@ -40,10 +40,12 @@ use transitus_core::broadcast::{
 use transitus_core::button_bar::{KeyToken, Piece};
 use transitus_core::model::{BroadcastGroup, BroadcastGroupId, SessionId};
 use transitus_core::storage::{LoadError, SingletonStore, TypedStore};
+use transitus_script::api;
 
 use super::send_sink::{SendSink, SendTabs, TabKind};
 use super::send_text::SendText;
 use super::{PanelHost, PanelId, QuickLayout, Slot};
+use crate::automation::holds::TabHolds;
 use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::session::Sessions;
 use crate::strings;
@@ -239,8 +241,8 @@ pub struct TabRow {
     pub id: TabId,
     pub title: String,
     pub kind: TabKind,
-    /// Why a send cannot reach the tab now (a VNC tab that is connecting or view-only); such a
-    /// tab is listed but is no target.
+    /// Why a send cannot reach the tab now. A VNC tab that is connecting or view-only is listed
+    /// but is no target; a tab a script run holds stays one and the send skips it.
     pub blocked: Option<Refusal>,
 }
 
@@ -297,6 +299,17 @@ impl OpenTabs {
             .filter(|tab| open.context.window_tabs.contains(tab));
         open
     }
+
+    /// Marks the tabs a script run holds as blocked, the reason the list shows. A held tab stays
+    /// a target so a send says it was skipped; it is no broadcast member.
+    pub fn marking_held(mut self, holds: &TabHolds) -> Self {
+        for row in &mut self.rows {
+            if holds.is_held(api::TabId(row.id.get())) {
+                row.blocked.get_or_insert(Refusal::Held);
+            }
+        }
+        self
+    }
 }
 
 /// A send that is ready to be delivered.
@@ -329,6 +342,8 @@ pub struct Delivery {
     pub failed: usize,
     /// Characters that have no key on a VNC tab and were left out there.
     pub skipped: usize,
+    /// Targets a script run holds; nothing was written to them.
+    pub busy: usize,
 }
 
 impl Dispatch {
@@ -339,8 +354,13 @@ impl Dispatch {
             sent: 0,
             failed: 0,
             skipped: 0,
+            busy: 0,
         };
         for tab in &self.targets {
+            if sink.held_by(*tab).is_some() {
+                delivery.busy += 1;
+                continue;
+            }
             let skipped = match sink.kind(*tab) {
                 Some(TabKind::Terminal) => sink.send(*tab, &self.bytes).then_some(0),
                 Some(TabKind::Vnc) => sink.type_pieces(*tab, &self.pieces).ok(),
@@ -512,6 +532,10 @@ impl CommandPanel {
             notice.push_str("; ");
             notice.push_str(&strings::vnc_keys_skipped(delivery.skipped));
         }
+        if delivery.busy > 0 {
+            notice.push_str("; ");
+            notice.push_str(&strings::send_tabs_busy(delivery.busy));
+        }
         self.notice = Some(notice);
     }
 
@@ -541,7 +565,16 @@ impl CommandPanel {
             TargetChoice::Current | TargetChoice::Window | TargetChoice::Tiles => false,
         };
         if picked {
-            self.targets().into_iter().collect()
+            let held = |tab: &TabId| {
+                self.open
+                    .rows
+                    .iter()
+                    .any(|row| row.id == *tab && row.blocked == Some(Refusal::Held))
+            };
+            self.targets()
+                .into_iter()
+                .filter(|tab| !held(tab))
+                .collect()
         } else {
             HashSet::new()
         }
@@ -1349,6 +1382,7 @@ mod tests {
 
     use super::*;
     use crate::panels::focus_probe::Probe;
+    use crate::panels::send_sink::{SendTabs, UserSendTabs};
     use crate::panels::session_tree::{QuickConnect, QuickProtocol};
     use crate::session::spec::ConnectSpec;
     use crate::session::test_support::{Harness, RecordingTransport, wait_until};
@@ -1414,6 +1448,87 @@ mod tests {
         (h, tabs, transports)
     }
 
+    /// `tab` held by a run of `script`.
+    fn hold(holds: &TabHolds, tab: TabId, script: &str) {
+        holds.hold(
+            api::TabId(tab.get()),
+            crate::automation::holds::Hold {
+                run: crate::automation::panel::RunId(1),
+                key: api::RunKey::generate(),
+                script: script.to_owned(),
+            },
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_user_send_skips_a_held_tab_and_says_so_while_the_api_sink_still_writes_to_it() {
+        let (h, tabs, transports) = connected(2).await;
+        let holds = TabHolds::default();
+        hold(&holds, tabs[0], "wait.lua");
+        let mut panel = CommandPanel::new();
+        panel.prefs.confirm_threshold = QUIET_THRESHOLD;
+        panel.set_open(OpenTabs::collect(&h.windows, &h.sessions).marking_held(&holds));
+        let _ = panel.update(Message::TargetChosen(TargetChoice::Window));
+        typed(&mut panel, "uptime");
+        assert_eq!(panel.open.rows[0].blocked, Some(Refusal::Held));
+        assert_eq!(panel.open.rows[1].blocked, None);
+        assert_eq!(
+            strings::command_blocked(Refusal::Held),
+            strings::SEND_TAB_BUSY
+        );
+
+        let user = UserSendTabs::new(&h.windows, &h.sessions, &holds);
+        let delivery = panel.update(Message::Send).expect("sends").deliver(&user);
+        panel.delivered(delivery);
+
+        assert_eq!(
+            delivery,
+            Delivery {
+                sent: 1,
+                failed: 0,
+                skipped: 0,
+                busy: 1
+            }
+        );
+        assert!(
+            panel
+                .notice()
+                .is_some_and(|notice| notice.ends_with(&strings::send_tabs_busy(1)))
+        );
+        wait_until(|| transports[1].written() == b"uptime\r").await;
+        assert!(transports[0].written().is_empty());
+        assert!(!user.send(tabs[0], b"direct"), "no write at all");
+
+        let api = SendTabs::new(&h.windows, &h.sessions);
+        assert!(api.send(tabs[0], b"api"));
+        wait_until(|| transports[0].written() == b"api").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_held_tab_is_no_broadcast_member_and_is_sent_to_again_once_released() {
+        let (h, tabs, transports) = connected(2).await;
+        let holds = TabHolds::default();
+        hold(&holds, tabs[0], "wait.lua");
+        let mut panel = CommandPanel::new();
+        panel.prefs.confirm_threshold = QUIET_THRESHOLD;
+        panel.set_open(OpenTabs::collect(&h.windows, &h.sessions).marking_held(&holds));
+        let _ = panel.update(Message::TargetChosen(TargetChoice::Selected));
+        for tab in &tabs {
+            let _ = panel.update(Message::Selected(*tab, true));
+        }
+
+        assert_eq!(panel.member_tabs(), HashSet::from([tabs[1]]));
+
+        holds.release_tab(api::TabId(tabs[0].get()));
+        panel.set_open(OpenTabs::collect(&h.windows, &h.sessions).marking_held(&holds));
+        assert_eq!(panel.member_tabs(), tabs.iter().copied().collect());
+        typed(&mut panel, "go");
+        let user = UserSendTabs::new(&h.windows, &h.sessions, &holds);
+        let delivery = panel.update(Message::Send).expect("sends").deliver(&user);
+        assert_eq!((delivery.sent, delivery.busy), (2, 0));
+        wait_until(|| transports.iter().all(|t| t.written() == b"go\r")).await;
+    }
+
     /// The threshold multi-tab send tests start from; they meet a prompt only when they ask for one.
     const QUIET_THRESHOLD: usize = 5;
 
@@ -1444,7 +1559,8 @@ mod tests {
             Delivery {
                 sent: 2,
                 failed: 0,
-                skipped: 0
+                skipped: 0,
+                busy: 0,
             }
         );
         wait_until(|| {
@@ -1511,7 +1627,8 @@ mod tests {
             Delivery {
                 sent: 2,
                 failed: 0,
-                skipped: 0
+                skipped: 0,
+                busy: 0,
             }
         );
         wait_until(|| transports.iter().all(|t| t.written() == b"\x03q{")).await;
@@ -1674,7 +1791,8 @@ mod tests {
             Delivery {
                 sent: 1,
                 failed: 1,
-                skipped: 0
+                skipped: 0,
+                busy: 0,
             }
         );
         wait_until(|| transports[0].written() == b"x\r").await;
@@ -1793,7 +1911,8 @@ mod tests {
             Delivery {
                 sent: 3,
                 failed: 0,
-                skipped: 0
+                skipped: 0,
+                busy: 0,
             }
         );
         assert_eq!(sink.bytes_of(tabs[0]), b"ls\n");
@@ -1839,7 +1958,8 @@ mod tests {
             Delivery {
                 sent: 2,
                 failed: 0,
-                skipped: 0
+                skipped: 0,
+                busy: 0,
             }
         );
         assert_eq!(sink.bytes_of(tabs[0]), b"uptime\r");
@@ -1866,7 +1986,8 @@ mod tests {
             Delivery {
                 sent: 2,
                 failed: 1,
-                skipped: 0
+                skipped: 0,
+                busy: 0,
             }
         );
         assert!(sink.typed_to(tabs[1]).is_empty());
@@ -1879,7 +2000,8 @@ mod tests {
             Delivery {
                 sent: 3,
                 failed: 0,
-                skipped: 2
+                skipped: 2,
+                busy: 0,
             }
         );
         panel.delivered(delivery);
@@ -2665,6 +2787,7 @@ mod tests {
             sent: 1,
             failed: 1,
             skipped: 0,
+            busy: 0,
         });
         let _ = panel.update(Message::RawToggled(true));
         drop(panel.content());
@@ -2995,6 +3118,7 @@ mod tests {
             sent: 2,
             failed: 1,
             skipped: 0,
+            busy: 0,
         });
 
         assert_eq!(

@@ -1002,6 +1002,11 @@ impl Automation {
         }
     }
 
+    /// The tabs script runs hold.
+    pub fn holds(&self) -> &TabHolds {
+        &self.holds
+    }
+
     /// Tab `tab` is gone: the run that held it is cancelled, whichever way the tab closed.
     pub fn tab_closed(&mut self, tab: crate::workspace::TabId, panel: Option<&mut ScriptsPanel>) {
         let Some(hold) = self.holds.release_tab(api::TabId(tab.get())) else {

@@ -1092,6 +1092,12 @@ impl ButtonBarPanel {
             SendChoice::ThisSession => self.active.iter().cloned().collect(),
             SendChoice::Group(id, _) => self.group_members(*id, sink),
         };
+        if matches!(self.send_to, SendChoice::ThisSession)
+            && let Some(script) = members.iter().find_map(|member| sink.held_by(member.tab))
+        {
+            self.notice = Some(strings::scripts_tab_busy(&script));
+            return Task::none();
+        }
         let send = GroupSend::plan(&text, &members);
         if send.plans.is_empty() {
             self.notice = Some(match &self.send_to {
@@ -1299,7 +1305,8 @@ impl ButtonBarPanel {
 
     /// Resolves the chunk `index` (`segments`) and hands it to the session; the only place a
     /// secret is read. A VNC tab is typed into, and the number of characters it had no key for
-    /// comes back. A locked vault stops the chunk before anything of it is written.
+    /// comes back. A tab a script run holds, or a locked vault, stops the chunk before anything
+    /// of it is written.
     fn write(
         &self,
         plan: &SendPlan,
@@ -1307,6 +1314,9 @@ impl ButtonBarPanel {
         segments: &[Segment],
         sink: &dyn SendSink,
     ) -> Result<usize, SendError> {
+        if let Some(script) = sink.held_by(plan.tab) {
+            return Err(SendError::Failed(strings::scripts_tab_busy(&script)));
+        }
         let resolved = VariableResolver {
             context: &plan.context,
             secrets: &*self.secrets,
@@ -1774,6 +1784,8 @@ mod tests {
         refusal: Option<Refusal>,
         /// The sessions the sink knows besides whatever the test pushes.
         sessions: Vec<ActiveSession>,
+        /// The script that holds a tab, as the user's sink reports it.
+        held: RefCell<std::collections::HashMap<TabId, String>>,
     }
 
     impl Recorder {
@@ -1823,6 +1835,10 @@ mod tests {
 
         fn session(&self, tab: TabId) -> Option<ActiveSession> {
             self.sessions.iter().find(|s| s.tab == tab).cloned()
+        }
+
+        fn held_by(&self, tab: TabId) -> Option<String> {
+            self.held.borrow().get(&tab).cloned()
         }
     }
 
@@ -2501,6 +2517,50 @@ mod tests {
             next,
             ..plan.clone()
         })
+    }
+
+    #[test]
+    fn a_press_on_a_tab_a_script_holds_sends_nothing_and_says_why() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(&dir, vec![bar("Net", &[("Up", send("up"))])]);
+        panel.set_active(Some(active(None)));
+        let sink = Recorder::with_sessions(vec![active(None)]);
+        sink.held
+            .borrow_mut()
+            .insert(TabId::test(1), "wait.lua".into());
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert!(sink.written().is_empty());
+        assert_eq!(
+            panel.notice(),
+            Some(strings::scripts_tab_busy("wait.lua").as_str())
+        );
+
+        sink.held.borrow_mut().clear();
+        let _ = panel.update(Message::Pressed(0), &sink);
+        assert_eq!(sink.written(), b"up", "released: the press goes through");
+    }
+
+    #[test]
+    fn a_delayed_chunk_stops_at_a_tab_that_became_held() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (first, _) = two_delayed_plans();
+        let mut panel = panel_with(&dir, Vec::new());
+        let sink = Recorder::default();
+        let _ = panel.run(first.clone(), &sink);
+        assert_eq!(sink.written(), b"a");
+
+        sink.held
+            .borrow_mut()
+            .insert(TabId::test(1), "wait.lua".into());
+        let _ = panel.update(resumed(&first, 2), &sink);
+
+        assert_eq!(sink.written(), b"a", "the rest is not written");
+        assert_eq!(
+            panel.notice(),
+            Some(strings::scripts_tab_busy("wait.lua").as_str())
+        );
     }
 
     /// Two strings of two buttons on one tab: the first waits twice, the second once.

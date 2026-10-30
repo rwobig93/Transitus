@@ -4,6 +4,8 @@ Audience: end users who run the same command on several terminal sessions at onc
 
 The **Send to sessions** panel, one of the tabs along the bottom of the window, has one input box that sends a line, or raw text, to several open terminal tabs. It reaches SSH, Telnet and serial tabs, and VNC tabs, which receive keystrokes rather than lines. RDP tabs are not included
 
+While the **Send to sessions** tab is the active one, the bar that holds the tabs also shows the target list, a text box and **Send**, so a line can be sent without opening the panel. The result of a send shows in the box, in place of the hint, until you type
+
 ## VNC tabs
 
 A VNC tab is listed with a `VNC` mark before its title. A send types into the remote desktop, as if on its keyboard:
@@ -23,7 +25,7 @@ A VNC tab is listed with a `VNC` mark before its title. A send types into the re
 1. Connect to the three sessions
 2. Open the **Send to sessions** panel by clicking the **Send to sessions** tab at the bottom of the window (the tab is part of the Extensibility drawer: the panel floats over the sessions without shrinking them; Esc, clicking outside it or clicking the tab again closes it). If you set **Extensibility opens on** to **Hover** in [Settings](settings.md), pointing at the tab opens it too. Switch on **Close on action** in the panel header to close the panel after every send, whether it reached every session or not
 3. In the target list pick **All tabs in window**. Each tab row shows `»` when the next send reaches it
-4. Type `show version` and press Enter, or choose **Send**
+4. Type `show version` and press Enter, or choose **Send** (the text box in the bar next to the tabs does the same, with the panel closed)
 5. The notice reads `Sent to 3 sessions`. Each session receives the text and a line ending, as if you had typed it and pressed Enter
 
 ## Choose who receives it

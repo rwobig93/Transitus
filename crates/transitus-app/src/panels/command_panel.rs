@@ -39,7 +39,7 @@ use transitus_core::model::{BroadcastGroup, BroadcastGroupId, SessionId};
 use transitus_core::storage::{LoadError, SingletonStore, TypedStore};
 
 use super::send_sink::{SendSink, SendTabs, TabKind};
-use super::{PanelHost, PanelId, Slot};
+use super::{PanelHost, PanelId, QuickLayout, Slot};
 use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::session::Sessions;
 use crate::strings;
@@ -59,6 +59,11 @@ pub(crate) const PREFS_FILE: &str = "command-panel.toml";
 const BACKUPS: usize = 3;
 /// The command input, the control that takes keyboard focus when the panel is focused (F6).
 const INPUT_ID: widget::Id = widget::Id::new("command-panel-input");
+/// The text box in the bottom strip; a separate id from [`INPUT_ID`] because both are on screen
+/// while the drawer is open.
+const BAR_INPUT_ID: widget::Id = widget::Id::new("command-panel-bar-input");
+/// The least width the strip gives the text box and its neighbours before it scrolls sideways.
+const BAR_MIN_WIDTH: f32 = 360.0;
 /// The kind of the popup that confirms a send to many sessions.
 const CONFIRM_POPUP: &str = "command-send";
 const TEXT_SIZE: f32 = 13.0;
@@ -827,6 +832,46 @@ impl CommandPanel {
         .text_size(size)
     }
 
+    /// The Send button of the drawer and of the strip: off with no target or unreadable raw text,
+    /// and says why when there is no target.
+    fn send_button(&self) -> Element<'_, Message> {
+        let no_targets = self.targets().is_empty();
+        with_reason(
+            ButtonKind::Secondary
+                .compact(strings::COMMAND_SEND)
+                .on_press_maybe(
+                    (!no_targets && self.raw_problem().is_none()).then_some(Message::Send),
+                ),
+            no_targets.then_some(strings::SEND_DISABLED_NO_TARGETS),
+            Position::Top,
+        )
+    }
+
+    /// The strip's text box: edits the same text as the drawer's. A finished send's notice stands
+    /// in as the placeholder, so the result shows with the drawer closed.
+    fn bar_field(&self) -> Element<'_, Message> {
+        let placeholder = self
+            .notice
+            .as_deref()
+            .unwrap_or(strings::COMMAND_INPUT_PLACEHOLDER);
+        key_hook(
+            style::text_field(placeholder, &self.input)
+                .id(BAR_INPUT_ID)
+                .on_input(|text| Message::InputChanged(Typed(text)))
+                .on_submit(Message::Send)
+                .size(SMALL_TEXT_SIZE)
+                .padding([1.0, 4.0])
+                .width(Length::Fill),
+            |key| {
+                Message::Recall(match key {
+                    ArrowKey::Up => RecallStep::Older,
+                    ArrowKey::Down => RecallStep::Newer,
+                })
+            },
+        )
+        .into()
+    }
+
     fn content(&self) -> Element<'_, Message> {
         let targets = self.targets();
         let mut options = row![self.target_select(TEXT_SIZE)]
@@ -890,17 +935,7 @@ impl CommandPanel {
                 .label(strings::COMMAND_NO_RECORD_NEXT)
                 .text_size(SMALL_TEXT_SIZE)
                 .on_toggle(Message::NoRecordToggled),
-            with_reason(
-                ButtonKind::Secondary
-                    .compact(strings::COMMAND_SEND)
-                    .on_press_maybe(
-                        (!targets.is_empty() && raw_problem.is_none()).then_some(Message::Send)
-                    ),
-                targets
-                    .is_empty()
-                    .then_some(strings::SEND_DISABLED_NO_TARGETS),
-                Position::Top,
-            ),
+            self.send_button(),
         ]
         .spacing(GAP)
         .align_y(Alignment::Center);
@@ -1089,10 +1124,20 @@ impl PanelHost<crate::app::Message> for CommandPanel {
     }
 
     fn quick_actions(&self) -> Option<Element<'_, crate::app::Message>> {
-        Some(
-            Element::from(self.target_select(SMALL_TEXT_SIZE).padding([1.0, 4.0]))
-                .map(crate::app::Message::CommandPanel),
-        )
+        let actions = row![
+            self.target_select(SMALL_TEXT_SIZE).padding([1.0, 4.0]),
+            self.bar_field(),
+            self.send_button(),
+        ]
+        .spacing(GAP)
+        .align_y(Alignment::Center);
+        Some(Element::from(actions).map(crate::app::Message::CommandPanel))
+    }
+
+    fn quick_layout(&self) -> QuickLayout {
+        QuickLayout::Fill {
+            min_width: BAR_MIN_WIDTH,
+        }
     }
 
     fn popup(&self) -> Option<Element<'_, crate::app::Message>> {
@@ -2437,8 +2482,11 @@ mod tests {
     #[test]
     fn the_quick_selector_is_the_drawers_target_selector_and_follows_it() {
         let mut panel = CommandPanel::new();
+        // The target list is the first stop of both; the bar text box answers Down on its own.
         let quick = |panel: &CommandPanel| {
-            down_taps(PanelHost::quick_actions(panel).expect("quick actions"))
+            let mut taps = down_taps(PanelHost::quick_actions(panel).expect("quick actions"));
+            taps.truncate(1);
+            taps
         };
         let drawer = |panel: &CommandPanel| {
             let mut taps = down_taps(PanelHost::view(panel));
@@ -2475,5 +2523,268 @@ mod tests {
                 .any(|tap| tap == "CommandPanel(TargetChosen(Window))"),
             "{taps:?}"
         );
+    }
+
+    /// One keyboard stop of a laid out view: its id, bounds and, for a text box, the text it
+    /// shows (the value, or the placeholder while empty).
+    struct Stop {
+        id: Option<widget::Id>,
+        bounds: iced::Rectangle,
+        text: Option<String>,
+    }
+
+    /// Every keyboard stop of a view, in focus order, and the text a box reported just before its
+    /// stop (a text input reports its text first).
+    #[derive(Default)]
+    struct Stops(Vec<Stop>, Option<String>);
+
+    impl iced::advanced::widget::Operation for Stops {
+        fn focusable(
+            &mut self,
+            id: Option<&widget::Id>,
+            bounds: iced::Rectangle,
+            _: &mut dyn iced::advanced::widget::operation::focusable::Focusable,
+        ) {
+            let text = self.1.take();
+            self.0.push(Stop {
+                id: id.cloned(),
+                bounds,
+                text,
+            });
+        }
+
+        fn text_input(
+            &mut self,
+            _: Option<&widget::Id>,
+            _: iced::Rectangle,
+            state: &mut dyn iced::advanced::widget::operation::text_input::TextInput,
+        ) {
+            self.1 = Some(state.text().to_owned());
+        }
+
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+    }
+
+    impl Stops {
+        fn of(view: Element<'_, crate::app::Message>, size: iced::Size) -> Self {
+            let mut stops = Self::default();
+            Probe::sized(view, size).operate(&mut stops);
+            stops
+        }
+
+        fn with_id(&self, id: widget::Id) -> Option<&Stop> {
+            self.0.iter().find(|stop| stop.id.as_ref() == Some(&id))
+        }
+    }
+
+    /// A bottom panel that is not the send panel.
+    struct Other;
+
+    impl PanelHost<crate::app::Message> for Other {
+        fn id(&self) -> PanelId {
+            PanelId::new("other")
+        }
+        fn title(&self) -> &str {
+            "other"
+        }
+        fn icon(&self) -> &str {
+            "O"
+        }
+        fn slots(&self) -> &[Slot] {
+            &[Slot::Bottom]
+        }
+        fn view(&self) -> Element<'_, crate::app::Message> {
+            iced::widget::space::horizontal().into()
+        }
+    }
+
+    const STRIP: iced::Size = iced::Size::new(900.0, 26.0);
+
+    /// Runs `check` on the bottom strip of `panel` registered next to `Other`, with the send tab
+    /// or the other one active and the drawer open or not.
+    fn with_strip<R>(
+        panel: CommandPanel,
+        send_active: bool,
+        drawer: bool,
+        check: impl FnOnce(Element<'_, crate::app::Message>) -> R,
+    ) -> R {
+        use crate::panels::{Message as PanelMessage, Panels};
+
+        let mut panels = Panels::<crate::app::Message>::default();
+        panels.register(Other, Slot::Bottom).expect("bottom");
+        panels.register(panel, Slot::Bottom).expect("bottom");
+        let active = if send_active {
+            CommandPanel::panel_id()
+        } else {
+            PanelId::new("other")
+        };
+        let _ = panels.update(PanelMessage::TabActivated(active.clone()));
+        if drawer {
+            let _ = panels.update(PanelMessage::TabClicked(active));
+        }
+        let mut slots = crate::layout::Slots::default();
+        panels.fill_slots(&mut slots, crate::app::Message::Panels);
+        check(slots.bottom.take().expect("a strip"))
+    }
+
+    fn strip_stops(panel: CommandPanel, send_active: bool, drawer: bool) -> Stops {
+        with_strip(panel, send_active, drawer, |strip| Stops::of(strip, STRIP))
+    }
+
+    #[test]
+    fn the_send_tab_puts_the_target_list_a_text_box_and_send_in_the_strip_open_or_closed() {
+        let ids = |stops: &Stops| -> Vec<Option<widget::Id>> {
+            stops.0.iter().map(|stop| stop.id.clone()).collect()
+        };
+        for drawer in [false, true] {
+            let (panel, ..) = fake_tabs(1);
+            let stops = strip_stops(panel, true, drawer);
+
+            // Two tabs, the target list, the text box and Send.
+            assert_eq!(stops.0.len(), 5, "drawer open: {drawer}");
+            assert_eq!(ids(&stops)[3], Some(BAR_INPUT_ID), "drawer open: {drawer}");
+            let field = stops.with_id(BAR_INPUT_ID).expect("the text box");
+            assert!(
+                stops.0[2].bounds.x < field.bounds.x,
+                "the target list comes first"
+            );
+            assert!(
+                stops.0[4].bounds.x >= field.bounds.x + field.bounds.width,
+                "Send last"
+            );
+            assert!(
+                field.bounds.height > SMALL_TEXT_SIZE && field.bounds.height <= 22.0,
+                "{:?}",
+                field.bounds
+            );
+            assert!(
+                stops.0[1..]
+                    .iter()
+                    .all(|stop| stop.bounds.width <= field.bounds.width),
+                "the text box is the widest control"
+            );
+        }
+
+        let (panel, ..) = fake_tabs(1);
+        assert_eq!(strip_stops(panel, false, false).0.len(), 2, "only the tabs");
+    }
+
+    #[test]
+    fn send_in_the_strip_follows_the_drawers_rule() {
+        let pressed = |panel: CommandPanel| -> Vec<String> {
+            with_strip(panel, true, false, |strip| {
+                Probe::sized(strip, STRIP)
+                    .activate_each(Named::Space)
+                    .into_iter()
+                    .flatten()
+                    .map(|message| format!("{message:?}"))
+                    .collect()
+            })
+        };
+        let sends = |taps: &[String]| taps.iter().any(|tap| tap == "CommandPanel(Send)");
+
+        let (ready, ..) = fake_tabs(1);
+        assert!(sends(&pressed(ready)));
+        assert!(!sends(&pressed(CommandPanel::new())), "no targets");
+
+        let (mut unreadable, ..) = fake_tabs(1);
+        let _ = unreadable.update(Message::RawToggled(true));
+        typed(&mut unreadable, "{key:");
+        assert!(!sends(&pressed(unreadable)), "raw text that cannot be read");
+    }
+
+    #[test]
+    fn enter_and_the_arrow_keys_in_the_strip_text_box_send_and_recall() {
+        let (panel, ..) = fake_tabs(1);
+        let taps = with_strip(panel, true, false, |strip| {
+            let mut probe = Probe::sized(strip, STRIP);
+            assert_eq!(probe.apply(widget::operation::focus::<()>(BAR_INPUT_ID)), 1);
+            [Named::Enter, Named::ArrowUp, Named::ArrowDown].map(|key| {
+                probe
+                    .tap(key)
+                    .into_iter()
+                    .map(|message| format!("{message:?}"))
+                    .collect::<Vec<_>>()
+            })
+        });
+
+        assert_eq!(
+            taps,
+            [
+                vec!["CommandPanel(Send)".to_owned()],
+                vec!["CommandPanel(Recall(Older))".to_owned()],
+                vec!["CommandPanel(Recall(Newer))".to_owned()],
+            ]
+        );
+    }
+
+    #[test]
+    fn the_strip_and_the_drawer_edit_one_text_with_two_ids() {
+        let (mut panel, ..) = fake_tabs(1);
+        typed(&mut panel, "uptime");
+        let quick = Stops::of(PanelHost::quick_actions(&panel).expect("actions"), STRIP);
+        let drawer = Stops::of(PanelHost::view(&panel), iced::Size::new(900.0, 700.0));
+
+        let shown = |stops: &Stops, id| stops.with_id(id).and_then(|stop| stop.text.clone());
+        assert_eq!(shown(&quick, BAR_INPUT_ID).as_deref(), Some("uptime"));
+        assert_eq!(shown(&drawer, INPUT_ID).as_deref(), Some("uptime"));
+        let ids: Vec<_> = quick
+            .0
+            .iter()
+            .chain(&drawer.0)
+            .filter_map(|s| s.id.clone())
+            .collect();
+        let distinct: HashSet<_> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len(), "no id is used twice: {ids:?}");
+        assert_ne!(BAR_INPUT_ID, INPUT_ID);
+    }
+
+    #[test]
+    fn a_finished_send_shows_its_notice_in_the_empty_strip_text_box() {
+        let (mut panel, ..) = fake_tabs(1);
+        let shown = |panel: &CommandPanel| {
+            let quick = Stops::of(PanelHost::quick_actions(panel).expect("actions"), STRIP);
+            quick
+                .with_id(BAR_INPUT_ID)
+                .and_then(|stop| stop.text.clone())
+        };
+        assert_eq!(
+            shown(&panel).as_deref(),
+            Some(strings::COMMAND_INPUT_PLACEHOLDER)
+        );
+
+        panel.delivered(Delivery {
+            sent: 2,
+            failed: 1,
+            skipped: 0,
+        });
+
+        assert_eq!(
+            shown(&panel).as_deref(),
+            panel.notice(),
+            "the result stands where the line was"
+        );
+        assert_ne!(panel.notice(), Some(strings::COMMAND_INPUT_PLACEHOLDER));
+    }
+
+    #[test]
+    fn a_hidden_drawer_leaves_no_strip_and_so_no_text_box() {
+        use crate::panels::{Message as PanelMessage, Panels, ViewItem};
+
+        let mut panels = Panels::<crate::app::Message>::default();
+        panels
+            .register(CommandPanel::new(), Slot::Bottom)
+            .expect("bottom");
+        let _ = panels.update(PanelMessage::ToggleView(ViewItem::Drawer));
+
+        let mut slots = crate::layout::Slots::default();
+        panels.fill_slots(&mut slots, crate::app::Message::Panels);
+
+        assert!(slots.bottom.is_none());
     }
 }

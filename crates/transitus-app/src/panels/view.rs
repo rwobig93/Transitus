@@ -2,12 +2,14 @@
 //! tabs exist, whether an overlay is open, how big anything is) comes from a [`SlotPlan`] made
 //! by [`super::dock::Dock`], where it is tested.
 
-use iced::widget::{column, container, mouse_area, row, scrollable, space, stack, tooltip};
+use iced::widget::{
+    column, container, mouse_area, responsive, row, scrollable, space, stack, tooltip,
+};
 use iced::{Alignment, Element, Length, Theme, alignment, mouse};
 
 use super::dock::{SlotPlan, Tab, TabKind};
 use super::press_observer::press_observer;
-use super::{Message, PanelHost, PanelId, Panels, Slot};
+use super::{Message, PanelHost, PanelId, Panels, QuickLayout, Slot};
 use crate::theme::Derived;
 use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::{ControlName, focus_tip, named_icon_button};
@@ -135,26 +137,56 @@ impl<M: Clone + Send + 'static> Panels<M> {
     }
 
     /// The rest of the bottom strip after the tabs: the quick actions of the active tab, behind a
-    /// separator and scrolling sideways when they do not fit, then the blank end that leaves the
-    /// drawer the pointer opened. A panel without quick actions leaves only the blank end.
+    /// separator, then the blank end that leaves the drawer the pointer opened. Actions that
+    /// [scroll](QuickLayout::Scroll) sideways when they do not fit leave the whole free width to
+    /// the blank end; actions that [fill](QuickLayout::Fill) take it and leave a small blank end.
+    /// A panel without quick actions leaves only the blank end.
     fn quick_area<'a>(&'a self, wrap: fn(Message) -> M) -> Element<'a, M> {
-        let actions = self
-            .dock
-            .active_drawer()
-            .and_then(|id| self.host_ref(id))
-            .and_then(|host| host.quick_actions());
-        let Some(actions) = actions else {
-            return leave_area(wrap);
+        let Some(host) = self.dock.active_drawer().and_then(|id| self.host_ref(id)) else {
+            return leave_area(wrap, Length::Fill);
         };
-        let rail = scrollable::Scrollbar::new().width(3.0).scroller_width(3.0);
-        row![
-            separator(),
-            style::scroll(container(actions).center_y(Length::Fill))
+        let scrolling = move |actions: Element<'a, M>, width: Length| {
+            let rail = scrollable::Scrollbar::new().width(3.0).scroller_width(3.0);
+            style::scroll(container(actions).width(width).center_y(Length::Fill))
                 .direction(scrollable::Direction::Horizontal(rail))
-                .height(Length::Fill),
-            leave_area(wrap),
-        ]
-        .into()
+                .height(Length::Fill)
+        };
+        match host.quick_layout() {
+            QuickLayout::Scroll => {
+                let Some(actions) = host.quick_actions() else {
+                    return leave_area(wrap, Length::Fill);
+                };
+                row![
+                    separator(),
+                    scrolling(actions, Length::Shrink),
+                    leave_area(wrap, Length::Fill),
+                ]
+                .into()
+            }
+            QuickLayout::Fill { min_width } => {
+                if host.quick_actions().is_none() {
+                    return leave_area(wrap, Length::Fill);
+                }
+                let area = responsive(move |size| {
+                    let actions = host.quick_actions().unwrap_or_else(|| space().into());
+                    if size.width < min_width {
+                        scrolling(actions, Length::Fixed(min_width)).into()
+                    } else {
+                        container(actions)
+                            .width(Length::Fill)
+                            .center_y(Length::Fill)
+                            .clip(true)
+                            .into()
+                    }
+                });
+                row![
+                    separator(),
+                    area,
+                    leave_area(wrap, Length::Fixed(style::SPACE_MD)),
+                ]
+                .into()
+            }
+        }
     }
 
     /// The overlay for the slot's open auto-hide panel (the bottom slot's drawer included): a
@@ -343,8 +375,8 @@ fn separator<'a, M: 'a>() -> Element<'a, M> {
 
 /// The blank end of the bottom strip: the pointer reaching it leaves the drawer the pointer
 /// opened from a tab, as reaching the workspace behind it does.
-fn leave_area<'a, M: Clone + 'a>(wrap: fn(Message) -> M) -> Element<'a, M> {
-    mouse_area(space().width(Length::Fill).height(Length::Fill))
+fn leave_area<'a, M: Clone + 'a>(wrap: fn(Message) -> M, width: Length) -> Element<'a, M> {
+    mouse_area(space().width(width).height(Length::Fill))
         .on_enter(wrap(Message::OverlayLeft))
         .into()
 }
@@ -1124,6 +1156,91 @@ mod tests {
             assert!(gap >= style::SPACE_SM - 0.01, "tabs touch or crowd: {gap}");
         }
         assert!(laid.rules.is_empty(), "{:?}", laid.rules);
+    }
+
+    /// A bottom panel whose one quick action is a text box of the given width and layout.
+    struct Boxed {
+        layout: QuickLayout,
+        width: Length,
+    }
+
+    impl PanelHost<Message> for Boxed {
+        fn id(&self) -> PanelId {
+            PanelId::new("boxed")
+        }
+        fn title(&self) -> &str {
+            "boxed"
+        }
+        fn icon(&self) -> &str {
+            "B"
+        }
+        fn slots(&self) -> &[Slot] {
+            &[Slot::Bottom]
+        }
+        fn view(&self) -> Element<'_, Message> {
+            space::horizontal().into()
+        }
+        fn quick_actions(&self) -> Option<Element<'_, Message>> {
+            Some(
+                iced::widget::text_input("", "")
+                    .on_input(|_| Message::CloseDrawer)
+                    .width(self.width)
+                    .into(),
+            )
+        }
+        fn quick_layout(&self) -> QuickLayout {
+            self.layout
+        }
+    }
+
+    /// The tab and the text box of a `Boxed` strip `width` wide: their bounds.
+    fn boxed_strip(layout: QuickLayout, field: Length, width: f32) -> [iced::Rectangle; 2] {
+        let mut panels = Panels::<Message>::default();
+        panels
+            .register(
+                Boxed {
+                    layout,
+                    width: field,
+                },
+                Slot::Bottom,
+            )
+            .expect("bottom");
+        let strip = slots_of(&panels).bottom.take().expect("a strip");
+        let mut probe = Probe::sized(strip, iced::Size::new(width, 26.0));
+        let mut laid = Laid::default();
+        probe.operate(&mut laid);
+        let [tab, field] = laid.focusables[..] else {
+            panic!(
+                "the tab and the box are both reachable: {:?}",
+                laid.focusables
+            );
+        };
+        [tab, field]
+    }
+
+    #[test]
+    fn a_filling_quick_area_gives_the_box_the_free_width_and_a_scrolling_one_keeps_its_own() {
+        let [tab, filled] =
+            boxed_strip(QuickLayout::Fill { min_width: 200.0 }, Length::Fill, 900.0);
+        assert!(filled.x > tab.x + tab.width, "after the tab");
+        assert!(filled.width > 450.0, "more than half the strip: {filled:?}");
+        let blank_end = style::SPACE_MD + 2.0;
+        assert!(
+            (900.0 - (filled.x + filled.width) - blank_end).abs() < 1.0,
+            "ends where the small blank end starts: {filled:?}"
+        );
+
+        let [_, kept] = boxed_strip(QuickLayout::Scroll, Length::Fixed(120.0), 900.0);
+        assert_eq!(kept.width, 120.0);
+    }
+
+    #[test]
+    fn a_filling_quick_area_below_its_minimum_scrolls_at_the_minimum_width() {
+        let [_, narrow] = boxed_strip(QuickLayout::Fill { min_width: 200.0 }, Length::Fill, 240.0);
+        assert_eq!(narrow.width, 200.0);
+
+        let [_, wide] = boxed_strip(QuickLayout::Fill { min_width: 200.0 }, Length::Fill, 600.0);
+        assert!(wide.width > 200.0, "{wide:?}");
     }
 
     #[test]

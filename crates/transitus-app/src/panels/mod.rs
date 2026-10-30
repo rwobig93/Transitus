@@ -220,6 +220,16 @@ impl fmt::Display for PanelId {
     }
 }
 
+/// How the bottom strip lays out a panel's [quick actions](PanelHost::quick_actions).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum QuickLayout {
+    /// The actions keep their own width and scroll sideways when they do not fit.
+    Scroll,
+    /// The actions get all the free width of the strip, so a child may fill it; below `min_width`
+    /// they keep that width and scroll instead.
+    Fill { min_width: f32 },
+}
+
 /// What a panel provides to be hosted; see the module docs. `M` is the app's message type.
 pub trait PanelHost<M: 'static>: Any {
     /// Stable and unique among registered panels.
@@ -251,6 +261,11 @@ pub trait PanelHost<M: 'static>: Any {
     /// both can be on screen at once.
     fn quick_actions(&self) -> Option<Element<'_, M>> {
         None
+    }
+
+    /// How the strip lays out the [quick actions](Self::quick_actions).
+    fn quick_layout(&self) -> QuickLayout {
+        QuickLayout::Scroll
     }
 
     /// Controls drawn in the panel header right after the title, in the left and the bottom

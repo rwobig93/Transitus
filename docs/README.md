@@ -52,6 +52,7 @@ Start with the [Quickstart](user/quickstart.md) for your first connection, then 
 | [Kerberos](admin/kerberos.md) | Single sign-on for SSH |
 | [Smart cards on Linux](admin/smartcard-linux.md) | pcscd and polkit setup |
 | [RDP smart card sign-in](admin/rdp-smartcard-sign-in.md) | Signing in to RDP servers with a card |
+| [RD Gateway](admin/rdp-gateway.md) | Hand out an RD Gateway, and its proxy, firewall, certificate and Kerberos needs |
 
 Policy comes from the registry key `HKLM\Software\Policies\Transitus` on Windows and `/etc/transitus/policy.d/*.toml` on Linux. See [Settings](user/settings.md#administrator-policy)
 

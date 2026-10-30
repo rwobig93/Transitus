@@ -80,13 +80,14 @@ The desktop resolution follows the size of the tab or window, not which tab has 
 Until the desktop appears, the tab shows the connection state. When the session cannot connect, ends or is disconnected, the tab shows why with two buttons:
 
 - **Retry** reconnects with the credential and the vault password, without a dialog when the credential has a username; after a refused sign-in it opens the connect dialog and asks for the password
-- **Edit credentials** opens the connect dialog and always asks for the password. A password typed there is used for this connection only; the vault entry does not change
+- **Edit credentials** opens the connect dialog and always asks for the password. A password typed there is used for this connection only; the vault entry does not change. After an [RD Gateway](#rd-gateway) refused its sign-in, both buttons ask for the gateway account instead
 
-While Transitus reconnects after a lost connection, the tab shows the attempt number and **Cancel**, which stops reconnecting. Each attempt reads the saved session again, so edits made while disconnected apply. When an edit needs your input (a changed credential, a locked vault, a password to type, a setting the policy forbids, another host or port) or the session was deleted or changed protocol, the tab stops and offers **Reconnect**, which is the only way to move the tab to another host or port. A changed jump route to the same host and port is followed, and its jump host questions or the certificate or identity question can still be asked. Tab moves between the buttons and Enter or Space presses the focused one
+While Transitus reconnects after a lost connection, the tab shows the attempt number and **Cancel**, which stops reconnecting. Each attempt reads the saved session again, so edits made while disconnected apply. When an edit needs your input (a changed credential, a locked vault, a password to type, a setting the policy forbids, another host or port, another RD Gateway) or the session was deleted or changed protocol, the tab stops and offers **Reconnect**, which is the only way to move the tab to another host or port. A changed jump route to the same host and port is followed, and its jump host questions or the certificate or identity question can still be asked. Tab moves between the buttons and Enter or Space presses the focused one
 
 Transitus never retries a refused sign-in on its own, so a wrong password cannot lock your account through repeated attempts:
 
 - The server refused the user name or password, the account's access, or the license: the tab says **Sign-in failed**, and every retry asks for the password again until a connection succeeds
+- The RD Gateway refused its account, or its connection or resource policy refused you: the tab says **Sign-in failed** and asks you to check the gateway account, and every retry asks for it again until a connection succeeds
 - The server closed the connection before it showed a desktop: some servers do this after a wrong password, so the tab asks you to check the user name and password and does not reconnect
 
 ### Server certificates
@@ -111,16 +112,37 @@ The server is told about all your monitors while connecting, so each window show
 
 ### Jump hosts and proxies
 
-An RDP session with a [jump host or proxy](sessions.md#jump-hosts-and-proxies), and every RDP session while an app-wide custom proxy is set or the [system proxy](settings.md#proxy) applies to the server, connects through that chain. The status bar shows the route as **via hop -> server**, and every reconnect opens the chain again. The SSH hops log in with your local user name and ask for what they need in the usual SSH dialogs. The server's certificate, NLA and Kerberos still refer to the RDP server, not to the last hop. A session whose chain cannot be opened does not connect directly
+An RDP session with a [jump host or proxy](sessions.md#jump-hosts-and-proxies), and every RDP session while an app-wide custom proxy is set or the [system proxy](settings.md#proxy) applies to the server, connects through that chain. The status bar shows the route as **via hop -> server**, and every reconnect opens the chain again. The SSH hops log in with your local user name and ask for what they need in the usual SSH dialogs. The server's certificate, NLA and Kerberos still refer to the RDP server, not to the last hop. A session whose chain cannot be opened does not connect directly. A session with an [RD Gateway](#rd-gateway) uses no jump host or proxy
+
+### RD Gateway
+
+An RD Gateway (Remote Desktop Gateway) lets you reach RDP servers inside a network from outside it, over HTTPS to the gateway. Set it in the session's **RD Gateway** row, or let the session inherit it from its [RDP profile](profiles.md#protocol-profiles): the gateway host, its port (443 unless you change it) and who signs in to the gateway
+
+| Gateway sign-in | What it uses |
+| --- | --- |
+| The session's own credential | The session's user name and password sign in to the gateway too, so one answer in the connect dialog serves both. A session that signs in with its smart card at the server's screen has no password, so the connect dialog asks for the gateway account |
+| A vault entry | The entry's user name and password. When the vault is locked or the entry lacks either, the connect dialog asks for the gateway account |
+| Ask at connect | The connect dialog asks for the gateway user name and password every time |
+
+The connect dialog shows the gateway fields below the server's account when it needs them. A gateway account typed there is used for that connection and its automatic reconnects only, and the gateway user name is remembered for this run of Transitus. The status bar shows the route as **via RD Gateway gateway:443 -> server:3389**
+
+- **Certificates**: the gateway's certificate is checked against your operating system's trust store, then against the gateway certificates you chose to trust before (`rdp/gateway-certificates` in the data folder, kept apart from the servers'), before any password goes to the gateway. An untrusted one opens the **Unknown RD Gateway certificate** question, with the same buttons and keys as the [server question](#server-certificates); a changed one shows both fingerprints. After the gateway, the RDP server's own certificate is checked as usual and may ask its own question
+- **Sign-in**: Transitus signs in to the gateway with Negotiate (Kerberos when it finds a domain controller through DNS or the `SSPI_KDC_URL` environment variable, else NTLM), NTLM or Basic, whichever the gateway offers. With Basic the password is sent inside the TLS connection whose certificate was checked. A refused gateway sign-in is never retried on its own, see [When the connection fails](#when-the-connection-fails)
+- **What the gateway may turn off**: an administrator can make the gateway turn off device redirection. When it turns off the clipboard or drives, the clipboard and the shared folder stay off for that session and the warnings pill says so. Smart card redirection is not affected
+- **Reconnects and redirects**: automatic reconnects and [server redirects](#server-redirection) go through the same gateway with the same account. When you change the gateway, its port or who signs in to it while the tab is disconnected, the tab stops reconnecting and offers **Reconnect**
+- **No jump host or proxy**: the gateway is connected to directly. A session with a gateway and its own jump host or proxy, and every gateway session while an app-wide custom proxy is set or the [system proxy](settings.md#proxy) applies to the gateway's host, does not connect and says "An RD Gateway cannot be combined with a jump host or proxy". It never connects around them. When the gateway is reachable without the system proxy, add its host to `NO_PROXY` or the Windows proxy exceptions
 
 ### Server redirection
 
-A server behind a Remote Desktop Connection Broker can answer the connection by sending you to the session host that holds your session, while connecting or later. Transitus follows up to 3 such redirects in a row, through the same jump host or proxy, and the status bar shows **redirected to host:port** next to the server you saved. The session host's certificate is checked like any server's, and the certificate question names that host, so your password goes to it only after you trust it; the certificate the broker sends along is not trusted. After a lost connection the reconnect starts at the saved server again, which sends you back to your session
+A server behind a Remote Desktop Connection Broker can answer the connection by sending you to the session host that holds your session, while connecting or later. Transitus follows up to 3 such redirects in a row, through the same jump host, proxy or RD Gateway, and the status bar shows **redirected to host:port** next to the server you saved. The session host's certificate is checked like any server's, and the certificate question names that host, so your password goes to it only after you trust it; the certificate the broker sends along is not trusted. After a lost connection the reconnect starts at the saved server again, which sends you back to your session
 
 ### Limits
 
 - Only the clipboard, one shared folder and one smart card reader can be configured for redirection
-- Remote Desktop Gateway is not supported: the server must be reachable directly or through a [jump host or proxy](sessions.md#jump-hosts-and-proxies)
+- An [RD Gateway](#rd-gateway) cannot be combined with a jump host, a proxy or an app-wide custom proxy
+- RD Gateways that offer only RPC over HTTP (Windows Server 2008 R2 and older) are not supported; the gateway must offer its HTTP transport (WebSocket or the two HTTP channels)
+- Smart card and pluggable (PAA) sign-in to an RD Gateway are not supported
+- A consent message the gateway sends is accepted without being shown, and the gateway's idle timeout is left to the gateway
 - Kerberos during NLA needs a domain controller (KDC) that Transitus can reach directly; a KDC proxy (HTTPS) is not supported
 - The graphics pipeline extension (EGFX, H.264) is not offered; the server draws with RemoteFX or plain bitmaps
 - Sound from the server is not played

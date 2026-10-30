@@ -72,7 +72,7 @@ protocol = "rdp"
 id = "5daf6e84-70c1-4152-9e9b-a26fc0418d55"
 name = "Desktops"
 endpoint = { port = 3390 }
-rdp = { reconnect_attempts = 3 }
+rdp = { reconnect_attempts = 3, gateway = { host = "rdgw.example.com", credential = "same_as_session" } }
 
 [[protocol_profiles]]
 protocol = "vnc"

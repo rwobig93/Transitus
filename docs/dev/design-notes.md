@@ -78,3 +78,19 @@ How the fallback behaves
 - The downgrade is carried by that session's redirected reader (`SmartCardShare::sign_in_without_nla`), never by a global switch
 - Standing, non-dismissible status-bar warnings last for the life of the tab, and the summary line shows "TLS only (no NLA)"
 - Admin policy `rdp_smartcard_nla_fallback` (TOML) or `RdpSmartCardNlaFallback` (registry DWORD, 0 forbids) locks the field and ignores a stored "on". A session that turned NLA off itself gets no reader redirected, because that combination is the same fallback by another route
+
+## RD Gateway (`transitus-rdp` `gateway.rs`)
+
+Decision: adopt `ironrdp-mstsgu` 0.1 with its limits (D-82, D-88 A) instead of writing an own MS-TSGU transport. User and admin view: [RD Gateway](../user/remote-desktop.md#rd-gateway), [rdp-gateway.md](../admin/rdp-gateway.md)
+
+Why it is built this way
+
+- `ironrdp-mstsgu` opens and secures its own TCP connections to the gateway (a second one for the dual HTTP fallback, more for reauthentication) and reads only `HTTPS_PROXY` and `NO_PROXY` itself, so it cannot run over a Transitus chain. The app refuses a gateway together with the session's own jump host or proxy, or with an app-wide proxy that applies to the gateway's host (`GatewayTarget::resolve` in `crates/transitus-app/src/rdp_session/gateway.rs` asks `app_wide_hop` about the gateway, not the server), and a target with a gateway has no chain and is never dialled without its gateway leg. The editor shows the same text for its own check (`RDP_GATEWAY_WITH_HOP`)
+- `GatewayDialer` is a `Dialer::routed`, so a server redirection tunnels to the new server through the same gateway, and every attempt (reconnects included) opens a new tunnel with the same account. The RDP leg inside the tunnel is unchanged: TLS, pins, NLA and Kerberos name the RDP server
+- The gateway certificate is validated by `ironrdp-tls` (native roots, no revocation), and only when those refuse does the callback consult a separate `CertificateTrust` with its own pin file (`FilePinStore::gateways`, `<data>/rdp/gateway-certificates`). The callback cannot ask, so it records the refusal as an `UntrustedCertificate` of `CertificateRole::Gateway`, and the session's supervisor asks and retries like for a server
+- sspi's `network_client` (needed by mstsgu) compiles `aws-lc-rs` in next to `ring`, and `ironrdp-tls` builds its configuration from the process default provider, which rustls cannot choose with two compiled in. `ensure_process_provider` installs `ring` before each gateway dial
+- `GwClient::poll_write` packs each write into one data packet of an 8192-byte buffer, so `PacketSizedWrites` caps a write at 8182 bytes (upstream-watch U39)
+- `ironrdp-mstsgu` still has `assert!`s on gateway packets. The connect runs on a task of its own and the tunnel on the library's task, so a malformed packet fails the connect or ends the stream, never the session thread; the panic hook still reports it
+- The tunnel authorization's redirection flags become `GatewayLimits` ("disable all" wins over "enable all"); only the clipboard and drive flags matter, as Transitus redirects no printers, ports or Plug and Play devices and the gateway never covers smart cards. The channels are left out of the connect, and the tab keeps them off for its session with a warning each (`TabChannels::limit`)
+- A gateway refusal (`RdpError::GatewayAuthentication`, HTTP 401/403 or a CAP/RAP code) is an authentication failure that is never retried; the session reports `RdpEvent::GatewaySignInRefused` first, so the tab asks for the gateway account rather than the server password
+- Not supported: RPC over HTTP for legacy gateways (the library has an `RpchStream`; the app does not wire it), smart card and PAA gateway sign-in, showing a consent message (the library accepts it on the validating connect path, which has no callback for it), client-side enforcement of the gateway idle timeout

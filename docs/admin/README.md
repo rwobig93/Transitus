@@ -28,6 +28,12 @@ Start with [deployment.md](deployment.md) to install and apply a first policy, t
 | [terminal-scrollback-policy.md](terminal-scrollback-policy.md) | `TerminalScrollbackMaxLines` (cap the terminal history) |
 | [protocol-profiles-policy.md](protocol-profiles-policy.md) | `ProtocolProfiles` (provide read-only protocol profiles) |
 
+## Remote desktop
+
+| Page | Read it to |
+| --- | --- |
+| [rdp-gateway.md](rdp-gateway.md) | Hand out an RD Gateway through a provided profile; proxy, firewall, certificate and Kerberos needs of gateway sessions |
+
 ## Sign-in methods
 
 | Page | Read it to |

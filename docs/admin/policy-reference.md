@@ -235,5 +235,6 @@ These are enforced inside the code but have no registry value or TOML key, so an
 | OSC 52 read, window title report, terminal replies | Always denied or validated, not configurable |
 | Kerberos credential delegation | Off by default and chosen per session; delegated to the destination server only, never to jump hosts |
 | Install scope of the MSI | Chosen with `msiexec` properties at install time, see [deployment.md](deployment.md) |
+| RD Gateway | Handed out through a provided RDP protocol profile, see [rdp-gateway.md](rdp-gateway.md); no key requires or locks a gateway, and a policy custom proxy refuses gateway sessions |
 
 The Windows registry is the only place a managed setting can come from on Windows and the policy directory on Linux. A setting not listed under [Settings](#settings) is not read from either

@@ -213,6 +213,8 @@ username = "svc-transitus"
 - Update checks go through a SOCKS4 or SOCKS4a proxy too and send the user id there
 - A system proxy given as `socks4://` or `socks4a://` is supported (without a user id). `https://` proxy URLs, which need TLS to the proxy, are not supported
 
+An RDP session with an [RD Gateway](remote-desktop.md#rd-gateway) does not connect while a custom proxy is set or the system proxy applies to the gateway's host: the gateway is only connected to directly
+
 An administrator can lock the proxy, which also ignores the jump host saved in a session. [Proxy configuration](../admin/deployment.md#proxy-configuration) lists the exact rules
 
 ## Where files live

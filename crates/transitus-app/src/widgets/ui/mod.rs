@@ -10,7 +10,6 @@ mod header;
 mod pill;
 
 pub use button::{ButtonKind, ButtonRow};
-#[allow(unused_imports, reason = "the run result window uses it")]
 pub use collapsible::Collapsible;
 pub use header::{DrawerHeader, SectionHeader, WindowHeader};
 pub use pill::Pill;

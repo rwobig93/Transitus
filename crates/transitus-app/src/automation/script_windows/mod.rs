@@ -75,7 +75,7 @@ impl<M: 'static> Update<M> {
 /// One open script window.
 pub enum ScriptWindow {
     Properties(Box<PropertiesWindow>),
-    Run(RunWindow),
+    Run(Box<RunWindow>),
 }
 
 impl ScriptWindow {
@@ -206,7 +206,7 @@ mod tests {
         let mut windows = ScriptWindows::default();
         let (script, run) = (window::Id::unique(), window::Id::unique());
         windows.open(script, properties("a.lua"));
-        windows.open(run, ScriptWindow::Run(RunWindow::new(RunId(4))));
+        windows.open(run, ScriptWindow::Run(Box::new(RunWindow::new(RunId(4)))));
 
         let by = |windows: &ScriptWindows, subject: Subject| {
             windows.windows_for(&subject).collect::<Vec<_>>()
@@ -228,7 +228,7 @@ mod tests {
         assert!(!windows.has_run_windows());
 
         let run = window::Id::unique();
-        windows.open(run, ScriptWindow::Run(RunWindow::new(RunId(4))));
+        windows.open(run, ScriptWindow::Run(Box::new(RunWindow::new(RunId(4)))));
         assert!(windows.has_run_windows());
 
         windows.retain_open(|id| id != run);
@@ -257,7 +257,7 @@ mod tests {
         let mut windows = ScriptWindows::default();
         let (script, run) = (window::Id::unique(), window::Id::unique());
         windows.open(script, properties("a.lua"));
-        windows.open(run, ScriptWindow::Run(RunWindow::new(RunId(4))));
+        windows.open(run, ScriptWindow::Run(Box::new(RunWindow::new(RunId(4)))));
 
         let closes = |windows: &mut ScriptWindows, id, message| windows.update(id, message).closed;
         let cancel = Message::Properties(properties::Message::Cancel);

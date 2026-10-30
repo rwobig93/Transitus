@@ -3231,7 +3231,7 @@ impl App {
         self.open_script_window(
             Subject::Run(id),
             ChildKind::ScriptRun,
-            ScriptWindow::Run(RunWindow::new(id)),
+            ScriptWindow::Run(Box::new(RunWindow::new(id))),
         )
     }
 

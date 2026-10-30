@@ -49,7 +49,10 @@ impl ReadonlyText {
 
     /// Puts the text on the clipboard and starts the `Copied` mark; `ended` makes the message
     /// that carries the copy's number back to [`Self::copy_ended`] once the mark is over.
-    pub fn copy<M: Send + 'static>(&mut self, ended: fn(u32) -> M) -> Task<M> {
+    pub fn copy<M: Send + 'static>(
+        &mut self,
+        ended: impl Fn(u32) -> M + Send + 'static,
+    ) -> Task<M> {
         self.copies += 1;
         self.copied = true;
         let copy = self.copies;
@@ -73,14 +76,24 @@ impl ReadonlyText {
         &'a self,
         on_action: impl Fn(text_editor::Action) -> M + 'a,
     ) -> Element<'a, M> {
+        self.view_with(on_action, Length::Fill, Font::MONOSPACE)
+    }
+
+    /// The editor at `height` in `font`.
+    pub fn view_with<'a, M: Clone + 'a>(
+        &'a self,
+        on_action: impl Fn(text_editor::Action) -> M + 'a,
+        height: Length,
+        font: Font,
+    ) -> Element<'a, M> {
         text_editor(&self.content)
             .on_action(on_action)
             .style(style::text_editor)
-            .font(Font::MONOSPACE)
+            .font(font)
             .size(style::TEXT_BASE)
             .padding(style::SPACE_SM)
             .wrapping(text::Wrapping::WordOrGlyph)
-            .height(Length::Fill)
+            .height(height)
             .into()
     }
 }

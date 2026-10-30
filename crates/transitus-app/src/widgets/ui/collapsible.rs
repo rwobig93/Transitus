@@ -1,5 +1,4 @@
 //! A section whose body shows or hides under a header the user can focus and press.
-#![allow(dead_code, reason = "the run result window uses it")]
 
 use iced::widget::{self, column, container, row};
 use iced::{Alignment, Element, Length, Padding};

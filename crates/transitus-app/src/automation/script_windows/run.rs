@@ -1,15 +1,22 @@
-//! The result window of one script run: who ran, how it ended, how long it took and the whole
-//! output in selectable text.
+//! The result window of one script run: who ran, how it ended and how long it took, the
+//! script's own summary, its detail sections and the whole output in selectable text.
 //!
 //! The window keeps a [`RunSnapshot`] of the run's record and the output text, refreshed by
 //! [`RunWindow::sync`] after every app message while the panel still lists the run. A run the
 //! history dropped keeps showing its last snapshot with a note. Run arguments are never kept,
 //! so none can show here.
+//!
+//! The Summary is always shown. The script's sections and the output are collapsible and start
+//! collapsed, except for a run that reported no result, whose output is open: such a script
+//! still gets its outcome on top and its output below. Once the user opens or closes a section
+//! the window keeps that choice.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
 use iced::widget::{column, container, row, text, text_editor};
-use iced::{Element, Length};
+use iced::{Element, Font, Length};
+use transitus_script::api::{ResultRow, ResultStatus, RunProgress, RunResult};
 use transitus_script::host::LogStream;
 
 use super::Update;
@@ -19,33 +26,54 @@ use crate::automation::panel::{RunId, ScriptsPanel};
 use crate::dialogs::ModalKeys;
 use crate::local_time::LocalTime;
 use crate::strings::{self, ScriptRunState};
-use crate::style;
+use crate::style::{self, PillKind};
 use crate::widgets::readonly_text::ReadonlyText;
-use crate::widgets::ui::{ButtonKind, ButtonRow, SectionHeader, WindowHeader};
+use crate::widgets::ui::{ButtonKind, ButtonRow, Collapsible, Pill, SectionHeader, WindowHeader};
 
-/// The Copy output button.
+/// The Copy summary button.
 pub const COPY_ID: &str = "script-run-copy";
 /// The Close button.
 pub const CLOSE_ID: &str = "script-run-close";
 
 /// The width of the label column of a fact.
 const LABEL_WIDTH: f32 = 96.0;
+/// The tallest an open text section grows; a longer text scrolls inside it.
+const SECTION_MAX_HEIGHT: f32 = 320.0;
+/// The height of a text line of a section, with room for its padding added per section.
+const LINE_HEIGHT: f32 = style::TEXT_BASE * 1.4;
+
+/// A collapsible part of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SectionKey {
+    /// The run's output.
+    Output,
+    /// The script's section of this position.
+    Section(usize),
+}
 
 /// A message of a run window.
 #[derive(Clone, Debug)]
 pub enum Message {
     /// An action of the output text; it is read-only, so edits are dropped.
     Edit(text_editor::Action),
+    /// An action of the text of a section of the script.
+    EditSection(usize, text_editor::Action),
+    /// Opens or closes a part.
+    Toggle(SectionKey),
     CopyOutput,
     /// The `Copied` mark of the copy numbered so many ended; an older one is ignored.
     CopiedEnded(u32),
+    CopySection(usize),
+    SectionCopied(usize, u32),
+    CopySummary,
+    SummaryCopied(u32),
     /// Escape.
     Cancel,
     Close,
 }
 
 /// What the window shows of a run's record, as of the last [`RunWindow::sync`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct RunSnapshot {
     number: u64,
     name: String,
@@ -56,6 +84,12 @@ struct RunSnapshot {
     ended: bool,
     /// Why a failed run failed: the last error line of its log.
     error: Option<String>,
+    /// What the script reported as its result.
+    result: Option<RunResult>,
+    /// How far a running script says it is.
+    progress: Option<RunProgress>,
+    /// The lines of the output.
+    output_lines: usize,
 }
 
 impl RunSnapshot {
@@ -70,11 +104,82 @@ impl RunSnapshot {
             error: (record.state == ScriptRunState::Failed)
                 .then(|| record.error_line().map(str::to_owned))
                 .flatten(),
+            result: record.result.clone(),
+            progress: record.progress.clone(),
+            output_lines: record.log_len(),
         }
     }
 
     fn finished_at(&self) -> Option<SystemTime> {
         self.ended.then(|| self.started_at + self.elapsed)
+    }
+
+    /// The labelled facts of the run.
+    fn facts(&self) -> Vec<(&'static str, String)> {
+        let finished = self.finished_at().map_or_else(
+            || strings::SCRIPT_RUN_STILL_RUNNING.to_owned(),
+            LocalTime::format,
+        );
+        vec![
+            (strings::SCRIPT_RUN_SCRIPT, self.name.clone()),
+            (strings::SCRIPT_RUN_NUMBER, format!("#{}", self.number)),
+            (
+                strings::SCRIPT_RUN_STARTED,
+                LocalTime::format(self.started_at),
+            ),
+            (strings::SCRIPT_RUN_FINISHED_AT, finished),
+            (
+                strings::SCRIPT_RUN_DURATION,
+                strings::scripts_elapsed(self.elapsed),
+            ),
+            (
+                strings::SCRIPT_RUN_RESULT,
+                strings::script_run_result(self.state).to_owned(),
+            ),
+        ]
+    }
+
+    /// The verdict the script gave, which Info and none leave out.
+    fn verdict(&self) -> Option<(PillKind, &'static str)> {
+        match self.result.as_ref()?.status? {
+            ResultStatus::Success => {
+                Some((PillKind::Success, strings::SCRIPT_RESULT_STATUS_SUCCESS))
+            }
+            ResultStatus::Warning => {
+                Some((PillKind::Warning, strings::SCRIPT_RESULT_STATUS_WARNING))
+            }
+            ResultStatus::Error => Some((PillKind::Danger, strings::SCRIPT_RESULT_STATUS_ERROR)),
+            ResultStatus::Info => None,
+        }
+    }
+
+    /// What a script that runs says about its progress, `40% - copying`.
+    fn progress_text(&self) -> Option<String> {
+        let progress = self.progress.as_ref()?;
+        strings::script_result_progress(progress.fraction, progress.message.as_deref())
+    }
+
+    /// The summary as lines of text: the verdict, the summary, the rows and the facts.
+    fn summary_text(&self) -> String {
+        let mut lines = Vec::new();
+        if let Some((_, word)) = self.verdict() {
+            lines.push(word.to_owned());
+        }
+        if let Some(result) = &self.result {
+            lines.extend(result.summary.clone());
+            lines.extend(
+                result
+                    .rows
+                    .iter()
+                    .map(|row| format!("{}: {}", row.label, row.value)),
+            );
+        }
+        lines.extend(
+            self.facts()
+                .into_iter()
+                .map(|(label, value)| format!("{label}: {value}")),
+        );
+        lines.join("\n")
     }
 }
 
@@ -86,6 +191,13 @@ pub struct RunWindow {
     /// The panel no longer lists the run.
     gone: bool,
     output: ReadonlyText,
+    /// The text of each section of the script's result, in order.
+    sections: Vec<ReadonlyText>,
+    /// The summary as text, which Copy summary puts on the clipboard.
+    summary: ReadonlyText,
+    expanded: BTreeSet<SectionKey>,
+    /// The user opened or closed a part, so the window no longer picks what is open.
+    chosen: bool,
 }
 
 impl RunWindow {
@@ -95,6 +207,10 @@ impl RunWindow {
             snapshot: None,
             gone: false,
             output: ReadonlyText::default(),
+            sections: Vec::new(),
+            summary: ReadonlyText::default(),
+            expanded: BTreeSet::new(),
+            chosen: false,
         }
     }
 
@@ -103,7 +219,7 @@ impl RunWindow {
     }
 
     /// Reads the run from `panel`: a new snapshot and, when the log changed, the output text.
-    /// A run the panel dropped keeps its last snapshot and output.
+    /// A run the panel dropped keeps its last snapshot, output, sections and open parts.
     pub fn sync(&mut self, panel: &ScriptsPanel) {
         let Some(record) = panel.run(self.id) else {
             self.gone = self.snapshot.is_some();
@@ -119,7 +235,33 @@ impl RunWindow {
         if !settled {
             self.output.set_text(Self::output_text(record));
         }
+        self.read_result(&snapshot);
+        self.summary.set_text(snapshot.summary_text());
         self.snapshot = Some(snapshot);
+    }
+
+    /// Takes the sections of the snapshot's result and, until the user chooses, opens the
+    /// output of a run that reported none.
+    fn read_result(&mut self, snapshot: &RunSnapshot) {
+        let sections = snapshot
+            .result
+            .as_ref()
+            .map_or(&[][..], |result| &result.sections[..]);
+        self.sections
+            .resize_with(sections.len(), ReadonlyText::default);
+        for (shown, section) in self.sections.iter_mut().zip(sections) {
+            shown.set_text(section.text.clone().unwrap_or_default());
+        }
+        self.expanded.retain(|key| match key {
+            SectionKey::Output => true,
+            SectionKey::Section(position) => *position < sections.len(),
+        });
+        if !self.chosen {
+            self.expanded.clear();
+            if snapshot.result.is_none() {
+                self.expanded.insert(SectionKey::Output);
+            }
+        }
     }
 
     /// The log as text: output lines as they are, error lines marked.
@@ -149,12 +291,48 @@ impl RunWindow {
                 self.output.perform(action);
                 Update::none()
             }
+            Message::EditSection(position, action) => {
+                if let Some(section) = self.sections.get_mut(position) {
+                    section.perform(action);
+                }
+                Update::none()
+            }
+            Message::Toggle(key) => {
+                self.chosen = true;
+                if !self.expanded.remove(&key) {
+                    self.expanded.insert(key);
+                }
+                Update::none()
+            }
             Message::CopyOutput => Update {
                 task: self.output.copy(Message::CopiedEnded),
                 closed: false,
             },
             Message::CopiedEnded(copy) => {
                 self.output.copy_ended(copy);
+                Update::none()
+            }
+            Message::CopySection(position) => Update {
+                task: self
+                    .sections
+                    .get_mut(position)
+                    .map_or_else(iced::Task::none, |section| {
+                        section.copy(move |copy| Message::SectionCopied(position, copy))
+                    }),
+                closed: false,
+            },
+            Message::SectionCopied(position, copy) => {
+                if let Some(section) = self.sections.get_mut(position) {
+                    section.copy_ended(copy);
+                }
+                Update::none()
+            }
+            Message::CopySummary => Update {
+                task: self.summary.copy(Message::SummaryCopied),
+                closed: false,
+            },
+            Message::SummaryCopied(copy) => {
+                self.summary.copy_ended(copy);
                 Update::none()
             }
             Message::Cancel | Message::Close => Update::close(),
@@ -167,40 +345,35 @@ impl RunWindow {
                 .trailing(status_pill(run.state, run.elapsed)),
             None => WindowHeader::new(String::new()),
         };
-        let mut details = column![].spacing(style::SPACE_SM);
-        if let Some(run) = &self.snapshot {
-            details = details.push(Self::facts_rows(run));
-            if let Some(error) = &run.error {
-                details = details.push(Self::error_card(error));
+        let mut body = column![self.summary_view()].spacing(style::SPACE_MD);
+        if let Some(result) = self.snapshot.as_ref().and_then(|run| run.result.as_ref()) {
+            for (position, section) in result.sections.iter().enumerate() {
+                body = body.push(self.section_view(position, section));
             }
         }
-        if self.gone {
-            details = details.push(
-                text(strings::SCRIPT_RUN_GONE)
-                    .size(style::TEXT_BASE)
-                    .style(crate::theme::secondary_text),
-            );
-        }
+        body = body.push(self.output_view());
         let page = column![
             container(header)
                 .padding(style::SPACE_SM)
                 .width(Length::Fill),
-            container(details)
-                .padding([0.0, style::SPACE_SM])
-                .width(Length::Fill),
-            container(self.output_view())
-                .padding(style::SPACE_SM)
-                .width(Length::Fill)
-                .height(Length::Fill),
+            container(style::scroll(
+                container(body)
+                    .padding([0.0, style::SPACE_SM])
+                    .width(Length::Fill)
+            ))
+            .padding([0.0, style::SPACE_XS])
+            .width(Length::Fill)
+            .height(Length::Fill),
             container(
                 ButtonRow::new()
                     .push(
                         ButtonKind::Secondary
-                            .button(self.copy_label())
+                            .button(Self::copy_label(
+                                &self.summary,
+                                strings::SCRIPT_RESULT_COPY_SUMMARY
+                            ))
                             .id(COPY_ID)
-                            .on_press_maybe(
-                                (!self.output.text().is_empty()).then_some(Message::CopyOutput)
-                            ),
+                            .on_press_maybe(self.snapshot.as_ref().map(|_| Message::CopySummary)),
                     )
                     .push(
                         ButtonKind::Secondary
@@ -220,39 +393,169 @@ impl RunWindow {
             .wrap(page.into())
     }
 
-    fn copy_label(&self) -> &'static str {
-        if self.output.copied() {
+    /// A Copy button's label: `plain`, or `Copied` while the copy's mark shows.
+    fn copy_label(text: &ReadonlyText, plain: &'static str) -> &'static str {
+        if text.copied() {
             strings::SCRIPT_RUN_COPIED
         } else {
-            strings::SCRIPT_RUN_COPY
+            plain
         }
     }
 
-    /// The labelled facts of the run.
-    fn facts_rows(run: &RunSnapshot) -> Element<'_, Message> {
-        let finished = run.finished_at().map_or_else(
-            || strings::SCRIPT_RUN_STILL_RUNNING.to_owned(),
-            LocalTime::format,
+    /// The summary: the verdict, the script's summary and rows, the facts, why a run failed
+    /// and what a run that is going says of its progress.
+    fn summary_view(&self) -> Element<'_, Message> {
+        let mut heading = SectionHeader::new(strings::SCRIPT_RESULT_SUMMARY);
+        let mut details = column![].spacing(style::SPACE_SM);
+        if let Some(run) = &self.snapshot {
+            if let Some((kind, word)) = run.verdict() {
+                heading = heading.trailing(Pill::new(kind, word));
+            }
+            let result = run.result.as_ref();
+            if let Some(summary) = result.and_then(|result| result.summary.as_deref()) {
+                details = details.push(
+                    text(summary)
+                        .size(style::TEXT_BASE)
+                        .width(Length::Fill)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                );
+            }
+            let mut rows = column![].spacing(style::SPACE_XS);
+            for result_row in result.map_or(&[][..], |result| &result.rows[..]) {
+                rows = rows.push(Self::fact(&result_row.label, result_row.value.clone()));
+            }
+            for (label, value) in run.facts() {
+                rows = rows.push(Self::fact(label, value));
+            }
+            if let Some(progress) = run.progress_text() {
+                rows = rows.push(Self::fact(strings::SCRIPT_RESULT_PROGRESS, progress));
+            }
+            details = details.push(rows);
+            if let Some(error) = &run.error {
+                details = details.push(Self::error_card(error));
+            }
+            if result.is_none() {
+                details = details.push(
+                    text(strings::SCRIPT_RESULT_NO_SUMMARY)
+                        .size(style::TEXT_BASE)
+                        .style(crate::theme::secondary_text),
+                );
+            }
+        }
+        if self.gone {
+            details = details.push(
+                text(strings::SCRIPT_RUN_GONE)
+                    .size(style::TEXT_BASE)
+                    .style(crate::theme::secondary_text),
+            );
+        }
+        column![heading, details].spacing(style::SPACE_SM).into()
+    }
+
+    /// One section of the script's result.
+    fn section_view<'a>(
+        &'a self,
+        position: usize,
+        section: &'a transitus_script::api::ResultSection,
+    ) -> Element<'a, Message> {
+        let key = SectionKey::Section(position);
+        let shown = self.sections.get(position);
+        let mut part = Collapsible::new(
+            section.title.clone(),
+            self.expanded.contains(&key),
+            Message::Toggle(key),
         );
-        column![
-            Self::fact(strings::SCRIPT_RUN_SCRIPT, run.name.clone()),
-            Self::fact(strings::SCRIPT_RUN_NUMBER, format!("#{}", run.number)),
-            Self::fact(
-                strings::SCRIPT_RUN_STARTED,
-                LocalTime::format(run.started_at)
-            ),
-            Self::fact(strings::SCRIPT_RUN_FINISHED_AT, finished),
-            Self::fact(
-                strings::SCRIPT_RUN_DURATION,
-                strings::scripts_elapsed(run.elapsed)
-            ),
-            Self::fact(
-                strings::SCRIPT_RUN_RESULT,
-                strings::script_run_result(run.state).to_owned()
-            ),
-        ]
-        .spacing(style::SPACE_XS)
+        if let Some(text) = shown.filter(|text| !text.text().is_empty()) {
+            part = part.trailing(Self::text_controls(
+                text,
+                strings::SCRIPT_RESULT_COPY_SECTION,
+                Message::CopySection(position),
+            ));
+        }
+        part.body(move || {
+            let mut content = column![].spacing(style::SPACE_SM);
+            if !section.rows.is_empty() {
+                content = content.push(Self::rows_grid(&section.rows));
+            }
+            if let Some(text) = shown.filter(|text| !text.text().is_empty()) {
+                let font = if section.monospace {
+                    Font::MONOSPACE
+                } else {
+                    Font::DEFAULT
+                };
+                content = content.push(Self::text_view(text, font, move |action| {
+                    Message::EditSection(position, action)
+                }));
+            }
+            content.into()
+        })
         .into()
+    }
+
+    /// The output of the run.
+    fn output_view(&self) -> Element<'_, Message> {
+        let mut part = Collapsible::new(
+            strings::SCRIPT_RUN_OUTPUT,
+            self.expanded.contains(&SectionKey::Output),
+            Message::Toggle(SectionKey::Output),
+        );
+        if !self.output.text().is_empty() {
+            part = part.trailing(Self::text_controls(
+                &self.output,
+                strings::SCRIPT_RUN_COPY,
+                Message::CopyOutput,
+            ));
+        }
+        part.body(|| {
+            if self.output.text().is_empty() {
+                text(strings::SCRIPT_RUN_NO_OUTPUT)
+                    .size(style::TEXT_BASE)
+                    .style(crate::theme::secondary_text)
+                    .into()
+            } else {
+                Self::text_view(&self.output, Font::MONOSPACE, Message::Edit)
+            }
+        })
+        .into()
+    }
+
+    /// The line count of `text` and its Copy button.
+    fn text_controls<'a>(
+        shown: &ReadonlyText,
+        label: &'static str,
+        copy: Message,
+    ) -> Element<'a, Message> {
+        row![
+            text(strings::script_result_lines(shown.text().lines().count()))
+                .size(style::TEXT_SM)
+                .style(crate::theme::secondary_text),
+            ButtonKind::Secondary
+                .compact(Self::copy_label(shown, label))
+                .on_press(copy),
+        ]
+        .spacing(style::SPACE_SM)
+        .align_y(iced::Alignment::Center)
+        .into()
+    }
+
+    /// `shown` as an editor tall enough for its lines, at most [`SECTION_MAX_HEIGHT`].
+    fn text_view<'a>(
+        shown: &'a ReadonlyText,
+        font: Font,
+        on_action: impl Fn(text_editor::Action) -> Message + 'a,
+    ) -> Element<'a, Message> {
+        let lines = shown.text().lines().count().max(1) as f32;
+        let height = (lines * LINE_HEIGHT + 2.0 * style::SPACE_SM).min(SECTION_MAX_HEIGHT);
+        shown.view_with(on_action, Length::Fixed(height), font)
+    }
+
+    /// Labelled values in two columns.
+    fn rows_grid(rows: &[ResultRow]) -> Element<'_, Message> {
+        let mut grid = column![].spacing(style::SPACE_XS);
+        for result_row in rows {
+            grid = grid.push(Self::fact(&result_row.label, result_row.value.clone()));
+        }
+        grid.into()
     }
 
     /// Why a failed run failed, in full.
@@ -267,22 +570,6 @@ impl RunWindow {
         .width(Length::Fill)
         .style(style::card_danger)
         .into()
-    }
-
-    /// The output heading over the text, or the note that the run printed nothing.
-    fn output_view(&self) -> Element<'_, Message> {
-        let body: Element<'_, Message> = if self.output.text().is_empty() {
-            text(strings::SCRIPT_RUN_NO_OUTPUT)
-                .size(style::TEXT_BASE)
-                .style(crate::theme::secondary_text)
-                .into()
-        } else {
-            self.output.view(Message::Edit)
-        };
-        column![SectionHeader::new(strings::SCRIPT_RUN_OUTPUT), body]
-            .spacing(style::SPACE_SM)
-            .height(Length::Fill)
-            .into()
     }
 
     /// One labelled value; a long value wraps.
@@ -310,14 +597,13 @@ mod tests {
     use iced::futures::StreamExt;
     use iced::keyboard::key::Named;
     use iced::widget::text_editor::{Action, Edit};
-    use transitus_script::api::CancelToken;
+    use transitus_script::api::{CancelToken, ResultSection};
 
     use super::*;
     use crate::automation::RunEvent;
     use crate::automation::history::{ManualRunClock, RunClock};
     use crate::credential_origin::probe::texts;
     use crate::panels::focus_probe::Probe;
-    use crate::style::PillKind;
     use crate::widgets::annotated::probe::collect;
     use crate::widgets::ui::Part;
 
@@ -349,14 +635,67 @@ mod tests {
         texts.iter().any(|text| text == expected)
     }
 
-    fn pill(window: &RunWindow) -> (PillKind, String) {
+    /// Where `expected` is among the texts shown.
+    fn at(texts: &[String], expected: &str) -> usize {
+        texts
+            .iter()
+            .position(|text| text == expected)
+            .unwrap_or_else(|| panic!("{expected:?} not in {texts:?}"))
+    }
+
+    fn pills(window: &RunWindow) -> Vec<(PillKind, String)> {
         collect::<Part, _>(window.view())
             .into_iter()
-            .find_map(|part| match part {
+            .filter_map(|part| match part {
                 Part::Pill(kind, label) => Some((kind, label)),
                 _ => None,
             })
-            .expect("a pill")
+            .collect()
+    }
+
+    fn pill(window: &RunWindow) -> (PillKind, String) {
+        pills(window).into_iter().next().expect("a pill")
+    }
+
+    /// The collapsible parts in order, with whether each is open.
+    fn parts(window: &RunWindow) -> Vec<(String, bool)> {
+        collect::<Part, _>(window.view())
+            .into_iter()
+            .filter_map(|part| match part {
+                Part::Collapsible(title, open) => Some((title, open)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn row_of(label: &str, value: &str) -> ResultRow {
+        ResultRow {
+            label: label.to_owned(),
+            value: value.to_owned(),
+        }
+    }
+
+    /// A warning result with a summary, two rows and two sections: a text and a table.
+    fn report() -> RunResult {
+        RunResult {
+            status: Some(ResultStatus::Warning),
+            summary: Some("Backup mostly done".to_owned()),
+            rows: vec![row_of("Copied", "12"), row_of("Skipped", "2")],
+            sections: vec![
+                ResultSection {
+                    title: "Details".to_owned(),
+                    text: Some("alpha\nbeta".to_owned()),
+                    rows: Vec::new(),
+                    monospace: true,
+                },
+                ResultSection {
+                    title: "Hosts".to_owned(),
+                    text: None,
+                    rows: vec![row_of("web1", "ok")],
+                    monospace: false,
+                },
+            ],
+        }
     }
 
     fn clipboard_writes(task: Task<Message>) -> Vec<String> {
@@ -478,7 +817,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_without_output_says_so_and_cannot_copy() {
+    fn a_run_without_output_says_so_and_has_no_copy_output() {
         let (mut panel, _, mut window) = started();
         finish(&mut panel, true);
         window.sync(&panel);
@@ -489,7 +828,11 @@ mod tests {
             .into_iter()
             .map(|messages| format!("{messages:?}"))
             .collect();
-        assert_eq!(pressed, ["[Close]"], "Copy output is disabled");
+        assert_eq!(
+            pressed,
+            ["[Toggle(Output)]", "[CopySummary]", "[Close]"],
+            "no Copy output without output"
+        );
     }
 
     #[test]
@@ -514,9 +857,9 @@ mod tests {
         let update = window.update(Message::CopyOutput);
 
         assert_eq!(clipboard_writes(update.task), ["one\nError: two"]);
-        assert_eq!(window.copy_label(), strings::SCRIPT_RUN_COPIED);
+        assert!(window.output.copied());
         let _ = window.update(Message::CopiedEnded(1));
-        assert_eq!(window.copy_label(), strings::SCRIPT_RUN_COPY);
+        assert!(!window.output.copied());
     }
 
     #[test]
@@ -558,5 +901,213 @@ mod tests {
 
         assert_eq!(window.title(), strings::secondary_window_title(None));
         assert!(!has(&shown(&window), strings::SCRIPT_RUN_GONE));
+    }
+
+    #[test]
+    fn a_run_with_no_result_shows_its_facts_and_a_hint_over_its_open_output() {
+        let (mut panel, _, mut window) = started();
+        line(&mut panel, LogStream::Output, "hello");
+        finish(&mut panel, true);
+        window.sync(&panel);
+
+        let texts = shown(&window);
+
+        assert!(has(&texts, strings::SCRIPT_RESULT_SUMMARY));
+        assert!(has(&texts, strings::SCRIPT_RESULT_NO_SUMMARY), "{texts:?}");
+        assert!(at(&texts, strings::SCRIPT_RESULT_SUMMARY) < at(&texts, "#5"));
+        assert_eq!(
+            parts(&window),
+            [(strings::SCRIPT_RUN_OUTPUT.to_owned(), true)]
+        );
+        assert_eq!(pills(&window).len(), 1, "no verdict without a result");
+    }
+
+    #[test]
+    fn a_result_shows_its_verdict_summary_and_rows_before_the_facts_with_every_part_closed() {
+        let (mut panel, _, mut window) = started();
+        line(&mut panel, LogStream::Output, "raw output line");
+        panel.set_result(ID, report());
+        finish(&mut panel, true);
+        window.sync(&panel);
+
+        let texts = shown(&window);
+
+        assert_eq!(
+            pills(&window)[1],
+            (
+                PillKind::Warning,
+                strings::SCRIPT_RESULT_STATUS_WARNING.to_owned()
+            )
+        );
+        let order = [
+            "Backup mostly done",
+            "Copied",
+            "12",
+            "Skipped",
+            "2",
+            strings::SCRIPT_RUN_SCRIPT,
+        ];
+        let places: Vec<usize> = order.iter().map(|text| at(&texts, text)).collect();
+        assert!(
+            places.windows(2).all(|pair| pair[0] < pair[1]),
+            "{places:?}"
+        );
+        assert!(!has(&texts, strings::SCRIPT_RESULT_NO_SUMMARY));
+        assert_eq!(
+            parts(&window),
+            [
+                ("Details".to_owned(), false),
+                ("Hosts".to_owned(), false),
+                (strings::SCRIPT_RUN_OUTPUT.to_owned(), false),
+            ]
+        );
+        assert!(!has(&texts, "web1"), "a closed section builds no body");
+    }
+
+    #[test]
+    fn opening_a_section_shows_its_body_and_only_its_body() {
+        let (mut panel, _, mut window) = started();
+        panel.set_result(ID, report());
+        window.sync(&panel);
+
+        let _ = window.update(Message::Toggle(SectionKey::Section(1)));
+
+        let texts = shown(&window);
+        assert!(has(&texts, "web1") && has(&texts, "ok"), "{texts:?}");
+        assert_eq!(
+            parts(&window)
+                .into_iter()
+                .map(|(_, open)| open)
+                .collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        let _ = window.update(Message::Toggle(SectionKey::Section(1)));
+        assert!(!has(&shown(&window), "web1"), "closed again");
+    }
+
+    #[test]
+    fn a_result_arriving_later_closes_the_output_until_the_user_chose() {
+        let (mut panel, _, mut window) = started();
+        assert!(window.expanded.contains(&SectionKey::Output));
+
+        panel.set_result(ID, report());
+        window.sync(&panel);
+        assert!(window.expanded.is_empty(), "nothing chosen: the default");
+
+        let _ = window.update(Message::Toggle(SectionKey::Output));
+        let mut other = report();
+        other.summary = Some("again".to_owned());
+        panel.set_result(ID, other);
+        window.sync(&panel);
+        assert!(
+            window.expanded.contains(&SectionKey::Output),
+            "the user's choice stays"
+        );
+    }
+
+    #[test]
+    fn a_result_with_fewer_sections_drops_the_open_parts_that_are_gone() {
+        let (mut panel, _, mut window) = started();
+        panel.set_result(ID, report());
+        window.sync(&panel);
+        let _ = window.update(Message::Toggle(SectionKey::Section(0)));
+        let _ = window.update(Message::Toggle(SectionKey::Section(1)));
+        assert_eq!(window.sections.len(), 2);
+
+        let mut one = report();
+        one.sections.truncate(1);
+        panel.set_result(ID, one);
+        window.sync(&panel);
+
+        assert_eq!(window.sections.len(), 1);
+        assert_eq!(
+            window.expanded.iter().copied().collect::<Vec<_>>(),
+            [SectionKey::Section(0)]
+        );
+    }
+
+    #[test]
+    fn a_running_script_shows_its_progress_until_it_ends() {
+        let (mut panel, _, mut window) = started();
+        panel.set_progress(
+            ID,
+            RunProgress {
+                fraction: Some(0.4),
+                message: Some("copying".to_owned()),
+            },
+        );
+        window.sync(&panel);
+
+        let texts = shown(&window);
+        assert!(has(&texts, strings::SCRIPT_RESULT_PROGRESS), "{texts:?}");
+        assert!(has(&texts, "40% - copying"), "{texts:?}");
+
+        finish(&mut panel, true);
+        window.sync(&panel);
+        let texts = shown(&window);
+        assert!(!has(&texts, strings::SCRIPT_RESULT_PROGRESS));
+        assert!(!has(&texts, "40% - copying"));
+    }
+
+    #[tokio::test]
+    async fn copy_summary_writes_the_verdict_summary_rows_and_facts_but_never_the_rest() {
+        let (mut panel, clock, mut window) = started();
+        line(&mut panel, LogStream::Output, "raw output line");
+        panel.set_result(ID, report());
+        clock.advance(Duration::from_secs(2));
+        finish(&mut panel, true);
+        window.sync(&panel);
+
+        let update = window.update(Message::CopySummary);
+
+        let started_at = LocalTime::format(clock.wall() - Duration::from_secs(2));
+        let finished_at = LocalTime::format(clock.wall());
+        let expected = format!(
+            "Warning\nBackup mostly done\nCopied: 12\nSkipped: 2\nScript: backup.lua\n\
+             Run number: #5\nStarted: {started_at}\nFinished: {finished_at}\nDuration: 0:02\n\
+             Result: Finished successfully"
+        );
+        assert_eq!(clipboard_writes(update.task), [expected]);
+        assert!(window.summary.copied());
+        let _ = window.update(Message::SummaryCopied(1));
+        assert!(!window.summary.copied());
+    }
+
+    #[tokio::test]
+    async fn a_section_copies_its_own_text_and_marks_only_its_own_button() {
+        let (mut panel, _, mut window) = started();
+        panel.set_result(ID, report());
+        window.sync(&panel);
+
+        let update = window.update(Message::CopySection(0));
+
+        assert_eq!(clipboard_writes(update.task), ["alpha\nbeta"]);
+        assert!(window.sections[0].copied());
+        assert!(!window.sections[1].copied());
+        let _ = window.update(Message::SectionCopied(0, 1));
+        assert!(!window.sections[0].copied());
+    }
+
+    #[test]
+    fn an_evicted_run_keeps_its_result_and_what_the_user_opened() {
+        let (mut panel, _, mut window) = started();
+        panel.set_result(ID, report());
+        finish(&mut panel, true);
+        window.sync(&panel);
+        let _ = window.update(Message::Toggle(SectionKey::Section(1)));
+
+        window.sync(&ScriptsPanel::default());
+
+        let texts = shown(&window);
+        assert!(has(&texts, strings::SCRIPT_RUN_GONE));
+        assert!(has(&texts, "Backup mostly done"));
+        assert!(has(&texts, "web1"));
+        assert_eq!(
+            parts(&window)
+                .into_iter()
+                .map(|(_, open)| open)
+                .collect::<Vec<_>>(),
+            [false, true, false]
+        );
     }
 }

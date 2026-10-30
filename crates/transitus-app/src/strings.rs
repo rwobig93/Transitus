@@ -4995,16 +4995,19 @@ pub fn scripts_elapsed(elapsed: std::time::Duration) -> String {
     }
 }
 
+/// The percent a fraction of work done stands for, rounded down, so a run never shows 100% before
+/// it is done.
+fn percent_done(fraction: f32) -> u32 {
+    // The small lift keeps 0.29 (stored as 0.28999999) at 29.
+    ((f64::from(fraction) * 100.0 + 1e-4).floor() as u32).min(100)
+}
+
 /// The trailing text of a running pill: the percent done when the run says, then the elapsed
 /// time. The percent is rounded down, so a run never shows 100% before it is done.
 pub fn scripts_running_trailing(fraction: Option<f32>, elapsed: std::time::Duration) -> String {
     let elapsed = scripts_elapsed(elapsed);
     match fraction {
-        // The small lift keeps 0.29 (stored as 0.28999999) at 29.
-        Some(fraction) => format!(
-            "{}% {elapsed}",
-            ((f64::from(fraction) * 100.0 + 1e-4).floor() as u32).min(100)
-        ),
+        Some(fraction) => format!("{}% {elapsed}", percent_done(fraction)),
         None => elapsed,
     }
 }
@@ -5205,6 +5208,36 @@ pub const SCRIPT_RUN_NO_OUTPUT: &str = "No output";
 pub const SCRIPT_RUN_COPY: &str = "Copy output";
 pub const SCRIPT_RUN_COPIED: &str = "Copied";
 pub const SCRIPT_RUN_GONE: &str = "This run is no longer kept in the history";
+
+// Run result: summary and sections
+
+pub const SCRIPT_RESULT_SUMMARY: &str = "Summary";
+pub const SCRIPT_RESULT_STATUS_SUCCESS: &str = "Success";
+pub const SCRIPT_RESULT_STATUS_WARNING: &str = "Warning";
+pub const SCRIPT_RESULT_STATUS_ERROR: &str = "Error";
+pub const SCRIPT_RESULT_NO_SUMMARY: &str = "This script reported no summary; its output is below";
+pub const SCRIPT_RESULT_PROGRESS: &str = "Progress";
+pub const SCRIPT_RESULT_COPY_SUMMARY: &str = "Copy summary";
+pub const SCRIPT_RESULT_COPY_SECTION: &str = "Copy";
+
+/// How far a script says it is: `40% - copying`, either part alone, or nothing when it says
+/// neither.
+pub fn script_result_progress(fraction: Option<f32>, message: Option<&str>) -> Option<String> {
+    match (fraction, message) {
+        (Some(fraction), Some(message)) => Some(format!("{}% - {message}", percent_done(fraction))),
+        (Some(fraction), None) => Some(format!("{}%", percent_done(fraction))),
+        (None, Some(message)) => Some(message.to_owned()),
+        (None, None) => None,
+    }
+}
+
+/// The size of a text of a result: `1 line`, `12 lines`.
+pub fn script_result_lines(count: usize) -> String {
+    match count {
+        1 => "1 line".to_owned(),
+        count => format!("{count} lines"),
+    }
+}
 
 /// How a run ended, as a sentence.
 pub fn script_run_result(state: ScriptRunState) -> &'static str {
@@ -6348,6 +6381,30 @@ mod tests {
         assert_eq!(read(3599.0), "59:59");
         assert_eq!(read(3600.0), "1:00:00");
         assert_eq!(read(3661.0), "1:01:01");
+    }
+
+    #[test]
+    fn a_script_progress_reads_as_percent_and_message_or_either_alone() {
+        assert_eq!(
+            script_result_progress(Some(0.4), Some("copying")).as_deref(),
+            Some("40% - copying")
+        );
+        assert_eq!(
+            script_result_progress(Some(0.999), None).as_deref(),
+            Some("99%")
+        );
+        assert_eq!(
+            script_result_progress(None, Some("copying")).as_deref(),
+            Some("copying")
+        );
+        assert_eq!(script_result_progress(None, None), None);
+    }
+
+    #[test]
+    fn the_size_of_a_text_is_counted_in_lines() {
+        assert_eq!(script_result_lines(0), "0 lines");
+        assert_eq!(script_result_lines(1), "1 line");
+        assert_eq!(script_result_lines(12), "12 lines");
     }
 
     #[test]

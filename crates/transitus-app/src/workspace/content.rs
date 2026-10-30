@@ -25,7 +25,8 @@ use crate::strings;
 use crate::theme::TabStatus;
 use crate::widgets::connecting::{ConnectClock, ConnectingView};
 use crate::widgets::failure_panel::{self, FailurePanel, FailureReport};
-use crate::widgets::remote_display::RemoteDisplay;
+use crate::widgets::remote_display::{self, RemoteDisplay};
+use crate::widgets::script_hold::ScriptHold;
 use crate::widgets::terminal::{Terminal, TerminalTheme, is_invisible};
 
 /// The persisted name of [`Content::Terminal`].
@@ -176,6 +177,10 @@ pub trait Chrome: Any {
     fn sends_keys(&self) -> bool {
         true
     }
+
+    /// A script's run holds the tab (`true`) or let it go: while held the chrome sends no key
+    /// chords of the user's.
+    fn set_held(&mut self, _held: bool) {}
 }
 
 /// How far a tab's session got, as its status mark sees it; the workspace knows no session
@@ -392,6 +397,10 @@ pub struct Tab {
     signal: TabSignal,
     /// What the app last asked to draw over the content.
     overlay: Option<SessionOverlay>,
+    /// The script run that holds the tab, as the app last reported it.
+    hold: Option<ScriptHold>,
+    /// The workspace suspended the remote display because the tab is held.
+    hold_suspended: bool,
     _live: LiveGuard,
 }
 
@@ -418,6 +427,8 @@ impl Tab {
             changed: false,
             signal: TabSignal::default(),
             overlay: None,
+            hold: None,
+            hold_suspended: false,
             _live: tracker.guard(),
         }
     }
@@ -536,6 +547,51 @@ impl Tab {
 
     pub fn overlay(&self) -> Option<&SessionOverlay> {
         self.overlay.as_ref()
+    }
+
+    /// Records the script run that holds the tab (`None`: none does). The workspace applies
+    /// the lock it means when it settles ([`Tab::sync_hold_lock`]).
+    pub fn set_hold(&mut self, hold: Option<ScriptHold>) {
+        self.hold = hold;
+    }
+
+    /// The script run that holds the tab.
+    pub fn hold(&self) -> Option<&ScriptHold> {
+        self.hold.as_ref()
+    }
+
+    /// Locks the content's user input while the tab is held and lets it go after: a terminal's
+    /// input lock, or a remote display's suspension and its chrome's key chords (a display
+    /// suspended by something else is left so). Returns what a display let go of when it was
+    /// suspended, for its session.
+    pub(super) fn sync_hold_lock(&mut self) -> Option<remote_display::Event> {
+        let held = self.hold.is_some();
+        if let Some(chrome) = self.chrome.as_mut() {
+            chrome.set_held(held);
+        }
+        match &mut self.content {
+            Content::Terminal(terminal) => {
+                terminal.set_input_locked(held);
+                None
+            }
+            Content::RemoteDisplay(display) if held => {
+                if self.hold_suspended || display.keyboard_state().suspended {
+                    return None;
+                }
+                self.hold_suspended = true;
+                display.set_suspended(true)
+            }
+            Content::RemoteDisplay(display) => {
+                if std::mem::take(&mut self.hold_suspended) {
+                    display.set_suspended(false);
+                }
+                None
+            }
+            Content::Placeholder { .. } | Content::Files(_) => {
+                self.hold_suspended = false;
+                None
+            }
+        }
     }
 
     /// The tab's session signal: its chrome's own, else what the app reported.

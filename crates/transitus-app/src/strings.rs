@@ -5263,6 +5263,12 @@ pub fn script_run_result(state: ScriptRunState) -> &'static str {
     }
 }
 
+// Script hold: a run holds its tab
+
+/// Over the monitor windows of a tab a script's run holds.
+pub const SCRIPT_HOLD_BANNER: &str =
+    "A script is running in this tab; it takes no input until the script ends";
+
 // Script prompt dialogs (`ui.*`)
 
 /// The banner when the asking script has no name.

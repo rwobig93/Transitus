@@ -2092,6 +2092,25 @@ async fn ctrl_alt_del_from_the_action_bar_or_the_tab_menu_reaches_the_server() {
     for key in expected {
         assert_eq!(bounded(keys.recv()).await, Some(key), "from the tab menu");
     }
+
+    // Held by a script's run: neither the bar nor the menu sends the user's chords.
+    {
+        let (_, chrome) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+        Chrome::set_held(chrome, true);
+        assert!(!Chrome::sends_keys(chrome), "the bars hide their chords");
+        let pressed: BarMessage = BarMessage::Pressed(Action::Send(KeyCombo::CtrlAltDel));
+        let message = chrome.bar_message(pressed);
+        let _ = Chrome::update(chrome, &message);
+        chrome.send_combo(KeyCombo::CtrlAltDel);
+        Chrome::set_held(chrome, false);
+        chrome.send_combo(KeyCombo::Esc);
+    }
+    let escape = 0xFF1B;
+    assert_eq!(
+        bounded(keys.recv()).await,
+        Some((true, escape)),
+        "the held chords never went out; the one after the hold did"
+    );
 }
 
 fn host_port_of(windows: &mut WindowModes, tab: TabId) -> u16 {

@@ -60,6 +60,16 @@ impl TabHolds {
             .get(&tab)
             .cloned()
     }
+
+    /// Every held tab with its holder.
+    pub fn held(&self) -> Vec<(TabId, Hold)> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(tab, hold)| (*tab, hold.clone()))
+            .collect()
+    }
 }
 
 /// Whether `tab` is a terminal or VNC tab, the only kinds a run holds.
@@ -92,8 +102,12 @@ mod tests {
         holds.hold(TabId(10), first.clone());
         holds.hold(TabId(11), second.clone());
 
-        assert_eq!(shared.holder(TabId(10)), Some(first));
+        assert_eq!(shared.holder(TabId(10)), Some(first.clone()));
         assert_eq!(shared.holder(TabId(12)), None);
+        assert_eq!(
+            shared.held(),
+            [(TabId(10), first), (TabId(11), second.clone())]
+        );
         assert_eq!(holds.release_run(RunId(1)), Some(TabId(10)));
         assert_eq!(holds.holder(TabId(10)), None);
         assert_eq!(holds.release_tab(TabId(11)), Some(second));

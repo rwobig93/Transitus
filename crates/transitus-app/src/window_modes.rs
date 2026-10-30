@@ -94,6 +94,7 @@ use crate::strings;
 use crate::title_bar::{self, Command, Grip, TitleBar};
 use crate::widgets::action_bar::FullscreenChange;
 use crate::widgets::remote_display::{self, RemoteDisplay};
+use crate::widgets::script_hold::ScriptHold;
 use crate::widgets::terminal::{Terminal, TerminalTheme};
 use crate::window_state::Placement;
 use crate::windows::{self, ClosedWindow, WindowRegistry, WindowRequest, WindowRole};
@@ -820,6 +821,44 @@ impl WindowModes {
                 }),
         );
         true
+    }
+
+    /// Gives every tab, in every window, the script run that holds it ([`Workspace::set_tab_holds`]),
+    /// and holds back the monitor windows of the held tabs. Returns whether a tab was taken or
+    /// let go; then [`Self::take_events`] may hold a remote display's release for its session.
+    pub fn set_tab_holds(&mut self, hold: impl Fn(TabId) -> Option<ScriptHold>) -> bool {
+        let mut changed = false;
+        let mut held = BTreeSet::new();
+        let main = self.main;
+        let workspaces = self
+            .main_workspace
+            .iter_mut()
+            .map(|workspace| (main, workspace))
+            .chain(
+                self.windows
+                    .iter_mut()
+                    .map(|(id, workspace)| (*id, workspace)),
+            );
+        for (id, workspace) in workspaces {
+            if workspace.set_tab_holds(&hold) {
+                changed = true;
+                self.events
+                    .extend(workspace.take_events().into_iter().map(|event| (id, event)));
+            }
+            held.extend(
+                workspace
+                    .tabs()
+                    .filter(|tab| tab.hold().is_some())
+                    .map(Tab::id),
+            );
+        }
+        let released = self.monitors.set_held(held);
+        self.events.extend(
+            released.into_iter().map(|(window, tab, event)| {
+                (window, workspace::Event::RemoteDisplay { tab, event })
+            }),
+        );
+        changed
     }
 
     /// Window `window` gained or lost focus: every remote display of its workspace, drawn or not,
@@ -1923,6 +1962,40 @@ mod tests {
             strings::secondary_window_title(Some("switch")),
             "the window title keeps the session name"
         );
+    }
+
+    #[test]
+    fn a_held_terminal_stays_locked_in_the_window_it_moves_to_until_let_go() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        let workspace = h.modes.main_workspace.as_mut().expect("central");
+        workspace.open_content("a", None, placeholder());
+        let tab = workspace.open_terminal("t", None, Terminal::interim(policy()));
+        let hold = |id: TabId| {
+            (id == tab).then(|| ScriptHold {
+                run: 1,
+                script: "deploy.lua".to_owned(),
+                fraction: None,
+                message: None,
+                elapsed: std::time::Duration::ZERO,
+                frame: 0,
+                still: false,
+                cancelling: false,
+            })
+        };
+        let locked = |h: &mut Harness| h.modes.terminal_mut(tab).expect("terminal").input_locked();
+
+        assert!(h.modes.set_tab_holds(hold));
+        assert!(!h.modes.set_tab_holds(hold), "nothing changed");
+        h.drag_out(main, tab);
+        let window = h.modes.find_tab(tab).expect("moved");
+        assert_ne!(window, main);
+        h.opened(window);
+        assert!(locked(&mut h), "the lock moved with the tab");
+        assert!(!h.modes.set_tab_holds(hold), "and so did the hold");
+
+        assert!(h.modes.set_tab_holds(|_| None));
+        assert!(!locked(&mut h));
     }
 
     #[test]

@@ -82,6 +82,8 @@
 //! [`Event::TabAction`] (the closes close tabs like their buttons, each reported by
 //! [`Event::TabClosed`]; the workspace itself enables the three that close several). Enter typed into the terminal of
 //! a tab whose session is down is not sent: it is reported as [`Event::ReconnectRequested`].
+//! A tab a script's run holds ([`Workspace::set_tab_holds`]) takes no user input at all and never
+//! has keyboard focus; its Enter reconnects nothing.
 //!
 //! # Persistence
 //!
@@ -175,6 +177,7 @@ use crate::widgets::connect_bar::{self, ConnectBar};
 use crate::widgets::failure_panel::FailureReport;
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay};
+use crate::widgets::script_hold::ScriptHold;
 use crate::widgets::terminal::{self, Terminal, TerminalTheme};
 use crate::windows::FromWindow;
 
@@ -750,6 +753,23 @@ impl Workspace {
         }
     }
 
+    /// Gives every tab the script run that holds it, if any. A held tab takes no user input
+    /// and never has keyboard focus; when the set of held tabs changed the lock follows at once,
+    /// and a remote display's release of what it held joins [`Self::take_events`]. Returns
+    /// whether that set changed.
+    pub fn set_tab_holds(&mut self, hold: impl Fn(TabId) -> Option<ScriptHold>) -> bool {
+        let mut changed = false;
+        for tab in self.tiling.tabs_mut() {
+            let next = hold(tab.id());
+            changed |= next.is_some() != tab.hold().is_some();
+            tab.set_hold(next);
+        }
+        if changed {
+            self.settle();
+        }
+        changed
+    }
+
     /// Every open tab.
     pub fn tabs(&self) -> impl Iterator<Item = &Tab> {
         self.tiling.tabs()
@@ -1004,9 +1024,16 @@ impl Workspace {
         for (pane, tile) in self.tiling.tiles_mut() {
             let active = tile.active_index();
             for (index, tab) in tile.tabs_mut().iter_mut().enumerate() {
-                // The prompt covers the focused tile's tab, which must not take keys under it.
-                let focused = keyboard && !prompting && pane == focus && index == active;
+                // The prompt covers the focused tile's tab, which must not take keys under it;
+                // a tab a script's run holds takes none at all.
+                let held = tab.hold().is_some();
+                let focused = keyboard && !prompting && !held && pane == focus && index == active;
                 let id = tab.id();
+                // Locked before focus moves, so a held terminal reports no focus change.
+                if let Some(event) = tab.sync_hold_lock() {
+                    tracing::debug!(tab = ?id, "remote display suspended: a script holds the tab");
+                    released.push(Event::RemoteDisplay { tab: id, event });
+                }
                 match tab.content_mut() {
                     Content::Terminal(terminal) => {
                         terminal.set_focused(focused);
@@ -1283,7 +1310,8 @@ impl Workspace {
             return;
         };
         let tab_id = tab.id();
-        if message.is_plain_enter() && tab.connection() == ConnState::Down {
+        // A held tab's terminal drops the key instead: the run decides about its session.
+        if message.is_plain_enter() && tab.connection() == ConnState::Down && tab.hold().is_none() {
             self.events.push(Event::ReconnectRequested { tab: tab_id });
             return;
         }
@@ -4320,6 +4348,188 @@ mod tests {
             workspace.take_events(),
             [Event::KeyboardGained { tab }],
             "only the one claim above was reported"
+        );
+    }
+
+    fn script_hold(elapsed: Duration) -> ScriptHold {
+        ScriptHold {
+            run: 1,
+            script: "deploy.lua".to_owned(),
+            fraction: None,
+            message: None,
+            elapsed,
+            frame: 0,
+            still: false,
+            cancelling: false,
+        }
+    }
+
+    fn input_locked(workspace: &mut Workspace, tab: TabId) -> bool {
+        workspace
+            .terminal_mut(tab)
+            .is_some_and(|terminal| terminal.input_locked())
+    }
+
+    /// Keys typed just before the hold starts are handled after it; keys typed during it never
+    /// reach the widget's sink either, and the Enter of a down session reconnects nothing.
+    #[test]
+    fn a_held_terminal_takes_no_input_and_gets_the_keyboard_back_when_let_go() {
+        let mut workspace = with_terminals(1, 1);
+        let tab = workspace.active_tab().map(Tab::id).expect("tab");
+        let sent = Sent::default();
+        workspace
+            .terminal_mut(tab)
+            .expect("terminal")
+            .set_input_sink(Box::new(sent.clone()));
+        workspace.set_tab_signals(|_| TabSignal {
+            connection: ConnState::Down,
+            prompting: false,
+        });
+        let in_flight = published(&workspace, false, &[enter(), typed_x(), ime_commit("x")]);
+        assert!(!in_flight.is_empty(), "the harness reaches the terminal");
+
+        let held = |id: TabId| (id == tab).then(|| script_hold(Duration::ZERO));
+        assert!(workspace.set_tab_holds(held));
+        assert!(!active_terminal_focused(&workspace));
+        assert!(input_locked(&mut workspace, tab));
+        for message in in_flight {
+            send(&mut workspace, message);
+        }
+        type_into(
+            &mut workspace,
+            false,
+            &[typed_x(), enter(), ime_commit("y")],
+        );
+        assert_eq!(
+            sent.bytes(),
+            b"",
+            "nothing the user typed reached the session"
+        );
+        let events = workspace.take_events();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::ReconnectRequested { .. })),
+            "{events:?}"
+        );
+
+        // The hold's data follows every update; the lock only a change of the held tabs.
+        let later = |id: TabId| (id == tab).then(|| script_hold(Duration::from_secs(5)));
+        assert!(!workspace.set_tab_holds(later));
+        assert_eq!(
+            workspace
+                .active_tab()
+                .and_then(Tab::hold)
+                .map(|hold| hold.elapsed),
+            Some(Duration::from_secs(5))
+        );
+
+        assert!(workspace.set_tab_holds(|_| None));
+        assert!(!input_locked(&mut workspace, tab));
+        assert!(
+            active_terminal_focused(&workspace),
+            "the keyboard comes back without a click"
+        );
+        workspace.set_tab_signals(|_| TabSignal::default());
+        type_into(&mut workspace, false, &[typed_x()]);
+        assert_eq!(sent.bytes(), b"x");
+    }
+
+    #[test]
+    fn a_hold_on_a_background_tab_leaves_the_active_tab_and_its_keyboard() {
+        let mut workspace = with_terminals(1, 2);
+        let active = workspace.active_tab().map(Tab::id).expect("tab");
+        let background = workspace
+            .tabs()
+            .map(Tab::id)
+            .find(|id| *id != active)
+            .expect("a second tab");
+
+        assert!(
+            workspace.set_tab_holds(|id| (id == background).then(|| script_hold(Duration::ZERO)))
+        );
+
+        assert_eq!(workspace.active_tab().map(Tab::id), Some(active));
+        assert!(active_terminal_focused(&workspace));
+        assert!(input_locked(&mut workspace, background));
+        assert!(!input_locked(&mut workspace, active));
+    }
+
+    #[test]
+    fn a_held_display_is_suspended_releases_its_keys_once_and_resumes_after() {
+        use transitus_display::{LocalInput, Scancode};
+
+        let (mut workspace, tab, display_pane, _, _) = display_beside_terminal();
+        send(&mut workspace, Message::Focus(display_pane));
+        send(&mut workspace, Message::Action(Action::DisplayKeyboard));
+        let display = workspace.display_mut(tab).expect("display");
+        let press = display.input_message(LocalInput::KeyPressed {
+            scancode: Some(Scancode::ALT_LEFT),
+            text: None,
+            altgraph: false,
+            repeat: false,
+        });
+        send(&mut workspace, Message::RemoteDisplay(press));
+        workspace.take_events();
+
+        let held = |id: TabId| (id == tab).then(|| script_hold(Duration::ZERO));
+        assert!(workspace.set_tab_holds(held));
+        let events = workspace.take_events();
+        assert!(
+            matches!(
+                events.as_slice(),
+                [Event::RemoteDisplay { tab: released, event: remote_display::Event::Input(_) }]
+                    if *released == tab
+            ),
+            "the held key is let go once: {events:?}"
+        );
+        assert!(!display_holds_keyboard(&mut workspace, tab));
+        assert!(!workspace.set_tab_holds(held));
+        assert_eq!(
+            workspace.take_events(),
+            [],
+            "an unchanged hold settles nothing"
+        );
+
+        send(&mut workspace, Message::Action(Action::DisplayKeyboard));
+        assert!(
+            !display_holds_keyboard(&mut workspace, tab),
+            "the claim is refused"
+        );
+
+        assert!(workspace.set_tab_holds(|_| None));
+        assert!(
+            !workspace
+                .display_mut(tab)
+                .expect("display")
+                .keyboard_state()
+                .suspended
+        );
+        assert!(
+            !display_holds_keyboard(&mut workspace, tab),
+            "not claimed back"
+        );
+        send(&mut workspace, Message::Action(Action::DisplayKeyboard));
+        assert!(display_holds_keyboard(&mut workspace, tab));
+    }
+
+    #[test]
+    fn a_display_suspended_by_something_else_stays_so_after_a_hold() {
+        let (mut workspace, tab, _, _, _) = display_beside_terminal();
+        let _ = workspace
+            .display_mut(tab)
+            .expect("display")
+            .set_suspended(true);
+
+        assert!(workspace.set_tab_holds(|id| (id == tab).then(|| script_hold(Duration::ZERO))));
+        assert!(workspace.set_tab_holds(|_| None));
+
+        assert!(
+            workspace
+                .display_mut(tab)
+                .expect("display")
+                .keyboard_state()
+                .suspended
         );
     }
 }

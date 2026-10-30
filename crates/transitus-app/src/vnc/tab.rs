@@ -126,6 +126,8 @@ pub struct VncTab {
     info: Option<SessionInfo>,
     features: ServerFeatures,
     view_only: bool,
+    /// A script's run holds the tab: the user's key chords are not sent.
+    held: bool,
     input: VncInput,
     clipboard: ClipboardBridge,
     /// The local text last offered to the server, so a refocus does not resend it.
@@ -182,6 +184,7 @@ impl VncTab {
         let tab = Self {
             tab: None,
             view_only: settings.view_only,
+            held: false,
             display: display.id(),
             framebuffer,
             recipe,
@@ -530,9 +533,9 @@ impl VncTab {
     }
 
     /// Whether the tab takes key chords now (the action bar and the tab menu's Send action):
-    /// connected and not view-only.
+    /// connected, not view-only and not held by a script's run.
     pub fn can_send_keys(&self) -> bool {
-        self.live.is_some() && self.state == TabState::Connected && !self.view_only
+        self.live.is_some() && self.state == TabState::Connected && !self.view_only && !self.held
     }
 
     /// Sends `combo` to the server, when the tab takes key chords.
@@ -1140,6 +1143,10 @@ impl Chrome for VncTab {
 
     fn sends_keys(&self) -> bool {
         self.can_send_keys()
+    }
+
+    fn set_held(&mut self, held: bool) {
+        self.held = held;
     }
 }
 

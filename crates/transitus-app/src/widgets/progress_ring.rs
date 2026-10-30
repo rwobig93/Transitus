@@ -22,7 +22,8 @@ use super::annotated::annotate;
 /// How long an animated ring stays on one frame.
 pub const FRAME: Duration = Duration::from_millis(100);
 const DEFAULT_SIZE: f32 = 48.0;
-const DEFAULT_DOTS: usize = 24;
+/// How many dots a ring has unless told otherwise.
+pub const DEFAULT_DOTS: usize = 24;
 /// How much of the gap between two neighbouring dot centres a dot fills; below 1, so dots never
 /// touch.
 const DOT_FILL: f32 = 0.57;

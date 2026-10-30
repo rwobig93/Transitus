@@ -62,6 +62,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use iced::Task;
 use tokio::sync::mpsc;
@@ -92,6 +93,8 @@ use crate::rdp_session::RdpSessions;
 use crate::session::Sessions;
 use crate::session_lock::VaultSlot;
 use crate::strings;
+use crate::widgets::progress_ring;
+use crate::widgets::script_hold::ScriptHold;
 use crate::window_modes::WindowModes;
 
 /// Lines of one run the panel receives; later ones are dropped with one note.
@@ -965,8 +968,12 @@ impl Automation {
         let spawned = std::thread::Builder::new()
             .name("script-run".into())
             .spawn(move || {
-                let succeeded = scripts.run(request).is_ok();
-                let _ = events.send(Event::Run(id, RunEvent::Finished { succeeded }));
+                let mut end = RunEnd {
+                    run: id,
+                    events,
+                    succeeded: false,
+                };
+                end.succeeded = scripts.run(request).is_ok();
             })
             .map_err(|err| strings::scripts_start_error(&err));
         if let Err(err) = spawned {
@@ -1005,6 +1012,36 @@ impl Automation {
         }
     }
 
+    /// What each held tab shows of the run that holds it, read from the run's record in
+    /// `panel` at the history's clock; a ring that does not turn when `reduced_motion`. Every
+    /// held tab has one, whether or not the record is there.
+    pub fn hold_views(
+        &self,
+        reduced_motion: bool,
+        panel: Option<&ScriptsPanel>,
+    ) -> HashMap<api::TabId, ScriptHold> {
+        self.holds
+            .held()
+            .into_iter()
+            .map(|(tab, hold)| {
+                let record = panel.and_then(|panel| Some((panel.run(hold.run)?, panel.now())));
+                let elapsed = record.map_or(Duration::ZERO, |(run, now)| run.elapsed(now));
+                let progress = record.and_then(|(run, _)| run.progress.as_ref());
+                let view = ScriptHold {
+                    run: hold.run.0,
+                    script: hold.script,
+                    fraction: progress.and_then(|progress| progress.fraction),
+                    message: progress.and_then(|progress| progress.message.clone()),
+                    elapsed,
+                    frame: progress_ring::frame_at(elapsed, progress_ring::DEFAULT_DOTS),
+                    still: reduced_motion,
+                    cancelling: record.is_some_and(|(run, _)| run.cancel_requested),
+                };
+                (tab, view)
+            })
+            .collect()
+    }
+
     /// Stops taking updates for run `id`, which ended, and lets go of the tab it held.
     fn run_ended(&mut self, id: RunId) {
         self.holds.release_run(id);
@@ -1038,6 +1075,23 @@ fn invoking_tab(windows: &WindowModes) -> Option<api::TabId> {
         .filter_map(|window| windows.workspace(window))
         .find_map(|workspace| workspace.active_tab())
         .map(|tab| api::TabId(tab.id().get()))
+}
+
+/// Reports the end of a run's thread when dropped, so a run that panics still ends (as failed)
+/// and lets go of the tab it holds.
+struct RunEnd {
+    run: RunId,
+    events: mpsc::UnboundedSender<Event>,
+    succeeded: bool,
+}
+
+impl Drop for RunEnd {
+    fn drop(&mut self) {
+        let finished = RunEvent::Finished {
+            succeeded: self.succeeded,
+        };
+        let _ = self.events.send(Event::Run(self.run, finished));
+    }
 }
 
 /// Sends a run's log lines to the panel: printed lines up to a cap, the host's error lines

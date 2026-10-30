@@ -239,3 +239,71 @@ async fn closing_a_tab_that_holds_nothing_changes_nothing() {
 
     assert_eq!(rig.panel().run_count(), 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_tab_shows_its_run_with_progress_and_a_cancel_request() {
+    let (mut rig, tab) = held().await;
+    let _ = rig.run("wait.lua");
+    let key = api::TabId(tab.get());
+    let views = |rig: &Rig, reduced| {
+        rig.automation.hold_views(
+            reduced,
+            rig.panels.host::<ScriptsPanel>(&ScriptsPanel::panel_id()),
+        )
+    };
+
+    let shown = views(&rig, false).remove(&key).expect("the held tab");
+    assert_eq!((shown.run, shown.script.as_str()), (1, "wait.lua"));
+    assert_eq!((shown.fraction, shown.message.as_deref()), (None, None));
+    assert!(!shown.still && !shown.cancelling);
+
+    rig.panel().set_progress(
+        RunId(1),
+        api::RunProgress {
+            fraction: Some(0.4),
+            message: Some("copying".to_owned()),
+        },
+    );
+    rig.panel().update(panel::Message::Cancel(RunId(1)));
+    let shown = views(&rig, true).remove(&key).expect("the held tab");
+    assert_eq!(
+        (shown.fraction, shown.message.as_deref()),
+        (Some(0.4), Some("copying"))
+    );
+    assert!(shown.still, "reduced motion");
+    assert!(shown.cancelling, "Cancel was asked for");
+
+    let without_panel = rig.automation.hold_views(false, None);
+    assert_eq!(
+        without_panel.keys().copied().collect::<Vec<_>>(),
+        [key],
+        "the lock does not depend on the drawer"
+    );
+    settle(&mut rig, true).await;
+    assert!(
+        views(&rig, false).is_empty(),
+        "nothing is held after the end"
+    );
+}
+
+#[test]
+fn a_run_thread_that_panics_still_reports_its_end() {
+    let (events, mut rx) = mpsc::unbounded_channel();
+    let thread = std::thread::spawn(move || {
+        let _end = RunEnd {
+            run: RunId(4),
+            events,
+            succeeded: false,
+        };
+        panic!("an engine bug");
+    });
+    assert!(thread.join().is_err(), "the thread panicked");
+
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Run(
+            RunId(4),
+            RunEvent::Finished { succeeded: false }
+        ))
+    ));
+}

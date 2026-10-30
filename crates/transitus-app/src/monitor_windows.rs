@@ -24,7 +24,9 @@
 //!
 //! 5. While a modal dialog is open in the main window (`WindowModes::set_modal`) the displays
 //!    send nothing and show a banner; opening one releases what they hold (as events for the
-//!    owner), and the keyboard is not re-claimed on close: the user clicks the display.
+//!    owner), and the keyboard is not re-claimed on close: the user clicks the display. The
+//!    same holds for the windows of a tab a script's run holds (`WindowModes::set_tab_holds`),
+//!    until the run lets it go.
 //! 6. Every window has the full-screen action bar (`ActionBar::fullscreen`, open for a moment
 //!    after it opens, then folded to its handle on the left edge). Exit full screen closes the
 //!    group like Ctrl+Alt+Enter; a chord goes to the owner as its key presses and releases, in
@@ -43,7 +45,7 @@
 //! it landed on. Wayland ignores positions (see `windows`), so there every window may land on
 //! the same output (a manual check in the human-review list).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use iced::widget::{Stack, container, space, text};
@@ -143,6 +145,8 @@ pub struct MonitorWindows {
     keyboard_gained: Vec<TabId>,
     /// A modal dialog is open in the main window ([`MonitorWindows::set_modal`]).
     modal: bool,
+    /// Owners a script's run holds ([`MonitorWindows::set_held`]).
+    held: BTreeSet<TabId>,
 }
 
 impl std::fmt::Debug for MonitorWindows {
@@ -214,7 +218,7 @@ impl MonitorWindows {
             // No workspace or panels in these windows to act on the app's chords: they all
             // go to the remote desktop (Ctrl+Alt+Enter still leaves full screen).
             display.pass_app_chords();
-            display.set_suspended(self.modal);
+            display.set_suspended(self.modal || self.held.contains(&owner));
             display
                 .input_mut()
                 .set_desktop_origin(screen.origin.0, screen.origin.1);
@@ -305,7 +309,7 @@ impl MonitorWindows {
             Kind::Bar(bar) => match window.bar.update(bar, Instant::now()) {
                 (Some(action_bar::Action::Lead(ExitFullscreen)), _) => true,
                 (Some(action_bar::Action::Send(combo)), _) => {
-                    let event = (!self.modal)
+                    let event = (!self.modal && !self.held.contains(&owner))
                         .then(|| (owner, remote_display::Event::Input(combo.events())));
                     return (event, Task::none());
                 }
@@ -326,10 +330,31 @@ impl MonitorWindows {
     /// its owner; closing does not give the keyboard back (the user clicks the display).
     pub fn set_modal(&mut self, modal: bool) -> Vec<(window::Id, TabId, remote_display::Event)> {
         self.modal = modal;
+        self.suspend()
+    }
+
+    /// The tabs a script's run holds now: the windows of those owners send nothing to the
+    /// remote side and say why in a banner, as under a modal dialog, until the run lets go.
+    /// Returns the release of what each newly suspended display held, to send to its owner;
+    /// nothing when the set did not change.
+    pub fn set_held(
+        &mut self,
+        held: BTreeSet<TabId>,
+    ) -> Vec<(window::Id, TabId, remote_display::Event)> {
+        if self.held == held {
+            return Vec::new();
+        }
+        self.held = held;
+        self.suspend()
+    }
+
+    /// Suspends each display under a modal dialog or a hold of its owner, resumes the rest.
+    fn suspend(&mut self) -> Vec<(window::Id, TabId, remote_display::Event)> {
         self.windows
             .iter_mut()
             .filter_map(|(id, window)| {
-                let event = window.display.set_suspended(modal)?;
+                let suspended = self.modal || self.held.contains(&window.owner);
+                let event = window.display.set_suspended(suspended)?;
                 Some((*id, window.owner, event))
             })
             .collect()
@@ -404,9 +429,16 @@ impl MonitorWindows {
     pub fn view(&self, id: window::Id, sends_keys: bool) -> Option<Element<'_, Message>> {
         let window = self.windows.get(&id)?;
         // Always two layers, so the display widget keeps its state as the banner toggles.
-        let banner: Element<'_, remote_display::Message> = if self.modal {
+        let why = if self.modal {
+            Some(strings::MONITOR_WINDOW_MODAL_BANNER)
+        } else if self.held.contains(&window.owner) {
+            Some(strings::SCRIPT_HOLD_BANNER)
+        } else {
+            None
+        };
+        let banner: Element<'_, remote_display::Message> = if let Some(why) = why {
             container(
-                container(text(strings::MONITOR_WINDOW_MODAL_BANNER).size(14))
+                container(text(why).size(14))
                     .padding([4, 12])
                     .style(style::card),
             )
@@ -761,6 +793,79 @@ mod tests {
         let press = message_of(&monitors, first, Some(key_press()));
         let (sent, _task) = monitors.update(&mut registry, press);
         assert!(sent.is_some(), "a click on the display resumes input");
+    }
+
+    #[test]
+    fn a_held_owners_windows_send_nothing_until_the_run_lets_go_even_after_a_modal_closes() {
+        use crate::credential_origin::probe::texts;
+
+        let mut registry = WindowRegistry::default();
+        let mut monitors = MonitorWindows::default();
+        let (held, other) = (TabId::test(1), TabId::test(2));
+        let (_, held_ids) = open(&mut registry, &mut monitors, held);
+        let (_, other_ids) = open(&mut registry, &mut monitors, other);
+        let typed = |monitors: &mut MonitorWindows, registry: &mut WindowRegistry, id| {
+            let click = message_of(monitors, id, None);
+            let _ = monitors.update(registry, click);
+            let press = message_of(monitors, id, Some(key_press()));
+            monitors.update(registry, press).0.is_some()
+        };
+        let chord = |monitors: &mut MonitorWindows, registry: &mut WindowRegistry, id| {
+            let press = bar_message(id, action_bar::Action::Send(KeyCombo::CtrlAltDel));
+            monitors.update(registry, press).0.is_some()
+        };
+        assert!(typed(&mut monitors, &mut registry, held_ids[0]));
+
+        let released = monitors.set_held([held].into());
+        assert_eq!(released.len(), 1, "only the display that held keys");
+        let (window, owner, event) = &released[0];
+        assert_eq!((*window, *owner), (held_ids[0], held));
+        assert!(matches!(
+            event,
+            remote_display::Event::Input(events)
+                if matches!(events.as_slice(), [RemoteInputEvent::Key(key)] if !key.pressed)
+        ));
+        assert!(monitors.set_held([held].into()).is_empty(), "unchanged");
+
+        for id in held_ids.iter().copied() {
+            assert!(!typed(&mut monitors, &mut registry, id), "{id:?}");
+            assert!(!chord(&mut monitors, &mut registry, id), "{id:?}");
+        }
+        assert!(
+            texts(monitors.view(held_ids[0], true).expect("a view"))
+                .iter()
+                .any(|text| text == strings::SCRIPT_HOLD_BANNER)
+        );
+        assert!(
+            typed(&mut monitors, &mut registry, other_ids[0]),
+            "the other owner's"
+        );
+        assert!(chord(&mut monitors, &mut registry, other_ids[1]));
+
+        // A dialog coming and going leaves the hold in place.
+        monitors.set_modal(true);
+        monitors.set_modal(false);
+        assert!(!typed(&mut monitors, &mut registry, held_ids[1]));
+
+        assert!(monitors.set_held(BTreeSet::new()).is_empty());
+        assert!(
+            typed(&mut monitors, &mut registry, held_ids[1]),
+            "input flows again"
+        );
+        assert!(chord(&mut monitors, &mut registry, held_ids[1]));
+    }
+
+    #[test]
+    fn monitor_windows_opened_for_a_held_owner_start_held_back() {
+        let mut registry = WindowRegistry::default();
+        let mut monitors = MonitorWindows::default();
+        let tab = TabId::test(1);
+        monitors.set_held([tab].into());
+        let (_group, ids) = open(&mut registry, &mut monitors, tab);
+
+        let click = message_of(&monitors, ids[0], None);
+        let _ = monitors.update(&mut registry, click);
+        assert!(!monitors.windows[&ids[0]].display.has_keyboard());
     }
 
     #[test]

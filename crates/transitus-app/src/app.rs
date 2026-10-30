@@ -641,7 +641,7 @@ impl App {
         if self.session_lock.state() != vault {
             self.refresh_editor_credentials();
         }
-        self.refresh_tab_status();
+        let held_changed = self.refresh_tab_status();
         self.sync_session_details();
         self.refresh_update_activity();
         self.sync_script_runs();
@@ -649,8 +649,14 @@ impl App {
             self.settings.sync_updates(&self.updates);
             self.sync_settings_panels();
         }
+        let held = if held_changed {
+            self.after_windows_changed()
+        } else {
+            Task::none()
+        };
         Task::batch([
             task,
+            held,
             self.sync_import_export_window(),
             self.sync_credentials_window(),
             self.sync_profiles_window(),
@@ -1906,8 +1912,9 @@ impl App {
     /// Gives every window's tabs the state of their terminal or RDP session and whether a
     /// prompt waits on them, for their status marks (VNC tabs track their own), and the open
     /// tab menu what its items allow. Any message may change a connection or open or answer a
-    /// prompt.
-    fn refresh_tab_status(&mut self) {
+    /// prompt, or start or end a script's hold of a tab: returns whether a tab was taken or let
+    /// go, so the windows' events (a display's release) are handed on.
+    fn refresh_tab_status(&mut self) -> bool {
         // VNC questions of closed or replaced connections go; their tabs pause their clocks.
         self.vnc.sync_prompts(&mut self.windows);
         let mut waiting = self.sessions.tabs_waiting();
@@ -1947,6 +1954,14 @@ impl App {
                 workspace.set_tab_overlays(overlay);
             }
         }
+        // A tab a script's run holds takes no user input, wherever it is shown.
+        let holds = self.automation.hold_views(
+            self.system_motion.is_reduced(),
+            self.panels.host::<ScriptsPanel>(&ScriptsPanel::panel_id()),
+        );
+        let held_changed = self
+            .windows
+            .set_tab_holds(|tab| holds.get(&transitus_script::api::TabId(tab.get())).cloned());
         let menus: Vec<_> = self
             .windows
             .workspaces()
@@ -1959,6 +1974,7 @@ impl App {
                 workspace.set_open_tab_menu(state);
             }
         }
+        held_changed
     }
 
     /// Opens the SFTP panel of a connected session. `session::sftp` does the same through
@@ -5057,6 +5073,71 @@ mod tests {
         )));
 
         assert_eq!(cancelled(&app), Some(true), "the closed tab cancelled it");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_script_run_locks_its_terminal_tab_until_it_ends_while_its_writes_go_out() {
+        use crate::session::test_support::{RecordingTransport, wait_until};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transport = RecordingTransport::new();
+        let mut app = app_linked_by(&dir, Box::new(SharedLink(transport.clone())));
+        let _ = app.automation.open(
+            dir.path(),
+            dir.path(),
+            &dir.path()
+                .join(transitus_script::host::ScriptLibrary::DIR_NAME),
+            LockedFields::default(),
+            PolicyBaseline::default(),
+            VaultSlot::default(),
+            &mut app.panels,
+        );
+        std::fs::write(
+            dir.path()
+                .join(transitus_script::host::ScriptLibrary::DIR_NAME)
+                .join("wait.lua"),
+            "-- transitus:capabilities\n-- api = [\"tabs:read\"]\ntransitus.tabs.list()\n",
+        )
+        .expect("script");
+        let tab = quick_telnet(&mut app, 23);
+        connected(&mut app, tab).await;
+        let main = app.windows.main_window();
+        let type_x = |app: &mut App| {
+            let messages = crate::dialogs::keys::harness::Ui::new(app.view(main))
+                .send(&[crate::workspace::test_support::typed_x()], None);
+            for message in messages {
+                let _ = app.update(message);
+            }
+        };
+        let locked = |app: &mut App| {
+            app.windows
+                .terminal_mut(tab)
+                .expect("terminal")
+                .input_locked()
+        };
+        type_x(&mut app);
+        wait_until(|| transport.written().ends_with(b"x")).await;
+
+        let _ = app.update(Message::Automation(automation::Message::Panel(
+            automation::panel::Message::Run("wait.lua".to_owned()),
+        )));
+        assert!(locked(&mut app), "the run holds the tab");
+        let before = transport.written().len();
+        type_x(&mut app);
+        assert!(app.sessions.send(tab, b"api"), "the script's own path");
+        wait_until(|| transport.written().ends_with(b"api")).await;
+        assert_eq!(
+            &transport.written()[before..],
+            b"api",
+            "the typed key never went out"
+        );
+
+        let _ = app.update(Message::Automation(automation::Message::Event(
+            automation::Event::Run(RunId(1), automation::RunEvent::Finished { succeeded: true }),
+        )));
+        assert!(!locked(&mut app), "the end lets go");
+        type_x(&mut app);
+        wait_until(|| transport.written().ends_with(b"apix")).await;
     }
 
     fn held_bar_sends(app: &App) -> usize {

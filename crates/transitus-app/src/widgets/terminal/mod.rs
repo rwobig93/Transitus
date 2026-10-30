@@ -36,6 +36,15 @@
 //! and scrolls it by drag or by a click on the track, without touching selection or mouse
 //! reports.
 //!
+//! While a script's run holds the tab ([`Terminal::set_input_locked`]) nothing the user does
+//! reaches the host: keys, IME, pastes (the gesture, the menu, a middle click), mouse and wheel
+//! reports, the wheel's cursor keys and focus reports are dropped, and the context menu does not
+//! open. Locking stops a paste in flight (its end marker still goes out) and drops the input
+//! typed behind it and the paste waiting for review. Selecting, copying, scrolling back and the
+//! terminal's own confirmations keep working; the pointer selects even where the host tracks
+//! the mouse. [`Terminal::send_input`] and [`Terminal::paste`] called by code are not affected,
+//! and neither are the script's own writes, which reach the session without the terminal.
+//!
 //! # Frame flow
 //!
 //! `update` (messages) mutates the terminal and bumps a generation counter. `draw` (called by
@@ -355,6 +364,42 @@ impl std::fmt::Debug for Kind {
     }
 }
 
+impl Kind {
+    /// Whether a terminal whose input is locked drops the message: it is the user's input for
+    /// the host, or opens a way to it. Pointer and wheel input stay local there instead (see
+    /// [`Terminal::mouse_reporting`]); every variant is decided here on purpose.
+    fn locked_out(&self) -> bool {
+        match self {
+            Self::Input(_)
+            | Self::Paste(_)
+            | Self::MenuPaste
+            | Self::MenuOpen(_)
+            | Self::MenuOpenAtCursor
+            | Self::Focus(true)
+            | Self::Ime(ImeEvent::Preedit(..) | ImeEvent::Commit(_)) => true,
+            Self::Sync(_)
+            | Self::Hover(_)
+            | Self::Copy
+            | Self::ScrollPage(_)
+            | Self::ScrollTo(_)
+            | Self::CancelPaste
+            | Self::PasteTick
+            | Self::Pointer(_)
+            | Self::Wheel { .. }
+            | Self::SideWheel { .. }
+            | Self::Autoscroll { .. }
+            | Self::Ime(ImeEvent::Closed)
+            | Self::Focus(false)
+            | Self::WindowFocus(_)
+            | Self::Prompt(_)
+            | Self::MenuClose
+            | Self::MenuOpenLink
+            | Self::SelectAll
+            | Self::ClearScrollback => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 struct SyncRequest {
     grid: Option<(usize, usize)>,
@@ -521,6 +566,8 @@ pub struct Terminal {
     paste: Option<PasteJob>,
     /// A modal dialog is open ([`Terminal::set_modal`]): the paste in flight sends nothing.
     modal: bool,
+    /// A script's run holds the tab ([`Terminal::set_input_locked`]): no user input goes out.
+    input_locked: bool,
     /// Input typed while a paste is being sent.
     queued_input: Vec<u8>,
     prompts: Prompts,
@@ -602,6 +649,7 @@ impl Terminal {
             block: None,
             paste: None,
             modal: false,
+            input_locked: false,
             queued_input: Vec::new(),
             prompts: Prompts::default(),
             paste_review: None,
@@ -816,6 +864,10 @@ impl Terminal {
     pub fn update(&mut self, message: Message) -> Option<Event> {
         if message.id != self.id {
             tracing::debug!(?message, "terminal message for another terminal ignored");
+            return None;
+        }
+        if self.input_locked && message.kind.locked_out() {
+            tracing::debug!(?message, "user input dropped: a script holds the tab");
             return None;
         }
         match message.kind {
@@ -1422,6 +1474,31 @@ impl Terminal {
         }
     }
 
+    /// A script's run holds the tab (`true`) or let it go: while locked no user input reaches
+    /// the host (see the module docs). Locking stops the paste in flight (the end marker of a
+    /// bracketed one still goes out) and drops the input typed behind it, the paste waiting for
+    /// review and an open context menu.
+    pub fn set_input_locked(&mut self, locked: bool) {
+        if self.input_locked == locked {
+            return;
+        }
+        self.input_locked = locked;
+        if locked {
+            self.queued_input.clear();
+            self.cancel_paste();
+            self.resolve_paste(None);
+            self.menu.close();
+            self.paste_wanted.set(false);
+        }
+        self.changed();
+    }
+
+    /// Whether user input is locked out ([`set_input_locked`](Self::set_input_locked)).
+    #[cfg(test)]
+    pub fn input_locked(&self) -> bool {
+        self.input_locked
+    }
+
     /// Whether a paste is in flight but held behind a modal dialog.
     fn paste_paused(&self) -> bool {
         self.modal && self.paste.is_some()
@@ -1678,7 +1755,7 @@ impl Terminal {
                 TraceKind::FocusOut { abandoned }
             },
         );
-        if self.parser.modes().focus_events {
+        if self.parser.modes().focus_events && !self.input_locked {
             self.send_to_host(if now { FOCUS_IN } else { FOCUS_OUT });
         }
         abandoned
@@ -1812,9 +1889,10 @@ impl Terminal {
     }
 
     /// Whether the pointer goes to the host: mouse tracking on, Shift not held (Shift keeps
-    /// local selection available), and the view on the live screen.
+    /// local selection available), the view on the live screen and the input not locked.
     fn mouse_reporting(&self, mods: Mods) -> bool {
-        self.parser.modes().mouse_tracking != MouseTracking::Off
+        !self.input_locked
+            && self.parser.modes().mouse_tracking != MouseTracking::Off
             && !mods.shift
             && self.top_abs() == self.live_abs()
     }
@@ -2009,9 +2087,10 @@ impl Terminal {
             return;
         }
         if self.parser.grid().is_alt() {
-            if self
-                .input_config()
-                .wheel_sends_keys(self.parser.modes().alternate_scroll)
+            if !self.input_locked
+                && self
+                    .input_config()
+                    .wheel_sends_keys(self.parser.modes().alternate_scroll)
             {
                 let key = KeyInput {
                     key: Key::Named(if up { NamedKey::Up } else { NamedKey::Down }),
@@ -4663,6 +4742,193 @@ mod tests {
         click(&mut terminal, MouseAction::Motion(None), 1, 2, 1);
         assert!(terminal.gesture.is_none());
         assert_eq!(sink.take(), b"\x1b[<35;3;2M".to_vec());
+    }
+
+    fn at(row: usize, col: usize) -> PointerCell {
+        PointerCell {
+            row,
+            col,
+            boundary: col,
+        }
+    }
+
+    /// Every user input message a terminal can get, each of which would reach the host of an
+    /// unlocked one tracking the mouse (`menu` opens the menu, whose paste is then chosen).
+    fn user_inputs(terminal: &mut Terminal) {
+        send(terminal, Kind::Input(b"x".to_vec()));
+        send(terminal, Kind::Paste("pasted".to_owned()));
+        send(terminal, Kind::Ime(ImeEvent::Preedit("k".to_owned(), None)));
+        send(terminal, Kind::Ime(ImeEvent::Commit("ime".to_owned())));
+        click(terminal, MouseAction::Press(MouseButton::Left), 1, 2, 1);
+        click(terminal, MouseAction::Release(MouseButton::Left), 1, 2, 1);
+        click(terminal, MouseAction::Press(MouseButton::Right), 1, 2, 1);
+        send(
+            terminal,
+            Kind::Wheel {
+                rows: 3,
+                cell: at(0, 0),
+                mods: Mods::NONE,
+            },
+        );
+        send(
+            terminal,
+            Kind::SideWheel {
+                columns: 3,
+                cell: at(0, 0),
+                mods: Mods::NONE,
+            },
+        );
+        send(terminal, Kind::MenuOpen(Point::new(4.0, 4.0)));
+        send(terminal, Kind::MenuOpenAtCursor);
+        send(terminal, Kind::MenuPaste);
+    }
+
+    #[test]
+    fn a_locked_terminal_sends_no_user_input_and_code_still_reaches_the_host() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        // Mouse tracking (SGR), focus reports and bracketed paste, as vim or htop ask.
+        terminal.feed(b"\x1b[?1002h\x1b[?1006h\x1b[?1004h\x1b[?2004h");
+        user_inputs(&mut terminal);
+        send(&mut terminal, Kind::MenuClose);
+        terminal.set_focused(false);
+        assert!(!sink.take().is_empty(), "the inputs reach an unlocked host");
+
+        terminal.set_input_locked(true);
+        assert!(terminal.input_locked());
+        user_inputs(&mut terminal);
+        send(&mut terminal, Kind::Focus(true));
+        assert!(!terminal.is_focused(), "a click does not focus it");
+        assert!(!terminal.menu.is_open(), "the menu does not open");
+        assert!(
+            !terminal.take_paste_request(),
+            "the menu's paste is not asked for"
+        );
+        assert!(!terminal.ime.is_composing(), "no composition shows");
+        // The alternate screen's wheel keys too.
+        terminal.feed(b"\x1b[?1002l\x1b[?1049h");
+        send(
+            &mut terminal,
+            Kind::Wheel {
+                rows: -3,
+                cell: at(0, 0),
+                mods: Mods::NONE,
+            },
+        );
+        terminal.feed(b"\x1b[?1049l\x1b[?1002h");
+        assert_eq!(sink.take(), b"", "nothing the user did reached the host");
+
+        terminal.send_input(b"run\r");
+        assert_eq!(sink.take(), b"run\r", "code still writes");
+
+        terminal.set_input_locked(false);
+        send(&mut terminal, Kind::Input(b"x".to_vec()));
+        click(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            0,
+            0,
+            1,
+        );
+        assert_eq!(sink.take(), b"x\x1b[<0;1;1M", "input flows again");
+    }
+
+    #[test]
+    fn a_locked_terminal_still_selects_copies_and_scrolls_back() {
+        let (mut terminal, sink) = wired(3, 20, Box::new(EscapePolicy::default()));
+        terminal.feed(b"1\r\n2\r\n3\r\n4\r\n5\r\nalpha beta");
+        terminal.feed(b"\x1b[?1000h\x1b[?1006h");
+        terminal.set_input_locked(true);
+
+        // The host tracks the mouse, but a locked terminal's pointer selects locally.
+        click(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            2,
+            1,
+            2,
+        );
+        click(
+            &mut terminal,
+            MouseAction::Release(MouseButton::Left),
+            2,
+            1,
+            2,
+        );
+        assert_eq!(terminal.selection_text().as_deref(), Some("alpha"));
+        send(&mut terminal, Kind::Copy);
+        assert!(
+            terminal
+                .take_clipboard_writes()
+                .iter()
+                .any(|write| write.kind == ClipboardKind::Standard && write.text == "alpha")
+        );
+
+        let live = terminal.top_abs();
+        send(
+            &mut terminal,
+            Kind::Wheel {
+                rows: 2,
+                cell: at(0, 0),
+                mods: Mods::NONE,
+            },
+        );
+        assert_eq!(terminal.top_abs(), live - 2, "the wheel scrolls history");
+        send(&mut terminal, Kind::ScrollPage(1));
+        assert_eq!(terminal.top_abs(), live);
+        assert_eq!(sink.take(), b"");
+    }
+
+    #[test]
+    fn locking_stops_a_paste_in_flight_and_drops_what_waits_behind_it() {
+        let (mut terminal, mut sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        sink.room = Some(PASTE_CHUNK_BYTES);
+        terminal.set_input_sink(Box::new(sink.clone()));
+        terminal.feed(b"\x1b[?2004h");
+        send(
+            &mut terminal,
+            Kind::Paste("x".repeat(10 * PASTE_CHUNK_BYTES)),
+        );
+        assert_eq!(sink.take().len(), PASTE_CHUNK_BYTES);
+        send(&mut terminal, Kind::Input(b"q".to_vec()));
+
+        terminal.set_input_locked(true);
+        assert_eq!(
+            sink.take(),
+            PASTE_END,
+            "the end marker leaves paste mode; the key typed behind the paste is dropped"
+        );
+        assert_eq!(terminal.paste_progress(), None);
+        send(&mut terminal, Kind::PasteTick);
+        terminal.set_input_locked(false);
+        send(&mut terminal, Kind::PasteTick);
+        assert_eq!(sink.take(), b"", "neither the paste nor the key comes back");
+
+        // A multi-line paste waiting for review is dropped, so a late answer sends nothing.
+        send(&mut terminal, Kind::Paste("one\ntwo".to_owned()));
+        assert!(terminal.pending_paste().is_some());
+        terminal.set_input_locked(true);
+        assert!(terminal.pending_paste().is_none());
+        terminal.resolve_paste(Some("one\ntwo".to_owned()));
+        assert_eq!(sink.take(), b"");
+    }
+
+    #[test]
+    fn a_locked_terminal_sends_no_focus_reports() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        terminal.feed(b"\x1b[?1004h");
+        terminal.set_focused(false);
+        terminal.set_focused(true);
+        assert_eq!(sink.take(), [FOCUS_OUT, FOCUS_IN].concat());
+
+        terminal.set_input_locked(true);
+        terminal.set_focused(false);
+        send(&mut terminal, Kind::WindowFocus(false));
+        send(&mut terminal, Kind::WindowFocus(true));
+        assert_eq!(sink.take(), b"");
+
+        terminal.set_input_locked(false);
+        terminal.set_focused(true);
+        assert_eq!(sink.take(), FOCUS_IN, "focus comes back with the lock gone");
     }
 
     #[test]

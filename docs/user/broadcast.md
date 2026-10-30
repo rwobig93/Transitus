@@ -4,7 +4,7 @@ Audience: end users who run the same command on several terminal sessions at onc
 
 The **Send to sessions** panel, one of the tabs along the bottom of the window, has one input box that sends a line, or raw text, to several open terminal tabs. It reaches SSH, Telnet and serial tabs, and VNC tabs, which receive keystrokes rather than lines. RDP tabs are not included
 
-While the **Send to sessions** tab is the active one, the bar that holds the tabs also shows the target list, a text box and **Send**, so a line can be sent without opening the panel. The result of a send shows in the box, in place of the hint, until you type
+While the **Send to sessions** tab is the active one, the bar that holds the tabs also shows the target list, a text box and **Send**, so a line can be sent without opening the panel. The result of a send shows in the box, in place of the hint, until you type. The panel's text box is two lines high; a text of several lines shows its first line and `(+N more lines)` in the bar, where it cannot be edited, and is sent whole
 
 ## VNC tabs
 
@@ -27,7 +27,7 @@ The options sit in a card at the right of the panel, in this order: **Add sent c
 1. Connect to the three sessions
 2. Open the **Send to sessions** panel by clicking the **Send to sessions** tab at the bottom of the window (the tab is part of the Extensibility drawer: the panel floats over the sessions without shrinking them; Esc, clicking outside it or clicking the tab again closes it). If you set **Extensibility opens on** to **Hover** in [Settings](settings.md), pointing at the tab opens it too. Switch on **Close on action** in the panel header to close the panel after every send, whether it reached every session or not
 3. In the target list pick **All tabs in window**. Each tab row shows `»` when the next send reaches it
-4. Type `show version` and press Enter, or choose **Send** (the text box in the bar next to the tabs does the same, with the panel closed)
+4. Type `show version` and press Enter, or choose **Send** (the text box in the bar next to the tabs does the same, with the panel closed). Shift+Enter adds a line to the text box instead of sending
 5. The notice reads `Sent to 3 sessions`. Each session receives the text and a line ending, as if you had typed it and pressed Enter
 
 ## Choose who receives it
@@ -50,7 +50,7 @@ A send reaches only connected tabs. If some tabs are disconnected or their input
 
 | Setting | Effect |
 | --- | --- |
-| Line (default) | The text followed by a line ending, as if typed and Enter pressed. The ending is **CR** by default, which is what the Enter key sends; pick **LF** or **CR+LF** for devices that need them |
+| Line (default) | Each line of the text followed by a line ending, as if typed and Enter pressed, so three lines in the box run three commands (an empty line in the middle is sent as an empty command, a newline at the very end adds nothing). The ending is **CR** by default, which is what the Enter key sends; pick **LF** or **CR+LF** for devices that need them |
 | Send raw (raw mode) | The text as typed, with no ending, so it reaches the program as key input without completing a line. `{key:NAME}` tokens send control and function keys |
 
 The line ending choice is remembered between runs. **Send line ending** under **Panels and sending** in [Settings](settings.md#settings-window) sets the same choice
@@ -66,7 +66,7 @@ With **Send raw** on, a row of buttons under the text box adds the common keys: 
 | `{key:up}` | Up arrow. Also `down`, `left`, `right`, `home`, `end`, `pageup`, `pagedown`, `insert`, `delete`, `backspace`, `enter`, `tab`, `esc`, `space` |
 | `{{` and `}}` | A literal `{` and `}` |
 
-For example `q{key:enter}` quits a pager and presses Enter. Any other `{` or `}` is an error: the panel shows what is wrong and at which position, and **Send** stays disabled until the text is fixed. Nothing is sent partly. Line mode and scripts do not read tokens, so braces there are sent as typed
+For example `q{key:enter}` quits a pager and presses Enter. A line break in the text box is sent as a line feed character in raw mode, so use `{key:enter}` to press Enter. Any other `{` or `}` is an error: the panel shows what is wrong and at which position, and **Send** stays disabled until the text is fixed. Nothing is sent partly. Line mode and scripts do not read tokens, so braces there are sent as typed
 
 ## Groups
 
@@ -95,7 +95,7 @@ By default a send to two or more sessions asks first: `Send to N sessions?` with
 
 The panel remembers the last 100 lines you sent, newest first. The **Search history** box lists them: type part of a command to narrow the list, then choose a line to put it in the text box. Choosing **Clear history** empties the list. A line is added when it is sent, and repeats move to the top
 
-In the text box, Up recalls the previous line and Down moves toward the newest one. Down past the newest line brings back what you were typing. Typing, choosing a line from the list or sending ends the walk, and the next Up starts again at the newest line. Up and Down with Shift, Ctrl, Alt or the Windows key held are not used
+In the text box, Up on its first line recalls the previous line and Down on its last line moves toward the newest one; elsewhere in a text of several lines the arrow keys move the caret. Down past the newest line brings back what you were typing. Typing, choosing a line from the list or sending ends the walk, and the next Up starts again at the newest line. A text of several lines is kept as one history entry and shows on one line in **Search history**, with a mark where each line breaks. Up and Down with Shift, Ctrl, Alt or the Windows key held are not used
 
 ### Keep a password out of the history
 

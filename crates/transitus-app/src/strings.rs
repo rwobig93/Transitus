@@ -4180,6 +4180,15 @@ pub fn command_sent(sent: usize, failed: usize) -> String {
     }
 }
 
+/// Stands for a line break where a multi-line sent line is shown on one line.
+pub const COMMAND_NEWLINE_MARK: &str = "\u{23ce}";
+
+/// Next to the first line in the strip's text box when the text has more lines.
+pub fn command_more_lines(more: usize) -> String {
+    let noun = if more == 1 { "line" } else { "lines" };
+    format!("(+{more} more {noun})")
+}
+
 pub fn command_store_failed(reason: &str) -> String {
     format!("The send panel's settings could not be read or saved: {reason}")
 }

@@ -29,8 +29,10 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::path::Path;
 
+use iced::keyboard::{self, key::Named};
+use iced::widget::text_editor::{Binding, KeyPress};
 use iced::widget::tooltip::Position;
-use iced::widget::{self, Column, column, container, responsive, row, text};
+use iced::widget::{self, Column, column, container, responsive, row, text, text_editor};
 use iced::{Alignment, Element, Length, Task};
 use transitus_core::broadcast::{
     BroadcastPrefs, LineEnding, RawError, Recall, RecallStep, SendMode, SendTarget, TargetContext,
@@ -40,6 +42,7 @@ use transitus_core::model::{BroadcastGroup, BroadcastGroupId, SessionId};
 use transitus_core::storage::{LoadError, SingletonStore, TypedStore};
 
 use super::send_sink::{SendSink, SendTabs, TabKind};
+use super::send_text::SendText;
 use super::{PanelHost, PanelId, QuickLayout, Slot};
 use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::session::Sessions;
@@ -68,6 +71,10 @@ const HISTORY_ID: widget::Id = widget::Id::new("command-panel-history");
 const BAR_INPUT_ID: widget::Id = widget::Id::new("command-panel-bar-input");
 /// The least width the strip gives the text box and its neighbours before it scrolls sideways.
 const BAR_MIN_WIDTH: f32 = 360.0;
+/// Padding of the drawer's text box.
+const EDITOR_PADDING: f32 = 3.0;
+/// The drawer's text box shows two lines of text; iced's default line height is 1.3.
+const EDITOR_HEIGHT: f32 = 2.0 * TEXT_SIZE * 1.3 + 2.0 * EDITOR_PADDING;
 /// Width of the options card beside the main column of the drawer.
 const OPTIONS_WIDTH: f32 = 280.0;
 /// The drawer shows the options beside the main column from this width, below it when narrower.
@@ -86,6 +93,79 @@ const MAX_GROUP_NAME: usize = 64;
 pub struct Typed(pub String);
 
 impl fmt::Debug for Typed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+/// Where the caret is in the drawer's text box, and what that makes of the keys: the box sends on
+/// Enter, adds a line on Shift+Enter, and recalls history on Up from its first line and Down
+/// from its last.
+#[derive(Clone, Copy)]
+struct Caret {
+    line: usize,
+    last_line: usize,
+    selecting: bool,
+}
+
+impl Caret {
+    fn of(text: &SendText) -> Self {
+        Self {
+            line: text.caret_line(),
+            last_line: text.line_count().saturating_sub(1),
+            selecting: text.has_selection(),
+        }
+    }
+
+    fn binding(self, press: KeyPress) -> Option<Binding<Message>> {
+        let plain = |modifiers: keyboard::Modifiers| {
+            !(modifiers.shift() || modifiers.control() || modifiers.alt() || modifiers.logo())
+        };
+        if matches!(press.status, text_editor::Status::Focused { .. }) {
+            match &press.key {
+                keyboard::Key::Named(Named::Enter) if press.modifiers.shift() => {
+                    return Some(Binding::Enter);
+                }
+                keyboard::Key::Named(Named::Enter) if plain(press.modifiers) => {
+                    return Some(Binding::Custom(Message::Send));
+                }
+                keyboard::Key::Named(Named::ArrowUp)
+                    if plain(press.modifiers) && !self.selecting && self.line == 0 =>
+                {
+                    return Some(Binding::Custom(Message::Recall(RecallStep::Older)));
+                }
+                keyboard::Key::Named(Named::ArrowDown)
+                    if plain(press.modifiers) && !self.selecting && self.line == self.last_line =>
+                {
+                    return Some(Binding::Custom(Message::Recall(RecallStep::Newer)));
+                }
+                _ => {}
+            }
+        }
+        Binding::from_key_press(press)
+    }
+}
+
+/// A sent line as the history search lists it: on one line, a newline shown as a mark.
+#[derive(Clone)]
+struct HistoryLine(String);
+
+impl fmt::Display for HistoryLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut lines = self.0.split('\n');
+        if let Some(first) = lines.next() {
+            f.write_str(first)?;
+        }
+        lines.try_for_each(|line| write!(f, "{}{line}", strings::COMMAND_NEWLINE_MARK))
+    }
+}
+
+/// What the user did in the text box. Its `Debug` output is redacted like [`Typed`], since an
+/// edit carries typed and pasted text.
+#[derive(Clone)]
+pub struct EditAction(pub text_editor::Action);
+
+impl fmt::Debug for EditAction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("<redacted>")
     }
@@ -120,6 +200,8 @@ impl fmt::Display for Ending {
 #[derive(Clone, Debug)]
 pub enum Message {
     InputChanged(Typed),
+    /// An edit in the drawer's text box.
+    Edit(EditAction),
     Send,
     Confirm,
     /// Drops the question that waits for confirmation.
@@ -322,7 +404,7 @@ enum Question {
 
 /// The command panel. See the module docs.
 pub struct CommandPanel {
-    input: String,
+    input: SendText,
     choice: TargetChoice,
     raw: bool,
     selected: BTreeSet<TabId>,
@@ -347,7 +429,7 @@ pub struct CommandPanel {
 impl CommandPanel {
     pub fn new() -> Self {
         Self {
-            input: String::new(),
+            input: SendText::default(),
             choice: TargetChoice::Current,
             raw: false,
             selected: BTreeSet::new(),
@@ -486,11 +568,18 @@ impl CommandPanel {
         };
         match message {
             Message::InputChanged(Typed(text)) => {
-                self.input = text;
+                self.input.set(&text);
                 self.recall.reset();
             }
+            Message::Edit(EditAction(action)) => {
+                let edit = action.is_edit();
+                self.input.edit(action);
+                if edit {
+                    self.recall.reset();
+                }
+            }
             Message::HistoryChosen(Typed(text)) => {
-                self.input = text;
+                self.input.set(&text);
                 self.history_filter.clear();
                 self.recall.reset();
             }
@@ -533,8 +622,11 @@ impl CommandPanel {
             }
             Message::NoRecordToggled(on) => self.skip_record = on,
             Message::Recall(step) => {
-                if let Some(line) = self.recall.step(step, &self.prefs.history, &self.input) {
-                    self.input = line;
+                if let Some(line) = self
+                    .recall
+                    .step(step, &self.prefs.history, self.input.as_str())
+                {
+                    self.input.set(&line);
                 }
             }
             Message::GroupNameChanged(name) => self.group_name = name,
@@ -545,7 +637,8 @@ impl CommandPanel {
                 }
             }
             Message::InsertKey(key) => {
-                self.input.push_str(&format!("{{key:{key}}}"));
+                let text = format!("{}{{key:{key}}}", self.input.as_str());
+                self.input.set(&text);
                 self.recall.reset();
             }
             Message::GroupRenameChanged(name) => self.group_rename = name,
@@ -558,7 +651,7 @@ impl CommandPanel {
     /// Why raw text cannot be sent, if it cannot.
     fn raw_problem(&self) -> Option<RawError> {
         if self.raw {
-            SendMode::encode_raw(&self.input).err()
+            SendMode::encode_raw(self.input.as_str()).err()
         } else {
             None
         }
@@ -582,7 +675,8 @@ impl CommandPanel {
             return None;
         }
         let mode = self.mode();
-        let (Ok(bytes), Ok(pieces)) = (mode.encode(&self.input), mode.pieces(&self.input)) else {
+        let text = self.input.as_str();
+        let (Ok(bytes), Ok(pieces)) = (mode.encode(text), mode.pieces(text)) else {
             return None;
         };
         let vnc = self
@@ -596,7 +690,7 @@ impl CommandPanel {
             bytes,
             pieces: pieces.into_iter().map(Piece::into_owned).collect(),
             vnc,
-            text: self.input.clone(),
+            text: text.to_owned(),
         };
         if self.prefs.needs_confirmation(dispatch.targets.len()) {
             self.notice = None;
@@ -867,6 +961,21 @@ impl CommandPanel {
         )
     }
 
+    /// The drawer's text box: two lines high, scrolling inside for more.
+    fn editor(&self) -> Element<'_, Message> {
+        let caret = Caret::of(&self.input);
+        text_editor(self.input.content())
+            .id(INPUT_ID)
+            .placeholder(strings::COMMAND_INPUT_PLACEHOLDER)
+            .size(TEXT_SIZE)
+            .padding(EDITOR_PADDING)
+            .height(Length::Fixed(EDITOR_HEIGHT))
+            .style(style::text_editor)
+            .on_action(|action| Message::Edit(EditAction(action)))
+            .key_binding(move |press| caret.binding(press))
+            .into()
+    }
+
     /// The strip's text box: edits the same text as the drawer's. A finished send's notice stands
     /// in as the placeholder, so the result shows with the drawer closed.
     fn bar_field(&self) -> Element<'_, Message> {
@@ -874,10 +983,19 @@ impl CommandPanel {
             .notice
             .as_deref()
             .unwrap_or(strings::COMMAND_INPUT_PLACEHOLDER);
+        // A text of several lines is edited in the drawer: the box shows its first line and how
+        // many more there are, and still sends everything.
+        let lines = self.input.line_count();
+        let shown = match self.input.as_str().lines().next() {
+            Some(first) if lines > 1 => {
+                format!("{first} {}", strings::command_more_lines(lines - 1))
+            }
+            _ => self.input.as_str().to_owned(),
+        };
         key_hook(
-            style::text_field(placeholder, &self.input)
+            style::text_field(placeholder, &shown)
                 .id(BAR_INPUT_ID)
-                .on_input(|text| Message::InputChanged(Typed(text)))
+                .on_input_maybe((lines <= 1).then_some(|text| Message::InputChanged(Typed(text))))
                 .on_submit(Message::Send)
                 .size(SMALL_TEXT_SIZE)
                 .padding([1.0, 4.0])
@@ -912,19 +1030,7 @@ impl CommandPanel {
     fn main_column(&self) -> Column<'_, Message> {
         let raw_problem = self.raw_problem();
         let input = row![
-            key_hook(
-                style::text_field(strings::COMMAND_INPUT_PLACEHOLDER, &self.input)
-                    .id(INPUT_ID)
-                    .on_input(|text| Message::InputChanged(Typed(text)))
-                    .on_submit(Message::Send)
-                    .size(TEXT_SIZE)
-                    .padding(3.0)
-                    .width(Length::Fill),
-                |key| Message::Recall(match key {
-                    ArrowKey::Up => RecallStep::Older,
-                    ArrowKey::Down => RecallStep::Newer,
-                })
-            ),
+            self.editor(),
             key_check(self.skip_record)
                 .label(strings::COMMAND_NO_RECORD_NEXT)
                 .text_size(SMALL_TEXT_SIZE)
@@ -980,10 +1086,13 @@ impl CommandPanel {
             strings::COMMAND_HISTORY_NO_MATCH
         };
         filter_select(
-            self.history_matches(),
+            self.history_matches()
+                .into_iter()
+                .map(HistoryLine)
+                .collect(),
             &self.history_filter,
             |query| Message::HistoryFilterChanged(Typed(query)),
-            |line| Message::HistoryChosen(Typed(line)),
+            |HistoryLine(line)| Message::HistoryChosen(Typed(line)),
         )
         .id(HISTORY_ID)
         .placeholder(strings::COMMAND_HISTORY_PLACEHOLDER)
@@ -1419,7 +1528,11 @@ mod tests {
 
         assert!(panel.raw_problem().is_some());
         assert!(panel.update(Message::Send).is_none());
-        assert_eq!(panel.input, "{key:nope}", "the text stays to be fixed");
+        assert_eq!(
+            panel.input.as_str(),
+            "{key:nope}",
+            "the text stays to be fixed"
+        );
 
         typed(&mut panel, "{key:esc}");
         let fixed = panel.update(Message::Send).expect("sends once readable");
@@ -1473,7 +1586,7 @@ mod tests {
             let _ = panel.update(Message::InsertKey(key));
         }
         assert_eq!(
-            panel.input,
+            panel.input.as_str(),
             "x{key:esc}{key:tab}{key:ctrl-c}{key:ctrl-d}{key:ctrl-z}{key:up}{key:down}{key:enter}"
         );
         assert!(panel.raw_problem().is_none());
@@ -1801,7 +1914,11 @@ mod tests {
             "3 targets is above 2"
         );
         assert!(panel.pending.is_some());
-        assert_eq!(panel.input, "reload", "nothing was sent or cleared");
+        assert_eq!(
+            panel.input.as_str(),
+            "reload",
+            "nothing was sent or cleared"
+        );
         drop(panel.content());
 
         let confirmed = panel.update(Message::Confirm).expect("confirmed");
@@ -2125,7 +2242,7 @@ mod tests {
 
         assert!(!saved_prefs(&config).contains("hunter2"));
         assert!(panel.prefs.history.entries().is_empty());
-        assert_eq!(panel.input, "", "there is nothing to recall");
+        assert_eq!(panel.input.as_str(), "", "there is nothing to recall");
 
         let mut again = CommandPanel::new();
         again.open(&config, &config.join("data"));
@@ -2254,21 +2371,21 @@ mod tests {
         typed(&mut panel, "dra");
 
         let _ = panel.update(Message::Recall(RecallStep::Older));
-        assert_eq!(panel.input, "second");
+        assert_eq!(panel.input.as_str(), "second");
         let _ = panel.update(Message::Recall(RecallStep::Older));
-        assert_eq!(panel.input, "first");
+        assert_eq!(panel.input.as_str(), "first");
         let _ = panel.update(Message::Recall(RecallStep::Newer));
         let _ = panel.update(Message::Recall(RecallStep::Newer));
-        assert_eq!(panel.input, "dra");
+        assert_eq!(panel.input.as_str(), "dra");
 
         // Typing in a recalled line leaves recall: Up starts again from the newest line.
         let _ = panel.update(Message::Recall(RecallStep::Older));
         let _ = panel.update(Message::Recall(RecallStep::Older));
         typed(&mut panel, "firs");
         let _ = panel.update(Message::Recall(RecallStep::Older));
-        assert_eq!(panel.input, "second");
+        assert_eq!(panel.input.as_str(), "second");
         let _ = panel.update(Message::Recall(RecallStep::Newer));
-        assert_eq!(panel.input, "firs");
+        assert_eq!(panel.input.as_str(), "firs");
     }
 
     #[test]
@@ -2278,14 +2395,18 @@ mod tests {
         send_line(&mut panel, "b");
         let _ = panel.update(Message::Recall(RecallStep::Older));
         let _ = panel.update(Message::Recall(RecallStep::Older));
-        assert_eq!(panel.input, "a");
+        assert_eq!(panel.input.as_str(), "a");
 
         assert!(panel.update(Message::Send).is_some());
         let _ = panel.update(Message::Recall(RecallStep::Older));
 
-        assert_eq!(panel.input, "a", "the resent line moved to the top");
+        assert_eq!(
+            panel.input.as_str(),
+            "a",
+            "the resent line moved to the top"
+        );
         let _ = panel.update(Message::Recall(RecallStep::Older));
-        assert_eq!(panel.input, "b");
+        assert_eq!(panel.input.as_str(), "b");
     }
 
     #[test]
@@ -2807,7 +2928,11 @@ mod tests {
 
         let shown = |stops: &Stops, id| stops.with_id(id).and_then(|stop| stop.text.clone());
         assert_eq!(shown(&quick, BAR_INPUT_ID).as_deref(), Some("uptime"));
-        assert_eq!(shown(&drawer, INPUT_ID).as_deref(), Some("uptime"));
+        assert!(
+            drawer.with_id(INPUT_ID).is_some(),
+            "the drawer box is the editor over the same text"
+        );
+        assert_eq!(panel.input.content().text(), "uptime");
         let ids: Vec<_> = quick
             .0
             .iter()
@@ -2997,10 +3122,14 @@ mod tests {
         for message in picked {
             let _ = panel.update(message);
         }
-        assert_eq!(panel.input, "ls -la /var");
+        assert_eq!(panel.input.as_str(), "ls -la /var");
         assert!(panel.history_filter.is_empty());
         let _ = panel.update(Message::Recall(RecallStep::Older));
-        assert_eq!(panel.input, "uptime", "Up starts again at the newest line");
+        assert_eq!(
+            panel.input.as_str(),
+            "uptime",
+            "Up starts again at the newest line"
+        );
     }
 
     #[test]
@@ -3025,5 +3154,238 @@ mod tests {
         let blank = CommandPanel::new();
         let empty = Stops::of(blank.content(), iced::Size::new(900.0, 700.0));
         assert!(empty.with_id(HISTORY_ID).is_some(), "also with no history");
+    }
+
+    fn editor_key(key: Named, modifiers: keyboard::Modifiers) -> KeyPress {
+        let key = keyboard::Key::Named(key);
+        KeyPress {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            modifiers,
+            text: None,
+            status: text_editor::Status::Focused { is_hovered: false },
+        }
+    }
+
+    /// The caret of a box holding `text` with the caret moved up `up` lines from its end.
+    fn caret_in(text: &str, up: usize) -> Caret {
+        let mut send_text = SendText::default();
+        send_text.set(text);
+        for _ in 0..up {
+            send_text.edit(text_editor::Action::Move(text_editor::Motion::Up));
+        }
+        Caret::of(&send_text)
+    }
+
+    #[test]
+    fn enter_sends_shift_enter_adds_a_line_and_the_arrows_recall_only_at_the_ends() {
+        let none = keyboard::Modifiers::empty();
+        let on_first = caret_in("a\nb", 1);
+        let on_last = caret_in("a\nb", 0);
+
+        assert!(matches!(
+            on_last.binding(editor_key(Named::Enter, none)),
+            Some(Binding::Custom(Message::Send))
+        ));
+        assert!(matches!(
+            on_last.binding(editor_key(Named::Enter, keyboard::Modifiers::SHIFT)),
+            Some(Binding::Enter)
+        ));
+        assert!(matches!(
+            on_first.binding(editor_key(Named::ArrowUp, none)),
+            Some(Binding::Custom(Message::Recall(RecallStep::Older)))
+        ));
+        assert!(
+            matches!(
+                on_last.binding(editor_key(Named::ArrowUp, none)),
+                Some(Binding::Move(_))
+            ),
+            "Up on a later line moves the caret"
+        );
+        assert!(matches!(
+            on_last.binding(editor_key(Named::ArrowDown, none)),
+            Some(Binding::Custom(Message::Recall(RecallStep::Newer)))
+        ));
+        assert!(
+            matches!(
+                on_first.binding(editor_key(Named::ArrowDown, none)),
+                Some(Binding::Move(_))
+            ),
+            "Down above the last line moves the caret"
+        );
+        assert!(
+            matches!(
+                on_first.binding(editor_key(Named::ArrowUp, keyboard::Modifiers::SHIFT)),
+                Some(Binding::Select(_))
+            ),
+            "a chord is left to the editor"
+        );
+    }
+
+    #[test]
+    fn a_selection_keeps_the_arrows_for_the_editor() {
+        let mut send_text = SendText::default();
+        send_text.set("one");
+        send_text.edit(text_editor::Action::SelectAll);
+
+        let selecting = Caret::of(&send_text);
+
+        assert!(matches!(
+            selecting.binding(editor_key(Named::ArrowUp, keyboard::Modifiers::empty())),
+            Some(Binding::Move(_))
+        ));
+    }
+
+    #[test]
+    fn edits_change_the_text_and_end_the_recall_walk_but_moving_the_caret_does_not() {
+        let (mut panel, ..) = fake_tabs(1);
+        send_line(&mut panel, "one");
+        send_line(&mut panel, "two");
+        let edit = |action| Message::Edit(EditAction(action));
+
+        let _ = panel.update(Message::Recall(RecallStep::Older));
+        let _ = panel.update(edit(text_editor::Action::Move(text_editor::Motion::Left)));
+        let _ = panel.update(Message::Recall(RecallStep::Older));
+        assert_eq!(panel.input.as_str(), "one", "a move keeps the walk going");
+
+        let _ = panel.update(edit(text_editor::Action::Edit(text_editor::Edit::Insert(
+            'x',
+        ))));
+        assert_eq!(panel.input.as_str(), "onex");
+        let _ = panel.update(Message::Recall(RecallStep::Older));
+        assert_eq!(
+            panel.input.as_str(),
+            "two",
+            "typing restarted at the newest line"
+        );
+    }
+
+    #[test]
+    fn a_text_of_three_lines_runs_three_commands_on_terminals_and_types_three_enters_on_desktops() {
+        let (mut panel, tabs, _) = mixed_tabs();
+        typed(&mut panel, "a\nb\nc");
+        let sink = FakeSink::over(&panel);
+
+        let delivery = panel.update(Message::Send).expect("sends").deliver(&sink);
+
+        assert_eq!(delivery.sent, 3);
+        assert_eq!(sink.bytes_of(tabs[0]), b"a\rb\rc\r");
+        assert_eq!(
+            sink.typed_to(tabs[1]),
+            [
+                Piece::Text("a".into()),
+                Piece::Key(KeyToken::Enter),
+                Piece::Text("b".into()),
+                Piece::Key(KeyToken::Enter),
+                Piece::Text("c".into()),
+                Piece::Key(KeyToken::Enter),
+            ]
+        );
+        assert!(panel.input.is_empty());
+    }
+
+    #[test]
+    fn edit_messages_never_show_the_typed_text_in_debug_output() {
+        let paste = text_editor::Edit::Paste(std::sync::Arc::new("hunter2".to_owned()));
+        let message = Message::Edit(EditAction(text_editor::Action::Edit(paste)));
+
+        assert!(!format!("{message:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn the_drawers_text_box_is_two_lines_high_and_the_focus_target() {
+        let (mut panel, ..) = fake_tabs(1);
+        panel.input.set("one\ntwo\nthree");
+        let stops = Stops::of(panel.content(), iced::Size::new(900.0, 700.0));
+
+        let editor = stops.with_id(INPUT_ID).expect("the text box");
+
+        assert!(
+            (editor.bounds.height - EDITOR_HEIGHT).abs() < 0.01,
+            "{:?}",
+            editor.bounds
+        );
+    }
+
+    fn char_key(text: &str) -> iced::Event {
+        let key = keyboard::Key::Character(text.into());
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: Some(text.into()),
+            repeat: false,
+        })
+    }
+
+    #[test]
+    fn the_strip_box_edits_one_line_and_for_more_shows_the_first_line_and_the_count_read_only() {
+        let (mut panel, ..) = fake_tabs(1);
+        let typed_in_the_strip = |panel: &CommandPanel| -> (Option<String>, Vec<String>) {
+            let size = iced::Size::new(900.0, 26.0);
+            let shown = Stops::of(PanelHost::quick_actions(panel).expect("actions"), size);
+            let text = shown
+                .with_id(BAR_INPUT_ID)
+                .and_then(|stop| stop.text.clone());
+            let mut probe = Probe::sized(PanelHost::quick_actions(panel).expect("actions"), size);
+            assert_eq!(probe.apply(widget::operation::focus::<()>(BAR_INPUT_ID)), 1);
+            let sent = probe
+                .send(&[char_key("x")])
+                .into_iter()
+                .map(|message| format!("{message:?}"))
+                .collect();
+            (text, sent)
+        };
+
+        typed(&mut panel, "one line");
+        let (text, sent) = typed_in_the_strip(&panel);
+        assert_eq!(text.as_deref(), Some("one line"));
+        assert_eq!(sent, ["CommandPanel(InputChanged(<redacted>))"]);
+
+        typed(&mut panel, "first\nsecond");
+        let (text, sent) = typed_in_the_strip(&panel);
+        assert_eq!(text.as_deref(), Some("first (+1 more line)"));
+        assert!(sent.is_empty(), "read only: {sent:?}");
+
+        typed(&mut panel, "a\nb\nc");
+        let (text, _) = typed_in_the_strip(&panel);
+        assert_eq!(text.as_deref(), Some("a (+2 more lines)"));
+        assert!(
+            panel.update(Message::Send).is_some(),
+            "Send still sends everything"
+        );
+    }
+
+    #[test]
+    fn a_multi_line_history_entry_is_listed_on_one_line_and_chosen_with_its_newlines() {
+        let mut panel = fake_tabs(1).0;
+        typed(&mut panel, "echo a\necho b");
+        assert!(panel.update(Message::Send).is_some());
+        search_history(&mut panel, "echo b");
+        assert_eq!(panel.history_matches(), ["echo a\necho b"]);
+        let listed = HistoryLine("echo a\necho b".to_owned()).to_string();
+        assert_eq!(
+            listed,
+            format!("echo a{}echo b", strings::COMMAND_NEWLINE_MARK)
+        );
+
+        let mut probe = Probe::new(panel.content());
+        assert_eq!(probe.apply(widget::operation::focus::<()>(HISTORY_ID)), 1);
+        let mut picked = probe.tap(Named::ArrowDown);
+        picked.extend(probe.tap(Named::Enter));
+        drop(probe);
+        for message in picked {
+            let _ = panel.update(message);
+        }
+
+        assert_eq!(panel.input.as_str(), "echo a\necho b");
+        assert_eq!(panel.input.line_count(), 2);
     }
 }

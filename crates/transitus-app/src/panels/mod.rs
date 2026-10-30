@@ -102,6 +102,7 @@ pub(crate) mod focus_probe;
 mod press_observer;
 pub(crate) mod row_cues;
 pub mod send_sink;
+mod send_text;
 mod view;
 
 use std::any::Any;

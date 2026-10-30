@@ -132,7 +132,8 @@ impl LineEnding {
 /// How typed text becomes bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendMode {
-    /// The text followed by the line ending, as if typed and Enter pressed.
+    /// Every line of the text followed by the line ending, as if typed and Enter pressed; a text
+    /// of several lines runs several commands.
     Line(LineEnding),
     /// The text as key input with no terminator, so a line is not completed. `{key:ctrl-c}`
     /// style tokens send keys; see [`SendMode::encode_raw`].
@@ -155,13 +156,35 @@ pub enum RawError {
 }
 
 impl SendMode {
-    /// The bytes to write. Line mode sends the text as typed plus the ending; raw mode reads key
-    /// tokens and rejects text it cannot read rather than sending it.
+    /// The bytes to write. Line mode sends each line of the text as typed plus the ending (see
+    /// [`SendMode::lines`]); raw mode reads key tokens and rejects text it cannot read rather
+    /// than sending it.
     pub fn encode(self, text: &str) -> Result<Vec<u8>, RawError> {
         match self {
-            Self::Line(_) => Ok(self.encode_verbatim(text)),
+            Self::Line(ending) => {
+                let mut bytes = Vec::with_capacity(text.len() + ending.bytes().len());
+                for line in Self::lines(text) {
+                    bytes.extend_from_slice(line.as_bytes());
+                    bytes.extend_from_slice(ending.bytes());
+                }
+                Ok(bytes)
+            }
             Self::Raw => Self::encode_raw(text),
         }
+    }
+
+    /// The lines of a line-mode text: it is split at `\n` (a `\r\n` counts as one separator), the
+    /// empty line a trailing newline leaves is dropped and an empty line in the middle stays. A
+    /// text without a newline is one line, whatever it holds.
+    pub fn lines(text: &str) -> impl Iterator<Item = &str> {
+        let mut lines: Vec<&str> = text
+            .split('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+            .collect();
+        if lines.len() > 1 && lines.last() == Some(&"") {
+            lines.pop();
+        }
+        lines.into_iter()
     }
 
     /// The text byte for byte, plus the ending in line mode, with no token reading. For callers
@@ -188,11 +211,13 @@ impl SendMode {
         Ok(bytes)
     }
 
-    /// What a session that takes keys rather than bytes (VNC) is sent: a line is its text and
+    /// What a session that takes keys rather than bytes (VNC) is sent: each line is its text and
     /// an Enter press whatever the line ending, raw text is read as [`SendMode::encode_raw`] does.
     pub fn pieces(self, text: &str) -> Result<Vec<Piece<'_>>, RawError> {
         match self {
-            Self::Line(_) => Ok(vec![Piece::Text(text.into()), Piece::Key(KeyToken::Enter)]),
+            Self::Line(_) => Ok(Self::lines(text)
+                .flat_map(|line| [Piece::Text(line.into()), Piece::Key(KeyToken::Enter)])
+                .collect()),
             Self::Raw => Self::raw_pieces(text),
         }
     }
@@ -501,6 +526,62 @@ mod tests {
 
     fn raw(text: &str) -> Result<Vec<u8>, RawError> {
         SendMode::Raw.encode(text)
+    }
+
+    fn line(ending: LineEnding, text: &str) -> Vec<u8> {
+        SendMode::Line(ending)
+            .encode(text)
+            .expect("line mode reads any text")
+    }
+
+    #[test]
+    fn every_line_of_a_multi_line_text_gets_the_ending() {
+        assert_eq!(line(LineEnding::Cr, "a"), b"a\r");
+        assert_eq!(line(LineEnding::Cr, "a\nb"), b"a\rb\r");
+        assert_eq!(line(LineEnding::CrLf, "a\nb"), b"a\r\nb\r\n");
+        assert_eq!(line(LineEnding::Lf, "a\nb\nc"), b"a\nb\nc\n");
+    }
+
+    #[test]
+    fn a_trailing_newline_adds_no_line_a_crlf_is_one_separator_and_empty_lines_stay() {
+        assert_eq!(line(LineEnding::Cr, "a\n"), b"a\r");
+        assert_eq!(line(LineEnding::Cr, "a\r\nb\r\n"), b"a\rb\r");
+        assert_eq!(line(LineEnding::Cr, "a\n\nb"), b"a\r\rb\r");
+        assert_eq!(
+            line(LineEnding::Cr, ""),
+            b"\r",
+            "an empty box is one Enter, as before"
+        );
+        assert_eq!(line(LineEnding::Cr, "\n"), b"\r");
+    }
+
+    #[test]
+    fn a_multi_line_text_is_one_text_and_enter_pair_per_line_for_vnc() {
+        assert_eq!(
+            SendMode::Line(LineEnding::Cr).pieces("a\n\nb\n"),
+            Ok(vec![
+                Piece::Text("a".into()),
+                Piece::Key(KeyToken::Enter),
+                Piece::Text("".into()),
+                Piece::Key(KeyToken::Enter),
+                Piece::Text("b".into()),
+                Piece::Key(KeyToken::Enter),
+            ])
+        );
+    }
+
+    #[test]
+    fn raw_mode_and_the_verbatim_encoding_send_a_newline_as_typed() {
+        assert_eq!(raw("a\nb").expect("raw"), b"a\nb");
+        assert_eq!(
+            SendMode::Raw.pieces("a\nb"),
+            Ok(vec![Piece::Text("a\nb".into())])
+        );
+        assert_eq!(
+            SendMode::Line(LineEnding::Cr).encode_verbatim("a\nb"),
+            b"a\nb\r",
+            "the automation API keeps its bytes"
+        );
     }
 
     #[test]

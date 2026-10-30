@@ -4,7 +4,7 @@
 //! reads a `&str` without rebuilding the text of the content on every look. The copy has one line
 //! separator, `\n`, whatever a paste brought.
 
-use iced::widget::text_editor::{Action, Content, Cursor, Position};
+use iced::widget::text_editor::{Action, Content, Cursor, Edit, Position};
 
 /// The text in the box and the editor state that shows it.
 #[derive(Default)]
@@ -47,6 +47,11 @@ impl SendText {
     pub fn edit(&mut self, action: Action) {
         self.content.perform(action);
         self.refresh();
+    }
+
+    /// Types `text` at the caret, in place of the selection if there is one.
+    pub fn insert(&mut self, text: &str) {
+        self.edit(Action::Edit(Edit::Paste(text.to_owned().into())));
     }
 
     /// Replaces the text; the caret goes to its end.
@@ -120,6 +125,31 @@ mod tests {
             "one\ntwo!",
             "typing continues after the last character"
         );
+    }
+
+    #[test]
+    fn insert_types_at_the_caret_and_replaces_a_selection() {
+        let mut text = SendText::default();
+        text.set("abcd");
+        text.edit(Action::Move(Motion::Left));
+        text.edit(Action::Move(Motion::Left));
+
+        text.insert("-");
+        assert_eq!(text.as_str(), "ab-cd");
+        typed(&mut text, "!");
+        assert_eq!(
+            text.as_str(),
+            "ab-!cd",
+            "the caret moved past what was inserted"
+        );
+
+        text.edit(Action::Select(Motion::Right));
+        text.insert("X");
+        assert_eq!(text.as_str(), "ab-!Xd");
+
+        text.clear();
+        text.insert("only");
+        assert_eq!(text.as_str(), "only");
     }
 
     #[test]

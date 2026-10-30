@@ -637,8 +637,7 @@ impl CommandPanel {
                 }
             }
             Message::InsertKey(key) => {
-                let text = format!("{}{{key:{key}}}", self.input.as_str());
-                self.input.set(&text);
+                self.input.insert(&format!("{{key:{key}}}"));
                 self.recall.reset();
             }
             Message::GroupRenameChanged(name) => self.group_rename = name,
@@ -1158,8 +1157,7 @@ impl CommandPanel {
             .into()
     }
 
-    /// Chips that add a key token to the end of the input; the text input has no caret API, so
-    /// a token always lands after what is already typed.
+    /// Chips that add a key token at the caret of the input, in place of a selection.
     fn key_chips(&self) -> Element<'_, Message> {
         row(strings::COMMAND_KEY_CHIPS.iter().map(|(label, key)| {
             ButtonKind::Secondary
@@ -1553,7 +1551,7 @@ mod tests {
     }
 
     #[test]
-    fn key_chips_add_tokens_to_the_end_and_the_result_sends() {
+    fn key_chips_add_tokens_after_the_text_and_the_result_sends() {
         let (mut panel, ..) = fake_tabs(1);
         let _ = panel.update(Message::RawToggled(true));
         typed(&mut panel, "x");
@@ -1592,6 +1590,41 @@ mod tests {
         assert!(panel.raw_problem().is_none());
         let sent = panel.update(Message::Send).expect("sends");
         assert_eq!(sent.bytes, b"x\x1b\t\x03\x04\x1a\x1b[A\x1b[B\r");
+    }
+
+    #[test]
+    fn a_key_chip_goes_in_at_the_caret_and_replaces_a_selection() {
+        let (mut panel, ..) = fake_tabs(1);
+        let _ = panel.update(Message::RawToggled(true));
+        let edit = |panel: &mut CommandPanel, action| {
+            let _ = panel.update(Message::Edit(EditAction(action)));
+        };
+        let chip = |panel: &mut CommandPanel, key| {
+            let _ = panel.update(Message::InsertKey(key));
+        };
+
+        chip(&mut panel, KeyToken::Tab);
+        assert_eq!(
+            panel.input.as_str(),
+            "{key:tab}",
+            "an empty box gets the token"
+        );
+
+        typed(&mut panel, "ls  -l");
+        for _ in 0..4 {
+            edit(
+                &mut panel,
+                text_editor::Action::Move(text_editor::Motion::Left),
+            );
+        }
+        chip(&mut panel, KeyToken::Esc);
+        assert_eq!(panel.input.as_str(), "ls{key:esc}  -l");
+
+        edit(&mut panel, text_editor::Action::SelectAll);
+        chip(&mut panel, KeyToken::Ctrl('c'));
+        assert_eq!(panel.input.as_str(), "{key:ctrl-c}");
+        let sent = panel.update(Message::Send).expect("sends");
+        assert_eq!(sent.bytes, b"\x03");
     }
 
     #[test]

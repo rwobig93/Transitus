@@ -2362,11 +2362,15 @@ impl App {
                 self.unlock_overlay(window, main)
             }
             Some(WindowRole::Workspace) => {
-                let status = self
-                    .panels
-                    .view_prefs()
-                    .shows(ViewItem::StatusBar)
-                    .then(|| Element::from(layout::status_region(self.status_bar(window, false))));
+                // Without the status bar the warnings pill keeps a strip of its own.
+                let status = if self.panels.view_prefs().shows(ViewItem::StatusBar) {
+                    Some(Element::from(layout::status_region(
+                        self.status_bar(window, false),
+                    )))
+                } else {
+                    self.warnings_pill(window)
+                        .map(|pill| Element::from(layout::warnings_strip(pill)))
+                };
                 let content = column![
                     slim,
                     self.windows
@@ -2669,6 +2673,9 @@ impl App {
         let status_visible = self.panels.view_prefs().shows(ViewItem::StatusBar);
         // The connect bar takes the room up to the icon buttons on the right (at most its
         // width), in both modes. Settings is the last of them, next to the window controls.
+        let toolbar_pill = self
+            .warnings_pill(self.windows.main_window())
+            .filter(|_| !status_visible);
         let right = layout::button_group(
             [profile_editors::toolbar().map(Message::ProfileEditors)]
                 .into_iter()
@@ -2677,6 +2684,7 @@ impl App {
                         .toolbar()
                         .map(|vault| vault.map(Message::SessionLock)),
                 )
+                .chain(toolbar_pill)
                 .chain([
                     self.view_button(),
                     layout::settings_button(Message::OpenSettings),
@@ -11744,7 +11752,194 @@ mod tests {
             ViewItem::StatusBar,
         )));
 
-        assert_eq!(strips(&app), 0, "the workspace takes its room");
+        assert!(
+            !texts(app.view(window))
+                .iter()
+                .any(|text| text.contains("Telnet")),
+            "the status bar is gone; only the warnings pill strip is left"
+        );
+    }
+
+    /// The focusable controls of `window` in tab order with their bounds.
+    #[derive(Default)]
+    struct FocusOrder(Vec<(Option<iced::advanced::widget::Id>, iced::Rectangle)>);
+
+    impl iced::advanced::widget::Operation for FocusOrder {
+        fn focusable(
+            &mut self,
+            id: Option<&iced::advanced::widget::Id>,
+            bounds: iced::Rectangle,
+            _: &mut dyn iced::advanced::widget::operation::focusable::Focusable,
+        ) {
+            self.0.push((id.cloned(), bounds));
+        }
+
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+    }
+
+    fn focus_order(app: &App, window: window::Id) -> FocusOrder {
+        let mut order = FocusOrder::default();
+        crate::panels::focus_probe::Probe::new(app.view(window)).operate(&mut order);
+        order
+    }
+
+    impl FocusOrder {
+        fn position(&self, id: &'static str) -> Option<usize> {
+            let id = iced::advanced::widget::Id::new(id);
+            self.0
+                .iter()
+                .position(|(found, _)| found.as_ref() == Some(&id))
+        }
+
+        fn bounds(&self, id: &'static str) -> Option<iced::Rectangle> {
+            self.position(id).map(|at| self.0[at].1)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hidden_status_bar_moves_the_pill_to_the_toolbar_before_the_view_button() {
+        use crate::credential_origin::probe::texts;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let pill = strings::session_warnings_pill(1);
+        let count = |app: &App| {
+            texts(app.view(main))
+                .iter()
+                .filter(|text| **text == pill)
+                .count()
+        };
+        let focus = |app: &App| focus_order(app, main);
+        assert_eq!(count(&app), 0, "no session tab, no pill");
+
+        let tab = quick_telnet(&mut app, 23);
+        assert_eq!(count(&app), 1);
+        assert!(status_strips(&app, main) > 0);
+        let shown = focus(&app);
+        let at = shown.bounds(status_bar::WARNINGS_PILL).expect("the pill");
+        assert!(at.y > 400.0, "the pill is in the status bar: {at:?}");
+
+        let _ = app.update(Message::Panels(panels::Message::ToggleView(
+            ViewItem::StatusBar,
+        )));
+
+        assert_eq!(status_strips(&app, main), 0, "the status strip is gone");
+        assert_eq!(count(&app), 1, "never both");
+        let hidden = focus(&app);
+        let at = hidden.bounds(status_bar::WARNINGS_PILL).expect("the pill");
+        assert!(
+            at.y < layout::TOOLBAR_HEIGHT + 2.0,
+            "the toolbar holds it: {at:?}"
+        );
+        assert!(
+            hidden.position(status_bar::WARNINGS_PILL) < hidden.position(layout::VIEW_BUTTON),
+            "before the View button in the tab order"
+        );
+        assert!(hidden.position(layout::VIEW_BUTTON).is_some());
+
+        let mut narrow = FocusOrder::default();
+        crate::panels::focus_probe::Probe::sized(app.view(main), iced::Size::new(700.0, 500.0))
+            .operate(&mut narrow);
+        for id in [status_bar::WARNINGS_PILL, layout::VIEW_BUTTON] {
+            let at = narrow.bounds(id).expect(id);
+            assert!(
+                at.x >= 0.0 && at.x + at.width <= 700.0,
+                "{id} stays inside at 700: {at:?}"
+            );
+        }
+
+        let _ = app.update(Message::OpenSessionWarnings(tab));
+        assert_eq!(
+            warnings_windows(&app).len(),
+            1,
+            "the toolbar pill opens the window"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hidden_status_bar_without_warnings_shows_no_pill_in_the_toolbar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let (_plain, _received) = main_terminal(&mut app);
+        let _ = app.update(Message::Panels(panels::Message::ToggleView(
+            ViewItem::StatusBar,
+        )));
+
+        assert!(
+            focus_order(&app, main)
+                .position(status_bar::WARNINGS_PILL)
+                .is_none()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_detached_window_without_its_status_bar_keeps_a_pill_strip_while_its_tab_has_warnings()
+     {
+        use crate::credential_origin::probe::texts;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        let tab = quick_telnet(&mut app, 23);
+        let window = app.windows.find_tab(tab).expect("the tab's window");
+        assert_ne!(window, main);
+        let pill = strings::session_warnings_pill(1);
+
+        let _ = app.update(Message::Panels(panels::Message::ToggleView(
+            ViewItem::StatusBar,
+        )));
+
+        assert!(status_strips(&app, window) > 0, "the pill strip");
+        let shown = texts(app.view(window));
+        assert!(shown.contains(&pill), "{shown:?}");
+        assert!(
+            !shown.iter().any(|text| text.contains("Telnet")),
+            "no status bar content, only the pill: {shown:?}"
+        );
+        let order = focus_order(&app, window);
+        let at = order.bounds(status_bar::WARNINGS_PILL).expect("the pill");
+        assert!(
+            at.x + at.width > 800.0,
+            "at the right edge of the strip: {at:?}"
+        );
+        let _ = app.update(Message::OpenSessionWarnings(tab));
+        assert_eq!(
+            warnings_windows(&app).len(),
+            1,
+            "the strip pill opens the window"
+        );
+
+        let plain = {
+            let files = crate::workspace::Content::Files(Box::new(crate::files::FilesTab::new(
+                "alice@files:22",
+                "SFTP",
+                std::sync::Arc::new(crate::file_browser::OsFs),
+                None,
+            )));
+            app.windows.open_session("files", None, files).0
+        };
+        assert_eq!(
+            status_strips(&app, plain.window),
+            0,
+            "no warnings, no strip: the tabs have the full height"
+        );
+
+        let _ = app.update(Message::Panels(panels::Message::ToggleView(
+            ViewItem::StatusBar,
+        )));
+        assert!(
+            texts(app.view(window)).contains(&pill),
+            "with the status bar shown the pill is in it"
+        );
     }
 
     #[test]

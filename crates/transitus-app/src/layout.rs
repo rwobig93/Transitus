@@ -175,6 +175,12 @@ pub fn status_region<'a, M: 'a>(content: Element<'a, M>) -> container::Container
         .style(style::bar)
 }
 
+/// The strip a hidden status bar leaves for the warnings `pill`: the pill alone at the right,
+/// drawn like the status bar's strip.
+pub fn warnings_strip<'a, M: 'a>(pill: Element<'a, M>) -> container::Container<'a, M> {
+    status_region(StatusBar::new(String::new()).warnings(Some(pill)).into())
+}
+
 /// A labelled empty box standing in for a region nobody has filled yet.
 fn placeholder<'a, M: 'a>(region: Region) -> Element<'a, M> {
     container(text(strings::region_label(region)).style(crate::theme::secondary_text))
@@ -929,5 +935,29 @@ mod tests {
             (bounds.x + bounds.width - (700.0 - PADDING)).abs() < 0.5,
             "{bounds:?}"
         );
+    }
+
+    #[test]
+    fn the_warnings_strip_is_a_status_bar_high_with_the_pill_at_its_right_edge() {
+        let mut probe = crate::panels::focus_probe::Probe::new(
+            container(warnings_strip(pill(2))).width(700.0).into(),
+        );
+        let mut placed = Placed::default();
+        probe.operate(&mut placed);
+
+        let (_, strip) = placed
+            .containers
+            .iter()
+            .find(|(_, bounds)| bounds.height == STATUS_BAR_HEIGHT && bounds.width == 700.0)
+            .expect("the strip");
+        assert_eq!(strip.height, STATUS_BAR_HEIGHT);
+        let [(_, pill)] = &placed.focusables[..] else {
+            panic!("only the pill");
+        };
+        assert!(
+            (pill.x + pill.width - (700.0 - PADDING)).abs() < 0.5,
+            "{pill:?}"
+        );
+        assert!(pill.y >= 0.0 && pill.y + pill.height <= STATUS_BAR_HEIGHT);
     }
 }

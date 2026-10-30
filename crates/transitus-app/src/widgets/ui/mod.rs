@@ -44,10 +44,6 @@ mod tests {
             "title_bar.rs",
             "window chrome buttons carry their own states",
         ),
-        (
-            "panels/view.rs",
-            "the tab strip still styles its tab buttons",
-        ),
     ];
 
     /// What a source line may not contain outside `style.rs` and this module.

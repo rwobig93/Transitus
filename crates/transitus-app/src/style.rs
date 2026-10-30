@@ -592,14 +592,15 @@ pub fn tab_button(theme: &Theme, status: button::Status, active: bool) -> button
     }
 }
 
-/// A tab of the bottom strip: the active one filled with the accent color, the others quiet until
-/// the pointer is over them. The active one also shows by its underline bar.
+/// A tab of the bottom strip, a pill: the active one in the accent color, the others in the
+/// inactive pill look. The active one also shows by its underline bar.
 pub fn drawer_tab(theme: &Theme, status: button::Status, active: bool) -> button::Style {
-    if active {
-        button_primary(theme, status)
+    let kind = if active {
+        PillKind::Active
     } else {
-        button_ghost(theme, status)
-    }
+        PillKind::Inactive
+    };
+    pill_button(theme, status, kind)
 }
 
 /// One entry of a vertical section list: the selected entry filled like an active tab, the
@@ -801,6 +802,52 @@ mod tests {
                     .is_none()
             );
             assert_eq!(color_of(tab(&theme, false, true).background), hover, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_drawer_tab_is_an_active_pill_or_an_inactive_pill_that_reads_on_the_strip() {
+        use crate::theme::floor;
+
+        for (id, theme) in themes() {
+            for status in [
+                button::Status::Active,
+                button::Status::Hovered,
+                button::Status::Pressed,
+            ] {
+                let active = drawer_tab(&theme, status, true);
+                let primary = button_primary(&theme, status);
+                assert_eq!(
+                    color_of(active.background),
+                    color_of(primary.background),
+                    "{id} {status:?}: the active tab keeps the primary fill"
+                );
+                assert_eq!(
+                    active.border,
+                    pill_button(&theme, status, PillKind::Active).border,
+                    "{id}"
+                );
+
+                let inactive = drawer_tab(&theme, status, false);
+                let pair = Derived::inactive(&theme, status != button::Status::Active);
+                assert_eq!(color_of(inactive.background), pair.color, "{id} {status:?}");
+                assert_eq!(inactive.border.width, BORDER, "{id}: an outline");
+                // The hovered primary fill is the accent look every primary button already has.
+                let readable = [(inactive, true), (active, status == button::Status::Active)];
+                for (style, checked) in readable {
+                    let fill = color_of(style.background);
+                    let ratio = style.text_color.relative_contrast(fill);
+                    assert!(
+                        !checked || ratio >= floor::TEXT,
+                        "{id} {status:?}: {ratio:.2}"
+                    );
+                }
+            }
+            assert_ne!(
+                color_of(drawer_tab(&theme, button::Status::Active, false).background),
+                Derived::panel_fill(&theme),
+                "{id}: an inactive tab stands out from the strip"
+            );
         }
     }
 

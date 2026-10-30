@@ -19,8 +19,8 @@ use crate::{layout, strings, style};
 const HANDLE_THICKNESS: f32 = 5.0;
 const PADDING: f32 = style::SPACE_XS;
 const TAB_TEXT_SIZE: f32 = style::TEXT_SM;
-/// Side padding of a bottom strip tab, which the 1 px separators keep apart.
-const DRAWER_TAB_PADDING: f32 = 4.0;
+/// Side padding of a bottom strip tab, wide enough for the tab to read as a pill.
+const DRAWER_TAB_PADDING: f32 = 8.0;
 
 impl<M: Clone + Send + 'static> Panels<M> {
     /// Fills the left and bottom slots (and the overlay) of `slots`. A slot with no registered
@@ -121,7 +121,8 @@ impl<M: Clone + Send + 'static> Panels<M> {
                 .style(style::panel)
                 .into(),
             Slot::Bottom => container(
-                separated(tabs)
+                row(tabs)
+                    .spacing(style::SPACE_SM)
                     .push(self.quick_area(wrap))
                     .align_y(Alignment::Center),
             )
@@ -308,9 +309,9 @@ fn tab_button<'a, M: Clone + Send + 'static>(
         underlined_fit(control, active)
     } else {
         let control = control.style(if stands_out {
-            style::button_primary
+            ButtonKind::Primary.style()
         } else {
-            style::button_secondary
+            ButtonKind::Secondary.style()
         });
         underlined(control, stands_out)
     };
@@ -328,18 +329,7 @@ fn tab_button<'a, M: Clone + Send + 'static>(
     }
 }
 
-/// The bottom strip's tabs with a 1 px separator between neighbours.
-fn separated<'a, M: 'a>(tabs: impl Iterator<Item = Element<'a, M>>) -> iced::widget::Row<'a, M> {
-    let mut strip = row![];
-    for (index, tab) in tabs.enumerate() {
-        if index > 0 {
-            strip = strip.push(separator());
-        }
-        strip = strip.push(tab);
-    }
-    strip
-}
-
+/// The 1 px rule between the last tab and the quick actions.
 fn separator<'a, M: 'a>() -> Element<'a, M> {
     container(space())
         .width(1.0)
@@ -373,7 +363,7 @@ fn hover_rail<'a, M: Clone + Send + 'static>(
     let stop = key_button(space().width(Length::Fill).height(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(style::button_ghost)
+        .style(ButtonKind::Ghost.style())
         .on_press(clicked.clone());
     let stop = focus_tip(
         stop,
@@ -1076,6 +1066,81 @@ mod tests {
         panels.register(Blank("log"), Slot::Bottom).expect("bottom");
         panels.register(Quick("cmd"), Slot::Bottom).expect("bottom");
         panels
+    }
+
+    /// What a laid out bottom strip reports: the bounds of its focusables and its 1 px wide rules.
+    #[derive(Default)]
+    struct Laid {
+        focusables: Vec<iced::Rectangle>,
+        rules: Vec<iced::Rectangle>,
+    }
+
+    impl iced::advanced::widget::Operation for Laid {
+        fn focusable(
+            &mut self,
+            _: Option<&iced::advanced::widget::Id>,
+            bounds: iced::Rectangle,
+            _: &mut dyn iced::advanced::widget::operation::focusable::Focusable,
+        ) {
+            self.focusables.push(bounds);
+        }
+
+        fn container(&mut self, _: Option<&iced::advanced::widget::Id>, bounds: iced::Rectangle) {
+            if bounds.width == 1.0 {
+                self.rules.push(bounds);
+            }
+        }
+
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+    }
+
+    fn laid_out_strip(panels: &Panels<Message>) -> Laid {
+        let strip = slots_of(panels).bottom.take().expect("a strip");
+        let mut probe = Probe::sized(strip, iced::Size::new(900.0, 26.0));
+        let mut laid = Laid::default();
+        probe.operate(&mut laid);
+        laid
+    }
+
+    #[test]
+    fn drawer_tabs_are_apart_by_spacing_and_have_no_separator_between_them() {
+        let mut panels = Panels::<Message>::default();
+        for name in ["one", "two", "three"] {
+            panels.register(Blank(name), Slot::Bottom).expect("bottom");
+        }
+
+        let laid = laid_out_strip(&panels);
+
+        let [one, two, three] = laid.focusables[..] else {
+            panic!("three tabs: {:?}", laid.focusables);
+        };
+        for (left, right) in [(one, two), (two, three)] {
+            let gap = right.x - (left.x + left.width);
+            assert!(gap >= style::SPACE_SM - 0.01, "tabs touch or crowd: {gap}");
+        }
+        assert!(laid.rules.is_empty(), "{:?}", laid.rules);
+    }
+
+    #[test]
+    fn the_rule_between_the_last_tab_and_the_quick_actions_stays() {
+        let mut panels = quick_panels();
+        let _ = panels.update(Message::TabActivated(PanelId::new("cmd")));
+
+        let laid = laid_out_strip(&panels);
+
+        let [log, cmd, ..] = laid.focusables[..] else {
+            panic!("two tabs and the quick actions: {:?}", laid.focusables);
+        };
+        let [rule] = laid.rules[..] else {
+            panic!("one rule: {:?}", laid.rules);
+        };
+        assert!(log.x + log.width < cmd.x);
+        assert!(rule.x >= cmd.x + cmd.width, "after the last tab");
     }
 
     #[test]

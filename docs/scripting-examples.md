@@ -90,7 +90,7 @@ Every script, in any of the three languages, reaches the automation API only wit
 
 `api.version` and `run.info` (the run's own tab binding) need no scope. A script without an `api` key gets no scope, and a call it makes without the scope fails with `permission_denied` naming the missing scope. An unknown scope is a manifest error, so a typo never widens what a script may do
 
-The tab scopes reach one tab: the tab the run was started from (the active tab when you press **Run** or a script button, or the tab `transitus-cli run-script --tab` names). A call on another tab fails with `tab_out_of_scope`, a run started without a tab fails every tab call with `tab_not_bound`, and a call after its tab closed fails with `tab_gone`. The binding is kept by Transitus, for a Python run with its token on the server side, so no API call can change it. `tabs:any` lifts it; see [Tab binding](user/scripting.md#tab-binding)
+The tab scopes reach one tab: the tab the run was started from (the active tab when you press **Run** or a script button, or the tab `transitus-cli run-script --tab` names). A call on another tab fails with `tab_out_of_scope`, a run started without a tab fails every tab call with `tab_not_bound`, and a call after its tab closed fails with `tab_gone`. While a run started in Transitus is working, the tab is locked and a write from another program fails with `tab_busy`. The binding is kept by Transitus, for a Python run with its token on the server side, so no API call can change it. `tabs:any` lifts it; see [Tab binding](user/scripting.md#tab-binding)
 
 | | Lua and JavaScript | Python |
 | --- | --- | --- |
@@ -121,8 +121,8 @@ Python scripts are not sandboxed. A Python script can do anything your user can 
 
 | File | Language | What it does | Capability manifest | Runs in CI |
 | --- | --- | --- | --- | --- |
-| `examples/lua/bulk-create-from-csv.lua` | Lua | Creates a session per row of `data/hosts.csv` in a folder, skipping ones that exist | `api = ["sessions:read", "sessions:write"]`, `filesystem = ["data"]` | Yes, through `transitus-cli` |
-| `examples/lua/run-command-on-folder.lua` | Lua | Opens a tab for every session of a folder that has none, runs a command on each in exec mode and writes the output and exit status to `output/<folder>.txt` | `api = ["sessions:read", "tabs:read", "tabs:write", "tabs:exec", "tabs:any"]`, `filesystem = ["output"]` | No, manual only: it needs live SSH targets |
+| `examples/lua/bulk-create-from-csv.lua` | Lua | Creates a session per row of `data/hosts.csv` in a folder, skipping ones that exist; reports progress per row and a result with the created and skipped counts | `api = ["sessions:read", "sessions:write"]`, `filesystem = ["data"]` | Yes, through `transitus-cli` |
+| `examples/lua/run-command-on-folder.lua` | Lua | Opens a tab for every session of a folder that has none, runs a command on each in exec mode and writes the output and exit status to `output/<folder>.txt`; reports progress per session and a result with the sessions, successes and failures | `api = ["sessions:read", "tabs:read", "tabs:write", "tabs:exec", "tabs:any"]`, `filesystem = ["output"]` | No, manual only: it needs live SSH targets |
 | `examples/lua/run-command-on-tab.lua` | Lua | Runs one command on a terminal tab (`tabs.run_command`, mode `auto`) and prints the output and exit status; acts only on the tab the run is bound to | `api = ["tabs:exec"]` | Parameters are parsed in the example test; running it needs a live tab |
 | `examples/lua/ui-secret-sudo.lua` | Lua | Asks for the sudo password with `ui.secret`, runs a command as root with `secret_input`, then `sudo -k` | `api = ["ui:prompt", "tabs:exec"]` | No, manual only: it needs a dialog answer and a host with sudo |
 | `examples/js/pick-and-confirm.js` | JavaScript | Asks where to release with `ui.select` and for confirmation with `ui.confirm`; every question has a default so it also runs unattended | `api = ["ui:prompt"]` | Yes, unattended through `transitus-cli` and in the example test |
@@ -140,11 +140,27 @@ The built-in sysadmin scripts (disks, domain join, cleanup, updates, audits) are
 
 ### Bulk-create sessions from a CSV file
 
-The CSV has the header `name,host,port,profile`. `profile` is the name of an SSH algorithm profile and may be empty. The script creates the target folder when it is missing, reports bad rows with the offending line, and skips names that already exist, so a second run changes nothing
+The CSV has the header `name,host,port,profile`. `profile` is the name of an SSH algorithm profile and may be empty. The script creates the target folder when it is missing, reports bad rows with the offending line, and skips names that already exist, so a second run changes nothing. After each row it calls `transitus.run.set_progress{ fraction = i / n, message = name }`, and at the end `transitus.run.set_result` with the rows `Created` and `Skipped` and, when something was skipped, a `Skipped` section that lists the names with the reason. Started from the Scripts panel the progress shows on the card over the tab and in the history, and the result in the run's window; through `transitus-cli` the calls succeed and show nothing, and the last printed line is the same
 
 ### Run a command on every session of a folder
 
-The script connects each session that has no connected tab, waits for the shell prompt so the connection is up, then runs the command with `tabs.run_command` in exec mode: on the tab's own SSH connection, nothing typed into the tab, with the output, the error output and the exit status returned separately. A session that fails is recorded in the report and the others continue. It opens tabs other than the one it was started from, so its manifest lists `tabs:any`. Use it on hosts you control: it runs commands on live servers
+The script connects each session that has no connected tab, waits for the shell prompt so the connection is up, then runs the command with `tabs.run_command` in exec mode: on the tab's own SSH connection, nothing typed into the tab, with the output, the error output and the exit status returned separately. A session that fails is recorded in the report and the others continue. It sets the progress per session and ends with a result whose rows are `Sessions`, `Succeeded` and `Failed`, and a `Failures` section when a session failed. It opens tabs other than the one it was started from, so its manifest lists `tabs:any`. Use it on hosts you control: it runs commands on live servers
+
+### Report progress and a result
+
+The two Lua examples above call `transitus.run.set_progress` and `transitus.run.set_result`. From Python the same calls take keyword arguments. The progress and result calls need no API scope of their own (the manifest above is for the session list); see [Show progress and a result](user/scripting.md#show-progress-and-a-result) for the limits
+
+```python
+# transitus:capabilities
+# api = ["sessions:read"]
+from transitus import TransitusClient
+
+with TransitusClient.connect() as client:
+    sessions = client.sessions.list()
+    for i, session in enumerate(sessions, start=1):
+        client.run.set_progress(fraction=i / len(sessions), message=session["name"])
+    client.run.set_result(status="success", summary=f"{len(sessions)} sessions", rows=[{"label": "Sessions", "value": str(len(sessions))}])
+```
 
 ### Run a command on one tab
 

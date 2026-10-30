@@ -46,6 +46,8 @@ While at least one **Select** box is ticked or a group is chosen, every tab that
 
 A send reaches only connected tabs. If some tabs are disconnected or their input queue is full, the notice reads, for example, `Sent to 2 sessions; 1 not connected or busy`
 
+A tab that a running script holds is left out and counted in the notice, for example `1 tab skipped: a script is running in it`, see [While a script runs](scripting.md#while-a-script-runs)
+
 ## Send modes
 
 | Setting | Effect |

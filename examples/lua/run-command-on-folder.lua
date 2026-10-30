@@ -85,17 +85,37 @@ end
 local folder = find_by_name(transitus.folders.list(), folder_name) or error("no folder named " .. folder_name)
 
 local report = {}
-for _, session in ipairs(transitus.sessions.list{ folder = folder.id }) do
+local failures = {}
+local succeeded = 0
+local sessions = transitus.sessions.list{ folder = folder.id }
+for index, session in ipairs(sessions) do
+	transitus.run.set_progress{ fraction = (index - 1) / #sessions, message = session.name }
 	table.insert(report, "== " .. session.name)
 	local ok, result = pcall(run_on, session)
 	if ok then
+		succeeded += 1
 		table.insert(report, describe(result))
 		print("ok " .. session.name)
 	else
+		table.insert(failures, session.name .. ": " .. tostring(result))
 		table.insert(report, "failed: " .. tostring(result))
 		print("failed " .. session.name .. ": " .. tostring(result))
 	end
 end
+
+local summary = {
+	status = #failures == 0 and "success" or "warning",
+	summary = string.format("%d of %d sessions in %s ran the command", succeeded, #sessions, folder.name),
+	rows = {
+		{ label = "Sessions", value = tostring(#sessions) },
+		{ label = "Succeeded", value = tostring(succeeded) },
+		{ label = "Failed", value = tostring(#failures) },
+	},
+}
+if #failures > 0 then
+	summary.sections = { { title = "Failures", text = table.concat(failures, "\n"), monospace = true } }
+end
+transitus.run.set_result(summary)
 
 local file_name = string.gsub(folder.name, "[^%w_-]", "_")
 transitus.fs.write{ path = "output/" .. file_name .. ".txt", text = table.concat(report, "\n") .. "\n" }

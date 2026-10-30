@@ -58,7 +58,7 @@ When you have saved [groups](broadcast.md) in the send panel, a **Send to** list
 - A send to more sessions than the confirmation threshold of the send panel asks first: `Send Show version to 8 sessions?`. The threshold is the one in the send panel's settings (1 by default, 0 never asks). When a VNC tab is among them the question adds `VNC tabs receive typed keys`
 - If no session of the group is open, nothing is sent and the notice says so
 
-Script buttons run once, whatever **Send to** says
+Script buttons run once, whatever **Send to** says. A script button's run holds its tab until it ends, so nothing is typed into that tab meanwhile, see [While a script runs](scripting.md#while-a-script-runs)
 
 ## Which bar shows
 

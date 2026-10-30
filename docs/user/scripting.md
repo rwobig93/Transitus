@@ -23,7 +23,7 @@ Scripts create and organise sessions, open connections, type into terminals and 
 
 While the **Scripts** tab is active, the bar beside the tabs has a **Search scripts** box that finds your scripts and the [built-in ones](builtin-scripts.md). Choose a script from the list it shows and **Run (Defaults)**, **Run (Prompt All)** and **Properties** appear beside the box. The text also filters the list in the panel, and clicking a script in the panel list selects it too (its row is marked), so its buttons appear in the bar. Editing the text clears the selection
 
-The panel has three buttons per script. **Run (Defaults)** starts the script, asking first only when it needs values (see [Script parameters](#script-parameters)). **Run (Prompt All)** always asks first; it is disabled for a script that declares no parameters. **Properties** opens a window with the script's name, location, path and language, the permissions its manifest asks for and the parameters it declares; for a script without a manifest it also shows the SHA-256 to copy into the [grants file](#grant-capabilities-to-a-script-without-a-manifest). A built-in script has a **Copy to my library** button too. The result window of a run shows when it started and ended, how long it took, why it failed if it did, and its output with a **Copy output** button
+The panel has three buttons per script. **Run (Defaults)** starts the script, asking first only when it needs values (see [Script parameters](#script-parameters)). **Run (Prompt All)** always asks first; it is disabled for a script that declares no parameters. **Properties** opens a window with the script's name, location, path and language, the permissions its manifest asks for and the parameters it declares; for a script without a manifest it also shows the SHA-256 to copy into the [grants file](#grant-capabilities-to-a-script-without-a-manifest). A built-in script has a **Copy to my library** button too. The result window of a run opens from its row in **Script Run History**. Its **Summary** shows the verdict, the summary and the rows the script reported with [`run.set_result`](#show-progress-and-a-result), then when the run started and ended, how long it took, its progress while it runs and why it failed if it did. Below are one collapsible section per section the script reported and the **Output** (with **Copy output**); a header opens with a click or Enter, and a section has its own **Copy** button. The **Output** is open only when the script reported no summary, and **Copy summary** copies the Summary (never the sections or the output)
 
 Switch on **Close on action** in the panel header to close the drawer once a script was started from the panel or the bar, see [Button bars](button-bars.md)
 
@@ -52,8 +52,8 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 
 | Group | Calls |
 | --- | --- |
-| `transitus.api` | `version`: `{ major, minor }`, currently 1.2. A new minor number only adds calls, parameters or events, or fields to a result that used to be null; a removal or change bumps the major number |
-| `transitus.run` | `info`: the run's own binding, see [Tab binding](#tab-binding) |
+| `transitus.api` | `version`: `{ major, minor }`, currently 1.3. A new minor number only adds calls, parameters or events, or fields to a result that used to be null; a removal or change bumps the major number |
+| `transitus.run` | `info`: the run's own binding, see [Tab binding](#tab-binding); `set_progress` and `set_result`: how far the run is and what it found, see [Show progress and a result](#show-progress-and-a-result) |
 | `transitus.sessions` | `list`, `get` (what the session stores), `get_effective` (what a connect resolves, with where each value comes from, see [Profiles](#profiles)), `create`, `update`, `move`, `delete`, `connect` |
 | `transitus.folders` | `list`, `create`, `rename`, `move`, `delete` (empty folders only) |
 | `transitus.profiles` | `list`, `get`, `get_default`, `create`, `update`, `delete`, `set_default`, each for one `kind`: `color`, `highlight`, `keepalive`, `ssh_config`, `button_bar` or one of the eight protocol profile kinds `protocol_ssh`, `protocol_sftp`, `protocol_scp`, `protocol_telnet`, `protocol_serial`, `protocol_rdp`, `protocol_vnc` and `protocol_ftp` |
@@ -168,6 +168,58 @@ with TransitusClient.connect() as transitus:
     if answer["submitted"]:
         print(answer["values"]["folder"])
 ```
+
+### Show progress and a result
+
+A run can tell Transitus how far it is and what it found (API 1.3). Both calls need no scope and are shown with the run: the progress on the card over the tab (see [While a script runs](#while-a-script-runs)) and as a percentage in the **Script Run History** row, and the result in the run's window, where it replaces the plain output as the first thing you read
+
+| Call | Takes | Shows |
+| --- | --- | --- |
+| `run.set_progress` | `fraction` (0 to 1; leave it out when the script cannot tell how far it is, and the card shows it as working), `message` (what the script is doing now, one line of up to 200 characters) | A ring with the percentage and the message on the card; the percentage and the elapsed time in the history row |
+| `run.set_result` | `status` (`success`, `warning`, `error` or `info`; leave it out to follow how the run ends), `summary` (up to 4000 characters, line breaks kept), `rows` (up to 40 `{ label, value }` lines, a label of up to 80 characters and a value of up to 1000), `sections` (up to 16 `{ title, text, rows, monospace }`; a title of up to 120 characters, a text of up to 65,536, up to 40 rows, `monospace` for command output) | The run window's **Summary**, with a pill for `success`, `warning` or `error`, and one collapsible section per entry |
+
+- The last call wins: each call replaces the one before it as a whole, so repeat the `fraction` when you only change the `message`, and send the whole result again when it changes. A script may call `set_result` at any time, also before it ends, and the window follows
+- The texts are plain text: control characters and text direction marks are removed and nothing is interpreted as markup. All texts of one result together may hold up to 262,144 characters. A `fraction` outside 0 to 1, a text over its limit and more rows or sections than allowed fail with `invalid_request` naming the limit, and the previous progress or result stays
+- Text that holds a [secret handle](#scrollback-and-secrets) and the values typed for the run through `ui.secret` are replaced by `<secret>` before they are shown or kept in the history. Over the local API the connection's own bearer token is replaced too. Only the whole value is matched, so do not print a part of a secret
+- Only a run Transitus started shows them: a run from the Scripts panel, a button or the Scripts search bar. A run started by `transitus-cli`, a scheduled job or another program through the local API is accepted without an error and shows nothing, so the same script runs everywhere
+- A script that sets no result still gets a window: the outcome and run facts on top and its output expanded below
+
+Lua:
+
+```lua
+for i, host in ipairs(hosts) do
+  transitus.run.set_progress{ fraction = (i - 1) / #hosts, message = host }
+  -- work on the host
+end
+transitus.run.set_result{
+  status = "success",
+  summary = #hosts .. " hosts checked",
+  rows = { { label = "Hosts", value = tostring(#hosts) } },
+}
+```
+
+JavaScript:
+
+```js
+await transitus.run.set_progress({ message: "reading the inventory" });
+await transitus.run.set_result({
+  status: "warning",
+  summary: "2 hosts did not answer",
+  sections: [{ title: "Failures", text: "web01\nweb02", monospace: true }],
+});
+```
+
+Python:
+
+```python
+from transitus import TransitusClient
+
+with TransitusClient.connect() as transitus:
+    transitus.run.set_progress(fraction=0.5, message="half way")
+    transitus.run.set_result(status="success", rows=[{"label": "Hosts", "value": "12"}])
+```
+
+[Bulk-create sessions from a CSV file](../scripting-examples.md#bulk-create-sessions-from-a-csv-file) shows both calls in a loop. The [built-in scripts](builtin-scripts.md) report their steps this way
 
 ### Run a command on a tab
 
@@ -406,6 +458,20 @@ To let a script act on every tab, add `tabs:any` to its manifest. The script's *
 -- api = ["tabs:read", "tabs:write", "tabs:any"]
 ```
 
+#### While a script runs
+
+A run that Transitus starts from the Scripts panel or a button holds the tab it is bound to until it ends, so nobody types into the tab while the script does. Only terminal and VNC tabs are held (SSH, Telnet, serial, local shell and VNC); RDP and file tabs are not, and a run bound to no tab holds nothing. A run started by `transitus-cli` never holds a tab
+
+A held tab shows a card over its terminal: `Running <script>`, a ring with the percentage and the message from [`run.set_progress`](#show-progress-and-a-result) (`In progress` while the script reports none), the time elapsed and **Cancel script**. The card also covers the tab in a detached window and in a tile. **Cancel script** only asks the run to stop: the button reads `Cancelling...` and the tab stays locked until the run has ended.
+
+- Blocked in a held tab: typing, paste (Ctrl+Shift+V and the menu), the mouse reaching a program in the terminal, focus reports, **Send to sessions**, a button of a [button bar](button-bars.md) that sends text or runs a script (a second script cannot start there; the notice names the running one), **Disconnect**, **Reconnect** and **Send keys** in the tab menu, **Disconnect** and **Reconnect** in the status bar, and Enter to reconnect. The send panel and the bars say that a script is running in the tab
+- Still usable: the wheel to scroll back, every dialog (host key and password prompts, questions of the script), the other tabs and the rest of the window. The card takes every click over the tab, so you cannot select text with the mouse in a held terminal; copy it after the run, or read it from the run's output
+- Closing the tab asks first: the tab's close button, middle click, Ctrl+W, **Close other tabs** and the two tab menu entries that close the tabs to one side, closing a tile and closing all tabs show `Cancel the running script?` and name the script. **Cancel script and close** cancels the run and closes the tab or tabs; **Cancel** leaves everything open. Several held tabs are asked about in one question. Closing the window of a detached tab with the window's own close button cancels the script and closes its tabs without this question. A remote end that closes the session releases the tab as before
+- Detaching a held tab to its own window keeps the lock and the card; a VNC tab's monitor window shows a banner instead
+- A tab is held by one run: starting another script on it from the Scripts panel or a button is refused with a notice that names the running script. The tab is free again when the run ends, however it ends
+- Another program that writes to the held tab through the API (`send_text`, `send_keys`, `run_command`, `button_bars.invoke`, `disconnect`) fails with `tab_busy`; reads such as `read_screen` and `read_text` still work. The run that holds the tab is not affected. `broadcast.send` and the send panel leave a held tab out and say how many tabs they skipped, for example `1 tab skipped: a script is running in it`
+- A run bound to a tab with `tabs:any` still holds only that one tab, not the tabs it opens or acts on
+
 ### Sessions scripts may not read
 
 Uncheck **Scripts may read this tab** in a session's properties (see [Sessions](sessions.md)) to keep the text of its tabs from every script, from `transitus-cli` and from the local API, whatever scopes they hold. The API shows the choice as `scripts_read_blocked: true`:
@@ -474,6 +540,7 @@ Script output goes to the run's window only (open it from **Script Run History**
 | `tab_not_bound` error | The run has no tab: `transitus-cli` without `--tab`, or no tab was open | Pass `--tab`, start it from a tab, or add `tabs:any` |
 | `tab_out_of_scope` error: ``reaches local shell tab 4`` | The script types into, runs a command in or broadcasts to a local shell tab without `tabs:local` | Add `tabs:local` to its manifest if it should reach local shells. See [Tab binding](#tab-binding) |
 | `tab_gone` error | The run's tab was closed while it ran, or is a restored tab that has not connected yet | Start the script again from an open, connected tab |
+| `tab_busy` error: `tab 3 is in use by the script ... until it ends` | A script that Transitus started holds the tab, and another program or script tried to type into it, run a command in it, press a button in it or disconnect it | Wait for the script to end or cancel it from the card on the tab; reads still work. See [While a script runs](#while-a-script-runs) |
 | "Grant void: the script changed since it was granted" | The script was edited after its grant was written | Check the change, then copy the new SHA-256 into `script-grants.toml` |
 | "The grants file script-grants.toml is invalid and grants nothing: ..." | A mistake in the grants file, named after the colon | Fix that entry; every grant is off until the file is valid |
 | `the script exceeded its time limit` (or memory, or instruction limit) | A run passed one of the limits | Simplify the script, or give waits a `timeout_ms` |

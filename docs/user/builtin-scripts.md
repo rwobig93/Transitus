@@ -22,9 +22,9 @@ Python scripts need the [local automation API](scripting.md#the-local-automation
 1. Open the host from a saved SSH session. A tab opened with quick connect is refused by every script that can change something
 2. Select that tab, then open the **Scripts** panel
 3. In the **Built-in** group choose **Run (Prompt All)** under the script. The parameter form opens with the defaults filled in
-4. Fill in the values and choose **Run**. A row for the script appears in **Script Run History** with a **Running** pill; choose it to follow the log as the commands run
+4. Fill in the values and choose **Run**. A row for the script appears in **Script Run History** with a **Running** pill and the percentage the script reports; choose it to follow the log as the commands run. A card covers the tab for the whole run: `Running` and the script's name, a ring with the percentage and the step it is on, the time elapsed and **Cancel script**
 5. Answer the questions as they appear: the sudo password (once) and the confirmation of the plan
-6. Read the summary at the end of the output. It lists every step as applied, skipped, failed or not run
+6. Read the result at the end: choose the run's row in **Script Run History** and its window opens with a **Summary**: the outcome, the host, whether changes were applied, whether a reboot is needed, how long it took and the numbers that matter for that script (sizes, counts, certificates). Below it a collapsed **Steps** section lists every step as applied, skipped, failed or not run, and further sections hold notes, the next actions and the script's own tables. The full log is the **Output** section. **Copy summary** copies the Summary
 
 You can also find a built-in script by name in the **Search scripts** box of the bar beside the drawer tabs while the **Scripts** tab is active: choose it from the list and its **Run (Defaults)**, **Run (Prompt All)** and **Properties** buttons appear beside the box
 
@@ -56,6 +56,7 @@ Every script follows the same steps in this order:
 - Before the confirmation the script refuses to send a command that changes the host, and it checks the tab again before every change
 - A command that does not finish in time gets Ctrl-C once, and then nothing more is typed into the tab. The summary says what to check
 - The script never reboots the host. It tells you when a reboot is needed
+- The tab takes no input while the script runs: the card over it blocks typing, paste, the mouse, **Send to sessions** and the button bars, and the tab cannot be disconnected, and closing it asks first because it cancels the script. **Cancel script** asks the run to stop and the tab stays locked until it has. See [While a script runs](scripting.md#while-a-script-runs)
 
 Phrases you type to confirm a destructive step:
 
@@ -334,6 +335,7 @@ The commands are the same on every family
 | `tab 3 was not opened from a saved SSH session` | The tab came from quick connect | Save the host as a session and open it from there |
 | `tab 3 is a Telnet session, not SSH` or `is not a terminal tab` | The tab is not an SSH terminal | Start the script from an SSH terminal tab |
 | `tab_out_of_scope` | The run touched a tab other than the one it started from. Built-in scripts do not, so a copy you edited did | Start the script from the tab it should act on, see [Tab binding](scripting.md#tab-binding) |
+| `tab_busy` or `A script is running in this tab` | Another script holds the tab, or a program tried to write to a tab a script run holds | Wait for the running script to end, or cancel it from the card on the tab |
 | `tab_not_bound` or `this run is not bound to a tab` | The run has no tab: `transitus-cli` without `--tab`, or no tab was open | Pass `--tab`, or run it from the Scripts panel with a tab selected |
 | `tab 3 no longer shows the session it showed when the run started` | The tab was closed or reconnected to something else mid-run | Check what ran in the summary, then start again |
 | `<distribution> (<family>) is not supported by this script` | The script changes things and the distribution is not RHEL, Debian or SUSE family | Use a supported host |

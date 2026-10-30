@@ -61,6 +61,8 @@ transitus-cli run-script show-version.lua --tab "core-sw1"
 
 See [Bind a run to a tab](../cli-scheduling.md#bind-a-run-to-a-tab) and [Tab binding](scripting.md#tab-binding)
 
+`transitus-cli` does not show the progress or the result a script reports, and a command line run never locks its tab. Its writes to a tab that a run started in Transitus holds fail with `tab_busy`, see [While a script runs](scripting.md#while-a-script-runs)
+
 ## Built-in scripts
 
 The scripts installed with Transitus run by name with the `builtin:` prefix, with the same `--arg`, `--tab` and `--non-interactive` options as any script

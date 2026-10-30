@@ -53,11 +53,14 @@ end
 
 local existing = transitus.sessions.list{ folder = folder.id }
 local created = 0
-local first = true
+local skipped = {}
+local lines = {}
 for line in string.gmatch(transitus.fs.read{ path = csv_path }, "[^\r\n]+") do
-	if first then
-		first = false -- the header row
-	else
+	table.insert(lines, line)
+end
+local total = #lines - 1 -- the first line is the header row
+for index, line in ipairs(lines) do
+	if index > 1 then
 		local row = split(line)
 		local name, host, port, profile = row[1], row[2], tonumber(row[3]), row[4]
 		if name == "" or host == "" or port == nil then
@@ -71,6 +74,7 @@ for line in string.gmatch(transitus.fs.read{ path = csv_path }, "[^\r\n]+") do
 			end
 		end
 		if find_by_name(existing, name) then
+			table.insert(skipped, name .. ": already exists")
 			print("skipped " .. name .. " (exists)")
 		else
 			local session = transitus.sessions.create{
@@ -87,6 +91,21 @@ for line in string.gmatch(transitus.fs.read{ path = csv_path }, "[^\r\n]+") do
 			created += 1
 			print("created " .. session.name)
 		end
+		-- Shown on the tab's card and in the run history; a run without a window accepts the call and shows nothing.
+		transitus.run.set_progress{ fraction = (index - 1) / total, message = name }
 	end
 end
+
+local result = {
+	status = "success",
+	summary = string.format("%d created, %d skipped in folder %s", created, #skipped, folder.name),
+	rows = {
+		{ label = "Created", value = tostring(created) },
+		{ label = "Skipped", value = tostring(#skipped) },
+	},
+}
+if #skipped > 0 then
+	result.sections = { { title = "Skipped", text = table.concat(skipped, "\n") } }
+end
+transitus.run.set_result(result)
 print(string.format("done: %d created in folder %s", created, folder.name))

@@ -31,8 +31,8 @@
 //!   `assert!`s remain on gateway packets. KDC proxy (MS-KKDCP) is not used.
 //! - Codecs: RemoteFX, planar, interleaved RLE and uncompressed bitmaps through
 //!   `ironrdp-session`. EGFX (`ironrdp-egfx` 0.3) only decodes AVC420 (needs an H.264 decoder)
-//!   and uncompressed surfaces itself; not offered. Bulk compression is on (RDP 6.1, decoded by
-//!   `ironrdp-session` on both update paths).
+//!   and uncompressed surfaces itself; not offered. Bulk compression is off: the connector cannot
+//!   decompress the Share Data PDUs of a Deactivate-Reactivate sequence.
 //! - Resize and desktop scale: `ironrdp-displaycontrol` monitor layouts ([`display`]);
 //!   multi-monitor layouts and what IronRDP lacks for them in [`multimonitor`] (7-3).
 //! - Virtual channels (7-4, [`channels`]): clipboard text (`ironrdp-cliprdr`) and one shared

@@ -54,6 +54,7 @@ use crate::strings;
 use crate::style;
 use crate::theme;
 use crate::widgets::named_button::with_reason;
+use crate::widgets::readonly_text::CopyMark;
 use crate::widgets::ui::ButtonKind;
 
 /// What the rest of the app can ask of the viewer.
@@ -78,6 +79,10 @@ pub enum Message {
     FitToggled,
     HexScrolled(HexScroll),
     FindOpen,
+    /// Copy the whole text to the clipboard.
+    CopyText,
+    /// The `Copied` mark of copy number `.0` is over.
+    CopyEnded(u32),
     FindChanged(String),
     FindNext,
     FindPrevious,
@@ -171,6 +176,8 @@ struct Ready {
     fit: bool,
     hex: HexScroll,
     find: Find,
+    /// The Copy button's `Copied` mark.
+    copy: CopyMark,
 }
 
 /// Width of one character of the monospace text, in units of the text size, with some margin.
@@ -202,7 +209,13 @@ impl Ready {
             fit: true,
             hex: HexScroll::default(),
             find: Find::default(),
+            copy: CopyMark::default(),
         }
+    }
+
+    /// The whole text, which is what Copy puts on the clipboard.
+    fn copy_text(&self) -> Option<String> {
+        self.text.as_ref().map(Content::text)
     }
 
     /// Lines wrap when asked to, except under line numbers, which need one row per line.
@@ -424,6 +437,15 @@ impl FileViewer {
                 ready.find.open();
                 task = iced::widget::operation::focus(self.find_id.clone());
             }
+            Message::CopyText => {
+                if let Some(text) = ready.copy_text() {
+                    task = Task::batch([
+                        iced::clipboard::write(text),
+                        ready.copy.start(Message::CopyEnded),
+                    ]);
+                }
+            }
+            Message::CopyEnded(copy) => ready.copy.end(copy),
             Message::FindChanged(query) => {
                 ready.search(query);
                 task = ready.follow_match(&self.scroll_id);
@@ -541,11 +563,20 @@ impl FileViewer {
                         tooltip::Position::Bottom,
                     )
                 };
-                tools = tools.push(wrap).push(numbers).push(Self::tool(
-                    strings::VIEWER_FIND,
-                    Message::FindOpen,
-                    ready.find.is_open(),
-                ));
+                let copy = if ready.copy.showing() {
+                    strings::VIEWER_COPIED
+                } else {
+                    strings::VIEWER_COPY
+                };
+                tools = tools
+                    .push(wrap)
+                    .push(numbers)
+                    .push(Self::tool(
+                        strings::VIEWER_FIND,
+                        Message::FindOpen,
+                        ready.find.is_open(),
+                    ))
+                    .push(Self::tool(copy, Message::CopyText, ready.copy.showing()));
             }
             Mode::Image => {
                 tools = tools

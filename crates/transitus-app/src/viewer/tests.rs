@@ -417,6 +417,90 @@ fn line_numbers_are_refused_above_the_line_cap() {
     assert!(!ready(&mut viewer).line_numbers, "one above the cap");
 }
 
+/// The clipboard writes a task starts.
+fn clipboard_writes(task: Task<Message>) -> Vec<String> {
+    use iced::futures::StreamExt;
+    use std::task::{Context, Poll, Waker};
+
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+        return Vec::new();
+    };
+    let mut context = Context::from_waker(Waker::noop());
+    let mut found = Vec::new();
+    loop {
+        let next = std::pin::pin!(stream.next());
+        match std::future::Future::poll(next, &mut context) {
+            Poll::Ready(Some(iced_runtime::Action::Clipboard(
+                iced_runtime::clipboard::Action::Write { contents, .. },
+            ))) => found.push(contents),
+            Poll::Ready(Some(_)) => {}
+            Poll::Ready(None) | Poll::Pending => return found,
+        }
+    }
+}
+
+#[tokio::test]
+async fn copy_puts_the_whole_text_on_the_clipboard_exactly() {
+    for text in [
+        "alpha beta\nBeta gamma beta\n",
+        "one\r\ntwo\r\n\r\nthree",
+        "caf\u{e9} \u{1f600} \u{65e5}\u{672c}\u{8a9e}\nline two",
+        "",
+    ] {
+        let mut viewer = viewer_with(lines_document(text.to_owned()));
+        let update = viewer.update(Message::CopyText);
+        assert_eq!(clipboard_writes(update.task), [text], "{text:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_copy_button_reads_copied_until_its_own_mark_ends() {
+    let mut viewer = viewer_with(document(Mode::Text));
+    let label = |viewer: &FileViewer| {
+        let texts = shown(viewer);
+        (
+            texts.contains(&strings::VIEWER_COPY.to_owned()),
+            texts.contains(&strings::VIEWER_COPIED.to_owned()),
+        )
+    };
+    assert_eq!(label(&viewer), (true, false));
+
+    let _ = viewer.update(Message::CopyText);
+    assert_eq!(label(&viewer), (false, true));
+
+    let _ = viewer.update(Message::CopyText);
+    viewer.update(Message::CopyEnded(1));
+    assert_eq!(
+        label(&viewer),
+        (false, true),
+        "the first copy's mark is stale"
+    );
+    viewer.update(Message::CopyEnded(2));
+    assert_eq!(label(&viewer), (true, false));
+}
+
+#[test]
+fn only_the_text_toolbar_has_the_copy_button() {
+    for (mode, has) in [(Mode::Text, true), (Mode::Image, false), (Mode::Hex, false)] {
+        let viewer = viewer_with(document(mode));
+        assert_eq!(
+            shown(&viewer).contains(&strings::VIEWER_COPY.to_owned()),
+            has,
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn a_file_without_text_copies_nothing() {
+    let mut binary = document(Mode::Hex);
+    binary.text = None;
+    let mut viewer = viewer_with(binary);
+    let update = viewer.update(Message::CopyText);
+    assert!(clipboard_writes(update.task).is_empty());
+    assert!(!ready(&mut viewer).copy.showing());
+}
+
 #[test]
 fn the_gutter_is_still_drawn_when_the_view_is_scrolled_sideways() {
     let wide = format!("{}\nshort\n", "x".repeat(400));

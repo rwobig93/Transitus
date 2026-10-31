@@ -11,14 +11,47 @@ use crate::style;
 /// How long a Copy button reads `Copied`.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
+/// The state of a Copy button that reads `Copied` for a moment after a copy.
+#[derive(Default)]
+pub struct CopyMark {
+    /// Copies so far; the latest one's mark is the one showing.
+    copies: u32,
+    copied: bool,
+}
+
+impl CopyMark {
+    /// Whether the button should read `Copied`.
+    pub fn showing(&self) -> bool {
+        self.copied
+    }
+
+    /// Starts the mark. The returned task makes `ended` carry the copy's number back to
+    /// [`Self::end`] once the mark is over.
+    pub fn start<M: Send + 'static>(
+        &mut self,
+        ended: impl Fn(u32) -> M + Send + 'static,
+    ) -> Task<M> {
+        self.copies += 1;
+        self.copied = true;
+        let copy = self.copies;
+        // The timer starts inside the task: `update` runs outside a runtime.
+        Task::perform(async { tokio::time::sleep(COPIED_FOR).await }, move |()| {
+            ended(copy)
+        })
+    }
+
+    /// The mark of copy number `copy` is over; a mark of an older copy is ignored.
+    pub fn end(&mut self, copy: u32) {
+        self.copied &= copy != self.copies;
+    }
+}
+
 /// A read-only text editor over `text`, and whether the last Copy of it is still showing.
 #[derive(Default)]
 pub struct ReadonlyText {
     text: String,
     content: text_editor::Content,
-    /// Copies so far; the latest one's `Copied` mark is the one showing.
-    copies: u32,
-    copied: bool,
+    mark: CopyMark,
 }
 
 impl ReadonlyText {
@@ -44,7 +77,7 @@ impl ReadonlyText {
 
     /// Whether the Copy button should read `Copied`.
     pub fn copied(&self) -> bool {
-        self.copied
+        self.mark.showing()
     }
 
     /// Puts the text on the clipboard and starts the `Copied` mark; `ended` makes the message
@@ -53,21 +86,15 @@ impl ReadonlyText {
         &mut self,
         ended: impl Fn(u32) -> M + Send + 'static,
     ) -> Task<M> {
-        self.copies += 1;
-        self.copied = true;
-        let copy = self.copies;
         Task::batch([
             iced::clipboard::write(self.text.clone()),
-            // The timer starts inside the task: `update` runs outside a runtime.
-            Task::perform(async { tokio::time::sleep(COPIED_FOR).await }, move |()| {
-                ended(copy)
-            }),
+            self.mark.start(ended),
         ])
     }
 
     /// The `Copied` mark of copy number `copy` is over; a mark of an older copy is ignored.
     pub fn copy_ended(&mut self, copy: u32) {
-        self.copied &= copy != self.copies;
+        self.mark.end(copy);
     }
 
     /// The editor, filling its height; `on_action` makes the message of an editor action,

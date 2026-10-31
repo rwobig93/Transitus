@@ -1696,6 +1696,8 @@ pub const VIEWER_WRAP_OFF_WITH_NUMBERS: &str = "Lines do not wrap while line num
 pub const VIEWER_NUMBERS_TOO_MANY_LINES: &str =
     "Line numbers are not offered for a file with this many lines";
 pub const VIEWER_FIND: &str = "Find";
+pub const VIEWER_COPY: &str = "Copy";
+pub const VIEWER_COPIED: &str = "Copied";
 pub const VIEWER_FIND_PLACEHOLDER: &str = "Find in file";
 pub const VIEWER_FIND_NEXT: &str = "Next";
 pub const VIEWER_FIND_PREVIOUS: &str = "Previous";

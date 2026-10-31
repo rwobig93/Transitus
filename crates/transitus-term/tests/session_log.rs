@@ -16,6 +16,7 @@ use transitus_term::scrollback::{Scrollback, ScrollbackConfig};
 use transitus_term::session_log::{
     DEFAULT_FILENAME_TEMPLATE, LogMode, LogRetention, LogToken, SessionLogConfig, SessionLogError,
     SessionLogPolicy, SessionLogger, SessionMetadata, SweepReport, resolve_file_name,
+    validate_template,
 };
 
 /// 2023-11-14T22:13:20Z
@@ -975,4 +976,34 @@ fn the_local_offset_decides_when_the_day_changes() {
         paths[1].file_name().expect("name"),
         "2023-11-16_core-sw1.log"
     );
+}
+
+#[test]
+fn validate_template_accepts_every_token_and_rejects_unusable_formats() {
+    for good in [
+        DEFAULT_FILENAME_TEMPLATE,
+        "{date}_{session}_{user}.log",
+        "{host}_{port}_{date}.log",
+        "{user}.log",
+        "{session}",
+    ] {
+        assert!(validate_template(good).is_ok(), "{good}");
+    }
+    for bad in [
+        "{nope}.log",
+        "{session}/x.log",
+        r"..\{session}.log",
+        "..",
+        "",
+        "{session",
+        "a:{session}.log",
+    ] {
+        assert!(
+            matches!(
+                validate_template(bad),
+                Err(SessionLogError::InvalidTemplate(_))
+            ),
+            "{bad:?} should be rejected"
+        );
+    }
 }

@@ -426,6 +426,7 @@ pub(super) fn changed_settings(credential: Option<CredentialRef>) -> UserSetting
         vault_idle_lock_minutes: Some(5),
         lock_vault_on_screen_lock: true,
         session_log_retention_days: Some(30),
+        session_log_name_format: Some("{date}_{host}.log".into()),
         osc52_policy: Osc52Policy::Deny,
         proxy: custom_proxy(credential),
         ssh_host_key: SshHostKeySettings {
@@ -717,6 +718,7 @@ fn every_user_setting_is_classified() {
         pkcs11_module_path: Some("/module".into()),
         script_library_dir: Some("/scripts".into()),
         session_log_retention_days: Some(1),
+        session_log_name_format: Some("{session}.log".into()),
         windows_not_remembered: ["profiles".to_owned()].into(),
         ..UserSettings::default()
     };
@@ -748,6 +750,25 @@ fn an_export_without_the_screen_lock_switch_imports_it_as_off() {
         .remove("lock_vault_on_screen_lock");
     let old: PortableSettings = serde_json::from_value(json).expect("an older export loads");
     assert!(!old.lock_vault_on_screen_lock);
+}
+
+#[test]
+fn an_export_without_the_log_name_format_imports_the_default_name() {
+    let mut json =
+        serde_json::to_value(PortableSettings::of(&changed_settings(None))).expect("json");
+    assert_eq!(json["session_log_name_format"], "{date}_{host}.log");
+    json.as_object_mut()
+        .expect("object")
+        .remove("session_log_name_format");
+    let old: PortableSettings = serde_json::from_value(json).expect("an older export loads");
+    assert_eq!(old.session_log_name_format, None);
+
+    let mut user = changed_settings(None);
+    old.apply_to(&mut user, &LockedFields::default());
+    assert_eq!(
+        user.session_log_name_format, None,
+        "the import sets it back"
+    );
 }
 
 #[test]
@@ -799,6 +820,7 @@ fn every_portable_field_has_a_key_and_nothing_else_is_written() {
         host_key_tofu: _,
         host_key_strict_kex_required: _,
         host_key_allow_legacy_algorithms: _,
+        session_log_name_format: _,
     } = portable;
     let ProxyMode::Custom(ProxyConfig { credential, .. }) = proxy else {
         unreachable!("the sample proxy is custom")

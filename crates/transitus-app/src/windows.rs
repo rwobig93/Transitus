@@ -145,6 +145,9 @@ pub enum WindowRole {
     /// The standing warnings of one session, in a window of its own (`session_warnings`); one per
     /// tab. The OS or the title bar closes it directly.
     SessionWarnings,
+    /// The session log file name formats and tokens (`dialogs::log_format_help`); at most one is
+    /// open. The OS or the title bar closes it directly.
+    LogFormatHelp,
 }
 
 impl WindowRole {
@@ -170,6 +173,7 @@ impl WindowRole {
             Self::ScriptProperties => Some(ChildKind::ScriptProperties),
             Self::ScriptRun => Some(ChildKind::ScriptRun),
             Self::SessionWarnings => Some(ChildKind::SessionWarnings),
+            Self::LogFormatHelp => Some(ChildKind::LogFormatHelp),
             Self::Main | Self::Workspace | Self::RemoteMonitor => None,
         }
     }
@@ -1487,6 +1491,7 @@ mod tests {
             WindowRole::ScriptProperties,
             WindowRole::ScriptRun,
             WindowRole::SessionWarnings,
+            WindowRole::LogFormatHelp,
         ];
         for role in titled {
             assert!(

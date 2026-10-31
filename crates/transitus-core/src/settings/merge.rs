@@ -84,6 +84,9 @@ pub struct EffectiveSettings {
     /// Days after which start-up deletes old session logs, clamped to 1-[`MAX_SESSION_LOG_RETENTION_DAYS`];
     /// `None` (a stored `0` too) keeps them. Only the user sets it.
     pub session_log_retention_days: Option<u16>,
+    /// The session log file name format, trimmed; `None` (an empty one too) is the default. Only
+    /// the user sets it.
+    pub session_log_name_format: Option<String>,
     pub osc52_policy: Osc52Policy,
     pub local_api_enabled: bool,
     pub proxy: ProxyMode,
@@ -373,6 +376,11 @@ pub fn resolve_settings(
             update_mode,
             session_logging_default,
             session_log_retention_days,
+            session_log_name_format: user
+                .and_then(|u| u.session_log_name_format.as_deref())
+                .map(str::trim)
+                .filter(|format| !format.is_empty())
+                .map(str::to_owned),
             osc52_policy,
             local_api_enabled,
             proxy,
@@ -463,6 +471,7 @@ mod tests {
             lock_vault_on_screen_lock: false,
             session_logging_default: true,
             session_log_retention_days: None,
+            session_log_name_format: None,
             osc52_policy: Osc52Policy::Allow,
             local_api_enabled: true,
             proxy: ProxyMode::Custom(ProxyConfig {
@@ -551,6 +560,35 @@ mod tests {
             resolve_settings(&policy, None, &default)
                 .0
                 .session_log_retention_days,
+            None
+        );
+    }
+
+    #[test]
+    fn the_session_log_name_format_is_trimmed_and_an_empty_one_is_the_default() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        let resolve = |format: Option<&str>| {
+            let user = UserSettings {
+                session_log_name_format: format.map(str::to_owned),
+                ..UserSettings::default()
+            };
+            resolve_settings(&policy, Some(&user), &default)
+                .0
+                .session_log_name_format
+        };
+
+        assert_eq!(resolve(None), None);
+        assert_eq!(resolve(Some("")), None);
+        assert_eq!(resolve(Some("   ")), None);
+        assert_eq!(
+            resolve(Some(" {date}_{host}.log ")).as_deref(),
+            Some("{date}_{host}.log")
+        );
+        assert_eq!(
+            resolve_settings(&policy, None, &default)
+                .0
+                .session_log_name_format,
             None
         );
     }

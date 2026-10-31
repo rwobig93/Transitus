@@ -369,7 +369,30 @@ Clipboard write is allowed by default so remote editors can copy to your clipboa
 
 ### Session logging
 
-Transcript logging is off by default. Each session chooses under **Logging** in the Terminal group of the session editor: **Off for this session** or **On for this session**. Until it chooses, the session inherits the **Logging** row of its [protocol profile](profiles.md#protocol-profiles), which is off unless you turn it on, for example in the default profile of SSH, Telnet or Serial to log every session of that protocol. A session set to **Off** never logs, even when its profile has logging on, and a session set to **On** logs even when its profile has it off. Logs are written to `session-logs` in the data folder as plain text, one file per session and local day named `{date}_{session}.log` (for example `2026-10-30_core-sw1.log`), rotated at 16 MiB. Every connection to the session on the same day appends to that file, and each connection begins with a separator line such as `--- 2026-10-30T14:02:11+01:00 | core-sw1 | ssh admin@10.0.0.1:22 ---` (a reconnect writes another one, and a session still connected at local midnight continues in the next day's file after one). A number like `-2` is added to a name only while another open log holds it, for example the same session open in two tabs at once. The name is built from the session's own values (name, host, port, protocol, user, folder) and the local date and time; text that is not safe in a file name becomes `_`, and `.log` is always the ending. A transcript is not redacted: it contains everything the host printed, including anything echoed. Old transcripts are kept until you delete them, unless you set **Delete logs older than** under **File system** in [Settings](settings.md#file-system), which permanently removes `.log` files older than that many days each time Transitus starts. An administrator can force logging off for every session, whatever the session or its profile chooses, or make logging the starting value that profiles and sessions may still change ([policy](../admin/policy-reference.md#what-each-setting-does))
+Transcript logging is off by default. Each session chooses under **Logging** in the Terminal group of the session editor: **Off for this session** or **On for this session**. Until it chooses, the session inherits the **Logging** row of its [protocol profile](profiles.md#protocol-profiles), which is off unless you turn it on, for example in the default profile of SSH, Telnet or Serial to log every session of that protocol. A session set to **Off** never logs, even when its profile has logging on, and a session set to **On** logs even when its profile has it off. Logs are written to `session-logs` in the data folder as plain text, one file per session and local day named `{date}_{session}.log` (for example `2026-10-30_core-sw1.log`), rotated at 16 MiB. Every connection to the session on the same day appends to that file, and each connection begins with a separator line such as `--- 2026-10-30T14:02:11+01:00 | core-sw1 | ssh admin@10.0.0.1:22 ---` (a reconnect writes another one, and a session still connected at local midnight continues in the next day's file after one). A number like `-2` is added to a name only while another open log holds it, for example the same session open in two tabs at once. The name is built from the session's own values (name, host, port, protocol, user, folder) and the local date and time; text that is not safe in a file name becomes `_`, and `.log` is always the ending. [Log file names](#log-file-names) lists the tokens and how to choose another name. A transcript is not redacted: it contains everything the host printed, including anything echoed. Old transcripts are kept until you delete them, unless you set **Delete logs older than** under **File system** in [Settings](settings.md#file-system), which permanently removes `.log` files older than that many days each time Transitus starts. An administrator can force logging off for every session, whatever the session or its profile chooses, or make logging the starting value that profiles and sessions may still change ([policy](../admin/policy-reference.md#what-each-setting-does))
+
+#### Log file names
+
+**Log file name** under **File system** in [Settings](settings.md#file-system) replaces the default `{date}_{session}.log` with a format of your own; its **i** button opens a window with common formats to copy. A format is text with tokens in braces:
+
+| Token | Becomes |
+| --- | --- |
+| `{date}` | The local date, `YYYY-MM-DD` |
+| `{time}` | The local time, `HHMMSS` |
+| `{year}`, `{month}`, `{day}` | Parts of the local date: four digits, then two each |
+| `{hour}`, `{minute}`, `{second}` | Parts of the local time, two digits each, 00 to 23 for the hour |
+| `{session}` | The session name |
+| `{host}` | The host name or address |
+| `{protocol}` | `ssh`, `sftp`, `scp`, `ftp`, `ftps`, `telnet`, `serial` or `local` |
+| `{folder}` | The folder holding the saved session; empty for a session at the top level or one not saved |
+| `{user}` | The login name; empty when it is asked for after connecting, and always for Telnet |
+| `{port}` | The port number; empty for serial and local sessions |
+
+- `.log` is added when the format does not end in it, and slashes, `:` and the other characters a file name cannot hold are refused
+- A token with no value is left out together with the `_` next to it, so `{session}_{user}.log` gives `core-sw1.log` when no login is known
+- Connections whose names come out the same append to one file. A format with `{time}` therefore makes one file per connection, and one without a date keeps a single file per session across days
+- A session still connected when the local day changes moves on to the next day's file only when the format has `{date}`, `{year}`, `{month}` or `{day}`
+- A format that cannot make a name for a session, such as `{user}.log` for a session without a known login, gives that session the default name
 
 ### Tab text
 

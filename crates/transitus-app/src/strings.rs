@@ -210,6 +210,47 @@ pub fn session_log_retention_label(days: Option<u16>) -> String {
     }
 }
 
+pub const LABEL_SESSION_LOG_NAME_FORMAT: &str = "Log file name";
+pub const DESC_SESSION_LOG_NAME_FORMAT: &str = "The name new session logs get, built from tokens such as {date} and {session}. Leave empty for the default, {date}_{session}.log. The i button lists the tokens and common formats";
+pub const NOTE_SESSION_LOG_NAME_INVALID: &str =
+    "This format cannot make a file name, so it was not saved";
+pub const LOG_FORMAT_HELP_TIP: &str = "File name formats and tokens";
+
+/// The session log name format row's value: the format, or the default it stands for.
+pub fn session_log_name_label(format: Option<&str>) -> String {
+    match format {
+        Some(format) => format.to_owned(),
+        None => format!(
+            "Default ({})",
+            transitus_term::session_log::DEFAULT_FILENAME_TEMPLATE
+        ),
+    }
+}
+
+// Session log file name help window
+pub const LOG_FORMAT_HELP_TITLE: &str = "Session log file names";
+pub const LOG_FORMAT_HELP_EXAMPLES: &str = "Common formats";
+pub const LOG_FORMAT_HELP_SAMPLE: &str = "Examples are for the SSH session core-sw1 in the folder Lab, logged in as admin at 10.0.0.1 port 22, on 14 November 2023 at 22:13:20";
+pub const LOG_FORMAT_HELP_DEFAULT: &str = "The default";
+pub const LOG_FORMAT_HELP_COPY: &str = "Copy this format";
+pub const LOG_FORMAT_HELP_TOKENS: &str = "Tokens";
+pub const LOG_FORMAT_HELP_NOTES: &str = "How names are made";
+pub const LOG_FORMAT_HELP_NOTE_LINES: [&str; 7] = [
+    "Paste a format into Log file name and choose Apply. Leave the field empty to go back to the default",
+    "Dates and times are your local time. Text that is not safe in a file name becomes _, and slashes are not allowed",
+    ".log is added when the format does not end in it",
+    "Every connection that gets the same name appends to the same file, after a separator line. A format with {time} makes one file per connection",
+    "A session still connected when the day changes moves on to the next day's file, when the format has a date token",
+    "{user} is empty when the login is asked for after connecting, and a token with no value is left out with the _ before it",
+    "While another open log has the same name, -2, -3 and so on is added",
+];
+pub const LOG_FORMAT_HELP_CLOSE: &str = "Close";
+
+/// The title of the session log file name help window.
+pub fn log_format_help_window_title() -> String {
+    format!("{LOG_FORMAT_HELP_TITLE} - {APP_NAME}")
+}
+
 // Import and export: the settings section and its window
 pub const SECTION_IMPORT_EXPORT: &str = "Import and export";
 pub const IMPORT_EXPORT_INTRO: &str = "Export saves sessions, folders, profiles, button bars and, if you choose, credentials to one encrypted file. Import brings them into this install";
@@ -319,6 +360,7 @@ pub const fn setting_label(key: transitus_import::SettingKey) -> &'static str {
         SettingKey::HostKeyTofu => "SSH: ask about unknown hosts",
         SettingKey::HostKeyStrictKex => "SSH: require strict key exchange",
         SettingKey::HostKeyLegacyAlgorithms => "SSH: accept legacy host key algorithms",
+        SettingKey::SessionLogNameFormat => "Session log file name",
     }
 }
 
@@ -5611,6 +5653,7 @@ pub const WINDOW_FAILURE_DETAIL: &str = "Failure details";
 pub const WINDOW_SCRIPT_PROPERTIES: &str = "Script properties";
 pub const WINDOW_SCRIPT_RUN: &str = "Script results";
 pub const WINDOW_SESSION_WARNINGS: &str = "Session warnings";
+pub const WINDOW_LOG_FORMAT_HELP: &str = "Log file name help";
 
 pub fn window_memory_label(not_remembered: usize) -> String {
     match not_remembered {

@@ -1035,7 +1035,7 @@ impl Sessions {
                 .data_dir
                 .as_ref()
                 .map(|dir| dir.join(transitus_core::paths::SESSION_LOG_DIR_NAME)),
-            name_format: None,
+            name_format: effective.session_log_name_format.clone(),
         }
     }
 

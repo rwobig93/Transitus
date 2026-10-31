@@ -500,6 +500,11 @@ pub struct UserSettings {
     /// stored `0` means off and resolution clamps it to [`crate::settings::MAX_SESSION_LOG_RETENTION_DAYS`].
     #[serde(default)]
     pub session_log_retention_days: Option<u16>,
+    /// The session log file name format (`{date}_{session}.log` style); `None` keeps the
+    /// default. Only the user sets it; the settings screen checks it before saving, and a log
+    /// whose name it cannot form falls back to the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_log_name_format: Option<String>,
     pub osc52_policy: Osc52Policy,
     /// Whether the local automation JSON-RPC API (8-3) runs at all: on by default (decision D7,
     /// it is local-only and token-protected), and an admin policy can force it off.
@@ -634,6 +639,7 @@ impl Default for UserSettings {
             lock_vault_on_screen_lock: default_lock_vault_on_screen_lock(),
             session_logging_default: false,
             session_log_retention_days: None,
+            session_log_name_format: None,
             osc52_policy: Osc52Policy::default(),
             local_api_enabled: true,
             proxy: ProxyMode::default(),
@@ -1076,6 +1082,39 @@ mod tests {
         std::fs::write(&path, old).expect("write");
         let loaded = store.load().expect("an old file loads").into_value();
         assert_eq!(loaded.session_log_retention_days, None);
+    }
+
+    /// The session log name format is absent from a default file, loads as `None` when missing
+    /// and keeps a stored format.
+    #[test]
+    fn the_session_log_name_format_loads_as_default_and_keeps_a_stored_format() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        let path = dir.path().join("settings.toml");
+
+        store.save(&UserSettings::default()).expect("save");
+        let off = std::fs::read_to_string(&path).expect("read");
+        assert!(!off.contains("session_log_name_format"), "{off}");
+        let loaded = store.load().expect("load").into_value();
+        assert_eq!(loaded.session_log_name_format, None);
+
+        store
+            .save(&UserSettings {
+                session_log_name_format: Some("{date}_{host}.log".to_owned()),
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let on = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            on.contains("session_log_name_format = \"{date}_{host}.log\""),
+            "{on}"
+        );
+        let loaded = store.load().expect("load").into_value();
+        assert_eq!(
+            loaded.session_log_name_format.as_deref(),
+            Some("{date}_{host}.log")
+        );
     }
 
     /// A settings file written before the host key settings existed loads with none set and keeps
@@ -1685,6 +1724,7 @@ mod tests {
             lock_vault_on_screen_lock: true,
             session_logging_default: true,
             session_log_retention_days: None,
+            session_log_name_format: Some("{date}_{host}.log".to_owned()),
             osc52_policy: Osc52Policy::Prompt,
             local_api_enabled: true,
             proxy: ProxyMode::Custom(ProxyConfig {
@@ -1757,6 +1797,7 @@ mod tests {
             lock_vault_on_screen_lock: true,
             session_logging_default: true,
             session_log_retention_days: None,
+            session_log_name_format: None,
             osc52_policy: Osc52Policy::Allow,
             local_api_enabled: true,
             proxy: ProxyMode::Custom(ProxyConfig {

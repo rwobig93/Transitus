@@ -75,11 +75,14 @@ pub enum ChildKind {
     /// The standing warnings of one session; one window per tab. The OS or the title bar closes
     /// it directly.
     SessionWarnings,
+    /// The session log file name formats and tokens; at most one is open. The OS or the title bar
+    /// closes it directly.
+    LogFormatHelp,
 }
 
 impl ChildKind {
     /// Every kind, in the order the settings list them.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Settings,
         Self::ImportExport,
         Self::SessionProperties,
@@ -93,6 +96,7 @@ impl ChildKind {
         Self::ScriptProperties,
         Self::ScriptRun,
         Self::SessionWarnings,
+        Self::LogFormatHelp,
     ];
 
     /// What the settings call windows of this kind.
@@ -111,6 +115,7 @@ impl ChildKind {
             Self::ScriptProperties => strings::WINDOW_SCRIPT_PROPERTIES,
             Self::ScriptRun => strings::WINDOW_SCRIPT_RUN,
             Self::SessionWarnings => strings::WINDOW_SESSION_WARNINGS,
+            Self::LogFormatHelp => strings::WINDOW_LOG_FORMAT_HELP,
         }
     }
 
@@ -129,6 +134,7 @@ impl ChildKind {
             Self::ScriptProperties => WindowRole::ScriptProperties,
             Self::ScriptRun => WindowRole::ScriptRun,
             Self::SessionWarnings => WindowRole::SessionWarnings,
+            Self::LogFormatHelp => WindowRole::LogFormatHelp,
         }
     }
 
@@ -147,6 +153,7 @@ impl ChildKind {
             Self::ScriptProperties => WindowKey::ScriptProperties,
             Self::ScriptRun => WindowKey::ScriptRun,
             Self::SessionWarnings => WindowKey::SessionWarnings,
+            Self::LogFormatHelp => WindowKey::LogFormatHelp,
         }
     }
 
@@ -165,6 +172,7 @@ impl ChildKind {
             Self::ScriptProperties => Size::new(720.0, 620.0),
             Self::ScriptRun => Size::new(920.0, 680.0),
             Self::SessionWarnings => Size::new(560.0, 360.0),
+            Self::LogFormatHelp => Size::new(720.0, 620.0),
         }
     }
 
@@ -183,6 +191,7 @@ impl ChildKind {
             Self::ScriptProperties => Size::new(480.0, 360.0),
             Self::ScriptRun => Size::new(560.0, 400.0),
             Self::SessionWarnings => Size::new(400.0, 240.0),
+            Self::LogFormatHelp => Size::new(520.0, 400.0),
         }
     }
 
@@ -384,7 +393,7 @@ mod tests {
 
     use super::*;
 
-    const KINDS: [ChildKind; 12] = [
+    const KINDS: [ChildKind; 13] = [
         ChildKind::Settings,
         ChildKind::SessionProperties,
         ChildKind::Credentials,
@@ -397,6 +406,7 @@ mod tests {
         ChildKind::ScriptProperties,
         ChildKind::ScriptRun,
         ChildKind::SessionWarnings,
+        ChildKind::LogFormatHelp,
     ];
     const MONITOR: Size = Size::new(1920.0, 1080.0);
 
@@ -492,6 +502,9 @@ mod tests {
         );
         assert_eq!(ChildKind::ScriptRun.min_size(), Size::new(560.0, 400.0));
         assert_eq!(ChildKind::SessionWarnings.key().name(), "session-warnings");
+        assert_eq!(ChildKind::LogFormatHelp.key().name(), "log-format-help");
+        assert!(!ChildKind::LogFormatHelp.asks_before_close());
+        assert!(!ChildKind::LogFormatHelp.allows_several());
     }
 
     #[test]
@@ -946,6 +959,7 @@ mod tests {
             ChildKind::ScriptProperties => 10,
             ChildKind::ScriptRun => 11,
             ChildKind::SessionWarnings => 12,
+            ChildKind::LogFormatHelp => 13,
         }
     }
 

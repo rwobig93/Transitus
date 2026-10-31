@@ -94,6 +94,7 @@ use crate::child_window::{ChildKind, ChildWindows};
 use crate::chrome_keys::{self, Chord};
 use crate::dialogs::close_held::{self, PendingClose};
 use crate::dialogs::folder_picker::{self, FolderPicker};
+use crate::dialogs::log_format_help::{self, LogFormatHelp};
 use crate::dialogs::paste_review::{self, Answer, PasteReviews};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, BulkEditors, FieldPolicy, SessionEditors};
@@ -256,6 +257,8 @@ pub enum Message {
     OpenSessionWarnings(TabId),
     /// The content of a session warnings window.
     SessionWarnings(window::Id, session_warnings::Message),
+    /// The content of the session log file name help window.
+    LogFormatHelp(window::Id, log_format_help::Message),
 }
 
 /// The widget id of the toolbar connect bar's input.
@@ -1281,6 +1284,15 @@ impl App {
                 }
                 return Task::none();
             }
+            Message::LogFormatHelp(_, log_format_help::Message::Copy(format)) => {
+                return iced::clipboard::write(format);
+            }
+            Message::LogFormatHelp(window, log_format_help::Message::Close) => {
+                if self.windows.role(window) == Some(WindowRole::LogFormatHelp) {
+                    return self.windows.close_window(window).map(Message::Windows);
+                }
+                return Task::none();
+            }
             // The OS drop is lost: files dropped on the window never reach what a dialog covers.
             Message::Sftp(sftp_panel::Event::FileDropped(_)) if self.modal_open() => {
                 return Task::none();
@@ -1904,6 +1916,7 @@ impl App {
                         profile_editors::Message::Open(profile_editors::ProfileType::Protocols),
                     )));
                 }
+                SettingsRequest::OpenLogFormatHelp => tasks.push(self.open_log_format_help()),
             }
         }
         Task::batch(tasks)
@@ -2603,6 +2616,12 @@ impl App {
                     .view(window, &lines)
                     .map(move |message| Message::SessionWarnings(window, message));
                 ChildWindows::frame(slim, shown)
+            }
+            // The window's own keys keep Tab inside it.
+            Some(WindowRole::LogFormatHelp) => {
+                let help = LogFormatHelp::view()
+                    .map(move |message| Message::LogFormatHelp(window, message));
+                ChildWindows::frame(slim, help)
             }
             // A window that is still opening or already closed.
             None => space().into(),
@@ -3675,6 +3694,24 @@ impl App {
             .set_credentials(self.session_lock.credential_names());
         self.sync_settings_panels();
         self.open_child(ChildKind::Settings).1
+    }
+
+    /// The first window of `role` that is not closing.
+    fn open_window_of(&self, role: WindowRole) -> Option<window::Id> {
+        let registry = self.windows.registry();
+        registry.ids_with_role(role).find(|&id| {
+            registry
+                .info(id)
+                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+        })
+    }
+
+    /// Opens the session log file name help window, or focuses it when it is already open.
+    fn open_log_format_help(&mut self) -> Task<Message> {
+        if let Some(window) = self.open_window_of(WindowRole::LogFormatHelp) {
+            return self.windows.focus_window(window).map(Message::Windows);
+        }
+        self.open_child(ChildKind::LogFormatHelp).1
     }
 
     /// Whether any window has a tab of the saved session `session` (terminal, RDP or VNC).
@@ -5834,6 +5871,51 @@ mod tests {
         let again = app.update(Message::OpenSettings);
         assert_eq!(settings_windows(&app), [window], "no second window");
         assert_eq!(again.units(), 1, "only a focus request");
+    }
+
+    #[test]
+    fn the_log_name_help_opens_once_from_the_settings_and_its_close_button_closes_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let helps = |app: &App| -> Vec<window::Id> {
+            app.windows
+                .registry()
+                .ids_with_role(WindowRole::LogFormatHelp)
+                .collect()
+        };
+        let opened = app.update(Message::Settings(
+            settings_screen::Message::OpenLogFormatHelp,
+        ));
+        assert!(opened.units() > 0, "a window is requested");
+        let windows = helps(&app);
+        assert_eq!(windows.len(), 1);
+        let window = windows[0];
+        assert_eq!(app.title(window), strings::log_format_help_window_title());
+        drop(app.view(window));
+
+        let again = app.update(Message::Settings(
+            settings_screen::Message::OpenLogFormatHelp,
+        ));
+        assert_eq!(helps(&app), [window], "no second window");
+        assert!(again.units() > 0, "a focus request");
+
+        let copied = app.update(Message::LogFormatHelp(
+            window,
+            log_format_help::Message::Copy("{session}.log".to_owned()),
+        ));
+        assert_eq!(copied.units(), 1, "the clipboard write");
+
+        let _ = app.update(Message::LogFormatHelp(
+            window,
+            log_format_help::Message::Close,
+        ));
+        assert!(
+            app.windows
+                .registry()
+                .info(window)
+                .is_none_or(|info| info.lifecycle == Lifecycle::Closing),
+            "the window closes"
+        );
     }
 
     #[test]

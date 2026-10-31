@@ -1301,6 +1301,34 @@ async fn a_session_log_is_named_after_the_local_date_and_two_tabs_do_not_share_o
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_log_name_format_names_the_file_and_an_unusable_one_falls_back() {
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let dir = h.dir.path().to_owned();
+    h.sessions.set_data_dir(&dir);
+    h.effective.session_logging_default = true;
+    h.locked.session_logging_default = true;
+    h.effective.session_log_name_format = Some("{protocol}_{port}_{user}.log".to_owned());
+    let request = quick_request(QuickProtocol::Telnet, 23);
+
+    let tab = connect_quick(&mut h, &request);
+    assert_eq!(log_files(&dir), ["telnet_23.log"], "no user: no trailing _");
+    close_tab(&mut h, tab);
+
+    // A format no session can resolve (an empty user alone) gets the default name instead.
+    h.effective.session_log_name_format = Some("{user}".to_owned());
+    let date = local_date();
+    let tab = connect_quick(&mut h, &request);
+    let stem = log_stem(&h.sessions.spec(tab).expect("spec").title);
+    let found = log_files(&dir);
+    assert!(
+        found.contains(&format!("{date}_{stem}.log"))
+            || found.contains(&format!("{}_{stem}.log", local_date())),
+        "{found:?}"
+    );
+    close_tab(&mut h, tab);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reconnect_appends_to_the_same_log_behind_a_separator() {
     let transport = RecordingTransport::new();
     let peer = transport.peer();

@@ -38,6 +38,7 @@ use transitus_core::storage::Loaded;
 use transitus_term::gate::{ClipboardRead, Query, TitleKind, Verdict};
 use transitus_term::osc::Hyperlink;
 use transitus_term::security_gate::EscapePolicy;
+use transitus_term::session_log::{DEFAULT_FILENAME_TEMPLATE, validate_template};
 use transitus_update::{InstallKind, LastCheck, UpdateStatus};
 
 use self::proxy::ProxyForm;
@@ -150,6 +151,8 @@ pub enum RowId {
     ResultWindow,
     /// Whether the built-in scripts are listed.
     BuiltinScripts,
+    /// The session log file name format; with an info button that opens the format help.
+    SessionLogNameFormat,
 }
 
 impl RowId {
@@ -235,6 +238,7 @@ impl RowId {
             Self::HostKeyStrictKex => strings::DESC_HOST_KEY_STRICT_KEX,
             Self::HostKeyLegacy => strings::DESC_HOST_KEY_LEGACY,
             Self::SessionLogRetention => strings::DESC_SESSION_LOG_RETENTION,
+            Self::SessionLogNameFormat => strings::DESC_SESSION_LOG_NAME_FORMAT,
             Self::ProxyMode => strings::DESC_PROXY_MODE,
             Self::ProxyVersion => strings::DESC_PROXY_VERSION,
             Self::ProxyUser => strings::DESC_PROXY_USER,
@@ -633,6 +637,8 @@ pub enum SettingsRequest {
     /// Open the profile editors on the Protocols tab, where the protocol default profiles hold
     /// what the terminal input, remote desktop and tab text sections used to.
     OpenProtocolProfiles,
+    /// Open the session log file name help window, or focus it when it is open.
+    OpenLogFormatHelp,
 }
 
 /// What the screen shows for one setting.
@@ -701,6 +707,8 @@ enum Edit {
     Proxy(ProxyMode),
     ResultWindow(ResultWindowSetting),
     BuiltinScripts(bool),
+    /// A format already checked to resolve; `None` is the default.
+    SessionLogNameFormat(Option<String>),
 }
 
 impl Edit {
@@ -728,6 +736,7 @@ impl Edit {
             Edit::Proxy(_) => RowId::ProxyMode,
             Edit::ResultWindow(_) => RowId::ResultWindow,
             Edit::BuiltinScripts(_) => RowId::BuiltinScripts,
+            Edit::SessionLogNameFormat(_) => RowId::SessionLogNameFormat,
         }
     }
 
@@ -771,6 +780,7 @@ impl Edit {
             Edit::Proxy(mode) => user.proxy = mode.clone(),
             Edit::ResultWindow(setting) => user.script_result_window = *setting,
             Edit::BuiltinScripts(enabled) => user.enable_builtin_scripts = *enabled,
+            Edit::SessionLogNameFormat(format) => user.session_log_name_format.clone_from(format),
         }
     }
 }
@@ -941,6 +951,11 @@ pub enum Message {
     ResultWindowSelected(ResultWindowSetting),
     /// The Enable built-in scripts switch; the app relists the Scripts panel to match.
     BuiltinScriptsToggled(bool),
+    SessionLogNameFormatEdited(String),
+    /// Saves the typed format when it makes a file name; empty restores the default.
+    SessionLogNameFormatSubmitted,
+    /// The info button of the log file name row; the app opens the format help window.
+    OpenLogFormatHelp,
 }
 
 /// A pick-list option: a value with the label shown for it.
@@ -1089,6 +1104,9 @@ pub struct SettingsModel {
     /// The session log retention being typed, and whether the last submitted one was refused.
     retention_draft: String,
     retention_invalid: bool,
+    /// The session log name format being typed, and why the last submitted one was refused.
+    name_format_draft: String,
+    name_format_error: Option<String>,
     /// The tooltip delay being typed, and whether the last submitted one was refused.
     tooltip_draft: String,
     tooltip_invalid: bool,
@@ -1147,6 +1165,10 @@ impl SettingsModel {
         let pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
         let script_library_draft = path_text(effective.script_library_dir.as_deref());
         let retention_draft = RetentionDays::text(effective.session_log_retention_days);
+        let name_format_draft = effective
+            .session_log_name_format
+            .clone()
+            .unwrap_or_default();
         let tooltip_draft = effective.tooltip_delay_ms.to_string();
         let connect_confirm_draft = effective.connect_confirm_above.to_string();
         let selected = SettingsSection::first(
@@ -1177,6 +1199,8 @@ impl SettingsModel {
             threshold_invalid: false,
             retention_draft,
             retention_invalid: false,
+            name_format_draft,
+            name_format_error: None,
             tooltip_draft,
             tooltip_invalid: false,
             connect_confirm_draft,
@@ -1448,7 +1472,8 @@ impl SettingsModel {
             | RowId::WindowMemory
             | RowId::VaultIdleLock
             | RowId::VaultScreenLock
-            | RowId::SessionLogRetention => false,
+            | RowId::SessionLogRetention
+            | RowId::SessionLogNameFormat => false,
             RowId::Osc52Read | RowId::TitleReport | RowId::TerminalReplies | RowId::Hyperlinks => {
                 return RowState::Fixed;
             }
@@ -1689,6 +1714,15 @@ impl SettingsModel {
             self.row_state(RowId::SessionLogRetention),
             self.retention_invalid
                 .then_some(strings::NOTE_SESSION_LOG_RETENTION_INVALID),
+        )))
+        .chain(std::iter::once(Row::new(
+            RowId::SessionLogNameFormat,
+            strings::LABEL_SESSION_LOG_NAME_FORMAT,
+            strings::session_log_name_label(self.effective.session_log_name_format.as_deref()),
+            self.row_state(RowId::SessionLogNameFormat),
+            self.name_format_error
+                .is_some()
+                .then_some(strings::NOTE_SESSION_LOG_NAME_INVALID),
         )))
         .collect()
     }
@@ -2243,6 +2277,28 @@ impl SettingsModel {
                     }
                 }
             }
+            Message::SessionLogNameFormatEdited(draft) => {
+                if self.is_editable(RowId::SessionLogNameFormat) {
+                    self.name_format_draft = draft;
+                    self.name_format_error = None;
+                }
+                return;
+            }
+            Message::SessionLogNameFormatSubmitted => {
+                let format = self.name_format_draft.trim();
+                if format.is_empty() {
+                    Edit::SessionLogNameFormat(None)
+                } else if let Err(err) = validate_template(format) {
+                    self.name_format_error = Some(err.to_string());
+                    return;
+                } else {
+                    Edit::SessionLogNameFormat(Some(format.to_owned()))
+                }
+            }
+            Message::OpenLogFormatHelp => {
+                self.requests.push(SettingsRequest::OpenLogFormatHelp);
+                return;
+            }
             Message::SessionListOpenOnSelected(open_on) => {
                 self.session_list_open_on = open_on;
                 self.requests
@@ -2411,6 +2467,11 @@ impl SettingsModel {
         self.script_library_draft = path_text(effective.script_library_dir.as_deref());
         self.retention_draft = RetentionDays::text(effective.session_log_retention_days);
         self.retention_invalid = false;
+        self.name_format_draft = effective
+            .session_log_name_format
+            .clone()
+            .unwrap_or_default();
+        self.name_format_error = None;
         self.tooltip_draft = effective.tooltip_delay_ms.to_string();
         self.tooltip_invalid = false;
         self.connect_confirm_draft = effective.connect_confirm_above.to_string();
@@ -2764,11 +2825,12 @@ impl SettingsModel {
                     .style(secondary_text),
             );
         }
-        for row in self
-            .rows()
-            .iter()
-            .filter(|row| row.id == RowId::SessionLogRetention)
-        {
+        for row in self.rows().iter().filter(|row| {
+            matches!(
+                row.id,
+                RowId::SessionLogRetention | RowId::SessionLogNameFormat
+            )
+        }) {
             card = card.push(self.row_view(row));
         }
         for folder in self.folders() {
@@ -3109,6 +3171,34 @@ impl SettingsModel {
             .spacing(8)
             .align_y(iced::Alignment::Center)
             .into(),
+            (RowId::SessionLogNameFormat, true) => {
+                let line = row![
+                    style::text_field(DEFAULT_FILENAME_TEMPLATE, &self.name_format_draft)
+                        .on_input(Message::SessionLogNameFormatEdited)
+                        .on_submit(Message::SessionLogNameFormatSubmitted)
+                        .width(Length::Fixed(280.0)),
+                    ButtonKind::Secondary
+                        .button(strings::BUTTON_APPLY)
+                        .on_press(Message::SessionLogNameFormatSubmitted),
+                    named_icon(
+                        Icon::Info,
+                        strings::LOG_FORMAT_HELP_TIP,
+                        Some(Message::OpenLogFormatHelp)
+                    ),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center);
+                // Why the last format was refused, under the field.
+                match &self.name_format_error {
+                    Some(error) => column![
+                        line,
+                        text(error.clone()).size(style::TEXT_SM).style(text::danger)
+                    ]
+                    .spacing(2)
+                    .into(),
+                    None => line.into(),
+                }
+            }
             (RowId::HostKeyTofu, true) => host_key_select(
                 self.effective.ssh_host_key_user.tofu,
                 Message::HostKeyTofuSelected,
@@ -5367,6 +5457,79 @@ mod tests {
             );
             assert_eq!(find(&model, RowId::SessionLogRetention).value, "Off");
         }
+    }
+
+    #[test]
+    fn the_log_name_row_saves_a_valid_format_refuses_the_rest_and_empty_is_the_default() {
+        let (mut model, dir) = saving_model();
+        let default = strings::session_log_name_label(None);
+        let row = find(&model, RowId::SessionLogNameFormat);
+        assert_eq!(row.value, default);
+        assert_eq!(row.state, RowState::Editable);
+        assert!(row.description.is_some());
+
+        model.update(Message::SessionLogNameFormatEdited(
+            " {date}_{host}_{user}_{port}.log ".to_owned(),
+        ));
+        model.update(Message::SessionLogNameFormatSubmitted);
+        let saved = "{date}_{host}_{user}_{port}.log";
+        assert_eq!(find(&model, RowId::SessionLogNameFormat).value, saved);
+        assert_eq!(
+            SettingsModel::load(dir.path())
+                .effective()
+                .session_log_name_format
+                .as_deref(),
+            Some(saved),
+            "the value is saved"
+        );
+
+        for bad in ["{nope}.log", "logs/{session}.log", "..", "a:{session}"] {
+            model.update(Message::SessionLogNameFormatEdited(bad.to_owned()));
+            model.update(Message::SessionLogNameFormatSubmitted);
+            let row = find(&model, RowId::SessionLogNameFormat);
+            assert_eq!(row.value, saved, "{bad:?} changes nothing");
+            assert_eq!(
+                row.status,
+                Some(strings::NOTE_SESSION_LOG_NAME_INVALID),
+                "{bad:?}"
+            );
+            assert!(model.name_format_error.is_some(), "{bad:?}");
+        }
+        assert!(
+            model
+                .name_format_error
+                .as_deref()
+                .is_some_and(|error| error.contains(':')),
+            "the reason is kept for the field"
+        );
+        model.update(Message::SessionLogNameFormatEdited("{session}".to_owned()));
+        assert_eq!(find(&model, RowId::SessionLogNameFormat).status, None);
+
+        model.update(Message::SessionLogNameFormatEdited("  ".to_owned()));
+        model.update(Message::SessionLogNameFormatSubmitted);
+        assert_eq!(model.effective().session_log_name_format, None);
+        assert_eq!(find(&model, RowId::SessionLogNameFormat).value, default);
+
+        let (all_locked, _dir) = model_with(LockedFields {
+            theme: true,
+            window_mode: true,
+            session_logging_default: true,
+            local_api_enabled: true,
+            log_level: true,
+            ..LockedFields::default()
+        });
+        assert_eq!(
+            find(&all_locked, RowId::SessionLogNameFormat).state,
+            RowState::Editable,
+            "no policy governs it"
+        );
+    }
+
+    #[test]
+    fn the_log_name_help_button_asks_the_app_for_the_window() {
+        let (mut model, _dir) = saving_model();
+        model.update(Message::OpenLogFormatHelp);
+        assert_eq!(model.take_requests(), [SettingsRequest::OpenLogFormatHelp]);
     }
 
     #[test]

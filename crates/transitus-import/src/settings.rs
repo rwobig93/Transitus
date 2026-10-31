@@ -100,6 +100,7 @@ pub enum SettingKey {
     HostKeyTofu,
     HostKeyStrictKex,
     HostKeyLegacyAlgorithms,
+    SessionLogNameFormat,
 }
 
 /// A setting an import would change.
@@ -146,6 +147,9 @@ pub struct PortableSettings {
     pub host_key_tofu: Option<bool>,
     pub host_key_strict_kex_required: Option<bool>,
     pub host_key_allow_legacy_algorithms: Option<bool>,
+    /// An export written before this setting existed imports the default name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_log_name_format: Option<String>,
 }
 
 macro_rules! setting_keys {
@@ -220,6 +224,12 @@ setting_keys! {
     HostKeyLegacyAlgorithms, "ssh_host_key.allow_legacy_hostkey_algos",
         host_key_allow_legacy_algorithms, |l: &LockedFields| l.ssh_host_key_legacy,
         |s: &PortableSettings| show_choice(s.host_key_allow_legacy_algorithms);
+    SessionLogNameFormat, "session_log_name_format", session_log_name_format,
+        |_: &LockedFields| false,
+        |s: &PortableSettings| s
+            .session_log_name_format
+            .clone()
+            .unwrap_or_else(|| "default".to_owned());
 }
 
 fn connect_confirm_above_default() -> u32 {
@@ -274,7 +284,7 @@ fn show_proxy(proxy: &ProxyMode) -> String {
 impl PortableSettings {
     /// The `UserSettings` fields an export carries; the guard test keeps this and
     /// [`Self::EXCLUDED`] equal to the fields of [`UserSettings`].
-    pub const INCLUDED: [&'static str; 12] = [
+    pub const INCLUDED: [&'static str; 13] = [
         "theme",
         "connect_bar_chord",
         "tooltip_delay_ms",
@@ -287,6 +297,7 @@ impl PortableSettings {
         "osc52_policy",
         "proxy",
         "ssh_host_key",
+        "session_log_name_format",
     ];
 
     /// The `UserSettings` fields an export never carries, and why: a local file name or folder
@@ -331,6 +342,7 @@ impl PortableSettings {
             host_key_tofu: user.ssh_host_key.tofu,
             host_key_strict_kex_required: user.ssh_host_key.strict_kex_required,
             host_key_allow_legacy_algorithms: user.ssh_host_key.allow_legacy_hostkey_algos,
+            session_log_name_format: user.session_log_name_format.clone(),
         }
     }
 
@@ -405,5 +417,6 @@ impl PortableSettings {
         user.ssh_host_key.tofu = portable.host_key_tofu;
         user.ssh_host_key.strict_kex_required = portable.host_key_strict_kex_required;
         user.ssh_host_key.allow_legacy_hostkey_algos = portable.host_key_allow_legacy_algorithms;
+        user.session_log_name_format = portable.session_log_name_format;
     }
 }

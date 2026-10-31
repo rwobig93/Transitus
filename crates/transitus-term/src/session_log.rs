@@ -199,6 +199,19 @@ pub struct SessionMetadata {
 }
 
 impl SessionMetadata {
+    /// A session with every value filled in, in UTC, for checking and showing formats.
+    pub fn sample() -> Self {
+        Self {
+            session: "core-sw1".into(),
+            host: "10.0.0.1".into(),
+            protocol: "ssh".into(),
+            folder: "Lab".into(),
+            user: "admin".into(),
+            port: Some(22),
+            utc_offset_seconds: 0,
+        }
+    }
+
     fn utc_offset(&self) -> UtcOffset {
         UtcOffset::from_whole_seconds(self.utc_offset_seconds).unwrap_or(UtcOffset::UTC)
     }
@@ -420,6 +433,14 @@ pub enum SessionLogError {
     Symlink(PathBuf),
     #[error("session log I/O error: {0}")]
     Io(#[from] io::Error),
+}
+
+/// Checks that `template` resolves to a usable file name: known tokens only, no path separators
+/// or characters illegal in a file name, not empty. It resolves for [`SessionMetadata::sample`],
+/// which fills every value, so a format made only of values a session may lack (`{user}.log`)
+/// passes here and still fails to resolve for such a session.
+pub fn validate_template(template: &str) -> Result<(), SessionLogError> {
+    resolve_file_name(template, &SessionMetadata::sample(), SystemTime::UNIX_EPOCH).map(|_| ())
 }
 
 /// Resolves `template` for `meta` at `when` to a single file name ending in `.log`, with the

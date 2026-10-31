@@ -46,6 +46,7 @@ pub mod focus;
 pub mod folder_picker;
 pub mod home;
 pub mod keys;
+pub mod log_format_help;
 pub mod paste_review;
 pub mod popup;
 pub mod profile_editors;

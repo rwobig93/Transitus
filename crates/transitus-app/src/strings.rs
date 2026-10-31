@@ -5228,6 +5228,11 @@ pub fn scripts_grants_notice(problem: &str) -> String {
 // Scripts panel built-in group
 
 pub const SCRIPTS_BUILTIN_HEADING: &str = "Built-in";
+
+/// A folder header of the scripts list: the folder and how many scripts it holds.
+pub fn scripts_folder_title(folder: &str, scripts: usize) -> String {
+    format!("{folder} ({scripts})")
+}
 pub const SCRIPTS_COPY_BUILTIN: &str = "Copy to my library";
 
 pub fn scripts_builtin_copied(destination: &Path) -> String {

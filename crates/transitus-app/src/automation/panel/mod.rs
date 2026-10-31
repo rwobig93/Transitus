@@ -11,6 +11,7 @@ use transitus_script::api::{CancelToken, EngineId};
 use transitus_script::host::{BuiltinLibrary, LibraryScript};
 
 use self::library::{ScriptFilter, pending};
+use self::tree::Folds;
 use super::RunEvent;
 use super::caps::{CapsDetails, CapsRead, ScriptCaps};
 use super::drops::ImportReport;
@@ -24,6 +25,9 @@ use crate::widgets::ui::ButtonKind;
 
 mod library;
 pub(crate) mod runs;
+mod tree;
+
+pub use self::tree::FolderPath;
 
 const PANEL_ID: &str = "scripts";
 /// The Refresh button in the drawer header.
@@ -100,6 +104,8 @@ pub enum Message {
         caps: Vec<ScriptCaps>,
         grants_problem: Option<String>,
     },
+    /// Fold or open a folder of the script list.
+    ToggleFolder(FolderPath),
 }
 
 #[derive(Default)]
@@ -122,6 +128,8 @@ pub struct ScriptsPanel {
     /// The hint that no tab is open was shown.
     hinted_no_tab: bool,
     opener: PanelOpener,
+    /// The folders of the list the user folded away.
+    folds: Folds,
 }
 
 /// What shows the scripts folder in the file manager; the system's unless a test swaps it.
@@ -211,8 +219,10 @@ impl ScriptsPanel {
         self.caps_read()
     }
 
-    /// Drops the selection when its script is no longer listed.
+    /// Drops the selection and the folded folders that are no longer listed.
     fn forget_unlisted_selection(&mut self) {
+        self.folds
+            .retain_existing([self.library.as_slice(), self.builtin.as_slice()]);
         if self
             .selected
             .as_deref()
@@ -299,11 +309,13 @@ impl ScriptsPanel {
                 self.selected = None;
             }
             Message::PickScript(name) if self.is_listed(&name) => {
+                self.folds.reveal(&name);
                 self.filter = ScriptFilter::new(library::displayed(&name).to_owned());
                 self.selected = Some(name);
             }
             Message::SelectScript(name) if self.is_listed(&name) => self.selected = Some(name),
             Message::PickScript(_) | Message::SelectScript(_) => {}
+            Message::ToggleFolder(path) => self.folds.toggle(path),
             Message::Imported(report) => self.set_notice(report.notice()),
             Message::DismissNotice => {
                 self.notice = None;

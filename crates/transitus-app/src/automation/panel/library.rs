@@ -7,6 +7,7 @@ use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length};
 use transitus_script::host::{BuiltinLibrary, LibraryScript};
 
+use super::tree::{Folder, FolderPath, ScriptTree};
 use super::{
     BAR_FILTER_ID, FILTER_ID, GAP, LIST_PORTION, Message, NAME_MAX_WIDTH, SMALL_TEXT_SIZE,
     ScriptsPanel, TEXT_SIZE,
@@ -17,7 +18,7 @@ use crate::style;
 use crate::widgets::filter_select::filter_select;
 use crate::widgets::key_button::key_button;
 use crate::widgets::selection_cue::marked;
-use crate::widgets::ui::ButtonKind;
+use crate::widgets::ui::{ButtonKind, Collapsible};
 
 /// The name filter of the list: a script shows while its displayed name contains the text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -49,6 +50,11 @@ pub(super) fn displayed(name: &str) -> &str {
     name.strip_prefix(BuiltinLibrary::PREFIX).unwrap_or(name)
 }
 
+/// The name a script is listed under inside its folder: the last part of its path.
+fn file_name(name: &str) -> &str {
+    displayed(name).rsplit('/').next().unwrap_or_default()
+}
+
 /// One script of the list: its name, then its buttons. The name selects the script. A built-in
 /// script also offers to copy itself into the library, because it cannot be edited where it is.
 struct ScriptRow<'a> {
@@ -67,7 +73,7 @@ impl<'a> ScriptRow<'a> {
             ButtonKind::Ghost
         };
         let title = key_button(marked(
-            text(displayed(&self.script.name)).size(TEXT_SIZE),
+            text(file_name(&self.script.name)).size(TEXT_SIZE),
             self.selected,
             TEXT_SIZE,
         ))
@@ -111,30 +117,64 @@ impl ScriptsPanel {
             .any(|(script, caps)| script.name == name && caps.has_parameters())
     }
 
-    /// The rows of the scripts `scripts` that pass the filter.
-    fn rows<'a>(
+    /// The contents of `folder` of `scripts`: its subfolders, each folding under its header, then
+    /// its scripts.
+    fn folder_items<'a>(
         &'a self,
+        folder: Folder,
         scripts: &'a [(LibraryScript, ScriptCaps)],
         builtin: bool,
     ) -> Vec<Element<'a, Message>> {
-        scripts
-            .iter()
-            .filter(|(script, _)| self.filter.matches(script))
-            .map(|(script, _)| {
-                ScriptRow {
-                    script,
-                    builtin,
-                    prompt_all: self.can_prompt_all(&script.name),
-                    selected: self.selected.as_deref() == Some(script.name.as_str()),
-                }
-                .view()
-            })
-            .collect()
+        let filtering = !self.filter.text().trim().is_empty();
+        let mut items = Vec::new();
+        for sub in folder.folders.into_values() {
+            let open = self.folds.is_open(&sub.path, filtering);
+            let title = strings::scripts_folder_title(&sub.name, sub.count());
+            let path = sub.path.clone();
+            items.push(
+                Collapsible::new(title, open, Message::ToggleFolder(path))
+                    .body(move || {
+                        column(self.folder_items(sub, scripts, builtin))
+                            .spacing(GAP)
+                            .into()
+                    })
+                    .into(),
+            );
+        }
+        items.extend(folder.scripts.into_iter().map(|at| {
+            let script = &scripts[at].0;
+            ScriptRow {
+                script,
+                builtin,
+                prompt_all: self.can_prompt_all(&script.name),
+                selected: self.selected.as_deref() == Some(script.name.as_str()),
+            }
+            .view()
+        }));
+        items
+    }
+
+    /// The Built-in folder holding the built-in scripts of `tree`, folded until opened.
+    fn builtin_folder(&self, tree: Folder) -> Element<'_, Message> {
+        let filtering = !self.filter.text().trim().is_empty();
+        let open = self.folds.is_open(&FolderPath::builtin_root(), filtering);
+        let title = strings::scripts_folder_title(strings::SCRIPTS_BUILTIN_HEADING, tree.count());
+        Collapsible::new(
+            title,
+            open,
+            Message::ToggleFolder(FolderPath::builtin_root()),
+        )
+        .body(move || {
+            column(self.folder_items(tree, &self.builtin, true))
+                .spacing(GAP)
+                .into()
+        })
+        .into()
     }
 
     pub(super) fn library_view(&self) -> Element<'_, Message> {
-        let library = self.rows(&self.library, false);
-        let builtin = self.rows(&self.builtin, true);
+        let library = ScriptTree::of(&self.library, |script| self.filter.matches(script));
+        let builtin = ScriptTree::of(&self.builtin, |script| self.filter.matches(script));
         let mut list = column![].spacing(GAP * 2.0);
         if self.library.is_empty() {
             list = list.push(text(strings::SCRIPTS_EMPTY_LIBRARY).size(TEXT_SIZE));
@@ -142,11 +182,9 @@ impl ScriptsPanel {
             list = list
                 .push(text(strings::scripts_no_match(self.filter.text().trim())).size(TEXT_SIZE));
         }
-        list = list.extend(library);
+        list = list.extend(self.folder_items(library, &self.library, false));
         if !builtin.is_empty() {
-            list = list
-                .push(text(strings::SCRIPTS_BUILTIN_HEADING).size(TEXT_SIZE))
-                .extend(builtin);
+            list = list.push(self.builtin_folder(builtin));
         }
         column![self.filter_row(), style::scroll(list).height(Length::Fill)]
             .spacing(GAP)
@@ -825,22 +863,29 @@ mod tests {
         let read = panel.set_builtin(vec![script]);
         panel.update(read.load());
 
-        assert_eq!(
-            pressed(&panel),
-            [
-                "[OpenFolder]",
-                "[]",
-                "[SelectScript(\"mine.lua\")]",
-                "[Run(\"mine.lua\")]",
-                "[Properties(\"mine.lua\")]",
+        let toggle = "[ToggleFolder(FolderPath { builtin: true, dir: \"\" })]";
+        let folded: Vec<&str> = mine.iter().copied().chain([toggle]).collect();
+        assert_eq!(pressed(&panel), folded, "the Built-in folder starts folded");
+        let shown = texts(panel.library_view());
+        assert!(shown.contains(&strings::scripts_folder_title(
+            strings::SCRIPTS_BUILTIN_HEADING,
+            1
+        )));
+        assert!(!shown.contains(&"a.lua".to_owned()), "{shown:?}");
+
+        panel.update(Message::ToggleFolder(FolderPath::builtin_root()));
+        let open: Vec<&str> = folded
+            .iter()
+            .copied()
+            .chain([
                 "[SelectScript(\"builtin:a.lua\")]",
                 "[Run(\"builtin:a.lua\")]",
                 "[Properties(\"builtin:a.lua\")]",
                 "[CopyBuiltin(\"builtin:a.lua\")]",
-            ]
-        );
+            ])
+            .collect();
+        assert_eq!(pressed(&panel), open);
         let shown = texts(panel.library_view());
-        assert!(shown.contains(&strings::SCRIPTS_BUILTIN_HEADING.to_owned()));
         assert!(
             shown.contains(&"a.lua".to_owned()),
             "built-in names are listed without their prefix: {shown:?}"
@@ -849,7 +894,188 @@ mod tests {
         let _ = panel.set_builtin(Vec::new());
         assert_eq!(pressed(&panel), mine);
         let shown = texts(panel.library_view());
-        assert!(!shown.contains(&strings::SCRIPTS_BUILTIN_HEADING.to_owned()));
+        assert!(
+            !shown
+                .iter()
+                .any(|text| text.starts_with(strings::SCRIPTS_BUILTIN_HEADING))
+        );
+    }
+
+    /// A panel listing `a.lua`, `net/b.lua`, `net/deep/c.lua` and the built-in `linux/01-x.py`.
+    fn nested_panel(dir: &std::path::Path) -> ScriptsPanel {
+        for sub in ["net/deep", "linux"] {
+            std::fs::create_dir_all(dir.join(sub)).expect("folder");
+        }
+        let mut panel = ScriptsPanel::default();
+        let _ = panel.set_library(
+            dir,
+            vec![
+                named(dir, "a.lua"),
+                named(dir, "net/b.lua"),
+                named(dir, "net/deep/c.lua"),
+            ],
+        );
+        let _ = panel.set_builtin(vec![named_builtin(dir, "linux/01-x.py")]);
+        panel
+    }
+
+    fn named_builtin(dir: &std::path::Path, name: &str) -> LibraryScript {
+        let mut script = named(dir, name);
+        script.name = format!("{}{name}", BuiltinLibrary::PREFIX);
+        script
+    }
+
+    fn drawer(panel: &ScriptsPanel) -> Vec<String> {
+        let mut shown = texts(panel.library_view());
+        shown.retain(|text| text != strings::SCRIPTS_LIST_FILTER_CLEAR);
+        shown
+    }
+
+    #[test]
+    fn scripts_show_under_folders_by_file_name_and_built_ins_under_their_own_folder() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = nested_panel(dir.path());
+
+        let shown = drawer(&panel);
+        let at = |text: &str| shown.iter().position(|shown| shown == text);
+        assert!(
+            at("net (2)") < at("a.lua"),
+            "folders come before scripts: {shown:?}"
+        );
+        assert!(at("deep (1)").is_some() && at("b.lua").is_some() && at("c.lua").is_some());
+        assert!(
+            at("net/b.lua").is_none(),
+            "the folder gives the context: {shown:?}"
+        );
+        assert!(at("Built-in (1)").is_some());
+        assert!(at("01-x.py").is_none(), "Built-in starts folded: {shown:?}");
+
+        panel.update(Message::ToggleFolder(FolderPath::builtin_root()));
+        let shown = drawer(&panel);
+        assert!(shown.contains(&"linux (1)".to_owned()), "{shown:?}");
+        assert!(shown.contains(&"01-x.py".to_owned()), "{shown:?}");
+    }
+
+    #[test]
+    fn a_script_row_keeps_its_full_name_in_its_messages() {
+        let dir = tempfile::tempdir().expect("dir");
+        let panel = nested_panel(dir.path());
+
+        let pressed = pressed(&panel);
+
+        assert!(
+            pressed.contains(&"[SelectScript(\"net/deep/c.lua\")]".to_owned()),
+            "{pressed:?}"
+        );
+        assert!(
+            pressed.contains(&"[Run(\"net/b.lua\")]".to_owned()),
+            "{pressed:?}"
+        );
+    }
+
+    #[test]
+    fn a_folder_header_folds_its_rows_and_opens_them_again() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = nested_panel(dir.path());
+        let net = FolderPath::at(false, "net");
+
+        let pressed = pressed(&panel);
+        assert!(
+            pressed.contains(&format!("[ToggleFolder({net:?})]")),
+            "the header toggles its folder: {pressed:?}"
+        );
+
+        panel.update(Message::ToggleFolder(net.clone()));
+        let shown = drawer(&panel);
+        assert!(
+            shown.contains(&"net (2)".to_owned()),
+            "the header stays: {shown:?}"
+        );
+        for hidden in ["b.lua", "deep (1)", "c.lua"] {
+            assert!(!shown.contains(&hidden.to_owned()), "{hidden}: {shown:?}");
+        }
+        assert!(shown.contains(&"a.lua".to_owned()));
+
+        panel.update(Message::ToggleFolder(net));
+        assert!(drawer(&panel).contains(&"c.lua".to_owned()));
+    }
+
+    #[test]
+    fn a_typed_filter_opens_the_folders_with_a_match_and_leaves_out_the_rest() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = nested_panel(dir.path());
+        panel.update(Message::ToggleFolder(FolderPath::at(false, "net")));
+        panel.update(Message::ToggleFolder(FolderPath::at(false, "net/deep")));
+
+        panel.update(Message::FilterChanged("c.lua".to_owned()));
+
+        let shown = drawer(&panel);
+        assert!(shown.contains(&"net (1)".to_owned()), "{shown:?}");
+        assert!(shown.contains(&"deep (1)".to_owned()), "{shown:?}");
+        assert!(shown.contains(&"c.lua".to_owned()), "{shown:?}");
+        for hidden in ["a.lua", "b.lua"] {
+            assert!(!shown.contains(&hidden.to_owned()), "{hidden}: {shown:?}");
+        }
+
+        panel.update(Message::FilterChanged("x.py".to_owned()));
+        let shown = drawer(&panel);
+        assert!(
+            shown.contains(&"01-x.py".to_owned()),
+            "Built-in opens for a match: {shown:?}"
+        );
+        assert!(!shown.contains(&"net (1)".to_owned()), "{shown:?}");
+    }
+
+    #[test]
+    fn picking_a_script_from_the_bar_opens_the_folders_around_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = nested_panel(dir.path());
+        panel.update(Message::ToggleFolder(FolderPath::at(false, "net")));
+        panel.update(Message::ToggleFolder(FolderPath::at(false, "net/deep")));
+
+        panel.update(Message::PickScript("net/deep/c.lua".to_owned()));
+        panel.update(Message::PickScript("builtin:linux/01-x.py".to_owned()));
+        panel.update(Message::FilterChanged(String::new()));
+
+        let shown = drawer(&panel);
+        assert!(shown.contains(&"c.lua".to_owned()), "{shown:?}");
+        assert!(shown.contains(&"01-x.py".to_owned()), "{shown:?}");
+    }
+
+    #[test]
+    fn the_bar_search_stays_flat() {
+        let dir = tempfile::tempdir().expect("dir");
+        let panel = nested_panel(dir.path());
+
+        assert_eq!(
+            shown_choices(&panel),
+            [
+                "a.lua",
+                "net/b.lua",
+                "net/deep/c.lua",
+                "linux/01-x.py - built-in"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_refresh_forgets_a_fold_of_a_folder_that_is_gone() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = nested_panel(dir.path());
+        panel.update(Message::ToggleFolder(FolderPath::at(false, "net/deep")));
+        assert!(!drawer(&panel).contains(&"c.lua".to_owned()));
+
+        let _ = panel.set_library(dir.path(), vec![named(dir.path(), "a.lua")]);
+        let _ = panel.set_builtin(Vec::new());
+        let _ = panel.set_library(
+            dir.path(),
+            vec![
+                named(dir.path(), "a.lua"),
+                named(dir.path(), "net/deep/c.lua"),
+            ],
+        );
+
+        assert!(drawer(&panel).contains(&"c.lua".to_owned()));
     }
 
     #[test]
@@ -982,7 +1208,11 @@ mod tests {
         panel.update(Message::FilterChanged("sync".to_owned()));
         let library_only = shown(&panel);
         assert!(library_only.contains(&"sync.lua".to_owned()));
-        assert!(!library_only.contains(&strings::SCRIPTS_BUILTIN_HEADING.to_owned()));
+        assert!(
+            !library_only
+                .iter()
+                .any(|text| text.starts_with(strings::SCRIPTS_BUILTIN_HEADING))
+        );
 
         panel.update(Message::FilterChanged("nothing".to_owned()));
         assert_eq!(shown(&panel), [strings::scripts_no_match("nothing")]);

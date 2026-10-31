@@ -658,6 +658,13 @@ impl WindowModes {
         self.children.load(config_dir)
     }
 
+    /// Sets the dialog window kinds that are not remembered (see
+    /// [`ChildWindows::set_remembered`]); it applies to the next window opened and to the close
+    /// of the open ones.
+    pub fn set_window_memory(&mut self, not_remembered: &BTreeSet<String>) {
+        self.children.set_remembered(not_remembered);
+    }
+
     /// How a dialog window of `kind` would open now: at the place last used for its kind, else
     /// over the main window (see `child_window`).
     pub fn child_request(&self, kind: ChildKind) -> WindowRequest {

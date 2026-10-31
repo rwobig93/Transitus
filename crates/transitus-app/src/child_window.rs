@@ -17,12 +17,14 @@
 //! `WindowRole` variant mapped back in `WindowRole::child_kind`, then open it with
 //! `App::open_child` and draw it with [`ChildWindows::frame`].
 
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use iced::widget::column;
 use iced::{Element, Length, Point, Size, Vector};
 use transitus_display::Monitor;
 
+use crate::strings;
 use crate::window_state::{Geometry, WindowKey, WindowStateStore, WindowStates};
 use crate::windows::{ClosedWindow, WindowRequest, WindowRole};
 
@@ -76,6 +78,42 @@ pub enum ChildKind {
 }
 
 impl ChildKind {
+    /// Every kind, in the order the settings list them.
+    pub const ALL: [Self; 13] = [
+        Self::Settings,
+        Self::ImportExport,
+        Self::SessionProperties,
+        Self::BulkProperties,
+        Self::Credentials,
+        Self::Profiles,
+        Self::ThemeEditor,
+        Self::FileViewer,
+        Self::Update,
+        Self::FailureDetail,
+        Self::ScriptProperties,
+        Self::ScriptRun,
+        Self::SessionWarnings,
+    ];
+
+    /// What the settings call windows of this kind.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Settings => strings::WINDOW_SETTINGS,
+            Self::ImportExport => strings::WINDOW_IMPORT_EXPORT,
+            Self::SessionProperties => strings::WINDOW_SESSION_PROPERTIES,
+            Self::Credentials => strings::WINDOW_CREDENTIALS,
+            Self::Profiles => strings::WINDOW_PROFILES,
+            Self::BulkProperties => strings::WINDOW_BULK_PROPERTIES,
+            Self::ThemeEditor => strings::WINDOW_THEME_EDITOR,
+            Self::FileViewer => strings::WINDOW_FILE_VIEWER,
+            Self::Update => strings::WINDOW_UPDATE,
+            Self::FailureDetail => strings::WINDOW_FAILURE_DETAIL,
+            Self::ScriptProperties => strings::WINDOW_SCRIPT_PROPERTIES,
+            Self::ScriptRun => strings::WINDOW_SCRIPT_RUN,
+            Self::SessionWarnings => strings::WINDOW_SESSION_WARNINGS,
+        }
+    }
+
     pub fn role(self) -> WindowRole {
         match self {
             Self::Settings => WindowRole::Settings,
@@ -218,6 +256,9 @@ fn cascaded(mut at: Point, occupied: &[Point]) -> Point {
 #[derive(Default)]
 pub struct ChildWindows {
     states: WindowStates,
+    /// Kinds the user keeps out of the memory: they open at their default and their geometry
+    /// is neither read nor written, so a stored entry waits for the switch to go back on.
+    unremembered: HashSet<ChildKind>,
     /// `None` until [`ChildWindows::load`], and in tests that never touch the disk.
     store: Option<WindowStateStore>,
     /// Geometry changed since the last successful save.
@@ -247,7 +288,7 @@ impl ChildWindows {
     /// monitor there; else centered over the main window when its position is known and on the
     /// monitor otherwise.
     pub fn request(&self, kind: ChildKind, around: &Surroundings) -> WindowRequest {
-        let saved = self.states.get(kind.key());
+        let saved = self.saved(kind);
         let size = saved.map_or_else(|| kind.default_size(), |geometry| geometry.size);
         let size = kind.fit(size, around.monitor);
         let kept = saved
@@ -277,7 +318,7 @@ impl ChildWindows {
         let Some(kind) = closed.role.child_kind() else {
             return;
         };
-        let Some(restored) = closed.restored else {
+        let Some(restored) = closed.restored.filter(|_| self.remembers(kind)) else {
             return;
         };
         let geometry = Geometry {
@@ -288,6 +329,24 @@ impl ChildWindows {
             self.dirty = true;
             self.save();
         }
+    }
+
+    /// Sets the kinds that are not remembered, by their `window-state.toml` names; names that
+    /// match no kind are ignored.
+    pub fn set_remembered(&mut self, not_remembered: &BTreeSet<String>) {
+        self.unremembered = ChildKind::ALL
+            .into_iter()
+            .filter(|kind| not_remembered.contains(kind.key().name()))
+            .collect();
+    }
+
+    fn remembers(&self, kind: ChildKind) -> bool {
+        !self.unremembered.contains(&kind)
+    }
+
+    /// The geometry remembered for `kind`, none while the kind is not remembered.
+    fn saved(&self, kind: ChildKind) -> Option<Geometry> {
+        self.states.get(kind.key()).filter(|_| self.remembers(kind))
     }
 
     /// The main window's remembered geometry; `None` on the first run.
@@ -868,5 +927,96 @@ mod tests {
             first,
             "9 px apart is not the same spot"
         );
+    }
+
+    /// A number per kind; the match is exhaustive, so a new kind fails to compile here until it
+    /// is numbered, and then the length check below fails until it is in `ChildKind::ALL`.
+    fn ordinal(kind: ChildKind) -> usize {
+        match kind {
+            ChildKind::Settings => 0,
+            ChildKind::ImportExport => 1,
+            ChildKind::SessionProperties => 2,
+            ChildKind::Credentials => 3,
+            ChildKind::Profiles => 4,
+            ChildKind::BulkProperties => 5,
+            ChildKind::ThemeEditor => 6,
+            ChildKind::FileViewer => 7,
+            ChildKind::Update => 8,
+            ChildKind::FailureDetail => 9,
+            ChildKind::ScriptProperties => 10,
+            ChildKind::ScriptRun => 11,
+            ChildKind::SessionWarnings => 12,
+        }
+    }
+
+    #[test]
+    fn every_kind_is_listed_once_with_its_own_key_and_label() {
+        let mut ordinals: Vec<usize> = ChildKind::ALL.into_iter().map(ordinal).collect();
+        ordinals.sort_unstable();
+        assert_eq!(ordinals, (0..ChildKind::ALL.len()).collect::<Vec<_>>());
+        let keys: BTreeSet<&str> = ChildKind::ALL.iter().map(|k| k.key().name()).collect();
+        let labels: BTreeSet<&str> = ChildKind::ALL.iter().map(|k| k.label()).collect();
+        assert_eq!(keys.len(), ChildKind::ALL.len());
+        assert_eq!(labels.len(), ChildKind::ALL.len());
+        assert!(labels.iter().all(|label| !label.is_empty()));
+    }
+
+    fn not_remembered(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_kind_that_is_not_remembered_opens_at_its_default_over_main() {
+        let monitors = monitors();
+        let around = surroundings(&monitors, &[]);
+        let mut children = ChildWindows::default();
+        for kind in [ChildKind::Settings, ChildKind::Profiles] {
+            children.remember(&closed_as(kind, Some(placed(-1500.0, SIZE, Some(1.0)))));
+        }
+
+        children.set_remembered(&not_remembered(&["settings", "unknown-kind"]));
+
+        let (size, position) = opened(&children, ChildKind::Settings, &around);
+        assert_eq!(size, ChildKind::Settings.default_size());
+        assert_eq!(specific(position), Point::new(100.0, 20.0));
+        let (size, position) = opened(&children, ChildKind::Profiles, &around);
+        assert_eq!(size, SIZE, "another kind keeps remembering");
+        assert_eq!(specific(position), Point::new(-1500.0, 100.0));
+    }
+
+    #[test]
+    fn a_kind_that_is_not_remembered_leaves_its_stored_place_alone_until_it_is_back_on() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let monitors = monitors();
+        let around = surroundings(&monitors, &[]);
+        let mut children = ChildWindows::default();
+        assert_eq!(children.load(dir.path()), None);
+        children.remember(&closed_as(
+            ChildKind::Settings,
+            Some(placed(-1500.0, SIZE, Some(1.0))),
+        ));
+        let file = dir.path().join("window-state.toml");
+        let before = std::fs::read(&file).expect("saved");
+
+        children.set_remembered(&not_remembered(&["settings"]));
+        children.remember(&closed_as(
+            ChildKind::Settings,
+            Some(placed(300.0, Size::new(1000.0, 800.0), Some(1.0))),
+        ));
+        children.save();
+
+        assert_eq!(std::fs::read(&file).expect("still saved"), before);
+        children.set_remembered(&BTreeSet::new());
+        let (size, position) = opened(&children, ChildKind::Settings, &around);
+        assert_eq!(size, SIZE);
+        assert_eq!(specific(position), Point::new(-1500.0, 100.0));
+
+        children.remember(&closed_as(
+            ChildKind::Settings,
+            Some(placed(300.0, Size::new(1000.0, 800.0), Some(1.0))),
+        ));
+        let (size, position) = opened(&children, ChildKind::Settings, &around);
+        assert_eq!(size, Size::new(1000.0, 800.0));
+        assert_eq!(specific(position), Point::new(300.0, 100.0));
     }
 }

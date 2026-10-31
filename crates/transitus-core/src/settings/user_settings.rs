@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -510,6 +511,11 @@ pub struct UserSettings {
     /// written before these existed loads with none set.
     #[serde(default)]
     pub ssh_host_key: SshHostKeySettings,
+    /// The dialog window kinds (their `window-state.toml` names) whose size and position are not
+    /// remembered; empty remembers all, so a new kind is remembered by default. Names this build
+    /// does not know are kept for a newer one. No admin policy governs it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub windows_not_remembered: BTreeSet<String>,
     pub schema_version: u32,
 }
 
@@ -600,6 +606,7 @@ impl Default for UserSettings {
             remote_action_bar: default_remote_action_bar(),
             tab_title: TabTitle::app_default(),
             ssh_host_key: SshHostKeySettings::default(),
+            windows_not_remembered: BTreeSet::new(),
             schema_version: Self::SCHEMA_VERSION,
         }
     }
@@ -1370,6 +1377,52 @@ mod tests {
     }
 
     #[test]
+    fn windows_not_remembered_is_empty_by_default_persists_and_keeps_unknown_names() {
+        assert!(UserSettings::default().windows_not_remembered.is_empty());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store
+            .save(&UserSettings::default())
+            .expect("save the default");
+        let path = dir.path().join("settings.toml");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("windows_not_remembered"), "{text}");
+
+        store
+            .save(&UserSettings {
+                windows_not_remembered: BTreeSet::from(["profiles".to_owned(), "later".to_owned()]),
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("windows_not_remembered"), "{text}");
+        assert_eq!(
+            store
+                .load()
+                .expect("load")
+                .into_value()
+                .windows_not_remembered,
+            BTreeSet::from(["profiles".to_owned(), "later".to_owned()])
+        );
+
+        let old: String = text
+            .lines()
+            .filter(|line| !line.contains("windows_not_remembered"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        assert!(
+            store
+                .load()
+                .expect("an old file loads")
+                .into_value()
+                .windows_not_remembered
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn the_screen_lock_switch_is_off_by_default_persists_and_loads_off_from_an_old_file() {
         assert!(!UserSettings::default().lock_vault_on_screen_lock);
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1518,6 +1571,7 @@ mod tests {
                 strict_kex_required: Some(true),
                 allow_legacy_hostkey_algos: None,
             },
+            windows_not_remembered: BTreeSet::from(["settings".to_owned(), "later".to_owned()]),
             schema_version: UserSettings::SCHEMA_VERSION,
         };
 
@@ -1587,6 +1641,7 @@ mod tests {
                 strict_kex_required: Some(false),
                 allow_legacy_hostkey_algos: Some(true),
             },
+            windows_not_remembered: BTreeSet::new(),
             schema_version: UserSettings::SCHEMA_VERSION,
         };
         store.save(&settings).expect("save");

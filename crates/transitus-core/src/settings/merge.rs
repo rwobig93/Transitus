@@ -2,6 +2,7 @@
 //! metadata the UI (phase 4) uses to disable editing on any field an admin
 //! policy manages.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use crate::model::{RdpChannelGate, SshConfigProfileId, SshForwardingGate};
@@ -143,6 +144,9 @@ pub struct EffectiveSettings {
     /// The protocol profiles the admin policy provides: listed and resolved next to the stored
     /// ones and read-only. Empty when unmanaged.
     pub provided_protocol_profiles: ProvidedProfiles,
+    /// The dialog window kinds whose size and position are not remembered; the user's list, no
+    /// admin policy sets it.
+    pub windows_not_remembered: BTreeSet<String>,
 }
 
 impl EffectiveSettings {
@@ -389,6 +393,7 @@ pub fn resolve_settings(
             ssh_host_key_user: user.unwrap_or(default).ssh_host_key,
             ssh_host_key_admin: policy.ssh_host_key,
             provided_protocol_profiles: policy.protocol_profiles.clone(),
+            windows_not_remembered: user.unwrap_or(default).windows_not_remembered.clone(),
         },
         LockedFields {
             theme: theme_locked,
@@ -476,6 +481,7 @@ mod tests {
                 template: "{host}".to_owned(),
             },
             ssh_host_key: SshHostKeySettings::default(),
+            windows_not_remembered: BTreeSet::from(["profiles".to_owned()]),
             schema_version: UserSettings::SCHEMA_VERSION,
         }
     }
@@ -587,6 +593,28 @@ mod tests {
             !resolve_settings(&policy, None, &default)
                 .0
                 .lock_vault_on_screen_lock
+        );
+    }
+
+    #[test]
+    fn the_unremembered_windows_follow_the_user_and_default_to_none() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        let user = UserSettings {
+            windows_not_remembered: BTreeSet::from(["settings".to_owned()]),
+            ..UserSettings::default()
+        };
+        assert_eq!(
+            resolve_settings(&policy, Some(&user), &default)
+                .0
+                .windows_not_remembered,
+            user.windows_not_remembered
+        );
+        assert!(
+            resolve_settings(&policy, None, &default)
+                .0
+                .windows_not_remembered
+                .is_empty()
         );
     }
 

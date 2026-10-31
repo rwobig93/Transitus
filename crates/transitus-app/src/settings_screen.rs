@@ -41,6 +41,7 @@ use transitus_term::security_gate::EscapePolicy;
 use transitus_update::{InstallKind, LastCheck, UpdateStatus};
 
 use self::proxy::ProxyForm;
+use crate::child_window::ChildKind;
 use crate::dialogs::popup::{self, Popup};
 use crate::dialogs::session_editor::{
     Choice as PickerChoice, FieldId, ProxyEdit, credential_choices,
@@ -87,6 +88,8 @@ pub enum RowId {
     TooltipDelay,
     /// The keys that focus the connect bar.
     ConnectBarChord,
+    /// One switch per dialog window kind: whether it reopens at its last size and position.
+    WindowMemory,
     Osc52Write,
     Osc52Read,
     TitleReport,
@@ -201,6 +204,7 @@ impl RowId {
             Self::TitleBar => strings::DESC_TITLE_BAR,
             Self::TooltipDelay => strings::DESC_TOOLTIP_DELAY,
             Self::ConnectBarChord => strings::DESC_CONNECT_BAR_CHORD,
+            Self::WindowMemory => strings::DESC_WINDOW_MEMORY,
             Self::Osc52Write => strings::DESC_OSC52_WRITE,
             Self::Osc52Read => strings::DESC_OSC52_READ,
             Self::TitleReport => strings::DESC_TITLE_REPORT,
@@ -668,6 +672,8 @@ enum Edit {
     TooltipDelay(u32),
     ConnectConfirm(u32),
     ConnectBarChord(ConnectBarChord),
+    /// Whether windows of a kind reopen at their last size and position.
+    WindowMemory(ChildKind, bool),
     Osc52(Osc52Policy),
     Pkcs11(Option<PathBuf>),
     ScriptLibraryDir(Option<PathBuf>),
@@ -694,6 +700,7 @@ impl Edit {
             Edit::TooltipDelay(_) => RowId::TooltipDelay,
             Edit::ConnectConfirm(_) => RowId::ConnectConfirm,
             Edit::ConnectBarChord(_) => RowId::ConnectBarChord,
+            Edit::WindowMemory(..) => RowId::WindowMemory,
             Edit::Osc52(_) => RowId::Osc52Write,
             Edit::Pkcs11(_) => RowId::Pkcs11Module,
             Edit::ScriptLibraryDir(_) => RowId::ScriptLibraryDir,
@@ -727,6 +734,14 @@ impl Edit {
             Edit::TooltipDelay(millis) => user.tooltip_delay_ms = *millis,
             Edit::ConnectConfirm(sessions) => user.connect_confirm_above = *sessions,
             Edit::ConnectBarChord(chord) => user.connect_bar_chord = *chord,
+            Edit::WindowMemory(kind, remembered) => {
+                let name = kind.key().name();
+                if *remembered {
+                    user.windows_not_remembered.remove(name);
+                } else {
+                    user.windows_not_remembered.insert(name.to_owned());
+                }
+            }
             Edit::Osc52(policy) => user.osc52_policy = *policy,
             Edit::Pkcs11(path) => user.pkcs11_module_path = path.clone(),
             Edit::ScriptLibraryDir(path) => user.script_library_dir = path.clone(),
@@ -847,6 +862,8 @@ pub enum Message {
     ConnectConfirmSubmitted,
     /// Saved at once; the app applies it to every window (`ConnectBarChordSetting::set_global`).
     ConnectBarChordSelected(ConnectBarChord),
+    /// A window kind's switch; saved at once and applied by `WindowModes::set_window_memory`.
+    WindowMemoryToggled(ChildKind, bool),
     Osc52Selected(Osc52Policy),
     Pkcs11Edited(String),
     Pkcs11Submitted,
@@ -1381,6 +1398,7 @@ impl SettingsModel {
             | RowId::TitleBar
             | RowId::TooltipDelay
             | RowId::ConnectBarChord
+            | RowId::WindowMemory
             | RowId::VaultIdleLock
             | RowId::VaultScreenLock
             | RowId::SessionLogRetention => false,
@@ -1497,6 +1515,12 @@ impl SettingsModel {
                 RowId::ConnectBarChord,
                 strings::LABEL_CONNECT_BAR_CHORD,
                 strings::connect_bar_chord_label(self.effective.connect_bar_chord).to_owned(),
+                None,
+            ),
+            row(
+                RowId::WindowMemory,
+                strings::LABEL_WINDOW_MEMORY,
+                strings::window_memory_label(self.unremembered_windows()),
                 None,
             ),
             row(
@@ -2033,6 +2057,7 @@ impl SettingsModel {
                 }
             }
             Message::ConnectBarChordSelected(chord) => Edit::ConnectBarChord(chord),
+            Message::WindowMemoryToggled(kind, remembered) => Edit::WindowMemory(kind, remembered),
             Message::Osc52Selected(policy) => Edit::Osc52(policy),
             Message::Pkcs11Edited(draft) => {
                 if self.is_editable(RowId::Pkcs11Module) {
@@ -2580,8 +2605,38 @@ impl SettingsModel {
             SettingsSection::Panels => {
                 vec![self.rows_card(strings::SECTION_SEND_TO_SESSIONS, &RowId::SEND)]
             }
+            SettingsSection::Appearance => vec![self.windows_card()],
             _ => Vec::new(),
         }
+    }
+
+    /// The kinds of dialog window whose switch is off.
+    fn unremembered_windows(&self) -> usize {
+        ChildKind::ALL
+            .iter()
+            .filter(|kind| {
+                self.effective
+                    .windows_not_remembered
+                    .contains(kind.key().name())
+            })
+            .count()
+    }
+
+    /// The Windows card of the Appearance page: one switch per kind of dialog window.
+    fn windows_card<'a>(&'a self) -> SectionCard<'a, Message> {
+        let mut card = SectionCard::new(strings::SECTION_WINDOWS).push(
+            text(strings::WINDOWS_INTRO)
+                .size(style::TEXT_SM)
+                .style(secondary_text),
+        );
+        for row in self
+            .rows()
+            .iter()
+            .filter(|row| row.id == RowId::WindowMemory)
+        {
+            card = card.push(self.row_view(row));
+        }
+        card
     }
 
     /// A card titled `title` holding the rows `ids`, in display order.
@@ -2720,6 +2775,22 @@ impl SettingsModel {
                     Message::ConnectBarChordSelected(c.value)
                 })
                 .into()
+            }
+            (RowId::WindowMemory, true) => {
+                let boxes = ChildKind::ALL.map(|kind| {
+                    let remembered = !self
+                        .effective
+                        .windows_not_remembered
+                        .contains(kind.key().name());
+                    Element::from(
+                        key_check(remembered)
+                            .label(kind.label())
+                            .on_toggle(move |on| Message::WindowMemoryToggled(kind, on)),
+                    )
+                });
+                iced::widget::Column::with_children(boxes)
+                    .spacing(style::SPACE_SM)
+                    .into()
             }
             (RowId::TooltipDelay, true) => row![
                 style::text_field(strings::TOOLTIP_DELAY_PLACEHOLDER, &self.tooltip_draft)
@@ -4590,6 +4661,7 @@ mod tests {
                 strings::DESC_TITLE_BAR,
                 strings::DESC_TOOLTIP_DELAY,
                 strings::DESC_CONNECT_BAR_CHORD,
+                strings::DESC_WINDOW_MEMORY,
             ]
         );
     }
@@ -4891,15 +4963,95 @@ mod tests {
     }
 
     #[test]
-    fn only_the_panels_page_has_more_than_one_card() {
+    fn only_the_panels_and_appearance_pages_have_more_than_one_card() {
         let (model, _dir) = saving_model();
 
         for section in SettingsSection::ALL.iter().copied() {
             assert_eq!(
                 !model.more_cards(section).is_empty(),
-                section == SettingsSection::Panels,
+                matches!(
+                    section,
+                    SettingsSection::Panels | SettingsSection::Appearance
+                ),
                 "{section:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_window_switch_saves_its_kind_and_the_row_is_never_locked() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::WindowMemory);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "All remembered");
+        assert!(row.description.is_some());
+        let stored = |dir: &tempfile::TempDir| {
+            std::fs::read_to_string(dir.path().join(settings::SETTINGS_FILE_NAME))
+                .unwrap_or_default()
+        };
+        assert!(!stored(&dir).contains("windows_not_remembered"));
+
+        model.update(Message::WindowMemoryToggled(ChildKind::Profiles, false));
+        model.update(Message::WindowMemoryToggled(ChildKind::ScriptRun, false));
+
+        assert!(
+            stored(&dir).contains("windows_not_remembered"),
+            "{}",
+            stored(&dir)
+        );
+        let reloaded = SettingsModel::load(dir.path());
+        assert_eq!(
+            reloaded.effective().windows_not_remembered,
+            ["profiles".to_owned(), "script-run".to_owned()].into()
+        );
+        assert_eq!(
+            find(&reloaded, RowId::WindowMemory).value,
+            "2 not remembered"
+        );
+
+        model.update(Message::WindowMemoryToggled(ChildKind::Profiles, true));
+        model.update(Message::WindowMemoryToggled(ChildKind::ScriptRun, true));
+        assert!(
+            !stored(&dir).contains("windows_not_remembered"),
+            "{}",
+            stored(&dir)
+        );
+
+        let (all_locked, _dir) = model_with(LockedFields {
+            theme: true,
+            window_mode: true,
+            ..LockedFields::default()
+        });
+        assert_eq!(
+            find(&all_locked, RowId::WindowMemory).state,
+            RowState::Editable
+        );
+    }
+
+    #[test]
+    fn the_appearance_page_renders_a_windows_card_with_one_switch_per_kind() {
+        let (mut model, _dir) = saving_model();
+        model.selected = SettingsSection::Appearance;
+        let more = model.more_cards(SettingsSection::Appearance);
+        assert_eq!(
+            more.iter().map(SectionCard::title).collect::<Vec<_>>(),
+            [strings::SECTION_WINDOWS]
+        );
+        assert_eq!(strings::SECTION_WINDOWS, "Windows");
+
+        let shown = view_texts(model.view(&ThemeCatalog::builtin()));
+
+        let appearance = shown
+            .iter()
+            .rposition(|t| t == strings::SECTION_APPEARANCE)
+            .expect("the Appearance card");
+        let windows = shown
+            .iter()
+            .position(|t| t == strings::SECTION_WINDOWS)
+            .expect("the Windows card");
+        assert!(appearance < windows, "below the Appearance card");
+        for kind in ChildKind::ALL {
+            assert!(shown.iter().any(|t| t == kind.label()), "{kind:?}");
         }
     }
 
@@ -6588,9 +6740,9 @@ mod tests {
         /// The Tab stops after the section list, per section, with every control usable and
         /// the Updates section in Notify mode.
         const CONTROLS: [(SettingsSection, usize); 13] = [
-            // Theme, window mode and title bar lists, the tooltip delay field with its Apply button and
-            // the connect bar shortcut list.
-            (SettingsSection::Appearance, 6),
+            // Theme, window mode and title bar lists, the tooltip delay field with its Apply button,
+            // the connect bar shortcut list and the switch of every kind of dialog window.
+            (SettingsSection::Appearance, 6 + ChildKind::ALL.len()),
             // The local API switch, the script folder field with its Browse and Apply buttons.
             (SettingsSection::Automation, 4),
             // The idle lock list and the screen lock switch.

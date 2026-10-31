@@ -5553,6 +5553,32 @@ pub const fn host_key_choice_label(choice: Option<bool>) -> &'static str {
     }
 }
 
+// Settings screen: windows
+pub const SECTION_WINDOWS: &str = "Windows";
+pub const WINDOWS_INTRO: &str = "A window with its box ticked reopens at the size and position it was closed with. Without it the window opens at its default size, centered over the main window";
+pub const LABEL_WINDOW_MEMORY: &str = "Size and position";
+pub const DESC_WINDOW_MEMORY: &str = "Each kind of window has its own switch. The main window always remembers its place. Unticking a window does not forget what it remembered before; ticking it again brings that back";
+pub const WINDOW_SETTINGS: &str = "Settings";
+pub const WINDOW_IMPORT_EXPORT: &str = "Import and export";
+pub const WINDOW_SESSION_PROPERTIES: &str = "Session properties";
+pub const WINDOW_BULK_PROPERTIES: &str = "Bulk session properties";
+pub const WINDOW_CREDENTIALS: &str = "Credentials";
+pub const WINDOW_PROFILES: &str = "Profile editors";
+pub const WINDOW_THEME_EDITOR: &str = "Theme editor";
+pub const WINDOW_FILE_VIEWER: &str = "File viewer";
+pub const WINDOW_UPDATE: &str = "Update";
+pub const WINDOW_FAILURE_DETAIL: &str = "Failure details";
+pub const WINDOW_SCRIPT_PROPERTIES: &str = "Script properties";
+pub const WINDOW_SCRIPT_RUN: &str = "Script results";
+pub const WINDOW_SESSION_WARNINGS: &str = "Session warnings";
+
+pub fn window_memory_label(not_remembered: usize) -> String {
+    match not_remembered {
+        0 => "All remembered".to_owned(),
+        count => format!("{count} not remembered"),
+    }
+}
+
 // Vault unlock
 pub const VAULT_LOCKED_BUTTON: &str = "Vault: locked";
 pub const VAULT_LOCK_BUTTON: &str = "Lock vault";

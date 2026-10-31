@@ -556,8 +556,9 @@ impl App {
         mut settings: SettingsModel,
         themes: ThemeCatalog,
         vault: Option<Vault>,
-        window_states: ChildWindows,
+        mut window_states: ChildWindows,
     ) -> (Self, Task<Message>) {
+        window_states.set_remembered(&settings.effective().windows_not_remembered);
         settings.set_custom_themes(themes.custom_names());
         settings.set_broken_themes(themes.error_paths());
         let theme_store = ThemeStore::new(settings.config_dir());
@@ -971,6 +972,8 @@ impl App {
                     self.settings.effective().forbid_changed_identity_update,
                 );
                 TipDelay::set_global(self.settings.effective().tooltip_delay_ms);
+                self.windows
+                    .set_window_memory(&self.settings.effective().windows_not_remembered);
                 let confirm_above = self.settings.effective().connect_confirm_above;
                 if let Some(tree) = self
                     .panels

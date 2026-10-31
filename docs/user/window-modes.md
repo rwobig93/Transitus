@@ -88,6 +88,8 @@ Wayland does not let an application place or read the position of its windows, s
 
 Every other window (settings, profiles, credentials, import and export, session properties, the theme editor, the file viewer, the update window, failure details, script properties and script results, session warnings) remembers its own size and position, separately from the main window and from the other kinds, in the same `window-state.toml` (an `x` and `y` per window kind). These windows never reopen maximized. A window opens centered over the main window the first time, when its saved position is no longer entirely on one display, and where Transitus cannot list the displays. A second window of a kind that can be open several times, such as the file viewer, opens a little down and to the right of the first so it does not hide it
 
+Each of these kinds has a tick in the **Windows** card under **Appearance** in [Settings](settings.md#settings-window). Unticking a kind makes its windows open at their default size centered over the main window and stops saving where they were; the place saved earlier is kept and comes back when you tick it again. The unticked kinds are stored as `windows_not_remembered` in `settings.toml`
+
 ## Saved layout
 
 Only the main window's workspace is saved and offered for restore. Extra windows are not saved and are closed when you exit

@@ -15,14 +15,16 @@
 //! wins over the declared default ([`Parameters::resolve`]); the command line's `--arg` takes
 //! the same rules.
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use tokio::sync::oneshot;
 use transitus_script::api::{
-    Api, ApiError, CallOrigin, FormAnswer, FormField, FormRequest, RunKey, TabId, UiAnswer,
-    UiPrompt,
+    Api, ApiError, CallOrigin, FormAnswer, FormField, FormFieldType, FormRequest, RunKey, TabId,
+    UiAnswer, UiPrompt,
 };
 use transitus_script::host::{Dispatch, EngineRegistry, ParamError, Parameters, Script};
 
@@ -94,6 +96,97 @@ pub enum Decision {
     Refuse(String),
 }
 
+/// A value a declared parameter allows and the text that stands for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParamChoice {
+    pub value: String,
+    pub label: String,
+}
+
+impl fmt::Display for ParamChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+/// A declared parameter as the button bar editor offers it as an argument name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParamHint {
+    pub name: String,
+    /// What the value may be, when the parameter lists its choices; empty for free text.
+    pub choices: Vec<ParamChoice>,
+}
+
+/// The declared parameters of the library scripts, by script name.
+#[derive(Clone, Debug, Default)]
+pub struct ScriptParams {
+    by_script: BTreeMap<String, Vec<ParamHint>>,
+}
+
+impl ScriptParams {
+    #[cfg(test)]
+    pub fn from_hints(scripts: impl IntoIterator<Item = (String, Vec<ParamHint>)>) -> Self {
+        Self {
+            by_script: scripts.into_iter().collect(),
+        }
+    }
+
+    /// The parameters script `name` declares; none for an unknown script or one without a block.
+    pub fn of(&self, name: &str) -> &[ParamHint] {
+        self.by_script.get(name).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// What was read from a script file and the modification time it was read at.
+struct ReadParams {
+    modified: Option<SystemTime>,
+    hints: Vec<ParamHint>,
+}
+
+/// Reads the declared parameters of the library scripts, and reads a file again only when its
+/// modification time changed.
+#[derive(Default)]
+pub struct ParamCache {
+    read: HashMap<String, ReadParams>,
+}
+
+impl ParamCache {
+    /// The parameters of the scripts `files` (name and file); a script that cannot be read or
+    /// whose block does not parse declares none here.
+    pub fn scan(
+        &mut self,
+        registry: &EngineRegistry,
+        files: impl IntoIterator<Item = (String, PathBuf)>,
+    ) -> ScriptParams {
+        let mut read = HashMap::new();
+        for (name, path) in files {
+            let modified = std::fs::metadata(&path)
+                .and_then(|meta| meta.modified())
+                .ok();
+            let kept = self
+                .read
+                .remove(&name)
+                .filter(|known| modified.is_some() && known.modified == modified);
+            let entry = kept.unwrap_or_else(|| ReadParams {
+                modified,
+                hints: Declared::read(registry, &path)
+                    .map(|declared| declared.hints())
+                    .unwrap_or_default(),
+            });
+            read.insert(name, entry);
+        }
+        self.read = read;
+        ScriptParams {
+            by_script: self
+                .read
+                .iter()
+                .filter(|(_, entry)| !entry.hints.is_empty())
+                .map(|(name, entry)| (name.clone(), entry.hints.clone()))
+                .collect(),
+        }
+    }
+}
+
 /// The parameters a script declares; none for a script without a block.
 #[derive(Clone, Debug, Default)]
 pub struct Declared {
@@ -121,6 +214,28 @@ impl Declared {
     #[cfg(test)]
     pub fn of(parameters: Parameters) -> Self {
         Self { parameters }
+    }
+
+    /// The parameters a button argument can name, in declaration order; a secret is typed into
+    /// the form and never given as an argument.
+    pub fn hints(&self) -> Vec<ParamHint> {
+        self.parameters
+            .fields()
+            .into_iter()
+            .filter(|field| field.field_type != FormFieldType::Secret)
+            .map(|field| ParamHint {
+                choices: field
+                    .choices
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|choice| ParamChoice {
+                        label: choice.label.unwrap_or_else(|| choice.value.clone()),
+                        value: choice.value,
+                    })
+                    .collect(),
+                name: field.name,
+            })
+            .collect()
     }
 
     /// Whether to run now, ask first or refuse; the checks are the command line's.

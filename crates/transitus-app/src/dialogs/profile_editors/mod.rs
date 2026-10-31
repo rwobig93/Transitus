@@ -83,6 +83,7 @@ use self::shell::{Outcome, Pane, PaneOffers, TabPane};
 use super::ModalKeys;
 use super::popup::{self, Popup};
 use super::session_editor::FieldPolicy;
+use crate::automation::parameters::ScriptParams;
 use crate::import_export::picker::{FilePicker, NativePicker};
 use crate::layout;
 use crate::session_lock::CredentialName;
@@ -164,6 +165,15 @@ macro_rules! profile_types {
             fn set_scripts(&mut self, scripts: &Option<Arc<[String]>>) {
                 match self {
                     $(Self::$variant(pane) => TabPane::set_scripts(pane.as_mut(), scripts.clone()),)+
+                }
+            }
+
+            /// Hands the open editor the parameters the library scripts declare again.
+            fn set_script_params(&mut self, params: &Arc<ScriptParams>) {
+                match self {
+                    $(Self::$variant(pane) => {
+                        TabPane::set_script_params(pane.as_mut(), Arc::clone(params));
+                    })+
                 }
             }
 
@@ -302,6 +312,8 @@ pub struct ProfileEditors {
     /// The names of the library scripts a button can run, as of the last
     /// [`Self::refresh_scripts`]; `None` while the library cannot be read.
     scripts: Option<Arc<[String]>>,
+    /// The parameters those scripts declare, as of the last [`Self::refresh_script_params`].
+    script_params: Arc<ScriptParams>,
     /// The vault's credentials a button can name, as of the last [`Self::refresh_credentials`].
     credentials: Arc<[CredentialName]>,
     dialog: Option<Dialog>,
@@ -346,6 +358,7 @@ impl ProfileEditors {
         Self {
             data_dir: None,
             scripts: None,
+            script_params: Arc::default(),
             credentials: Arc::default(),
             dialog: None,
             picker,
@@ -413,6 +426,19 @@ impl ProfileEditors {
         self.scripts = names;
     }
 
+    /// Sets what the library scripts declare as parameters, which a button bar offers as
+    /// argument names and values; called with [`Self::refresh_scripts`].
+    pub fn refresh_script_params(&mut self, params: Arc<ScriptParams>) {
+        if let Some(Dialog {
+            state: State::Ready(open),
+            ..
+        }) = self.dialog.as_mut()
+        {
+            open.set_script_params(&params);
+        }
+        self.script_params = params;
+    }
+
     /// Sets the vault credentials (names only) a button bar may pick, for the open editor and
     /// the types opened from now on; the app calls it just before it opens the dialog and
     /// whenever the vault's credentials or state change.
@@ -458,6 +484,7 @@ impl ProfileEditors {
         };
         let offers = PaneOffers {
             scripts: self.scripts.clone(),
+            script_params: Arc::clone(&self.script_params),
             credentials: Arc::clone(&self.credentials),
             policy: self.policy.clone(),
             provided: transitus_core::settings::ProvidedProfiles::installed(),

@@ -27,10 +27,12 @@ use transitus_core::profiles::{AcceptAll, ProfileValidator};
 use transitus_core::variables::Variable;
 
 use super::shell::ProfileEditor;
+use crate::automation::parameters::{ParamChoice, ParamHint, ScriptParams};
 use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
 use crate::theme::{MONO_FONT, secondary_text};
+use crate::widgets::filter_select::{contains_ignore_case, filter_select};
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::named_button::{tip, tip_element};
@@ -136,12 +138,17 @@ pub enum Edit {
     Label(usize, String),
     Kind(usize, Kind),
     Text(usize, String),
+    /// A script picked from the library.
     Hook(usize, String),
+    /// What is typed in the script box; it selects a script only when it names one.
+    HookQuery(usize, String),
     /// Adds an empty argument to the script button.
     AddArg(usize),
     /// Removes argument `.1` of the button.
     RemoveArg(usize, usize),
     ArgName(usize, usize, String),
+    /// A declared argument name picked from the list: sets the name and moves to the value.
+    ArgPick(usize, usize, String),
     ArgValue(usize, usize, String),
     /// Whether the script button asks for values when pressed.
     Ask(usize, bool),
@@ -210,6 +217,8 @@ struct ButtonDraft {
     /// `text` parsed, kept so typing parses once and the view and the save only read it.
     parsed: Result<EscapedString, Positioned>,
     hook: Option<String>,
+    /// What the script box shows: the hook after a pick, else what was typed.
+    hook_query: String,
     /// The arguments of a script button; empty for a send button.
     args: Vec<ArgDraft>,
     /// A script button shows the script's parameter form when pressed; false for a send button.
@@ -227,6 +236,7 @@ impl ButtonDraft {
             text: String::new(),
             parsed: EscapedString::parse_positioned(""),
             hook: None,
+            hook_query: String::new(),
             args: Vec::new(),
             ask: false,
             pick: None,
@@ -261,6 +271,7 @@ impl ButtonDraft {
             ButtonAction::RunScriptHook(hook) => {
                 draft.kind = Kind::Script;
                 draft.hook = Some(hook.0.clone());
+                draft.hook_query.clone_from(&hook.0);
                 draft.args = button
                     .hook_args
                     .iter()
@@ -443,6 +454,8 @@ pub struct ButtonBarEditor {
     /// The names of the library scripts a button can run; `None` while the library cannot be
     /// read, which leaves hooks unchecked.
     scripts: Option<Arc<[String]>>,
+    /// The parameters those scripts declare, offered as argument names and values.
+    script_params: Arc<ScriptParams>,
     /// The vault's credentials the picker offers, by name only.
     credentials: Arc<[CredentialChoice]>,
     next_uid: u64,
@@ -505,6 +518,7 @@ impl ProfileEditor for ButtonBarEditor {
             saved: Vec::new(),
             buttons: Vec::new(),
             scripts: Some(Arc::default()),
+            script_params: Arc::default(),
             credentials: Arc::default(),
             next_uid: 0,
             focus: None,
@@ -516,6 +530,10 @@ impl ProfileEditor for ButtonBarEditor {
 
     fn set_scripts(&mut self, scripts: Option<Arc<[String]>>) {
         self.scripts = scripts;
+    }
+
+    fn set_script_params(&mut self, params: Arc<ScriptParams>) {
+        self.script_params = params;
     }
 
     fn set_credentials(&mut self, credentials: Arc<[CredentialName]>) {
@@ -584,7 +602,20 @@ impl ProfileEditor for ButtonBarEditor {
             }
             Edit::Hook(index, hook) => {
                 if let Some(draft) = self.buttons.get_mut(index) {
+                    draft.hook_query.clone_from(&hook);
                     draft.hook = Some(hook);
+                }
+            }
+            Edit::HookQuery(index, query) => {
+                // Only a name the library lists selects a script; while the library cannot be
+                // read the box is a plain field and any text is the hook.
+                let hook = match self.scripts.as_deref() {
+                    Some(names) => names.contains(&query).then(|| query.clone()),
+                    None => (!query.is_empty()).then(|| query.clone()),
+                };
+                if let Some(draft) = self.buttons.get_mut(index) {
+                    draft.hook = hook;
+                    draft.hook_query = query;
                 }
             }
             Edit::AddArg(index) => {
@@ -607,6 +638,14 @@ impl ProfileEditor for ButtonBarEditor {
             Edit::ArgName(index, arg, name) => {
                 if let Some(slot) = self.arg_mut(index, arg) {
                     slot.name = name;
+                }
+            }
+            Edit::ArgPick(index, arg, name) => {
+                if let Some(slot) = self.arg_mut(index, arg) {
+                    slot.name = name;
+                }
+                if let Some(draft) = self.buttons.get(index) {
+                    self.focus = Some(draft.arg_id(arg, "value"));
                 }
             }
             Edit::ArgValue(index, arg, value) => {
@@ -767,23 +806,123 @@ impl ButtonBarEditor {
         .into()
     }
 
+    /// The parameters the script of `draft` declares; none until a library script is chosen.
+    fn declared(&self, draft: &ButtonDraft) -> &[ParamHint] {
+        draft
+            .hook
+            .as_deref()
+            .map_or(&[], |hook| self.script_params.of(hook))
+    }
+
+    /// The scripts whose names contain what is typed in the script box.
+    fn script_options(&self, draft: &ButtonDraft) -> Vec<String> {
+        self.script_names()
+            .unwrap_or_default()
+            .iter()
+            .filter(|name| contains_ignore_case(name, &draft.hook_query))
+            .cloned()
+            .collect()
+    }
+
+    /// The declared names argument `arg` of `draft` can take: the ones its other arguments do
+    /// not use, narrowed to what is typed.
+    fn name_options(&self, draft: &ButtonDraft, arg: usize) -> Vec<String> {
+        let typed = draft.args.get(arg).map_or("", |typed| typed.name.as_str());
+        self.declared(draft)
+            .iter()
+            .filter(|hint| {
+                !draft
+                    .args
+                    .iter()
+                    .enumerate()
+                    .any(|(other, used)| other != arg && used.name == hint.name)
+            })
+            .filter(|hint| contains_ignore_case(&hint.name, typed))
+            .map(|hint| hint.name.clone())
+            .collect()
+    }
+
+    /// The declared values argument `arg` of `draft` can take, narrowed to what is typed; empty
+    /// when the parameter lists no choices.
+    fn value_options(&self, draft: &ButtonDraft, arg: usize) -> Vec<ParamChoice> {
+        let Some(typed) = draft.args.get(arg) else {
+            return Vec::new();
+        };
+        self.declared(draft)
+            .iter()
+            .find(|hint| hint.name == typed.name)
+            .map(|hint| {
+                hint.choices
+                    .iter()
+                    .filter(|choice| {
+                        contains_ignore_case(&choice.label, &typed.value)
+                            || contains_ignore_case(&choice.value, &typed.value)
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Whether the script of `draft` declares choices for argument `arg`, whatever is typed.
+    fn declares_choices(&self, draft: &ButtonDraft, arg: usize) -> bool {
+        draft.args.get(arg).is_some_and(|typed| {
+            self.declared(draft)
+                .iter()
+                .any(|hint| hint.name == typed.name && !hint.choices.is_empty())
+        })
+    }
+
     /// The arguments of a script row: a name and a value per argument, then the Add control.
-    fn args_view(index: usize, draft: &ButtonDraft) -> Element<'_, Edit> {
+    fn args_view<'a>(&'a self, index: usize, draft: &'a ButtonDraft) -> Element<'a, Edit> {
+        let declared = !self.declared(draft).is_empty();
         let mut args = column![].spacing(4);
         for (arg, typed) in draft.args.iter().enumerate() {
+            let name: Element<'a, Edit> = if declared {
+                filter_select(
+                    self.name_options(draft, arg),
+                    &typed.name,
+                    move |name| Edit::ArgName(index, arg, name),
+                    move |name| Edit::ArgPick(index, arg, name),
+                )
+                .id(draft.arg_id(arg, "name"))
+                .placeholder(strings::BAR_PLACEHOLDER_ARG_NAME)
+                .empty_text(strings::BAR_NO_ARG_MATCH)
+                .width(LABEL_WIDTH)
+                .into()
+            } else {
+                style::text_field(strings::BAR_PLACEHOLDER_ARG_NAME, &typed.name)
+                    .id(draft.arg_id(arg, "name"))
+                    .on_input(move |name| Edit::ArgName(index, arg, name))
+                    .font(MONO_FONT)
+                    .width(LABEL_WIDTH)
+                    .into()
+            };
+            let value: Element<'a, Edit> = if self.declares_choices(draft, arg) {
+                filter_select(
+                    self.value_options(draft, arg),
+                    &typed.value,
+                    move |value| Edit::ArgValue(index, arg, value),
+                    move |choice: ParamChoice| Edit::ArgValue(index, arg, choice.value),
+                )
+                .id(draft.arg_id(arg, "value"))
+                .placeholder(strings::BAR_PLACEHOLDER_ARG_VALUE)
+                .empty_text(strings::BAR_NO_ARG_MATCH)
+                .width(Length::Fill)
+                .into()
+            } else {
+                style::text_field(strings::BAR_PLACEHOLDER_ARG_VALUE, &typed.value)
+                    .id(draft.arg_id(arg, "value"))
+                    .on_input(move |value| Edit::ArgValue(index, arg, value))
+                    .font(MONO_FONT)
+                    .width(Length::Fill)
+                    .into()
+            };
             args = args.push(
                 row![
-                    style::text_field(strings::BAR_PLACEHOLDER_ARG_NAME, &typed.name)
-                        .id(draft.arg_id(arg, "name"))
-                        .on_input(move |name| Edit::ArgName(index, arg, name))
-                        .font(MONO_FONT)
-                        .width(LABEL_WIDTH),
+                    name,
                     text(strings::BAR_ARG_EQUALS),
-                    style::text_field(strings::BAR_PLACEHOLDER_ARG_VALUE, &typed.value)
-                        .id(draft.arg_id(arg, "value"))
-                        .on_input(move |value| Edit::ArgValue(index, arg, value))
-                        .font(MONO_FONT)
-                        .width(Length::Fill),
+                    value,
                     ButtonKind::Danger
                         .button(strings::BAR_ARG_REMOVE)
                         .id(draft.arg_id(arg, "remove"))
@@ -811,15 +950,23 @@ impl ButtonBarEditor {
                 .font(MONO_FONT)
                 .width(Length::Fill)
                 .into(),
-            Kind::Script => key_select(
-                self.script_names().unwrap_or_default(),
-                draft.hook.as_ref(),
-                move |name: String| Edit::Hook(index, name),
+            Kind::Script if self.script_names().is_some() => filter_select(
+                self.script_options(draft),
+                &draft.hook_query,
+                move |query| Edit::HookQuery(index, query),
+                move |name| Edit::Hook(index, name),
             )
             .placeholder(strings::BAR_CHOOSE_SCRIPT)
+            .empty_text(strings::BAR_NO_SCRIPT_MATCH)
             .id(draft.id(Part::Text))
             .width(Length::Fill)
             .into(),
+            Kind::Script => style::text_field(strings::BAR_CHOOSE_SCRIPT, &draft.hook_query)
+                .id(draft.id(Part::Text))
+                .on_input(move |query| Edit::HookQuery(index, query))
+                .font(MONO_FONT)
+                .width(Length::Fill)
+                .into(),
         };
         let controls = row![
             style::text_field(strings::BAR_PLACEHOLDER_LABEL, &draft.label)
@@ -861,7 +1008,7 @@ impl ButtonBarEditor {
             if let Some(hint) = hint {
                 cell = cell.push(text(hint).size(12).style(secondary_text));
             }
-            cell = cell.push(Self::args_view(index, draft));
+            cell = cell.push(self.args_view(index, draft));
             cell = cell.push(tip(
                 key_check(draft.ask)
                     .label(strings::BAR_ASK)
@@ -1350,6 +1497,139 @@ mod tests {
         assert!(editor.problems(1).is_empty());
         assert!(!editor.is_dirty(), "a refresh is not an edit");
         assert_eq!(editor.build(&bar).expect("build"), bar);
+    }
+
+    /// An editor whose `backup.lua` declares a free `folder` and a `mode` of two choices.
+    fn editor_with_declared_params() -> ButtonBarEditor {
+        let hint = |name: &str, choices: &[&str]| ParamHint {
+            name: name.to_owned(),
+            choices: choices
+                .iter()
+                .map(|value| ParamChoice {
+                    value: (*value).to_owned(),
+                    label: (*value).to_uppercase(),
+                })
+                .collect(),
+        };
+        let mut editor = empty_editor();
+        editor.set_script_params(Arc::new(ScriptParams::from_hints([(
+            "backup.lua".to_owned(),
+            vec![hint("folder", &[]), hint("mode", &["fast", "safe"])],
+        )])));
+        add_script(&mut editor, "Backup", "backup.lua");
+        editor
+    }
+
+    #[test]
+    fn text_that_names_no_library_script_is_never_the_hook() {
+        let mut editor = empty_editor();
+        editor.edit(Edit::AddButton);
+        editor.edit(Edit::Label(0, "Run".to_owned()));
+        editor.edit(Edit::Kind(0, Kind::Script));
+
+        editor.edit(Edit::HookQuery(0, "bac".to_owned()));
+        assert_eq!(editor.buttons[0].hook, None);
+        assert_eq!(editor.problems(0), [ButtonProblem::NoScript]);
+        assert!(editor.build(&ButtonBar::blank("Base".to_owned())).is_err());
+
+        editor.edit(Edit::HookQuery(0, "backup.lua".to_owned()));
+        assert_eq!(editor.buttons[0].hook.as_deref(), Some("backup.lua"));
+        assert!(editor.problems(0).is_empty());
+
+        editor.edit(Edit::HookQuery(0, "backup.lua2".to_owned()));
+        assert_eq!(editor.buttons[0].hook, None, "typing on drops the pick");
+        assert_eq!(editor.buttons[0].hook_query, "backup.lua2");
+    }
+
+    #[test]
+    fn picking_a_script_sets_the_box_and_the_hook_and_the_options_narrow_by_the_query() {
+        let mut editor = empty_editor();
+        add_script(&mut editor, "Run", "network/audit.py");
+
+        assert_eq!(editor.buttons[0].hook_query, "network/audit.py");
+        assert_eq!(
+            editor.script_options(&editor.buttons[0]),
+            ["network/audit.py"]
+        );
+        editor.edit(Edit::HookQuery(0, "BAC".to_owned()));
+        assert_eq!(editor.script_options(&editor.buttons[0]), ["backup.lua"]);
+        editor.edit(Edit::HookQuery(0, String::new()));
+        assert_eq!(editor.script_options(&editor.buttons[0]), LIBRARY);
+        drop(editor.view());
+    }
+
+    #[test]
+    fn while_the_library_cannot_be_read_typed_text_is_the_hook() {
+        let mut editor = ButtonBarEditor::open(&sample());
+        editor.set_scripts(None);
+
+        editor.edit(Edit::HookQuery(1, "other.lua".to_owned()));
+        assert_eq!(editor.buttons[1].hook.as_deref(), Some("other.lua"));
+        assert!(editor.build(&sample()).is_ok());
+        editor.edit(Edit::HookQuery(1, String::new()));
+        assert_eq!(editor.buttons[1].hook, None);
+        drop(editor.view());
+    }
+
+    #[test]
+    fn argument_names_offered_are_the_declared_ones_the_other_rows_do_not_use() {
+        let mut editor = editor_with_declared_params();
+        type_arg(&mut editor, 0, "folder", "x");
+        editor.edit(Edit::AddArg(0));
+        let draft = &editor.buttons[0];
+
+        assert_eq!(editor.name_options(draft, 1), ["mode"]);
+        assert_eq!(editor.name_options(draft, 0), ["folder"]);
+        editor.edit(Edit::ArgName(0, 1, "z".to_owned()));
+        assert!(editor.name_options(&editor.buttons[0], 1).is_empty());
+        drop(editor.view());
+    }
+
+    #[test]
+    fn an_undeclared_argument_name_and_value_are_saved_as_typed() {
+        let mut editor = editor_with_declared_params();
+        type_arg(&mut editor, 0, "custom", "anything");
+        type_arg(&mut editor, 0, "mode", "weird");
+
+        assert_eq!(saved_args(&editor, 0), ["custom=anything", "mode=weird"]);
+        assert!(editor.declares_choices(&editor.buttons[0], 1));
+        assert!(editor.value_options(&editor.buttons[0], 1).is_empty());
+        drop(editor.view());
+    }
+
+    #[test]
+    fn a_declared_choice_parameter_offers_its_choices_and_a_pick_stores_the_value() {
+        let mut editor = editor_with_declared_params();
+        type_arg(&mut editor, 0, "mode", "");
+        let values = |editor: &ButtonBarEditor| -> Vec<String> {
+            editor
+                .value_options(&editor.buttons[0], 0)
+                .into_iter()
+                .map(|choice| choice.value)
+                .collect()
+        };
+
+        assert_eq!(values(&editor), ["fast", "safe"]);
+        editor.edit(Edit::ArgValue(0, 0, "sa".to_owned()));
+        assert_eq!(values(&editor), ["safe"], "narrowed by value or label");
+        editor.edit(Edit::ArgValue(0, 0, "safe".to_owned()));
+        assert_eq!(saved_args(&editor, 0), ["mode=safe"]);
+        type_arg(&mut editor, 0, "folder", "x");
+        assert!(!editor.declares_choices(&editor.buttons[0], 1), "free text");
+    }
+
+    #[test]
+    fn picking_an_argument_name_moves_focus_to_its_value() {
+        let mut editor = editor_with_declared_params();
+        editor.edit(Edit::AddArg(0));
+
+        editor.edit(Edit::ArgPick(0, 0, "mode".to_owned()));
+
+        assert_eq!(editor.buttons[0].args[0].name, "mode");
+        assert_eq!(
+            editor.take_focus(),
+            Some(editor.buttons[0].arg_id(0, "value"))
+        );
     }
 
     #[test]

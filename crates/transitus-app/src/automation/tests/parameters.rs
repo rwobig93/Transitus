@@ -671,3 +671,80 @@ async fn other_panel_messages_and_hook_runs_are_not_attempts() {
     assert!(!rig.attempted, "a button bar press is not the drawer's");
     let _ = rig.finished().await;
 }
+
+/// Sets the modification time of `path`.
+fn touch(path: &std::path::Path, time: std::time::SystemTime) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .expect("open")
+        .set_modified(time)
+        .expect("set the modification time");
+}
+
+fn hint_names(params: &parameters::ScriptParams, script: &str) -> Vec<String> {
+    params
+        .of(script)
+        .iter()
+        .map(|hint| hint.name.clone())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn script_params_lists_declared_names_and_choices_without_secrets() {
+    let mut rig = Rig::new(no_tab());
+    rig.write(
+        "find.lua",
+        &lua("", &format!("{FOLDER}{MODE}{PASSWORD}"), ""),
+    );
+    rig.write("plain.lua", "print('x')\n");
+    rig.write("broken.lua", "-- transitus:parameters\n-- [[parameter\n");
+    let names = rig.automation.script_names().expect("lists");
+
+    let params = rig.automation.script_params(&names);
+
+    assert_eq!(hint_names(&params, "find.lua"), ["folder", "mode"]);
+    let mode = &params.of("find.lua")[1];
+    let choices: Vec<&str> = mode.choices.iter().map(|c| c.value.as_str()).collect();
+    assert_eq!(choices, ["fast", "safe"]);
+    assert!(params.of("find.lua")[0].choices.is_empty());
+    assert!(params.of("plain.lua").is_empty(), "no block");
+    assert!(params.of("broken.lua").is_empty(), "an unparsable block");
+    assert!(params.of("unknown.lua").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn script_params_reread_a_file_only_when_its_modification_time_changed() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("find.lua", &lua("", FOLDER, ""));
+    let path = rig
+        .automation
+        .library
+        .as_ref()
+        .expect("library")
+        .root()
+        .join("find.lua");
+    let stamp = std::fs::metadata(&path)
+        .and_then(|meta| meta.modified())
+        .expect("modified");
+    let names = rig.automation.script_names().expect("lists");
+    assert_eq!(
+        hint_names(&rig.automation.script_params(&names), "find.lua"),
+        ["folder"]
+    );
+
+    rig.write("find.lua", &lua("", MODE, ""));
+    touch(&path, stamp);
+    assert_eq!(
+        hint_names(&rig.automation.script_params(&names), "find.lua"),
+        ["folder"],
+        "the same time is not reread"
+    );
+
+    touch(&path, stamp + Duration::from_secs(5));
+    assert_eq!(
+        hint_names(&rig.automation.script_params(&names), "find.lua"),
+        ["mode"],
+        "a new time is"
+    );
+}

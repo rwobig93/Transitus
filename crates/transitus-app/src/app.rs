@@ -3970,8 +3970,13 @@ impl App {
     /// now, so a button bar editor does not offer what it saw when it opened, and the session
     /// fields the administrator locks for the protocol profile forms.
     fn refresh_profile_editor_offers(&mut self) {
-        self.profile_editors
-            .refresh_scripts(self.automation.script_names());
+        let names = self.automation.script_names();
+        let params = names
+            .as_deref()
+            .map(|names| self.automation.script_params(names))
+            .unwrap_or_default();
+        self.profile_editors.refresh_scripts(names);
+        self.profile_editors.refresh_script_params(params);
         self.profile_editors
             .refresh_credentials(self.session_lock.credential_names());
         self.profile_editors

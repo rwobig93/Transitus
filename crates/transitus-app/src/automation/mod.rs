@@ -82,7 +82,7 @@ use self::holds::{Hold, TabHolds};
 pub use self::host::{GuiHost, HostCall, Live, UiCall};
 use self::local_api::LocalApi;
 use self::panel::{RunId, ScriptsPanel};
-use self::parameters::{Answered, Asking, Decision, Declared, Launch};
+use self::parameters::{Answered, Asking, Decision, Declared, Launch, ParamCache, ScriptParams};
 use self::prompt::ScriptPrompts;
 use self::python::{GuiPython, ServedApi, current_exe_dir};
 use crate::dialogs::home::DialogOwner;
@@ -229,6 +229,8 @@ pub struct Automation {
     /// The administrator's cap on terminal history lines, which the API's effective view
     /// reports; read when the API opens.
     scrollback_cap: Option<u32>,
+    /// The declared parameters read from the library scripts, for the button bar editor.
+    script_params: ParamCache,
 }
 
 impl Default for Automation {
@@ -252,6 +254,7 @@ impl Default for Automation {
             dropped: Vec::new(),
             prompts: ScriptPrompts::default(),
             scrollback_cap: None,
+            script_params: ParamCache::default(),
         }
     }
 }
@@ -725,6 +728,20 @@ impl Automation {
                 None
             }
         }
+    }
+
+    /// The parameters the scripts `names` (from [`Self::script_names`]) declare; a file is read
+    /// again only when its modification time changed. Empty while the library or the script
+    /// host is missing.
+    pub fn script_params(&mut self, names: &[String]) -> Arc<ScriptParams> {
+        let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
+            return Arc::default();
+        };
+        let files = names.iter().filter_map(|name| {
+            let path = self.builtin.resolve_in(library, name).ok()?;
+            Some((name.clone(), path))
+        });
+        Arc::new(self.script_params.scan(scripts.registry(), files))
     }
 
     /// The built-in scripts; a folder that cannot be read counts as empty.

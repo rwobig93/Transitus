@@ -25,6 +25,7 @@ use transitus_core::storage::StoredEntity;
 
 use super::defaults::DefaultFor;
 use super::kind::{DeleteError, ProfileEntry, ProfileKind, Referrer};
+use crate::automation::parameters::ScriptParams;
 use crate::dialogs::popup::{Popup, PopupButton};
 use crate::dialogs::session_editor::FieldPolicy;
 use crate::import_export::picker::{FilePicker, FileRequest};
@@ -110,6 +111,10 @@ pub trait ProfileEditor: Sized {
     /// Editors whose profiles run none ignore it.
     fn set_scripts(&mut self, _scripts: Option<Arc<[String]>>) {}
 
+    /// Tells the editor which parameters the library scripts declare, to offer as argument
+    /// names and values; called with [`Self::set_scripts`].
+    fn set_script_params(&mut self, _params: Arc<ScriptParams>) {}
+
     /// Tells the editor which vault credentials it can offer by name; called after every `open`
     /// and whenever the vault's state may have changed. Editors whose profiles use none ignore
     /// it.
@@ -186,6 +191,8 @@ pub enum StoredChange<Id> {
 pub struct PaneOffers {
     /// The library scripts a profile can run (`None` while the library cannot be read).
     pub scripts: Option<Arc<[String]>>,
+    /// What those scripts declare as parameters.
+    pub script_params: Arc<ScriptParams>,
     pub credentials: Arc<[CredentialName]>,
     /// The session fields the administrator policy locks, for the forms of protocol profiles.
     pub policy: FieldPolicy,
@@ -203,6 +210,9 @@ pub trait TabPane: Sized {
 
     /// Hands the open editor the library's scripts again.
     fn set_scripts(&mut self, scripts: Option<Arc<[String]>>);
+
+    /// Hands the open editor the parameters the library scripts declare again.
+    fn set_script_params(&mut self, _params: Arc<ScriptParams>) {}
 
     /// Hands the open editor the vault's credentials again.
     fn set_credentials(&mut self, credentials: Arc<[CredentialName]>);
@@ -254,11 +264,17 @@ where
         let env = Env::open(data_root)?.with_provided(&offers.provided);
         let mut pane = Self::over(env, offers.scripts.clone());
         pane.shell.set_credentials(Arc::clone(&offers.credentials));
+        pane.shell
+            .set_script_params(Arc::clone(&offers.script_params));
         Ok(pane)
     }
 
     fn set_scripts(&mut self, scripts: Option<Arc<[String]>>) {
         self.shell.set_scripts(scripts);
+    }
+
+    fn set_script_params(&mut self, params: Arc<ScriptParams>) {
+        self.shell.set_script_params(params);
     }
 
     fn set_credentials(&mut self, credentials: Arc<[CredentialName]>) {
@@ -505,6 +521,8 @@ pub struct Shell<E: ProfileEditor> {
     /// The library scripts handed to every editor the shell opens; `None` while the library
     /// cannot be read.
     scripts: Option<Arc<[String]>>,
+    /// The parameters those scripts declare, handed to every editor the shell opens.
+    script_params: Arc<ScriptParams>,
     /// The vault credentials handed to every editor the shell opens.
     credentials: Arc<[CredentialName]>,
     /// The saves, deletes and changes of the default that reached the stores since the last
@@ -522,6 +540,7 @@ impl<E: ProfileEditor> Shell<E> {
             confirm: None,
             notice: None,
             scripts: Some(Arc::default()),
+            script_params: Arc::default(),
             credentials: Arc::default(),
             changes: Vec::new(),
         };
@@ -563,6 +582,14 @@ impl<E: ProfileEditor> Shell<E> {
         self.scripts = scripts;
     }
 
+    /// Sets the script parameters the open editor and the ones opened from now on offer.
+    pub fn set_script_params(&mut self, params: Arc<ScriptParams>) {
+        if let Some(current) = self.current.as_mut() {
+            current.editor.set_script_params(Arc::clone(&params));
+        }
+        self.script_params = params;
+    }
+
     /// Sets the vault credentials the open editor and the ones opened from now on offer.
     pub fn set_credentials(&mut self, credentials: Arc<[CredentialName]>) {
         if let Some(current) = self.current.as_mut() {
@@ -574,6 +601,7 @@ impl<E: ProfileEditor> Shell<E> {
     fn offers(&self) -> Offers<'_> {
         Offers {
             scripts: &self.scripts,
+            script_params: &self.script_params,
             credentials: &self.credentials,
         }
     }
@@ -1072,6 +1100,7 @@ impl<E: ProfileEditor> Shell<E> {
 #[derive(Clone, Copy)]
 struct Offers<'a> {
     scripts: &'a Option<Arc<[String]>>,
+    script_params: &'a Arc<ScriptParams>,
     credentials: &'a Arc<[CredentialName]>,
 }
 
@@ -1087,6 +1116,7 @@ impl<E: ProfileEditor> Current<E> {
         let mut editor = E::open(&profile);
         editor.set_read_only(read_only.is_some());
         editor.set_scripts(offers.scripts.clone());
+        editor.set_script_params(Arc::clone(offers.script_params));
         editor.set_credentials(Arc::clone(offers.credentials));
         Self {
             name: profile.name().to_owned(),

@@ -4312,8 +4312,10 @@ pub const BAR_BUTTON_DOWN: &str = "Down";
 pub const BAR_BUTTON_REMOVE: &str = "Remove";
 pub const BAR_PLACEHOLDER_LABEL: &str = "Label";
 pub const BAR_PLACEHOLDER_TEXT: &str = "Text to send, e.g. show version\\r";
-pub const BAR_CHOOSE_SCRIPT: &str = "Choose a script";
-pub const BAR_PLACEHOLDER_ARG_NAME: &str = "Argument name";
+pub const BAR_CHOOSE_SCRIPT: &str = "Search scripts";
+pub const BAR_NO_SCRIPT_MATCH: &str = "No script matches";
+pub const BAR_NO_ARG_MATCH: &str = "Nothing declared matches, what you type is kept";
+pub const BAR_PLACEHOLDER_ARG_NAME: &str = "Argument (search or type)";
 pub const BAR_PLACEHOLDER_ARG_VALUE: &str = "Value, read as transitus.args";
 pub const BAR_ARG_EQUALS: &str = "=";
 pub const BAR_ARG_ADD: &str = "Add argument";
@@ -4369,7 +4371,7 @@ pub fn bar_button_problem(problem: &ButtonProblem) -> String {
         ButtonProblem::LabelControl => "The label cannot hold control characters".to_owned(),
         ButtonProblem::TextTooLong => format!("Use at most {MAX_TEXT_BYTES} bytes of text"),
         ButtonProblem::Escape(error) => format!("The text is not valid: {error}"),
-        ButtonProblem::NoScript => "Choose the script to run".to_owned(),
+        ButtonProblem::NoScript => "Pick a script from the list".to_owned(),
         ButtonProblem::ScriptArg { position, error } => format!("Argument {position}: {error}"),
         ButtonProblem::ScriptArgs(error) => format!("The arguments are not valid: {error}"),
         ButtonProblem::ScriptMissing(name) => {

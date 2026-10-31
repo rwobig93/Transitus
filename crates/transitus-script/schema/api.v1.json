@@ -7132,7 +7132,7 @@
               "type": "null"
             }
           ],
-          "description": "How the remote desktop is scaled into the tab; absent inherits (smart)."
+          "description": "How the remote desktop is scaled into the tab; absent inherits (fit to tab)."
         },
         "security": {
           "anyOf": [

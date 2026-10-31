@@ -1754,7 +1754,7 @@
 ---@class VncDisplayOverrides
 ---@field allow_plaintext_credentials? boolean # VeNCrypt Plain (no TLS) sends the password in cleartext; absent inherits (off).
 ---@field clipboard? VncClipboard # Which clipboard directions are enabled; absent inherits (none).
----@field scale? VncScaleMode # How the remote desktop is scaled into the tab; absent inherits (smart).
+---@field scale? VncScaleMode # How the remote desktop is scaled into the tab; absent inherits (fit to tab).
 ---@field security? VncSecurityPreference # Which RFB security type to negotiate; absent inherits (the strongest both sides offer).
 ---@field username? string # Username for the types that take one (VeNCrypt Plain, Apple ARD, RA2) and for SSH jump hosts on the way; the password comes from the session's vault credential.
 ---@field view_only? boolean # Open the session in view-only mode; absent inherits (off).

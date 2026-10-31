@@ -167,7 +167,7 @@ A session inherits each of these from its [protocol profile](profiles.md#protoco
 | Username | none | For VeNCrypt Plain, Apple Remote Desktop, RA2 and the jump hosts on the way. When empty, the username of the session's vault credential is used while the vault is unlocked; the jump hosts then fall back to your local user name |
 | VeNCrypt Plain (no TLS) | Off | Sends the password in clear text; stays off unless you opt in |
 | Open view only | Off | No keyboard, pointer or clipboard is sent |
-| Scaling | Sharp (whole factors) | Or **Fit to tab**, or **Actual size** |
+| Scaling | Fit to tab | Or **Sharp (whole factors)**, or **Actual size** |
 | Clipboard | Off | Off, to the server only, from the server only, or both |
 | Remote action bar | On | The key buttons on the left edge of the desktop, see [above](#send-ctrlaltdel-and-other-keys-windows-keeps) |
 

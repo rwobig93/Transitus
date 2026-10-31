@@ -337,7 +337,9 @@ impl VncSettings {
             security: VncSecurityPreference::default(),
             allow_plaintext_credentials: false,
             view_only: false,
-            scale: VncScaleMode::default(),
+            // Differs from the enum default on purpose: a stored display without a scale still
+            // deserialises as Smart, only the inherited baseline fits the tab.
+            scale: VncScaleMode::Fit,
             clipboard: VncClipboard::default(),
         }
     }
@@ -1405,7 +1407,7 @@ mod tests {
                 security: VncSecurityPreference::Auto,
                 allow_plaintext_credentials: false,
                 view_only: false,
-                scale: VncScaleMode::Smart,
+                scale: VncScaleMode::Fit,
                 clipboard: VncClipboard::Off,
             }
         );

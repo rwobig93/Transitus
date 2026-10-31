@@ -1179,7 +1179,7 @@ pub struct VncDisplayOverrides {
     /// Open the session in view-only mode; absent inherits (off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_only: Option<bool>,
-    /// How the remote desktop is scaled into the tab; absent inherits (smart).
+    /// How the remote desktop is scaled into the tab; absent inherits (fit to tab).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<VncScaleMode>,
     /// Which clipboard directions are enabled; absent inherits (none).
@@ -1959,11 +1959,28 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_vnc_display_without_a_scale_still_loads_as_smart() {
+        assert_eq!(VncDisplaySettings::default().scale, VncScaleMode::Smart);
+        let stored: VncDisplaySettings = toml::from_str("security = \"Auto\"").expect("display");
+        assert_eq!(stored.scale, VncScaleMode::Smart);
+        let pinned: VncSessionConfig =
+            toml::from_str("host = \"kvm\"\n[display]\nscale = \"Smart\"\n").expect("session");
+        assert_eq!(pinned.display_settings().scale, VncScaleMode::Smart);
+    }
+
+    #[test]
     fn vnc_settings_saved_before_they_existed_load_as_safe_defaults_and_round_trip() {
         let old: VncSessionConfig =
             toml::from_str("host = \"kvm\"\nport = 5900\n[display]\n").expect("old session");
         let display = old.display_settings();
-        assert_eq!(display, VncDisplaySettings::default());
+        assert_eq!(
+            display,
+            VncDisplaySettings {
+                scale: VncScaleMode::Fit,
+                ..VncDisplaySettings::default()
+            },
+            "an unset scale inherits the fit baseline"
+        );
         assert_eq!(display.clipboard, VncClipboard::Off);
         assert!(!display.allow_plaintext_credentials && !display.view_only);
 

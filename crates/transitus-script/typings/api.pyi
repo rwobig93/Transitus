@@ -2115,7 +2115,7 @@ class VncDisplayOverrides(TypedDict):
 	clipboard: NotRequired[VncClipboard | None]
 	"""Which clipboard directions are enabled; absent inherits (none)."""
 	scale: NotRequired[VncScaleMode | None]
-	"""How the remote desktop is scaled into the tab; absent inherits (smart)."""
+	"""How the remote desktop is scaled into the tab; absent inherits (fit to tab)."""
 	security: NotRequired[VncSecurityPreference | None]
 	"""Which RFB security type to negotiate; absent inherits (the strongest both sides offer)."""
 	username: NotRequired[str | None]

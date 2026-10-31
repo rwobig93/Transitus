@@ -9,7 +9,7 @@ use crate::model::{
     PortForwardSpec, ProfileChoice, ProxyRef, RdpBarPosition, RdpGateway, RdpGatewayChoice,
     RdpSessionConfig, SerialSessionConfig, SessionId, SocksVersion, SshAuthMethod,
     SshConfigProfileId, SshSessionConfig, TabTitle, TabTitleMode, TelnetSessionConfig,
-    TerminalSettings, VncSecurityPreference, VncSessionConfig,
+    TerminalSettings, VncScaleMode, VncSecurityPreference, VncSessionConfig,
 };
 use crate::settings::{AdminPolicy, TerminalInputSettings, UserSettings, resolve_settings};
 
@@ -563,6 +563,37 @@ fn the_default_profile_decides_when_the_session_names_none() {
             }
         );
     }
+}
+
+fn vnc_scale(set: &ProtocolProfileSet, session: &Session) -> VncScaleMode {
+    set.resolve(session).vnc.expect("vnc").settings.scale
+}
+
+#[test]
+fn a_vnc_session_inheriting_everything_fits_the_tab_and_an_explicit_choice_wins() {
+    let mut set = set_without_profiles();
+    assert_eq!(vnc_scale(&set, &blank(Vnc)), VncScaleMode::Fit);
+
+    let empty = profile_of(Vnc, "Default", &Layer::default());
+    let empty_id = empty.id();
+    set.insert(empty);
+    set.set_default(Vnc, Some(empty_id));
+    assert_eq!(vnc_scale(&set, &blank(Vnc)), VncScaleMode::Fit);
+
+    let mut sharp = Layer::default();
+    sharp.vnc.scale = Some(VncScaleMode::Smart);
+    let sharp = profile_of(Vnc, "Sharp", &sharp);
+    let sharp_id = sharp.id();
+    set.insert(sharp);
+    let mut on_profile = blank(Vnc);
+    on_profile.protocol_profile = Some(sharp_id);
+    assert_eq!(vnc_scale(&set, &on_profile), VncScaleMode::Smart);
+
+    let mut own = blank(Vnc);
+    if let ProtocolConfig::Vnc(c) = &mut own.protocol {
+        c.display.scale = Some(VncScaleMode::Smart);
+    }
+    assert_eq!(vnc_scale(&set, &own), VncScaleMode::Smart);
 }
 
 #[test]

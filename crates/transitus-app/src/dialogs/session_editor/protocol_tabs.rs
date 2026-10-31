@@ -4265,7 +4265,7 @@ mod tests {
             VncEdit::Security(VncSecurityPreference::VeNCrypt),
             VncEdit::Username("  ops\u{7}  ".to_owned()),
             VncEdit::ViewOnly(true),
-            VncEdit::Scale(VncScaleMode::Fit),
+            VncEdit::Scale(VncScaleMode::Actual),
             VncEdit::Clipboard(VncClipboard::Both),
             VncEdit::Plaintext(true),
         ] {
@@ -4286,7 +4286,7 @@ mod tests {
         );
         assert_eq!(saved.display.username.as_deref(), Some("ops"));
         assert!(saved.display_settings().view_only);
-        assert_eq!(saved.display_settings().scale, VncScaleMode::Fit);
+        assert_eq!(saved.display_settings().scale, VncScaleMode::Actual);
         assert_eq!(saved.display_settings().clipboard, VncClipboard::Both);
         assert!(
             !saved.display_settings().allow_plaintext_credentials,
@@ -4461,7 +4461,7 @@ mod tests {
             (Vnc, vnc(VncEdit::Username(String::new()))),
             (Vnc, vnc(VncEdit::Plaintext(false))),
             (Vnc, vnc(VncEdit::ViewOnly(false))),
-            (Vnc, vnc(VncEdit::Scale(VncScaleMode::Smart))),
+            (Vnc, vnc(VncEdit::Scale(VncScaleMode::Fit))),
             (Vnc, vnc(VncEdit::Clipboard(VncClipboard::Off))),
             (Vnc, vnc(VncEdit::ActionBar(true))),
             (Rdp, rdp(RdpEdit::Nla(true))),
@@ -4896,7 +4896,7 @@ mod tests {
                         ),
                         caption(strings::vnc_allow_label(false), built_in),
                         caption(strings::vnc_yes_no(false), built_in),
-                        caption(strings::vnc_scale_label(VncScaleMode::Smart), built_in),
+                        caption(strings::vnc_scale_label(VncScaleMode::Fit), built_in),
                         caption(strings::vnc_clipboard_label(VncClipboard::Off), built_in),
                     ],
                 ),

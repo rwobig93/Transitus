@@ -1742,7 +1742,7 @@ export interface VncDisplayOverrides {
 	allow_plaintext_credentials?: boolean | null;
 	/** Which clipboard directions are enabled; absent inherits (none). */
 	clipboard?: VncClipboard | null;
-	/** How the remote desktop is scaled into the tab; absent inherits (smart). */
+	/** How the remote desktop is scaled into the tab; absent inherits (fit to tab). */
 	scale?: VncScaleMode | null;
 	/** Which RFB security type to negotiate; absent inherits (the strongest both sides offer). */
 	security?: VncSecurityPreference | null;

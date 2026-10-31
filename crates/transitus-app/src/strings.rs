@@ -5461,8 +5461,8 @@ pub fn local_api_failed(reason: &str) -> String {
     format!("The local automation API could not start: {reason}")
 }
 
-// Settings screen: panels and sending, SSH host keys
-pub const SECTION_PANELS_SENDING: &str = "Panels and sending";
+// Settings screen: send to sessions, SSH host keys
+pub const SECTION_SEND_TO_SESSIONS: &str = COMMAND_PANEL_TITLE;
 pub const LABEL_SEND_LINE_ENDING: &str = "Send line ending";
 pub const DESC_SEND_LINE_ENDING: &str =
     "The send panel starts from this choice; raw sends add no line ending";
@@ -5479,8 +5479,8 @@ pub const CONNECT_CONFIRM_UNIT: &str = "sessions";
 pub const CONNECT_CONFIRM_NEVER: &str = "Never asks";
 pub const NOTE_CONNECT_CONFIRM_INVALID: &str = "Enter a whole number of sessions from 0 to 1000";
 
-// Settings screen: panel opening
-pub const SECTION_PANEL_OPENING: &str = "Panel opening";
+// Settings screen: panels
+pub const SECTION_PANELS: &str = "Panels";
 pub const LABEL_SESSION_LIST_OPEN_ON: &str = "Session list opens on";
 pub const DESC_SESSION_LIST_OPEN_ON: &str = "Hover opens the session list when the pointer reaches its tab on the left edge; Click waits for a click on the tab. It applies while the list is not pinned. F6 opens it either way";
 pub const LABEL_DRAWER_OPEN_ON: &str = "Extensibility opens on";

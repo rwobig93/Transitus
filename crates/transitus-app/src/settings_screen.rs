@@ -156,15 +156,15 @@ impl RowId {
         Self::ProxyApply,
     ];
 
-    /// The rows of the Panel opening section, in display order.
-    const PANEL_OPENING: [Self; 3] = [
+    /// The rows of the Panels card of the Panels section, in display order.
+    const PANELS: [Self; 3] = [
         Self::SessionListOpenOn,
         Self::DrawerOpenOn,
         Self::FolderState,
     ];
 
-    /// The rows of the Panels and sending section, in display order.
-    const PANELS: [Self; 3] = [
+    /// The rows of the Send to sessions card of the Panels section, in display order.
+    const SEND: [Self; 3] = [
         Self::SendLineEnding,
         Self::SendConfirmThreshold,
         Self::ConnectConfirm,
@@ -779,8 +779,7 @@ settings_sections! {
     FileSystem => strings::SECTION_FILE_SYSTEM,
     ImportExport => strings::SECTION_IMPORT_EXPORT,
     Network => strings::SECTION_NETWORK,
-    PanelOpening => strings::SECTION_PANEL_OPENING,
-    PanelsSending => strings::SECTION_PANELS_SENDING,
+    Panels => strings::SECTION_PANELS,
     ProtocolDefaults => strings::SECTION_PROTOCOL_DEFAULTS,
     SmartCard => strings::SECTION_SMART_CARD,
     SshHostKeys => strings::SECTION_SSH_HOST_KEYS,
@@ -1594,8 +1593,8 @@ impl SettingsModel {
                 None,
             ),
         ])
+        .chain(self.send_rows())
         .chain(self.panel_rows())
-        .chain(self.panel_opening_rows())
         .chain(self.host_key_rows())
         .chain(std::iter::once(Row::new(
             RowId::SessionLogRetention,
@@ -1700,8 +1699,8 @@ impl SettingsModel {
         credential_choices(&self.credentials, current)
     }
 
-    /// The Panels and sending section.
-    fn panel_rows(&self) -> Vec<Row> {
+    /// The Send to sessions card of the Panels section.
+    fn send_rows(&self) -> Vec<Row> {
         let row = |id, label, value: String, status: Option<&'static str>| {
             Row::new(id, label, value, self.row_state(id), status)
         };
@@ -1737,8 +1736,8 @@ impl SettingsModel {
         ]
     }
 
-    /// The Panel opening section.
-    fn panel_opening_rows(&self) -> Vec<Row> {
+    /// The Panels card of the Panels section.
+    fn panel_rows(&self) -> Vec<Row> {
         let row = |id, label, value: String| Row::new(id, label, value, self.row_state(id), None);
         vec![
             row(
@@ -2345,12 +2344,18 @@ impl SettingsModel {
                 ..Padding::new(16.0)
             }));
         }
-        let card = self
+        let cards = self
             .card(self.selected, themes)
+            .into_iter()
+            .chain(self.more_cards(self.selected))
             .map(SectionCard::into_element);
         right = right.push(
-            style::scroll(container(column(card)).padding(16).width(Length::Fill))
-                .height(Length::Fill),
+            style::scroll(
+                container(column(cards).spacing(style::SPACE_MD))
+                    .padding(16)
+                    .width(Length::Fill),
+            )
+            .height(Length::Fill),
         );
         let divider = container(space::vertical())
             .width(style::BORDER)
@@ -2524,13 +2529,7 @@ impl SettingsModel {
         if !self.is_shown(section) {
             return None;
         }
-        let rows_card = |ids: &[RowId]| {
-            let mut card = SectionCard::new(section.title());
-            for row in self.rows().iter().filter(|r| ids.contains(&r.id)) {
-                card = card.push(self.row_view(row));
-            }
-            card
-        };
+        let rows_card = |ids: &[RowId]| self.rows_card(section.title(), ids);
         Some(match section {
             SettingsSection::PolicyIssues => Self::issues_card(section, self.policy_issues()),
             SettingsSection::SettingsIssues => Self::issues_card(section, self.settings_issues()),
@@ -2560,8 +2559,7 @@ impl SettingsModel {
             SettingsSection::Updates => rows_card(&RowId::UPDATES),
             SettingsSection::Network => rows_card(&RowId::PROXY),
             SettingsSection::Vault => rows_card(&[RowId::VaultIdleLock, RowId::VaultScreenLock]),
-            SettingsSection::PanelsSending => rows_card(&RowId::PANELS),
-            SettingsSection::PanelOpening => rows_card(&RowId::PANEL_OPENING),
+            SettingsSection::Panels => rows_card(&RowId::PANELS),
             SettingsSection::SshHostKeys => rows_card(&RowId::HOST_KEYS).push(
                 text(strings::NOTE_HOST_KEYS_NEXT_SESSION)
                     .size(12)
@@ -2571,6 +2569,28 @@ impl SettingsModel {
             SettingsSection::FileSystem => self.file_system_card(),
             SettingsSection::ImportExport => import_export_card(),
         })
+    }
+
+    /// The cards a page shows below its first card, in order.
+    fn more_cards<'a>(&'a self, section: SettingsSection) -> Vec<SectionCard<'a, Message>> {
+        if !self.is_shown(section) {
+            return Vec::new();
+        }
+        match section {
+            SettingsSection::Panels => {
+                vec![self.rows_card(strings::SECTION_SEND_TO_SESSIONS, &RowId::SEND)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// A card titled `title` holding the rows `ids`, in display order.
+    fn rows_card<'a>(&'a self, title: &'static str, ids: &[RowId]) -> SectionCard<'a, Message> {
+        let mut card = SectionCard::new(title);
+        for row in self.rows().iter().filter(|r| ids.contains(&r.id)) {
+            card = card.push(self.row_view(row));
+        }
+        card
     }
 
     /// A card listing `issues`, the values of one source that were not used.
@@ -4814,21 +4834,75 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_opening_section_lists_exactly_its_rows() {
+    fn the_panels_section_has_a_panels_card_and_a_send_to_sessions_card() {
         let (model, _dir) = saving_model();
         let themes = ThemeCatalog::builtin();
+        let titles: Vec<&str> = SettingsSection::ALL.iter().map(|s| s.title()).collect();
 
-        assert!(model.sections().contains(&SettingsSection::PanelOpening));
-        assert!(model.card(SettingsSection::PanelOpening, &themes).is_some());
-        let listed: Vec<RowId> = model.rows().iter().map(|row| row.id).collect();
-        for row in RowId::PANEL_OPENING {
-            assert!(listed.contains(&row), "{row:?}");
-        }
-        assert!(
-            !RowId::PANELS
-                .iter()
-                .any(|row| RowId::PANEL_OPENING.contains(row))
+        assert!(model.sections().contains(&SettingsSection::Panels));
+        assert!(!titles.contains(&"Panels and sending"));
+        assert!(!titles.contains(&"Panel opening"));
+        assert_eq!(titles.iter().filter(|t| **t == "Panels").count(), 1);
+        let first = model.card(SettingsSection::Panels, &themes).expect("card");
+        assert_eq!(first.title(), strings::SECTION_PANELS);
+        let more = model.more_cards(SettingsSection::Panels);
+        assert_eq!(
+            more.iter().map(SectionCard::title).collect::<Vec<_>>(),
+            [strings::SECTION_SEND_TO_SESSIONS]
         );
+        assert_eq!(strings::SECTION_SEND_TO_SESSIONS, "Send to sessions");
+        assert_eq!(
+            RowId::PANELS,
+            [
+                RowId::SessionListOpenOn,
+                RowId::DrawerOpenOn,
+                RowId::FolderState
+            ]
+        );
+        assert_eq!(
+            RowId::SEND,
+            [
+                RowId::SendLineEnding,
+                RowId::SendConfirmThreshold,
+                RowId::ConnectConfirm
+            ]
+        );
+        let listed: Vec<RowId> = model.rows().iter().map(|row| row.id).collect();
+        for row in RowId::PANELS.iter().chain(&RowId::SEND) {
+            assert!(listed.contains(row), "{row:?}");
+        }
+        assert!(!RowId::SEND.iter().any(|row| RowId::PANELS.contains(row)));
+    }
+
+    #[test]
+    fn only_the_panels_page_has_more_than_one_card() {
+        let (model, _dir) = saving_model();
+
+        for section in SettingsSection::ALL.iter().copied() {
+            assert_eq!(
+                !model.more_cards(section).is_empty(),
+                section == SettingsSection::Panels,
+                "{section:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_panels_page_renders_both_card_titles_in_order() {
+        let (mut model, _dir) = saving_model();
+        model.selected = SettingsSection::Panels;
+
+        let shown = view_texts(model.view(&ThemeCatalog::builtin()));
+
+        // The section list entry comes first, then the card title.
+        let panels: Vec<usize> = (0..shown.len())
+            .filter(|at| shown[*at] == strings::SECTION_PANELS)
+            .collect();
+        let send = shown
+            .iter()
+            .position(|t| t == strings::SECTION_SEND_TO_SESSIONS);
+        assert_eq!(panels.len(), 2, "{shown:?}");
+        assert!(send.is_some_and(|send| panels[1] < send), "{shown:?}");
     }
 
     #[test]
@@ -5646,7 +5720,7 @@ mod tests {
         model.sections().iter().map(|s| s.title()).collect()
     }
 
-    const LISTED_TITLES: [&str; 14] = [
+    const LISTED_TITLES: [&str; 13] = [
         strings::SECTION_APPEARANCE,
         strings::SECTION_AUTOMATION,
         strings::SECTION_VAULT,
@@ -5654,8 +5728,7 @@ mod tests {
         strings::SECTION_FILE_SYSTEM,
         strings::SECTION_IMPORT_EXPORT,
         strings::SECTION_NETWORK,
-        strings::SECTION_PANEL_OPENING,
-        strings::SECTION_PANELS_SENDING,
+        strings::SECTION_PANELS,
         strings::SECTION_PROTOCOL_DEFAULTS,
         strings::SECTION_SMART_CARD,
         strings::SECTION_SSH_HOST_KEYS,
@@ -5703,6 +5776,11 @@ mod tests {
 
     /// Every text the section list shows, in tree order.
     fn list_texts(model: &SettingsModel) -> Vec<String> {
+        view_texts(model.section_list())
+    }
+
+    /// Every text `view` shows, in tree order.
+    fn view_texts(view: Element<'_, Message>) -> Vec<String> {
         use crate::panels::focus_probe::Probe;
         use iced::Rectangle;
         use iced::advanced::widget::Operation;
@@ -5721,7 +5799,7 @@ mod tests {
         }
 
         let mut shown = Texts::default();
-        Probe::new(model.section_list()).operate(&mut shown);
+        Probe::new(view).operate(&mut shown);
         shown.0
     }
 
@@ -6493,7 +6571,7 @@ mod tests {
 
         /// The Tab stops after the section list, per section, with every control usable and
         /// the Updates section in Notify mode.
-        const CONTROLS: [(SettingsSection, usize); 14] = [
+        const CONTROLS: [(SettingsSection, usize); 13] = [
             // Theme, window mode and title bar lists, the tooltip delay field with its Apply button and
             // the connect bar shortcut list.
             (SettingsSection::Appearance, 6),
@@ -6510,11 +6588,10 @@ mod tests {
             (SettingsSection::ImportExport, 2),
             // The proxy mode list (System); a custom proxy adds its own fields.
             (SettingsSection::Network, 1),
-            // The session list and drawer trigger lists and the folder state list.
-            (SettingsSection::PanelOpening, 3),
-            // The send line ending list, then the send and connect confirmation threshold fields,
-            // each with its Apply button.
-            (SettingsSection::PanelsSending, 5),
+            // The session list and drawer trigger lists and the folder state list, then the send
+            // line ending list and the send and connect confirmation threshold fields, each with
+            // its Apply button.
+            (SettingsSection::Panels, 8),
             // The Open protocol profiles button.
             (SettingsSection::ProtocolDefaults, 1),
             // The PKCS#11 field and its Apply button.
@@ -6836,45 +6913,43 @@ mod tests {
                 vault[1]
             );
 
-            let panels = down(&mut model, SettingsSection::PanelsSending);
+            let panels = down(&mut model, SettingsSection::Panels);
             assert!(
                 matches!(
                     panels[0][..],
-                    [Message::SendLineEndingSelected(LineEnding::Lf)]
-                ),
-                "{:?}",
-                panels[0]
-            );
-            for at in [1, 2] {
-                assert!(
-                    panels[at].is_empty(),
-                    "Down does nothing on panel control {at}: {:?}",
-                    panels[at]
-                );
-            }
-
-            let opening = down(&mut model, SettingsSection::PanelOpening);
-            assert!(
-                matches!(
-                    opening[0][..],
                     [Message::SessionListOpenOnSelected(OpenOn::Click)]
                 ),
                 "Down moves the session list from Hover to Click: {:?}",
-                opening[0]
+                panels[0]
             );
             assert!(
                 matches!(
-                    opening[2][..],
+                    panels[2][..],
                     [Message::FolderModeSelected(FolderMode::Expanded)]
                 ),
                 "Down moves the folder state from Remember to Expanded: {:?}",
-                opening[2]
+                panels[2]
             );
             assert!(
-                opening[1].is_empty(),
+                panels[1].is_empty(),
                 "Down does nothing on the last list: {:?}",
-                opening[1]
+                panels[1]
             );
+            assert!(
+                matches!(
+                    panels[3][..],
+                    [Message::SendLineEndingSelected(LineEnding::Lf)]
+                ),
+                "{:?}",
+                panels[3]
+            );
+            for at in [4, 5] {
+                assert!(
+                    panels[at].is_empty(),
+                    "Down does nothing on send control {at}: {:?}",
+                    panels[at]
+                );
+            }
 
             let keys = down(&mut model, SettingsSection::SshHostKeys);
             for (at, expected) in ["Tofu", "StrictKex", "Legacy"].into_iter().enumerate() {
@@ -6924,11 +6999,11 @@ mod tests {
                 "{:?}",
                 updates[2]
             );
-            let panels = space(&mut model, SettingsSection::PanelsSending);
+            let panels = space(&mut model, SettingsSection::Panels);
             assert!(
-                matches!(panels[2][..], [Message::SendThresholdSubmitted]),
+                matches!(panels[5][..], [Message::SendThresholdSubmitted]),
                 "{:?}",
-                panels[2]
+                panels[5]
             );
             let themes = space(&mut model, SettingsSection::CustomThemes);
             assert!(

@@ -352,6 +352,8 @@ pub enum Message {
     ToggleCollapsed(PanelId),
     /// The close button of the drawer's header was clicked.
     CloseDrawer,
+    /// The expand button of the drawer's header was clicked.
+    ToggleExpanded(PanelId),
     /// A slot's visibility shortcut was pressed.
     ToggleSlot(Slot),
     /// The overlay's backdrop was clicked or Escape was pressed.
@@ -563,6 +565,10 @@ impl<M: Send + 'static> Panels<M> {
             }
             Message::ToggleCollapsed(id) => self.dock.toggle_collapsed(&id),
             Message::CloseDrawer => self.dock.close_drawer(),
+            Message::ToggleExpanded(id) => {
+                self.claim_focus(&id);
+                self.dock.toggle_expanded(&id);
+            }
             Message::ToggleSlot(slot) => self.dock.toggle_slot(slot),
             Message::DismissOverlay => self.dock.dismiss_overlay(),
             Message::TabHovered(id) => self.dock.hover_open(&id),
@@ -1392,6 +1398,28 @@ mod tests {
             panels.dock().drawer(),
             Some(&id("cmd")),
             "switched off again"
+        );
+    }
+
+    #[test]
+    fn the_expand_button_expands_the_open_drawer_and_gives_it_the_keys() {
+        let mut panels = panels_with(&[("cmd", Slot::Bottom), ("bars", Slot::Bottom)]);
+        let _ = panels.open_drawer(&id("cmd"));
+        assert_eq!(panels.dock().focus(), None, "opened without focus");
+
+        let _ = panels.update(Message::ToggleExpanded(id("cmd")));
+        assert!(panels.dock().is_expanded(&id("cmd")));
+        assert_eq!(panels.dock().focus(), Some(&id("cmd")));
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
+
+        let _ = panels.update(Message::ToggleExpanded(id("cmd")));
+        assert!(!panels.dock().is_expanded(&id("cmd")));
+
+        let _ = panels.update(Message::ToggleExpanded(id("cmd")));
+        let _ = panels.update(Message::CloseDrawer);
+        assert!(
+            !panels.dock().is_expanded(&id("cmd")),
+            "closing collapses it"
         );
     }
 

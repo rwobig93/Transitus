@@ -7,10 +7,11 @@ use iced::widget::{container, row, text};
 use iced::{Alignment, Color, Element, Font, Length, Theme};
 
 use super::{ButtonKind, Part};
-use crate::style;
 use crate::theme::Derived;
 use crate::widgets::annotated::annotate;
+use crate::widgets::icon::Icon;
 use crate::widgets::key_check::key_check;
+use crate::{strings, style};
 
 /// Leading marker on the focused panel's title. A shape, so the focused panel is identifiable
 /// without color (monochrome display, color blindness).
@@ -41,14 +42,15 @@ fn header_text_color(theme: &Theme, focused: bool) -> Color {
 }
 
 /// The header row of a drawer or docked panel: the title as an uppercase chip (marked and
-/// colored while focused), a group of controls after it, a group on the right and the close
-/// button last. The chip, the right group and the close button keep their width; only the
-/// first group is clipped when the row is narrow.
+/// colored while focused), a group of controls after it, a group on the right, the expand
+/// button and the close button last. The chip, the right group and the last two buttons keep
+/// their width; only the first group is clipped when the row is narrow.
 pub struct DrawerHeader<'a, M> {
     title: &'a str,
     focused: bool,
     lead: Vec<Element<'a, M>>,
     trail: Vec<Element<'a, M>>,
+    expand: Option<Element<'a, M>>,
     close: Option<Element<'a, M>>,
 }
 
@@ -59,6 +61,7 @@ impl<'a, M: Clone + 'a> DrawerHeader<'a, M> {
             focused: false,
             lead: Vec::new(),
             trail: Vec::new(),
+            expand: None,
             close: None,
         }
     }
@@ -94,6 +97,19 @@ impl<'a, M: Clone + 'a> DrawerHeader<'a, M> {
         )
     }
 
+    /// The button that fills the window with the drawer, or restores its size once `expanded`,
+    /// right before the close button.
+    #[must_use]
+    pub fn expand(mut self, expanded: bool, on_toggle: M) -> Self {
+        let (icon, name) = if expanded {
+            (Icon::Shrink, strings::DRAWER_COLLAPSE)
+        } else {
+            (Icon::Expand, strings::DRAWER_EXPAND)
+        };
+        self.expand = Some(ButtonKind::Header.icon(icon, name, Some(on_toggle)).into());
+        self
+    }
+
     /// The close button, always the last control.
     #[must_use]
     pub fn close(mut self, label: &'a str, on_close: M) -> Self {
@@ -121,6 +137,7 @@ impl<'a, M: Clone + 'a> DrawerHeader<'a, M> {
             container(group(self.lead)).width(Length::Fill).clip(true),
             group(self.trail)
         ]
+        .extend(self.expand)
         .extend(self.close)
         .spacing(style::SPACE_XS)
         .padding(style::SPACE_XS)
@@ -321,6 +338,40 @@ mod tests {
         let pressed = Probe::new(header.view()).activate_each(Named::Space);
 
         assert_eq!(pressed, [["led"], ["toggled"], ["closed"]]);
+    }
+
+    #[test]
+    fn the_expand_button_shows_the_shrink_icon_only_once_expanded() {
+        use crate::widgets::named_button::ControlName;
+
+        let face = |expanded| {
+            let header = DrawerHeader::new("Log")
+                .expand(expanded, "toggled")
+                .close("Close", "closed");
+            collect::<ControlName, &str>(header.view())
+        };
+        let named = |icon: Icon, name: &str| ControlName {
+            glyph: icon.glyph().to_string(),
+            name: name.to_owned(),
+            labelled: false,
+        };
+
+        assert_eq!(face(false), [named(Icon::Expand, strings::DRAWER_EXPAND)]);
+        assert_eq!(face(true), [named(Icon::Shrink, strings::DRAWER_COLLAPSE)]);
+    }
+
+    #[test]
+    fn the_expand_button_sits_after_trail_and_before_close() {
+        use iced::keyboard::key::Named;
+
+        let header = DrawerHeader::new("Log")
+            .trail(ButtonKind::Header.compact("trail").on_press("trailed"))
+            .expand(false, "expanded")
+            .close("Close", "closed");
+
+        let pressed = Probe::new(header.view()).activate_each(Named::Space);
+
+        assert_eq!(pressed, [["trailed"], ["expanded"], ["closed"]]);
     }
 
     #[test]

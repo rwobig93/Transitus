@@ -46,11 +46,13 @@ pub enum Icon {
     ShieldPlus,
     TriangleAlert,
     Eye,
+    Expand,
+    Shrink,
 }
 
 impl Icon {
     /// Every icon, for tests that check them against the font.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 26] = [
         Self::Pin,
         Self::PinOff,
         Self::FolderPlus,
@@ -75,6 +77,8 @@ impl Icon {
         Self::ShieldPlus,
         Self::TriangleAlert,
         Self::Eye,
+        Self::Expand,
+        Self::Shrink,
     ];
 
     /// The icon's codepoint in the bundled font.
@@ -105,6 +109,8 @@ impl Icon {
             Self::ShieldPlus => '\u{e519}',
             Self::TriangleAlert => '\u{e193}',
             Self::Eye => '\u{e0ba}',
+            Self::Expand => '\u{e21a}',
+            Self::Shrink => '\u{e220}',
         }
     }
 

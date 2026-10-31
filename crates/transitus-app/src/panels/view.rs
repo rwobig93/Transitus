@@ -96,7 +96,7 @@ impl<M: Clone + Send + 'static> Panels<M> {
                     wrap(Message::PanelPressed(host.id())),
                 ))
             });
-        container(with_handle(column(frames), plan.slot, wrap))
+        container(with_handle(column(frames), plan.slot, true, wrap))
             .width(plan.size)
             .height(Length::Fill)
             .into()
@@ -202,10 +202,16 @@ impl<M: Clone + Send + 'static> Panels<M> {
         wrap: fn(Message) -> M,
     ) -> Option<Element<'a, M>> {
         let host = self.host_ref(plan.overlay.as_ref()?)?;
-        let panel = container(with_handle(self.frame(host, false, wrap), plan.slot, wrap))
-            .style(style::panel);
+        let panel = container(with_handle(
+            self.frame(host, false, wrap),
+            plan.slot,
+            !plan.expanded,
+            wrap,
+        ))
+        .style(style::panel);
         let panel = match plan.slot {
             Slot::Left => panel.width(plan.size).height(Length::Fill),
+            Slot::Bottom if plan.expanded => panel.width(Length::Fill).height(Length::Fill),
             Slot::Bottom => panel.width(Length::Fill).height(plan.size),
         };
         let panel = press_observer(panel, wrap(Message::PanelPressed(host.id())));
@@ -244,7 +250,12 @@ impl<M: Clone + Send + 'static> Panels<M> {
                     move |_| wrap(Message::ToggleCloseOnAction(target.clone())),
                 );
             }
-            header.close(strings::DRAWER_CLOSE, wrap(Message::CloseDrawer))
+            header
+                .expand(
+                    self.dock.is_expanded(&id),
+                    wrap(Message::ToggleExpanded(id.clone())),
+                )
+                .close(strings::DRAWER_CLOSE, wrap(Message::CloseDrawer))
         } else {
             let close_label = if docked {
                 strings::PANEL_COLLAPSE
@@ -428,13 +439,15 @@ fn divider_line(theme: &Theme) -> container::Style {
     }
 }
 
-/// `content` filling the space beside the resize handle at the slot's inner edge.
+/// `content` filling the space beside the resize handle at the slot's inner edge. A handle that
+/// is not `resizable` keeps its place and its line but does not react to the pointer.
 fn with_handle<'a, M: Clone + 'a>(
     content: impl Into<Element<'a, M>>,
     slot: Slot,
+    resizable: bool,
     wrap: fn(Message) -> M,
 ) -> Element<'a, M> {
-    let handle = resize_handle(slot, wrap);
+    let handle = resize_handle(slot, resizable, wrap);
     match slot {
         Slot::Left => row![fill(content), handle]
             .width(Length::Fill)
@@ -448,7 +461,11 @@ fn with_handle<'a, M: Clone + 'a>(
 }
 
 /// The draggable strip between a docked area and the workspace.
-fn resize_handle<'a, M: Clone + 'a>(slot: Slot, wrap: fn(Message) -> M) -> Element<'a, M> {
+fn resize_handle<'a, M: Clone + 'a>(
+    slot: Slot,
+    resizable: bool,
+    wrap: fn(Message) -> M,
+) -> Element<'a, M> {
     let (bar, cursor) = match slot {
         Slot::Left => (
             container(
@@ -475,6 +492,9 @@ fn resize_handle<'a, M: Clone + 'a>(slot: Slot, wrap: fn(Message) -> M) -> Eleme
             mouse::Interaction::ResizingVertically,
         ),
     };
+    if !resizable {
+        return bar.into();
+    }
     mouse_area(bar)
         .on_press(wrap(Message::ResizeStarted(slot)))
         .interaction(cursor)
@@ -585,7 +605,11 @@ mod tests {
 
             let drawer = slots.overlay.take().expect("the open drawer floats");
             let pressed = debug(Probe::new(drawer).activate_each(key));
-            assert_eq!(pressed, ["[CloseDrawer]"], "{key:?}");
+            assert_eq!(
+                pressed,
+                ["[ToggleExpanded(PanelId(\"log\"))]", "[CloseDrawer]"],
+                "{key:?}"
+            );
 
             // `fill_slots` made fresh elements for the next key.
             slots = layout::Slots::default();
@@ -638,9 +662,78 @@ mod tests {
 
         assert_eq!(
             pressed(&mut panels, "send"),
-            ["[ToggleCloseOnAction(PanelId(\"send\"))]", "[CloseDrawer]"]
+            [
+                "[ToggleCloseOnAction(PanelId(\"send\"))]",
+                "[ToggleExpanded(PanelId(\"send\"))]",
+                "[CloseDrawer]"
+            ]
         );
-        assert_eq!(pressed(&mut panels, "log"), ["[CloseDrawer]"]);
+        assert_eq!(
+            pressed(&mut panels, "log"),
+            ["[ToggleExpanded(PanelId(\"log\"))]", "[CloseDrawer]"]
+        );
+    }
+
+    /// Every bottom drawer header holds one expand control, between its own controls and Close;
+    /// a docked panel has none.
+    #[test]
+    fn every_drawer_header_has_one_expand_control_before_close_and_a_docked_panel_none() {
+        use crate::widgets::annotated::probe::collect;
+        use iced::keyboard::key::Named;
+
+        let mut panels = Panels::<Message>::default();
+        panels.register(Blank("tree"), Slot::Left).expect("left");
+        panels
+            .register(Closing("send"), Slot::Bottom)
+            .expect("bottom");
+        panels
+            .register(Acting("scripts"), Slot::Bottom)
+            .expect("bottom");
+        panels.register(Blank("log"), Slot::Bottom).expect("bottom");
+        let expand_names = |view: Element<'_, Message>| {
+            collect::<ControlName, Message>(view)
+                .into_iter()
+                .filter(|control| {
+                    [strings::DRAWER_EXPAND, strings::DRAWER_COLLAPSE]
+                        .contains(&control.name.as_str())
+                })
+                .count()
+        };
+
+        let tree = slots_of(&panels).left.expect("the docked panel");
+        assert_eq!(expand_names(tree), 0);
+
+        for drawer in ["send", "scripts", "log"] {
+            let _ = panels.update(Message::TabClicked(PanelId::new(drawer)));
+            let view = slots_of(&panels).overlay.expect("the open drawer");
+            assert_eq!(expand_names(view), 1, "{drawer}");
+
+            let view = slots_of(&panels).overlay.expect("the open drawer");
+            let pressed = debug(Probe::new(view).activate_each(Named::Space));
+            let at = |wanted: String| pressed.iter().position(|press| *press == wanted);
+            let expand = at(format!("[ToggleExpanded(PanelId(\"{drawer}\"))]"));
+            let close = at("[CloseDrawer]".to_owned());
+            assert!(expand < close && expand.is_some(), "{drawer}: {pressed:?}");
+        }
+    }
+
+    #[test]
+    fn the_expand_control_is_named_for_the_action_it_takes() {
+        use crate::widgets::annotated::probe::collect;
+
+        let mut panels = drawer_panels();
+        let _ = panels.update(Message::TabClicked(PanelId::new("log")));
+        let names = |panels: &Panels<Message>| {
+            collect::<ControlName, Message>(slots_of(panels).overlay.expect("the open drawer"))
+                .into_iter()
+                .map(|control| control.name)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(names(&panels), [strings::DRAWER_EXPAND]);
+
+        let _ = panels.update(Message::ToggleExpanded(PanelId::new("log")));
+        assert_eq!(names(&panels), [strings::DRAWER_COLLAPSE]);
     }
 
     /// Panels `tree` (left, collapsed to an edge tab) and `log` (bottom, a closed drawer tab).
@@ -1457,6 +1550,50 @@ mod tests {
 
         let _ = panels.update(Message::TabClicked(PanelId::new("log")));
         assert!(!backdrop_at(&panels, 520.0), "log is back at 200");
+    }
+
+    #[test]
+    fn an_expanded_drawer_fills_the_workspace_and_collapsing_restores_its_own_height() {
+        let mut panels = drawer_panels();
+        let _ = panels.update(Message::TabClicked(PanelId::new("log")));
+        let saved = panels.dock().plan(Slot::Bottom).size;
+        // The probe window is 700 high and the drawer rests on its bottom edge.
+        let backdrop_at = |panels: &Panels<Message>, y| {
+            let mut overlay = Probe::new(slots_of(panels).overlay.take().expect("overlay"));
+            let (moved, at) = pointer(450.0, y);
+            debug(vec![overlay.send_at(&[moved], at)]) == ["[OverlayLeft]"]
+        };
+        assert!(backdrop_at(&panels, 700.0 - saved - 20.0), "collapsed");
+
+        let _ = panels.update(Message::ToggleExpanded(PanelId::new("log")));
+        assert!(!backdrop_at(&panels, 700.0 - saved - 20.0), "expanded");
+        assert!(!backdrop_at(&panels, 20.0), "up to the top of the area");
+
+        let _ = panels.update(Message::ToggleExpanded(PanelId::new("log")));
+        assert!(backdrop_at(&panels, 700.0 - saved - 20.0), "restored");
+        assert_eq!(panels.dock().plan(Slot::Bottom).size, saved);
+    }
+
+    #[test]
+    fn the_divider_of_an_expanded_drawer_does_not_start_a_resize() {
+        let mut panels = drawer_panels();
+        let _ = panels.update(Message::TabClicked(PanelId::new("log")));
+        let press_at_top = |panels: &Panels<Message>, y| {
+            let mut overlay = Probe::new(slots_of(panels).overlay.take().expect("overlay"));
+            let (moved, at) = pointer(450.0, y);
+            debug(vec![overlay.send_at(&[moved, press()], at)])
+        };
+        let top = 700.0 - panels.dock().plan(Slot::Bottom).size + 1.0;
+        assert_eq!(
+            press_at_top(&panels, top),
+            ["[ResizeStarted(Bottom), PanelPressed(PanelId(\"log\"))]"]
+        );
+
+        let _ = panels.update(Message::ToggleExpanded(PanelId::new("log")));
+        assert_eq!(
+            press_at_top(&panels, 1.0),
+            ["[PanelPressed(PanelId(\"log\"))]"]
+        );
     }
 
     #[test]

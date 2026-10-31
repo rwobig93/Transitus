@@ -83,6 +83,8 @@ pub struct SlotPlan {
     pub size: f32,
     /// The overlay panel if it belongs to this slot.
     pub overlay: Option<PanelId>,
+    /// The overlay panel fills the window area above the strip instead of using its own size.
+    pub expanded: bool,
 }
 
 impl SlotPlan {
@@ -162,6 +164,9 @@ pub struct Dock {
     /// The bottom panel last shown as the drawer, which the bottom slot shortcut reopens.
     last_drawer: Option<PanelId>,
     drag: Option<Drag>,
+    /// The open drawer that fills the window area above the strip. Session state: it lasts until
+    /// the drawer closes and never touches the saved size.
+    expanded: Option<PanelId>,
 }
 
 impl Default for Dock {
@@ -180,6 +185,7 @@ impl Dock {
             focus: None,
             last_drawer: None,
             drag: None,
+            expanded: None,
         }
     }
 
@@ -370,6 +376,20 @@ impl Dock {
         }
     }
 
+    /// Whether the open drawer `id` fills the window area above the strip.
+    pub fn is_expanded(&self, id: &PanelId) -> bool {
+        self.expanded.as_ref() == Some(id)
+    }
+
+    /// Switches the open drawer `id` between its own size and the whole area above the strip;
+    /// does nothing for a panel that is not the open drawer.
+    pub fn toggle_expanded(&mut self, id: &PanelId) {
+        if self.drawer() != Some(id) {
+            return;
+        }
+        self.expanded = (!self.is_expanded(id)).then(|| id.clone());
+    }
+
     /// Whether `id` slides in as the overlay instead of being docked: an unpinned left panel or
     /// any bottom panel.
     fn auto_hides(&self, id: &PanelId) -> bool {
@@ -411,6 +431,7 @@ impl Dock {
                 tabs: Vec::new(),
                 size: self.slot_size(slot),
                 overlay: None,
+                expanded: false,
             };
         }
         let mut docked = Vec::new();
@@ -440,12 +461,14 @@ impl Dock {
             .overlay
             .clone()
             .filter(|id| self.slot_of(id) == Some(slot));
+        let expanded = overlay.is_some() && overlay == self.expanded;
         SlotPlan {
             slot,
             docked,
             tabs,
             size: self.slot_size(slot),
             overlay,
+            expanded,
         }
     }
 
@@ -706,7 +729,7 @@ impl Dock {
     pub fn resize_by(&mut self, slot: Slot, delta: f32) -> bool {
         let divider = match slot {
             Slot::Left => !self.plan(slot).docked.is_empty(),
-            Slot::Bottom => self.drawer().is_some(),
+            Slot::Bottom => self.drawer().is_some() && self.expanded.is_none(),
         };
         if self.drag.is_some() || !delta.is_finite() || !divider {
             return false;
@@ -757,6 +780,9 @@ impl Dock {
             self.overlay = None;
         }
         self.hover_opened &= self.overlay.is_some();
+        if self.expanded.as_ref() != self.drawer() {
+            self.expanded = None;
+        }
         if let Some(id) = self.drawer() {
             self.last_drawer = Some(id.clone());
         }
@@ -1488,6 +1514,64 @@ mod tests {
             "the left slot is untouched"
         );
         assert!(dock.is_docked(&id("tree")));
+    }
+
+    #[test]
+    fn toggling_the_expanded_drawer_twice_leaves_its_saved_size_untouched() {
+        let mut dock = drawer_dock();
+        dock.tab_clicked(&id("cmd"));
+        assert!(dock.resize_by(Slot::Bottom, 24.0));
+        let saved = dock.drawer_size(&id("cmd"));
+        assert!(!dock.plan(Slot::Bottom).expanded);
+
+        dock.toggle_expanded(&id("cmd"));
+        assert!(dock.is_expanded(&id("cmd")));
+        assert!(dock.plan(Slot::Bottom).expanded);
+        assert_eq!(dock.drawer_size(&id("cmd")), saved);
+
+        dock.toggle_expanded(&id("cmd"));
+        assert!(!dock.is_expanded(&id("cmd")));
+        assert!(!dock.plan(Slot::Bottom).expanded);
+        assert_eq!(dock.plan(Slot::Bottom).size, saved);
+    }
+
+    #[test]
+    fn only_the_open_drawer_expands_and_the_flag_ends_with_the_drawer() {
+        let mut dock = drawer_dock();
+        dock.toggle_expanded(&id("cmd"));
+        assert!(!dock.is_expanded(&id("cmd")), "a closed drawer");
+
+        dock.tab_clicked(&id("cmd"));
+        dock.toggle_expanded(&id("bars"));
+        assert!(!dock.is_expanded(&id("bars")), "not the open one");
+
+        dock.toggle_expanded(&id("cmd"));
+        dock.close_drawer();
+        dock.tab_clicked(&id("cmd"));
+        assert!(!dock.is_expanded(&id("cmd")), "closing collapses it");
+
+        dock.toggle_expanded(&id("cmd"));
+        dock.tab_clicked(&id("bars"));
+        assert!(!dock.is_expanded(&id("cmd")), "another drawer replaces it");
+        assert!(!dock.plan(Slot::Bottom).expanded);
+
+        dock.toggle_expanded(&id("bars"));
+        dock.unregister(&id("bars"));
+        assert!(!dock.is_expanded(&id("bars")), "unregistering drops it");
+    }
+
+    #[test]
+    fn an_expanded_drawer_has_no_divider_for_the_keyboard() {
+        let mut dock = drawer_dock();
+        dock.tab_clicked(&id("cmd"));
+        dock.toggle_expanded(&id("cmd"));
+        let saved = dock.drawer_size(&id("cmd"));
+
+        assert!(!dock.resize_by(Slot::Bottom, 24.0));
+        assert_eq!(dock.drawer_size(&id("cmd")), saved);
+
+        dock.toggle_expanded(&id("cmd"));
+        assert!(dock.resize_by(Slot::Bottom, 24.0));
     }
 
     #[test]

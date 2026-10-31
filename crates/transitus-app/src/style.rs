@@ -160,6 +160,20 @@ pub fn chip(theme: &Theme) -> container::Style {
     }
 }
 
+/// The header strip above a list inside a panel: a raised fill with rounded top corners, so it
+/// reads apart from the rows below it.
+pub fn list_header(theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(theme.palette().text),
+        background: fill(Derived::raised_fill(theme)),
+        border: Border {
+            radius: border::top(RADIUS_SM),
+            ..outline(theme, 0.0)
+        },
+        ..container::Style::default()
+    }
+}
+
 /// What a pill states, which decides its fill.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PillKind {
@@ -1104,6 +1118,26 @@ mod tests {
                 distance(fill) < distance(color_of(card(&theme).background)),
                 "{id}: tinted toward danger"
             );
+        }
+    }
+
+    #[test]
+    fn the_list_header_is_filled_apart_from_the_panel_and_the_page() {
+        for (id, theme) in themes() {
+            let header = list_header(&theme);
+            let fill = color_of(header.background);
+
+            assert_ne!(
+                fill,
+                color_of(panel(&theme).background),
+                "{id}: not the panel"
+            );
+            assert_ne!(fill, theme.palette().background, "{id}: not the page");
+            assert_eq!(header.border.radius, border::top(RADIUS_SM), "{id}");
+            assert_eq!(header.text_color, Some(theme.palette().text), "{id}");
+            let floor = crate::contrast::Floors::of(&theme).text;
+            let ratio = theme.palette().text.relative_contrast(fill);
+            assert!(ratio >= floor, "{id}: header text {ratio:.2} < {floor}");
         }
     }
 

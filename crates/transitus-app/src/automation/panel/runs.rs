@@ -11,7 +11,7 @@ use crate::automation::history::RunRecord;
 use crate::local_time::LocalTime;
 use crate::strings::{self, ScriptRunState};
 use crate::style::{self, PillKind};
-use crate::widgets::ui::{ButtonKind, Pill};
+use crate::widgets::ui::{ButtonKind, PaneHeader, Pill};
 
 /// The status pill of `record` at `now`.
 pub(crate) fn run_pill(record: &RunRecord, now: Instant) -> Pill<'static, Message> {
@@ -55,7 +55,7 @@ impl ScriptsPanel {
             items = items.push(text(strings::SCRIPTS_NO_RUNS).size(TEXT_SIZE));
         }
         column![
-            text(strings::SCRIPTS_HISTORY_TITLE).size(style::TEXT_HEADING),
+            PaneHeader::new(strings::SCRIPTS_HISTORY_TITLE),
             style::scroll(items.width(Length::Fill)).height(Length::Fill),
         ]
         .spacing(GAP)
@@ -262,6 +262,19 @@ mod tests {
             !shown.iter().any(|text| text.contains("some output line")),
             "{shown:?}"
         );
+    }
+
+    #[test]
+    fn the_history_title_is_a_pane_header_and_not_a_control() {
+        let panel = ScriptsPanel::default();
+
+        let parts = collect::<Part, _>(panel.runs_view());
+
+        assert!(
+            parts.contains(&Part::PaneTitle(strings::SCRIPTS_HISTORY_TITLE.to_owned())),
+            "{parts:?}"
+        );
+        assert!(pressed(&panel).is_empty());
     }
 
     #[test]

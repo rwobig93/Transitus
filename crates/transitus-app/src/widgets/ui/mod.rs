@@ -11,7 +11,7 @@ mod pill;
 
 pub use button::{ButtonKind, ButtonRow};
 pub use collapsible::Collapsible;
-pub use header::{DrawerHeader, SectionHeader, WindowHeader};
+pub use header::{DrawerHeader, PaneHeader, SectionHeader, WindowHeader};
 pub use pill::Pill;
 
 pub use crate::style::PillKind;
@@ -25,6 +25,8 @@ pub enum Part {
     Pill(PillKind, String),
     /// A collapsible section: its title and whether it is expanded.
     Collapsible(String, bool),
+    /// The heading strip above a list in a pane.
+    PaneTitle(String),
 }
 
 #[cfg(test)]

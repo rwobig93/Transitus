@@ -246,6 +246,52 @@ impl<'a, M: 'a> From<SectionHeader<'a, M>> for Element<'a, M> {
     }
 }
 
+/// The filled heading strip above a list inside a pane, with an optional control at its end.
+pub struct PaneHeader<'a, M> {
+    title: Cow<'a, str>,
+    trailing: Option<Element<'a, M>>,
+}
+
+impl<'a, M: 'a> PaneHeader<'a, M> {
+    pub fn new(title: impl text::IntoFragment<'a>) -> Self {
+        Self {
+            title: title.into_fragment(),
+            trailing: None,
+        }
+    }
+
+    /// A control at the end of the strip.
+    #[must_use]
+    pub fn trailing(mut self, control: impl Into<Element<'a, M>>) -> Self {
+        self.trailing = Some(control.into());
+        self
+    }
+
+    pub fn view(self) -> Element<'a, M> {
+        let part = Part::PaneTitle(self.title.to_string());
+        let title = text(self.title)
+            .size(style::TEXT_HEADING)
+            .font(HEADING_FONT)
+            .width(Length::Fill);
+        let strip = container(
+            row![title]
+                .extend(self.trailing)
+                .spacing(style::SPACE_SM)
+                .align_y(Alignment::Center),
+        )
+        .padding([style::SPACE_XS, style::SPACE_SM])
+        .width(Length::Fill)
+        .style(style::list_header);
+        annotate(strip, part)
+    }
+}
+
+impl<'a, M: 'a> From<PaneHeader<'a, M>> for Element<'a, M> {
+    fn from(header: PaneHeader<'a, M>) -> Self {
+        header.view()
+    }
+}
+
 /// `title` alone, or followed by `trailing` on one line.
 fn titled<'a, M: 'a>(title: Element<'a, M>, trailing: Option<Element<'a, M>>) -> Element<'a, M> {
     match trailing {
@@ -503,6 +549,26 @@ mod tests {
 
         assert_eq!(title, plain(style::TEXT_TITLE));
         assert_ne!(title, plain(style::TEXT_HEADING));
+    }
+
+    #[test]
+    fn the_pane_header_shows_its_title_and_trailing_control_and_reports_its_part() {
+        let header = PaneHeader::new("History").trailing(text("3 runs"));
+
+        assert_eq!(texts(header.view()), ["History", "3 runs"]);
+        assert_eq!(
+            collect::<Part, &str>(PaneHeader::new("History").view()),
+            [Part::PaneTitle("History".to_owned())]
+        );
+    }
+
+    #[test]
+    fn the_pane_header_fills_the_width_it_is_given() {
+        let window = Size::new(300.0, 100.0);
+
+        let bounds = bounds_of(PaneHeader::new("History").view(), window);
+
+        assert_eq!(bounds.width, window.width);
     }
 
     #[test]

@@ -24,7 +24,6 @@ use iced::{Alignment, Element, Length, Theme};
 
 use crate::widgets::icon::Icon;
 use crate::widgets::named_button::{NamedButton, named_icon};
-use crate::widgets::ui::ButtonKind;
 use crate::{strings, style};
 
 /// A named region of the main window.
@@ -210,10 +209,7 @@ pub const VIEW_BUTTON: &str = "toolbar-view";
 
 /// The toolbar's View button, sending `open`.
 pub fn view_button<M: Clone + 'static>(open: M) -> Element<'static, M> {
-    ButtonKind::Ghost
-        .button(strings::NAV_VIEW)
-        .padding(PADDING)
-        .on_press(open)
+    toolbar_icon(Icon::Eye, strings::NAV_VIEW, open)
         .id(VIEW_BUTTON)
         .into()
 }
@@ -647,8 +643,8 @@ mod tests {
         );
     }
 
-    /// The four icon buttons are named by their tooltips, and the vault's state is told by the
-    /// shape of its icon. The View button is text and has no tooltip name.
+    /// The five icon buttons are named by their tooltips, and the vault's state is told by the
+    /// shape of its icon.
     #[test]
     fn the_right_buttons_are_named_icons_and_the_vault_state_is_told_by_shape() {
         use crate::widgets::named_button::ControlName;
@@ -656,12 +652,13 @@ mod tests {
         let parts = Parts::new(crate::panels::state::CONNECT_WIDTH_DEFAULT);
         let names =
             crate::widgets::annotated::probe::collect::<ControlName, &'static str>(parts.row());
-        let tail = &names[names.len() - 4..];
+        let tail = &names[names.len() - 5..];
 
         let expected = [
             (Icon::Sliders, strings::PROFILES_TOOLBAR),
             (Icon::KeyRound, strings::VAULT_MANAGE_BUTTON),
             (Icon::LockOpen, strings::VAULT_LOCK_BUTTON),
+            (Icon::Eye, strings::NAV_VIEW),
             (Icon::Settings, strings::NAV_SETTINGS),
         ];
         for (control, (icon, name)) in tail.iter().zip(expected) {

@@ -49,7 +49,7 @@ The mode is saved before the running app switches. If saving fails, or an admini
 
 ## View menu
 
-The **View** button in the toolbar, left of **Settings**, opens a menu with a check box for each part of the main window you can hide: **Session List**, **Extensibility Drawer** and **Status Bar**. Choose an item to hide or show it; the choice is saved and applies at the next start too. Everything starts shown
+The **View** button (an eye icon) in the toolbar, left of **Settings**, opens a menu with a check box for each part of the main window you can hide: **Session List**, **Extensibility Drawer** and **Status Bar**. Choose an item to hide or show it; the choice is saved and applies at the next start too. Everything starts shown
 
 - Hiding the session list also removes its tab at the left edge, and hiding the drawer removes the tabs along the bottom edge. Neither keeps the keyboard, an open overlay or a drop target while hidden
 - Hiding the status bar removes it from the main window and from every extra window, and with it the session segment and the remote keyboard indicator; their shortcuts still work. Extra windows have no toolbar, so the main window's **View** menu is the one switch. The warnings pill is not lost: while the active tab has warnings it sits in the toolbar left of **View**, and an extra window shows a strip with the pill alone at its bottom edge

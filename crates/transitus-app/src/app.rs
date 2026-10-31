@@ -12374,10 +12374,17 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_detached_window_follows_the_status_bar_choice_and_has_no_view_button() {
         use crate::credential_origin::probe::texts;
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::named_button::ControlName;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_with_links(&dir);
         let main = app.windows.main_window();
+        let has_view_button = |app: &App, window| {
+            collect::<ControlName, Message>(app.view(window))
+                .iter()
+                .any(|control| control.name == strings::NAV_VIEW)
+        };
         pick_mode(&mut app, WindowMode::SessionList);
         let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
         let tab = quick_telnet(&mut app, 23);
@@ -12385,8 +12392,8 @@ mod tests {
         assert_ne!(window, main);
         let strips = |app: &App| status_strips(app, window);
         assert!(strips(&app) > 0, "the status bar of the window");
-        assert!(!texts(app.view(window)).contains(&strings::NAV_VIEW.to_owned()));
-        assert!(texts(app.view(main)).contains(&strings::NAV_VIEW.to_owned()));
+        assert!(!has_view_button(&app, window));
+        assert!(has_view_button(&app, main));
 
         let _ = app.update(Message::Panels(panels::Message::ToggleView(
             ViewItem::StatusBar,

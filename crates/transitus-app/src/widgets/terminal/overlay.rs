@@ -181,6 +181,7 @@ pub struct OverlayInputs<'a> {
     /// Terminal background (drawn under the cells).
     pub underlay: [u8; 4],
     pub selection: Option<SelectionRange>,
+    /// The tint of the selected cells; the selection outline derives its color from it.
     pub selection_color: [u8; 4],
     pub cursor: Option<CursorOverlay>,
     /// Frame-local id of the hovered hyperlink.
@@ -215,7 +216,14 @@ pub fn build(inputs: &OverlayInputs<'_>) -> Overlay {
                 ));
             }
         }
-        push_selection_outline(&mut top, frame, m, &selection, inputs.underlay);
+        push_selection_outline(
+            &mut top,
+            frame,
+            m,
+            &selection,
+            inputs.underlay,
+            inputs.selection_color,
+        );
     }
 
     if let Some(link) = inputs.hovered_link {
@@ -239,10 +247,8 @@ pub fn build(inputs: &OverlayInputs<'_>) -> Overlay {
     }
 }
 
-/// The color of the selection outline: black or white, whichever contrasts more with the
-/// terminal background, so the selection stays visible where its translucent tint does not
-/// (a background close to the tint, or a monochrome rendering).
-pub fn selection_outline_color(underlay: [u8; 4]) -> [u8; 4] {
+/// Relative luminance of an sRGB color (alpha ignored).
+fn luminance(color: [u8; 4]) -> f32 {
     let channel = |v: u8| {
         let v = f32::from(v) / 255.0;
         if v <= 0.04045 {
@@ -251,15 +257,47 @@ pub fn selection_outline_color(underlay: [u8; 4]) -> [u8; 4] {
             ((v + 0.055) / 1.055).powf(2.4)
         }
     };
-    let luminance = 0.2126 * channel(underlay[0])
-        + 0.7152 * channel(underlay[1])
-        + 0.0722 * channel(underlay[2]);
-    // White wins when (1.05 / (l + 0.05)) beats ((l + 0.05) / 0.05), which is l < ~0.179.
-    if luminance < 0.179 {
+    0.2126 * channel(color[0]) + 0.7152 * channel(color[1]) + 0.0722 * channel(color[2])
+}
+
+/// WCAG contrast ratio between two colors.
+fn contrast(a: [u8; 4], b: [u8; 4]) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The color of the selection outline: the selection color made opaque, so the border reads as
+/// a stronger version of the fill. Where that is closer to the terminal background than
+/// [`crate::theme::floor::SELECTION`] (a background near the tint, or a monochrome profile), it
+/// moves toward white or black, whichever contrasts more with the background, until it clears
+/// the floor, so the selection stays visible where its translucent tint does not.
+pub fn selection_outline_color(underlay: [u8; 4], selection: [u8; 4]) -> [u8; 4] {
+    // Headroom above the floor so rounding in the renderer cannot dip below it.
+    const MARGIN: f32 = 0.05;
+    const STEPS: u16 = 50;
+    let wanted = crate::theme::floor::SELECTION + MARGIN;
+    let start = [selection[0], selection[1], selection[2], 255];
+    let extreme = if contrast([255, 255, 255, 255], underlay) >= contrast([0, 0, 0, 255], underlay)
+    {
         [255, 255, 255, 255]
     } else {
         [0, 0, 0, 255]
-    }
+    };
+    (0..=STEPS)
+        .map(|step| {
+            let t = f32::from(step) / f32::from(STEPS);
+            let mix = |from: u8, to: u8| {
+                (f32::from(from) + (f32::from(to) - f32::from(from)) * t).round() as u8
+            };
+            [
+                mix(start[0], extreme[0]),
+                mix(start[1], extreme[1]),
+                mix(start[2], extreme[2]),
+                255,
+            ]
+        })
+        .find(|&color| contrast(color, underlay) >= wanted)
+        .unwrap_or(extreme)
 }
 
 /// A thin opaque outline around the selected cells, beside the tint: a vertical edge at each
@@ -271,10 +309,11 @@ fn push_selection_outline(
     m: &CellMetrics,
     selection: &SelectionRange,
     underlay: [u8; 4],
+    selection_color: [u8; 4],
 ) {
     let (cw, ch) = (f32::from(m.width), f32::from(m.height));
     let t = f32::from(m.underline_thickness).max(1.0);
-    let color = selection_outline_color(underlay);
+    let color = selection_outline_color(underlay, selection_color);
     // By absolute row, so the rows just above and below the view still count as neighbors.
     let abs_range = |abs: Option<u64>| abs.and_then(|abs| selection.columns(abs, frame.cols));
     // The part of `cols` that `other` does not cover (at most two runs).
@@ -801,7 +840,7 @@ mod tests {
         let frame = frame_with(6, 3);
         let (cw, ch) = (f32::from(metrics.width), f32::from(metrics.height));
         let t = f32::from(metrics.underline_thickness).max(1.0);
-        let white = [255, 255, 255, 255];
+        let border = [79, 140, 255, 255];
         // Row 0 cols 2..6, row 1 all, row 2 cols 0..3.
         let selection = SelectionRange {
             start: (0, 2),
@@ -814,7 +853,7 @@ mod tests {
         let outline: Vec<_> = overlay
             .top
             .iter()
-            .filter(|q| q.color == white)
+            .filter(|q| q.color == border)
             .map(|q| q.rect)
             .collect();
         let has = |rect: [f32; 4]| outline.contains(&rect);
@@ -876,6 +915,7 @@ mod tests {
             let (hi, lo) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
             (hi + 0.05) / (lo + 0.05)
         };
+        let floor = crate::theme::floor::SELECTION;
         // The tint colour itself, both built-in themes' backgrounds, and the extremes.
         for underlay in [
             [79, 140, 255, 255],
@@ -885,11 +925,42 @@ mod tests {
             [250, 250, 250, 255],
             [128, 128, 128, 255],
         ] {
-            let outline = selection_outline_color(underlay);
-            assert_eq!(outline[3], 255, "opaque");
-            let ratio = contrast(outline, underlay);
-            assert!(ratio >= 4.5, "{underlay:?}: outline contrast {ratio:.2}");
+            for selection in [[79, 140, 255, 96], [250, 240, 200, 96], [30, 30, 30, 96]] {
+                let outline = selection_outline_color(underlay, selection);
+                assert_eq!(outline[3], 255, "opaque");
+                let ratio = contrast(outline, underlay);
+                assert!(
+                    ratio >= floor,
+                    "{selection:?} on {underlay:?}: outline contrast {ratio:.2}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn the_outline_is_the_selection_color_where_it_already_stands_out() {
+        let blue = [79, 140, 255, 96];
+        // Default dark theme background, a black terminal and the light theme background.
+        for underlay in [[30, 30, 30, 255], [0, 0, 0, 255], [250, 250, 250, 255]] {
+            assert_eq!(
+                selection_outline_color(underlay, blue),
+                [79, 140, 255, 255],
+                "{underlay:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_selection_color_lost_on_the_background_moves_toward_the_stronger_extreme() {
+        let blue = [79, 140, 255, 96];
+        let near = selection_outline_color([79, 140, 255, 255], blue);
+        assert_ne!(near, [79, 140, 255, 255]);
+        // A mid-blue background contrasts more with black than with white.
+        assert!(near[0] < 79 && near[1] < 140 && near[2] < 255, "{near:?}");
+
+        let light = selection_outline_color([250, 250, 250, 255], [250, 240, 200, 96]);
+        assert!(light[0] < 250 && light[2] < 200, "{light:?}");
+        assert_ne!(light, [0, 0, 0, 255], "stops at the floor, not at black");
     }
 
     #[test]

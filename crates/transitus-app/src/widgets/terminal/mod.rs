@@ -2807,7 +2807,8 @@ mod tests {
             f32::from(m.height),
             f32::from(m.underline_thickness).max(1.0),
         );
-        let outline = overlay::selection_outline_color([0, 0, 0, 255]);
+        let outline =
+            overlay::selection_outline_color([0, 0, 0, 255], TerminalTheme::default().selection);
         let expected = [
             overlay::OverlayInstance::solid(x, 0.0, w, h, TerminalTheme::default().selection),
             overlay::OverlayInstance::solid(x, 0.0, t, h, outline),

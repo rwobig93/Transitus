@@ -641,6 +641,10 @@ pub fn folder_open_failed(reason: &str) -> String {
     format!("The folder could not be opened: {reason}")
 }
 
+pub fn link_open_failed(reason: &str) -> String {
+    format!("The link could not be opened: {reason}")
+}
+
 // Settings screen: policy lock indicators
 pub const LOCKED_BADGE: &str = "Locked";
 pub const LOCKED_BY_POLICY: &str = "Locked by administrator policy";
@@ -843,6 +847,9 @@ pub const LABEL_UPDATE_CHECK_NOW: &str = "Check for updates";
 pub const BUTTON_UPDATE_CHECK_NOW: &str = "Check now";
 pub const LABEL_UPDATE_NOW: &str = "Update available";
 pub const BUTTON_UPDATE_NOW: &str = "Update now";
+pub const LABEL_UPDATE_RELEASES: &str = "Previous changelogs";
+pub const BUTTON_UPDATE_RELEASES: &str = "Release notes";
+pub const DESC_UPDATE_RELEASES: &str = "Opens the list of releases and their changelogs in your web browser. It is a link, not an update check";
 pub const UPDATES_OFF_BY_ADMIN: &str = "Updates are turned off by your administrator";
 pub const UPDATE_BACKGROUND_CHECKS_OFF: &str = "Background checks are off";
 pub const UPDATE_CHECK_BUSY: &str = "A check or an update is already in progress";

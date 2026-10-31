@@ -139,8 +139,9 @@ The **Updates** section shows how Transitus keeps itself up to date. What the no
 | Last check | The time (your local time) and the result, or **Never checked** | | Shown for information |
 | Check for updates | **Check now** | | Runs one check now and records the result under Last check. Disabled while a check or update is already in progress |
 | Update available | The version on offer and **Update now** | | Shown only while an update is available. **Update now** opens the update window ([Updates](updates.md#install-an-update)) |
+| Previous changelogs | **Release notes** | | Opens the list of releases and their changelogs on the project's releases page in your web browser. It is a link, not an update check, so it also shows while updates are turned off |
 
-With background checks off, the mode and window rows say **Background checks are off**. If an administrator turned updates off, the section shows only **Status: Updates are turned off by your administrator**, and **Check now** is not available. An administrator who keeps updates on locks **Background checks** on
+With background checks off, the mode and window rows say **Background checks are off**. If an administrator turned updates off, the section shows only **Status: Updates are turned off by your administrator** and the **Release notes** button, and **Check now** is not available. An administrator who keeps updates on locks **Background checks** on
 
 ### File system
 

@@ -31,6 +31,28 @@ pub trait Opener: Send {
     fn open_folder(&mut self, dir: &Path) -> io::Result<()>;
 }
 
+/// The project's own pages the settings open in the browser. Each address is built from the
+/// repository in the package metadata, so no other address is written down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "a page without a button yet"))]
+pub enum ProjectLink {
+    Repository,
+    License,
+    Releases,
+}
+
+impl ProjectLink {
+    /// The https address of the page.
+    pub fn url(self) -> String {
+        let base = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
+        match self {
+            Self::Repository => base.to_owned(),
+            Self::License => format!("{base}/-/blob/main/LICENSE"),
+            Self::Releases => format!("{base}/-/releases"),
+        }
+    }
+}
+
 /// How asking the desktop for an application to open a file ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenWith {
@@ -398,6 +420,33 @@ mod tests {
     }
 
     const OFFICIAL: &str = "https://gitlab.wobig.tech/applications/transitus/-/releases/v1.1.0";
+
+    #[test]
+    fn project_links_are_plain_https_pages_of_the_repository_on_the_release_origin() {
+        let repository = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
+        assert_eq!(ProjectLink::Repository.url(), repository);
+        assert_eq!(
+            ProjectLink::Releases.url(),
+            format!("{repository}/-/releases")
+        );
+        assert_eq!(
+            ProjectLink::License.url(),
+            format!("{repository}/-/blob/main/LICENSE")
+        );
+        for link in [
+            ProjectLink::Repository,
+            ProjectLink::License,
+            ProjectLink::Releases,
+        ] {
+            let url = link.url();
+            assert!(is_plain_https(&url), "{url}");
+            assert_eq!(
+                release_page(&info(Some(&url))).as_deref(),
+                Some(url.as_str()),
+                "{url} is on the release server"
+            );
+        }
+    }
 
     #[test]
     fn only_an_https_page_on_the_release_origin_is_openable() {

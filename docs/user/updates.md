@@ -4,6 +4,8 @@ Audience: people who use Transitus and want to know how it is updated
 
 Transitus looks for new stable releases by itself, shows a notice in the status bar when one exists and installs it when you say so. Every update is checked against the project's signature before anything is installed, and your sessions and settings stay where they are. An administrator can turn updates off or set the schedule ([admin policy](../admin/update-check-policy.md))
 
+To read what changed in earlier versions, choose **Release notes** under [Updates in Settings](settings.md#updates). It opens the project's releases page in your web browser and is only a link: Transitus does not check for updates when you use it
+
 ## Install an update
 
 1. When a new version exists, the status bar shows `Update 1.2.0 available`. Choose it, click the glowing application name in the title bar (or in the toolbar with the system title bar), or choose **Update now** in [Settings](settings.md#updates), to open the update window. It shows **Current version**, **Available version**, **Download size**, **What will happen** (a numbered list of steps) for your install type and the **Changelog** (plain text). When a release has no notes, the changelog links to the release page instead

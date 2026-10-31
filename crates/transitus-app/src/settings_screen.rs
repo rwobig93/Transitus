@@ -48,7 +48,7 @@ use crate::dialogs::session_editor::{
 };
 use crate::import_export::Direction;
 use crate::local_time::LocalTime;
-use crate::opener::{Opener, SystemOpener};
+use crate::opener::{Opener, ProjectLink, SystemOpener};
 use crate::panels::Slot;
 use crate::panels::command_panel::SendDefaults;
 use crate::panels::state::{FolderMode, OpenOn, PanelLayout};
@@ -115,6 +115,8 @@ pub enum RowId {
     UpdateCheckNow,
     /// Listed only while an update is on offer; opens the update window.
     UpdateNow,
+    /// A link to the releases page, listed even while updates are off.
+    UpdateReleases,
     VaultIdleLock,
     /// Lock the vault when the OS reports a screen lock.
     VaultScreenLock,
@@ -181,7 +183,7 @@ impl RowId {
     ];
 
     /// The rows of the Updates section, in display order.
-    const UPDATES: [Self; 12] = [
+    const UPDATES: [Self; 13] = [
         Self::UpdatesOff,
         Self::UpdateVersion,
         Self::UpdateChecks,
@@ -194,6 +196,7 @@ impl RowId {
         Self::UpdateLastCheck,
         Self::UpdateCheckNow,
         Self::UpdateNow,
+        Self::UpdateReleases,
     ];
 
     /// What the setting does, shown by the info icon after the label. A row without one has no
@@ -221,6 +224,7 @@ impl RowId {
             Self::SessionListOpenOn => strings::DESC_SESSION_LIST_OPEN_ON,
             Self::DrawerOpenOn => strings::DESC_DRAWER_OPEN_ON,
             Self::FolderState => strings::DESC_FOLDER_STATE,
+            Self::UpdateReleases => strings::DESC_UPDATE_RELEASES,
             Self::HostKeyTofu => strings::DESC_HOST_KEY_TOFU,
             Self::HostKeyStrictKex => strings::DESC_HOST_KEY_STRICT_KEX,
             Self::HostKeyLegacy => strings::DESC_HOST_KEY_LEGACY,
@@ -831,6 +835,8 @@ pub enum Message {
     SectionStepped(ArrowKey),
     /// The Open button of a folder in the File system section.
     OpenFolder(FolderKind),
+    /// A button that opens a project page in the web browser.
+    OpenLink(ProjectLink),
     /// The Export... or Import... button; the app opens the import and export window.
     OpenImportExport(Direction),
     ThemeSelected(ThemeChoice),
@@ -1089,6 +1095,8 @@ pub struct SettingsModel {
     opener: Box<dyn Opener>,
     /// Why the last Open button press failed.
     open_error: Option<String>,
+    /// Why the last button that opens a web page failed.
+    link_error: Option<String>,
 }
 
 impl SettingsModel {
@@ -1165,6 +1173,7 @@ impl SettingsModel {
             paths: None,
             opener: Box::new(SystemOpener),
             open_error: None,
+            link_error: None,
         }
     }
 
@@ -1212,6 +1221,17 @@ impl SettingsModel {
             Ok(()) => None,
             Err(err) => {
                 tracing::warn!(error = %err, folder = ?kind, "could not open a folder");
+                Some(err.to_string())
+            }
+        };
+    }
+
+    /// Opens a project page in the web browser.
+    fn open_link(&mut self, link: ProjectLink) {
+        self.link_error = match self.opener.open_url(&link.url()) {
+            Ok(()) => None,
+            Err(err) => {
+                tracing::warn!(error = %err, ?link, "could not open a link");
                 Some(err.to_string())
             }
         };
@@ -1448,6 +1468,9 @@ impl SettingsModel {
             }
             // Listed only while an update is on offer; the update window does the rest.
             RowId::UpdateNow => return RowState::Editable,
+            // A link to a web page: no request is made by the app, so no policy or error state
+            // changes it.
+            RowId::UpdateReleases => return RowState::Editable,
         };
         if locked {
             RowState::AdminLocked
@@ -1826,13 +1849,22 @@ impl SettingsModel {
         };
         let locked_status =
             |id| (self.row_state(id) == RowState::AdminLocked).then_some(strings::LOCKED_BY_POLICY);
+        let releases = row(
+            RowId::UpdateReleases,
+            strings::LABEL_UPDATE_RELEASES,
+            String::new(),
+            None,
+        );
         if !self.effective.updates_enabled {
-            return vec![row(
-                RowId::UpdatesOff,
-                strings::LABEL_UPDATE_STATE,
-                strings::UPDATES_OFF_BY_ADMIN.to_owned(),
-                None,
-            )];
+            return vec![
+                row(
+                    RowId::UpdatesOff,
+                    strings::LABEL_UPDATE_STATE,
+                    strings::UPDATES_OFF_BY_ADMIN.to_owned(),
+                    None,
+                ),
+                releases,
+            ];
         }
 
         // The mode and its window: locked by policy, or disabled while checks are off.
@@ -1917,6 +1949,7 @@ impl SettingsModel {
                 None,
             ));
         }
+        rows.push(releases);
         rows
     }
 
@@ -1963,6 +1996,10 @@ impl SettingsModel {
             }
             Message::OpenFolder(kind) => {
                 self.open_folder(kind);
+                return;
+            }
+            Message::OpenLink(link) => {
+                self.open_link(link);
                 return;
             }
             Message::OpenImportExport(direction) => {
@@ -2362,8 +2399,15 @@ impl SettingsModel {
         if let Some(reason) = &self.open_error {
             errors = errors.push(text(strings::folder_open_failed(reason)).style(text::danger));
         }
+        if let Some(reason) = &self.link_error {
+            errors = errors.push(text(strings::link_open_failed(reason)).style(text::danger));
+        }
         let mut right = column![].width(Length::Fill);
-        if self.load_error.is_some() || self.save_error.is_some() || self.open_error.is_some() {
+        if self.load_error.is_some()
+            || self.save_error.is_some()
+            || self.open_error.is_some()
+            || self.link_error.is_some()
+        {
             right = right.push(container(errors).padding(Padding {
                 bottom: 0.0,
                 ..Padding::new(16.0)
@@ -2915,6 +2959,10 @@ impl SettingsModel {
             .spacing(style::SPACE_MD)
             .align_y(iced::Alignment::Center)
             .into(),
+            (RowId::UpdateReleases, _) => ButtonKind::Secondary
+                .button(strings::BUTTON_UPDATE_RELEASES)
+                .on_press(Message::OpenLink(ProjectLink::Releases))
+                .into(),
             (RowId::VaultIdleLock, true) => {
                 let current = IdleLockChoice(self.effective.vault_idle_lock_minutes);
                 key_select(
@@ -4010,6 +4058,7 @@ mod tests {
                 RowId::UpdateInterval,
                 RowId::UpdateLastCheck,
                 RowId::UpdateCheckNow,
+                RowId::UpdateReleases,
             ],
             "no install window row in Notify mode"
         );
@@ -5387,7 +5436,7 @@ mod tests {
     }
 
     #[test]
-    fn a_policy_that_turns_updates_off_leaves_one_line_and_no_control() {
+    fn a_policy_that_turns_updates_off_leaves_one_line_and_only_the_link() {
         let (mut model, dir) = model_with(LockedFields {
             updates_enabled: true,
             background_checks: true,
@@ -5397,7 +5446,10 @@ mod tests {
         model.effective.background_checks = false;
         model.set_updates(idle_info());
 
-        assert_eq!(update_ids(&model), [RowId::UpdatesOff]);
+        assert_eq!(
+            update_ids(&model),
+            [RowId::UpdatesOff, RowId::UpdateReleases]
+        );
         let row = find(&model, RowId::UpdatesOff);
         assert_eq!(row.value, strings::UPDATES_OFF_BY_ADMIN);
         assert_eq!(row.state, RowState::AdminLocked);
@@ -5717,7 +5769,7 @@ mod tests {
         let rows = model.rows();
         let last = rows
             .iter()
-            .rfind(|row| RowId::UPDATES.contains(&row.id))
+            .rfind(|row| RowId::UPDATES.contains(&row.id) && row.id != RowId::UpdateReleases)
             .expect("update rows");
         assert_eq!(
             (last.id, last.label, last.value.as_str(), last.state),
@@ -6768,8 +6820,8 @@ mod tests {
             (SettingsSection::SshHostKeys, 3),
             // The OSC 52 list.
             (SettingsSection::Security, 1),
-            // The checks switch, the mode list and the Check now button.
-            (SettingsSection::Updates, 3),
+            // The checks switch, the mode list, the Check now button and the Release notes link.
+            (SettingsSection::Updates, 4),
         ];
 
         /// In Automatic mode the install window's two lists and seven weekday boxes join them.
@@ -7167,6 +7219,11 @@ mod tests {
                 "{:?}",
                 updates[2]
             );
+            assert!(
+                matches!(updates[3][..], [Message::OpenLink(ProjectLink::Releases)]),
+                "{:?}",
+                updates[3]
+            );
             let panels = space(&mut model, SettingsSection::Panels);
             assert!(
                 matches!(panels[5][..], [Message::SendThresholdSubmitted]),
@@ -7307,7 +7364,11 @@ mod tests {
             model.effective.updates_enabled = false;
             model.effective.background_checks = false;
 
-            assert_eq!(stops(&mut model, SettingsSection::Updates), 0);
+            assert_eq!(
+                stops(&mut model, SettingsSection::Updates),
+                1,
+                "only the Release notes link remains"
+            );
         }
 
         #[test]
@@ -7553,6 +7614,116 @@ mod tests {
                 focused_after(&model),
                 Some(named(SettingsSection::Appearance.id()))
             );
+        }
+    }
+
+    /// The buttons that open a project page in the web browser.
+    mod links {
+        use std::io;
+        use std::sync::{Arc, Mutex};
+
+        use super::*;
+
+        /// Records the links it is asked to open, or fails every time.
+        #[derive(Clone, Default)]
+        struct LinkLog {
+            urls: Arc<Mutex<Vec<String>>>,
+            folders: Arc<Mutex<usize>>,
+            fail: bool,
+        }
+
+        impl LinkLog {
+            fn urls(&self) -> Vec<String> {
+                self.urls.lock().expect("lock").clone()
+            }
+        }
+
+        impl Opener for LinkLog {
+            fn open_url(&mut self, url: &str) -> io::Result<()> {
+                if self.fail {
+                    return Err(io::Error::other("no browser"));
+                }
+                self.urls.lock().expect("lock").push(url.to_owned());
+                Ok(())
+            }
+
+            fn open_folder(&mut self, _: &Path) -> io::Result<()> {
+                *self.folders.lock().expect("lock") += 1;
+                Ok(())
+            }
+        }
+
+        fn model_for(log: &LinkLog, locked: LockedFields) -> (SettingsModel, tempfile::TempDir) {
+            let (model, dir) = model_with(locked);
+            (model.with_opener(log.clone()), dir)
+        }
+
+        #[test]
+        fn the_release_notes_button_opens_the_releases_page_once_and_no_folder() {
+            let log = LinkLog::default();
+            let (mut model, _dir) = model_for(&log, LockedFields::default());
+
+            model.update(Message::OpenLink(ProjectLink::Releases));
+
+            assert_eq!(log.urls(), [ProjectLink::Releases.url()]);
+            assert_eq!(*log.folders.lock().expect("lock"), 0);
+            assert!(model.link_error.is_none());
+            assert!(model.open_error.is_none());
+        }
+
+        #[test]
+        fn a_link_failure_shows_in_the_error_line_until_the_next_success() {
+            let failing = LinkLog {
+                fail: true,
+                ..LinkLog::default()
+            };
+            let (mut model, _dir) = model_for(&failing, LockedFields::default());
+
+            model.update(Message::OpenLink(ProjectLink::Releases));
+
+            assert_eq!(model.link_error.as_deref(), Some("no browser"));
+            assert!(
+                view_texts(model.view(&ThemeCatalog::builtin()))
+                    .contains(&strings::link_open_failed("no browser"))
+            );
+
+            let working = LinkLog::default();
+            model.opener = Box::new(working.clone());
+            model.update(Message::OpenLink(ProjectLink::Releases));
+            assert!(model.link_error.is_none());
+            assert_eq!(working.urls().len(), 1);
+        }
+
+        #[test]
+        fn the_updates_page_always_lists_the_release_notes_button() {
+            assert_eq!(RowId::UPDATES.last(), Some(&RowId::UpdateReleases));
+            let themes = ThemeCatalog::builtin();
+            let policy = LockedFields {
+                background_checks: true,
+                update_mode: true,
+                update_check_interval_hours: true,
+                updates_enabled: true,
+                ..LockedFields::default()
+            };
+            for (updates_enabled, locked) in [
+                (true, LockedFields::default()),
+                (true, policy),
+                (false, policy),
+            ] {
+                let (mut model, _dir) = model_with(locked);
+                model.effective.updates_enabled = updates_enabled;
+                model.selected = SettingsSection::Updates;
+
+                let row = find(&model, RowId::UpdateReleases);
+                assert_eq!(row.state, RowState::Editable, "{updates_enabled}");
+                assert_eq!(row.label, strings::LABEL_UPDATE_RELEASES);
+                assert!(row.description.is_some());
+                let shown = view_texts(model.view(&themes));
+                assert!(
+                    shown.contains(&strings::BUTTON_UPDATE_RELEASES.to_owned()),
+                    "{updates_enabled}: {shown:?}"
+                );
+            }
         }
     }
 }

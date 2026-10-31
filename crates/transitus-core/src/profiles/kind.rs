@@ -16,10 +16,23 @@ use crate::model::{
 use crate::settings::ProvidedProfiles;
 use crate::storage::StoredEntity;
 
+/// What [`ProfileKind::append_entries`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AppendReport {
+    /// The entries appended to the profile.
+    pub added: usize,
+    /// The entries left out because the profile already held an equal one.
+    pub skipped: usize,
+}
+
 /// A profile type that can be listed, created, renamed, deleted and made the default.
 pub trait ProfileKind: StoredEntity<Id: Debug + Send + Sync> + 'static {
     /// Where the default of this kind is kept.
     type Defaults: DefaultFor<Self>;
+
+    /// Whether an editor offers "Add entries to..." (the kind then implements
+    /// [`Self::append_entries`]).
+    const APPENDABLE: bool = false;
 
     /// Who uses profiles of this kind, which the delete guard follows.
     type Usage: Usage<Self>;
@@ -57,6 +70,13 @@ pub trait ProfileKind: StoredEntity<Id: Debug + Send + Sync> + 'static {
     /// kind.
     fn duplicate(&self, name: String) -> Self {
         Self::blank(name)
+    }
+
+    /// Appends the entries of `from` that this profile does not hold yet, after its own, in
+    /// order; only asked of an [`Self::APPENDABLE`] kind. The caller validates the result.
+    fn append_entries(&mut self, from: &Self) -> AppendReport {
+        let _ = from;
+        AppendReport::default()
     }
 
     /// The profiles that ship with the app, read-only and listed next to the stored ones. A
@@ -155,6 +175,7 @@ impl ProfileKind for HighlightProfile {
     type Usage = ReferencedUsage<Self>;
 
     const DUPLICABLE: bool = true;
+    const APPENDABLE: bool = true;
     const DEFAULT_IN: &'static [ProfileProtocol] = TERMINAL_PROTOCOLS;
 
     fn name(&self) -> &str {
@@ -163,6 +184,10 @@ impl ProfileKind for HighlightProfile {
 
     fn set_name(&mut self, name: String) {
         self.name = name;
+    }
+
+    fn append_entries(&mut self, from: &Self) -> AppendReport {
+        self.append_rules(from)
     }
 
     fn blank(name: String) -> Self {

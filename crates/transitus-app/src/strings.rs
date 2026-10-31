@@ -2924,6 +2924,23 @@ pub const PROFILES_CLEAR_DEFAULT: &str = "Remove default";
 pub const PROFILES_DELETE: &str = "Delete";
 pub const PROFILES_DELETE_TITLE: &str = "Delete profile";
 pub const PROFILES_DUPLICATE: &str = "Duplicate";
+pub const PROFILES_ADD_ENTRIES: &str = "Add entries to...";
+pub const PROFILES_ADD_ENTRIES_TITLE: &str = "Add entries";
+pub const PROFILES_ADD_ENTRIES_NO_TARGET: &str =
+    "There is no other profile of your own to add entries to. Create one first.";
+pub const PROFILES_ADD_ENTRIES_UNSAVED: &str = "Save the profile first";
+pub const PROFILES_ADD_ENTRIES_TARGET: &str = "Add to";
+pub const PROFILES_ADD_ENTRIES_CONFIRM: &str = "Add";
+
+pub fn profiles_add_entries_prompt(source: &str) -> String {
+    format!(
+        "Copy every entry of \"{source}\" into another profile. Entries the target already has are left out and the new ones go after its own."
+    )
+}
+
+pub fn profiles_entries_added(added: usize, skipped: usize, target: &str) -> String {
+    format!("Added {added} to \"{target}\", skipped {skipped} it already had")
+}
 pub const PROFILES_REASSIGN_AND_DELETE: &str = "Reassign and delete";
 pub const PROFILES_REPLACE_WITH: &str = "Those sessions will use";
 
@@ -3124,6 +3141,11 @@ pub fn profile_notice(notice: &Notice) -> String {
         Notice::DefaultSet => "This profile is now the default".to_owned(),
         Notice::DefaultCleared => "There is no default profile now".to_owned(),
         Notice::Deleted => "Deleted".to_owned(),
+        Notice::EntriesAdded {
+            added,
+            skipped,
+            target,
+        } => profiles_entries_added(*added, *skipped, target),
         Notice::Error(text) => text.clone(),
     }
 }

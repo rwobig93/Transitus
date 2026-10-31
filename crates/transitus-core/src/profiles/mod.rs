@@ -29,7 +29,7 @@ use std::io;
 use std::path::Path;
 
 pub use defaults::{BarDefaults, DefaultFor, DefaultsError, InProtocolProfiles};
-pub use kind::ProfileKind;
+pub use kind::{AppendReport, ProfileKind};
 pub use protocol::{
     ConnectChange, ConnectLoop, Effective, PolicyBaseline, ProfileLayer, ProtocolProfileSet,
     SessionSnapshot, check_connect_through, check_connect_through_in,

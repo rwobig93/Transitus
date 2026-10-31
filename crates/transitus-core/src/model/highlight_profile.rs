@@ -3,6 +3,7 @@ use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::model::{color_profile::Rgb, id_type};
+use crate::profiles::AppendReport;
 
 id_type!(HighlightProfileId, "Unique id of a [`HighlightProfile`].");
 
@@ -210,6 +211,21 @@ impl HighlightProfile {
             .map(HighlightRule::required_version)
             .max()
             .unwrap_or(1)
+    }
+
+    /// Appends the rules of `from` after this profile's own, in order, leaving out a rule equal
+    /// to one this profile holds (or got from `from` already). The length is not checked here.
+    pub fn append_rules(&mut self, from: &HighlightProfile) -> AppendReport {
+        let mut report = AppendReport::default();
+        for rule in &from.rules {
+            if self.rules.contains(rule) {
+                report.skipped += 1;
+            } else {
+                self.rules.push(rule.clone());
+                report.added += 1;
+            }
+        }
+        report
     }
 }
 
@@ -419,5 +435,88 @@ mod tests {
             .collect();
 
         assert_eq!(actual_order, expected_order);
+    }
+
+    fn rule(regex: &str) -> HighlightRule {
+        HighlightRule {
+            regex: regex.into(),
+            enabled: true,
+            fg: None,
+            bg: None,
+            style: TextStyle::empty(),
+            group: None,
+        }
+    }
+
+    fn profile_of(regexes: &[&str]) -> HighlightProfile {
+        HighlightProfile {
+            rules: regexes.iter().map(|regex| rule(regex)).collect(),
+            ..sample()
+        }
+    }
+
+    fn regexes(profile: &HighlightProfile) -> Vec<&str> {
+        profile.rules.iter().map(|r| r.regex.as_str()).collect()
+    }
+
+    #[test]
+    fn append_rules_skips_equal_rules_and_keeps_order() {
+        let mut target = profile_of(&["A", "B"]);
+
+        let report = target.append_rules(&profile_of(&["B", "C"]));
+
+        assert_eq!(regexes(&target), ["A", "B", "C"]);
+        assert_eq!(
+            report,
+            AppendReport {
+                added: 1,
+                skipped: 1
+            }
+        );
+    }
+
+    #[test]
+    fn append_rules_adds_a_rule_with_the_same_regex_but_another_colour() {
+        let mut target = profile_of(&["A"]);
+        let mut recoloured = rule("A");
+        recoloured.fg = Some(Rgb { r: 1, g: 2, b: 3 }.into());
+        let source = HighlightProfile {
+            rules: vec![recoloured.clone()],
+            ..sample()
+        };
+
+        let report = target.append_rules(&source);
+
+        assert_eq!(target.rules, [rule("A"), recoloured]);
+        assert_eq!(report.added, 1);
+        assert_eq!(report.skipped, 0);
+    }
+
+    #[test]
+    fn append_rules_from_an_empty_profile_adds_nothing() {
+        let mut target = profile_of(&["A"]);
+
+        let report = target.append_rules(&profile_of(&[]));
+
+        assert_eq!(regexes(&target), ["A"]);
+        assert_eq!(report, AppendReport::default());
+    }
+
+    #[test]
+    fn appending_the_same_profile_twice_adds_nothing_the_second_time() {
+        let mut target = profile_of(&["A"]);
+        let source = profile_of(&["B", "C"]);
+        target.append_rules(&source);
+
+        let report = target.append_rules(&source);
+
+        assert_eq!(regexes(&target), ["A", "B", "C"]);
+        assert_eq!(
+            report,
+            AppendReport {
+                added: 0,
+                skipped: 2
+            }
+        );
     }
 }

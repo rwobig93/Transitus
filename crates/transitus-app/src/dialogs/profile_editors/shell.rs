@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iced::advanced::widget::Id;
+use iced::widget::tooltip::Position;
 use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length, Task, window};
 pub use transitus_core::profiles::MAX_NAME_CHARS;
@@ -32,6 +33,7 @@ use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
+use crate::widgets::named_button::with_reason;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
 use crate::widgets::tab_strip::TAB_PADDING;
 use crate::widgets::ui::ButtonKind;
@@ -380,6 +382,12 @@ pub enum ShellMessage<Id, Edit> {
     ToggleDefault,
     /// Opens an unsaved copy of the open profile (a [`ProfileKind::DUPLICABLE`] kind only).
     Duplicate,
+    /// Opens the question of which profile gets the entries of the open one (a
+    /// [`ProfileKind::APPENDABLE`] kind only).
+    AddEntries,
+    /// The profile the entries are added to.
+    AddEntriesTarget(Id),
+    ConfirmAddEntries,
     Delete,
     /// The profile the sessions that use the profile being deleted get instead.
     Replacement(Option<Id>),
@@ -436,6 +444,12 @@ pub enum Notice {
     DefaultSet,
     DefaultCleared,
     Deleted,
+    /// Entries were appended to the profile named `target`.
+    EntriesAdded {
+        added: usize,
+        skipped: usize,
+        target: String,
+    },
     /// A store failed; already worded.
     Error(String),
 }
@@ -474,6 +488,11 @@ enum Confirm<Id> {
     Delete(DeleteAsk<Id>),
     /// The question of [`Gate::Ask`].
     Proceed(Proceed, String),
+    /// Which stored profile the entries of `source` go to; `None` until chosen.
+    AddEntries {
+        source: Id,
+        target: Option<Id>,
+    },
 }
 
 /// The list and the open profile of one type.
@@ -713,6 +732,14 @@ impl<E: ProfileEditor> Shell<E> {
                 return self.navigate(Nav::Duplicate, env);
             }
             ShellMessage::Duplicate => {}
+            ShellMessage::AddEntries if E::Profile::APPENDABLE => self.begin_add_entries(),
+            ShellMessage::AddEntries => {}
+            ShellMessage::AddEntriesTarget(target) => {
+                if let Some(Confirm::AddEntries { target: slot, .. }) = self.confirm.as_mut() {
+                    *slot = Some(target);
+                }
+            }
+            ShellMessage::ConfirmAddEntries => self.add_entries(env),
             ShellMessage::Delete => self.begin_delete(env),
             ShellMessage::Replacement(choice) => {
                 if let Some(Confirm::Delete(ask)) = self.confirm.as_mut() {
@@ -903,6 +930,78 @@ impl<E: ProfileEditor> Shell<E> {
             }
             Err(err) => self.notice = Some(Notice::Error(strings::profile_defaults_error(&err))),
         }
+    }
+
+    /// The stored profile whose entries "Add entries to..." copies: the open one, while it is
+    /// saved and unchanged, so the copy is what the user sees.
+    fn add_entries_source(&self) -> Option<IdOf<E>> {
+        self.current
+            .as_ref()
+            .filter(|_| !self.is_dirty())
+            .map(|current| current.base.id())
+    }
+
+    fn begin_add_entries(&mut self) {
+        self.notice = None;
+        if let Some(source) = self.add_entries_source() {
+            self.confirm = Some(Confirm::AddEntries {
+                source,
+                target: None,
+            });
+        }
+    }
+
+    /// The profiles that may receive entries: the user's own, never the source.
+    fn append_targets(&self) -> Vec<Choice<IdOf<E>>> {
+        let source = self.current_id();
+        self.entries
+            .iter()
+            .filter(|entry| !entry.builtin && !entry.managed && Some(entry.id) != source)
+            .map(|entry| Choice {
+                value: entry.id,
+                label: entry.name.clone(),
+            })
+            .collect()
+    }
+
+    /// Appends the stored source to the stored target and saves the target.
+    fn add_entries(&mut self, env: &Env<E::Profile>) {
+        let Some(&Confirm::AddEntries {
+            source,
+            target: Some(target),
+        }) = self.confirm.as_ref()
+        else {
+            return;
+        };
+        self.confirm = None;
+        let (from, mut into) = match (env.store.load(source), env.store.load(target)) {
+            (Ok(from), Ok(into)) => (from, into),
+            (Err(err), _) | (_, Err(err)) => {
+                self.notice = Some(Notice::Error(strings::profile_load_error(&err)));
+                self.refresh(env);
+                return;
+            }
+        };
+        let report = into.append_entries(&from);
+        if report.added > 0 {
+            if let Err(err) = env.store.save_validated(&into, E::validator()) {
+                self.notice = Some(Notice::Error(match err {
+                    SaveError::Name(problem) => strings::profile_problem(&Problem::from(problem)),
+                    SaveError::Invalid(lines) => lines.join("; "),
+                    SaveError::BuiltIn => strings::PROFILE_BUILTIN_READ_ONLY.to_owned(),
+                    SaveError::Managed => strings::PROFILES_MANAGED_BANNER.to_owned(),
+                    SaveError::Failed(reason) => strings::profile_store_error(&reason),
+                }));
+                return;
+            }
+            self.changes.push(StoredChange::Saved(target));
+        }
+        self.notice = Some(Notice::EntriesAdded {
+            added: report.added,
+            skipped: report.skipped,
+            target: into.name().to_owned(),
+        });
+        self.refresh(env);
     }
 
     fn begin_delete(&mut self, env: &Env<E::Profile>) {
@@ -1143,6 +1242,16 @@ impl<E: ProfileEditor> Shell<E> {
                     .on_press_maybe((!current.is_new).then_some(ShellMessage::Duplicate)),
             );
         }
+        if E::Profile::APPENDABLE {
+            let ready = self.add_entries_source().is_some();
+            actions = actions.push(with_reason(
+                ButtonKind::Secondary
+                    .button(strings::PROFILES_ADD_ENTRIES)
+                    .on_press_maybe(ready.then_some(ShellMessage::AddEntries)),
+                (!ready).then_some(strings::PROFILES_ADD_ENTRIES_UNSAVED),
+                Position::Top,
+            ));
+        }
         actions = actions.push(space::horizontal());
         if current.read_only.is_none() {
             actions = actions.push(
@@ -1189,6 +1298,46 @@ impl<E: ProfileEditor> Shell<E> {
             .text(strings::PROFILES_DISCARD_PROMPT)
             .button(keep())
             .button(PopupButton::new(strings::EDITOR_DISCARD, ShellMessage::Discard).danger()),
+            Confirm::AddEntries { target, .. } => {
+                let name = self
+                    .current
+                    .as_ref()
+                    .map_or("", |current| current.base.name());
+                let choices = self.append_targets();
+                let popup = Popup::new(
+                    QUESTION_POPUP,
+                    strings::PROFILES_ADD_ENTRIES_TITLE,
+                    ShellMessage::KeepEditing,
+                );
+                if choices.is_empty() {
+                    popup
+                        .text(strings::PROFILES_ADD_ENTRIES_NO_TARGET)
+                        .button(keep())
+                } else {
+                    let selected =
+                        target.and_then(|value| choices.iter().find(|c| c.value == value).cloned());
+                    let body = column![
+                        text(strings::profiles_add_entries_prompt(name)),
+                        row![
+                            text(strings::PROFILES_ADD_ENTRIES_TARGET),
+                            key_select(choices, selected, |choice| {
+                                ShellMessage::AddEntriesTarget(choice.value)
+                            })
+                            .placeholder(strings::EDITOR_CHOOSE)
+                            .width(Length::Fill),
+                        ]
+                        .spacing(12),
+                    ]
+                    .spacing(8);
+                    popup.body(body.into()).button(keep()).button(
+                        PopupButton::new(
+                            strings::PROFILES_ADD_ENTRIES_CONFIRM,
+                            ShellMessage::ConfirmAddEntries,
+                        )
+                        .enabled(target.is_some()),
+                    )
+                }
+            }
             Confirm::Delete(ask) => {
                 let blocked = !ask.referrers.is_empty() && ask.replacement.is_none();
                 let confirm_label = if ask.referrers.is_empty() {
@@ -1289,8 +1438,9 @@ impl<T> std::fmt::Display for Choice<T> {
 #[cfg(test)]
 mod tests {
     use transitus_core::model::{
-        ButtonBar, ButtonBarId, FolderId, KeepaliveProfile, ProtocolConfig, Session, SessionId,
-        SshAuthMethod, SshConfigProfile, SshSessionConfig, TerminalSettings,
+        ButtonBar, ButtonBarId, FolderId, HighlightProfile, HighlightProfileId, HighlightRule,
+        KeepaliveProfile, ProtocolConfig, Session, SessionId, SshAuthMethod, SshConfigProfile,
+        SshSessionConfig, TerminalSettings, TextStyle,
     };
     use transitus_core::profiles::{AcceptAll, ProfileStore};
     use transitus_core::storage::TypedStore;
@@ -1958,5 +2108,252 @@ mod tests {
             "Built-in (SSH)",
             "a name that says it is built in is not labelled twice"
         );
+    }
+
+    use super::super::highlight::{Edit as HighlightEdit, HighlightEditor};
+
+    type HighlightMsg = MessageOf<HighlightEditor>;
+
+    struct HighlightFixture {
+        _dir: tempfile::TempDir,
+        env: Env<HighlightProfile>,
+        shell: Shell<HighlightEditor>,
+    }
+
+    fn highlight_rule(regex: &str) -> HighlightRule {
+        HighlightRule {
+            regex: regex.to_owned(),
+            enabled: true,
+            fg: None,
+            bg: None,
+            style: TextStyle::empty(),
+            group: None,
+        }
+    }
+
+    impl HighlightFixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let env = Env::open(dir.path()).expect("env");
+            let shell = Shell::open(&env);
+            Self {
+                _dir: dir,
+                env,
+                shell,
+            }
+        }
+
+        fn send(&mut self, message: HighlightMsg) {
+            self.shell.update(message, &mut self.env);
+        }
+
+        /// Stores a profile holding one rule per regex, bypassing the editor.
+        fn store(&mut self, name: &str, regexes: &[&str]) -> HighlightProfileId {
+            let profile = HighlightProfile {
+                rules: regexes.iter().map(|regex| highlight_rule(regex)).collect(),
+                ..HighlightProfile::blank(name.to_owned())
+            };
+            self.env
+                .store
+                .save_validated(&profile, HighlightEditor::validator())
+                .expect("stored");
+            self.shell.refresh(&self.env);
+            profile.id
+        }
+
+        fn rules_of(&self, id: HighlightProfileId) -> Vec<String> {
+            self.env
+                .store
+                .load(id)
+                .expect("stored")
+                .rules
+                .into_iter()
+                .map(|rule| rule.regex)
+                .collect()
+        }
+
+        /// Opens `source`, asks to add its entries and picks `target`.
+        fn pick(&mut self, source: HighlightProfileId, target: HighlightProfileId) {
+            self.send(ShellMessage::Select(source));
+            self.send(ShellMessage::AddEntries);
+            self.send(ShellMessage::AddEntriesTarget(target));
+        }
+    }
+
+    #[test]
+    fn add_entries_copies_into_the_chosen_profile_and_reports_a_saved_change() {
+        let mut f = HighlightFixture::new();
+        let source = f.store("Source", &["B", "C"]);
+        let target = f.store("Target", &["A", "B"]);
+        f.shell.take_changes();
+
+        f.pick(source, target);
+        f.send(ShellMessage::ConfirmAddEntries);
+
+        assert_eq!(f.rules_of(target), ["A", "B", "C"]);
+        assert_eq!(f.rules_of(source), ["B", "C"], "the source is untouched");
+        assert_eq!(
+            f.shell.notice(),
+            Some(&Notice::EntriesAdded {
+                added: 1,
+                skipped: 1,
+                target: "Target".to_owned()
+            })
+        );
+        assert_eq!(f.shell.take_changes(), [StoredChange::Saved(target)]);
+        assert!(!f.shell.is_confirming());
+    }
+
+    #[test]
+    fn adding_nothing_new_reports_it_and_writes_nothing() {
+        let mut f = HighlightFixture::new();
+        let source = f.store("Source", &["A"]);
+        let target = f.store("Target", &["A", "B"]);
+        f.shell.take_changes();
+
+        f.pick(source, target);
+        f.send(ShellMessage::ConfirmAddEntries);
+
+        assert_eq!(f.rules_of(target), ["A", "B"]);
+        assert!(f.shell.take_changes().is_empty());
+        assert_eq!(
+            f.shell.notice(),
+            Some(&Notice::EntriesAdded {
+                added: 0,
+                skipped: 1,
+                target: "Target".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn add_entries_refuses_beyond_the_rule_cap_and_writes_nothing() {
+        let mut f = HighlightFixture::new();
+        let full: Vec<String> = (0..transitus_term::highlight::MAX_RULES)
+            .map(|n| format!("rule{n}"))
+            .collect();
+        let full: Vec<&str> = full.iter().map(String::as_str).collect();
+        let source = f.store("Source", &["one more"]);
+        let target = f.store("Target", &full);
+        f.shell.take_changes();
+
+        f.pick(source, target);
+        f.send(ShellMessage::ConfirmAddEntries);
+
+        assert_eq!(f.rules_of(target).len(), full.len());
+        assert!(f.shell.take_changes().is_empty());
+        assert!(
+            matches!(f.shell.notice(), Some(Notice::Error(text)) if text.contains("257")),
+            "{:?}",
+            f.shell.notice()
+        );
+    }
+
+    #[test]
+    fn builtin_and_managed_profiles_are_not_offered_as_targets() {
+        let mut f = HighlightFixture::new();
+        let source = f.store("Source", &["A"]);
+        f.store("Other", &["B"]);
+        f.shell.entries.push(ProfileEntry {
+            id: HighlightProfileId::random(),
+            name: "Provided".to_owned(),
+            builtin: false,
+            managed: true,
+        });
+        assert!(
+            f.shell.entries().iter().any(|entry| entry.builtin),
+            "the built-in highlight profiles are listed"
+        );
+        f.send(ShellMessage::Select(source));
+
+        let names: Vec<String> = f
+            .shell
+            .append_targets()
+            .into_iter()
+            .map(|choice| choice.label)
+            .collect();
+
+        assert_eq!(names, ["Other"]);
+    }
+
+    #[test]
+    fn the_source_may_be_a_builtin() {
+        let mut f = HighlightFixture::new();
+        let builtin = HighlightProfile::builtins().remove(0);
+        let target = f.store("Mine", &["mine"]);
+
+        f.pick(builtin.id, target);
+        f.send(ShellMessage::ConfirmAddEntries);
+
+        let mut expected = vec!["mine".to_owned()];
+        expected.extend(builtin.rules.iter().map(|rule| rule.regex.clone()));
+        assert_eq!(f.rules_of(target), expected);
+    }
+
+    #[test]
+    fn with_no_target_of_your_own_the_question_offers_only_keep_editing() {
+        let mut f = HighlightFixture::new();
+        let source = f.store("Only", &["A"]);
+        f.send(ShellMessage::Select(source));
+
+        f.send(ShellMessage::AddEntries);
+        f.send(ShellMessage::ConfirmAddEntries);
+
+        assert!(f.shell.append_targets().is_empty());
+        assert!(f.shell.question().is_some());
+        assert_eq!(f.rules_of(source), ["A"]);
+        assert!(f.shell.take_changes().is_empty());
+    }
+
+    #[test]
+    fn add_entries_is_disabled_for_a_new_or_dirty_profile() {
+        let mut f = HighlightFixture::new();
+        let stored = f.store("Stored", &["A"]);
+        f.store("Other", &["B"]);
+
+        f.send(ShellMessage::New);
+        f.send(ShellMessage::AddEntries);
+        assert!(!f.shell.is_confirming(), "a new profile is not stored");
+
+        f.send(ShellMessage::Select(stored));
+        f.send(ShellMessage::Discard);
+        f.send(ShellMessage::Edit(HighlightEdit::AddRule));
+        assert!(f.shell.is_dirty());
+        f.send(ShellMessage::AddEntries);
+        assert!(!f.shell.is_confirming(), "the draft is not what is stored");
+    }
+
+    #[test]
+    fn escape_and_enter_on_the_add_entries_popup_keep_editing() {
+        let mut f = HighlightFixture::new();
+        let source = f.store("Source", &["A"]);
+        f.store("Target", &["B"]);
+        f.send(ShellMessage::Select(source));
+        f.send(ShellMessage::AddEntries);
+        assert!(f.shell.is_confirming());
+
+        assert!(matches!(
+            f.shell.escape_message(),
+            Some(ShellMessage::KeepEditing)
+        ));
+        assert!(matches!(
+            f.shell.default_message(),
+            Some(ShellMessage::KeepEditing)
+        ));
+        f.send(ShellMessage::KeepEditing);
+
+        assert!(!f.shell.is_confirming());
+    }
+
+    #[test]
+    fn only_a_kind_that_appends_shows_the_add_entries_button() {
+        let mut highlight = HighlightFixture::new();
+        let stored = highlight.store("Stored", &["A"]);
+        highlight.send(ShellMessage::Select(stored));
+        let mut keepalive = fixture();
+        keepalive.create("Idle");
+
+        assert!(texts(highlight.shell.view()).contains(&strings::PROFILES_ADD_ENTRIES.to_owned()));
+        assert!(!texts(keepalive.shell.view()).contains(&strings::PROFILES_ADD_ENTRIES.to_owned()));
     }
 }

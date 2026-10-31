@@ -5586,6 +5586,46 @@ pub fn window_memory_label(not_remembered: usize) -> String {
     }
 }
 
+// Settings screen: about
+pub const SECTION_ABOUT: &str = "About";
+pub const LABEL_ABOUT_NAME: &str = "Name";
+pub const LABEL_ABOUT_VERSION: &str = "Version";
+pub const LABEL_ABOUT_DESCRIPTION: &str = "Description";
+pub const LABEL_ABOUT_LICENSE: &str = "License";
+pub const LABEL_ABOUT_PLATFORM: &str = "Platform";
+pub const BUTTON_ABOUT_REPOSITORY: &str = "Repository";
+pub const BUTTON_ABOUT_LICENSE: &str = "License";
+pub const BUTTON_ABOUT_RELEASES: &str = BUTTON_UPDATE_RELEASES;
+pub const ABOUT_THIRD_PARTY_NOTE: &str = "The licenses of the components Transitus bundles are in THIRD-PARTY-NOTICES in the application folder, listed on the File system page";
+
+/// The version line: a build that is not a release says so.
+pub fn about_version(version: &str, release: bool) -> String {
+    if release {
+        version.to_owned()
+    } else {
+        format!("{version} (development build)")
+    }
+}
+
+/// The license as a name, from its SPDX id.
+pub fn about_license(spdx: &str) -> String {
+    match spdx {
+        "MIT" => "MIT License".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// The operating system and CPU architecture the program runs on.
+pub fn about_platform(os: &str, arch: &str) -> String {
+    let os = match os {
+        "windows" => "Windows",
+        "linux" => "Linux",
+        "macos" => "macOS",
+        other => other,
+    };
+    format!("{os} ({arch})")
+}
+
 // Vault unlock
 pub const VAULT_LOCKED_BUTTON: &str = "Vault: locked";
 pub const VAULT_LOCK_BUTTON: &str = "Lock vault";

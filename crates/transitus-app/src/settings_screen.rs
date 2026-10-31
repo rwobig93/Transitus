@@ -804,6 +804,7 @@ settings_sections! {
     SshHostKeys => strings::SECTION_SSH_HOST_KEYS,
     Security => strings::SECTION_SECURITY,
     Updates => strings::SECTION_UPDATES,
+    About => strings::SECTION_ABOUT,
 }
 
 impl SettingsSection {
@@ -2637,6 +2638,7 @@ impl SettingsModel {
             SettingsSection::CustomThemes => self.custom_themes_card(themes),
             SettingsSection::FileSystem => self.file_system_card(),
             SettingsSection::ImportExport => import_export_card(),
+            SettingsSection::About => about_card(),
         })
     }
 
@@ -3195,6 +3197,54 @@ fn protocol_defaults_card<'a>() -> SectionCard<'a, Message> {
             ButtonKind::Secondary
                 .button(strings::BUTTON_OPEN_PROTOCOL_PROFILES)
                 .on_press(Message::OpenProtocolProfiles),
+        )
+}
+
+/// The About section: what the program is, which build this is and the buttons that open the
+/// project's pages.
+fn about_card<'a>() -> SectionCard<'a, Message> {
+    let fact = |label: &'static str, value: String| {
+        row![text(label).width(LABEL_WIDTH), text(value)].spacing(12)
+    };
+    let link = |label: &'static str, page: ProjectLink| {
+        ButtonKind::Secondary
+            .button(label)
+            .on_press(Message::OpenLink(page))
+    };
+    let version = strings::about_version(
+        transitus_core::build_info::RELEASE_VERSION_TEXT,
+        transitus_core::build_info::is_release_build(),
+    );
+    SectionCard::new(SettingsSection::About.title())
+        .push(fact(
+            strings::LABEL_ABOUT_NAME,
+            strings::APP_NAME.to_owned(),
+        ))
+        .push(fact(strings::LABEL_ABOUT_VERSION, version))
+        .push(fact(
+            strings::LABEL_ABOUT_DESCRIPTION,
+            env!("CARGO_PKG_DESCRIPTION").to_owned(),
+        ))
+        .push(fact(
+            strings::LABEL_ABOUT_LICENSE,
+            strings::about_license(env!("CARGO_PKG_LICENSE")),
+        ))
+        .push(fact(
+            strings::LABEL_ABOUT_PLATFORM,
+            strings::about_platform(std::env::consts::OS, std::env::consts::ARCH),
+        ))
+        .push(
+            row![
+                link(strings::BUTTON_ABOUT_REPOSITORY, ProjectLink::Repository),
+                link(strings::BUTTON_ABOUT_LICENSE, ProjectLink::License),
+                link(strings::BUTTON_ABOUT_RELEASES, ProjectLink::Releases),
+            ]
+            .spacing(style::SPACE_SM),
+        )
+        .push(
+            text(strings::ABOUT_THIRD_PARTY_NOTE)
+                .size(style::TEXT_SM)
+                .style(secondary_text),
         )
 }
 
@@ -5940,7 +5990,7 @@ mod tests {
         model.sections().iter().map(|s| s.title()).collect()
     }
 
-    const LISTED_TITLES: [&str; 13] = [
+    const LISTED_TITLES: [&str; 14] = [
         strings::SECTION_APPEARANCE,
         strings::SECTION_AUTOMATION,
         strings::SECTION_VAULT,
@@ -5954,16 +6004,19 @@ mod tests {
         strings::SECTION_SSH_HOST_KEYS,
         strings::SECTION_SECURITY,
         strings::SECTION_UPDATES,
+        strings::SECTION_ABOUT,
     ];
 
     #[test]
-    fn the_sections_after_the_problem_entries_are_alphabetical() {
+    fn the_sections_after_the_problem_entries_are_alphabetical_and_about_is_last() {
         let titles: Vec<String> = SettingsSection::ALL
             .iter()
             .filter(|section| {
                 !matches!(
                     section,
-                    SettingsSection::PolicyIssues | SettingsSection::SettingsIssues
+                    SettingsSection::PolicyIssues
+                        | SettingsSection::SettingsIssues
+                        | SettingsSection::About
                 )
             })
             .map(|section| section.title().to_lowercase())
@@ -5979,6 +6032,12 @@ mod tests {
                 SettingsSection::SettingsIssues
             ],
             "the problem entries stay on top"
+        );
+        assert_eq!(SettingsSection::ALL.last(), Some(&SettingsSection::About));
+        assert_eq!(
+            SettingsSection::first(false, false),
+            SettingsSection::Appearance,
+            "About is not the page the screen opens on"
         );
     }
 
@@ -6791,7 +6850,7 @@ mod tests {
 
         /// The Tab stops after the section list, per section, with every control usable and
         /// the Updates section in Notify mode.
-        const CONTROLS: [(SettingsSection, usize); 13] = [
+        const CONTROLS: [(SettingsSection, usize); 14] = [
             // Theme, window mode and title bar lists, the tooltip delay field with its Apply button,
             // the connect bar shortcut list and the switch of every kind of dialog window.
             (SettingsSection::Appearance, 6 + ChildKind::ALL.len()),
@@ -6822,6 +6881,8 @@ mod tests {
             (SettingsSection::Security, 1),
             // The checks switch, the mode list, the Check now button and the Release notes link.
             (SettingsSection::Updates, 4),
+            // The Repository, License and Release notes buttons.
+            (SettingsSection::About, 3),
         ];
 
         /// In Automatic mode the install window's two lists and seven weekday boxes join them.
@@ -7017,6 +7078,34 @@ mod tests {
                 matches!(stepped[sections.len()][..], [Message::ThemeSelected(_)]),
                 "the first control of the section follows the list: {:?}",
                 stepped[sections.len()]
+            );
+        }
+
+        #[test]
+        fn the_about_buttons_are_tab_stops_in_order_and_each_opens_its_page() {
+            let (mut model, _dir) = first_options();
+
+            let sent = tap_section(
+                &mut model,
+                SettingsSection::About,
+                Named::Space,
+                count(SettingsSection::About),
+            );
+
+            let pages: Vec<_> = sent
+                .iter()
+                .map(|messages| match &messages[..] {
+                    [Message::OpenLink(page)] => *page,
+                    other => panic!("not a link: {other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                pages,
+                [
+                    ProjectLink::Repository,
+                    ProjectLink::License,
+                    ProjectLink::Releases
+                ]
             );
         }
 
@@ -7692,6 +7781,66 @@ mod tests {
             model.update(Message::OpenLink(ProjectLink::Releases));
             assert!(model.link_error.is_none());
             assert_eq!(working.urls().len(), 1);
+        }
+
+        #[test]
+        fn each_about_button_opens_its_page_once_and_the_pages_share_the_repository() {
+            let log = LinkLog::default();
+            let (mut model, _dir) = model_for(&log, LockedFields::default());
+            let pages = [
+                ProjectLink::Repository,
+                ProjectLink::License,
+                ProjectLink::Releases,
+            ];
+
+            for page in pages {
+                model.update(Message::OpenLink(page));
+            }
+
+            let urls = log.urls();
+            assert_eq!(urls, pages.map(ProjectLink::url));
+            let base = env!("CARGO_PKG_REPOSITORY");
+            assert_eq!(urls[0], base);
+            assert!(urls[1].starts_with(base) && urls[1].ends_with("/LICENSE"));
+            assert!(urls[2].starts_with(base));
+            assert!(urls.iter().all(|url| url.starts_with("https://")));
+        }
+
+        #[test]
+        fn the_about_card_names_the_program_its_version_license_and_platform() {
+            let (mut model, _dir) = model_with(LockedFields::default());
+            model.selected = SettingsSection::About;
+
+            let shown = view_texts(model.view(&ThemeCatalog::builtin()));
+
+            let version = strings::about_version(
+                transitus_core::build_info::RELEASE_VERSION_TEXT,
+                transitus_core::build_info::is_release_build(),
+            );
+            for expected in [
+                strings::SECTION_ABOUT.to_owned(),
+                strings::APP_NAME.to_owned(),
+                version,
+                env!("CARGO_PKG_DESCRIPTION").to_owned(),
+                strings::about_license(env!("CARGO_PKG_LICENSE")),
+                strings::about_platform(std::env::consts::OS, std::env::consts::ARCH),
+                strings::BUTTON_ABOUT_REPOSITORY.to_owned(),
+                strings::BUTTON_ABOUT_LICENSE.to_owned(),
+                strings::BUTTON_ABOUT_RELEASES.to_owned(),
+                strings::ABOUT_THIRD_PARTY_NOTE.to_owned(),
+            ] {
+                assert!(shown.contains(&expected), "{expected}: {shown:?}");
+            }
+            assert_eq!(
+                strings::about_version("1.2.3", true),
+                "1.2.3",
+                "a release shows the plain version"
+            );
+            assert_eq!(
+                strings::about_version("0.0.0-dev", false),
+                "0.0.0-dev (development build)"
+            );
+            assert_eq!(strings::about_license("MIT"), "MIT License");
         }
 
         #[test]

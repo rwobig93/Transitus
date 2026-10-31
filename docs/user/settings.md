@@ -12,7 +12,7 @@ Close the settings window when you are done. Ctrl+Shift+B brings the main window
 
 ## Settings window
 
-**Administrator policy problems** and **Settings problems** appear first, only while there is something to report; the other sections are listed alphabetically
+**Administrator policy problems** and **Settings problems** appear first, only while there is something to report; the other sections are listed alphabetically, with **About** last
 
 | Section | Holds |
 | --- | --- |
@@ -30,6 +30,7 @@ Close the settings window when you are done. Ctrl+Shift+B brings the main window
 | SSH host keys | Confirm new hosts, strict KEX, legacy host keys |
 | Terminal escape sequences | The clipboard, title report, terminal replies and hyperlink rows, and **Strict escapes** while an administrator manages it |
 | Updates | See [Updates](#updates) |
+| About | See [About](#about) |
 
 | Setting | Choices | Default | Notes |
 | --- | --- | --- | --- |
@@ -217,6 +218,22 @@ username = "svc-transitus"
 An RDP session with an [RD Gateway](remote-desktop.md#rd-gateway) does not connect while a custom proxy is set or the system proxy applies to the gateway's host: the gateway is only connected to directly
 
 An administrator can lock the proxy, which also ignores the jump host saved in a session. [Proxy configuration](../admin/deployment.md#proxy-configuration) lists the exact rules
+
+### About
+
+The **About** section, last in the list, names the program and the build:
+
+| Row | Shows |
+| --- | --- |
+| Name | Transitus |
+| Version | The running version; a build that is not a release says **(development build)** |
+| Description | What the program is |
+| License | The license Transitus is released under |
+| Platform | The operating system and the CPU architecture |
+
+Three buttons open a page in your web browser: **Repository** (the project's home), **License** (the license text) and **Release notes** (the releases and their changelogs, the same as under [Updates](#updates)). They are links only, nothing is sent to the project. If the browser cannot be started, the section says so above the card
+
+The licenses of the components Transitus bundles are in `THIRD-PARTY-NOTICES` in the application folder, which the [File system](#file-system) section opens
 
 ## Where files live
 

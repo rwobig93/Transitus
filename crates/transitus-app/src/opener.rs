@@ -34,7 +34,6 @@ pub trait Opener: Send {
 /// The project's own pages the settings open in the browser. Each address is built from the
 /// repository in the package metadata, so no other address is written down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "a page without a button yet"))]
 pub enum ProjectLink {
     Repository,
     License,

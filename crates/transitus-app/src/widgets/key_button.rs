@@ -15,8 +15,9 @@
 //!   drawn outside the button with an equal gap in its own layer so a neighbour or a parent's
 //!   padding cannot hide it. The shape (a gap and an outline around the button) is the cue, not
 //!   only the color
-//! - a left click focuses the button; a click anywhere else, or the window losing focus,
-//!   disarms and (for clicks) unfocuses it
+//! - a left click focuses the button unless `focus_on_click(false)` is set (send-like buttons
+//!   that must not re-fire on Space after a click); a click anywhere else, or the window losing
+//!   focus, disarms and (for clicks) unfocuses it
 //! - a dashed outline around a disabled button (12-53): the muted fill and text alone are a
 //!   color-only cue, so [`disabled_outline`] draws short dashes along its edge in its own layer
 //!   (an enabled button keeps a solid border), and the pointer over it is `NotAllowed`
@@ -327,6 +328,7 @@ where
     button: Button<'a, Message, Theme, Renderer>,
     on_press: Option<Message>,
     id: Option<Id>,
+    focus_on_click: bool,
 }
 
 impl<'a, Message, Renderer> KeyButton<'a, Message, Renderer>
@@ -339,6 +341,7 @@ where
             button: Button::new(content),
             on_press: None,
             id: None,
+            focus_on_click: true,
         }
     }
 
@@ -389,6 +392,15 @@ where
         self.id = Some(id.into());
         self
     }
+
+    /// Whether a left click leaves the button focused (default `true`). A button that sends
+    /// something turns it off so Space after a click does not send again; Tab focus and
+    /// Enter/Space activation are unchanged.
+    #[must_use]
+    pub fn focus_on_click(mut self, focus_on_click: bool) -> Self {
+        self.focus_on_click = focus_on_click;
+        self
+    }
 }
 
 impl<'a, Message, Renderer> From<KeyButton<'a, Message, Renderer>>
@@ -402,6 +414,7 @@ where
             inner: key_button.button.into(),
             on_press: key_button.on_press,
             id: key_button.id,
+            focus_on_click: key_button.focus_on_click,
         })
     }
 }
@@ -412,6 +425,7 @@ struct Focusable<'a, Message, Renderer> {
     inner: Element<'a, Message, Theme, Renderer>,
     on_press: Option<Message>,
     id: Option<Id>,
+    focus_on_click: bool,
 }
 
 impl<Message, Renderer> Widget<Message, Theme, Renderer> for Focusable<'_, Message, Renderer>
@@ -489,7 +503,10 @@ where
         // A left press focuses the button when it lands on it, and takes focus away from it
         // otherwise (a text input does the same), before the inner button captures the press.
         if is_pointer_press(event) {
-            let focus = enabled && !shell.is_event_captured() && cursor.is_over(layout.bounds());
+            let focus = enabled
+                && self.focus_on_click
+                && !shell.is_event_captured()
+                && cursor.is_over(layout.bounds());
             if tree.state.downcast_mut::<KeyState>().set_focused(focus) {
                 shell.request_redraw();
             }
@@ -1427,6 +1444,55 @@ mod tests {
         let elsewhere = Point::new(250.0, 250.0);
         send(&mut ui, &[press, release], Some(elsewhere));
         assert_eq!(snapshot(&mut ui).1, None);
+    }
+
+    /// A lone button with an id, optionally opted out of focus on click.
+    fn lone(focus_on_click: bool) -> Element<'static, Msg, Theme, Recorder> {
+        key_button(
+            Space::new()
+                .width(Length::Fixed(100.0))
+                .height(Length::Fixed(20.0)),
+        )
+        .id("lone")
+        .focus_on_click(focus_on_click)
+        .on_press(Msg::First)
+        .into()
+    }
+
+    /// A left click on the button followed by a Space tap: the messages the pair published.
+    fn click_then_space(focus_on_click: bool) -> (Vec<Msg>, Option<String>) {
+        let mut ui = build(lone(focus_on_click));
+        let on_button = Some(Point::new(10.0, 10.0));
+        let click = [
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ];
+        let mut messages = send(&mut ui, &click, on_button);
+        messages.extend(send(&mut ui, &test_support::tap(Named::Space), None));
+        (messages, snapshot(&mut ui).1)
+    }
+
+    #[test]
+    fn a_click_leaves_a_default_button_focused_so_space_fires_it_again() {
+        let (messages, focused) = click_then_space(true);
+        assert_eq!(messages, [Msg::First, Msg::First]);
+        assert_eq!(focused, Some(named("lone")));
+    }
+
+    #[test]
+    fn a_click_does_not_focus_a_button_that_opts_out_so_space_does_nothing() {
+        let (messages, focused) = click_then_space(false);
+        assert_eq!(messages, [Msg::First], "the click fires once, Space never");
+        assert_eq!(focused, None);
+    }
+
+    #[test]
+    fn tab_focus_and_space_still_fire_a_button_that_opts_out_of_click_focus() {
+        let mut ui = build(lone(false));
+        focus_next(&mut ui);
+        assert_eq!(snapshot(&mut ui).1, Some(named("lone")));
+        let messages = send(&mut ui, &test_support::tap(Named::Space), None);
+        assert_eq!(messages, [Msg::First]);
     }
 
     // ---- drawing ----

@@ -211,11 +211,13 @@ impl ScriptsPanel {
         bar.push(
             ButtonKind::Secondary
                 .compact(strings::SCRIPTS_LIST_RUN_DEFAULTS)
+                .focus_on_click(false)
                 .on_press(Message::Run(name.to_owned())),
         )
         .push(
             ButtonKind::Secondary
                 .compact(strings::SCRIPTS_LIST_RUN_PROMPT_ALL)
+                .focus_on_click(false)
                 .on_press_maybe(
                     self.can_prompt_all(name)
                         .then(|| Message::RunAsk(name.to_owned())),

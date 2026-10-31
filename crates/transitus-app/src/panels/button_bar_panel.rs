@@ -1611,6 +1611,7 @@ impl ButtonBarPanel {
                 let enabled = matches!(entry.action, ButtonAction::RunScriptHook(_)) || connected;
                 ButtonKind::Secondary
                     .compact(&entry.label)
+                    .focus_on_click(false)
                     .on_press_maybe(enabled.then_some(Message::Pressed(index)))
                     .into()
             })
@@ -2836,6 +2837,35 @@ mod tests {
                 named.join(", ")
             })
             .collect()
+    }
+
+    #[test]
+    fn a_clicked_bar_button_sends_once_and_space_does_not_send_it_again() {
+        use crate::panels::focus_probe::Probe;
+        use iced::keyboard::key::Named;
+        use iced::mouse;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bar = bar("Net", &[("Go", send("go"))]);
+        let mut panel = panel_with(&dir, Vec::new());
+        panel.set_active(Some(active(None)));
+        let mut probe = Probe::new(iced::widget::row(panel.button_items(&bar)).into());
+
+        let click = [
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ];
+        let clicked = probe.send_at(&click, iced::Point::new(8.0, 8.0));
+        assert_eq!(format!("{clicked:?}"), "[Pressed(0)]");
+        assert_eq!(probe.focused(), None, "a click leaves no focus ring");
+        assert!(
+            probe.tap(Named::Space).is_empty(),
+            "Space does not repeat it"
+        );
+
+        // Tab then Space still sends.
+        probe.apply(iced::widget::operation::focus_next::<()>());
+        assert_eq!(format!("{:?}", probe.tap(Named::Space)), "[Pressed(0)]");
     }
 
     #[test]

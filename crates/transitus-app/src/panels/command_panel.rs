@@ -990,6 +990,7 @@ impl CommandPanel {
         with_reason(
             ButtonKind::Secondary
                 .compact(strings::COMMAND_SEND)
+                .focus_on_click(false)
                 .on_press_maybe(
                     (!no_targets && self.raw_problem().is_none()).then_some(Message::Send),
                 ),
@@ -1670,6 +1671,30 @@ mod tests {
 
         assert_eq!(dispatch.deliver(&h.sessions).sent, 1);
         wait_until(|| transports[0].written() == b"echo {a}\r").await;
+    }
+
+    #[test]
+    fn a_clicked_send_button_sends_once_and_space_does_not_send_again() {
+        let (mut panel, ..) = fake_tabs(1);
+        typed(&mut panel, "x");
+        let mut probe = Probe::new(panel.send_button());
+
+        let click = [
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            )),
+        ];
+        let clicked = probe.send_at(&click, iced::Point::new(8.0, 8.0));
+        assert_eq!(format!("{clicked:?}"), "[Send]");
+        assert!(
+            probe.tap(Named::Space).is_empty(),
+            "Space does not repeat it"
+        );
+
+        // Tab then Space still sends.
+        probe.apply(iced::widget::operation::focus_next::<()>());
+        assert_eq!(format!("{:?}", probe.tap(Named::Space)), "[Send]");
     }
 
     #[test]

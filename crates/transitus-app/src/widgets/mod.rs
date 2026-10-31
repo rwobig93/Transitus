@@ -26,6 +26,7 @@ pub mod progress_ring;
 pub mod protocol_tag;
 pub mod readonly_text;
 pub mod remote_display;
+pub mod resize_grip;
 pub mod script_hold;
 pub mod section_card;
 pub mod selection_cue;

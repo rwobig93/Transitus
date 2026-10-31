@@ -337,7 +337,7 @@ impl Recall {
 }
 
 /// What the command panel keeps between runs (one file in the config directory).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BroadcastPrefs {
     pub schema_version: u32,
@@ -347,6 +347,9 @@ pub struct BroadcastPrefs {
     /// Whether sent lines are kept in `history` (and so in the file). Off keeps passwords out.
     pub record_history: bool,
     pub history: CommandHistory,
+    /// The height in logical pixels the user gave the drawer's text box; none keeps the default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor_height: Option<f32>,
 }
 
 impl BroadcastPrefs {
@@ -357,10 +360,13 @@ impl BroadcastPrefs {
         self.confirm_threshold > 0 && targets > self.confirm_threshold
     }
 
-    /// Cuts a hand-edited history to [`HISTORY_CAP`].
+    /// Cuts a hand-edited history to [`HISTORY_CAP`] and drops an unusable text box height.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
         self.history.0.truncate(HISTORY_CAP);
+        self.editor_height = self
+            .editor_height
+            .filter(|height| height.is_finite() && *height > 0.0);
         self
     }
 }
@@ -373,6 +379,7 @@ impl Default for BroadcastPrefs {
             confirm_threshold: DEFAULT_CONFIRM_THRESHOLD,
             record_history: true,
             history: CommandHistory::default(),
+            editor_height: None,
         }
     }
 }
@@ -740,6 +747,49 @@ mod tests {
 
         assert!(loaded.record_history);
         assert_eq!(loaded.history.entries(), ["uptime"]);
+    }
+
+    #[test]
+    fn the_text_box_height_survives_a_restart_and_an_old_file_has_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let open = || {
+            SingletonStore::<BroadcastPrefs>::open(dir.path(), "command-panel.toml", 3)
+                .expect("open")
+        };
+        std::fs::write(
+            dir.path().join("command-panel.toml"),
+            "schema_version = 1\nconfirm_threshold = 4\n",
+        )
+        .expect("write");
+        let old = open().load().expect("load").into_value();
+        assert_eq!(old.editor_height, None);
+
+        let prefs = BroadcastPrefs {
+            editor_height: Some(87.5),
+            ..BroadcastPrefs::default()
+        };
+        open().save(&prefs).expect("save");
+
+        assert_eq!(open().load().expect("load").into_value(), prefs);
+    }
+
+    #[test]
+    fn an_unusable_text_box_height_is_dropped_when_sanitizing() {
+        let sanitized = |editor_height| {
+            BroadcastPrefs {
+                editor_height,
+                ..BroadcastPrefs::default()
+            }
+            .sanitized()
+            .editor_height
+        };
+
+        assert_eq!(sanitized(Some(f32::NAN)), None);
+        assert_eq!(sanitized(Some(f32::INFINITY)), None);
+        assert_eq!(sanitized(Some(-4.0)), None);
+        assert_eq!(sanitized(Some(0.0)), None);
+        assert_eq!(sanitized(Some(60.0)), Some(60.0));
+        assert_eq!(sanitized(None), None);
     }
 
     #[test]

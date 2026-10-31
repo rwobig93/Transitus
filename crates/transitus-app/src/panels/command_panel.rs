@@ -42,6 +42,7 @@ use transitus_core::model::{BroadcastGroup, BroadcastGroupId, SessionId};
 use transitus_core::storage::{LoadError, SingletonStore, TypedStore};
 use transitus_script::api;
 
+use super::send_fit::EditorHeight;
 use super::send_sink::{SendSink, SendTabs, TabKind};
 use super::send_text::SendText;
 use super::{PanelHost, PanelId, QuickLayout, Slot};
@@ -56,6 +57,7 @@ use crate::widgets::key_check::key_check;
 use crate::widgets::key_hook::{ArrowKey, key_hook};
 use crate::widgets::key_select::{KeySelect, key_select};
 use crate::widgets::named_button::with_reason;
+use crate::widgets::resize_grip::{self, resize_grip};
 use crate::widgets::ui::ButtonKind;
 use crate::window_modes::WindowModes;
 use crate::workspace::TabId;
@@ -75,8 +77,18 @@ const BAR_INPUT_ID: widget::Id = widget::Id::new("command-panel-bar-input");
 const BAR_MIN_WIDTH: f32 = 360.0;
 /// Padding of the drawer's text box.
 const EDITOR_PADDING: f32 = 3.0;
-/// The drawer's text box shows two lines of text; iced's default line height is 1.3.
-const EDITOR_HEIGHT: f32 = 2.0 * TEXT_SIZE * 1.3 + 2.0 * EDITOR_PADDING;
+/// The drawer's text box: three lines until the user resizes it, within one and twenty.
+const EDITOR: EditorHeight = EditorHeight::new(TEXT_SIZE, EDITOR_PADDING);
+/// Session rows the drawer keeps on screen below the text box, by shrinking the box.
+const KEPT_TAB_ROWS: usize = 3;
+/// Heights of the main column's other rows, which the text box's shrink adds up; a layout test
+/// checks each against the real layout.
+const CONTROLS_HEIGHT: f32 = TEXT_SIZE * EditorHeight::LINE_HEIGHT + 10.0;
+const CHIPS_HEIGHT: f32 = style::TEXT_SM * EditorHeight::LINE_HEIGHT + 4.0;
+const SMALL_LINE_HEIGHT: f32 = SMALL_TEXT_SIZE * EditorHeight::LINE_HEIGHT;
+const MANAGE_HEIGHT: f32 = CHIPS_HEIGHT;
+const TAB_ROW_HEIGHT: f32 = TEXT_SIZE * EditorHeight::LINE_HEIGHT;
+const TAB_ROW_GAP: f32 = 2.0;
 /// Width of the options card beside the main column of the drawer.
 const OPTIONS_WIDTH: f32 = 320.0;
 /// The drawer shows the options beside the main column from this width, below it when narrower.
@@ -233,6 +245,15 @@ pub enum Message {
     RenameGroup,
     /// Replaces the chosen group's members with the saved sessions of the selected tabs.
     UseSelectedAsMembers,
+    /// The grip under the text box moved `delta` pixels since the press. `shown` is the box's
+    /// height at that moment and `room` the most the drawer leaves it.
+    EditorResizing {
+        shown: f32,
+        room: f32,
+        delta: f32,
+    },
+    /// The grip was let go: the height is kept.
+    EditorResized,
 }
 
 /// One session tab as the panel lists it.
@@ -444,6 +465,8 @@ pub struct CommandPanel {
     pending: Option<Question>,
     notice: Option<String>,
     stores: Option<Stores>,
+    /// The text box's height when the running grip drag began.
+    editor_drag: Option<f32>,
 }
 
 impl CommandPanel {
@@ -465,6 +488,7 @@ impl CommandPanel {
             pending: None,
             notice: None,
             stores: None,
+            editor_drag: None,
         }
     }
 
@@ -676,6 +700,15 @@ impl CommandPanel {
             Message::GroupRenameChanged(name) => self.group_rename = name,
             Message::RenameGroup => self.rename_group(),
             Message::UseSelectedAsMembers => self.use_selected_as_members(),
+            Message::EditorResizing { shown, room, delta } => {
+                let start = *self.editor_drag.get_or_insert(shown);
+                self.prefs.editor_height = Some(EDITOR.dragged(start, delta, room));
+            }
+            Message::EditorResized => {
+                if self.editor_drag.take().is_some() {
+                    self.save_prefs();
+                }
+            }
         }
         None
     }
@@ -999,15 +1032,15 @@ impl CommandPanel {
         )
     }
 
-    /// The drawer's text box: two lines high, scrolling inside for more.
-    fn editor(&self) -> Element<'_, Message> {
+    /// The drawer's text box, `height` high, scrolling inside for more.
+    fn editor(&self, height: f32) -> Element<'_, Message> {
         let caret = Caret::of(&self.input);
         text_editor(self.input.content())
             .id(INPUT_ID)
             .placeholder(strings::COMMAND_INPUT_PLACEHOLDER)
             .size(TEXT_SIZE)
             .padding(EDITOR_PADDING)
-            .height(Length::Fixed(EDITOR_HEIGHT))
+            .height(Length::Fixed(height))
             .style(style::text_editor)
             .on_action(|action| Message::Edit(EditAction(action)))
             .key_binding(move |press| caret.binding(press))
@@ -1051,7 +1084,9 @@ impl CommandPanel {
     fn content(&self) -> Element<'_, Message> {
         responsive(move |size| {
             let wide = size.width >= TWO_COLUMN_MIN;
-            let (main, options) = (self.main_column(), self.options_panel(wide));
+            let room = size.height - 2.0 * GAP - self.rows_outside_editor();
+            let shown = EDITOR.fit(EDITOR.wanted(self.prefs.editor_height), room);
+            let (main, options) = (self.main_column(shown, room), self.options_panel(wide));
             let body: Element<'_, Message> = if wide {
                 row![main, options].spacing(GAP).into()
             } else {
@@ -1064,8 +1099,31 @@ impl CommandPanel {
         .into()
     }
 
-    /// The left of the panel: the target list, the text box and what goes with it, then the tabs.
-    fn main_column(&self) -> Column<'_, Message> {
+    /// The height of the main column apart from the text box: its other rows and the gaps between
+    /// all of them, with the session rows the drawer keeps on screen.
+    fn rows_outside_editor(&self) -> f32 {
+        let mut rows = vec![CONTROLS_HEIGHT, resize_grip::GRIP_HEIGHT];
+        if self.raw {
+            rows.extend([CHIPS_HEIGHT, SMALL_LINE_HEIGHT]);
+        }
+        if self.notice.is_some() {
+            rows.push(SMALL_LINE_HEIGHT);
+        }
+        if self.chosen_group().is_some() {
+            rows.push(MANAGE_HEIGHT);
+        }
+        let kept = self.open.rows.len().min(KEPT_TAB_ROWS);
+        rows.push(match kept {
+            0 => SMALL_LINE_HEIGHT,
+            n => n as f32 * TAB_ROW_HEIGHT + (n - 1) as f32 * TAB_ROW_GAP,
+        });
+        // The text box is one more row, so there is a gap for every row.
+        rows.iter().sum::<f32>() + rows.len() as f32 * GAP
+    }
+
+    /// The left of the panel: the target list, the text box (`editor_height` high, resized by the
+    /// grip under it within `room`) and what goes with it, then the tabs.
+    fn main_column(&self, editor_height: f32, room: f32) -> Column<'_, Message> {
         let raw_problem = self.raw_problem();
         let controls = row![
             self.target_select(TEXT_SIZE),
@@ -1078,7 +1136,15 @@ impl CommandPanel {
         .spacing(GAP)
         .align_y(Alignment::Center);
 
-        let mut panel = column![controls, self.editor()]
+        let grip = resize_grip(
+            move |delta| Message::EditorResizing {
+                shown: editor_height,
+                room,
+                delta,
+            },
+            Message::EditorResized,
+        );
+        let mut panel = column![controls, self.editor(editor_height), grip]
             .spacing(GAP)
             .width(Length::Fill);
         if self.raw {
@@ -3527,19 +3593,253 @@ mod tests {
         assert!(!format!("{message:?}").contains("hunter2"));
     }
 
+    const DRAWER: iced::Size = iced::Size::new(900.0, 700.0);
+
+    /// The height of the text box `panel` draws in a drawer `height` high.
+    fn editor_height(panel: &CommandPanel, height: f32) -> f32 {
+        let stops = Stops::of(panel.content(), iced::Size::new(900.0, height));
+        stops.with_id(INPUT_ID).expect("the text box").bounds.height
+    }
+
     #[test]
-    fn the_drawers_text_box_is_two_lines_high_and_the_focus_target() {
+    fn the_drawers_text_box_is_three_lines_high_by_default_and_the_focus_target() {
         let (mut panel, ..) = fake_tabs(1);
-        panel.input.set("one\ntwo\nthree");
-        let stops = Stops::of(panel.content(), iced::Size::new(900.0, 700.0));
+        panel.input.set("one\ntwo\nthree\nfour");
+        let stops = Stops::of(panel.content(), DRAWER);
 
         let editor = stops.with_id(INPUT_ID).expect("the text box");
 
         assert!(
-            (editor.bounds.height - EDITOR_HEIGHT).abs() < 0.01,
+            (editor.bounds.height - EDITOR.for_lines(3.0)).abs() < 0.01,
             "{:?}",
             editor.bounds
         );
+    }
+
+    #[test]
+    fn a_saved_text_box_height_is_the_one_drawn() {
+        let (mut panel, ..) = fake_tabs(1);
+        panel.prefs.editor_height = Some(90.0);
+
+        assert!((editor_height(&panel, 700.0) - 90.0).abs() < 0.01);
+
+        panel.prefs.editor_height = Some(1.0e6);
+        assert!(
+            (editor_height(&panel, 2000.0) - EDITOR.max()).abs() < 0.01,
+            "held to the most lines"
+        );
+    }
+
+    /// The bounds of every text a view shows, in tree order.
+    struct TextBounds(Vec<(String, iced::Rectangle)>);
+
+    impl iced::advanced::widget::Operation for TextBounds {
+        fn text(
+            &mut self,
+            _: Option<&iced::advanced::widget::Id>,
+            bounds: iced::Rectangle,
+            text: &str,
+        ) {
+            self.0.push((text.to_owned(), bounds));
+        }
+
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+    }
+
+    /// The bounds of the title text of each session row ("tab" in `fake_tabs`), top to bottom.
+    fn row_titles(panel: &CommandPanel, size: iced::Size) -> Vec<iced::Rectangle> {
+        let mut texts = TextBounds(Vec::new());
+        Probe::sized(panel.content(), size).operate(&mut texts);
+        texts
+            .0
+            .into_iter()
+            .filter(|(text, _)| text == "tab")
+            .map(|(_, bounds)| bounds)
+            .collect()
+    }
+
+    /// Where the first session row starts: the title's top less the row's own centring.
+    fn first_row_top(panel: &CommandPanel, size: iced::Size) -> f32 {
+        let title = row_titles(panel, size)[0];
+        title.y - (TAB_ROW_HEIGHT - title.height) / 2.0
+    }
+
+    #[test]
+    fn the_row_heights_the_shrink_rule_adds_up_match_the_real_layout() {
+        let (mut panel, tabs, _) = fake_tabs(6);
+        let editor = EDITOR.for_lines(3.0);
+        let plain_top = 2.0 * GAP + CONTROLS_HEIGHT + editor + 2.0 * GAP + resize_grip::GRIP_HEIGHT;
+
+        let stops = Stops::of(panel.content(), DRAWER);
+        let at = stops.with_id(INPUT_ID).expect("the text box").bounds.y;
+        assert!(
+            (at - (2.0 * GAP + CONTROLS_HEIGHT)).abs() < 0.5,
+            "controls: {at}"
+        );
+        let titles = row_titles(&panel, DRAWER);
+        let pitch = titles[1].y - titles[0].y;
+        assert!(
+            (pitch - (TAB_ROW_HEIGHT + TAB_ROW_GAP)).abs() < 0.5,
+            "session rows: {pitch}"
+        );
+        let top = first_row_top(&panel, DRAWER);
+        assert!((top - plain_top).abs() < 0.5, "{top} against {plain_top}");
+
+        let _ = panel.update(Message::RawToggled(true));
+        let raw = first_row_top(&panel, DRAWER) - top;
+        let expected = CHIPS_HEIGHT + SMALL_LINE_HEIGHT + 2.0 * GAP;
+        assert!(
+            (raw - expected).abs() < 0.5,
+            "chips and hint: {raw} against {expected}"
+        );
+
+        let _ = panel.update(Message::RawToggled(false));
+        panel.notice = Some("sent".to_owned());
+        let notice = first_row_top(&panel, DRAWER) - top;
+        let expected = SMALL_LINE_HEIGHT + GAP;
+        assert!(
+            (notice - expected).abs() < 0.5,
+            "notice: {notice} against {expected}"
+        );
+
+        panel.notice = None;
+        let _ = panel.update(Message::TargetChosen(TargetChoice::Selected));
+        let _ = panel.update(Message::Selected(tabs[0], true));
+        let _ = panel.update(Message::GroupNameChanged("core".to_owned()));
+        let _ = panel.update(Message::SaveGroup);
+        assert!(panel.chosen_group().is_some());
+        let manage = first_row_top(&panel, DRAWER) - top;
+        let expected = MANAGE_HEIGHT + GAP;
+        assert!(
+            (manage - expected).abs() < 0.5,
+            "group row: {manage} against {expected}"
+        );
+    }
+
+    #[test]
+    fn a_short_drawer_shrinks_the_text_box_so_three_session_rows_stay_in_view() {
+        let (mut panel, ..) = fake_tabs(6);
+        panel.prefs.editor_height = Some(150.0);
+
+        let heights = [140.0, 200.0, 400.0].map(|height| {
+            let size = iced::Size::new(900.0, height);
+            for title in &row_titles(&panel, size)[..KEPT_TAB_ROWS] {
+                assert!(
+                    title.y + title.height <= height,
+                    "row {title:?} reaches past a drawer {height} high"
+                );
+            }
+            editor_height(&panel, height)
+        });
+
+        assert!(
+            heights[0] < heights[1] && heights[1] < heights[2],
+            "{heights:?}"
+        );
+        assert!(
+            (heights[2] - 150.0).abs() < 0.01,
+            "with room it keeps the saved height"
+        );
+        assert!(heights[0] >= EDITOR.min() - 0.01);
+        assert_eq!(
+            panel.prefs.editor_height,
+            Some(150.0),
+            "the saved height stays"
+        );
+        assert!(
+            (editor_height(&panel, 60.0) - EDITOR.min()).abs() < 0.01,
+            "never below one line"
+        );
+    }
+
+    /// The messages of pressing the grip under the text box, moving `distance` pixels down and
+    /// letting go.
+    fn grip_drag(panel: &CommandPanel, distance: f32) -> Vec<Message> {
+        let stops = Stops::of(panel.content(), DRAWER);
+        let editor = stops.with_id(INPUT_ID).expect("the text box").bounds;
+        let at = iced::Point::new(100.0, editor.y + editor.height + GAP + 3.0);
+        let to = iced::Point::new(at.x, at.y + distance);
+        let moved = |position| iced::Event::Mouse(iced::mouse::Event::CursorMoved { position });
+        let mut probe = Probe::sized(panel.content(), DRAWER);
+        let mut messages = probe.send_at(&[moved(at)], at);
+        messages.extend(probe.send_at(
+            &[iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Left,
+            ))],
+            at,
+        ));
+        messages.extend(probe.send_at(&[moved(to)], to));
+        messages.extend(probe.send_at(
+            &[iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            ))],
+            to,
+        ));
+        messages
+    }
+
+    #[test]
+    fn dragging_the_grip_resizes_the_text_box_and_saves_the_height() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (config, data) = (dir.path().join("config"), dir.path().join("data"));
+        let (mut panel, ..) = fake_tabs(3);
+        panel.open(&config, &data);
+        let start = editor_height(&panel, 700.0);
+
+        for message in grip_drag(&panel, 30.0) {
+            let _ = panel.update(message);
+        }
+
+        assert!((editor_height(&panel, 700.0) - (start + 30.0)).abs() < 0.01);
+        let saved = SingletonStore::<BroadcastPrefs>::open(&config, PREFS_FILE, BACKUPS)
+            .expect("open")
+            .load()
+            .expect("the height was written")
+            .into_value();
+        let height = saved.editor_height.expect("the height was saved");
+        assert!((height - (start + 30.0)).abs() < 0.01, "{height}");
+        let mut again = CommandPanel::new();
+        again.open(&config, &data);
+        assert!((editor_height(&again, 700.0) - (start + 30.0)).abs() < 0.01);
+
+        for message in grip_drag(&panel, -1000.0) {
+            let _ = panel.update(message);
+        }
+        assert!(
+            (editor_height(&panel, 700.0) - EDITOR.min()).abs() < 0.01,
+            "a drag past the top leaves one line"
+        );
+    }
+
+    #[test]
+    fn a_grip_drag_is_not_saved_until_it_ends() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (config, data) = (dir.path().join("config"), dir.path().join("data"));
+        let (mut panel, ..) = fake_tabs(3);
+        panel.open(&config, &data);
+        let messages = grip_drag(&panel, 30.0);
+        let (ended, moving) = messages.split_last().expect("messages");
+        assert!(matches!(ended, Message::EditorResized), "{ended:?}");
+
+        for message in moving {
+            let _ = panel.update(message.clone());
+        }
+
+        let on_disk = SingletonStore::<BroadcastPrefs>::open(&config, PREFS_FILE, BACKUPS)
+            .expect("open")
+            .load();
+        assert_eq!(
+            on_disk
+                .ok()
+                .and_then(|loaded| loaded.into_value().editor_height),
+            None
+        );
+        assert!(panel.prefs.editor_height.is_some(), "shown while dragging");
     }
 
     #[test]

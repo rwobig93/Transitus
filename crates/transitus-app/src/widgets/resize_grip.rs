@@ -1,0 +1,328 @@
+//! A thin horizontal strip that resizes the box above it when dragged.
+//!
+//! [`resize_grip`] publishes the vertical distance the pointer has moved since the left button
+//! went down on the strip, once per pointer move, and a final message when the button comes up
+//! or the window loses focus. It keeps its own drag state, so it needs no pointer subscription:
+//! iced hands every pointer move and button release to the widgets, wherever the pointer is, while
+//! the strip is under construction in the tree.
+//!
+//! The pointer is tracked from the events' window positions, which a scrolling parent does not
+//! shift, so the distance stays right inside a scrollable.
+
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer;
+use iced::advanced::widget::{Tree, Widget, tree};
+use iced::advanced::{Clipboard, Shell};
+use iced::{Element, Event, Length, Rectangle, Size, Theme, mouse, window};
+
+use crate::style;
+use crate::theme::Derived;
+
+/// Height of the strip: a few pixels either side of its line, so the pointer can find it.
+pub const GRIP_HEIGHT: f32 = 6.0;
+
+/// A strip that reports a drag as `on_change(distance)`, then `on_end`.
+pub fn resize_grip<'a, Message>(
+    on_change: impl Fn(f32) -> Message + 'a,
+    on_end: Message,
+) -> ResizeGrip<'a, Message> {
+    ResizeGrip {
+        on_change: Box::new(on_change),
+        on_end,
+    }
+}
+
+/// Builder for the strip. See the module docs.
+pub struct ResizeGrip<'a, Message> {
+    on_change: Box<dyn Fn(f32) -> Message + 'a>,
+    on_end: Message,
+}
+
+/// Where the pointer is and where the current drag started.
+#[derive(Default)]
+struct Drag {
+    /// The pointer's last vertical position, kept while idle so a press knows where it began.
+    pointer: Option<f32>,
+    pressed: bool,
+    origin: Option<f32>,
+}
+
+impl<Message: Clone> ResizeGrip<'_, Message> {
+    fn end(&self, drag: &mut Drag, shell: &mut Shell<'_, Message>) {
+        *drag = Drag {
+            pointer: drag.pointer,
+            ..Drag::default()
+        };
+        shell.publish(self.on_end.clone());
+        shell.request_redraw();
+    }
+}
+
+impl<Message, Renderer> Widget<Message, Theme, Renderer> for ResizeGrip<'_, Message>
+where
+    Message: Clone,
+    Renderer: iced::advanced::Renderer,
+{
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Drag>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Drag::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fixed(GRIP_HEIGHT))
+    }
+
+    fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::atomic(limits, Length::Fill, Length::Fixed(GRIP_HEIGHT))
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &Renderer,
+        _: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _: &Rectangle,
+    ) {
+        let drag = tree.state.downcast_mut::<Drag>();
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                drag.pointer = Some(position.y);
+                if drag.pressed {
+                    let origin = *drag.origin.get_or_insert(position.y);
+                    shell.publish((self.on_change)(position.y - origin));
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                if cursor.is_over(layout.bounds()) =>
+            {
+                drag.pressed = true;
+                drag.origin = drag.pointer;
+                shell.capture_event();
+                shell.request_redraw();
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+            | Event::Window(window::Event::Unfocused)
+                if drag.pressed =>
+            {
+                self.end(drag, shell);
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &Rectangle,
+        _: &Renderer,
+    ) -> mouse::Interaction {
+        if tree.state.downcast_ref::<Drag>().pressed || cursor.is_over(layout.bounds()) {
+            mouse::Interaction::ResizingVertically
+        } else {
+            mouse::Interaction::None
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        _: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let active = tree.state.downcast_ref::<Drag>().pressed || cursor.is_over(bounds);
+        let color = if active {
+            Derived::secondary_text(theme)
+        } else {
+            Derived::border(theme)
+        };
+        let line = Rectangle {
+            y: bounds.y + (bounds.height - style::BORDER) / 2.0,
+            height: style::BORDER,
+            ..bounds
+        };
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds: line,
+                ..renderer::Quad::default()
+            },
+            color,
+        );
+    }
+}
+
+impl<'a, Message, Renderer> From<ResizeGrip<'a, Message>> for Element<'a, Message, Theme, Renderer>
+where
+    Message: Clone + 'a,
+    Renderer: iced::advanced::Renderer + 'a,
+{
+    fn from(grip: ResizeGrip<'a, Message>) -> Self {
+        Element::new(grip)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::Point;
+
+    use super::*;
+    use crate::panels::focus_probe::Probe;
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Seen {
+        Moved(f32),
+        Ended,
+    }
+
+    fn grip<'a>() -> Probe<'a, Seen> {
+        let view: Element<'a, Seen> = resize_grip(Seen::Moved, Seen::Ended).into();
+        Probe::sized(view, Size::new(200.0, 40.0))
+    }
+
+    fn moved(to: Point) -> Event {
+        Event::Mouse(mouse::Event::CursorMoved { position: to })
+    }
+
+    fn press() -> Event {
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+    }
+
+    fn release() -> Event {
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+    }
+
+    const ON_GRIP: Point = Point::new(100.0, 3.0);
+
+    /// Hovers, presses on the strip and returns the probe with the drag running.
+    fn pressed<'a>() -> Probe<'a, Seen> {
+        let mut probe = grip();
+        assert!(probe.send_at(&[moved(ON_GRIP)], ON_GRIP).is_empty());
+        assert!(probe.send_at(&[press()], ON_GRIP).is_empty());
+        probe
+    }
+
+    #[test]
+    fn a_drag_reports_the_distance_from_the_press_even_far_off_the_strip() {
+        let mut probe = pressed();
+
+        let down = Point::new(100.0, 33.0);
+        assert_eq!(probe.send_at(&[moved(down)], down), [Seen::Moved(30.0)]);
+        let far = Point::new(400.0, 300.0);
+        assert_eq!(
+            probe.send_at(&[moved(far)], far),
+            [Seen::Moved(297.0)],
+            "still measured from the press, outside the strip"
+        );
+        let up = Point::new(100.0, -17.0);
+        assert_eq!(probe.send_at(&[moved(up)], up), [Seen::Moved(-20.0)]);
+    }
+
+    #[test]
+    fn releasing_the_button_ends_the_drag_once() {
+        let mut probe = pressed();
+        let down = Point::new(100.0, 33.0);
+        let _ = probe.send_at(&[moved(down)], down);
+
+        assert_eq!(probe.send_at(&[release()], down), [Seen::Ended]);
+        assert!(probe.send_at(&[release()], down).is_empty(), "only once");
+        assert!(
+            probe.send_at(&[moved(ON_GRIP)], ON_GRIP).is_empty(),
+            "moving after the drag reports nothing"
+        );
+    }
+
+    #[test]
+    fn losing_the_window_focus_ends_the_drag() {
+        let mut probe = pressed();
+
+        let unfocused = Event::Window(window::Event::Unfocused);
+        assert_eq!(probe.send_at(&[unfocused], ON_GRIP), [Seen::Ended]);
+    }
+
+    #[test]
+    fn moving_or_releasing_without_a_press_on_the_strip_reports_nothing() {
+        let mut probe = grip();
+        let down = Point::new(100.0, 33.0);
+
+        assert!(probe.send_at(&[moved(down)], down).is_empty());
+        assert!(probe.send_at(&[release()], down).is_empty());
+
+        let off = Point::new(100.0, 20.0);
+        assert!(probe.send_at(&[moved(off)], off).is_empty());
+        assert!(probe.send_at(&[press()], off).is_empty());
+        let on = Point::new(100.0, 40.0);
+        assert!(probe.send_at(&[moved(on)], on).is_empty(), "no drag began");
+    }
+
+    #[test]
+    fn a_second_drag_measures_from_its_own_press() {
+        let mut probe = pressed();
+        let down = Point::new(100.0, 33.0);
+        let _ = probe.send_at(&[moved(down)], down);
+        let _ = probe.send_at(&[release()], down);
+
+        let again = Point::new(100.0, 4.0);
+        let _ = probe.send_at(&[moved(again)], again);
+        let _ = probe.send_at(&[press()], again);
+        let next = Point::new(100.0, 14.0);
+
+        assert_eq!(probe.send_at(&[moved(next)], next), [Seen::Moved(10.0)]);
+    }
+
+    #[test]
+    fn the_strip_asks_for_the_vertical_resize_pointer_over_it_only() {
+        let mut probe = grip();
+
+        assert_eq!(
+            probe.interaction_at(ON_GRIP),
+            mouse::Interaction::ResizingVertically
+        );
+        assert_eq!(
+            probe.interaction_at(Point::new(100.0, 30.0)),
+            mouse::Interaction::None
+        );
+    }
+
+    #[test]
+    fn the_strip_is_as_high_as_its_constant_and_as_wide_as_its_parent() {
+        use iced::advanced::widget::Operation;
+
+        struct Bounds(Option<Rectangle>);
+
+        impl Operation for Bounds {
+            fn container(&mut self, _: Option<&iced::advanced::widget::Id>, bounds: Rectangle) {
+                self.0.get_or_insert(bounds);
+            }
+
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+        }
+
+        let view: Element<'_, Seen> =
+            iced::widget::container(resize_grip(Seen::Moved, Seen::Ended))
+                .width(Length::Fill)
+                .into();
+        let mut probe = Probe::sized(view, Size::new(200.0, 40.0));
+        let mut found = Bounds(None);
+        probe.operate(&mut found);
+        let outer = found.0.expect("the container reports its bounds");
+
+        assert_eq!(outer.width, 200.0);
+        assert_eq!(outer.height, GRIP_HEIGHT);
+    }
+}

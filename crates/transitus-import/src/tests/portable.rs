@@ -717,6 +717,7 @@ fn every_user_setting_is_classified() {
         pkcs11_module_path: Some("/module".into()),
         script_library_dir: Some("/scripts".into()),
         session_log_retention_days: Some(1),
+        windows_not_remembered: ["profiles".to_owned()].into(),
         ..UserSettings::default()
     };
     let json = serde_json::to_value(&full).expect("json");

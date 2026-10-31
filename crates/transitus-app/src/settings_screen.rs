@@ -2727,7 +2727,9 @@ impl SettingsModel {
                     .on_submit(Message::TooltipDelaySubmitted)
                     .width(Length::Fixed(100.0)),
                 text(strings::TOOLTIP_DELAY_UNIT),
-                key_button(text(strings::BUTTON_APPLY)).on_press(Message::TooltipDelaySubmitted),
+                ButtonKind::Secondary
+                    .button(strings::BUTTON_APPLY)
+                    .on_press(Message::TooltipDelaySubmitted),
             ]
             .spacing(8)
             .align_y(iced::Alignment::Center)
@@ -2751,7 +2753,9 @@ impl SettingsModel {
                     .on_input(Message::Pkcs11Edited)
                     .on_submit(Message::Pkcs11Submitted)
                     .width(Length::Fill),
-                key_button(text(strings::BUTTON_APPLY)).on_press(Message::Pkcs11Submitted),
+                ButtonKind::Secondary
+                    .button(strings::BUTTON_APPLY)
+                    .on_press(Message::Pkcs11Submitted),
             ]
             .spacing(8)
             .into(),
@@ -2760,8 +2764,12 @@ impl SettingsModel {
                     .on_input(Message::ScriptLibraryEdited)
                     .on_submit(Message::ScriptLibrarySubmitted)
                     .width(Length::Fill),
-                key_button(text(strings::BUTTON_BROWSE)).on_press(Message::ScriptLibraryBrowse),
-                key_button(text(strings::BUTTON_APPLY)).on_press(Message::ScriptLibrarySubmitted),
+                ButtonKind::Secondary
+                    .button(strings::BUTTON_BROWSE)
+                    .on_press(Message::ScriptLibraryBrowse),
+                ButtonKind::Secondary
+                    .button(strings::BUTTON_APPLY)
+                    .on_press(Message::ScriptLibrarySubmitted),
             ]
             .spacing(8)
             .into(),
@@ -2823,12 +2831,14 @@ impl SettingsModel {
                 });
                 iced::widget::Row::with_children(boxes).spacing(12).into()
             }
-            (RowId::UpdateCheckNow, _) => key_button(text(strings::BUTTON_UPDATE_CHECK_NOW))
+            (RowId::UpdateCheckNow, _) => ButtonKind::Secondary
+                .button(strings::BUTTON_UPDATE_CHECK_NOW)
                 .on_press_maybe(editable.then_some(Message::CheckForUpdates))
                 .into(),
             (RowId::UpdateNow, _) => row![
                 text(row.value.clone()),
-                key_button(text(strings::BUTTON_UPDATE_NOW))
+                ButtonKind::Primary
+                    .button(strings::BUTTON_UPDATE_NOW)
                     .on_press_maybe(editable.then_some(Message::UpdateNow))
             ]
             .spacing(style::SPACE_MD)
@@ -2872,7 +2882,9 @@ impl SettingsModel {
                     .on_input(Message::SendThresholdEdited)
                     .on_submit(Message::SendThresholdSubmitted)
                     .width(Length::Fixed(100.0)),
-                key_button(text(strings::BUTTON_APPLY)).on_press(Message::SendThresholdSubmitted),
+                ButtonKind::Secondary
+                    .button(strings::BUTTON_APPLY)
+                    .on_press(Message::SendThresholdSubmitted),
             ]
             .spacing(8)
             .into(),
@@ -2885,7 +2897,9 @@ impl SettingsModel {
                 .on_submit(Message::ConnectConfirmSubmitted)
                 .width(Length::Fixed(100.0)),
                 text(strings::CONNECT_CONFIRM_UNIT),
-                key_button(text(strings::BUTTON_APPLY)).on_press(Message::ConnectConfirmSubmitted),
+                ButtonKind::Secondary
+                    .button(strings::BUTTON_APPLY)
+                    .on_press(Message::ConnectConfirmSubmitted),
             ]
             .spacing(8)
             .align_y(iced::Alignment::Center)
@@ -2899,7 +2913,8 @@ impl SettingsModel {
                 .on_submit(Message::SessionLogRetentionSubmitted)
                 .width(Length::Fixed(100.0)),
                 text(strings::SESSION_LOG_RETENTION_UNIT),
-                key_button(text(strings::BUTTON_APPLY))
+                ButtonKind::Secondary
+                    .button(strings::BUTTON_APPLY)
                     .on_press(Message::SessionLogRetentionSubmitted),
             ]
             .spacing(8)
@@ -2982,7 +2997,8 @@ impl SettingsModel {
                 })
                 .into()
             }
-            (RowId::ProxyApply, _) => key_button(text(strings::BUTTON_APPLY))
+            (RowId::ProxyApply, _) => ButtonKind::Secondary
+                .button(strings::BUTTON_APPLY)
                 .on_press_maybe(editable.then_some(Message::ProxyApplied))
                 .into(),
             _ => text(row.value.clone()).into(),

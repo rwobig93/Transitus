@@ -30,6 +30,15 @@ pub trait LocalFs: Send + Sync {
     /// The folder at `path` (made absolute) and what is in it; links are listed as links.
     fn list<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<Listing>>;
 
+    /// The names of the folders directly in `path`, a link to a folder included, in no
+    /// particular order: at most `limit` of them, with no per-entry metadata, for completing a
+    /// typed path.
+    fn folders<'a>(
+        &'a self,
+        path: &'a Path,
+        limit: usize,
+    ) -> BoxFuture<'a, io::Result<Vec<String>>>;
+
     /// What is at `path` with links not followed, or `None` when nothing is.
     fn kind<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<Option<EntryKind>>>;
 
@@ -93,6 +102,31 @@ impl LocalFs for OsFs {
     fn list<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<Listing>> {
         let path = path.to_owned();
         Self::blocking(move || browser::list_local(&path))
+    }
+
+    fn folders<'a>(
+        &'a self,
+        path: &'a Path,
+        limit: usize,
+    ) -> BoxFuture<'a, io::Result<Vec<String>>> {
+        let path = path.to_owned();
+        Self::blocking(move || {
+            let mut names = Vec::new();
+            for item in std::fs::read_dir(&path)? {
+                if names.len() >= limit {
+                    break;
+                }
+                let Ok(item) = item else { continue };
+                let Ok(kind) = item.file_type() else { continue };
+                let folder = kind.is_dir()
+                    || (kind.is_symlink()
+                        && std::fs::metadata(item.path()).is_ok_and(|m| m.is_dir()));
+                if let (true, Ok(name)) = (folder, item.file_name().into_string()) {
+                    names.push(name);
+                }
+            }
+            Ok(names)
+        })
     }
 
     fn kind<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<Option<EntryKind>>> {
@@ -543,6 +577,29 @@ mod memory {
             Self::now(result)
         }
 
+        fn folders<'a>(
+            &'a self,
+            path: &'a Path,
+            limit: usize,
+        ) -> BoxFuture<'a, io::Result<Vec<String>>> {
+            let tree = self.tree.lock().unwrap();
+            let result = match tree.nodes.get(path) {
+                Some(EntryKind::Dir) => Ok(tree
+                    .nodes
+                    .iter()
+                    .filter(|(child, kind)| {
+                        child.parent() == Some(path) && **kind == EntryKind::Dir
+                    })
+                    .filter_map(|(child, _)| child.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .take(limit)
+                    .collect()),
+                Some(_) => Err(io::Error::other("not a folder")),
+                None => Err(missing(path)),
+            };
+            Self::now(result)
+        }
+
         fn kind<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<Option<EntryKind>>> {
             Self::now(Ok(self.kind_of(path)))
         }
@@ -745,6 +802,74 @@ mod tests {
             .await;
         assert_eq!(kinds[0].as_ref().unwrap(), &None);
         assert_eq!(kinds[1].as_ref().unwrap(), &Some(EntryKind::File));
+    }
+
+    fn sorted(mut names: Vec<String>) -> Vec<String> {
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn the_memory_folders_are_the_subfolders_only_capped_and_a_missing_one_fails() {
+        let fs = MemoryLocalFs::new();
+        fs.add_dir(root().join("b"));
+        fs.add_dir(root().join("a/deep"));
+        fs.add_file(root().join("file"));
+        fs.add_link(root().join("link"));
+
+        let all = fs.folders(&root(), 10).await.unwrap();
+        let one = fs.folders(&root(), 1).await.unwrap();
+
+        assert_eq!(sorted(all), ["a", "b"]);
+        assert_eq!(one.len(), 1);
+        assert!(fs.folders(&root().join("file"), 10).await.is_err());
+        assert!(fs.folders(&root().join("gone"), 10).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_real_folders_are_the_subfolders_only_capped_and_a_missing_one_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["b", "a", "c"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        std::fs::write(dir.path().join("file"), b"f").unwrap();
+
+        let all = OsFs.folders(dir.path(), 10).await.unwrap();
+        let capped = OsFs.folders(dir.path(), 2).await.unwrap();
+
+        assert_eq!(sorted(all), ["a", "b", "c"]);
+        assert_eq!(capped.len(), 2);
+        assert!(OsFs.folders(&dir.path().join("gone"), 10).await.is_err());
+        assert!(OsFs.folders(&dir.path().join("file"), 10).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_link_to_a_folder_is_a_folder_and_a_link_to_a_file_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("real")).unwrap();
+        std::fs::write(dir.path().join("f"), b"f").unwrap();
+        let link = |target: &str, name: &str, is_dir: bool| {
+            let (target, link) = (dir.path().join(target), dir.path().join(name));
+            #[cfg(unix)]
+            let made = std::os::unix::fs::symlink(&target, &link);
+            #[cfg(windows)]
+            let made = if is_dir {
+                std::os::windows::fs::symlink_dir(&target, &link)
+            } else {
+                std::os::windows::fs::symlink_file(&target, &link)
+            };
+            #[cfg(unix)]
+            let _ = is_dir;
+            made.is_ok()
+        };
+        // Making a link can need a privilege (Windows); without it there is nothing to look at.
+        if !(link("real", "to-dir", true) && link("f", "to-file", false)) {
+            return;
+        }
+
+        let found = OsFs.folders(dir.path(), 10).await.unwrap();
+
+        assert_eq!(sorted(found), ["real", "to-dir"]);
     }
 
     #[tokio::test]

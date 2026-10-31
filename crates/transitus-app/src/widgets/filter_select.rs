@@ -17,7 +17,8 @@
 //! - Up and Down move the highlight, Home and End jump to the first and last option (while the
 //!   list is open they never reach a wrapping widget or the text caret)
 //! - Enter picks the highlighted option, the first when none is highlighted; with no options it
-//!   does nothing
+//!   does nothing. With [`FilterSelect::on_submit`], Enter with no highlighted option (list open
+//!   or closed) publishes that message instead, so the typed text is used as it is
 //! - Escape closes the list; Tab closes it and moves focus on; a press outside closes it
 //!
 //! Ctrl, Alt and Logo chords are never handled. The list is as wide as the field and shows each
@@ -31,8 +32,7 @@
 //! ```
 
 use std::cell::Cell;
-use std::fmt;
-use std::slice;
+use std::{fmt, mem, slice};
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
@@ -72,6 +72,8 @@ where
         query: query.to_owned(),
         on_query: Box::new(on_query),
         on_select: Box::new(on_select),
+        on_submit: None,
+        stay_open: false,
         placeholder: String::new(),
         id: None,
         text_size: None,
@@ -103,6 +105,8 @@ pub struct FilterSelect<'a, T, Message> {
     query: String,
     on_query: Box<dyn Fn(String) -> Message + 'a>,
     on_select: Box<dyn Fn(T) -> Message + 'a>,
+    on_submit: Option<Submit<'a, Message>>,
+    stay_open: bool,
     placeholder: String,
     id: Option<Id>,
     text_size: Option<Pixels>,
@@ -112,6 +116,22 @@ pub struct FilterSelect<'a, T, Message> {
 }
 
 impl<'a, T, Message> FilterSelect<'a, T, Message> {
+    /// Published by Enter when no option is highlighted, instead of picking the first one.
+    pub fn on_submit(mut self, message: Message) -> Self
+    where
+        Message: Clone + 'a,
+    {
+        self.on_submit = Some(Box::new(move || message.clone()));
+        self
+    }
+
+    /// Keeps the list open after an option is picked, for a host whose pick leads to a new set of
+    /// options (the next level of a path). The highlight is cleared, so Enter then submits.
+    pub fn stay_open(mut self) -> Self {
+        self.stay_open = true;
+        self
+    }
+
     pub fn placeholder(mut self, placeholder: &str) -> Self {
         placeholder.clone_into(&mut self.placeholder);
         self
@@ -174,6 +194,8 @@ where
             query: select.query,
             on_query: select.on_query,
             on_select: select.on_select,
+            on_submit: select.on_submit,
+            stay_open: select.stay_open,
             text_size: select.text_size,
             padding: select.padding,
             menu_height: select.menu_height,
@@ -182,11 +204,15 @@ where
     }
 }
 
+type Submit<'a, Message> = Box<dyn Fn() -> Message + 'a>;
+
 /// What the widget keeps between views.
 #[derive(Default)]
 struct State {
     open: bool,
     highlighted: Option<usize>,
+    /// An option was clicked while the list stays open; the highlight is dropped on the next view.
+    picked: bool,
     menu: menu::State,
 }
 
@@ -197,6 +223,8 @@ struct Field<'a, T, Message> {
     query: String,
     on_query: Box<dyn Fn(String) -> Message + 'a>,
     on_select: Box<dyn Fn(T) -> Message + 'a>,
+    on_submit: Option<Submit<'a, Message>>,
+    stay_open: bool,
     text_size: Option<Pixels>,
     padding: Padding,
     menu_height: Length,
@@ -238,12 +266,19 @@ impl<T: Clone, Message> Field<'_, T, Message> {
                 state.open = false;
                 return false;
             }
-            (Named::Enter, true) => {
-                if let Some(Entry::Option(option)) =
-                    self.entries.get(state.highlighted.unwrap_or(0))
+            (Named::Enter, open) => {
+                let highlighted = state.highlighted.filter(|_| open);
+                if let (None, Some(on_submit)) = (highlighted, &self.on_submit) {
+                    shell.publish(on_submit());
+                    state.open = false;
+                } else if !open {
+                    return false;
+                } else if let Some(Entry::Option(option)) =
+                    self.entries.get(highlighted.unwrap_or(0))
                 {
                     shell.publish((self.on_select)(option.clone()));
-                    state.open = false;
+                    state.open = self.stay_open;
+                    state.highlighted = None;
                 }
             }
             _ => return false,
@@ -411,19 +446,27 @@ where
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
         let focused = has_focus(&mut self.input, &mut tree.children[0], layout, renderer);
         let state = tree.state.downcast_mut::<State>();
+        if mem::take(&mut state.picked) {
+            state.highlighted = None;
+        }
         if !(state.open && focused) || self.entries.is_empty() {
             return None;
         }
         state.highlighted = state.highlighted.filter(|at| *at < self.entries.len());
         let bounds = layout.bounds();
         let (on_select, on_query, query) = (&self.on_select, &self.on_query, &self.query);
-        let open = &mut state.open;
+        let (open, picked) = (&mut state.open, &mut state.picked);
+        let stay_open = self.stay_open;
         let mut menu = Menu::new(
             &mut state.menu,
             &self.entries,
             &mut state.highlighted,
             move |entry| {
-                *open = false;
+                if stay_open {
+                    *picked = true;
+                } else {
+                    *open = false;
+                }
                 match entry {
                     Entry::Option(option) => on_select(option),
                     Entry::Empty(_) => on_query(query.clone()),
@@ -459,6 +502,7 @@ mod tests {
     enum Msg {
         Query(String),
         Pick(String),
+        Submit,
     }
 
     const SIZE: f32 = 10.0;
@@ -569,6 +613,80 @@ mod tests {
         probe.send(&[press_key(keyboard::Key::Character("o".into()), Some("o"))]);
 
         assert_eq!(probe.send(&[named_key(Named::Enter)]), [pick("one")]);
+    }
+
+    fn submitting(options: &[&str]) -> Probe<'static, Msg> {
+        let view = filter_select(
+            options.iter().map(ToString::to_string).collect(),
+            "",
+            Msg::Query,
+            Msg::Pick,
+        )
+        .id("pick")
+        .on_submit(Msg::Submit)
+        .text_size(SIZE)
+        .padding(PAD)
+        .into();
+        let mut probe = Probe::new(view);
+        assert_eq!(probe.apply(iced::widget::operation::focus::<()>("pick")), 1);
+        probe
+    }
+
+    #[test]
+    fn with_on_submit_enter_publishes_it_unless_an_option_is_highlighted() {
+        let mut probe = submitting(&["one", "two"]);
+        probe.send(&[press_key(keyboard::Key::Character("o".into()), Some("o"))]);
+
+        assert_eq!(probe.send(&[named_key(Named::Enter)]), [Msg::Submit]);
+
+        probe.send(&[named_key(Named::ArrowDown)]);
+        probe.send(&[named_key(Named::ArrowDown)]);
+        assert_eq!(probe.send(&[named_key(Named::Enter)]), [pick("two")]);
+    }
+
+    #[test]
+    fn with_on_submit_enter_publishes_it_with_a_closed_list_or_no_options() {
+        let mut probe = submitting(&["one"]);
+        probe.send(&[named_key(Named::ArrowDown)]);
+        probe.send(&[named_key(Named::Escape)]);
+        assert_eq!(probe.send(&[named_key(Named::Enter)]), [Msg::Submit]);
+
+        let mut probe = submitting(&[]);
+        assert_eq!(probe.send(&[named_key(Named::Enter)]), [Msg::Submit]);
+    }
+
+    #[test]
+    fn a_list_that_stays_open_keeps_showing_after_a_pick_and_enter_then_submits() {
+        let view = filter_select(
+            vec!["one".to_owned(), "two".to_owned()],
+            "",
+            Msg::Query,
+            Msg::Pick,
+        )
+        .id("pick")
+        .on_submit(Msg::Submit)
+        .stay_open()
+        .text_size(SIZE)
+        .padding(PAD)
+        .into();
+        let mut probe = Probe::new(view);
+        probe.apply(iced::widget::operation::focus::<()>("pick"));
+        probe.send(&[named_key(Named::ArrowDown)]);
+
+        assert_eq!(probe.send(&[named_key(Named::Enter)]), [pick("one")]);
+        assert_eq!(click(&mut probe, at_row(1)), [pick("two")], "still open");
+        assert_eq!(
+            probe.send(&[named_key(Named::Enter)]),
+            [Msg::Submit],
+            "no highlight is left to pick"
+        );
+    }
+
+    #[test]
+    fn without_on_submit_a_closed_list_leaves_enter_to_the_field() {
+        let mut probe = focused(&["one"]);
+
+        assert!(probe.send(&[named_key(Named::Enter)]).is_empty());
     }
 
     #[test]

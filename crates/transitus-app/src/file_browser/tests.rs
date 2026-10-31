@@ -31,6 +31,7 @@ mod multi_action;
 mod multi_select;
 mod name_filter;
 mod open_files;
+mod path_complete;
 mod typed_keys;
 
 #[test]

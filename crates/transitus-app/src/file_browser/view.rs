@@ -8,6 +8,7 @@ use transitus_ssh::transfer::paths::{display_safe, format_size, remote_file_name
 use transitus_ssh::transfer::{TransferDirection, TransferJob, TransferProtocol, TransferState};
 
 use super::browser::{LOCAL_HAS_POSIX_MODES, Load, Pane, Side, format_mtime};
+use super::complete::{Completion, PathStyle};
 use super::conflict::Answer;
 use super::message::Message;
 use super::typed::{PathProblem, RemotePath};
@@ -19,6 +20,7 @@ use super::{
 use crate::dialogs::ModalKeys;
 use crate::dialogs::popup::{Popup, PopupButton};
 use crate::panels::row_cues;
+use crate::widgets::filter_select::filter_select;
 use crate::widgets::hover_row::hover_row;
 use crate::widgets::pane_keys::{PaneCommand, pane_keys};
 use crate::widgets::ui::ButtonKind;
@@ -281,6 +283,25 @@ impl FileBrowser {
         self.with_typed_menu(area.into())
     }
 
+    /// The path box of a pane: Enter opens what is typed, and a drop-down offers the folders the
+    /// typed text leads to.
+    pub(super) fn path_field(&self, side: Side) -> Element<'_, Message> {
+        let pane = self.pane(side);
+        filter_select(
+            pane.offers(PathStyle::of(side)),
+            pane.input(),
+            move |input| Message::PathEdited(side, input),
+            move |picked: Completion| Message::CompletionChosen(side, picked.path),
+        )
+        .id(self.path_input_id(side))
+        .placeholder(strings::SFTP_PATH_PLACEHOLDER)
+        .on_submit(Message::PathSubmitted(side))
+        .stay_open()
+        .text_size(TEXT_SIZE)
+        .padding(2.0)
+        .into()
+    }
+
     pub(super) fn pane_view(&self, side: Side) -> Element<'_, Message> {
         let pane = self.pane(side);
         let heading = match side {
@@ -291,13 +312,7 @@ impl FileBrowser {
             ButtonKind::Secondary
                 .compact(strings::SFTP_UP)
                 .on_press_maybe(pane.parent().map(|_| Message::Up(side))),
-            style::text_field(strings::SFTP_PATH_PLACEHOLDER, pane.input())
-                .id(self.path_input_id(side))
-                .on_input(move |input| Message::PathEdited(side, input))
-                .on_submit(Message::PathSubmitted(side))
-                .size(TEXT_SIZE)
-                .padding(2.0)
-                .width(Length::Fill),
+            self.path_field(side),
             ButtonKind::Secondary
                 .compact(strings::SFTP_REFRESH)
                 .on_press(Message::Refresh(side)),

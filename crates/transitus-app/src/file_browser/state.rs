@@ -15,6 +15,7 @@ use transitus_ssh::transfer::{
 
 use super::action::{ActionItem, Folder, TransferAction};
 use super::browser::{Side, Viewport};
+use super::complete::PathStyle;
 use super::conflict::{Answer, ConflictQueue, Progress};
 use super::lookup::{Found, Lookup};
 use super::menu::MenuTarget;
@@ -37,6 +38,16 @@ impl FileBrowser {
             Side::Local => Effect::ListLocal { path, ticket },
             Side::Remote => Effect::ListRemote { path, ticket },
         }
+    }
+
+    /// The listing that fills the drop-down of `side`'s path box for what is typed in it, if one
+    /// is needed. A browser without SFTP has no folders to offer on the server side.
+    fn complete(&mut self, side: Side) -> Option<Effect> {
+        if side == Side::Remote && self.is_typed() {
+            return None;
+        }
+        let (dir, ticket) = self.pane_mut(side).next_completion(PathStyle::of(side))?;
+        Some(Effect::ListForCompletion { side, dir, ticket })
     }
 
     pub(super) fn reload(&mut self, side: Side) -> Effect {
@@ -338,7 +349,28 @@ impl FileBrowser {
             }
             Message::PathEdited(side, text) => {
                 self.pane_mut(side).set_input(text);
-                Vec::new()
+                self.complete(side).into_iter().collect()
+            }
+            Message::CompletionChosen(side, path) => {
+                self.pane_mut(side).set_input(path);
+                self.complete(side).into_iter().collect()
+            }
+            Message::Completions {
+                side,
+                ticket,
+                dir,
+                result,
+            } => {
+                let names = result.unwrap_or_default();
+                if !self
+                    .pane_mut(side)
+                    .completion_mut()
+                    .finish(ticket, dir, names)
+                {
+                    return Vec::new();
+                }
+                // What was typed while that listing ran may ask about another folder.
+                self.complete(side).into_iter().collect()
             }
             Message::FilterEdited(side, text) => {
                 self.set_filter(side, text);
@@ -1062,6 +1094,12 @@ impl FileBrowser {
         match message {
             Message::ContextClose => return self.menu.close(),
             Message::ChmodFocus => return widget::operation::focus(self.chmod_input_id()),
+            // The box holds new text from outside, so the caret goes to its end.
+            Message::CompletionChosen(side, _) => {
+                let caret = widget::operation::move_cursor_to_end(self.path_input_id(side));
+                let effects = self.step(message);
+                return Task::batch([caret, self.tasks(effects)]);
+            }
             Message::Opened(OpenResult::NeedsProgram(file)) => return self.pick_program(file),
             Message::ProgramPicked { file, program } => {
                 return self.run_program(&file, program);

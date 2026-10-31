@@ -13,6 +13,7 @@ use transitus_ssh::sftp::{EntryKind, FileEntry};
 use transitus_ssh::transfer::paths::{remote_join, remote_parent};
 
 use super::MAX_ROWS;
+use super::complete::{Completion, PathCompletion, PathStyle};
 use super::selection::Selection;
 use crate::local_time::LocalTime;
 use crate::widgets::key_select::SelectMove;
@@ -55,6 +56,8 @@ pub struct Pane {
     selection: Selection,
     load: Load,
     generation: u64,
+    /// The folder names the path box offers for folders other than the one shown.
+    completion: PathCompletion,
     /// The list's scroll offset and visible height as the view last reported them.
     viewport: Option<Viewport>,
 }
@@ -78,6 +81,7 @@ impl Pane {
             selection: Selection::default(),
             load: Load::Idle,
             generation: 0,
+            completion: PathCompletion::default(),
             viewport: None,
         }
     }
@@ -146,7 +150,44 @@ impl Pane {
     pub fn begin_load(&mut self) -> u64 {
         self.generation += 1;
         self.load = Load::Loading;
+        self.completion.clear();
         self.generation
+    }
+
+    /// The folders the path box offers for what is typed in it: the shown folder's own entries,
+    /// or the names last listed for the folder the text asks about.
+    pub fn offers(&self, style: PathStyle) -> Vec<Completion> {
+        let Some(split) = style.split(&self.input, &self.path) else {
+            return Vec::new();
+        };
+        if self.load == Load::Loading {
+            return Vec::new();
+        }
+        if split.dir == self.path {
+            let folders = self.entries.iter().filter(|e| e.kind == EntryKind::Dir);
+            style.offers(&split, folders.map(|e| e.name.as_str()))
+        } else {
+            let names = self.completion.names_of(&split.dir).unwrap_or_default();
+            style.offers(&split, names.iter().map(String::as_str))
+        }
+    }
+
+    /// The folder to list for the path box and the ticket of that listing, when what is typed
+    /// asks about a folder that is neither shown nor listed and no listing is under way.
+    pub fn next_completion(&mut self, style: PathStyle) -> Option<(String, u64)> {
+        if self.load == Load::Loading {
+            return None;
+        }
+        let split = style.split(&self.input, &self.path)?;
+        if split.dir == self.path {
+            return None;
+        }
+        let ticket = self.completion.begin(&split.dir)?;
+        Some((split.dir, ticket))
+    }
+
+    pub fn completion_mut(&mut self) -> &mut PathCompletion {
+        &mut self.completion
     }
 
     /// Applies the result of the load `ticket`; ignored (returns `false`) when a newer load has

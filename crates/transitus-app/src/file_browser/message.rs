@@ -29,7 +29,19 @@ pub enum Message {
     /// The server's start folder, resolved on open.
     HomeResolved(Result<String, String>),
     PathEdited(Side, String),
+    /// Enter in the path box: opens exactly what is typed.
     PathSubmitted(Side),
+    /// A folder was picked from the path box's drop-down: the full path to put in the box, which
+    /// is not opened.
+    CompletionChosen(Side, String),
+    /// The folders of `dir` listed for the path box of this pane, for the listing with this
+    /// ticket; a failure is not shown.
+    Completions {
+        side: Side,
+        ticket: u64,
+        dir: String,
+        result: Result<Vec<String>, String>,
+    },
     /// The name filter box of this pane was edited.
     FilterEdited(Side, String),
     /// Empty the name filter of this pane (its Clear button, or Escape in the box).
@@ -204,6 +216,12 @@ pub enum Effect {
     },
     ListLocal {
         path: String,
+        ticket: u64,
+    },
+    /// Lists only the folder names of `dir` on `side`, for the drop-down of that pane's path box.
+    ListForCompletion {
+        side: Side,
+        dir: String,
         ticket: u64,
     },
     PlanUpload {

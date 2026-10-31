@@ -291,6 +291,14 @@ mod tests {
             self.inner.list(path)
         }
 
+        fn folders<'a>(
+            &'a self,
+            path: &'a Path,
+            limit: usize,
+        ) -> BoxFuture<'a, io::Result<Vec<String>>> {
+            self.inner.folders(path, limit)
+        }
+
         fn kind<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, io::Result<Option<EntryKind>>> {
             self.inner.kind(path)
         }

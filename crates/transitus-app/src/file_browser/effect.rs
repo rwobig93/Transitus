@@ -5,13 +5,14 @@ use std::sync::Arc;
 
 use transitus_ssh::sftp::mode;
 use transitus_ssh::sftp::{
-    DeleteLimits, DeletePlan, PlanSkip, RemoteFs, plan_delete, plan_download, plan_download_to,
-    plan_upload, plan_upload_to,
+    DeleteLimits, DeletePlan, EntryKind, PlanSkip, RemoteFs, plan_delete, plan_download,
+    plan_download_to, plan_upload, plan_upload_to,
 };
 use transitus_ssh::transfer::CancelToken;
 use transitus_ssh::transfer::paths::{display_safe, remote_join, remote_parent};
 
 use super::browser::{Listing, Side};
+use super::complete::MAX_NAMES;
 use super::local_fs::{LocalDeletePlan, LocalFs, io_message};
 use super::message::{Effect, Message, Planned};
 use super::{DROP_BATCH_DELAY, PlannedDelete, valid_name};
@@ -42,6 +43,20 @@ impl Filesystems {
                     .await
                     .map_err(|err| io_message(&err)),
             ),
+            Effect::ListForCompletion {
+                side: Side::Local,
+                dir,
+                ticket,
+            } => Message::Completions {
+                side: Side::Local,
+                ticket,
+                result: self
+                    .local
+                    .folders(Path::new(&dir), MAX_NAMES)
+                    .await
+                    .map_err(|err| io_message(&err)),
+                dir,
+            },
             Effect::PlanTypedUpload { items, remote_dir } => {
                 Message::Planned(Ok(remote_dir.upload(items).await))
             }
@@ -165,6 +180,9 @@ async fn run_remote_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message
     match effect {
         // Handled by `Filesystems::run`, which never passes them on.
         Effect::ListLocal { .. }
+        | Effect::ListForCompletion {
+            side: Side::Local, ..
+        }
         | Effect::PlanTypedUpload { .. }
         | Effect::CheckDestinations { .. }
         | Effect::ResolveRenames { .. }
@@ -191,6 +209,16 @@ async fn run_remote_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message
         Effect::ListRemote { path, ticket } => {
             Message::Listed(Side::Remote, ticket, list_remote(&*remote, &path).await)
         }
+        Effect::ListForCompletion {
+            side: Side::Remote,
+            dir,
+            ticket,
+        } => Message::Completions {
+            side: Side::Remote,
+            ticket,
+            result: remote_folders(&*remote, &dir).await,
+            dir,
+        },
         Effect::PlanUpload { items, remote_dir } => {
             let mut planned = Planned::default();
             for item in items {
@@ -356,6 +384,21 @@ async fn rename(remote: &dyn RemoteFs, from: &str, to: &str, name: &str) -> Resu
         .rename(from, to)
         .await
         .map_err(|err| display_safe(&err.to_string()))
+}
+
+/// The names of the folders in `dir`, for the path box's drop-down. A link is not followed, so
+/// a link to a folder is not offered.
+async fn remote_folders(remote: &dyn RemoteFs, dir: &str) -> Result<Vec<String>, String> {
+    let entries = remote
+        .list(dir)
+        .await
+        .map_err(|err| display_safe(&err.to_string()))?;
+    Ok(entries
+        .into_iter()
+        .filter(|entry| entry.kind == EntryKind::Dir)
+        .map(|entry| entry.name)
+        .take(MAX_NAMES)
+        .collect())
 }
 
 async fn list_remote(remote: &dyn RemoteFs, path: &str) -> Result<Listing, String> {

@@ -56,6 +56,13 @@
 //! the list; Enter applies it and Escape cancels it. They are the messages the **New folder**,
 //! **Rename** and **Delete** buttons under each list send.
 //!
+//! # Path boxes
+//!
+//! Each pane's path box offers the folders the typed text leads to (`complete`): its own entries
+//! for the folder the pane shows, otherwise one folder listing at a time ([`Effect::ListForCompletion`]),
+//! names only and off the UI thread. Picking one fills the box and offers the next level; Enter
+//! always opens exactly what is typed. The server box of a browser without SFTP offers nothing.
+//!
 //! # Several rows
 //!
 //! A pane holds a set of selected rows with an anchor and a cursor (`selection`). Ctrl+click
@@ -147,6 +154,7 @@
 mod action;
 mod browser;
 mod cache;
+mod complete;
 mod conflict;
 mod effect;
 mod host;

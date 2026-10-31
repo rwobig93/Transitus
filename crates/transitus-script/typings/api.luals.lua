@@ -1,5 +1,5 @@
 ---@meta
--- Transitus automation API 1.3 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+-- Transitus automation API 1.4 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 ---@alias AlgorithmChoice string|InlineAlgorithms
 
@@ -349,6 +349,10 @@
 
 --- A runtime change, delivered to every subscriber (scripts, RPC clients, the GUI). Events carry ids, not contents: a subscriber reads what it needs.
 ---@alias Event EventSessionCreated|EventSessionUpdated|EventSessionDeleted|EventFolderCreated|EventFolderUpdated|EventFolderDeleted|EventProfileChanged|EventProfileDefaultChanged|EventTabOpened|EventTabStateChanged|EventTabClosed
+
+--- The vault entry labels to look up with `vault.find`.
+---@class FindVaultRequest
+---@field labels string[] # Labels to look up, each 1 to 128 characters without control characters; matched exactly and case-sensitively after trimming.
 
 ---@alias FlowControl "None"|"Software"|"Hardware"
 
@@ -1722,6 +1726,22 @@
 --- Id of a vault entry; never the secret itself.
 ---@alias VaultId string
 
+--- The answer to one label of `vault.find`: the id of the one entry with that label, or why there is none. Never a username, a secret or a label that was not asked for.
+---@class VaultMatch
+---@field id? VaultId # The entry with the label; null unless exactly one entry has it.
+---@field label string # The label as asked, trimmed.
+---@field reason? VaultMatchReason # Why `id` is null; left out when it is set.
+
+--- Why a label of `vault.find` has no id.
+---@alias VaultMatchReason
+---| "missing" # No vault entry has the label.
+---| "ambiguous" # Several vault entries have the label, so none is picked.
+---| "unavailable" # The vault has not been unlocked since the app started (or there is none), so no label is known.
+
+--- The result of `vault.find`: one match per asked label, in the order asked.
+---@class VaultMatches
+---@field matches VaultMatch[]
+
 --- A vault entry by id, with the stored user name for the entries a script's manifest lists. It has no secret field: reading a secret is a separate, capability-gated call that no request reaches.
 ---@class VaultRef
 ---@field id VaultId
@@ -1904,6 +1924,7 @@
 
 ---@class TransitusVault
 ---@field list fun(): VaultRef[] # Vault entries by id; an in-app script also gets the user name of the entries its manifest `vault` list names while the vault is unlocked. No password is ever returned.
+---@field find fun(params: FindVaultRequest): VaultMatches # Looks up vault entries by label without unlocking the vault: for each label (exact, case-sensitive after trimming) the id of the one entry that has it, or `id` null with a `reason` of `missing`, `ambiguous` (several entries share the label) or `unavailable` (the vault was not unlocked since the app started, or there is none). Labels are read when the vault is unlocked, so a rename made by another process shows after the next unlock. Only the labels asked for are answered; no list of labels, user name or secret is returned.
 ---@field resolve fun(params: ResolveParams): Secret # Reads the secret of a vault entry. The secret is opaque: it prints as `<secret>` and is accepted only as the `text` of `tabs.send_text`. Needs a matching `vault` entry in the script's manifest; fails with `permission_denied` without one.
 
 ---@class TransitusUi

@@ -101,7 +101,18 @@ class ApiRoundTripTests(ServerTestCase):
 		client = self.connect()
 
 		self.assertEqual(client.scopes, ["sessions:read", "sessions:write", "profiles:write", "tabs:read", "tabs:write", "tabs:exec", "vault:list", "ui:prompt", "tabs:any", "tabs:local"])
-		self.assertEqual(client.api.version(), {"major": 1, "minor": 3})
+		self.assertEqual(client.api.version(), {"major": 1, "minor": 4})
+
+	def test_vault_find_maps_labels_to_ids_or_a_reason(self) -> None:
+		client = self.connect()
+
+		found = client.vault.find(labels=["netops-ro", "shared", "nothing"])
+
+		self.assertEqual(found, {"matches": [
+			{"label": "netops-ro", "id": "00000000-0000-0000-0000-6e65746f7073"},
+			{"label": "shared", "id": None, "reason": "ambiguous"},
+			{"label": "nothing", "id": None, "reason": "missing"},
+		]})
 
 	def test_list_sessions_returns_the_fixture_sessions(self) -> None:
 		client = self.connect()
@@ -179,7 +190,7 @@ class ApiRoundTripTests(ServerTestCase):
 		self.assertEqual((missing.exception.code, missing.exception.kind), (-32003, "not_found"))
 		self.assertEqual(unknown.exception.code, -32601)
 		self.assertEqual(invalid.exception.code, -32602)
-		self.assertEqual(client.api.version(), {"major": 1, "minor": 3}, "the connection survives a method error")
+		self.assertEqual(client.api.version(), {"major": 1, "minor": 4}, "the connection survives a method error")
 
 	def test_wait_for_requires_a_timeout(self) -> None:
 		client = self.connect()

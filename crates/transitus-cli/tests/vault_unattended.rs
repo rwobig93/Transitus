@@ -36,6 +36,7 @@ use uuid::Uuid;
 const MASTER: &str = "correct master password";
 const SECRET: &str = "hunter2-unattended-secret";
 const USERNAME: &str = "deploy";
+const LABEL: &str = "deploy-key";
 const ACCOUNT: &str = "svc-transitus";
 const PASSPHRASE: &str = "export file passphrase";
 
@@ -276,7 +277,9 @@ impl Lab {
         let mut vault = Vault::create(&self.vault_dir(), &kek).expect("create");
         let entry = VaultEntry::new(EntryKind::Password(Secret::new(SECRET.to_owned())))
             .with_username(USERNAME)
-            .expect("username");
+            .expect("username")
+            .with_label(LABEL)
+            .expect("label");
         vault.put_entry(&entry).expect("put");
         entry.id
     }
@@ -861,6 +864,53 @@ fn with_unattended_unlock_off_a_headless_run_is_told_how_to_turn_it_on() {
     let output: Vec<&str> = log.lines().filter(|line| !line.starts_with('[')).collect();
     assert_eq!(output, ["false\ttrue", "false\ttrue"], "{log}");
     assert!(!log.contains("vault opened"), "{log}");
+}
+
+fn find_script() -> String {
+    format!(
+        r#"
+        -- transitus:capabilities
+        -- api = ["vault:list"]
+        local found = transitus.vault.find{{ labels = {{ "{LABEL}", "nothing" }} }}
+        for _, match in ipairs(found.matches) do
+            print(match.label, match.reason or tostring(match.id))
+        end
+        "#
+    )
+}
+
+#[test]
+fn a_headless_run_finds_a_label_with_the_unattended_key_and_gets_no_username() {
+    let (lab, id) = Lab::enabled();
+
+    let (exit, log) = lab.run_lua(&find_script());
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    let output: Vec<&str> = log.lines().filter(|line| !line.starts_with('[')).collect();
+    assert_eq!(
+        output[..2],
+        [format!("{LABEL}\t{}", id.0).as_str(), "nothing\tmissing"],
+        "{log}"
+    );
+    assert_no_secret(&log);
+}
+
+#[test]
+fn without_the_unattended_key_every_label_is_unavailable_and_nothing_fails() {
+    let (lab, _) = Lab::with_vault();
+
+    let (exit, log) = lab.run_lua(&find_script());
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    let output: Vec<&str> = log.lines().filter(|line| !line.starts_with('[')).collect();
+    assert_eq!(
+        output,
+        [
+            format!("{LABEL}\tunavailable").as_str(),
+            "nothing\tunavailable"
+        ],
+        "{log}"
+    );
 }
 
 #[test]

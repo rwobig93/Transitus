@@ -14,6 +14,8 @@ use transitus_core::model::{
 };
 use uuid::Uuid;
 
+use super::error::ApiError;
+
 /// Gives a core id newtype its own named schema (a UUID string), so typings say `SessionId`
 /// rather than a bare string.
 macro_rules! uuid_schema {
@@ -409,6 +411,105 @@ impl VaultRef {
     pub fn bare(id: CredentialRef) -> Self {
         Self { id, username: None }
     }
+}
+
+/// The vault entry labels to look up with `vault.find`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindVaultRequest {
+    /// Labels to look up, each 1 to 128 characters without control characters; matched exactly
+    /// and case-sensitively after trimming.
+    #[schemars(length(min = 1, max = 256))]
+    pub labels: Vec<String>,
+}
+
+impl FindVaultRequest {
+    /// The most labels one call looks up.
+    pub const MAX_LABELS: usize = 256;
+    /// The longest label, as the vault limits an entry label.
+    pub const MAX_LABEL_CHARS: usize = 128;
+
+    /// The labels trimmed, in order, or why the request is refused.
+    pub fn checked(self) -> Result<Vec<String>, ApiError> {
+        if !(1..=Self::MAX_LABELS).contains(&self.labels.len()) {
+            return Err(ApiError::invalid(format!(
+                "labels must hold between 1 and {} entries",
+                Self::MAX_LABELS
+            )));
+        }
+        self.labels
+            .iter()
+            .map(|label| {
+                let label = label.trim();
+                if label.is_empty() {
+                    Err(ApiError::invalid("a label is empty"))
+                } else if label.chars().count() > Self::MAX_LABEL_CHARS {
+                    Err(ApiError::invalid(format!(
+                        "a label is longer than {} characters",
+                        Self::MAX_LABEL_CHARS
+                    )))
+                } else if label.chars().any(char::is_control) {
+                    Err(ApiError::invalid("a label has a control character"))
+                } else {
+                    Ok(label.to_owned())
+                }
+            })
+            .collect()
+    }
+}
+
+/// Why a label of `vault.find` has no id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultMatchReason {
+    /// No vault entry has the label.
+    Missing,
+    /// Several vault entries have the label, so none is picked.
+    Ambiguous,
+    /// The vault has not been unlocked since the app started (or there is none), so no label
+    /// is known.
+    Unavailable,
+}
+
+/// The answer to one label of `vault.find`: the id of the one entry with that label, or why
+/// there is none. Never a username, a secret or a label that was not asked for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VaultMatch {
+    /// The label as asked, trimmed.
+    pub label: String,
+    /// The entry with the label; null unless exactly one entry has it.
+    pub id: Option<CredentialRef>,
+    /// Why `id` is null; left out when it is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<VaultMatchReason>,
+}
+
+impl VaultMatch {
+    pub fn found(label: String, id: CredentialRef) -> Self {
+        Self {
+            label,
+            id: Some(id),
+            reason: None,
+        }
+    }
+
+    pub fn unmatched(label: String, reason: VaultMatchReason) -> Self {
+        Self {
+            label,
+            id: None,
+            reason: Some(reason),
+        }
+    }
+
+    pub fn unavailable(label: String) -> Self {
+        Self::unmatched(label, VaultMatchReason::Unavailable)
+    }
+}
+
+/// The result of `vault.find`: one match per asked label, in the order asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VaultMatches {
+    pub matches: Vec<VaultMatch>,
 }
 
 /// What an open tab shows.

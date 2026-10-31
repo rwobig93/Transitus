@@ -20,15 +20,21 @@ use transitus_core::settings::LockedFields;
 use transitus_script::api::{
     Api, ApiError, BroadcastCaller, CallOrigin, CommandMode, CommandOutput, CompletedBy, ErrorKind,
     FormFieldType, Host, HostFuture, RunCommandSpec, ScreenText, SecretValue, SendResult, TabId,
-    TabInfo, TabKind, TabState, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    TabInfo, TabKind, TabState, UiAnswer, UiPrompt, VaultMatch, VaultMatchReason, WaitMatch,
+    WaitPattern,
 };
 use transitus_script::rpc::{
     Authenticator, BearerToken, Endpoint, LocalApiState, RpcClient, RpcServer, Scope,
 };
+use uuid::Uuid;
 
 /// What every `ui.secret` and `secret` form field of the fixture "types"; the Python tests know
 /// its length and check that the text itself never comes back.
 const TYPED_SECRET: &str = "fixture-secret";
+
+/// The vault entry `vault.find` returns for the label `netops-ro`; the label `shared` is
+/// ambiguous and every other label is missing.
+const NETOPS_RO: CredentialRef = CredentialRef(Uuid::from_u128(0x6e65_746f_7073));
 
 /// A host with two open terminal tabs and no way to connect: it answers prompts with what they
 /// offer and runs commands by echoing them.
@@ -148,6 +154,19 @@ impl Host for FakeGui {
         _ids: Vec<CredentialRef>,
     ) -> HostFuture<'_, std::collections::HashMap<CredentialRef, String>> {
         Box::pin(async { Ok(Default::default()) })
+    }
+
+    fn vault_find(&self, labels: Vec<String>) -> HostFuture<'_, Vec<VaultMatch>> {
+        Box::pin(async move {
+            Ok(labels
+                .into_iter()
+                .map(|label| match label.as_str() {
+                    "netops-ro" => VaultMatch::found(label, NETOPS_RO),
+                    "shared" => VaultMatch::unmatched(label, VaultMatchReason::Ambiguous),
+                    _ => VaultMatch::unmatched(label, VaultMatchReason::Missing),
+                })
+                .collect())
+        })
     }
 
     fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {

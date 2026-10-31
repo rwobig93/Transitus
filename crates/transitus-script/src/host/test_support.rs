@@ -499,6 +499,11 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
             Scope::TabsWrite,
         ),
         ("vault.list", Value::Null, Scope::VaultList),
+        (
+            "vault.find",
+            json!({ "labels": ["netops-ro"] }),
+            Scope::VaultList,
+        ),
         ("ui.confirm", json!({ "title": "Go?" }), Scope::UiPrompt),
         (
             "ui.select",

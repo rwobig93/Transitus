@@ -20,7 +20,7 @@ use transitus_script::api::{
     self, ApiError, BroadcastCaller, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind, Host,
     HostFuture, ProfileValidators, ReadTextSpec, RunCommandSpec, RunKey, RunUpdate, ScreenText,
     SendResult, TabHolder, TabInfo, TabKind, TabState, TextPage, TextRows, UiAnswer, UiPrompt,
-    WaitMatch, WaitPattern,
+    VaultMatch, WaitMatch, WaitPattern,
 };
 use transitus_ssh::profile::AlgorithmValidator;
 use transitus_term::grid::{Grid, Row};
@@ -792,6 +792,18 @@ impl Host for GuiHost {
             .filter_map(|summary| Some((summary.id, summary.username?)))
             .collect();
         Box::pin(async move { Ok(names) })
+    }
+
+    fn vault_find(&self, labels: Vec<String>) -> HostFuture<'_, Vec<VaultMatch>> {
+        let matches = self
+            .with_vault(|vault| {
+                vault
+                    .find_labels(&labels)
+                    .map_err(|err| ApiError::new(ErrorKind::Unavailable, err.to_string()))
+            })
+            .map(transitus_cli::vault_matches)
+            .unwrap_or_else(|_| labels.into_iter().map(VaultMatch::unavailable).collect());
+        Box::pin(async move { Ok(matches) })
     }
 
     fn resolve_password(&self, id: CredentialRef) -> HostFuture<'_, Secret<String>> {

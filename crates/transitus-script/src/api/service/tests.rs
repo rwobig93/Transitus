@@ -9,7 +9,10 @@ use transitus_core::model::{self as domain, ButtonBarId, FolderId, SessionId};
 use transitus_core::storage::TypedStore;
 
 use super::*;
-use crate::api::model::{CommandOutput, Event, ScreenText, SendResult, Session, TabId, TabInfo};
+use crate::api::model::{
+    CommandOutput, Event, ScreenText, SendResult, Session, TabId, TabInfo, VaultMatch,
+    VaultMatchReason,
+};
 use crate::api::prompt::UiAnswer;
 use crate::api::request::{RunCommandSpec, WaitPattern};
 use crate::api::text::{ReadTextSpec, TextPage};
@@ -28,6 +31,7 @@ mod secrets;
 mod tab_binding;
 mod tab_hold;
 mod ui;
+mod vault_find;
 
 /// A host that records what it was asked to do; `wait_for` never matches.
 #[derive(Default)]
@@ -37,6 +41,11 @@ struct FakeHost {
     vault: Vec<CredentialRef>,
     usernames: HashMap<CredentialRef, String>,
     name_lookups: Mutex<Vec<CredentialRef>>,
+    /// The vault entries `vault_find` knows by label; any other label is missing.
+    labels: HashMap<String, CredentialRef>,
+    /// Answers every `vault_find` label as unavailable, like a vault never unlocked.
+    no_vault: bool,
+    label_lookups: Mutex<Vec<Vec<String>>>,
     secret_reads: AtomicUsize,
     validators: ProfileValidators,
     /// What `ui` answers; it never answers when absent.
@@ -180,6 +189,22 @@ impl Host for FakeHost {
         self.name_lookups.lock().expect("lock").extend(&ids);
         let names = self.usernames.clone();
         Box::pin(async move { Ok(names) })
+    }
+
+    fn vault_find(&self, labels: Vec<String>) -> HostFuture<'_, Vec<VaultMatch>> {
+        self.label_lookups
+            .lock()
+            .expect("lock")
+            .push(labels.clone());
+        let matches = labels
+            .into_iter()
+            .map(|label| match self.labels.get(&label) {
+                _ if self.no_vault => VaultMatch::unavailable(label),
+                Some(id) => VaultMatch::found(label, *id),
+                None => VaultMatch::unmatched(label, VaultMatchReason::Missing),
+            })
+            .collect();
+        Box::pin(async move { Ok(matches) })
     }
 
     fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {

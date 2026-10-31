@@ -84,6 +84,26 @@ impl std::fmt::Debug for EntrySummary {
     }
 }
 
+/// What [`crate::Vault::find_labels`] found for one asked label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelOutcome {
+    /// Exactly one entry has the label.
+    Found(CredentialRef),
+    /// No entry has the label.
+    Missing,
+    /// Several entries have the label; labels are not unique.
+    Ambiguous,
+    /// The vault was never unlocked in this process, so no label is known.
+    Unavailable,
+}
+
+/// One asked label with what [`crate::Vault::find_labels`] found for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LabelMatch {
+    pub label: String,
+    pub outcome: LabelOutcome,
+}
+
 /// The trimmed text, or which of the shared label and username rules it breaks.
 fn checked_text(raw: &str, max_chars: usize) -> Result<String, &'static str> {
     let text = raw.trim();

@@ -1461,6 +1461,64 @@ async fn the_gui_host_names_the_asked_entries_only_while_the_vault_is_unlocked()
 }
 
 #[tokio::test]
+async fn the_gui_host_finds_entries_by_label_after_the_vault_locks_and_never_without_an_unlock() {
+    use transitus_core::logging::Secret;
+    use transitus_script::api::{FindVaultRequest, VaultMatch, VaultMatchReason};
+    use transitus_vault::{EntryKind, EntryLabel, MasterPasswordKek, Vault, VaultEntry};
+
+    assert_eq!(FindVaultRequest::MAX_LABEL_CHARS, EntryLabel::MAX_CHARS);
+    let dir = tempfile::tempdir().expect("vault folder");
+    let kek = MasterPasswordKek::for_tests(Secret::new("pw".to_owned())).expect("kek");
+    let mut vault = Vault::create(dir.path(), &kek).expect("vault");
+    let mut stored = |label: &str| {
+        let entry = VaultEntry::new(EntryKind::Password(Secret::new("pw".to_owned())))
+            .with_label(label)
+            .expect("label");
+        vault.put_entry(&entry).expect("entry");
+        entry.id
+    };
+    let (unique, _, _) = (stored("netops-ro"), stored("shared"), stored("shared"));
+    vault.lock();
+    let never_unlocked = Vault::open(dir.path()).expect("open");
+    let vault = Arc::new(Mutex::new(vault));
+    let (events, _rx) = mpsc::unbounded_channel();
+    let host = GuiHost::new(events, VaultSlot::filled(vault.clone()));
+    let asked = || {
+        vec![
+            "netops-ro".to_owned(),
+            "shared".to_owned(),
+            "none".to_owned(),
+        ]
+    };
+
+    let locked = host.vault_find(asked()).await.expect("find");
+    assert!(!vault.lock().expect("lock").is_unlocked());
+    let unopened = GuiHost::new(
+        mpsc::unbounded_channel().0,
+        VaultSlot::filled(Arc::new(Mutex::new(never_unlocked))),
+    )
+    .vault_find(asked())
+    .await
+    .expect("find");
+    let no_vault = GuiHost::new(mpsc::unbounded_channel().0, VaultSlot::default())
+        .vault_find(asked())
+        .await
+        .expect("find");
+
+    assert_eq!(
+        locked,
+        [
+            VaultMatch::found("netops-ro".into(), unique),
+            VaultMatch::unmatched("shared".into(), VaultMatchReason::Ambiguous),
+            VaultMatch::unmatched("none".into(), VaultMatchReason::Missing),
+        ]
+    );
+    let unavailable: Vec<_> = asked().into_iter().map(VaultMatch::unavailable).collect();
+    assert_eq!(unopened, unavailable);
+    assert_eq!(no_vault, unavailable);
+}
+
+#[tokio::test]
 async fn the_gui_host_reads_a_vault_created_after_it_was_built() {
     use transitus_core::logging::Secret;
     use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};

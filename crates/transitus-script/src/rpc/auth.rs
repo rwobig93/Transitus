@@ -140,7 +140,7 @@ impl Scope {
             | R::Broadcast(_)
             | R::InvokeButton(_) => Some(Scope::TabsWrite),
             R::RunCommand(_) => Some(Scope::TabsExec),
-            R::ListVault(_) => Some(Scope::VaultList),
+            R::ListVault(_) | R::FindVault(_) => Some(Scope::VaultList),
             R::Confirm(_)
             | R::Select(_)
             | R::Choose(_)
@@ -843,6 +843,14 @@ mod tests {
                 "tabs:local"
             ])
         );
+    }
+
+    #[test]
+    fn finding_vault_entries_by_label_needs_vault_list() {
+        let request = Request::from_json("vault.find", serde_json::json!({ "labels": ["a"] }))
+            .expect("request");
+
+        assert_eq!(Scope::required_for(&request), Some(Scope::VaultList));
     }
 
     #[test]

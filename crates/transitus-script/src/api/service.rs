@@ -15,7 +15,7 @@ use super::cancel::CancelToken;
 use super::error::{ApiError, ErrorKind};
 use super::events::Events;
 use super::host::{BroadcastCaller, CallOrigin, Host, HostFuture, RunKey, SecretGrant};
-use super::model::{BroadcastResult, CommandOutput, TabId, VaultRef, WaitMatch};
+use super::model::{BroadcastResult, CommandOutput, TabId, VaultMatches, VaultRef, WaitMatch};
 use super::policy::SessionPolicy;
 use super::prompt::UiPrompt;
 use super::report::{RunProgress, RunResult, RunUpdate};
@@ -371,6 +371,11 @@ impl Api {
                 let ids = live(cancel, host.vault_entries()).await?;
                 to_json(ids.into_iter().map(VaultRef::bare).collect::<Vec<_>>())
             }
+            Request::FindVault(p) => {
+                let labels = p.checked()?;
+                let matches = live(cancel, host.vault_find(labels)).await?;
+                to_json(VaultMatches { matches })
+            }
             Request::Confirm(p) => self.ask(UiPrompt::Confirm(p), origin, cancel).await,
             Request::Select(p) => self.ask(UiPrompt::Select(p), origin, cancel).await,
             Request::Choose(p) => self.ask(UiPrompt::Choose(p), origin, cancel).await,
@@ -573,6 +578,7 @@ impl<'a> LocalShellReach<'a> {
             | R::WaitFor(_)
             | R::ListButtonBars(_)
             | R::ListVault(_)
+            | R::FindVault(_)
             | R::Confirm(_)
             | R::Select(_)
             | R::Choose(_)
@@ -638,6 +644,7 @@ impl HoldReach {
             | R::WaitFor(_)
             | R::ListButtonBars(_)
             | R::ListVault(_)
+            | R::FindVault(_)
             | R::Confirm(_)
             | R::Select(_)
             | R::Choose(_)
@@ -701,6 +708,7 @@ impl TextRead {
             | R::InvokeButton(_)
             | R::ListButtonBars(_)
             | R::ListVault(_)
+            | R::FindVault(_)
             | R::Confirm(_)
             | R::Select(_)
             | R::Choose(_)

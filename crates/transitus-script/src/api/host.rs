@@ -9,7 +9,9 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 
 use super::error::{ApiError, ErrorKind};
-use super::model::{CommandOutput, RunInfo, ScreenText, SendResult, TabId, TabInfo, WaitMatch};
+use super::model::{
+    CommandOutput, RunInfo, ScreenText, SendResult, TabId, TabInfo, VaultMatch, WaitMatch,
+};
 use super::prompt::{UiAnswer, UiPrompt};
 use super::report::RunUpdate;
 use super::request::{ButtonAnswers, RunCommandSpec, TabTargets, WaitPattern};
@@ -397,6 +399,14 @@ pub trait Host: Send + Sync {
         &self,
         ids: Vec<CredentialRef>,
     ) -> HostFuture<'_, HashMap<CredentialRef, String>>;
+
+    /// The vault entry each of `labels` (validated and trimmed) names, one match per label in
+    /// order, without any key or secret: a locked or never unlocked vault answers from the
+    /// labels it knows, and a label it cannot know is `unavailable`, not an error. A host
+    /// without a vault keeps this default.
+    fn vault_find(&self, labels: Vec<String>) -> HostFuture<'_, Vec<VaultMatch>> {
+        Box::pin(async move { Ok(labels.into_iter().map(VaultMatch::unavailable).collect()) })
+    }
 
     /// The password of a vault entry. Only [`super::Api::resolve_secret`] calls this, after
     /// the caller's [`SecretGrant`] allowed it.

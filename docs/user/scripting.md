@@ -52,7 +52,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 
 | Group | Calls |
 | --- | --- |
-| `transitus.api` | `version`: `{ major, minor }`, currently 1.3. A new minor number only adds calls, parameters or events, or fields to a result that used to be null; a removal or change bumps the major number |
+| `transitus.api` | `version`: `{ major, minor }`, currently 1.4. A new minor number only adds calls, parameters or events, or fields to a result that used to be null; a removal or change bumps the major number |
 | `transitus.run` | `info`: the run's own binding, see [Tab binding](#tab-binding); `set_progress` and `set_result`: how far the run is and what it found, see [Show progress and a result](#show-progress-and-a-result) |
 | `transitus.sessions` | `list`, `get` (what the session stores), `get_effective` (what a connect resolves, with where each value comes from, see [Profiles](#profiles)), `create`, `update`, `move`, `delete`, `connect` |
 | `transitus.folders` | `list`, `create`, `rename`, `move`, `delete` (empty folders only) |
@@ -60,7 +60,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 | `transitus.tabs` | `list`, `disconnect`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text` (read history in pages that continue where the last read ended, see [Read terminal text](#read-terminal-text)), `wait_for`, `run_command` (run a command and get what it printed, see [Run a command on a tab](#run-a-command-on-a-tab)) |
 | `transitus.broadcast` | `send`, the same as [Send to several sessions](broadcast.md); `send` takes `keys: true` to read `{key:NAME}` tokens as the send panel does (not together with `line_ending`) |
 | `transitus.button_bars` | `list`, `invoke` (`tab`, `bar`, `button`; `answers` gives the values of the button's `{prompt:Label}` questions by label and `use_defaults = true` lets the rest take their defaults, see [Button bars](button-bars.md)) |
-| `transitus.vault` | `list` entry ids, plus the user name of the entries the manifest `vault` key lists while the vault is unlocked (a locked vault gives ids only). Secrets are never returned by the API |
+| `transitus.vault` | `list` entry ids, plus the user name of the entries the manifest `vault` key lists while the vault is unlocked (a locked vault gives ids only); `find` maps entry labels to ids, see [Find a vault entry by label](#find-a-vault-entry-by-label). Secrets are never returned by the API |
 | `transitus.ui` | `confirm`, `select`, `choose`, `checklist`, `input`, `form`, `secret`: ask the user a question in a dialog, see [Ask the user](#ask-the-user) |
 
 `tabs.list` reports each open tab with a `kind` of `terminal` (SSH, Telnet and serial), `remote_display` (RDP and VNC) or `files` (SFTP, SCP and FTP file managers), and its connection state. Only terminal tabs take `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command`, except that a VNC tab also takes `send_text` and `send_keys` as key presses; on the other kinds they fail with `invalid_request`. `send_text` and `send_keys` return `{ skipped }`, the number of characters a VNC desktop has no key for and that were left out (0 for a terminal tab). `tabs.disconnect` works on every kind. A script that switches on `kind` should handle values it does not know
@@ -335,6 +335,29 @@ end
 
 When `sudo` still has cached credentials it does not ask, the prompt never appears and nothing is typed. With `-S` on a terminal tab `sudo` still switches echo off, so the password does not show. The command line holds the question's text too: anchor `prompt` with `^` so only the line `sudo` prints matches
 
+### Find a vault entry by label
+
+`vault.find` turns vault entry labels into ids, for a script that names the credential of a session by its label (for example from an inventory). It needs the `vault:list` scope and takes `labels`, 1 to 256 labels of at most 128 characters each. The labels are matched exactly and case-sensitively after trimming. The result holds one match per label, in the order asked: `{ label, id }` with the id of the one entry that has the label, or `id` null with a `reason`
+
+- `missing`: no entry has the label
+- `ambiguous`: several entries share the label (labels need not be unique), so none is picked
+- `unavailable`: the vault was not unlocked since Transitus started, or there is none. A headless run (`transitus-cli run-script` without a window) unlocks the vault with its [unattended key](vault.md#unattended-unlock) and gets `unavailable` without one. Leave the credential of the session unchanged and report it
+
+Only the labels asked for are answered: there is no way to list labels, and no user name or secret comes back. Labels stay encrypted on disk; Transitus reads them when you unlock the vault and keeps them in memory, also after the vault locks, until it exits. A rename made by another process shows after the next unlock, and an entry deleted by another process is never returned.
+
+```lua
+-- transitus:capabilities
+-- api = ["vault:list"]
+
+local found = transitus.vault.find{ labels = { "netops-ro" } }
+local match = found.matches[1]
+if match.id then
+  print("credential", match.id)
+else
+  print("no credential: " .. match.reason)
+end
+```
+
 ### Script parameters
 
 A script can declare the values it takes in a `transitus:parameters` block at the top, next to its [manifest](#capabilities-what-a-script-may-touch). Transitus checks the values before the script starts, fills in the defaults and asks for the ones that are missing in a form: in the Scripts panel, or on the command line with `transitus-cli run-script --ask`. The Scripts panel lists the declared names under the script. The block is TOML in comment lines, started by a `transitus:parameters` line, with one `[[parameter]]` table per value:
@@ -445,7 +468,7 @@ A run acts on one tab only: the tab it was started from. Transitus enforces this
 
 - A call on another tab fails with `tab_out_of_scope`, and a run bound to no tab fails every tab call with `tab_not_bound`. The calls that act on a tab are `tabs.disconnect`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text`, `wait_for`, `run_command`, `button_bars.invoke`, `broadcast.send` and a `ui` question that names a `tab`
 - `broadcast.send` must name the run's tab with `target = { kind = "tabs", tabs = { TAB } }`; the other targets (`current_tab`, `all_tabs_in_window`, `all_tiles_in_view`, `group`) can reach other tabs and are refused
-- `tabs.list`, the `sessions`, `folders` and `profiles` groups and `vault.list` work as before, and a `ui` question without a `tab` opens in the window of the run's tab
+- `tabs.list`, the `sessions`, `folders` and `profiles` groups, `vault.list` and `vault.find` work as before, and a `ui` question without a `tab` opens in the window of the run's tab
 - A tab the script opens itself with `sessions.connect` is another tab: acting on it needs `tabs:any`
 - A local shell tab also needs `tabs:local` for `send_text`, `send_keys`, `run_command` (shell mode only: exec mode needs an SSH tab) and `button_bars.invoke`, and a `broadcast.send` whose target includes a local shell tab fails with `tab_out_of_scope` without sending anything. `tabs.list` marks such a tab with `local_shell: true`
 - Once the run's tab is closed, or when it is a restored tab that has not connected yet (connect it, then start the script again), its next tab call fails with `tab_gone`

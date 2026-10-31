@@ -19,9 +19,9 @@ use super::effective::EffectiveSession;
 use super::error::{ApiError, ErrorKind};
 use super::model::{
     BroadcastResult, BroadcastTarget, ButtonBarIdSchema, ButtonBarSummary, CommandMode,
-    CommandOutput, Folder, FolderIdSchema, LineEnding, NewProfile, Profile, ProfileDeleted,
-    ProfileIdSchema, ProfileKind, ProfileSummary, RunInfo, ScreenText, SendResult, Session,
-    SessionIdSchema, TabId, TabInfo, VaultRef, WaitMatch,
+    CommandOutput, FindVaultRequest, Folder, FolderIdSchema, LineEnding, NewProfile, Profile,
+    ProfileDeleted, ProfileIdSchema, ProfileKind, ProfileSummary, RunInfo, ScreenText, SendResult,
+    Session, SessionIdSchema, TabId, TabInfo, VaultMatches, VaultRef, WaitMatch,
 };
 use super::report::{SetProgressRequest, SetResultRequest};
 use super::text::{ReadTextRequest, TextPage};
@@ -1414,6 +1414,8 @@ methods! {
     InvokeButton = "button_bars.invoke", InvokeButtonRequest => ();
     /// Vault entries by id; an in-app script also gets the user name of the entries its manifest `vault` list names while the vault is unlocked. No password is ever returned.
     ListVault = "vault.list", NoParams => Vec<VaultRef>;
+    /// Looks up vault entries by label without unlocking the vault: for each label (exact, case-sensitive after trimming) the id of the one entry that has it, or `id` null with a `reason` of `missing`, `ambiguous` (several entries share the label) or `unavailable` (the vault was not unlocked since the app started, or there is none). Labels are read when the vault is unlocked, so a rename made by another process shows after the next unlock. Only the labels asked for are answered; no list of labels, user name or secret is returned.
+    FindVault = "vault.find", FindVaultRequest => VaultMatches;
     /// Asks the user a yes/no question in a dialog; an unattended run gets `default` or fails.
     Confirm = "ui.confirm", ConfirmRequest => Confirmed, serial;
     /// Asks the user to pick one entry of a list; an unattended run gets `default` or fails.
@@ -1475,7 +1477,8 @@ impl Request {
             | R::SetDefaultProfile(_)
             | R::ListTabs(_)
             | R::ListButtonBars(_)
-            | R::ListVault(_) => TabTargets::None,
+            | R::ListVault(_)
+            | R::FindVault(_) => TabTargets::None,
             R::Disconnect(p) | R::ReadScreen(p) => TabTargets::One(p.tab),
             R::SendText(p) => TabTargets::One(p.tab),
             R::SendKeys(p) => TabTargets::One(p.tab),
@@ -2140,6 +2143,7 @@ mod tests {
         ("button_bars.list", Reach::NoTab),
         ("button_bars.invoke", Reach::Tab1),
         ("vault.list", Reach::NoTab),
+        ("vault.find", Reach::NoTab),
         ("ui.confirm", Reach::NoTab),
         ("ui.select", Reach::NoTab),
         ("ui.choose", Reach::NoTab),

@@ -14,14 +14,22 @@ use transitus_core::settings::LockedFields;
 use transitus_script::api::{
     Api, ApiError, BroadcastCaller, CallOrigin, CancelToken, CommandMode, CommandOutput,
     CompletedBy, ErrorKind, Host, HostFuture, Request, RunCommandSpec, ScreenText, ScriptError,
-    SendResult, TabId, TabInfo, WaitMatch, WaitPattern,
+    SendResult, TabId, TabInfo, VaultMatch, VaultMatchReason, WaitMatch, WaitPattern,
 };
 use transitus_script::host::{
     EngineRegistry, Manifest, MemoryLog, Parameters, RunOrigin, RunRequest, ScriptHost,
 };
+use uuid::Uuid;
 
-/// A host with no GUI: nothing is open and nothing can connect.
-struct NoGui;
+/// The vault entry that `netops-ro` names in [`NoGui`].
+const NETOPS_RO: CredentialRef = CredentialRef(Uuid::from_u128(0x6e65_746f_7073));
+
+/// A host with no GUI: nothing is open and nothing can connect. Its vault knows the labels
+/// `netops-ro` (one entry) and `shared` (two entries), or, with `vault_known` false, was never
+/// unlocked.
+struct NoGui {
+    vault_known: bool,
+}
 
 impl Host for NoGui {
     fn tabs(&self) -> HostFuture<'_, Vec<TabInfo>> {
@@ -95,6 +103,21 @@ impl Host for NoGui {
         Box::pin(async { Ok(Default::default()) })
     }
 
+    fn vault_find(&self, labels: Vec<String>) -> HostFuture<'_, Vec<VaultMatch>> {
+        let known = self.vault_known;
+        Box::pin(async move {
+            Ok(labels
+                .into_iter()
+                .map(|label| match (known, label.as_str()) {
+                    (false, _) => VaultMatch::unavailable(label),
+                    (true, "netops-ro") => VaultMatch::found(label, NETOPS_RO),
+                    (true, "shared") => VaultMatch::unmatched(label, VaultMatchReason::Ambiguous),
+                    (true, _) => VaultMatch::unmatched(label, VaultMatchReason::Missing),
+                })
+                .collect())
+        })
+    }
+
     fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
         Box::pin(async { Err(ApiError::not_found("no vault")) })
     }
@@ -110,8 +133,22 @@ struct Lab {
 
 impl Lab {
     fn new() -> Self {
+        Self::with_vault(true)
+    }
+
+    /// A lab whose vault was never unlocked, so no label is known.
+    fn without_unlocked_vault() -> Self {
+        Self::with_vault(false)
+    }
+
+    fn with_vault(vault_known: bool) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        let api = Api::open(dir.path(), LockedFields::default(), Arc::new(NoGui)).expect("api");
+        let api = Api::open(
+            dir.path(),
+            LockedFields::default(),
+            Arc::new(NoGui { vault_known }),
+        )
+        .expect("api");
         Self {
             _dir: dir,
             api: Arc::new(api),
@@ -189,6 +226,28 @@ fn example_path(example: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples")
         .join(example)
+}
+
+#[test]
+fn vault_find_answers_each_label_with_an_id_or_a_reason() {
+    let found = Lab::new().call(
+        "vault.find",
+        json!({ "labels": [" netops-ro ", "shared", "nothing"] }),
+    );
+    let unavailable = Lab::without_unlocked_vault().call("vault.find", json!({ "labels": ["a"] }));
+
+    assert_eq!(
+        found,
+        json!({ "matches": [
+            { "label": "netops-ro", "id": NETOPS_RO.0.to_string() },
+            { "label": "shared", "id": null, "reason": "ambiguous" },
+            { "label": "nothing", "id": null, "reason": "missing" },
+        ] })
+    );
+    assert_eq!(
+        unavailable,
+        json!({ "matches": [{ "label": "a", "id": null, "reason": "unavailable" }] })
+    );
 }
 
 #[test]

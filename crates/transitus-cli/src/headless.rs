@@ -12,7 +12,7 @@ use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::storage::{FileLock, LockError, ensure_private_dir};
 use transitus_script::api::{
     Api, ApiError, BroadcastCaller, ErrorKind, Host, HostFuture, ProfileValidators, ScreenText,
-    SendResult, TabId, TabInfo, WaitMatch, WaitPattern,
+    SendResult, TabId, TabInfo, VaultMatch, VaultMatchReason, WaitMatch, WaitPattern,
 };
 use transitus_script::python::{PythonConfig, PythonRunner};
 use transitus_script::rpc::{
@@ -20,7 +20,7 @@ use transitus_script::rpc::{
 };
 use transitus_ssh::profile::AlgorithmValidator;
 use transitus_term::stored_rules::HighlightValidator;
-use transitus_vault::{EntryKind, VaultError};
+use transitus_vault::{EntryKind, LabelMatch, LabelOutcome, VaultError};
 
 use crate::exit::{Exit, Failure};
 use crate::vault_cmd::{UnattendedVault, Unavailable};
@@ -171,10 +171,38 @@ impl Host for HeadlessHost {
         Box::pin(async move { Ok(names) })
     }
 
+    fn vault_find(&self, labels: Vec<String>) -> HostFuture<'_, Vec<VaultMatch>> {
+        let found = self
+            .vault()
+            .ok()
+            .and_then(|vault| vault.with_unlocked(|vault| vault.find_labels(&labels)).ok())
+            .and_then(Result::ok);
+        let matches = match found {
+            Some(found) => vault_matches(found),
+            None => labels.into_iter().map(VaultMatch::unavailable).collect(),
+        };
+        Box::pin(async move { Ok(matches) })
+    }
+
     fn resolve_password(&self, id: CredentialRef) -> HostFuture<'_, Secret<String>> {
         let password = self.password(id);
         Box::pin(async move { password })
     }
+}
+
+/// The `vault.find` answers for what the vault found, in the order asked.
+pub fn vault_matches(found: Vec<LabelMatch>) -> Vec<VaultMatch> {
+    found
+        .into_iter()
+        .map(|found| match found.outcome {
+            LabelOutcome::Found(id) => VaultMatch::found(found.label, id),
+            LabelOutcome::Missing => VaultMatch::unmatched(found.label, VaultMatchReason::Missing),
+            LabelOutcome::Ambiguous => {
+                VaultMatch::unmatched(found.label, VaultMatchReason::Ambiguous)
+            }
+            LabelOutcome::Unavailable => VaultMatch::unavailable(found.label),
+        })
+        .collect()
 }
 
 /// Serializes headless runs on one store: held for the whole run on `<data>/cli/.lock` with

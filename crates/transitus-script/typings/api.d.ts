@@ -1,4 +1,4 @@
-// Transitus automation API 1.3 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+// Transitus automation API 1.4 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 export type AlgorithmChoice = string | InlineAlgorithms;
 
@@ -402,6 +402,12 @@ export type Event =
 	| { event: "tab_opened"; tab: TabInfo }
 	| { event: "tab_state_changed"; state: TabState; tab: TabId }
 	| { event: "tab_closed"; tab: TabId };
+
+/** The vault entry labels to look up with `vault.find`. */
+export interface FindVaultRequest {
+	/** Labels to look up, each 1 to 128 characters without control characters; matched exactly and case-sensitively after trimming. */
+	labels: string[];
+}
 
 export type FlowControl = "None" | "Software" | "Hardware";
 
@@ -1696,6 +1702,30 @@ export type ValueSource =
 /** Id of a vault entry; never the secret itself. */
 export type VaultId = string;
 
+/** The answer to one label of `vault.find`: the id of the one entry with that label, or why there is none. Never a username, a secret or a label that was not asked for. */
+export interface VaultMatch {
+	/** The entry with the label; null unless exactly one entry has it. */
+	id?: VaultId | null;
+	/** The label as asked, trimmed. */
+	label: string;
+	/** Why `id` is null; left out when it is set. */
+	reason?: VaultMatchReason | null;
+}
+
+/** Why a label of `vault.find` has no id. */
+export type VaultMatchReason =
+	/** No vault entry has the label. */
+	| "missing"
+	/** Several vault entries have the label, so none is picked. */
+	| "ambiguous"
+	/** The vault has not been unlocked since the app started (or there is none), so no label is known. */
+	| "unavailable";
+
+/** The result of `vault.find`: one match per asked label, in the order asked. */
+export interface VaultMatches {
+	matches: VaultMatch[];
+}
+
 /** A vault entry by id, with the stored user name for the entries a script's manifest lists. It has no secret field: reading a secret is a separate, capability-gated call that no request reaches. */
 export interface VaultRef {
 	id: VaultId;
@@ -1970,6 +2000,8 @@ export interface Transitus {
 	vault: {
 		/** Vault entries by id; an in-app script also gets the user name of the entries its manifest `vault` list names while the vault is unlocked. No password is ever returned. */
 		list(): Promise<VaultRef[]>;
+		/** Looks up vault entries by label without unlocking the vault: for each label (exact, case-sensitive after trimming) the id of the one entry that has it, or `id` null with a `reason` of `missing`, `ambiguous` (several entries share the label) or `unavailable` (the vault was not unlocked since the app started, or there is none). Labels are read when the vault is unlocked, so a rename made by another process shows after the next unlock. Only the labels asked for are answered; no list of labels, user name or secret is returned. */
+		find(params: FindVaultRequest): Promise<VaultMatches>;
 		/** Reads the secret of a vault entry. The secret is opaque: it prints as `<secret>` and is accepted only as the `text` of `tabs.send_text`. Needs a matching `vault` entry in the script's manifest; fails with `permission_denied` without one. */
 		resolve(params: ResolveParams): Promise<Secret>;
 	};

@@ -1609,6 +1609,25 @@
         }
       ]
     },
+    "FindVaultRequest": {
+      "additionalProperties": false,
+      "description": "The vault entry labels to look up with `vault.find`.",
+      "properties": {
+        "labels": {
+          "description": "Labels to look up, each 1 to 128 characters without control characters; matched exactly\nand case-sensitively after trimming.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "labels"
+      ],
+      "type": "object"
+    },
     "FlowControl": {
       "enum": [
         "None",
@@ -6984,6 +7003,76 @@
       "format": "uuid",
       "type": "string"
     },
+    "VaultMatch": {
+      "description": "The answer to one label of `vault.find`: the id of the one entry with that label, or why\nthere is none. Never a username, a secret or a label that was not asked for.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VaultId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The entry with the label; null unless exactly one entry has it."
+        },
+        "label": {
+          "description": "The label as asked, trimmed.",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VaultMatchReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why `id` is null; left out when it is set."
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
+    "VaultMatchReason": {
+      "description": "Why a label of `vault.find` has no id.",
+      "oneOf": [
+        {
+          "const": "missing",
+          "description": "No vault entry has the label.",
+          "type": "string"
+        },
+        {
+          "const": "ambiguous",
+          "description": "Several vault entries have the label, so none is picked.",
+          "type": "string"
+        },
+        {
+          "const": "unavailable",
+          "description": "The vault has not been unlocked since the app started (or there is none), so no label\nis known.",
+          "type": "string"
+        }
+      ]
+    },
+    "VaultMatches": {
+      "description": "The result of `vault.find`: one match per asked label, in the order asked.",
+      "properties": {
+        "matches": {
+          "items": {
+            "$ref": "#/$defs/VaultMatch"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "matches"
+      ],
+      "type": "object"
+    },
     "VaultRef": {
       "description": "A vault entry by id, with the stored user name for the entries a script's manifest lists. It\nhas no secret field: reading a secret is a separate, capability-gated call that no request\nreaches.",
       "properties": {
@@ -7398,7 +7487,7 @@
   "title": "Transitus automation API",
   "x-api-version": {
     "major": 1,
-    "minor": 3
+    "minor": 4
   },
   "x-errors": {
     "api": {
@@ -7808,6 +7897,16 @@
           "$ref": "#/$defs/VaultRef"
         },
         "type": "array"
+      }
+    },
+    {
+      "description": "Looks up vault entries by label without unlocking the vault: for each label (exact, case-sensitive after trimming) the id of the one entry that has it, or `id` null with a `reason` of `missing`, `ambiguous` (several entries share the label) or `unavailable` (the vault was not unlocked since the app started, or there is none). Labels are read when the vault is unlocked, so a rename made by another process shows after the next unlock. Only the labels asked for are answered; no list of labels, user name or secret is returned.",
+      "name": "vault.find",
+      "params": {
+        "$ref": "#/$defs/FindVaultRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/VaultMatches"
       }
     },
     {

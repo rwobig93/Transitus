@@ -396,6 +396,7 @@ fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
         | R::ListButtonBars(_)
         | R::InvokeButton(_)
         | R::ListVault(_)
+        | R::FindVault(_)
         | R::Confirm(_)
         | R::Select(_)
         | R::Choose(_)

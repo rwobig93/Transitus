@@ -50,9 +50,9 @@ pub use host::{
 };
 pub use model::{
     BroadcastResult, BroadcastTarget, ButtonBarSummary, CommandMode, CommandOutput, CompletedBy,
-    Event, Folder, LineEnding, NewProfile, Profile, ProfileDeleted, ProfileKind, ProfileSummary,
-    RunInfo, ScreenText, SendResult, Session, TabId, TabInfo, TabKind, TabState, VaultRef,
-    WaitMatch,
+    Event, FindVaultRequest, Folder, LineEnding, NewProfile, Profile, ProfileDeleted, ProfileKind,
+    ProfileSummary, RunInfo, ScreenText, SendResult, Session, TabId, TabInfo, TabKind, TabState,
+    VaultMatch, VaultMatchReason, VaultMatches, VaultRef, WaitMatch,
 };
 pub use policy::SessionPolicy;
 pub use prompt::{SecretKeeper, UiAnswer, UiPrompt};

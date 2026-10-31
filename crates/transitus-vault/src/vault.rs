@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -9,9 +10,12 @@ use transitus_core::storage::{
 use uuid::Uuid;
 
 use crate::dek::{self, Dek, DekRing, WrappedDek};
-use crate::entry::{EntryCipher, EntryRecord, EntrySummary, VaultEntry, XChaChaEntryCipher};
+use crate::entry::{
+    EntryCipher, EntryRecord, EntrySummary, LabelMatch, VaultEntry, XChaChaEntryCipher,
+};
 use crate::error::{Result, VaultError};
 use crate::kek::{KekProvider, Slot};
+use crate::label_cache::LabelCache;
 use crate::rotate::PendingRotation;
 
 /// File holding the vault id and every key slot's wrapped DEK.
@@ -112,6 +116,9 @@ pub struct Vault {
     pub(crate) entries: TypedStore<EntryRecord>,
     pub(crate) cipher: Box<dyn EntryCipher>,
     pub(crate) keys: Option<DekRing>,
+    /// Entry labels as of the last unlock and this process's writes; kept by [`Vault::lock`]
+    /// so [`Vault::find_labels`] still answers, and never persisted.
+    labels: LabelCache,
     last_activity: Instant,
 }
 
@@ -146,14 +153,17 @@ impl Vault {
             Ok((new_file, ()))
         })?;
         tracing::info!(%vault_id, slot = %provider.slot(), "vault created");
-        Ok(Self {
+        let vault = Self {
             id: vault_id,
             file,
             entries,
             cipher: Box::new(XChaChaEntryCipher),
             keys: Some(DekRing::new(dek, None, None)),
+            labels: LabelCache::default(),
             last_activity: Instant::now(),
-        })
+        };
+        vault.read_labels();
+        Ok(vault)
     }
 
     /// Opens an existing vault, locked. Never creates one: a missing vault file is
@@ -167,6 +177,7 @@ impl Vault {
             entries,
             cipher: Box::new(XChaChaEntryCipher),
             keys: None,
+            labels: LabelCache::default(),
             last_activity: Instant::now(),
         })
     }
@@ -291,9 +302,20 @@ impl Vault {
             }
         };
         self.keys = Some(DekRing::new(current, file.dek_id, pending));
+        self.read_labels();
         self.last_activity = Instant::now();
         tracing::info!(vault_id = %self.id, %slot, "vault unlocked");
         Ok(())
+    }
+
+    /// Fills the label map from the entry files, decrypting label blobs only.
+    fn read_labels(&self) {
+        match self.list_labels() {
+            Ok(listing) => self.labels.replace(listing),
+            Err(err) => {
+                tracing::warn!(vault_id = %self.id, error = %err, "vault labels could not be read");
+            }
+        }
     }
 
     fn unwrap_own(&self, provider: &dyn KekProvider, wrapped: &WrappedDek) -> Result<Dek> {
@@ -356,6 +378,7 @@ impl Vault {
         self.check_keys(&self.reload()?)?;
         let record = self.cipher.encrypt(keys.write_key(), entry)?;
         self.entries.save(&record)?;
+        self.labels.set(entry.id, entry.label.clone());
         Ok(())
     }
 
@@ -371,12 +394,27 @@ impl Vault {
             AtomicWriter::temp_target(path) == Some(file_name.as_str())
         })?;
         self.entries.purge(id)?;
+        self.labels.remove(id);
         Ok(())
     }
 
     /// Ids of stored entries, read from file names; nothing is decrypted.
     pub fn list_entries(&self) -> Result<Vec<CredentialRef>> {
         Ok(self.entries.list()?)
+    }
+
+    /// The id each of `labels` names, by exact case-sensitive match after trimming, without
+    /// decrypting any secret. While unlocked the labels are read from the entry files; while
+    /// locked the map from the last unlock and this process's writes answers, so a rename by
+    /// another process shows up at the next unlock. Entries whose file is gone are never
+    /// returned. A vault that was never unlocked answers
+    /// [`LabelOutcome::Unavailable`](crate::LabelOutcome::Unavailable) for every label.
+    pub fn find_labels(&self, labels: &[String]) -> Result<Vec<LabelMatch>> {
+        if self.is_unlocked() {
+            self.labels.refresh(self.list_labels()?);
+        }
+        let listed: HashSet<_> = self.list_entries()?.into_iter().collect();
+        Ok(self.labels.matches(labels, &listed))
     }
 
     /// Every entry id with its label, decrypting the label blobs only - no secret is
@@ -538,6 +576,11 @@ impl Vault {
         }
         let resealed = change(self.cipher.as_ref(), keys.current(), &record)?;
         self.entries.save(&resealed)?;
+        let label = self
+            .cipher
+            .decrypt_label(keys.current(), &resealed)
+            .unwrap_or(None);
+        self.labels.set(id, label);
         Ok(())
     }
 

@@ -101,7 +101,7 @@ pub use environment::{
 pub use exit::{Exit, Failure};
 pub use export::ExportCommand;
 pub use forget::{ForgetHost, Report};
-pub use headless::{HeadlessHost, StoreLock};
+pub use headless::{HeadlessHost, StoreLock, vault_matches};
 pub use import::ImportCommand;
 pub use output::Output;
 pub use run::ScriptRun;

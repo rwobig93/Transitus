@@ -3,6 +3,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use transitus_core::settings::{AdminPolicy, UserSettings, resolve_settings};
@@ -12,8 +14,8 @@ use transitus_term::parser::TermParser;
 use transitus_term::reply::NullReply;
 use transitus_term::scrollback::{Scrollback, ScrollbackConfig};
 use transitus_term::session_log::{
-    LogMode, LogRetention, SessionLogConfig, SessionLogError, SessionLogPolicy, SessionLogger,
-    SessionMetadata, SweepReport, resolve_file_name,
+    DEFAULT_FILENAME_TEMPLATE, LogMode, LogRetention, LogToken, SessionLogConfig, SessionLogError,
+    SessionLogPolicy, SessionLogger, SessionMetadata, SweepReport, resolve_file_name,
 };
 
 /// 2023-11-14T22:13:20Z
@@ -27,6 +29,7 @@ fn meta() -> SessionMetadata {
     SessionMetadata {
         session: "core-sw1".into(),
         host: "10.0.0.1".into(),
+        ..SessionMetadata::default()
     }
 }
 
@@ -79,9 +82,10 @@ fn filename_values_are_sanitized_and_bad_templates_rejected() {
     let hostile = SessionMetadata {
         session: "../../etc/pass wd".into(),
         host: ".hidden".into(),
+        ..SessionMetadata::default()
     };
     let name = resolve_file_name("{session}-{host}.log", &hostile, at(0)).expect("resolve");
-    assert_eq!(name, "_._.._etc_pass_wd-_hidden.log");
+    assert_eq!(name, "etc_pass_wd-hidden.log");
     assert!(!name.contains(['/', '\\']));
 
     for bad in [
@@ -507,5 +511,468 @@ fn retention_days_convert_to_whole_days() {
     assert_eq!(
         LogRetention::age_of_days(3650),
         Duration::from_secs(3650 * DAY)
+    );
+}
+
+fn full_meta() -> SessionMetadata {
+    SessionMetadata {
+        protocol: "ssh".into(),
+        folder: "Lab".into(),
+        user: "admin".into(),
+        port: Some(22),
+        ..meta()
+    }
+}
+
+fn default_config(dir: &Path) -> SessionLogConfig {
+    SessionLogConfig {
+        filename_template: DEFAULT_FILENAME_TEMPLATE.into(),
+        ..config(dir, LogMode::Raw)
+    }
+}
+
+/// A settable clock shared between a test and the logger it drives.
+struct TestClock(Arc<AtomicU64>);
+
+impl TestClock {
+    fn new(secs: u64) -> Self {
+        Self(Arc::new(AtomicU64::new(secs)))
+    }
+
+    fn set(&self, secs: u64) {
+        self.0.store(secs, Ordering::SeqCst);
+    }
+
+    fn reader(&self) -> impl Fn() -> SystemTime + Send + 'static + use<> {
+        let shared = Arc::clone(&self.0);
+        move || at(shared.load(Ordering::SeqCst))
+    }
+}
+
+fn start_as(config: &SessionLogConfig, meta: &SessionMetadata, clock: &TestClock) -> SessionLogger {
+    SessionLogger::start_with_clock(
+        config,
+        meta,
+        SessionLogPolicy::unrestricted(),
+        clock.reader(),
+    )
+    .expect("start")
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(dir)
+        .expect("dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    found
+}
+
+/// 2023-11-14T23:59:50Z, ten seconds before UTC midnight.
+const BEFORE_MIDNIGHT: u64 = 1_700_006_390;
+
+#[test]
+fn the_default_name_is_the_local_date_and_the_session() {
+    assert_eq!(
+        resolve_file_name(DEFAULT_FILENAME_TEMPLATE, &meta(), at(EPOCH_2023)).expect("resolve"),
+        "2023-11-14_core-sw1.log"
+    );
+    let east = SessionMetadata {
+        utc_offset_seconds: 3 * 3600,
+        ..meta()
+    };
+    assert_eq!(
+        resolve_file_name(DEFAULT_FILENAME_TEMPLATE, &east, at(EPOCH_2023)).expect("resolve"),
+        "2023-11-15_core-sw1.log",
+        "22:13 UTC is already the next day three hours east"
+    );
+    let west = SessionMetadata {
+        utc_offset_seconds: -23 * 3600,
+        ..meta()
+    };
+    assert_eq!(
+        resolve_file_name(DEFAULT_FILENAME_TEMPLATE, &west, at(EPOCH_2023)).expect("resolve"),
+        "2023-11-13_core-sw1.log"
+    );
+}
+
+#[test]
+fn every_token_resolves_and_is_described() {
+    for token in LogToken::ALL {
+        assert!(!token.description().is_empty(), "{token:?}");
+        assert_eq!(LogToken::from_name(token.name()), Some(token));
+        let template = format!("{{{}}}", token.name());
+        assert!(token.is_used_in(&template));
+        let name = resolve_file_name(&template, &full_meta(), at(EPOCH_2023));
+        assert!(
+            name.as_ref().is_ok_and(|n| n.len() > ".log".len()),
+            "{token:?}: {name:?}"
+        );
+    }
+    let all: String = LogToken::ALL
+        .iter()
+        .map(|t| format!("{{{}}}", t.name()))
+        .collect::<Vec<_>>()
+        .join("_");
+    assert_eq!(
+        resolve_file_name(&all, &full_meta(), at(EPOCH_2023)).expect("resolve"),
+        "2023-11-14_221320_2023_11_14_22_13_20_core-sw1_10.0.0.1_ssh_Lab_admin_22.log"
+    );
+    assert!(!LogToken::Date.is_used_in("{session}.log"));
+    assert_eq!(LogToken::from_name("nope"), None);
+    assert!(matches!(
+        resolve_file_name("{nope}", &meta(), at(0)),
+        Err(SessionLogError::InvalidTemplate(_))
+    ));
+}
+
+#[test]
+fn a_missing_value_leaves_no_run_of_separators() {
+    for (template, expected) in [
+        (
+            "{session}_{user}_{port}_{host}.log",
+            "core-sw1_10.0.0.1.log",
+        ),
+        ("{date}_{user}.log", "2023-11-14.log"),
+        ("{user}_{session}", "core-sw1.log"),
+        ("{session}-{folder}.log", "core-sw1.log"),
+    ] {
+        assert_eq!(
+            resolve_file_name(template, &meta(), at(EPOCH_2023)).expect("resolve"),
+            expected,
+            "{template}"
+        );
+    }
+}
+
+#[test]
+fn hostile_values_never_escape_the_folder() {
+    let hostile = [
+        "../../etc/x",
+        "CON",
+        "DOM\\user@x",
+        "日本語",
+        "",
+        "...",
+        "a:b*c",
+    ];
+    for value in hostile {
+        let meta = SessionMetadata {
+            session: value.into(),
+            folder: value.into(),
+            protocol: value.into(),
+            user: value.into(),
+            host: "h".into(),
+            ..SessionMetadata::default()
+        };
+        let name = resolve_file_name(
+            "{folder}_{protocol}_{user}_{session}_{host}.log",
+            &meta,
+            at(0),
+        )
+        .expect("resolve");
+        assert!(!name.contains(['/', '\\', ':', '*']), "{name}");
+        assert!(!name.starts_with(['.', '_', '-']), "{name}");
+        assert!(name.len() > ".log".len(), "{name}");
+    }
+    let alone = |session: &str| {
+        resolve_file_name(
+            "{session}.log",
+            &SessionMetadata {
+                session: session.into(),
+                ..SessionMetadata::default()
+            },
+            at(0),
+        )
+    };
+    assert_eq!(alone("CON").expect("device name"), "_CON.log");
+    assert_eq!(alone("com1").expect("device name"), "_com1.log");
+    assert_eq!(alone("DOM\\user@x").expect("resolve"), "DOM_user_x.log");
+    assert!(matches!(
+        alone(""),
+        Err(SessionLogError::InvalidTemplate(_))
+    ));
+    assert!(matches!(
+        alone("日本語"),
+        Err(SessionLogError::InvalidTemplate(_))
+    ));
+}
+
+#[test]
+fn a_name_always_ends_in_log_and_stays_short() {
+    let name = |template: &str| resolve_file_name(template, &meta(), at(0)).expect("resolve");
+    assert_eq!(name("{session}"), "core-sw1.log");
+    assert_eq!(name("{session}.txt"), "core-sw1.txt.log");
+    assert_eq!(name("x.LOG"), "x.LOG");
+    assert!(matches!(
+        resolve_file_name(".log", &meta(), at(0)),
+        Err(SessionLogError::InvalidTemplate(_))
+    ));
+
+    let long = SessionMetadata {
+        session: "a".repeat(400),
+        ..meta()
+    };
+    let name = resolve_file_name("{date}_{session}.log", &long, at(0)).expect("resolve");
+    assert!(name.len() <= 150, "{} bytes", name.len());
+    assert!(name.starts_with("1970-01-01_aaa") && name.ends_with(".log"));
+}
+
+#[test]
+fn same_day_connections_append_behind_a_separator() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = default_config(dir.path());
+    let clock = TestClock::new(EPOCH_2023);
+    let line = "--- 2023-11-14T22:13:20+00:00 | core-sw1 | ssh admin@10.0.0.1:22 ---\n";
+
+    let first = start_as(&cfg, &full_meta(), &clock);
+    first.begin_connection();
+    first.log_raw(b"one\n");
+    first.close().expect("close");
+    let path = first.current_path();
+    let before = fs::read(&path).expect("read");
+    assert_eq!(
+        String::from_utf8(before.clone()).expect("utf8"),
+        format!("{line}one\n")
+    );
+
+    let second = start_as(&cfg, &full_meta(), &clock);
+    assert_eq!(second.current_path(), path, "same file, no suffix");
+    second.begin_connection();
+    second.log_raw(b"two\n");
+    second.close().expect("close");
+
+    let all = fs::read(&path).expect("read");
+    assert!(all.starts_with(&before), "the first bytes are untouched");
+    assert_eq!(
+        String::from_utf8(all).expect("utf8"),
+        format!("{line}one\n\n{line}two\n")
+    );
+    assert_eq!(names(dir.path()), ["2023-11-14_core-sw1.log"]);
+}
+
+#[test]
+fn the_separator_omits_missing_parts_and_strips_controls() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = default_config(dir.path());
+    let serial = SessionMetadata {
+        session: "con\u{1b}[31m\nsole".into(),
+        host: "COM3".into(),
+        protocol: "serial".into(),
+        utc_offset_seconds: -(5 * 3600 + 30 * 60),
+        ..SessionMetadata::default()
+    };
+    let logger = start_as(&cfg, &serial, &TestClock::new(EPOCH_2023));
+    logger.log_raw(b"partial");
+    logger.begin_connection();
+    logger.close().expect("close");
+    assert_eq!(
+        String::from_utf8(read_all(&logger.segment_paths())).expect("utf8"),
+        "partial\n--- 2023-11-14T16:43:20-05:30 | con[31msole | serial COM3 ---\n"
+    );
+
+    let bare = SessionLogger::start_with_clock(
+        &SessionLogConfig {
+            filename_template: "bare.log".into(),
+            ..default_config(dir.path())
+        },
+        &SessionMetadata::default(),
+        SessionLogPolicy::unrestricted(),
+        || at(EPOCH_2023),
+    )
+    .expect("start");
+    bare.begin_connection();
+    bare.close().expect("close");
+    assert_eq!(
+        fs::read_to_string(bare.current_path()).expect("read"),
+        "--- 2023-11-14T22:13:20+00:00 ---\n"
+    );
+}
+
+#[test]
+fn a_name_held_by_a_live_logger_gets_a_numbered_variant() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = default_config(dir.path());
+    let clock = TestClock::new(EPOCH_2023);
+
+    let first = start_as(&cfg, &meta(), &clock);
+    let second = start_as(&cfg, &meta(), &clock);
+    first.log_raw(b"first line\n");
+    second.log_raw(b"second line\n");
+    first.log_raw(b"first again\n");
+    second.log_raw(b"second again\n");
+    assert_eq!(
+        first.current_path().file_name().expect("name"),
+        "2023-11-14_core-sw1.log"
+    );
+    assert_eq!(
+        second.current_path().file_name().expect("name"),
+        "2023-11-14_core-sw1-2.log"
+    );
+    first.close().expect("close");
+    second.close().expect("close");
+    assert_eq!(
+        fs::read(first.current_path()).expect("read"),
+        b"first line\nfirst again\n"
+    );
+    assert_eq!(
+        fs::read(second.current_path()).expect("read"),
+        b"second line\nsecond again\n"
+    );
+
+    // Closed loggers free their names again, and a dropped one does too.
+    let third = start_as(&cfg, &meta(), &clock);
+    assert_eq!(third.current_path(), first.current_path());
+    third.log_raw(b"third\n");
+    drop(third);
+    let fourth = start_as(&cfg, &meta(), &clock);
+    assert_eq!(fourth.current_path(), first.current_path());
+    assert_eq!(
+        names(dir.path()),
+        ["2023-11-14_core-sw1-2.log", "2023-11-14_core-sw1.log"]
+    );
+    fourth.log_raw(b"fourth\n");
+    fourth.close().expect("close");
+    assert_eq!(
+        fs::read(first.current_path()).expect("read"),
+        b"first line\nfirst again\nthird\nfourth\n"
+    );
+}
+
+#[test]
+fn two_sessions_that_sanitize_to_one_name_do_not_share_a_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = default_config(dir.path());
+    let clock = TestClock::new(EPOCH_2023);
+    let named = |session: &str| SessionMetadata {
+        session: session.into(),
+        ..meta()
+    };
+    let a = start_as(&cfg, &named("core sw"), &clock);
+    let b = start_as(&cfg, &named("core/sw"), &clock);
+    assert_ne!(a.current_path(), b.current_path());
+    assert_eq!(
+        b.current_path().file_name().expect("name"),
+        "2023-11-14_core_sw-2.log"
+    );
+}
+
+#[test]
+fn at_most_ninety_nine_loggers_share_one_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = default_config(dir.path());
+    let clock = TestClock::new(EPOCH_2023);
+    let live: Vec<SessionLogger> = (0..99).map(|_| start_as(&cfg, &meta(), &clock)).collect();
+    assert_eq!(
+        live[98].current_path().file_name().expect("name"),
+        "2023-11-14_core-sw1-99.log"
+    );
+    let err = SessionLogger::start_with_clock(
+        &cfg,
+        &meta(),
+        SessionLogPolicy::unrestricted(),
+        clock.reader(),
+    )
+    .err()
+    .expect("the hundredth is refused");
+    assert!(matches!(err, SessionLogError::Io(_)), "{err}");
+    assert_eq!(names(dir.path()).len(), 99);
+}
+
+#[test]
+fn an_open_logger_moves_to_the_next_local_day_behind_a_separator() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = default_config(dir.path());
+    let clock = TestClock::new(BEFORE_MIDNIGHT);
+    let logger = start_as(&cfg, &meta(), &clock);
+    logger.begin_connection();
+    logger.log_raw(b"before\n");
+
+    clock.set(BEFORE_MIDNIGHT + 20);
+    logger.log_raw(b"after\n");
+    let paths = logger.segment_paths();
+
+    // The old day's name is free again while the logger is still open, the new one is held.
+    let old_day = start_as(&cfg, &meta(), &TestClock::new(BEFORE_MIDNIGHT));
+    assert_eq!(old_day.current_path(), paths[0]);
+    let new_day = start_as(&cfg, &meta(), &TestClock::new(BEFORE_MIDNIGHT + 20));
+    assert_eq!(
+        new_day.current_path().file_name().expect("name"),
+        "2023-11-15_core-sw1-2.log"
+    );
+    logger.close().expect("close");
+
+    assert_eq!(paths.len(), 2);
+    assert_eq!(
+        paths[0].file_name().expect("name"),
+        "2023-11-14_core-sw1.log"
+    );
+    assert_eq!(
+        paths[1].file_name().expect("name"),
+        "2023-11-15_core-sw1.log"
+    );
+    assert_eq!(logger.current_path(), paths[1]);
+    assert_eq!(
+        fs::read_to_string(&paths[0]).expect("read"),
+        "--- 2023-11-14T23:59:50+00:00 | core-sw1 | 10.0.0.1 ---\nbefore\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&paths[1]).expect("read"),
+        "--- 2023-11-15T00:00:10+00:00 | core-sw1 | 10.0.0.1 ---\nafter\n"
+    );
+}
+
+#[test]
+fn a_name_without_a_date_keeps_one_file_across_midnight() {
+    // A time of day alone does not make a name daily either.
+    for template in ["{session}.log", "{session}_{time}.log"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg = SessionLogConfig {
+            filename_template: template.into(),
+            ..config(dir.path(), LogMode::Raw)
+        };
+        let clock = TestClock::new(BEFORE_MIDNIGHT);
+        let logger = start_as(&cfg, &meta(), &clock);
+        logger.log_raw(b"before\n");
+        clock.set(BEFORE_MIDNIGHT + 20);
+        logger.log_raw(b"after\n");
+        logger.close().expect("close");
+
+        assert_eq!(logger.segment_paths().len(), 1, "{template}");
+        assert_eq!(
+            fs::read(logger.current_path()).expect("read"),
+            b"before\nafter\n"
+        );
+    }
+}
+
+#[test]
+fn the_local_offset_decides_when_the_day_changes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = default_config(dir.path());
+    let clock = TestClock::new(BEFORE_MIDNIGHT);
+    let east = SessionMetadata {
+        utc_offset_seconds: 3 * 3600,
+        ..meta()
+    };
+    let logger = start_as(&cfg, &east, &clock);
+    assert_eq!(
+        logger.current_path().file_name().expect("name"),
+        "2023-11-15_core-sw1.log"
+    );
+
+    // UTC midnight is 03:00 here: the day goes on.
+    clock.set(BEFORE_MIDNIGHT + 20);
+    logger.log_raw(b"one\n");
+    assert_eq!(logger.segment_paths().len(), 1);
+
+    // Local midnight is 21:00 UTC.
+    clock.set(BEFORE_MIDNIGHT + 21 * 3600 + 20);
+    logger.log_raw(b"two\n");
+    let paths = logger.segment_paths();
+    assert_eq!(paths.len(), 2);
+    assert_eq!(
+        paths[1].file_name().expect("name"),
+        "2023-11-16_core-sw1.log"
     );
 }

@@ -1242,6 +1242,100 @@ async fn session_output_is_logged_when_the_admin_default_enables_it() {
     assert!(text.contains("show version"), "{text:?}");
 }
 
+/// The transcript files of the harness's data folder, by name.
+fn log_files(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> =
+        std::fs::read_dir(dir.join(transitus_core::paths::SESSION_LOG_DIR_NAME))
+            .map(|found| {
+                found
+                    .map(|entry| entry.expect("entry").file_name().to_string_lossy().into())
+                    .collect()
+            })
+            .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// `session` as a file name stem, the way the log name resolver writes it.
+fn log_stem(session: &str) -> String {
+    let cleaned: String = session
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    cleaned.trim_matches(['_', '-', '.']).to_owned()
+}
+
+fn local_date() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_log_is_named_after_the_local_date_and_two_tabs_do_not_share_one() {
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let dir = h.dir.path().to_owned();
+    h.sessions.set_data_dir(&dir);
+    h.effective.session_logging_default = true;
+    h.locked.session_logging_default = true;
+    let request = quick_request(QuickProtocol::Telnet, 23);
+
+    let date = local_date();
+    let first = connect_quick(&mut h, &request);
+    let second = connect_quick(&mut h, &request);
+    let title = h.sessions.spec(first).expect("spec").title.clone();
+    let stem = log_stem(&title);
+    // The date is read on both sides of the connects so a midnight in between cannot fail this.
+    let expected = |date: &str| vec![format!("{date}_{stem}-2.log"), format!("{date}_{stem}.log")];
+    let found = log_files(&dir);
+    assert!(
+        found == expected(&date) || found == expected(&local_date()),
+        "{found:?}"
+    );
+    close_tab(&mut h, first);
+    close_tab(&mut h, second);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reconnect_appends_to_the_same_log_behind_a_separator() {
+    let transport = RecordingTransport::new();
+    let peer = transport.peer();
+    let mut h = Harness::new(Recording(transport));
+    let dir = h.dir.path().to_owned();
+    h.sessions.set_data_dir(&dir);
+    h.effective.session_logging_default = true;
+    h.locked.session_logging_default = true;
+    let tab = connect_quick(&mut h, &quick_request(QuickProtocol::Telnet, 23));
+    states_until(&mut h, tab, is_connected).await;
+    peer.send(b"first connection\r\n").await;
+    wait_for_screen(&mut h, tab, "first connection").await;
+
+    bar(&mut h, tab, BarAction::Disconnect);
+    bar(&mut h, tab, BarAction::Reconnect);
+    states_until(&mut h, tab, is_connected).await;
+    peer.send(b"second connection\r\n").await;
+    wait_for_screen(&mut h, tab, "second connection").await;
+    close_tab(&mut h, tab);
+
+    let found = log_files(&dir);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let text = std::fs::read_to_string(
+        dir.join(transitus_core::paths::SESSION_LOG_DIR_NAME)
+            .join(&found[0]),
+    )
+    .expect("log");
+    let lines: Vec<&str> = text.lines().collect();
+    let separators = lines.iter().filter(|l| l.starts_with("--- ")).count();
+    assert_eq!(separators, 2, "{text:?}");
+    let at = |needle: &str| lines.iter().position(|l| l.contains(needle)).expect(needle);
+    assert!(at("first connection") < lines.iter().rposition(|l| l.starts_with("--- ")).unwrap());
+    assert!(lines.iter().rposition(|l| l.starts_with("--- ")).unwrap() < at("second connection"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admin_lock_keeps_session_logging_off() {
     let transport = RecordingTransport::new();
@@ -1343,6 +1437,7 @@ fn log_settings_decide_by_choice_default_and_admin_lock() {
                 SessionLogPolicy::unrestricted()
             },
             directory: None,
+            name_format: None,
         };
         assert_eq!(
             settings.wanted(choice),

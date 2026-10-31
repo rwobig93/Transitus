@@ -298,8 +298,8 @@ pub struct ConnectSpec {
     /// The user name was typed at the prompt, so it is remembered for the session key; a name
     /// from the stored session or a quick connect's `user@` is not.
     pub username_typed: bool,
-    /// The name of the folder holding the saved session, read only when its tab title shows
-    /// it ([`folder_for_title`]).
+    /// The name of the folder holding the saved session, read only when its tab title or the
+    /// session log file name shows it ([`folder_for_title`], [`folder_name`]).
     pub folder: Option<String>,
     /// An SFTP, SCP or FTP session: the target opens a file-manager tab (`files`), never a
     /// terminal.
@@ -1032,6 +1032,12 @@ pub fn folder_for_title(dir: &Path, session: &Session) -> Option<String> {
     {
         return None;
     }
+    folder_name(dir, session)
+}
+
+/// The name of the folder holding `session`; `None` when it cannot be read or the session sits
+/// at the top level.
+pub fn folder_name(dir: &Path, session: &Session) -> Option<String> {
     let folder = session.folder?;
     let store = TypedStore::<Folder>::open(dir, FOLDER_BACKUPS).ok()?;
     let loaded = store.load(folder).ok()?;

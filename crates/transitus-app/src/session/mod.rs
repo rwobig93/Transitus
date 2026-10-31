@@ -90,7 +90,8 @@ use transitus_term::parser::TermEvent;
 use transitus_term::scrollback::ScrollbackConfig;
 use transitus_term::security_gate::SharedEscapePolicy;
 use transitus_term::session_log::{
-    LogRetention, SessionLogConfig, SessionLogPolicy, SessionLogger, SessionMetadata, SweepReport,
+    LogRetention, LogToken, SessionLogConfig, SessionLogPolicy, SessionLogger, SessionMetadata,
+    SweepReport, resolve_file_name,
 };
 use transitus_vault::Vault;
 
@@ -278,9 +279,18 @@ struct LogSettings {
     enabled: bool,
     policy: SessionLogPolicy,
     directory: Option<PathBuf>,
+    /// The custom file name format; `None` for the default.
+    name_format: Option<String>,
 }
 
 impl LogSettings {
+    /// Whether the file name format shows the folder, which is then read for the spec.
+    fn needs_folder(&self) -> bool {
+        self.name_format
+            .as_deref()
+            .is_some_and(|format| LogToken::Folder.is_used_in(format))
+    }
+
     /// Whether a session with the logging `choice` writes a transcript; an admin lock beats it.
     fn wanted(&self, choice: SessionLogging) -> bool {
         if self.policy.is_forced_off() {
@@ -397,6 +407,7 @@ impl Sessions {
                 enabled: false,
                 policy: SessionLogPolicy::unrestricted(),
                 directory: None,
+                name_format: None,
             },
             file_opens: Vec::new(),
             reduced_motion: false,
@@ -911,7 +922,11 @@ impl Sessions {
         let mut spec =
             ConnectSpec::from_session(&session, &profiles, &store, &effective.proxy, locked.proxy)?;
         let resolved = profiles.materialise(&session);
-        spec.folder = spec::folder_for_title(dir, &resolved);
+        spec.folder = if self.log_settings(effective, locked).needs_folder() {
+            spec::folder_name(dir, &resolved)
+        } else {
+            spec::folder_for_title(dir, &resolved)
+        };
         Ok(spec)
     }
 
@@ -1020,6 +1035,7 @@ impl Sessions {
                 .data_dir
                 .as_ref()
                 .map(|dir| dir.join(transitus_core::paths::SESSION_LOG_DIR_NAME)),
+            name_format: None,
         }
     }
 
@@ -1290,17 +1306,31 @@ impl Sessions {
             return None;
         }
         let directory = self.log.directory.clone()?;
-        let config = SessionLogConfig {
+        let mut config = SessionLogConfig {
             enabled: true,
             directory,
             ..SessionLogConfig::default()
         };
+        let context = spec.title_context();
         let meta = SessionMetadata {
             session: spec.title.clone(),
             host: spec
                 .host_port()
                 .map_or_else(|| spec.endpoint(), |(host, _)| host.to_owned()),
+            protocol: context.protocol.to_owned(),
+            folder: context.folder.unwrap_or_default(),
+            user: context.user.unwrap_or_default(),
+            port: context.port,
+            utc_offset_seconds: chrono::Local::now().offset().local_minus_utc(),
         };
+        if let Some(format) = &self.log.name_format {
+            match resolve_file_name(format, &meta, SystemTime::now()) {
+                Ok(_) => config.filename_template.clone_from(format),
+                Err(err) => {
+                    tracing::warn!(error = %err, "the session log file name format is unusable, using the default");
+                }
+            }
+        }
         match SessionLogger::start(&config, &meta, self.log.policy) {
             Ok(logger) => Some(logger),
             Err(err) => {
@@ -1369,6 +1399,9 @@ impl Sessions {
             _forwards: driver,
             exec: None,
         });
+        if let Some(logger) = &entry.logger {
+            logger.begin_connection();
+        }
         #[cfg(test)]
         if let Some(collected) = &mut self.collected {
             collected.push((tab, generation, events));

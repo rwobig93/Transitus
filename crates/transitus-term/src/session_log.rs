@@ -46,24 +46,41 @@
 //!
 //! # File naming and rotation
 //!
-//! The file name comes from [`SessionLogConfig::filename_template`] with
-//! `{session}`, `{host}`, `{date}` (UTC `YYYY-MM-DD`) and `{time}` (UTC
-//! `HHMMSS`) resolved by [`resolve_file_name`]. Substituted values are
+//! The file name comes from [`SessionLogConfig::filename_template`], whose
+//! `{token}` variables ([`LogToken`]) [`resolve_file_name`] fills in with the
+//! session's values and its local date and time. Substituted values are
 //! sanitized (anything but ASCII alphanumerics, `-`, `_`, `.` becomes `_`, and
-//! a leading `.` is replaced) and literal template text may not contain path
-//! separators or characters illegal in Windows file names, so the result is
-//! always a single file name inside [`SessionLogConfig::directory`].
+//! `_`, `-`, `.` are trimmed from their ends) and literal template text may not
+//! contain path separators or characters illegal in Windows file names, so the
+//! result is always a single file name inside [`SessionLogConfig::directory`].
+//! A name that does not end in `.log` gets it, so [`LogRetention`] still sees
+//! the file. The default template, [`DEFAULT_FILENAME_TEMPLATE`], is one file
+//! per session and local day.
 //!
-//! Rotation is size-based ([`SessionLogConfig::max_segment_bytes`]) rather
-//! than session-based: a session is what can run for days, so a per-session
-//! file alone would still grow unbounded. Segment 0 is the resolved name
-//! (`a.log`); later segments insert a counter before the extension (`a.1.log`,
-//! `a.2.log`). A write that would push the current segment past the limit
-//! starts the next segment first, and a single write is never split, so a
-//! segment may exceed the limit by at most one write (one line when
-//! timestamps are on) and concatenating the segments in order reproduces the
-//! logged stream exactly. Files are opened in append mode and never
-//! truncated; old segments are only removed by the opt-in [`LogRetention::sweep`].
+//! Connections do not get files of their own: every connection to a session
+//! on the same day appends to the same file (files are opened in append mode
+//! and never truncated), and [`SessionLogger::begin_connection`] writes a
+//! separator line ahead of each connection's output. That line is the one
+//! deliberate addition to the byte stream in raw mode, and only exists when
+//! that method is called. A logger still open when the local day changes
+//! moves on to the new day's file (when the name depends on the date) and
+//! writes the separator line first.
+//!
+//! Two live writers on one file would interleave mid-line and make each
+//! one's size accounting drift, so a process-wide registry hands a file name
+//! to one live logger at a time: a logger that finds its name held takes
+//! `name-2.log`, `name-3.log`, and so on. Closing or dropping the logger frees
+//! the name for the next connection, which appends to it.
+//!
+//! Rotation is size-based ([`SessionLogConfig::max_segment_bytes`]) on top of
+//! that, because a session is what can run for days. Segment 0 is the
+//! resolved name (`a.log`); later segments insert a counter before the
+//! extension (`a.1.log`, `a.2.log`). A write that would push the current
+//! segment past the limit starts the next segment first, and a single write
+//! is never split, so a segment may exceed the limit by at most one write (one
+//! line when timestamps are on) and concatenating the segments in order
+//! reproduces the logged stream exactly. Old segments are only removed by the
+//! opt-in [`LogRetention::sweep`].
 //!
 //! # Permissions
 //!
@@ -93,15 +110,15 @@
 //! parser; later writes are ignored. A write error is not surfaced through
 //! `feed`: it stops the log and is reported by [`SessionLogger::take_error`].
 
-use std::fmt::Write as _;
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
-use time::OffsetDateTime;
+use time::{OffsetDateTime, UtcOffset};
 use transitus_core::settings::{EffectiveSettings, LockedFields};
 
 use crate::parser::TextSink;
@@ -112,7 +129,15 @@ const WRITE_BUFFER_BYTES: usize = 32 * 1024;
 pub const DEFAULT_MAX_SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Default file name template.
-pub const DEFAULT_FILENAME_TEMPLATE: &str = "{host}_{session}_{date}_{time}.log";
+pub const DEFAULT_FILENAME_TEMPLATE: &str = "{date}_{session}.log";
+
+/// Longest file name, extension included, before the counters of a size segment (`.NN`) and of
+/// a name held by another live logger (`-NN`) are added.
+const MAX_NAME_BYTES: usize = 150;
+const COUNTER_RESERVE: usize = 6;
+
+/// Most live loggers that can share one resolved name (`name.log`, `name-2.log`, ...).
+const MAX_LIVE_NAMES: u32 = 99;
 
 /// What a session log contains.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,12 +179,203 @@ impl Default for SessionLogConfig {
     }
 }
 
-/// Values substituted into the filename template.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Values substituted into the filename template. Values are raw: the resolver sanitizes them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionMetadata {
     /// Session name or id chosen by the caller.
     pub session: String,
     pub host: String,
+    /// Lowercase protocol slug (`ssh`, `sftp`, `telnet`, `serial`, `local`, ...).
+    pub protocol: String,
+    /// Name of the folder holding the saved session; empty for none.
+    pub folder: String,
+    /// Login name; empty when not known at connect.
+    pub user: String,
+    /// Empty for serial and local sessions.
+    pub port: Option<u16>,
+    /// Offset of the local time zone from UTC. Dates and times in file names and in the
+    /// connection line use it; line timestamps inside the file stay UTC.
+    pub utc_offset_seconds: i32,
+}
+
+impl SessionMetadata {
+    fn utc_offset(&self) -> UtcOffset {
+        UtcOffset::from_whole_seconds(self.utc_offset_seconds).unwrap_or(UtcOffset::UTC)
+    }
+
+    /// The separator line that introduces a connection's output.
+    fn connection_line(&self, when: SystemTime) -> String {
+        let local = OffsetDateTime::from(when).to_offset(self.utc_offset());
+        let offset = local.offset();
+        let mut line = format!(
+            "--- {:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}{:02}:{:02}",
+            local.year(),
+            u8::from(local.month()),
+            local.day(),
+            local.hour(),
+            local.minute(),
+            local.second(),
+            if offset.is_negative() { '-' } else { '+' },
+            offset.whole_hours().abs(),
+            offset.minutes_past_hour().abs(),
+        );
+        let clean = |value: &str| {
+            value
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+        };
+        let session = clean(&self.session);
+        if !session.is_empty() {
+            line.push_str(" | ");
+            line.push_str(&session);
+        }
+        let mut endpoint = clean(&self.protocol);
+        let (user, host) = (clean(&self.user), clean(&self.host));
+        let mut target = String::new();
+        if !user.is_empty() {
+            target.push_str(&user);
+            target.push('@');
+        }
+        target.push_str(&host);
+        if let Some(port) = self.port.filter(|_| !host.is_empty()) {
+            target.push_str(&format!(":{port}"));
+        }
+        if !target.is_empty() {
+            if !endpoint.is_empty() {
+                endpoint.push(' ');
+            }
+            endpoint.push_str(&target);
+        }
+        if !endpoint.is_empty() {
+            line.push_str(" | ");
+            line.push_str(&endpoint);
+        }
+        line.push_str(" ---");
+        line
+    }
+}
+
+/// A `{variable}` of the file name template.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogToken {
+    Date,
+    Time,
+    Year,
+    Month,
+    Day,
+    Hour,
+    Minute,
+    Second,
+    Session,
+    Host,
+    Protocol,
+    Folder,
+    User,
+    Port,
+}
+
+impl LogToken {
+    pub const ALL: [Self; 14] = [
+        Self::Date,
+        Self::Time,
+        Self::Year,
+        Self::Month,
+        Self::Day,
+        Self::Hour,
+        Self::Minute,
+        Self::Second,
+        Self::Session,
+        Self::Host,
+        Self::Protocol,
+        Self::Folder,
+        Self::User,
+        Self::Port,
+    ];
+
+    /// The text between the braces.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Date => "date",
+            Self::Time => "time",
+            Self::Year => "year",
+            Self::Month => "month",
+            Self::Day => "day",
+            Self::Hour => "hour",
+            Self::Minute => "minute",
+            Self::Second => "second",
+            Self::Session => "session",
+            Self::Host => "host",
+            Self::Protocol => "protocol",
+            Self::Folder => "folder",
+            Self::User => "user",
+            Self::Port => "port",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Date => "Local date, YYYY-MM-DD",
+            Self::Time => "Local time, HHMMSS",
+            Self::Year => "Local year, four digits",
+            Self::Month => "Local month, two digits",
+            Self::Day => "Local day of the month, two digits",
+            Self::Hour => "Local hour, 00 to 23",
+            Self::Minute => "Local minute, two digits",
+            Self::Second => "Local second, two digits",
+            Self::Session => "Name of the session",
+            Self::Host => "Host name or address",
+            Self::Protocol => "ssh, sftp, scp, ftp, ftps, telnet, serial or local",
+            Self::Folder => "Name of the folder holding the saved session, empty for none",
+            Self::User => "Login name, empty when it is asked for after connecting",
+            Self::Port => "Port number, empty for serial and local sessions",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|token| token.name() == name)
+    }
+
+    /// Whether `template` has this token in it.
+    pub fn is_used_in(self, template: &str) -> bool {
+        template.contains(&format!("{{{}}}", self.name()))
+    }
+
+    /// Whether `template` names the date, so it resolves to a new name each local day.
+    fn dates(template: &str) -> bool {
+        [Self::Date, Self::Year, Self::Month, Self::Day]
+            .into_iter()
+            .any(|token| token.is_used_in(template))
+    }
+
+    fn value(self, meta: &SessionMetadata, local: OffsetDateTime) -> String {
+        match self {
+            Self::Date => format!(
+                "{:04}-{:02}-{:02}",
+                local.year(),
+                u8::from(local.month()),
+                local.day()
+            ),
+            Self::Time => format!(
+                "{:02}{:02}{:02}",
+                local.hour(),
+                local.minute(),
+                local.second()
+            ),
+            Self::Year => format!("{:04}", local.year()),
+            Self::Month => format!("{:02}", u8::from(local.month())),
+            Self::Day => format!("{:02}", local.day()),
+            Self::Hour => format!("{:02}", local.hour()),
+            Self::Minute => format!("{:02}", local.minute()),
+            Self::Second => format!("{:02}", local.second()),
+            Self::Session => sanitize(&meta.session),
+            Self::Host => sanitize(&meta.host),
+            Self::Protocol => sanitize(&meta.protocol),
+            Self::Folder => sanitize(&meta.folder),
+            Self::User => sanitize(&meta.user),
+            Self::Port => meta.port.map(|port| port.to_string()).unwrap_or_default(),
+        }
+    }
 }
 
 /// Admin policy verdict for session logging.
@@ -206,14 +422,16 @@ pub enum SessionLogError {
     Io(#[from] io::Error),
 }
 
-/// Resolves `template` for `meta` at `when` (UTC) to a single file name.
+/// Resolves `template` for `meta` at `when` to a single file name ending in `.log`, with the
+/// date and time in the local time zone of `meta`.
 pub fn resolve_file_name(
     template: &str,
     meta: &SessionMetadata,
     when: SystemTime,
 ) -> Result<String, SessionLogError> {
-    let dt = OffsetDateTime::from(when);
+    let local = OffsetDateTime::from(when).to_offset(meta.utc_offset());
     let mut out = String::new();
+    let mut dropped = false;
     let mut rest = template;
     while let Some(open) = rest.find(['{', '}']) {
         check_literal(&rest[..open], &mut out)?;
@@ -224,36 +442,71 @@ pub fn resolve_file_name(
         let close = tail
             .find('}')
             .ok_or_else(|| SessionLogError::InvalidTemplate("unclosed `{`".into()))?;
-        match &tail[1..close] {
-            "session" => out.push_str(&sanitize(&meta.session)),
-            "host" => out.push_str(&sanitize(&meta.host)),
-            "date" => {
-                let _ = write!(
-                    out,
-                    "{:04}-{:02}-{:02}",
-                    dt.year(),
-                    u8::from(dt.month()),
-                    dt.day()
-                );
-            }
-            "time" => {
-                let _ = write!(out, "{:02}{:02}{:02}", dt.hour(), dt.minute(), dt.second());
-            }
-            other => {
-                return Err(SessionLogError::InvalidTemplate(format!(
-                    "unknown variable `{{{other}}}`"
-                )));
-            }
-        }
+        let name = &tail[1..close];
+        let token = LogToken::from_name(name).ok_or_else(|| {
+            SessionLogError::InvalidTemplate(format!("unknown variable `{{{name}}}`"))
+        })?;
+        let value = token.value(meta, local);
+        let piece = value.trim_matches(['_', '-', '.']);
+        dropped |= piece.is_empty();
+        out.push_str(piece);
         rest = &tail[close + 1..];
     }
     check_literal(rest, &mut out)?;
-    if out.is_empty() || out.chars().all(|c| c == '.') {
+    finish_name(&out, dropped)
+}
+
+/// Gives a resolved name its `.log` extension and keeps the stem usable: a missing token leaves
+/// no run of `_` or dangling separator, the stem is not empty, dots only or a Windows device
+/// name, and the name stays short.
+fn finish_name(resolved: &str, dropped: bool) -> Result<String, SessionLogError> {
+    const EXT: &str = ".log";
+    let split = resolved
+        .len()
+        .checked_sub(EXT.len())
+        .filter(|&at| {
+            resolved
+                .get(at..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(EXT))
+        })
+        .unwrap_or(resolved.len());
+    let (stem, ext) = resolved.split_at(split);
+    let ext = if ext.is_empty() { EXT } else { ext };
+    let mut stem = if dropped {
+        let mut collapsed = String::with_capacity(stem.len());
+        for c in stem.chars() {
+            if c != '_' || !collapsed.ends_with('_') {
+                collapsed.push(c);
+            }
+        }
+        collapsed.trim_matches(['_', '-']).to_owned()
+    } else {
+        stem.to_owned()
+    };
+    if stem.is_empty() || stem.chars().all(|c| c == '.') {
         return Err(SessionLogError::InvalidTemplate(
             "resolves to an empty or dot-only name".into(),
         ));
     }
-    Ok(out)
+    let budget = MAX_NAME_BYTES - ext.len() - COUNTER_RESERVE;
+    while stem.len() > budget {
+        stem.pop();
+    }
+    if is_device_name(stem.split('.').next().unwrap_or_default()) {
+        stem.insert(0, '_');
+    }
+    Ok(stem + ext)
+}
+
+/// A name Windows treats as a device whatever its extension.
+fn is_device_name(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|prefix| {
+            upper
+                .strip_prefix(prefix)
+                .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+        })
 }
 
 fn check_literal(literal: &str, out: &mut String) -> Result<(), SessionLogError> {
@@ -291,9 +544,56 @@ fn segment_name(base: &str, n: u32) -> String {
     if n == 0 {
         return base.to_owned();
     }
-    match base.rfind('.') {
-        Some(dot) if dot > 0 => format!("{}.{n}{}", &base[..dot], &base[dot..]),
-        _ => format!("{base}.{n}"),
+    insert_before_extension(base, &format!(".{n}"))
+}
+
+fn insert_before_extension(name: &str, insert: &str) -> String {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => format!("{}{insert}{}", &name[..dot], &name[dot..]),
+        _ => format!("{name}{insert}"),
+    }
+}
+
+/// File names held by live loggers, so no two writers share a file.
+static OPEN_LOGS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+
+/// A resolved file name held by one live logger; released on drop.
+struct LogClaim(PathBuf);
+
+impl LogClaim {
+    /// Holds `name` in `directory`, or `stem-2.ext`, `stem-3.ext`, ... when another live logger
+    /// has it; returns the claim and the name it covers.
+    fn acquire(directory: &Path, name: &str) -> Result<(Self, String), SessionLogError> {
+        let mut held = OPEN_LOGS.lock().unwrap_or_else(PoisonError::into_inner);
+        for n in 1..=MAX_LIVE_NAMES {
+            let candidate = if n == 1 {
+                name.to_owned()
+            } else {
+                insert_before_extension(name, &format!("-{n}"))
+            };
+            let path = directory.join(&candidate);
+            // Windows file names are case-insensitive.
+            let key = if cfg!(windows) {
+                PathBuf::from(path.to_string_lossy().to_lowercase())
+            } else {
+                path
+            };
+            if held.insert(key.clone()) {
+                return Ok((Self(key), candidate));
+            }
+        }
+        Err(SessionLogError::Io(io::Error::other(format!(
+            "{MAX_LIVE_NAMES} session logs named {name} are already open"
+        ))))
+    }
+}
+
+impl Drop for LogClaim {
+    fn drop(&mut self) {
+        OPEN_LOGS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
     }
 }
 
@@ -324,7 +624,15 @@ type Clock = Box<dyn Fn() -> SystemTime + Send>;
 struct Inner {
     writer: Option<BufWriter<File>>,
     directory: PathBuf,
+    template: String,
+    meta: SessionMetadata,
+    /// What the template resolved to at the last day check; `base_name` is this or a numbered
+    /// variant when another live logger held it.
+    resolved_name: String,
     base_name: String,
+    claim: Option<LogClaim>,
+    /// Local day number of the last write.
+    day: i64,
     segment: u32,
     segment_len: u64,
     max_segment_bytes: Option<u64>,
@@ -366,12 +674,76 @@ impl Inner {
         if data.is_empty() || self.writer.is_none() {
             return;
         }
-        if let Err(err) = self.try_record(data) {
+        if let Err(err) = self.roll_day().and_then(|_| self.append(data)) {
             self.fail(err);
         }
     }
 
-    fn try_record(&mut self, data: &[u8]) -> Result<(), SessionLogError> {
+    fn day_of(&self, when: SystemTime) -> i64 {
+        let local = i64::from(self.meta.utc_offset().whole_seconds());
+        (OffsetDateTime::from(when).unix_timestamp() + local).div_euclid(86_400)
+    }
+
+    /// Moves on to the new day's file when the local day changed and the name depends on it.
+    /// True when the file changed, in which case the connection line has been written.
+    fn roll_day(&mut self) -> Result<bool, SessionLogError> {
+        let now = (self.clock)();
+        let day = self.day_of(now);
+        if day == self.day {
+            return Ok(false);
+        }
+        self.day = day;
+        if !LogToken::dates(&self.template) {
+            return Ok(false);
+        }
+        let name = resolve_file_name(&self.template, &self.meta, now)?;
+        if name == self.resolved_name {
+            return Ok(false);
+        }
+        if let Some(mut writer) = self.writer.take() {
+            writer.flush()?;
+        }
+        self.claim = None;
+        let (claim, base_name) = LogClaim::acquire(&self.directory, &name)?;
+        self.claim = Some(claim);
+        self.resolved_name = name;
+        self.base_name = base_name;
+        self.segment = 0;
+        self.open_segment()?;
+        self.write_connection_line(now)?;
+        Ok(true)
+    }
+
+    fn begin_connection(&mut self) {
+        if self.writer.is_none() {
+            return;
+        }
+        let now = (self.clock)();
+        let written = self.roll_day().and_then(|rolled| {
+            if rolled {
+                Ok(())
+            } else {
+                self.write_connection_line(now)
+            }
+        });
+        if let Err(err) = written {
+            self.fail(err);
+        }
+    }
+
+    /// Writes the separator line, after a blank line when the file already has content.
+    fn write_connection_line(&mut self, now: SystemTime) -> Result<(), SessionLogError> {
+        let mut line = String::new();
+        if self.segment_len > 0 {
+            line.push('\n');
+        }
+        line.push_str(&self.meta.connection_line(now));
+        line.push('\n');
+        self.at_line_start = true;
+        self.append(line.as_bytes())
+    }
+
+    fn append(&mut self, data: &[u8]) -> Result<(), SessionLogError> {
         let len = data.len() as u64;
         if let Some(max) = self.max_segment_bytes
             && self.segment_len > 0
@@ -388,6 +760,7 @@ impl Inner {
 
     fn fail(&mut self, err: SessionLogError) {
         self.writer = None;
+        self.claim = None;
         self.error = Some(match err {
             SessionLogError::Io(e) => e,
             other => io::Error::other(other.to_string()),
@@ -433,6 +806,7 @@ impl Inner {
     }
 
     fn close(&mut self) -> io::Result<()> {
+        self.claim = None;
         match self.writer.take() {
             Some(mut w) => w.flush(),
             None => Ok(()),
@@ -477,14 +851,21 @@ impl SessionLogger {
         if !config.enabled {
             return Err(SessionLogError::NotEnabled);
         }
-        let base_name = resolve_file_name(&config.filename_template, meta, clock())?;
+        let started = clock();
+        let resolved_name = resolve_file_name(&config.filename_template, meta, started)?;
         if !config.directory.exists() {
             transitus_core::storage::ensure_private_dir(&config.directory)?;
         }
+        let (claim, base_name) = LogClaim::acquire(&config.directory, &resolved_name)?;
         let mut inner = Inner {
             writer: None,
             directory: config.directory.clone(),
+            template: config.filename_template.clone(),
+            meta: meta.clone(),
+            resolved_name,
             base_name,
+            claim: Some(claim),
+            day: 0,
             segment: 0,
             segment_len: 0,
             max_segment_bytes: config.max_segment_bytes,
@@ -494,11 +875,19 @@ impl SessionLogger {
             paths: Vec::new(),
             error: None,
         };
+        inner.day = inner.day_of(started);
         inner.open_segment()?;
         Ok(Self {
             inner: Arc::new(Mutex::new(inner)),
             mode: config.mode,
         })
+    }
+
+    /// Marks the start of a connection: writes the separator line that introduces its output,
+    /// after a blank line when the file already has content. `start` does not write it, so
+    /// raw output stays byte-for-byte what was received.
+    pub fn begin_connection(&self) {
+        lock(&self.inner).begin_connection();
     }
 
     pub fn mode(&self) -> LogMode {

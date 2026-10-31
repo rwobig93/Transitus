@@ -2132,7 +2132,7 @@ impl App {
             .retain_open(|window| windows.role(window) == Some(WindowRole::SessionWarnings));
         // The toolbar holds the keyboard like a focused panel does.
         self.windows
-            .set_panel_focus(self.panels.dock().focus().is_some() || self.toolbar_has_focus());
+            .set_panel_focus(self.panels.holds_keyboard() || self.toolbar_has_focus());
         self.refresh_command_panel();
         self.refresh_connect_matches();
         let mut tasks = Vec::new();
@@ -3118,7 +3118,7 @@ impl App {
             KeyboardOwner::Modal
         } else if let Some(window) = self.tabbing_window() {
             KeyboardOwner::Window(window)
-        } else if self.panels.dock().focus().is_some()
+        } else if self.panels.holds_keyboard()
             || self.toolbar_has_focus()
             || self
                 .windows
@@ -10649,6 +10649,217 @@ mod tests {
         )));
         assert!(app.panels.dock().focus().is_none());
         assert_eq!(keyboard(&app), Some(true));
+    }
+
+    /// What the main terminal wrote to its session.
+    #[derive(Clone, Default)]
+    struct Written(Arc<Mutex<Vec<u8>>>);
+
+    impl Written {
+        fn bytes(&self) -> Vec<u8> {
+            self.0.lock().expect("recorder").clone()
+        }
+    }
+
+    impl crate::widgets::terminal::InputSink for Written {
+        fn send(&mut self, bytes: &[u8]) {
+            self.0.lock().expect("recorder").extend_from_slice(bytes);
+        }
+    }
+
+    /// Finds the bounds of one focusable widget.
+    struct FindField {
+        id: iced::advanced::widget::Id,
+        found: Option<iced::Rectangle>,
+    }
+
+    impl iced::advanced::widget::Operation for FindField {
+        fn focusable(
+            &mut self,
+            id: Option<&iced::advanced::widget::Id>,
+            bounds: iced::Rectangle,
+            _: &mut dyn iced::advanced::widget::operation::focusable::Focusable,
+        ) {
+            if id == Some(&self.id) {
+                self.found = Some(bounds);
+            }
+        }
+
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+    }
+
+    /// The main window of an app whose terminal records its output, driven through its real
+    /// view: pointer and key events go in, what the view published goes back into the app.
+    struct Typing {
+        app: App,
+        cache: iced_runtime::user_interface::Cache,
+        written: Written,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Typing {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut app = app_in(&dir, LockedFields::default());
+            let written = Written::default();
+            let main = app.windows.main_window();
+            let workspace = app.windows.workspace_mut(main).expect("main workspace");
+            let tab = workspace.active_tab().map(workspace::Tab::id).expect("tab");
+            workspace
+                .terminal_mut(tab)
+                .expect("terminal")
+                .set_input_sink(Box::new(written.clone()));
+            Self {
+                app,
+                cache: iced_runtime::user_interface::Cache::default(),
+                written,
+                _dir: dir,
+            }
+        }
+
+        fn send(&mut self, events: &[iced::Event], at: iced::Point) -> Vec<String> {
+            let main = self.app.windows.main_window();
+            let cache = std::mem::take(&mut self.cache);
+            let mut probe =
+                crate::panels::focus_probe::Probe::with_cache(self.app.view(main), cache);
+            let messages = probe.send_at(events, at);
+            self.cache = probe.into_cache();
+            let shown = messages.iter().map(|m| format!("{m:?}")).collect();
+            for message in messages {
+                let _ = self.app.update(message);
+            }
+            shown
+        }
+
+        /// The middle of the focusable widget `id` in the main window.
+        fn centre_of(&self, id: &'static str) -> iced::Point {
+            let main = self.app.windows.main_window();
+            let mut find = FindField {
+                id: iced::advanced::widget::Id::new(id),
+                found: None,
+            };
+            crate::panels::focus_probe::Probe::new(self.app.view(main)).operate(&mut find);
+            find.found.expect("the field is on screen").center()
+        }
+
+        fn click(&mut self, at: iced::Point) -> Vec<String> {
+            let button = iced::mouse::Button::Left;
+            self.send(
+                &[
+                    iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: at }),
+                    iced::Event::Mouse(iced::mouse::Event::ButtonPressed(button)),
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(button)),
+                ],
+                at,
+            )
+        }
+
+        fn type_a(&mut self, at: iced::Point) -> Vec<String> {
+            let key = iced::keyboard::Key::Character("a".into());
+            let typed = crate::workspace::test_support::key_press(
+                key,
+                iced::keyboard::Modifiers::empty(),
+                Some("a"),
+            );
+            self.send(&[typed], at)
+        }
+
+        fn terminal_has_keys(&self) -> bool {
+            self.app
+                .windows
+                .main_workspace()
+                .is_some_and(crate::workspace::Workspace::has_keyboard_focus)
+        }
+    }
+
+    #[test]
+    fn typing_in_a_strip_field_or_the_drawer_editor_never_reaches_the_session() {
+        use crate::automation::panel::ScriptsPanel;
+        use crate::panels::command_panel::CommandPanel;
+
+        let cases = [
+            (
+                CommandPanel::panel_id(),
+                "command-panel-input",
+                true,
+                "Edit(",
+            ),
+            (
+                CommandPanel::panel_id(),
+                "command-panel-bar-input",
+                false,
+                "InputChanged",
+            ),
+            (
+                ScriptsPanel::panel_id(),
+                "scripts-bar-filter",
+                false,
+                "FilterChanged",
+            ),
+        ];
+        for (panel, field, drawer, edit) in cases {
+            let mut ui = Typing::new();
+            if drawer {
+                let _ = ui.app.panels.open_drawer(&panel);
+            } else {
+                let _ = ui.app.update(Message::Panels(panels::Message::TabActivated(
+                    panel.clone(),
+                )));
+            }
+            assert!(
+                ui.terminal_has_keys(),
+                "{field}: the terminal starts with the keys"
+            );
+            let field_at = ui.centre_of(field);
+
+            ui.click(field_at);
+            assert!(ui.app.panels.holds_keyboard(), "{field}");
+            assert!(
+                !ui.terminal_has_keys(),
+                "{field}: clicking the field takes the keys"
+            );
+            assert_eq!(
+                ui.app.panels.dock().drawer().is_some(),
+                drawer,
+                "{field}: clicking never opens or closes the drawer"
+            );
+
+            let published = ui.type_a(field_at);
+            assert!(
+                published.iter().any(|m| m.contains(edit)),
+                "{field}: the field takes the key: {published:?}"
+            );
+            assert_eq!(
+                ui.written.bytes(),
+                b"",
+                "{field}: nothing reached the session"
+            );
+
+            let terminal_at = iced::Point::new(450.0, 300.0);
+            ui.click(terminal_at);
+            assert!(
+                !ui.app.panels.holds_keyboard(),
+                "{field}: the terminal click wins"
+            );
+            assert!(ui.terminal_has_keys(), "{field}");
+            let published = ui.type_a(terminal_at);
+            assert_eq!(
+                ui.written.bytes(),
+                b"a",
+                "{field}: the session has the keys back"
+            );
+            assert!(
+                !published
+                    .iter()
+                    .any(|m| m.contains("Automation") || m.contains("CommandPanel")),
+                "{field}: the field no longer takes keys: {published:?}"
+            );
+        }
     }
 
     // ---- Sessions (5-11) ----

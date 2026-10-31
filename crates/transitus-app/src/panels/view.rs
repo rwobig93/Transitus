@@ -11,6 +11,7 @@ use super::dock::{SlotPlan, Tab, TabKind};
 use super::press_observer::press_observer;
 use super::{Message, PanelHost, PanelId, Panels, QuickLayout, Slot};
 use crate::theme::Derived;
+use crate::widgets::focus_report::focus_report;
 use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::{ControlName, focus_tip, named_icon_button};
 use crate::widgets::selection_cue::{underlined, underlined_fit};
@@ -125,7 +126,9 @@ impl<M: Clone + Send + 'static> Panels<M> {
             Slot::Bottom => container(
                 row(tabs)
                     .spacing(style::SPACE_SM)
-                    .push(self.quick_area(wrap))
+                    .push(focus_report(self.quick_area(wrap), move |focused| {
+                        wrap(Message::QuickFocused(focused))
+                    }))
                     .align_y(Alignment::Center),
             )
             .width(Length::Fill)
@@ -1281,6 +1284,52 @@ mod tests {
 
         let _ = panels.update(Message::TabActivated(PanelId::new("log")));
         assert_eq!(quick(&panels), 0);
+    }
+
+    #[test]
+    fn a_press_in_a_quick_field_holds_the_keyboard_without_opening_the_drawer() {
+        let mut panels = Panels::<Message>::default();
+        panels
+            .register(
+                Boxed {
+                    layout: QuickLayout::Fill { min_width: 200.0 },
+                    width: Length::Fill,
+                },
+                Slot::Bottom,
+            )
+            .expect("bottom");
+        let mut strip = Probe::new(slots_of(&panels).bottom.take().expect("strip"));
+
+        let (moved, at) = pointer(500.0, 13.0);
+        let clicked = strip.send_at(&[moved, press(), release()], at);
+        let (moved, at) = pointer(893.0, 13.0);
+        let left = strip.send_at(&[moved, press(), release()], at);
+        drop(strip);
+
+        assert!(
+            clicked
+                .iter()
+                .any(|message| matches!(message, Message::QuickFocused(true))),
+            "{clicked:?}"
+        );
+        assert!(
+            !clicked
+                .iter()
+                .any(|message| matches!(message, Message::PanelPressed(_))),
+            "a PanelPressed would open the drawer: {clicked:?}"
+        );
+        assert!(
+            left.iter()
+                .any(|message| matches!(message, Message::QuickFocused(false))),
+            "{left:?}"
+        );
+
+        for message in clicked {
+            let _ = panels.update(message);
+        }
+        assert!(panels.holds_keyboard());
+        assert_eq!(panels.dock().drawer(), None);
+        assert_eq!(panels.dock().focus(), None);
     }
 
     #[test]

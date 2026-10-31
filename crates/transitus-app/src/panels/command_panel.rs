@@ -3066,6 +3066,7 @@ mod tests {
                     .tap(key)
                     .into_iter()
                     .map(|message| format!("{message:?}"))
+                    .filter(|message| !message.contains("QuickFocused"))
                     .collect::<Vec<_>>()
             })
         });

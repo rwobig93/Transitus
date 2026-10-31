@@ -370,6 +370,8 @@ pub enum Message {
     ToggleView(ViewItem),
     /// The Close on action toggle of a drawer header was switched.
     ToggleCloseOnAction(PanelId),
+    /// A field of the bottom strip's quick actions gained or lost keyboard focus.
+    QuickFocused(bool),
 }
 
 /// The panels of the main window: the registered hosts plus the dock state around them.
@@ -386,6 +388,9 @@ pub struct Panels<M: Send + 'static> {
     /// The panel that just took focus from a pointer press or an edit: one of its controls
     /// already holds the cursor, so `sync` sends it no focus hook and unfocuses nothing.
     claimed_focus: Option<PanelId>,
+    /// A control of the bottom strip's quick actions holds the keyboard. The strip is no dock
+    /// panel, so the dock's focus does not say it.
+    quick_focused: bool,
 }
 
 impl<M: Send + 'static> Default for Panels<M> {
@@ -399,6 +404,7 @@ impl<M: Send + 'static> Default for Panels<M> {
             notified_visible: BTreeSet::new(),
             notified_focus: None,
             claimed_focus: None,
+            quick_focused: false,
         }
     }
 }
@@ -532,6 +538,11 @@ impl<M: Send + 'static> Panels<M> {
         &self.dock
     }
 
+    /// Whether a panel or a quick action field has the keyboard, so the workspace does not.
+    pub fn holds_keyboard(&self) -> bool {
+        self.dock.focus().is_some() || self.quick_focused
+    }
+
     /// Applies a framework message, saves the layout if it changed and delivers hook events.
     pub fn update(&mut self, message: Message) -> Task<M> {
         match message {
@@ -555,6 +566,7 @@ impl<M: Send + 'static> Panels<M> {
                 }
             }
             Message::PanelPressed(id) => self.claim_focus(&id),
+            Message::QuickFocused(focused) => self.quick_focused = focused,
             Message::FocusNext => self.dock.cycle_focus(false),
             Message::FocusPrevious => self.dock.cycle_focus(true),
             Message::ResizeStarted(slot) => self.dock.begin_resize(slot),
@@ -628,6 +640,9 @@ impl<M: Send + 'static> Panels<M> {
     /// the last call.
     pub fn sync(&mut self) -> Task<M> {
         self.sync_pins();
+        if self.quick_focused && !self.quick_actions_shown() {
+            self.quick_focused = false;
+        }
         let visible = self.dock.visible_panels();
         let focus = self.dock.focus().cloned();
         let claimed = self.claimed_focus.take();
@@ -688,6 +703,16 @@ impl<M: Send + 'static> Panels<M> {
         Task::batch(hooks)
     }
 
+    /// Whether the bottom strip is drawn with quick actions after its tabs.
+    fn quick_actions_shown(&self) -> bool {
+        self.view_prefs().shows(ViewItem::Drawer)
+            && self
+                .dock
+                .active_drawer()
+                .and_then(|id| self.hosts.iter().find(|host| host.id() == *id))
+                .is_some_and(|host| host.quick_actions().is_some())
+    }
+
     /// Opens the bottom panel `id` as the drawer overlay without moving keyboard focus, for
     /// example when a session's SFTP panel opens; it stays until it is dismissed or focus moves
     /// to another panel. Does nothing for a panel of another slot.
@@ -721,15 +746,21 @@ impl<M: Send + 'static> Panels<M> {
         }
     }
 
-    /// Moves keyboard focus from a panel back to the workspace, as when the user clicks into
-    /// it; does nothing when no panel has focus.
+    /// Moves keyboard focus from a panel or a quick action field back to the workspace, as when
+    /// the user clicks into it; does nothing when neither has focus.
     pub fn focus_workspace(&mut self) -> Task<M> {
+        let quick = std::mem::take(&mut self.quick_focused);
         if self.dock.focus().is_none() {
-            return Task::none();
+            return if quick { unfocus_all() } else { Task::none() };
         }
         self.dock.set_focus(None);
         self.persist();
-        self.sync()
+        let synced = self.sync();
+        if quick {
+            unfocus_all().chain(synced)
+        } else {
+            synced
+        }
     }
 
     /// Keyboard shortcuts always, and pointer tracking while a resize is in progress. Each
@@ -1150,6 +1181,75 @@ mod tests {
                 Task::none()
             }
         }
+    }
+
+    /// A bottom panel with a text field in the strip.
+    struct QuickField(&'static str);
+
+    impl PanelHost<()> for QuickField {
+        fn id(&self) -> PanelId {
+            PanelId::new(self.0)
+        }
+        fn title(&self) -> &str {
+            self.0
+        }
+        fn icon(&self) -> &str {
+            "Q"
+        }
+        fn slots(&self) -> &[Slot] {
+            &[Slot::Bottom]
+        }
+        fn view(&self) -> Element<'_, ()> {
+            space::horizontal().into()
+        }
+        fn quick_actions(&self) -> Option<Element<'_, ()>> {
+            Some(iced::widget::text_input("", "").id(self.0).into())
+        }
+    }
+
+    /// `quick` (a strip field) and `plain` (none) as bottom tabs, `quick` active.
+    fn quick_field_panels() -> Panels<()> {
+        let mut panels = Panels::<()>::default();
+        panels
+            .register(QuickField("quick"), Slot::Bottom)
+            .expect("bottom");
+        panels
+            .register(Stub::new("plain", &[Slot::Bottom]), Slot::Bottom)
+            .expect("bottom");
+        panels
+    }
+
+    #[test]
+    fn a_focused_strip_field_holds_the_keyboard_until_the_workspace_is_clicked() {
+        let mut panels = quick_field_panels();
+        assert!(!panels.holds_keyboard());
+
+        let _ = panels.update(Message::QuickFocused(true));
+        assert!(panels.holds_keyboard());
+        assert_eq!(panels.dock().focus(), None, "the strip is no dock panel");
+        assert_eq!(panels.dock().drawer(), None);
+
+        let unfocus = panels.focus_workspace();
+        assert!(!panels.holds_keyboard());
+        assert!(unfocus.units() > 0, "the field drops its widget focus");
+        assert_eq!(panels.focus_workspace().units(), 0, "nothing left to drop");
+    }
+
+    #[test]
+    fn a_strip_field_that_is_no_longer_shown_cannot_hold_the_keyboard() {
+        let mut panels = quick_field_panels();
+        let _ = panels.update(Message::QuickFocused(true));
+        let _ = panels.update(Message::TabActivated(id("plain")));
+        assert!(
+            !panels.holds_keyboard(),
+            "the active tab has no strip field"
+        );
+
+        let _ = panels.update(Message::TabActivated(id("quick")));
+        let _ = panels.update(Message::QuickFocused(true));
+        assert!(panels.holds_keyboard());
+        let _ = panels.update(Message::ToggleView(ViewItem::Drawer));
+        assert!(!panels.holds_keyboard(), "the strip is hidden");
     }
 
     #[test]

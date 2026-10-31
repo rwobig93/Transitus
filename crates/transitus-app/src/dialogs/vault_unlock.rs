@@ -35,7 +35,6 @@ use zeroize::Zeroizing;
 use super::{FocusRestore, ModalKeys};
 use crate::strings;
 use crate::style;
-use crate::widgets::key_button::key_button;
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 /// The password field.
@@ -378,7 +377,8 @@ impl VaultUnlock {
         );
         if open.method != UnlockMethod::Unavailable {
             buttons = buttons.push(
-                key_button(text(strings::VAULT_UNLOCK_BUTTON))
+                ButtonKind::Primary
+                    .button(strings::VAULT_UNLOCK_BUTTON)
                     .id(UNLOCK_ID)
                     .on_press_maybe(can_unlock.then_some(Message::Unlock)),
             );

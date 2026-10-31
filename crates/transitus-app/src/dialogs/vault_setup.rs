@@ -47,7 +47,6 @@ use super::secret_field::{Reveal, SecretField};
 use super::{FocusRestore, ModalKeys};
 use crate::strings;
 use crate::style;
-use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
@@ -487,7 +486,8 @@ impl VaultSetup {
                 WindowHeader::new(strings::VAULT_SETUP_TITLE),
                 text(strings::VAULT_SETUP_EXISTS),
                 ButtonRow::new().push(
-                    key_button(text(strings::VAULT_UNLOCK_CLOSE))
+                    ButtonKind::Secondary
+                        .button(strings::VAULT_UNLOCK_CLOSE)
                         .id(CANCEL_ID)
                         .on_press(Message::Cancel)
                 ),
@@ -577,7 +577,8 @@ impl VaultSetup {
                         .on_press_maybe(ready.then_some(Message::Cancel)),
                 )
                 .push(
-                    key_button(text(strings::VAULT_SETUP_CREATE))
+                    ButtonKind::Primary
+                        .button(strings::VAULT_SETUP_CREATE)
                         .id(CREATE_ID)
                         .on_press_maybe(can_create.then_some(Message::Create)),
                 ),

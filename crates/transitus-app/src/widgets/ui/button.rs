@@ -355,7 +355,7 @@ mod tests {
 
     impl ThemedButtonGuard {
         /// The source files in which every button must be themed.
-        const FILES: [(&'static str, &'static str); 6] = [
+        const FILES: [(&'static str, &'static str); 9] = [
             (
                 "profile_editors/shell.rs",
                 include_str!("../../dialogs/profile_editors/shell.rs"),
@@ -379,6 +379,18 @@ mod tests {
             (
                 "settings_screen.rs",
                 include_str!("../../settings_screen.rs"),
+            ),
+            (
+                "dialogs/vault_manager.rs",
+                include_str!("../../dialogs/vault_manager.rs"),
+            ),
+            (
+                "dialogs/vault_setup.rs",
+                include_str!("../../dialogs/vault_setup.rs"),
+            ),
+            (
+                "dialogs/vault_unlock.rs",
+                include_str!("../../dialogs/vault_unlock.rs"),
             ),
         ];
 

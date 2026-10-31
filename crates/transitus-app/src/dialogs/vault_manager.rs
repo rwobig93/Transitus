@@ -95,6 +95,7 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
+use crate::widgets::tab_strip::TAB_PADDING;
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 pub const NEW_ID: &str = "vault-manager-new";
@@ -989,14 +990,8 @@ impl VaultManager {
                 key_button(marked(text(entry.display()), selected, DEFAULT_TEXT_SIZE))
                     .id(row_id(index))
                     .width(Length::Fill)
-                    .style(
-                        if selected {
-                            ButtonKind::Primary
-                        } else {
-                            ButtonKind::Secondary
-                        }
-                        .style(),
-                    )
+                    .padding(TAB_PADDING)
+                    .style(move |theme, status| style::nav_item(theme, status, selected))
                     .on_press(Message::Select(entry.id))
                     .into()
             });
@@ -1016,7 +1011,8 @@ impl VaultManager {
         content
             .push(
                 row![
-                    key_button(text(strings::VAULT_MANAGER_NEW))
+                    ButtonKind::Secondary
+                        .button(strings::VAULT_MANAGER_NEW)
                         .id(NEW_ID)
                         .on_press(Message::New),
                     pick(strings::VAULT_MANAGER_EDIT, EDIT_ID, Message::Edit),
@@ -1239,7 +1235,8 @@ impl VaultManager {
                     .on_press(Message::Back),
             )
             .push(
-                key_button(text(strings::VAULT_MANAGER_SAVE))
+                ButtonKind::Primary
+                    .button(strings::VAULT_MANAGER_SAVE)
                     .id(SAVE_ID)
                     .on_press(Message::Save),
             )

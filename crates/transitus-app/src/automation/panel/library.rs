@@ -78,9 +78,11 @@ impl<'a> ScriptRow<'a> {
         let mut buttons = row![
             ButtonKind::Secondary
                 .compact(strings::SCRIPTS_LIST_RUN_DEFAULTS)
+                .focus_on_click(false)
                 .on_press(Message::Run(name())),
             ButtonKind::Secondary
                 .compact(strings::SCRIPTS_LIST_RUN_PROMPT_ALL)
+                .focus_on_click(false)
                 .on_press_maybe(self.prompt_all.then(|| Message::RunAsk(name()))),
             ButtonKind::Secondary
                 .compact(strings::SCRIPTS_LIST_PROPERTIES)
@@ -390,6 +392,80 @@ mod tests {
                 "[Properties(\"asks.lua\")]",
             ]
         );
+    }
+
+    /// The centre of every keyboard stop of `view`, in focus order.
+    fn stop_centres(probe: &mut Probe<'_, Message>) -> Vec<iced::Point> {
+        struct Centres(Vec<iced::Point>);
+
+        impl iced::advanced::widget::Operation for Centres {
+            fn focusable(
+                &mut self,
+                _: Option<&iced::advanced::widget::Id>,
+                bounds: iced::Rectangle,
+                _: &mut dyn iced::advanced::widget::operation::focusable::Focusable,
+            ) {
+                self.0.push(bounds.center());
+            }
+
+            fn traverse(
+                &mut self,
+                operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+            ) {
+                operate(self);
+            }
+        }
+
+        let mut centres = Centres(Vec::new());
+        probe.operate(&mut centres);
+        centres.0
+    }
+
+    #[test]
+    fn a_clicked_list_run_button_runs_once_and_space_does_not_run_it_again() {
+        use iced::keyboard::key::Named;
+        use iced::mouse;
+
+        let dir = tempfile::tempdir().expect("dir");
+        let script = library_script(dir.path(), "asks.lua", ASKS);
+        let row = || {
+            ScriptRow {
+                script: &script,
+                builtin: false,
+                prompt_all: true,
+                selected: false,
+            }
+            .view()
+        };
+        let click = [
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ];
+        let size = iced::Size::new(400.0, 120.0);
+
+        // The stops are the name button, Run, Run (Prompt All) and Properties.
+        for (stop, expected) in [(1, "[Run(\"asks.lua\")]"), (2, "[RunAsk(\"asks.lua\")]")] {
+            let mut probe = Probe::sized(row(), size);
+            let at = stop_centres(&mut probe)[stop];
+            let clicked = probe.send_at(&click, at);
+            assert_eq!(format!("{clicked:?}"), expected);
+            assert_eq!(
+                probe.focused_position(),
+                None,
+                "a click leaves no focus ring"
+            );
+            assert!(
+                probe.tap(Named::Space).is_empty(),
+                "Space does not repeat it"
+            );
+
+            // Tab then Space still runs it.
+            for _ in 0..=stop {
+                probe.apply(iced::widget::operation::focus_next::<()>());
+            }
+            assert_eq!(probe.focused_position(), Some(stop));
+            assert_eq!(format!("{:?}", probe.tap(Named::Space)), expected);
+        }
     }
 
     /// A panel listing library script `mine.lua` (no parameters) and `asks.lua` (parameters),

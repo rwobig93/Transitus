@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use iced::widget::tooltip::Position;
 use iced::widget::{self, column, container, row, text};
 use iced::{Alignment, Element, Length, Task};
 use transitus_script::api::{CancelToken, EngineId};
@@ -14,9 +15,11 @@ use super::RunEvent;
 use super::caps::{CapsDetails, CapsRead, ScriptCaps};
 use super::drops::ImportReport;
 use super::history::{RunHistory, RunRecord};
+use crate::opener::{Opener, SystemOpener};
 use crate::panels::{PanelHost, PanelId, QuickLayout, Slot};
 use crate::strings;
 use crate::style;
+use crate::widgets::named_button::{tip, tip_element};
 use crate::widgets::ui::ButtonKind;
 
 mod library;
@@ -88,6 +91,8 @@ pub enum Message {
     /// Script `name` was chosen in the drawer list: select it, leaving the filter alone.
     SelectScript(String),
     DismissNotice,
+    /// Show the scripts folder in the file manager.
+    OpenFolder,
     /// The manifests of list generation `generation`, in list order, were read, with the
     /// grants file; `grants_problem` is why that file is invalid.
     CapsLoaded {
@@ -116,9 +121,28 @@ pub struct ScriptsPanel {
     grants_notice: bool,
     /// The hint that no tab is open was shown.
     hinted_no_tab: bool,
+    opener: PanelOpener,
+}
+
+/// What shows the scripts folder in the file manager; the system's unless a test swaps it.
+struct PanelOpener(Box<dyn Opener>);
+
+impl Default for PanelOpener {
+    fn default() -> Self {
+        Self(Box::new(SystemOpener))
+    }
 }
 
 impl ScriptsPanel {
+    /// A panel that shows the scripts folder with `opener`.
+    #[cfg(test)]
+    fn with_opener(opener: impl Opener + 'static) -> Self {
+        Self {
+            opener: PanelOpener(Box::new(opener)),
+            ..Self::default()
+        }
+    }
+
     pub fn panel_id() -> PanelId {
         PanelId::new(PANEL_ID)
     }
@@ -309,6 +333,15 @@ impl ScriptsPanel {
                     }
                 }
             }
+            Message::OpenFolder => {
+                let opened = self
+                    .root
+                    .as_deref()
+                    .map(|root| self.opener.0.open_folder(root));
+                if let Some(Err(err)) = opened {
+                    self.set_notice(strings::scripts_folder_open_error(&err));
+                }
+            }
             Message::CapsLoaded { .. } => {}
             // The app runs, copies and refreshes; see `Automation::update`.
             Message::Refresh
@@ -321,17 +354,34 @@ impl ScriptsPanel {
         }
     }
 
-    fn content(&self) -> Element<'_, Message> {
-        let hint = self.root.as_deref().map_or_else(
-            || strings::SCRIPTS_DROP_HINT.to_owned(),
-            strings::scripts_folder_hint,
-        );
-        let mut body = column![
+    /// The scripts folder as a link to the file manager, then how to add scripts; only the hint
+    /// while no folder is known.
+    fn folder_line(&self) -> Element<'_, Message> {
+        let hint = |hint: String| {
             text(hint)
                 .size(TEXT_SIZE)
                 .style(crate::theme::secondary_text)
+        };
+        let Some(root) = self.root.as_deref() else {
+            return hint(strings::SCRIPTS_DROP_HINT.to_owned()).into();
+        };
+        let link = ButtonKind::link(strings::scripts_folder(root)).on_press(Message::OpenFolder);
+        row![
+            tip(
+                link,
+                tip_element(strings::SCRIPTS_OPEN_FOLDER_TIP),
+                Position::Bottom
+            ),
+            hint(strings::scripts_folder_drop_hint()),
         ]
-        .spacing(GAP);
+        .spacing(GAP)
+        .align_y(Alignment::Center)
+        .wrap()
+        .into()
+    }
+
+    fn content(&self) -> Element<'_, Message> {
+        let mut body = column![self.folder_line()].spacing(GAP);
         if let Some(notice) = &self.notice {
             body = body.push(
                 container(
@@ -423,6 +473,8 @@ mod tests {
     use super::*;
     use crate::credential_origin::probe::texts;
     use crate::panels::focus_probe::{Probe, named};
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::ui::Part;
 
     /// Every control of the panel, including the run list's select buttons, is reached by Tab
     /// and pressed by Enter or Space.
@@ -452,6 +504,7 @@ mod tests {
             assert_eq!(
                 pressed,
                 [
+                    "[OpenFolder]",
                     "[DismissNotice]",
                     "[]",
                     "[SelectScript(\"backup.lua\")]",
@@ -603,6 +656,102 @@ mod tests {
         assert_eq!(probe.apply(lost), 0, "losing focus does not touch widgets");
         assert_eq!(probe.apply(gained), 1);
         assert_eq!(probe.focused(), Some(named("scripts-filter")));
+    }
+
+    /// An opener that records the folders it is asked for and fails on request.
+    #[derive(Clone, Default)]
+    struct FolderLog {
+        opened: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
+        fail: bool,
+    }
+
+    impl FolderLog {
+        fn opened(&self) -> Vec<PathBuf> {
+            self.opened.lock().expect("lock").clone()
+        }
+    }
+
+    impl Opener for FolderLog {
+        fn open_url(&mut self, _: &str) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn open_folder(&mut self, dir: &Path) -> std::io::Result<()> {
+            if self.fail {
+                return Err(std::io::Error::other("no file manager"));
+            }
+            self.opened.lock().expect("lock").push(dir.to_path_buf());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn pressing_the_folder_link_opens_the_scripts_folder_once() {
+        let log = FolderLog::default();
+        let mut panel = ScriptsPanel::with_opener(log.clone());
+        let _ = panel.set_library(Path::new("my-scripts"), Vec::new());
+
+        panel.update(Message::OpenFolder);
+
+        assert_eq!(log.opened(), [PathBuf::from("my-scripts")]);
+        assert_eq!(panel.notice(), None);
+    }
+
+    #[test]
+    fn without_a_known_folder_nothing_is_opened() {
+        let log = FolderLog::default();
+        let mut panel = ScriptsPanel::with_opener(log.clone());
+
+        panel.update(Message::OpenFolder);
+
+        assert!(log.opened().is_empty());
+        assert_eq!(panel.notice(), None);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_opened_is_a_notice() {
+        let log = FolderLog {
+            fail: true,
+            ..FolderLog::default()
+        };
+        let mut panel = ScriptsPanel::with_opener(log);
+        let _ = panel.set_library(Path::new("my-scripts"), Vec::new());
+
+        panel.update(Message::OpenFolder);
+
+        let notice = panel.notice().expect("notice");
+        assert!(notice.contains("no file manager"), "{notice}");
+    }
+
+    #[test]
+    fn the_folder_path_and_the_drop_hint_show_and_only_the_path_is_a_link() {
+        use iced::keyboard::key::Named;
+
+        let mut panel = ScriptsPanel::default();
+        assert_eq!(
+            texts(panel.folder_line()),
+            [strings::SCRIPTS_DROP_HINT],
+            "no folder, no link"
+        );
+        assert!(
+            Probe::new(panel.folder_line())
+                .activate_each(Named::Enter)
+                .is_empty()
+        );
+
+        let _ = panel.set_library(Path::new("my-scripts"), Vec::new());
+
+        assert_eq!(
+            texts(panel.folder_line()),
+            ["- Drop script files here to add them to the library"]
+        );
+        assert_eq!(
+            collect::<Part, _>(panel.folder_line()),
+            [Part::Link("Folder: my-scripts".to_owned())]
+        );
+        let pressed = Probe::new(panel.folder_line()).activate_each(Named::Enter);
+        assert_eq!(pressed.len(), 1);
+        assert!(matches!(pressed[0][..], [Message::OpenFolder]));
     }
 
     #[test]

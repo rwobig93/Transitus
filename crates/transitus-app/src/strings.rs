@@ -5073,9 +5073,15 @@ pub fn scripts_folder(root: &Path) -> String {
     format!("Folder: {}", root.display())
 }
 
-/// The folder the scripts come from and how to add more, as one line.
-pub fn scripts_folder_hint(root: &Path) -> String {
-    format!("{} - {SCRIPTS_DROP_HINT}", scripts_folder(root))
+/// How to add scripts, as it follows the folder link on the same line.
+pub fn scripts_folder_drop_hint() -> String {
+    format!("- {SCRIPTS_DROP_HINT}")
+}
+
+pub const SCRIPTS_OPEN_FOLDER_TIP: &str = "Open in file explorer";
+
+pub fn scripts_folder_open_error(error: &std::io::Error) -> String {
+    format!("The scripts folder could not be opened: {error}")
 }
 
 pub fn scripts_list_error(error: &std::io::Error) -> String {

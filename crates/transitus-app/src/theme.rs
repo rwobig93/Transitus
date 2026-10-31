@@ -868,6 +868,25 @@ impl Derived {
         )
     }
 
+    /// The text of a link: the palette accent moved toward the body text until it reaches
+    /// [`floor::TEXT`] ([`floor::HIGH_TEXT`] in a high-contrast theme) on the page and on the
+    /// panel, raised and hover fills it is drawn over.
+    pub fn link_text(theme: &iced::Theme) -> Color {
+        let palette = theme.palette();
+        let min = Level::of(theme).text + Self::MARGIN;
+        let fills = [
+            palette.background,
+            Self::panel_fill(theme),
+            Self::raised_fill(theme),
+            Self::hover_fill(theme),
+        ];
+        Self::toward(palette.primary, palette.text, |color| {
+            fills
+                .iter()
+                .all(|fill| color.relative_contrast(*fill) >= min)
+        })
+    }
+
     /// `base` moved toward the body text, or failing that toward the page, until it is
     /// [`floor::SELECTION`] from every one of `fills`.
     fn clear_of(base: Color, theme: &iced::Theme, fills: &[Color]) -> Color {
@@ -1874,6 +1893,24 @@ mod tests {
                     "{} on {what}: {ratio:.2}",
                     theme.id
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn link_text_reads_on_the_page_and_every_fill_it_can_sit_on() {
+        for theme in ThemeCatalog::builtin().themes() {
+            let iced = theme.iced();
+            let link = Derived::link_text(&iced);
+            let min = Level::of(&iced).text;
+            for (what, fill) in [
+                ("page", iced.palette().background),
+                ("panel", Derived::panel_fill(&iced)),
+                ("raised", Derived::raised_fill(&iced)),
+                ("hover", Derived::hover_fill(&iced)),
+            ] {
+                let ratio = link.relative_contrast(fill);
+                assert!(ratio >= min, "{} on {what}: {ratio:.2}", theme.id);
             }
         }
     }

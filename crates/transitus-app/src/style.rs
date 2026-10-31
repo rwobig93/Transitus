@@ -396,6 +396,21 @@ pub fn button_header(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// A link: the accent text with no fill until the pointer is over it, then the hover fill.
+pub fn button_link(theme: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Active => None,
+        button::Status::Hovered | button::Status::Pressed => fill(Derived::hover_fill(theme)),
+        button::Status::Disabled => return button_disabled(theme),
+    };
+    button::Style {
+        background,
+        text_color: Derived::link_text(theme),
+        border: border::rounded(RADIUS_SM),
+        ..button::Style::default()
+    }
+}
+
 /// A window caption button: the body text color at rest, so it stays visible, and the hover fill
 /// while the pointer is over it.
 pub fn button_caption(theme: &Theme, status: button::Status) -> button::Style {
@@ -773,12 +788,13 @@ mod tests {
 
     #[test]
     fn every_button_uses_the_disabled_colors_when_disabled() {
-        let styles: [fn(&Theme, button::Status) -> button::Style; 5] = [
+        let styles: [fn(&Theme, button::Status) -> button::Style; 6] = [
             button_primary,
             button_secondary,
             button_ghost,
             button_danger,
             button_header,
+            button_link,
         ];
         for (id, theme) in themes() {
             for style in styles {

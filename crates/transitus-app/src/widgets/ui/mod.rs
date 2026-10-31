@@ -27,6 +27,8 @@ pub enum Part {
     Collapsible(String, bool),
     /// The heading strip above a list in a pane.
     PaneTitle(String),
+    /// A link button: its label.
+    Link(String),
 }
 
 #[cfg(test)]

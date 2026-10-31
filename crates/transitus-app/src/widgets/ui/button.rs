@@ -1,9 +1,12 @@
 //! The button kinds of the app and the row that right-aligns a dialog's buttons.
 
-use iced::widget::{button, row, space, text};
+use iced::widget::text::Wrapping;
+use iced::widget::{button, rich_text, row, space, span, text};
 use iced::{Element, Theme};
 
+use super::Part;
 use crate::style;
+use crate::widgets::annotated::annotate;
 use crate::widgets::icon::Icon;
 use crate::widgets::key_button::{KeyButton, key_button};
 use crate::widgets::named_button::{NamedButton, named_icon};
@@ -21,6 +24,8 @@ pub enum ButtonKind {
     Ghost,
     /// A small action in a panel or drawer header.
     Header,
+    /// An action that reads as a link: accent text, underlined when built with [`Self::link`].
+    Link,
 }
 
 impl ButtonKind {
@@ -32,7 +37,21 @@ impl ButtonKind {
             Self::Danger => style::button_danger,
             Self::Ghost => style::button_ghost,
             Self::Header => style::button_header,
+            Self::Link => style::button_link,
         }
+    }
+
+    /// A [`Self::Link`] button with an underlined text label at the small size; the label wraps
+    /// at any glyph so a long path stays inside a narrow pane.
+    pub fn link<'a, M: Clone + 'a>(label: impl text::IntoFragment<'a>) -> KeyButton<'a, M> {
+        let label = label.into_fragment();
+        let part = Part::Link(label.to_string());
+        let text = rich_text::<(), M, Theme, iced::Renderer>([span(label).underline(true)])
+            .size(style::TEXT_SM)
+            .wrapping(Wrapping::WordOrGlyph);
+        key_button(annotate(text, part))
+            .padding(style::COMPACT_PADDING)
+            .style(Self::Link.style())
     }
 
     /// A button with a text label at the regular size.
@@ -112,12 +131,13 @@ mod tests {
     use crate::panels::focus_probe::Probe;
     use crate::theme::ThemeCatalog;
 
-    const KINDS: [ButtonKind; 5] = [
+    const KINDS: [ButtonKind; 6] = [
         ButtonKind::Primary,
         ButtonKind::Secondary,
         ButtonKind::Danger,
         ButtonKind::Ghost,
         ButtonKind::Header,
+        ButtonKind::Link,
     ];
 
     fn click() -> [iced::Event; 2] {
@@ -151,12 +171,13 @@ mod tests {
 
     #[test]
     fn every_kind_maps_to_its_style_function_in_every_state() {
-        let expected: [fn(&Theme, button::Status) -> button::Style; 5] = [
+        let expected: [fn(&Theme, button::Status) -> button::Style; 6] = [
             style::button_primary,
             style::button_secondary,
             style::button_danger,
             style::button_ghost,
             style::button_header,
+            style::button_link,
         ];
         for app_theme in ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
@@ -213,6 +234,36 @@ mod tests {
             let disabled = kind.icon::<()>(Icon::Close, "Close", None);
             assert_eq!(Probe::new(disabled.into()).focusable_count(), 0, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_link_is_one_focusable_that_presses_and_wraps_a_long_label_in_a_narrow_space() {
+        let link = ButtonKind::link::<()>("folder").on_press(());
+        assert_eq!(Probe::new(link.into()).focusable_count(), 1);
+        assert_eq!(
+            Probe::new(ButtonKind::link::<()>("folder").into()).focusable_count(),
+            0
+        );
+
+        assert_eq!(
+            crate::widgets::annotated::probe::collect::<Part, ()>(
+                ButtonKind::link("folder").on_press(()).into()
+            ),
+            [Part::Link("folder".to_owned())]
+        );
+
+        let narrow = |label: &str| {
+            bounds_of(
+                iced::widget::container(ButtonKind::link::<()>(label.to_owned()).on_press(()))
+                    .max_width(120.0)
+                    .into(),
+            )
+        };
+        let short = narrow("folder");
+        let long = narrow(&"C:/Users/someone/scripts/".repeat(4));
+
+        assert!(long.height > short.height, "{long:?} vs {short:?}");
+        assert!(long.width <= 120.0, "{long:?}");
     }
 
     #[test]

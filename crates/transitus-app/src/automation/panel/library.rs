@@ -382,6 +382,7 @@ mod tests {
         assert_eq!(
             pressed(&panel),
             [
+                "[OpenFolder]",
                 "[]",
                 "[SelectScript(\"plain.lua\")]",
                 "[Run(\"plain.lua\")]",
@@ -808,6 +809,7 @@ mod tests {
         let mut panel = ScriptsPanel::default();
         let _ = panel.set_library(dir.path(), vec![library_script(dir.path(), "mine.lua", "")]);
         let mine = [
+            "[OpenFolder]",
             "[]",
             "[SelectScript(\"mine.lua\")]",
             "[Run(\"mine.lua\")]",
@@ -826,6 +828,7 @@ mod tests {
         assert_eq!(
             pressed(&panel),
             [
+                "[OpenFolder]",
                 "[]",
                 "[SelectScript(\"mine.lua\")]",
                 "[Run(\"mine.lua\")]",

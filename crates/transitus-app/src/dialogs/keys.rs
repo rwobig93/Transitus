@@ -545,7 +545,7 @@ pub(crate) mod harness {
         }
     }
 
-    fn renderer() -> iced::Renderer {
+    pub fn renderer() -> iced::Renderer {
         // Asking for the software backend finishes without waiting on anything (the GPU one
         // declines at once), so one poll is enough and this also works inside a tokio test.
         let creating = std::pin::pin!(<iced::Renderer as Headless>::new(

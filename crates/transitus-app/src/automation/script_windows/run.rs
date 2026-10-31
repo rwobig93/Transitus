@@ -27,6 +27,7 @@ use crate::dialogs::ModalKeys;
 use crate::local_time::LocalTime;
 use crate::strings::{self, ScriptRunState};
 use crate::style::{self, PillKind};
+use crate::widgets::key_value_rows::KeyValueRows;
 use crate::widgets::readonly_text::ReadonlyText;
 use crate::widgets::ui::{ButtonKind, ButtonRow, Collapsible, Pill, SectionHeader, WindowHeader};
 
@@ -35,8 +36,6 @@ pub const COPY_ID: &str = "script-run-copy";
 /// The Close button.
 pub const CLOSE_ID: &str = "script-run-close";
 
-/// The width of the label column of a fact.
-const LABEL_WIDTH: f32 = 96.0;
 /// The tallest an open text section grows; a longer text scrolls inside it.
 const SECTION_MAX_HEIGHT: f32 = 320.0;
 /// The height of a text line of a section, with room for its padding added per section.
@@ -403,53 +402,96 @@ impl RunWindow {
     }
 
     /// The summary: the verdict, the script's summary and rows, the facts, why a run failed
-    /// and what a run that is going says of its progress.
+    /// and the hints.
     fn summary_view(&self) -> Element<'_, Message> {
         let mut heading = SectionHeader::new(strings::SCRIPT_RESULT_SUMMARY);
         let mut details = column![].spacing(style::SPACE_SM);
         if let Some(run) = &self.snapshot {
-            if let Some((kind, word)) = run.verdict() {
-                heading = heading.trailing(Pill::new(kind, word));
+            if let Some(pill) = Self::verdict_pill(run) {
+                heading = heading.trailing(pill);
             }
-            let result = run.result.as_ref();
-            if let Some(summary) = result.and_then(|result| result.summary.as_deref()) {
-                details = details.push(
-                    text(summary)
-                        .size(style::TEXT_BASE)
-                        .width(Length::Fill)
-                        .wrapping(text::Wrapping::WordOrGlyph),
-                );
-            }
-            let mut rows = column![].spacing(style::SPACE_XS);
-            for result_row in result.map_or(&[][..], |result| &result.rows[..]) {
-                rows = rows.push(Self::fact(&result_row.label, result_row.value.clone()));
-            }
-            for (label, value) in run.facts() {
-                rows = rows.push(Self::fact(label, value));
-            }
-            if let Some(progress) = run.progress_text() {
-                rows = rows.push(Self::fact(strings::SCRIPT_RESULT_PROGRESS, progress));
-            }
-            details = details.push(rows);
-            if let Some(error) = &run.error {
-                details = details.push(Self::error_card(error));
-            }
-            if result.is_none() {
-                details = details.push(
-                    text(strings::SCRIPT_RESULT_NO_SUMMARY)
-                        .size(style::TEXT_BASE)
-                        .style(crate::theme::secondary_text),
-                );
-            }
+            details = details
+                .extend(Self::summary_block(run))
+                .push(Self::facts_block(run))
+                .extend(Self::error_block(run));
         }
-        if self.gone {
-            details = details.push(
-                text(strings::SCRIPT_RUN_GONE)
-                    .size(style::TEXT_BASE)
-                    .style(crate::theme::secondary_text),
-            );
-        }
+        details = details.extend(self.hints_block());
         column![heading, details].spacing(style::SPACE_SM).into()
+    }
+
+    /// What the script concluded, as a pill; Info and no verdict show none.
+    fn verdict_pill(run: &RunSnapshot) -> Option<Pill<'_, Message>> {
+        run.verdict().map(|(kind, word)| Pill::new(kind, word))
+    }
+
+    /// The script's own summary text.
+    fn summary_block(run: &RunSnapshot) -> Option<Element<'_, Message>> {
+        let summary = run.result.as_ref()?.summary.as_deref()?;
+        Some(
+            text(summary)
+                .size(style::TEXT_BASE)
+                .width(Length::Fill)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .into(),
+        )
+    }
+
+    /// The script's rows, the facts of the run and what a running script says of its progress,
+    /// under one key column.
+    fn facts_block(run: &RunSnapshot) -> Element<'_, Message> {
+        let rows = run
+            .result
+            .as_ref()
+            .map_or(&[][..], |result| &result.rows[..]);
+        let mut facts = Self::result_rows(rows);
+        for (label, value) in run.facts() {
+            facts = facts.push_text(label, value);
+        }
+        if let Some(progress) = run.progress_text() {
+            facts = facts.push_text(strings::SCRIPT_RESULT_PROGRESS, progress);
+        }
+        facts.into()
+    }
+
+    /// Why a failed run failed, in full.
+    fn error_block(run: &RunSnapshot) -> Option<Element<'_, Message>> {
+        let error = run.error.as_deref()?;
+        Some(
+            container(
+                text(error)
+                    .size(style::TEXT_BASE)
+                    .width(Length::Fill)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            )
+            .padding(style::SPACE_SM)
+            .width(Length::Fill)
+            .style(style::card_danger)
+            .into(),
+        )
+    }
+
+    /// The notes under the summary: a run that reported no result, and a run the panel dropped.
+    fn hints_block(&self) -> Option<Element<'_, Message>> {
+        let hint = |content: &'static str| -> Element<'_, Message> {
+            text(content)
+                .size(style::TEXT_BASE)
+                .style(crate::theme::secondary_text)
+                .into()
+        };
+        let no_result = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|run| run.result.is_none());
+        if !no_result && !self.gone {
+            return None;
+        }
+        Some(
+            column![]
+                .extend(no_result.then(|| hint(strings::SCRIPT_RESULT_NO_SUMMARY)))
+                .extend(self.gone.then(|| hint(strings::SCRIPT_RUN_GONE)))
+                .spacing(style::SPACE_SM)
+                .into(),
+        )
     }
 
     /// One section of the script's result.
@@ -475,7 +517,7 @@ impl RunWindow {
         part.body(move || {
             let mut content = column![].spacing(style::SPACE_SM);
             if !section.rows.is_empty() {
-                content = content.push(Self::rows_grid(&section.rows));
+                content = content.push(Self::result_rows(&section.rows));
             }
             if let Some(text) = shown.filter(|text| !text.text().is_empty()) {
                 let font = if section.monospace {
@@ -549,43 +591,11 @@ impl RunWindow {
         shown.view_with(on_action, Length::Fixed(height), font)
     }
 
-    /// Labelled values in two columns.
-    fn rows_grid(rows: &[ResultRow]) -> Element<'_, Message> {
-        let mut grid = column![].spacing(style::SPACE_XS);
-        for result_row in rows {
-            grid = grid.push(Self::fact(&result_row.label, result_row.value.clone()));
-        }
-        grid.into()
-    }
-
-    /// Why a failed run failed, in full.
-    fn error_card(error: &str) -> Element<'_, Message> {
-        container(
-            text(error)
-                .size(style::TEXT_BASE)
-                .width(Length::Fill)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        )
-        .padding(style::SPACE_SM)
-        .width(Length::Fill)
-        .style(style::card_danger)
-        .into()
-    }
-
-    /// One labelled value; a long value wraps.
-    fn fact<'a>(label: &'a str, value: String) -> Element<'a, Message> {
-        row![
-            text(label)
-                .size(style::TEXT_BASE)
-                .width(LABEL_WIDTH)
-                .style(crate::theme::secondary_text),
-            text(value)
-                .size(style::TEXT_BASE)
-                .width(Length::Fill)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        ]
-        .spacing(style::SPACE_SM)
-        .into()
+    /// The labelled values of a script's rows or section, to push more onto.
+    fn result_rows(rows: &[ResultRow]) -> KeyValueRows<'_, Message> {
+        rows.iter().fold(KeyValueRows::new(), |all, result_row| {
+            all.push_text(&result_row.label, result_row.value.clone())
+        })
     }
 }
 
@@ -962,6 +972,41 @@ mod tests {
             ]
         );
         assert!(!has(&texts, "web1"), "a closed section builds no body");
+    }
+
+    #[test]
+    fn the_key_column_hugs_the_longest_key_and_aligns_the_rows_with_the_facts() {
+        use crate::widgets::key_value_rows::probe::cells;
+
+        let value_xs = |result: Option<RunResult>| {
+            let (mut panel, _, mut window) = started();
+            if let Some(result) = result {
+                panel.set_result(ID, result);
+            }
+            window.sync(&panel);
+            let run = window.snapshot.as_ref().expect("a snapshot");
+            cells(RunWindow::facts_block(run), 600.0)
+                .chunks(2)
+                .map(|pair| pair[1].x)
+                .collect::<Vec<_>>()
+        };
+
+        let plain = value_xs(None);
+        assert_eq!(plain.len(), 6, "the facts of the run");
+        assert!(plain.iter().all(|x| *x == plain[0]), "{plain:?}");
+        assert!(
+            plain[0] < 96.0 + style::SPACE_SM,
+            "short keys leave the old fixed width: {}",
+            plain[0]
+        );
+
+        let long = value_xs(Some(RunResult {
+            rows: vec![row_of("Free space on / before", "12 GB")],
+            ..report()
+        }));
+        assert_eq!(long.len(), 7, "the row and the facts share one list");
+        assert!(long.iter().all(|x| *x == long[0]), "{long:?}");
+        assert!(long[0] > plain[0], "{} vs {}", long[0], plain[0]);
     }
 
     #[test]

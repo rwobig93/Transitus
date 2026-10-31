@@ -13,15 +13,13 @@ use crate::automation::panel::{Location, ScriptDetails};
 use crate::dialogs::ModalKeys;
 use crate::strings;
 use crate::style;
+use crate::widgets::key_value_rows::KeyValueRows;
 use crate::widgets::ui::{ButtonKind, ButtonRow, SectionHeader, WindowHeader};
 
 /// The Close button.
 pub const CLOSE_ID: &str = "script-properties-close";
 /// The Copy SHA-256 button.
 pub const COPY_ID: &str = "script-properties-copy";
-
-/// The width of the label column of a fact.
-const LABEL_WIDTH: f32 = 96.0;
 
 /// A message of a properties window.
 #[derive(Clone, Debug)]
@@ -137,19 +135,17 @@ impl PropertiesWindow {
         let path = self.details.path.display().to_string();
         Self::section(
             strings::SCRIPT_PROPS_OVERVIEW,
-            column![
-                Self::fact(
+            KeyValueRows::new()
+                .push_text(
                     strings::SCRIPT_PROPS_NAME,
-                    self.details.display_name.clone()
-                ),
-                Self::fact(strings::SCRIPT_PROPS_LOCATION, location.to_owned()),
-                Self::fact(strings::SCRIPT_PROPS_PATH, path),
-                Self::fact(
+                    self.details.display_name.clone(),
+                )
+                .push_text(strings::SCRIPT_PROPS_LOCATION, location)
+                .push_text(strings::SCRIPT_PROPS_PATH, path)
+                .push_text(
                     strings::SCRIPT_PROPS_LANGUAGE,
-                    self.details.engine.to_string()
+                    self.details.engine.to_string(),
                 ),
-            ]
-            .spacing(style::SPACE_XS),
         )
     }
 
@@ -199,28 +195,27 @@ impl PropertiesWindow {
                 }
                 body.push(Self::line(strings::SCRIPT_PROPS_NO_MANIFEST.to_owned()))
                     .push(
-                        row![
-                            text(strings::SCRIPT_PROPS_SHA256)
-                                .size(style::TEXT_BASE)
-                                .width(LABEL_WIDTH)
-                                .style(crate::theme::secondary_text),
-                            container(
-                                text_editor(&self.sha256)
-                                    .on_action(Message::Edit)
-                                    .style(style::text_editor)
-                                    .font(Font::MONOSPACE)
-                                    .size(style::TEXT_BASE)
-                                    .padding(style::SPACE_XS)
-                                    .wrapping(text::Wrapping::WordOrGlyph),
-                            )
-                            .width(Length::Fill),
-                            ButtonKind::Secondary
-                                .compact(strings::SCRIPT_PROPS_COPY)
-                                .id(COPY_ID)
-                                .on_press(Message::CopySha256),
-                        ]
-                        .spacing(style::SPACE_SM)
-                        .align_y(iced::Alignment::Center),
+                        KeyValueRows::new().push(
+                            strings::SCRIPT_PROPS_SHA256,
+                            row![
+                                container(
+                                    text_editor(&self.sha256)
+                                        .on_action(Message::Edit)
+                                        .style(style::text_editor)
+                                        .font(Font::MONOSPACE)
+                                        .size(style::TEXT_BASE)
+                                        .padding(style::SPACE_XS)
+                                        .wrapping(text::Wrapping::WordOrGlyph),
+                                )
+                                .width(Length::Fill),
+                                ButtonKind::Secondary
+                                    .compact(strings::SCRIPT_PROPS_COPY)
+                                    .id(COPY_ID)
+                                    .on_press(Message::CopySha256),
+                            ]
+                            .spacing(style::SPACE_SM)
+                            .align_y(iced::Alignment::Center),
+                        ),
                     )
                     .into()
             }
@@ -285,22 +280,6 @@ impl PropertiesWindow {
         column![SectionHeader::new(title), body.into()]
             .spacing(style::SPACE_SM)
             .into()
-    }
-
-    /// One labelled value; a long value wraps.
-    fn fact<'a>(label: &'a str, value: String) -> Element<'a, Message> {
-        row![
-            text(label)
-                .size(style::TEXT_BASE)
-                .width(LABEL_WIDTH)
-                .style(crate::theme::secondary_text),
-            text(value)
-                .size(style::TEXT_BASE)
-                .width(Length::Fill)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        ]
-        .spacing(style::SPACE_SM)
-        .into()
     }
 
     /// One line of body text; it wraps.

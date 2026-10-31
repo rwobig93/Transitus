@@ -69,12 +69,9 @@ use std::slice;
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
-use iced::advanced::text::{
-    self as advanced_text, Alignment, LineHeight, Paragraph as _, Shaping, Text, Wrapping,
-};
+use iced::advanced::text::{self as advanced_text, LineHeight};
 use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay};
-use iced::alignment::Vertical;
 use iced::keyboard::key::Named;
 use iced::{
     Background, Color, Element, Event, Length, Pixels, Point, Rectangle, Size, Task, Theme, Vector,
@@ -83,6 +80,7 @@ use iced::{
 
 use super::key_button::{is_plain, is_pointer_press};
 use super::selection_cue;
+use super::text_measure::TextMeasure;
 use crate::strings;
 use crate::style::{self, BORDER, RADIUS_SM, SPACE_MD, SPACE_SM, SPACE_XS, TEXT_BASE};
 use crate::theme::Derived;
@@ -941,12 +939,6 @@ fn entry_under(layout: Layout<'_>, cursor: mouse::Cursor) -> Option<usize> {
         .position(|row| cursor.is_over(row.bounds()))
 }
 
-fn measure<Renderer: advanced_text::Renderer>(renderer: &Renderer, content: &str) -> f32 {
-    Renderer::Paragraph::with_text(text_of(renderer, content, Size::INFINITE))
-        .min_bounds()
-        .width
-}
-
 /// The room the boxes of checkable items take before every label of a menu (the labels of the
 /// plain items line up with them), so a ticked box never moves the text; none when no item has a
 /// box.
@@ -959,27 +951,10 @@ fn check_room<Message, Renderer: advanced_text::Renderer>(
         .filter_map(MenuEntry::row_text)
         .any(|row| row.check.is_some());
     if checkable {
-        measure(renderer, CHECKED_BOX).max(measure(renderer, UNCHECKED_BOX)) + SPACE_SM
+        let measure = TextMeasure::new(renderer);
+        measure.width(CHECKED_BOX).max(measure.width(UNCHECKED_BOX)) + SPACE_SM
     } else {
         0.0
-    }
-}
-
-fn text_of<Renderer: advanced_text::Renderer, C>(
-    renderer: &Renderer,
-    content: C,
-    bounds: Size,
-) -> Text<C, Renderer::Font> {
-    Text {
-        content,
-        bounds,
-        size: Pixels(TEXT_BASE),
-        line_height: LineHeight::default(),
-        font: renderer.default_font(),
-        align_x: Alignment::Left,
-        align_y: Vertical::Center,
-        shaping: Shaping::Advanced,
-        wrapping: Wrapping::None,
     }
 }
 
@@ -990,14 +965,15 @@ where
 {
     /// The menu node holds one node per entry; a row's node holds its label and hint nodes.
     fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
-        let marker = measure(renderer, selection_cue::MARKER);
+        let measure = TextMeasure::new(renderer);
+        let marker = measure.width(selection_cue::MARKER);
         let check = check_room(renderer, self.entries);
         let rows = || self.entries.iter().filter_map(MenuEntry::row_text);
         let label_width = rows()
-            .map(|row| measure(renderer, row.label))
+            .map(|row| measure.width(row.label))
             .fold(0.0, f32::max);
         let hint_widths: Vec<f32> = rows()
-            .map(|row| row.hint.map_or(0.0, |hint| measure(renderer, hint)))
+            .map(|row| row.hint.map_or(0.0, |hint| measure.width(hint)))
             .collect();
         let hint_width = hint_widths.iter().copied().fold(0.0, f32::max);
         let hint_room = if hint_width > 0.0 {
@@ -1098,7 +1074,7 @@ where
             let label_at = parts.next().map_or(row_bounds, |part| part.bounds());
             let hint_at = parts.next().map_or(row_bounds, |part| part.bounds());
             let mut put = |content: &str, x: f32, color: Color| {
-                let text = text_of(renderer, content.to_owned(), row_bounds.size());
+                let text = TextMeasure::new(renderer).text(content.to_owned(), row_bounds.size());
                 renderer.fill_text(text, Point::new(x, row_bounds.center_y()), color, bounds);
             };
             if !look.marker.is_empty() {

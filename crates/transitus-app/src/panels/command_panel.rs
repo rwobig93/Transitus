@@ -78,9 +78,9 @@ const EDITOR_PADDING: f32 = 3.0;
 /// The drawer's text box shows two lines of text; iced's default line height is 1.3.
 const EDITOR_HEIGHT: f32 = 2.0 * TEXT_SIZE * 1.3 + 2.0 * EDITOR_PADDING;
 /// Width of the options card beside the main column of the drawer.
-const OPTIONS_WIDTH: f32 = 280.0;
+const OPTIONS_WIDTH: f32 = 320.0;
 /// The drawer shows the options beside the main column from this width, below it when narrower.
-const TWO_COLUMN_MIN: f32 = 560.0;
+const TWO_COLUMN_MIN: f32 = 600.0;
 /// The kind of the popup that confirms a send to many sessions.
 const CONFIRM_POPUP: &str = "command-send";
 const TEXT_SIZE: f32 = 13.0;
@@ -1067,8 +1067,8 @@ impl CommandPanel {
     /// The left of the panel: the target list, the text box and what goes with it, then the tabs.
     fn main_column(&self) -> Column<'_, Message> {
         let raw_problem = self.raw_problem();
-        let input = row![
-            self.editor(),
+        let controls = row![
+            self.target_select(TEXT_SIZE),
             key_check(self.skip_record)
                 .label(strings::COMMAND_NO_RECORD_NEXT)
                 .text_size(SMALL_TEXT_SIZE)
@@ -1078,7 +1078,7 @@ impl CommandPanel {
         .spacing(GAP)
         .align_y(Alignment::Center);
 
-        let mut panel = column![self.target_select(TEXT_SIZE), input]
+        let mut panel = column![controls, self.editor()]
             .spacing(GAP)
             .width(Length::Fill);
         if self.raw {
@@ -3226,13 +3226,57 @@ mod tests {
             left_edge < card_left,
             "the main column ends first: {left_edge}"
         );
+    }
 
-        // The text box, the history switch beside it and Send share a line.
-        let [_target, input, no_record, send, ..] = &main[..] else {
+    #[test]
+    fn the_send_row_sits_right_of_the_target_select_and_the_text_box_has_a_full_width_row_below() {
+        let (main, options) = options_stops(&panel_with_history(), 900.0);
+        let [target, no_record, send, editor, ..] = &main[..] else {
             panic!("the main column starts with its controls");
         };
-        assert!((middle(input) - middle(no_record)).abs() < 1.0);
-        assert!((middle(input) - middle(send)).abs() < 1.0);
+
+        let end = |stop: &Stop| stop.bounds.x + stop.bounds.width;
+        assert!(
+            no_record.bounds.x >= end(target) - 0.5,
+            "check box right of the select"
+        );
+        assert!(
+            send.bounds.x >= end(no_record) - 0.5,
+            "Send right of the check box"
+        );
+        assert!((middle(target) - middle(no_record)).abs() < 1.0);
+        assert!((middle(target) - middle(send)).abs() < 1.0);
+
+        assert_eq!(editor.id, Some(INPUT_ID));
+        let row_bottom = [target, no_record, send]
+            .iter()
+            .map(|stop| stop.bounds.y + stop.bounds.height)
+            .fold(0.0, f32::max);
+        assert!(editor.bounds.y >= row_bottom, "the text box is a row below");
+        let column_width = 900.0 - 3.0 * GAP - OPTIONS_WIDTH;
+        assert!((editor.bounds.x - GAP).abs() < 0.5, "{:?}", editor.bounds);
+        assert!(
+            (editor.bounds.width - column_width).abs() < 0.5,
+            "the text box spans the main column: {:?}",
+            editor.bounds
+        );
+        assert!(
+            (options[0].bounds.x - (900.0 - GAP - OPTIONS_WIDTH + GAP)).abs() < 0.5,
+            "the card is OPTIONS_WIDTH wide, its content one padding in: {:?}",
+            options[0].bounds
+        );
+    }
+
+    #[test]
+    fn the_options_move_below_the_main_column_just_under_the_two_column_width() {
+        let below = |width: f32| {
+            let (main, options) = options_stops(&panel_with_history(), width);
+            let lowest = main.iter().map(|stop| stop.bounds.y).fold(0.0, f32::max);
+            options[0].bounds.y > lowest
+        };
+
+        assert!(below(TWO_COLUMN_MIN - 1.0));
+        assert!(!below(TWO_COLUMN_MIN));
     }
 
     #[test]

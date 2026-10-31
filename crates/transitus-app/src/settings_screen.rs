@@ -148,6 +148,8 @@ pub enum RowId {
     ProxyApply,
     /// Whether the result window of a finished script run opens by itself.
     ResultWindow,
+    /// Whether the built-in scripts are listed.
+    BuiltinScripts,
 }
 
 impl RowId {
@@ -219,6 +221,7 @@ impl RowId {
             Self::LocalApi => strings::DESC_LOCAL_API,
             Self::ScriptLibraryDir => strings::DESC_SCRIPT_LIBRARY_DIR,
             Self::ResultWindow => strings::DESC_RESULT_WINDOW,
+            Self::BuiltinScripts => strings::DESC_BUILTIN_SCRIPTS,
             Self::VaultIdleLock => strings::DESC_VAULT_IDLE_LOCK,
             Self::VaultScreenLock => strings::DESC_VAULT_SCREEN_LOCK,
             Self::SendLineEnding => strings::DESC_SEND_LINE_ENDING,
@@ -697,6 +700,7 @@ enum Edit {
     /// The app-wide proxy; a custom one is validated before it gets here.
     Proxy(ProxyMode),
     ResultWindow(ResultWindowSetting),
+    BuiltinScripts(bool),
 }
 
 impl Edit {
@@ -723,6 +727,7 @@ impl Edit {
             Edit::HostKeyLegacy(_) => RowId::HostKeyLegacy,
             Edit::Proxy(_) => RowId::ProxyMode,
             Edit::ResultWindow(_) => RowId::ResultWindow,
+            Edit::BuiltinScripts(_) => RowId::BuiltinScripts,
         }
     }
 
@@ -765,6 +770,7 @@ impl Edit {
             Edit::HostKeyLegacy(choice) => user.ssh_host_key.allow_legacy_hostkey_algos = *choice,
             Edit::Proxy(mode) => user.proxy = mode.clone(),
             Edit::ResultWindow(setting) => user.script_result_window = *setting,
+            Edit::BuiltinScripts(enabled) => user.enable_builtin_scripts = *enabled,
         }
     }
 }
@@ -933,6 +939,8 @@ pub enum Message {
     Reload,
     /// Saved at once; the app applies it to the next script run that ends.
     ResultWindowSelected(ResultWindowSetting),
+    /// The Enable built-in scripts switch; the app relists the Scripts panel to match.
+    BuiltinScriptsToggled(bool),
 }
 
 /// A pick-list option: a value with the label shown for it.
@@ -1386,6 +1394,14 @@ impl SettingsModel {
         self.effective.window_mode == mode
     }
 
+    /// Saves whether the built-in scripts are listed, for the switch in the Scripts drawer; true
+    /// when the effective value is now `enabled` (false when the save failed, see the save
+    /// error).
+    pub fn save_builtin_scripts(&mut self, enabled: bool) -> bool {
+        self.apply(Edit::BuiltinScripts(enabled));
+        self.effective.enable_builtin_scripts == enabled
+    }
+
     pub fn effective(&self) -> &EffectiveSettings {
         &self.effective
     }
@@ -1425,6 +1441,7 @@ impl SettingsModel {
             // No administrator policy governs these.
             RowId::ScriptLibraryDir
             | RowId::ResultWindow
+            | RowId::BuiltinScripts
             | RowId::TitleBar
             | RowId::TooltipDelay
             | RowId::ConnectBarChord
@@ -1628,6 +1645,12 @@ impl SettingsModel {
                 RowId::ResultWindow,
                 strings::LABEL_RESULT_WINDOW,
                 strings::result_window_label(self.effective.script_result_window).to_owned(),
+                None,
+            ),
+            row(
+                RowId::BuiltinScripts,
+                strings::SCRIPTS_ENABLE_BUILTIN,
+                strings::on_off_label(self.effective.enable_builtin_scripts).to_owned(),
                 None,
             ),
         ]
@@ -2112,6 +2135,7 @@ impl SettingsModel {
             Message::ConnectBarChordSelected(chord) => Edit::ConnectBarChord(chord),
             Message::WindowMemoryToggled(kind, remembered) => Edit::WindowMemory(kind, remembered),
             Message::ResultWindowSelected(setting) => Edit::ResultWindow(setting),
+            Message::BuiltinScriptsToggled(enabled) => Edit::BuiltinScripts(enabled),
             Message::Osc52Selected(policy) => Edit::Osc52(policy),
             Message::Pkcs11Edited(draft) => {
                 if self.is_editable(RowId::Pkcs11Module) {
@@ -2639,6 +2663,7 @@ impl SettingsModel {
                 RowId::LocalApi,
                 RowId::ScriptLibraryDir,
                 RowId::ResultWindow,
+                RowId::BuiltinScripts,
             ])
             .push(
                 text(strings::NOTE_SCRIPT_LIBRARY_RESTART)
@@ -2929,6 +2954,10 @@ impl SettingsModel {
                 })
                 .into()
             }
+            (RowId::BuiltinScripts, true) => key_check(self.effective.enable_builtin_scripts)
+                .label(strings::SCRIPTS_ENABLE_BUILTIN)
+                .on_toggle(Message::BuiltinScriptsToggled)
+                .into(),
             (RowId::LocalApi, true) => key_check(self.effective.local_api_enabled)
                 .label(strings::LOCAL_API_ENABLE)
                 .on_toggle(Message::LocalApiToggled)
@@ -4464,6 +4493,41 @@ mod tests {
             find(&all_locked, RowId::ResultWindow).state,
             RowState::Editable,
             "no policy governs it"
+        );
+    }
+
+    #[test]
+    fn the_built_in_scripts_row_writes_the_setting_and_no_policy_locks_it() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::BuiltinScripts);
+        assert_eq!(row.label, strings::SCRIPTS_ENABLE_BUILTIN);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "On", "the default");
+        assert!(RowId::BuiltinScripts.description().is_some());
+
+        model.update(Message::BuiltinScriptsToggled(false));
+
+        assert!(!model.effective().enable_builtin_scripts);
+        assert_eq!(find(&model, RowId::BuiltinScripts).value, "Off");
+        assert!(
+            !SettingsModel::load(dir.path())
+                .effective()
+                .enable_builtin_scripts,
+            "reached the disk"
+        );
+        assert!(
+            model.save_builtin_scripts(true),
+            "the drawer's switch saves too"
+        );
+        assert_eq!(find(&model, RowId::BuiltinScripts).value, "On");
+        let (all_locked, _dir) = model_with(LockedFields {
+            theme: true,
+            local_api_enabled: true,
+            ..LockedFields::default()
+        });
+        assert_eq!(
+            find(&all_locked, RowId::BuiltinScripts).state,
+            RowState::Editable
         );
     }
 
@@ -6934,8 +6998,8 @@ mod tests {
             // the connect bar shortcut list and the switch of every kind of dialog window.
             (SettingsSection::Appearance, 6 + ChildKind::ALL.len()),
             // The local API switch, the script folder field with its Browse and Apply buttons and the
-            // result window list.
-            (SettingsSection::Automation, 5),
+            // result window list and the built-in scripts switch.
+            (SettingsSection::Automation, 6),
             // The idle lock list and the screen lock switch.
             (SettingsSection::Vault, 2),
             // The New custom theme button.
@@ -7279,6 +7343,11 @@ mod tests {
                 ),
                 "{:?}",
                 automation[4]
+            );
+            assert!(
+                automation[5].is_empty(),
+                "Down does nothing on the built-in scripts switch: {:?}",
+                automation[5]
             );
 
             let updates = down(&mut model, SettingsSection::Updates);

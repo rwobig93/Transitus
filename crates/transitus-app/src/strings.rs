@@ -5234,6 +5234,9 @@ pub fn scripts_folder_title(folder: &str, scripts: usize) -> String {
     format!("{folder} ({scripts})")
 }
 pub const SCRIPTS_COPY_BUILTIN: &str = "Copy to my library";
+/// The label of the setting and of the check box in the Scripts drawer that flips it.
+pub const SCRIPTS_ENABLE_BUILTIN: &str = "Enable built-in scripts";
+pub const DESC_BUILTIN_SCRIPTS: &str = "Whether the built-in scripts are listed in the Scripts panel, its search and the script offers of the button bar editor. Turning it off only hides them: buttons that already run a built-in script, and the command line, keep working";
 
 pub fn scripts_builtin_copied(destination: &Path) -> String {
     format!("Copied to {}", destination.display())

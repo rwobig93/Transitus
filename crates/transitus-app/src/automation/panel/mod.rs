@@ -20,6 +20,7 @@ use crate::opener::{Opener, SystemOpener};
 use crate::panels::{PanelHost, PanelId, QuickLayout, Slot};
 use crate::strings;
 use crate::style;
+use crate::widgets::key_check::key_check;
 use crate::widgets::named_button::{tip, tip_element};
 use crate::widgets::ui::ButtonKind;
 
@@ -106,6 +107,9 @@ pub enum Message {
     },
     /// Fold or open a folder of the script list.
     ToggleFolder(FolderPath),
+    /// The Enable built-in scripts switch in the drawer header was flipped to this value; the app
+    /// saves the setting.
+    BuiltinScriptsToggled(bool),
 }
 
 #[derive(Default)]
@@ -130,6 +134,8 @@ pub struct ScriptsPanel {
     opener: PanelOpener,
     /// The folders of the list the user folded away.
     folds: Folds,
+    /// The built-in scripts are turned off, so the drawer's switch shows off.
+    builtin_hidden: bool,
 }
 
 /// What shows the scripts folder in the file manager; the system's unless a test swaps it.
@@ -217,6 +223,12 @@ impl ScriptsPanel {
         self.builtin = pending(scripts);
         self.forget_unlisted_selection();
         self.caps_read()
+    }
+
+    /// Sets the state the drawer's built-in scripts switch shows; the app lists or clears the
+    /// built-in scripts to match with [`Self::set_builtin`].
+    pub fn set_builtin_enabled(&mut self, enabled: bool) {
+        self.builtin_hidden = !enabled;
     }
 
     /// Drops the selection and the folded folders that are no longer listed.
@@ -362,7 +374,8 @@ impl ScriptsPanel {
             | Message::CopyBuiltin(_)
             | Message::Dropped(_)
             | Message::Properties(_)
-            | Message::OpenRun(_) => {}
+            | Message::OpenRun(_)
+            | Message::BuiltinScriptsToggled(_) => {}
         }
     }
 
@@ -459,7 +472,18 @@ impl PanelHost<crate::app::Message> for ScriptsPanel {
             .id(REFRESH_ID)
             .on_press(Message::Refresh)
             .into();
-        Some(refresh.map(|message| crate::app::Message::Automation(super::Message::Panel(message))))
+        let builtin: Element<'_, Message> = key_check(!self.builtin_hidden)
+            .label(strings::SCRIPTS_ENABLE_BUILTIN)
+            .text_size(style::TEXT_SM)
+            .on_toggle(Message::BuiltinScriptsToggled)
+            .into();
+        let header = row![refresh, builtin]
+            .spacing(style::SPACE_SM)
+            .align_y(Alignment::Center);
+        Some(
+            Element::from(header)
+                .map(|message| crate::app::Message::Automation(super::Message::Panel(message))),
+        )
     }
 
     fn visibility_changed(&mut self, visible: bool) -> Task<crate::app::Message> {
@@ -770,20 +794,38 @@ mod tests {
     fn refresh_is_a_header_control_and_not_part_of_the_panel_content() {
         use iced::keyboard::key::Named;
 
-        let panel = ScriptsPanel::default();
+        let pressed = |panel: &ScriptsPanel| -> Vec<String> {
+            let header = PanelHost::header_actions(panel).expect("header actions");
+            Probe::new(header)
+                .activate_each(Named::Space)
+                .into_iter()
+                .map(|messages| format!("{messages:?}"))
+                .collect()
+        };
+        let mut panel = ScriptsPanel::default();
 
-        let header = PanelHost::header_actions(&panel).expect("header actions");
-        let mut probe = Probe::new(header);
-        let pressed: Vec<String> = probe
-            .activate_each(Named::Enter)
-            .into_iter()
-            .map(|messages| format!("{messages:?}"))
-            .collect();
-        assert_eq!(pressed, ["[Automation(Panel(Refresh))]"]);
+        assert_eq!(
+            pressed(&panel),
+            [
+                "[Automation(Panel(Refresh))]",
+                "[Automation(Panel(BuiltinScriptsToggled(false)))]"
+            ]
+        );
         let content = texts(panel.content());
         assert!(
             !content.contains(&strings::SCRIPTS_REFRESH.to_owned()),
             "{content:?}"
+        );
+        assert!(
+            !content.contains(&strings::SCRIPTS_ENABLE_BUILTIN.to_owned()),
+            "the switch is a header control: {content:?}"
+        );
+
+        panel.set_builtin_enabled(false);
+        assert_eq!(
+            pressed(&panel)[1],
+            "[Automation(Panel(BuiltinScriptsToggled(true)))]",
+            "the switch follows the state the app sets"
         );
     }
 }

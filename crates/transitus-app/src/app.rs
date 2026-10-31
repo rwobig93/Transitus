@@ -488,6 +488,8 @@ impl App {
         let rdp_prompts = app.rdp.prompt_task().map(Message::Rdp);
         app.automation
             .set_scrollback_cap(app.settings.effective().terminal_scrollback_cap);
+        // Before `open`, which lists the scripts with the state set here.
+        let _ = app.apply_builtin_scripts();
         let automation = app
             .automation
             .open(
@@ -951,7 +953,13 @@ impl App {
                 } else {
                     Task::none()
                 };
-                let requests = Task::batch([self.apply_settings_requests(), question, focus]);
+                let builtin_scripts = self.apply_builtin_scripts();
+                let requests = Task::batch([
+                    self.apply_settings_requests(),
+                    question,
+                    focus,
+                    builtin_scripts,
+                ]);
                 if local_api {
                     self.sync_local_api();
                 }
@@ -1421,6 +1429,13 @@ impl App {
             Message::Automation(automation::Message::Panel(
                 automation::panel::Message::OpenRun(run),
             )) => return self.open_script_run(run),
+            Message::Automation(automation::Message::Panel(
+                automation::panel::Message::BuiltinScriptsToggled(enabled),
+            )) => {
+                // The setting is the one the Settings row edits; the panel follows it.
+                self.settings.save_builtin_scripts(enabled);
+                return self.apply_builtin_scripts();
+            }
             Message::Automation(message) => {
                 let outcome = self.automation.update(
                     message,
@@ -3534,6 +3549,27 @@ impl App {
     /// The Scripts panel, once it is registered.
     fn scripts_panel(&self) -> Option<&ScriptsPanel> {
         self.panels.host::<ScriptsPanel>(&ScriptsPanel::panel_id())
+    }
+
+    /// Lists or hides the built-in scripts as the settings say, in the Scripts panel, its search
+    /// and the button bar editor's offers; the panel's switch shows the same state.
+    fn apply_builtin_scripts(&mut self) -> Task<Message> {
+        let enabled = self.settings.effective().enable_builtin_scripts;
+        let Some(panel) = self
+            .panels
+            .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
+        else {
+            return Task::none();
+        };
+        let changed = self.automation.builtin_enabled() != enabled;
+        let relisted = self
+            .automation
+            .set_builtin_enabled(enabled, panel)
+            .map(Message::Automation);
+        if changed {
+            self.refresh_profile_editor_offers();
+        }
+        relisted
     }
 
     /// Opens the properties window of library script `name`, or brings it forward when one is
@@ -7855,6 +7891,54 @@ mod tests {
             app.open_script_run_keeping_focus(RunId(99)).units() == 0
                 && script_windows_of(&app, role) == windows,
             "a run the panel does not list opens nothing"
+        );
+    }
+
+    #[test]
+    fn the_drawer_switch_and_the_settings_row_are_one_setting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let toggle = |app: &App| -> Vec<String> {
+            use iced::keyboard::key::Named;
+            let panel = app
+                .panels
+                .host::<ScriptsPanel>(&ScriptsPanel::panel_id())
+                .expect("scripts panel");
+            let header = crate::panels::PanelHost::header_actions(panel).expect("header actions");
+            crate::panels::focus_probe::Probe::new(header)
+                .activate_each(Named::Space)
+                .into_iter()
+                .skip(1)
+                .map(|messages| format!("{messages:?}"))
+                .collect()
+        };
+        assert!(app.settings.effective().enable_builtin_scripts);
+        assert_eq!(
+            toggle(&app),
+            ["[Automation(Panel(BuiltinScriptsToggled(false)))]"]
+        );
+
+        press(
+            &mut app,
+            automation::panel::Message::BuiltinScriptsToggled(false),
+        );
+
+        assert!(!app.settings.effective().enable_builtin_scripts);
+        assert_eq!(
+            toggle(&app),
+            ["[Automation(Panel(BuiltinScriptsToggled(true)))]"],
+            "the drawer follows the setting"
+        );
+
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::BuiltinScriptsToggled(true),
+        ));
+
+        assert!(app.settings.effective().enable_builtin_scripts);
+        assert_eq!(
+            toggle(&app),
+            ["[Automation(Panel(BuiltinScriptsToggled(false)))]"],
+            "a change in Settings reaches the open drawer"
         );
     }
 

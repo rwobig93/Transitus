@@ -94,6 +94,8 @@ pub struct EffectiveSettings {
     pub script_library_dir: Option<PathBuf>,
     /// Whether the result window of a finished script run opens by itself. Only the user sets it.
     pub script_result_window: ResultWindowSetting,
+    /// Whether the built-in scripts are listed. Only the user sets it.
+    pub enable_builtin_scripts: bool,
     /// Which RDP virtual channels sessions may use (7-4); only an admin policy restricts it.
     pub rdp_channels: RdpChannelGate,
     /// What SSH sessions may forward (port forwarding, binds beyond loopback, agent, X11); only
@@ -378,6 +380,7 @@ pub fn resolve_settings(
             pkcs11_module_path,
             script_library_dir: user.and_then(|u| u.script_library_dir.clone()),
             script_result_window: user.unwrap_or(default).script_result_window,
+            enable_builtin_scripts: user.unwrap_or(default).enable_builtin_scripts,
             rdp_channels,
             ssh_forwarding_gate,
             local_shells_allowed: !local_shells_off,
@@ -474,6 +477,7 @@ mod tests {
             pkcs11_module_path: Some(PathBuf::from("/user/module.so")),
             script_library_dir: None,
             script_result_window: ResultWindowSetting::Always,
+            enable_builtin_scripts: false,
             terminal_input: TerminalInputSettings {
                 copy_on_select: true,
                 confirm_multiline_paste: false,
@@ -578,6 +582,25 @@ mod tests {
                 .0
                 .vault_idle_lock_minutes,
             Some(1_440)
+        );
+    }
+
+    #[test]
+    fn built_in_scripts_follow_the_user_and_are_listed_without_a_file() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        for on in [false, true] {
+            let user = UserSettings {
+                enable_builtin_scripts: on,
+                ..UserSettings::default()
+            };
+            let (effective, _) = resolve_settings(&policy, Some(&user), &default);
+            assert_eq!(effective.enable_builtin_scripts, on);
+        }
+        assert!(
+            resolve_settings(&policy, None, &default)
+                .0
+                .enable_builtin_scripts
         );
     }
 

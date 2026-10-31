@@ -295,9 +295,9 @@ impl PortableSettings {
     /// (`local_api_enabled`), the settings that moved into the protocol default profiles
     /// (`session_logging_default`, `terminal_input`, `remote_action_bar`, `tab_title`), the
     /// dialog windows kept out of the geometry memory (`windows_not_remembered`), the choices that
-    /// belong to the scripts installed on this machine (`script_result_window`) and the file's own
-    /// version (`schema_version`).
-    pub const EXCLUDED: [&'static str; 14] = [
+    /// belong to the scripts installed on this machine (`script_result_window`,
+    /// `enable_builtin_scripts`) and the file's own version (`schema_version`).
+    pub const EXCLUDED: [&'static str; 15] = [
         "custom_theme",
         "window_mode",
         "title_bar",
@@ -307,6 +307,7 @@ impl PortableSettings {
         "pkcs11_module_path",
         "script_library_dir",
         "script_result_window",
+        "enable_builtin_scripts",
         "terminal_input",
         "remote_action_bar",
         "tab_title",

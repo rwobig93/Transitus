@@ -238,6 +238,9 @@ pub struct Automation {
     result_window: ResultWindowSetting,
     /// What each running script says about opening its result window.
     opens_result: HashMap<RunId, ResultWindow>,
+    /// Whether the built-in scripts are listed. Hiding them only changes the lists: a button
+    /// that names one still runs it.
+    builtin_enabled: bool,
 }
 
 impl Default for Automation {
@@ -264,6 +267,7 @@ impl Default for Automation {
             script_params: ParamCache::default(),
             result_window: ResultWindowSetting::default(),
             opens_result: HashMap::new(),
+            builtin_enabled: true,
         }
     }
 }
@@ -393,6 +397,29 @@ impl Automation {
     pub fn stop_local_api(&mut self) {
         self.local_api.stop_blocking();
         self.served.set(None);
+    }
+
+    /// Whether the built-in scripts are listed.
+    pub fn builtin_enabled(&self) -> bool {
+        self.builtin_enabled
+    }
+
+    /// Lists the built-in scripts in the panel and its bar (`true`) or hides them (`false`),
+    /// and lets the panel show the switch's state. A change relists at once; nothing is listed
+    /// before [`Self::open`], which lists with the state set here.
+    pub fn set_builtin_enabled(
+        &mut self,
+        enabled: bool,
+        panel: &mut ScriptsPanel,
+    ) -> Task<Message> {
+        panel.set_builtin_enabled(enabled);
+        if std::mem::replace(&mut self.builtin_enabled, enabled) == enabled
+            || self.scripts.is_none()
+            || self.library.is_none()
+        {
+            return Task::none();
+        }
+        self.refresh(panel)
     }
 
     /// Sets whether the result window of a run that ends opens by itself.
@@ -766,8 +793,12 @@ impl Automation {
         Arc::new(self.script_params.scan(scripts.registry(), files))
     }
 
-    /// The built-in scripts; a folder that cannot be read counts as empty.
+    /// The built-in scripts, none while they are turned off; a folder that cannot be read counts
+    /// as empty.
     fn list_builtin(&self, registry: &EngineRegistry) -> Vec<LibraryScript> {
+        if !self.builtin_enabled {
+            return Vec::new();
+        }
         self.builtin.list(registry).unwrap_or_else(|err| {
             tracing::warn!(error = %err, "the built-in scripts could not be listed");
             Vec::new()

@@ -51,6 +51,9 @@ use crate::{app, strings};
 /// Panels of every session share this prefix; the rest is the session's [`SftpKey`].
 const PANEL_ID_PREFIX: &str = "sftp:";
 
+/// The one drawer height every SFTP panel and the launcher share.
+pub const SFTP_SIZE_KEY: &str = "sftp";
+
 /// Identifies one connected session's panel. Any string that is unique per connection and stays
 /// the same while it lives (the tab or connection id 5-11 uses).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -193,6 +196,10 @@ impl SftpPanel {
 impl PanelHost<app::Message> for SftpPanel {
     fn id(&self) -> PanelId {
         self.id.clone()
+    }
+
+    fn size_key(&self) -> String {
+        SFTP_SIZE_KEY.to_owned()
     }
 
     fn title(&self) -> &str {

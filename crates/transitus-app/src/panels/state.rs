@@ -201,6 +201,9 @@ pub struct PanelLayout {
     pub view: ViewPrefs,
     /// Preferences by panel id.
     pub panels: BTreeMap<String, PanelPref>,
+    /// The height the user gave each kind of bottom drawer, by size key (see
+    /// `PanelHost::size_key`). A drawer without an entry uses [`PanelLayout::bottom`]'s size.
+    pub drawer_sizes: BTreeMap<String, f32>,
 }
 
 impl PanelLayout {
@@ -246,6 +249,16 @@ impl PanelLayout {
         self.panels.entry(id.as_str().to_owned()).or_default()
     }
 
+    /// The height of the drawer kind `key`: the saved one, else the bottom slot's size.
+    pub fn drawer_size(&self, key: &str) -> f32 {
+        let size = self.drawer_sizes.get(key).copied();
+        Slot::Bottom.clamp_size(size.unwrap_or(self.bottom.size))
+    }
+
+    pub fn set_drawer_size(&mut self, key: &str, size: f32) {
+        self.drawer_sizes.insert(key.to_owned(), size);
+    }
+
     /// Drops the preferences of `id`, for a panel that is gone for good (a closed per-session
     /// panel), so the file does not grow with every session.
     pub fn forget(&mut self, id: &PanelId) {
@@ -281,6 +294,12 @@ impl PanelLayout {
         for slot in Slot::ALL {
             let pref = self.slot_mut(slot);
             pref.size = slot.clamp_size(pref.size);
+        }
+        for size in self.drawer_sizes.values_mut() {
+            *size = Slot::Bottom.clamp_size(*size);
+        }
+        while self.drawer_sizes.len() > MAX_UNREGISTERED_PREFS {
+            self.drawer_sizes.pop_last();
         }
         self.connect_width = self.connect_width.map(Self::clamp_connect_width);
         self
@@ -322,6 +341,7 @@ impl Default for PanelLayout {
             drawer: None,
             connect_width: None,
             panels: BTreeMap::new(),
+            drawer_sizes: BTreeMap::new(),
         }
     }
 }
@@ -463,6 +483,59 @@ mod tests {
         assert_eq!(outcome.layout.left_open_on, OpenOn::Click);
         assert_eq!(outcome.layout.connect_width, None);
         assert_eq!(outcome.layout.connect_width(), CONNECT_WIDTH_DEFAULT);
+    }
+
+    #[test]
+    fn drawer_sizes_round_trip_and_an_old_file_gives_every_drawer_the_bottom_size() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut layout = sample();
+        layout.set_drawer_size("command-panel", 200.0);
+        layout.set_drawer_size("sftp", 321.0);
+        store(&dir).save(&layout).expect("save");
+        let loaded = store(&dir).load();
+        assert!(loaded.notice.is_none(), "{:?}", loaded.notice);
+        assert_eq!(loaded.layout, layout);
+        assert_eq!(loaded.layout.drawer_size("sftp"), 321.0);
+
+        let old = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            old.path().join(LAYOUT_FILE_NAME),
+            "schema_version = 2\n[bottom]\nvisible = true\nsize = 260.0\n",
+        )
+        .expect("write");
+        let outcome = store(&old).load();
+        assert!(outcome.notice.is_none(), "{:?}", outcome.notice);
+        assert!(outcome.layout.drawer_sizes.is_empty());
+        for key in ["command-panel", "scripts", "sftp"] {
+            assert_eq!(outcome.layout.drawer_size(key), 260.0, "{key}");
+        }
+    }
+
+    #[test]
+    fn out_of_range_and_non_finite_drawer_sizes_are_clamped_on_load() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join(LAYOUT_FILE_NAME),
+            "schema_version = 2\n[drawer_sizes]\nhuge = 9000.0\ntiny = 1.0\nbad = nan\nneg = -5.0\nfine = 200.0\n",
+        )
+        .expect("write");
+        let sizes = store(&dir).load().layout.drawer_sizes;
+        assert_eq!(sizes["huge"], Slot::Bottom.max_size());
+        assert_eq!(sizes["tiny"], Slot::Bottom.min_size());
+        assert_eq!(sizes["bad"], Slot::Bottom.default_size());
+        assert_eq!(sizes["neg"], Slot::Bottom.default_size());
+        assert_eq!(sizes["fine"], 200.0);
+    }
+
+    #[test]
+    fn the_saved_drawer_sizes_are_capped_on_load() {
+        let mut layout = PanelLayout::default();
+        for n in 0..(MAX_UNREGISTERED_PREFS + 10) {
+            layout.set_drawer_size(&format!("drawer-{n:03}"), 200.0);
+        }
+        let layout = layout.sanitized();
+        assert_eq!(layout.drawer_sizes.len(), MAX_UNREGISTERED_PREFS);
+        assert!(layout.drawer_sizes.contains_key("drawer-000"));
     }
 
     #[test]

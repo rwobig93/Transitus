@@ -1433,6 +1433,33 @@ mod tests {
     }
 
     #[test]
+    fn the_drawer_overlay_has_the_height_of_the_drawer_that_is_open() {
+        let mut panels = drawer_panels();
+        let _ = panels.update(Message::TabClicked(PanelId::new("log")));
+        let _ = panels.update(Message::ResizeStarted(Slot::Bottom));
+        let _ = panels.update(Message::PointerMoved(iced::Point::new(450.0, 300.0)));
+        let _ = panels.update(Message::PointerMoved(iced::Point::new(450.0, 240.0)));
+        let _ = panels.update(Message::ResizeEnded);
+
+        // The probe window is 700 high: the 200 high log drawer reaches up to y = 500, the
+        // 140 high cmd drawer only to y = 560.
+        let backdrop_at = |panels: &Panels<Message>, y| {
+            let mut overlay = Probe::new(slots_of(panels).overlay.take().expect("overlay"));
+            let (moved, at) = pointer(450.0, y);
+            debug(vec![overlay.send_at(&[moved], at)]) == ["[OverlayLeft]"]
+        };
+        assert!(!backdrop_at(&panels, 520.0), "log is 200 high");
+        assert!(backdrop_at(&panels, 490.0));
+
+        let _ = panels.update(Message::TabClicked(PanelId::new("cmd")));
+        assert!(backdrop_at(&panels, 520.0), "cmd keeps its own 140");
+        assert!(!backdrop_at(&panels, 580.0));
+
+        let _ = panels.update(Message::TabClicked(PanelId::new("log")));
+        assert!(!backdrop_at(&panels, 520.0), "log is back at 200");
+    }
+
+    #[test]
     fn a_press_inside_the_drawer_is_reported_and_one_outside_dismisses_it() {
         let mut panels = drawer_panels();
         let _ = panels.update(Message::TabClicked(PanelId::new("log")));

@@ -137,6 +137,8 @@ impl SlotPlan {
 struct Entry {
     id: PanelId,
     slot: Slot,
+    /// Where a bottom drawer's remembered height is kept; panels sharing a key share a size.
+    size_key: String,
 }
 
 /// An in-progress resize drag. The first pointer position becomes the origin, so the model needs
@@ -145,6 +147,8 @@ struct Drag {
     slot: Slot,
     origin: Option<f32>,
     start_size: f32,
+    /// The drawer kind being resized when `slot` is the bottom one.
+    size_key: Option<String>,
 }
 
 /// The dock state; see the module docs for the rules.
@@ -198,13 +202,48 @@ impl Dock {
     }
 
     /// Registers `id` in `slot`. Its pinned and collapsed flags come from the persisted layout,
-    /// or are pinned and expanded for a panel never seen before.
-    pub fn register(&mut self, id: PanelId, slot: Slot) -> Result<(), DockError> {
+    /// or are pinned and expanded for a panel never seen before. A bottom drawer's height is
+    /// remembered under `size_key`.
+    pub fn register(&mut self, id: PanelId, slot: Slot, size_key: String) -> Result<(), DockError> {
         if self.entry(&id).is_some() {
             return Err(DockError::Duplicate(id));
         }
-        self.entries.push(Entry { id, slot });
+        self.entries.push(Entry { id, slot, size_key });
         Ok(())
+    }
+
+    /// The height of the bottom drawer `id`: its kind's saved one, else the bottom slot's.
+    pub fn drawer_size(&self, id: &PanelId) -> f32 {
+        match self.size_key_of(id) {
+            Some(key) => self.layout.drawer_size(key),
+            None => Slot::Bottom.clamp_size(self.layout.bottom.size),
+        }
+    }
+
+    /// The size key of the drawer the bottom slot shows: the open drawer's, else the active one's.
+    fn bottom_size_key(&self) -> Option<&str> {
+        self.active_drawer().and_then(|id| self.size_key_of(id))
+    }
+
+    fn size_key_of(&self, id: &PanelId) -> Option<&str> {
+        self.entry(id).map(|entry| entry.size_key.as_str())
+    }
+
+    /// The size `slot` is drawn at; the bottom slot's is that of its open or active drawer.
+    fn slot_size(&self, slot: Slot) -> f32 {
+        match slot {
+            Slot::Bottom => self
+                .active_drawer()
+                .map_or(self.layout.bottom.size, |id| self.drawer_size(id)),
+            Slot::Left => self.layout.slot(slot).size,
+        }
+    }
+
+    fn set_slot_size(&mut self, slot: Slot, key: Option<&str>, size: f32) {
+        match key {
+            Some(key) if slot == Slot::Bottom => self.layout.set_drawer_size(key, size),
+            _ => self.layout.slot_mut(slot).size = size,
+        }
     }
 
     /// Removes `id`, closing the drawer if it was the drawer panel. Its saved preferences are
@@ -370,7 +409,7 @@ impl Dock {
                 slot,
                 docked: Vec::new(),
                 tabs: Vec::new(),
-                size: self.layout.slot(slot).size,
+                size: self.slot_size(slot),
                 overlay: None,
             };
         }
@@ -405,7 +444,7 @@ impl Dock {
             slot,
             docked,
             tabs,
-            size: self.layout.slot(slot).size,
+            size: self.slot_size(slot),
             overlay,
         }
     }
@@ -616,12 +655,17 @@ impl Dock {
         self.normalize();
     }
 
-    /// Starts a resize drag of `slot`'s docked area.
+    /// Starts a resize drag of `slot`'s docked area; for the bottom slot, of the open drawer.
     pub fn begin_resize(&mut self, slot: Slot) {
+        let size_key = match slot {
+            Slot::Bottom => self.bottom_size_key().map(str::to_owned),
+            Slot::Left => None,
+        };
         self.drag = Some(Drag {
             slot,
             origin: None,
-            start_size: self.layout.slot(slot).size,
+            start_size: self.slot_size(slot),
+            size_key,
         });
     }
 
@@ -651,7 +695,8 @@ impl Dock {
         // Not `clamp_size`: that treats a non-positive value as "unset", but a drag past the
         // edge means "as small as allowed".
         let size = (drag.start_size + signed).clamp(slot.min_size(), slot.max_size());
-        self.layout.slot_mut(slot).size = size;
+        let key = drag.size_key.clone();
+        self.set_slot_size(slot, key.as_deref(), size);
     }
 
     /// Grows (positive `delta`) or shrinks `slot`'s docked area by `delta` logical pixels, the
@@ -666,9 +711,10 @@ impl Dock {
         if self.drag.is_some() || !delta.is_finite() || !divider {
             return false;
         }
-        let current = self.layout.slot(slot).size;
+        let current = self.slot_size(slot);
         let size = (current + delta).clamp(slot.min_size(), slot.max_size());
-        self.layout.slot_mut(slot).size = size;
+        let key = self.bottom_size_key().map(str::to_owned);
+        self.set_slot_size(slot, key.as_deref(), size);
         size != current
     }
 
@@ -734,7 +780,8 @@ mod tests {
     fn dock_with(panels: &[(&str, Slot)]) -> Dock {
         let mut dock = Dock::default();
         for (name, slot) in panels {
-            dock.register(id(name), *slot).expect("register");
+            dock.register(id(name), *slot, name.to_string())
+                .expect("register");
         }
         dock
     }
@@ -773,7 +820,7 @@ mod tests {
     fn a_duplicate_id_is_refused() {
         let mut dock = dock_with(&[("tree", Slot::Left)]);
         assert_eq!(
-            dock.register(id("tree"), Slot::Bottom),
+            dock.register(id("tree"), Slot::Bottom, "tree".to_owned()),
             Err(DockError::Duplicate(id("tree")))
         );
         assert_eq!(dock.slot_of(&id("tree")), Some(Slot::Left));
@@ -949,7 +996,7 @@ mod tests {
         dock.resize_to(500.0);
         dock.resize_to(f32::NAN);
         dock.resize_to(470.0);
-        assert_eq!(dock.layout().bottom.size, bottom + 30.0);
+        assert_eq!(dock.plan(Slot::Bottom).size, bottom + 30.0);
     }
 
     #[test]
@@ -969,7 +1016,8 @@ mod tests {
 
         let mut dock = dock_with(&[("tree", Slot::Left)]);
         dock.apply_layout(saved);
-        dock.register(id("late"), Slot::Left).expect("register");
+        dock.register(id("late"), Slot::Left, "late".to_owned())
+            .expect("register");
 
         assert!(!dock.is_pinned(&id("tree")));
         assert!(dock.is_collapsed(&id("late")));
@@ -988,9 +1036,11 @@ mod tests {
         dock.end_resize();
 
         let mut restored = Dock::new(dock.layout().clone());
-        restored.register(id("tree"), Slot::Left).expect("register");
         restored
-            .register(id("cmd"), Slot::Bottom)
+            .register(id("tree"), Slot::Left, "tree".to_owned())
+            .expect("register");
+        restored
+            .register(id("cmd"), Slot::Bottom, "cmd".to_owned())
             .expect("register");
 
         assert_eq!(restored.plan(Slot::Left), dock.plan(Slot::Left));
@@ -1334,7 +1384,8 @@ mod tests {
 
         assert_eq!(dock.drawer(), None);
         assert_eq!(dock.focus(), None);
-        dock.register(id("cmd"), Slot::Bottom).expect("register");
+        dock.register(id("cmd"), Slot::Bottom, "cmd".to_owned())
+            .expect("register");
         assert_eq!(dock.drawer(), None, "a returning panel does not reopen");
     }
 
@@ -1450,19 +1501,102 @@ mod tests {
 
         dock.tab_clicked(&id("cmd"));
         assert!(dock.resize_by(Slot::Bottom, 24.0));
-        assert_eq!(dock.layout().bottom.size, start + 24.0);
+        assert_eq!(dock.drawer_size(&id("cmd")), start + 24.0);
         dock.begin_resize(Slot::Bottom);
         dock.resize_to(0.0);
         dock.resize_to(-1.0e6);
         dock.end_resize();
-        assert_eq!(dock.layout().bottom.size, Slot::Bottom.max_size());
+        assert_eq!(dock.drawer_size(&id("cmd")), Slot::Bottom.max_size());
 
         let mut restored = Dock::new(dock.layout().clone());
         for (name, slot) in [("cmd", Slot::Bottom), ("bars", Slot::Bottom)] {
-            restored.register(id(name), slot).expect("register");
+            restored
+                .register(id(name), slot, name.to_string())
+                .expect("register");
         }
         assert_eq!(restored.drawer(), None, "an open drawer is not restored");
         assert_eq!(restored.plan(Slot::Bottom).size, Slot::Bottom.max_size());
+        assert_eq!(
+            restored.drawer_size(&id("bars")),
+            start,
+            "another drawer keeps the starting height"
+        );
+    }
+
+    #[test]
+    fn each_drawer_remembers_its_own_height_by_drag_and_by_keyboard() {
+        let mut dock = drawer_dock();
+        let start = Slot::Bottom.default_size();
+        assert_eq!(dock.plan(Slot::Bottom).size, start);
+
+        dock.tab_clicked(&id("cmd"));
+        dock.begin_resize(Slot::Bottom);
+        dock.resize_to(300.0);
+        dock.resize_to(250.0);
+        dock.end_resize();
+        let cmd = start + 50.0;
+        assert_eq!(dock.plan(Slot::Bottom).size, cmd);
+
+        dock.tab_clicked(&id("bars"));
+        assert_eq!(
+            dock.plan(Slot::Bottom).size,
+            start,
+            "bars still has the default"
+        );
+        assert!(dock.resize_by(Slot::Bottom, -20.0));
+        let bars = start - 20.0;
+        assert_eq!(dock.plan(Slot::Bottom).size, bars);
+
+        dock.tab_clicked(&id("cmd"));
+        assert_eq!(dock.plan(Slot::Bottom).size, cmd);
+        dock.tab_clicked(&id("bars"));
+        assert_eq!(dock.plan(Slot::Bottom).size, bars);
+        assert_eq!(dock.drawer_size(&id("scripts")), start);
+
+        // A closed drawer's strip keeps the size of the tab that is active.
+        dock.close_drawer();
+        assert_eq!(dock.plan(Slot::Bottom).size, bars);
+        dock.activate_drawer(&id("cmd"));
+        assert_eq!(dock.plan(Slot::Bottom).size, cmd);
+    }
+
+    #[test]
+    fn a_resized_drawer_does_not_change_the_legacy_height_other_drawers_start_from() {
+        let mut saved = PanelLayout::default();
+        saved.bottom.size = 200.0;
+        let mut dock = Dock::new(saved);
+        for name in ["cmd", "bars"] {
+            dock.register(id(name), Slot::Bottom, name.to_owned())
+                .expect("register");
+        }
+        assert_eq!(dock.drawer_size(&id("cmd")), 200.0);
+        assert_eq!(dock.drawer_size(&id("bars")), 200.0);
+
+        dock.open_drawer(&id("cmd"));
+        assert!(dock.resize_by(Slot::Bottom, 30.0));
+        assert_eq!(dock.drawer_size(&id("cmd")), 230.0);
+        assert_eq!(dock.drawer_size(&id("bars")), 200.0);
+        assert_eq!(dock.layout().bottom.size, 200.0);
+    }
+
+    #[test]
+    fn drawers_that_share_a_size_key_share_one_height() {
+        let mut dock = Dock::default();
+        for name in ["sftp:a", "sftp:b"] {
+            dock.register(id(name), Slot::Bottom, "sftp".to_owned())
+                .expect("register");
+        }
+        dock.register(id("cmd"), Slot::Bottom, "cmd".to_owned())
+            .expect("register");
+
+        dock.open_drawer(&id("sftp:a"));
+        assert!(dock.resize_by(Slot::Bottom, 40.0));
+        let tall = Slot::Bottom.default_size() + 40.0;
+        dock.open_drawer(&id("sftp:b"));
+        assert_eq!(dock.plan(Slot::Bottom).size, tall);
+        dock.open_drawer(&id("cmd"));
+        assert_eq!(dock.plan(Slot::Bottom).size, Slot::Bottom.default_size());
+        assert_eq!(dock.layout().drawer_sizes.len(), 1);
     }
 
     #[test]
@@ -1507,7 +1641,8 @@ mod tests {
             ..Default::default()
         };
         let mut dock = Dock::new(saved);
-        dock.register(id("cmd"), Slot::Bottom).expect("register");
+        dock.register(id("cmd"), Slot::Bottom, "cmd".to_owned())
+            .expect("register");
         assert_eq!(drawer_tabs(&dock), [("cmd".to_owned(), false)]);
 
         dock.tab_clicked(&id("cmd"));

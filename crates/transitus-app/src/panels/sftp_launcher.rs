@@ -9,6 +9,7 @@
 use iced::widget::{self, column, text};
 use iced::{Element, Length, Task};
 
+use super::sftp_panel::SFTP_SIZE_KEY;
 use super::{PanelHost, PanelId, Slot};
 use crate::app;
 use crate::session;
@@ -62,6 +63,10 @@ impl SftpLauncher {
 impl PanelHost<app::Message> for SftpLauncher {
     fn id(&self) -> PanelId {
         Self::panel_id()
+    }
+
+    fn size_key(&self) -> String {
+        SFTP_SIZE_KEY.to_owned()
     }
 
     fn title(&self) -> &str {

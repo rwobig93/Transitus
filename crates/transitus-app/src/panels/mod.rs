@@ -236,6 +236,12 @@ pub trait PanelHost<M: 'static>: Any {
     /// Stable and unique among registered panels.
     fn id(&self) -> PanelId;
 
+    /// The key under which a bottom drawer's height is remembered. Panels that share a key share
+    /// one size; the default is the panel's own id.
+    fn size_key(&self) -> String {
+        self.id().as_str().to_owned()
+    }
+
     /// The name shown in the panel header and in tab tooltips. Comes from `strings.rs`.
     fn title(&self) -> &str;
 
@@ -447,7 +453,7 @@ impl<M: Send + 'static> Panels<M> {
             return Err(RegisterError::SlotNotAllowed { id, slot });
         }
         self.dock
-            .register(id, slot)
+            .register(id, slot, host.size_key())
             .map_err(|DockError::Duplicate(id)| RegisterError::Duplicate(id))?;
         self.hosts.push(Box::new(host));
         Ok(())
@@ -1918,7 +1924,7 @@ mod tests {
     }
 
     fn size_of(panels: &Panels<()>, slot: Slot) -> f32 {
-        panels.dock().layout().slot(slot).size
+        panels.dock().plan(slot).size
     }
 
     #[test]

@@ -33,6 +33,7 @@ use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
+use crate::widgets::tab_strip::TAB_PADDING;
 use crate::widgets::ui::ButtonKind;
 
 const LIST_WIDTH: f32 = 210.0;
@@ -1039,14 +1040,8 @@ impl<E: ProfileEditor> Shell<E> {
             let chosen = selected == Some(entry.id) && !self.is_new();
             key_button(marked(text(label), chosen, DEFAULT_TEXT_SIZE))
                 .width(Length::Fill)
-                .style(
-                    if chosen {
-                        ButtonKind::Primary
-                    } else {
-                        ButtonKind::Secondary
-                    }
-                    .style(),
-                )
+                .padding(TAB_PADDING)
+                .style(move |theme, status| style::nav_item(theme, status, chosen))
                 .on_press(ShellMessage::Select(entry.id))
                 .into()
         });
@@ -1056,7 +1051,8 @@ impl<E: ProfileEditor> Shell<E> {
                 list.push(text(strings::PROFILES_LIST_EMPTY).style(crate::theme::secondary_text));
         }
         column![
-            key_button(text(strings::PROFILES_NEW))
+            ButtonKind::Secondary
+                .button(strings::PROFILES_NEW)
                 .width(Length::Fill)
                 .on_press(ShellMessage::New),
             container(style::scroll(list)).height(Length::Fill),
@@ -1127,7 +1123,8 @@ impl<E: ProfileEditor> Shell<E> {
         let mut actions = row![].spacing(8);
         if current.read_only.is_none() {
             actions = actions.push(
-                key_button(text(strings::EDITOR_SAVE))
+                ButtonKind::Primary
+                    .button(strings::EDITOR_SAVE)
                     .id(SAVE_ID)
                     .on_press(ShellMessage::Save),
             );

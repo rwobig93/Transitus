@@ -225,6 +225,205 @@ mod tests {
         assert!(bounds_of(small.into()).height < bounds_of(large.into()).height);
     }
 
+    /// Production code of a source file with comments, literal contents and test modules removed.
+    struct ProductionSource(String);
+
+    impl ProductionSource {
+        fn new(source: &str) -> Self {
+            let mut text = Self::without_comments_and_literals(source);
+            while let Some(start) = text.find("#[cfg(test)]") {
+                let end = Self::block_end(&text, start).unwrap_or(text.len());
+                text.replace_range(start..end, "");
+            }
+            Self(text)
+        }
+
+        fn without_comments_and_literals(source: &str) -> String {
+            let chars: Vec<char> = source.chars().collect();
+            let mut out = String::new();
+            let mut i = 0;
+            while i < chars.len() {
+                match chars[i] {
+                    '/' if chars.get(i + 1) == Some(&'/') => {
+                        while i < chars.len() && chars[i] != '\n' {
+                            i += 1;
+                        }
+                    }
+                    '"' => {
+                        i += 1;
+                        while i < chars.len() && chars[i] != '"' {
+                            i += if chars[i] == '\\' { 2 } else { 1 };
+                        }
+                        i += 1;
+                        out.push_str("\"\"");
+                    }
+                    '\'' if chars.get(i + 1) == Some(&'\\') => {
+                        i += 2;
+                        while i < chars.len() && chars[i] != '\'' {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                    '\'' if chars.get(i + 2) == Some(&'\'') => i += 3,
+                    c => {
+                        out.push(c);
+                        i += 1;
+                    }
+                }
+            }
+            out
+        }
+
+        /// The offset just past the first balanced `{..}` block at or after `from`.
+        fn block_end(text: &str, from: usize) -> Option<usize> {
+            let mut depth = 0usize;
+            for (offset, c) in text[from..].char_indices() {
+                match c {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth = depth.checked_sub(1)?;
+                        if depth == 0 {
+                            return Some(from + offset + 1);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+
+        /// The offset just past the balanced `(..)` group that starts at `open`.
+        fn group_end(text: &str, open: usize) -> Option<usize> {
+            let mut depth = 0usize;
+            for (offset, c) in text[open..].char_indices() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(open + offset + 1);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+
+        /// The names of the methods chained onto the call that ends at `end`.
+        fn chain_after(&self, mut end: usize) -> Vec<&str> {
+            let text = &self.0;
+            let mut methods = Vec::new();
+            loop {
+                let rest = text[end..].trim_start();
+                let Some(call) = rest.strip_prefix('.') else {
+                    return methods;
+                };
+                let call_start = text.len() - call.len();
+                let name_len = call
+                    .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .unwrap_or(call.len());
+                let after_name = call_start + name_len;
+                // A turbofish or a field access ends the chain of plain calls.
+                if !text[after_name..].starts_with('(') {
+                    return methods;
+                }
+                methods.push(&text[call_start..after_name]);
+                let Some(next) = Self::group_end(text, after_name) else {
+                    return methods;
+                };
+                end = next;
+            }
+        }
+
+        /// The line of every `key_button(` call that is not given a style in its builder chain.
+        fn unstyled_buttons(&self) -> Vec<usize> {
+            let mut lines = Vec::new();
+            for (at, _) in self.0.match_indices("key_button(") {
+                let open = at + "key_button".len();
+                let styled = Self::group_end(&self.0, open)
+                    .is_some_and(|end| self.chain_after(end).contains(&"style"));
+                if !styled {
+                    lines.push(self.0[..at].matches('\n').count() + 1);
+                }
+            }
+            lines
+        }
+    }
+
+    struct ThemedButtonGuard;
+
+    impl ThemedButtonGuard {
+        /// The source files in which every button must be themed.
+        const FILES: [(&'static str, &'static str); 5] = [
+            (
+                "profile_editors/shell.rs",
+                include_str!("../../dialogs/profile_editors/shell.rs"),
+            ),
+            (
+                "profile_editors/button_bar.rs",
+                include_str!("../../dialogs/profile_editors/button_bar.rs"),
+            ),
+            (
+                "profile_editors/highlight.rs",
+                include_str!("../../dialogs/profile_editors/highlight.rs"),
+            ),
+            (
+                "profile_editors/color.rs",
+                include_str!("../../dialogs/profile_editors/color.rs"),
+            ),
+            (
+                "profile_editors/ssh_config.rs",
+                include_str!("../../dialogs/profile_editors/ssh_config.rs"),
+            ),
+        ];
+
+        fn unthemed() -> Vec<String> {
+            Self::FILES
+                .iter()
+                .flat_map(|(name, source)| {
+                    ProductionSource::new(source)
+                        .unstyled_buttons()
+                        .into_iter()
+                        .map(move |line| format!("{name} (line {line} of the production code)"))
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn every_button_of_the_guarded_files_carries_a_theme_style() {
+        assert_eq!(ThemedButtonGuard::unthemed(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_guard_flags_a_bare_button_and_ignores_comments_strings_and_test_modules() {
+        let source = r#"
+            // key_button(text("a"))
+            const NOTE: &str = "key_button(text(\"b\"))";
+            fn view() {
+                let bare = key_button(text("c")).width(1).on_press(());
+                let styled = key_button(text("d"))
+                    .width(1)
+                    .style(move |t, s| themed(t, s))
+                    .on_press(());
+            }
+            #[cfg(test)]
+            mod tests {
+                fn t() { key_button(text("e")); }
+            }
+        "#;
+
+        assert_eq!(ProductionSource::new(source).unstyled_buttons(), [5]);
+    }
+
+    #[test]
+    fn a_style_after_the_statement_ends_does_not_count() {
+        let source = "fn a() { let b = key_button(text(\"x\")); other().style(1); }";
+
+        assert_eq!(ProductionSource::new(source).unstyled_buttons().len(), 1);
+    }
+
     #[test]
     fn a_button_row_sits_at_the_right_edge_in_push_order() {
         let row = ButtonRow::new()

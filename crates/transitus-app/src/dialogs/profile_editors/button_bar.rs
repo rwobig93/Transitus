@@ -31,7 +31,6 @@ use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
 use crate::theme::{MONO_FONT, secondary_text};
-use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::named_button::{tip, tip_element};
@@ -713,7 +712,8 @@ impl ProfileEditor for ButtonBarEditor {
             list = list.push(self.row_view(index, draft));
         }
         list.push(
-            key_button(text(strings::BAR_BUTTON_ADD))
+            ButtonKind::Secondary
+                .button(strings::BAR_BUTTON_ADD)
                 .id(ADD_ID)
                 .on_press_maybe((count < MAX_BUTTONS).then_some(Edit::AddButton)),
         )

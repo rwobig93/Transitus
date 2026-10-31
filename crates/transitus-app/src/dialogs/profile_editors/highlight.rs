@@ -40,7 +40,6 @@ use crate::style;
 use crate::theme::MONO_FONT;
 use crate::widgets::color_field::swatch;
 use crate::widgets::color_picker::color_picker;
-use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::named_button::{tip, tip_element};
 use crate::widgets::terminal::rules::{CompiledRules, ProfileFailure};
@@ -608,7 +607,8 @@ impl ProfileEditor for HighlightEditor {
         content = content.push(rules);
         if self.builtin.is_none() {
             content = content.push(
-                key_button(text(strings::HIGHLIGHT_ADD_RULE))
+                ButtonKind::Secondary
+                    .button(strings::HIGHLIGHT_ADD_RULE)
                     .on_press_maybe((count < MAX_RULES).then_some(Edit::AddRule)),
             );
         }

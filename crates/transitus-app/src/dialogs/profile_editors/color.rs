@@ -23,8 +23,8 @@ use crate::strings;
 use crate::style;
 use crate::theme::Derived;
 use crate::widgets::color_field::color_field;
-use crate::widgets::key_button::key_button;
 use crate::widgets::terminal::{self, Terminal, TerminalConfig, TerminalTheme};
+use crate::widgets::ui::ButtonKind;
 
 /// Rows and columns of the preview terminal before the widget resizes it to its space.
 const PREVIEW_ROWS: usize = 9;
@@ -386,8 +386,12 @@ impl ProfileEditor for ColorEditor {
                 style::text_field(strings::COLOR_IMPORT_PLACEHOLDER, &self.import_path)
                     .on_input(Edit::ImportPath)
                     .on_submit(Edit::Import),
-                key_button(text(strings::COLOR_IMPORT_BROWSE)).on_press(Edit::Browse),
-                key_button(text(strings::COLOR_IMPORT_BUTTON)).on_press(Edit::Import),
+                ButtonKind::Secondary
+                    .button(strings::COLOR_IMPORT_BROWSE)
+                    .on_press(Edit::Browse),
+                ButtonKind::Secondary
+                    .button(strings::COLOR_IMPORT_BUTTON)
+                    .on_press(Edit::Import),
             ]
             .spacing(8),
             text(strings::COLOR_IMPORT_FORMATS)

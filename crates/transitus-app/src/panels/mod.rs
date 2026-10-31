@@ -101,9 +101,9 @@ pub mod command_panel;
 pub(crate) mod focus_probe;
 mod press_observer;
 pub(crate) mod row_cues;
-mod send_fit;
+pub(crate) mod send_fit;
 pub mod send_sink;
-mod send_text;
+pub(crate) mod send_text;
 mod view;
 
 use std::any::Any;

@@ -17,7 +17,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use iced::advanced::widget::Id;
-use iced::widget::{column, container, row, text, tooltip};
+use iced::keyboard::{self, key::Named};
+use iced::widget::text_editor::{Action, Binding, Edit as TextEdit, KeyPress};
+use iced::widget::{column, container, row, text, text_editor, tooltip};
 use iced::{Alignment, Element, Length};
 use transitus_core::button_bar::{
     ButtonAction, EscapedString, HookArg, HookArgError, HookArgs, Positioned, ScriptHookId, Segment,
@@ -28,6 +30,8 @@ use transitus_core::variables::Variable;
 
 use super::shell::ProfileEditor;
 use crate::automation::parameters::{ParamChoice, ParamHint, ScriptParams};
+use crate::panels::send_fit::EditorHeight;
+use crate::panels::send_text::{EditAction, SendText};
 use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
@@ -50,6 +54,11 @@ const ADD_ID: &str = "bar-button-add";
 const LABEL_WIDTH: f32 = 180.0;
 const KIND_WIDTH: f32 = 130.0;
 const CREDENTIAL_WIDTH: f32 = 260.0;
+/// Most lines the text box of a send button grows to before it scrolls.
+const SEND_BOX_MAX_LINES: f32 = 10.0;
+const SEND_BOX_PADDING: f32 = 5.0;
+/// The height of one line of text in the box; the padding is added around the lines.
+const SEND_BOX_LINE: f32 = style::TEXT_BASE * EditorHeight::LINE_HEIGHT;
 
 /// A vault credential offered by the picker. `Debug` leaves the name out: it is the user's
 /// label and username, which stay out of logs.
@@ -137,7 +146,12 @@ pub enum Edit {
     MoveDown(usize),
     Label(usize, String),
     Kind(usize, Kind),
-    Text(usize, String),
+    /// What the user did in the text box of a send button (typing, a paste, the caret or the
+    /// selection moving).
+    TextAction(usize, EditAction),
+    /// Types the text at the caret of the send button with this uid, or at the end of its text
+    /// when the box was never clicked or typed in.
+    InsertText(u64, String),
     /// A script picked from the library.
     Hook(usize, String),
     /// What is typed in the script box; it selects a script only when it names one.
@@ -154,10 +168,6 @@ pub enum Edit {
     Ask(usize, bool),
     /// The credential the row's insert buttons act on (not part of the bar).
     PickCredential(usize, CredentialRef),
-    /// Appends the picked credential's password token to the text.
-    InsertPassword(usize),
-    /// Appends the picked credential's username token to the text.
-    InsertUsername(usize),
     /// Replaces the text with the picked credential's password and Enter.
     PasswordEnter(usize),
 }
@@ -213,9 +223,16 @@ struct ButtonDraft {
     uid: u64,
     label: String,
     kind: Kind,
+    /// What the button sends as typed, always one line (a line break is written `\r`); the
+    /// source of truth for the checks and the save, with `input` kept in step.
     text: String,
     /// `text` parsed, kept so typing parses once and the view and the save only read it.
     parsed: Result<EscapedString, Positioned>,
+    /// The text box of a send button: `text` and the caret in it.
+    input: SendText,
+    /// Whether the box has had a caret since it was made (a click, a key or a selection), so
+    /// an insertion goes to the caret; until then it goes to the end of the text.
+    caret_known: bool,
     hook: Option<String>,
     /// What the script box shows: the hook after a pick, else what was typed.
     hook_query: String,
@@ -235,6 +252,8 @@ impl ButtonDraft {
             kind: Kind::Send,
             text: String::new(),
             parsed: EscapedString::parse_positioned(""),
+            input: SendText::default(),
+            caret_known: false,
             hook: None,
             hook_query: String::new(),
             args: Vec::new(),
@@ -243,20 +262,11 @@ impl ButtonDraft {
         }
     }
 
-    /// Appends the `token` (`vault` or `vault-user`) of the picked credential to the text.
-    fn append_credential(&mut self, token: &str) {
-        if let Some(id) = self.pick {
-            let mut text = std::mem::take(&mut self.text);
-            text.push_str(&format!("{{{token}:{}}}", id.0));
-            self.set_text(text);
-        }
-    }
-
     /// Makes the button send the picked credential's password and Enter; an empty label takes
     /// the credential's name.
     fn password_enter(&mut self, name: &str) {
         if let Some(id) = self.pick {
-            self.set_text(format!("{{vault:{}}}\\r", id.0));
+            self.set_text(&format!("{{vault:{}}}\\r", id.0));
             if self.label.trim().is_empty() {
                 self.label = name.chars().take(MAX_LABEL_CHARS).collect();
             }
@@ -267,7 +277,7 @@ impl ButtonDraft {
         let mut draft = Self::blank(uid);
         draft.label.clone_from(&button.label);
         match &button.action {
-            ButtonAction::SendString(string) => draft.set_text(string.source().to_owned()),
+            ButtonAction::SendString(string) => draft.set_text(string.source()),
             ButtonAction::RunScriptHook(hook) => {
                 draft.kind = Kind::Script;
                 draft.hook = Some(hook.0.clone());
@@ -305,9 +315,42 @@ impl ButtonDraft {
         HookArgs::new(parsed).map_err(|error| vec![ButtonProblem::ScriptArgs(error)])
     }
 
-    fn set_text(&mut self, text: String) {
-        self.parsed = EscapedString::parse_positioned(&text);
-        self.text = text;
+    /// Replaces the text; a line break in it becomes the escape `\r`, and the caret goes to the
+    /// end.
+    fn set_text(&mut self, text: &str) {
+        self.input.set(&one_line(text));
+        self.reparse();
+    }
+
+    /// Takes the text and its checks from the box after it changed.
+    fn reparse(&mut self) {
+        self.text = self.input.as_str().to_owned();
+        self.parsed = EscapedString::parse_positioned(&self.text);
+    }
+
+    /// Applies what the user did in the text box.
+    fn act(&mut self, action: Action) {
+        let action = match action {
+            // Enter saves the dialog; a line break is typed as `\r`.
+            Action::Edit(TextEdit::Enter) => return,
+            Action::Edit(TextEdit::Paste(text)) => {
+                Action::Edit(TextEdit::Paste(Arc::new(one_line(&text))))
+            }
+            other => other,
+        };
+        self.caret_known |= !matches!(action, Action::Scroll { .. });
+        self.input.edit(action);
+        self.reparse();
+    }
+
+    /// Types `text` at the caret, or at the end when the box never had one.
+    fn insert(&mut self, text: &str) {
+        if self.caret_known {
+            self.input.insert(text);
+        } else {
+            self.input.append(text);
+        }
+        self.reparse();
     }
 
     /// The same button, whatever the unused kind holds.
@@ -433,6 +476,21 @@ impl ButtonDraft {
     }
 }
 
+/// `text` with each line break (`\r\n`, `\n` or `\r`) written as the escape `\r`, a terminal
+/// Enter: a button text is one line.
+fn one_line(text: &str) -> String {
+    text.replace("\r\n", "\\r").replace(['\n', '\r'], "\\r")
+}
+
+/// The keys of the text box of a send button: the editor's own, except Enter, which is left
+/// unhandled so the dialog saves (a line break is typed as `\r`).
+fn binding(press: KeyPress) -> Option<Binding<Edit>> {
+    if matches!(press.key, keyboard::Key::Named(Named::Enter)) {
+        return None;
+    }
+    Binding::from_key_press(press)
+}
+
 /// `text` with its control characters written as the escapes that produce them.
 fn visible(text: &str) -> String {
     text.chars()
@@ -498,6 +556,14 @@ impl ButtonBarEditor {
 
     fn arg_mut(&mut self, index: usize, arg: usize) -> Option<&mut ArgDraft> {
         self.buttons.get_mut(index)?.args.get_mut(arg)
+    }
+
+    /// The button with this uid and its place in the list.
+    fn draft_by_uid(&mut self, uid: u64) -> Option<(usize, &mut ButtonDraft)> {
+        self.buttons
+            .iter_mut()
+            .enumerate()
+            .find(|(_, draft)| draft.uid == uid)
     }
 
     fn focus_part(&mut self, index: usize, part: Part) {
@@ -595,9 +661,17 @@ impl ProfileEditor for ButtonBarEditor {
                     }
                 }
             }
-            Edit::Text(index, text) => {
+            Edit::TextAction(index, EditAction(action)) => {
                 if let Some(draft) = self.buttons.get_mut(index) {
-                    draft.set_text(text);
+                    draft.act(action);
+                }
+            }
+            Edit::InsertText(uid, text) => {
+                if let Some((index, draft)) = self.draft_by_uid(uid)
+                    && draft.kind == Kind::Send
+                {
+                    draft.insert(&text);
+                    self.focus_part(index, Part::Text);
                 }
             }
             Edit::Hook(index, hook) => {
@@ -662,18 +736,6 @@ impl ProfileEditor for ButtonBarEditor {
                 if let Some(draft) = self.buttons.get_mut(index) {
                     draft.pick = Some(id);
                 }
-            }
-            Edit::InsertPassword(index) => {
-                if let Some(draft) = self.buttons.get_mut(index) {
-                    draft.append_credential("vault");
-                }
-                self.focus_part(index, Part::Text);
-            }
-            Edit::InsertUsername(index) => {
-                if let Some(draft) = self.buttons.get_mut(index) {
-                    draft.append_credential("vault-user");
-                }
-                self.focus_part(index, Part::Text);
             }
             Edit::PasswordEnter(index) => {
                 let credentials = Arc::clone(&self.credentials);
@@ -779,6 +841,9 @@ impl ButtonBarEditor {
             .pick
             .and_then(|id| self.credentials.iter().find(|choice| choice.id == id));
         let acts = |edit: Edit| picked.map(|_| edit);
+        let token = |kind: &str| {
+            picked.map(|choice| Edit::InsertText(draft.uid, format!("{{{kind}:{}}}", choice.id.0)))
+        };
         row![
             key_select(
                 &*self.credentials,
@@ -791,11 +856,11 @@ impl ButtonBarEditor {
             ButtonKind::Secondary
                 .button(strings::BAR_INSERT_PASSWORD)
                 .id(draft.id(Part::InsertPassword))
-                .on_press_maybe(acts(Edit::InsertPassword(index))),
+                .on_press_maybe(token("vault")),
             ButtonKind::Secondary
                 .button(strings::BAR_INSERT_USERNAME)
                 .id(draft.id(Part::InsertUsername))
-                .on_press_maybe(acts(Edit::InsertUsername(index))),
+                .on_press_maybe(token("vault-user")),
             ButtonKind::Secondary
                 .button(strings::BAR_PASSWORD_ENTER)
                 .id(draft.id(Part::PasswordEnter))
@@ -944,11 +1009,18 @@ impl ButtonBarEditor {
     fn row_view<'a>(&'a self, index: usize, draft: &'a ButtonDraft) -> Element<'a, Edit> {
         let count = self.buttons.len();
         let action: Element<'a, Edit> = match draft.kind {
-            Kind::Send => style::text_field(strings::BAR_PLACEHOLDER_TEXT, &draft.text)
+            Kind::Send => text_editor(draft.input.content())
                 .id(draft.id(Part::Text))
-                .on_input(move |typed| Edit::Text(index, typed))
+                .placeholder(strings::BAR_PLACEHOLDER_TEXT)
                 .font(MONO_FONT)
-                .width(Length::Fill)
+                .size(style::TEXT_BASE)
+                .padding(SEND_BOX_PADDING)
+                .height(Length::Shrink)
+                .min_height(SEND_BOX_LINE)
+                .max_height(SEND_BOX_LINE * SEND_BOX_MAX_LINES)
+                .style(style::text_editor)
+                .on_action(move |action| Edit::TextAction(index, EditAction(action)))
+                .key_binding(binding)
                 .into(),
             Kind::Script if self.script_names().is_some() => filter_select(
                 self.script_options(draft),
@@ -1044,9 +1116,11 @@ impl ButtonBarEditor {
 
 #[cfg(test)]
 mod tests {
+    use iced::widget::text_editor::Motion;
+    use transitus_core::button_bar::ParseError;
+
     use super::super::kind::ProfileKind;
     use super::*;
-    use transitus_core::button_bar::ParseError;
 
     const LIBRARY: [&str; 2] = ["backup.lua", "network/audit.py"];
 
@@ -1065,12 +1139,30 @@ mod tests {
         editor_over(&ButtonBar::blank("Empty".to_owned()), &LIBRARY)
     }
 
+    /// The edits that make the text of send button `index` exactly `text`, as typing does:
+    /// select everything, then paste (nothing to paste deletes the selection).
+    fn typing(index: usize, text: &str) -> [Edit; 2] {
+        let act = |action| Edit::TextAction(index, EditAction(action));
+        let replace = if text.is_empty() {
+            Action::Edit(TextEdit::Backspace)
+        } else {
+            Action::Edit(TextEdit::Paste(Arc::new(text.to_owned())))
+        };
+        [act(Action::SelectAll), act(replace)]
+    }
+
+    fn type_text(editor: &mut ButtonBarEditor, index: usize, text: &str) {
+        for edit in typing(index, text) {
+            editor.edit(edit);
+        }
+    }
+
     /// Adds a button that sends `text`.
     fn add_send(editor: &mut ButtonBarEditor, label: &str, text: &str) {
         editor.edit(Edit::AddButton);
         let index = editor.buttons.len() - 1;
         editor.edit(Edit::Label(index, label.to_owned()));
-        editor.edit(Edit::Text(index, text.to_owned()));
+        type_text(editor, index, text);
     }
 
     fn add_script(editor: &mut ButtonBarEditor, label: &str, hook: &str) {
@@ -1184,7 +1276,7 @@ mod tests {
             "names the button: {blocked:?}"
         );
 
-        editor.edit(Edit::Text(0, "show\\r".to_owned()));
+        type_text(&mut editor, 0, "show\\r");
         assert!(editor.problems(0).is_empty());
         assert!(editor.build(&ButtonBar::blank("Base".to_owned())).is_ok());
     }
@@ -1366,7 +1458,7 @@ mod tests {
         assert_eq!(saved_args(&editor, 0).len(), HookArgs::MAX);
 
         editor.edit(Edit::Kind(0, Kind::Send));
-        editor.edit(Edit::Text(0, "echo\r".to_owned()));
+        type_text(&mut editor, 0, "echo\r");
         assert!(editor.buttons[0].args.is_empty());
         editor.edit(Edit::Kind(0, Kind::Script));
         assert!(saved_args(&editor, 0).is_empty());
@@ -1391,7 +1483,7 @@ mod tests {
         assert!(!reopened.is_dirty());
 
         editor.edit(Edit::Kind(0, Kind::Send));
-        editor.edit(Edit::Text(0, "echo\r".to_owned()));
+        type_text(&mut editor, 0, "echo\r");
         assert!(!editor.buttons[0].ask);
         assert!(!editor.build(&blank).expect("builds").buttons[0].hook_ask);
         editor.edit(Edit::Kind(0, Kind::Script));
@@ -1439,7 +1531,7 @@ mod tests {
         assert!(!editor.is_dirty());
         assert_eq!(problems_of(&editor).len(), 1);
         editor.edit(Edit::Kind(1, Kind::Send));
-        editor.edit(Edit::Text(1, "echo\\r".to_owned()));
+        type_text(&mut editor, 1, "echo\\r");
         assert!(editor.build(&bar).is_ok());
     }
 
@@ -1647,7 +1739,7 @@ mod tests {
 
         assert_eq!(editor.credentials[0].name, "prod");
         assert_eq!(editor.buttons[0].pick, Some(prod.id), "the pick stays");
-        editor.edit(Edit::InsertPassword(0));
+        insert_token(&mut editor, 0, "vault", prod.id);
         assert_eq!(editor.buttons[0].text, format!("{{vault:{}}}", prod.id.0));
     }
 
@@ -1686,9 +1778,9 @@ mod tests {
         single.edit(Edit::Label(0, "a\tb".to_owned()));
         assert_eq!(single.problems(0), [ButtonProblem::LabelControl]);
         single.edit(Edit::Label(0, "ok".to_owned()));
-        single.edit(Edit::Text(0, "x".repeat(MAX_TEXT_BYTES)));
+        type_text(&mut single, 0, &"x".repeat(MAX_TEXT_BYTES));
         assert!(single.problems(0).is_empty());
-        single.edit(Edit::Text(0, "x".repeat(MAX_TEXT_BYTES + 1)));
+        type_text(&mut single, 0, &"x".repeat(MAX_TEXT_BYTES + 1));
         assert_eq!(single.problems(0), [ButtonProblem::TextTooLong]);
     }
 
@@ -1733,19 +1825,19 @@ mod tests {
                  <vault password>"
             )
         );
-        editor.edit(Edit::Text(0, "oops\\q".to_owned()));
+        type_text(&mut editor, 0, "oops\\q");
         assert_eq!(
             editor.buttons[0].preview(&editor.credentials),
             None,
             "an invalid text has none"
         );
-        editor.edit(Edit::Text(0, String::new()));
+        type_text(&mut editor, 0, "");
         assert_eq!(
             editor.buttons[0].preview(&editor.credentials),
             None,
             "nothing to show"
         );
-        editor.edit(Edit::Text(0, "x".to_owned()));
+        type_text(&mut editor, 0, "x");
         editor.edit(Edit::Kind(0, Kind::Script));
         assert_eq!(
             editor.buttons[0].preview(&editor.credentials),
@@ -1773,13 +1865,29 @@ mod tests {
         editor
     }
 
+    /// Inserts the `kind` token (`vault` or `vault-user`) of credential `id` into send button
+    /// `index`, as its insert buttons do.
+    fn insert_token(editor: &mut ButtonBarEditor, index: usize, kind: &str, id: CredentialRef) {
+        let uid = editor.buttons[index].uid;
+        editor.edit(Edit::InsertText(uid, format!("{{{kind}:{}}}", id.0)));
+    }
+
+    /// A click or key in the box of send button `index`: a caret now exists at `column`.
+    fn put_caret(editor: &mut ButtonBarEditor, index: usize, column: usize) {
+        let act = |action| Edit::TextAction(index, EditAction(action));
+        editor.edit(act(Action::Move(Motion::DocumentStart)));
+        for _ in 0..column {
+            editor.edit(act(Action::Move(Motion::Right)));
+        }
+    }
+
     #[test]
-    fn inserting_the_password_or_the_username_appends_its_token_to_the_text() {
+    fn inserting_the_password_or_the_username_adds_its_token_after_the_typed_text() {
         let prod = credential("prod");
         let mut editor = picking(std::slice::from_ref(&prod));
-        editor.edit(Edit::Text(0, "login ".to_owned()));
+        type_text(&mut editor, 0, "login ");
 
-        editor.edit(Edit::InsertPassword(0));
+        insert_token(&mut editor, 0, "vault", prod.id);
         assert_eq!(
             editor.buttons[0].text,
             format!("login {{vault:{}}}", prod.id.0)
@@ -1787,9 +1895,9 @@ mod tests {
         assert_eq!(
             editor.take_focus(),
             Some(editor.buttons[0].id(Part::Text)),
-            "the text field takes the focus, and so the cursor goes to its end"
+            "the text box takes the focus back"
         );
-        editor.edit(Edit::InsertUsername(0));
+        insert_token(&mut editor, 0, "vault-user", prod.id);
 
         assert_eq!(
             editor.buttons[0].text,
@@ -1799,21 +1907,235 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_inserted_before_a_credential_is_picked() {
+    fn an_insert_goes_in_at_the_caret_and_replaces_a_selection() {
+        let mut editor = empty_editor();
+        add_send(&mut editor, "L", "abcd");
+        let uid = editor.buttons[0].uid;
+        put_caret(&mut editor, 0, 2);
+
+        editor.edit(Edit::InsertText(uid, "-".to_owned()));
+        assert_eq!(editor.buttons[0].text, "ab-cd");
+        editor.edit(Edit::InsertText(uid, "+".to_owned()));
+        assert_eq!(
+            editor.buttons[0].text, "ab-+cd",
+            "the caret moved past the first"
+        );
+
+        let act = |action| Edit::TextAction(0, EditAction(action));
+        editor.edit(act(Action::Select(Motion::Right)));
+        editor.edit(act(Action::Select(Motion::Right)));
+        editor.edit(Edit::InsertText(uid, "X".to_owned()));
+        assert_eq!(
+            editor.buttons[0].text, "ab-+X",
+            "the selected text is replaced"
+        );
+        assert!(editor.buttons[0].parsed.is_ok());
+    }
+
+    #[test]
+    fn an_insert_into_a_box_nobody_has_put_a_caret_in_goes_to_the_end() {
+        let mut editor = empty_editor();
+        add_send(&mut editor, "L", "abcd");
+        let uid = editor.buttons[0].uid;
+        // A box whose caret is not at the end but that no click or key has put it in.
+        editor.buttons[0].caret_known = false;
+        editor.buttons[0]
+            .input
+            .edit(Action::Move(Motion::DocumentStart));
+
+        editor.edit(Edit::InsertText(uid, "-".to_owned()));
+
+        assert_eq!(editor.buttons[0].text, "abcd-");
+    }
+
+    #[test]
+    fn a_stored_text_is_inserted_into_at_its_end_and_a_key_makes_the_caret_known() {
+        let mut bar = ButtonBar::blank("Ops".to_owned());
+        bar.buttons = sample().buttons[..1].to_vec();
+        let mut editor = editor_over(&bar, &LIBRARY);
+        let uid = editor.buttons[0].uid;
+        assert!(!editor.buttons[0].caret_known);
+
+        editor.edit(Edit::InsertText(uid, "x".to_owned()));
+        assert_eq!(editor.buttons[0].text, "show version\\rx");
+
+        put_caret(&mut editor, 0, 0);
+        assert!(editor.buttons[0].caret_known);
+        editor.edit(Edit::InsertText(uid, "y".to_owned()));
+        assert_eq!(editor.buttons[0].text, "yshow version\\rx");
+    }
+
+    #[test]
+    fn a_scroll_does_not_make_the_caret_known() {
+        let mut editor = empty_editor();
+        add_send(&mut editor, "L", "abc");
+        editor.buttons[0].caret_known = false;
+
+        editor.edit(Edit::TextAction(0, EditAction(Action::Scroll { lines: 1 })));
+
+        assert!(!editor.buttons[0].caret_known);
+    }
+
+    #[test]
+    fn an_insert_finds_its_row_by_uid_after_the_rows_moved_and_skips_script_rows() {
+        let mut editor = empty_editor();
+        add_send(&mut editor, "A", "a");
+        add_send(&mut editor, "B", "b");
+        add_script(&mut editor, "S", "backup.lua");
+        let (a, script) = (editor.buttons[0].uid, editor.buttons[2].uid);
+        editor.edit(Edit::MoveUp(1));
+
+        editor.edit(Edit::InsertText(a, "!".to_owned()));
+        editor.edit(Edit::InsertText(script, "!".to_owned()));
+        editor.edit(Edit::InsertText(9999, "!".to_owned()));
+
+        assert_eq!(labels(&editor), ["B", "A", "S"]);
+        assert_eq!(editor.buttons[1].text, "a!");
+        assert_eq!(editor.buttons[0].text, "b");
+        assert_eq!(editor.buttons[2].text, "");
+    }
+
+    #[test]
+    fn password_plus_enter_needs_a_picked_credential() {
         let mut editor = empty_editor();
         editor.set_credentials(vec![credential("prod")].into());
         add_send(&mut editor, "L", "x");
 
-        for edit in [
-            Edit::InsertPassword(0),
-            Edit::InsertUsername(0),
-            Edit::PasswordEnter(0),
-        ] {
-            editor.edit(edit);
-        }
+        editor.edit(Edit::PasswordEnter(0));
 
         assert_eq!(editor.buttons[0].text, "x");
         assert_eq!(editor.buttons[0].label, "L");
+    }
+
+    #[test]
+    fn typing_in_the_box_keeps_the_text_the_checks_and_the_dirty_flag_in_step() {
+        let mut editor = editor_over(&sample(), &LIBRARY);
+        assert!(!editor.is_dirty());
+        let act = |action| Edit::TextAction(0, EditAction(action));
+
+        editor.edit(act(Action::Edit(TextEdit::Insert('x'))));
+        assert_eq!(editor.buttons[0].text, "show version\\rx");
+        assert!(editor.is_dirty());
+
+        editor.edit(act(Action::Edit(TextEdit::Backspace)));
+        assert!(!editor.is_dirty(), "back to what was saved");
+
+        editor.edit(act(Action::Edit(TextEdit::Insert('\\'))));
+        editor.edit(act(Action::Edit(TextEdit::Insert('q'))));
+        assert!(matches!(
+            editor.problems(0).as_slice(),
+            [ButtonProblem::Escape(_)]
+        ));
+        assert_eq!(
+            editor.buttons[0].input.as_str(),
+            editor.buttons[0].text,
+            "the box and the draft agree"
+        );
+    }
+
+    #[test]
+    fn a_pasted_line_break_becomes_the_escape_for_enter() {
+        let mut editor = empty_editor();
+        add_send(&mut editor, "L", "");
+
+        for pasted in ["a\r\nb", "a\nb", "a\rb"] {
+            type_text(&mut editor, 0, pasted);
+            assert_eq!(editor.buttons[0].text, "a\\rb", "{pasted:?}");
+            assert_eq!(editor.buttons[0].input.line_count(), 1);
+        }
+        type_text(&mut editor, 0, "x\n\ny");
+        assert_eq!(editor.buttons[0].text, "x\\r\\ry");
+        assert!(editor.buttons[0].parsed.is_ok());
+        let built = editor
+            .build(&ButtonBar::blank("Base".to_owned()))
+            .expect("builds");
+        let ButtonAction::SendString(sent) = &built.buttons[0].action else {
+            panic!("a send button");
+        };
+        assert_eq!(sent.source(), "x\\r\\ry");
+    }
+
+    #[test]
+    fn a_stored_text_with_a_raw_line_break_is_shown_on_one_line() {
+        let mut draft = ButtonDraft::blank(1);
+
+        draft.set_text("a\r\nb");
+
+        assert_eq!(draft.text, "a\\rb");
+        assert_eq!(draft.input.line_count(), 1);
+    }
+
+    #[test]
+    fn enter_in_the_box_is_not_taken_so_the_dialog_saves() {
+        let press = |key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers| KeyPress {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: iced::keyboard::key::Physical::Unidentified(
+                iced::keyboard::key::NativeCode::Unidentified,
+            ),
+            modifiers,
+            text: None,
+            status: text_editor::Status::Focused { is_hovered: false },
+        };
+        let enter = || iced::keyboard::Key::Named(Named::Enter);
+
+        assert!(binding(press(enter(), iced::keyboard::Modifiers::empty())).is_none());
+        assert!(binding(press(enter(), iced::keyboard::Modifiers::SHIFT)).is_none());
+        let left = iced::keyboard::Key::Named(Named::ArrowLeft);
+        assert!(binding(press(left, iced::keyboard::Modifiers::empty())).is_some());
+
+        let mut editor = empty_editor();
+        add_send(&mut editor, "L", "x");
+        editor.edit(Edit::TextAction(
+            0,
+            EditAction(Action::Edit(TextEdit::Enter)),
+        ));
+        assert_eq!(editor.buttons[0].text, "x", "an Enter edit adds nothing");
+    }
+
+    /// The laid-out height of the text box of a send button holding `lines` lines.
+    fn box_height(lines: usize) -> f32 {
+        use iced::Rectangle;
+        use iced::advanced::widget::Operation;
+        use iced::advanced::widget::operation::focusable::Focusable;
+
+        struct Bounds(Option<Rectangle>);
+
+        impl Operation for Bounds {
+            fn focusable(&mut self, id: Option<&Id>, bounds: Rectangle, _: &mut dyn Focusable) {
+                if id.is_some_and(|id| *id == Id::from("bar-button-1-text".to_owned())) {
+                    self.0 = Some(bounds);
+                }
+            }
+
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+        }
+
+        let mut editor = empty_editor();
+        add_send(&mut editor, "L", "");
+        editor.buttons[0]
+            .input
+            .set(&format!("{}end", "line\n".repeat(lines - 1)));
+        let mut bounds = Bounds(None);
+        crate::panels::focus_probe::Probe::sized(editor.view(), iced::Size::new(1000.0, 3000.0))
+            .operate(&mut bounds);
+        bounds.0.expect("the text box").height
+    }
+
+    #[test]
+    fn the_text_box_grows_with_its_lines_up_to_ten_and_then_scrolls() {
+        let sized = EditorHeight::new(style::TEXT_BASE, SEND_BOX_PADDING);
+        for (lines, shown) in [(1, 1.0), (4, 4.0), (10, 10.0), (30, SEND_BOX_MAX_LINES)] {
+            let height = box_height(lines);
+
+            assert!(
+                (height - sized.for_lines(shown)).abs() < 0.5,
+                "{lines} lines: {height} vs {}",
+                sized.for_lines(shown)
+            );
+        }
     }
 
     #[test]
@@ -2018,9 +2340,15 @@ mod tests {
             ui.focus(Id::from("bar-button-1-password-enter".to_owned()));
             assert_eq!(format!("{:?}", ui.tap(Named::Enter)), "[PasswordEnter(0)]");
             ui.focus(Id::from("bar-button-1-insert-password".to_owned()));
-            assert_eq!(format!("{:?}", ui.tap(Named::Space)), "[InsertPassword(0)]");
+            assert_eq!(
+                format!("{:?}", ui.tap(Named::Space)),
+                format!("[InsertText(1, \"{{vault:{}}}\")]", prod.id.0)
+            );
             ui.focus(Id::from("bar-button-1-insert-username".to_owned()));
-            assert_eq!(format!("{:?}", ui.tap(Named::Space)), "[InsertUsername(0)]");
+            assert_eq!(
+                format!("{:?}", ui.tap(Named::Space)),
+                format!("[InsertText(1, \"{{vault-user:{}}}\")]", prod.id.0)
+            );
         }
 
         #[test]
@@ -2036,6 +2364,28 @@ mod tests {
             assert_eq!(format!("{:?}", ui.tap(Named::Space)), "[RemoveButton(1)]");
             ui.focus(Id::new(ADD_ID));
             assert_eq!(format!("{:?}", ui.tap(Named::Enter)), "[AddButton]");
+        }
+
+        #[test]
+        fn enter_in_the_text_box_runs_the_dialog_default_and_typing_edits_the_text() {
+            use crate::dialogs::keys::ModalKeys;
+
+            let editor = two_rows();
+            let dialog = ModalKeys::new("button-bar")
+                .default_action(Edit::RemoveButton(9))
+                .wrap(editor.view());
+            let mut ui = Ui::new(dialog);
+            ui.focus(Id::from("bar-button-1-text".to_owned()));
+
+            assert_eq!(
+                format!("{:?}", ui.tap(Named::Enter)),
+                "[RemoveButton(9)]",
+                "the box leaves Enter to the dialog"
+            );
+            assert!(
+                matches!(ui.type_text("x").as_slice(), [Edit::TextAction(0, _)]),
+                "a key still edits the text"
+            );
         }
 
         #[test]
@@ -2210,10 +2560,12 @@ mod tests {
 
         /// Edits that add a send button and a script button to the open bar.
         fn two_buttons() -> Vec<Msg> {
+            let [select, paste] = typing(0, "show version\\r");
             [
                 Edit::AddButton,
                 Edit::Label(0, "Version".to_owned()),
-                Edit::Text(0, "show version\\r".to_owned()),
+                select,
+                paste,
                 Edit::AddButton,
                 Edit::Label(1, "Backup".to_owned()),
                 Edit::Kind(1, Kind::Script),
@@ -2334,16 +2686,16 @@ mod tests {
             assert!(f.stored().is_empty(), "the unknown hook blocked the save");
             assert_eq!(f.shell.problems().len(), 1);
             assert!(f.shell.is_dirty());
-            for edit in [
-                Edit::Kind(1, Kind::Send),
-                Edit::Text(1, "bad\\q".to_owned()),
-            ] {
+            let [select, paste] = typing(1, "bad\\q");
+            for edit in [Edit::Kind(1, Kind::Send), select, paste] {
                 f.send(ShellMessage::Edit(edit));
             }
             f.send(ShellMessage::Save);
             assert!(f.stored().is_empty(), "an invalid escape blocks it too");
 
-            f.send(ShellMessage::Edit(Edit::Text(1, "ok\\r".to_owned())));
+            for edit in typing(1, "ok\\r") {
+                f.send(ShellMessage::Edit(edit));
+            }
             f.send(ShellMessage::Save);
             assert_eq!(f.stored()[0].buttons.len(), 2);
         }

@@ -44,7 +44,7 @@ use transitus_script::api;
 
 use super::send_fit::EditorHeight;
 use super::send_sink::{SendSink, SendTabs, TabKind};
-use super::send_text::SendText;
+use super::send_text::{EditAction, SendText};
 use super::{PanelHost, PanelId, QuickLayout, Slot};
 use crate::automation::holds::TabHolds;
 use crate::dialogs::popup::{self, Popup, PopupButton};
@@ -171,17 +171,6 @@ impl fmt::Display for HistoryLine {
             f.write_str(first)?;
         }
         lines.try_for_each(|line| write!(f, "{}{line}", strings::COMMAND_NEWLINE_MARK))
-    }
-}
-
-/// What the user did in the text box. Its `Debug` output is redacted like [`Typed`], since an
-/// edit carries typed and pasted text.
-#[derive(Clone)]
-pub struct EditAction(pub text_editor::Action);
-
-impl fmt::Debug for EditAction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("<redacted>")
     }
 }
 

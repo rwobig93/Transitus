@@ -4627,9 +4627,14 @@ mod tests {
 
     #[test]
     fn the_buttons_edited_in_the_dialog_show_after_a_reload_without_an_external_edit_notice() {
+        use std::sync::Arc;
+
+        use iced::widget::text_editor::{Action, Edit as TextEdit};
+
         use crate::dialogs::profile_editors::button_bar::Edit;
         use crate::dialogs::profile_editors::shell::ShellMessage;
         use crate::dialogs::profile_editors::{self as editors, ProfileEditors, ProfileType};
+        use crate::panels::send_text::EditAction;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let mut panel = shown_panel(&dir, &[]);
@@ -4641,7 +4646,12 @@ mod tests {
             ShellMessage::Name("Ops".to_owned()),
             ShellMessage::Edit(Edit::AddButton),
             ShellMessage::Edit(Edit::Label(0, "Version".to_owned())),
-            ShellMessage::Edit(Edit::Text(0, "show version\\r".to_owned())),
+            ShellMessage::Edit(Edit::TextAction(
+                0,
+                EditAction(Action::Edit(TextEdit::Paste(Arc::new(
+                    "show version\\r".to_owned(),
+                )))),
+            )),
             ShellMessage::Save,
             ShellMessage::ToggleDefault,
         ] {

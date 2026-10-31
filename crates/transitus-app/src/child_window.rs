@@ -1,11 +1,14 @@
 //! One recipe for the app's dialog windows: [`ChildKind`] gives each kind its default and
-//! minimum size, and [`ChildWindows`] builds the request that opens one centered over the main
-//! window at the size last used for that kind, remembers that size when one closes and frames
-//! the content under the slim title bar.
+//! minimum size, and [`ChildWindows`] builds the request that opens one at the size and position
+//! last used for that kind, remembers them when one closes and frames the content under the
+//! slim title bar.
 //!
-//! Only the size is remembered, never the position: a child always opens over the main window.
-//! Every window of a kind shares one size; with several session properties windows open, the
-//! last one closed wins.
+//! A remembered position is used only when the whole window still lies inside one monitor at
+//! the size it opens with; otherwise (a monitor was unplugged, a resolution dropped, no
+//! monitors can be listed, nothing remembered yet) the window opens centered over the main
+//! window. A dialog never opens maximized. Every window of a kind shares one place; with
+//! several windows of a kind open, the last one closed wins, and a new one is offset from an
+//! open one of its kind so it does not hide it.
 //!
 //! [`ChildWindows`] also holds the main window's remembered geometry (size, position and
 //! maximized state), because the whole `window-state.toml` has one owner.
@@ -17,10 +20,18 @@
 use std::path::Path;
 
 use iced::widget::column;
-use iced::{Element, Length, Size, Vector};
+use iced::{Element, Length, Point, Size, Vector};
+use transitus_display::Monitor;
 
 use crate::window_state::{Geometry, WindowKey, WindowStateStore, WindowStates};
 use crate::windows::{ClosedWindow, WindowRequest, WindowRole};
+
+/// How far a window is moved from an open one of its kind, in logical pixels, per step.
+const CASCADE_STEP: f32 = 32.0;
+/// Steps tried before a window is left where it is.
+const CASCADE_STEPS: usize = 5;
+/// Logical pixels within which two windows count as on the same spot.
+const CASCADE_REACH: f32 = 8.0;
 
 /// A kind of dialog window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -151,6 +162,20 @@ impl ChildKind {
         )
     }
 
+    /// Whether several windows of this kind can be open at once.
+    pub fn allows_several(self) -> bool {
+        matches!(
+            self,
+            Self::SessionProperties
+                | Self::BulkProperties
+                | Self::FileViewer
+                | Self::FailureDetail
+                | Self::ScriptProperties
+                | Self::ScriptRun
+                | Self::SessionWarnings
+        )
+    }
+
     /// `size` no larger than `monitor` and no smaller than the minimum, which wins on a
     /// monitor smaller than it.
     fn fit(self, size: Size, monitor: Option<Size>) -> Size {
@@ -159,7 +184,37 @@ impl ChildKind {
     }
 }
 
-/// The remembered sizes of the dialog windows. See the module docs.
+/// What a new dialog window opens into: the main window and the monitors it sits on, and where
+/// windows of the same kind already are.
+#[derive(Clone, Copy, Default)]
+pub struct Surroundings<'a> {
+    /// The main window's geometry, when known.
+    pub main: Option<Geometry>,
+    /// Logical size of the monitor the main window is on.
+    pub monitor: Option<Size>,
+    /// The monitors in physical pixels; empty where the platform cannot list them.
+    pub monitors: &'a [Monitor],
+    /// The positions of the open windows of the kind being opened.
+    pub occupied: &'a [Point],
+}
+
+/// `at`, moved down and right while an `occupied` window sits within reach of it.
+fn cascaded(mut at: Point, occupied: &[Point]) -> Point {
+    let taken = |at: Point| {
+        occupied.iter().any(|other| {
+            (other.x - at.x).abs() <= CASCADE_REACH && (other.y - at.y).abs() <= CASCADE_REACH
+        })
+    };
+    for _ in 0..CASCADE_STEPS {
+        if !taken(at) {
+            break;
+        }
+        at += Vector::new(CASCADE_STEP, CASCADE_STEP);
+    }
+    at
+}
+
+/// The remembered geometry of the dialog windows. See the module docs.
 #[derive(Default)]
 pub struct ChildWindows {
     states: WindowStates,
@@ -187,23 +242,25 @@ impl ChildWindows {
         }
     }
 
-    /// How a window of `kind` opens: at its remembered size (else the default) fitted to
-    /// `monitor`, centered over `main` when the main window's position is known and on the
+    /// How a window of `kind` opens: at its remembered size (else the default) fitted to the
+    /// main window's monitor. At its remembered position when the window still fits on one
+    /// monitor there; else centered over the main window when its position is known and on the
     /// monitor otherwise.
-    pub fn request(
-        &self,
-        kind: ChildKind,
-        main: Option<Geometry>,
-        monitor: Option<Size>,
-    ) -> WindowRequest {
-        let size = self
-            .states
-            .get(kind.key())
-            .map_or_else(|| kind.default_size(), |geometry| geometry.size);
-        let size = kind.fit(size, monitor);
+    pub fn request(&self, kind: ChildKind, around: &Surroundings) -> WindowRequest {
+        let saved = self.states.get(kind.key());
+        let size = saved.map_or_else(|| kind.default_size(), |geometry| geometry.size);
+        let size = kind.fit(size, around.monitor);
+        let kept = saved
+            .filter(|geometry| geometry.size == size)
+            .and_then(|geometry| geometry.on_screen(around.monitors));
+        let over_main = || {
+            let center = around.main?.center()?;
+            Some(center - Vector::from(size / 2.0))
+        };
         let request = WindowRequest::sized(size, kind.min_size());
-        let request = match main.and_then(|main| main.center()) {
-            Some(center) => request.at(center - Vector::from(size / 2.0)),
+        let request = match kept.or_else(over_main) {
+            Some(at) if kind.allows_several() => request.at(cascaded(at, around.occupied)),
+            Some(at) => request.at(at),
             None => request.centered(),
         };
         if kind.asks_before_close() {
@@ -213,8 +270,9 @@ impl ChildWindows {
         }
     }
 
-    /// Remembers the size a dialog window closed with; anything else is ignored. A window that
-    /// was never resized reports no size and leaves the remembered one.
+    /// Remembers the size and position a dialog window closed with, never maximized; anything
+    /// else is ignored. A window that was never resized or moved reports nothing and leaves the
+    /// remembered geometry.
     pub fn remember(&mut self, closed: &ClosedWindow) {
         let Some(kind) = closed.role.child_kind() else {
             return;
@@ -222,10 +280,11 @@ impl ChildWindows {
         let Some(restored) = closed.restored else {
             return;
         };
-        if self
-            .states
-            .remember(kind.key(), Geometry::sized(restored.size))
-        {
+        let geometry = Geometry {
+            maximized: false,
+            ..restored
+        };
+        if self.states.remember(kind.key(), geometry) {
             self.dirty = true;
             self.save();
         }
@@ -292,13 +351,48 @@ mod tests {
     }
 
     fn closed(kind: ChildKind, size: Option<Size>) -> ClosedWindow {
+        closed_as(kind, size.map(Geometry::sized))
+    }
+
+    fn closed_as(kind: ChildKind, restored: Option<Geometry>) -> ClosedWindow {
         ClosedWindow {
             id: window::Id::unique(),
             role: kind.role(),
             refocus: None,
-            restored: size.map(Geometry::sized),
+            restored,
         }
     }
+
+    fn on(monitor: Option<Size>) -> Surroundings<'static> {
+        Surroundings {
+            monitor,
+            ..Surroundings::default()
+        }
+    }
+
+    fn display(x: i32, width: u32, primary: bool) -> Monitor {
+        Monitor {
+            name: String::new(),
+            x,
+            y: 0,
+            width,
+            height: 1080,
+            scale: 1.0,
+            primary,
+        }
+    }
+
+    /// A dialog closed at `x`, 100 with the given size and scale.
+    fn placed(x: f32, size: Size, scale: Option<f32>) -> Geometry {
+        Geometry {
+            size,
+            position: Some(Point::new(x, 100.0)),
+            maximized: false,
+            scale,
+        }
+    }
+
+    const SIZE: Size = Size::new(900.0, 700.0);
 
     fn position(request: &WindowRequest) -> Position {
         request.settings().position
@@ -348,7 +442,7 @@ mod tests {
         assert!(kind.role().has_title_bar());
         assert!(KINDS.iter().all(|other| other.key() != kind.key()));
         assert_eq!(kind.default_size(), Size::new(1040.0, 780.0));
-        let request = ChildWindows::default().request(kind, None, Some(MONITOR));
+        let request = ChildWindows::default().request(kind, &on(Some(MONITOR)));
         assert!(!request.settings().exit_on_close_request);
         assert_eq!(request.settings().min_size, Some(kind.min_size()));
     }
@@ -365,7 +459,7 @@ mod tests {
                 .count(),
             1
         );
-        let request = ChildWindows::default().request(kind, None, Some(MONITOR));
+        let request = ChildWindows::default().request(kind, &on(Some(MONITOR)));
         assert!(request.settings().exit_on_close_request);
         assert_eq!(request.settings().min_size, Some(kind.min_size()));
     }
@@ -374,7 +468,14 @@ mod tests {
     fn a_child_opens_centered_over_the_main_window_wherever_it_is() {
         let children = ChildWindows::default();
         for main in [main_at(100.0, 50.0), main_at(-1700.0, 300.0)] {
-            let request = children.request(ChildKind::Settings, Some(main), Some(MONITOR));
+            let request = children.request(
+                ChildKind::Settings,
+                &Surroundings {
+                    main: Some(main),
+                    monitor: Some(MONITOR),
+                    ..Surroundings::default()
+                },
+            );
             let size = request.settings().size;
             assert_eq!(size, ChildKind::Settings.default_size());
             let center = main.center().expect("a center");
@@ -392,7 +493,13 @@ mod tests {
         let children = ChildWindows::default();
         let wayland = Geometry::sized(Size::new(1200.0, 800.0));
         for main in [None, Some(wayland)] {
-            let request = children.request(ChildKind::Settings, main, None);
+            let request = children.request(
+                ChildKind::Settings,
+                &Surroundings {
+                    main,
+                    ..Surroundings::default()
+                },
+            );
             assert!(matches!(position(&request), Position::Centered));
         }
     }
@@ -403,7 +510,7 @@ mod tests {
         let min = ChildKind::SessionProperties.min_size();
         let reopened = |children: &ChildWindows| {
             children
-                .request(ChildKind::SessionProperties, None, Some(MONITOR))
+                .request(ChildKind::SessionProperties, &on(Some(MONITOR)))
                 .settings()
                 .size
         };
@@ -421,7 +528,7 @@ mod tests {
         assert_eq!(reopened(&children), Size::new(min.width, MONITOR.height));
 
         let tiny = Size::new(400.0, 300.0);
-        let request = children.request(ChildKind::SessionProperties, None, Some(tiny));
+        let request = children.request(ChildKind::SessionProperties, &on(Some(tiny)));
         assert_eq!(
             request.settings().size,
             min,
@@ -443,7 +550,7 @@ mod tests {
 
         let size = |monitor| {
             children
-                .request(ChildKind::Settings, None, Some(monitor))
+                .request(ChildKind::Settings, &on(Some(monitor)))
                 .settings()
                 .size
         };
@@ -461,7 +568,7 @@ mod tests {
         let children = ChildWindows::default();
         let asks = |kind| {
             !children
-                .request(kind, None, None)
+                .request(kind, &on(None))
                 .settings()
                 .exit_on_close_request
         };
@@ -482,7 +589,7 @@ mod tests {
     fn each_kind_remembers_its_own_size_and_a_window_never_resized_changes_nothing() {
         let mut children = ChildWindows::default();
         let size_of =
-            |children: &ChildWindows, kind| children.request(kind, None, None).settings().size;
+            |children: &ChildWindows, kind| children.request(kind, &on(None)).settings().size;
         children.remember(&closed(ChildKind::Settings, Some(Size::new(1000.0, 900.0))));
         assert_eq!(
             size_of(&children, ChildKind::Settings),
@@ -521,9 +628,7 @@ mod tests {
         assert_eq!(next.load(dir.path()), None);
 
         assert_eq!(
-            next.request(ChildKind::Settings, None, None)
-                .settings()
-                .size,
+            next.request(ChildKind::Settings, &on(None)).settings().size,
             Size::new(1000.0, 900.0)
         );
     }
@@ -554,11 +659,214 @@ mod tests {
         assert_eq!(next.load(dir.path()), None);
         assert_eq!(next.saved_main(), Some(main));
         assert_eq!(
-            next.request(ChildKind::Settings, None, None)
-                .settings()
-                .size,
+            next.request(ChildKind::Settings, &on(None)).settings().size,
             Size::new(1000.0, 900.0),
             "the child's size is in the same file"
+        );
+    }
+
+    fn monitors() -> [Monitor; 2] {
+        [display(0, 1920, true), display(-1920, 1920, false)]
+    }
+
+    fn surroundings<'a>(monitors: &'a [Monitor], occupied: &'a [Point]) -> Surroundings<'a> {
+        Surroundings {
+            main: Some(main_at(100.0, 50.0)),
+            monitor: Some(MONITOR),
+            monitors,
+            occupied,
+        }
+    }
+
+    fn opened(children: &ChildWindows, kind: ChildKind, around: &Surroundings) -> (Size, Position) {
+        let request = children.request(kind, around);
+        (request.settings().size, request.settings().position)
+    }
+
+    fn specific(position: Position) -> Point {
+        match position {
+            Position::Specific(at) => at,
+            other => panic!("not a specific position: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_kind_reopens_at_its_own_size_and_position_and_nothing_else_moves() {
+        let monitors = monitors();
+        let around = surroundings(&monitors, &[]);
+        let mut children = ChildWindows::default();
+        let main = main_at(300.0, 40.0);
+        children.remember_main(main);
+        children.remember(&closed_as(
+            ChildKind::Profiles,
+            Some(placed(-1500.0, SIZE, Some(1.0))),
+        ));
+
+        let (size, position) = opened(&children, ChildKind::Profiles, &around);
+        assert_eq!(size, SIZE);
+        assert_eq!(specific(position), Point::new(-1500.0, 100.0));
+        let (size, position) = opened(&children, ChildKind::Settings, &around);
+        assert_eq!(size, ChildKind::Settings.default_size());
+        assert_eq!(
+            specific(position),
+            Point::new(100.0, 20.0),
+            "another kind opens over main"
+        );
+        assert_eq!(
+            children.saved_main(),
+            Some(main),
+            "the main window is untouched"
+        );
+    }
+
+    #[test]
+    fn a_remembered_position_survives_a_save_and_a_size_only_entry_opens_over_main() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let monitors = monitors();
+        let around = surroundings(&monitors, &[]);
+        let mut children = ChildWindows::default();
+        assert_eq!(children.load(dir.path()), None);
+        children.remember(&closed_as(
+            ChildKind::Settings,
+            Some(placed(-1500.0, SIZE, Some(1.0))),
+        ));
+        children.remember(&closed(ChildKind::Credentials, Some(SIZE)));
+
+        let mut next = ChildWindows::default();
+        assert_eq!(next.load(dir.path()), None);
+        let (_, position) = opened(&next, ChildKind::Settings, &around);
+        assert_eq!(specific(position), Point::new(-1500.0, 100.0));
+        let (size, position) = opened(&next, ChildKind::Credentials, &around);
+        assert_eq!(size, SIZE);
+        assert_eq!(
+            specific(position),
+            Point::new(250.0, 100.0),
+            "an old size-only entry opens over main"
+        );
+    }
+
+    #[test]
+    fn a_position_that_is_no_longer_on_a_monitor_opens_over_main_at_a_fitted_size() {
+        let all = monitors();
+        let only_primary = [display(0, 1920, true)];
+        let straddling = [display(0, 1920, true), display(1920, 1920, false)];
+        let cases: [(Geometry, &[Monitor]); 6] = [
+            (placed(-1500.0, SIZE, Some(1.0)), &only_primary),
+            (placed(1500.0, SIZE, Some(1.0)), &straddling),
+            (placed(0.0, Size::new(3000.0, 700.0), Some(1.0)), &all),
+            (placed(-32_000.0, SIZE, Some(1.0)), &all),
+            (placed(f32::NAN, SIZE, Some(1.0)), &all),
+            (placed(100.0, SIZE, Some(1.5)), &only_primary),
+        ];
+        let min = ChildKind::Settings.min_size();
+        for (geometry, monitors) in cases {
+            let mut children = ChildWindows::default();
+            children.remember(&closed_as(ChildKind::Settings, Some(geometry)));
+
+            let (size, position) =
+                opened(&children, ChildKind::Settings, &surroundings(monitors, &[]));
+
+            assert!(size.width <= MONITOR.width && size.height <= MONITOR.height);
+            assert!(size.width >= min.width && size.height >= min.height);
+            assert_eq!(
+                specific(position),
+                Point::new(700.0 - size.width / 2.0, 450.0 - size.height / 2.0),
+                "{geometry:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_position_saved_at_one_scale_is_judged_at_that_scale() {
+        // A 150 % monitor: 1800 x 1000 logical is 2700 x 1500 physical.
+        let monitors = [Monitor {
+            width: 2880,
+            height: 1800,
+            scale: 1.5,
+            ..display(0, 0, true)
+        }];
+        let mut children = ChildWindows::default();
+        children.remember(&closed_as(
+            ChildKind::Settings,
+            Some(placed(100.0, Size::new(1800.0, 1000.0), Some(1.5))),
+        ));
+        let around = Surroundings {
+            monitor: Some(Size::new(1920.0, 1200.0)),
+            monitors: &monitors,
+            ..Surroundings::default()
+        };
+
+        let (_, position) = opened(&children, ChildKind::Settings, &around);
+
+        assert_eq!(specific(position), Point::new(100.0, 100.0));
+    }
+
+    #[test]
+    fn without_listed_monitors_a_remembered_position_is_not_trusted() {
+        let mut children = ChildWindows::default();
+        children.remember(&closed_as(
+            ChildKind::Credentials,
+            Some(placed(100.0, Size::new(600.0, 400.0), Some(1.0))),
+        ));
+
+        let (size, position) = opened(&children, ChildKind::Credentials, &surroundings(&[], &[]));
+
+        assert_eq!(size, Size::new(600.0, 400.0));
+        assert_eq!(specific(position), Point::new(400.0, 250.0), "over main");
+    }
+
+    #[test]
+    fn a_dialog_never_opens_maximized_and_never_stores_it() {
+        let monitors = monitors();
+        let mut children = ChildWindows::default();
+        children.remember(&closed_as(
+            ChildKind::Settings,
+            Some(Geometry {
+                maximized: true,
+                ..placed(100.0, SIZE, Some(1.0))
+            }),
+        ));
+
+        let request = children.request(ChildKind::Settings, &surroundings(&monitors, &[]));
+
+        assert!(!request.settings().maximized);
+        assert_eq!(
+            children
+                .states
+                .get(ChildKind::Settings.key())
+                .map(|geometry| geometry.maximized),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn a_second_window_of_a_multi_window_kind_is_offset_and_a_single_one_never_is() {
+        let monitors = monitors();
+        let mut children = ChildWindows::default();
+        for kind in [ChildKind::FileViewer, ChildKind::Settings] {
+            children.remember(&closed_as(kind, Some(placed(100.0, SIZE, Some(1.0)))));
+        }
+        let at = |kind, occupied: &[Point]| {
+            let (_, position) = opened(&children, kind, &surroundings(&monitors, occupied));
+            specific(position)
+        };
+        let first = Point::new(100.0, 100.0);
+
+        assert_eq!(at(ChildKind::FileViewer, &[]), first);
+        assert_eq!(
+            at(ChildKind::FileViewer, &[first]),
+            Point::new(132.0, 132.0)
+        );
+        assert_eq!(at(ChildKind::Settings, &[first]), first, "one window only");
+        let stacked = [first, Point::new(132.0, 132.0), Point::new(164.0, 164.0)];
+        assert_eq!(
+            at(ChildKind::FileViewer, &stacked),
+            Point::new(196.0, 196.0)
+        );
+        assert_eq!(
+            at(ChildKind::FileViewer, &[Point::new(109.0, 100.0)]),
+            first,
+            "9 px apart is not the same spot"
         );
     }
 }

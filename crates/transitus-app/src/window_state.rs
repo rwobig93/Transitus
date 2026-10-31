@@ -1,5 +1,5 @@
-//! Window geometry remembered across runs: the size of each kind of window (and, for the main
-//! window, its position and maximized state), keyed by [`WindowKey`].
+//! Window geometry remembered across runs: the size and position of each kind of window (and,
+//! for the main window, its maximized state), keyed by [`WindowKey`].
 //!
 //! [`WindowStates`] is plain data with no iced state. [`WindowStateStore`] saves it as
 //! `window-state.toml` in the config directory through [`SingletonStore`] (atomic write,
@@ -90,12 +90,13 @@ pub struct Geometry {
     pub position: Option<Point>,
     pub maximized: bool,
     /// The scale factor of the window's monitor when this was recorded: logical times this is
-    /// physical pixels, which is what monitors are measured in. Unknown for the dialogs.
+    /// physical pixels, which is what monitors are measured in. Unknown in a size-only entry.
     pub scale: Option<f32>,
 }
 
 impl Geometry {
     /// A window of `size` at no known position, not maximized.
+    #[cfg(test)]
     pub fn sized(size: Size) -> Self {
         Self {
             size,
@@ -144,6 +145,25 @@ impl Geometry {
         })
     }
 
+    /// The logical position to open this window at when it lies fully inside one of `monitors`
+    /// (physical pixels), measured with the scale it was recorded at; `None` without a position,
+    /// without monitors or when no single monitor holds it.
+    pub fn on_screen(&self, monitors: &[Monitor]) -> Option<Point> {
+        let position = self.position?;
+        let placement_scale = monitors::placement_scale(monitors);
+        let scale = f64::from(self.scale.unwrap_or(placement_scale));
+        let bounds = PhysicalBounds::of(position, self.size, scale);
+        monitors
+            .iter()
+            .any(|monitor| bounds.fits_within(monitor))
+            .then(|| {
+                Point::new(
+                    (bounds.left / f64::from(placement_scale)) as f32,
+                    (bounds.top / f64::from(placement_scale)) as f32,
+                )
+            })
+    }
+
     /// Where a window with this remembered geometry opens on `monitors` (physical pixels; empty
     /// where the platform cannot list them), and at what size.
     ///
@@ -166,22 +186,16 @@ impl Geometry {
             position: None,
             maximized: saved.maximized,
         };
-        let (Some(position), Some(primary)) = (saved.position, primary_monitor(monitors)) else {
+        let Some(primary) = primary_monitor(monitors).filter(|_| saved.position.is_some()) else {
             return kept;
         };
-        let placement_scale = monitors::placement_scale(monitors);
-        let scale = f64::from(saved.scale.unwrap_or(placement_scale));
-        let bounds = PhysicalBounds::of(position, saved.size, scale);
-        if monitors.iter().any(|monitor| bounds.fits_within(monitor)) {
-            let at = Point::new(
-                (bounds.left / f64::from(placement_scale)) as f32,
-                (bounds.top / f64::from(placement_scale)) as f32,
-            );
+        if let Some(at) = saved.on_screen(monitors) {
             return Placement {
                 position: Some(at),
                 ..kept
             };
         }
+        let placement_scale = monitors::placement_scale(monitors);
         let monitor_scale = Some(primary.scale)
             .filter(|scale| scale.is_finite() && *scale > 0.0)
             .unwrap_or(1.0);
@@ -725,6 +739,25 @@ mod tests {
         assert_eq!(
             resolve(geometry, &monitors).position,
             Some(Point::new(460.0, 250.0))
+        );
+    }
+
+    #[test]
+    fn on_screen_needs_a_position_and_one_monitor_holding_the_whole_window() {
+        let monitors = two_monitors();
+        let at = |geometry: Geometry, monitors: &[Monitor]| geometry.on_screen(monitors);
+        assert_eq!(
+            at(saved(-1500.0, 100.0, 1000.0, 700.0, 1.0), &monitors),
+            Some(Point::new(-1500.0, 100.0))
+        );
+        assert_eq!(
+            at(saved(-500.0, 100.0, 1000.0, 700.0, 1.0), &monitors),
+            None
+        );
+        assert_eq!(at(saved(100.0, 100.0, 1000.0, 700.0, 1.0), &[]), None);
+        assert_eq!(
+            at(Geometry::sized(Size::new(1000.0, 700.0)), &monitors),
+            None
         );
     }
 

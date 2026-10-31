@@ -86,6 +86,8 @@ If the saved window would not fit entirely inside one display, for example becau
 
 Wayland does not let an application place or read the position of its windows, so there only the size and the maximized state are remembered
 
+Every other window (settings, profiles, credentials, import and export, session properties, the theme editor, the file viewer, the update window, failure details, script properties and script results, session warnings) remembers its own size and position, separately from the main window and from the other kinds, in the same `window-state.toml` (an `x` and `y` per window kind). These windows never reopen maximized. A window opens centered over the main window the first time, when its saved position is no longer entirely on one display, and where Transitus cannot list the displays. A second window of a kind that can be open several times, such as the file viewer, opens a little down and to the right of the first so it does not hide it
+
 ## Saved layout
 
 Only the main window's workspace is saved and offered for restore. Extra windows are not saved and are closed when you exit

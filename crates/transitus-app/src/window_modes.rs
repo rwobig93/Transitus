@@ -77,13 +77,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use iced::widget::space;
-use iced::{Element, Size, Subscription, Task, window};
+use iced::{Element, Point, Size, Subscription, Task, window};
 use transitus_core::model::RdpBarPosition;
 use transitus_core::settings::{TitleBarStyle, WindowMode};
 use transitus_display::Monitor;
 use transitus_term::security_gate::SharedEscapePolicy;
 
-use crate::child_window::{ChildKind, ChildWindows};
+use crate::child_window::{ChildKind, ChildWindows, Surroundings};
 use crate::dialogs::home::DialogOwner;
 use crate::dialogs::popup::{self, Popup};
 use crate::files::FilesTab;
@@ -658,13 +658,33 @@ impl WindowModes {
         self.children.load(config_dir)
     }
 
-    /// How a dialog window of `kind` would open now: over the main window, at the size last
-    /// used for its kind (see `child_window`).
+    /// How a dialog window of `kind` would open now: at the place last used for its kind, else
+    /// over the main window (see `child_window`).
     pub fn child_request(&self, kind: ChildKind) -> WindowRequest {
+        self.child_request_on(kind, monitors::local_monitors)
+    }
+
+    fn child_request_on(
+        &self,
+        kind: ChildKind,
+        monitors: impl FnOnce() -> Vec<Monitor>,
+    ) -> WindowRequest {
+        let occupied: Vec<Point> = if kind.allows_several() {
+            self.registry
+                .ids_with_role(kind.role())
+                .filter_map(|id| self.registry.geometry(id)?.position)
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.children.request(
             kind,
-            self.registry.geometry(self.main),
-            self.registry.monitor_size(self.main),
+            &Surroundings {
+                main: self.registry.geometry(self.main),
+                monitor: self.registry.monitor_size(self.main),
+                monitors: &monitors(),
+                occupied: &occupied,
+            },
         )
     }
 
@@ -1093,7 +1113,7 @@ impl WindowModes {
                 Task::none()
             }
             // The app keeps no other state for them (a properties editor is dropped when the
-            // app asks for the close); only the size is remembered for the next one.
+            // app asks for the close); the size and position are kept for the next one.
             WindowRole::SessionProperties
             | WindowRole::Settings
             | WindowRole::Credentials
@@ -3007,6 +3027,39 @@ mod tests {
             "the monitor it was on is gone: {:?}",
             request.settings().position
         );
+    }
+
+    #[test]
+    fn a_second_window_of_a_kind_with_many_windows_opens_offset_from_the_first() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        let main = h.modes.main_window();
+        h.window_event(main, window::Event::Moved(Point::new(100.0, 50.0)));
+        let place = |h: &Harness, kind| match h
+            .modes
+            .child_request_on(kind, Vec::new)
+            .settings()
+            .position
+        {
+            Position::Specific(at) => at,
+            other => panic!("not placed: {other:?}"),
+        };
+
+        for (kind, offset) in [(ChildKind::FileViewer, 32.0), (ChildKind::Settings, 0.0)] {
+            let first = place(&h, kind);
+            let (window, _task) = h.modes.open_child(kind);
+            h.window_event(
+                window,
+                window::Event::Opened {
+                    position: Some(first),
+                    size: kind.default_size(),
+                },
+            );
+            assert_eq!(
+                place(&h, kind),
+                Point::new(first.x + offset, first.y + offset),
+                "{kind:?}"
+            );
+        }
     }
 
     #[test]

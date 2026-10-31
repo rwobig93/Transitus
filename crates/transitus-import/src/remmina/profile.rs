@@ -5,7 +5,7 @@ use transitus_core::model::{
     ClipboardSharing, CredentialRef, GatewayCredential, ProtocolConfig,
     RDP_DEFAULT_RECONNECT_ATTEMPTS, RDP_GATEWAY_PORT, RdpChannelSettings, RdpDisplayOverrides,
     RdpGateway, RdpGatewayChoice, RdpSecurity, RdpSessionConfig, SshAuthMethod, SshSessionConfig,
-    TransferMode, VncDisplaySettings, VncSessionConfig,
+    TransferMode, VncDisplayOverrides, VncDisplaySettings, VncSessionConfig,
 };
 use transitus_vault::{EntryKind, EntryLabel, EntryUsername, VaultEntry};
 
@@ -410,12 +410,16 @@ impl<'a> ProfileMapper<'a> {
         Ok(ProtocolConfig::Vnc(VncSessionConfig {
             host,
             port: Some(port),
-            display: VncDisplaySettings {
-                username,
-                view_only,
-                ..VncDisplaySettings::default()
-            }
-            .into(),
+            // Remmina has no scaling mode to carry over, so the scale stays unset and inherits.
+            display: VncDisplayOverrides {
+                scale: None,
+                ..VncDisplaySettings {
+                    username,
+                    view_only,
+                    ..VncDisplaySettings::default()
+                }
+                .into()
+            },
             credential: credential.map(Into::into),
             proxy: None,
             action_bar: None,

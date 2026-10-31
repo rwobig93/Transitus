@@ -1441,6 +1441,10 @@ fn settings_equal_to_the_defaults_are_left_to_inherit_and_connection_values_stay
     // The VNC user name is a connection value; the view-only switch is off by default.
     let vnc = only_session("VNC", "server=h.test:5900\nusername=viewer");
     ProtocolKeys::of(&vnc).assert_exactly(&["protocol", "host", "port", "display.username"]);
+    let ProtocolConfig::Vnc(config) = &vnc.protocol else {
+        panic!("vnc session");
+    };
+    assert_eq!(config.display.scale, None, "the scale is left to inherit");
 }
 
 #[test]

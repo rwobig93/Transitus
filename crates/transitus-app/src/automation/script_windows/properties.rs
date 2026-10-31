@@ -232,6 +232,9 @@ impl PropertiesWindow {
                 body = body.push(Self::parameter(parameter));
             }
         }
+        body = body.push(Self::line(
+            strings::script_props_result_window(caps.result_window).to_owned(),
+        ));
         Self::section(strings::SCRIPT_PROPS_PARAMETERS, body)
     }
 
@@ -300,7 +303,7 @@ mod tests {
     use iced::futures::StreamExt;
     use iced::keyboard::key::Named;
     use transitus_script::api::EngineId;
-    use transitus_script::host::AskMode;
+    use transitus_script::host::{AskMode, ResultWindow};
 
     use super::*;
     use crate::automation::caps::Permission;
@@ -317,6 +320,7 @@ mod tests {
             extras: Vec::new(),
             parameters: Vec::new(),
             ask: AskMode::Missing,
+            result_window: ResultWindow::Never,
             grant: GrantStatus::Manifest,
             error: None,
             pending: false,
@@ -380,6 +384,21 @@ mod tests {
                 Poll::Ready(Some(_)) => {}
                 Poll::Ready(None) | Poll::Pending => return found,
             }
+        }
+    }
+
+    #[test]
+    fn the_properties_say_whether_the_script_opens_its_result_window() {
+        for window in [ResultWindow::Auto, ResultWindow::Never] {
+            let texts = shown(&window_of(CapsDetails {
+                result_window: window,
+                ..caps()
+            }));
+
+            assert!(
+                has(&texts, strings::script_props_result_window(window)),
+                "{window:?}: {texts:?}"
+            );
         }
     }
 

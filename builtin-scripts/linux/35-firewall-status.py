@@ -4,6 +4,7 @@
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt"]
 # transitus:parameters
 # ask = "missing"
+# result_window = "auto"
 #
 # [[parameter]]
 # name = "show_ports"

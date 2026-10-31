@@ -294,9 +294,10 @@ impl PortableSettings {
     /// (`window_mode`, `title_bar`), start-up behavior (`log_level`), a security switch
     /// (`local_api_enabled`), the settings that moved into the protocol default profiles
     /// (`session_logging_default`, `terminal_input`, `remote_action_bar`, `tab_title`), the
-    /// dialog windows kept out of the geometry memory (`windows_not_remembered`) and the
-    /// file's own version (`schema_version`).
-    pub const EXCLUDED: [&'static str; 13] = [
+    /// dialog windows kept out of the geometry memory (`windows_not_remembered`), the choices that
+    /// belong to the scripts installed on this machine (`script_result_window`) and the file's own
+    /// version (`schema_version`).
+    pub const EXCLUDED: [&'static str; 14] = [
         "custom_theme",
         "window_mode",
         "title_bar",
@@ -305,6 +306,7 @@ impl PortableSettings {
         "log_level",
         "pkcs11_module_path",
         "script_library_dir",
+        "script_result_window",
         "terminal_input",
         "remote_action_bar",
         "tab_title",

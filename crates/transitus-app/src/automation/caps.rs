@@ -3,8 +3,8 @@
 
 use transitus_script::api::{ApiError, EngineId, FormField, FormFieldType, FormValue};
 use transitus_script::host::{
-    AskMode, Capabilities, GrantLookup, LibraryScript, LoadedGrants, Manifest, Parameters, Script,
-    ScriptGrants,
+    AskMode, Capabilities, GrantLookup, LibraryScript, LoadedGrants, Manifest, Parameters,
+    ResultWindow, Script, ScriptGrants,
 };
 use transitus_script::python::PythonManifest;
 use transitus_script::rpc::Scope;
@@ -90,6 +90,7 @@ pub struct CapsDetails {
     pub extras: Vec<(&'static str, usize)>,
     pub parameters: Vec<ParamSummary>,
     pub ask: AskMode,
+    pub result_window: ResultWindow,
     pub grant: GrantStatus,
     pub error: Option<String>,
     /// The manifest has not been read yet.
@@ -107,6 +108,7 @@ pub struct ScriptCaps {
     /// The declared parameters, in declaration order.
     parameters: Vec<ParamSummary>,
     ask: AskMode,
+    result_window: ResultWindow,
     grant: GrantStatus,
     error: Option<String>,
     /// The manifest has not been read yet.
@@ -143,6 +145,7 @@ impl ScriptCaps {
             (Ok(caps), Ok(declared)) => Self {
                 parameters: declared.fields().iter().map(ParamSummary::of).collect(),
                 ask: declared.ask(),
+                result_window: declared.result_window(),
                 ..caps
             },
             (Err(err), _) => Self::failed(err.message),
@@ -239,6 +242,7 @@ impl ScriptCaps {
             extras: self.extras(),
             parameters: self.parameters.clone(),
             ask: self.ask,
+            result_window: self.result_window,
             grant: self.grant.clone(),
             error: self.error.clone(),
             pending: self.pending,
@@ -628,6 +632,24 @@ mod tests {
             )
             .ask,
             AskMode::Missing
+        );
+    }
+
+    #[test]
+    fn details_carry_the_result_window_the_script_declares() {
+        let declared = |value: &str| {
+            details_of(
+                EngineId::Lua,
+                &format!("-- transitus:parameters\n-- result_window = \"{value}\"\n"),
+            )
+            .result_window
+        };
+
+        assert_eq!(declared("auto"), ResultWindow::Auto);
+        assert_eq!(declared("never"), ResultWindow::Never);
+        assert_eq!(
+            details_of(EngineId::Lua, "print(1)\n").result_window,
+            ResultWindow::Never
         );
     }
 

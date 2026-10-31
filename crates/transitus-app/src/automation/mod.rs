@@ -69,11 +69,11 @@ use tokio::sync::mpsc;
 use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
 use transitus_core::model::SessionId;
 use transitus_core::profiles::PolicyBaseline;
-use transitus_core::settings::{EffectiveSettings, LockedFields};
+use transitus_core::settings::{EffectiveSettings, LockedFields, ResultWindowSetting};
 use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host, RunKey};
 use transitus_script::host::{
-    BuiltinLibrary, EngineRegistry, LibraryScript, LogSink, LogStream, RunOrigin, RunRequest,
-    ScriptGrants, ScriptHost, ScriptLibrary,
+    BuiltinLibrary, EngineRegistry, LibraryScript, LogSink, LogStream, ResultWindow, RunOrigin,
+    RunRequest, ScriptGrants, ScriptHost, ScriptLibrary,
 };
 use transitus_script::python::PythonRunner;
 
@@ -160,6 +160,8 @@ pub struct Outcome {
     pub connect: Option<PendingConnect>,
     /// A run pressed in the Scripts panel was attempted, whatever came of it.
     pub attempted_from_panel: bool,
+    /// A run ended whose result window opens by itself: open it without taking focus.
+    pub open_run: Option<RunId>,
 }
 
 impl Outcome {
@@ -168,6 +170,7 @@ impl Outcome {
             task,
             connect: None,
             attempted_from_panel: false,
+            open_run: None,
         }
     }
 
@@ -231,6 +234,10 @@ pub struct Automation {
     scrollback_cap: Option<u32>,
     /// The declared parameters read from the library scripts, for the button bar editor.
     script_params: ParamCache,
+    /// The user's choice whether a finished run's result window opens by itself.
+    result_window: ResultWindowSetting,
+    /// What each running script says about opening its result window.
+    opens_result: HashMap<RunId, ResultWindow>,
 }
 
 impl Default for Automation {
@@ -255,6 +262,8 @@ impl Default for Automation {
             prompts: ScriptPrompts::default(),
             scrollback_cap: None,
             script_params: ParamCache::default(),
+            result_window: ResultWindowSetting::default(),
+            opens_result: HashMap::new(),
         }
     }
 }
@@ -384,6 +393,11 @@ impl Automation {
     pub fn stop_local_api(&mut self) {
         self.local_api.stop_blocking();
         self.served.set(None);
+    }
+
+    /// Sets whether the result window of a run that ends opens by itself.
+    pub fn set_result_window(&mut self, setting: ResultWindowSetting) {
+        self.result_window = setting;
     }
 
     #[cfg(test)]
@@ -522,6 +536,14 @@ impl Automation {
                 }
                 if finished {
                     self.run_ended(id);
+                    // Decided now, so a changed setting applies to the next end.
+                    let opens = self.opens_result.remove(&id).is_some_and(|window| {
+                        self.result_window.opens(window == ResultWindow::Auto)
+                    });
+                    return Outcome {
+                        open_run: opens.then_some(id),
+                        ..Outcome::of(Task::none())
+                    };
                 }
             }
             Message::Event(Event::RunUpdates) => {
@@ -961,6 +983,9 @@ impl Automation {
             .builtin
             .resolve_in(library, name)
             .map_err(|err| err.message)?;
+        let result_window = Declared::read(scripts.registry(), &path)
+            .map(|declared| declared.result_window())
+            .unwrap_or_default();
         let id = RunId(self.next_run);
         self.next_run += 1;
         let cancel = CancelToken::new();
@@ -998,6 +1023,7 @@ impl Automation {
             return Err(err);
         }
         self.run_keys.insert(key, id);
+        self.opens_result.insert(id, result_window);
         Ok((id, cancel))
     }
 

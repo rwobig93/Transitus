@@ -49,7 +49,7 @@ const BAR_MIN_WIDTH: f32 = 560.0;
 const NAME_MAX_WIDTH: f32 = 120.0;
 
 /// Identifies a run for the life of the app.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RunId(pub u64);
 
 /// Where a listed script lives.

@@ -2,6 +2,7 @@
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"]
 # transitus:parameters
 # ask = "missing"
+# result_window = "auto"
 # [[parameter]]
 # name = "vg"
 # type = "string"

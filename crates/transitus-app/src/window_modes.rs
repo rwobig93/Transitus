@@ -702,6 +702,15 @@ impl WindowModes {
         self.open_aux_window(kind.role(), &request)
     }
 
+    /// Opens a dialog window of `kind` like [`Self::open_child`], and gives focus back to the
+    /// window that had it once the new one has taken it (see
+    /// [`WindowRegistry::open_returning_focus`]).
+    pub fn open_child_returning_focus(&mut self, kind: ChildKind) -> (window::Id, Task<Message>) {
+        let request = self.child_request(kind);
+        let (id, open) = self.registry.open_returning_focus(kind.role(), &request);
+        (id, open.discard())
+    }
+
     /// Asks the OS to close window `id`; nothing for an unknown or closing window.
     pub fn close_window(&mut self, id: window::Id) -> Task<Message> {
         self.registry.close(id)

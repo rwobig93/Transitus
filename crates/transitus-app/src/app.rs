@@ -271,6 +271,13 @@ enum Initiator {
     Automation,
 }
 
+/// Whether a window the app shows takes keyboard focus or hands it back to the window that had it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    Take,
+    Keep,
+}
+
 /// The folder picker and the move it answers.
 struct MovePicker {
     picker: FolderPicker,
@@ -494,6 +501,8 @@ impl App {
             )
             .map(Message::Automation);
         app.sync_local_api();
+        app.automation
+            .set_result_window(app.settings.effective().script_result_window);
         let updates = app.start_updates(paths);
         // Read the OS light/dark mode once now; `subscription` reports later changes.
         let system_mode = system::theme().map(Message::SystemThemeMode);
@@ -946,6 +955,8 @@ impl App {
                 if local_api {
                     self.sync_local_api();
                 }
+                self.automation
+                    .set_result_window(self.settings.effective().script_result_window);
                 self.escape_policy.set(self.settings.escape_policy());
                 self.session_lock
                     .set_idle_minutes(self.settings.effective().vault_idle_lock_minutes);
@@ -1424,6 +1435,10 @@ impl App {
                     Task::batch([task, self.panels.action_done(&ScriptsPanel::panel_id())])
                 } else {
                     task
+                };
+                let task = match outcome.open_run {
+                    Some(run) => Task::batch([task, self.open_script_run_keeping_focus(run)]),
+                    None => task,
                 };
                 let Some(connect) = outcome.connect else {
                     return task;
@@ -3529,12 +3544,27 @@ impl App {
         };
         let shown =
             ScriptWindow::Properties(Box::new(PropertiesWindow::new(name.clone(), details)));
-        self.open_script_window(Subject::Script(name), ChildKind::ScriptProperties, shown)
+        self.open_script_window(
+            Subject::Script(name),
+            ChildKind::ScriptProperties,
+            shown,
+            Focus::Take,
+        )
     }
 
     /// Opens the result window of run `id`, or brings it forward when one is open. A run the
     /// panel does not list opens nothing.
     fn open_script_run(&mut self, id: RunId) -> Task<Message> {
+        self.show_script_run(id, Focus::Take)
+    }
+
+    /// Opens the result window of the run `id` that just ended without keeping the keyboard: a
+    /// window already open is only updated, a new one hands focus back to the window that had it.
+    fn open_script_run_keeping_focus(&mut self, id: RunId) -> Task<Message> {
+        self.show_script_run(id, Focus::Keep)
+    }
+
+    fn show_script_run(&mut self, id: RunId, focus: Focus) -> Task<Message> {
         if self
             .scripts_panel()
             .and_then(|panel| panel.run(id))
@@ -3546,6 +3576,7 @@ impl App {
             Subject::Run(id),
             ChildKind::ScriptRun,
             ScriptWindow::Run(Box::new(RunWindow::new(id))),
+            focus,
         )
     }
 
@@ -3554,6 +3585,7 @@ impl App {
         subject: Subject,
         kind: ChildKind,
         shown: ScriptWindow,
+        focus: Focus,
     ) -> Task<Message> {
         let registry = self.windows.registry();
         let existing = self.script_windows.windows_for(&subject).find(|&id| {
@@ -3563,9 +3595,18 @@ impl App {
         });
         if let Some(window) = existing {
             self.script_windows.show(window, shown);
-            return self.windows.focus_window(window).map(Message::Windows);
+            return match focus {
+                Focus::Take => self.windows.focus_window(window).map(Message::Windows),
+                Focus::Keep => Task::none(),
+            };
         }
-        let (window, open) = self.open_child(kind);
+        let (window, open) = match focus {
+            Focus::Take => self.open_child(kind),
+            Focus::Keep => {
+                let (window, open) = self.windows.open_child_returning_focus(kind);
+                (window, open.map(Message::Windows))
+            }
+        };
         self.script_windows.open(window, shown);
         open
     }
@@ -7781,6 +7822,39 @@ mod tests {
             script_windows_of(&app, role).len(),
             1,
             "a closed one opens again"
+        );
+    }
+
+    #[test]
+    fn a_run_opened_without_taking_focus_reuses_its_window_and_a_history_click_still_focuses() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let run = with_script_and_run(&mut app);
+        let role = WindowRole::ScriptRun;
+
+        let opened = app.open_script_run_keeping_focus(run);
+        let windows = script_windows_of(&app, role);
+        assert_eq!(windows.len(), 1, "one result window");
+        assert!(opened.units() > 0, "a window is requested");
+
+        let again = app.open_script_run_keeping_focus(run);
+        assert_eq!(
+            script_windows_of(&app, role),
+            windows,
+            "the open one is reused"
+        );
+        assert_eq!(again.units(), 0, "an open window is not focused");
+
+        let click = app.update(Message::Automation(automation::Message::Panel(
+            automation::panel::Message::OpenRun(run),
+        )));
+        assert_eq!(script_windows_of(&app, role), windows);
+        assert_eq!(click.units(), 1, "the history click focuses it");
+
+        assert!(
+            app.open_script_run_keeping_focus(RunId(99)).units() == 0
+                && script_windows_of(&app, role) == windows,
+            "a run the panel does not list opens nothing"
         );
     }
 

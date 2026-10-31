@@ -22,6 +22,17 @@ pub enum AskMode {
     Never,
 }
 
+/// Whether the Scripts panel opens the result window by itself when a run it started ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResultWindow {
+    /// The result window opens when the run ends.
+    Auto,
+    /// The result window opens only when the user asks for it.
+    #[default]
+    Never,
+}
+
 enum RawChoice {
     Bare(String),
     Full(FormChoice),
@@ -141,6 +152,8 @@ struct RawBlock {
     ask: AskMode,
     #[serde(default)]
     parameter: Vec<RawParameter>,
+    #[serde(default)]
+    result_window: ResultWindow,
 }
 
 /// Why parameter values could not be resolved; the text names the parameter.
@@ -171,6 +184,7 @@ pub struct Resolved {
 /// ```lua
 /// -- transitus:parameters
 /// -- ask = "missing"
+/// -- result_window = "auto"
 /// -- [[parameter]]
 /// -- name = "folder"
 /// -- type = "string"
@@ -188,6 +202,7 @@ pub struct Resolved {
 pub struct Parameters {
     ask: AskMode,
     fields: Vec<FormField>,
+    result_window: ResultWindow,
 }
 
 impl Parameters {
@@ -212,11 +227,17 @@ impl Parameters {
         Ok(Self {
             ask: raw.ask,
             fields,
+            result_window: raw.result_window,
         })
     }
 
     pub fn ask(&self) -> AskMode {
         self.ask
+    }
+
+    /// Whether the script wants its result window opened when a run from the panel ends.
+    pub fn result_window(&self) -> ResultWindow {
+        self.result_window
     }
 
     pub fn is_empty(&self) -> bool {
@@ -538,6 +559,50 @@ default = ["a", "c"]
             ["n"]
         );
         assert!(crate::python::PythonManifest::parse(source).is_ok());
+    }
+
+    #[test]
+    fn every_built_in_script_opens_its_result_window() {
+        let folder =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../builtin-scripts/linux");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&folder).expect("built-in scripts folder") {
+            let path = entry.expect("entry").path();
+            if path.extension().is_none_or(|extension| extension != "py") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("script");
+            let parameters = Parameters::parse(&source, "#").expect("parameters");
+            assert_eq!(
+                parameters.result_window(),
+                ResultWindow::Auto,
+                "{}",
+                path.display()
+            );
+            checked += 1;
+        }
+        assert!(
+            checked > 0,
+            "no built-in script found in {}",
+            folder.display()
+        );
+    }
+
+    #[test]
+    fn result_window_defaults_to_never_and_takes_auto_and_never() {
+        assert_eq!(params("").result_window(), ResultWindow::Never);
+        assert_eq!(
+            params("ask = \"never\"").result_window(),
+            ResultWindow::Never
+        );
+        for (text, value) in [("auto", ResultWindow::Auto), ("never", ResultWindow::Never)] {
+            assert_eq!(
+                params(&format!("result_window = \"{text}\"")).result_window(),
+                value
+            );
+        }
+        assert!(rejected("result_window = \"sometimes\"").contains("sometimes"));
+        assert!(rejected("result_windows = \"auto\"").contains("result_windows"));
     }
 
     #[test]

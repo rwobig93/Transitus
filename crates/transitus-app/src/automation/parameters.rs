@@ -26,7 +26,9 @@ use transitus_script::api::{
     Api, ApiError, CallOrigin, FormAnswer, FormField, FormFieldType, FormRequest, RunKey, TabId,
     UiAnswer, UiPrompt,
 };
-use transitus_script::host::{Dispatch, EngineRegistry, ParamError, Parameters, Script};
+use transitus_script::host::{
+    Dispatch, EngineRegistry, ParamError, Parameters, ResultWindow, Script,
+};
 
 use crate::strings;
 
@@ -236,6 +238,11 @@ impl Declared {
                 name: field.name,
             })
             .collect()
+    }
+
+    /// Whether the script wants its result window opened when a run ends.
+    pub fn result_window(&self) -> ResultWindow {
+        self.parameters.result_window()
     }
 
     /// Whether to run now, ask first or refuse; the checks are the command line's.

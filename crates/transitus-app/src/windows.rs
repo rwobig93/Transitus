@@ -372,6 +372,18 @@ pub struct WindowRegistry {
     clock: u64,
     /// Who draws the title bar of the windows whose role has one.
     title_bar: TitleBarStyle,
+    /// A window opened to not keep the keyboard, until it has had focus once.
+    hand_back: Option<HandBack>,
+}
+
+/// The focus to give back once a window opened with [`WindowRegistry::open_returning_focus`]
+/// has taken it: iced cannot open a window unfocused.
+#[derive(Clone, Copy, Debug)]
+struct HandBack {
+    /// The window that had focus when the new one was requested.
+    previous: window::Id,
+    /// The window to wait for.
+    opened: window::Id,
 }
 
 impl WindowRegistry {
@@ -392,6 +404,41 @@ impl WindowRegistry {
         let (id, task) = window::open(request.settings_for(role, self.title_bar));
         self.insert(id, role);
         (id, task)
+    }
+
+    /// Like [`Self::open`], and hands focus back to the window that has it now once the new one
+    /// has taken it: the OS activates a new window, which iced cannot prevent. Nothing is handed
+    /// back when no window of the app has focus, so another application is never given focus
+    /// by this.
+    pub fn open_returning_focus(
+        &mut self,
+        role: WindowRole,
+        request: &WindowRequest,
+    ) -> (window::Id, Task<window::Id>) {
+        let previous = self.focused;
+        let (id, task) = self.open(role, request);
+        self.hand_back = previous.map(|previous| HandBack {
+            previous,
+            opened: id,
+        });
+        (id, task)
+    }
+
+    /// The focus task the hand-back owes now that `id` has focus: the first focus of the window
+    /// opened for it, while the window it came from is still open.
+    fn hand_back_for<M: Send + 'static>(&mut self, id: window::Id) -> Task<M> {
+        let Some(back) = self.hand_back.filter(|back| back.opened == id) else {
+            return Task::none();
+        };
+        self.hand_back = None;
+        let open = self
+            .info(back.previous)
+            .is_some_and(|info| info.lifecycle != Lifecycle::Closing);
+        if open {
+            self.focus(back.previous)
+        } else {
+            Task::none()
+        }
     }
 
     pub fn title_bar(&self) -> TitleBarStyle {
@@ -647,6 +694,12 @@ impl WindowRegistry {
     /// was not registered.
     pub fn closed(&mut self, id: window::Id) -> Option<ClosedWindow> {
         let info = self.windows.remove(&id)?;
+        if self
+            .hand_back
+            .is_some_and(|back| back.previous == id || back.opened == id)
+        {
+            self.hand_back = None;
+        }
         let refocus = if self.focused == Some(id) {
             self.focused = None;
             let next = self.next_focus();
@@ -741,7 +794,7 @@ impl WindowRegistry {
             }
             Message::Event(id, window::Event::Focused) => {
                 self.focus_gained(id);
-                Task::none()
+                self.hand_back_for(id)
             }
             Message::Event(id, window::Event::Unfocused) => {
                 self.focus_lost(id);
@@ -978,6 +1031,97 @@ mod tests {
         );
         assert_eq!(registry.monitor_size(ids[1]), Some(size));
         assert_eq!(registry.monitor_size(ids[0]), None);
+    }
+
+    fn small_request() -> WindowRequest {
+        WindowRequest::sized(Size::new(800.0, 600.0), Size::new(400.0, 300.0))
+    }
+
+    /// A registry whose main window has focus and that then opens a window returning focus.
+    fn returning_focus() -> (WindowRegistry, window::Id, window::Id) {
+        let (mut registry, ids) = registry_with(&[WindowRole::Main]);
+        let _ = event(&mut registry, ids[0], window::Event::Focused);
+        let (opened, _task) =
+            registry.open_returning_focus(WindowRole::ScriptRun, &small_request());
+        (registry, ids[0], opened)
+    }
+
+    #[test]
+    fn a_window_opened_returning_focus_hands_focus_back_once_it_has_taken_it() {
+        let (mut registry, main, opened) = returning_focus();
+
+        let _ = event(&mut registry, main, window::Event::Unfocused);
+        let first = event(&mut registry, opened, window::Event::Focused);
+        let again = event(&mut registry, opened, window::Event::Focused);
+
+        assert_eq!(
+            first.task.units(),
+            1,
+            "one gain_focus for the window it came from"
+        );
+        assert_eq!(again.task.units(), 0, "only once");
+    }
+
+    #[test]
+    fn nothing_is_handed_back_before_the_new_window_has_focus_or_for_another_window() {
+        let (mut registry, main, opened) = returning_focus();
+
+        let other = event(&mut registry, main, window::Event::Focused);
+
+        assert_eq!(other.task.units(), 0);
+        assert_eq!(
+            event(&mut registry, opened, window::Event::Focused)
+                .task
+                .units(),
+            1,
+            "the pending hand-back survived the other window's event"
+        );
+    }
+
+    #[test]
+    fn no_focus_is_handed_back_when_no_window_of_the_app_had_it() {
+        let (mut registry, ids) = registry_with(&[WindowRole::Main]);
+        let _ = event(&mut registry, ids[0], window::Event::Unfocused);
+        let (opened, _task) =
+            registry.open_returning_focus(WindowRole::ScriptRun, &small_request());
+
+        let update = event(&mut registry, opened, window::Event::Focused);
+
+        assert_eq!(update.task.units(), 0);
+    }
+
+    #[test]
+    fn a_plain_open_hands_nothing_back() {
+        let (mut registry, ids) = registry_with(&[WindowRole::Main]);
+        let _ = event(&mut registry, ids[0], window::Event::Focused);
+        let (opened, _task) = registry.open(WindowRole::ScriptRun, &small_request());
+
+        let update = event(&mut registry, opened, window::Event::Focused);
+
+        assert_eq!(update.task.units(), 0);
+    }
+
+    #[test]
+    fn closing_either_window_forgets_the_hand_back() {
+        for close_first in [true, false] {
+            let (mut registry, main, opened) = returning_focus();
+            let gone = if close_first { main } else { opened };
+            let _ = event(&mut registry, gone, window::Event::Closed);
+
+            let update = event(&mut registry, opened, window::Event::Focused);
+
+            assert_eq!(update.task.units(), 0, "closed the first: {close_first}");
+        }
+    }
+
+    #[test]
+    fn a_window_that_is_closing_is_not_given_focus_back() {
+        let (mut registry, main, opened) = returning_focus();
+        let _: Task<()> = registry.close(main);
+
+        let update = event(&mut registry, opened, window::Event::Focused);
+
+        assert_eq!(update.task.units(), 0);
     }
 
     #[test]

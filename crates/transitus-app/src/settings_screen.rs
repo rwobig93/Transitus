@@ -31,8 +31,8 @@ use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
     self, AdminPolicy, ConnectBarChord, EffectiveSettings, LockedFields, MAX_CONNECT_CONFIRM_ABOVE,
     MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, Osc52Policy, PolicyIssue,
-    PolicyTightening, ProxyKind, ProxyMode, SettingsError, ThemeChoice, Tightened, TimeWindow,
-    TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
+    PolicyTightening, ProxyKind, ProxyMode, ResultWindowSetting, SettingsError, ThemeChoice,
+    Tightened, TimeWindow, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
 };
 use transitus_core::storage::Loaded;
 use transitus_term::gate::{ClipboardRead, Query, TitleKind, Verdict};
@@ -146,6 +146,8 @@ pub enum RowId {
     /// Not listed for a SOCKS 4 or 4a proxy, which has no password.
     ProxyCredential,
     ProxyApply,
+    /// Whether the result window of a finished script run opens by itself.
+    ResultWindow,
 }
 
 impl RowId {
@@ -216,6 +218,7 @@ impl RowId {
             Self::Hyperlinks => strings::DESC_HYPERLINKS,
             Self::LocalApi => strings::DESC_LOCAL_API,
             Self::ScriptLibraryDir => strings::DESC_SCRIPT_LIBRARY_DIR,
+            Self::ResultWindow => strings::DESC_RESULT_WINDOW,
             Self::VaultIdleLock => strings::DESC_VAULT_IDLE_LOCK,
             Self::VaultScreenLock => strings::DESC_VAULT_SCREEN_LOCK,
             Self::SendLineEnding => strings::DESC_SEND_LINE_ENDING,
@@ -693,6 +696,7 @@ enum Edit {
     HostKeyLegacy(Option<bool>),
     /// The app-wide proxy; a custom one is validated before it gets here.
     Proxy(ProxyMode),
+    ResultWindow(ResultWindowSetting),
 }
 
 impl Edit {
@@ -718,6 +722,7 @@ impl Edit {
             Edit::HostKeyStrictKex(_) => RowId::HostKeyStrictKex,
             Edit::HostKeyLegacy(_) => RowId::HostKeyLegacy,
             Edit::Proxy(_) => RowId::ProxyMode,
+            Edit::ResultWindow(_) => RowId::ResultWindow,
         }
     }
 
@@ -759,6 +764,7 @@ impl Edit {
             Edit::HostKeyStrictKex(choice) => user.ssh_host_key.strict_kex_required = *choice,
             Edit::HostKeyLegacy(choice) => user.ssh_host_key.allow_legacy_hostkey_algos = *choice,
             Edit::Proxy(mode) => user.proxy = mode.clone(),
+            Edit::ResultWindow(setting) => user.script_result_window = *setting,
         }
     }
 }
@@ -925,6 +931,8 @@ pub enum Message {
     DescriptionPressed,
     /// The settings file was changed from outside the screen (an import); read it again.
     Reload,
+    /// Saved at once; the app applies it to the next script run that ends.
+    ResultWindowSelected(ResultWindowSetting),
 }
 
 /// A pick-list option: a value with the label shown for it.
@@ -1416,6 +1424,7 @@ impl SettingsModel {
             RowId::ConnectConfirm => self.locked.connect_confirm_above,
             // No administrator policy governs these.
             RowId::ScriptLibraryDir
+            | RowId::ResultWindow
             | RowId::TitleBar
             | RowId::TooltipDelay
             | RowId::ConnectBarChord
@@ -1613,6 +1622,12 @@ impl SettingsModel {
                 } else {
                     strings::SCRIPT_LIBRARY_DEFAULT.to_owned()
                 },
+                None,
+            ),
+            row(
+                RowId::ResultWindow,
+                strings::LABEL_RESULT_WINDOW,
+                strings::result_window_label(self.effective.script_result_window).to_owned(),
                 None,
             ),
         ]
@@ -2096,6 +2111,7 @@ impl SettingsModel {
             }
             Message::ConnectBarChordSelected(chord) => Edit::ConnectBarChord(chord),
             Message::WindowMemoryToggled(kind, remembered) => Edit::WindowMemory(kind, remembered),
+            Message::ResultWindowSelected(setting) => Edit::ResultWindow(setting),
             Message::Osc52Selected(policy) => Edit::Osc52(policy),
             Message::Pkcs11Edited(draft) => {
                 if self.is_editable(RowId::Pkcs11Module) {
@@ -2619,12 +2635,16 @@ impl SettingsModel {
                 RowId::Hyperlinks,
             ]),
             SettingsSection::SmartCard => rows_card(&[RowId::Pkcs11Module]),
-            SettingsSection::Automation => rows_card(&[RowId::LocalApi, RowId::ScriptLibraryDir])
-                .push(
-                    text(strings::NOTE_SCRIPT_LIBRARY_RESTART)
-                        .size(12)
-                        .style(secondary_text),
-                ),
+            SettingsSection::Automation => rows_card(&[
+                RowId::LocalApi,
+                RowId::ScriptLibraryDir,
+                RowId::ResultWindow,
+            ])
+            .push(
+                text(strings::NOTE_SCRIPT_LIBRARY_RESTART)
+                    .size(12)
+                    .style(secondary_text),
+            ),
             SettingsSection::ProtocolDefaults => protocol_defaults_card(),
             SettingsSection::Updates => rows_card(&RowId::UPDATES),
             SettingsSection::Network => rows_card(&RowId::PROXY),
@@ -2890,6 +2910,25 @@ impl SettingsModel {
             ]
             .spacing(8)
             .into(),
+            (RowId::ResultWindow, true) => {
+                let options = [
+                    ResultWindowSetting::ScriptDefault,
+                    ResultWindowSetting::Always,
+                    ResultWindowSetting::Never,
+                ]
+                .map(|value| Choice {
+                    value,
+                    label: strings::result_window_label(value),
+                });
+                let selected = Choice {
+                    value: self.effective.script_result_window,
+                    label: strings::result_window_label(self.effective.script_result_window),
+                };
+                key_select(options, Some(selected), |c| {
+                    Message::ResultWindowSelected(c.value)
+                })
+                .into()
+            }
             (RowId::LocalApi, true) => key_check(self.effective.local_api_enabled)
                 .label(strings::LOCAL_API_ENABLE)
                 .on_toggle(Message::LocalApiToggled)
@@ -4385,6 +4424,46 @@ mod tests {
         assert_eq!(
             find(&all_locked, RowId::ConnectBarChord).state,
             RowState::Editable
+        );
+    }
+
+    #[test]
+    fn the_result_window_row_is_in_the_automation_card_and_saves_each_choice() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::ResultWindow);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "Use the script's setting", "the default");
+        assert!(RowId::ResultWindow.description().is_some());
+
+        for (choice, shown) in [
+            (ResultWindowSetting::Always, "Always open"),
+            (ResultWindowSetting::Never, "Never open"),
+            (
+                ResultWindowSetting::ScriptDefault,
+                "Use the script's setting",
+            ),
+        ] {
+            model.update(Message::ResultWindowSelected(choice));
+
+            assert_eq!(model.effective().script_result_window, choice);
+            assert_eq!(find(&model, RowId::ResultWindow).value, shown);
+            assert_eq!(
+                SettingsModel::load(dir.path())
+                    .effective()
+                    .script_result_window,
+                choice,
+                "reached the disk"
+            );
+        }
+        let (all_locked, _dir) = model_with(LockedFields {
+            theme: true,
+            local_api_enabled: true,
+            ..LockedFields::default()
+        });
+        assert_eq!(
+            find(&all_locked, RowId::ResultWindow).state,
+            RowState::Editable,
+            "no policy governs it"
         );
     }
 
@@ -6854,8 +6933,9 @@ mod tests {
             // Theme, window mode and title bar lists, the tooltip delay field with its Apply button,
             // the connect bar shortcut list and the switch of every kind of dialog window.
             (SettingsSection::Appearance, 6 + ChildKind::ALL.len()),
-            // The local API switch, the script folder field with its Browse and Apply buttons.
-            (SettingsSection::Automation, 4),
+            // The local API switch, the script folder field with its Browse and Apply buttons and the
+            // result window list.
+            (SettingsSection::Automation, 5),
             // The idle lock list and the screen lock switch.
             (SettingsSection::Vault, 2),
             // The New custom theme button.
@@ -7178,7 +7258,6 @@ mod tests {
             // buttons do nothing on Down.
             for section in [
                 SettingsSection::SmartCard,
-                SettingsSection::Automation,
                 SettingsSection::ProtocolDefaults,
                 SettingsSection::CustomThemes,
             ] {
@@ -7186,6 +7265,21 @@ mod tests {
                     assert!(sent.is_empty(), "{section:?} {at}: {sent:?}");
                 }
             }
+
+            // Automation: the switch, the script folder field with Browse and Apply do nothing
+            // on Down; the result window list steps to its next choice.
+            let automation = down(&mut model, SettingsSection::Automation);
+            for (at, sent) in automation[..4].iter().enumerate() {
+                assert!(sent.is_empty(), "Automation {at}: {sent:?}");
+            }
+            assert!(
+                matches!(
+                    automation[4][..],
+                    [Message::ResultWindowSelected(ResultWindowSetting::Always)]
+                ),
+                "{:?}",
+                automation[4]
+            );
 
             let updates = down(&mut model, SettingsSection::Updates);
             assert!(

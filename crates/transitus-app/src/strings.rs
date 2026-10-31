@@ -5309,6 +5309,15 @@ pub fn script_props_ask(ask: transitus_script::host::AskMode) -> &'static str {
     }
 }
 
+/// Whether the script wants its result window opened when a run from the panel ends.
+pub fn script_props_result_window(window: transitus_script::host::ResultWindow) -> &'static str {
+    use transitus_script::host::ResultWindow;
+    match window {
+        ResultWindow::Auto => "Opens its result window when a run ends",
+        ResultWindow::Never => "Opens its result window only when asked",
+    }
+}
+
 /// A grant beyond the API scopes: what it allows and how many entries the manifest lists.
 pub fn script_props_extra(allows: &str, count: usize) -> String {
     format!("Also {allows}: {count}")
@@ -5495,6 +5504,16 @@ pub const DESC_SCRIPT_LIBRARY_DIR: &str = "The folder the Scripts panel and butt
 pub const NOTE_SCRIPT_LIBRARY_RESTART: &str =
     "A changed script folder applies after Transitus restarts";
 pub const SCRIPT_LIBRARY_DEFAULT: &str = "Default";
+pub const LABEL_RESULT_WINDOW: &str = "Open result window";
+pub const DESC_RESULT_WINDOW: &str = "Whether the result window of a script run from the Scripts panel opens when the run ends. By default each script decides: the built-in scripts open it and a script that says nothing does not. Clicking a run in the history always opens it";
+pub fn result_window_label(setting: transitus_core::settings::ResultWindowSetting) -> &'static str {
+    use transitus_core::settings::ResultWindowSetting;
+    match setting {
+        ResultWindowSetting::ScriptDefault => "Use the script's setting",
+        ResultWindowSetting::Always => "Always open",
+        ResultWindowSetting::Never => "Never open",
+    }
+}
 pub const SCRIPT_LIBRARY_PICK_TITLE: &str = "Choose the script folder";
 pub const LOCAL_API_ENABLE: &str = "Let scripts and command-line tools drive this app";
 pub const LOCAL_API_ALREADY_RUNNING: &str = "The local automation API is already served by another running Transitus instance, which scripts and command-line tools will reach instead";

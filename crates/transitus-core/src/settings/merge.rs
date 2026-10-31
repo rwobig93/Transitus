@@ -12,8 +12,8 @@ use super::policy::AdminPolicy;
 use super::provided_profiles::ProvidedProfiles;
 use super::script_library::ScriptLibrarySetting;
 use super::user_settings::{
-    ConnectBarChord, LogLevel, Osc52Policy, ProxyMode, SshHostKeySettings, ThemeChoice,
-    TitleBarStyle, UpdateMode, UserSettings, WindowMode,
+    ConnectBarChord, LogLevel, Osc52Policy, ProxyMode, ResultWindowSetting, SshHostKeySettings,
+    ThemeChoice, TitleBarStyle, UpdateMode, UserSettings, WindowMode,
 };
 
 /// Update check interval used when no admin policy sets one (10-1).
@@ -92,6 +92,8 @@ pub struct EffectiveSettings {
     /// The script library folder as the user typed it; resolve it with
     /// [`super::ScriptLibrarySetting`]. Only the user sets it.
     pub script_library_dir: Option<PathBuf>,
+    /// Whether the result window of a finished script run opens by itself. Only the user sets it.
+    pub script_result_window: ResultWindowSetting,
     /// Which RDP virtual channels sessions may use (7-4); only an admin policy restricts it.
     pub rdp_channels: RdpChannelGate,
     /// What SSH sessions may forward (port forwarding, binds beyond loopback, agent, X11); only
@@ -375,6 +377,7 @@ pub fn resolve_settings(
             log_level,
             pkcs11_module_path,
             script_library_dir: user.and_then(|u| u.script_library_dir.clone()),
+            script_result_window: user.unwrap_or(default).script_result_window,
             rdp_channels,
             ssh_forwarding_gate,
             local_shells_allowed: !local_shells_off,
@@ -470,6 +473,7 @@ mod tests {
             log_level: LogLevel::Trace,
             pkcs11_module_path: Some(PathBuf::from("/user/module.so")),
             script_library_dir: None,
+            script_result_window: ResultWindowSetting::Always,
             terminal_input: TerminalInputSettings {
                 copy_on_select: true,
                 confirm_multiline_paste: false,
@@ -574,6 +578,30 @@ mod tests {
                 .0
                 .vault_idle_lock_minutes,
             Some(1_440)
+        );
+    }
+
+    #[test]
+    fn the_result_window_setting_is_the_users_and_the_script_default_without_a_file() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        for choice in [
+            ResultWindowSetting::ScriptDefault,
+            ResultWindowSetting::Always,
+            ResultWindowSetting::Never,
+        ] {
+            let user = UserSettings {
+                script_result_window: choice,
+                ..UserSettings::default()
+            };
+            let (effective, _) = resolve_settings(&policy, Some(&user), &default);
+            assert_eq!(effective.script_result_window, choice);
+        }
+        assert_eq!(
+            resolve_settings(&policy, None, &default)
+                .0
+                .script_result_window,
+            ResultWindowSetting::ScriptDefault
         );
     }
 

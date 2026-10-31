@@ -38,6 +38,8 @@ pub(super) struct Rig {
     clock: Arc<ManualClock>,
     /// Whether the last update reported a run attempted from the panel.
     pub(super) attempted: bool,
+    /// The runs whose result window an update asked to open, in order.
+    pub(super) opened: Vec<RunId>,
 }
 
 impl Rig {
@@ -71,6 +73,7 @@ impl Rig {
             rx,
             clock,
             attempted: false,
+            opened: Vec::new(),
         }
     }
 
@@ -88,6 +91,7 @@ impl Rig {
             &mut self.panels,
         );
         self.attempted = outcome.attempted_from_panel;
+        self.opened.extend(outcome.open_run);
         outcome.task
     }
 

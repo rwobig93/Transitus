@@ -41,9 +41,9 @@ pub use script_library::{ScriptLibraryProblem, ScriptLibrarySetting};
 pub use system_proxy::{BypassList, BypassRule, ProxyUrlError, SystemProxy};
 pub use tightening::{PolicyTightening, Tightened};
 pub use user_settings::{
-    ConnectBarChord, LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, SshHostKeySettings,
-    TerminalInputSettings, ThemeChoice, TimeWindow, TimeWindowError, TitleBarStyle, UpdateMode,
-    UserSettings, Weekday, Weekdays, WindowMode,
+    ConnectBarChord, LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, ResultWindowSetting,
+    SshHostKeySettings, TerminalInputSettings, ThemeChoice, TimeWindow, TimeWindowError,
+    TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
 };
 
 use std::io;

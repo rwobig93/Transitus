@@ -23,6 +23,7 @@ use transitus_core::button_bar::HookArg;
 
 mod parameters;
 mod read_text;
+mod result_window;
 mod run_command;
 mod run_updates;
 mod tab_holds;

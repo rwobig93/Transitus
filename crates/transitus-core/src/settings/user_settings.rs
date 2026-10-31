@@ -85,6 +85,28 @@ pub enum ConnectBarChord {
     Off,
 }
 
+/// Whether the result window of a finished script run opens by itself: as the script says (the
+/// default), always, or never. No admin policy governs it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultWindowSetting {
+    #[default]
+    ScriptDefault,
+    Always,
+    Never,
+}
+
+impl ResultWindowSetting {
+    /// Whether the window opens, given whether the script asks for it (`result_window = "auto"`).
+    pub fn opens(self, script_asks: bool) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Never => false,
+            Self::ScriptDefault => script_asks,
+        }
+    }
+}
+
 /// A day of the week, Monday first. Chrono-free so the settings model carries no time crate; the
 /// serialized names (`mon` to `sun`) are part of the settings file and admin policy formats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -492,6 +514,11 @@ pub struct UserSettings {
     /// [`crate::settings::ScriptLibrarySetting`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script_library_dir: Option<PathBuf>,
+    /// Whether the result window of a finished script run opens by itself; the user's choice
+    /// overrides the script's own `result_window` key. No admin policy governs it. A file written
+    /// without it loads as [`ResultWindowSetting::ScriptDefault`].
+    #[serde(default)]
+    pub script_result_window: ResultWindowSetting,
     /// Terminal input options. Legacy, like the remote action bar and the tab title below: the
     /// protocol default profiles took them over, so no UI writes them; they are still read and
     /// written back unchanged so an older build finds them. A file written before these existed
@@ -602,6 +629,7 @@ impl Default for UserSettings {
             log_level: LogLevel::default(),
             pkcs11_module_path: None,
             script_library_dir: None,
+            script_result_window: ResultWindowSetting::default(),
             terminal_input: TerminalInputSettings::default(),
             remote_action_bar: default_remote_action_bar(),
             tab_title: TabTitle::app_default(),
@@ -1349,6 +1377,65 @@ mod tests {
     }
 
     #[test]
+    fn the_result_window_setting_decides_by_the_script_only_when_left_at_its_default() {
+        for (setting, when_script_asks, when_script_does_not) in [
+            (ResultWindowSetting::ScriptDefault, true, false),
+            (ResultWindowSetting::Always, true, true),
+            (ResultWindowSetting::Never, false, false),
+        ] {
+            assert_eq!(setting.opens(true), when_script_asks, "{setting:?}");
+            assert_eq!(setting.opens(false), when_script_does_not, "{setting:?}");
+        }
+    }
+
+    #[test]
+    fn the_result_window_setting_loads_the_script_default_from_an_old_file_and_round_trips() {
+        assert_eq!(
+            UserSettings::default().script_result_window,
+            ResultWindowSetting::ScriptDefault
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        let path = dir.path().join("settings.toml");
+
+        store.save(&UserSettings::default()).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let old: String = text
+            .lines()
+            .filter(|line| !line.starts_with("script_result_window"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(!old.contains("script_result_window"), "{old}");
+        std::fs::write(&path, old).expect("write");
+        assert_eq!(
+            store
+                .load()
+                .expect("load")
+                .into_value()
+                .script_result_window,
+            ResultWindowSetting::ScriptDefault
+        );
+
+        store
+            .save(&UserSettings {
+                script_result_window: ResultWindowSetting::Always,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("script_result_window = \"always\""), "{text}");
+        assert_eq!(
+            store
+                .load()
+                .expect("load")
+                .into_value()
+                .script_result_window,
+            ResultWindowSetting::Always
+        );
+    }
+
+    #[test]
     fn the_remote_action_bar_is_on_by_default_persists_and_loads_on_from_an_old_file() {
         assert!(UserSettings::default().remote_action_bar);
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1556,6 +1643,7 @@ mod tests {
             log_level: LogLevel::Debug,
             pkcs11_module_path: Some(PathBuf::from("/usr/lib/opensc-pkcs11.so")),
             script_library_dir: Some(PathBuf::from("/srv/scripts")),
+            script_result_window: ResultWindowSetting::Always,
             terminal_input: TerminalInputSettings {
                 copy_on_select: true,
                 confirm_multiline_paste: false,
@@ -1626,6 +1714,7 @@ mod tests {
             log_level: LogLevel::Trace,
             pkcs11_module_path: Some(PathBuf::from(r"C:\pkcs11\module.dll")),
             script_library_dir: Some(PathBuf::from(r"C:\scripts")),
+            script_result_window: ResultWindowSetting::Never,
             terminal_input: TerminalInputSettings {
                 copy_on_select: true,
                 confirm_multiline_paste: true,

@@ -20,6 +20,7 @@ A script has a header (capabilities, parameters), a docstring, one `SysadminTask
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt"]
 # transitus:parameters
 # ask = "missing"
+# result_window = "auto"
 # [[parameter]]
 # name = "lines"
 # type = "integer"
@@ -105,7 +106,7 @@ Rules for steps and commands:
 
 - `api` lists scopes and nothing else (Python scripts cannot hold `filesystem`, `exec`, `network` or `vault` grants).
 - Allowed scopes are `sessions:read`, `tabs:read`, `tabs:exec`, `ui:prompt` and, for a task with `mutating = True`, `tabs:write` (used only for the Ctrl-C after a timeout). `tabs:any` is never allowed: a built-in script acts on its own tab only.
-- The `transitus:parameters` block is TOML in comment lines: `ask = "missing"` first, then one `[[parameter]]` per value with `name`, `type`, `label`, optional `description`, `default`, `choices`, `min`, `max`, `pattern`, `max_length`. Types are `string`, `integer`, `number`, `boolean`, `choice` and `multichoice`. At most 32 parameters, names unique.
+- The `transitus:parameters` block is TOML in comment lines: `ask = "missing"` first, then `result_window = "auto"` (every built-in script opens its result window when a run from the Scripts panel ends), then one `[[parameter]]` per value with `name`, `type`, `label`, optional `description`, `default`, `choices`, `min`, `max`, `pattern`, `max_length`. Types are `string`, `integer`, `number`, `boolean`, `choice` and `multichoice`. At most 32 parameters, names unique.
 - Declare `dry_run_only` in the block for a mutating task so the form shows it. The runner accepts it either way.
 - Header comments end at the first line that is not a comment. Put the docstring after them.
 - No shebang line. The lint lane checks a copy without executable bits, so a shebang fails `EXE001`, and the app runs the file through its Python host.

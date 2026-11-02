@@ -227,7 +227,17 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
-    <policy name="ForbidUnattendedVaultUnlock" class="Machine" displayName="$(string.ForbidUnattendedVaultUnlock)" explainText="$(string.ForbidUnattendedVaultUnlock_Help)" key="SoftwarePoliciesTransitus" valueName="ForbidUnattendedVaultUnlock">
+    <policy name="ForbidUnattendedVaultUnlock" class="Machine" displayName="$(string.ForbidUnattendedVaultUnlock)" explainText="$(string.ForbidUnattendedVaultUnlock_Help)" key="Software\Policies\Transitus" valueName="ForbidUnattendedVaultUnlock">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="ForbidScriptSecrets" class="Machine" displayName="$(string.ForbidScriptSecrets)" explainText="$(string.ForbidScriptSecrets_Help)" key="Software\Policies\Transitus" valueName="ForbidScriptSecrets">
       <parentCategory ref="Transitus" />
       <supportedOn ref="SUPPORTED_Transitus" />
       <enabledValue>
@@ -411,7 +421,7 @@
         <decimal id="TerminalScrollbackMaxLines_Value" valueName="TerminalScrollbackMaxLines" minValue="0" maxValue="100000" />
       </elements>
     </policy>
-    <policy name="ConnectConfirmAbove" class="Machine" displayName="$(string.ConnectConfirmAbove)" explainText="$(string.ConnectConfirmAbove_Help)" presentation="$(presentation.ConnectConfirmAbove)" key="SoftwarePoliciesTransitus">
+    <policy name="ConnectConfirmAbove" class="Machine" displayName="$(string.ConnectConfirmAbove)" explainText="$(string.ConnectConfirmAbove_Help)" presentation="$(presentation.ConnectConfirmAbove)" key="Software\Policies\Transitus">
       <parentCategory ref="Transitus" />
       <supportedOn ref="SUPPORTED_Transitus" />
       <elements>

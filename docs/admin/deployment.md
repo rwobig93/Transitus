@@ -186,6 +186,7 @@ The steps below turn update checks off and confirm that Transitus accepted the p
 | Session transcript logging | `SessionLoggingDefault` = 0, or `session_logging_default = false` | Forbids it for every session. `1` only makes logging the starting point, see [Locks and protocol profiles](policy-reference.md#locks-and-protocol-profiles) |
 | Accepting changed server identities | `ForbidChangedIdentityUpdate` = 1 | [changed-identity-policy.md](changed-identity-policy.md) |
 | Unattended vault unlock for headless runs | `ForbidUnattendedVaultUnlock` = 1, or `forbid_unattended_vault_unlock = true` | Refuses `transitus-cli vault unattended enable` and stops a key turned on earlier from being used, see [policy-reference.md](policy-reference.md#what-each-setting-does) |
+| Scripts reading or writing script secrets | `ForbidScriptSecrets` = 1, or `forbid_script_secrets = true` | Every `secrets.get` and `secrets.set` of a script is refused; the secrets stay in the vault, see [policy-reference.md](policy-reference.md#what-each-setting-does) |
 | RDP clipboard, drives, smart cards | `RdpClipboard`, `RdpDriveRedirection`, `RdpSmartCardRedirection` = 0 | [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) |
 | Legacy SSH algorithms | not available | No policy key exists, see [policy-reference.md](policy-reference.md#controls-that-have-no-policy-key) |
 | Diagnostic logging | not available | `LogLevel` has no off value |

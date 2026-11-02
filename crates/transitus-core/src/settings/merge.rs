@@ -119,6 +119,10 @@ pub struct EffectiveSettings {
     /// before it enables or uses an unattended key.
     pub forbid_unattended_vault_unlock: bool,
 
+    /// The admin policy forbids scripts to read or write script secrets; `false` when
+    /// unmanaged. Read by the app and the CLI when they build the automation API.
+    pub forbid_script_secrets: bool,
+
     /// Which SSH algorithm profiles sessions may use; unrestricted when unmanaged.
     pub ssh_algorithm_policy: SshAlgorithmPolicy,
 
@@ -209,6 +213,9 @@ pub struct LockedFields {
 
     /// The admin policy manages `forbid_unattended_vault_unlock`.
     pub forbid_unattended_vault_unlock: bool,
+
+    /// The admin policy manages `forbid_script_secrets`.
+    pub forbid_script_secrets: bool,
 
     /// The admin policy manages `ssh_forbid_legacy_algorithms` or `ssh_allowed_profiles`.
     pub ssh_algorithms: bool,
@@ -332,6 +339,7 @@ pub fn resolve_settings(
     // 7-16: only an explicit `true` restricts anything; the switch is not a user setting.
     let forbid_changed_identity_update = policy.forbid_changed_identity_update == Some(true);
     let forbid_unattended_vault_unlock = policy.forbid_unattended_vault_unlock == Some(true);
+    let forbid_script_secrets = policy.forbid_script_secrets == Some(true);
 
     // Not a user setting: only a forbid switch set to `true` or an allow list restricts anything.
     let ssh_algorithm_policy = SshAlgorithmPolicy {
@@ -399,6 +407,7 @@ pub fn resolve_settings(
 
             forbid_changed_identity_update,
             forbid_unattended_vault_unlock,
+            forbid_script_secrets,
             ssh_algorithm_policy,
             updates_enabled,
             background_checks,
@@ -437,6 +446,7 @@ pub fn resolve_settings(
 
             forbid_changed_identity_update: policy.forbid_changed_identity_update.is_some(),
             forbid_unattended_vault_unlock: policy.forbid_unattended_vault_unlock.is_some(),
+            forbid_script_secrets: policy.forbid_script_secrets.is_some(),
             ssh_algorithms: ssh_algorithms_locked,
             updates_enabled: policy.updates_enabled.is_some(),
             background_checks: background_checks_locked,
@@ -1242,6 +1252,24 @@ mod tests {
             let (effective, locked) = resolve_settings(&policy, None, &default);
             assert_eq!(effective.forbid_unattended_vault_unlock, forbidden);
             assert_eq!(locked.forbid_unattended_vault_unlock, managed);
+        }
+    }
+
+    #[test]
+    fn the_script_secrets_switch_is_off_unless_the_policy_forbids() {
+        let default = UserSettings::default();
+        for (value, forbidden, managed) in [
+            (None, false, false),
+            (Some(false), false, true),
+            (Some(true), true, true),
+        ] {
+            let policy = AdminPolicy {
+                forbid_script_secrets: value,
+                ..AdminPolicy::default()
+            };
+            let (effective, locked) = resolve_settings(&policy, None, &default);
+            assert_eq!(effective.forbid_script_secrets, forbidden);
+            assert_eq!(locked.forbid_script_secrets, managed);
         }
     }
 

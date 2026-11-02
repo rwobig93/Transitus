@@ -25,7 +25,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 
 ## Settings
 
-32 settings, 41 registry values plus the `ProtocolProfiles` subkey. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
+33 settings, 42 registry values plus the `ProtocolProfiles` subkey. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
 
 | Setting | Registry value | TOML key | Allowed values | Unmanaged default |
 | --- | --- | --- | --- | --- |
@@ -61,6 +61,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | SSH legacy algorithm profiles | `SshForbidLegacyAlgorithms` (DWORD) | `ssh_forbid_legacy_algorithms` | `0` or `1`, `false` or `true` | legacy profiles allowed |
 | SSH allowed algorithm profiles | `SshAllowedProfiles` (string) | `ssh_allowed_profiles` | profile ids, comma-separated string on Windows, array of strings in TOML | every profile allowed |
 | Unattended vault unlock | `ForbidUnattendedVaultUnlock` (DWORD) | `forbid_unattended_vault_unlock` | `0` or `1`, `false` or `true` | users may turn it on |
+| Script secrets | `ForbidScriptSecrets` (DWORD) | `forbid_script_secrets` | `0` or `1`, `false` or `true` | scripts may use the script secrets that allow them |
 | Provided protocol profiles | subkey `ProtocolProfiles`, one string value per profile | `protocol_profiles` | `[[protocol_profiles]]` tables in TOML, one TOML inline table per registry value, see [protocol-profiles-policy.md](protocol-profiles-policy.md) | none |
 
 Every switch except `SessionLoggingDefault` is a security switch: a DWORD other than 0 or 1 is rejected, the setting stays unmanaged and the problem is listed. This includes the four older `Rdp*` values, which earlier builds read any non-zero DWORD as allowed: an `Rdp*` value of `2` or more is now reported and no longer locks anything. Only `SessionLoggingDefault` reads any non-zero DWORD as on, because it is a default and not a restriction. In TOML every boolean must be a real boolean, so `1` or `"no"` is rejected
@@ -95,6 +96,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | SSH legacy algorithm profiles | `1` refuses to connect with any [algorithm profile](../user/profiles.md#ssh-algorithm-profiles) that has **Allow legacy algorithms** on, the built-in **Legacy network gear** profile and a session's own custom algorithm set included. The session fails with a message that the administrator forbids it and never falls back to another profile. `0` allows them and locks that | Yes, applies to the next connection |
 | SSH allowed algorithm profiles | Only the listed profiles may be used, see [Allowed SSH profiles](#allowed-ssh-profiles) | Yes, applies to the next connection |
 | Unattended vault unlock | `1` refuses `transitus-cli vault unattended enable` (exit code 6) and stops headless runs and `transitus-cli export --with-credentials` from using a key that was turned on before (exit code 8, nothing read from the keyring); an administrator's `0` leaves it to the user. `vault unattended disable` keeps working, so a user can remove the key. There is no Settings window row; the credential manager's unattended unlock row says that the administrator does not allow it | Yes, at the next `transitus-cli` run; the credential manager row updates when Settings are saved |
+| Script secrets | `1` makes every `secrets.get` and `secrets.set` of a script fail with `permission_denied` ("your administrator does not allow scripts to use script secrets"), in the window, for runs `transitus-cli` forwards to it and for headless `transitus-cli` runs. The script secrets stay in the vault. Credentials (passwords and keys) are not affected, and scripts never read those over the API anyway. See [script secrets](../user/scripting.md#script-secrets) | Yes, in the window when Settings are saved, at the next `transitus-cli` run |
 | Provided protocol profiles | Read-only protocol profiles every user can pick, make a protocol default and duplicate, but not change or delete. Unlike the other TOML keys, the profiles of several policy files add up (in file name order, a repeated id or name keeps the first). Each refused profile is reported on its own. See [protocol-profiles-policy.md](protocol-profiles-policy.md) | Yes, read at start-up |
 
 ### Locks and protocol profiles

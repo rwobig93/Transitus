@@ -112,6 +112,13 @@ If you enable this setting, "transitus-cli vault unattended enable" is refused, 
 
 If you disable or do not configure this setting, users may turn unattended vault unlock on for their own account.</string>
 
+      <string id="ForbidScriptSecrets">Script secrets</string>
+      <string id="ForbidScriptSecrets_Help">Controls whether scripts may read or write script secrets: named values, such as API tokens, that users keep in the credential vault for their scripts. A script reads one only when its manifest lists the secret and the secret allows that script.
+
+If you enable this setting, every script secret read or write by a script fails with a permission error that says the administrator does not allow it, in the Transitus window, for scripts forwarded by transitus-cli and for headless transitus-cli runs. The script secrets stay in the vault, where users can still manage them. Passwords and keys stored as credentials are not affected.
+
+If you disable or do not configure this setting, scripts may use the script secrets that allow them.</string>
+
       <string id="EscapeStrictMode">Terminal escape sequence strict mode</string>
       <string id="EscapeStrictMode_Help">Controls whether a program in a terminal may make Transitus answer it or touch the clipboard.
 

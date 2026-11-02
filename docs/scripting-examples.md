@@ -4,7 +4,7 @@ Audience: users who automate Transitus with Lua, JavaScript or Python scripts, a
 
 The `examples/` folder holds worked scripts that bulk-create sessions from a CSV file, run a command on every session of a folder, and move sessions behind a jump host. It also holds the `transitus` Python package, the client Python scripts use to drive a running Transitus over its local API
 
-Run an example from the Scripts panel by copying it into the scripts folder, or from a terminal or a scheduler with `transitus-cli run-script` ([command-line runs](cli-scheduling.md)). CI runs the Lua and JavaScript examples through `transitus-cli` and tests the Python client against a real local API server
+The examples are not part of the install: copy the ones you want from the repository. Run an example from the Scripts panel by copying it into the scripts folder, or from a terminal or a scheduler with `transitus-cli run-script` ([command-line runs](cli-scheduling.md)). CI runs the Lua and JavaScript examples through `transitus-cli` and tests the Python client against a real local API server
 
 ## Quickstart: list your sessions from Python
 
@@ -131,7 +131,7 @@ Python scripts are not sandboxed. A Python script can do anything your user can 
 | `examples/js/ensure-keepalive-profile.js` | JavaScript | The same in JavaScript | `api = ["sessions:read", "profiles:write"]` | Yes, through `transitus-cli` and in the example test |
 | `examples/python/example_list_sessions.py` | Python | Prints the saved sessions | `api = ["sessions:read"]` | Yes, standalone against the test server |
 | `examples/python/example_prompt.py` | Python | Asks which checks to run (`ui.checklist`) and for a few settings (`ui.form`), then prints the answers | `api = ["ui:prompt"]` | Yes, standalone against the test server |
-| `examples/python/example_sync_netbox.py` | Python | Keeps a folder tree of SSH sessions in step with the devices of a NetBox server; lists the changes unless `apply=true`. See [Inventory sync conventions](scripting-inventory-sync.md) | `api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]`, `secrets = ["netbox"]` | Yes, standalone against the inventory stub server |
+| `examples/python/example_sync_netbox.py` | Python | Keeps a folder tree of SSH sessions in step with the devices of a NetBox server; lists the changes unless `apply=true`. See [Sync sessions from NetBox or Nautobot](user/inventory-sync.md) to run it and [Inventory sync conventions](scripting-inventory-sync.md) for its rules | `api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]`, `secrets = ["netbox"]` | Yes, standalone against the inventory stub server |
 | `examples/python/example_sync_nautobot.py` | Python | The same for a Nautobot server | `api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]`, `secrets = ["nautobot"]` | Yes, standalone against the inventory stub server |
 
 Each manifest is the comment block at the top of the script, after the `transitus:capabilities` line. It requests only what that script uses: no example asks for `exec`, `network` or `vault`, only the two inventory sync examples ask for `vault:list` and `secrets:read`, only the folder runner opens tabs and so asks for `tabs:any`, and the filesystem grants are single folders next to the script

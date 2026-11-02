@@ -1,0 +1,245 @@
+# Sync sessions from NetBox or Nautobot
+
+Audience: end users and sysadmins who keep their saved sessions in step with a NetBox or Nautobot inventory, from the Scripts panel, the command line or a scheduler
+
+Two example scripts read the devices of a NetBox or Nautobot server and keep a folder tree of SSH sessions in step with them: one session per device, in folders for its location and role. A run only reports what it would change until you turn on `apply`, and it never changes a folder or session it did not create. The parameters, folder tree and ownership rules are in [Inventory sync conventions](../scripting-inventory-sync.md); this page is how to run them
+
+## Before you start
+
+- Transitus with the local automation API on (it is on by default; the scripts are Python, see [Scripting](scripting.md#languages)). A run is refused with exit code 6 when the API is off
+- An API token for the server that can read devices, locations and racks. Create a read-only one in NetBox or Nautobot
+- Optional: a custom field on the devices that holds the label of a vault credential, so each new session signs in with it. Its key is `transitus_vault_entry` unless you set `vault_field`. Turn the lookup off with `use_vault_field=false`, see [Credential lookup](../scripting-inventory-sync.md#credential-lookup)
+
+## Get the scripts
+
+The scripts are examples, not part of the install. Download the one for your server from the [examples folder of the repository](https://gitlab.wobig.tech/applications/transitus/-/tree/main/examples/python):
+
+| Server | File |
+| --- | --- |
+| NetBox | `example_sync_netbox.py` |
+| Nautobot | `example_sync_nautobot.py` |
+
+1. Copy the file into your scripts folder: `%LOCALAPPDATA%\Transitus\scripts` on Windows, `~/.local/share/Transitus/scripts` on Linux, or the folder in **Settings > Automation > Script folder**
+2. Open it in an editor. Change the defaults at the top and the tree to your needs. If you store the token under another name than `netbox` or `nautobot`, list that name in the `secrets` line of the manifest
+3. In the **Scripts** panel choose **Refresh**. The script appears in the list. There is nothing to install with pip: the Python client ships with Transitus
+
+The copy is yours. A newer version in the repository is never applied to it, so compare the two when you update Transitus
+
+## Store the API token
+
+The script reads the token from one of two places. A token file wins when you give one. The token is never a run argument, an environment variable or part of a task definition, see [Credentials](../cli-scheduling.md#credentials)
+
+### In the vault as a script secret
+
+Use this for runs from the window, and for scheduled runs of an account with [unattended unlock](vault.md#unattended-unlock)
+
+1. Open **Credentials** (the key icon in the toolbar) and choose the **Script secrets** tab
+2. Choose **New**. Set **Name** to `netbox` (or `nautobot`), paste the token into the masked **Value** and save
+3. Under **Allowed scripts** add the sync script, from **Add from library** or with **Add by path** and **Browse**. A script that is not listed there cannot read the secret
+
+[Script secrets](vault.md#script-secrets) has the details. Three more things must agree before the script can read the secret:
+
+- The manifest of the script lists the name in its `secrets` line. The examples list `netbox` or `nautobot`
+- The script keeps its place in the scripts folder. Renaming or moving it changes its identity, so allow it again, see [The script's identity](scripting.md#the-scripts-identity)
+- Your administrator does not forbid script secrets (the `ForbidScriptSecrets` [policy](../admin/policy-reference.md)). With the policy on, use a token file
+
+A locked vault asks you to unlock it when you start the run from the window. A scheduled run has nobody to ask, see [Run on a schedule](#run-on-a-schedule)
+
+### In a file
+
+Use this on a server with no desktop session, or when script secrets are forbidden. Pass the path as `auth_file`
+
+On Linux:
+
+```bash
+install -m 600 /dev/null ~/.config/netbox-token
+```
+
+Open `~/.config/netbox-token` in an editor and paste the token on one line
+
+On Windows:
+
+```powershell
+New-Item -ItemType File -Path "$env:USERPROFILE\netbox-token.txt"
+```
+
+Open the file in Notepad and paste the token on one line, then remove the access of everyone but you:
+
+```powershell
+icacls "$env:USERPROFILE\netbox-token.txt" /inheritance:r /grant:r "${env:USERNAME}:R"
+```
+
+- Keep the file readable only by the account that runs the job, outside shared, synced or world-readable folders, and out of the scripts folder and any repository
+- One trailing newline is ignored. An empty file, or a token with white space inside, ends the run with an error
+
+## Run from the Scripts panel
+
+1. Select the script and choose **Run (Prompt All)**. The form lists every parameter with its default
+
+   | Field | Parameter | Enter |
+   | --- | --- | --- |
+   | NetBox URL or Nautobot URL | `url` | The base URL, for example `https://netbox.example.net` |
+   | Token file | `auth_file` | The path of the token file, or leave it empty to use the script secret |
+   | Token secret | `auth_name` | The name of the script secret |
+   | Root folder | `root` | A folder to put the tree under, or empty for the top level |
+   | Include tags, Exclude tags | `include_tags`, `exclude_tags` | Comma-separated device tags |
+   | Save the changes | `apply` | Leave it off for the first run |
+
+2. Choose **Run** with **Save the changes** off. Open the run's row in **Script Run History**. **Summary** shows the counts and **Output** has one line for each change the run would make
+3. Read the lines, then run again with **Save the changes** on. The new sessions and folders appear in the session tree
+
+**Run (Defaults)** opens the same form only while a required value, the `url`, is missing
+
+### A button for each run
+
+A [button bar](button-bars.md#script-arguments) button of type **Run script** starts the script with fixed arguments. Make one for the dry run with these arguments:
+
+```text
+url=https://netbox.example.net
+auth_name=netbox
+include_tags=lab
+```
+
+Make a second button that adds `apply=true` for the real run. Tick **Ask for values when pressed** on either one to change the values first
+
+## Run from the command line
+
+Run the dry run first. It prints what it would do and changes nothing:
+
+```bash
+transitus-cli run-script ~/.local/share/Transitus/scripts/example_sync_netbox.py --arg url=https://netbox.example.net --arg auth_name=netbox
+```
+
+```powershell
+transitus-cli run-script "$env:LOCALAPPDATA\Transitus\scripts\example_sync_netbox.py" --arg url=https://netbox.example.net --arg auth_name=netbox
+```
+
+Add `--arg apply=true` to save the changes. To read the token from a file, replace `auth_name` with `auth_file`:
+
+```bash
+transitus-cli run-script ~/.local/share/Transitus/scripts/example_sync_netbox.py --arg url=https://netbox.example.net --arg auth_file="$HOME/.config/netbox-token" --arg apply=true --log ~/netbox-sync.log --timeout 900
+```
+
+Check how the run ended:
+
+```bash
+echo $?
+```
+
+```powershell
+$LASTEXITCODE
+```
+
+`0` is success. Any other code is listed in [Exit codes](../cli-scheduling.md#exit-codes). A token problem makes the script exit with code 2, which the CLI reports as exit code 1 and the line `the script exited with code 2`; the `error:` line before it names the cause
+
+- `--ask` shows the parameters that `--arg` did not give as a form in the running Transitus window, see [Ask for the values](../cli-scheduling.md#ask-for-the-values)
+- `--headless` runs on the saved sessions without the window. A run without a running Transitus is headless anyway, and so is a run from cron. Use it in scheduled runs so they behave the same whether or not the window is open
+- `--log FILE` appends the output to `FILE`. A run that goes to a running Transitus cannot hide a printed secret in that file, which the sync scripts never print
+
+## Run on a schedule
+
+Transitus has no scheduler: cron, a `systemd --user` timer or Task Scheduler starts `transitus-cli`. The generic parts are in [Schedule a run with cron](../cli-scheduling.md#schedule-a-run-with-cron-linux) and [Schedule a run with Windows Task Scheduler](../cli-scheduling.md#schedule-a-run-with-windows-task-scheduler). A scheduled run has nobody to answer a question, so it needs one of these for the token:
+
+| Token | What the scheduled run needs |
+| --- | --- |
+| `auth_file` | Nothing else. It works in cron, in a timer and in a task that runs without you signed in |
+| Script secret | [Unattended unlock](vault.md#unattended-unlock) turned on for the account that runs the job (`transitus-cli vault unattended enable`). Check it with `transitus-cli vault unattended status`. Each read is written to `vault-audit.log` |
+
+Cron usually has no Secret Service, and a Windows task that runs without a stored password cannot read the Credential Manager, see [Where it works](vault.md#where-it-works). Use `auth_file` there
+
+Without unattended unlock the lookup of vault credentials also finds nothing (`unavailable`). The run still succeeds and leaves the credentials of the sessions as they are
+
+### Cron
+
+```text
+0 2 * * * /usr/bin/transitus-cli run-script "$HOME/.local/share/Transitus/scripts/example_sync_netbox.py" --headless --arg url=https://netbox.example.net --arg auth_file="$HOME/.config/netbox-token" --arg apply=true --timeout 900 --log "$HOME/.local/share/Transitus/logs/netbox-sync.log"
+```
+
+### systemd user timer
+
+Save `~/.config/systemd/user/transitus-netbox-sync.service`:
+
+```ini
+[Unit]
+Description=Sync Transitus sessions from NetBox
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/transitus-cli run-script %h/.local/share/Transitus/scripts/example_sync_netbox.py --headless --arg url=https://netbox.example.net --arg auth_name=netbox --arg apply=true --timeout 900 --log %h/.local/share/Transitus/logs/netbox-sync.log
+```
+
+Save `~/.config/systemd/user/transitus-netbox-sync.timer`:
+
+```ini
+[Unit]
+Description=Nightly NetBox sync
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Run the unit as the account that turned on unattended unlock, with no `Environment=` line for the token. To use a token file, replace `auth_name=netbox` with `auth_file=%h/.config/netbox-token`. Then enable the timer:
+
+```bash
+systemctl --user enable --now transitus-netbox-sync.timer
+```
+
+### Windows Task Scheduler
+
+Build the action with the paths of your install, then register the task as in [Schedule a run with Windows Task Scheduler](../cli-scheduling.md#schedule-a-run-with-windows-task-scheduler):
+
+```powershell
+$cli = "$env:LOCALAPPDATA\Programs\Transitus\transitus-cli.exe"
+$action = New-ScheduledTaskAction -Execute $cli -Argument "run-script `"$env:LOCALAPPDATA\Transitus\scripts\example_sync_netbox.py`" --headless --arg url=https://netbox.example.net --arg auth_file=`"$env:USERPROFILE\netbox-token.txt`" --arg apply=true --timeout 900 --log `"$env:LOCALAPPDATA\Transitus\logs\netbox-sync.log`""
+```
+
+The `S4U` task of that guide can read the token file. To use a script secret instead, store the account password with the task, turn on unattended unlock for the account and replace the `auth_file` argument with `--arg auth_name=netbox`
+
+## Read the result
+
+Each change is one line that starts with its action:
+
+```text
+would create Room 101/Switch/core-sw1
+would update Room 101/Switch/core-sw2: host, description
+would delete Room 101/Switch/old-sw3
+conflict Room 101/Switch/core-sw4: another session already has this name in the folder
+skip edge-sw5: it has no primary IP
+would done: 1 created, 1 updated, 1 deleted, 1 conflicts
+```
+
+- A dry run starts the last line, and the lines that change something, with `would`. The counts are what `apply` would do
+- A `conflict` is a session you made by hand with the name of a device, in the folder the device belongs in. The script leaves it alone and does not adopt it. Rename, move or delete your session, then run again
+- A `skip` is a device the run left out, for example one without a primary IP while `require_ip` is on
+- The same counts are in the **Summary** of the run's window, with the credential lookups that found nothing. The status is a warning when there is a conflict
+
+What a run owns and when it deletes is in [Ownership and safety](../scripting-inventory-sync.md#ownership-and-safety)
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Exit code 6 | The local API is off in the settings or by policy | Turn it on under **Settings > Automation**, or ask your administrator, see [Local automation API policy](../admin/local-api-policy.md) |
+| Exit code 5 | `transitus-cli` could not authenticate to the running Transitus | See the [troubleshooting table](../cli-scheduling.md#troubleshooting). `--headless` skips the running Transitus |
+| Exit code 4 | Another headless run is using the store | Space the runs apart or add `--lock-wait 300` |
+| Exit code 2 before the script starts | A missing `url`, or an `--arg` that looks like a credential or does not fit its parameter | Read the message, it names the parameter |
+| Exit code 1, `the script exited with code 2`, `API token from auth_file ...` | The token file is missing, unreadable or empty | Check the path and that the account running the job can read the file |
+| Exit code 1, `script secret ... is not listed in this script's manifest` | The `secrets` line of the manifest does not name the secret | Add the name to the `secrets` line |
+| Exit code 1, `script ... is not allowed to use script secret` | The secret's **Allowed scripts** does not name the script, or the script was renamed or moved | Add the script under **Allowed scripts** in **Credentials > Script secrets** |
+| Exit code 1, `no script secret ...` | No script secret has that name | Create it, or fix `auth_name` |
+| Exit code 1, `the vault is locked` or `unavailable` | The window's vault is locked and nobody can unlock it, or a headless run has no unattended unlock | Unlock the vault, or turn on [unattended unlock](vault.md#unattended-unlock), or use `auth_file` |
+| Exit code 1, `your administrator does not allow scripts to use script secrets` | The `ForbidScriptSecrets` policy is on | Use `auth_file` |
+| Exit code 1, `/api/dcim/... answered 401` or `answered 403` | The server refused the token | Create a new token with read access and store it again. A NetBox token that starts with `nbt_` is sent as `Bearer`, any other as `Token` |
+| Exit code 1, `could not be read` with a certificate error | The server certificate is not trusted by this computer | Install the certificate authority in the system store. The script does not turn certificate checks off |
+| The credentials of new sessions stay empty | The lookup counts `missing`, `ambiguous` or `unavailable`, see the **Summary** | Fix the label of the device's custom field, or unlock the vault once since Transitus started. A headless run needs unattended unlock |
+| `done: 0 created, 0 updated, 0 deleted, 0 conflicts` and nothing else | No device passed the filters | Check `include_tags` and `exclude_tags` (a tag matches by name or slug), and that the devices have a primary IP or set `require_ip=false` |
+
+## Next steps
+
+- [Inventory sync conventions](../scripting-inventory-sync.md): the parameters, folder tree, ownership and output rules
+- [Run scripts from the command line and on a schedule](../cli-scheduling.md): every option and exit code
+- [Credential vault](vault.md): script secrets and unattended unlock

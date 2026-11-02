@@ -8,6 +8,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use transitus_core::broadcast::SendTarget;
+use transitus_core::button_bar::HookArg;
 use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::settings::LockedFields;
@@ -583,4 +584,197 @@ fn the_tab_parameter_of_the_examples_is_optional() {
         );
         assert!(source.contains("transitus.run.info().tab"), "{file}");
     }
+}
+
+/// The inventory sync examples, below `examples/`.
+const INVENTORY_EXAMPLES: [&str; 2] = [
+    "python/example_sync_netbox.py",
+    "python/example_sync_nautobot.py",
+];
+
+/// The usage guide of the inventory sync examples (`docs/user/inventory-sync.md`), read as the
+/// fenced commands and argument lists a reader copies.
+struct SyncGuide {
+    text: String,
+}
+
+impl SyncGuide {
+    fn read() -> Self {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/user/inventory-sync.md");
+        Self {
+            text: std::fs::read_to_string(path).expect("read the inventory sync guide"),
+        }
+    }
+
+    /// The lines inside fenced code blocks as (language tag, line), with a line that ends in `\` or
+    /// a backtick joined to the one after it.
+    fn fenced_lines(&self) -> Vec<(String, String)> {
+        let mut lines = Vec::new();
+        let mut language: Option<String> = None;
+        let mut pending = String::new();
+        for line in self.text.lines() {
+            if let Some(info) = line.trim_start().strip_prefix("```") {
+                language = match language {
+                    Some(_) => None,
+                    None => Some(info.trim().to_owned()),
+                };
+                pending.clear();
+                continue;
+            }
+            let Some(language) = &language else { continue };
+            match line.strip_suffix('\\') {
+                Some(head) => {
+                    pending.push_str(head);
+                    pending.push(' ');
+                }
+                None => {
+                    pending.push_str(line);
+                    lines.push((language.clone(), std::mem::take(&mut pending)));
+                }
+            }
+        }
+        lines
+    }
+
+    /// Every `--arg NAME=VALUE` in the fenced code, as (name, value).
+    fn arguments(&self) -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        for (_, line) in self.fenced_lines() {
+            let mut words = line.split_whitespace();
+            while let Some(word) = words.next() {
+                if word != "--arg" {
+                    continue;
+                }
+                let pair = words.next().expect("--arg is followed by NAME=VALUE");
+                let (name, value) = pair.split_once('=').expect("--arg takes NAME=VALUE");
+                found.push((name.to_owned(), value.trim_matches(['"', '`']).to_owned()));
+            }
+        }
+        found
+    }
+
+    /// The `NAME=VALUE` lines of fenced `text` blocks: the arguments of a button, as (name, value).
+    fn button_arguments(&self) -> Vec<(String, String)> {
+        self.fenced_lines()
+            .into_iter()
+            .filter(|(language, _)| language == "text")
+            .filter_map(|(_, line)| {
+                let (name, value) = line.split_once('=')?;
+                let is_name =
+                    !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+                is_name.then(|| (name.to_owned(), value.to_owned()))
+            })
+            .collect()
+    }
+
+    /// Every `--option` of the `transitus-cli run-script` commands in the fenced code.
+    fn options(&self) -> Vec<String> {
+        self.fenced_lines()
+            .into_iter()
+            .filter(|(_, line)| line.contains("run-script"))
+            .flat_map(|(_, line)| {
+                line.split_whitespace()
+                    .filter_map(|word| word.strip_prefix("--"))
+                    .map(|name| {
+                        name.chars()
+                            .take_while(|c| c.is_ascii_lowercase() || *c == '-')
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// Whether any fenced line contains `text`.
+    fn fenced_contains(&self, text: &str) -> bool {
+        self.fenced_lines()
+            .iter()
+            .any(|(_, line)| line.contains(text))
+    }
+}
+
+/// The long options of `transitus-cli run-script`, read from its argument struct.
+fn run_script_options() -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../transitus-cli/src/args.rs");
+    let source = std::fs::read_to_string(path).expect("read args.rs");
+    let body = source
+        .split("pub struct RunScriptArgs {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}").next())
+        .expect("the RunScriptArgs struct");
+    body.lines()
+        .filter_map(|line| line.trim().strip_prefix("pub "))
+        .filter_map(|field| field.split(':').next())
+        .filter(|field| *field != "script")
+        .map(|field| match field {
+            "args" => "arg".to_owned(),
+            other => other.replace('_', "-"),
+        })
+        .collect()
+}
+
+#[test]
+fn the_inventory_sync_guide_uses_only_names_the_scripts_and_the_command_line_declare() {
+    let guide = SyncGuide::read();
+    let options = run_script_options();
+    let given: Vec<_> = guide
+        .arguments()
+        .into_iter()
+        .chain(guide.button_arguments())
+        .collect();
+    let mut secrets = Vec::new();
+
+    for file in INVENTORY_EXAMPLES {
+        let source = std::fs::read_to_string(example_path(file)).expect("read");
+        let parameters = Parameters::parse(&source, "#").expect("parameters");
+        let declared: Vec<_> = parameters.names().collect();
+        let manifest = Manifest::parse_if_present(&source, "#")
+            .expect("manifest")
+            .expect("the example has a manifest");
+        for (name, _) in &given {
+            assert!(
+                declared.contains(&name.as_str()),
+                "the guide passes `{name}`, which {file} does not declare"
+            );
+        }
+        for secret in &manifest.secrets {
+            assert!(
+                guide.text.contains(&format!("`{}`", secret.as_str())),
+                "the guide never names the script secret `{secret}` of {file}"
+            );
+            secrets.push(secret.as_str().to_owned());
+        }
+        assert!(guide.text.contains(&file["python/".len()..]), "{file}");
+    }
+
+    for (name, value) in &given {
+        assert!(
+            !HookArg::looks_like_credential(name),
+            "`{name}` looks like a credential"
+        );
+        if name == "auth_name" {
+            assert!(
+                secrets.contains(value),
+                "`auth_name={value}` is in no manifest secrets line"
+            );
+        }
+    }
+    for option in guide.options() {
+        assert!(
+            options.contains(&option),
+            "`--{option}` is not an option of run-script"
+        );
+    }
+    for needed in ["url", "auth_name", "auth_file", "apply"] {
+        assert!(
+            given.iter().any(|(name, _)| name == needed),
+            "the guide has no example that passes `{needed}`"
+        );
+    }
+    assert!(!guide.text.contains("NETBOX_TOKEN"));
+    assert!(!guide.text.contains("NAUTOBOT_TOKEN"));
+    assert!(
+        !guide.fenced_contains("Environment="),
+        "a unit file must not carry the token"
+    );
 }

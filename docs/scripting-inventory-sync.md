@@ -4,7 +4,7 @@ Audience: users who run or adapt the NetBox and Nautobot inventory sync scripts,
 
 The inventory sync scripts keep a folder tree of saved sessions in step with the devices of a NetBox or Nautobot server. This page is the reference both scripts follow: their parameters, where the API token comes from, what a run may change and how it reports. The scripts are Python only; no Lua or JavaScript version ships. Each script is self-contained, so it can be copied into the scripts folder on its own
 
-For the Python client and the other examples see [Script examples and the Python client](scripting-examples.md). For script secrets and the Credentials window see [Scripting](user/scripting.md) and [Credential vault](user/vault.md)
+To get the scripts, store the token and run or schedule them see [Sync sessions from NetBox or Nautobot](user/inventory-sync.md). For the Python client and the other examples see [Script examples and the Python client](scripting-examples.md). For script secrets and the Credentials window see [Scripting](user/scripting.md) and [Credential vault](user/vault.md)
 
 ## Parameters
 

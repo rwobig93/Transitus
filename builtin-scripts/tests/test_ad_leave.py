@@ -13,7 +13,7 @@ from transitus import TransitusClient
 # Local packages
 from transitus_sysadmin import ExitCode, ResultStatus, SysadminRunner
 from transitus_sysadmin._binding import SdkBinding
-from transitus_sysadmin.testing import SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, ProbeOutput
+from transitus_sysadmin.testing import SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, ProbeOutput, ResultReview
 
 from ._ad_host import DOMAIN, JOIN, LEAVE, AdRun, HostFile, SimulatedAdHost
 
@@ -190,9 +190,14 @@ class ResultTests(LeaveCase):
 	def test_a_local_leave_reports_the_domain_and_what_was_removed(self) -> None:
 		run, code = self.leave(self.joined("rhel9"))
 		self.assertEqual(code, ExitCode.OK, run.text)
+		self.assertEqual(run.result.summary, f"Leave an Active Directory domain: applied\nLeft the domain {DOMAIN}")
 		rows = run.rows()
-		self.assertEqual((rows["Domain left"], rows["Removed"]), (DOMAIN, "2"))
+		self.assertEqual([label for label in rows if label not in ("Host", "Changes applied")], ["Removed"])
+		self.assertEqual(rows["Removed"], "2")
 		self.assertEqual(run.section("Removed and left alone").text, "removed: Remove the SSSD drop-in\nremoved: Remove the sudoers drop-in")
+		self.assertIn("Removed: Remove the SSSD drop-in, Remove the sudoers drop-in", run.text)
+		self.assertNotIn("Notes", [section.title for section in run.result.sections], "the removed list is said once")
+		self.assertEqual(ResultReview.repeats(run.result), [])
 		run.assert_no_secret_leaks()
 
 	def test_files_left_alone_are_listed_next_to_the_removed_count(self) -> None:
@@ -210,8 +215,8 @@ class ResultTests(LeaveCase):
 		run = AdRun(SimulatedAdHost("rhel9", packages_installed=True))
 		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG)
 		self.assertEqual(run.run(LEAVE.AdLeaveTask(), BASE), ExitCode.OK, run.text)
-		rows = run.rows()
-		self.assertEqual((rows["Domain left"], rows["Removed"]), ("none (the host was not joined)", "0"))
+		self.assertTrue((run.result.summary or "").endswith(f"\nThe host was not joined to {DOMAIN}"), run.result.summary)
+		self.assertEqual(run.rows()["Removed"], "0")
 		self.assertFalse([section for section in run.result.sections if section.title == "Removed and left alone"])
 
 	def test_a_declined_plan_reports_information_and_no_leave(self) -> None:
@@ -219,7 +224,8 @@ class ResultTests(LeaveCase):
 		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("confirm", False)
 		run.run(LEAVE.AdLeaveTask(), BASE)
 		self.assertEqual(run.result.status, ResultStatus.INFO)
-		self.assertNotIn("Domain left", run.rows())
+		self.assertNotIn("Removed", run.rows())
+		self.assertNotIn("Left the domain", run.result.summary or "")
 
 	def test_the_probe_reports_its_reads_in_order(self) -> None:
 		run, _ = self.leave(self.joined("rhel9"))

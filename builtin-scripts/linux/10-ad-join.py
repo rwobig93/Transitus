@@ -1109,18 +1109,25 @@ class AdJoinTask(SysadminTask):
 		if self.__settings is None or self.__state is None:
 			return
 		settings, state = self.__settings, self.__state
-		if any(result.title == BackupStep.title and result.status is StepStatus.APPLIED for result in report.results):
+		backed_up = any(result.title == BackupStep.title and result.status is StepStatus.APPLIED for result in report.results)
+		if backed_up:
 			report.notes.append(f"Backup of the files the join changes: {state.backup_dir}")
-			report.add_row("Backup", state.backup_dir)
 		report.next_actions += list(dict.fromkeys(state.manual))
 		if report.outcome not in ("applied", "nothing to do"):
+			if backed_up:
+				report.add_row("Backup", state.backup_dir)
 			return
 		report.notes.append("Reboot: not required")
 		report.add_row("Domain", settings.domain)
-		report.add_row("Computer account", settings.computer_name or "named after the host")
-		report.add_row("Login policy", "all domain users" if settings.login_policy is LoginPolicy.ALL else "only the listed groups and users")
+		# The defaults (the host name, all domain users) go without saying.
+		if settings.computer_name:
+			report.add_row("Computer account", settings.computer_name)
+		if settings.login_policy is not LoginPolicy.ALL:
+			report.add_row("Login policy", "only the listed groups and users")
 		ctx.progress(None, "Verifying the join")
 		report.add_row("Verified", "yes" if JoinVerifier(ctx, settings).verify(report) else "no")
+		if backed_up:
+			report.add_row("Backup", state.backup_dir)
 		example = settings.probe_user or "a domain user"
 		report.next_actions.append(f"log in as {example} ({settings.domain}) in a second SSH session before you close this one")
 
@@ -1152,7 +1159,8 @@ class AdJoinTask(SysadminTask):
 
 
 class JoinVerifier:
-	"""The read-only checks after a join; each result is a note of the summary and a line of the Verification section."""
+	"""The read-only checks after a join; each result is a note of the console summary, and all of them are the Verification
+	section of the result when one did not pass."""
 
 	def __init__(self, ctx: TaskContext, settings: JoinSettings) -> None:
 		self.__ctx = ctx
@@ -1174,7 +1182,8 @@ class JoinVerifier:
 		self.__note(report, "klist -k lists the host keytab", keytab.ok)
 		active = self.__ctx.run(Command.argv("systemctl", "is-active", "sssd.service", mutates=False))
 		self.__note(report, "sssd is active", active.ok and active.output.strip() == "active")
-		report.add_section("Verification", "\n".join(self.__lines), monospace=True)
+		if not self.__passed:
+			report.add_section("Verification", "\n".join(self.__lines), monospace=True)
 		return self.__passed
 
 	def __note(self, report: RunReport, what: str, passed: bool) -> None:

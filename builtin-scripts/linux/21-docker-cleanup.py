@@ -835,21 +835,18 @@ class DockerCleanupTask(SysadminTask):
 		report.notes.append(f"Reclaimed per area:\n{table.render()}\nTotal reclaimed: {SizeText.show(total)}")
 		report.add_row("Engine", access.engine)
 		report.add_row("Total reclaimed", SizeText.show(total))
-		report.add_row("Areas cleaned", len(applied))
 		report.add_section("Reclaimed per area", table.render(), monospace=True)
 		if self.__before is not None:
 			ctx.progress(None, f"Reading {access.engine} system df after the cleanup")
 			try:
 				after = DfSnapshot.read(ctx, access)
-				comparison = self.__before.comparison(after)
-				report.notes.append(f"{access.engine} system df, before and after:\n{comparison}")
-				report.add_section(f"{access.engine} system df before and after", comparison, monospace=True)
+				report.notes.append(f"{access.engine} system df, before and after:\n{self.__before.comparison(after)}")
 			except SysadminError as error:
 				report.notes.append(f"Could not read {access.engine} system df after the cleanup: {TerminalText.clean(str(error), 200)}")
 		if any(step.area is Area.CONTAINERS for step in applied) and any(step.area in (Area.VOLUMES, Area.UNUSED_IMAGES, Area.DANGLING_IMAGES, Area.NETWORKS) for step in applied):
 			report.next_actions.append("run the cleanup again to also reclaim images, volumes and networks that only the removed containers used")
 		if any(step.area is Area.LOGS for step in applied):
-			report.notes.append(
+			report.result_note(
 				"Recommended /etc/docker/daemon.json (merge it into the existing file; it only affects containers created after a Docker daemon restart; this script never edits it):\n"
 				+ "\n".join(DAEMON_JSON)
 			)

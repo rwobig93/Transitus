@@ -518,17 +518,25 @@ class CertExpiryTask(SysadminTask):
 		report.notes.append(line)
 		findings = self.findings
 		report.notes += [finding.line() for finding in findings] if findings else ["Findings: none, no warnings or failures"]
-		report.add_row("Certificates checked", len(certificates))
+		expiring = counts[Status.CRITICAL] + counts[Status.WARNING]
+		report.add_summary(f"{len(certificates)} certificate{'' if len(certificates) == 1 else 's'}, {counts[Status.EXPIRED]} expired, {expiring} expiring")
 		for status, label in ((Status.EXPIRED, "Expired"), (Status.CRITICAL, "Critical"), (Status.WARNING, "Warning"), (Status.OK, "OK")):
-			report.add_row(label, counts[status])
-		report.add_row("Not certificates", len(self.not_certificates))
-		report.add_row("Unreadable", len(self.unreadable))
+			if counts[status]:
+				report.add_row(label, counts[status])
+		if self.not_certificates:
+			report.add_row("Not certificates", len(self.not_certificates))
+		if self.unreadable:
+			report.add_row("Unreadable", len(self.unreadable))
 		report.status_override = ResultStatus.ERROR if any(finding.severity == "FAIL" for finding in findings) else ResultStatus.WARNING if findings else ResultStatus.SUCCESS
-		expiring = [item for item in certificates if item.status is not Status.OK]
-		if expiring:
-			report.add_section("Expiring soon", CertificateTable.render(expiring), monospace=True)
+		attention = [item for item in certificates if item.status is not Status.OK]
+		if attention:
+			report.add_section("Expiring soon", CertificateTable.render(attention), monospace=True)
 		if certificates:
 			report.add_section("All certificates", CertificateTable.render(certificates), monospace=True)
+		if self.not_certificates:
+			report.add_section("Files that are not certificates", "\n".join(TerminalText.preview(path) for path in self.not_certificates))
+		if self.unreadable:
+			report.add_section("Could not be read", "\n".join(TerminalText.preview(item) for item in self.unreadable))
 
 	@staticmethod
 	def __days(ctx: TaskContext, name: str, default: int) -> int:

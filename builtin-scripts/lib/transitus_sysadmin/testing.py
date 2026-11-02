@@ -1009,6 +1009,27 @@ class FakeReporter:
 			raise HarnessError("the result is over its total")
 
 
+class ResultReview:
+	"""Finds what a result says twice, which a good result never does (see `RunReport`)."""
+
+	@staticmethod
+	def repeats(result: RunResult) -> list[str]:
+		"""One line per repeat: a row label or section title used twice, a row label that is a section title, two sections with the
+		same text, or a line of the Notes section that another section or a row value already holds."""
+		found: list[str] = []
+		labels = [row.label for row in result.rows]
+		titles = [section.title for section in result.sections]
+		found += [f"row label used twice: {label}" for label in sorted({label for label in labels if labels.count(label) > 1})]
+		found += [f"section title used twice: {title}" for title in sorted({title for title in titles if titles.count(title) > 1})]
+		found += [f"row label is a section title: {label}" for label in labels if label in titles]
+		texts = [section.text for section in result.sections if section.text]
+		found += [f"two sections hold the same text: {text[:60]!r}" for text in sorted({text for text in texts if texts.count(text) > 1})]
+		notes = next((section.text or "" for section in result.sections if section.title == "Notes"), "")
+		elsewhere = [section.text or "" for section in result.sections if section.title != "Notes"] + [row.value for row in result.rows]
+		found += [f"a note repeats the result: {line[:60]!r}" for line in notes.splitlines() if line and any(line in text for text in elsewhere)]
+		return found
+
+
 class FakeBinding:
 	"""A `Binding` over a `FakeRemote`, a `FakeUi` and a `FakeReporter`; the redactor is empty on purpose, so a leaked secret is not hidden by it."""
 

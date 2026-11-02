@@ -29,6 +29,7 @@ from transitus_sysadmin.testing import (
 	Harness,
 	Invocation,
 	ProbeOutput,
+	ResultReview,
 	ScriptLoader,
 )
 
@@ -432,26 +433,26 @@ class ResultTests(ServicesCase):
 		harness = self.pick(self.prepare(host=ServicesHost()), "httpd.service", True)
 		self.assertEqual(self.run_task(harness, "action=restart"), ExitCode.OK, harness.output)
 		self.assertEqual(
-			{label: value for label, value in self.rows(harness).items() if label in ("Service", "Enabled", "Active before", "Active after", "Action")},
-			{"Service": "httpd.service", "Enabled": "enabled", "Active before": "failed", "Active after": "active", "Action": "restart (0 s)"},
+			{label: value for label, value in self.rows(harness).items() if label not in ("Host", "Changes applied")},
+			{"Service": "httpd.service", "State": "failed -> active", "Action": "restart (0 s)"},
 		)
 		assert harness.result is not None
 		self.assertEqual([section.title for section in harness.result.sections if section.title == "Why it is not active"], [])
+		self.assertEqual(ResultReview.repeats(harness.result), [])
 		harness.assert_no_secret_leaks()
 
 	def test_an_inspect_run_reports_the_state_without_an_after(self) -> None:
 		harness = self.pick(self.prepare(), "httpd.service")
 		self.assertEqual(self.run_task(harness), ExitCode.OK, harness.output)
 		rows = self.rows(harness)
-		self.assertEqual((rows["Service"], rows["Action"]), ("httpd.service", "inspect"))
-		self.assertNotIn("Active after", rows)
+		self.assertEqual((rows["Service"], rows["State"], rows["Action"]), ("httpd.service", "failed", "inspect"))
 
 	def test_a_unit_that_stays_down_adds_the_why_section_with_status_and_journal(self) -> None:
 		harness = self.pick(self.prepare(host=ServicesHost(["failed"])), "httpd.service", True)
 		self.assertEqual(self.run_task(harness, "action=restart"), ExitCode.FAILED, harness.output)
 		assert harness.result is not None
 		self.assertEqual(harness.result.status, ResultStatus.ERROR)
-		self.assertEqual(self.rows(harness)["Active after"], "failed")
+		self.assertEqual(self.rows(harness)["State"], "failed -> failed")
 		why = next(section for section in harness.result.sections if section.title == "Why it is not active")
 		self.assertTrue(why.monospace)
 		self.assertIn("systemctl status httpd.service:", why.text or "")

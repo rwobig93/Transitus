@@ -28,7 +28,8 @@ from transitus_sysadmin import (
 	TaskContext,
 	TimeLimitError,
 )
-from transitus_sysadmin.testing import FakeReporter
+from transitus_sysadmin.plan import PlannedStep
+from transitus_sysadmin.testing import FakeReporter, ResultReview
 
 from ._stubs import SENTINEL, SSH_TAB, Events, StubBinding, StubRemote, StubUi, probe_output
 
@@ -457,6 +458,9 @@ class ReportingTask(SampleTask):
 	def post_summary(self, ctx: TaskContext, report: RunReport) -> None:
 		super().post_summary(ctx, report)
 		report.add_row("Extra", 7)
+		report.add_change_row("Size", "1 GiB", "2 GiB")
+		report.add_summary("One line from the task")
+		report.result_note("Only in the result and the log")
 		report.add_section("Extra section", "line 1\nline 2", rows=[("k", "v")], monospace=True)
 		report.reboot_needed = True
 		report.next_actions.append("reboot soon")
@@ -533,20 +537,42 @@ class ReportingTests(unittest.TestCase):
 		self.assertEqual(reporter.calls[-1][0], "result", "no progress after the result")
 		result = reporter.results[-1]
 		self.assertEqual(result.status, ResultStatus.SUCCESS)
-		self.assertEqual(result.summary, "Sample task: applied")
-		self.assertEqual([row.label for row in result.rows], ["Outcome", "Host", "Changes applied", "Reboot needed", "Took", "Extra"])
+		self.assertEqual(result.summary, "Sample task: applied\nOne line from the task")
+		self.assertEqual([row.label for row in result.rows], ["Host", "Changes applied", "Reboot needed", "Extra", "Size"])
 		rows = {row.label: row.value for row in result.rows}
-		self.assertEqual((rows["Outcome"], rows["Changes applied"], rows["Reboot needed"], rows["Extra"]), ("applied", "2 of 2", "yes", "7"))
+		self.assertEqual((rows["Changes applied"], rows["Reboot needed"], rows["Extra"], rows["Size"]), ("2 of 2", "yes", "7", "1 GiB -> 2 GiB"))
 		self.assertTrue(rows["Host"].startswith("Rocky Linux 9.4"))
-		self.assertRegex(rows["Took"], r"^\d+ min \d+ s$")
-		self.assertEqual([section.title for section in result.sections], ["Steps", "Notes", "Next actions", "Extra section"])
-		steps, notes, actions, extra = result.sections
+		self.assertEqual([section.title for section in result.sections], ["Extra section", "Steps", "Notes", "Next actions"])
+		extra, steps, notes, actions = result.sections
 		self.assertTrue(steps.monospace)
 		assert steps.text is not None
 		self.assertIn("write a", steps.text)
 		self.assertIn("applied", steps.text)
-		self.assertEqual((notes.text, actions.text), ("After: everything managed", "reboot soon"))
+		self.assertEqual((notes.text, actions.text), ("Only in the result and the log", "reboot soon"))
 		self.assertEqual((extra.text, extra.rows[0].label, extra.rows[0].value, extra.monospace), ("line 1\nline 2", "k", "v", True))
+		self.assertEqual(ResultReview.repeats(result), [])
+
+	def test_console_notes_stay_out_of_the_result_and_a_result_note_is_in_both(self) -> None:
+		harness = Harness(confirms=[True])
+		harness.run(ReportingTask([FileStep("a")]))
+		self.assertIn("After: everything managed", harness.text)
+		self.assertIn("Only in the result and the log", harness.text)
+		result = harness.binding.reporter.results[-1]
+		self.assertNotIn("After: everything managed", "\n".join(result.texts()))
+		quiet = RunReport("T", 0.0)
+		quiet.notes.append("console only")
+		self.assertEqual([section.title for section in quiet.to_result().sections], [], "no Notes section without a result note")
+
+	def test_a_read_only_result_shows_the_steps_only_when_one_failed(self) -> None:
+		step = FileStep("a")
+		plan = Plan([step])
+		plan.record(PlannedStep(step, False, "", ()))
+		for mutating, failed, shown in ((False, False, False), (False, True, True), (True, False, True)):
+			with self.subTest(mutating=mutating, failed=failed):
+				report = RunReport("T", 0.0, mutating=mutating)
+				report.use_plan(plan)
+				report.set_result(step, StepStatus.FAILED if failed else StepStatus.APPLIED)
+				self.assertEqual("Steps" in [section.title for section in report.to_result().sections], shown)
 
 	def test_the_result_status_follows_the_outcome(self) -> None:
 		def status(harness: Harness, task: SysadminTask) -> ResultStatus | None:
@@ -619,14 +645,32 @@ class ReportingTests(unittest.TestCase):
 		report = RunReport("T", 0.0)
 		report.add_row("n", 3)
 		report.add_section("S", rows=[("a", "1"), ResultRow("b", "2")])
-		result = report.to_result(5.0)
-		self.assertEqual([(row.label, row.value) for row in result.rows], [("Outcome", "not started"), ("Took", "0 min 5 s"), ("n", "3")])
+		report.add_change_row("before only", "1", None)
+		result = report.to_result()
+		self.assertEqual([(row.label, row.value) for row in result.rows], [("n", "3"), ("before only", "1")])
 		self.assertEqual(result.sections, (ResultSection("S", None, (ResultRow("a", "1"), ResultRow("b", "2"))),))
 
 	def test_changes_applied_shows_only_for_a_mutating_task_with_pending_steps(self) -> None:
 		report = RunReport("T", 0.0)
-		self.assertNotIn("Changes applied", [row.label for row in report.to_result(1.0).rows])
-		self.assertEqual(report.to_result(1.0).status, ResultStatus.INFO)
+		self.assertNotIn("Changes applied", [row.label for row in report.to_result().rows])
+		self.assertEqual(report.to_result().status, ResultStatus.INFO)
+
+	def test_the_review_finds_each_kind_of_repeat(self) -> None:
+		clean = RunResult(rows=(ResultRow("Size", "1 GiB"),), sections=(ResultSection("Table", "a"), ResultSection("Notes", "only here")))
+		self.assertEqual(ResultReview.repeats(clean), [])
+		repeated = RunResult(
+			rows=(ResultRow("Size", "1 GiB"), ResultRow("Size", "2 GiB"), ResultRow("Table", "x")),
+			sections=(ResultSection("Table", "same"), ResultSection("Other", "same"), ResultSection("Notes", "1 GiB")),
+		)
+		self.assertEqual(
+			ResultReview.repeats(repeated),
+			[
+				"row label used twice: Size",
+				"row label is a section title: Table",
+				"two sections hold the same text: 'same'",
+				"a note repeats the result: '1 GiB'",
+			],
+		)
 
 
 # endregion

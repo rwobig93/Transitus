@@ -15,7 +15,7 @@ from typing import Any, ClassVar
 
 # Local packages
 from transitus_sysadmin import CommandResult, ExitCode, PrivilegeMode, ResultStatus
-from transitus_sysadmin.testing import CommandTable, Fixture, FixtureSet, Harness, InvalidAnswer, Invocation, Reply, ScriptLoader
+from transitus_sysadmin.testing import CommandTable, Fixture, FixtureSet, Harness, InvalidAnswer, Invocation, Reply, ResultReview, ScriptLoader
 
 # endregion
 
@@ -613,23 +613,33 @@ class ReclaimedTests(DockerCase):
 
 
 class ResultTests(DockerCase):
-	def test_an_applied_run_reports_the_engine_the_total_and_both_tables(self) -> None:
+	def test_an_applied_run_reports_the_engine_the_total_and_the_per_area_table_once(self) -> None:
 		harness = self.host()
 		harness.ui.answer("checklist", [*DEFAULT_AREAS, "unused_images", "volumes"]).answer("confirm", True)
 		self.assertEqual(self.run_task(harness), ExitCode.OK)
 		result = harness.result
 		assert result is not None
 		rows = {row.label: row.value for row in result.rows}
-		self.assertEqual((rows["Engine"], rows["Total reclaimed"], rows["Areas cleaned"]), ("docker", "4.8 GB", "6"))
-		sections = {section.title: section for section in result.sections}
-		per_area = sections["Reclaimed per area"]
+		self.assertEqual([label for label in rows if label not in ("Host", "Changes applied")], ["Engine", "Total reclaimed"])
+		self.assertEqual((rows["Engine"], rows["Total reclaimed"], rows["Changes applied"]), ("docker", "4.8 GB", "6 of 6"))
+		per_area = result.sections[0]
+		self.assertEqual(per_area.title, "Reclaimed per area")
 		self.assertTrue(per_area.monospace)
 		self.assertRegex(per_area.text or "", r"Area\s+Reclaimed\s+How measured")
 		self.assertRegex(per_area.text or "", r"containers\s+120\.4 MB\s+from the prune output")
-		df = sections["docker system df before and after"]
-		self.assertTrue(df.monospace)
-		self.assertRegex(df.text or "", r"Images\s+2\.6 GB\s+1\.0 GB\s+1\.2 GB\s+0 B")
+		self.assertNotIn("docker system df before and after", [section.title for section in result.sections])
+		self.assertRegex(self.output(harness), r"Images\s+2\.6 GB\s+1\.0 GB\s+1\.2 GB\s+0 B", "the df comparison stays in the log")
+		self.assertEqual(ResultReview.repeats(result), [])
 		harness.assert_no_secret_leaks()
+
+	def test_the_recommended_log_options_are_a_result_note(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", ["logs"]).answer("confirm", True)
+		self.run_task(harness, "truncate_logs=true")
+		assert harness.result is not None
+		notes = next(section for section in harness.result.sections if section.title == "Notes")
+		self.assertIn("Recommended /etc/docker/daemon.json", notes.text or "")
+		self.assertEqual(ResultReview.repeats(harness.result), [])
 
 	def test_a_declined_run_reports_information_and_no_total(self) -> None:
 		harness = self.host()

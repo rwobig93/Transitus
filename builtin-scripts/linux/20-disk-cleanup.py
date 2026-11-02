@@ -1138,10 +1138,8 @@ class DiskCleanupTask(SysadminTask):
 		report.notes.append(table.render())
 		report.add_section("Reclaimed per area", table.render(), monospace=True)
 		free_after = env.free_bytes()
-		report.add_row("Free space on / before", SizeFormatter.format(self.__free_before))
-		report.add_row("Free space on / after", SizeFormatter.format(free_after))
 		report.add_row("Reclaimed", SizeFormatter.format(free_after - self.__free_before))
-		report.add_row("Areas cleaned", report.applied)
+		report.add_change_row("Free space on /", SizeFormatter.format(self.__free_before), SizeFormatter.format(free_after))
 		report.notes.append(
 			f"Free space on /: {SizeFormatter.format(self.__free_before)} before, {SizeFormatter.format(free_after)} after, {SizeFormatter.format(free_after - self.__free_before)} reclaimed"
 		)

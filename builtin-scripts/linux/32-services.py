@@ -382,11 +382,9 @@ class ServicesTask(SysadminTask):
 			return
 		report.notes.append(f"Service: {view.unit}, {self.__state.enabled or 'enablement unknown'}")
 		report.add_row("Service", view.unit)
-		report.add_row("Enabled", state.enabled or "unknown")
-		report.add_row("Active before", view.active)
+		report.add_change_row("State", view.active, state.after or None)
 		if state.after:
 			report.notes.append(f"is-active before: {view.active}, after: {state.after} ({state.action}, {state.seconds:.0f} s)")
-			report.add_row("Active after", state.after)
 		report.add_row("Action", f"{state.action} ({state.seconds:.0f} s)" if state.after else state.action)
 		if state.failure:
 			report.notes.append(f"{view.unit} is not active after the {state.action}:")

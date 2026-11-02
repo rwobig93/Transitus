@@ -36,6 +36,7 @@ from transitus_sysadmin.testing import (
 	FixtureSet,
 	Invocation,
 	ProbeOutput,
+	ResultReview,
 	ScriptLoader,
 	SecretVault,
 )
@@ -1174,7 +1175,8 @@ class ResultTests(UsersCase):
 		run = self.answered(self.host("rhel9"), "action=add_key", "user=carol", f"public_key={EC1}")
 		self.assertEqual(run.code, ExitCode.OK, run.text)
 		rows = run.rows()
-		self.assertEqual((rows["Action"], rows["Users"], rows["Keys after"]), ("add_key", "1", "1"))
+		self.assertEqual({label: value for label, value in rows.items() if label not in ("Host", "Changes applied")}, {"Action": "add_key", "Users": "1"})
+		self.assertEqual(ResultReview.repeats(run.result), [])
 		after = next(section for section in run.result.sections if section.title == "After the change")
 		self.assertTrue(after.monospace)
 		self.assertRegex(after.text or "", r"User\s+Password\s+Groups\s+Keys")
@@ -1188,7 +1190,8 @@ class ResultTests(UsersCase):
 		self.assertEqual(run.code, ExitCode.OK, run.text)
 		rows = run.rows()
 		self.assertEqual((rows["Action"], rows["Users"]), ("lock", "1"))
-		self.assertNotIn("Keys after", rows)
+		notes = next(section for section in run.result.sections if section.title == "Notes")
+		self.assertIn("usermod -L locks the password only", notes.text or "")
 
 	def test_a_declined_change_reports_information_and_no_after_table(self) -> None:
 		run = self.answered(self.host("rhel9"), "action=lock", "user=carol", confirm=False)

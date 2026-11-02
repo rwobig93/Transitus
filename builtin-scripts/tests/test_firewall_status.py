@@ -15,7 +15,7 @@ from transitus import TransitusClient
 # Local packages
 from transitus_sysadmin import Command, CommandResult, ExitCode, HostProbe, ResultStatus, SysadminRunner, TaskContext
 from transitus_sysadmin._binding import SdkBinding
-from transitus_sysadmin.testing import SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, FixtureSet, Harness, ProbeOutput, ScriptLoader
+from transitus_sysadmin.testing import SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, FixtureSet, Harness, ProbeOutput, ResultReview, ScriptLoader
 
 # endregion
 
@@ -400,14 +400,17 @@ class ResultTests(FirewallCase):
 		assert harness.result is not None
 		self.assertEqual(harness.result.status, ResultStatus.SUCCESS)
 		rows = self.rows(harness)
-		self.assertEqual((rows["Active firewall"], rows["Findings"]), ("firewalld, nftables, iptables", "0 warnings, 0 failures"))
+		self.assertEqual([label for label in rows if label != "Host"], ["Active firewall"])
+		self.assertEqual(rows["Active firewall"], "firewalld, nftables, iptables")
+		self.assertTrue((harness.result.summary or "").endswith("\n0 warnings, 0 failures"), harness.result.summary)
 		sections = {section.title: section for section in harness.result.sections}
-		titles = [section.title for section in harness.result.sections if section.title in ("firewalld", "nftables", "iptables", "Listening ports")]
-		self.assertEqual(titles, ["firewalld", "nftables", "iptables", "Listening ports"])
+		titles = [section.title for section in harness.result.sections if section.title in ("Findings", "firewalld", "nftables", "iptables", "Listening ports")]
+		self.assertEqual(titles, ["Findings", "firewalld", "nftables", "iptables", "Listening ports"])
+		self.assertEqual(sections["Findings"].text, "none")
 		self.assertTrue((sections["nftables"].text or "").startswith("2 tables, 5 rules"))
 		self.assertTrue(sections["nftables"].monospace)
 		self.assertRegex(sections["Listening ports"].text or "", r"tcp\s+22\s+0\.0\.0\.0, \[::\]\s+exposed\s+this session")
-		self.assertNotIn("Findings", sections)
+		self.assertEqual(ResultReview.repeats(harness.result), [])
 
 	def test_no_active_firewall_is_a_warning_verdict_with_a_findings_section(self) -> None:
 		overrides = {
@@ -420,8 +423,10 @@ class ResultTests(FirewallCase):
 		assert harness.result is not None
 		self.assertEqual(harness.result.status, ResultStatus.WARNING)
 		rows = self.rows(harness)
-		self.assertEqual((rows["Active firewall"], rows["Findings"]), ("none found", "1 warning, 0 failures"))
-		findings = next(section for section in harness.result.sections if section.title == "Findings")
+		self.assertEqual(rows["Active firewall"], "none found")
+		self.assertTrue((harness.result.summary or "").endswith("\n1 warning, 0 failures"), harness.result.summary)
+		findings = harness.result.sections[0]
+		self.assertEqual(findings.title, "Findings")
 		self.assertEqual(findings.text, "WARN [firewall] no active firewall was found on this host")
 
 	def test_every_checked_part_reports_progress_ending_at_one(self) -> None:

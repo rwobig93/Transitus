@@ -185,9 +185,7 @@ class LvmExpandTask(SysadminTask):
 			after = LvmStateReader(ctx.run, StepFailedError).read(state.target)
 		report.notes.append(self.__sizes(state, after))
 		report.add_row("Target", f"{state.target} ({state.lv.path})" if state.lv else state.target)
-		report.add_row("Size before", SizeFormatter.format(state.df.size))
-		if after is not None:
-			report.add_row("Size after", SizeFormatter.format(after.df.size))
+		report.add_change_row("Size", SizeFormatter.format(state.df.size), None if after is None else SizeFormatter.format(after.df.size))
 		backup = self.__backup_step
 		if backup is not None and any(result.title == backup.title and result.status is StepStatus.APPLIED for result in report.results):
 			report.notes.append(f"LVM metadata backup: {backup.path} (LVM also keeps its own copies in /etc/lvm/backup)")

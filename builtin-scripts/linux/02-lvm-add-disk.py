@@ -196,11 +196,12 @@ class LvmAddDiskTask(SysadminTask):
 		if state is None:
 			return
 		applied = any(result.status is StepStatus.APPLIED for result in report.results)
-		report.notes.append(self.__sizes(ctx, state, report, after=applied))
+		sizes, vg_after = self.__sizes(ctx, state, after=applied)
+		report.notes.append(sizes)
 		assert state.vg is not None
 		report.add_row("Disk", state.disk_device)
 		report.add_row("Volume group", state.vg.name)
-		report.add_row("VG size before", SizeFormatter.format(state.vg.size))
+		report.add_change_row("VG size", SizeFormatter.format(state.vg.size), None if vg_after is None else SizeFormatter.format(vg_after))
 		backup = self.__backup_step
 		if backup is not None and any(result.title == backup.title and result.status is StepStatus.APPLIED for result in report.results):
 			report.notes.append(f"LVM metadata backup: {backup.path} (LVM also keeps its own copies in /etc/lvm/backup)")
@@ -357,7 +358,8 @@ class LvmAddDiskTask(SysadminTask):
 		]
 
 	@staticmethod
-	def __sizes(ctx: TaskContext, before: LvmState, report: RunReport, *, after: bool) -> str:
+	def __sizes(ctx: TaskContext, before: LvmState, *, after: bool) -> tuple[str, int | None]:
+		"""The sizes table for the console, and the VG size after the change when `after` and the VG is still found."""
 		assert before.vg is not None and before.lv is not None
 		vg, lv, disk = before.vg, before.lv, before.disk_device
 		pv = before.members[0].pv
@@ -373,13 +375,11 @@ class LvmAddDiskTask(SysadminTask):
 			table = Table(["Layer", "Size"])
 			for name, size in old:
 				table.add(name, "-" if size is None else fmt(size))
-			return "Sizes now:\n" + table.render()
+			return "Sizes now:\n" + table.render(), None
 		reader = LvmStateReader(ctx.run, StepFailedError)
 		pv_now = next((row for row in reader.pvs() if row.device == disk), None)
 		vg_now = next((row for row in reader.vgs() if row.name == vg.name), None)
 		lv_now = next((row for row in reader.lvs() if row.path == lv.path), None)
-		if vg_now is not None:
-			report.add_row("VG size after", fmt(vg_now.size))
 		new: list[int | None] = [
 			pv_now.size if pv_now is not None else None,
 			vg_now.size if vg_now is not None else None,
@@ -390,7 +390,7 @@ class LvmAddDiskTask(SysadminTask):
 		table = Table(["Layer", "Before", "After"])
 		for (name, size), now in zip(old, new, strict=True):
 			table.add(name, "-" if size is None else fmt(size), "-" if now is None else fmt(now))
-		return "Sizes before and after:\n" + table.render()
+		return "Sizes before and after:\n" + table.render(), None if vg_now is None else vg_now.size
 
 
 def main() -> None:

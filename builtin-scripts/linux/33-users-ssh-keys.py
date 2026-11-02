@@ -693,14 +693,12 @@ class UsersKeysTask(SysadminTask):
 			after = self.__reader.state(before.account, files=key_action)
 			keys = str(len(after.fingerprints)) if key_action else "-"
 			table.add(after.account.name, after.lock_text, " ".join(after.groups), keys)
-			if key_action:
-				report.add_row("Keys after", keys)
 		report.add_row("Action", self.__action)
 		report.add_row("Users", len(self.__states))
 		report.add_section("After the change", table.render(), monospace=True)
 		report.notes.append(f"After the change:\n{table.render()}")
 		if self.__action == LOCK:
-			report.notes.append(LOCK_NOTE)
+			report.result_note(LOCK_NOTE)
 		if self.__action == REMOVE_KEY:
 			report.next_actions.append("log in as the user in a second SSH session to check that the remaining keys work")
 		if self.__action == ADD_KEY:

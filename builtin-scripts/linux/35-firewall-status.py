@@ -526,7 +526,8 @@ class FirewallStatusTask(SysadminTask):
 			f"Active firewall: {', '.join(name + ' (primary)' if index == 0 else name for index, name in enumerate(active))}" if active else "Active firewall: none found"
 		)
 		report.notes += [f"{item.title}: {item.detail}" for item in self.__reports if item.detail]
-		report.notes += self.__notes
+		for note in self.__notes:
+			report.result_note(note)
 		findings = self.findings
 		if not active:
 			findings.append(Finding("WARN", "firewall", "no active firewall was found on this host"))
@@ -534,14 +535,13 @@ class FirewallStatusTask(SysadminTask):
 		report.add_row("Active firewall", ", ".join(active) if active else "none found")
 		warnings = sum(1 for finding in findings if finding.severity == "WARN")
 		failures = len(findings) - warnings
-		report.add_row("Findings", f"{warnings} warning{'' if warnings == 1 else 's'}, {failures} failure{'' if failures == 1 else 's'}")
+		report.add_summary(f"{warnings} warning{'' if warnings == 1 else 's'}, {failures} failure{'' if failures == 1 else 's'}")
 		report.status_override = ResultStatus.ERROR if failures else ResultStatus.WARNING if warnings else ResultStatus.SUCCESS
+		report.add_section("Findings", "\n".join(finding.line() for finding in findings) if findings else "none")
 		for item in self.__reports:
 			text = "\n".join(filter(None, [item.detail, *item.blocks]))
 			if text:
 				report.add_section(item.title, text, monospace=True)
-		if findings:
-			report.add_section("Findings", "\n".join(finding.line() for finding in findings))
 
 	def __decide_root(self, ctx: TaskContext, names: list[str]) -> bool:
 		"""Asks once before sudo is used for the commands that show more with root; declining runs them as the login user."""

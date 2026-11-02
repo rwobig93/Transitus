@@ -34,6 +34,7 @@ from transitus_sysadmin.testing import (
 	Invocation,
 	LvmToolHost,
 	ProbeOutput,
+	ResultReview,
 	ScriptLoader,
 	SimulatedLvmHost,
 )
@@ -582,9 +583,12 @@ class ResultTests(LvmAddDiskCase):
 		code, harness = Rig().run()
 		self.assertEqual(code, ExitCode.OK, log_text(harness))
 		rows = self.rows(harness)
+		self.assertEqual(list(rows), ["Host", "Changes applied", "Disk", "Volume group", "VG size", "Metadata backup"])
 		self.assertEqual((rows["Disk"], rows["Volume group"]), (DISK, "rhel"))
-		self.assertEqual((rows["VG size before"], rows["VG size after"]), ("19.0 GiB", "29.0 GiB"))
+		self.assertEqual(rows["VG size"], "19.0 GiB -> 29.0 GiB")
 		self.assertEqual(rows["Metadata backup"], BACKUP)
+		assert harness.result is not None
+		self.assertEqual(ResultReview.repeats(harness.result), [])
 		harness.assert_no_secret_leaks()
 
 	def test_a_declined_run_reports_the_current_size_and_no_size_after(self) -> None:
@@ -594,8 +598,7 @@ class ResultTests(LvmAddDiskCase):
 		assert harness.result is not None
 		self.assertEqual(harness.result.status, ResultStatus.INFO)
 		rows = self.rows(harness)
-		self.assertEqual(rows["VG size before"], "19.0 GiB")
-		self.assertNotIn("VG size after", rows)
+		self.assertEqual(rows["VG size"], "19.0 GiB")
 		self.assertNotIn("Metadata backup", rows)
 
 	def test_the_survey_reports_progress_per_probe_tool_and_then_without_a_fraction(self) -> None:

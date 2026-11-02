@@ -821,7 +821,8 @@ class HealthReportTask(SysadminTask):
 		return Plan([])
 
 	def post_summary(self, ctx: TaskContext, report: RunReport) -> None:
-		report.notes += self.__notes
+		for note in self.__notes:
+			report.result_note(note)
 		findings = self.findings
 		report.notes += [finding.line() for finding in findings] if findings else ["Findings: none, no warnings or failures"]
 		if any(finding.section == RebootSection.key for finding in findings):
@@ -831,12 +832,11 @@ class HealthReportTask(SysadminTask):
 			report.add_row("Saved to", str(self.__saved))
 		warnings = sum(1 for finding in findings if finding.severity is Severity.WARN)
 		failures = len(findings) - warnings
-		report.add_row("Findings", f"{warnings} warning{'' if warnings == 1 else 's'}, {failures} failure{'' if failures == 1 else 's'}")
+		report.add_summary(f"{warnings} warning{'' if warnings == 1 else 's'}, {failures} failure{'' if failures == 1 else 's'}")
 		report.status_override = ResultStatus.ERROR if failures else ResultStatus.WARNING if warnings else ResultStatus.SUCCESS
+		report.add_section("Findings", "\n".join(finding.line() for finding in findings) if findings else "none")
 		for section in self.__reports:
 			report.add_section(section.title, "\n".join(section.blocks) or None, monospace=True)
-		if findings:
-			report.add_section("Findings", "\n".join(finding.line() for finding in findings))
 
 	def __decide_root(self, ctx: TaskContext, wanted: list[Section]) -> bool:
 		"""Asks once before sudo is used for the sections that show more with root; declining or no sudo runs them without root."""

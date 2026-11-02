@@ -239,7 +239,12 @@ class TaskContext:
 
 class RunReport:
 	"""What the summary shows: step results, before/after notes, reboot, next manual actions, limits and timing. `add_row` and
-	`add_section` add to the structured result Transitus shows (`to_result`); the printed summary is unchanged."""
+	`add_section` add to the structured result Transitus shows (`to_result`); the printed summary is unchanged.
+
+	A good result is short: the summary says how the run ended (`add_summary` adds the one line that sums up what was found),
+	the rows are the few facts the user acts on (a before and after pair is one `before -> after` row), the sections hold what
+	does not fit a row, the most important first, and nothing is said twice. `notes` are for the console only; `result_note`
+	adds text that appears nowhere else in the result."""
 
 	# The result status of each outcome the runner sets; anything else reads as information.
 	__STATUS_BY_OUTCOME: ClassVar[dict[str, ResultStatus]] = {
@@ -262,6 +267,7 @@ class RunReport:
 		self.outcome = "not started"
 		self.host: str | None = None
 		self.notes: list[str] = []
+		self.result_notes: list[str] = []
 		self.next_actions: list[str] = []
 		self.reboot_needed = False
 		self.limit: str | None = None
@@ -270,6 +276,7 @@ class RunReport:
 		self.status_override: ResultStatus | None = None
 		self.__results: dict[int, StepResult] = {}
 		self.__planned: tuple[PlannedStep, ...] = ()
+		self.__summary: list[str] = []
 		self.__rows: list[ResultRow] = []
 		self.__sections: list[ResultSection] = []
 
@@ -301,12 +308,26 @@ class RunReport:
 	def __pending(self) -> int:
 		return sum(1 for planned in self.__planned if not planned.satisfied)
 
+	def result_note(self, text: str) -> None:
+		"""A note for the console summary that the result Transitus shows carries too. Plain `notes` stay on the console, so use this
+		only for text that appears nowhere else in the result."""
+		self.notes.append(text)
+		self.result_notes.append(text)
+
+	def add_summary(self, line: str) -> None:
+		"""Adds a line to the summary of the result Transitus shows, after the outcome; the printed summary is unchanged."""
+		self.__summary.append(line)
+
 	def add_row(self, label: str, value: object) -> None:
 		"""Adds a label and value to the table of the result Transitus shows, after the runner's own rows."""
 		self.__rows.append(ResultRow(label, str(value)))
 
+	def add_change_row(self, label: str, before: object, after: object | None) -> None:
+		"""Adds one row for a before and after pair, `before -> after`; only `before` while there is no after value."""
+		self.add_row(label, before if after is None else f"{before} -> {after}")
+
 	def add_section(self, title: str, text: str | None = None, *, rows: Sequence[ResultRow | tuple[str, str]] = (), monospace: bool = False) -> None:
-		"""Adds a titled block to the result Transitus shows, after the runner's own sections. Keep texts short; `monospace` suits command output."""
+		"""Adds a titled block to the result Transitus shows, before the runner's own sections (Steps, Notes, Next actions). Keep texts short; `monospace` suits command output."""
 		self.__sections.append(ResultSection(title, text, tuple(row if isinstance(row, ResultRow) else ResultRow(*row) for row in rows), monospace))
 
 	def render(self, ended: float) -> str:
@@ -324,31 +345,31 @@ class RunReport:
 		lines.append(f"Took {self.__took(ended)}")
 		return "\n".join(lines)
 
-	def to_result(self, ended: float) -> RunResult:
-		"""The structured result for Transitus: the status from the outcome (or `status_override`), a summary line, the runner's rows
-		and sections, then those the task added."""
+	def to_result(self) -> RunResult:
+		"""The structured result for Transitus: the status from the outcome (or `status_override`), the summary, the runner's rows
+		then the task's, and the task's sections then the runner's. Steps show for a changing task, or when a step failed."""
 		summary = [f"{self.title}: {self.outcome}"]
 		if self.error:
 			summary.append(f"Reason: {self.error}")
 		if self.limit:
 			summary.append(self.__limit_line())
-		rows = [ResultRow("Outcome", self.outcome)]
+		summary += self.__summary
+		rows: list[ResultRow] = []
 		if self.host:
 			rows.append(ResultRow("Host", self.host))
 		if self.mutating and self.__pending:
 			rows.append(ResultRow("Changes applied", f"{self.applied} of {self.__pending}"))
 		if self.reboot_needed:
 			rows.append(ResultRow("Reboot needed", "yes"))
-		rows.append(ResultRow("Took", self.__took(ended)))
 		sections: list[ResultSection] = []
-		if self.__planned:
+		if self.__planned and (self.mutating or any(result.status is StepStatus.FAILED for result in self.results)):
 			sections.append(ResultSection("Steps", self.__steps_table().render(), monospace=True))
-		if self.notes:
-			sections.append(ResultSection("Notes", "\n".join(self.notes)))
+		if self.result_notes:
+			sections.append(ResultSection("Notes", "\n".join(self.result_notes)))
 		if self.next_actions:
 			sections.append(ResultSection("Next actions", "\n".join(self.next_actions)))
 		status = self.status_override or self.__STATUS_BY_OUTCOME.get(self.outcome, ResultStatus.INFO)
-		return RunResult(status, "\n".join(summary), (*rows, *self.__rows), (*sections, *self.__sections))
+		return RunResult(status, "\n".join(summary), (*rows, *self.__rows), (*self.__sections, *sections))
 
 	def __limit_line(self) -> str:
 		return f"Limit reached, {self.applied} of {self.__pending} changes applied: {self.limit}"
@@ -576,7 +597,7 @@ class SysadminRunner:
 				state.progress.report(None, "Checking the result")
 				task.post_summary(state.ctx, report)
 		except SysadminError as error:
-			report.notes.append(f"Could not collect the after-state: {self.__text(error)}")
+			report.result_note(f"Could not collect the after-state: {self.__text(error)}")
 		finally:
 			self.__release_and_report(report, state)
 
@@ -591,7 +612,7 @@ class SysadminRunner:
 		self.__say(report.render(ended))
 		if state.binding is not None:
 			state.progress.close()
-			note = state.binding.reporter.result(report.to_result(ended))
+			note = state.binding.reporter.result(report.to_result())
 			if note:
 				self.__say(f"Note: {note}")
 			try:

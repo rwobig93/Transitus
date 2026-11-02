@@ -17,7 +17,7 @@ from transitus import TransitusClient
 # Local packages
 from transitus_sysadmin import Command, CommandResult, ExitCode, HostProbe, ResultStatus, SysadminRunner, TaskContext
 from transitus_sysadmin._binding import SdkBinding
-from transitus_sysadmin.testing import SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, FixtureSet, Harness, ProbeOutput, ScriptLoader
+from transitus_sysadmin.testing import SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, FixtureSet, Harness, ProbeOutput, ResultReview, ScriptLoader
 
 # endregion
 
@@ -405,11 +405,11 @@ class ResultTests(CertCase):
 		self.audit(harness, ENDPOINT_ARGUMENT)
 		assert harness.result is not None
 		self.assertEqual(harness.result.status, ResultStatus.ERROR)
+		self.assertTrue((harness.result.summary or "").endswith("\n8 certificates, 1 expired, 2 expiring"), harness.result.summary)
 		rows = self.rows(harness)
-		self.assertEqual(
-			[rows[label] for label in ("Certificates checked", "Expired", "Critical", "Warning", "OK", "Not certificates", "Unreadable")],
-			["8", "1", "1", "1", "5", "1", "0"],
-		)
+		self.assertEqual({label: value for label, value in rows.items() if label != "Host"}, {"Expired": "1", "Critical": "1", "Warning": "1", "OK": "5", "Not certificates": "1"})
+		self.assertEqual([section.title for section in harness.result.sections], ["Expiring soon", "All certificates", "Files that are not certificates"])
+		self.assertEqual(ResultReview.repeats(harness.result), [])
 
 	def test_the_expiring_section_holds_only_the_certificates_that_need_attention(self) -> None:
 		harness = self.prepare("rhel9")
@@ -432,7 +432,7 @@ class ResultTests(CertCase):
 		self.audit(harness, "dirs=/etc/pki/tls/certs")
 		assert harness.result is not None
 		self.assertEqual(harness.result.status, ResultStatus.SUCCESS)
-		self.assertEqual(self.rows(harness)["OK"], "1")
+		self.assertEqual({label: value for label, value in self.rows(harness).items() if label != "Host"}, {"OK": "1"}, "no rows for zero counts")
 		self.assertIsNone(self.section(harness, "Expiring soon"))
 		self.assertIsNotNone(self.section(harness, "All certificates"))
 
@@ -443,6 +443,7 @@ class ResultTests(CertCase):
 		assert harness.result is not None
 		self.assertEqual(harness.result.status, ResultStatus.WARNING)
 		self.assertEqual(self.rows(harness)["Unreadable"], "1")
+		self.assertEqual(self.section(harness, "Could not be read").text, "example.com:443")
 
 	def test_every_file_and_endpoint_reports_progress_ending_at_one(self) -> None:
 		harness = self.prepare("rhel9")

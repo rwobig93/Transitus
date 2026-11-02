@@ -24,7 +24,7 @@ from typing import Any
 
 # Local packages
 from transitus_sysadmin import Command, CommandResult, ExitCode, PrivilegeMode, RefusedError, ResultStatus
-from transitus_sysadmin.testing import GIB, SCRIPT_ROOT, Answer, FixtureSet, Harness, InvalidAnswer, Invocation, ScriptLoader
+from transitus_sysadmin.testing import GIB, SCRIPT_ROOT, Answer, FixtureSet, Harness, InvalidAnswer, Invocation, ResultReview, ScriptLoader
 
 from .test_script_lint import ScriptLint
 
@@ -519,11 +519,11 @@ class ResultTests(DiskCleanupCase):
 		self.assertEqual(result.code, ExitCode.OK, result.log)
 		assert result.harness.result is not None
 		rows = {row.label: row.value for row in result.harness.result.rows}
-		self.assertEqual(
-			(rows["Free space on / before"], rows["Free space on / after"], rows["Reclaimed"], rows["Areas cleaned"]),
-			("10.0 GiB", "11.5 GiB", "1.5 GiB", "3"),
-		)
-		section = next(section for section in result.harness.result.sections if section.title == "Reclaimed per area")
+		self.assertEqual(list(rows), ["Host", "Changes applied", "Reclaimed", "Free space on /"])
+		self.assertEqual((rows["Reclaimed"], rows["Free space on /"], rows["Changes applied"]), ("1.5 GiB", "10.0 GiB -> 11.5 GiB", "3 of 3"))
+		self.assertEqual(result.harness.result.sections[0].title, "Reclaimed per area", "the table comes first")
+		self.assertEqual(ResultReview.repeats(result.harness.result), [])
+		section = result.harness.result.sections[0]
 		self.assertTrue(section.monospace)
 		lines = (section.text or "").splitlines()
 		self.assertRegex(lines[0], r"Area\s+Before\s+After\s+Reclaimed")

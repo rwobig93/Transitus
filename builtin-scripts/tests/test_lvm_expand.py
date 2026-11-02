@@ -32,6 +32,7 @@ from transitus_sysadmin.testing import (
 	Invocation,
 	LvmToolHost,
 	ProbeOutput,
+	ResultReview,
 	ScriptLoader,
 	SimulatedLvmHost,
 )
@@ -586,9 +587,13 @@ class ResultTests(LvmExpandCase):
 		code, harness = rig.run()
 		self.assertEqual(code, ExitCode.OK, log_text(harness))
 		rows = self.rows(harness)
+		self.assertEqual(list(rows), ["Host", "Changes applied", "Target", "Size", "Metadata backup"])
 		self.assertEqual(rows["Target"], f"/ ({ROOT_LV})")
-		self.assertEqual((rows["Size before"], rows["Size after"]), ("18.9 GiB", "28.9 GiB"))
+		self.assertEqual(rows["Size"], "18.9 GiB -> 28.9 GiB")
 		self.assertEqual(rows["Metadata backup"], BACKUP)
+		assert harness.result is not None
+		self.assertEqual(ResultReview.repeats(harness.result), [])
+		self.assertNotIn("Notes", [section.title for section in harness.result.sections], "the sizes table stays in the log")
 		harness.assert_no_secret_leaks()
 
 	def test_a_declined_run_reports_the_current_size_and_no_size_after(self) -> None:
@@ -600,8 +605,7 @@ class ResultTests(LvmExpandCase):
 		assert harness.result is not None
 		self.assertEqual(harness.result.status, ResultStatus.INFO)
 		rows = self.rows(harness)
-		self.assertEqual(rows["Size before"], "18.9 GiB")
-		self.assertNotIn("Size after", rows)
+		self.assertEqual(rows["Size"], "18.9 GiB")
 		self.assertNotIn("Metadata backup", rows)
 
 	def test_each_layer_read_is_reported_as_progress_in_order(self) -> None:

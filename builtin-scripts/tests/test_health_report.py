@@ -21,7 +21,7 @@ from transitus import TransitusClient
 # Local packages
 from transitus_sysadmin import Command, CommandResult, ExitCode, HostProbe, ResultStatus, SysadminRunner, TaskContext
 from transitus_sysadmin._binding import SdkBinding
-from transitus_sysadmin.testing import DISTROS, SENTINEL, SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, FixtureSet, Harness, ProbeOutput, ScriptLoader
+from transitus_sysadmin.testing import DISTROS, SENTINEL, SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, FixtureSet, Harness, ProbeOutput, ResultReview, ScriptLoader
 
 # endregion
 
@@ -381,6 +381,9 @@ class TopUsageTests(HealthCase):
 		self.assertEqual([display for display in self.displays(harness) if display.startswith(("du", "find"))], [])
 		self.assertNotIn("Biggest disk consumers", self.text(harness))
 		self.assertIn("the disk usage scan was skipped", harness.output[-1])
+		assert harness.result is not None
+		notes = next(section for section in harness.result.sections if section.title == "Notes")
+		self.assertEqual(notes.text, "the disk usage scan was skipped", "said nowhere else in the result")
 
 	def test_the_scan_asks_once_before_it_starts(self) -> None:
 		harness = self.answer_root_dialogs(self.prepare())
@@ -593,8 +596,11 @@ class ResultTests(HealthCase):
 		self.assertEqual(self.report(harness, "sections=disks")[0], ExitCode.OK)
 		assert harness.result is not None
 		self.assertEqual(harness.result.status, ResultStatus.ERROR)
-		self.assertEqual(self.rows(harness)["Findings"], "2 warnings, 1 failure")
-		findings = next(section for section in harness.result.sections if section.title == "Findings")
+		self.assertTrue((harness.result.summary or "").endswith("\n2 warnings, 1 failure"), harness.result.summary)
+		self.assertNotIn("Findings", self.rows(harness))
+		findings = harness.result.sections[0]
+		self.assertEqual(findings.title, "Findings", "the findings come first")
+		self.assertEqual(ResultReview.repeats(harness.result), [])
 		self.assertEqual(
 			(findings.text or "").splitlines(),
 			["WARN [disks] /var is 86% full (17G of 20G)", "WARN [disks] /home is 95% full (19G of 20G)", "FAIL [disks] /data is 96% full (96G of 100G)"],
@@ -605,20 +611,21 @@ class ResultTests(HealthCase):
 		self.report(harness, "sections=services")
 		assert harness.result is not None
 		self.assertEqual(harness.result.status, ResultStatus.WARNING)
-		self.assertRegex(self.rows(harness)["Findings"], r"^1 warning, 0 failures$")
+		self.assertRegex(harness.result.summary or "", r"\n1 warning, 0 failures$")
 
 	def test_a_clean_report_is_a_success_with_one_section_per_report_section_in_order(self) -> None:
 		harness = self.prepare()
 		self.report(harness, "sections=load,memory")
 		assert harness.result is not None
 		self.assertEqual(harness.result.status, ResultStatus.SUCCESS)
-		self.assertEqual(self.rows(harness)["Findings"], "0 warnings, 0 failures")
-		reports = [section for section in harness.result.sections if section.title in ("Load and uptime", "Memory")]
-		self.assertEqual([section.title for section in reports], ["Load and uptime", "Memory"])
+		self.assertTrue((harness.result.summary or "").endswith("\n0 warnings, 0 failures"), harness.result.summary)
+		self.assertEqual(self.titles(harness), ["Findings", "Load and uptime", "Memory"])
+		self.assertEqual(harness.result.sections[0].text, "none")
+		reports = harness.result.sections[1:]
 		self.assertTrue(all(section.monospace for section in reports))
 		self.assertIn("Load average (1, 5, 15 min)", reports[0].text or "")
-		self.assertNotIn("Findings", self.titles(harness))
-		self.assertNotIn("Saved to", self.rows(harness))
+		self.assertEqual(list(self.rows(harness)), ["Host"])
+		self.assertEqual(ResultReview.repeats(harness.result), [])
 
 	def test_a_saved_report_adds_its_path_row(self) -> None:
 		temp = tempfile.TemporaryDirectory(prefix="transitus-health-")

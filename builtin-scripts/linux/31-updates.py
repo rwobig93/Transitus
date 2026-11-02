@@ -659,22 +659,24 @@ class UpdatesTask(SysadminTask):
 			return
 		before = state.before
 		report.notes.append(f"Pending before this run: {before.header()}")
+		installed = any(result.status is StepStatus.APPLIED for result in report.results)
+		after = state.after if installed else None
 		report.add_row("Mode", state.mode)
-		report.add_row("Pending before", before.count(state.scope))
-		report.add_row("Security updates", before.security_count if before.security_known else "unknown")
-		if before.updates:
-			report.add_section("Pending updates", before.table(), monospace=True)
-		if any(result.status is StepStatus.APPLIED for result in report.results):
-			report.add_row("Installed", before.count(state.scope))
+		report.add_change_row("Pending", before.count(state.scope), None if after is None else after.count(state.scope))
+		security = before.security_count if before.security_known else "unknown"
+		report.add_change_row("Security", security, None if after is None else after.security_count if after.security_known else "unknown")
+		if installed:
 			report.add_section("Installed", ", ".join(before.names(state.scope)))
+		elif before.updates:
+			report.add_section("Pending updates", before.table(), monospace=True)
 		if state.mode != "apply" and before.updates and report.outcome == "nothing to do":
 			report.outcome = "report only, nothing was changed"
 		if report.limit is not None:
 			applied = ", ".join(state.completed) if state.completed else "unknown"
-			report.notes.append(f"Limit reached; installed before it: {applied} (the package manager's own output is not available after a time limit)")
+			report.result_note(f"Limit reached; installed before it: {applied} (the package manager's own output is not available after a time limit)")
 			report.next_actions.append("check the package manager in the tab (such as `dpkg --audit` or `dnf history`), then run this script again in report mode")
 		if ctx.remote.tainted:
-			report.notes.append("Reboot needed: unknown (nothing more is typed into the tab after a time limit)")
+			report.result_note("Reboot needed: unknown (nothing more is typed into the tab after a time limit)")
 			return
 		if state.after is not None:
 			report.notes.append(f"Left in scope after the install: {state.after.count(state.scope)} {state.after.unit}(s); security remaining: {state.after.security_count}")
@@ -685,7 +687,7 @@ class UpdatesTask(SysadminTask):
 		elif reboot.needed is False:
 			report.notes.append("Reboot needed: no")
 		else:
-			report.notes.append(f"Reboot needed: unknown ({reboot.detail})")
+			report.result_note(f"Reboot needed: unknown ({reboot.detail})")
 
 	def __require(self) -> UpdatesState:
 		if self.__state is None:

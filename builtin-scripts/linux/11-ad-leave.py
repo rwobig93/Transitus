@@ -355,10 +355,8 @@ class AdLeaveTask(SysadminTask):
 		removed = [result.title for result in report.results if result.status is StepStatus.APPLIED and result.title.startswith("Remove")]
 		if removed:
 			report.notes.append("Removed: " + ", ".join(removed))
-		report.add_row(
-			"Domain left",
-			self.__domain if any(result.title == LeaveStep.title and result.status is StepStatus.APPLIED for result in report.results) else "none (the host was not joined)",
-		)
+		left = any(result.title == LeaveStep.title and result.status is StepStatus.APPLIED for result in report.results)
+		report.add_summary(f"Left the domain {self.__domain}" if left else f"The host was not joined to {self.__domain}")
 		report.add_row("Removed", len(removed))
 		lines = [*(f"removed: {title}" for title in removed), *(f"left alone: {note}" for note in self.__left_alone)]
 		if lines:

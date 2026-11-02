@@ -369,7 +369,15 @@ Never put a password, token or other secret on the command line, in a task defin
 - The local API token is read from the OS keyring of the user the run belongs to, and only after the running Transitus proved it runs as that same user
 - Python scripts get a short-lived token limited to their manifest's scopes, through a file only your user can read, revoked when the run ends
 
-Scripts reference vault entries by id instead of carrying secrets. A run against a running Transitus can list the entries but never read a secret: run scripts that type stored passwords from the Scripts panel. A headless Lua or JavaScript run reads a secret only with [unattended unlock](#unattended-vault-unlock) turned on for the account it runs as; it gets a handle that only `tabs.send_text` accepts, and a headless run has no tab, so today `export --with-credentials` is what uses it. Python scripts never get a secret: secrets never travel over the local API
+Scripts reference vault entries by id instead of carrying secrets. A run against a running Transitus can list the entries but never read a secret: run scripts that type stored passwords from the Scripts panel. A headless Lua or JavaScript run reads a secret only with [unattended unlock](#unattended-vault-unlock) turned on for the account it runs as; it gets a handle that only `tabs.send_text` accepts, and a headless run has no tab, so today `export --with-credentials` is what uses it. Python scripts never get a credential: credentials never travel over the local API
+
+[Script secrets](user/scripting.md#script-secrets), such as the API token of an inventory system, are the exception: they do travel over the local API, to a script that holds `secrets:read` or `secrets:write`, lists the secret's name in its manifest and that the secret allows. That holds for Lua, JavaScript and Python, headless or forwarded to a running Transitus:
+
+- A forwarded run reads them from the window's vault. It asks you to unlock it only when you can answer (from a terminal, without `--non-interactive` or `--detach`); a scheduled run gets `unavailable` while the vault is locked
+- A headless run opens the vault with [unattended unlock](#unattended-vault-unlock) and writes every script secret read, write and refusal to `vault-audit.log`, without the value. Without unattended unlock the call fails and names `transitus-cli vault unattended enable`
+- The script's identity, which the secret's allowed scripts name, is worked out by `transitus-cli` from the script file: its path in the script folder (`network/netbox_sync.py`), `builtin:<name>`, or `file:` and its full path. A forwarded run reads the settings only when the settings file exists, so it never creates the config folder, and uses `<data>/scripts` without one
+- Values a run reads or writes show as `<secret>` in its output, except what a Python script forwarded to a running Transitus prints: that goes to the terminal or `--log` directly. Never print a script secret
+- Anything that holds your local API token can run as any script identity, see the [security model](dev/security-model.md#local-api-and-scripting)
 
 ## Troubleshooting
 

@@ -60,12 +60,13 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 | `transitus.tabs` | `list`, `disconnect`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text` (read history in pages that continue where the last read ended, see [Read terminal text](#read-terminal-text)), `wait_for`, `run_command` (run a command and get what it printed, see [Run a command on a tab](#run-a-command-on-a-tab)) |
 | `transitus.broadcast` | `send`, the same as [Send to several sessions](broadcast.md); `send` takes `keys: true` to read `{key:NAME}` tokens as the send panel does (not together with `line_ending`) |
 | `transitus.button_bars` | `list`, `invoke` (`tab`, `bar`, `button`; `answers` gives the values of the button's `{prompt:Label}` questions by label and `use_defaults = true` lets the rest take their defaults, see [Button bars](button-bars.md)) |
-| `transitus.vault` | `list` entry ids, plus the user name of the entries the manifest `vault` key lists while the vault is unlocked (a locked vault gives ids only); `find` maps entry labels to ids, see [Find a vault entry by label](#find-a-vault-entry-by-label). Secrets are never returned by the API |
+| `transitus.vault` | `list` entry ids, plus the user name of the entries the manifest `vault` key lists while the vault is unlocked (a locked vault gives ids only); `find` maps entry labels to ids, see [Find a vault entry by label](#find-a-vault-entry-by-label). Credential secrets are never returned by the API |
+| `transitus.secrets` | `get` the value of a script secret, `set` (create or replace) one, see [Script secrets](#script-secrets) |
 | `transitus.ui` | `confirm`, `select`, `choose`, `checklist`, `input`, `form`, `secret`: ask the user a question in a dialog, see [Ask the user](#ask-the-user) |
 
 `tabs.list` reports each open tab with a `kind` of `terminal` (SSH, Telnet and serial), `remote_display` (RDP and VNC) or `files` (SFTP, SCP and FTP file managers), and its connection state. Only terminal tabs take `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command`, except that a VNC tab also takes `send_text` and `send_keys` as key presses; on the other kinds they fail with `invalid_request`. `send_text` and `send_keys` return `{ skipped }`, the number of characters a VNC desktop has no key for and that were left out (0 for a terminal tab). `tabs.disconnect` works on every kind. A script that switches on `kind` should handle values it does not know
 
-`tabs.wait_for` always needs `timeout_ms`; a call without it is rejected. A write that changes a field an administrator locks is rejected with an error that names the field, instead of being ignored. Scripts receive their arguments as `transitus.args`. Arguments come from the [parameter form](#script-parameters) of the Scripts panel, from `transitus-cli run-script --arg KEY=VALUE` or from a [button bar](button-bars.md#script-arguments) button that runs the script, which sets up to 8 fixed `name=value` pairs (names of letters, digits, `_` and `-`, values of at most 256 bytes). `--arg` and a button refuse a name that looks like a credential; secrets belong in the vault and are read with `transitus.vault.resolve`, not passed as arguments. A password you type for one run, such as the one `sudo` asks for, goes through `ui.secret` instead, see [Scrollback and secrets](#scrollback-and-secrets)
+`tabs.wait_for` always needs `timeout_ms`; a call without it is rejected. A write that changes a field an administrator locks is rejected with an error that names the field, instead of being ignored. Scripts receive their arguments as `transitus.args`. Arguments come from the [parameter form](#script-parameters) of the Scripts panel, from `transitus-cli run-script --arg KEY=VALUE` or from a [button bar](button-bars.md#script-arguments) button that runs the script, which sets up to 8 fixed `name=value` pairs (names of letters, digits, `_` and `-`, values of at most 256 bytes). `--arg` and a button refuse a name that looks like a credential; secrets belong in the vault and are read with `transitus.vault.resolve` or, for a token a script sends itself, as a [script secret](#script-secrets), not passed as arguments. A password you type for one run, such as the one `sudo` asks for, goes through `ui.secret` instead, see [Scrollback and secrets](#scrollback-and-secrets)
 
 The exact names and types are generated from the API model: `crates/transitus-script/typings/api.d.ts` for JavaScript, `api.luals.lua` for Lua language servers and `api.pyi` for Python, in the same folder, and `crates/transitus-script/schema/api.v1.json` as JSON Schema. The JavaScript and Lua typings also describe what only those two engines provide: the [capability-gated](#capabilities-what-a-script-may-touch) `transitus.fs`, `transitus.process.exec`, `transitus.net.tcp_exchange` and `transitus.vault.resolve`, `transitus.args` and `console` (JavaScript) or `print` (Lua), each with the manifest entry it needs
 
@@ -358,6 +359,83 @@ else
 end
 ```
 
+### Script secrets
+
+A script secret is a named value kept in the [vault](vault.md) for scripts to read, such as the API token of an inventory system. It is a separate kind of vault item: credential lists and pickers, `vault.list` and `vault.find` never show one, and no session can sign in with one. Each script secret has a name (lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit, at most 64 characters), a value (1 to 4096 bytes) and a list of the scripts allowed to use it. Name, value and list are all encrypted in the vault
+
+Credentials still never reach a script as text. A script secret does: `secrets.get` returns its value to the script, so give a script secret only to scripts you trust with it
+
+| Call | Scope | Takes | Returns |
+| --- | --- | --- | --- |
+| `secrets.get` | `secrets:read` | `name` | `{ value }` |
+| `secrets.set` | `secrets:write` | `name`, `value` | `{ created }`: `true` when the call created the secret, `false` when it replaced the value |
+
+Scripts cannot list, rename or delete script secrets or change which scripts a secret allows; that stays with you in the vault. A script cannot ask which script secrets exist
+
+#### Which script may use a secret
+
+A call succeeds only when all of these agree, checked in this order. The first one that fails ends the call with its error:
+
+| Step | Condition | Error |
+| --- | --- | --- |
+| 1 | The manifest's `api` key has `secrets:read` (`secrets:write` for `secrets.set`) | `permission_denied` naming the scope only, so a script without it learns nothing about which secrets exist |
+| 2 | The administrator does not forbid script secrets (`ForbidScriptSecrets`, see the [policy reference](../admin/policy-reference.md)) | `permission_denied`: `your administrator does not allow scripts to use script secrets` |
+| 3 | The call comes from a script run | `permission_denied`: `only a script run can read script secrets`, for example a program using the per-install token |
+| 4 | The manifest's `secrets` key lists the name, exactly (no wildcards) | `permission_denied`: ``script secret `NAME` is not listed in this script's manifest (`secrets` key)`` |
+| 5 | The vault exists and is unlocked | `unavailable`, see below |
+| 6 | A script secret has the name | `not_found`: ``no script secret `NAME` `` |
+| 7 | The secret's allowed scripts name this script | `permission_denied`: ``script `SCRIPT` is not allowed to use script secret `NAME`; allow it in Credentials > Script secrets`` |
+
+Steps 1 to 4 never look at the vault. A script that passes them can tell a missing secret (step 6) from one that does not allow it (step 7), so you know which of the two to fix
+
+`secrets.set` with a name that does not exist yet creates the secret and allows only the script that wrote it, so it can read back what it stored. Replacing the value of an existing secret needs step 7: a script the secret does not allow cannot overwrite it. A write never changes the allowed scripts
+
+#### The script's identity
+
+The allowed scripts of a secret name scripts by where the script file is, worked out by Transitus from the file it runs, never from anything the script says. Lua, JavaScript and Python get the same identity for the same file, and so do the window, a headless `transitus-cli run-script` and a run `transitus-cli` forwards to the window:
+
+| Where the file is | Identity | Example |
+| --- | --- | --- |
+| In your [script folder](settings.md) | Its path below the folder, with `/` between folders | `network/netbox_sync.py` |
+| In the [built-in scripts](#built-in-scripts) | `builtin:` and its path inside that folder | `builtin:linux/inventory.py` |
+| Anywhere else | `file:` and its full path, as the file system spells it | `file:C:\jobs\sync.lua` |
+
+- Symbolic links are followed first: a link in the script folder that points outside it has the `file:` identity of its target, and a script in the folder given by its full path keeps its folder identity
+- Renaming or moving a script changes its identity, so the secret refuses it until you allow the new name. A copy of a built-in script in your folder is a new script too. Moving the whole script folder together with the **Script folder** setting keeps every identity
+- Editing a script keeps its identity. Unlike the [grants file](#grant-capabilities-to-a-script-without-a-manifest), no hash of the file is pinned: the manifest listing and the allowed scripts are both your explicit choice, and a hash would revoke access on every edit
+- A run that `transitus-cli` forwards to the window works out the identity in `transitus-cli`, with its own view of the script folder. When `transitus-cli` and the window use different data folders, a script in the folder can get a different identity than in the window
+
+#### Locked vault
+
+- A run you can answer (from the Scripts panel or a button, or `transitus-cli run-script` from a terminal against the running window) opens the unlock dialog and waits for it. **Skip** ends the call with `unavailable` ("the vault is locked"), and for a minute after a Skip nothing asks again
+- A run nobody can answer (`--non-interactive`, `--detach`, or a run without a terminal such as a scheduled one, forwarded to the window) gets `unavailable` at once, without a dialog
+- Without a vault the call fails with `unavailable`
+- A headless `transitus-cli run-script` opens the vault only with [unattended unlock](vault.md#unattended-unlock) turned on for the account it runs as, and not when the administrator forbids that. Otherwise the call fails with `unavailable`, naming `transitus-cli vault unattended enable`. A headless run writes every script secret it reads or writes, and every refusal at step 4 or 7, to `vault-audit.log` (see [Audit log](vault.md#audit-log)); the window writes the same to its log. Neither ever records the value
+
+#### Values in output
+
+A value a run reads or writes is replaced by `<secret>` in what the run reports with `run.set_progress` and `run.set_result`, in the run's output lines from `print`, `console.log` or a Python script's output in the window and in a headless run, and in its errors. Only the whole value is matched: do not print part of it. A Python script that `transitus-cli` forwards to a running Transitus writes its output to the terminal or `--log` without passing it through Transitus, so nothing can hide a value it prints there. Never print a script secret
+
+```lua
+-- transitus:capabilities
+-- api = ["secrets:read"]
+-- secrets = ["netbox"]
+
+local token = transitus.secrets.get{ name = "netbox" }.value
+```
+
+```python
+# transitus:capabilities
+# api = ["secrets:read"]
+# secrets = ["netbox"]
+from transitus import TransitusClient
+
+with TransitusClient.connect() as transitus:
+    token = transitus.secrets.get(name="netbox")["value"]
+```
+
+Take the secret's name from a parameter whose name does not look like a credential, such as `auth_name`: parameters named `token` or `secret` are refused by `--arg` and buttons
+
 ### Script parameters
 
 A script can declare the values it takes in a `transitus:parameters` block at the top, next to its [manifest](#capabilities-what-a-script-may-touch). Transitus checks the values before the script starts, fills in the defaults and asks for the ones that are missing in a form: in the Scripts panel, or on the command line with `transitus-cli run-script --ask`. The Scripts panel lists the declared names under the script. The block is TOML in comment lines, started by a `transitus:parameters` line, with one `[[parameter]]` table per value:
@@ -444,7 +522,8 @@ A script gets nothing but `transitus.api.version` unless its manifest asks for m
 
 | Key | Grants | Through |
 | --- | --- | --- |
-| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `ui:prompt`, `tabs:any`, `tabs:local` | The [API](#the-api) groups |
+| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `secrets:read`, `secrets:write`, `ui:prompt`, `tabs:any`, `tabs:local` | The [API](#the-api) groups |
+| `secrets` | Name the listed [script secrets](#script-secrets), exactly; each secret must also allow the script, and reading or writing needs `secrets:read` or `secrets:write` | `transitus.secrets.get`, `set` |
 | `filesystem` | Read and write below the listed folders or files. Relative entries start at the script's folder | `transitus.fs.read`, `write`, `list` |
 | `exec` | Run exactly the listed programs | `transitus.process.exec` |
 | `network` | Open TCP connections to the listed `host:port` endpoints | `transitus.net.tcp_exchange` |
@@ -454,7 +533,7 @@ Everything is denied unless listed, and asking for anything else is an error rat
 
 The API scopes are reach, so grant them as carefully as `network` or `filesystem`. `tabs:write` types into the run's tab, which can be an SSH session you are logged in to, and connects saved sessions; with `sessions:write` as well, a script can save a session to any host and connect it. `tabs:exec` is the strongest tab scope: it runs commands on the run's terminal tab and reads what they print, and in exec mode nothing shows in the tab. `tabs:any` widens every tab scope from the run's own tab to every open tab (see [Tab binding](#tab-binding)), so `tabs:write` with `tabs:any` types into every open tab. A local shell runs commands on this computer as you, outside the sandbox, so saving, opening, typing into or running commands in a local shell session also needs `tabs:local`; reading one needs only `tabs:read`. An SSH session to `localhost` is an ordinary SSH session and needs no `tabs:local`. A script that shares a folder in an RDP session it saves needs that folder in its `filesystem` grant, as an absolute path. What each scope allows and what the sandbox does not contain is in [API scopes and the sandbox](../scripting-examples.md#api-scopes-and-the-sandbox)
 
-Python scripts cannot be held to `filesystem`, `exec`, `network` or `vault` grants, so their manifest lists only API scopes, for example `# api = ["sessions:read"]`. See [Script examples and the Python client](../scripting-examples.md#the-python-client). A Python script runs with the full rights of your user, so its operating system limits guard against accidents, not against a script out to do harm; on Linux a program it starts that calls `setsid` also escapes the kill at the end of the run (its CPU limit still ends it eventually)
+Python scripts cannot be held to `filesystem`, `exec`, `network` or `vault` grants, so their manifest lists only API scopes and script secret names, for example `# api = ["sessions:read"]`. See [Script examples and the Python client](../scripting-examples.md#the-python-client). A Python script runs with the full rights of your user, so its operating system limits guard against accidents, not against a script out to do harm; on Linux a program it starts that calls `setsid` also escapes the kill at the end of the run (its CPU limit still ends it eventually)
 
 ### Tab binding
 
@@ -469,7 +548,7 @@ A run acts on one tab only: the tab it was started from. Transitus enforces this
 
 - A call on another tab fails with `tab_out_of_scope`, and a run bound to no tab fails every tab call with `tab_not_bound`. The calls that act on a tab are `tabs.disconnect`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text`, `wait_for`, `run_command`, `button_bars.invoke`, `broadcast.send` and a `ui` question that names a `tab`
 - `broadcast.send` must name the run's tab with `target = { kind = "tabs", tabs = { TAB } }`; the other targets (`current_tab`, `all_tabs_in_window`, `all_tiles_in_view`, `group`) can reach other tabs and are refused
-- `tabs.list`, the `sessions`, `folders` and `profiles` groups, `vault.list` and `vault.find` work as before, and a `ui` question without a `tab` opens in the window of the run's tab
+- `tabs.list`, the `sessions`, `folders` and `profiles` groups, `vault.list`, `vault.find`, `secrets.get` and `secrets.set` work as before, and a `ui` question without a `tab` opens in the window of the run's tab
 - A tab the script opens itself with `sessions.connect` is another tab: acting on it needs `tabs:any`
 - A local shell tab also needs `tabs:local` for `send_text`, `send_keys`, `run_command` (shell mode only: exec mode needs an SSH tab) and `button_bars.invoke`, and a `broadcast.send` whose target includes a local shell tab fails with `tab_out_of_scope` without sending anything. `tabs.list` marks such a tab with `local_shell: true`
 - Once the run's tab is closed, or when it is a restored tab that has not connected yet (connect it, then start the script again), its next tab call fails with `tab_gone`
@@ -533,7 +612,7 @@ The rules are strict because the file widens what a script may do:
 - A manifest in the script always wins. The file is only consulted for a script that has no `transitus:capabilities` block
 - The grant applies only to that file inside the script folder. A copy elsewhere, or a symbolic link in the script folder that points outside it, gets nothing
 - One mistake anywhere in the file makes the whole file grant nothing: an unknown key, a hash that is not 64 lowercase hex digits, a path that starts with `/`, contains `\` or `:` or has a `.` or `..` folder, the same script listed twice, more than 256 grants or a file over 256 KiB. The Scripts panel shows a notice with the problem
-- For a Python script only `api` applies. A grant for a `.py` script that lists `filesystem`, `exec`, `network` or `vault` is refused like such a manifest: the run fails with an error
+- For a Python script only `api` and `secrets` apply. A grant for a `.py` script that lists `filesystem`, `exec`, `network` or `vault` is refused like such a manifest: the run fails with an error
 - The file is read when a run starts, so a change applies to the next run without a restart. Runs from the Scripts panel, button bars and `transitus-cli run-script` (for a script inside the script folder) all use it
 
 An administrator policy that turns the [local automation API](#the-local-automation-api) off still stops Python runs, granted or not. The grants file cannot turn on anything a manifest could not
@@ -560,6 +639,11 @@ Script output goes to the run's window only (open it from **Script Run History**
 | "The scripts folder could not be read: ..." | The folder is not readable | Check permissions on the `scripts` folder |
 | "Scripting is not available: the automation API could not be opened" | The stores could not be opened | Check the data folder and restart |
 | `permission_denied` error in a script | The manifest does not grant what the script uses, for example ``needs the `sessions:read` API scope`` | Add the entry or scope to `transitus:capabilities` |
+| ``script secret `NAME` is not listed in this script's manifest`` | The manifest's `secrets` key does not name the secret | Add the name to `secrets`. See [Script secrets](#script-secrets) |
+| ``script `SCRIPT` is not allowed to use script secret `NAME` `` | The secret's allowed scripts do not name this script, or the script was renamed or moved | Allow `SCRIPT` for the secret in the vault. See [The script's identity](#the-scripts-identity) |
+| ``no script secret `NAME` `` | No script secret has the name, or it was renamed | Create it, or fix the name in the script |
+| `only a script run can read script secrets` | The caller is not a script Transitus or `transitus-cli` runs, for example a program using the per-install token | Run the code as a script |
+| `your administrator does not allow scripts to use script secrets` | The `ForbidScriptSecrets` policy is on | Ask your administrator, see the [policy reference](../admin/policy-reference.md) |
 | `tab_out_of_scope` error: `this run is bound to tab 3 and may not act on tab 7` | The script acts on a tab other than the one it was started from, or broadcasts to a target that is not its tab | Start it from the tab it should act on, or add `tabs:any` to its manifest. See [Tab binding](#tab-binding) |
 | `tab_not_bound` error | The run has no tab: `transitus-cli` without `--tab`, or no tab was open | Pass `--tab`, start it from a tab, or add `tabs:any` |
 | `tab_out_of_scope` error: ``reaches local shell tab 4`` | The script types into, runs a command in or broadcasts to a local shell tab without `tabs:local` | Add `tabs:local` to its manifest if it should reach local shells. See [Tab binding](#tab-binding) |

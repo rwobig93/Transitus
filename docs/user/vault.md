@@ -124,7 +124,7 @@ Turning it on stores a key that opens the whole vault in the OS keyring of that 
 
 - Use a dedicated service account that runs only Transitus jobs and that nobody signs in to
 - Never turn it on for a shared account or an administrator account. On Linux `enable` refuses `root`; on Windows an administrator account is not detected, so the choice is yours
-- Python scripts and runs against a running Transitus never get a secret, with or without it: secrets never travel over the [local API](../admin/local-api-policy.md)
+- Python scripts and runs against a running Transitus never get a credential, with or without it: credentials never travel over the [local API](../admin/local-api-policy.md). [Script secrets](scripting.md#script-secrets) are the exception: they do travel over the local API, to a script whose manifest lists the secret and that the secret allows. A headless run reads them with this key too
 - An administrator can forbid it with the `ForbidUnattendedVaultUnlock` policy ([policy reference](../admin/policy-reference.md#what-each-setting-does)). Then `enable` is refused with exit code 6, a key turned on earlier is not used and runs that need the vault end with exit code 8, and `disable` keeps working so you can remove the key. The window has no row for this policy
 
 ### Turn it on
@@ -186,9 +186,16 @@ Every `enable`, `disable`, unattended unlock of a run and `export --with-credent
 2026-10-21T02:00:01Z unlock vault=6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10 account="svc-transitus" script="/home/svc-transitus/jobs/rotate.lua" result=ok
 ```
 
+A headless run also adds a line for every [script secret](scripting.md#script-secrets) its script reads (`script-secret-read`) or writes (`script-secret-write`), and for every one it is refused because the manifest does not list it (`condition=not-in-manifest`) or the secret does not allow the script (`condition=not-on-allowed-list`). The line names the script's identity and the secret, never its value. A value whose line cannot be written is not given to the script
+
+```text
+2026-10-21T02:00:02Z script-secret-read vault=6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10 account="svc-transitus" script="netbox_sync.py" identity="network/netbox_sync.py" secret="netbox" result=ok
+2026-10-21T02:00:02Z script-secret-read vault=6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10 account="svc-transitus" script="netbox_sync.py" identity="network/netbox_sync.py" secret="nautobot" result=denied condition=not-in-manifest
+```
+
 ## Files
 
-The app's vault is the `vault` folder in the data folder (`data\vault` next to the program in portable mode). A vault is a folder with `vault.toml` (the vault id and one wrapped data key per slot, never the data key itself) and `entries/<id>.toml`, one encrypted entry per file with its own `.backups` folder. All changes are made under a lock shared by the window and the command line. While a rotation is unfinished, `vault.toml` also holds the new data key wrapped for every slot. Versions of Transitus from before rotation existed refuse to open a vault once a rotation has started, also after it finished. Entry files without a name read as before. Versions from before entry names existed refuse an entry file that has a name instead of reading it without the name, and fall back to the previous version of that entry if it has one, which they report as possibly outdated. Entry files without a username read as before, and versions from before entry usernames existed refuse an entry file that has a username in the same way
+The app's vault is the `vault` folder in the data folder (`data\vault` next to the program in portable mode). A vault is a folder with `vault.toml` (the vault id and one wrapped data key per slot, never the data key itself) and `entries/<id>.toml`, one encrypted entry per file with its own `.backups` folder. [Script secrets](scripting.md#script-secrets) are kept the same way in `script-secrets/<id>.toml`, apart from the credentials, with their name, value and allowed scripts encrypted. While at least one script secret exists, versions of Transitus from before script secrets existed refuse to open the vault, so they cannot change its keys without the script secrets. All changes are made under a lock shared by the window and the command line. While a rotation is unfinished, `vault.toml` also holds the new data key wrapped for every slot. Versions of Transitus from before rotation existed refuse to open a vault once a rotation has started, also after it finished. Entry files without a name read as before. Versions from before entry names existed refuse an entry file that has a name instead of reading it without the name, and fall back to the previous version of that entry if it has one, which they report as possibly outdated. Entry files without a username read as before, and versions from before entry usernames existed refuse an entry file that has a username in the same way
 
 ## Troubleshooting
 

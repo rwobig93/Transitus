@@ -1,0 +1,667 @@
+# transitus:capabilities
+# api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]
+# secrets = ["netbox"]
+# transitus:parameters
+# [[parameter]]
+# name = "url"
+# type = "string"
+# label = "NetBox URL"
+# description = "Base URL of the server, for example https://netbox.example.net"
+# required = true
+# [[parameter]]
+# name = "auth_file"
+# type = "string"
+# label = "Token file"
+# description = "Path of a file that holds the API token; wins over the vault script secret"
+# [[parameter]]
+# name = "auth_name"
+# type = "string"
+# label = "Token secret"
+# description = "Name of the vault script secret that holds the API token; the manifest secrets line must list it"
+# default = "netbox"
+# [[parameter]]
+# name = "root"
+# type = "string"
+# label = "Root folder"
+# description = "Name of a folder to put the tree under; empty puts the tree at the top level"
+# [[parameter]]
+# name = "include_tags"
+# type = "string"
+# label = "Include tags"
+# description = "Comma-separated tags; a device needs at least one. Empty takes every device"
+# [[parameter]]
+# name = "exclude_tags"
+# type = "string"
+# label = "Exclude tags"
+# description = "Comma-separated tags; a device with any of them is left out"
+# [[parameter]]
+# name = "require_ip"
+# type = "boolean"
+# label = "Require a primary IP"
+# description = "Leave out devices without a primary IP"
+# default = true
+# [[parameter]]
+# name = "rack_info"
+# type = "boolean"
+# label = "Rack in the description"
+# description = "Keep the session description in step with the rack of the device"
+# default = true
+# [[parameter]]
+# name = "use_vault_field"
+# type = "boolean"
+# label = "Assign vault credentials"
+# description = "Assign the vault credential named by a custom field of the device"
+# default = true
+# [[parameter]]
+# name = "vault_field"
+# type = "string"
+# label = "Vault custom field"
+# description = "Key of the custom field that holds the label of the vault credential"
+# default = "transitus_vault_entry"
+# [[parameter]]
+# name = "apply"
+# type = "boolean"
+# label = "Save the changes"
+# description = "Without it the script only reports what it would change"
+# default = false
+
+"""Keeps a folder tree of saved sessions in step with the devices of a NetBox server.
+
+The rules (parameters, folder tree, ownership, output) are in docs/scripting-inventory-sync.md. A run without `apply=true` only reports.
+
+The API token comes from the file `auth_file` names, or else from the vault script secret `auth_name`. Store the token in the Credentials window
+and add this script to the secret's allowed scripts there; a renamed or moved script must be allowed again. The token is never printed, logged
+or put in the result. Copy this file, edit the manifest, the defaults below and the tree to your needs, and run it from the scripts folder.
+"""
+
+# region Imports
+
+# Python native packages
+import json
+import ssl
+import sys
+import urllib.error
+import urllib.request
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Self, cast
+from urllib.parse import urlencode, urlsplit
+
+# Local packages
+from transitus import RpcError, TransitusClient
+
+if TYPE_CHECKING:
+	from transitus.api import ResultRow, Session
+
+# endregion
+
+# region Globals
+
+Row = dict[str, Any]
+
+SOURCE = "netbox"
+PAGE_SIZE = 200
+REQUEST_TIMEOUT = 30
+LABELS_PER_LOOKUP = 256
+LABEL_CHARS = 128
+# The folder id of the top level, which the API spells as no folder
+TOP = ""
+
+# endregion
+
+
+# region Classes
+
+
+class UsageError(Exception):
+	"""A parameter or the token is wrong; the run ends with exit code 2."""
+
+
+class InventoryError(Exception):
+	"""The server could not be read; the run ends with exit code 1."""
+
+
+@dataclass(frozen=True)
+class Settings:
+	"""The parameters of the run, with the defaults the manifest above declares."""
+
+	url: str
+	auth_file: str = ""
+	auth_name: str = "netbox"
+	root: str = ""
+	include_tags: frozenset[str] = frozenset()
+	exclude_tags: frozenset[str] = frozenset()
+	require_ip: bool = True
+	rack_info: bool = True
+	use_vault_field: bool = True
+	vault_field: str = "transitus_vault_entry"
+	apply: bool = False
+
+	@classmethod
+	def from_arguments(cls, arguments: Sequence[str]) -> Self:
+		values = dict(argument.split("=", 1) for argument in arguments if "=" in argument)
+		url = values.get("url", "").strip()
+		if not url:
+			raise UsageError("url is required, for example url=https://netbox.example.net")
+		if urlsplit(url).scheme not in ("http", "https") or not urlsplit(url).hostname:
+			raise UsageError("url must start with http:// or https:// and name a host")
+
+		def flag(name: str, default: bool) -> bool:
+			return values[name].strip().lower() == "true" if name in values else default
+
+		def tags(name: str) -> frozenset[str]:
+			return frozenset(tag.strip().lower() for tag in values.get(name, "").split(",") if tag.strip())
+
+		return cls(
+			url=url.rstrip("/"),
+			auth_file=values.get("auth_file", "").strip(),
+			auth_name=values.get("auth_name", cls.auth_name).strip(),
+			root=values.get("root", "").strip(),
+			include_tags=tags("include_tags"),
+			exclude_tags=tags("exclude_tags"),
+			require_ip=flag("require_ip", cls.require_ip),
+			rack_info=flag("rack_info", cls.rack_info),
+			use_vault_field=flag("use_vault_field", cls.use_vault_field),
+			vault_field=values.get("vault_field", cls.vault_field).strip(),
+			apply=flag("apply", cls.apply),
+		)
+
+	@property
+	def host(self) -> str:
+		return urlsplit(self.url).hostname or ""
+
+	@property
+	def root_path(self) -> tuple[str, ...]:
+		return (self.root,) if self.root else ()
+
+	@property
+	def server_tag(self) -> str:
+		return f"inventory:{SOURCE}:{self.host}"
+
+	def device_tag(self, device_id: str) -> str:
+		return f"{self.server_tag}:device:{device_id}"
+
+
+class ApiToken:
+	"""Reads the API token from `auth_file`, else from the script secret `auth_name`, and from nowhere else."""
+
+	def __init__(self, settings: Settings) -> None:
+		self.__settings = settings
+
+	def read(self, transitus: TransitusClient) -> str:
+		if self.__settings.auth_file:
+			source = f"auth_file {self.__settings.auth_file}"
+			token = self.__from_file()
+		elif self.__settings.auth_name:
+			source = f"script secret {self.__settings.auth_name}"
+			token = self.__from_secret(transitus)
+		else:
+			raise UsageError("API token: set auth_file or auth_name")
+		return self.__checked(source, token)
+
+	def __from_file(self) -> str:
+		try:
+			text = Path(self.__settings.auth_file).read_text(encoding="utf-8")
+		except OSError as error:
+			raise UsageError(f"API token from auth_file {self.__settings.auth_file}: {error.strerror or 'cannot be read'}") from None
+		except UnicodeDecodeError:
+			raise UsageError(f"API token from auth_file {self.__settings.auth_file}: not text") from None
+		return text.removesuffix("\n").removesuffix("\r")
+
+	def __from_secret(self, transitus: TransitusClient) -> str:
+		try:
+			return transitus.secrets.get(name=self.__settings.auth_name)["value"]
+		except RpcError as error:
+			raise UsageError(f"API token from script secret {self.__settings.auth_name}: {error.message}") from None
+
+	@staticmethod
+	def __checked(source: str, token: str) -> str:
+		if not token:
+			raise UsageError(f"API token from {source}: it is empty")
+		if any(character.isspace() for character in token):
+			raise UsageError(f"API token from {source}: it holds white space")
+		return token
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+	"""Refuses redirects, so the token is only ever sent to the server the URL names."""
+
+	def redirect_request(self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+		return None
+
+
+class InventoryClient:
+	"""Reads lists of the NetBox REST API over HTTPS with the token; the token stays in this object."""
+
+	def __init__(self, base_url: str, token: str) -> None:
+		# Version 2 tokens (NetBox 4.5 and later) start with nbt_ and are sent as a Bearer token, every other token as a Token
+		scheme = "Bearer" if token.startswith("nbt_") else "Token"
+		self.__authorization = f"{scheme} {token}"
+		self.__base_url = base_url
+		self.__opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context()), _NoRedirect)
+
+	def rows(self, path: str, query: Mapping[str, str] | None = None) -> list[Row]:
+		"""Every row of a list, read page by page with an offset computed from the rows read so far."""
+		rows: list[Row] = []
+		while True:
+			page = self.__get(path, {**(query or {}), "limit": str(PAGE_SIZE), "offset": str(len(rows))})
+			results = page["results"]
+			rows.extend(results)
+			if not results or len(rows) >= page["count"]:
+				return rows
+
+	def __get(self, path: str, query: Mapping[str, str]) -> Row:
+		request = urllib.request.Request(f"{self.__base_url}{path}?{urlencode(query)}", headers={"Authorization": self.__authorization, "Accept": "application/json"})
+		try:
+			with self.__opener.open(request, timeout=REQUEST_TIMEOUT) as response:
+				page = json.load(response)
+		except urllib.error.HTTPError as error:
+			raise InventoryError(f"{path} answered {error.code}") from None
+		except (OSError, ValueError) as error:
+			raise InventoryError(f"{path} could not be read: {error}") from None
+		if not isinstance(page, dict) or not isinstance(page.get("results"), list) or not isinstance(page.get("count"), int):
+			raise InventoryError(f"{path} did not answer a list")
+		return page
+
+
+@dataclass(frozen=True)
+class Device:
+	"""A device that belongs in the tree. `description` is None when the run leaves the description alone."""
+
+	id: str
+	name: str
+	path: tuple[str, ...]
+	host: str
+	description: str | None
+	label: str
+	credential: str | None = None
+
+
+class DesiredTree:
+	"""The devices of the server that pass the filters, each with its place in the tree, and the devices left out."""
+
+	def __init__(self, settings: Settings) -> None:
+		self.__settings = settings
+		self.devices: list[Device] = []
+		self.skipped: list[str] = []
+
+	@classmethod
+	def read(cls, settings: Settings, client: InventoryClient) -> Self:
+		tree = cls(settings)
+		locations = {str(row["id"]): row for row in client.rows("/api/dcim/locations/")}
+		racks = {str(row["id"]): row for row in client.rows("/api/dcim/racks/")} if settings.rack_info else {}
+		for row in client.rows("/api/dcim/devices/", {"has_primary_ip": "true"} if settings.require_ip else None):
+			tree.__add(row, locations, racks)
+		return tree
+
+	def __add(self, row: Row, locations: Mapping[str, Row], racks: Mapping[str, Row]) -> None:
+		name = (row.get("name") or "").strip()
+		if not name:
+			self.skipped.append(f"device {row['id']}: it has no name")
+			return
+		tags = {value.lower() for tag in row.get("tags") or [] for value in (tag.get("name"), tag.get("slug")) if value}
+		if (self.__settings.include_tags and not tags & self.__settings.include_tags) or tags & self.__settings.exclude_tags:
+			return
+		address = self.__address(row)
+		if address is None and self.__settings.require_ip:
+			self.skipped.append(f"{name}: it has no primary IP")
+			return
+		role = (row.get("role") or row.get("device_role") or {}).get("name")
+		site = (row.get("site") or {}).get("name")
+		path = tuple(part for part in (site, *self.__location_chain(row.get("location"), locations), role) if part)
+		self.devices.append(
+			Device(
+				id=str(row["id"]),
+				name=name,
+				path=path,
+				host=address or name,
+				description=self.__rack_line(row, racks) if self.__settings.rack_info else None,
+				label=self.__label(row),
+			)
+		)
+
+	@staticmethod
+	def __address(row: Row) -> str | None:
+		for key in ("primary_ip", "primary_ip4", "primary_ip6"):
+			if row.get(key) and row[key].get("address"):
+				return str(row[key]["address"]).split("/", 1)[0]
+		return None
+
+	@staticmethod
+	def __location_chain(location: Row | None, locations: Mapping[str, Row]) -> list[str]:
+		chain: list[str] = []
+		seen: set[str] = set()
+		while location and str(location["id"]) not in seen:
+			seen.add(str(location["id"]))
+			chain.append(location["name"])
+			location = locations.get(str(location["id"]), location).get("parent")
+		return chain[::-1]
+
+	@staticmethod
+	def __rack_line(row: Row, racks: Mapping[str, Row]) -> str:
+		reference = row.get("rack")
+		if not reference:
+			return ""
+		rack = racks.get(str(reference["id"]), reference)
+		parts = [f"Rack {rack['name']}"]
+		place = next((nested["name"] for key in ("location", "rack_group", "group") if (nested := rack.get(key))), None)
+		if place:
+			parts.append(f"({place})")
+		if row.get("position") is not None:
+			parts.append(f"U{row['position']:g}")
+		face = row.get("face")
+		face = face.get("value") if isinstance(face, dict) else face
+		if face:
+			parts.append(str(face))
+		return " ".join(parts)
+
+	def __label(self, row: Row) -> str:
+		if not self.__settings.use_vault_field:
+			return ""
+		value = (row.get("custom_fields") or {}).get(self.__settings.vault_field)
+		return value.strip() if isinstance(value, str) else ""
+
+
+class CredentialLookup:
+	"""Resolves vault credential labels with `vault.find`, which needs no unlocked vault and never returns a secret."""
+
+	def __init__(self, transitus: TransitusClient) -> None:
+		self.__transitus = transitus
+
+	def assign(self, devices: Sequence[Device]) -> tuple[list[Device], Counter[str]]:
+		"""The devices with the credential their label found, and how many devices ended as found, missing, ambiguous or unavailable."""
+		labels = sorted({device.label for device in devices if device.label})
+		askable = [label for label in labels if len(label) <= LABEL_CHARS and label.isprintable()]
+		found: dict[str, Row] = {}
+		for start in range(0, len(askable), LABELS_PER_LOOKUP):
+			for match in self.__transitus.vault.find(labels=askable[start : start + LABELS_PER_LOOKUP])["matches"]:
+				found[match["label"]] = cast(Row, match)
+		outcomes: Counter[str] = Counter()
+		assigned: list[Device] = []
+		for device in devices:
+			answer = found.get(device.label, {})
+			credential = answer.get("id")
+			if device.label:
+				outcomes["found" if credential else answer.get("reason") or "missing"] += 1
+			assigned.append(replace(device, credential=credential))
+		return assigned, outcomes
+
+
+@dataclass
+class Change:
+	"""One step of a run. `action` is create, update, move, delete, conflict or skip."""
+
+	action: str
+	subject: str
+	detail: str = ""
+	device: Device | None = None
+	session: Row | None = None
+	folder: str | None = None
+	path: tuple[str, ...] = ()
+
+	def line(self, apply: bool) -> str:
+		prefix = "would " if not apply and self.action in ("create", "update", "move", "delete") else ""
+		return f"{prefix}{self.action} {self.subject}" + (f": {self.detail}" if self.detail else "")
+
+
+class FolderIndex:
+	"""The folders of the store by id and by place; a folder id of TOP is the top level."""
+
+	def __init__(self, folders: Iterable[Row]) -> None:
+		self.__names: dict[str, str] = {}
+		self.__parents: dict[str, str] = {}
+		self.__places: dict[tuple[str, str], str] = {}
+		for folder in folders:
+			self.add(folder)
+
+	def add(self, folder: Row) -> None:
+		self.__names[folder["id"]] = folder["name"]
+		self.__parents[folder["id"]] = folder.get("parent") or TOP
+		self.__places.setdefault((folder.get("parent") or TOP, folder["name"]), folder["id"])
+
+	def find(self, path: Sequence[str]) -> str | None:
+		"""The folder at `path`, TOP for an empty path, or None when it does not exist."""
+		current: str | None = TOP
+		for name in path:
+			current = self.__places.get((current, name)) if current is not None else None
+		return current
+
+	def path_of(self, folder: str) -> tuple[str, ...]:
+		names: list[str] = []
+		while folder != TOP:
+			names.append(self.__names[folder])
+			folder = self.__parents[folder]
+		return tuple(reversed(names))
+
+	def parent_of(self, folder: str) -> str:
+		return self.__parents[folder]
+
+	def children(self) -> Counter[str]:
+		return Counter(self.__parents.values())
+
+
+class Planner:
+	"""Decides, from the desired tree and what the store holds, which sessions and folders a run creates, changes and deletes.
+
+	A session belongs to the run only when it carries the tag of its device. The planner never touches any other session or folder.
+	"""
+
+	def __init__(self, settings: Settings, folders: FolderIndex, sessions: Sequence[Row]) -> None:
+		self.__settings = settings
+		self.__folders = folders
+		self.__sessions = sessions
+		self.__prefix = f"{settings.server_tag}:device:"
+
+	def plan(self, devices: Sequence[Device], progress: Callable[[float, str], None]) -> list[Change]:
+		managed = {tag.removeprefix(self.__prefix): session for session in self.__sessions for tag in session["tags"] if tag.startswith(self.__prefix)}
+		wanted = {device.id for device in devices}
+		by_place: dict[tuple[str, str], list[Row]] = {}
+		for session in self.__sessions:
+			by_place.setdefault((session.get("folder") or TOP, session["name"]), []).append(session)
+		occupancy = Counter(session.get("folder") or TOP for session in self.__sessions)
+		needed: set[tuple[str, ...]] = set()
+		vacated: set[str] = set()
+		claimed: set[tuple[tuple[str, ...], str]] = set()
+		changes: list[Change] = []
+
+		for position, device in enumerate(devices, 1):
+			path = self.__settings.root_path + device.path
+			shown = "/".join((*path, device.name))
+			folder = self.__folders.find(path)
+			current = managed.get(device.id)
+			in_place = current is not None and (current.get("folder") or TOP) == folder and current["name"] == device.name
+			others = [session for session in by_place.get((folder, device.name), []) if session is not current] if folder is not None else []
+			if (path, device.name) in claimed or (not in_place and any(self.__blocks(session, wanted) for session in others)):
+				changes.append(Change("conflict", shown, "another session already has this name in the folder"))
+			else:
+				claimed.add((path, device.name))
+				needed.update(path[:depth] for depth in range(1, len(path) + 1))
+				if folder is not None:
+					occupancy[folder] += 0 if in_place else 1
+				if current is None:
+					changes.append(Change("create", shown, device=device, path=path))
+				elif not in_place:
+					old = self.__folders.path_of(current.get("folder") or TOP)
+					vacated.add(current.get("folder") or TOP)
+					occupancy[current.get("folder") or TOP] -= 1
+					changes.append(Change("move", f"{'/'.join((*old, current['name']))} -> {shown}", device=device, session=current, path=path))
+				elif differences := self.__differences(device, current):
+					changes.append(Change("update", shown, ", ".join(differences), device, current, path=path))
+			progress(position / len(devices), device.name)
+
+		for device_id, session in managed.items():
+			if device_id not in wanted:
+				place = session.get("folder") or TOP
+				vacated.add(place)
+				occupancy[place] -= 1
+				changes.append(Change("delete", "/".join((*self.__folders.path_of(place), session["name"])), session=session))
+		changes.extend(self.__emptied(vacated, occupancy, needed))
+		return changes
+
+	def __blocks(self, session: Row, wanted: set[str]) -> bool:
+		"""Whether a session in the place of a device stops the device from using the name."""
+		owners = [tag.removeprefix(self.__prefix) for tag in session["tags"] if tag.startswith(self.__prefix)]
+		return not owners or any(owner in wanted for owner in owners)
+
+	def __differences(self, device: Device, session: Row) -> list[str]:
+		differences = []
+		if session["protocol"].get("host") != device.host:
+			differences.append("host")
+		if device.description is not None and session.get("description", "") != device.description:
+			differences.append("description")
+		if device.credential and session["protocol"].get("credential") != device.credential:
+			differences.append("credential")
+		if not {self.__settings.server_tag, self.__settings.device_tag(device.id)} <= set(session["tags"]):
+			differences.append("tags")
+		return differences
+
+	def __emptied(self, vacated: set[str], occupancy: Counter[str], needed: set[tuple[str, ...]]) -> list[Change]:
+		"""The folders under the root that the run left with no session and no subfolder, deepest first, and their emptied parents."""
+		changes: list[Change] = []
+		children = self.__folders.children()
+		root = self.__settings.root_path
+		pending = set(vacated)
+		while pending:
+			folder = max(pending, key=lambda candidate: len(self.__folders.path_of(candidate)))
+			pending.discard(folder)
+			path = self.__folders.path_of(folder)
+			if folder == TOP or path[: len(root)] != root or len(path) <= len(root) or path in needed or occupancy[folder] > 0 or children[folder] > 0:
+				continue
+			changes.append(Change("delete", f"folder {'/'.join(path)}", folder=folder))
+			children[self.__folders.parent_of(folder)] -= 1
+			pending.add(self.__folders.parent_of(folder))
+		return changes
+
+
+class Applier:
+	"""Carries out the changes of a plan through the Transitus API."""
+
+	def __init__(self, transitus: TransitusClient, settings: Settings, folders: FolderIndex) -> None:
+		self.__transitus = transitus
+		self.__settings = settings
+		self.__folders = folders
+
+	def run(self, change: Change) -> None:
+		device, session = change.device, change.session
+		if change.action == "create" and device:
+			self.__create(device, change.path)
+		elif change.action in ("update", "move") and device and session:
+			self.__update(device, session, change.path)
+		elif change.action == "delete" and change.folder:
+			self.__transitus.folders.delete(id=change.folder)
+		elif change.action == "delete" and session:
+			self.__transitus.sessions.delete(id=session["id"])
+
+	def __tags(self, device: Device, existing: Sequence[str] = ()) -> list[str]:
+		return [*existing, *(tag for tag in (self.__settings.server_tag, self.__settings.device_tag(device.id)) if tag not in existing)]
+
+	def __folder(self, path: Sequence[str]) -> str | None:
+		"""The id of the folder at `path`, created with its missing parents; None for the top level."""
+		current = TOP
+		for depth, name in enumerate(path, 1):
+			known = self.__folders.find(path[:depth])
+			if known is None:
+				created = self.__transitus.folders.create(name=name, parent=current or None)
+				self.__folders.add(cast(Row, created))
+				known = created["id"]
+			current = known
+		return current or None
+
+	def __create(self, device: Device, path: Sequence[str]) -> None:
+		protocol: Row = {"protocol": "Ssh", "host": device.host, "port": 22}
+		if device.credential:
+			protocol["credential"] = device.credential
+		request: Row = {"name": device.name, "protocol": protocol, "tags": self.__tags(device)}
+		if (folder := self.__folder(path)) is not None:
+			request["folder"] = folder
+		if device.description:
+			request["description"] = device.description
+		self.__transitus.sessions.create(**request)
+
+	def __update(self, device: Device, session: Row, path: Sequence[str]) -> None:
+		protocol = {**session["protocol"], "host": device.host}
+		if device.credential:
+			protocol["credential"] = device.credential
+		updated: Row = {**session, "name": device.name, "folder": self.__folder(path), "protocol": protocol, "tags": self.__tags(device, session["tags"])}
+		if device.description is not None:
+			updated["description"] = device.description
+		self.__transitus.sessions.update(session=cast("Session", updated))
+
+
+@dataclass
+class Report:
+	"""What a run printed and found: the counts of the last line and the rows of the result."""
+
+	changes: Sequence[Change]
+	skipped: Sequence[str]
+	credentials: Counter[str] = field(default_factory=Counter)
+
+	def count(self, *actions: str) -> int:
+		return sum(1 for change in self.changes if change.action in actions)
+
+	def done_line(self, apply: bool) -> str:
+		return f"{'' if apply else 'would '}done: {self.count('create')} created, {self.count('update', 'move')} updated, {self.count('delete')} deleted, {self.count('conflict')} conflicts"
+
+	def rows(self) -> "list[ResultRow]":
+		rows = {
+			"Created": self.count("create"),
+			"Updated": self.count("update", "move"),
+			"Deleted": self.count("delete"),
+			"Conflicts": self.count("conflict"),
+			"Skipped": len(self.skipped),
+		}
+		rows.update({f"Credentials {outcome}": number for outcome, number in sorted(self.credentials.items())})
+		return [{"label": label, "value": str(number)} for label, number in rows.items()]
+
+	def publish(self, transitus: TransitusClient, apply: bool) -> None:
+		transitus.run.set_result(summary=self.done_line(apply), status="warning" if self.count("conflict") else "success", rows=self.rows())
+
+
+# endregion
+
+
+# region Functions
+
+
+def sync(settings: Settings, transitus: TransitusClient, client: InventoryClient) -> None:
+	tree = DesiredTree.read(settings, client)
+	devices, credentials = CredentialLookup(transitus).assign(tree.devices) if settings.use_vault_field and tree.devices else (tree.devices, Counter[str]())
+	folders = FolderIndex(cast("list[Row]", transitus.folders.list()))
+	sessions = cast("list[Row]", transitus.sessions.list())
+
+	def progress(fraction: float, message: str) -> None:
+		transitus.run.set_progress(fraction=fraction, message=message[:200])
+
+	changes = Planner(settings, folders, sessions).plan(devices, progress)
+	applier = Applier(transitus, settings, folders)
+	for line in tree.skipped:
+		print(f"skip {line}")
+	for change in changes:
+		print(change.line(settings.apply))
+		if settings.apply:
+			applier.run(change)
+	report = Report(changes, tree.skipped, credentials)
+	print(report.done_line(settings.apply))
+	report.publish(transitus, settings.apply)
+
+
+def main() -> None:
+	try:
+		settings = Settings.from_arguments(sys.argv[1:])
+		with TransitusClient.connect() as transitus:
+			token = ApiToken(settings).read(transitus)
+			sync(settings, transitus, InventoryClient(settings.url, token))
+	except UsageError as error:
+		print(f"error: {error}", file=sys.stderr)
+		sys.exit(2)
+	except InventoryError as error:
+		print(f"error: {error}", file=sys.stderr)
+		sys.exit(1)
+
+
+# endregion
+
+if __name__ == "__main__":
+	main()

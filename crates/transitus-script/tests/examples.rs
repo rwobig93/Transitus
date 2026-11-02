@@ -419,6 +419,43 @@ const SHIPPED: &[Shipped] = &[
         scopes: &["ui:prompt"],
         parameters: &[],
     },
+    Shipped {
+        file: "python/example_sync_netbox.py",
+        comment: "#",
+        scopes: &[
+            "sessions:read",
+            "sessions:write",
+            "vault:list",
+            "secrets:read",
+        ],
+        parameters: INVENTORY_SYNC_PARAMETERS,
+    },
+    Shipped {
+        file: "python/example_sync_nautobot.py",
+        comment: "#",
+        scopes: &[
+            "sessions:read",
+            "sessions:write",
+            "vault:list",
+            "secrets:read",
+        ],
+        parameters: INVENTORY_SYNC_PARAMETERS,
+    },
+];
+
+/// The parameters both inventory sync examples declare, as docs/scripting-inventory-sync.md lists them.
+const INVENTORY_SYNC_PARAMETERS: &[&str] = &[
+    "url",
+    "auth_file",
+    "auth_name",
+    "root",
+    "include_tags",
+    "exclude_tags",
+    "require_ip",
+    "rack_info",
+    "use_vault_field",
+    "vault_field",
+    "apply",
 ];
 
 #[test]

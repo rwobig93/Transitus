@@ -1,0 +1,577 @@
+"""Tests of the NetBox and Nautobot inventory sync examples, run as child processes.
+
+Each script reads the canned inventory of inventory_server.py and saves sessions through the `rpc_fixture` API server (set TRANSITUS_RPC_FIXTURE to its
+binary, or run scripts/python-client-tests.sh). Every assertion about what a run changed reads the store through the API afterwards.
+"""
+
+# region Imports
+
+# Python native packages
+import os
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from collections.abc import Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
+
+# Local packages
+import test_client
+from inventory_server import NAUTOBOT, NAUTOBOT_TOKEN, NETBOX, NETBOX_TOKEN, InventoryServer, Product
+
+import transitus
+
+if TYPE_CHECKING:
+	from transitus.api import Session
+
+# endregion
+
+# region Globals
+
+NETOPS_RO = "00000000-0000-0000-0000-6e65746f7073"
+DEVICE_TABLE = "/api/dcim/devices/"
+
+# endregion
+
+
+# region Classes
+
+
+class SyncCases(test_client.ServerTestCase):
+	"""The cases both products share; a subclass names the script, the product and what differs in the descriptions."""
+
+	script = ""
+	product: Product = NETBOX
+	token_key = ""
+	secret_name = ""
+	core_description = "Rack R03 U3 front"
+
+	@classmethod
+	def setUpClass(cls) -> None:
+		if not cls.script:
+			raise unittest.SkipTest("the shared cases are run through the product classes")
+		super().setUpClass()
+
+	def setUp(self) -> None:
+		self.owner = self.connect()
+		self.wipe()
+
+	# region Helpers
+
+	def wipe(self) -> None:
+		for session in self.owner.sessions.list():
+			self.owner.sessions.delete(id=session["id"])
+		folders = {folder["id"]: folder for folder in self.owner.folders.list()}
+		for folder in sorted(folders.values(), key=lambda folder: -len(self.path_of(folders, folder["id"]))):
+			self.owner.folders.delete(id=folder["id"])
+
+	@staticmethod
+	def path_of(folders: Mapping[str, Any], folder_id: str | None) -> list[str]:
+		names: list[str] = []
+		while folder_id:
+			names.append(folders[folder_id]["name"])
+			folder_id = folders[folder_id].get("parent")
+		return names[::-1]
+
+	def sessions(self) -> dict[str, Any]:
+		"""Every saved session by its path of folders and name."""
+		folders = {folder["id"]: folder for folder in self.owner.folders.list()}
+		return {"/".join([*self.path_of(folders, session.get("folder")), session["name"]]): session for session in self.owner.sessions.list()}
+
+	def folders(self) -> set[str]:
+		folders = {folder["id"]: folder for folder in self.owner.folders.list()}
+		return {"/".join(self.path_of(folders, folder_id)) for folder_id in folders}
+
+	def device_id(self, number: int) -> str:
+		return str(number)
+
+	def serve(self, max_limit: int = 1000) -> InventoryServer:
+		server = InventoryServer(self.product, max_limit).start()
+		self.addCleanup(server.stop)
+		return server
+
+	def run_script(
+		self, server: InventoryServer, *arguments: str, token_key: str | None = None, endpoint_key: str = "endpoint", environment: Mapping[str, str] | None = None
+	) -> "subprocess.CompletedProcess[str]":
+		"""Runs the script with the run token `token_key`, `url` of the stub and `arguments`; no output may ever hold an API token."""
+		with tempfile.TemporaryDirectory() as directory:
+			token_file = Path(directory) / "token"
+			token_file.write_text(self.server.info[token_key or self.token_key], encoding="utf-8")
+			if sys.platform != "win32":
+				token_file.chmod(0o600)
+			child = {**os.environ, transitus.ENDPOINT_ENV: self.server.info[endpoint_key], transitus.TOKEN_FILE_ENV: str(token_file), **(environment or {})}
+			installed_in = str(Path(transitus.__file__).resolve().parent.parent)
+			child["PYTHONPATH"] = os.pathsep.join(filter(None, [installed_in, child.get("PYTHONPATH")]))
+			process = subprocess.run(
+				[sys.executable, str(test_client.PYTHON_DIR / self.script), f"url={server.url}", *arguments], env=child, capture_output=True, text=True, timeout=60, check=False
+			)
+		for token in (NETBOX_TOKEN, NAUTOBOT_TOKEN):
+			self.assertNotIn(token, process.stdout)
+			self.assertNotIn(token, process.stderr)
+		return process
+
+	def sync(self, server: InventoryServer, *arguments: str) -> list[str]:
+		"""Runs the script with `apply=true`, expects success and returns its output lines."""
+		process = self.run_script(server, "apply=true", *arguments)
+		self.assertEqual((process.returncode, process.stderr), (0, ""), process.stdout)
+		return process.stdout.splitlines()
+
+	def view(self) -> dict[str, tuple[str, str, str | None]]:
+		"""Host, description and credential of every session by path."""
+		return {path: (session["protocol"]["host"], session.get("description", ""), session["protocol"].get("credential")) for path, session in self.sessions().items()}
+
+	def tree(self) -> dict[str, tuple[str, str, str | None]]:
+		"""What a run with the default parameters saves for the fixture inventory."""
+		return {
+			"Berlin/Floor 1/Room 101/Core Switch/core-sw1": ("10.0.0.1", "Rack R01 (Room 101) U12 front", NETOPS_RO),
+			"Berlin/Floor 1/Room 101/Core Switch/core-sw2": ("10.0.0.2", "Rack R01 (Room 101) U14 front", NETOPS_RO),
+			"Berlin/Firewall/edge-fw1": ("2001:db8:10::1", "Rack R02 (Floor 1) U1 rear", None),
+			"Munich/Access Switch/lab-sw1": ("10.2.0.1", "", None),
+			"Berlin/Floor 1/Access Switch/spare-sw1": ("10.0.2.1", "Rack R02 (Floor 1) U10 front", None),
+			"Munich/Cage B/Access Switch/lab-sw2": ("10.2.0.2", self.core_description, None),
+		}
+
+	def tags_of(self, number: int) -> set[str]:
+		return {f"inventory:{self.product.name}:127.0.0.1", f"inventory:{self.product.name}:127.0.0.1:device:{self.device_id(number)}"}
+
+	def create_folders(self, *path: str) -> str:
+		parent: str | None = None
+		for name in path:
+			existing = [folder for folder in self.owner.folders.list() if folder["name"] == name and folder.get("parent") == parent]
+			parent = existing[0]["id"] if existing else self.owner.folders.create(name=name, parent=parent)["id"]
+		assert parent is not None
+		return parent
+
+	def add_manual(self, path: str, name: str) -> dict[str, Any]:
+		folder = self.create_folders(*path.split("/"))
+		return dict(self.owner.sessions.create(folder=folder, name=name, protocol={"protocol": "Ssh", "host": "192.0.2.1"}, tags=["manual"]))
+
+	def amend(self, session: Mapping[str, Any], **changes: Any) -> None:
+		"""Saves `session` with `changes`, as a user editing it would."""
+		self.owner.sessions.update(session=cast("Session", {**session, **changes}))
+
+	# endregion
+
+	# region Creating and keeping the tree
+
+	def test_a_run_creates_the_tree_with_the_two_ownership_tags(self) -> None:
+		server = self.serve()
+
+		lines = self.sync(server)
+
+		self.assertEqual(self.view(), self.tree())
+		self.assertEqual(lines[-1], "done: 6 created, 0 updated, 0 deleted, 0 conflicts")
+		self.assertEqual(sorted(line for line in lines if line.startswith("create ")), sorted(f"create {path}" for path in self.tree()))
+		self.assertEqual([line for line in lines if line.startswith("skip")], [f"skip device {self.device_id(7)}: it has no name"])
+		sessions = self.sessions()
+		self.assertEqual(set(sessions["Berlin/Floor 1/Room 101/Core Switch/core-sw2"]["tags"]), self.tags_of(2))
+		self.assertEqual(set(sessions["Munich/Cage B/Access Switch/lab-sw2"]["tags"]), self.tags_of(8))
+		self.assertEqual({session["protocol"]["port"] for session in sessions.values()}, {22})
+
+	def test_a_second_run_changes_nothing(self) -> None:
+		server = self.serve()
+		self.sync(server)
+		before = self.sessions()
+		folders = self.folders()
+
+		lines = self.sync(server)
+
+		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
+		self.assertEqual([line for line in lines if line.split(" ")[0] in ("create", "update", "move", "delete", "conflict")], [])
+		self.assertEqual(self.sessions(), before)
+		self.assertEqual(self.folders(), folders)
+
+	def test_a_run_without_apply_reports_and_changes_nothing(self) -> None:
+		server = self.serve()
+
+		process = self.run_script(server)
+
+		self.assertEqual((process.returncode, process.stderr), (0, ""))
+		lines = process.stdout.splitlines()
+		self.assertEqual(self.sessions(), {})
+		self.assertEqual(self.folders(), set())
+		self.assertEqual(sorted(line for line in lines if line.startswith("would create ")), sorted(f"would create {path}" for path in self.tree()))
+		self.assertEqual(lines[-1], "would done: 6 created, 0 updated, 0 deleted, 0 conflicts")
+
+	def test_a_dry_run_leaves_a_changed_tree_alone(self) -> None:
+		server = self.serve()
+		self.sync(server)
+		self.amend(self.sessions()["Munich/Access Switch/lab-sw1"], name="renamed")
+		before = self.sessions()
+		folders = self.folders()
+
+		process = self.run_script(server)
+
+		self.assertEqual(process.returncode, 0)
+		self.assertIn("would move Munich/Access Switch/renamed -> Munich/Access Switch/lab-sw1", process.stdout.splitlines())
+		self.assertEqual(process.stdout.splitlines()[-1], "would done: 0 created, 1 updated, 0 deleted, 0 conflicts")
+		self.assertEqual(self.sessions(), before)
+		self.assertEqual(self.folders(), folders)
+
+	def test_paging_follows_the_offset_the_script_computes_and_never_the_next_link(self) -> None:
+		server = self.serve(max_limit=3)
+
+		self.sync(server)
+
+		self.assertEqual(self.view(), self.tree())
+		offsets = [request.query["offset"][0] for request in server.requests if request.path == DEVICE_TABLE]
+		self.assertEqual(offsets, ["0", "3", "6"])
+		self.assertEqual({request.status for request in server.requests}, {200})
+		self.assertTrue(all(request.query["limit"] == ["200"] for request in server.requests))
+
+	# endregion
+
+	# region Moving, updating and deleting
+
+	def test_a_renamed_session_and_a_session_moved_by_hand_go_back_where_the_device_belongs(self) -> None:
+		server = self.serve()
+		self.sync(server)
+		sessions = self.sessions()
+		self.amend(sessions["Berlin/Floor 1/Room 101/Core Switch/core-sw1"], name="old-name")
+		self.amend(sessions["Munich/Access Switch/lab-sw1"], folder=None)
+
+		lines = self.sync(server)
+
+		self.assertEqual(self.view(), self.tree())
+		self.assertIn("move Berlin/Floor 1/Room 101/Core Switch/old-name -> Berlin/Floor 1/Room 101/Core Switch/core-sw1", lines)
+		self.assertIn("move lab-sw1 -> Munich/Access Switch/lab-sw1", lines)
+		self.assertEqual(lines[-1], "done: 0 created, 2 updated, 0 deleted, 0 conflicts")
+
+	def test_a_new_root_moves_the_tree_and_the_emptied_folders_go(self) -> None:
+		server = self.serve()
+		self.sync(server, "root=Inventory")
+		self.assertEqual(set(self.view()), {f"Inventory/{path}" for path in self.tree()})
+		manual = self.add_manual("Elsewhere", "manual-sw")
+
+		lines = self.sync(server)
+
+		self.assertEqual(self.view(), {**self.tree(), "Elsewhere/manual-sw": ("192.0.2.1", "", None)})
+		self.assertEqual(lines[-1], "done: 0 created, 6 updated, 11 deleted, 0 conflicts")
+		self.assertIn("delete folder Inventory/Berlin/Floor 1/Room 101/Core Switch", lines)
+		self.assertIn("delete folder Inventory", lines)
+		self.assertEqual({path for path in self.folders() if path.startswith("Inventory")}, set())
+		self.assertEqual(self.sessions()["Elsewhere/manual-sw"]["id"], manual["id"])
+
+	def test_a_device_that_is_filtered_out_loses_its_session_and_the_folders_it_emptied(self) -> None:
+		server = self.serve()
+		self.sync(server)
+		self.add_manual("Munich/Cage B", "manual-sw")
+
+		lines = self.sync(server, "exclude_tags=lab")
+
+		self.assertEqual(set(self.view()), {path for path in self.tree() if not path.startswith("Munich/")} | {"Munich/Cage B/manual-sw"})
+		self.assertIn("delete Munich/Access Switch/lab-sw1", lines)
+		self.assertIn("delete Munich/Cage B/Access Switch/lab-sw2", lines)
+		self.assertIn("delete folder Munich/Access Switch", lines)
+		self.assertIn("delete folder Munich/Cage B/Access Switch", lines)
+		self.assertNotIn("delete folder Munich/Cage B", lines)
+		self.assertNotIn("delete folder Munich", lines)
+		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 4 deleted, 0 conflicts")
+		self.assertEqual(sorted(path for path in self.folders() if path.startswith("Munich")), ["Munich", "Munich/Cage B"])
+
+	def test_a_folder_the_run_did_not_empty_stays(self) -> None:
+		server = self.serve()
+		self.create_folders("Berlin", "Empty by hand")
+		self.sync(server)
+
+		self.sync(server, "include_tags=lab")
+
+		self.assertIn("Berlin/Empty by hand", self.folders())
+		self.assertEqual(set(self.view()), {path for path in self.tree() if path.startswith("Munich/")})
+
+	def test_a_changed_host_description_or_tag_updates_the_session_and_keeps_its_other_tags(self) -> None:
+		server = self.serve()
+		self.sync(server)
+		session = self.sessions()["Berlin/Firewall/edge-fw1"]
+		self.amend(
+			session,
+			description="by hand",
+			tags=["mine", f"inventory:{self.product.name}:127.0.0.1:device:{self.device_id(3)}"],
+			protocol={**session["protocol"], "host": "192.0.2.9"},
+		)
+
+		lines = self.sync(server)
+
+		self.assertEqual(self.view(), self.tree())
+		self.assertIn("update Berlin/Firewall/edge-fw1: host, description, tags", lines)
+		self.assertEqual(set(self.sessions()["Berlin/Firewall/edge-fw1"]["tags"]), {"mine", *self.tags_of(3)})
+		self.assertEqual(lines[-1], "done: 0 created, 1 updated, 0 deleted, 0 conflicts")
+
+	# endregion
+
+	# region Conflicts and filters
+
+	def test_an_untagged_session_with_the_same_name_is_a_conflict_and_is_not_adopted(self) -> None:
+		server = self.serve()
+		manual = self.add_manual("Berlin/Floor 1/Room 101/Core Switch", "core-sw1")
+
+		lines = self.sync(server)
+
+		self.assertIn("conflict Berlin/Floor 1/Room 101/Core Switch/core-sw1: another session already has this name in the folder", lines)
+		self.assertEqual(lines[-1], "done: 5 created, 0 updated, 0 deleted, 1 conflicts")
+		self.assertEqual(self.sessions()["Berlin/Floor 1/Room 101/Core Switch/core-sw1"], manual)
+		self.assertEqual(len(self.sessions()), 6)
+
+	def test_include_and_exclude_tags_match_a_name_or_a_slug_without_regard_to_case(self) -> None:
+		server = self.serve()
+		lab = {path for path in self.tree() if path.startswith("Munich/")}
+
+		self.sync(server, "include_tags=LAB, decommissioning")
+		included = set(self.view())
+		self.wipe()
+		self.sync(server, "exclude_tags=Production")
+		excluded = set(self.view())
+
+		self.assertEqual(included, lab | {"Berlin/Floor 1/Access Switch/spare-sw1"})
+		self.assertEqual(excluded, lab)
+
+	def test_a_device_without_a_name_is_reported_whatever_the_filters_say(self) -> None:
+		server = self.serve()
+
+		lines = self.sync(server, "include_tags=lab")
+
+		self.assertEqual([line for line in lines if line.startswith("skip")], [f"skip device {self.device_id(7)}: it has no name"])
+		self.assertEqual(len(self.sessions()), 2)
+
+	def test_a_device_without_an_ip_is_left_out_unless_require_ip_is_off(self) -> None:
+		server = self.serve()
+
+		self.sync(server)
+		left_out = set(self.view())
+		requested = [request.query.get("has_primary_ip") for request in server.requests if request.path == DEVICE_TABLE]
+		server.requests.clear()
+		lines = self.sync(server, "require_ip=false")
+
+		self.assertNotIn("Munich/Cage B/Access Switch/no-ip-sw1", left_out)
+		self.assertEqual(requested, [["true"]])
+		self.assertEqual([request.query.get("has_primary_ip") for request in server.requests if request.path == DEVICE_TABLE], [None])
+		self.assertEqual(self.view()["Munich/Cage B/Access Switch/no-ip-sw1"], ("no-ip-sw1", "", None))
+		self.assertEqual(lines[-1], "done: 1 created, 0 updated, 0 deleted, 0 conflicts")
+
+	def test_a_device_without_a_rack_gets_an_empty_description_and_rack_info_off_leaves_it_alone(self) -> None:
+		server = self.serve()
+		self.sync(server, "rack_info=false")
+		self.assertEqual({description for _, description, _ in self.view().values()}, {""})
+		self.assertEqual([request.path for request in server.requests if "racks" in request.path], [])
+		session = self.sessions()["Munich/Access Switch/lab-sw1"]
+		self.amend(session, description="kept")
+
+		self.sync(server, "rack_info=false")
+		kept = self.view()["Munich/Access Switch/lab-sw1"][1]
+		self.sync(server)
+
+		self.assertEqual(kept, "kept")
+		self.assertEqual(self.view(), self.tree())
+
+	# endregion
+
+	# region Credentials
+
+	def test_a_label_finds_one_entry_and_a_missing_ambiguous_or_empty_label_leaves_the_credential(self) -> None:
+		server = self.serve()
+
+		self.sync(server)
+
+		credentials = {path: credential for path, (_, _, credential) in self.view().items()}
+		self.assertEqual(credentials["Berlin/Floor 1/Room 101/Core Switch/core-sw1"], NETOPS_RO)
+		self.assertEqual(
+			{path for path, credential in credentials.items() if credential is None},
+			{"Berlin/Firewall/edge-fw1", "Munich/Access Switch/lab-sw1", "Berlin/Floor 1/Access Switch/spare-sw1", "Munich/Cage B/Access Switch/lab-sw2"},
+		)
+
+	def test_an_assigned_credential_is_kept_when_the_label_no_longer_resolves(self) -> None:
+		server = self.serve()
+		self.sync(server)
+		session = self.sessions()["Munich/Access Switch/lab-sw1"]
+		self.amend(session, protocol={**session["protocol"], "credential": NETOPS_RO})
+
+		lines = self.sync(server)
+
+		self.assertEqual(self.view()["Munich/Access Switch/lab-sw1"][2], NETOPS_RO)
+		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
+
+	def test_the_vault_field_is_ignored_when_off_or_when_it_names_another_field(self) -> None:
+		server = self.serve()
+
+		self.sync(server, "use_vault_field=false")
+		off = {credential for _, _, credential in self.view().values()}
+		self.wipe()
+		self.sync(server, "vault_field=owner")
+		other = {credential for _, _, credential in self.view().values()}
+
+		self.assertEqual((off, other), ({None}, {None}))
+
+	# endregion
+
+	# region The API token
+
+	def test_the_token_comes_from_the_script_secret_named_by_auth_name(self) -> None:
+		server = self.serve()
+
+		self.sync(server)
+
+		self.assertEqual({request.authorization for request in server.requests}, {self.product.authorization})
+
+	def test_auth_file_wins_over_the_secret_and_loses_one_trailing_newline(self) -> None:
+		server = self.serve()
+		with tempfile.TemporaryDirectory() as directory:
+			token_file = Path(directory) / "api-token"
+			token_file.write_text(self.product.token + "\n", encoding="utf-8")
+
+			self.sync(server, f"auth_file={token_file}", "auth_name=not-a-secret")
+
+		self.assertEqual({request.authorization for request in server.requests}, {self.product.authorization})
+		self.assertEqual(self.view(), self.tree())
+
+	def test_an_environment_token_is_ignored(self) -> None:
+		server = self.serve()
+		wrong = {"NETBOX_TOKEN": "wrong-netbox-token", "NAUTOBOT_TOKEN": "wrong-nautobot-token", "TRANSITUS_NETBOX_TOKEN": "wrong"}
+
+		process = self.run_script(server, "apply=true", environment=wrong)
+
+		self.assertEqual(process.returncode, 0, process.stderr)
+		self.assertEqual({request.authorization for request in server.requests}, {self.product.authorization})
+
+	def refused(self, *arguments: str, token_key: str | None = None, endpoint_key: str = "endpoint") -> str:
+		"""Runs the script expecting exit code 2 with one line on stderr, and returns that line; nothing else is printed or contacted."""
+		server = self.serve()
+		process = self.run_script(server, "apply=true", *arguments, token_key=token_key, endpoint_key=endpoint_key)
+		self.assertEqual(process.returncode, 2, process.stdout + process.stderr)
+		self.assertEqual(process.stdout, "")
+		self.assertEqual(len(process.stderr.splitlines()), 1, process.stderr)
+		self.assertEqual(server.requests, [])
+		self.assertEqual(self.sessions(), {})
+		return process.stderr.strip()
+
+	def test_a_missing_or_empty_token_file_ends_the_run_naming_the_file(self) -> None:
+		with tempfile.TemporaryDirectory() as directory:
+			missing = Path(directory) / "absent"
+			empty = Path(directory) / "empty"
+			empty.write_text("\n", encoding="utf-8")
+
+			absent_line = self.refused(f"auth_file={missing}")
+			empty_line = self.refused(f"auth_file={empty}")
+
+		self.assertTrue(absent_line.startswith("error: API token from auth_file "), absent_line)
+		self.assertIn(str(missing), absent_line)
+		self.assertTrue(empty_line.endswith("it is empty"), empty_line)
+		self.assertIn(str(empty), empty_line)
+
+	def test_a_secret_the_manifest_does_not_list_is_refused_by_name(self) -> None:
+		line = self.refused("auth_name=" + ("nautobot" if self.secret_name == "netbox" else "netbox"))
+
+		self.assertIn("script secret", line)
+		self.assertIn("not listed", line)
+
+	def test_a_secret_nobody_stored_is_not_found(self) -> None:
+		line = self.refused("auth_name=missing", token_key="other_script_token")
+
+		self.assertTrue(line.startswith("error: API token from script secret missing: "), line)
+		self.assertIn("no script secret `missing`", line)
+
+	def test_a_locked_vault_ends_the_run_naming_the_secret(self) -> None:
+		line = self.refused("auth_name=netbox", token_key="locked_netbox_sync_token", endpoint_key="locked_endpoint")
+
+		self.assertTrue(line.startswith("error: API token from script secret netbox: "), line)
+
+	def test_a_secret_the_script_is_not_allowed_to_read_is_refused(self) -> None:
+		line = self.refused("auth_name=netbox", token_key="other_script_token")
+
+		self.assertIn("script secret netbox", line)
+		self.assertIn("not allowed", line)
+
+	def test_a_wrong_token_is_reported_without_the_token(self) -> None:
+		server = self.serve()
+		with tempfile.TemporaryDirectory() as directory:
+			token_file = Path(directory) / "api-token"
+			token_file.write_text("nbt_wrong.token", encoding="utf-8")
+
+			process = self.run_script(server, "apply=true", f"auth_file={token_file}")
+
+		self.assertEqual(process.returncode, 1)
+		self.assertEqual(process.stderr.strip(), "error: /api/dcim/locations/ answered 403")
+		self.assertNotIn("wrong.token", process.stdout + process.stderr)
+		self.assertEqual(self.sessions(), {})
+
+	def test_a_missing_or_malformed_url_is_a_usage_error(self) -> None:
+		server = self.serve()
+
+		process = self.run_script(server, "url=ftp://example.net")
+		without = self.run_script(server, "url=")
+
+		self.assertEqual(process.returncode, 2)
+		self.assertIn("url must start with http", process.stderr)
+		self.assertEqual(without.returncode, 2)
+		self.assertIn("url is required", without.stderr)
+
+	# endregion
+
+
+class ManifestTests(unittest.TestCase):
+	"""What the scripts declare in their comment block, which the host turns into the scopes and secret names of the run token."""
+
+	@staticmethod
+	def block(script: str, marker: str) -> dict[str, Any]:
+		"""The TOML of the comment block that starts at the `marker` line and ends at the next marker or the first line that is not a comment."""
+		lines = (test_client.PYTHON_DIR / script).read_text(encoding="utf-8").splitlines()
+		body: list[str] = []
+		for line in lines[lines.index(f"# {marker}") + 1 :]:
+			if not line.startswith("#") or line.startswith("# transitus:"):
+				break
+			body.append(line.removeprefix("# ").removeprefix("#"))
+		return tomllib.loads(os.linesep.join(body))
+
+	def test_each_script_asks_for_its_scopes_and_lists_only_its_own_secret(self) -> None:
+		for script, secret in (("example_sync_netbox.py", "netbox"), ("example_sync_nautobot.py", "nautobot")):
+			manifest = self.block(script, "transitus:capabilities")
+			parameters = self.block(script, "transitus:parameters")["parameter"]
+			by_name = {parameter["name"]: parameter for parameter in parameters}
+
+			self.assertEqual(manifest, {"api": ["sessions:read", "sessions:write", "vault:list", "secrets:read"], "secrets": [secret]}, script)
+			self.assertEqual(by_name["auth_name"]["default"], secret, script)
+			self.assertEqual(by_name["url"]["required"], True, script)
+			self.assertEqual(by_name["apply"]["default"], False, script)
+
+	def test_no_script_reads_the_environment_or_names_a_credential_word_as_a_parameter(self) -> None:
+		for script in ("example_sync_netbox.py", "example_sync_nautobot.py"):
+			source = (test_client.PYTHON_DIR / script).read_text(encoding="utf-8")
+			names = [parameter["name"] for parameter in self.block(script, "transitus:parameters")["parameter"]]
+
+			self.assertNotIn("environ", source, script)
+			self.assertNotIn("getenv", source, script)
+			self.assertFalse([name for name in names if any(word in name for word in ("token", "secret", "credential", "api_key", "password"))], script)
+
+
+class NetboxSyncTests(SyncCases):
+	script = "example_sync_netbox.py"
+	product = NETBOX
+	token_key = "netbox_sync_token"
+	secret_name = "netbox"
+
+
+class NautobotSyncTests(SyncCases):
+	script = "example_sync_nautobot.py"
+	product = NAUTOBOT
+	token_key = "nautobot_sync_token"
+	secret_name = "nautobot"
+	core_description = "Rack R03 (Cage B) U3 front"
+
+	def device_id(self, number: int) -> str:
+		return f"d0000000-0000-4000-8000-{number:012d}"
+
+	def test_a_rack_face_may_be_a_plain_string_or_a_value_and_label_pair(self) -> None:
+		server = self.serve()
+
+		self.sync(server)
+
+		self.assertTrue(self.view()["Berlin/Floor 1/Room 101/Core Switch/core-sw2"][1].endswith("U14 front"))
+		self.assertTrue(self.view()["Berlin/Floor 1/Room 101/Core Switch/core-sw1"][1].endswith("U12 front"))
+		self.assertEqual({request.query["depth"][0] for request in server.requests}, {"1"})
+
+
+# endregion
+
+if __name__ == "__main__":
+	unittest.main()

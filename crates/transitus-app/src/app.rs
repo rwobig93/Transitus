@@ -94,6 +94,7 @@ use crate::child_window::{ChildKind, ChildWindows};
 use crate::chrome_keys::{self, Chord};
 use crate::dialogs::close_held::{self, PendingClose};
 use crate::dialogs::folder_picker::{self, FolderPicker};
+use crate::dialogs::keymaps::{self, KeymapsWindow};
 use crate::dialogs::log_format_help::{self, LogFormatHelp};
 use crate::dialogs::paste_review::{self, Answer, PasteReviews};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
@@ -259,6 +260,10 @@ pub enum Message {
     SessionWarnings(window::Id, session_warnings::Message),
     /// The content of the session log file name help window.
     LogFormatHelp(window::Id, log_format_help::Message),
+    /// The View menu entry: opens the keyboard shortcuts window, or closes it when it is open.
+    ToggleKeymaps,
+    /// The content of the keyboard shortcuts window.
+    Keymaps(window::Id, keymaps::Message),
 }
 
 /// The widget id of the toolbar connect bar's input.
@@ -1290,6 +1295,13 @@ impl App {
             }
             Message::LogFormatHelp(_, log_format_help::Message::Copy(format)) => {
                 return iced::clipboard::write(format);
+            }
+            Message::ToggleKeymaps => return self.toggle_keymaps(),
+            Message::Keymaps(window, keymaps::Message::Close) => {
+                if self.windows.role(window) == Some(WindowRole::Keymaps) {
+                    return self.windows.close_window(window).map(Message::Windows);
+                }
+                return Task::none();
             }
             Message::LogFormatHelp(window, log_format_help::Message::Close) => {
                 if self.windows.role(window) == Some(WindowRole::LogFormatHelp) {
@@ -2627,6 +2639,12 @@ impl App {
                     .map(move |message| Message::LogFormatHelp(window, message));
                 ChildWindows::frame(slim, help)
             }
+            // The window's own keys keep Tab inside it.
+            Some(WindowRole::Keymaps) => {
+                let shortcuts =
+                    KeymapsWindow::current().map(move |message| Message::Keymaps(window, message));
+                ChildWindows::frame(slim, shortcuts)
+            }
             // A window that is still opening or already closed.
             None => space().into(),
         }
@@ -2791,8 +2809,9 @@ impl App {
         .into()
     }
 
-    /// The View menu: one checkbox per part of the window. The session list and the drawer exist
-    /// only in Central mode, so in Session list mode the menu holds the status bar alone.
+    /// The View menu: one checkbox per part of the window, then the keyboard shortcuts window,
+    /// checked while it is open. The session list and the drawer exist only in Central mode, so
+    /// in Session list mode the menu holds the status bar and the shortcuts.
     fn view_entries(&self) -> Vec<MenuEntry<Message>> {
         let prefs = self.panels.view_prefs();
         let entry = |label: &str, item: ViewItem| {
@@ -2809,6 +2828,12 @@ impl App {
             entries.push(entry(strings::VIEW_MENU_DRAWER, ViewItem::Drawer));
         }
         entries.push(entry(strings::VIEW_MENU_STATUS_BAR, ViewItem::StatusBar));
+        entries.push(MenuEntry::Separator);
+        entries.push(
+            MenuItem::new(strings::VIEW_MENU_KEYMAPS, Message::ToggleKeymaps)
+                .checked(self.keymaps_window().is_some())
+                .into(),
+        );
         entries
     }
 
@@ -3708,6 +3733,19 @@ impl App {
                 .info(id)
                 .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
         })
+    }
+
+    /// The keyboard shortcuts window, when one is open.
+    fn keymaps_window(&self) -> Option<window::Id> {
+        self.open_window_of(WindowRole::Keymaps)
+    }
+
+    /// Closes the keyboard shortcuts window when it is open, otherwise opens it.
+    fn toggle_keymaps(&mut self) -> Task<Message> {
+        match self.keymaps_window() {
+            Some(window) => self.windows.close_window(window).map(Message::Windows),
+            None => self.open_child(ChildKind::Keymaps).1,
+        }
     }
 
     /// Opens the session log file name help window, or focuses it when it is already open.
@@ -5920,6 +5958,55 @@ mod tests {
                 .is_none_or(|info| info.lifecycle == Lifecycle::Closing),
             "the window closes"
         );
+    }
+
+    #[test]
+    fn the_keymaps_window_toggles_from_the_view_menu_and_closes_on_its_button() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.panels.load_persisted(dir.path());
+        let open = |app: &App| -> Vec<window::Id> {
+            app.windows
+                .registry()
+                .ids_with_role(WindowRole::Keymaps)
+                .filter(|&id| {
+                    app.windows
+                        .registry()
+                        .info(id)
+                        .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+                })
+                .collect()
+        };
+        let checked = |app: &App| {
+            view_menu_items(app)
+                .into_iter()
+                .find(|(label, _)| label == strings::VIEW_MENU_KEYMAPS)
+                .and_then(|(_, checked)| checked)
+        };
+        let _ = app.update(Message::OpenViewMenu);
+        assert_eq!(checked(&app), Some(false));
+
+        pick_view_item(&mut app, 3);
+        let windows = open(&app);
+        assert_eq!(windows.len(), 1, "the menu entry opens it");
+        let window = windows[0];
+        assert_eq!(app.title(window), strings::keymaps_window_title());
+        drop(app.view(window));
+        let _ = app.update(Message::OpenViewMenu);
+        assert_eq!(checked(&app), Some(true));
+        let _ = app.update(Message::CloseViewMenu);
+
+        let focus = app.update(Message::ToggleKeymaps);
+        assert!(focus.units() > 0, "closing is requested");
+        assert!(open(&app).is_empty(), "the second choice closes it");
+        let _ = app.update(Message::OpenViewMenu);
+        assert_eq!(checked(&app), Some(false));
+
+        let _ = app.update(Message::ToggleKeymaps);
+        let reopened = open(&app);
+        assert_eq!(reopened.len(), 1);
+        let _ = app.update(Message::Keymaps(reopened[0], keymaps::Message::Close));
+        assert!(open(&app).is_empty(), "the Close button closes it");
     }
 
     #[test]
@@ -12503,7 +12590,11 @@ mod tests {
         assert!(app.view_menu.is_open());
         assert_eq!(
             view_menu_items(&app),
-            labels.map(|label| view_item_row(label, true))
+            labels
+                .map(|label| view_item_row(label, true))
+                .into_iter()
+                .chain([view_item_row(strings::VIEW_MENU_KEYMAPS, false)])
+                .collect::<Vec<_>>()
         );
 
         let parts = [
@@ -12524,7 +12615,11 @@ mod tests {
         let _ = app.update(Message::OpenViewMenu);
         assert_eq!(
             view_menu_items(&app),
-            labels.map(|label| view_item_row(label, false))
+            labels
+                .map(|label| view_item_row(label, false))
+                .into_iter()
+                .chain([view_item_row(strings::VIEW_MENU_KEYMAPS, false)])
+                .collect::<Vec<_>>()
         );
         pick_view_item(&mut app, 1);
         assert!(app.panels.view_prefs().shows(ViewItem::Drawer));
@@ -12556,8 +12651,11 @@ mod tests {
 
         assert_eq!(
             view_menu_items(&app),
-            [view_item_row(strings::VIEW_MENU_STATUS_BAR, true)],
-            "the other two are absent, not disabled"
+            [
+                view_item_row(strings::VIEW_MENU_STATUS_BAR, true),
+                view_item_row(strings::VIEW_MENU_KEYMAPS, false),
+            ],
+            "the session list and the drawer are absent, not disabled"
         );
         pick_view_item(&mut app, 0);
         assert!(!app.panels.view_prefs().shows(ViewItem::StatusBar));

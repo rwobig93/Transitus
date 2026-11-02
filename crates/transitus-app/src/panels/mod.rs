@@ -869,6 +869,46 @@ impl Chord {
         }
     }
 
+    /// Every chord, in the order the keyboard shortcuts window lists them.
+    pub const ALL: [Self; 8] = [
+        Self::ToggleSlot(Slot::Left),
+        Self::ToggleSlot(Slot::Bottom),
+        Self::FocusNext,
+        Self::FocusPrevious,
+        Self::Resize(Heading::Left),
+        Self::Resize(Heading::Right),
+        Self::Resize(Heading::Up),
+        Self::Resize(Heading::Down),
+    ];
+
+    /// The keys of the chord ([`Self::of`]), as shown to the user.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ToggleSlot(Slot::Left) => "Ctrl+Alt+Left",
+            Self::ToggleSlot(Slot::Bottom) => "Ctrl+Alt+Down",
+            Self::FocusNext => "F6",
+            Self::FocusPrevious => "Shift+F6",
+            Self::Resize(Heading::Left) => "Ctrl+Alt+Shift+Left",
+            Self::Resize(Heading::Right) => "Ctrl+Alt+Shift+Right",
+            Self::Resize(Heading::Up) => "Ctrl+Alt+Shift+Up",
+            Self::Resize(Heading::Down) => "Ctrl+Alt+Shift+Down",
+        }
+    }
+
+    /// What the chord does.
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::ToggleSlot(Slot::Left) => strings::KEYMAP_TOGGLE_SESSION_LIST,
+            Self::ToggleSlot(Slot::Bottom) => strings::KEYMAP_TOGGLE_DRAWER,
+            Self::FocusNext => strings::KEYMAP_FOCUS_NEXT_REGION,
+            Self::FocusPrevious => strings::KEYMAP_FOCUS_PREVIOUS_REGION,
+            Self::Resize(Heading::Left) => strings::KEYMAP_RESIZE_LEFT,
+            Self::Resize(Heading::Right) => strings::KEYMAP_RESIZE_RIGHT,
+            Self::Resize(Heading::Up) => strings::KEYMAP_RESIZE_UP,
+            Self::Resize(Heading::Down) => strings::KEYMAP_RESIZE_DOWN,
+        }
+    }
+
     fn message(self) -> Message {
         match self {
             Self::Resize(heading) => Message::ResizeDivider(heading),

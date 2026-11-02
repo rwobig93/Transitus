@@ -45,6 +45,7 @@ pub mod close_held;
 pub mod focus;
 pub mod folder_picker;
 pub mod home;
+pub mod keymaps;
 pub mod keys;
 pub mod log_format_help;
 pub mod paste_review;

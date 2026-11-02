@@ -78,11 +78,14 @@ pub enum ChildKind {
     /// The session log file name formats and tokens; at most one is open. The OS or the title bar
     /// closes it directly.
     LogFormatHelp,
+    /// Every keyboard shortcut; at most one is open, and the View menu entry that opens it closes
+    /// it again. The OS or the title bar closes it directly.
+    Keymaps,
 }
 
 impl ChildKind {
     /// Every kind, in the order the settings list them.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Settings,
         Self::ImportExport,
         Self::SessionProperties,
@@ -97,6 +100,7 @@ impl ChildKind {
         Self::ScriptRun,
         Self::SessionWarnings,
         Self::LogFormatHelp,
+        Self::Keymaps,
     ];
 
     /// What the settings call windows of this kind.
@@ -116,6 +120,7 @@ impl ChildKind {
             Self::ScriptRun => strings::WINDOW_SCRIPT_RUN,
             Self::SessionWarnings => strings::WINDOW_SESSION_WARNINGS,
             Self::LogFormatHelp => strings::WINDOW_LOG_FORMAT_HELP,
+            Self::Keymaps => strings::WINDOW_KEYMAPS,
         }
     }
 
@@ -135,6 +140,7 @@ impl ChildKind {
             Self::ScriptRun => WindowRole::ScriptRun,
             Self::SessionWarnings => WindowRole::SessionWarnings,
             Self::LogFormatHelp => WindowRole::LogFormatHelp,
+            Self::Keymaps => WindowRole::Keymaps,
         }
     }
 
@@ -154,6 +160,7 @@ impl ChildKind {
             Self::ScriptRun => WindowKey::ScriptRun,
             Self::SessionWarnings => WindowKey::SessionWarnings,
             Self::LogFormatHelp => WindowKey::LogFormatHelp,
+            Self::Keymaps => WindowKey::Keymaps,
         }
     }
 
@@ -173,6 +180,7 @@ impl ChildKind {
             Self::ScriptRun => Size::new(920.0, 680.0),
             Self::SessionWarnings => Size::new(560.0, 360.0),
             Self::LogFormatHelp => Size::new(720.0, 620.0),
+            Self::Keymaps => Size::new(640.0, 700.0),
         }
     }
 
@@ -192,6 +200,7 @@ impl ChildKind {
             Self::ScriptRun => Size::new(560.0, 400.0),
             Self::SessionWarnings => Size::new(400.0, 240.0),
             Self::LogFormatHelp => Size::new(520.0, 400.0),
+            Self::Keymaps => Size::new(480.0, 360.0),
         }
     }
 
@@ -393,7 +402,7 @@ mod tests {
 
     use super::*;
 
-    const KINDS: [ChildKind; 13] = [
+    const KINDS: [ChildKind; 14] = [
         ChildKind::Settings,
         ChildKind::SessionProperties,
         ChildKind::Credentials,
@@ -407,6 +416,7 @@ mod tests {
         ChildKind::ScriptRun,
         ChildKind::SessionWarnings,
         ChildKind::LogFormatHelp,
+        ChildKind::Keymaps,
     ];
     const MONITOR: Size = Size::new(1920.0, 1080.0);
 
@@ -505,6 +515,11 @@ mod tests {
         assert_eq!(ChildKind::LogFormatHelp.key().name(), "log-format-help");
         assert!(!ChildKind::LogFormatHelp.asks_before_close());
         assert!(!ChildKind::LogFormatHelp.allows_several());
+        assert_eq!(ChildKind::Keymaps.key().name(), "keymaps");
+        assert!(!ChildKind::Keymaps.asks_before_close());
+        assert!(!ChildKind::Keymaps.allows_several());
+        assert_eq!(ChildKind::Keymaps.default_size(), Size::new(640.0, 700.0));
+        assert_eq!(ChildKind::Keymaps.min_size(), Size::new(480.0, 360.0));
     }
 
     #[test]
@@ -960,6 +975,7 @@ mod tests {
             ChildKind::ScriptRun => 11,
             ChildKind::SessionWarnings => 12,
             ChildKind::LogFormatHelp => 13,
+            ChildKind::Keymaps => 14,
         }
     }
 

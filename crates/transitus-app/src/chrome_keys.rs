@@ -43,6 +43,7 @@ use iced::{Subscription, event, window};
 use transitus_core::settings::ConnectBarChord;
 
 use crate::session::status_bar::BarAction;
+use crate::strings;
 use crate::windows::FromWindow;
 
 /// The letter of the connect bar chord under [`ConnectBarChord::CtrlShift`]. Free in the
@@ -196,6 +197,20 @@ impl Chord {
                 ConnectBarChord::Off => return None,
             },
         })
+    }
+
+    /// What the chord does.
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Chord::Settings => strings::KEYMAP_SETTINGS,
+            Chord::Workspace => strings::KEYMAP_WORKSPACE,
+            Chord::ProfileEditors => strings::KEYMAP_PROFILE_EDITORS,
+            Chord::View => strings::KEYMAP_VIEW_MENU,
+            Chord::Reconnect => strings::KEYMAP_RECONNECT,
+            Chord::Disconnect => strings::KEYMAP_DISCONNECT,
+            Chord::Sftp => strings::KEYMAP_SFTP,
+            Chord::ConnectBar => strings::KEYMAP_CONNECT_BAR,
+        }
     }
 
     /// The chord a key press stands for under the current setting: exactly the chord's own

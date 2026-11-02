@@ -54,7 +54,8 @@ The **View** button (an eye icon) in the toolbar, left of **Settings**, opens a 
 - Hiding the session list also removes its tab at the left edge, and hiding the drawer removes the tabs along the bottom edge. Neither keeps the keyboard, an open overlay or a drop target while hidden
 - Hiding the status bar removes it from the main window and from every extra window, and with it the session segment and the remote keyboard indicator; their shortcuts still work. Extra windows have no toolbar, so the main window's **View** menu is the one switch. The warnings pill is not lost: while the active tab has warnings it sits in the toolbar left of **View**, and an extra window shows a strip with the pill alone at its bottom edge
 - While a part is hidden, Ctrl+Alt+Left (session list) and Ctrl+Alt+Down (drawer) do nothing, F6 skips it and Ctrl+Shift+F (Open SFTP) does nothing unless an SFTP panel is already open to close
-- In Session list mode the session list is the window itself and there is no drawer, so the menu offers **Status Bar** only
+- **Keyboard shortcuts**, below a line at the end of the menu, opens a window that lists every shortcut in groups, with the connect bar chord you chose in Settings. It is checked while the window is open, and choosing it again closes the window. It has no shortcut of its own
+- In Session list mode the session list is the window itself and there is no drawer, so the menu offers **Status Bar** and **Keyboard shortcuts** only
 - A terminal or remote desktop that holds the keyboard keeps Tab for itself, so Ctrl+Shift+M opens the menu from anywhere in the main window. The arrow keys move, Enter toggles an item and closing the menu returns the keyboard to the workspace; a menu opened with the button returns it to the **View** button. A remote host never receives Ctrl+Shift+M
 
 ## Title bar

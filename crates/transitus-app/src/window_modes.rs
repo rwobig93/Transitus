@@ -1142,7 +1142,8 @@ impl WindowModes {
             | WindowRole::ScriptProperties
             | WindowRole::ScriptRun
             | WindowRole::SessionWarnings
-            | WindowRole::LogFormatHelp => {
+            | WindowRole::LogFormatHelp
+            | WindowRole::Keymaps => {
                 self.children.remember(&closed);
                 Task::none()
             }
@@ -1260,6 +1261,7 @@ impl WindowModes {
             Some(WindowRole::SessionWarnings) => strings::secondary_window_title(None),
             Some(WindowRole::Update) => strings::update_window_title(),
             Some(WindowRole::LogFormatHelp) => strings::log_format_help_window_title(),
+            Some(WindowRole::Keymaps) => strings::keymaps_window_title(),
             Some(WindowRole::Main) | None => main_window_title(),
         }
     }

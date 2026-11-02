@@ -27,6 +27,8 @@ Done when the tab shows your shell prompt. More: [Local shell](sessions.md#local
 | Toolbar (top) | The [connect bar](sessions.md#connect-bar), the vault buttons, the **View** menu (the eye icon, Ctrl+Shift+M) and **Settings** (Ctrl+Shift+P) |
 | Status bar (bottom) | The state of the active session, a pill that opens the session's warnings in their own window, and update notices. Hide it from the [View menu](window-modes.md#view-menu) |
 
+Every keyboard shortcut is listed in **View** > **Keyboard shortcuts**
+
 ![The Transitus main window with the session tree on the left and a terminal tab in the middle](../assets/screenshots/main-dark.png)
 
 ## 3. Add and open an SSH session

@@ -57,6 +57,7 @@ pub enum WindowKey {
     ScriptRun,
     SessionWarnings,
     LogFormatHelp,
+    Keymaps,
 }
 
 impl WindowKey {
@@ -78,6 +79,7 @@ impl WindowKey {
             Self::ScriptRun => "script-run",
             Self::SessionWarnings => "session-warnings",
             Self::LogFormatHelp => "log-format-help",
+            Self::Keymaps => "keymaps",
         }
     }
 }

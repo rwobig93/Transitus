@@ -22,6 +22,7 @@ mod file_browser;
 mod files;
 mod import_export;
 mod keyboard_layout;
+mod keymap;
 mod layout;
 mod local_time;
 mod modal_gate;

@@ -81,6 +81,53 @@ pub const NAV_VIEW: &str = "View";
 pub const VIEW_MENU_SESSION_LIST: &str = "Session List";
 pub const VIEW_MENU_DRAWER: &str = "Extensibility Drawer";
 pub const VIEW_MENU_STATUS_BAR: &str = "Status Bar";
+pub const VIEW_MENU_KEYMAPS: &str = "Keyboard shortcuts";
+
+// Keyboard shortcuts window
+pub const KEYMAPS_TITLE: &str = "Keyboard shortcuts";
+pub const KEYMAPS_CLOSE: &str = "Close";
+pub const KEYMAP_GROUP_TABS: &str = "Tabs and tiles";
+pub const KEYMAP_GROUP_APPLICATION: &str = "Application";
+pub const KEYMAP_GROUP_PANELS: &str = "Panels";
+pub const KEYMAP_GROUP_TERMINAL: &str = "Terminal and remote display";
+pub const KEYMAP_NEW_TAB: &str = "New tab";
+pub const KEYMAP_CLOSE_TAB: &str = "Close tab";
+pub const KEYMAP_NEXT_TAB: &str = "Next tab";
+pub const KEYMAP_PREVIOUS_TAB: &str = "Previous tab";
+pub const KEYMAP_SPLIT_SIDE_BY_SIDE: &str = "Split the tile side by side";
+pub const KEYMAP_SPLIT_ABOVE_BELOW: &str = "Split the tile above and below";
+pub const KEYMAP_TOGGLE_MAXIMIZE: &str = "Maximize or restore the tile";
+pub const KEYMAP_FOCUS_LEFT: &str = "Focus the tile to the left";
+pub const KEYMAP_FOCUS_RIGHT: &str = "Focus the tile to the right";
+pub const KEYMAP_FOCUS_UP: &str = "Focus the tile above";
+pub const KEYMAP_FOCUS_DOWN: &str = "Focus the tile below";
+pub const KEYMAP_DISPLAY_KEYBOARD: &str = "Give the keyboard to the remote display";
+pub const KEYMAP_SETTINGS: &str = "Open Settings";
+pub const KEYMAP_WORKSPACE: &str = "Focus the workspace";
+pub const KEYMAP_PROFILE_EDITORS: &str = "Open the profile editors";
+pub const KEYMAP_VIEW_MENU: &str = "Open the View menu";
+pub const KEYMAP_RECONNECT: &str = "Reconnect the active tab";
+pub const KEYMAP_DISCONNECT: &str = "Disconnect the active tab";
+pub const KEYMAP_SFTP: &str = "Open file transfer for the active tab";
+pub const KEYMAP_CONNECT_BAR: &str = "Focus the connect bar";
+pub const KEYMAP_TOGGLE_SESSION_LIST: &str = "Show or hide the session list";
+pub const KEYMAP_TOGGLE_DRAWER: &str = "Show or hide the drawer";
+pub const KEYMAP_FOCUS_NEXT_REGION: &str = "Move to the next region";
+pub const KEYMAP_FOCUS_PREVIOUS_REGION: &str = "Move to the previous region";
+pub const KEYMAP_RESIZE_LEFT: &str = "Move the focused divider left";
+pub const KEYMAP_RESIZE_RIGHT: &str = "Move the focused divider right";
+pub const KEYMAP_RESIZE_UP: &str = "Move the focused divider up";
+pub const KEYMAP_RESIZE_DOWN: &str = "Move the focused divider down";
+pub const KEYMAP_CLOSE_OVERLAY: &str = "Close a panel overlay";
+pub const KEYMAP_COPY: &str = "Copy the selection";
+pub const KEYMAP_PASTE: &str = "Paste";
+pub const KEYMAP_ACCEPT_CLIPBOARD: &str = "Accept a clipboard request";
+pub const KEYMAP_FULL_SCREEN: &str = "Show the remote display full screen";
+
+/// The title of the keyboard shortcuts window.
+pub fn keymaps_window_title() -> String {
+    format!("{KEYMAPS_TITLE} - {APP_NAME}")
+}
 
 // Settings screen: structure
 pub const SETTINGS_TITLE: &str = "Settings";
@@ -5658,6 +5705,7 @@ pub const WINDOW_SCRIPT_PROPERTIES: &str = "Script properties";
 pub const WINDOW_SCRIPT_RUN: &str = "Script results";
 pub const WINDOW_SESSION_WARNINGS: &str = "Session warnings";
 pub const WINDOW_LOG_FORMAT_HELP: &str = "Log file name help";
+pub const WINDOW_KEYMAPS: &str = "Keyboard shortcuts";
 
 pub fn window_memory_label(not_remembered: usize) -> String {
     match not_remembered {

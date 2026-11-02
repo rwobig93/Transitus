@@ -44,7 +44,18 @@ pub(super) struct Rig {
 
 impl Rig {
     pub(super) fn new(h: Harness) -> Self {
+        Self::with_vault(h, VaultSlot::default(), |_| {})
+    }
+
+    /// A rig whose host reads `vault`, with `before_open` applied to the automation before it
+    /// opens.
+    pub(super) fn with_vault(
+        h: Harness,
+        vault: VaultSlot,
+        before_open: impl FnOnce(&mut Automation),
+    ) -> Self {
         let mut automation = Automation::default();
+        before_open(&mut automation);
         let mut panels = Panels::<crate::app::Message>::default();
         panels
             .register(ScriptsPanel::default(), crate::panels::Slot::Bottom)
@@ -60,7 +71,7 @@ impl Rig {
             &h.dir.path().join(ScriptLibrary::DIR_NAME),
             LockedFields::default(),
             PolicyBaseline::default(),
-            VaultSlot::default(),
+            vault,
             &mut panels,
         );
         let clock = ManualClock::new();
@@ -141,7 +152,7 @@ impl Rig {
     }
 
     /// Waits for the run that started and returns whether it succeeded, with its lines.
-    async fn finished(&mut self) -> (bool, Vec<String>) {
+    pub(super) async fn finished(&mut self) -> (bool, Vec<String>) {
         let mut lines = Vec::new();
         loop {
             match tokio::time::timeout(RUN_TIMEOUT, self.rx.recv())

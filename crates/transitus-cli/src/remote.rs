@@ -17,9 +17,10 @@ use tokio::task::JoinHandle;
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 use transitus_script::api::{
-    ApiError, CallOrigin, CancelToken, ErrorKind, Request, SecretGrant, SendResult, TabAccess,
+    ApiError, CallOrigin, CancelToken, ErrorKind, Request, RunKey, SecretGrant, SecretValue,
+    SendResult, TabAccess,
 };
-use transitus_script::host::{ApiBackend, BackendFuture};
+use transitus_script::host::{ApiBackend, BackendFuture, RunSecrets};
 use transitus_script::python::{IssuedToken, TokenIssuer};
 use transitus_script::rpc::protocol::{ISSUE_TOKEN, REVOKE_TOKEN, SET_ORIGIN};
 use transitus_script::rpc::{
@@ -150,6 +151,12 @@ impl Link {
         }
         if origin.local_shells().allowed() {
             params["local_shells"] = json!(true);
+        }
+        if let Some(script) = origin.script() {
+            params["script"] = json!(script);
+        }
+        if !origin.script_secrets().is_empty() {
+            params["secrets"] = json!(origin.script_secrets());
         }
         params
     }
@@ -307,10 +314,42 @@ impl GuiConnection {
     }
 }
 
-/// The API of a running Transitus as the backend of in-process scripts.
-pub struct RemoteApi(pub Arc<GuiConnection>);
+/// The API of a running Transitus as the backend of in-process scripts. The script secret
+/// values a run reads or writes pass through here, so they are watched here too and the run's
+/// output in this process shows `<secret>` instead.
+pub struct RemoteApi {
+    gui: Arc<GuiConnection>,
+    secrets: RunSecrets,
+}
+
+impl RemoteApi {
+    pub fn new(gui: Arc<GuiConnection>) -> Self {
+        Self {
+            gui,
+            secrets: RunSecrets::new(),
+        }
+    }
+
+    /// Watches `value` for the run of `origin`, if it is one.
+    fn watch(&self, origin: &CallOrigin, value: &str) -> Result<(), ApiError> {
+        match origin.run() {
+            Some(run) => self
+                .secrets
+                .watch(run, &SecretValue::new(Secret::new(value.to_owned()))),
+            None => Ok(()),
+        }
+    }
+}
 
 impl ApiBackend for RemoteApi {
+    fn end_run(&self, run: &RunKey) {
+        self.secrets.forget_run(run);
+    }
+
+    fn mask(&self, run: &RunKey, text: &str) -> String {
+        self.secrets.mask(run, text)
+    }
+
     /// The origin travels on the connection (`rpc.set_origin`, sent before the call whenever
     /// the connection is not already made as it, such as after a reconnect), so the running
     /// Transitus never sees the call as anyone else's.
@@ -321,12 +360,19 @@ impl ApiBackend for RemoteApi {
         cancel: &'a CancelToken,
     ) -> BackendFuture<'a, Value> {
         Box::pin(async move {
+            if let Request::SetScriptSecret(set) = &request {
+                self.watch(origin, set.value.expose_secret())?;
+            }
+            let reads_secret = matches!(request, Request::GetScriptSecret(_));
             let method = request.method();
             let params = params_of(request)?;
             let result = self
-                .0
+                .gui
                 .call_until_cancelled(method, params, origin.clone(), cancel)
                 .await?;
+            if reads_secret && let Some(read) = result.get("value").and_then(Value::as_str) {
+                self.watch(origin, read)?;
+            }
             Ok(current_result(method, result))
         })
     }
@@ -412,6 +458,12 @@ impl TokenIssuer for RemoteIssuer {
         if let Some(tab) = claims.tab {
             params["tab"] = json!(tab);
         }
+        if let Some(script) = &claims.script {
+            params["script"] = json!(script);
+        }
+        if !claims.secrets.is_empty() {
+            params["secrets"] = json!(claims.secrets);
+        }
         let mut issued = self.0.call_blocking(ISSUE_TOKEN, params)?;
         let malformed = || ApiError::new(ErrorKind::Unavailable, "the issued token is malformed");
         let id: TokenId = serde_json::from_value(issued["id"].take()).map_err(|_| malformed())?;
@@ -430,6 +482,7 @@ impl TokenIssuer for RemoteIssuer {
 
 #[cfg(test)]
 mod tests {
+    use transitus_core::model::{ScriptIdentity, ScriptSecretName};
     use transitus_script::api::LocalShellAccess;
 
     use super::*;
@@ -536,7 +589,7 @@ mod tests {
             let request = Request::from_json("ui.confirm", json!({ "title": "Go?" })).expect("ui");
             let cancel = CancelToken::new();
             self.runtime
-                .block_on(RemoteApi(self.gui.clone()).call_as(request, origin, &cancel))
+                .block_on(RemoteApi::new(self.gui.clone()).call_as(request, origin, &cancel))
         }
     }
 
@@ -713,7 +766,7 @@ mod tests {
                 .expect("send");
             let cancel = CancelToken::new();
             self.runtime
-                .block_on(RemoteApi(self.gui.clone()).call_as(request, origin, &cancel))
+                .block_on(RemoteApi::new(self.gui.clone()).call_as(request, origin, &cancel))
         }
     }
 
@@ -782,6 +835,99 @@ mod tests {
         assert_eq!((&bound["tab"], bound.get("any_tab")), (&json!(7), None));
         assert_eq!((any.get("tab"), &any["any_tab"]), (None, &json!(true)));
         assert!(unbound.get("tab").is_none() && unbound.get("any_tab").is_none());
+    }
+
+    fn netbox_sync() -> (ScriptIdentity, ScriptSecretName) {
+        (
+            ScriptIdentity::parse("network/netbox_sync.lua").expect("identity"),
+            ScriptSecretName::parse("netbox").expect("name"),
+        )
+    }
+
+    #[test]
+    fn the_wire_origin_carries_the_script_identity_and_the_listed_secrets() {
+        let (script, name) = netbox_sync();
+        let origin = CallOrigin::new("netbox_sync.lua", false);
+
+        let plain = Link::origin_params(&origin);
+        let scripted =
+            Link::origin_params(&origin.with_script(Some(script)).with_script_secrets([name]));
+
+        assert_eq!((plain.get("script"), plain.get("secrets")), (None, None));
+        assert_eq!(scripted["script"], json!("network/netbox_sync.lua"));
+        assert_eq!(scripted["secrets"], json!(["netbox"]));
+    }
+
+    /// The GUI side's answer to `secrets.get` of `netbox` as `origin`: past the API's checks
+    /// it reaches the stand-in GUI's host, which has no vault.
+    fn forwarded_secret_read(served: &Served, origin: &CallOrigin) -> ApiError {
+        let request = Request::from_json("secrets.get", json!({ "name": "netbox" })).expect("get");
+        served
+            .runtime
+            .block_on(RemoteApi::new(served.gui.clone()).call_as(
+                request,
+                origin,
+                &CancelToken::new(),
+            ))
+            .expect_err("the stand-in GUI has no vault")
+    }
+
+    #[test]
+    fn a_forwarded_script_secret_call_reaches_the_gui_as_the_run_of_its_script() {
+        let served = Served::start();
+        let (script, name) = netbox_sync();
+        let run = CallOrigin::new("netbox_sync.lua", false)
+            .with_run(transitus_script::api::RunKey::generate());
+
+        let anonymous = forwarded_secret_read(&served, &run);
+        let scripted = forwarded_secret_read(
+            &served,
+            &run.with_script(Some(script)).with_script_secrets([name]),
+        );
+
+        assert_eq!(anonymous.kind, ErrorKind::PermissionDenied);
+        assert!(
+            anonymous.message.contains("only a script run"),
+            "{anonymous:?}"
+        );
+        assert_eq!(scripted.kind, ErrorKind::Unavailable, "{scripted:?}");
+    }
+
+    #[test]
+    fn an_issued_token_carries_the_script_identity_and_the_listed_secrets_to_the_gui() {
+        let served = Served::start();
+        let issuer = RemoteIssuer(served.gui.clone());
+        let (script, name) = netbox_sync();
+        let read = |claims: &RunClaims| {
+            let token = issuer
+                .issue(&[Scope::SecretsRead], Duration::from_secs(60), claims)
+                .expect("issued");
+            served
+                .runtime
+                .block_on(async {
+                    RpcClient::connect(&served.endpoint, token.expose())
+                        .await?
+                        .call("secrets.get", json!({ "name": "netbox" }))
+                        .await
+                })
+                .expect_err("the stand-in GUI has no vault")
+        };
+        let claims = RunClaims::new("job.py", false, transitus_script::api::RunKey::generate());
+
+        let anonymous = read(&claims);
+        let scripted = read(
+            &claims
+                .clone()
+                .with_script(Some(script))
+                .with_secrets(vec![name]),
+        );
+
+        assert_eq!(anonymous.code(), Some(RpcErrorCode::PermissionDenied));
+        assert_eq!(
+            scripted.code(),
+            Some(RpcErrorCode::Unavailable),
+            "{scripted}"
+        );
     }
 
     #[test]

@@ -166,7 +166,7 @@ async fn an_unanswered_prompt_times_out_after_its_timeout_ms() {
 }
 
 #[tokio::test]
-async fn the_api_reports_version_1_1() {
+async fn the_api_reports_version_1_4() {
     let f = fixture();
 
     let version = f.call("api.version", Value::Null).await.expect("version");

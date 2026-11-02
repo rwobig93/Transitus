@@ -14,7 +14,7 @@ use transitus_script::api::{
 };
 use transitus_script::host::{
     BuiltinRunGate, Dispatch, EngineRegistry, Limits, RunOrigin, RunRequest, Script, ScriptGrants,
-    ScriptHost,
+    ScriptHost, ScriptIdentities,
 };
 use transitus_script::python::PythonRunner;
 use transitus_script::rpc::LocalApiState;
@@ -313,18 +313,32 @@ impl<'a> ScriptRun<'a> {
         );
         let mut registry = EngineRegistry::builtin();
         registry.register_external(PythonRunner::EXTENSION, Arc::new(runner));
-        let mut host = ScriptHost::with_backend(Arc::new(RemoteApi(gui.clone())), registry)
-            .with_limits(self.limits());
-        // Opening the settings creates their folder, which a forwarded run otherwise never
-        // touches; without a grants file there is nothing to read them for.
         let paths = self.env.paths_for(self.args.data_dir.as_deref());
-        if paths.config.join(ScriptGrants::FILE_NAME).is_file() {
-            match settings::load_effective(&paths.config) {
-                Ok((effective, _, _)) => host = host.with_grants(grants(&paths, &effective)),
-                Err(err) => self.output.note(&format!(
-                    "the settings cannot be read, so the grants file is not used: {err}"
-                )),
+        // Opening the settings creates their folder, which a forwarded run otherwise never
+        // touches: they are read only when the file is there, for the library folder they name.
+        let effective = if paths.config.join(settings::SETTINGS_FILE_NAME).is_file() {
+            settings::load_effective(&paths.config)
+                .map(|(effective, _, _)| Some(effective))
+                .map_err(|err| err.to_string())
+        } else {
+            Ok(None)
+        };
+        let mut host = ScriptHost::with_backend(Arc::new(RemoteApi::new(gui.clone())), registry)
+            .with_limits(self.limits());
+        match effective {
+            Ok(effective) => {
+                let library = library_root(&paths, effective.as_ref());
+                if paths.config.join(ScriptGrants::FILE_NAME).is_file() {
+                    host = host.with_grants(ScriptGrants::in_config_dir(&paths.config, &library));
+                }
+                host = host.with_identities(self.identities(library));
             }
+            // Without the library folder the run has no identity, so it reaches no script
+            // secret rather than one meant for another file.
+            Err(err) => self.output.note(&format!(
+                "the settings cannot be read, so the grants file is not used and the script has \
+                 no identity for script secrets: {err}"
+            )),
         }
         Prepared {
             host,
@@ -360,7 +374,10 @@ impl<'a> ScriptRun<'a> {
         let host = HeadlessHost::with_vault(vault.clone());
         let api = Api::open(&paths.data, locked, Arc::new(host))
             .map_err(|err| Failure::internal(format!("the store cannot be opened: {err}")))?;
-        let api = Arc::new(api.with_scrollback_cap(effective.terminal_scrollback_cap));
+        let api = Arc::new(
+            api.with_scrollback_cap(effective.terminal_scrollback_cap)
+                .with_script_secrets_forbidden(self.env.policy.forbids_script_secrets()),
+        );
         let mut registry = EngineRegistry::builtin();
         let server = if python {
             let server = TransientApi::start(api.clone(), state, self.runtime)?;
@@ -370,16 +387,28 @@ impl<'a> ScriptRun<'a> {
         } else {
             None
         };
+        let library = library_root(&paths, Some(&effective));
         Ok(Prepared {
             host: ScriptHost::new(api, registry)
                 .with_limits(self.limits())
-                .with_grants(grants(&paths, &effective)),
+                .with_grants(ScriptGrants::in_config_dir(&paths.config, &library))
+                .with_identities(self.identities(library)),
             mode: format!("headless on {}", paths.data.display()),
             gui: None,
             server,
             vault: Some(vault),
             _lock: Some(lock),
         })
+    }
+
+    /// What tells this run's script apart for script secrets: the library folder `library` and
+    /// the installed built-in scripts, as the window has them.
+    fn identities(&self, library: PathBuf) -> ScriptIdentities {
+        let identities = ScriptIdentities::new(library);
+        match self.env.builtin.root() {
+            Some(root) => identities.with_builtin_root(root),
+            None => identities,
+        }
     }
 
     fn limits(&self) -> Limits {
@@ -438,12 +467,11 @@ fn malformed(err: &serde_json::Error) -> Failure {
     ))
 }
 
-/// The grants file of the config folder, for scripts of the library folder the settings name
-/// (as the GUI resolves it), so a library script run here gets what it gets in the GUI.
-fn grants(paths: &Paths, effective: &EffectiveSettings) -> ScriptGrants {
-    let library = ScriptLibrarySetting::new(effective.script_library_dir.as_deref())
-        .root_or(paths.data.join(SCRIPTS_DIR_NAME));
-    ScriptGrants::in_config_dir(&paths.config, &library)
+/// The library folder the settings name (as the GUI resolves it), `<data>/scripts` without
+/// settings, so a library script run here has the grants and the identity it has in the GUI.
+fn library_root(paths: &Paths, effective: Option<&EffectiveSettings>) -> PathBuf {
+    let configured = effective.and_then(|effective| effective.script_library_dir.as_deref());
+    ScriptLibrarySetting::new(configured).root_or(paths.data.join(SCRIPTS_DIR_NAME))
 }
 
 /// How a supervised run ended.

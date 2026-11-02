@@ -18,8 +18,8 @@ use transitus_cli::{
 };
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    CredentialChoice, CredentialRef, ProtocolConfig, Session, SessionId, SshAuthMethod,
-    SshSessionConfig, TerminalSettings,
+    CredentialChoice, CredentialRef, ProtocolConfig, ScriptIdentity, ScriptSecretName, Session,
+    SessionId, SshAuthMethod, SshSessionConfig, TerminalSettings,
 };
 use transitus_core::storage::TypedStore;
 use transitus_import::{Importer, NativeImporter, Passphrase};
@@ -117,6 +117,7 @@ impl KeyringStore for MemoryKeyring {
 #[derive(Clone, Default)]
 struct TogglePolicy {
     forbidden: Arc<AtomicBool>,
+    script_secrets_forbidden: Arc<AtomicBool>,
     warnings: Arc<Mutex<Vec<String>>>,
 }
 
@@ -134,6 +135,10 @@ impl TogglePolicy {
 impl UnlockPolicy for TogglePolicy {
     fn forbids_unattended_unlock(&self) -> bool {
         self.forbidden.load(Ordering::SeqCst)
+    }
+
+    fn forbids_script_secrets(&self) -> bool {
+        self.script_secrets_forbidden.load(Ordering::SeqCst)
     }
 
     fn take_warnings(&self) -> Vec<String> {
@@ -296,6 +301,11 @@ impl Lab {
         self.data().join("vault")
     }
 
+    /// The installed built-in scripts of this lab's runs; empty until a test writes one.
+    fn builtin_dir(&self) -> PathBuf {
+        self.dir.path().join(BuiltinLibrary::DIR_NAME)
+    }
+
     fn vault_id(&self) -> Uuid {
         Vault::open(&self.vault_dir()).expect("open").id()
     }
@@ -326,7 +336,11 @@ impl Lab {
             endpoint: None,
             tokens: Box::new(NoToken),
             python: PythonConfig::installed(Path::new("no-such-install")),
-            builtin: BuiltinLibrary::default(),
+            builtin: if self.builtin_dir().is_dir() {
+                BuiltinLibrary::new(self.builtin_dir())
+            } else {
+                BuiltinLibrary::default()
+            },
             keys: Arc::new(self.keys()),
             policy: Arc::new(self.policy.clone()),
             console: Box::new(self.console.clone()),
@@ -370,10 +384,15 @@ impl Lab {
     fn run_lua(&self, source: &str) -> (Exit, String) {
         let script = self.dir.path().join("job.lua");
         std::fs::write(&script, source).expect("script");
+        self.run_script(&script.display().to_string())
+    }
+
+    /// Runs the script `script` (a path or `builtin:<name>`) headless from no terminal.
+    fn run_script(&self, script: &str) -> (Exit, String) {
         let line = [
             "transitus-cli",
             "run-script",
-            &script.display().to_string(),
+            script,
             "--data-dir",
             &self.data_arg(),
         ];
@@ -1201,4 +1220,217 @@ fn enable_status_and_export_consult_the_policy_problems() {
     )
     .expect("export");
     assert_eq!(lab.policy.unreported(), 0, "export reports them");
+}
+
+// ---- script secrets ----------------------------------------------------------------------
+
+const NETBOX_TOKEN: &str = "nbt_headless-netbox-token";
+const OTHER_TOKEN: &str = "other-headless-token";
+const FRESH_TOKEN: &str = "fresh-headless-token";
+
+/// Reads `netbox` (listed, allowed), `other` (listed, not allowed) and `unlisted` (not in the
+/// manifest), then creates `fresh`.
+const SECRETS_SCRIPT: &str = r#"
+-- transitus:capabilities
+-- api = ["secrets:read", "secrets:write"]
+-- secrets = ["netbox", "other", "fresh"]
+local value = transitus.secrets.get{ name = "netbox" }.value
+print("netbox", value == "nbt_headless-netbox-token", value)
+local function says(err, text)
+    return string.find(tostring(err), text, 1, true) ~= nil
+end
+local ok, err = pcall(transitus.secrets.get, { name = "other" })
+print("other", ok, says(err, "is not allowed to use script secret `other`"))
+ok, err = pcall(transitus.secrets.get, { name = "unlisted" })
+print("unlisted", ok, says(err, "`unlisted` is not listed in this script's manifest"))
+print("fresh", transitus.secrets.set{ name = "fresh", value = "fresh-headless-token" }.created)
+"#;
+
+fn secret_name(name: &str) -> ScriptSecretName {
+    ScriptSecretName::parse(name).expect("name")
+}
+
+impl Lab {
+    /// The vault unlocked with the master password, as the window has it.
+    fn master_vault(&self) -> Vault {
+        let kek = MasterPasswordKek::for_tests(Secret::new(MASTER.to_owned())).expect("kek");
+        let mut vault = Vault::open(&self.vault_dir()).expect("open");
+        vault.unlock(&kek).expect("unlock");
+        vault
+    }
+
+    /// Saves the script secret `name` holding `value` and allowing `allowed`.
+    fn save_script_secret(&self, name: &str, value: &str, allowed: &[ScriptIdentity]) {
+        self.master_vault()
+            .save_script_secret(
+                &secret_name(name),
+                Some(Secret::new(value.to_owned())),
+                allowed.to_vec(),
+            )
+            .expect("save");
+    }
+
+    /// The scripts the script secret `name` allows.
+    fn script_secret_allowed(&self, name: &str) -> Vec<ScriptIdentity> {
+        self.master_vault()
+            .script_secret_allowed(&secret_name(name))
+            .expect("allowed")
+    }
+
+    /// Writes `source` at `relative` below `root` and returns its path.
+    fn write_script(root: &Path, relative: &str, source: &str) -> PathBuf {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+        std::fs::write(&path, source).expect("script");
+        path
+    }
+
+    /// The `script-secret-*` lines of the audit log.
+    fn secret_audit(&self) -> Vec<String> {
+        self.audit()
+            .lines()
+            .filter(|line| line.contains(" script-secret-"))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+fn file_identity(path: &Path) -> ScriptIdentity {
+    ScriptIdentity::file(&std::fs::canonicalize(path).expect("real path")).expect("identity")
+}
+
+fn assert_no_script_secret(text: &str) {
+    for secret in [NETBOX_TOKEN, OTHER_TOKEN, FRESH_TOKEN] {
+        assert!(!text.contains(secret), "a script secret leaked: {text}");
+    }
+}
+
+#[test]
+fn a_headless_run_reads_only_the_listed_secrets_that_allow_it_and_audits_each_without_values() {
+    let (lab, _) = Lab::enabled();
+    let script = Lab::write_script(lab.dir.path(), "jobs/sync.lua", SECRETS_SCRIPT);
+    let identity = file_identity(&script);
+    let elsewhere = ScriptIdentity::parse("network/other.lua").expect("identity");
+    lab.save_script_secret("netbox", NETBOX_TOKEN, std::slice::from_ref(&identity));
+    lab.save_script_secret("other", OTHER_TOKEN, &[elsewhere]);
+
+    let (exit, log) = lab.run_script(&script.display().to_string());
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    let output: Vec<&str> = log.lines().filter(|line| !line.starts_with('[')).collect();
+    assert_eq!(
+        output[..4],
+        [
+            "netbox\ttrue\t<secret>",
+            "other\tfalse\ttrue",
+            "unlisted\tfalse\ttrue",
+            "fresh\ttrue"
+        ],
+        "{log}"
+    );
+    assert_eq!(
+        lab.script_secret_allowed("fresh"),
+        std::slice::from_ref(&identity)
+    );
+    assert_no_script_secret(&log);
+
+    let audit = lab.secret_audit();
+    let quoted = format!("identity=\"{identity}\"");
+    let expect = [
+        ("script-secret-read", "netbox", "result=ok"),
+        (
+            "script-secret-read",
+            "other",
+            "result=denied condition=not-on-allowed-list",
+        ),
+        (
+            "script-secret-read",
+            "unlisted",
+            "result=denied condition=not-in-manifest",
+        ),
+        ("script-secret-write", "fresh", "result=ok"),
+    ];
+    assert_eq!(audit.len(), expect.len(), "{audit:#?}");
+    for (line, (event, name, result)) in audit.iter().zip(expect) {
+        assert!(
+            line.contains(&format!(" {event} "))
+                && line.contains("script=\"sync.lua\"")
+                && line.contains(&quoted)
+                && line.contains(&format!("secret=\"{name}\""))
+                && line.ends_with(result),
+            "{line}"
+        );
+    }
+    assert_no_script_secret(&lab.audit());
+}
+
+#[test]
+fn library_and_built_in_scripts_have_their_own_identity_in_a_headless_run() {
+    let (lab, _) = Lab::enabled();
+    let read = "-- transitus:capabilities\n-- api = [\"secrets:read\"]\n\
+                -- secrets = [\"netbox\"]\n\
+                print(transitus.secrets.get{ name = \"netbox\" }.value == \"nbt_headless-netbox-token\")\n";
+    let library = Lab::write_script(&lab.data().join("scripts"), "network/sync.lua", read);
+    Lab::write_script(&lab.builtin_dir(), "network/sync.lua", read);
+    lab.save_script_secret(
+        "netbox",
+        NETBOX_TOKEN,
+        &[
+            ScriptIdentity::parse("network/sync.lua").expect("library"),
+            ScriptIdentity::parse("builtin:network/sync.lua").expect("built-in"),
+        ],
+    );
+
+    let (from_library, library_log) = lab.run_script(&library.display().to_string());
+    let (from_builtin, builtin_log) = lab.run_script("builtin:network/sync.lua");
+
+    for (exit, log) in [(from_library, &library_log), (from_builtin, &builtin_log)] {
+        assert_eq!(exit, Exit::Success, "{log}");
+        let output: Vec<&str> = log.lines().filter(|line| !line.starts_with('[')).collect();
+        assert_eq!(output[0], "true", "{log}");
+    }
+    let audit = lab.secret_audit();
+    assert_eq!(audit.len(), 2, "{audit:#?}");
+    assert!(
+        audit[0].contains("identity=\"network/sync.lua\""),
+        "{audit:#?}"
+    );
+    assert!(
+        audit[1].contains("identity=\"builtin:network/sync.lua\""),
+        "{audit:#?}"
+    );
+}
+
+#[test]
+fn without_unattended_unlock_a_script_secret_read_says_how_to_turn_it_on() {
+    let (lab, _) = Lab::with_vault();
+    let script = Lab::write_script(lab.dir.path(), "jobs/sync.lua", SECRETS_SCRIPT);
+    lab.save_script_secret("netbox", NETBOX_TOKEN, &[file_identity(&script)]);
+
+    let (exit, log) = lab.run_script(&script.display().to_string());
+
+    assert_ne!(exit, Exit::Success, "{log}");
+    assert!(log.contains("vault unattended enable"), "{log}");
+    assert!(lab.secret_audit().is_empty());
+    assert_no_script_secret(&log);
+}
+
+#[test]
+fn the_admin_policy_refuses_script_secrets_before_the_vault_is_opened() {
+    let (lab, _) = Lab::enabled();
+    let script = Lab::write_script(lab.dir.path(), "jobs/sync.lua", SECRETS_SCRIPT);
+    lab.save_script_secret("netbox", NETBOX_TOKEN, &[file_identity(&script)]);
+    lab.policy
+        .script_secrets_forbidden
+        .store(true, Ordering::SeqCst);
+
+    let (exit, log) = lab.run_script(&script.display().to_string());
+
+    assert_ne!(exit, Exit::Success, "{log}");
+    assert!(
+        log.contains("your administrator does not allow scripts to use script secrets"),
+        "{log}"
+    );
+    assert!(!log.contains("vault opened"), "{log}");
+    assert!(lab.secret_audit().is_empty(), "{}", lab.audit());
 }

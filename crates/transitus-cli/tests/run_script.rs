@@ -19,7 +19,10 @@ use transitus_cli::{
 };
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
-use transitus_core::model::{ButtonBarId, CredentialRef, Session as StoredSession, SessionId};
+use transitus_core::model::{
+    ButtonBarId, CredentialRef, ScriptIdentity, ScriptSecretName, Session as StoredSession,
+    SessionId,
+};
 use transitus_core::settings::{LockedFields, UserSettings, open_store};
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
@@ -64,7 +67,13 @@ struct GuiTabs {
     withdrawn: Arc<AtomicUsize>,
     /// The tabs `tabs.list` reports.
     open: Mutex<Vec<TabInfo>>,
+    /// The script and the name of every script secret read that reached the stand-in GUI;
+    /// each is answered with [`GUI_SECRET`].
+    secret_reads: Mutex<Vec<(String, String)>>,
 }
+
+/// What the stand-in GUI's vault holds under every script secret name.
+const GUI_SECRET: &str = "nbt_gui-held-token";
 
 /// Counts a form that stopped being shown without an answer.
 struct Withdrawal(Arc<AtomicUsize>);
@@ -133,6 +142,19 @@ impl Host for GuiTabs {
 
     fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
         Box::pin(async { Err(ApiError::denied("never over RPC")) })
+    }
+
+    fn script_secret(
+        &self,
+        _origin: CallOrigin,
+        script: ScriptIdentity,
+        name: ScriptSecretName,
+    ) -> HostFuture<'_, Secret<String>> {
+        self.secret_reads
+            .lock()
+            .expect("lock")
+            .push((script.to_string(), name.to_string()));
+        Box::pin(async { Ok(Secret::new(GUI_SECRET.to_owned())) })
     }
 
     fn ui(&self, origin: CallOrigin, prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
@@ -300,7 +322,10 @@ impl Lab {
             python: self.python.clone(),
             builtin: self.builtin.clone(),
             keys: Arc::new(NoKeys),
-            policy: Arc::new(FixedPolicy { forbidden: false }),
+            policy: Arc::new(FixedPolicy {
+                forbidden: false,
+                script_secrets_forbidden: false,
+            }),
             console: Box::new(SystemConsole),
             account: "test-account".to_owned(),
         }
@@ -691,6 +716,37 @@ fn a_forwarded_run_honours_the_grants_file_too() {
     assert_eq!(exit, Exit::Success, "{log}");
     assert!(log.contains("against the running Transitus"), "{log}");
     assert_eq!(names(&gui.call("folders.list", Value::Null)), ["Granted"]);
+}
+
+#[test]
+fn a_forwarded_run_reads_a_script_secret_as_its_library_script_and_creates_no_config_folder() {
+    let gui = Gui::start();
+    let lab = Lab::next_to(&gui);
+    let script = lab.data().join("scripts").join("network").join("sync.lua");
+    std::fs::create_dir_all(script.parent().expect("parent")).expect("library");
+    std::fs::write(
+        &script,
+        format!(
+            "-- transitus:capabilities\n-- api = [\"secrets:read\"]\n-- secrets = [\"netbox\"]\n\
+             local value = transitus.secrets.get{{ name = 'netbox' }}.value\n\
+             print(value == '{GUI_SECRET}', value)\n"
+        ),
+    )
+    .expect("script");
+
+    let (exit, log) = lab.run(&[&script.to_string_lossy()]);
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    assert!(log.contains("against the running Transitus"), "{log}");
+    assert_eq!(output_lines(&log), ["true\t<secret>"], "{log}");
+    assert_eq!(
+        *gui.tabs.secret_reads.lock().expect("lock"),
+        [("network/sync.lua".to_owned(), "netbox".to_owned())]
+    );
+    assert!(
+        !lab.data().join("config").exists(),
+        "a forwarded run reads no settings it does not have"
+    );
 }
 
 #[test]

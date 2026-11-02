@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
+use transitus_script::api::ScriptSecretAccess;
 use transitus_vault::{
     KekProvider, MasterPasswordKek, Slot, UNATTENDED_SERVICE, UnattendedKeyringKek, VAULT_FILE,
     Vault, VaultError,
@@ -22,11 +23,12 @@ use transitus_vault::{
 use uuid::Uuid;
 
 use crate::args::{DisableArgs, EnableArgs, StatusArgs, UnattendedAction};
-use crate::audit::{AuditEvent, AuditRecord, AuditResult, VaultAudit};
+use crate::audit::{AuditEvent, AuditRecord, AuditResult, AuditedSecret, VaultAudit};
 use crate::environment::{Environment, KeySources, Paths};
 use crate::exit::{Exit, Failure};
 use crate::headless::StoreLock;
 use crate::output::Output;
+use crate::script_secrets::{ScriptSecretCall, ScriptSecretOutcome};
 
 /// What the user types to turn unattended unlock on.
 pub const CONFIRMATION: &str = "enable unattended unlock";
@@ -199,6 +201,15 @@ impl UnattendedVault {
     /// Runs `use_vault` on the vault unlocked with this account's unattended key, unlocking it
     /// on the first call.
     pub fn with_unlocked<R>(&self, use_vault: impl FnOnce(&Vault) -> R) -> Result<R, Unavailable> {
+        self.with_unlocked_mut(|vault| use_vault(vault))
+    }
+
+    /// [`Self::with_unlocked`] for a change to the vault (a script secret write); refused the
+    /// same way under the admin policy and without the unattended slot.
+    pub fn with_unlocked_mut<R>(
+        &self,
+        use_vault: impl FnOnce(&mut Vault) -> R,
+    ) -> Result<R, Unavailable> {
         let mut state = self.state();
         let unlocked = match &state.unlocked {
             Some(unlocked) => unlocked.clone(),
@@ -209,10 +220,47 @@ impl UnattendedVault {
             }
         };
         unlocked?;
-        match &state.opened {
+        match &mut state.opened {
             Some(Ok(vault)) => Ok(use_vault(vault)),
             _ => Err(Unavailable("the vault is not open".to_owned())),
         }
+    }
+
+    /// The id of the vault when this run has opened it; nothing is opened to learn it.
+    pub fn opened_id(&self) -> Option<Uuid> {
+        match &self.state().opened {
+            Some(Ok(vault)) => Some(vault.id()),
+            _ => None,
+        }
+    }
+
+    /// Writes the audit line of a script secret `call` of the run `label` that ended as
+    /// `outcome`, to the audit log [`Self::with_audit`] set (nothing without one).
+    pub fn record_script_secret(
+        &self,
+        label: &str,
+        call: &ScriptSecretCall<'_>,
+        outcome: ScriptSecretOutcome,
+    ) -> std::io::Result<()> {
+        let Some(audit) = &self.audit else {
+            return Ok(());
+        };
+        audit.log.record(&AuditRecord {
+            event: match call.access {
+                ScriptSecretAccess::Read => AuditEvent::ScriptSecretRead,
+                ScriptSecretAccess::Write => AuditEvent::ScriptSecretWrite,
+            },
+            vault: self.opened_id(),
+            result: match outcome {
+                ScriptSecretOutcome::Used => AuditResult::Ok,
+                ScriptSecretOutcome::Denied(condition) => AuditResult::Denied(condition),
+            },
+            script: Some(label),
+            secret: Some(AuditedSecret {
+                identity: call.script,
+                name: call.name,
+            }),
+        })
     }
 
     /// Locks the vault for good and returns whether it had been unlocked.
@@ -294,6 +342,7 @@ impl UnattendedVault {
             vault,
             result,
             script: audit.script.as_deref(),
+            secret: None,
         })
     }
 }
@@ -438,6 +487,7 @@ impl<'a> UnattendedUnlock<'a> {
                 vault: id,
                 result: AuditResult::ForbiddenByPolicy,
                 script: None,
+                secret: None,
             },
         );
         Failure::new(Exit::Refused, Unavailable::forbidden().message())
@@ -672,6 +722,7 @@ impl<'a> UnattendedUnlock<'a> {
             vault,
             result: result.into(),
             script: None,
+            secret: None,
         };
         self.write(audit, record);
     }

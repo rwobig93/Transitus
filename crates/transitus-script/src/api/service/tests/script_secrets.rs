@@ -163,6 +163,24 @@ async fn a_listed_and_allowed_script_reads_the_value() {
 }
 
 #[tokio::test]
+async fn the_admin_policy_switches_on_and_off_for_an_api_already_shared() {
+    let f = vault_fixture(false);
+    let run = script_run(SYNC, &[NETBOX]);
+
+    f.api.set_script_secrets_forbidden(true);
+    let refused = f.get_secret(&run, NETBOX).await;
+    f.api.set_script_secrets_forbidden(false);
+    let read = f.get_secret(&run, NETBOX).await;
+
+    assert_refused(
+        refused,
+        ErrorKind::PermissionDenied,
+        "your administrator does not allow scripts to use script secrets",
+    );
+    assert_eq!(read.expect("read"), json!({ "value": TOKEN }));
+}
+
+#[tokio::test]
 async fn an_admin_policy_refuses_before_anything_else_is_checked() {
     let mut f = vault_fixture(false);
     f.api = Api::open(f.dir.path(), LockedFields::default(), f.host.clone())

@@ -27,6 +27,7 @@ mod read_text;
 mod result_window;
 mod run_command;
 mod run_updates;
+mod script_secrets;
 mod tab_holds;
 
 /// Hands the one connection its recording transport.

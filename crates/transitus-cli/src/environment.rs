@@ -72,12 +72,15 @@ impl KeySources for OsKeySources {
     }
 }
 
-/// What the machine's admin policy says about unattended vault unlock. Asked at every use, so a
-/// policy set after unlock was turned on stops that use at once.
+/// What the machine's admin policy says about unattended vault unlock and script secrets. Asked
+/// at every use, so a policy set after unlock was turned on stops that use at once.
 pub trait UnlockPolicy: Send + Sync {
     /// Whether unattended vault unlock is forbidden: it cannot be turned on and an existing key
     /// is never used.
     fn forbids_unattended_unlock(&self) -> bool;
+
+    /// Whether scripts are forbidden to read or write script secrets (`ForbidScriptSecrets`).
+    fn forbids_script_secrets(&self) -> bool;
 
     /// The problems found in the policy as ready-to-print lines (see [`policy_issue_line`]),
     /// returned on the first call only so a process reports them once.
@@ -100,9 +103,10 @@ pub fn policy_issue_line(issue: &PolicyIssue) -> String {
     )
 }
 
-/// What one read of the admin policy gave: the unlock answer and the problems to report.
+/// What one read of the admin policy gave: its vault answers and the problems to report.
 struct LoadedPolicy {
     forbids: bool,
+    forbids_script_secrets: bool,
     warnings: Vec<String>,
 }
 
@@ -118,10 +122,10 @@ impl SystemPolicy {
     fn loaded(&self) -> &LoadedPolicy {
         self.loaded.get_or_init(|| {
             let (policy, issues) = AdminPolicy::load();
+            let effective = resolve_settings(&policy, None, &UserSettings::default()).0;
             LoadedPolicy {
-                forbids: resolve_settings(&policy, None, &UserSettings::default())
-                    .0
-                    .forbid_unattended_vault_unlock,
+                forbids: effective.forbid_unattended_vault_unlock,
+                forbids_script_secrets: effective.forbid_script_secrets,
                 warnings: issues
                     .iter()
                     .filter(|issue| !issue.is_user_setting())
@@ -137,6 +141,10 @@ impl UnlockPolicy for SystemPolicy {
         self.loaded().forbids
     }
 
+    fn forbids_script_secrets(&self) -> bool {
+        self.loaded().forbids_script_secrets
+    }
+
     fn take_warnings(&self) -> Vec<String> {
         let loaded = self.loaded();
         if self.reported.swap(true, Ordering::SeqCst) {
@@ -149,12 +157,19 @@ impl UnlockPolicy for SystemPolicy {
 
 /// A fixed answer, for tests that must not read the machine's policy.
 pub struct FixedPolicy {
+    /// Unattended vault unlock is forbidden.
     pub forbidden: bool,
+    /// Scripts may not use script secrets.
+    pub script_secrets_forbidden: bool,
 }
 
 impl UnlockPolicy for FixedPolicy {
     fn forbids_unattended_unlock(&self) -> bool {
         self.forbidden
+    }
+
+    fn forbids_script_secrets(&self) -> bool {
+        self.script_secrets_forbidden
     }
 }
 

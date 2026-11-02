@@ -2,25 +2,30 @@
 //! thread (a script run, 8-3's JSON-RPC server) by sending each operation to the UI thread as
 //! a [`HostCall`], where [`HostCall::answer`] runs it against the same registries the user's
 //! clicks go through: 5-11's `Sessions` for terminal tabs, the RDP and VNC registries for
-//! remote display tabs. Vault reads need no UI state and run on the caller's thread.
+//! remote display tabs. Vault reads need no UI state and run on the caller's thread; a script
+//! secret an attended run needs while the vault is locked waits for the unlock dialog
+//! (`UnlockHub`).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
-use std::sync::PoisonError;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
+use transitus_cli::{ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome};
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
-use transitus_core::model::{BroadcastGroup, ButtonBarId, CredentialRef, SessionId};
+use transitus_core::model::{
+    BroadcastGroup, ButtonBarId, CredentialRef, ScriptIdentity, ScriptSecretName, SessionId,
+};
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
     self, ApiError, BroadcastCaller, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind, Host,
     HostFuture, ProfileValidators, ReadTextSpec, RunCommandSpec, RunKey, RunUpdate, ScreenText,
-    SendResult, TabHolder, TabInfo, TabKind, TabState, TextPage, TextRows, UiAnswer, UiPrompt,
-    VaultMatch, WaitMatch, WaitPattern,
+    ScriptSecretAccess, SendResult, TabHolder, TabInfo, TabKind, TabState, TextPage, TextRows,
+    UiAnswer, UiPrompt, VaultMatch, WaitMatch, WaitPattern,
 };
 use transitus_ssh::profile::AlgorithmValidator;
 use transitus_term::grid::{Grid, Row};
@@ -43,7 +48,7 @@ use crate::session::Sessions;
 use crate::session::connect::ConnectionState;
 use crate::session::spec::SessionKey;
 use crate::session::status_bar::Protocol;
-use crate::session_lock::VaultSlot;
+use crate::session_lock::{UnlockHub, VaultSlot};
 use crate::strings;
 use crate::vnc::Reply;
 use crate::vnc::tab::{self as vnc_tab, VncTab};
@@ -536,6 +541,9 @@ impl TextRows for TerminalRows<'_> {
 pub struct GuiHost {
     calls: mpsc::UnboundedSender<Event>,
     vault: VaultSlot,
+    /// Where an attended run asks the user to unlock the vault for a script secret; without it
+    /// a locked vault answers at once.
+    unlock: Option<UnlockHub>,
     next_prompt: AtomicU64,
     /// Numbers the shell-mode captures of `tabs.run_command`.
     next_capture: AtomicU64,
@@ -562,11 +570,19 @@ impl GuiHost {
         Self {
             calls,
             vault,
+            unlock: None,
             next_prompt: AtomicU64::new(1),
             next_capture: AtomicU64::new(1),
             holds: TabHolds::default(),
             board: RunBoard::default(),
         }
+    }
+
+    /// Lets attended runs ask through `hub` to unlock the vault when a script secret needs it.
+    #[must_use]
+    pub fn with_unlock(mut self, hub: Option<UnlockHub>) -> Self {
+        self.unlock = hub;
+        self
     }
 
     /// Shares `holds` with the app, which fills them.
@@ -604,8 +620,68 @@ impl GuiHost {
             .vault
             .get()
             .ok_or_else(|| ApiError::new(ErrorKind::Unavailable, "the vault is not open"))?;
-        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
-        read(&vault)
+        read(&guard(&vault))
+    }
+
+    /// The app's vault once it is unlocked. While it is locked an attended run asks the user to
+    /// unlock it and waits (the hub's Skip cool-down applies, and dropping the future stops the
+    /// wait); an unattended one, or a Skip, gets [`VaultError::Locked`] at once.
+    async fn unlocked_vault(&self, origin: &CallOrigin) -> Result<Arc<Mutex<Vault>>, VaultError> {
+        let vault = self.vault.get().ok_or(VaultError::NotInitialized)?;
+        if guard(&vault).is_unlocked() {
+            return Ok(vault);
+        }
+        match &self.unlock {
+            Some(hub) if origin.attended() && hub.ask().await => Ok(vault),
+            _ => Err(VaultError::Locked),
+        }
+    }
+
+    /// The script secret `call` on the unlocked vault, logged without the value: a use as info,
+    /// a refusal of the allowed list as a warning.
+    async fn script_secret_call<T>(
+        &self,
+        origin: &CallOrigin,
+        call: &ScriptSecretCall<'_>,
+        use_vault: impl FnOnce(&mut Vault) -> Result<T, VaultError>,
+    ) -> Result<T, ApiError> {
+        let result = match self.unlocked_vault(origin).await {
+            Ok(vault) => use_vault(&mut guard(&vault)),
+            Err(err) => Err(err),
+        };
+        log_script_secret(origin, call, call.outcome(&result));
+        result.map_err(|err| ScriptSecretCall::api_error(&err))
+    }
+}
+
+fn guard(vault: &Mutex<Vault>) -> MutexGuard<'_, Vault> {
+    vault.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The log line of a script secret call that ended as `outcome`; nothing for `None`. Names the
+/// run, the script and the secret, never the value.
+fn log_script_secret(
+    origin: &CallOrigin,
+    call: &ScriptSecretCall<'_>,
+    outcome: Option<ScriptSecretOutcome>,
+) {
+    match outcome {
+        Some(ScriptSecretOutcome::Used) => tracing::info!(
+            run = origin.label(),
+            script = %call.script,
+            secret = %call.name,
+            access = call.access.verb(),
+            "script secret used"
+        ),
+        Some(ScriptSecretOutcome::Denied(condition)) => tracing::warn!(
+            run = origin.label(),
+            script = %call.script,
+            secret = %call.name,
+            access = call.access.verb(),
+            condition = condition.as_str(),
+            "script secret refused"
+        ),
+        None => {}
     }
 }
 
@@ -823,5 +899,48 @@ impl Host for GuiHost {
             )),
         });
         Box::pin(async move { password })
+    }
+
+    fn script_secret(
+        &self,
+        origin: CallOrigin,
+        script: ScriptIdentity,
+        name: ScriptSecretName,
+    ) -> HostFuture<'_, Secret<String>> {
+        Box::pin(async move {
+            let call = ScriptSecretCall::read(&script, &name);
+            self.script_secret_call(&origin, &call, |vault| call.get(vault))
+                .await
+        })
+    }
+
+    fn set_script_secret(
+        &self,
+        origin: CallOrigin,
+        script: ScriptIdentity,
+        name: ScriptSecretName,
+        value: Secret<String>,
+    ) -> HostFuture<'_, bool> {
+        Box::pin(async move {
+            let call = ScriptSecretCall::write(&script, &name);
+            self.script_secret_call(&origin, &call, |vault| call.set(vault, value))
+                .await
+        })
+    }
+
+    fn script_secret_unlisted(
+        &self,
+        origin: &CallOrigin,
+        script: &ScriptIdentity,
+        name: &ScriptSecretName,
+        access: ScriptSecretAccess,
+    ) {
+        let call = ScriptSecretCall {
+            script,
+            name,
+            access,
+        };
+        let denied = ScriptSecretOutcome::Denied(ScriptSecretDenial::NotListed);
+        log_script_secret(origin, &call, Some(denied));
     }
 }

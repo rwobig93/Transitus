@@ -73,7 +73,7 @@ use transitus_core::settings::{EffectiveSettings, LockedFields, ResultWindowSett
 use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host, RunKey};
 use transitus_script::host::{
     BuiltinLibrary, BuiltinRunGate, EngineRegistry, LibraryScript, LogSink, LogStream,
-    ResultWindow, RunOrigin, RunRequest, ScriptGrants, ScriptHost, ScriptLibrary,
+    ResultWindow, RunOrigin, RunRequest, ScriptGrants, ScriptHost, ScriptIdentities, ScriptLibrary,
 };
 use transitus_script::python::PythonRunner;
 
@@ -91,7 +91,7 @@ use crate::panels::button_bar_panel::{self, ButtonBarPanel};
 use crate::panels::send_sink::SendTabs;
 use crate::rdp_session::RdpSessions;
 use crate::session::Sessions;
-use crate::session_lock::VaultSlot;
+use crate::session_lock::{UnlockHub, VaultSlot};
 use crate::strings;
 use crate::widgets::progress_ring;
 use crate::widgets::script_hold::ScriptHold;
@@ -232,6 +232,11 @@ pub struct Automation {
     /// The administrator's cap on terminal history lines, which the API's effective view
     /// reports; read when the API opens.
     scrollback_cap: Option<u32>,
+    /// The administrator forbids scripts to use script secrets; given to the API when it opens
+    /// and whenever it changes.
+    script_secrets_forbidden: bool,
+    /// Where the host asks for the vault's unlock dialog; read when the host is built.
+    unlock: Option<UnlockHub>,
     /// The declared parameters read from the library scripts, for the button bar editor.
     script_params: ParamCache,
     /// The user's choice whether a finished run's result window opens by itself.
@@ -267,6 +272,8 @@ impl Default for Automation {
             dropped: Vec::new(),
             prompts: ScriptPrompts::default(),
             scrollback_cap: None,
+            script_secrets_forbidden: false,
+            unlock: None,
             script_params: ParamCache::default(),
             result_window: ResultWindowSetting::default(),
             opens_result: HashMap::new(),
@@ -280,6 +287,21 @@ impl Automation {
     /// Sets the cap on terminal history lines the API reports; call before [`Self::open`].
     pub fn set_scrollback_cap(&mut self, cap: Option<u32>) {
         self.scrollback_cap = cap;
+    }
+
+    /// Gives the host the hub an attended run asks to unlock the vault through when a script
+    /// secret needs it; call before [`Self::open`].
+    pub fn set_unlock_hub(&mut self, hub: UnlockHub) {
+        self.unlock = Some(hub);
+    }
+
+    /// Refuses (`true`) or allows every script's `secrets.get` and `secrets.set`, as the admin
+    /// policy says; applies to the open API at once, and to the API [`Self::open`] opens.
+    pub fn set_script_secrets_forbidden(&mut self, forbidden: bool) {
+        self.script_secrets_forbidden = forbidden;
+        if let Some(api) = &self.api {
+            api.set_script_secrets_forbidden(forbidden);
+        }
     }
 
     /// Builds the host, the API over the stores in `data_dir` and the script host over the
@@ -297,10 +319,18 @@ impl Automation {
         vault: VaultSlot,
         panels: &mut Panels<crate::app::Message>,
     ) -> Task<Message> {
-        let host =
-            Arc::new(GuiHost::new(self.events.clone(), vault).with_holds(self.holds.clone()));
+        let host = Arc::new(
+            GuiHost::new(self.events.clone(), vault)
+                .with_holds(self.holds.clone())
+                .with_unlock(self.unlock.clone()),
+        );
         let library = ScriptLibrary::new(library_root.to_owned());
         let builtin = BuiltinLibrary::installed(&current_exe_dir());
+        let identities = ScriptIdentities::new(library.root());
+        let identities = match builtin.root() {
+            Some(root) => identities.with_builtin_root(root),
+            None => identities,
+        };
         let grants = ScriptGrants::in_config_dir(config_dir, library_root);
         if let Err(err) = library.ensure() {
             tracing::warn!(error = %err, "the script library folder could not be created");
@@ -311,7 +341,8 @@ impl Automation {
             Ok(api) => {
                 let api = Arc::new(
                     api.with_baseline(baseline)
-                        .with_scrollback_cap(self.scrollback_cap),
+                        .with_scrollback_cap(self.scrollback_cap)
+                        .with_script_secrets_forbidden(self.script_secrets_forbidden),
                 );
                 let mut registry = EngineRegistry::builtin();
                 let python = GuiPython::installed(self.served.clone());
@@ -319,7 +350,8 @@ impl Automation {
                 let scripts = Arc::new(
                     ScriptHost::new(api.clone(), registry)
                         .with_module_root(library.root())
-                        .with_grants(grants.clone()),
+                        .with_grants(grants.clone())
+                        .with_identities(identities),
                 );
                 profile_writes =
                     Task::run(profile_changes::stream(api.events().subscribe()), |()| {

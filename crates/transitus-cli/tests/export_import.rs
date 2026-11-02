@@ -317,7 +317,10 @@ impl Lab {
             python: PythonConfig::installed(Path::new("no-such-install")),
             builtin: BuiltinLibrary::default(),
             keys: Arc::new(NoKeys),
-            policy: Arc::new(FixedPolicy { forbidden: false }),
+            policy: Arc::new(FixedPolicy {
+                forbidden: false,
+                script_secrets_forbidden: false,
+            }),
             console: Box::new(SystemConsole),
             account: "test-account".to_owned(),
         }

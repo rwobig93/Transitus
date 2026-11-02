@@ -499,6 +499,9 @@ impl App {
         let rdp_prompts = app.rdp.prompt_task().map(Message::Rdp);
         app.automation
             .set_scrollback_cap(app.settings.effective().terminal_scrollback_cap);
+        app.automation
+            .set_script_secrets_forbidden(app.settings.effective().forbid_script_secrets);
+        app.automation.set_unlock_hub(app.session_lock.unlock_hub());
         // Before `open`, which lists the scripts with the state set here.
         let _ = app.apply_builtin_scripts();
         let automation = app
@@ -981,6 +984,8 @@ impl App {
                     .set_result_window(self.settings.effective().script_result_window);
                 self.automation
                     .set_builtin_runs_allowed(self.settings.effective().allow_builtin_script_runs);
+                self.automation
+                    .set_script_secrets_forbidden(self.settings.effective().forbid_script_secrets);
                 self.escape_policy.set(self.settings.escape_policy());
                 self.session_lock
                     .set_idle_minutes(self.settings.effective().vault_idle_lock_minutes);

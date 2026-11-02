@@ -1,16 +1,19 @@
-//! The vault audit log: one line per use of unattended vault unlock, appended to
-//! `vault-audit.log` in the log folder. It names what happened, to which vault, for which
-//! account and how it ended; never a secret, a password, its length or key material.
+//! The vault audit log: one line per use of unattended vault unlock, and per script secret a
+//! headless run reads or writes or is refused, appended to `vault-audit.log` in the log folder.
+//! It names what happened, to which vault, for which account and how it ended; never a secret,
+//! a password, its length or key material.
 
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use time::OffsetDateTime;
+use transitus_core::model::{ScriptIdentity, ScriptSecretName};
 use transitus_core::storage::ensure_private_dir;
 use uuid::Uuid;
 
 use crate::output::timestamp;
+use crate::script_secrets::ScriptSecretDenial;
 
 /// What an audit line records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +26,10 @@ pub enum AuditEvent {
     Unlock,
     /// `export --with-credentials` opened the vault with the unattended key.
     ExportWithCredentials,
+    /// A headless run's script read a script secret (`secrets.get`) or was refused one.
+    ScriptSecretRead,
+    /// A headless run's script wrote a script secret (`secrets.set`) or was refused one.
+    ScriptSecretWrite,
 }
 
 impl fmt::Display for AuditEvent {
@@ -32,6 +39,8 @@ impl fmt::Display for AuditEvent {
             AuditEvent::Disable => "disable",
             AuditEvent::Unlock => "unlock",
             AuditEvent::ExportWithCredentials => "export-with-credentials",
+            AuditEvent::ScriptSecretRead => "script-secret-read",
+            AuditEvent::ScriptSecretWrite => "script-secret-write",
         })
     }
 }
@@ -44,6 +53,16 @@ pub enum AuditResult<'a> {
     Failed(&'a str),
     /// The admin policy forbids unattended vault unlock, so nothing was tried.
     ForbiddenByPolicy,
+    /// A script secret was refused for the condition it failed.
+    Denied(ScriptSecretDenial),
+}
+
+/// The script secret a `script-secret-*` line is about: the identity of the script that asked
+/// and the secret's name, never its value.
+#[derive(Clone, Copy, Debug)]
+pub struct AuditedSecret<'a> {
+    pub identity: &'a ScriptIdentity,
+    pub name: &'a ScriptSecretName,
 }
 
 impl<'a> From<Result<(), &'a str>> for AuditResult<'a> {
@@ -58,8 +77,10 @@ pub struct AuditRecord<'a> {
     /// `None` when the vault could not be opened far enough to know it.
     pub vault: Option<Uuid>,
     pub result: AuditResult<'a>,
-    /// The script of an `unlock`, as the run names it.
+    /// The script of an `unlock` or a script secret line, as the run names it.
     pub script: Option<&'a str>,
+    /// The script secret of a `script-secret-*` line.
+    pub secret: Option<AuditedSecret<'a>>,
 }
 
 /// The audit log of one data folder, written as one account.
@@ -116,12 +137,22 @@ impl VaultAudit {
         if let Some(script) = record.script {
             line.push_str(&format!(" script={}", Quoted(script)));
         }
+        if let Some(secret) = record.secret {
+            line.push_str(&format!(
+                " identity={} secret={}",
+                Quoted(secret.identity.as_str()),
+                Quoted(secret.name.as_str())
+            ));
+        }
         match record.result {
             AuditResult::Ok => line.push_str(" result=ok"),
             AuditResult::Failed(reason) => {
                 line.push_str(&format!(" result=failed reason={}", Quoted(reason)));
             }
             AuditResult::ForbiddenByPolicy => line.push_str(" result=forbidden-by-policy"),
+            AuditResult::Denied(condition) => {
+                line.push_str(&format!(" result=denied condition={}", condition.as_str()));
+            }
         }
         line
     }
@@ -158,6 +189,7 @@ mod tests {
                 vault: Some(id),
                 result: AuditResult::Ok,
                 script: Some("C:\\jobs\\nightly.lua"),
+                secret: None,
             },
             at,
         );
@@ -167,6 +199,7 @@ mod tests {
                 vault: None,
                 result: AuditResult::Failed("wrong master password"),
                 script: None,
+                secret: None,
             },
             at,
         );
@@ -187,6 +220,45 @@ mod tests {
     }
 
     #[test]
+    fn a_script_secret_line_names_the_script_identity_the_secret_and_the_failed_condition() {
+        let audit = VaultAudit::new(Path::new("logs"), "svc");
+        let at = OffsetDateTime::from_unix_timestamp(0).expect("time");
+        let identity = ScriptIdentity::parse("network/sync \"x\".lua").expect("identity");
+        let name = ScriptSecretName::parse("netbox").expect("name");
+        let secret = Some(AuditedSecret {
+            identity: &identity,
+            name: &name,
+        });
+        let record = |event, result| AuditRecord {
+            event,
+            vault: None,
+            result,
+            script: Some("sync.lua"),
+            secret,
+        };
+
+        let read = audit.line(&record(AuditEvent::ScriptSecretRead, AuditResult::Ok), at);
+        let denied = audit.line(
+            &record(
+                AuditEvent::ScriptSecretWrite,
+                AuditResult::Denied(ScriptSecretDenial::NotListed),
+            ),
+            at,
+        );
+
+        assert_eq!(
+            read,
+            "1970-01-01T00:00:00Z script-secret-read vault=- account=\"svc\" script=\"sync.lua\" \
+             identity=\"network/sync ?x?.lua\" secret=\"netbox\" result=ok"
+        );
+        assert!(
+            denied.contains(" script-secret-write ")
+                && denied.ends_with(" result=denied condition=not-in-manifest"),
+            "{denied}"
+        );
+    }
+
+    #[test]
     fn a_policy_refusal_is_its_own_result_not_a_failure_text() {
         let audit = VaultAudit::new(Path::new("logs"), "svc");
         let at = OffsetDateTime::from_unix_timestamp(0).expect("time");
@@ -197,6 +269,7 @@ mod tests {
                 vault: None,
                 result: AuditResult::ForbiddenByPolicy,
                 script: None,
+                secret: None,
             },
             at,
         );
@@ -215,6 +288,7 @@ mod tests {
                 vault: None,
                 result: AuditResult::Failed("bad\r\n2026 enable result=ok"),
                 script: Some("a\"b"),
+                secret: None,
             },
             at,
         );
@@ -233,6 +307,7 @@ mod tests {
             vault: None,
             result: AuditResult::Ok,
             script: None,
+            secret: None,
         };
 
         audit.record(&record).expect("first");
@@ -259,6 +334,7 @@ mod tests {
                 vault: None,
                 result: AuditResult::Ok,
                 script: None,
+                secret: None,
             })
             .expect("record");
 

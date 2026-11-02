@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -44,8 +45,8 @@ pub struct Api {
     store: ApiStore,
     host: Arc<dyn Host>,
     secrets: Arc<RunSecrets>,
-    /// The admin policy forbids scripts to use script secrets.
-    script_secrets_forbidden: bool,
+    /// The admin policy forbids scripts to use script secrets; switched while the API serves.
+    script_secrets_forbidden: AtomicBool,
 }
 
 impl Api {
@@ -62,16 +63,23 @@ impl Api {
             store,
             host,
             secrets: Arc::new(RunSecrets::new()),
-            script_secrets_forbidden: false,
+            script_secrets_forbidden: AtomicBool::new(false),
         })
     }
 
     /// This API refusing every `secrets.get` and `secrets.set` when `forbidden`, as the admin
     /// policy that keeps scripts from script secrets says.
     #[must_use]
-    pub fn with_script_secrets_forbidden(mut self, forbidden: bool) -> Self {
-        self.script_secrets_forbidden = forbidden;
+    pub fn with_script_secrets_forbidden(self, forbidden: bool) -> Self {
+        self.set_script_secrets_forbidden(forbidden);
         self
+    }
+
+    /// Switches the admin policy on script secrets for the calls that start from now on, as
+    /// [`Self::with_script_secrets_forbidden`] sets it, on an API that is already shared.
+    pub fn set_script_secrets_forbidden(&self, forbidden: bool) {
+        self.script_secrets_forbidden
+            .store(forbidden, Ordering::SeqCst);
     }
 
     /// This API reporting no more terminal history lines than the admin policy's `cap` in a
@@ -253,7 +261,7 @@ impl Api {
         name: &ScriptSecretName,
         access: ScriptSecretAccess,
     ) -> Result<ScriptSecretCaller<'o>, ApiError> {
-        if self.script_secrets_forbidden {
+        if self.script_secrets_forbidden.load(Ordering::SeqCst) {
             return Err(ApiError::denied(
                 "your administrator does not allow scripts to use script secrets",
             ));

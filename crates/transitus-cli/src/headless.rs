@@ -8,11 +8,14 @@ use std::time::Duration;
 
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
-use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
+use transitus_core::model::{
+    ButtonBarId, CredentialRef, ScriptIdentity, ScriptSecretName, SessionId,
+};
 use transitus_core::storage::{FileLock, LockError, ensure_private_dir};
 use transitus_script::api::{
-    Api, ApiError, BroadcastCaller, ErrorKind, Host, HostFuture, ProfileValidators, ScreenText,
-    SendResult, TabId, TabInfo, VaultMatch, VaultMatchReason, WaitMatch, WaitPattern,
+    Api, ApiError, BroadcastCaller, CallOrigin, ErrorKind, Host, HostFuture, ProfileValidators,
+    ScreenText, ScriptSecretAccess, SendResult, TabId, TabInfo, VaultMatch, VaultMatchReason,
+    WaitMatch, WaitPattern,
 };
 use transitus_script::python::{PythonConfig, PythonRunner};
 use transitus_script::rpc::{
@@ -23,13 +26,15 @@ use transitus_term::stored_rules::HighlightValidator;
 use transitus_vault::{EntryKind, LabelMatch, LabelOutcome, VaultError};
 
 use crate::exit::{Exit, Failure};
+use crate::script_secrets::{ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome};
 use crate::vault_cmd::{UnattendedVault, Unavailable};
 
 /// The live side of a headless run. There is no GUI: no tab is open (tab operations fail with
 /// `NotFound`, as for any closed tab) and nothing can connect. The vault is the one the run's
 /// account opens with its unattended key ([`UnattendedVault`]): listing entry ids only opens
-/// it, and the first password or username a script asks for unlocks it. Without unattended
-/// unlock every vault call fails with the reason; a host built without a vault has none.
+/// it, and the first password, username or script secret a script asks for unlocks it. Without
+/// unattended unlock every vault call fails with the reason; a host built without a vault has
+/// none. Script secret reads, writes and refusals go to the vault's audit log.
 #[derive(Default)]
 pub struct HeadlessHost {
     vault: Option<Arc<UnattendedVault>>,
@@ -90,6 +95,61 @@ impl HeadlessHost {
                 )),
             })
             .map_err(|reason| Self::unavailable(&reason))?
+    }
+
+    /// The value of the script secret `call` names, read with the unattended key. A read and a
+    /// refusal of the allowed list are written to the audit log; a value whose audit line cannot
+    /// be written is not returned.
+    fn read_script_secret(
+        &self,
+        origin: &CallOrigin,
+        call: &ScriptSecretCall<'_>,
+    ) -> Result<Secret<String>, ApiError> {
+        let vault = self.vault()?;
+        let read = vault
+            .with_unlocked(|unlocked| call.get(unlocked))
+            .map_err(|reason| Self::unavailable(&reason))?;
+        if let Some(outcome) = call.outcome(&read) {
+            vault
+                .record_script_secret(origin.label(), call, outcome)
+                .map_err(|err| {
+                    Self::unaudited(format!(
+                        "the vault audit log cannot be written, so the script secret is not \
+                         read: {err}"
+                    ))
+                })?;
+        }
+        read.map_err(|err| ScriptSecretCall::api_error(&err))
+    }
+
+    /// Stores `value` under the script secret `call` names, with the unattended key; audited
+    /// like a read. A write whose audit line cannot be written has still happened; the call
+    /// fails and says the line is missing.
+    fn write_script_secret(
+        &self,
+        origin: &CallOrigin,
+        call: &ScriptSecretCall<'_>,
+        value: Secret<String>,
+    ) -> Result<bool, ApiError> {
+        let vault = self.vault()?;
+        let written = vault
+            .with_unlocked_mut(|unlocked| call.set(unlocked, value))
+            .map_err(|reason| Self::unavailable(&reason))?;
+        if let Some(outcome) = call.outcome(&written) {
+            vault
+                .record_script_secret(origin.label(), call, outcome)
+                .map_err(|err| {
+                    Self::unaudited(format!(
+                        "the vault audit log cannot be written after the script secret write: \
+                         {err}"
+                    ))
+                })?;
+        }
+        written.map_err(|err| ScriptSecretCall::api_error(&err))
+    }
+
+    fn unaudited(message: String) -> ApiError {
+        ApiError::new(ErrorKind::Unavailable, message)
     }
 
     /// The usernames of `ids`; none when the vault cannot be unlocked, like a locked vault in
@@ -187,6 +247,48 @@ impl Host for HeadlessHost {
     fn resolve_password(&self, id: CredentialRef) -> HostFuture<'_, Secret<String>> {
         let password = self.password(id);
         Box::pin(async move { password })
+    }
+
+    fn script_secret(
+        &self,
+        origin: CallOrigin,
+        script: ScriptIdentity,
+        name: ScriptSecretName,
+    ) -> HostFuture<'_, Secret<String>> {
+        let value = self.read_script_secret(&origin, &ScriptSecretCall::read(&script, &name));
+        Box::pin(async move { value })
+    }
+
+    fn set_script_secret(
+        &self,
+        origin: CallOrigin,
+        script: ScriptIdentity,
+        name: ScriptSecretName,
+        value: Secret<String>,
+    ) -> HostFuture<'_, bool> {
+        let created =
+            self.write_script_secret(&origin, &ScriptSecretCall::write(&script, &name), value);
+        Box::pin(async move { created })
+    }
+
+    fn script_secret_unlisted(
+        &self,
+        origin: &CallOrigin,
+        script: &ScriptIdentity,
+        name: &ScriptSecretName,
+        access: ScriptSecretAccess,
+    ) {
+        let Some(vault) = &self.vault else {
+            return;
+        };
+        let call = ScriptSecretCall {
+            script,
+            name,
+            access,
+        };
+        let denied = ScriptSecretOutcome::Denied(ScriptSecretDenial::NotListed);
+        // Nothing was read or written, so a lost audit line hides no access.
+        let _ = vault.record_script_secret(origin.label(), &call, denied);
     }
 }
 

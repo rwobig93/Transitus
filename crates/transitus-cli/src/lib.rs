@@ -48,9 +48,14 @@
 //! never argument values or tokens. The passphrase of an export file is the first line of
 //! standard input only, and `import` never imports credentials.
 //!
-//! Vault secrets never cross the local API: forwarded runs cannot resolve them, and the private
-//! local API of a headless Python run has no secret method, so it can list entry ids at most.
-//! Headless Lua and JavaScript runs and `export --with-credentials` open the vault in process
+//! Vault credentials never cross the local API: forwarded runs cannot resolve them, and the
+//! private local API of a headless Python run has no credential method, so it can list entry ids
+//! at most. Script secrets are the exception: `secrets.get` and `secrets.set` reach a script
+//! secret for a run whose scope, manifest `secrets` list and identity on the secret's allowed
+//! list all agree. A forwarded run sends its script identity and listed names with the owner
+//! token ([`remote`]), so the GUI's vault decides; a headless run reads them with unattended
+//! unlock and writes each read, write and refusal to `vault-audit.log`. Headless Lua and
+//! JavaScript runs and `export --with-credentials` open the vault in process
 //! with unattended unlock only, an accepted risk the user opts into: `vault unattended enable`
 //! stores a key that opens the whole vault in the OS keyring of the account it runs as, so any
 //! program running as that account can then read every credential. Enabling needs a terminal,
@@ -73,6 +78,7 @@ mod output;
 mod parameters;
 mod remote;
 mod run;
+mod script_secrets;
 mod tab_choice;
 mod transfer;
 mod vault_cmd;
@@ -92,7 +98,7 @@ pub use args::{
     ImportArgs, OnConflict, Protocol, RunScriptArgs, ScriptArg, StatusArgs, UnattendedAction,
     VaultAction, VaultArgs,
 };
-pub use audit::{AuditEvent, AuditResult, VaultAudit};
+pub use audit::{AuditEvent, AuditResult, AuditedSecret, VaultAudit};
 pub use detach::Invocation;
 pub use environment::{
     Console, Environment, FixedPolicy, KeySources, OsKeySources, Paths, SystemConsole,
@@ -105,6 +111,7 @@ pub use headless::{HeadlessHost, StoreLock, vault_matches};
 pub use import::ImportCommand;
 pub use output::Output;
 pub use run::ScriptRun;
+pub use script_secrets::{ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome};
 pub use tab_choice::TabChoice;
 pub use vault_cmd::{CONFIRMATION, UnattendedUnlock, UnattendedVault, Unavailable};
 

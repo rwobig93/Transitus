@@ -12,10 +12,13 @@
 //! - A script run acts only on the tab it is bound to ([`TabAccess`]) unless it holds the
 //!   `tabs:any` scope; [`Request::tab_targets`] classifies every method for that check. Opening,
 //!   saving or typing into a local shell also needs `tabs:local` ([`LocalShellAccess`]).
-//! - Secrets never travel through a request: [`Api::resolve_secret`] needs a [`SecretGrant`],
-//!   and what a user types into `ui.secret` or a `secret` form field stays in the API's
-//!   [`crate::host::RunSecrets`]; the script gets a [`SecretHandle`] it can only pass as the
-//!   `secret_input` of `tabs.run_command`.
+//! - Credentials never travel through a request: [`Api::resolve_secret`] needs a
+//!   [`SecretGrant`], and what a user types into `ui.secret` or a `secret` form field stays in
+//!   the API's [`crate::host::RunSecrets`]; the script gets a [`SecretHandle`] it can only pass
+//!   as the `secret_input` of `tabs.run_command`. Script secrets are the one exception:
+//!   `secrets.get` returns a value and `secrets.set` takes one, for a script run that holds the
+//!   scope, lists the name in its manifest and is on the secret's allowed list, and the run's
+//!   [`crate::host::RunSecrets`] masks the value wherever the run's output goes.
 //! - [`ApiSchema`] and [`Typings`] generate the checked-in `schema/` and `typings/` files;
 //!   regenerate them with `scripts/regenerate-api.sh` after changing the model.
 

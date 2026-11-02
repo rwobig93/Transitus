@@ -1,10 +1,13 @@
-use transitus_core::model::CredentialRef;
+use transitus_core::model::{CredentialRef, ScriptSecretError};
 use transitus_core::storage::{LoadError, StoreError};
 
 use crate::kek::Slot;
+use crate::script_secret::{MAX_ALLOWED_SCRIPTS, MAX_SCRIPT_SECRETS};
 
 /// Every failure the vault can report. No variant ever carries key material or plaintext;
-/// keyring backend errors are flattened to their display text, never their payload.
+/// keyring backend errors are flattened to their display text, never their payload. Script
+/// secret variants carry neither the secret's name nor the script's identity, so a logged
+/// error names neither; callers that answer a script add them.
 #[derive(Debug, thiserror::Error)]
 pub enum VaultError {
     #[error("the vault is locked")]
@@ -61,6 +64,22 @@ pub enum VaultError {
     KeyChanged,
     #[error("entry {0:?} could only be read from a backup; save it again or delete it first")]
     EntryNeedsRepair(CredentialRef),
+    #[error("{0}")]
+    InvalidScriptSecret(#[from] ScriptSecretError),
+    #[error("no script secret has this name")]
+    ScriptSecretNotFound,
+    #[error("another script secret already has this name")]
+    ScriptSecretNameTaken,
+    #[error("the vault already holds the most script secrets it can ({MAX_SCRIPT_SECRETS})")]
+    TooManyScriptSecrets,
+    #[error("a script secret allows at most {MAX_ALLOWED_SCRIPTS} scripts")]
+    TooManyAllowedScripts,
+    #[error("the script is not on this script secret's allowed list")]
+    ScriptNotAllowed,
+    #[error("the script secret could only be read from a backup; save it again or delete it first")]
+    ScriptSecretNeedsRepair,
+    #[error("script secrets were changed by another process at the same time; retry")]
+    ScriptSecretsChanged,
     #[error("the OS random number generator failed")]
     Rng,
     #[error("key derivation failed: {0}")]

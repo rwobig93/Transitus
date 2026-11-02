@@ -302,7 +302,10 @@ pub(crate) trait EntryCipher: Send + Sync {
     }
 }
 
-fn first_authenticating<T>(deks: &[&Dek], mut open: impl FnMut(&Dek) -> Result<T>) -> Result<T> {
+pub(crate) fn first_authenticating<T>(
+    deks: &[&Dek],
+    mut open: impl FnMut(&Dek) -> Result<T>,
+) -> Result<T> {
     let mut result = Err(VaultError::Decrypt);
     for dek in deks {
         result = open(dek);

@@ -15,10 +15,12 @@
 //! 3. Re-encrypt: one entry at a time under the vault lock, decrypt with the old DEK and
 //!    save under the new one; the entry's label and username are sealed again with it in
 //!    the same file write, so a record never has its blobs under different DEKs. An entry the
-//!    new DEK already opens is skipped, so resuming repeats no work.
-//! 4. Purge: under the vault lock, delete every file in `entries/.backups/` and every temp
-//!    file a crashed entry write left in `entries/`. Step 3 has just backed up each old-DEK
-//!    ciphertext there, and older backups and leftover temp files may hold them too.
+//!    new DEK already opens is skipped, so resuming repeats no work. Script secrets follow
+//!    the entries the same way, all three blobs (name, value, allowed list) in one write.
+//! 4. Purge: under the vault lock, delete every file in `entries/.backups/` and
+//!    `script-secrets/.backups/` and every temp file a crashed write left in `entries/` or
+//!    `script-secrets/`. Step 3 has just backed up each old-DEK ciphertext there, and older
+//!    backups and leftover temp files may hold them too.
 //! 5. Commit: under the vault lock, the new wraps replace the slots, `dek_id` becomes the
 //!    new id and the block is removed. The old DEK now opens nothing in the folder.
 //!
@@ -31,13 +33,17 @@
 //! their in-memory DEK ids still match `vault.toml` (`dek_id`, `rotation.dek_id`). A
 //! process that unlocked before a rotation gets [`VaultError::KeyChanged`] rather than
 //! writing under a DEK that is about to be dropped, and a delete cannot be undone by a
-//! re-encryption that read the entry first.
+//! re-encryption that read the entry first. Script secret writes and deletes also wait for
+//! an unfinished rotation to end ([`VaultError::RotationPending`]).
 //!
 //! Format: `dek_id` and `rotation` are optional and omitted while unset, so a vault that was
 //! never rotated stays byte-for-byte the schema 1 format, and schema 1 files load
 //! unchanged. Builds without rotation reject a file carrying either field
 //! (`deny_unknown_fields`) before writing anything: the fail-closed result a schema bump
-//! would give, without locking them out of vaults that were never rotated.
+//! would give, without locking them out of vaults that were never rotated. The
+//! `script_secrets` flag works the same way: it is set while any script secret exists, so a
+//! build without script secrets refuses the vault instead of rotating `entries/` alone and
+//! leaving every script secret under a DEK it then drops.
 //!
 //! What older copies keep: a copy of the folder taken before the commit (a backup, a sync
 //! conflict, a disk image) holds its own snapshot - its `vault.toml` plus a secret that was
@@ -57,6 +63,7 @@ use uuid::Uuid;
 use crate::dek::Dek;
 use crate::error::{Result, VaultError};
 use crate::kek::KekProvider;
+use crate::script_secret::ScriptSecretId;
 use crate::vault::{SlotRecord, Vault};
 
 /// The `rotation` block of `vault.toml`: the DEK being rotated to, wrapped for every slot.
@@ -72,7 +79,7 @@ pub(crate) struct PendingRotation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
     Prepared,
-    /// After the n-th entry (1-based).
+    /// After the n-th record (1-based), entries first, then script secrets.
     Reencrypted(usize),
     Purged,
     Committed,
@@ -89,16 +96,17 @@ struct RotationPlan {
 
 impl Vault {
     /// Replaces the data encryption key: a new random DEK is wrapped for every key slot,
-    /// every entry is re-encrypted under it, all entry backups are deleted and the old DEK
-    /// is dropped from `vault.toml` and memory. Afterwards an older copy of `vault.toml`
-    /// with a retired secret (a changed master password, a revoked slot's keyring entry)
-    /// opens nothing in this folder. See the module docs for the crash-safe protocol.
+    /// every entry and script secret is re-encrypted under it, all their backups are deleted
+    /// and the old DEK is dropped from `vault.toml` and memory. Afterwards an older copy of
+    /// `vault.toml` with a retired secret (a changed master password, a revoked slot's keyring
+    /// entry) opens nothing in this folder. See the module docs for the crash-safe protocol.
     ///
     /// `providers` must cover every slot ([`VaultError::SlotNotCovered`]; revoke a slot
     /// whose source is gone first) and each must open its slot; any failure there changes
-    /// nothing. An entry that only loads from a backup ([`VaultError::EntryNeedsRepair`]) or
-    /// does not decrypt stops the rotation; fix or delete it and call again, which also
-    /// finishes an interrupted rotation.
+    /// nothing. An entry or script secret that only loads from a backup
+    /// ([`VaultError::EntryNeedsRepair`], [`VaultError::ScriptSecretNeedsRepair`]) or does
+    /// not decrypt stops the rotation; fix or delete it and call again, which also finishes
+    /// an interrupted rotation.
     pub fn rotate_dek(&mut self, providers: &[&dyn KekProvider]) -> Result<()> {
         self.rotate_dek_with(providers, &mut |_| Ok(()))
     }
@@ -112,9 +120,16 @@ impl Vault {
         let plan = self.plan_rotation(providers)?;
         self.prepare_rotation(plan)?;
         after(Step::Prepared)?;
-        for (done, id) in self.entries.list()?.into_iter().enumerate() {
+        let mut done = 0;
+        for id in self.entries.list()? {
             self.reencrypt(id)?;
-            after(Step::Reencrypted(done + 1))?;
+            done += 1;
+            after(Step::Reencrypted(done))?;
+        }
+        for id in self.script_secrets.list()? {
+            self.reencrypt_script_secret(id)?;
+            done += 1;
+            after(Step::Reencrypted(done))?;
         }
         self.purge_old_ciphertexts()?;
         after(Step::Purged)?;
@@ -228,13 +243,42 @@ impl Vault {
         Ok(())
     }
 
-    /// Step 4, under the vault lock so no entry write is in flight: every entry backup and
-    /// every temp file a crashed entry write left in `entries/`.
+    /// [`Vault::reencrypt`] for a script secret: all three blobs move to the new DEK in one
+    /// file write.
+    fn reencrypt_script_secret(&self, id: ScriptSecretId) -> Result<()> {
+        let keys = self.unlocked()?;
+        let (_, new) = keys.pending().ok_or(VaultError::KeyChanged)?;
+        let _lock = self.vault_lock()?;
+        self.check_keys(&self.reload()?)?;
+        let loaded = match self.script_secrets.load(id) {
+            Ok(loaded) => loaded,
+            Err(LoadError::NotFound(_)) => return Ok(()),
+            Err(err) => return Err(err.into()),
+        };
+        if loaded.used_backup() {
+            return Err(VaultError::ScriptSecretNeedsRepair);
+        }
+        let record = loaded.into_value();
+        if record.id() != id {
+            return Err(VaultError::EntryIdMismatch);
+        }
+        if record.opens_with(new)? {
+            return Ok(());
+        }
+        let rotated = record.resealed(&[keys.current()], new)?;
+        self.script_secrets.save(&rotated)?;
+        Ok(())
+    }
+
+    /// Step 4, under the vault lock so no write is in flight: every backup and every temp
+    /// file a crashed write left in `entries/` and `script-secrets/`.
     fn purge_old_ciphertexts(&self) -> Result<()> {
         let _lock = self.vault_lock()?;
-        let dir = self.entries.dir();
-        Self::remove_files_in(&dir.join(".backups"), |_| true)?;
-        Self::remove_files_in(dir, |path| AtomicWriter::temp_target(path).is_some())
+        for dir in [self.entries.dir(), self.script_secrets.dir()] {
+            Self::remove_files_in(&dir.join(".backups"), |_| true)?;
+            Self::remove_files_in(dir, |path| AtomicWriter::temp_target(path).is_some())?;
+        }
+        Ok(())
     }
 
     pub(crate) fn remove_files_in(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Result<()> {

@@ -17,6 +17,7 @@ mod protocol_settings;
 mod proxy_ref;
 mod rdp_gateway;
 mod resolve;
+mod script_secret;
 mod session;
 mod ssh_config_profile;
 mod ssh_options;
@@ -70,6 +71,9 @@ pub use rdp_gateway::{
     RdpGatewayError,
 };
 pub use resolve::{ProfileResolver, resolve};
+pub use script_secret::{
+    ScriptIdentity, ScriptSecretError, ScriptSecretName, ScriptSecretValueRule,
+};
 pub use session::{
     ClipboardSharing, RdpChannelGate, RdpChannelOverrides, RdpChannelSettings, RdpDriveShare,
     RdpMonitorChoice, RdpMonitorChoiceError, RdpSmartCardShare,

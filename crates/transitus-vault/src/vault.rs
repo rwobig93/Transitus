@@ -17,6 +17,13 @@ use crate::error::{Result, VaultError};
 use crate::kek::{KekProvider, Slot};
 use crate::label_cache::LabelCache;
 use crate::rotate::PendingRotation;
+use crate::script_secret::ScriptSecretRecord;
+
+type Stores = (
+    SingletonStore<VaultFile>,
+    TypedStore<EntryRecord>,
+    TypedStore<ScriptSecretRecord>,
+);
 
 /// File holding the vault id and every key slot's wrapped DEK.
 pub const VAULT_FILE: &str = "vault.toml";
@@ -34,11 +41,16 @@ const VAULT_FILE_BACKUPS: usize = 0;
 /// behind; [`Vault::rotate_dek`] purges all of them and replaces the DEK.
 const ENTRY_BACKUPS: usize = 5;
 
+/// Script secret files keep backups for the same reason and with the same trade-off as entry
+/// files; deleting a script secret purges its backups.
+const SCRIPT_SECRET_BACKUPS: usize = ENTRY_BACKUPS;
+
 /// Same wait as the store's own lock, which guards single writes only.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// `dek_id` and `rotation` are omitted while unset, so a vault that was never rotated keeps
-/// the exact format older builds write (see the format note in `rotate.rs`).
+/// `dek_id`, `rotation` and `script_secrets` are omitted while unset, so a vault that was never
+/// rotated and holds no script secret keeps the exact format older builds write (see the
+/// format note in `rotate.rs`).
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VaultFile {
@@ -50,6 +62,10 @@ pub(crate) struct VaultFile {
     pub(crate) slots: Vec<SlotRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) rotation: Option<PendingRotation>,
+    /// Set while any script secret exists. Builds without script secrets reject the file
+    /// (`deny_unknown_fields`) rather than rotating the DEK without re-encrypting them.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) script_secrets: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +73,10 @@ pub(crate) struct VaultFile {
 pub(crate) struct SlotRecord {
     pub(crate) slot: Slot,
     pub(crate) dek: WrappedDek,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl SlotRecord {
@@ -94,7 +114,9 @@ impl Versioned for VaultFile {
 /// A credential vault directory:
 ///
 /// - `vault.toml` - vault id plus one wrapped DEK per key slot (never the DEK itself);
-/// - `entries/<id>.toml` - one encrypted entry per file, with `entries/.backups/`.
+/// - `entries/<id>.toml` - one encrypted entry per file, with `entries/.backups/`;
+/// - `script-secrets/<id>.toml` - one encrypted script secret per file (name, value and allowed
+///   scripts), with `script-secrets/.backups/`; never listed with the entries (`script_secret.rs`).
 ///
 /// The plaintext DEK exists in memory only between [`Vault::unlock`] and [`Vault::lock`].
 /// Entries are decrypted one at a time by [`Vault::get_entry`] when a connection needs
@@ -114,6 +136,7 @@ pub struct Vault {
     pub(crate) id: Uuid,
     file: SingletonStore<VaultFile>,
     pub(crate) entries: TypedStore<EntryRecord>,
+    pub(crate) script_secrets: TypedStore<ScriptSecretRecord>,
     pub(crate) cipher: Box<dyn EntryCipher>,
     pub(crate) keys: Option<DekRing>,
     /// Entry labels as of the last unlock and this process's writes; kept by [`Vault::lock`]
@@ -128,7 +151,7 @@ impl Vault {
     /// concurrent creates cannot both succeed). A keyring provider's vault id becomes the new
     /// vault's id; otherwise a random one is generated.
     pub fn create(dir: &Path, provider: &dyn KekProvider) -> Result<Self> {
-        let (file, entries) = Self::stores(dir)?;
+        let (file, entries, script_secrets) = Self::stores(dir)?;
         // Fast path only, before the (possibly slow) wrap; the check that counts is below.
         if file.path().exists() {
             return Err(VaultError::AlreadyInitialized);
@@ -149,6 +172,7 @@ impl Vault {
                     dek: wrapped,
                 }],
                 rotation: None,
+                script_secrets: false,
             };
             Ok((new_file, ()))
         })?;
@@ -157,6 +181,7 @@ impl Vault {
             id: vault_id,
             file,
             entries,
+            script_secrets,
             cipher: Box::new(XChaChaEntryCipher),
             keys: Some(DekRing::new(dek, None, None)),
             labels: LabelCache::default(),
@@ -169,12 +194,13 @@ impl Vault {
     /// Opens an existing vault, locked. Never creates one: a missing vault file is
     /// [`VaultError::NotInitialized`].
     pub fn open(dir: &Path) -> Result<Self> {
-        let (file, entries) = Self::stores(dir)?;
+        let (file, entries, script_secrets) = Self::stores(dir)?;
         let id = Self::load(&file)?.vault_id;
         Ok(Self {
             id,
             file,
             entries,
+            script_secrets,
             cipher: Box::new(XChaChaEntryCipher),
             keys: None,
             labels: LabelCache::default(),
@@ -182,10 +208,11 @@ impl Vault {
         })
     }
 
-    fn stores(dir: &Path) -> Result<(SingletonStore<VaultFile>, TypedStore<EntryRecord>)> {
+    fn stores(dir: &Path) -> Result<Stores> {
         Ok((
             SingletonStore::open(dir, VAULT_FILE, VAULT_FILE_BACKUPS)?,
             TypedStore::open(dir, ENTRY_BACKUPS)?,
+            TypedStore::open(dir, SCRIPT_SECRET_BACKUPS)?,
         ))
     }
 
@@ -363,7 +390,7 @@ impl Vault {
         })
     }
 
-    fn keys_changed(&self) -> bool {
+    pub(crate) fn keys_changed(&self) -> bool {
         self.reload()
             .is_ok_and(|file| matches!(self.check_keys(&file), Err(VaultError::KeyChanged)))
     }

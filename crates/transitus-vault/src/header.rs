@@ -33,6 +33,12 @@ pub(crate) enum Purpose {
     EntryLabel,
     /// The optional username next to an entry, sealed apart from its secret and label.
     EntryUsername,
+    /// A script secret's name, sealed apart from its value and allowed list.
+    ScriptSecretName,
+    /// A script secret's value.
+    ScriptSecretValue,
+    /// The scripts allowed to use a script secret, sealed apart from its name and value.
+    ScriptSecretAllowed,
     Dek(Slot),
 }
 
@@ -53,7 +59,7 @@ pub(crate) struct Header {
     pub(crate) version: u16,
     pub(crate) algorithm: Algorithm,
     pub(crate) purpose: Purpose,
-    /// Entry id for entries, vault id for DEK slots.
+    /// Entry id for entries, script secret id for script secrets, vault id for DEK slots.
     pub(crate) subject: Uuid,
     pub(crate) kdf: Option<KdfSpec>,
     pub(crate) nonce: [u8; NONCE_LEN],
@@ -85,6 +91,9 @@ impl Header {
             Purpose::Dek(Slot::Unattended) => 3,
             Purpose::EntryLabel => 4,
             Purpose::EntryUsername => 5,
+            Purpose::ScriptSecretName => 6,
+            Purpose::ScriptSecretValue => 7,
+            Purpose::ScriptSecretAllowed => 8,
         });
         out.extend_from_slice(self.subject.as_bytes());
         match &self.kdf {
@@ -122,6 +131,9 @@ impl Header {
             3 => Purpose::Dek(Slot::Unattended),
             4 => Purpose::EntryLabel,
             5 => Purpose::EntryUsername,
+            6 => Purpose::ScriptSecretName,
+            7 => Purpose::ScriptSecretValue,
+            8 => Purpose::ScriptSecretAllowed,
             _ => return Err(VaultError::MalformedHeader("unknown purpose")),
         };
         let subject = Uuid::from_bytes(r.array().ok_or_else(truncated)?);
@@ -272,6 +284,9 @@ mod tests {
             Purpose::Dek(Slot::Unattended),
             Purpose::EntryLabel,
             Purpose::EntryUsername,
+            Purpose::ScriptSecretName,
+            Purpose::ScriptSecretValue,
+            Purpose::ScriptSecretAllowed,
         ];
         let mut tags = Vec::new();
         for purpose in purposes {
@@ -281,10 +296,10 @@ mod tests {
             assert_eq!(Header::parse(&bytes).expect("parse").purpose, purpose);
             tags.push(bytes[7]);
         }
-        assert_eq!(tags, [1, 2, 3, 4, 5]);
+        assert_eq!(tags, [1, 2, 3, 4, 5, 6, 7, 8]);
 
         let mut unknown = sample(None).to_bytes();
-        unknown[7] = 6;
+        unknown[7] = 9;
         assert!(matches!(
             Header::parse(&unknown),
             Err(VaultError::MalformedHeader("unknown purpose"))

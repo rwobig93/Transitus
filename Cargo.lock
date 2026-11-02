@@ -7562,6 +7562,7 @@ dependencies = [
  "keyring",
  "region",
  "serde",
+ "serde_json",
  "subtle",
  "tempfile",
  "thiserror 2.0.21",

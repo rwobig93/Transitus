@@ -1,7 +1,9 @@
 //! Credential vault: a random data-encryption key (DEK) encrypts every entry with
 //! XChaCha20-Poly1305; a key-encryption key (KEK) from Argon2id(master password) or the OS
 //! keyring wraps the DEK. Switching KEK source is only a DEK re-wrap ([`rewrap`],
-//! [`Vault::switch_kek`]) - entries never change.
+//! [`Vault::switch_kek`]) - entries never change. Script secrets (values scripts read by
+//! name, [`Vault::get_script_secret_for`]) sit in their own store under the same DEK and are
+//! never listed with the entries.
 //!
 //! Invariants (`docs/dev/security-model.md`, Credential vault):
 //! - No default key: every [`KekProvider`] needs a real secret; an empty password or a
@@ -32,6 +34,7 @@ mod kek;
 mod key;
 mod label_cache;
 mod rotate;
+mod script_secret;
 mod sealing;
 mod vault;
 
@@ -50,6 +53,7 @@ pub use kdf::KdfParams;
 #[cfg(any(test, feature = "test-util"))]
 pub use kek::KeyringStore;
 pub use kek::{INTERACTIVE_SERVICE, KekProvider, KeyringKek, MasterPasswordKek, OsKeyring, Slot};
+pub use script_secret::{MAX_ALLOWED_SCRIPTS, MAX_SCRIPT_SECRETS};
 pub use sealing::{NONCE_LEN, SALT_LEN, SealingKey, random_nonce, random_salt};
 pub use transitus_core::storage::Loaded;
 pub use vault::{VAULT_FILE, Vault};

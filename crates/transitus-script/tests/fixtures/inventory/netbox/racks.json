@@ -1,0 +1,79 @@
+{
+  "count": 3,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 1,
+      "url": "https://netbox.example.net/api/dcim/racks/1/",
+      "display": "R01",
+      "name": "R01",
+      "facility_id": null,
+      "site": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/sites/1/",
+        "display": "Berlin",
+        "name": "Berlin",
+        "slug": "berlin"
+      },
+      "location": {
+        "id": 2,
+        "url": "https://netbox.example.net/api/dcim/locations/2/",
+        "display": "Room 101",
+        "name": "Room 101",
+        "slug": "room-101"
+      },
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "u_height": 42
+    },
+    {
+      "id": 2,
+      "url": "https://netbox.example.net/api/dcim/racks/2/",
+      "display": "R02",
+      "name": "R02",
+      "facility_id": null,
+      "site": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/sites/1/",
+        "display": "Berlin",
+        "name": "Berlin",
+        "slug": "berlin"
+      },
+      "location": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/locations/1/",
+        "display": "Floor 1",
+        "name": "Floor 1",
+        "slug": "floor-1"
+      },
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "u_height": 42
+    },
+    {
+      "id": 3,
+      "url": "https://netbox.example.net/api/dcim/racks/3/",
+      "display": "R03",
+      "name": "R03",
+      "facility_id": null,
+      "site": {
+        "id": 2,
+        "url": "https://netbox.example.net/api/dcim/sites/2/",
+        "display": "Munich",
+        "name": "Munich",
+        "slug": "munich"
+      },
+      "location": null,
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "u_height": 42
+    }
+  ]
+}

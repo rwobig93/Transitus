@@ -1,0 +1,29 @@
+{
+  "count": 2,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 1,
+      "url": "https://netbox.example.net/api/dcim/sites/1/",
+      "display": "Berlin",
+      "name": "Berlin",
+      "slug": "berlin",
+      "status": {
+        "value": "active",
+        "label": "Active"
+      }
+    },
+    {
+      "id": 2,
+      "url": "https://netbox.example.net/api/dcim/sites/2/",
+      "display": "Munich",
+      "name": "Munich",
+      "slug": "munich",
+      "status": {
+        "value": "active",
+        "label": "Active"
+      }
+    }
+  ]
+}

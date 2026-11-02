@@ -1,0 +1,140 @@
+{
+  "count": 5,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": "a0000000-0000-4000-8000-000000000001",
+      "object_type": "dcim.location",
+      "display": "Berlin",
+      "url": "https://nautobot.example.net/api/dcim/locations/a0000000-0000-4000-8000-000000000001/",
+      "name": "Berlin",
+      "parent": null,
+      "location_type": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "object_type": "dcim.locationtype",
+        "display": "Campus",
+        "name": "Campus"
+      },
+      "status": {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "object_type": "extras.status",
+        "display": "Active",
+        "url": "https://nautobot.example.net/api/extras/statuses/10000000-0000-4000-8000-000000000001/",
+        "name": "Active",
+        "color": "4caf50"
+      },
+      "description": ""
+    },
+    {
+      "id": "a0000000-0000-4000-8000-000000000002",
+      "object_type": "dcim.location",
+      "display": "Munich",
+      "url": "https://nautobot.example.net/api/dcim/locations/a0000000-0000-4000-8000-000000000002/",
+      "name": "Munich",
+      "parent": null,
+      "location_type": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "object_type": "dcim.locationtype",
+        "display": "Campus",
+        "name": "Campus"
+      },
+      "status": {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "object_type": "extras.status",
+        "display": "Active",
+        "url": "https://nautobot.example.net/api/extras/statuses/10000000-0000-4000-8000-000000000001/",
+        "name": "Active",
+        "color": "4caf50"
+      },
+      "description": ""
+    },
+    {
+      "id": "a0000000-0000-4000-8000-000000000003",
+      "object_type": "dcim.location",
+      "display": "Floor 1",
+      "url": "https://nautobot.example.net/api/dcim/locations/a0000000-0000-4000-8000-000000000003/",
+      "name": "Floor 1",
+      "parent": {
+        "id": "a0000000-0000-4000-8000-000000000001",
+        "object_type": "dcim.location",
+        "display": "Berlin",
+        "url": "https://nautobot.example.net/api/dcim/locations/a0000000-0000-4000-8000-000000000001/",
+        "name": "Berlin"
+      },
+      "location_type": {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "object_type": "dcim.locationtype",
+        "display": "Room",
+        "name": "Room"
+      },
+      "status": {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "object_type": "extras.status",
+        "display": "Active",
+        "url": "https://nautobot.example.net/api/extras/statuses/10000000-0000-4000-8000-000000000001/",
+        "name": "Active",
+        "color": "4caf50"
+      },
+      "description": ""
+    },
+    {
+      "id": "a0000000-0000-4000-8000-000000000004",
+      "object_type": "dcim.location",
+      "display": "Room 101",
+      "url": "https://nautobot.example.net/api/dcim/locations/a0000000-0000-4000-8000-000000000004/",
+      "name": "Room 101",
+      "parent": {
+        "id": "a0000000-0000-4000-8000-000000000003",
+        "object_type": "dcim.location",
+        "display": "Floor 1",
+        "url": "https://nautobot.example.net/api/dcim/locations/a0000000-0000-4000-8000-000000000003/",
+        "name": "Floor 1"
+      },
+      "location_type": {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "object_type": "dcim.locationtype",
+        "display": "Room",
+        "name": "Room"
+      },
+      "status": {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "object_type": "extras.status",
+        "display": "Active",
+        "url": "https://nautobot.example.net/api/extras/statuses/10000000-0000-4000-8000-000000000001/",
+        "name": "Active",
+        "color": "4caf50"
+      },
+      "description": ""
+    },
+    {
+      "id": "a0000000-0000-4000-8000-000000000005",
+      "object_type": "dcim.location",
+      "display": "Cage B",
+      "url": "https://nautobot.example.net/api/dcim/locations/a0000000-0000-4000-8000-000000000005/",
+      "name": "Cage B",
+      "parent": {
+        "id": "a0000000-0000-4000-8000-000000000002",
+        "object_type": "dcim.location",
+        "display": "Munich",
+        "url": "https://nautobot.example.net/api/dcim/locations/a0000000-0000-4000-8000-000000000002/",
+        "name": "Munich"
+      },
+      "location_type": {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "object_type": "dcim.locationtype",
+        "display": "Room",
+        "name": "Room"
+      },
+      "status": {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "object_type": "extras.status",
+        "display": "Active",
+        "url": "https://nautobot.example.net/api/extras/statuses/10000000-0000-4000-8000-000000000001/",
+        "name": "Active",
+        "color": "4caf50"
+      },
+      "description": ""
+    }
+  ]
+}

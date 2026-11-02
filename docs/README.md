@@ -26,6 +26,7 @@ Start with the [Quickstart](user/quickstart.md) for your first connection, then 
 | [Command line and scheduled runs](user/cli-and-scheduler.md) | `transitus-cli run-script`, tab binding, exit codes, cron and Task Scheduler; `forget-host`, `export`, `import` and `vault unattended` in short |
 | [Built-in scripts](user/builtin-scripts.md) | Ready-made sysadmin scripts for SSH tabs: disks, domain join, cleanup, updates, audits |
 | [Script examples and the Python client](scripting-examples.md) | Worked examples and the `transitus` Python package |
+| [Inventory sync conventions](scripting-inventory-sync.md) | Parameters, API token sources, folder tree, ownership rules and output of the NetBox and Nautobot sync scripts |
 | [Run scripts from the command line and on a schedule](cli-scheduling.md) | The full guide to the CLI: options, parameters, built-in scripts, exit codes, cron and Task Scheduler, export and import, unattended vault unlock |
 | [Import and export](user/import-export.md) | Export and import in the window and on the command line, the encrypted file, and the SecureCRT, PuTTY, Remmina and OpenSSH config importers |
 | [Credential vault](user/vault.md) | Creating a vault, managing its credentials, locking, unattended unlock for headless runs, and how secrets are protected |

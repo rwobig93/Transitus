@@ -1,0 +1,145 @@
+# Inventory sync conventions
+
+Audience: users who run or adapt the NetBox and Nautobot inventory sync scripts, and developers who write or test them
+
+The inventory sync scripts keep a folder tree of saved sessions in step with the devices of a NetBox or Nautobot server. This page is the reference both scripts follow: their parameters, where the API token comes from, what a run may change and how it reports. The scripts are Python only; no Lua or JavaScript version ships. Each script is self-contained, so it can be copied into the scripts folder on its own
+
+For the Python client and the other examples see [Script examples and the Python client](scripting-examples.md). For script secrets and the Credentials window see [Scripting](user/scripting.md) and [Credential vault](user/vault.md)
+
+## Parameters
+
+The names are the same for both products. A script declares them in its `transitus:parameters` block ([Script parameters](cli-scheduling.md#script-parameters)), so `transitus-cli run-script --arg name=value` checks them before the script starts
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `url` | none, required | Base URL of the server, for example `https://netbox.example.net` |
+| `auth_file` | empty | Path of a file that holds the API token. Wins over `auth_name` when set |
+| `auth_name` | `netbox` or `nautobot` | Name of the vault script secret that holds the API token. The manifest `secrets` key must list it |
+| `root` | empty | Name of a folder to put the tree under. Empty puts the tree at the top level |
+| `include_tags` | empty | Comma-separated tags; a device needs at least one. Empty takes every device |
+| `exclude_tags` | empty | Comma-separated tags; a device with any of them is left out |
+| `require_ip` | on | Leave out devices without a primary IP. Also sent to the server as `has_primary_ip=true` |
+| `rack_info` | on | Keep the session description in step with the device's rack |
+| `use_vault_field` | on | Assign a vault credential from a custom field of the device |
+| `vault_field` | `transitus_vault_entry` | Key of that custom field |
+| `apply` | off | Off is a dry run that only reports. On saves the changes |
+
+Neither `auth_file` nor `auth_name` contains a credential word, so `--arg auth_file=...` and `--arg auth_name=...` work. A parameter whose name contains `token`, `secret`, `credential`, `api_key` or `password` would be refused on the command line, which is why the token is never a parameter
+
+## API token
+
+The token comes from one of two places, in this order, and nowhere else. No environment variable is read and there is no secret parameter in the run dialog
+
+1. `auth_file`, when it is not empty. The file is read once and one trailing newline is removed. An empty file is an error
+2. The vault script secret `auth_name`, read with `secrets.get` (scope `secrets:read`). You store the value in the Credentials window; the script can read only the names its manifest lists in `secrets`
+
+A failure to get the token ends the run with one line that names the source and exit code 2. The failures are: the file is missing, unreadable or empty; the secret is missing, is not listed in the manifest, the vault is locked or unavailable, or policy forbids reading it. The token never appears in the output
+
+NetBox accepts two token formats, and the script picks the header from the token. A token that starts with `nbt_` (NetBox 4.5 and later, version 2) is sent as `Authorization: Bearer <token>`; any other token as `Authorization: Token <token>`. Nautobot always gets `Authorization: Token <token>`
+
+## Manifest
+
+A Python script cannot declare `network` or `filesystem`, so the manifest holds only API scopes and the secret name
+
+| Script | Manifest |
+| --- | --- |
+| NetBox | `api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]` and `secrets = ["netbox"]` |
+| Nautobot | `api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]` and `secrets = ["nautobot"]` |
+
+Using another `auth_name` means editing the `secrets` line to list it
+
+## Folder tree
+
+Sessions are placed in this tree, with a `/` between the levels:
+
+```text
+[<root>/]<top location>/<sub locations...>/<role>/<device name>
+```
+
+| Product | Locations of the tree |
+| --- | --- |
+| Nautobot | The device's `location` and its chain of `parent` locations, whatever their location types |
+| NetBox | The `site`, then the device's `location` (when set) and its chain of parent locations |
+
+`<role>` is the device role. A folder in the tree is reused when a folder with that name already exists at that place, and created otherwise
+
+## Ownership and safety
+
+Every session a script creates carries two tags, where `<source>` is `netbox` or `nautobot`, `<host>` is the host name of `url` and `<id>` is the device id on the server:
+
+- `inventory:<source>:<host>`
+- `inventory:<source>:<host>:device:<id>`
+
+A script changes only what it owns:
+
+- Only a session that carries the device tag is updated, moved or deleted. Its other tags are kept
+- A session without the device tag but with the same name in a folder of the tree is left alone and reported as a `conflict`. It is not adopted
+- A folder is deleted only when this run emptied it and it has no subfolders
+- Manual folders and manual sessions are therefore never changed
+
+The fields a run owns on a session it manages:
+
+| Field | When |
+| --- | --- |
+| `name`, folder | Always |
+| `protocol.host` | Always |
+| The two tags above | Always |
+| `description` | When `rack_info` is on |
+| `protocol.credential` | When `vault_field` resolves to a vault entry |
+
+Everything else (port, profiles, authentication method) is set when the session is created, as SSH on port 22, and kept on later runs
+
+## Host
+
+The host of a session is the primary IP of the device without its prefix length: `primary_ip` or `primary_ip4`, then `primary_ip6`. A device without one gets its name as host, which only happens when `require_ip` is off
+
+## Description
+
+With `rack_info` on, the description is the line
+
+```text
+Rack <rack> (<rack location or group>) U<position> <face>
+```
+
+built from the device and the racks list, for example `Rack R01 (Room 101) U12 front`. A device without a rack gets an empty description. With `rack_info` off the description is not touched
+
+## Credential lookup
+
+With `use_vault_field` on, the value of the custom field named by `vault_field` is looked up with `vault.find` (scope `vault:list`) as a credential label. A found entry becomes `protocol.credential`. The reasons `missing`, `ambiguous` and `unavailable`, and an empty or absent field, leave the credential as it is and are counted in the result. The API does not check that a credential id exists
+
+## Filters
+
+`include_tags` and `exclude_tags` are matched in the script on the `tags` the server returns for each device. An entry matches a tag by name or slug, compared without regard to case. Nautobot tags have no slug, so only the name matches there
+
+A device without a name is skipped and reported, whatever the filters say
+
+## Server API
+
+Both scripts use the REST API with `GET /api/dcim/devices/`, `/api/dcim/locations/` and `/api/dcim/racks/`, and for NetBox also `/api/dcim/sites/`
+
+- Every list is read with `limit=200` and an `offset` the script computes. The script never follows the `next` link, because its scheme and host can be wrong behind a proxy
+- NetBox custom fields are read as `custom_fields[<name>]`, Nautobot custom fields as `custom_fields[<key>]`
+- Nautobot requests add `?depth=1` and pin no API version, so they work on Nautobot 2.x and 3.x. A choice field such as the rack face arrives as a string or as `{value, label}`, and the script accepts both
+
+## Output
+
+The script prints one line per change, starting with the action: `create`, `update`, `move`, `delete`, `conflict` or `skip`. It calls `run.set_progress` after each device and `run.set_result` with the counts
+
+The last line is
+
+```text
+done: <c> created, <u> updated, <d> deleted, <k> conflicts
+```
+
+Without `apply` it starts with `would` and reports what a run would do, with the same counts
+
+## Test fixtures
+
+The scripts are tested without a server:
+
+| Path | Holds |
+| --- | --- |
+| `crates/transitus-script/tests/fixtures/inventory/<product>/` | Canned JSON of the lists above, in the server's page format. It covers nested locations, three roles, a device without an IP (and one with only an IPv6 address), one without a name, devices without a rack, include and exclude tags, custom fields naming a label that is unique, one that is shared by two vault entries and one that does not exist, and an empty field |
+| `examples/python/tests/inventory_server.py` | A stub server on 127.0.0.1 that serves those files with `limit` and `offset`, refuses a request whose `Authorization` header does not match the product's token, caps `limit` at a page size you set, points `next` at a wrong host, and records every request |
+
+The stub accepts the tokens that `crates/transitus-script/examples/rpc_fixture.rs` serves as the `netbox` and `nautobot` script secrets: a `nbt_` token with `Bearer` for NetBox and a classic token with `Token` for Nautobot

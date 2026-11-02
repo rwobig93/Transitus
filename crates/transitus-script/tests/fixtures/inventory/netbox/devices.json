@@ -1,0 +1,639 @@
+{
+  "count": 8,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 1,
+      "url": "https://netbox.example.net/api/dcim/devices/1/",
+      "display": "core-sw1",
+      "name": "core-sw1",
+      "device_type": {
+        "id": 1,
+        "display": "Catalyst 9300",
+        "model": "Catalyst 9300",
+        "slug": "catalyst-9300"
+      },
+      "role": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/device-roles/1/",
+        "display": "Core Switch",
+        "name": "Core Switch",
+        "slug": "core-switch"
+      },
+      "tenant": null,
+      "platform": null,
+      "serial": "",
+      "asset_tag": null,
+      "site": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/sites/1/",
+        "display": "Berlin",
+        "name": "Berlin",
+        "slug": "berlin"
+      },
+      "location": {
+        "id": 2,
+        "url": "https://netbox.example.net/api/dcim/locations/2/",
+        "display": "Room 101",
+        "name": "Room 101",
+        "slug": "room-101"
+      },
+      "rack": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/racks/1/",
+        "display": "R01",
+        "name": "R01"
+      },
+      "position": 12,
+      "face": {
+        "value": "front",
+        "label": "Front"
+      },
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "primary_ip": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/1/",
+        "display": "10.0.0.1/24",
+        "family": {
+          "value": 4,
+          "label": "IPv4"
+        },
+        "address": "10.0.0.1/24"
+      },
+      "primary_ip4": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/1/",
+        "display": "10.0.0.1/24",
+        "family": {
+          "value": 4,
+          "label": "IPv4"
+        },
+        "address": "10.0.0.1/24"
+      },
+      "primary_ip6": null,
+      "tags": [
+        {
+          "id": 1,
+          "display": "Production",
+          "name": "Production",
+          "slug": "production"
+        }
+      ],
+      "custom_fields": {
+        "transitus_vault_entry": "netops-ro",
+        "owner": null
+      }
+    },
+    {
+      "id": 2,
+      "url": "https://netbox.example.net/api/dcim/devices/2/",
+      "display": "core-sw2",
+      "name": "core-sw2",
+      "device_type": {
+        "id": 1,
+        "display": "Catalyst 9300",
+        "model": "Catalyst 9300",
+        "slug": "catalyst-9300"
+      },
+      "role": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/device-roles/1/",
+        "display": "Core Switch",
+        "name": "Core Switch",
+        "slug": "core-switch"
+      },
+      "tenant": null,
+      "platform": null,
+      "serial": "",
+      "asset_tag": null,
+      "site": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/sites/1/",
+        "display": "Berlin",
+        "name": "Berlin",
+        "slug": "berlin"
+      },
+      "location": {
+        "id": 2,
+        "url": "https://netbox.example.net/api/dcim/locations/2/",
+        "display": "Room 101",
+        "name": "Room 101",
+        "slug": "room-101"
+      },
+      "rack": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/racks/1/",
+        "display": "R01",
+        "name": "R01"
+      },
+      "position": 14,
+      "face": {
+        "value": "front",
+        "label": "Front"
+      },
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "primary_ip": {
+        "id": 2,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/2/",
+        "display": "10.0.0.2/24",
+        "family": {
+          "value": 4,
+          "label": "IPv4"
+        },
+        "address": "10.0.0.2/24"
+      },
+      "primary_ip4": {
+        "id": 2,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/2/",
+        "display": "10.0.0.2/24",
+        "family": {
+          "value": 4,
+          "label": "IPv4"
+        },
+        "address": "10.0.0.2/24"
+      },
+      "primary_ip6": null,
+      "tags": [
+        {
+          "id": 1,
+          "display": "Production",
+          "name": "Production",
+          "slug": "production"
+        }
+      ],
+      "custom_fields": {
+        "transitus_vault_entry": "netops-ro",
+        "owner": null
+      }
+    },
+    {
+      "id": 3,
+      "url": "https://netbox.example.net/api/dcim/devices/3/",
+      "display": "edge-fw1",
+      "name": "edge-fw1",
+      "device_type": {
+        "id": 1,
+        "display": "Catalyst 9300",
+        "model": "Catalyst 9300",
+        "slug": "catalyst-9300"
+      },
+      "role": {
+        "id": 2,
+        "url": "https://netbox.example.net/api/dcim/device-roles/2/",
+        "display": "Firewall",
+        "name": "Firewall",
+        "slug": "firewall"
+      },
+      "tenant": null,
+      "platform": null,
+      "serial": "",
+      "asset_tag": null,
+      "site": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/sites/1/",
+        "display": "Berlin",
+        "name": "Berlin",
+        "slug": "berlin"
+      },
+      "location": null,
+      "rack": {
+        "id": 2,
+        "url": "https://netbox.example.net/api/dcim/racks/2/",
+        "display": "R02",
+        "name": "R02"
+      },
+      "position": 1,
+      "face": {
+        "value": "rear",
+        "label": "Rear"
+      },
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "primary_ip": {
+        "id": 3,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/3/",
+        "display": "2001:db8:10::1/64",
+        "family": {
+          "value": 6,
+          "label": "IPv6"
+        },
+        "address": "2001:db8:10::1/64"
+      },
+      "primary_ip4": null,
+      "primary_ip6": {
+        "id": 3,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/3/",
+        "display": "2001:db8:10::1/64",
+        "family": {
+          "value": 6,
+          "label": "IPv6"
+        },
+        "address": "2001:db8:10::1/64"
+      },
+      "tags": [
+        {
+          "id": 1,
+          "display": "Production",
+          "name": "Production",
+          "slug": "production"
+        }
+      ],
+      "custom_fields": {
+        "transitus_vault_entry": "shared",
+        "owner": null
+      }
+    },
+    {
+      "id": 4,
+      "url": "https://netbox.example.net/api/dcim/devices/4/",
+      "display": "lab-sw1",
+      "name": "lab-sw1",
+      "device_type": {
+        "id": 1,
+        "display": "Catalyst 9300",
+        "model": "Catalyst 9300",
+        "slug": "catalyst-9300"
+      },
+      "role": {
+        "id": 3,
+        "url": "https://netbox.example.net/api/dcim/device-roles/3/",
+        "display": "Access Switch",
+        "name": "Access Switch",
+        "slug": "access-switch"
+      },
+      "tenant": null,
+      "platform": null,
+      "serial": "",
+      "asset_tag": null,
+      "site": {
+        "id": 2,
+        "url": "https://netbox.example.net/api/dcim/sites/2/",
+        "display": "Munich",
+        "name": "Munich",
+        "slug": "munich"
+      },
+      "location": null,
+      "rack": null,
+      "position": null,
+      "face": null,
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "primary_ip": {
+        "id": 4,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/4/",
+        "display": "10.2.0.1/24",
+        "family": {
+          "value": 4,
+          "label": "IPv4"
+        },
+        "address": "10.2.0.1/24"
+      },
+      "primary_ip4": {
+        "id": 4,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/4/",
+        "display": "10.2.0.1/24",
+        "family": {
+          "value": 4,
+          "label": "IPv4"
+        },
+        "address": "10.2.0.1/24"
+      },
+      "primary_ip6": null,
+      "tags": [
+        {
+          "id": 2,
+          "display": "Lab",
+          "name": "Lab",
+          "slug": "lab"
+        }
+      ],
+      "custom_fields": {
+        "transitus_vault_entry": "no-such-entry",
+        "owner": null
+      }
+    },
+    {
+      "id": 5,
+      "url": "https://netbox.example.net/api/dcim/devices/5/",
+      "display": "spare-sw1",
+      "name": "spare-sw1",
+      "device_type": {
+        "id": 1,
+        "display": "Catalyst 9300",
+        "model": "Catalyst 9300",
+        "slug": "catalyst-9300"
+      },
+      "role": {
+        "id": 3,
+        "url": "https://netbox.example.net/api/dcim/device-roles/3/",
+        "display": "Access Switch",
+        "name": "Access Switch",
+        "slug": "access-switch"
+      },
+      "tenant": null,
+      "platform": null,
+      "serial": "",
+      "asset_tag": null,
+      "site": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/sites/1/",
+        "display": "Berlin",
+        "name": "Berlin",
+        "slug": "berlin"
+      },
+      "location": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/locations/1/",
+        "display": "Floor 1",
+        "name": "Floor 1",
+        "slug": "floor-1"
+      },
+      "rack": {
+        "id": 2,
+        "url": "https://netbox.example.net/api/dcim/racks/2/",
+        "display": "R02",
+        "name": "R02"
+      },
+      "position": 10,
+      "face": {
+        "value": "front",
+        "label": "Front"
+      },
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "primary_ip": {
+        "id": 5,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/5/",
+        "display": "10.0.2.1/24",
+        "family": {
+          "value": 4,
+          "label": "IPv4"
+        },
+        "address": "10.0.2.1/24"
+      },
+      "primary_ip4": {
+        "id": 5,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/5/",
+        "display": "10.0.2.1/24",
+        "family": {
+          "value": 4,
+          "label": "IPv4"
+        },
+        "address": "10.0.2.1/24"
+      },
+      "primary_ip6": null,
+      "tags": [
+        {
+          "id": 1,
+          "display": "Production",
+          "name": "Production",
+          "slug": "production"
+        },
+        {
+          "id": 3,
+          "display": "Decommissioning",
+          "name": "Decommissioning",
+          "slug": "decommissioning"
+        }
+      ],
+      "custom_fields": {
+        "transitus_vault_entry": "",
+        "owner": null
+      }
+    },
+    {
+      "id": 6,
+      "url": "https://netbox.example.net/api/dcim/devices/6/",
+      "display": "no-ip-sw1",
+      "name": "no-ip-sw1",
+      "device_type": {
+        "id": 1,
+        "display": "Catalyst 9300",
+        "model": "Catalyst 9300",
+        "slug": "catalyst-9300"
+      },
+      "role": {
+        "id": 3,
+        "url": "https://netbox.example.net/api/dcim/device-roles/3/",
+        "display": "Access Switch",
+        "name": "Access Switch",
+        "slug": "access-switch"
+      },
+      "tenant": null,
+      "platform": null,
+      "serial": "",
+      "asset_tag": null,
+      "site": {
+        "id": 2,
+        "url": "https://netbox.example.net/api/dcim/sites/2/",
+        "display": "Munich",
+        "name": "Munich",
+        "slug": "munich"
+      },
+      "location": {
+        "id": 3,
+        "url": "https://netbox.example.net/api/dcim/locations/3/",
+        "display": "Cage B",
+        "name": "Cage B",
+        "slug": "cage-b"
+      },
+      "rack": null,
+      "position": null,
+      "face": null,
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "primary_ip": null,
+      "primary_ip4": null,
+      "primary_ip6": null,
+      "tags": [
+        {
+          "id": 1,
+          "display": "Production",
+          "name": "Production",
+          "slug": "production"
+        }
+      ],
+      "custom_fields": {
+        "transitus_vault_entry": null,
+        "owner": null
+      }
+    },
+    {
+      "id": 7,
+      "url": "https://netbox.example.net/api/dcim/devices/7/",
+      "display": "Catalyst 9300 (7)",
+      "name": null,
+      "device_type": {
+        "id": 1,
+        "display": "Catalyst 9300",
+        "model": "Catalyst 9300",
+        "slug": "catalyst-9300"
+      },
+      "role": {
+        "id": 3,
+        "url": "https://netbox.example.net/api/dcim/device-roles/3/",
+        "display": "Access Switch",
+        "name": "Access Switch",
+        "slug": "access-switch"
+      },
+      "tenant": null,
+      "platform": null,
+      "serial": "",
+      "asset_tag": null,
+      "site": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/sites/1/",
+        "display": "Berlin",
+        "name": "Berlin",
+        "slug": "berlin"
+      },
+      "location": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/locations/1/",
+        "display": "Floor 1",
+        "name": "Floor 1",
+        "slug": "floor-1"
+      },
+      "rack": null,
+      "position": null,
+      "face": null,
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "primary_ip": {
+        "id": 7,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/7/",
+        "display": "10.0.2.9/24",
+        "family": {
+          "value": 4,
+          "label": "IPv4"
+        },
+        "address": "10.0.2.9/24"
+      },
+      "primary_ip4": {
+        "id": 7,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/7/",
+        "display": "10.0.2.9/24",
+        "family": {
+          "value": 4,
+          "label": "IPv4"
+        },
+        "address": "10.0.2.9/24"
+      },
+      "primary_ip6": null,
+      "tags": [
+        {
+          "id": 1,
+          "display": "Production",
+          "name": "Production",
+          "slug": "production"
+        }
+      ],
+      "custom_fields": {
+        "transitus_vault_entry": null,
+        "owner": null
+      }
+    },
+    {
+      "id": 8,
+      "url": "https://netbox.example.net/api/dcim/devices/8/",
+      "display": "lab-sw2",
+      "name": "lab-sw2",
+      "device_type": {
+        "id": 1,
+        "display": "Catalyst 9300",
+        "model": "Catalyst 9300",
+        "slug": "catalyst-9300"
+      },
+      "role": {
+        "id": 3,
+        "url": "https://netbox.example.net/api/dcim/device-roles/3/",
+        "display": "Access Switch",
+        "name": "Access Switch",
+        "slug": "access-switch"
+      },
+      "tenant": null,
+      "platform": null,
+      "serial": "",
+      "asset_tag": null,
+      "site": {
+        "id": 2,
+        "url": "https://netbox.example.net/api/dcim/sites/2/",
+        "display": "Munich",
+        "name": "Munich",
+        "slug": "munich"
+      },
+      "location": {
+        "id": 3,
+        "url": "https://netbox.example.net/api/dcim/locations/3/",
+        "display": "Cage B",
+        "name": "Cage B",
+        "slug": "cage-b"
+      },
+      "rack": {
+        "id": 3,
+        "url": "https://netbox.example.net/api/dcim/racks/3/",
+        "display": "R03",
+        "name": "R03"
+      },
+      "position": 3,
+      "face": {
+        "value": "front",
+        "label": "Front"
+      },
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "primary_ip": {
+        "id": 8,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/8/",
+        "display": "10.2.0.2/24",
+        "family": {
+          "value": 4,
+          "label": "IPv4"
+        },
+        "address": "10.2.0.2/24"
+      },
+      "primary_ip4": {
+        "id": 8,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/8/",
+        "display": "10.2.0.2/24",
+        "family": {
+          "value": 4,
+          "label": "IPv4"
+        },
+        "address": "10.2.0.2/24"
+      },
+      "primary_ip6": null,
+      "tags": [
+        {
+          "id": 2,
+          "display": "Lab",
+          "name": "Lab",
+          "slug": "lab"
+        }
+      ],
+      "custom_fields": {
+        "transitus_vault_entry": null,
+        "owner": null
+      }
+    }
+  ]
+}

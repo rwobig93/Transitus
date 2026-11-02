@@ -1,0 +1,84 @@
+{
+  "count": 3,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": "b0000000-0000-4000-8000-000000000001",
+      "object_type": "dcim.rack",
+      "display": "R01",
+      "url": "https://nautobot.example.net/api/dcim/racks/b0000000-0000-4000-8000-000000000001/",
+      "name": "R01",
+      "location": {
+        "id": "a0000000-0000-4000-8000-000000000004",
+        "object_type": "dcim.location",
+        "display": "Room 101",
+        "url": "https://nautobot.example.net/api/dcim/locations/a0000000-0000-4000-8000-000000000004/",
+        "name": "Room 101"
+      },
+      "rack_group": null,
+      "status": {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "object_type": "extras.status",
+        "display": "Active",
+        "url": "https://nautobot.example.net/api/extras/statuses/10000000-0000-4000-8000-000000000001/",
+        "name": "Active",
+        "color": "4caf50"
+      },
+      "u_height": 42
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000002",
+      "object_type": "dcim.rack",
+      "display": "R02",
+      "url": "https://nautobot.example.net/api/dcim/racks/b0000000-0000-4000-8000-000000000002/",
+      "name": "R02",
+      "location": {
+        "id": "a0000000-0000-4000-8000-000000000003",
+        "object_type": "dcim.location",
+        "display": "Floor 1",
+        "url": "https://nautobot.example.net/api/dcim/locations/a0000000-0000-4000-8000-000000000003/",
+        "name": "Floor 1"
+      },
+      "rack_group": null,
+      "status": {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "object_type": "extras.status",
+        "display": "Active",
+        "url": "https://nautobot.example.net/api/extras/statuses/10000000-0000-4000-8000-000000000001/",
+        "name": "Active",
+        "color": "4caf50"
+      },
+      "u_height": 42
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000003",
+      "object_type": "dcim.rack",
+      "display": "R03",
+      "url": "https://nautobot.example.net/api/dcim/racks/b0000000-0000-4000-8000-000000000003/",
+      "name": "R03",
+      "location": {
+        "id": "a0000000-0000-4000-8000-000000000005",
+        "object_type": "dcim.location",
+        "display": "Cage B",
+        "url": "https://nautobot.example.net/api/dcim/locations/a0000000-0000-4000-8000-000000000005/",
+        "name": "Cage B"
+      },
+      "rack_group": {
+        "id": "90000000-0000-4000-8000-000000000001",
+        "object_type": "dcim.rackgroup",
+        "display": "Cage racks",
+        "name": "Cage racks"
+      },
+      "status": {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "object_type": "extras.status",
+        "display": "Active",
+        "url": "https://nautobot.example.net/api/extras/statuses/10000000-0000-4000-8000-000000000001/",
+        "name": "Active",
+        "color": "4caf50"
+      },
+      "u_height": 42
+    }
+  ]
+}

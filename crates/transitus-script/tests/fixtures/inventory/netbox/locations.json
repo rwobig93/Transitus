@@ -1,0 +1,77 @@
+{
+  "count": 3,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 1,
+      "url": "https://netbox.example.net/api/dcim/locations/1/",
+      "display": "Floor 1",
+      "name": "Floor 1",
+      "slug": "floor-1",
+      "site": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/sites/1/",
+        "display": "Berlin",
+        "name": "Berlin",
+        "slug": "berlin"
+      },
+      "parent": null,
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "description": "",
+      "_depth": 0
+    },
+    {
+      "id": 2,
+      "url": "https://netbox.example.net/api/dcim/locations/2/",
+      "display": "Room 101",
+      "name": "Room 101",
+      "slug": "room-101",
+      "site": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/sites/1/",
+        "display": "Berlin",
+        "name": "Berlin",
+        "slug": "berlin"
+      },
+      "parent": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/locations/1/",
+        "display": "Floor 1",
+        "name": "Floor 1",
+        "slug": "floor-1",
+        "_depth": 0
+      },
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "description": "",
+      "_depth": 1
+    },
+    {
+      "id": 3,
+      "url": "https://netbox.example.net/api/dcim/locations/3/",
+      "display": "Cage B",
+      "name": "Cage B",
+      "slug": "cage-b",
+      "site": {
+        "id": 2,
+        "url": "https://netbox.example.net/api/dcim/sites/2/",
+        "display": "Munich",
+        "name": "Munich",
+        "slug": "munich"
+      },
+      "parent": null,
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "description": "",
+      "_depth": 0
+    }
+  ]
+}

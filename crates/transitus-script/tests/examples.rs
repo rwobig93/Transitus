@@ -358,7 +358,7 @@ struct Shipped {
     parameters: &'static [&'static str],
 }
 
-const SHIPPED: [Shipped; 9] = [
+const SHIPPED: &[Shipped] = &[
     Shipped {
         file: "lua/bulk-create-from-csv.lua",
         comment: "--",
@@ -423,7 +423,7 @@ const SHIPPED: [Shipped; 9] = [
 
 #[test]
 fn every_example_opens_with_the_manifest_and_the_parameters_it_documents() {
-    for shipped in &SHIPPED {
+    for shipped in SHIPPED {
         let source = std::fs::read_to_string(example_path(shipped.file)).expect("read");
 
         let manifest = Manifest::parse_if_present(&source, shipped.comment)
@@ -466,7 +466,7 @@ fn every_example_file_is_listed_above() {
 
 #[test]
 fn only_the_folder_runner_acts_on_tabs_it_does_not_run_from() {
-    for shipped in &SHIPPED {
+    for shipped in SHIPPED {
         assert_eq!(
             shipped.scopes.contains(&"tabs:any"),
             shipped.file == "lua/run-command-on-folder.lua",

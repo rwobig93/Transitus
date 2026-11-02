@@ -95,7 +95,7 @@ The tab scopes reach one tab: the tab the run was started from (the active tab w
 | | Lua and JavaScript | Python |
 | --- | --- | --- |
 | Where it runs | Inside Transitus, sandboxed | Its own process, not sandboxed |
-| Manifest keys | `api`, `filesystem`, `exec`, `network`, `vault` | `api` only |
+| Manifest keys | `api`, `filesystem`, `exec`, `network`, `vault`, `secrets` | `api` and `secrets` |
 | API scopes checked by | The script host, before every call, whether the run is in the GUI, headless or forwarded by `transitus-cli` to a running Transitus | The local API server, through the run's short-lived token |
 | Files, programs, connections | Only the listed folders, programs and `host:port` endpoints | Anything your user can do |
 
@@ -115,7 +115,7 @@ What the API scopes hand over, so grant them like `network` or `filesystem`:
 - `profiles:write` changes how sessions that use a profile look and keep alive, and can allow legacy SSH algorithms in an SSH algorithm profile; deleting a profile points the sessions that use it at another one. A button bar it saves sends its text to a terminal when someone clicks one of its buttons
 - `ui:prompt` shows questions whose text the script writes, so a dialog can claim to be anything; never type a password into a script's text field
 
-Python scripts are not sandboxed. A Python script can do anything your user can do: read and write files, run programs, open connections. The only limit on what it can do to Transitus is the scopes of its token, which the server checks. So its manifest may only list API scopes, for example `# api = ["sessions:read"]`; the `filesystem`, `exec`, `network` and `vault` grants of Lua and JavaScript are rejected, since nothing could enforce them
+Python scripts are not sandboxed. A Python script can do anything your user can do: read and write files, run programs, open connections. The only limit on what it can do to Transitus is the scopes of its token, which the server checks. So its manifest may only list API scopes, for example `# api = ["sessions:read"]`, and the names of the script secrets it reads (`secrets`); the `filesystem`, `exec`, `network` and `vault` grants of Lua and JavaScript are rejected, since nothing could enforce them
 
 ## Examples
 
@@ -131,8 +131,10 @@ Python scripts are not sandboxed. A Python script can do anything your user can 
 | `examples/js/ensure-keepalive-profile.js` | JavaScript | The same in JavaScript | `api = ["sessions:read", "profiles:write"]` | Yes, through `transitus-cli` and in the example test |
 | `examples/python/example_list_sessions.py` | Python | Prints the saved sessions | `api = ["sessions:read"]` | Yes, standalone against the test server |
 | `examples/python/example_prompt.py` | Python | Asks which checks to run (`ui.checklist`) and for a few settings (`ui.form`), then prints the answers | `api = ["ui:prompt"]` | Yes, standalone against the test server |
+| `examples/python/example_sync_netbox.py` | Python | Keeps a folder tree of SSH sessions in step with the devices of a NetBox server; lists the changes unless `apply=true`. See [Inventory sync conventions](scripting-inventory-sync.md) | `api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]`, `secrets = ["netbox"]` | Yes, standalone against the inventory stub server |
+| `examples/python/example_sync_nautobot.py` | Python | The same for a Nautobot server | `api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]`, `secrets = ["nautobot"]` | Yes, standalone against the inventory stub server |
 
-Each manifest is the comment block at the top of the script, after the `transitus:capabilities` line. It requests only what that script uses: no example asks for `exec`, `network`, `vault` or `vault:list`, only the folder runner opens tabs and so asks for `tabs:any`, and the filesystem grants are single folders next to the script
+Each manifest is the comment block at the top of the script, after the `transitus:capabilities` line. It requests only what that script uses: no example asks for `exec`, `network` or `vault`, only the two inventory sync examples ask for `vault:list` and `secrets:read`, only the folder runner opens tabs and so asks for `tabs:any`, and the filesystem grants are single folders next to the script
 
 Arguments are passed to a script as `transitus.args`, for example `folder=Lab` (`--arg folder=Lab` with `transitus-cli`). The Lua and JavaScript examples that take arguments declare them in a `transitus:parameters` block after the manifest ([Script parameters](user/scripting.md#script-parameters)), so `transitus-cli` checks a value, fills in a default and names a required one that is missing before the script starts. Every `wait_for` and `run_command` call needs `timeout_ms`; a call without it is rejected
 

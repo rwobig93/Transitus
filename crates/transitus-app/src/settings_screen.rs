@@ -7226,9 +7226,10 @@ mod tests {
             (SettingsSection::Vault, 2),
             // The New custom theme button.
             (SettingsSection::CustomThemes, 1),
-            // The session log retention field and its Apply button; no folders are listed until
-            // the app hands them over, so no Open buttons.
-            (SettingsSection::FileSystem, 2),
+            // The session log retention field and its Apply button, then the log file name format
+            // field with its Apply and format help buttons; no folders are listed until the app
+            // hands them over, so no Open buttons.
+            (SettingsSection::FileSystem, 5),
             // The Export and Import buttons.
             (SettingsSection::ImportExport, 2),
             // The proxy mode list (System); a custom proxy adds its own fields.
@@ -7874,9 +7875,10 @@ mod tests {
         use super::*;
         use crate::panels::focus_probe::{Probe, named};
 
-        /// The tab stops of the session log retention row (info icon, field, Apply), ahead of the
-        /// Open buttons.
-        const FILE_SYSTEM_FIELD_STOPS: usize = 3;
+        /// The tab stops of the session log retention row (info icon, field, Apply) and the log
+        /// file name format row (info icon, field, Apply, format help button), ahead of the Open
+        /// buttons.
+        const FILE_SYSTEM_FIELD_STOPS: usize = 7;
 
         /// Records the folders it is asked to open, or fails every time.
         #[derive(Clone, Default)]

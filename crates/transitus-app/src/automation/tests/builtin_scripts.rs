@@ -69,6 +69,97 @@ async fn a_refresh_keeps_built_ins_hidden_while_they_are_off() {
     assert!(!listed(&mut rig));
 }
 
+fn hooks(rig: &Rig) -> LibraryHooks {
+    LibraryHooks {
+        library: rig.automation.library.clone().expect("library"),
+        builtin: rig.automation.builtin.clone(),
+        scripts: rig.automation.scripts.clone().expect("script host"),
+        events: rig.automation.events.clone(),
+        gate: rig.automation.builtin_runs.clone(),
+    }
+}
+
+fn press(hooks: &LibraryHooks, name: &str) -> Result<(), HookError> {
+    hooks.run(
+        &ScriptHookId(name.to_owned()),
+        &HookArgs::default(),
+        false,
+        None,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_for_a_built_in_script_is_refused_while_runs_are_off_and_goes_again_when_on() {
+    let (mut rig, _dir) = rig_with_builtin();
+    rig.write("mine.lua", "");
+    let hooks = hooks(&rig);
+
+    rig.automation.set_builtin_runs_allowed(false);
+    let Err(HookError::Failed(reason)) = press(&hooks, NAME) else {
+        panic!("a built-in hook is refused");
+    };
+    assert!(
+        reason.contains("Allow running built-in scripts"),
+        "{reason}"
+    );
+    assert!(rig.rx.try_recv().is_err(), "nothing was queued");
+    press(&hooks, "mine.lua").expect("a library script is not gated");
+    assert!(matches!(
+        rig.rx.try_recv(),
+        Ok(Event::Hook(name, ..)) if name == "mine.lua"
+    ));
+
+    rig.automation.set_builtin_runs_allowed(true);
+    press(&hooks, NAME).expect("allowed again");
+    assert!(matches!(
+        rig.rx.try_recv(),
+        Ok(Event::Hook(name, ..)) if name == NAME
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_built_in_hook_starts_no_run_once_runs_are_off_and_says_so_in_the_bar() {
+    let (mut rig, _dir) = rig_with_builtin();
+    rig.automation.set_builtin_runs_allowed(false);
+
+    let _ = rig.update(Message::Event(Event::Hook(
+        NAME.to_owned(),
+        HookArgs::default(),
+        false,
+        None,
+    )));
+
+    assert_eq!(rig.panel().run_count(), 0, "no run started");
+    let notice = rig.bar_notice().expect("the bar answers the press");
+    assert!(notice.contains(NAME), "{notice}");
+    assert!(
+        notice.contains("Allow running built-in scripts"),
+        "{notice}"
+    );
+
+    rig.automation.set_builtin_runs_allowed(true);
+    let _ = rig.update(Message::Event(Event::Hook(
+        NAME.to_owned(),
+        HookArgs::default(),
+        false,
+        None,
+    )));
+
+    assert_eq!(rig.panel().run_count(), 1, "allowed again");
+    settle(&mut rig, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_drawer_still_runs_a_built_in_script_while_runs_are_off() {
+    let (mut rig, _dir) = rig_with_builtin();
+    rig.automation.set_builtin_runs_allowed(false);
+
+    let _ = rig.run(NAME);
+
+    assert_eq!(rig.panel().run_count(), 1, "the drawer is not gated");
+    settle(&mut rig, true).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hidden_built_in_script_still_runs_when_a_button_names_it() {
     let (mut rig, _dir) = rig_with_builtin();

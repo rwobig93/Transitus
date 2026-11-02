@@ -154,6 +154,9 @@ pub struct EffectiveSettings {
     /// The dialog window kinds whose size and position are not remembered; the user's list, no
     /// admin policy sets it.
     pub windows_not_remembered: BTreeSet<String>,
+    /// Whether button bar buttons and the command line may run a built-in script. Only the user
+    /// sets it.
+    pub allow_builtin_script_runs: bool,
 }
 
 impl EffectiveSettings {
@@ -408,6 +411,7 @@ pub fn resolve_settings(
             ssh_host_key_admin: policy.ssh_host_key,
             provided_protocol_profiles: policy.protocol_profiles.clone(),
             windows_not_remembered: user.unwrap_or(default).windows_not_remembered.clone(),
+            allow_builtin_script_runs: user.unwrap_or(default).allow_builtin_script_runs,
         },
         LockedFields {
             theme: theme_locked,
@@ -499,6 +503,7 @@ mod tests {
             },
             ssh_host_key: SshHostKeySettings::default(),
             windows_not_remembered: BTreeSet::from(["profiles".to_owned()]),
+            allow_builtin_script_runs: false,
             schema_version: UserSettings::SCHEMA_VERSION,
         }
     }
@@ -639,6 +644,25 @@ mod tests {
             resolve_settings(&policy, None, &default)
                 .0
                 .enable_builtin_scripts
+        );
+    }
+
+    #[test]
+    fn built_in_script_runs_follow_the_user_and_are_allowed_without_a_file() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        for on in [false, true] {
+            let user = UserSettings {
+                allow_builtin_script_runs: on,
+                ..UserSettings::default()
+            };
+            let (effective, _) = resolve_settings(&policy, Some(&user), &default);
+            assert_eq!(effective.allow_builtin_script_runs, on);
+        }
+        assert!(
+            resolve_settings(&policy, None, &default)
+                .0
+                .allow_builtin_script_runs
         );
     }
 

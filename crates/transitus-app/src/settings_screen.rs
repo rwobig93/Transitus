@@ -153,6 +153,8 @@ pub enum RowId {
     BuiltinScripts,
     /// The session log file name format; with an info button that opens the format help.
     SessionLogNameFormat,
+    /// Whether button bar buttons and the command line may run built-in scripts.
+    BuiltinScriptRuns,
 }
 
 impl RowId {
@@ -225,6 +227,7 @@ impl RowId {
             Self::ScriptLibraryDir => strings::DESC_SCRIPT_LIBRARY_DIR,
             Self::ResultWindow => strings::DESC_RESULT_WINDOW,
             Self::BuiltinScripts => strings::DESC_BUILTIN_SCRIPTS,
+            Self::BuiltinScriptRuns => strings::DESC_BUILTIN_RUNS,
             Self::VaultIdleLock => strings::DESC_VAULT_IDLE_LOCK,
             Self::VaultScreenLock => strings::DESC_VAULT_SCREEN_LOCK,
             Self::SendLineEnding => strings::DESC_SEND_LINE_ENDING,
@@ -709,6 +712,7 @@ enum Edit {
     BuiltinScripts(bool),
     /// A format already checked to resolve; `None` is the default.
     SessionLogNameFormat(Option<String>),
+    BuiltinScriptRuns(bool),
 }
 
 impl Edit {
@@ -737,6 +741,7 @@ impl Edit {
             Edit::ResultWindow(_) => RowId::ResultWindow,
             Edit::BuiltinScripts(_) => RowId::BuiltinScripts,
             Edit::SessionLogNameFormat(_) => RowId::SessionLogNameFormat,
+            Edit::BuiltinScriptRuns(_) => RowId::BuiltinScriptRuns,
         }
     }
 
@@ -781,6 +786,7 @@ impl Edit {
             Edit::ResultWindow(setting) => user.script_result_window = *setting,
             Edit::BuiltinScripts(enabled) => user.enable_builtin_scripts = *enabled,
             Edit::SessionLogNameFormat(format) => user.session_log_name_format.clone_from(format),
+            Edit::BuiltinScriptRuns(allowed) => user.allow_builtin_script_runs = *allowed,
         }
     }
 }
@@ -956,6 +962,8 @@ pub enum Message {
     SessionLogNameFormatSubmitted,
     /// The info button of the log file name row; the app opens the format help window.
     OpenLogFormatHelp,
+    /// The Allow running built-in scripts switch.
+    BuiltinScriptRunsToggled(bool),
 }
 
 /// A pick-list option: a value with the label shown for it.
@@ -1466,6 +1474,7 @@ impl SettingsModel {
             RowId::ScriptLibraryDir
             | RowId::ResultWindow
             | RowId::BuiltinScripts
+            | RowId::BuiltinScriptRuns
             | RowId::TitleBar
             | RowId::TooltipDelay
             | RowId::ConnectBarChord
@@ -1676,6 +1685,12 @@ impl SettingsModel {
                 RowId::BuiltinScripts,
                 strings::SCRIPTS_ENABLE_BUILTIN,
                 strings::on_off_label(self.effective.enable_builtin_scripts).to_owned(),
+                None,
+            ),
+            row(
+                RowId::BuiltinScriptRuns,
+                strings::LABEL_BUILTIN_RUNS,
+                strings::on_off_label(self.effective.allow_builtin_script_runs).to_owned(),
                 None,
             ),
         ]
@@ -2170,6 +2185,7 @@ impl SettingsModel {
             Message::WindowMemoryToggled(kind, remembered) => Edit::WindowMemory(kind, remembered),
             Message::ResultWindowSelected(setting) => Edit::ResultWindow(setting),
             Message::BuiltinScriptsToggled(enabled) => Edit::BuiltinScripts(enabled),
+            Message::BuiltinScriptRunsToggled(allowed) => Edit::BuiltinScriptRuns(allowed),
             Message::Osc52Selected(policy) => Edit::Osc52(policy),
             Message::Pkcs11Edited(draft) => {
                 if self.is_editable(RowId::Pkcs11Module) {
@@ -2725,6 +2741,7 @@ impl SettingsModel {
                 RowId::ScriptLibraryDir,
                 RowId::ResultWindow,
                 RowId::BuiltinScripts,
+                RowId::BuiltinScriptRuns,
             ])
             .push(
                 text(strings::NOTE_SCRIPT_LIBRARY_RESTART)
@@ -3019,6 +3036,10 @@ impl SettingsModel {
             (RowId::BuiltinScripts, true) => key_check(self.effective.enable_builtin_scripts)
                 .label(strings::SCRIPTS_ENABLE_BUILTIN)
                 .on_toggle(Message::BuiltinScriptsToggled)
+                .into(),
+            (RowId::BuiltinScriptRuns, true) => key_check(self.effective.allow_builtin_script_runs)
+                .label(strings::SCRIPTS_ALLOW_BUILTIN_RUNS)
+                .on_toggle(Message::BuiltinScriptRunsToggled)
                 .into(),
             (RowId::LocalApi, true) => key_check(self.effective.local_api_enabled)
                 .label(strings::LOCAL_API_ENABLE)
@@ -4617,6 +4638,44 @@ mod tests {
         });
         assert_eq!(
             find(&all_locked, RowId::BuiltinScripts).state,
+            RowState::Editable
+        );
+    }
+
+    #[test]
+    fn the_built_in_script_runs_row_follows_the_scripts_row_and_writes_the_setting() {
+        let (mut model, dir) = saving_model();
+        let rows: Vec<RowId> = model
+            .rows()
+            .iter()
+            .map(|row| row.id)
+            .skip_while(|id| *id != RowId::BuiltinScripts)
+            .take(2)
+            .collect();
+        assert_eq!(rows, [RowId::BuiltinScripts, RowId::BuiltinScriptRuns]);
+        let row = find(&model, RowId::BuiltinScriptRuns);
+        assert_eq!(row.label, strings::LABEL_BUILTIN_RUNS);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "On", "the default");
+        assert!(RowId::BuiltinScriptRuns.description().is_some());
+
+        model.update(Message::BuiltinScriptRunsToggled(false));
+
+        assert!(!model.effective().allow_builtin_script_runs);
+        assert_eq!(find(&model, RowId::BuiltinScriptRuns).value, "Off");
+        assert!(
+            !SettingsModel::load(dir.path())
+                .effective()
+                .allow_builtin_script_runs,
+            "reached the disk"
+        );
+        let (all_locked, _dir) = model_with(LockedFields {
+            theme: true,
+            local_api_enabled: true,
+            ..LockedFields::default()
+        });
+        assert_eq!(
+            find(&all_locked, RowId::BuiltinScriptRuns).state,
             RowState::Editable
         );
     }
@@ -7160,9 +7219,9 @@ mod tests {
             // Theme, window mode and title bar lists, the tooltip delay field with its Apply button,
             // the connect bar shortcut list and the switch of every kind of dialog window.
             (SettingsSection::Appearance, 6 + ChildKind::ALL.len()),
-            // The local API switch, the script folder field with its Browse and Apply buttons and the
-            // result window list and the built-in scripts switch.
-            (SettingsSection::Automation, 6),
+            // The local API switch, the script folder field with its Browse and Apply buttons, the
+            // result window list and the built-in scripts and built-in script runs switches.
+            (SettingsSection::Automation, 7),
             // The idle lock list and the screen lock switch.
             (SettingsSection::Vault, 2),
             // The New custom theme button.
@@ -7507,11 +7566,12 @@ mod tests {
                 "{:?}",
                 automation[4]
             );
-            assert!(
-                automation[5].is_empty(),
-                "Down does nothing on the built-in scripts switch: {:?}",
-                automation[5]
-            );
+            for (at, sent) in automation[5..].iter().enumerate() {
+                assert!(
+                    sent.is_empty(),
+                    "Down does nothing on the built-in scripts switches {at}: {sent:?}"
+                );
+            }
 
             let updates = down(&mut model, SettingsSection::Updates);
             assert!(
@@ -7616,6 +7676,14 @@ mod tests {
                 matches!(automation[0][..], [Message::LocalApiToggled(false)]),
                 "{:?}",
                 automation[0]
+            );
+            assert!(
+                matches!(
+                    automation[6][..],
+                    [Message::BuiltinScriptRunsToggled(false)]
+                ),
+                "{:?}",
+                automation[6]
             );
             let defaults = space(&mut model, SettingsSection::ProtocolDefaults);
             assert!(

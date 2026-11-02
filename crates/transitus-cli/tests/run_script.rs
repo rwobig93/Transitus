@@ -1512,3 +1512,91 @@ fn a_relative_path_that_looks_like_a_name_is_a_file() {
     assert!(log.contains("could not be read"), "{log}");
     assert!(!log.contains("built-in"), "{log}");
 }
+
+// ---- the built-in run gate -----------------------------------------------------------------
+
+impl Lab {
+    /// Saves settings with built-in script runs allowed or not, into this lab's config folder.
+    fn allow_builtin_runs(&self, allowed: bool) {
+        open_store(&self.data().join("config"))
+            .expect("settings")
+            .save(&UserSettings {
+                allow_builtin_script_runs: allowed,
+                ..UserSettings::default()
+            })
+            .expect("save");
+    }
+}
+
+const BUILTIN_RUNS_OFF: &str = "built-in scripts are not allowed to run";
+
+#[test]
+fn a_builtin_run_is_refused_while_built_in_script_runs_are_off_and_runs_again_when_on() {
+    let mut lab = Lab::new();
+    lab.install_builtin(&[("linux/hello.lua", HELLO)]);
+    let library = lab.script("mine.lua", "print('mine')");
+    let data = lab.data().to_string_lossy().into_owned();
+    lab.allow_builtin_runs(false);
+
+    let (refused, refused_log) = lab.run(&["builtin:linux/hello.lua", "--data-dir", &data]);
+    let (own, own_log) = lab.run(&[&library.to_string_lossy(), "--data-dir", &data]);
+    lab.allow_builtin_runs(true);
+    let (allowed, allowed_log) = lab.run(&["builtin:linux/hello.lua", "--data-dir", &data]);
+
+    assert_eq!(refused, Exit::Refused, "{refused_log}");
+    assert!(refused_log.contains(BUILTIN_RUNS_OFF), "{refused_log}");
+    assert_eq!(
+        own,
+        Exit::Success,
+        "a script of the user's is not gated: {own_log}"
+    );
+    assert_eq!(allowed, Exit::Success, "{allowed_log}");
+}
+
+#[test]
+fn a_builtin_run_without_a_settings_file_is_allowed() {
+    let mut lab = Lab::new();
+    lab.install_builtin(&[("linux/hello.lua", HELLO)]);
+    let data = lab.data().to_string_lossy().into_owned();
+
+    let (exit, log) = lab.run(&["builtin:linux/hello.lua", "--data-dir", &data]);
+
+    assert_eq!(exit, Exit::Success, "{log}");
+}
+
+#[test]
+fn a_builtin_run_is_refused_against_a_running_transitus_too_and_it_sees_no_call() {
+    let gui = Gui::start();
+    let mut lab = Lab::next_to(&gui);
+    lab.install_builtin(&[("linux/send.js", SEND_TWO)]);
+    let core = gui.saved("core-sw1");
+    gui.open_tab(3, Some(&core));
+    lab.allow_builtin_runs(false);
+
+    let (exit, log) = lab.run(&["builtin:linux/send.js", "--tab", "core-sw1"]);
+
+    assert_eq!(exit, Exit::Refused, "{log}");
+    assert!(log.contains(BUILTIN_RUNS_OFF), "{log}");
+    assert!(gui.sent_to().is_empty(), "the script never ran");
+}
+
+#[test]
+fn unreadable_settings_stop_a_builtin_run_but_not_another_script_against_a_running_transitus() {
+    let gui = Gui::start();
+    let mut lab = Lab::next_to(&gui);
+    lab.install_builtin(&[("linux/hello.lua", HELLO)]);
+    let library = lab.script("mine.lua", "print('mine')");
+    let config = lab.data().join("config");
+    std::fs::create_dir_all(&config).expect("config");
+    std::fs::write(config.join("settings.toml"), "this is = = not toml").expect("settings");
+
+    let (builtin, builtin_log) = lab.run(&["builtin:linux/hello.lua"]);
+    let (own, own_log) = lab.run(&[&library.to_string_lossy()]);
+
+    assert_eq!(builtin, Exit::Internal, "{builtin_log}");
+    assert!(
+        builtin_log.contains("the settings cannot be read"),
+        "{builtin_log}"
+    );
+    assert_eq!(own, Exit::Success, "{own_log}");
+}

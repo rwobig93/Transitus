@@ -61,7 +61,7 @@ pub mod script_windows;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use iced::Task;
@@ -72,8 +72,8 @@ use transitus_core::profiles::PolicyBaseline;
 use transitus_core::settings::{EffectiveSettings, LockedFields, ResultWindowSetting};
 use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host, RunKey};
 use transitus_script::host::{
-    BuiltinLibrary, EngineRegistry, LibraryScript, LogSink, LogStream, ResultWindow, RunOrigin,
-    RunRequest, ScriptGrants, ScriptHost, ScriptLibrary,
+    BuiltinLibrary, BuiltinRunGate, EngineRegistry, LibraryScript, LogSink, LogStream,
+    ResultWindow, RunOrigin, RunRequest, ScriptGrants, ScriptHost, ScriptLibrary,
 };
 use transitus_script::python::PythonRunner;
 
@@ -241,6 +241,9 @@ pub struct Automation {
     /// Whether the built-in scripts are listed. Hiding them only changes the lists: a button
     /// that names one still runs it.
     builtin_enabled: bool,
+    /// Whether button bar hooks may run a built-in script; shared with the bars' hooks so a
+    /// settings change applies to the next press. The drawer's Run is not gated.
+    builtin_runs: Arc<AtomicBool>,
 }
 
 impl Default for Automation {
@@ -268,6 +271,7 @@ impl Default for Automation {
             result_window: ResultWindowSetting::default(),
             opens_result: HashMap::new(),
             builtin_enabled: true,
+            builtin_runs: Arc::new(AtomicBool::new(true)),
         }
     }
 }
@@ -328,6 +332,7 @@ impl Automation {
                         builtin: builtin.clone(),
                         scripts: scripts.clone(),
                         events: self.events.clone(),
+                        gate: self.builtin_runs.clone(),
                     }));
                 }
                 self.scripts = Some(scripts);
@@ -420,6 +425,22 @@ impl Automation {
             return Task::none();
         }
         self.refresh(panel)
+    }
+
+    /// Allows (`true`) or refuses (`false`) the runs of built-in scripts that button bar hooks
+    /// ask for, from the next press on.
+    pub fn set_builtin_runs_allowed(&self, allowed: bool) {
+        self.builtin_runs.store(allowed, Ordering::Relaxed);
+    }
+
+    /// Whether button bar hooks may run built-in scripts.
+    pub fn builtin_runs_allowed(&self) -> bool {
+        self.builtin_runs.load(Ordering::Relaxed)
+    }
+
+    /// The gate for hooks: built-in names pass only while runs are allowed.
+    fn builtin_run_gate(&self) -> BuiltinRunGate {
+        BuiltinRunGate::new(self.builtin_runs_allowed())
     }
 
     /// Sets whether the result window of a run that ends opens by itself.
@@ -537,7 +558,14 @@ impl Automation {
                         .map(|tab| api::TabId(tab.0))
                         .or_else(|| invoking_tab(windows));
                     let launch = Launch::new(name, asking, tab).with_values(args.to_map());
-                    let task = match self.launch(launch, windows, sessions, panel) {
+                    // A hook queued before the setting turned off is stopped here.
+                    let launched = match self.builtin_run_gate().check(&launch.name) {
+                        Ok(()) => self.launch(launch, windows, sessions, panel),
+                        Err(off) => {
+                            Err(strings::scripts_not_started(&launch.name, &off.to_string()))
+                        }
+                    };
+                    let task = match launched {
                         Ok(launched) => launched.task,
                         Err(notice) => {
                             // The press happened in the bar, so that is where it is answered.
@@ -1216,6 +1244,8 @@ struct LibraryHooks {
     builtin: BuiltinLibrary,
     scripts: Arc<ScriptHost>,
     events: mpsc::UnboundedSender<Event>,
+    /// Whether a built-in script may run; read per call.
+    gate: Arc<AtomicBool>,
 }
 
 impl ScriptHooks for LibraryHooks {
@@ -1232,6 +1262,9 @@ impl ScriptHooks for LibraryHooks {
         ask: bool,
         tab: Option<HookTab>,
     ) -> Result<(), HookError> {
+        BuiltinRunGate::new(self.gate.load(Ordering::Relaxed))
+            .check(&hook.0)
+            .map_err(|off| HookError::Failed(off.to_string()))?;
         if !self.is_registered(hook) {
             return Err(HookError::NotRegistered(hook.clone()));
         }

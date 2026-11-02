@@ -28,7 +28,7 @@ Python scripts need the [local automation API](scripting.md#the-local-automation
 
 You can also find a built-in script by name in the **Search scripts** box of the bar beside the drawer tabs while the **Scripts** tab is active: choose it from the list and its **Run (Defaults)**, **Run (Prompt All)** and **Properties** buttons appear beside the box
 
-The **Enable built-in scripts** check box next to the **Refresh** button of the Scripts panel (also under **Settings > Automation**) hides the built-in scripts from the panel, its search box and the button bar editor when cleared. It only hides them: buttons that already run a built-in script and `transitus-cli run-script builtin:...` keep working. When a run from the panel ends, its result window opens by itself and the keyboard goes back to the window you were using; **Settings > Automation > Open result window** changes that.
+The **Enable built-in scripts** check box next to the **Refresh** button of the Scripts panel (also under **Settings > Automation**) hides the built-in scripts from the panel, its search box and the button bar editor when cleared. It only hides them: buttons that already run a built-in script and `transitus-cli run-script builtin:...` keep working. **Settings > Automation > Allow running built-in scripts** (on by default) is the switch for those two: when cleared, a button that names a built-in script shows a notice in its bar and `transitus-cli run-script builtin:...` exits with code 6; the Run button of the Scripts panel still works. When a run from the panel ends, its result window opens by itself and the keyboard goes back to the window you were using; **Settings > Automation > Open result window** changes that.
 
 From the command line, name the tab with `--tab`:
 

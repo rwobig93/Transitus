@@ -554,6 +554,11 @@ pub struct UserSettings {
     /// does not know are kept for a newer one. No admin policy governs it.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub windows_not_remembered: BTreeSet<String>,
+    /// Whether button bar buttons and `transitus-cli run-script` may run a built-in script; on by
+    /// default. The scripts drawer is not gated. No admin policy governs it. A file written
+    /// without it loads as on.
+    #[serde(default = "default_allow_builtin_script_runs")]
+    pub allow_builtin_script_runs: bool,
     pub schema_version: u32,
 }
 
@@ -574,6 +579,11 @@ fn default_update_checks() -> bool {
 
 /// The serde default of [`UserSettings::enable_builtin_scripts`].
 fn default_enable_builtin_scripts() -> bool {
+    true
+}
+
+/// The serde default of [`UserSettings::allow_builtin_script_runs`].
+fn default_allow_builtin_script_runs() -> bool {
     true
 }
 
@@ -653,6 +663,7 @@ impl Default for UserSettings {
             tab_title: TabTitle::app_default(),
             ssh_host_key: SshHostKeySettings::default(),
             windows_not_remembered: BTreeSet::new(),
+            allow_builtin_script_runs: default_allow_builtin_script_runs(),
             schema_version: Self::SCHEMA_VERSION,
         }
     }
@@ -1428,6 +1439,49 @@ mod tests {
     }
 
     #[test]
+    fn built_in_script_runs_are_allowed_by_default_and_a_choice_round_trips() {
+        assert!(UserSettings::default().allow_builtin_script_runs);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        let path = dir.path().join("settings.toml");
+
+        store.save(&UserSettings::default()).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let old: String = text
+            .lines()
+            .filter(|line| !line.starts_with("allow_builtin_script_runs"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(!old.contains("allow_builtin_script_runs"), "{old}");
+        std::fs::write(&path, old).expect("write");
+        assert!(
+            store
+                .load()
+                .expect("load")
+                .into_value()
+                .allow_builtin_script_runs,
+            "an old file loads with the runs allowed"
+        );
+
+        store
+            .save(&UserSettings {
+                allow_builtin_script_runs: false,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("allow_builtin_script_runs = false"), "{text}");
+        assert!(
+            !store
+                .load()
+                .expect("load")
+                .into_value()
+                .allow_builtin_script_runs
+        );
+    }
+
+    #[test]
     fn built_in_scripts_are_enabled_by_default_and_a_choice_round_trips() {
         assert!(UserSettings::default().enable_builtin_scripts);
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1756,6 +1810,7 @@ mod tests {
                 allow_legacy_hostkey_algos: None,
             },
             windows_not_remembered: BTreeSet::from(["settings".to_owned(), "later".to_owned()]),
+            allow_builtin_script_runs: false,
             schema_version: UserSettings::SCHEMA_VERSION,
         };
 
@@ -1829,6 +1884,7 @@ mod tests {
                 allow_legacy_hostkey_algos: Some(true),
             },
             windows_not_remembered: BTreeSet::new(),
+            allow_builtin_script_runs: false,
             schema_version: UserSettings::SCHEMA_VERSION,
         };
         store.save(&settings).expect("save");

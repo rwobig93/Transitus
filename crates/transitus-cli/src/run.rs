@@ -13,7 +13,8 @@ use transitus_script::api::{
     TabId, TabInfo,
 };
 use transitus_script::host::{
-    Dispatch, EngineRegistry, Limits, RunOrigin, RunRequest, Script, ScriptGrants, ScriptHost,
+    BuiltinRunGate, Dispatch, EngineRegistry, Limits, RunOrigin, RunRequest, Script, ScriptGrants,
+    ScriptHost,
 };
 use transitus_script::python::PythonRunner;
 use transitus_script::rpc::LocalApiState;
@@ -113,6 +114,7 @@ impl<'a> ScriptRun<'a> {
     }
 
     fn run(&self) -> Result<Exit, Failure> {
+        self.check_builtin_allowed()?;
         let path = self.script_path()?;
         let script = Script::load(&path).map_err(|err| Failure::usage(err.message))?;
         let python = script.extension().as_deref() == Some(PythonRunner::EXTENSION);
@@ -181,6 +183,21 @@ impl<'a> ScriptRun<'a> {
             _ => {}
         }
         Ok(exit)
+    }
+
+    /// Refuses a `builtin:<name>` run while the user's settings turn built-in script runs off.
+    /// The settings file is read here, with or without a running Transitus, and unreadable
+    /// settings fail closed.
+    fn check_builtin_allowed(&self) -> Result<(), Failure> {
+        let Some(name) = self.args.builtin_name() else {
+            return Ok(());
+        };
+        let paths = self.env.paths_for(self.args.data_dir.as_deref());
+        let (effective, _, _) = settings::load_effective(&paths.config)
+            .map_err(|err| Failure::internal(format!("the settings cannot be read: {err}")))?;
+        BuiltinRunGate::new(effective.allow_builtin_script_runs)
+            .check(name)
+            .map_err(|err| Failure::new(Exit::Refused, err.to_string()))
     }
 
     /// The script file: the argument itself, or the installed file a `builtin:<name>` names.

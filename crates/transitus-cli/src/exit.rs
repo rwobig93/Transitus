@@ -21,7 +21,8 @@ pub enum Exit {
     Connection,
     /// The local API is turned off by the settings or the administrator policy, and the run
     /// needs it (Python scripts); for `import`, settings asked for while Transitus is running;
-    /// for `vault unattended enable`, a run as root.
+    /// for `vault unattended enable`, a run as root; a built-in script while the user turned
+    /// built-in script runs off.
     Refused,
     /// The CLI could not set itself up (directories, settings, runtime, background start), or a
     /// store could not be read or written.

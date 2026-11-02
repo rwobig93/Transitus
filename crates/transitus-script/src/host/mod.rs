@@ -50,7 +50,7 @@ mod system;
 pub(crate) mod test_support;
 
 pub use backend::{ApiBackend, BackendFuture};
-pub use builtin::BuiltinLibrary;
+pub use builtin::{BuiltinLibrary, BuiltinRunGate, BuiltinRunsOff};
 pub(crate) use capabilities::manifest_block;
 pub use capabilities::{Capabilities, Endpoint, MANIFEST_MARKER, Manifest, PARAMETERS_MARKER};
 pub(crate) use engine_trait::CallSet;

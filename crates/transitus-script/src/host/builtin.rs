@@ -109,10 +109,58 @@ impl BuiltinLibrary {
     }
 }
 
+/// A built-in script run was refused because the user turned built-in script runs off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "built-in scripts are not allowed to run: turn on \"Allow running built-in scripts\" in Settings > Automation"
+)]
+pub struct BuiltinRunsOff;
+
+/// The one rule for the entry points that may be forbidden to run a built-in script (button bar
+/// hooks and the command line): a built-in name runs only while runs are allowed; every other
+/// name always passes.
+#[derive(Clone, Copy, Debug)]
+pub struct BuiltinRunGate {
+    allowed: bool,
+}
+
+impl BuiltinRunGate {
+    pub fn new(allowed: bool) -> Self {
+        Self { allowed }
+    }
+
+    /// `Ok` when script `name` may run through a gated entry point.
+    pub fn check(&self, name: &str) -> Result<(), BuiltinRunsOff> {
+        if self.allowed || !BuiltinLibrary::owns(name) {
+            Ok(())
+        } else {
+            Err(BuiltinRunsOff)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::library::MAX_COPY;
     use super::*;
+
+    #[test]
+    fn the_run_gate_refuses_only_built_in_names_and_only_while_off() {
+        assert_eq!(
+            BuiltinRunGate::new(true).check("builtin:linux/a.py"),
+            Ok(())
+        );
+        let err = BuiltinRunGate::new(false)
+            .check("builtin:linux/a.py")
+            .expect_err("a built-in run is refused");
+        assert!(
+            err.to_string().contains("Allow running built-in scripts"),
+            "{err}"
+        );
+        for name in ["backup.lua", r"C:\x\builtin.py", "sub/builtin:a.lua", ""] {
+            assert_eq!(BuiltinRunGate::new(false).check(name), Ok(()), "{name}");
+        }
+    }
 
     fn tree() -> (tempfile::TempDir, BuiltinLibrary) {
         let dir = tempfile::tempdir().expect("tempdir");

@@ -103,6 +103,7 @@ transitus-cli run-script builtin:linux/01-lvm-expand.py --tab "web01" --arg targ
 - The names are the paths below the `builtin-scripts` folder, for example `builtin:linux/30-health-report.py`. The run log names the script by that `builtin:` name, not by its install path
 - A name that is not installed, a name that leaves the folder (`builtin:../x.py`) and a run of a package without the folder end with exit code 2. The message lists up to ten installed names
 - A file that really starts with `builtin:` is given as `./builtin:x`
+- **Settings > Automation > Allow running built-in scripts** (on by default) lets button bar buttons and `transitus-cli` run built-in scripts. While it is off, a `builtin:` run, with or without a running Transitus, prints that it is not allowed and ends with exit code 6; scripts you wrote and the Scripts panel's Run button are not affected
 - A scheduled job passes `--tab` and `--arg` like any script; add `--non-interactive` so a script question never waits for an answer
 
 ```text
@@ -174,7 +175,7 @@ Run `transitus-cli run-script --help` for the same list
 | `3` | Timed out | The run took longer than `--timeout` |
 | `4` | Store busy | Another headless run is using the store (`export` and `import` too, after `--lock-wait`) |
 | `5` | Connection failed | Transitus is running but the CLI could not authenticate to it, or the connection broke during the run |
-| `6` | Refused by policy | A Python script while the local API is turned off in the settings or by the administrator policy; `import --apply-settings` while Transitus is running; `vault unattended enable` as root, or when the administrator policy forbids unattended vault unlock |
+| `6` | Refused by policy | A Python script while the local API is turned off in the settings or by the administrator policy; a `builtin:` script while **Allow running built-in scripts** is off; `import --apply-settings` while Transitus is running; `vault unattended enable` as root, or when the administrator policy forbids unattended vault unlock |
 | `7` | Internal error | The Transitus folders, the settings or a background run could not be set up; a store that cannot be read or written |
 | `8` | Vault unavailable | The vault cannot be opened without a prompt: there is no vault, unattended unlock is off or forbidden by the administrator policy, the keyring of this account is not reachable or holds no key for the vault; for `vault unattended enable` and `disable` also a wrong master password. The message says which |
 | `130` | Interrupted | Ctrl-C, or a termination signal on Linux. A second Ctrl-C ends the CLI at once. Also `vault unattended enable` answered with anything but the confirmation phrase |

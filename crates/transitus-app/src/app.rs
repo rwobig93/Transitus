@@ -508,6 +508,8 @@ impl App {
         app.sync_local_api();
         app.automation
             .set_result_window(app.settings.effective().script_result_window);
+        app.automation
+            .set_builtin_runs_allowed(app.settings.effective().allow_builtin_script_runs);
         let updates = app.start_updates(paths);
         // Read the OS light/dark mode once now; `subscription` reports later changes.
         let system_mode = system::theme().map(Message::SystemThemeMode);
@@ -968,6 +970,8 @@ impl App {
                 }
                 self.automation
                     .set_result_window(self.settings.effective().script_result_window);
+                self.automation
+                    .set_builtin_runs_allowed(self.settings.effective().allow_builtin_script_runs);
                 self.escape_policy.set(self.settings.escape_policy());
                 self.session_lock
                     .set_idle_minutes(self.settings.effective().vault_idle_lock_minutes);
@@ -8022,6 +8026,26 @@ mod tests {
             ["[Automation(Panel(BuiltinScriptsToggled(false)))]"],
             "a change in Settings reaches the open drawer"
         );
+    }
+
+    #[test]
+    fn the_settings_row_for_built_in_script_runs_reaches_the_button_bar_gate_at_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        assert!(app.automation.builtin_runs_allowed(), "on by default");
+
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::BuiltinScriptRunsToggled(false),
+        ));
+
+        assert!(!app.settings.effective().allow_builtin_script_runs);
+        assert!(!app.automation.builtin_runs_allowed());
+
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::BuiltinScriptRunsToggled(true),
+        ));
+
+        assert!(app.automation.builtin_runs_allowed());
     }
 
     // ---- Update window ----

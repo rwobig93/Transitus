@@ -794,6 +794,7 @@ fn a_button_hook_names_a_library_script_and_starts_it_through_the_app() {
         builtin: BuiltinLibrary::default(),
         scripts: Arc::new(ScriptHost::new(Arc::new(api), EngineRegistry::builtin())),
         events,
+        gate: Arc::new(AtomicBool::new(true)),
     };
     let hook = |name: &str| ScriptHookId(name.to_owned());
 
@@ -842,6 +843,7 @@ fn the_bar_editor_is_offered_exactly_the_scripts_a_button_hook_accepts() {
         builtin: BuiltinLibrary::default(),
         scripts: scripts.clone(),
         events,
+        gate: Arc::new(AtomicBool::new(true)),
     };
     let mut automation = Automation::default();
     assert!(automation.script_names().is_none(), "no library yet");
@@ -919,6 +921,7 @@ async fn a_custom_library_folder_is_listed_and_resolved_instead_of_the_data_fold
         builtin: BuiltinLibrary::default(),
         scripts: automation.scripts.clone().expect("script host"),
         events: automation.events.clone(),
+        gate: automation.builtin_runs.clone(),
     };
     let hook = |name: &str| ScriptHookId(name.to_owned());
     assert!(hooks.is_registered(&hook("net/backup.lua")));
@@ -1787,6 +1790,7 @@ async fn a_name_without_the_prefix_never_reaches_into_the_builtin_folder() {
         builtin: automation.builtin.clone(),
         scripts: automation.scripts.clone().expect("script host"),
         events: automation.events.clone(),
+        gate: automation.builtin_runs.clone(),
     };
     let hook = |name: &str| ScriptHookId(name.to_owned());
 

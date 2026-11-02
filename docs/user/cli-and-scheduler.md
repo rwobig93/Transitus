@@ -71,6 +71,8 @@ The scripts installed with Transitus run by name with the `builtin:` prefix, wit
 transitus-cli run-script builtin:linux/01-lvm-expand.py --tab "web01" --arg target=/var
 ```
 
+While **Settings > Automation > Allow running built-in scripts** is off, this fails with exit code 6 and a message, with or without a running Transitus
+
 See [Built-in scripts](../cli-scheduling.md#built-in-scripts)
 
 ## Options and exit codes
@@ -95,7 +97,7 @@ See [Built-in scripts](../cli-scheduling.md#built-in-scripts)
 | `3` | Timed out |
 | `4` | Store busy |
 | `5` | Connection to the running Transitus failed |
-| `6` | Refused by policy: a Python script while the local API is off, `import --apply-settings` while Transitus runs, or `vault unattended enable` as root or when the administrator forbids it |
+| `6` | Refused by policy: a Python script while the local API is off, a `builtin:` script while **Allow running built-in scripts** is off, `import --apply-settings` while Transitus runs, or `vault unattended enable` as root or when the administrator forbids it |
 | `7` | Internal error |
 | `8` | Vault unavailable: no vault, unattended unlock off, forbidden by the administrator or not usable by this account, or a wrong master password |
 | `130` | Interrupted |

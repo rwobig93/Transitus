@@ -91,32 +91,56 @@ Select a bar in the **Button bar** tab and use the **Buttons** list below its na
 
 - a **Label** of 1 to 40 characters without control characters. Two buttons may share a label
 - a kind, **Send text** or **Run script**
-- for **Send text**, the text to send, written in the syntax of [What a button string can contain](#what-a-button-string-can-contain). It holds at most 4096 bytes. For **Run script**, a script chosen from your script library
+- for **Send text**, the text to send, written in the syntax of [What a button string can contain](#what-a-button-string-can-contain). It holds at most 4096 bytes. For **Run script**, a **Search scripts** box (see [Choosing the script](#choosing-the-script))
 - for **Run script**, up to 8 **arguments**, each a name and a value (see [Script arguments](#script-arguments))
 - **Up**, **Down** and **Remove**, which move the button one place or delete it
 
-A **Send text** row also has a credential line below it, so you never type a credential id
+A **Send text** row also has a line below it with the credential buttons and **Options**, so you never type a credential id
 
 | Control | Effect |
 | --- | --- |
 | **Credential** | Picks one of the credentials in your [vault](vault.md), shown by label and username, or by a short id while the vault is locked. The pick only drives the buttons next to it; it is not saved and does not make the bar changed |
-| **Insert password** | Adds `{vault:<credential id>}` to the end of the text |
-| **Insert username** | Adds `{vault-user:<credential id>}` to the end of the text |
+| **Insert password** | Inserts `{vault:<credential id>}` at the caret |
+| **Insert username** | Inserts `{vault-user:<credential id>}` at the caret |
 | **Password + Enter** | Replaces the text with `{vault:<credential id>}\r`, a button that types the password and presses Enter. An empty label becomes the credential's name |
+| **Options** | Opens the [Send text options](#send-text-options) window for this button. It sits right of the credential buttons and needs no credential |
 
-The three buttons stay disabled until a credential is picked. Text is added at the end, not at the cursor, and the cursor moves to the end of the text. When the vault has no credentials the row says so. The list is read when the dialog opens
+The three credential buttons stay disabled until a credential is picked. **Insert password** and **Insert username** put the token where the caret is in the text box and replace a selection; when the box was never clicked or typed in, they append it at the end of the text. The caret then sits after the token and the box has focus. **Password + Enter** replaces the whole text and puts the caret at its end. When the vault has no credentials the row says so and **Options** stays. The credentials are read again each time the profile editors window regains focus
 
 **Add button** appends a row. Nothing is stored until you choose **Save**, and Escape asks before dropping changes
 
 The text is checked while you type. A mistake is shown under the row in words, for example ``The text is not valid: unknown escape `\q` ``, and the bar cannot be saved until it is fixed. A `{vault:...}` or `{vault-user:...}` token is checked for its form only, because the vault may be locked. Under a valid text a line `Sends: ...` shows the result with variables and keys by their names, for example `Sends: ping <ask Address>\r`. A credential from the list is named, as `<password of prod-sw1>` or `<username of prod-sw1>`; any other id shows `<vault password>` or `<vault username>`. It never resolves a variable or reads the vault
 
-A script must be in the scripts folder when you open the dialog, the same rule an import applies. A script that is not there (for example one you deleted after assigning it) is reported as `The script ... is not in the script library`, and the bar cannot be saved until you pick another script or switch the button to **Send text**. Add scripts in the Scripts panel, then reopen the dialog
-
 The keyboard reaches every control with Tab, in reading order. After **Up** or **Down** the focus stays on the button you moved, and after **Remove** it stays at the same place in the list. Enter saves the bar, as in the other tabs
+
+### The text box
+
+The text box of a **Send text** row grows with its content, up to 10 lines, and then scrolls. Enter does not add a line break: it saves the bar. A line break you paste becomes the escape `\r`, an Enter keypress for the session, so the text stays on one line in the box. A stored text that holds a raw line break is shown the same way
+
+### Send text options
+
+**Options** opens the **Send text options** window for the button it was pressed on; its first line names that button. The window lists what a button text can contain, in four groups
+
+| Group | Holds |
+| --- | --- |
+| **Variables** | `{host}`, `{port}`, `{user}`, `{session}`, `{date}` and `{time}` |
+| **Control characters** | `\r` (Enter), `\n`, `\t` and the other escapes |
+| **Keys** | `{key:...}` for the named keys, Ctrl+letter combinations and F1 to F12 |
+| **Pauses and prompts** | `{delay:500ms}` and `{prompt:Label\|default}` |
+
+Each entry shows its name, the text it inserts and a short hint, with an **Insert** button that types the text at the caret of the button's text box, or at the end of the text when the box was never clicked or typed in. The window stays open while you insert, so you can add several entries in a row. Esc, **Close** and the title bar close it. Passwords and usernames are not in the window: use the credential buttons. One of these windows is open at most, and it closes with the profile editors window
+
+The window remembers its size and position. Untick **Send text options** in the **Windows** card under **Appearance** in [Settings](settings.md#settings-window) to open it at its default size every time
+
+### Choosing the script
+
+A **Run script** row has a **Search scripts** box. Type part of a name to narrow the list, then choose a script from it. The list holds the scripts of your library and the [built-in scripts](builtin-scripts.md) that are shown. The box accepts only a script that exists: text that names no listed script selects nothing, and the row reports `Pick a script from the list` and cannot be saved. A button that hooks to a built-in script still saves and runs while **Enable built-in scripts** in the Scripts panel is cleared, but the script is not offered in the list
+
+The rule of an import applies: a script that is not in the library (for example one you deleted after assigning it) is reported as `The script ... is not in the script library`, and the bar cannot be saved until you pick another script or switch the button to **Send text**. The list is read again each time the profile editors window regains focus, so a script you added in the Scripts panel appears, and the report clears, when you return to the window. When the library cannot be read, the box is a plain text field with a note that scripts cannot be listed, and a typed name is kept with a warning that it could not be checked; the bar still saves
 
 ## Script arguments
 
-A **Run script** row lists its arguments below the script choice. **Add argument** appends a name and value pair and **Remove argument** deletes one. The script reads them as `transitus.args`, the same as `--arg NAME=VALUE` on the command line, so a button with `mode` set to `quick` runs the script with `transitus.args.mode == "quick"`. A button without arguments runs the script with none. When the script declares [parameters](scripting.md#script-parameters), the button's arguments are checked against them and the defaults fill in the rest. A button that does not [ask for values](#ask-for-values-when-pressed) never opens the parameter form, so a required value without a default must be one of its arguments, or the script does not start and the bar says which one is missing
+A **Run script** row lists its arguments below the script choice. **Add argument** appends a name and value pair and **Remove argument** deletes one. When the script declares [parameters](scripting.md#script-parameters), the name box is a search list of the declared names that the other arguments do not use, and picking one moves to the value. A parameter that declares `choices` gives the value box a list of them to pick from. A name or value that matches nothing declared is kept as typed, so manual text is always accepted. The script reads them as `transitus.args`, the same as `--arg NAME=VALUE` on the command line, so a button with `mode` set to `quick` runs the script with `transitus.args.mode == "quick"`. A button without arguments runs the script with none. When the script declares [parameters](scripting.md#script-parameters), the button's arguments are checked against them and the defaults fill in the rest. A button that does not [ask for values](#ask-for-values-when-pressed) never opens the parameter form, so a required value without a default must be one of its arguments, or the script does not start and the bar says which one is missing
 
 - A button has at most 8 arguments and each name is used once
 - A name has 1 to 64 letters, digits, `_` or `-`
@@ -172,5 +196,5 @@ A credential without a password (an SSH key) or without a username reports `A cr
 | Buttons are greyed out | The target is not a connected terminal session or VNC tab | Select a connected tab, or choose a group in **Send to** |
 | "No session of the group is open" | None of the group's saved sessions has an open tab | Connect to a session of the group |
 | "Button N (label): The text is not valid: ..." when saving | The text of that button has a mistake | Fix the text the message names |
-| "Button N (label): The script ... is not in the script library" when saving | The script was removed or renamed | Pick another script, or put it back in the scripts folder and reopen the dialog |
+| "Button N (label): The script ... is not in the script library" when saving | The script was removed or renamed | Pick another script, or put it back in the scripts folder and return to the profile editors window |
 | "Not imported: button ... runs the script hook ..., which is not available" | The script is not in the library | Put it in the scripts folder, press **Refresh** in the Scripts panel, then import again |

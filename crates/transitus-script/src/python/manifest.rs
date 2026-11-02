@@ -1,29 +1,38 @@
+use transitus_core::model::ScriptSecretName;
+
 use crate::api::ApiError;
-use crate::host::{GrantLookup, Manifest, manifest_block};
+use crate::host::{GrantLookup, Manifest, check_secret_count, manifest_block};
 use crate::rpc::Scope;
 
 /// The in-process capability keys of 8-2's manifest, which nothing can enforce on a Python
 /// process.
 const IN_PROCESS_KEYS: [&str; 4] = ["filesystem", "exec", "network", "vault"];
 
-/// What a Python script asks for: the local API scopes its run token gets, from the same
-/// `transitus:capabilities` comment block Lua and JavaScript scripts use, with `#` comments.
+/// What a Python script asks for: the local API scopes its run token gets and the script
+/// secrets it may name, from the same `transitus:capabilities` comment block Lua and JavaScript
+/// scripts use, with `#` comments.
 ///
 /// ```python
 /// # transitus:capabilities
-/// # api = ["sessions:read", "tabs:write"]
+/// # api = ["sessions:read", "tabs:write", "secrets:read"]
+/// # secrets = ["netbox"]
 /// ```
 ///
 /// No manifest, or no `api` key, grants nothing: the run gets no token at all, since the token
 /// is the only thing that bounds what an unsandboxed Python process can do in Transitus. The
 /// in-process keys (`filesystem`, `exec`, `network`, `vault`) are rejected rather than ignored:
 /// a Python script already has all of that as the OS user, and accepting them would suggest
-/// otherwise. A script without a manifest takes the `api` scopes of a matching grant in the
-/// grants file ([`crate::host::ScriptGrants`]) instead, under the same rule.
+/// otherwise. `secrets` means what it means for Lua and JavaScript ([`Manifest`]): the token
+/// carries the names, and a script secret is read only when the scope, the name and the
+/// secret's allowed scripts agree. A script without a manifest takes the `api` scopes and
+/// `secrets` of a matching grant in the grants file ([`crate::host::ScriptGrants`]) instead,
+/// under the same rule.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PythonManifest {
     /// Each scope once, in [`Scope::ALL`] order.
     pub scopes: Vec<Scope>,
+    /// The script secret names, as written.
+    pub secrets: Vec<ScriptSecretName>,
 }
 
 impl PythonManifest {
@@ -39,24 +48,42 @@ impl PythonManifest {
         };
         let mut table: toml::Table = toml::from_str(&body).map_err(|err| invalid(err.message()))?;
         let api = table.remove("api");
+        let secrets = table.remove("secrets");
         if let Some(key) = table.keys().next() {
             return Err(invalid(if IN_PROCESS_KEYS.contains(&key.as_str()) {
                 not_for_python(key)
             } else {
-                format!("unknown key `{key}`; Python scripts only declare `api` scopes")
+                format!(
+                    "unknown key `{key}`; Python scripts only declare `api` scopes and \
+                     `secrets` names"
+                )
             }));
         }
-        let requested: Vec<Scope> = match api {
+        let requested: Vec<Scope> = Self::key(api, "api")?;
+        let secrets: Vec<ScriptSecretName> = Self::key(secrets, "secrets")?;
+        check_secret_count(&secrets)?;
+        Ok(Some(Self {
+            secrets,
+            ..Self::of_scopes(&requested)
+        }))
+    }
+
+    /// The value of manifest key `name`; empty when it is left out.
+    fn key<T: serde::de::DeserializeOwned>(
+        value: Option<toml::Value>,
+        name: &str,
+    ) -> Result<Vec<T>, ApiError> {
+        match value {
             Some(value) => value
                 .try_into()
-                .map_err(|err: toml::de::Error| invalid(format!("`api`: {}", err.message())))?,
-            None => Vec::new(),
-        };
-        Ok(Some(Self::of_scopes(&requested)))
+                .map_err(|err: toml::de::Error| invalid(format!("`{name}`: {}", err.message()))),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// The scopes a grants file entry gives a Python script without a manifest: its `api`
-    /// scopes. An entry that also lists in-process keys is refused like such a manifest.
+    /// scopes and `secrets` names. An entry that also lists in-process keys is refused like such
+    /// a manifest.
     pub fn from_grant(lookup: &GrantLookup) -> Result<Self, ApiError> {
         let GrantLookup::Granted(manifest) = lookup else {
             return Ok(Self::default());
@@ -67,6 +94,7 @@ impl PythonManifest {
             exec,
             network,
             vault,
+            secrets,
         } = manifest;
         let listed = [
             !filesystem.is_empty(),
@@ -83,7 +111,13 @@ impl PythonManifest {
                 "invalid capability grant: {}",
                 not_for_python(key)
             ))),
-            None => Ok(Self::of_scopes(api)),
+            None => {
+                check_secret_count(secrets)?;
+                Ok(Self {
+                    secrets: secrets.clone(),
+                    ..Self::of_scopes(api)
+                })
+            }
         }
     }
 
@@ -93,6 +127,7 @@ impl PythonManifest {
                 .into_iter()
                 .filter(|scope| requested.contains(scope))
                 .collect(),
+            secrets: Vec::new(),
         }
     }
 }
@@ -152,6 +187,46 @@ mod tests {
             PythonManifest::parse(source).expect("manifest").scopes,
             [Scope::UiPrompt]
         );
+    }
+
+    #[test]
+    fn script_secret_names_are_read_and_a_bad_name_is_an_error() {
+        let source = "# transitus:capabilities\n# api = [\"secrets:read\"]\n\
+                      # secrets = [\"netbox\", \"nautobot\"]\nimport transitus\n";
+
+        let manifest = PythonManifest::parse(source).expect("manifest");
+
+        assert_eq!(manifest.scopes, [Scope::SecretsRead]);
+        let names: Vec<&str> = manifest
+            .secrets
+            .iter()
+            .map(ScriptSecretName::as_str)
+            .collect();
+        assert_eq!(names, ["netbox", "nautobot"]);
+        for (entry, expected) in [
+            ("secrets = [\"NetBox\"]", "`secrets`"),
+            ("secrets = \"netbox\"", "`secrets`"),
+            ("secret = [\"netbox\"]", "`api` scopes and `secrets` names"),
+        ] {
+            let source = format!("# transitus:capabilities\n# {entry}\n");
+            let err = PythonManifest::parse(&source).expect_err(entry);
+            assert_eq!(err.kind, ErrorKind::InvalidRequest, "{entry}");
+            assert!(err.message.contains(expected), "{entry}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_grant_supplies_its_script_secret_names() {
+        let lookup = GrantLookup::Granted(Manifest {
+            api: vec![Scope::SecretsRead],
+            secrets: vec![ScriptSecretName::parse("netbox").expect("name")],
+            ..Manifest::default()
+        });
+
+        let manifest = PythonManifest::from_grant(&lookup).expect("granted");
+
+        assert_eq!(manifest.scopes, [Scope::SecretsRead]);
+        assert_eq!(manifest.secrets[0].as_str(), "netbox");
     }
 
     #[test]

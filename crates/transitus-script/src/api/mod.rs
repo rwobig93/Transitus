@@ -45,14 +45,15 @@ pub(crate) use engine_surface::EngineSurface;
 pub use error::{ApiError, EngineId, ErrorKind, Frame, ScriptError};
 pub use events::Events;
 pub use host::{
-    BroadcastCaller, CallOrigin, Host, HostFuture, LocalShellAccess, RunKey, SecretGrant,
-    TabAccess, TabHolder,
+    BroadcastCaller, CallOrigin, Host, HostFuture, LocalShellAccess, RunKey, ScriptSecretAccess,
+    SecretGrant, TabAccess, TabHolder,
 };
 pub use model::{
     BroadcastResult, BroadcastTarget, ButtonBarSummary, CommandMode, CommandOutput, CompletedBy,
-    Event, FindVaultRequest, Folder, LineEnding, NewProfile, Profile, ProfileDeleted, ProfileKind,
-    ProfileSummary, RunInfo, ScreenText, SendResult, Session, TabId, TabInfo, TabKind, TabState,
-    VaultMatch, VaultMatchReason, VaultMatches, VaultRef, WaitMatch,
+    Event, FindVaultRequest, Folder, GetScriptSecretRequest, LineEnding, NewProfile, Profile,
+    ProfileDeleted, ProfileKind, ProfileSummary, RunInfo, ScreenText, ScriptSecretAnswer,
+    ScriptSecretSaved, ScriptSecretValue, SendResult, Session, SetScriptSecretRequest, TabId,
+    TabInfo, TabKind, TabState, VaultMatch, VaultMatchReason, VaultMatches, VaultRef, WaitMatch,
 };
 pub use policy::SessionPolicy;
 pub use prompt::{SecretKeeper, UiAnswer, UiPrompt};

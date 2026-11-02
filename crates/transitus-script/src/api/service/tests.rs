@@ -27,6 +27,7 @@ mod read_block;
 mod read_text;
 mod run_command;
 mod run_report;
+mod script_secrets;
 mod secrets;
 mod tab_binding;
 mod tab_hold;
@@ -74,6 +75,8 @@ struct FakeHost {
     holders: Mutex<HashMap<TabId, TabHolder>>,
     /// Who each broadcast that reached the host came from.
     broadcast_callers: Mutex<Vec<BroadcastCaller>>,
+    /// The script secrets and their allowed scripts.
+    script_vault: script_secrets::FakeVault,
 }
 
 impl Host for FakeHost {
@@ -210,6 +213,37 @@ impl Host for FakeHost {
     fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
         self.secret_reads.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(Secret::new("hunter2".to_owned())) })
+    }
+
+    fn script_secret(
+        &self,
+        _origin: CallOrigin,
+        script: ScriptIdentity,
+        name: ScriptSecretName,
+    ) -> HostFuture<'_, Secret<String>> {
+        let read = self.script_vault.get(&script, &name);
+        Box::pin(async move { read })
+    }
+
+    fn set_script_secret(
+        &self,
+        _origin: CallOrigin,
+        script: ScriptIdentity,
+        name: ScriptSecretName,
+        value: Secret<String>,
+    ) -> HostFuture<'_, bool> {
+        let written = self.script_vault.set(&script, &name, value);
+        Box::pin(async move { written })
+    }
+
+    fn script_secret_unlisted(
+        &self,
+        _origin: &CallOrigin,
+        script: &ScriptIdentity,
+        name: &ScriptSecretName,
+        access: ScriptSecretAccess,
+    ) {
+        self.script_vault.unlisted(script, name, access);
     }
 
     fn ui(&self, origin: CallOrigin, prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {

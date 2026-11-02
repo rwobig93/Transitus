@@ -26,9 +26,11 @@
 //! share a script saves must also lie inside its folders. The API scopes are reach: see
 //! [`Manifest`] for what `sessions:write` and `tabs:write` hand over. A vault secret reaches a
 //! script only through [`RunContext::resolve_secret`] for an entry its manifest lists, and
-//! engines hand it over as an opaque value that can be sent to a tab but not printed. Memory,
-//! steps and wall
-//! clock are limited per run; the host enforces the wall clock and cancellation around every
+//! engines hand it over as an opaque value that can be sent to a tab but not printed. A script
+//! secret reaches a script as text through `secrets.get` only when the run holds
+//! `secrets:read`, its manifest's `secrets` list names it and the secret's allowed scripts name
+//! the identity the host derived from the file ([`ScriptIdentities`]); the run's output, errors
+//! and reports show `<secret>` instead of it. Memory, steps and wall clock are limited per run; the host enforces the wall clock and cancellation around every
 //! blocking call itself, since an engine's interrupt only fires between script operations
 //! (a single long native call, such as one huge string operation, runs to its end first).
 
@@ -37,6 +39,7 @@ mod builtin;
 mod capabilities;
 mod engine_trait;
 mod grants;
+mod identity;
 mod library;
 mod limits;
 mod log;
@@ -51,11 +54,12 @@ pub(crate) mod test_support;
 
 pub use backend::{ApiBackend, BackendFuture};
 pub use builtin::{BuiltinLibrary, BuiltinRunGate, BuiltinRunsOff};
-pub(crate) use capabilities::manifest_block;
 pub use capabilities::{Capabilities, Endpoint, MANIFEST_MARKER, Manifest, PARAMETERS_MARKER};
+pub(crate) use capabilities::{check_secret_count, manifest_block};
 pub(crate) use engine_trait::CallSet;
 pub use engine_trait::{MAX_SCRIPT_BYTES, RunContext, Script, ScriptEngine};
 pub use grants::{GrantLookup, LoadedGrants, ScriptGrants};
+pub use identity::ScriptIdentities;
 pub use library::{ImportError, ImportHooks, LibraryScript, ScriptLibrary};
 pub use limits::{Budget, Limits, Stop};
 pub use log::{FileLog, LogSink, LogStream, MemoryLog, RunLog};

@@ -2,10 +2,13 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use transitus_core::model::ScriptIdentity;
+
 use super::backend::ApiBackend;
 use super::capabilities::{Capabilities, Manifest};
 use super::engine_trait::{Calls, RunContext, Script, ScriptEngine, classify};
 use super::grants::{GrantLookup, ScriptGrants};
+use super::identity::ScriptIdentities;
 use super::limits::{Budget, Limits};
 use super::log::{LogSink, RunLog};
 use super::registry::{Dispatch, EngineRegistry, ExternalRun};
@@ -44,8 +47,16 @@ impl RunOrigin {
         self
     }
 
-    /// What the API sees of the run of `script` holding `scopes`.
-    pub fn call_origin(&self, script: &Script, scopes: &[Scope]) -> CallOrigin {
+    /// What the API sees of the run of `script`, whose identity is `identity`, granted
+    /// `capabilities`: its scopes decide the tabs and local shells it reaches, and its manifest's
+    /// `secrets` list the script secrets it may name.
+    pub fn call_origin(
+        &self,
+        script: &Script,
+        capabilities: &Capabilities,
+        identity: Option<ScriptIdentity>,
+    ) -> CallOrigin {
+        let scopes = capabilities.scopes();
         let access = TabAccess::for_run(scopes.contains(&Scope::TabsAny), self.tab);
         CallOrigin::new(script.name(), self.attended)
             .with_run(self.run.clone())
@@ -53,6 +64,8 @@ impl RunOrigin {
             .with_local_shells(LocalShellAccess::for_run(
                 scopes.contains(&Scope::TabsLocal),
             ))
+            .with_script(identity)
+            .with_script_secrets(capabilities.script_secrets().iter().cloned())
     }
 }
 
@@ -100,6 +113,7 @@ pub struct ScriptHost {
     limits: Limits,
     module_root: Option<PathBuf>,
     grants: Option<ScriptGrants>,
+    identities: Option<ScriptIdentities>,
 }
 
 impl ScriptHost {
@@ -115,6 +129,7 @@ impl ScriptHost {
             limits: Limits::default(),
             module_root: None,
             grants: None,
+            identities: None,
         }
     }
 
@@ -140,6 +155,15 @@ impl ScriptHost {
         self
     }
 
+    /// Gives every run the identity `identities` derive from the file it runs, which script
+    /// secrets' allowed lists are checked against. A host without it gives runs no identity, so
+    /// they reach no script secret.
+    #[must_use]
+    pub fn with_identities(mut self, identities: ScriptIdentities) -> Self {
+        self.identities = Some(identities);
+        self
+    }
+
     pub fn registry(&self) -> &EngineRegistry {
         &self.registry
     }
@@ -150,14 +174,20 @@ impl ScriptHost {
     /// default engine's id (Lua), since none was chosen; check
     /// [`EngineRegistry::resolve`] first to report it differently. However the run ends (also
     /// by a panic), the backend is told ([`ApiBackend::end_run`]), so the secrets typed for
-    /// the run are forgotten.
+    /// the run are forgotten. The run's output, the logged failure and the returned error pass
+    /// [`ApiBackend::mask`] first, so script secrets the run read or wrote do not show.
     pub fn run(&self, request: RunRequest) -> Result<(), ScriptError> {
         let _ended = EndRun {
             api: self.api.as_ref(),
             run: &request.origin.run,
         };
-        let log = RunLog::new(request.log.clone());
-        let result = self.run_logged(&request, &log);
+        let api = self.api.clone();
+        let run = request.origin.run.clone();
+        let log = RunLog::new(request.log.clone()).with_mask(move |text| api.mask(&run, text));
+        let result = self.run_logged(&request, &log).map_err(|mut err| {
+            err.message = log.mask(&err.message).into_owned();
+            err
+        });
         if let Err(err) = &result {
             log.error(&err.to_string());
         }
@@ -170,6 +200,10 @@ impl ScriptHost {
             .resolve(&request.path)
             .map_err(|err| ScriptError::from_api(EngineId::Lua, err))?;
         let engine = dispatch.engine();
+        let identity = self
+            .identities
+            .as_ref()
+            .and_then(|identities| identities.identify(&request.path));
         let script =
             Script::load(&request.path).map_err(|err| ScriptError::from_api(engine, err))?;
         match dispatch {
@@ -181,8 +215,11 @@ impl ScriptHost {
                 log,
                 grant: &self.grant(&script),
                 origin: &request.origin,
+                identity: identity.as_ref(),
             }),
-            Dispatch::InProcess(engine) => self.run_in_process(engine, &script, request, log),
+            Dispatch::InProcess(engine) => {
+                self.run_in_process(engine, &script, request, log, identity)
+            }
         }
     }
 
@@ -192,6 +229,7 @@ impl ScriptHost {
         script: &Script,
         request: &RunRequest,
         log: &RunLog,
+        identity: Option<ScriptIdentity>,
     ) -> Result<(), ScriptError> {
         let id = engine.id();
         let manifest = match Manifest::parse_if_present(script.source(), engine.comment_prefix())
@@ -214,7 +252,7 @@ impl ScriptHost {
             .map_err(|err| ScriptError::new(id, ErrorKind::Unavailable, err.to_string()))?;
         let budget = Budget::start(self.limits, request.cancel.clone());
         let module_root = script.module_root(self.module_root.as_deref());
-        let origin = request.origin.call_origin(script, capabilities.scopes());
+        let origin = request.origin.call_origin(script, &capabilities, identity);
         let context = RunContext::new(
             script,
             &request.args,
@@ -251,7 +289,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::host::test_support::{Fixture, write_script};
+    use crate::host::test_support::{Fixture, SCRIPT_SECRET, write_script};
     use crate::host::{ExternalRunner, LogStream, MemoryLog};
 
     /// Records the scripts handed to it.
@@ -613,8 +651,10 @@ transitus.api.version()",
         }
 
         fn run(&self) -> (Result<(), ScriptError>, Arc<MemoryLog>) {
+            let library = self.fixture.dir.path().join("library");
             let host = ScriptHost::new(self.fixture.api.clone(), EngineRegistry::builtin())
-                .with_grants(self.grants.clone());
+                .with_grants(self.grants.clone())
+                .with_identities(ScriptIdentities::new(library));
             let log = Arc::new(MemoryLog::default());
             (
                 host.run(self.fixture.request(&self.script, log.clone())),
@@ -673,5 +713,115 @@ transitus.api.version()",
             ErrorKind::PermissionDenied
         );
         assert!(log.lines()[0].1.contains("netwrok"), "{:?}", log.lines());
+    }
+
+    /// Records the identity of the scripts handed to it.
+    #[derive(Default)]
+    struct IdentityRunner(Mutex<Vec<Option<String>>>);
+
+    impl ExternalRunner for IdentityRunner {
+        fn engine(&self) -> EngineId {
+            EngineId::Python
+        }
+
+        fn run(&self, run: ExternalRun<'_>) -> Result<(), ScriptError> {
+            let identity = run.identity.map(ToString::to_string);
+            self.0.lock().expect("lock").push(identity);
+            Ok(())
+        }
+    }
+
+    const READ_NETBOX: &str = "-- transitus:capabilities\n-- api = [\"secrets:read\"]\n\
+                               -- secrets = [\"netbox\"]\n\
+                               print(transitus.secrets.get{ name = 'netbox' }.value)";
+
+    #[test]
+    fn in_process_and_external_runs_of_the_same_library_file_get_the_same_identity() {
+        let fixture = Fixture::new();
+        let script = write_script(
+            &library_folder(fixture.dir.path(), "network"),
+            "sync.lua",
+            READ_NETBOX,
+        );
+        let runner = Arc::new(IdentityRunner::default());
+        let mut external = EngineRegistry::new();
+        external.register_external("lua", runner.clone());
+        let log = Arc::new(MemoryLog::default());
+
+        fixture
+            .script_host()
+            .run(fixture.request(&script, log.clone()))
+            .expect("in process");
+        ScriptHost::new(fixture.api.clone(), external)
+            .with_identities(ScriptIdentities::new(fixture.dir.path()))
+            .run(fixture.request(&script, log))
+            .expect("external");
+
+        let calls = fixture.script_secret_calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "network/sync.lua");
+        assert_eq!(
+            *runner.0.lock().expect("lock"),
+            [Some("network/sync.lua".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_host_without_identities_gives_runs_none_so_they_reach_no_script_secret() {
+        let fixture = Fixture::new();
+        let script = write_script(fixture.dir.path(), "sync.lua", READ_NETBOX);
+        let python = write_script(fixture.dir.path(), "sync.py", "");
+        let runner = Arc::new(IdentityRunner::default());
+        let mut external = EngineRegistry::new();
+        external.register_external("py", runner.clone());
+        let log = Arc::new(MemoryLog::default());
+
+        let err = ScriptHost::new(fixture.api.clone(), EngineRegistry::builtin())
+            .run(fixture.request(&script, log.clone()))
+            .expect_err("no identity");
+        ScriptHost::new(fixture.api.clone(), external)
+            .run(fixture.request(&python, log))
+            .expect("external");
+
+        assert_eq!(err.kind, ErrorKind::PermissionDenied);
+        assert!(err.message.contains("only a script run"), "{err}");
+        assert!(fixture.script_secret_calls().is_empty());
+        assert_eq!(*runner.0.lock().expect("lock"), [None]);
+    }
+
+    #[test]
+    fn a_secret_the_run_read_is_masked_in_its_output_and_its_error() {
+        let fixture = Fixture::new();
+        let source = format!(
+            "{READ_NETBOX}\nerror('bad token ' .. transitus.secrets.get{{ name = 'netbox' }}.value)"
+        );
+        let script = write_script(fixture.dir.path(), "sync.lua", &source);
+        let log = Arc::new(MemoryLog::default());
+
+        let err = fixture
+            .script_host()
+            .run(fixture.request(&script, log.clone()))
+            .expect_err("the script raises");
+
+        let lines = log.lines();
+        assert_eq!(lines[0], (LogStream::Output, "<secret>".to_owned()));
+        assert!(err.message.contains("bad token <secret>"), "{err}");
+        for (_, line) in &lines {
+            assert!(!line.contains(SCRIPT_SECRET), "{line}");
+        }
+        assert!(!err.to_string().contains(SCRIPT_SECRET), "{err}");
+    }
+
+    #[test]
+    fn a_grant_may_list_script_secrets_for_a_script_without_a_manifest() {
+        let source = "print(transitus.secrets.get{ name = 'netbox' }.value)";
+        let lab = Granted::new(source);
+        lab.grant(source, "api = [\"secrets:read\"]\nsecrets = [\"netbox\"]");
+
+        let (result, log) = lab.run();
+
+        result.expect("granted");
+        assert_eq!(log.lines(), [(LogStream::Output, "<secret>".to_owned())]);
+        assert_eq!(lab.fixture.script_secret_calls()[0].0, "net/list.lua");
     }
 }

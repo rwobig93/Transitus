@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
-use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
+use transitus_core::model::{
+    ButtonBarId, CredentialRef, ScriptIdentity, ScriptSecretName, SessionId,
+};
 
 use super::error::{ApiError, ErrorKind};
 use super::model::{
@@ -200,8 +202,9 @@ impl LocalShellAccess {
 
 /// Who makes an API call, as the caller's trusted side knows it (the script host, a token's
 /// claims), never as a request says: a label that names the caller to the user, whether
-/// anyone is there to answer a dialog, the run it belongs to, the tabs it may act on and whether
-/// it may reach local shells.
+/// anyone is there to answer a dialog, the run it belongs to, the tabs it may act on, whether
+/// it may reach local shells, and the script's identity and the script secrets its manifest
+/// lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallOrigin {
     label: String,
@@ -209,11 +212,18 @@ pub struct CallOrigin {
     run: Option<RunKey>,
     tab: TabAccess,
     local_shells: LocalShellAccess,
+    script: Option<ScriptIdentity>,
+    /// Sorted, each name once.
+    script_secrets: Vec<ScriptSecretName>,
 }
 
 impl CallOrigin {
+    /// The most script secret names one caller may list, as many as a vault holds.
+    pub const MAX_SCRIPT_SECRETS: usize = 256;
+
     /// A caller that may act on every tab, local shells included, until
-    /// [`CallOrigin::with_tab_access`] and [`CallOrigin::with_local_shells`] say otherwise.
+    /// [`CallOrigin::with_tab_access`] and [`CallOrigin::with_local_shells`] say otherwise. It
+    /// is no script and lists no script secret.
     pub fn new(label: impl Into<String>, attended: bool) -> Self {
         Self {
             label: label.into(),
@@ -221,6 +231,8 @@ impl CallOrigin {
             run: None,
             tab: TabAccess::Any,
             local_shells: LocalShellAccess::Allowed,
+            script: None,
+            script_secrets: Vec::new(),
         }
     }
 
@@ -274,6 +286,43 @@ impl CallOrigin {
     /// Whether the caller may reach local shells.
     pub fn local_shells(&self) -> LocalShellAccess {
         self.local_shells
+    }
+
+    /// The same caller as a run of the script `script`, as the host derived it from the file
+    /// it runs (of no known script for `None`).
+    #[must_use]
+    pub fn with_script(mut self, script: Option<ScriptIdentity>) -> Self {
+        self.script = script;
+        self
+    }
+
+    /// The identity of the script the caller runs; `None` for a caller that is not a script
+    /// run, which reaches no script secret.
+    pub fn script(&self) -> Option<&ScriptIdentity> {
+        self.script.as_ref()
+    }
+
+    /// The same caller listing `names`, the script secret names of the script's manifest.
+    #[must_use]
+    pub fn with_script_secrets(
+        mut self,
+        names: impl IntoIterator<Item = ScriptSecretName>,
+    ) -> Self {
+        let mut names: Vec<_> = names.into_iter().collect();
+        names.sort_unstable();
+        names.dedup();
+        self.script_secrets = names;
+        self
+    }
+
+    /// The script secret names the caller's manifest lists, sorted.
+    pub fn script_secrets(&self) -> &[ScriptSecretName] {
+        &self.script_secrets
+    }
+
+    /// Whether the caller's manifest lists the script secret `name`.
+    pub fn lists_script_secret(&self, name: &ScriptSecretName) -> bool {
+        self.script_secrets.binary_search(name).is_ok()
     }
 
     /// What `run.info` tells the caller about itself.
@@ -412,6 +461,50 @@ pub trait Host: Send + Sync {
     /// the caller's [`SecretGrant`] allowed it.
     fn resolve_password(&self, id: CredentialRef) -> HostFuture<'_, Secret<String>>;
 
+    /// The value of the script secret `name` for the run of `script`, read through the vault's
+    /// own check of the secret's allowed scripts. Only [`super::Api`] calls this, once the
+    /// caller's scope, the admin policy and its manifest's `secrets` list allowed it, and with
+    /// `origin`'s own identity. Fails `Unavailable` while the vault is locked or missing (a host
+    /// that can ask the user to unlock does so for an attended `origin`), `NotFound` when no
+    /// script secret has the name and `PermissionDenied` when `script` is not on its allowed
+    /// list; [`super::Api`] words those two itself. Never logs the value. A host without a vault
+    /// keeps this default.
+    fn script_secret(
+        &self,
+        _origin: CallOrigin,
+        _script: ScriptIdentity,
+        _name: ScriptSecretName,
+    ) -> HostFuture<'_, Secret<String>> {
+        Box::pin(async { Err(no_script_secrets()) })
+    }
+
+    /// Creates the script secret `name` with `value`, allowing only `script`, or replaces the
+    /// value of an existing one that allows `script`; resolves with whether it was created. The
+    /// allowed list never changes. Called and failing as [`Self::script_secret`] is. A host
+    /// without a vault keeps this default.
+    fn set_script_secret(
+        &self,
+        _origin: CallOrigin,
+        _script: ScriptIdentity,
+        _name: ScriptSecretName,
+        _value: Secret<String>,
+    ) -> HostFuture<'_, bool> {
+        Box::pin(async { Err(no_script_secrets()) })
+    }
+
+    /// Tells a host that audits script secret refusals that [`super::Api`] refused the run of
+    /// `script` an `access` of `name` because its manifest does not list the name, a refusal the
+    /// vault never sees. The other refusals before the vault (scope, policy, no script) involve no
+    /// particular secret and are not reported. Must not block or fail; the default does nothing.
+    fn script_secret_unlisted(
+        &self,
+        _origin: &CallOrigin,
+        _script: &ScriptIdentity,
+        _name: &ScriptSecretName,
+        _access: ScriptSecretAccess,
+    ) {
+    }
+
     /// Shows `prompt` to the user for an attended `origin` and resolves with the answer.
     /// [`super::Api`] has validated the prompt and checks the answer against it; dropping the
     /// future (cancel, `timeout_ms`) must withdraw the dialog. A host without a window keeps
@@ -456,6 +549,29 @@ pub trait Host: Send + Sync {
     fn tab_holder(&self, _tab: TabId) -> Option<TabHolder> {
         None
     }
+}
+
+/// Whether a script secret call reads (`secrets.get`) or writes (`secrets.set`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptSecretAccess {
+    Read,
+    Write,
+}
+
+impl ScriptSecretAccess {
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+}
+
+fn no_script_secrets() -> ApiError {
+    ApiError::new(
+        ErrorKind::Unavailable,
+        "no vault: this host has no script secrets",
+    )
 }
 
 /// The capability-check hook for secrets. 8-2 implements it from a script's capability

@@ -4,8 +4,10 @@ use std::time::{Duration, Instant};
 use transitus_core::logging::Secret;
 
 use crate::api::{CancelToken, ErrorKind, RunKey, ScriptError, SecretValue, TabId};
-use crate::host::test_support::{Fixture, Lang, SECRET, TYPED, write_script};
-use crate::host::{EngineRegistry, Limits, LogStream, MemoryLog, ScriptHost};
+use crate::host::test_support::{
+    Fixture, Lang, SCRIPT_SECRET, SECRET, SECRETS_LINE, TYPED, write_script,
+};
+use crate::host::{EngineRegistry, Limits, LogStream, MemoryLog};
 use std::sync::Arc;
 
 impl Fixture {
@@ -18,7 +20,7 @@ impl Fixture {
     ) -> (Result<(), ScriptError>, Arc<MemoryLog>) {
         let path = write_script(self.dir.path(), "script.js", source);
         let log = Arc::new(MemoryLog::default());
-        let host = ScriptHost::new(self.api.clone(), EngineRegistry::builtin()).with_limits(limits);
+        let host = self.script_host().with_limits(limits);
         let mut request = self.request(&path, log.clone());
         request.cancel = cancel;
         request.args.insert("target".into(), "core-sw1".into());
@@ -622,6 +624,45 @@ fn a_telnet_session_is_no_tcp_client_without_write_scopes() {
 #[test]
 fn an_rdp_drive_share_needs_a_matching_filesystem_grant() {
     JS.assert_a_drive_share_needs_a_filesystem_grant();
+}
+
+#[test]
+fn a_script_secret_reaches_the_script_as_its_identity_and_never_shows_in_its_output() {
+    let fixture = Fixture::new();
+    let source = format!(
+        "// transitus:capabilities\n// api = [\"secrets:read\", \"secrets:write\"]\n// {SECRETS_LINE}\n\
+         const {{ value }} = await transitus.secrets.get({{ name: 'netbox' }});\n\
+         console.log('token', value, value.length);\n\
+         await transitus.secrets.set({{ name: 'netbox', value: 'nbt_rotated' }});\n\
+         console.log('now nbt_rotated');\n\
+         await transitus.api.version();\n\
+         throw new Error('refused ' + value);"
+    );
+
+    let (result, log) = fixture.run_js(&source, Limits::default(), CancelToken::new());
+
+    let err = result.expect_err("the script throws");
+    let lines: Vec<String> = log.lines().into_iter().map(|(_, line)| line).collect();
+    assert_eq!(
+        lines[..2],
+        [
+            format!("token <secret> {}", SCRIPT_SECRET.len()),
+            "now <secret>".to_owned()
+        ]
+    );
+    assert!(err.message.contains("refused <secret>"), "{err}");
+    assert!(!format!("{lines:?}{err}").contains(SCRIPT_SECRET));
+    assert_eq!(
+        fixture.script_secret_calls(),
+        [
+            ("script.js".to_owned(), "netbox".to_owned(), None),
+            (
+                "script.js".to_owned(),
+                "netbox".to_owned(),
+                Some("nbt_rotated".to_owned())
+            ),
+        ]
+    );
 }
 
 #[test]

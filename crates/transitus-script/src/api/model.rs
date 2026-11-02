@@ -8,13 +8,16 @@ use std::fmt;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use transitus_core::broadcast::{self, SendTarget};
+use transitus_core::logging::Secret;
 use transitus_core::model::{
     self as domain, BroadcastGroupId, ButtonBarId, CredentialRef, FolderId, ProfileProtocol,
-    ProtocolConfig, ProtocolProfileId, SessionId, TerminalSettings,
+    ProtocolConfig, ProtocolProfileId, ScriptSecretName, ScriptSecretValueRule, SessionId,
+    TerminalSettings,
 };
 use uuid::Uuid;
 
 use super::error::ApiError;
+use super::ui::SecretValue;
 
 /// Gives a core id newtype its own named schema (a UUID string), so typings say `SessionId`
 /// rather than a bare string.
@@ -510,6 +513,104 @@ impl VaultMatch {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VaultMatches {
     pub matches: Vec<VaultMatch>,
+}
+
+/// The value of a script secret on its way between the vault and a script: 1 to 4096 bytes of
+/// UTF-8 without NUL, as given ([`ScriptSecretValueRule`]). Clones share one copy, wiped when
+/// the last is dropped; `Debug` never shows it. It serializes as the plain string, since the
+/// script it is for reads it; the run's [`crate::host::RunSecrets`] watch every value a run
+/// reads or writes, so its reports and output show `<secret>` instead.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ScriptSecretValue(SecretValue);
+
+impl ScriptSecretValue {
+    /// `value` when it follows [`ScriptSecretValueRule`]; the error never repeats it.
+    pub fn new(value: Secret<String>) -> Result<Self, ApiError> {
+        ScriptSecretValueRule::check(value.expose_secret())
+            .map_err(|err| ApiError::invalid(err.to_string()))?;
+        Ok(Self(SecretValue::new(value)))
+    }
+
+    /// A value the vault returned, which it checked when it was stored.
+    pub(crate) fn stored(value: Secret<String>) -> Self {
+        Self(SecretValue::new(value))
+    }
+
+    pub fn expose_secret(&self) -> &str {
+        self.0.expose_secret()
+    }
+
+    /// A copy for the vault to store.
+    pub fn to_secret(&self) -> Secret<String> {
+        Secret::new(self.expose_secret().to_owned())
+    }
+
+    /// The shared copy, for the run's secrets to watch.
+    pub(crate) fn shared(&self) -> &SecretValue {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ScriptSecretValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ScriptSecretValue(<secret>)")
+    }
+}
+
+impl Serialize for ScriptSecretValue {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.expose_secret())
+    }
+}
+
+impl<'de> Deserialize<'de> for ScriptSecretValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Secret::new(String::deserialize(deserializer)?);
+        Self::new(value).map_err(|err| serde::de::Error::custom(err.message))
+    }
+}
+
+impl JsonSchema for ScriptSecretValue {
+    fn schema_name() -> Cow<'static, str> {
+        "ScriptSecretValue".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "Value of a script secret: 1 to 4096 bytes of UTF-8 without NUL, taken as given.",
+            "type": "string"
+        })
+    }
+}
+
+/// The script secret `secrets.get` reads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetScriptSecretRequest {
+    /// The script secret's name, exactly as the script's manifest lists it under `secrets`.
+    pub name: ScriptSecretName,
+}
+
+/// The script secret `secrets.set` creates or replaces, and its new value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetScriptSecretRequest {
+    /// The script secret's name, exactly as the script's manifest lists it under `secrets`.
+    pub name: ScriptSecretName,
+    pub value: ScriptSecretValue,
+}
+
+/// The result of `secrets.get`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScriptSecretAnswer {
+    pub value: ScriptSecretValue,
+}
+
+/// The result of `secrets.set`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScriptSecretSaved {
+    /// True when the call created the secret, false when it replaced its value.
+    pub created: bool,
 }
 
 /// What an open tab shows.

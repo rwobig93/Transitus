@@ -7,15 +7,23 @@
 //! `tabs.run_command` by echoing the command, and has two open terminal tabs (1 and 2). Besides
 //! the owner and a read-only token the line holds scoped tokens for a run bound to tab 1, a run
 //! that may act on any tab, an unattended run and a run that only asks questions.
+//!
+//! Its vault holds two script secrets (`script_secrets` in the line: `netbox` and `nautobot`,
+//! each allowing only its inventory sync example), and the line has tokens for runs of those
+//! examples, for a run of another script listing `netbox` and the missing `missing`, and for a
+//! run against a second server (`locked_endpoint`) whose vault is locked.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
-use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
+use transitus_core::model::{
+    ButtonBarId, CredentialRef, ScriptIdentity, ScriptSecretName, SessionId,
+};
 use transitus_core::settings::LockedFields;
 use transitus_script::api::{
     Api, ApiError, BroadcastCaller, CallOrigin, CommandMode, CommandOutput, CompletedBy, ErrorKind,
@@ -36,11 +44,57 @@ const TYPED_SECRET: &str = "fixture-secret";
 /// ambiguous and every other label is missing.
 const NETOPS_RO: CredentialRef = CredentialRef(Uuid::from_u128(0x6e65_746f_7073));
 
+/// The script secrets of the fixture vault: name, value (the API tokens the inventory stub
+/// server accepts: a NetBox v2 `nbt_` token and a classic Nautobot token) and the one script
+/// each allows, the inventory sync example that reads it.
+const SCRIPT_SECRETS: [(&str, &str, &str); 2] = [
+    (
+        "netbox",
+        "nbt_fixturekey01.0123456789abcdef0123456789abcdef01234567",
+        "example_sync_netbox.py",
+    ),
+    (
+        "nautobot",
+        "0123456789abcdef0123456789abcdef01234567",
+        "example_sync_nautobot.py",
+    ),
+];
+
 /// A host with two open terminal tabs and no way to connect: it answers prompts with what they
-/// offer and runs commands by echoing them.
-struct FakeGui;
+/// offer and runs commands by echoing them. Its vault holds [`SCRIPT_SECRETS`], or is locked.
+struct FakeGui {
+    locked: bool,
+    /// Script secret name to value and allowed scripts.
+    secrets: Mutex<HashMap<String, (String, Vec<ScriptIdentity>)>>,
+}
 
 impl FakeGui {
+    fn new(locked: bool) -> Self {
+        let secrets = SCRIPT_SECRETS
+            .iter()
+            .map(|(name, value, script)| {
+                let allowed = vec![ScriptIdentity::parse(script).expect("identity")];
+                ((*name).to_owned(), ((*value).to_owned(), allowed))
+            })
+            .collect();
+        Self {
+            locked,
+            secrets: Mutex::new(secrets),
+        }
+    }
+
+    /// Fails as the real vault does: locked, no such secret, or a script it does not allow.
+    fn check(&self, script: &ScriptIdentity, name: &ScriptSecretName) -> Result<(), ApiError> {
+        if self.locked {
+            return Err(ApiError::new(ErrorKind::Unavailable, "the vault is locked"));
+        }
+        match self.secrets.lock().expect("lock").get(name.as_str()) {
+            None => Err(ApiError::not_found("no such script secret")),
+            Some((_, allowed)) if !allowed.contains(script) => Err(ApiError::denied("not allowed")),
+            Some(_) => Ok(()),
+        }
+    }
+
     fn tab(id: u64, title: &str) -> TabInfo {
         TabInfo {
             id: TabId(id),
@@ -173,6 +227,46 @@ impl Host for FakeGui {
         Box::pin(async { Err(ApiError::denied("never over RPC")) })
     }
 
+    fn script_secret(
+        &self,
+        _origin: CallOrigin,
+        script: ScriptIdentity,
+        name: ScriptSecretName,
+    ) -> HostFuture<'_, Secret<String>> {
+        let read = self.check(&script, &name).map(|()| {
+            let secrets = self.secrets.lock().expect("lock");
+            Secret::new(secrets[name.as_str()].0.clone())
+        });
+        Box::pin(async move { read })
+    }
+
+    fn set_script_secret(
+        &self,
+        _origin: CallOrigin,
+        script: ScriptIdentity,
+        name: ScriptSecretName,
+        value: Secret<String>,
+    ) -> HostFuture<'_, bool> {
+        let written = match self.check(&script, &name) {
+            Ok(()) => {
+                let mut secrets = self.secrets.lock().expect("lock");
+                let stored = secrets.get_mut(name.as_str()).expect("checked");
+                stored.0.clone_from(value.expose_secret());
+                Ok(false)
+            }
+            Err(err) if err.kind == ErrorKind::NotFound => {
+                let entry = (value.expose_secret().clone(), vec![script]);
+                self.secrets
+                    .lock()
+                    .expect("lock")
+                    .insert(name.as_str().to_owned(), entry);
+                Ok(true)
+            }
+            Err(err) => Err(err),
+        };
+        Box::pin(async move { written })
+    }
+
     fn ui(&self, _origin: CallOrigin, prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
         Box::pin(async move { Ok(Self::answer(prompt)) })
     }
@@ -239,24 +333,79 @@ async fn issue_token(owner: &mut RpcClient, mut params: Value) -> String {
     issued["token"].as_str().expect("token text").to_owned()
 }
 
+/// A token holding `scopes` for a run of the script `script` whose manifest lists `secrets`
+/// (`rpc.issue_token` with the script claims), valid for an hour.
+async fn script_token(
+    owner: &mut RpcClient,
+    scopes: &[&str],
+    script: &str,
+    secrets: &[&str],
+) -> String {
+    let label = script.rsplit('/').next().unwrap_or(script);
+    issue_token(
+        owner,
+        json!({ "scopes": scopes, "label": label, "script": script, "secrets": secrets }),
+    )
+    .await
+}
+
+/// One fixture server: its store and runtime folders, endpoint, owner token and handle.
+struct Served {
+    _data: tempfile::TempDir,
+    _runtime: tempfile::TempDir,
+    endpoint: Endpoint,
+    owner: String,
+    auth: Arc<Authenticator>,
+    handle: transitus_script::rpc::RpcHandle,
+}
+
+impl Served {
+    fn start(host: FakeGui) -> Self {
+        let data = tempfile::tempdir().expect("data dir");
+        let runtime = tempfile::tempdir().expect("runtime dir");
+        let api = Arc::new(
+            Api::open(data.path(), LockedFields::default(), Arc::new(host))
+                .expect("open the store"),
+        );
+        let owner = BearerToken::generate().expect("owner token");
+        let owner_text = owner.expose().to_owned();
+        let auth = Arc::new(Authenticator::new(owner));
+        let endpoint = endpoint_in(runtime.path());
+        let handle = RpcServer::new(api, auth.clone())
+            .start(LocalApiState::Enabled, &endpoint)
+            .expect("start the server");
+        Self {
+            _data: data,
+            _runtime: runtime,
+            endpoint,
+            owner: owner_text,
+            auth,
+            handle,
+        }
+    }
+
+    async fn owner(&self) -> RpcClient {
+        RpcClient::connect(&self.endpoint, &self.owner)
+            .await
+            .expect("connect")
+    }
+}
+
+/// The scopes of the inventory sync examples.
+const SYNC_SCOPES: [&str; 4] = [
+    "sessions:read",
+    "sessions:write",
+    "vault:list",
+    "secrets:read",
+];
+
 #[tokio::main(flavor = "multi_thread")]
 async fn main() {
-    let data = tempfile::tempdir().expect("data dir");
-    let runtime = tempfile::tempdir().expect("runtime dir");
-    let api = Arc::new(
-        Api::open(data.path(), LockedFields::default(), Arc::new(FakeGui)).expect("open the store"),
-    );
-    let owner = BearerToken::generate().expect("owner token");
-    let owner_text = owner.expose().to_owned();
-    let auth = Arc::new(Authenticator::new(owner));
-    let endpoint = endpoint_in(runtime.path());
-    let handle = RpcServer::new(api, auth.clone())
-        .start(LocalApiState::Enabled, &endpoint)
-        .expect("start the server");
+    let served = Served::start(FakeGui::new(false));
+    let locked = Served::start(FakeGui::new(true));
+    let (endpoint, auth, owner_text) = (&served.endpoint, &served.auth, &served.owner);
 
-    let mut owner_client = RpcClient::connect(&endpoint, &owner_text)
-        .await
-        .expect("connect");
+    let mut owner_client = served.owner().await;
     let folder = owner_client
         .call("folders.create", json!({ "name": "Lab" }))
         .await
@@ -299,6 +448,39 @@ async fn main() {
         json!({ "scopes": ["ui:prompt"], "label": "example_prompt.py" }),
     )
     .await;
+    let netbox_sync = script_token(
+        &mut owner_client,
+        &SYNC_SCOPES,
+        "example_sync_netbox.py",
+        &["netbox"],
+    )
+    .await;
+    let nautobot_sync = script_token(
+        &mut owner_client,
+        &SYNC_SCOPES,
+        "example_sync_nautobot.py",
+        &["nautobot"],
+    )
+    .await;
+    let other_script = script_token(
+        &mut owner_client,
+        &["secrets:read", "secrets:write"],
+        "tools/other.py",
+        &["netbox", "missing"],
+    )
+    .await;
+    let mut locked_owner = locked.owner().await;
+    let locked_netbox_sync = script_token(
+        &mut locked_owner,
+        &SYNC_SCOPES,
+        "example_sync_netbox.py",
+        &["netbox"],
+    )
+    .await;
+    let secrets: serde_json::Map<String, Value> = SCRIPT_SECRETS
+        .iter()
+        .map(|(name, value, _)| ((*name).to_owned(), json!(value)))
+        .collect();
 
     println!(
         "{}",
@@ -310,6 +492,12 @@ async fn main() {
             "any_tab_token": any_tab,
             "unattended_token": unattended,
             "prompt_token": prompt,
+            "netbox_sync_token": netbox_sync,
+            "nautobot_sync_token": nautobot_sync,
+            "other_script_token": other_script,
+            "locked_endpoint": locked.endpoint.path().to_string_lossy(),
+            "locked_netbox_sync_token": locked_netbox_sync,
+            "script_secrets": secrets,
             "folder": folder["id"],
             "typed_secret_len": TYPED_SECRET.len(),
         })
@@ -323,5 +511,7 @@ async fn main() {
     })
     .await
     .expect("stdin wait");
-    handle.shutdown().await;
+    drop((owner_client, locked_owner));
+    served.handle.shutdown().await;
+    locked.handle.shutdown().await;
 }

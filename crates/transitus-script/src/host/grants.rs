@@ -366,6 +366,35 @@ mod tests {
     }
 
     #[test]
+    fn a_grant_lists_script_secrets_and_a_bad_name_voids_the_whole_file() {
+        let lab = Lab::new();
+        let script = lab.script("net/backup.lua", SOURCE);
+        let keys = |names: &str| format!("api = [\"secrets:read\"]\nsecrets = [{names}]");
+        lab.write_grants(&grant(
+            "net/backup.lua",
+            &script.sha256(),
+            &keys("\"netbox\""),
+        ));
+
+        let granted = lab.lookup(&script);
+        lab.write_grants(&grant(
+            "net/backup.lua",
+            &script.sha256(),
+            &keys("\"NetBox\""),
+        ));
+        let invalid = lab.lookup(&script);
+
+        let GrantLookup::Granted(manifest) = granted else {
+            panic!("granted: {granted:?}");
+        };
+        assert_eq!(manifest.secrets[0].as_str(), "netbox");
+        assert!(
+            matches!(&invalid, GrantLookup::FileInvalid(message) if message.contains("a-z")),
+            "{invalid:?}"
+        );
+    }
+
+    #[test]
     fn a_one_byte_edit_voids_the_grant() {
         let lab = Lab::new();
         let script = lab.script("net/backup.lua", SOURCE);

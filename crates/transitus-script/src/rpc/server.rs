@@ -13,6 +13,7 @@ use tokio::io::{
 };
 use tokio::sync::Semaphore;
 use tokio::task::{JoinHandle, JoinSet};
+use transitus_core::model::{ScriptIdentity, ScriptSecretName};
 use transitus_core::settings::{EffectiveSettings, LockedFields};
 use zeroize::Zeroizing;
 
@@ -385,17 +386,27 @@ where
             /// The tab the token's run is bound to; without it the run is bound to no tab
             /// unless `scopes` holds `tabs:any`.
             tab: Option<TabId>,
+            /// The identity of the script the run is for; without it the run reads no script
+            /// secret.
+            script: Option<ScriptIdentity>,
+            /// The script secret names the script's manifest lists.
+            #[serde(default)]
+            secrets: Vec<ScriptSecretName>,
         }
 
         owner_only(principal, "scoped tokens")?;
         let params: Params = from_params(params)?;
         let ttl = Duration::from_secs(params.ttl_secs);
         check_label(&params.label)?;
+        check_secrets(&params.secrets)?;
         let run = match params.run {
             Some(text) => parse_run(&text)?,
             None => RunKey::generate(),
         };
-        let claims = RunClaims::new(&params.label, params.attended, run).with_tab(params.tab);
+        let claims = RunClaims::new(&params.label, params.attended, run)
+            .with_tab(params.tab)
+            .with_script(params.script)
+            .with_secrets(params.secrets);
         let token = self
             .shared
             .auth
@@ -438,11 +449,18 @@ where
             /// `tabs:local`); without it every call reaching one is refused.
             #[serde(default)]
             local_shells: bool,
+            /// The identity of the script the run is for; without it the run reads no script
+            /// secret.
+            script: Option<ScriptIdentity>,
+            /// The script secret names the script's manifest lists.
+            #[serde(default)]
+            secrets: Vec<ScriptSecretName>,
         }
 
         owner_only(principal, "the origin of a connection")?;
         let params: Params = from_params(params)?;
         check_label(&params.label)?;
+        check_secrets(&params.secrets)?;
         if params.any_tab && params.tab.is_some() {
             return Err(RpcFault::new(
                 RpcErrorCode::InvalidParams,
@@ -451,7 +469,9 @@ where
         }
         let mut origin = CallOrigin::new(params.label, params.attended)
             .with_tab_access(TabAccess::for_run(params.any_tab, params.tab))
-            .with_local_shells(LocalShellAccess::for_run(params.local_shells));
+            .with_local_shells(LocalShellAccess::for_run(params.local_shells))
+            .with_script(params.script)
+            .with_script_secrets(params.secrets);
         if let Some(text) = params.run {
             let run = parse_run(&text)?;
             self.runs.insert(run.clone());
@@ -585,6 +605,19 @@ fn check_label(label: &str) -> Result<(), RpcFault> {
     Err(RpcFault::new(
         RpcErrorCode::InvalidParams,
         format!("label must be plain text of at most {MAX_LABEL_CHARS} characters"),
+    ))
+}
+
+fn check_secrets(names: &[ScriptSecretName]) -> Result<(), RpcFault> {
+    if names.len() <= CallOrigin::MAX_SCRIPT_SECRETS {
+        return Ok(());
+    }
+    Err(RpcFault::new(
+        RpcErrorCode::InvalidParams,
+        format!(
+            "secrets may list at most {} names",
+            CallOrigin::MAX_SCRIPT_SECRETS
+        ),
     ))
 }
 

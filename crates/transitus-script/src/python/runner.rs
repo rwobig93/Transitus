@@ -91,17 +91,17 @@ impl PythonRunner {
     }
 
     fn execute(&self, run: &ExternalRun<'_>) -> Result<(), ScriptError> {
-        let scopes = match PythonManifest::parse_if_present(run.script.source()).map_err(failure)? {
-            Some(manifest) => manifest.scopes,
-            None => {
-                if let Some(note) = run.grant.note(run.script) {
-                    run.log.error(&note);
+        let manifest =
+            match PythonManifest::parse_if_present(run.script.source()).map_err(failure)? {
+                Some(manifest) => manifest,
+                None => {
+                    if let Some(note) = run.grant.note(run.script) {
+                        run.log.error(&note);
+                    }
+                    PythonManifest::from_grant(run.grant).map_err(failure)?
                 }
-                PythonManifest::from_grant(run.grant)
-                    .map_err(failure)?
-                    .scopes
-            }
-        };
+            };
+        let scopes = &manifest.scopes;
         let interpreter =
             Interpreter::probe(&self.config.interpreter.executable()).map_err(failure)?;
         let client = self.config.client_package().map_err(failure)?;
@@ -117,18 +117,12 @@ impl PythonRunner {
         let grant = if scopes.is_empty() {
             None
         } else {
-            let claims = RunClaims::new(
-                &run.script.name(),
-                run.origin.attended,
-                run.origin.run.clone(),
-            )
-            .with_tab(run.origin.tab);
             Some(
                 Grant::issue(
                     self.issuer.as_ref(),
-                    &scopes,
+                    scopes,
                     run.limits.wall_clock,
-                    &claims,
+                    &Self::claims(run, &manifest),
                 )
                 .map_err(failure)?,
             )
@@ -152,7 +146,8 @@ impl PythonRunner {
                 .map_err(io_failure)?;
             command.env(Self::TOKEN_FILE_ENV, file);
         }
-        let redactor = Redactor::new(grant.as_ref().map(|grant| grant.token().expose()));
+        let redactor = Redactor::new(grant.as_ref().map(|grant| grant.token().expose()))
+            .with_mask(Box::new(|line| run.log.mask(line).into_owned()));
         let (child, tree) = ProcessTree::spawn(&mut command, run.limits).map_err(|err| {
             failure(unavailable(format!(
                 "the Python interpreter could not be started: {err}"
@@ -168,6 +163,19 @@ impl PythonRunner {
         // The tree is gone before the token is revoked and the run directory deleted.
         drop(tree);
         watched.outcome(&dir)
+    }
+
+    /// Who the run's token speaks for: the script's name, the run's origin, the identity the
+    /// host derived from the file and the script secret names of `manifest`.
+    pub(super) fn claims(run: &ExternalRun<'_>, manifest: &PythonManifest) -> RunClaims {
+        RunClaims::new(
+            &run.script.name(),
+            run.origin.attended,
+            run.origin.run.clone(),
+        )
+        .with_tab(run.origin.tab)
+        .with_script(run.identity.cloned())
+        .with_secrets(manifest.secrets.clone())
     }
 }
 
@@ -215,7 +223,7 @@ struct Watch<'a> {
     tree: &'a ProcessTree,
     budget: &'a Budget,
     log: &'a RunLog,
-    redactor: &'a Redactor,
+    redactor: &'a Redactor<'a>,
 }
 
 /// How a child ended.

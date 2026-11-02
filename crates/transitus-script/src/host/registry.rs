@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use transitus_core::model::ScriptIdentity;
+
 use super::engine_trait::{Script, ScriptEngine};
 use super::grants::GrantLookup;
 use super::limits::Limits;
@@ -32,6 +34,10 @@ pub struct ExternalRun<'a> {
     pub grant: &'a GrantLookup,
     /// Who the run is for; the runner puts it in the token its child authenticates with.
     pub origin: &'a RunOrigin,
+    /// The script's identity as the host derived it from the file
+    /// ([`super::ScriptIdentities`]); `None` when the host has none, and then the run reaches no
+    /// script secret. The runner puts it in the token too.
+    pub identity: Option<&'a ScriptIdentity>,
 }
 
 /// How a script is run, chosen by its file extension.

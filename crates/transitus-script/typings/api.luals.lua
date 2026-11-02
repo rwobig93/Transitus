@@ -459,6 +459,10 @@
 ---@class GetDefaultProfileRequest
 ---@field kind ProfileKind
 
+--- The script secret `secrets.get` reads.
+---@class GetScriptSecretRequest
+---@field name ScriptSecretName # The script secret's name, exactly as the script's manifest lists it under `secrets`.
+
 --- A highlight colour: a fixed RGB value, an ANSI palette colour or a theme role. Palette and role colours follow the tab's colour profile and the high-contrast themes.
 ---@alias HighlightColor HighlightPaletteColor|HighlightRoleColor|Rgb
 
@@ -1319,6 +1323,20 @@
 ---@field kind ErrorKind
 ---@field message string
 
+--- The result of `secrets.get`.
+---@class ScriptSecretAnswer
+---@field value ScriptSecretValue
+
+--- Name of a script secret: lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit.
+---@alias ScriptSecretName string
+
+--- The result of `secrets.set`.
+---@class ScriptSecretSaved
+---@field created boolean # True when the call created the secret, false when it replaced its value.
+
+--- Value of a script secret: 1 to 4096 bytes of UTF-8 without NUL, taken as given.
+---@alias ScriptSecretValue string
+
 --- The answer to `ui.secret`; `handle` is present only when `submitted`.
 ---@class SecretAnswer
 ---@field handle? SecretHandle # Stands for the typed secret in this run; pass it as `secret_input.handle` of `tabs.run_command`.
@@ -1439,6 +1457,11 @@
 ---@field sections? ResultSection[] # Titled blocks of text or rows shown below the table, up to 16.
 ---@field status? ResultStatus # How the run went; absent leaves it to the outcome of the run.
 ---@field summary? string # A short account of the result, up to 4000 characters; line breaks are kept.
+
+--- The script secret `secrets.set` creates or replaces, and its new value.
+---@class SetScriptSecretRequest
+---@field name ScriptSecretName # The script secret's name, exactly as the script's manifest lists it under `secrets`.
+---@field value ScriptSecretValue
 
 --- The defaults of SFTP file sessions (independent of the SSH profiles).
 ---@class SftpProtocolProfile
@@ -1875,8 +1898,8 @@
 
 ---@class TransitusRun
 ---@field info fun(): RunInfo # The calling run's own binding: its tab, whether it may act on every tab, whether a user is attending and its label. Needs no scope, as it reveals only the caller's own origin.
----@field set_progress fun(params?: SetProgressRequest) # Tells Transitus how far the calling run is and what it is doing, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead.
----@field set_result fun(params?: SetResultRequest) # Tells Transitus what the calling run found, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead.
+---@field set_progress fun(params?: SetProgressRequest) # Tells Transitus how far the calling run is and what it is doing, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, a secret typed in this run or a script secret it read or wrote shows `<secret>` instead.
+---@field set_result fun(params?: SetResultRequest) # Tells Transitus what the calling run found, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, a secret typed in this run or a script secret it read or wrote shows `<secret>` instead.
 
 ---@class TransitusSessions
 ---@field list fun(params?: ListSessionsRequest): Session[] # Saved sessions, optionally only those directly in one folder.
@@ -1927,6 +1950,10 @@
 ---@field find fun(params: FindVaultRequest): VaultMatches # Looks up vault entries by label without unlocking the vault: for each label (exact, case-sensitive after trimming) the id of the one entry that has it, or `id` null with a `reason` of `missing`, `ambiguous` (several entries share the label) or `unavailable` (the vault was not unlocked since the app started, or there is none). Labels are read when the vault is unlocked, so a rename made by another process shows after the next unlock. Only the labels asked for are answered; no list of labels, user name or secret is returned.
 ---@field resolve fun(params: ResolveParams): Secret # Reads the secret of a vault entry. The secret is opaque: it prints as `<secret>` and is accepted only as the `text` of `tabs.send_text`. Needs a matching `vault` entry in the script's manifest; fails with `permission_denied` without one.
 
+---@class TransitusSecrets
+---@field get fun(params: GetScriptSecretRequest): ScriptSecretAnswer # The value of a script secret, a value the user stored in the vault for scripts (such as an API token). Needs the `secrets:read` scope, the name listed under the `secrets` key of the script's manifest, and the script on the secret's allowed scripts (Credentials > Script secrets), checked in that order; a script without the scope learns nothing about which secrets exist. A caller that is not a script run is refused, and so is every call while an admin policy forbids script secrets. A locked vault is `unavailable` (an attended run in the app asks to unlock it first), a name no secret has is `not_found`. The run's progress and result show `<secret>` instead of the value, and so does output the app or a headless `transitus-cli` run captures; a run forwarded by `transitus-cli` to the running app cannot hide it in its own output, so never print it.
+---@field set fun(params: SetScriptSecretRequest): ScriptSecretSaved # Creates or replaces the value of a script secret, under the checks of `secrets.get` with the `secrets:write` scope. A new secret allows only the writing script; an existing one is replaced only when its allowed scripts name the writing script, and its allowed scripts never change. Scripts cannot list, rename or delete script secrets.
+
 ---@class TransitusUi
 ---@field confirm fun(params?: ConfirmRequest): Confirmed # Asks the user a yes/no question in a dialog; an unattended run gets `default` or fails.
 ---@field select fun(params: SelectRequest): Picked # Asks the user to pick one entry of a list; an unattended run gets `default` or fails.
@@ -1959,6 +1986,7 @@
 ---@field broadcast TransitusBroadcast
 ---@field button_bars TransitusButtonBars
 ---@field vault TransitusVault
+---@field secrets TransitusSecrets
 ---@field ui TransitusUi
 ---@field fs TransitusFs
 ---@field process TransitusProcess

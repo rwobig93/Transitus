@@ -7,15 +7,22 @@ use serde_json::Value;
 use transitus_core::broadcast::SendMode;
 use transitus_core::button_bar::KeyToken;
 use transitus_core::logging::Secret;
-use transitus_core::model::{CredentialRef, ProtocolConfig, SessionId};
+use transitus_core::model::{
+    CredentialRef, ProtocolConfig, ScriptIdentity, ScriptSecretName, SessionId,
+};
 use transitus_core::profiles::PolicyBaseline;
 use transitus_core::settings::{LockedFields, ProvidedProfiles};
 
 use super::cancel::CancelToken;
 use super::error::{ApiError, ErrorKind};
 use super::events::Events;
-use super::host::{BroadcastCaller, CallOrigin, Host, HostFuture, RunKey, SecretGrant};
-use super::model::{BroadcastResult, CommandOutput, TabId, VaultMatches, VaultRef, WaitMatch};
+use super::host::{
+    BroadcastCaller, CallOrigin, Host, HostFuture, RunKey, ScriptSecretAccess, SecretGrant,
+};
+use super::model::{
+    BroadcastResult, CommandOutput, ScriptSecretAnswer, ScriptSecretSaved, ScriptSecretValue,
+    TabId, VaultMatches, VaultRef, WaitMatch,
+};
 use super::policy::SessionPolicy;
 use super::prompt::UiPrompt;
 use super::report::{RunProgress, RunResult, RunUpdate};
@@ -37,6 +44,8 @@ pub struct Api {
     store: ApiStore,
     host: Arc<dyn Host>,
     secrets: Arc<RunSecrets>,
+    /// The admin policy forbids scripts to use script secrets.
+    script_secrets_forbidden: bool,
 }
 
 impl Api {
@@ -53,7 +62,16 @@ impl Api {
             store,
             host,
             secrets: Arc::new(RunSecrets::new()),
+            script_secrets_forbidden: false,
         })
+    }
+
+    /// This API refusing every `secrets.get` and `secrets.set` when `forbidden`, as the admin
+    /// policy that keeps scripts from script secrets says.
+    #[must_use]
+    pub fn with_script_secrets_forbidden(mut self, forbidden: bool) -> Self {
+        self.script_secrets_forbidden = forbidden;
+        self
     }
 
     /// This API reporting no more terminal history lines than the admin policy's `cap` in a
@@ -224,6 +242,38 @@ impl Api {
         }
     }
 
+    /// The checks of a script secret call between its scope (checked where every scope is, before
+    /// the call gets here) and the vault, in this order: the admin policy, a caller that is a
+    /// script run with an identity, and `name` in the caller's manifest `secrets` list. None of
+    /// them asks the vault anything, so a refused caller learns nothing about which secrets
+    /// exist; the host only hears of a name the manifest does not list, to audit it.
+    fn admit_script_secret<'o>(
+        &self,
+        origin: &'o CallOrigin,
+        name: &ScriptSecretName,
+        access: ScriptSecretAccess,
+    ) -> Result<ScriptSecretCaller<'o>, ApiError> {
+        if self.script_secrets_forbidden {
+            return Err(ApiError::denied(
+                "your administrator does not allow scripts to use script secrets",
+            ));
+        }
+        let (Some(script), Some(run)) = (origin.script(), origin.run()) else {
+            return Err(ApiError::denied(format!(
+                "only a script run can {} script secrets",
+                access.verb()
+            )));
+        };
+        if !origin.lists_script_secret(name) {
+            self.host
+                .script_secret_unlisted(origin, script, name, access);
+            return Err(ApiError::denied(format!(
+                "script secret `{name}` is not listed in this script's manifest (`secrets` key)"
+            )));
+        }
+        Ok(ScriptSecretCaller { script, run })
+    }
+
     /// `TabGone` when the host no longer lists `bound`.
     async fn tab_gone(&self, bound: TabId, cancel: &CancelToken) -> Option<ApiError> {
         let tabs = live(cancel, self.host.tabs()).await.ok()?;
@@ -239,7 +289,7 @@ impl Api {
     }
 
     /// Hides what must not reach a report: text shaped like a secret handle and, for a run, the
-    /// secrets the user typed for it.
+    /// secrets the user typed for it and the script secrets it read or wrote.
     fn masker<'a>(&'a self, run: Option<&'a RunKey>) -> impl Fn(&str) -> String + 'a {
         move |text| {
             let masked = SecretHandle::mask_in(text);
@@ -375,6 +425,32 @@ impl Api {
                 let labels = p.checked()?;
                 let matches = live(cancel, host.vault_find(labels)).await?;
                 to_json(VaultMatches { matches })
+            }
+            Request::GetScriptSecret(p) => {
+                let caller = self.admit_script_secret(origin, &p.name, ScriptSecretAccess::Read)?;
+                let read =
+                    host.script_secret(origin.clone(), caller.script.clone(), p.name.clone());
+                let value = live(cancel, read)
+                    .await
+                    .map_err(|err| caller.refusal(err, &p.name))?;
+                let value = ScriptSecretValue::stored(value);
+                self.secrets.watch(caller.run, value.shared())?;
+                to_json(ScriptSecretAnswer { value })
+            }
+            Request::SetScriptSecret(p) => {
+                let caller =
+                    self.admit_script_secret(origin, &p.name, ScriptSecretAccess::Write)?;
+                self.secrets.watch(caller.run, p.value.shared())?;
+                let write = host.set_script_secret(
+                    origin.clone(),
+                    caller.script.clone(),
+                    p.name.clone(),
+                    p.value.to_secret(),
+                );
+                let created = live(cancel, write)
+                    .await
+                    .map_err(|err| caller.refusal(err, &p.name))?;
+                to_json(ScriptSecretSaved { created })
             }
             Request::Confirm(p) => self.ask(UiPrompt::Confirm(p), origin, cancel).await,
             Request::Select(p) => self.ask(UiPrompt::Select(p), origin, cancel).await,
@@ -579,6 +655,8 @@ impl<'a> LocalShellReach<'a> {
             | R::ListButtonBars(_)
             | R::ListVault(_)
             | R::FindVault(_)
+            | R::GetScriptSecret(_)
+            | R::SetScriptSecret(_)
             | R::Confirm(_)
             | R::Select(_)
             | R::Choose(_)
@@ -645,6 +723,8 @@ impl HoldReach {
             | R::ListButtonBars(_)
             | R::ListVault(_)
             | R::FindVault(_)
+            | R::GetScriptSecret(_)
+            | R::SetScriptSecret(_)
             | R::Confirm(_)
             | R::Select(_)
             | R::Choose(_)
@@ -652,6 +732,29 @@ impl HoldReach {
             | R::Input(_)
             | R::Form(_)
             | R::Secret(_) => Self::None,
+        }
+    }
+}
+
+/// A script run admitted to a script secret call ([`Api::admit_script_secret`]).
+struct ScriptSecretCaller<'o> {
+    script: &'o ScriptIdentity,
+    run: &'o RunKey,
+}
+
+impl ScriptSecretCaller<'_> {
+    /// The host's error for the call on `name`, with the two refusals the vault itself makes
+    /// worded for the user: no secret has the name, or the secret does not allow this script.
+    /// Every other error, such as a locked vault, passes as the host said it.
+    fn refusal(&self, err: ApiError, name: &ScriptSecretName) -> ApiError {
+        match err.kind {
+            ErrorKind::NotFound => ApiError::not_found(format!("no script secret `{name}`")),
+            ErrorKind::PermissionDenied => ApiError::denied(format!(
+                "script `{}` is not allowed to use script secret `{name}`; allow it in \
+                 Credentials > Script secrets",
+                self.script
+            )),
+            _ => err,
         }
     }
 }
@@ -709,6 +812,8 @@ impl TextRead {
             | R::ListButtonBars(_)
             | R::ListVault(_)
             | R::FindVault(_)
+            | R::GetScriptSecret(_)
+            | R::SetScriptSecret(_)
             | R::Confirm(_)
             | R::Select(_)
             | R::Choose(_)

@@ -77,8 +77,8 @@ class ServerTestCase(unittest.TestCase):
 	def tearDownClass(cls) -> None:
 		cls.server.stop()
 
-	def connect(self, token_key: str = "owner_token") -> TransitusClient:
-		client = TransitusClient.connect(self.server.info["endpoint"], self.server.info[token_key])
+	def connect(self, token_key: str = "owner_token", endpoint_key: str = "endpoint") -> TransitusClient:
+		client = TransitusClient.connect(self.server.info[endpoint_key], self.server.info[token_key])
 		self.addCleanup(client.close)
 		return client
 
@@ -100,7 +100,7 @@ class ApiRoundTripTests(ServerTestCase):
 	def test_the_owner_token_reports_every_scope_and_the_version_matches(self) -> None:
 		client = self.connect()
 
-		self.assertEqual(client.scopes, ["sessions:read", "sessions:write", "profiles:write", "tabs:read", "tabs:write", "tabs:exec", "vault:list", "ui:prompt", "tabs:any", "tabs:local"])
+		self.assertEqual(client.scopes, ["sessions:read", "sessions:write", "profiles:write", "tabs:read", "tabs:write", "tabs:exec", "vault:list", "secrets:read", "secrets:write", "ui:prompt", "tabs:any", "tabs:local"])
 		self.assertEqual(client.api.version(), {"major": 1, "minor": 4})
 
 	def test_vault_find_maps_labels_to_ids_or_a_reason(self) -> None:
@@ -474,6 +474,66 @@ class SecretRoundTripTests(ServerTestCase):
 			client.tabs.send_text(tab=1, text=handle)
 
 		self.assertEqual(raised.exception.kind, "invalid_request")
+
+
+class ScriptSecretTests(ServerTestCase):
+	def refused(self, client: TransitusClient, name: str) -> RpcError:
+		with self.assertRaises(RpcError) as raised:
+			client.secrets.get(name=name)
+		return raised.exception
+
+	def test_a_listed_and_allowed_script_reads_its_secret(self) -> None:
+		secrets = self.server.info["script_secrets"]
+
+		netbox = self.connect("netbox_sync_token").secrets.get(name="netbox")
+		nautobot = self.connect("nautobot_sync_token").secrets.get(name="nautobot")
+
+		self.assertEqual(netbox, {"value": secrets["netbox"]})
+		self.assertTrue(netbox["value"].startswith("nbt_"))
+		self.assertEqual(nautobot, {"value": secrets["nautobot"]})
+
+	def test_a_name_the_manifest_does_not_list_is_refused(self) -> None:
+		error = self.refused(self.connect("netbox_sync_token"), "nautobot")
+
+		self.assertEqual(error.kind, "permission_denied")
+		self.assertIn("not listed in this script's manifest", error.message)
+
+	def test_a_script_the_secret_does_not_allow_is_refused(self) -> None:
+		error = self.refused(self.connect("other_script_token"), "netbox")
+
+		self.assertEqual(error.kind, "permission_denied")
+		self.assertIn("script `tools/other.py` is not allowed to use script secret `netbox`", error.message)
+
+	def test_a_token_without_the_scope_or_a_script_learns_nothing(self) -> None:
+		no_scope = self.refused(self.connect("prompt_token"), "netbox")
+		owner = self.refused(self.connect(), "netbox")
+
+		self.assertEqual(no_scope.kind, "permission_denied")
+		self.assertIn("secrets:read", no_scope.message)
+		self.assertNotIn("netbox", no_scope.message)
+		self.assertIn("only a script run", owner.message)
+
+	def test_a_locked_vault_is_unavailable(self) -> None:
+		error = self.refused(self.connect("locked_netbox_sync_token", "locked_endpoint"), "netbox")
+
+		self.assertEqual(error.kind, "unavailable")
+
+	def test_a_missing_secret_is_not_found_until_a_listed_script_writes_it(self) -> None:
+		client = self.connect("other_script_token")
+
+		missing = self.refused(client, "missing")
+		created = client.secrets.set(name="missing", value="written-by-other")
+		replaced = client.secrets.set(name="missing", value="written-again")
+		read = client.secrets.get(name="missing")
+		with self.assertRaises(RpcError) as swapped:
+			client.secrets.set(name="netbox", value="swapped")
+
+		self.assertEqual((missing.code, missing.kind), (-32003, "not_found"))
+		self.assertIn("no script secret `missing`", missing.message)
+		self.assertEqual(created, {"created": True})
+		self.assertEqual(replaced, {"created": False})
+		self.assertEqual(read, {"value": "written-again"})
+		self.assertEqual(swapped.exception.kind, "permission_denied")
 
 
 class EndpointTrustTests(unittest.TestCase):

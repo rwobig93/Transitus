@@ -66,6 +66,14 @@ pub trait ApiBackend: Send + Sync {
     /// backend whose API lives in another process keeps the default and relies on that
     /// process forgetting the run when the connection that made its calls closes.
     fn end_run(&self, _run: &RunKey) {}
+
+    /// `text` with what the API hides in `run`'s reports hidden: the secrets the user typed for
+    /// it and the script secrets it read or wrote. [`super::ScriptHost::run`] passes the run's
+    /// output and errors through it. A backend whose API lives in another process cannot see
+    /// them and keeps the default, which hides nothing.
+    fn mask(&self, _run: &RunKey, text: &str) -> String {
+        text.to_owned()
+    }
 }
 
 impl ApiBackend for Api {
@@ -75,6 +83,10 @@ impl ApiBackend for Api {
 
     fn end_run(&self, run: &RunKey) {
         self.secrets().forget_run(run);
+    }
+
+    fn mask(&self, run: &RunKey, text: &str) -> String {
+        self.secrets().mask(run, text)
     }
 
     fn call_as<'a>(

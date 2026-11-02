@@ -19,9 +19,10 @@ use super::effective::EffectiveSession;
 use super::error::{ApiError, ErrorKind};
 use super::model::{
     BroadcastResult, BroadcastTarget, ButtonBarIdSchema, ButtonBarSummary, CommandMode,
-    CommandOutput, FindVaultRequest, Folder, FolderIdSchema, LineEnding, NewProfile, Profile,
-    ProfileDeleted, ProfileIdSchema, ProfileKind, ProfileSummary, RunInfo, ScreenText, SendResult,
-    Session, SessionIdSchema, TabId, TabInfo, VaultMatches, VaultRef, WaitMatch,
+    CommandOutput, FindVaultRequest, Folder, FolderIdSchema, GetScriptSecretRequest, LineEnding,
+    NewProfile, Profile, ProfileDeleted, ProfileIdSchema, ProfileKind, ProfileSummary, RunInfo,
+    ScreenText, ScriptSecretAnswer, ScriptSecretSaved, SendResult, Session, SessionIdSchema,
+    SetScriptSecretRequest, TabId, TabInfo, VaultMatches, VaultRef, WaitMatch,
 };
 use super::report::{SetProgressRequest, SetResultRequest};
 use super::text::{ReadTextRequest, TextPage};
@@ -1344,9 +1345,9 @@ methods! {
     Version = "api.version", NoParams => ApiVersion;
     /// The calling run's own binding: its tab, whether it may act on every tab, whether a user is attending and its label. Needs no scope, as it reveals only the caller's own origin.
     RunInfo = "run.info", NoParams => RunInfo;
-    /// Tells Transitus how far the calling run is and what it is doing, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead.
+    /// Tells Transitus how far the calling run is and what it is doing, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, a secret typed in this run or a script secret it read or wrote shows `<secret>` instead.
     SetProgress = "run.set_progress", SetProgressRequest => (), serial;
-    /// Tells Transitus what the calling run found, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead.
+    /// Tells Transitus what the calling run found, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, a secret typed in this run or a script secret it read or wrote shows `<secret>` instead.
     SetResult = "run.set_result", SetResultRequest => (), serial;
     /// Saved sessions, optionally only those directly in one folder.
     ListSessions = "sessions.list", ListSessionsRequest => Vec<Session>;
@@ -1416,6 +1417,10 @@ methods! {
     ListVault = "vault.list", NoParams => Vec<VaultRef>;
     /// Looks up vault entries by label without unlocking the vault: for each label (exact, case-sensitive after trimming) the id of the one entry that has it, or `id` null with a `reason` of `missing`, `ambiguous` (several entries share the label) or `unavailable` (the vault was not unlocked since the app started, or there is none). Labels are read when the vault is unlocked, so a rename made by another process shows after the next unlock. Only the labels asked for are answered; no list of labels, user name or secret is returned.
     FindVault = "vault.find", FindVaultRequest => VaultMatches;
+    /// The value of a script secret, a value the user stored in the vault for scripts (such as an API token). Needs the `secrets:read` scope, the name listed under the `secrets` key of the script's manifest, and the script on the secret's allowed scripts (Credentials > Script secrets), checked in that order; a script without the scope learns nothing about which secrets exist. A caller that is not a script run is refused, and so is every call while an admin policy forbids script secrets. A locked vault is `unavailable` (an attended run in the app asks to unlock it first), a name no secret has is `not_found`. The run's progress and result show `<secret>` instead of the value, and so does output the app or a headless `transitus-cli` run captures; a run forwarded by `transitus-cli` to the running app cannot hide it in its own output, so never print it.
+    GetScriptSecret = "secrets.get", GetScriptSecretRequest => ScriptSecretAnswer;
+    /// Creates or replaces the value of a script secret, under the checks of `secrets.get` with the `secrets:write` scope. A new secret allows only the writing script; an existing one is replaced only when its allowed scripts name the writing script, and its allowed scripts never change. Scripts cannot list, rename or delete script secrets.
+    SetScriptSecret = "secrets.set", SetScriptSecretRequest => ScriptSecretSaved, serial;
     /// Asks the user a yes/no question in a dialog; an unattended run gets `default` or fails.
     Confirm = "ui.confirm", ConfirmRequest => Confirmed, serial;
     /// Asks the user to pick one entry of a list; an unattended run gets `default` or fails.
@@ -1478,7 +1483,9 @@ impl Request {
             | R::ListTabs(_)
             | R::ListButtonBars(_)
             | R::ListVault(_)
-            | R::FindVault(_) => TabTargets::None,
+            | R::FindVault(_)
+            | R::GetScriptSecret(_)
+            | R::SetScriptSecret(_) => TabTargets::None,
             R::Disconnect(p) | R::ReadScreen(p) => TabTargets::One(p.tab),
             R::SendText(p) => TabTargets::One(p.tab),
             R::SendKeys(p) => TabTargets::One(p.tab),
@@ -2066,14 +2073,19 @@ mod tests {
     }
 
     #[test]
-    fn exactly_the_ui_methods_and_run_command_run_alone() {
+    fn exactly_the_ui_methods_run_command_and_secret_writes_run_alone() {
         let serial: Vec<&str> = Request::METHODS
             .iter()
             .filter(|info| info.serial)
             .map(|info| info.name)
             .collect();
 
-        let mut expected = vec!["run.set_progress", "run.set_result", "tabs.run_command"];
+        let mut expected = vec![
+            "run.set_progress",
+            "run.set_result",
+            "tabs.run_command",
+            "secrets.set",
+        ];
         expected.extend(ui_requests().map(|(method, _)| method));
         assert_eq!(serial, expected, "serial methods");
         assert!(Request::is_serial("ui.form"));
@@ -2144,6 +2156,8 @@ mod tests {
         ("button_bars.invoke", Reach::Tab1),
         ("vault.list", Reach::NoTab),
         ("vault.find", Reach::NoTab),
+        ("secrets.get", Reach::NoTab),
+        ("secrets.set", Reach::NoTab),
         ("ui.confirm", Reach::NoTab),
         ("ui.select", Reach::NoTab),
         ("ui.choose", Reach::NoTab),

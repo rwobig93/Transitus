@@ -3,9 +3,9 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
-use transitus_core::model::{CredentialRef, ProtocolConfig, RdpShare};
+use transitus_core::model::{CredentialRef, ProtocolConfig, RdpShare, ScriptSecretName};
 
-use crate::api::{ApiError, ErrorKind, Request, SecretGrant};
+use crate::api::{ApiError, CallOrigin, ErrorKind, Request, SecretGrant};
 use crate::rpc::Scope;
 
 /// The line that opens a capability manifest, after the language's comment prefix.
@@ -26,6 +26,7 @@ const BLOCK_MARKERS: [&str; 2] = [MANIFEST_MARKER, PARAMETERS_MARKER];
 /// -- exec = ["/usr/bin/ping"]
 /// -- network = ["intranet.example:8080"]
 /// -- vault = ["6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10"]
+/// -- secrets = ["netbox"]
 /// ```
 ///
 /// A key left out grants nothing; an unknown key or an unknown API scope is an error rather
@@ -35,9 +36,9 @@ const BLOCK_MARKERS: [&str; 2] = [MANIFEST_MARKER, PARAMETERS_MARKER];
 ///
 /// `api` lists the automation API scopes of the run, in the vocabulary of the local API's
 /// scoped tokens and of Python manifests ([`Scope`]: `sessions:read`, `sessions:write`,
-/// `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `ui:prompt`,
-/// `tabs:any`, `tabs:local`); every method but `api.version`, `run.info`, `run.set_progress` and
-/// `run.set_result` needs the scope
+/// `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `secrets:read`,
+/// `secrets:write`, `ui:prompt`, `tabs:any`, `tabs:local`); every method but `api.version`,
+/// `run.info`, `run.set_progress` and `run.set_result` needs the scope
 /// [`Scope::required_for`] names.
 /// No `api` key grants no scope. The decision, and what the scopes do not contain:
 /// - The tab scopes reach only the tab the run was started from (the tab binding,
@@ -57,6 +58,15 @@ const BLOCK_MARKERS: [&str; 2] = [MANIFEST_MARKER, PARAMETERS_MARKER];
 ///   So `sessions:write` with `tabs:write` amounts to network reach through saved sessions
 ///   (typing into the tab it opens also needs `tabs:any`), and `tabs:write` with `tabs:any`
 ///   to typing into every open tab; the manifest is where that shows.
+///
+/// # Script secrets
+///
+/// `secrets` lists, by exact name, the script secrets the run may read (`secrets:read`) or
+/// create and replace (`secrets:write`). A name listed here is one of three conditions: the run
+/// also needs the scope, and the secret's own allowed scripts (kept encrypted in the vault with
+/// it) must name the run's script, by the identity the host derives from the file
+/// ([`super::ScriptIdentities`]). Listing a name grants nothing on its own, so a script cannot
+/// grant itself a secret by editing its manifest.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -76,6 +86,9 @@ pub struct Manifest {
     /// Vault entries whose secret the script may read.
     #[serde(default)]
     pub vault: Vec<CredentialRef>,
+    /// Script secrets the script may name (see the type's docs).
+    #[serde(default)]
+    pub secrets: Vec<ScriptSecretName>,
 }
 
 impl Manifest {
@@ -147,6 +160,17 @@ fn invalid(detail: impl std::fmt::Display) -> ApiError {
     ApiError::invalid(format!("invalid capability manifest: {detail}"))
 }
 
+/// Fails a manifest listing more script secret names than a caller may carry.
+pub(crate) fn check_secret_count(names: &[ScriptSecretName]) -> Result<(), ApiError> {
+    if names.len() > CallOrigin::MAX_SCRIPT_SECRETS {
+        return Err(invalid(format!(
+            "`secrets` lists more than {} names",
+            CallOrigin::MAX_SCRIPT_SECRETS
+        )));
+    }
+    Ok(())
+}
+
 /// A TCP endpoint a script may connect to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
@@ -187,6 +211,7 @@ pub struct Capabilities {
     exec: Vec<String>,
     network: Vec<Endpoint>,
     vault: Vec<CredentialRef>,
+    secrets: Vec<ScriptSecretName>,
     /// Where relative paths of the script start.
     base: PathBuf,
 }
@@ -217,12 +242,14 @@ impl Capabilities {
             .into_iter()
             .filter(|scope| manifest.api.contains(scope))
             .collect();
+        check_secret_count(&manifest.secrets)?;
         Ok(Self {
             api,
             filesystem,
             exec: manifest.exec.clone(),
             network,
             vault: manifest.vault.clone(),
+            secrets: manifest.secrets.clone(),
             base: base.to_owned(),
         })
     }
@@ -267,6 +294,11 @@ impl Capabilities {
     /// The API scopes the run holds, in [`Scope::ALL`] order.
     pub fn scopes(&self) -> &[Scope] {
         &self.api
+    }
+
+    /// The script secret names the manifest lists, as written.
+    pub fn script_secrets(&self) -> &[ScriptSecretName] {
+        &self.secrets
     }
 
     /// Fails unless the run may make `request`: it needs the API scope
@@ -397,6 +429,8 @@ fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
         | R::InvokeButton(_)
         | R::ListVault(_)
         | R::FindVault(_)
+        | R::GetScriptSecret(_)
+        | R::SetScriptSecret(_)
         | R::Confirm(_)
         | R::Select(_)
         | R::Choose(_)
@@ -524,6 +558,43 @@ mod tests {
         assert!(caps.check_network("::1", 22).is_ok());
         assert!(caps.check_network("intranet.example", 8081).is_err());
         assert!(caps.allows(id));
+    }
+
+    #[test]
+    fn script_secret_names_are_read_as_written_and_a_bad_name_is_an_error() {
+        let source = format!(
+            "-- {MANIFEST_MARKER}\n-- api = [\"secrets:read\", \"secrets:write\"]\n\
+             -- secrets = [\"netbox\", \"nautobot.v2\"]\n"
+        );
+
+        let manifest = Manifest::parse(&source, "--").expect("parsed");
+        let caps = Capabilities::grant(&manifest, Path::new(".")).expect("granted");
+
+        assert_eq!(caps.scopes(), [Scope::SecretsRead, Scope::SecretsWrite]);
+        let names: Vec<&str> = caps
+            .script_secrets()
+            .iter()
+            .map(ScriptSecretName::as_str)
+            .collect();
+        assert_eq!(names, ["netbox", "nautobot.v2"]);
+        for entry in [
+            "secrets = [\"NetBox\"]",
+            "secrets = [\"\"]",
+            "secrets = [\"-x\"]",
+            "secrets = \"netbox\"",
+            "secret = [\"netbox\"]",
+        ] {
+            let source = format!("-- {MANIFEST_MARKER}\n-- {entry}\n");
+            let err = Manifest::parse(&source, "--").expect_err(entry);
+            assert_eq!(err.kind, ErrorKind::InvalidRequest, "{entry}: {err}");
+        }
+        let too_many = Manifest {
+            secrets: (0..=CallOrigin::MAX_SCRIPT_SECRETS)
+                .map(|n| ScriptSecretName::parse(&format!("s{n}")).expect("name"))
+                .collect(),
+            ..Manifest::default()
+        };
+        assert!(Capabilities::grant(&too_many, Path::new(".")).is_err());
     }
 
     #[test]

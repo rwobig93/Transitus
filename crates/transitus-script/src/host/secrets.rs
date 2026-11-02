@@ -3,6 +3,10 @@
 //! [`SecretHandle`] instead of the text, and the only thing it can do with one is name it as
 //! the `secret_input` of `tabs.run_command`, which types the value into the command itself.
 //!
+//! The script secrets a run reads or writes (`secrets.get`, `secrets.set`) reach the script as
+//! text, but the store watches them too ([`RunSecrets::watch`]), so the run's reports and output
+//! hide them as they hide typed secrets.
+//!
 //! # Lifetime
 //!
 //! [`RunSecrets::forget_run`] drops a run's values, which wipes them, when the run ends:
@@ -19,15 +23,26 @@ use serde_json::Value;
 use crate::api::ui::MASKED;
 use crate::api::{ApiError, ErrorKind, MAX_SECRET_BYTES, RunKey, SecretHandle, SecretValue};
 
-/// The typed secrets of every live run, by run.
+/// What one run holds: typed secrets behind handles, and the script secret values it read or
+/// wrote, which have no handle.
+#[derive(Default)]
+struct Held {
+    handles: HashMap<SecretHandle, SecretValue>,
+    watched: Vec<SecretValue>,
+}
+
+/// The typed secrets of every live run, by run, and the script secret values each run read or
+/// wrote.
 #[derive(Default)]
 pub struct RunSecrets {
-    runs: Mutex<HashMap<RunKey, HashMap<SecretHandle, SecretValue>>>,
+    runs: Mutex<HashMap<RunKey, Held>>,
 }
 
 impl RunSecrets {
     /// The most secrets one run holds at once.
     pub const MAX_PER_RUN: usize = 16;
+    /// The most distinct script secret values one run may read or write.
+    pub const MAX_WATCHED_PER_RUN: usize = 1024;
 
     pub fn new() -> Self {
         Self::default()
@@ -50,7 +65,7 @@ impl RunSecrets {
             )));
         }
         let mut runs = self.runs();
-        let held = runs.entry(run.clone()).or_default();
+        let held = &mut runs.entry(run.clone()).or_default().handles;
         if held.len() + values.len() > Self::MAX_PER_RUN {
             return Err(ApiError::invalid(format!(
                 "a run holds at most {} secrets",
@@ -80,9 +95,33 @@ impl RunSecrets {
         };
         self.runs()
             .get(run)
-            .and_then(|held| held.get(&handle))
+            .and_then(|held| held.handles.get(&handle))
             .cloned()
             .ok_or_else(unknown)
+    }
+
+    /// Adds `value`, a script secret `run` read or wrote, to what [`RunSecrets::mask`] hides for
+    /// the run until it is forgotten. It gets no handle and does not count against
+    /// [`RunSecrets::MAX_PER_RUN`]; a value already watched is not added twice. Fails once the
+    /// run watches [`RunSecrets::MAX_WATCHED_PER_RUN`] values, so the caller must not hand the
+    /// value on.
+    pub fn watch(&self, run: &RunKey, value: &SecretValue) -> Result<(), ApiError> {
+        let mut runs = self.runs();
+        let watched = &mut runs.entry(run.clone()).or_default().watched;
+        if watched.contains(value) {
+            return Ok(());
+        }
+        if watched.len() >= Self::MAX_WATCHED_PER_RUN {
+            return Err(ApiError::new(
+                ErrorKind::ResourceLimit,
+                format!(
+                    "a run may read or write at most {} different script secret values",
+                    Self::MAX_WATCHED_PER_RUN
+                ),
+            ));
+        }
+        watched.push(value.clone());
+        Ok(())
     }
 
     /// Drops every value of `run`; its handles stop resolving at once.
@@ -92,19 +131,21 @@ impl RunSecrets {
         drop(forgotten);
     }
 
-    /// How many secrets `run` holds.
+    /// How many typed secrets `run` holds behind handles.
     pub fn held(&self, run: &RunKey) -> usize {
-        self.runs().get(run).map_or(0, HashMap::len)
+        self.runs().get(run).map_or(0, |held| held.handles.len())
     }
 
-    /// `text` with every exact occurrence of a secret typed for `run` replaced by [`MASKED`]; a
-    /// longer secret goes first, so one that holds another is hidden whole.
+    /// `text` with every exact occurrence of a secret typed for `run`, or of a script secret
+    /// value it read or wrote, replaced by [`MASKED`]; a longer secret goes first, so one that
+    /// holds another is hidden whole.
     pub fn mask(&self, run: &RunKey, text: &str) -> String {
         let runs = self.runs();
         let mut values: Vec<&str> = runs
             .get(run)
             .into_iter()
-            .flat_map(|held| held.values().map(SecretValue::expose_secret))
+            .flat_map(|held| held.handles.values().chain(&held.watched))
+            .map(SecretValue::expose_secret)
             .filter(|value| !value.is_empty())
             .collect();
         values.sort_by_key(|value| std::cmp::Reverse(value.len()));
@@ -124,7 +165,7 @@ impl RunSecrets {
         Ok(SecretHandle::from_bytes(bytes))
     }
 
-    fn runs(&self) -> MutexGuard<'_, HashMap<RunKey, HashMap<SecretHandle, SecretValue>>> {
+    fn runs(&self) -> MutexGuard<'_, HashMap<RunKey, Held>> {
         self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -290,6 +331,42 @@ mod tests {
             "hunter2",
             "a run without secrets masks nothing"
         );
+    }
+
+    #[test]
+    fn a_watched_value_is_masked_for_its_run_only_without_a_handle_until_forgotten() {
+        let store = RunSecrets::new();
+        let (mine, other) = (RunKey::generate(), RunKey::generate());
+        let value = typed("nbt_token");
+        let dropped = value.watch();
+
+        store.watch(&mine, &value).expect("watched");
+        store.watch(&mine, &typed("nbt_token")).expect("again");
+        drop(value);
+
+        assert_eq!(store.mask(&mine, "auth nbt_token"), "auth <secret>");
+        assert_eq!(store.mask(&other, "auth nbt_token"), "auth nbt_token");
+        assert_eq!(store.held(&mine), 0, "a watched value is no handle");
+        store.forget_run(&mine);
+        assert!(dropped.upgrade().is_none(), "forgotten, so wiped");
+        assert_eq!(store.mask(&mine, "auth nbt_token"), "auth nbt_token");
+    }
+
+    #[test]
+    fn watching_does_not_count_against_typed_secrets_and_is_bounded() {
+        let store = RunSecrets::new();
+        let run = RunKey::generate();
+        for n in 0..RunSecrets::MAX_WATCHED_PER_RUN {
+            store.watch(&run, &typed(&format!("v{n}"))).expect("room");
+        }
+
+        let full = store.watch(&run, &typed("one more"));
+
+        assert_eq!(full.expect_err("full").kind, ErrorKind::ResourceLimit);
+        assert!(store.watch(&run, &typed("v0")).is_ok(), "already watched");
+        assert_eq!(store.mask(&run, "one more"), "one more");
+        let typed_ones = (0..RunSecrets::MAX_PER_RUN).map(|n| typed(&format!("t{n}")));
+        assert!(store.keep(&run, typed_ones.collect()).is_ok());
     }
 
     #[test]

@@ -7,11 +7,14 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
-use transitus_core::model::{ButtonBarId, CredentialRef, FolderId, SessionId};
+use transitus_core::model::{
+    ButtonBarId, CredentialRef, FolderId, ScriptIdentity, ScriptSecretName, SessionId,
+};
 use transitus_core::settings::LockedFields;
 
 use super::{
     EngineRegistry, Limits, LogSink, MANIFEST_MARKER, MemoryLog, RunOrigin, RunRequest, ScriptHost,
+    ScriptIdentities,
 };
 use crate::api::{
     Api, ApiError, BroadcastCaller, CallOrigin, CancelToken, CommandMode, CommandOutput,
@@ -43,9 +46,63 @@ pub struct FakeHost {
     pub credential: CredentialRef,
     /// A second entry no script manifest lists.
     pub unlisted: CredentialRef,
+    /// Every script secret read (`None`) or write (the value) that reached the host, with the
+    /// identity of the script and the name. Only [`SCRIPT_SECRET_NAME`] exists; it allows every
+    /// script and holds [`SCRIPT_SECRET`].
+    pub script_secret_calls: Mutex<Vec<(ScriptIdentity, String, Option<String>)>>,
+}
+
+/// The one script secret [`FakeHost`] has.
+pub const SCRIPT_SECRET_NAME: &str = "netbox";
+
+/// The value of [`SCRIPT_SECRET_NAME`].
+pub const SCRIPT_SECRET: &str = "nbt_s3cret-token";
+
+/// The manifest line listing [`SCRIPT_SECRET_NAME`].
+pub const SECRETS_LINE: &str = "secrets = [\"netbox\"]";
+
+impl FakeHost {
+    fn script_secret_call(
+        &self,
+        script: ScriptIdentity,
+        name: &ScriptSecretName,
+        value: Option<String>,
+    ) -> Result<(), ApiError> {
+        self.script_secret_calls.lock().expect("lock").push((
+            script,
+            name.as_str().to_owned(),
+            value,
+        ));
+        if name.as_str() == SCRIPT_SECRET_NAME {
+            Ok(())
+        } else {
+            Err(ApiError::not_found("no such script secret"))
+        }
+    }
 }
 
 impl Host for FakeHost {
+    fn script_secret(
+        &self,
+        _origin: CallOrigin,
+        script: ScriptIdentity,
+        name: ScriptSecretName,
+    ) -> HostFuture<'_, Secret<String>> {
+        let found = self.script_secret_call(script, &name, None);
+        Box::pin(async move { found.map(|()| Secret::new(SCRIPT_SECRET.to_owned())) })
+    }
+
+    fn set_script_secret(
+        &self,
+        _origin: CallOrigin,
+        script: ScriptIdentity,
+        name: ScriptSecretName,
+        value: Secret<String>,
+    ) -> HostFuture<'_, bool> {
+        let written = self.script_secret_call(script, &name, Some(value.expose_secret().clone()));
+        Box::pin(async move { written.map(|()| false) })
+    }
+
     fn tabs(&self) -> HostFuture<'_, Vec<TabInfo>> {
         Box::pin(async { Ok(Vec::new()) })
     }
@@ -192,6 +249,7 @@ impl Fixture {
             commands: Mutex::new(Vec::new()),
             credential: CredentialRef::random(),
             unlisted: CredentialRef::random(),
+            script_secret_calls: Mutex::new(Vec::new()),
         });
         let api = Api::open(dir.path(), LockedFields::default(), host.clone()).expect("api");
         Self {
@@ -200,6 +258,24 @@ impl Fixture {
             api: Arc::new(api),
             tab: None,
         }
+    }
+
+    /// A host over the fixture's API with the built-in engines whose script library is the
+    /// fixture's folder, so a script written there has its file name as its identity.
+    pub fn script_host(&self) -> ScriptHost {
+        ScriptHost::new(self.api.clone(), EngineRegistry::builtin())
+            .with_identities(ScriptIdentities::new(self.dir.path()))
+    }
+
+    /// The script secret calls that reached the host, as (identity, name, written value).
+    pub fn script_secret_calls(&self) -> Vec<(String, String, Option<String>)> {
+        self.host
+            .script_secret_calls
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|(script, name, value)| (script.to_string(), name.clone(), value.clone()))
+            .collect()
     }
 
     pub fn request(&self, path: &Path, log: Arc<dyn LogSink>) -> RunRequest {
@@ -221,7 +297,7 @@ impl Fixture {
     ) -> (Result<(), ScriptError>, Arc<MemoryLog>) {
         let path = write_script(self.dir.path(), "script.lua", source);
         let log = Arc::new(MemoryLog::default());
-        let host = ScriptHost::new(self.api.clone(), EngineRegistry::builtin()).with_limits(limits);
+        let host = self.script_host().with_limits(limits);
         let mut request = self.request(&path, log.clone());
         request.cancel = cancel;
         request.args.insert("target".into(), "core-sw1".into());
@@ -239,7 +315,7 @@ impl Fixture {
     ) -> Traced {
         let path = write_script(self.dir.path(), name, source);
         let log = Arc::new(MemoryLog::default());
-        let host = ScriptHost::new(self.api.clone(), EngineRegistry::builtin());
+        let host = self.script_host();
         let mut request = self.request(&path, log.clone());
         request.origin.run = run.clone();
         for (key, value) in args {
@@ -504,6 +580,16 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
             json!({ "labels": ["netops-ro"] }),
             Scope::VaultList,
         ),
+        (
+            "secrets.get",
+            json!({ "name": SCRIPT_SECRET_NAME }),
+            Scope::SecretsRead,
+        ),
+        (
+            "secrets.set",
+            json!({ "name": SCRIPT_SECRET_NAME, "value": "nbt_new" }),
+            Scope::SecretsWrite,
+        ),
         ("ui.confirm", json!({ "title": "Go?" }), Scope::UiPrompt),
         (
             "ui.select",
@@ -650,7 +736,8 @@ impl Lang {
 
     /// Every method but [`FREE_METHODS`] is denied with no scope and with every scope
     /// but its own, naming the missing scope, and leaves the store and tabs alone; its own scope
-    /// lets it through.
+    /// lets it through. Every manifest lists the fake host's script secret, so only the scope
+    /// stands between a script secret call and the host.
     pub fn assert_every_method_needs_its_scope(&self) {
         let fixture = Fixture::new();
         let (folder, session) = fixture.saved_telnet_session();
@@ -667,17 +754,18 @@ impl Lang {
                 .filter(|other| other != scope)
                 .collect();
             for granted in [&[][..], &others] {
-                let source = format!("{}{call}", self.manifest(granted, &[]));
+                let source = format!("{}{call}", self.manifest(granted, &[SECRETS_LINE]));
                 let err = self.denied(&fixture, &source);
                 assert!(err.message.contains(scope.as_str()), "{source}: {err}");
             }
         }
         fixture.assert_untouched(session);
+        assert!(fixture.script_secret_calls().is_empty());
 
         for (method, params, scope) in &cases {
             let source = format!(
                 "{}{}",
-                self.manifest(&[*scope], &[]),
+                self.manifest(&[*scope], &[SECRETS_LINE]),
                 (self.call)(method, params)
             );
             if let Err(err) = (self.run)(&fixture, &source) {

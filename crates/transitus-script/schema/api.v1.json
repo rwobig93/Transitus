@@ -2165,6 +2165,20 @@
       ],
       "type": "object"
     },
+    "GetScriptSecretRequest": {
+      "additionalProperties": false,
+      "description": "The script secret `secrets.get` reads.",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/ScriptSecretName",
+          "description": "The script secret's name, exactly as the script's manifest lists it under `secrets`."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
     "HighlightColor": {
       "anyOf": [
         {
@@ -5130,6 +5144,40 @@
       ],
       "type": "object"
     },
+    "ScriptSecretAnswer": {
+      "description": "The result of `secrets.get`.",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/ScriptSecretValue"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "type": "object"
+    },
+    "ScriptSecretName": {
+      "description": "Name of a script secret: lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit.",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "type": "string"
+    },
+    "ScriptSecretSaved": {
+      "description": "The result of `secrets.set`.",
+      "properties": {
+        "created": {
+          "description": "True when the call created the secret, false when it replaced its value.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "created"
+      ],
+      "type": "object"
+    },
+    "ScriptSecretValue": {
+      "description": "Value of a script secret: 1 to 4096 bytes of UTF-8 without NUL, taken as given.",
+      "type": "string"
+    },
     "SecretAnswer": {
       "description": "The answer to `ui.secret`; `handle` is present only when `submitted`.",
       "properties": {
@@ -5758,6 +5806,24 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "SetScriptSecretRequest": {
+      "additionalProperties": false,
+      "description": "The script secret `secrets.set` creates or replaces, and its new value.",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/ScriptSecretName",
+          "description": "The script secret's name, exactly as the script's manifest lists it under `secrets`."
+        },
+        "value": {
+          "$ref": "#/$defs/ScriptSecretValue"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
       "type": "object"
     },
     "SftpProtocolProfile": {
@@ -7522,7 +7588,7 @@
       }
     },
     {
-      "description": "Tells Transitus how far the calling run is and what it is doing, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead.",
+      "description": "Tells Transitus how far the calling run is and what it is doing, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, a secret typed in this run or a script secret it read or wrote shows `<secret>` instead.",
       "name": "run.set_progress",
       "params": {
         "$ref": "#/$defs/SetProgressRequest"
@@ -7532,7 +7598,7 @@
       }
     },
     {
-      "description": "Tells Transitus what the calling run found, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead.",
+      "description": "Tells Transitus what the calling run found, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, a secret typed in this run or a script secret it read or wrote shows `<secret>` instead.",
       "name": "run.set_result",
       "params": {
         "$ref": "#/$defs/SetResultRequest"
@@ -7907,6 +7973,26 @@
       },
       "result": {
         "$ref": "#/$defs/VaultMatches"
+      }
+    },
+    {
+      "description": "The value of a script secret, a value the user stored in the vault for scripts (such as an API token). Needs the `secrets:read` scope, the name listed under the `secrets` key of the script's manifest, and the script on the secret's allowed scripts (Credentials > Script secrets), checked in that order; a script without the scope learns nothing about which secrets exist. A caller that is not a script run is refused, and so is every call while an admin policy forbids script secrets. A locked vault is `unavailable` (an attended run in the app asks to unlock it first), a name no secret has is `not_found`. The run's progress and result show `<secret>` instead of the value, and so does output the app or a headless `transitus-cli` run captures; a run forwarded by `transitus-cli` to the running app cannot hide it in its own output, so never print it.",
+      "name": "secrets.get",
+      "params": {
+        "$ref": "#/$defs/GetScriptSecretRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/ScriptSecretAnswer"
+      }
+    },
+    {
+      "description": "Creates or replaces the value of a script secret, under the checks of `secrets.get` with the `secrets:write` scope. A new secret allows only the writing script; an existing one is replaced only when its allowed scripts name the writing script, and its allowed scripts never change. Scripts cannot list, rename or delete script secrets.",
+      "name": "secrets.set",
+      "params": {
+        "$ref": "#/$defs/SetScriptSecretRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/ScriptSecretSaved"
       }
     },
     {

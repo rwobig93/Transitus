@@ -60,12 +60,18 @@ fn finish(mut line: Vec<u8>, truncated: bool) -> String {
     text
 }
 
-/// Blanks the run's token out of output lines, in case a script prints it.
-pub(super) struct Redactor {
+/// What else a [`Redactor`] hides: the run's own mask, such as the script secrets the run read
+/// or wrote through an API in this process.
+pub(super) type LineMask<'a> = Box<dyn Fn(&str) -> String + 'a>;
+
+/// Blanks the run's token out of output lines, in case a script prints it, and applies the
+/// run's mask.
+pub(super) struct Redactor<'a> {
     secrets: Vec<String>,
+    mask: Option<LineMask<'a>>,
 }
 
-impl Redactor {
+impl<'a> Redactor<'a> {
     pub(super) const MARK: &'static str = "[redacted]";
 
     /// Redacts `token` (`<id>.<secret>`) and its secret half on its own; nothing for `None`.
@@ -77,17 +83,31 @@ impl Redactor {
             .filter(|secret| !secret.is_empty())
             .map(str::to_owned)
             .collect();
-        Self { secrets }
+        Self {
+            secrets,
+            mask: None,
+        }
+    }
+
+    /// The same redactor passing every line through `mask` after the token is blanked.
+    #[must_use]
+    pub(super) fn with_mask(mut self, mask: LineMask<'a>) -> Self {
+        self.mask = Some(mask);
+        self
     }
 
     pub(super) fn apply(&self, line: String) -> String {
-        self.secrets.iter().fold(line, |line, secret| {
+        let line = self.secrets.iter().fold(line, |line, secret| {
             if line.contains(secret.as_str()) {
                 line.replace(secret.as_str(), Self::MARK)
             } else {
                 line
             }
-        })
+        });
+        match &self.mask {
+            Some(mask) => mask(&line),
+            None => line,
+        }
     }
 }
 
@@ -129,5 +149,26 @@ mod tests {
         );
         assert_eq!(redactor.apply("abcd".into()), "abcd");
         assert_eq!(Redactor::new(None).apply("x".into()), "x");
+    }
+
+    #[test]
+    fn a_watched_script_secret_is_masked_in_stdout_and_stderr_lines() {
+        let secrets = crate::host::RunSecrets::new();
+        let run = crate::api::RunKey::generate();
+        let value = crate::api::SecretValue::new(transitus_core::logging::Secret::new(
+            "nbt_fixture".to_owned(),
+        ));
+        secrets.watch(&run, &value).expect("watched");
+        let redactor = Redactor::new(Some("abcd.0123456789"))
+            .with_mask(Box::new(|line| secrets.mask(&run, line)));
+
+        assert_eq!(
+            redactor.apply("Authorization: Bearer nbt_fixture".into()),
+            "Authorization: Bearer <secret>"
+        );
+        assert_eq!(
+            redactor.apply("Traceback: bad token 'nbt_fixture' (abcd.0123456789)".into()),
+            "Traceback: bad token '<secret>' ([redacted])"
+        );
     }
 }

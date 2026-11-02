@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
-use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
+use transitus_core::model::{
+    ButtonBarId, CredentialRef, ScriptIdentity, ScriptSecretName, SessionId,
+};
 use transitus_core::settings::{AdminPolicy, LockedFields, UserSettings, resolve_settings};
 use transitus_script::api::{
     Api, ApiError, ApiVersion, BroadcastCaller, CallOrigin, ErrorKind, Host, HostFuture,
@@ -46,7 +48,13 @@ struct FakeHost {
     run_updates: Mutex<Vec<(RunKey, RunUpdate)>>,
     /// The bytes of every send, in order.
     sent_bytes: Mutex<Vec<Vec<u8>>>,
+    /// The script and name of every script secret read that reached the host. Every script may
+    /// read `netbox`, which holds [`SCRIPT_SECRET`]; no other secret exists.
+    secret_reads: Mutex<Vec<(String, String)>>,
 }
+
+/// The value of the fake host's one script secret, `netbox`.
+const SCRIPT_SECRET: &str = "nbt_rpc-fixture-token";
 
 impl Host for FakeHost {
     fn tabs(&self) -> HostFuture<'_, Vec<TabInfo>> {
@@ -124,6 +132,26 @@ impl Host for FakeHost {
 
     fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
         Box::pin(async { Err(ApiError::denied("never over RPC")) })
+    }
+
+    fn script_secret(
+        &self,
+        _origin: CallOrigin,
+        script: ScriptIdentity,
+        name: ScriptSecretName,
+    ) -> HostFuture<'_, Secret<String>> {
+        self.secret_reads
+            .lock()
+            .expect("lock")
+            .push((script.to_string(), name.to_string()));
+        let found = name.as_str() == "netbox";
+        Box::pin(async move {
+            if found {
+                Ok(Secret::new(SCRIPT_SECRET.to_owned()))
+            } else {
+                Err(ApiError::not_found("missing"))
+            }
+        })
     }
 
     fn ui(&self, origin: CallOrigin, prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {
@@ -1462,4 +1490,143 @@ async fn the_limits_apply_to_the_text_after_the_token_is_masked() {
 
     assert_eq!(code(too_long), RpcErrorCode::InvalidParams);
     assert_eq!(f.run_updates().len(), 1);
+}
+
+impl Fixture {
+    fn secret_reads(&self) -> Vec<(String, String)> {
+        self.host.secret_reads.lock().expect("lock").clone()
+    }
+}
+
+const SCRIPT_CLAIMS: &str = "network/netbox_sync.py";
+
+fn read_netbox() -> Value {
+    json!({ "name": "netbox" })
+}
+
+/// The message of the server's refusal, which must be `PermissionDenied`.
+fn denied(result: Result<Value, RpcError>) -> String {
+    let err = result.expect_err("refused");
+    assert_eq!(err.code(), Some(RpcErrorCode::PermissionDenied), "{err}");
+    err.to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_reads_a_script_secret_only_with_the_scope_its_script_and_the_listed_name() {
+    let f = Fixture::start(RpcConfig::default());
+    let claims = json!({ "script": SCRIPT_CLAIMS, "secrets": ["netbox"], "run": RUN });
+    let issue = |scopes: Value, claims: Value| {
+        let mut params = claims;
+        params["scopes"] = scopes;
+        f.issue_with_token(params)
+    };
+    let (_, mut no_scope) = issue(json!(["ui:prompt"]), claims.clone()).await;
+    let (_, mut write_only) = issue(json!(["secrets:write"]), claims.clone()).await;
+    let (_, mut no_script) = issue(json!(["secrets:read"]), json!({ "secrets": ["netbox"] })).await;
+    let (_, mut unlisted) =
+        issue(json!(["secrets:read"]), json!({ "script": SCRIPT_CLAIMS })).await;
+    let (_, mut reader) = issue(json!(["secrets:read"]), claims).await;
+
+    let no_scope = denied(no_scope.call("secrets.get", read_netbox()).await);
+    let write_only = denied(write_only.call("secrets.get", read_netbox()).await);
+    let no_script = denied(no_script.call("secrets.get", read_netbox()).await);
+    let unlisted = denied(unlisted.call("secrets.get", read_netbox()).await);
+    assert!(f.secret_reads().is_empty(), "nothing reached the host yet");
+    let read = reader.call("secrets.get", read_netbox()).await;
+    let missing = reader
+        .call("secrets.get", json!({ "name": "nautobot" }))
+        .await;
+
+    assert!(no_scope.contains("`secrets:read`"), "{no_scope}");
+    assert!(!no_scope.contains("netbox"), "{no_scope}");
+    assert!(write_only.contains("`secrets:read`"), "{write_only}");
+    assert!(no_script.contains("only a script run"), "{no_script}");
+    assert!(unlisted.contains("not listed"), "{unlisted}");
+    assert_eq!(read.expect("read"), json!({ "value": SCRIPT_SECRET }));
+    assert!(
+        denied(missing).contains("not listed"),
+        "a name the claims do not list never reaches the host"
+    );
+    assert_eq!(
+        f.secret_reads(),
+        [(SCRIPT_CLAIMS.to_owned(), "netbox".to_owned())]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_connection_reads_a_script_secret_only_once_its_origin_names_the_script() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut owner = f.owner().await;
+
+    let anonymous = denied(owner.call("secrets.get", read_netbox()).await);
+    owner
+        .call(
+            "rpc.set_origin",
+            json!({ "label": "sync.lua", "attended": false, "run": RUN,
+                    "script": SCRIPT_CLAIMS, "secrets": ["netbox"] }),
+        )
+        .await
+        .expect("origin");
+    let read = owner.call("secrets.get", read_netbox()).await;
+
+    assert!(anonymous.contains("only a script run"), "{anonymous}");
+    assert_eq!(read.expect("read"), json!({ "value": SCRIPT_SECRET }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn script_identities_and_secret_names_in_claims_are_validated() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut owner = f.owner().await;
+    let bad = [
+        json!({ "script": "../outside.py" }),
+        json!({ "script": "file:relative.py" }),
+        json!({ "script": "a\nb.py" }),
+        json!({ "script": "" }),
+        json!({ "secrets": ["NetBox"] }),
+        json!({ "secrets": "netbox" }),
+        json!({ "secrets": (0..=256).map(|n| format!("s{n}")).collect::<Vec<_>>() }),
+    ];
+
+    for claims in bad {
+        let mut token = json!({ "scopes": ["secrets:read"], "ttl_secs": 60 });
+        let mut origin = json!({ "label": "x", "attended": true });
+        for params in [&mut token, &mut origin] {
+            params
+                .as_object_mut()
+                .expect("object")
+                .extend(claims.as_object().expect("claims").clone());
+        }
+        let issued = owner.call("rpc.issue_token", token).await;
+        let set = owner.call("rpc.set_origin", origin).await;
+        assert_eq!(code(issued), RpcErrorCode::InvalidParams, "{claims}");
+        assert_eq!(code(set), RpcErrorCode::InvalidParams, "{claims}");
+    }
+    assert!(denied(owner.call("secrets.get", read_netbox()).await).contains("only a script run"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_secret_a_token_read_is_masked_in_its_runs_reports() {
+    let f = Fixture::start(RpcConfig::default());
+    let (_, mut client) = f
+        .issue_with_token(json!({
+            "scopes": ["secrets:read"], "script": SCRIPT_CLAIMS, "secrets": ["netbox"],
+            "run": RUN,
+        }))
+        .await;
+
+    client
+        .call("secrets.get", read_netbox())
+        .await
+        .expect("read");
+    client
+        .call(
+            "run.set_result",
+            json!({ "summary": format!("token {SCRIPT_SECRET}") }),
+        )
+        .await
+        .expect("result");
+
+    let shown = format!("{:?}", f.run_updates());
+    assert!(shown.contains("token <secret>"), "{shown}");
+    assert!(!shown.contains(SCRIPT_SECRET), "{shown}");
 }

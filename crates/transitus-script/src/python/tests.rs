@@ -13,7 +13,8 @@ use super::*;
 use crate::api::{ApiError, CancelToken, EngineId, ErrorKind, ScriptError};
 use crate::host::test_support::{Fixture, write_script};
 use crate::host::{
-    EngineRegistry, Limits, LogStream, MemoryLog, RunOrigin, RunRequest, ScriptGrants, ScriptHost,
+    EngineRegistry, ExternalRun, GrantLookup, Limits, LogStream, MemoryLog, RunLog, RunOrigin,
+    RunRequest, ScriptGrants, ScriptHost, ScriptIdentities,
 };
 use crate::rpc::{
     Authenticator, BearerToken, Endpoint, LocalApiState, RpcClient, RpcHandle, RpcServer,
@@ -147,7 +148,9 @@ impl Server {
         let runner = PythonRunner::new(config, self.issuer.clone(), self.endpoint.clone());
         let mut registry = EngineRegistry::builtin();
         registry.register_external(PythonRunner::EXTENSION, Arc::new(runner));
-        ScriptHost::new(self.fixture.api.clone(), registry).with_limits(limits)
+        ScriptHost::new(self.fixture.api.clone(), registry)
+            .with_limits(limits)
+            .with_identities(ScriptIdentities::new(self.fixture.dir.path()))
     }
 
     /// Runs `source` as `name` with one argument, `target=core-sw1`.
@@ -978,5 +981,99 @@ fn a_python_run_reaches_only_the_tab_its_token_is_bound_to() {
     assert_eq!(
         claims.iter().map(|claims| claims.tab).collect::<Vec<_>>(),
         [Some(crate::api::TabId(1)), None, Some(crate::api::TabId(1))]
+    );
+}
+
+#[test]
+fn the_token_claims_carry_the_scripts_identity_and_its_script_secret_names() {
+    let fixture = Fixture::new();
+    let path = write_script(fixture.dir.path(), "sync.py", "");
+    let script = crate::host::Script::load(&path).expect("script");
+    let identity = transitus_core::model::ScriptIdentity::parse("network/sync.py").expect("id");
+    let manifest = PythonManifest::parse(
+        "# transitus:capabilities\n# api = [\"secrets:read\"]\n# secrets = [\"netbox\"]\n",
+    )
+    .expect("manifest");
+    let origin = RunOrigin::unattended();
+    let log = RunLog::new(Arc::new(MemoryLog::default()));
+    let (args, limits, cancel, grant) = (
+        std::collections::BTreeMap::new(),
+        Limits::default(),
+        CancelToken::new(),
+        GrantLookup::NoEntry,
+    );
+    let run = |identity| ExternalRun {
+        script: &script,
+        args: &args,
+        limits: &limits,
+        cancel: &cancel,
+        log: &log,
+        grant: &grant,
+        origin: &origin,
+        identity,
+    };
+
+    let claims = PythonRunner::claims(&run(Some(&identity)), &manifest);
+    let bare = PythonRunner::claims(&run(None), &manifest);
+
+    assert_eq!(claims.label, "sync.py");
+    assert!(!claims.attended);
+    assert_eq!(claims.run, origin.run);
+    assert_eq!(claims.script, Some(identity));
+    assert_eq!(claims.secrets, manifest.secrets);
+    assert_eq!(bare.script, None);
+}
+
+#[test]
+fn a_python_run_reads_a_listed_script_secret_and_its_output_masks_it() {
+    let Some(python) =
+        test_python("a_python_run_reads_a_listed_script_secret_and_its_output_masks_it")
+    else {
+        return;
+    };
+    let server = Server::start();
+    let log = Arc::new(MemoryLog::default());
+    let source = r#"# transitus:capabilities
+# api = ["secrets:read"]
+# secrets = ["netbox"]
+import sys
+from transitus import TransitusClient
+with TransitusClient.connect() as client:
+    token = client.secrets.get(name="netbox")["value"]
+    print("token", token, len(token))
+    print("stderr", token, file=sys.stderr)
+"#;
+
+    server
+        .run(
+            &python,
+            "secret.py",
+            source,
+            Limits::default(),
+            CancelToken::new(),
+            log.clone(),
+        )
+        .expect("the run succeeds");
+
+    let length = crate::host::test_support::SCRIPT_SECRET.len();
+    let lines = output(&log);
+    assert!(
+        lines.contains(&format!("token <secret> {length}")),
+        "{lines:?}"
+    );
+    assert!(lines.contains(&"stderr <secret>".to_owned()), "{lines:?}");
+    assert!(
+        log.lines()
+            .iter()
+            .all(|(_, line)| !line.contains(crate::host::test_support::SCRIPT_SECRET))
+    );
+    let claims = server.claims();
+    assert_eq!(
+        claims[0].script.as_ref().map(ToString::to_string),
+        Some("secret.py".to_owned())
+    );
+    assert_eq!(
+        server.fixture.script_secret_calls(),
+        [("secret.py".to_owned(), "netbox".to_owned(), None)]
     );
 }

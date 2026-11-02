@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use transitus_core::logging::Secret;
+use transitus_core::model::{ScriptIdentity, ScriptSecretName};
 
 use crate::api::{CallOrigin, LocalShellAccess, Request, RunKey, TabAccess, TabId};
 use crate::host::RunSecrets;
@@ -73,6 +74,14 @@ pub enum Scope {
     /// List vault entry ids (never secrets).
     #[serde(rename = "vault:list")]
     VaultList,
+    /// Read script secrets (`secrets.get`): only those the run's manifest lists under `secrets`
+    /// and whose allowed scripts name the run's script.
+    #[serde(rename = "secrets:read")]
+    SecretsRead,
+    /// Create or replace script secrets (`secrets.set`) under the same conditions; a secret it
+    /// creates allows only the writing script.
+    #[serde(rename = "secrets:write")]
+    SecretsWrite,
     /// Ask the user questions in dialogs (`ui.*`); reaches nothing else.
     #[serde(rename = "ui:prompt")]
     UiPrompt,
@@ -88,7 +97,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 10] = [
+    pub const ALL: [Scope; 12] = [
         Scope::SessionsRead,
         Scope::SessionsWrite,
         Scope::ProfilesWrite,
@@ -96,6 +105,8 @@ impl Scope {
         Scope::TabsWrite,
         Scope::TabsExec,
         Scope::VaultList,
+        Scope::SecretsRead,
+        Scope::SecretsWrite,
         Scope::UiPrompt,
         Scope::TabsAny,
         Scope::TabsLocal,
@@ -141,6 +152,8 @@ impl Scope {
             | R::InvokeButton(_) => Some(Scope::TabsWrite),
             R::RunCommand(_) => Some(Scope::TabsExec),
             R::ListVault(_) | R::FindVault(_) => Some(Scope::VaultList),
+            R::GetScriptSecret(_) => Some(Scope::SecretsRead),
+            R::SetScriptSecret(_) => Some(Scope::SecretsWrite),
             R::Confirm(_)
             | R::Select(_)
             | R::Choose(_)
@@ -160,6 +173,8 @@ impl Scope {
             Scope::TabsWrite => "tabs:write",
             Scope::TabsExec => "tabs:exec",
             Scope::VaultList => "vault:list",
+            Scope::SecretsRead => "secrets:read",
+            Scope::SecretsWrite => "secrets:write",
             Scope::UiPrompt => "ui:prompt",
             Scope::TabsAny => "tabs:any",
             Scope::TabsLocal => "tabs:local",
@@ -261,8 +276,8 @@ impl fmt::Display for TokenId {
 }
 
 /// Who a scoped token's run is, as its issuer states it: the script's name, whether anyone
-/// attends it, its key and the tab it was started from. Every call the token makes carries them
-/// as its [`CallOrigin`].
+/// attends it, its key, the tab it was started from, the script's identity and the script
+/// secrets its manifest lists. Every call the token makes carries them as its [`CallOrigin`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunClaims {
     /// At most [`MAX_LABEL_CHARS`] characters of plain text.
@@ -272,17 +287,25 @@ pub struct RunClaims {
     /// The tab the run is bound to; `None` binds it to no tab. A token holding
     /// [`Scope::TabsAny`] may act on every tab whatever this says.
     pub tab: Option<TabId>,
+    /// The identity of the script the run is for, as the host derived it from the file it runs;
+    /// `None` reaches no script secret.
+    pub script: Option<ScriptIdentity>,
+    /// The script secret names the script's manifest lists; empty reaches none.
+    pub secrets: Vec<ScriptSecretName>,
 }
 
 impl RunClaims {
-    /// Claims for the run `run` of `label`, bound to no tab; a label that is too long is cut and
-    /// its control characters become spaces.
+    /// Claims for the run `run` of `label`, bound to no tab, without a script identity or
+    /// script secrets; a label that is too long is cut and its control characters become
+    /// spaces.
     pub fn new(label: &str, attended: bool, run: RunKey) -> Self {
         Self {
             label: Self::clean_label(label),
             attended,
             run,
             tab: None,
+            script: None,
+            secrets: Vec::new(),
         }
     }
 
@@ -290,6 +313,20 @@ impl RunClaims {
     #[must_use]
     pub fn with_tab(mut self, tab: Option<TabId>) -> Self {
         self.tab = tab;
+        self
+    }
+
+    /// The same claims for a run of the script `script` (of no known script for `None`).
+    #[must_use]
+    pub fn with_script(mut self, script: Option<ScriptIdentity>) -> Self {
+        self.script = script;
+        self
+    }
+
+    /// The same claims listing `secrets`, the script secret names of the script's manifest.
+    #[must_use]
+    pub fn with_secrets(mut self, secrets: Vec<ScriptSecretName>) -> Self {
+        self.secrets = secrets;
         self
     }
 
@@ -322,6 +359,8 @@ impl RunClaims {
             .with_local_shells(LocalShellAccess::for_run(
                 scopes.contains(&Scope::TabsLocal),
             ))
+            .with_script(self.script.clone())
+            .with_script_secrets(self.secrets.iter().cloned())
     }
 }
 
@@ -838,6 +877,8 @@ mod tests {
                 "tabs:write",
                 "tabs:exec",
                 "vault:list",
+                "secrets:read",
+                "secrets:write",
                 "ui:prompt",
                 "tabs:any",
                 "tabs:local"
@@ -851,6 +892,72 @@ mod tests {
             .expect("request");
 
         assert_eq!(Scope::required_for(&request), Some(Scope::VaultList));
+    }
+
+    #[test]
+    fn reading_and_writing_script_secrets_need_their_own_scopes() {
+        let get = Request::from_json("secrets.get", serde_json::json!({ "name": "netbox" }))
+            .expect("get");
+        let set = Request::from_json(
+            "secrets.set",
+            serde_json::json!({ "name": "netbox", "value": "v" }),
+        )
+        .expect("set");
+
+        assert_eq!(Scope::required_for(&get), Some(Scope::SecretsRead));
+        assert_eq!(Scope::required_for(&set), Some(Scope::SecretsWrite));
+        let auth = authenticator();
+        let reader = auth
+            .issue_scoped(&[Scope::SecretsRead], Duration::from_secs(60))
+            .expect("token");
+        let principal = principal_of(&auth, &reader);
+        assert_eq!(
+            auth.authorize(&principal, Scope::required_for(&get)),
+            Ok(())
+        );
+        assert_eq!(
+            auth.authorize(&principal, Scope::required_for(&set)),
+            Err(Denial::MissingScope(Scope::SecretsWrite))
+        );
+    }
+
+    #[test]
+    fn claims_without_a_script_or_secrets_reach_none_and_claims_with_them_carry_both() {
+        let auth = authenticator();
+        let ttl = Duration::from_secs(60);
+        let script = ScriptIdentity::parse("network/netbox_sync.py").expect("identity");
+        let names = ["nautobot", "netbox", "netbox"]
+            .map(|name| ScriptSecretName::parse(name).expect("name"))
+            .to_vec();
+        let bare = auth
+            .issue_scoped_for(
+                &[Scope::SecretsRead],
+                ttl,
+                RunClaims::new("job.py", true, RunKey::generate()),
+            )
+            .expect("bare");
+        let full = auth
+            .issue_scoped_for(
+                &[Scope::SecretsRead],
+                ttl,
+                RunClaims::new("job.py", true, RunKey::generate())
+                    .with_script(Some(script.clone()))
+                    .with_secrets(names),
+            )
+            .expect("full");
+
+        let bare = auth.origin_of(&principal_of(&auth, &bare)).expect("origin");
+        let full = auth.origin_of(&principal_of(&auth, &full)).expect("origin");
+
+        assert_eq!(bare.script(), None);
+        assert!(bare.script_secrets().is_empty());
+        assert_eq!(full.script(), Some(&script));
+        let listed: Vec<&str> = full
+            .script_secrets()
+            .iter()
+            .map(ScriptSecretName::as_str)
+            .collect();
+        assert_eq!(listed, ["nautobot", "netbox"]);
     }
 
     #[test]
@@ -892,7 +999,7 @@ mod tests {
 
     #[test]
     fn every_scope_round_trips_through_its_wire_name() {
-        assert_eq!(Scope::ALL.len(), 10);
+        assert_eq!(Scope::ALL.len(), 12);
         assert_eq!(
             serde_json::from_value::<Scope>(serde_json::json!("tabs:local")).expect("parse"),
             Scope::TabsLocal

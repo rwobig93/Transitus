@@ -558,6 +558,12 @@ export interface GetDefaultProfileRequest {
 	kind: ProfileKind;
 }
 
+/** The script secret `secrets.get` reads. */
+export interface GetScriptSecretRequest {
+	/** The script secret's name, exactly as the script's manifest lists it under `secrets`. */
+	name: ScriptSecretName;
+}
+
 /** A highlight colour: a fixed RGB value, an ANSI palette colour or a theme role. Palette and role colours follow the tab's colour profile and the high-contrast themes. */
 export type HighlightColor = HighlightPaletteColor | HighlightRoleColor | Rgb;
 
@@ -1177,6 +1183,23 @@ export interface ScriptError {
 	message: string;
 }
 
+/** The result of `secrets.get`. */
+export interface ScriptSecretAnswer {
+	value: ScriptSecretValue;
+}
+
+/** Name of a script secret: lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit. */
+export type ScriptSecretName = string;
+
+/** The result of `secrets.set`. */
+export interface ScriptSecretSaved {
+	/** True when the call created the secret, false when it replaced its value. */
+	created: boolean;
+}
+
+/** Value of a script secret: 1 to 4096 bytes of UTF-8 without NUL, taken as given. */
+export type ScriptSecretValue = string;
+
 /** The answer to `ui.secret`; `handle` is present only when `submitted`. */
 export interface SecretAnswer {
 	/** Stands for the typed secret in this run; pass it as `secret_input.handle` of `tabs.run_command`. */
@@ -1349,6 +1372,13 @@ export interface SetResultRequest {
 	status?: ResultStatus | null;
 	/** A short account of the result, up to 4000 characters; line breaks are kept. */
 	summary?: string | null;
+}
+
+/** The script secret `secrets.set` creates or replaces, and its new value. */
+export interface SetScriptSecretRequest {
+	/** The script secret's name, exactly as the script's manifest lists it under `secrets`. */
+	name: ScriptSecretName;
+	value: ScriptSecretValue;
 }
 
 /** The defaults of SFTP file sessions (independent of the SSH profiles). */
@@ -1916,9 +1946,9 @@ export interface Transitus {
 	run: {
 		/** The calling run's own binding: its tab, whether it may act on every tab, whether a user is attending and its label. Needs no scope, as it reveals only the caller's own origin. */
 		info(): Promise<RunInfo>;
-		/** Tells Transitus how far the calling run is and what it is doing, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead. */
+		/** Tells Transitus how far the calling run is and what it is doing, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, a secret typed in this run or a script secret it read or wrote shows `<secret>` instead. */
 		set_progress(params?: SetProgressRequest): Promise<void>;
-		/** Tells Transitus what the calling run found, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, or a secret typed in this run, shows `<secret>` instead. */
+		/** Tells Transitus what the calling run found, shown with the run. Needs no scope. Each call replaces the previous one. A caller that is not a Transitus run is accepted and nothing is shown. Text that holds a secret handle, a secret typed in this run or a script secret it read or wrote shows `<secret>` instead. */
 		set_result(params?: SetResultRequest): Promise<void>;
 	};
 	sessions: {
@@ -2004,6 +2034,12 @@ export interface Transitus {
 		find(params: FindVaultRequest): Promise<VaultMatches>;
 		/** Reads the secret of a vault entry. The secret is opaque: it prints as `<secret>` and is accepted only as the `text` of `tabs.send_text`. Needs a matching `vault` entry in the script's manifest; fails with `permission_denied` without one. */
 		resolve(params: ResolveParams): Promise<Secret>;
+	};
+	secrets: {
+		/** The value of a script secret, a value the user stored in the vault for scripts (such as an API token). Needs the `secrets:read` scope, the name listed under the `secrets` key of the script's manifest, and the script on the secret's allowed scripts (Credentials > Script secrets), checked in that order; a script without the scope learns nothing about which secrets exist. A caller that is not a script run is refused, and so is every call while an admin policy forbids script secrets. A locked vault is `unavailable` (an attended run in the app asks to unlock it first), a name no secret has is `not_found`. The run's progress and result show `<secret>` instead of the value, and so does output the app or a headless `transitus-cli` run captures; a run forwarded by `transitus-cli` to the running app cannot hide it in its own output, so never print it. */
+		get(params: GetScriptSecretRequest): Promise<ScriptSecretAnswer>;
+		/** Creates or replaces the value of a script secret, under the checks of `secrets.get` with the `secrets:write` scope. A new secret allows only the writing script; an existing one is replaced only when its allowed scripts name the writing script, and its allowed scripts never change. Scripts cannot list, rename or delete script secrets. */
+		set(params: SetScriptSecretRequest): Promise<ScriptSecretSaved>;
 	};
 	ui: {
 		/** Asks the user a yes/no question in a dialog; an unattended run gets `default` or fails. */

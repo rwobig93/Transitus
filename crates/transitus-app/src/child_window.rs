@@ -81,11 +81,15 @@ pub enum ChildKind {
     /// Every keyboard shortcut; at most one is open, and the View menu entry that opens it closes
     /// it again. The OS or the title bar closes it directly.
     Keymaps,
+    /// The variables, control characters and keys a button text can contain, to insert into one
+    /// button's text; at most one is open and it closes with the profile editors. The OS or the
+    /// title bar closes it directly.
+    SendOptions,
 }
 
 impl ChildKind {
     /// Every kind, in the order the settings list them.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Settings,
         Self::ImportExport,
         Self::SessionProperties,
@@ -101,6 +105,7 @@ impl ChildKind {
         Self::SessionWarnings,
         Self::LogFormatHelp,
         Self::Keymaps,
+        Self::SendOptions,
     ];
 
     /// What the settings call windows of this kind.
@@ -121,6 +126,7 @@ impl ChildKind {
             Self::SessionWarnings => strings::WINDOW_SESSION_WARNINGS,
             Self::LogFormatHelp => strings::WINDOW_LOG_FORMAT_HELP,
             Self::Keymaps => strings::WINDOW_KEYMAPS,
+            Self::SendOptions => strings::WINDOW_SEND_OPTIONS,
         }
     }
 
@@ -141,6 +147,7 @@ impl ChildKind {
             Self::SessionWarnings => WindowRole::SessionWarnings,
             Self::LogFormatHelp => WindowRole::LogFormatHelp,
             Self::Keymaps => WindowRole::Keymaps,
+            Self::SendOptions => WindowRole::SendOptions,
         }
     }
 
@@ -161,6 +168,7 @@ impl ChildKind {
             Self::SessionWarnings => WindowKey::SessionWarnings,
             Self::LogFormatHelp => WindowKey::LogFormatHelp,
             Self::Keymaps => WindowKey::Keymaps,
+            Self::SendOptions => WindowKey::SendOptions,
         }
     }
 
@@ -181,6 +189,7 @@ impl ChildKind {
             Self::SessionWarnings => Size::new(560.0, 360.0),
             Self::LogFormatHelp => Size::new(720.0, 620.0),
             Self::Keymaps => Size::new(640.0, 700.0),
+            Self::SendOptions => Size::new(520.0, 640.0),
         }
     }
 
@@ -201,6 +210,7 @@ impl ChildKind {
             Self::SessionWarnings => Size::new(400.0, 240.0),
             Self::LogFormatHelp => Size::new(520.0, 400.0),
             Self::Keymaps => Size::new(480.0, 360.0),
+            Self::SendOptions => Size::new(400.0, 360.0),
         }
     }
 
@@ -402,7 +412,7 @@ mod tests {
 
     use super::*;
 
-    const KINDS: [ChildKind; 14] = [
+    const KINDS: [ChildKind; 15] = [
         ChildKind::Settings,
         ChildKind::SessionProperties,
         ChildKind::Credentials,
@@ -417,6 +427,7 @@ mod tests {
         ChildKind::SessionWarnings,
         ChildKind::LogFormatHelp,
         ChildKind::Keymaps,
+        ChildKind::SendOptions,
     ];
     const MONITOR: Size = Size::new(1920.0, 1080.0);
 
@@ -520,6 +531,14 @@ mod tests {
         assert!(!ChildKind::Keymaps.allows_several());
         assert_eq!(ChildKind::Keymaps.default_size(), Size::new(640.0, 700.0));
         assert_eq!(ChildKind::Keymaps.min_size(), Size::new(480.0, 360.0));
+        assert_eq!(ChildKind::SendOptions.key().name(), "send-options");
+        assert!(!ChildKind::SendOptions.asks_before_close());
+        assert!(!ChildKind::SendOptions.allows_several());
+        assert_eq!(
+            ChildKind::SendOptions.default_size(),
+            Size::new(520.0, 640.0)
+        );
+        assert_eq!(ChildKind::SendOptions.min_size(), Size::new(400.0, 360.0));
     }
 
     #[test]
@@ -976,6 +995,7 @@ mod tests {
             ChildKind::SessionWarnings => 12,
             ChildKind::LogFormatHelp => 13,
             ChildKind::Keymaps => 14,
+            ChildKind::SendOptions => 15,
         }
     }
 

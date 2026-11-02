@@ -152,6 +152,9 @@ pub enum Edit {
     /// Types the text at the caret of the send button with this uid, or at the end of its text
     /// when the box was never clicked or typed in.
     InsertText(u64, String),
+    /// Asks for the options window of the send button at this index. The editor only notes the
+    /// request ([`ButtonBarEditor::take_options_request`]); the app opens the window.
+    OpenOptions(usize),
     /// A script picked from the library.
     Hook(usize, String),
     /// What is typed in the script box; it selects a script only when it names one.
@@ -185,6 +188,7 @@ enum Part {
     InsertPassword,
     InsertUsername,
     PasswordEnter,
+    Options,
     AddArg,
     Ask,
 }
@@ -202,6 +206,7 @@ impl Part {
             Self::InsertPassword => "insert-password",
             Self::InsertUsername => "insert-username",
             Self::PasswordEnter => "password-enter",
+            Self::Options => "options",
             Self::AddArg => "add-arg",
             Self::Ask => "ask",
         }
@@ -519,9 +524,40 @@ pub struct ButtonBarEditor {
     next_uid: u64,
     /// The control that gets focus after the last edit, until [`ProfileEditor::take_focus`].
     focus: Option<Id>,
+    /// The uid of the send button whose Options button was pressed, until
+    /// [`Self::take_options_request`].
+    options_request: Option<u64>,
 }
 
 impl ButtonBarEditor {
+    /// The send button whose Options button was pressed since the last call; the app then opens
+    /// the options window for it.
+    pub fn take_options_request(&mut self) -> Option<u64> {
+        self.options_request.take()
+    }
+
+    /// Whether a send button with this uid is in the list.
+    pub fn has_send_button(&self, uid: u64) -> bool {
+        self.buttons
+            .iter()
+            .any(|draft| draft.uid == uid && draft.kind == Kind::Send)
+    }
+
+    /// The label of the send button with this uid, or its place in the list while it has none.
+    pub fn send_button_name(&self, uid: u64) -> Option<String> {
+        let (index, draft) = self
+            .buttons
+            .iter()
+            .enumerate()
+            .find(|(_, draft)| draft.uid == uid && draft.kind == Kind::Send)?;
+        let label = draft.label.trim();
+        Some(if label.is_empty() {
+            strings::send_options_unnamed(index + 1)
+        } else {
+            label.to_owned()
+        })
+    }
+
     fn drafts(&mut self, buttons: &[Button]) -> Vec<ButtonDraft> {
         buttons
             .iter()
@@ -543,6 +579,15 @@ impl ButtonBarEditor {
         self.credentials
             .iter()
             .map(|choice| choice.name.clone())
+            .collect()
+    }
+
+    /// What each button sends, as typed.
+    #[cfg(test)]
+    pub(super) fn texts(&self) -> Vec<String> {
+        self.buttons
+            .iter()
+            .map(|draft| draft.text.clone())
             .collect()
     }
 
@@ -588,6 +633,7 @@ impl ProfileEditor for ButtonBarEditor {
             credentials: Arc::default(),
             next_uid: 0,
             focus: None,
+            options_request: None,
         };
         editor.buttons = editor.drafts(&profile.buttons);
         editor.saved.clone_from(&editor.buttons);
@@ -673,6 +719,13 @@ impl ProfileEditor for ButtonBarEditor {
                     draft.insert(&text);
                     self.focus_part(index, Part::Text);
                 }
+            }
+            Edit::OpenOptions(index) => {
+                self.options_request = self
+                    .buttons
+                    .get(index)
+                    .filter(|draft| draft.kind == Kind::Send)
+                    .map(|draft| draft.uid);
             }
             Edit::Hook(index, hook) => {
                 if let Some(draft) = self.buttons.get_mut(index) {
@@ -818,24 +871,33 @@ impl ProfileEditor for ButtonBarEditor {
                 .id(ADD_ID)
                 .on_press_maybe((count < MAX_BUTTONS).then_some(Edit::AddButton)),
         )
-        .push(
-            text(strings::BAR_SYNTAX_HINT)
-                .size(12)
-                .style(secondary_text),
-        )
         .into()
     }
 }
 
 impl ButtonBarEditor {
-    /// The credential picker of a send row and the buttons that write its tokens; a hint when
-    /// the vault has nothing to pick.
+    /// The Options button of a send row, which opens the window of what the text can contain.
+    fn options_button<'a>(&self, index: usize, draft: &ButtonDraft) -> Element<'a, Edit> {
+        ButtonKind::Secondary
+            .button(strings::BAR_OPTIONS)
+            .id(draft.id(Part::Options))
+            .on_press(Edit::OpenOptions(index))
+            .into()
+    }
+
+    /// The credential picker of a send row and the buttons that write its tokens, then the
+    /// Options button; a hint instead of the picker when the vault has nothing to pick.
     fn credential_row<'a>(&'a self, index: usize, draft: &'a ButtonDraft) -> Element<'a, Edit> {
         if self.credentials.is_empty() {
-            return text(strings::BAR_NO_CREDENTIALS)
-                .size(12)
-                .style(secondary_text)
-                .into();
+            return row![
+                text(strings::BAR_NO_CREDENTIALS)
+                    .size(12)
+                    .style(secondary_text),
+                self.options_button(index, draft),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into();
         }
         let picked = draft
             .pick
@@ -865,6 +927,7 @@ impl ButtonBarEditor {
                 .button(strings::BAR_PASSWORD_ENTER)
                 .id(draft.id(Part::PasswordEnter))
                 .on_press_maybe(acts(Edit::PasswordEnter(index))),
+            self.options_button(index, draft),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -2227,6 +2290,91 @@ mod tests {
         drop(editor.view());
     }
 
+    /// The texts a view of the whole tab shows.
+    fn shown(editor: &ButtonBarEditor) -> Vec<String> {
+        crate::credential_origin::probe::texts(editor.view())
+    }
+
+    #[test]
+    fn a_send_row_has_an_options_button_with_and_without_credentials_and_no_syntax_hint() {
+        let mut editor = empty_editor();
+        add_send(&mut editor, "First", "one");
+        add_script(&mut editor, "Second", "backup.lua");
+        let without = shown(&editor);
+        assert_eq!(
+            without
+                .iter()
+                .filter(|t| *t == strings::BAR_OPTIONS)
+                .count(),
+            1,
+            "only the send row has one"
+        );
+        assert!(without.contains(&strings::BAR_NO_CREDENTIALS.to_owned()));
+
+        editor.set_credentials(vec![credential("prod")].into());
+        let with = shown(&editor);
+        assert_eq!(
+            with.iter().filter(|t| *t == strings::BAR_OPTIONS).count(),
+            1
+        );
+        assert!(with.contains(&strings::BAR_INSERT_PASSWORD.to_owned()));
+
+        for texts in [&without, &with] {
+            assert!(
+                texts.iter().all(|text| !text.contains("{key:ctrl-c}")),
+                "the syntax subtext is gone"
+            );
+        }
+    }
+
+    #[test]
+    fn the_options_button_hands_the_app_the_row_it_was_pressed_on_exactly_once() {
+        let mut editor = empty_editor();
+        add_send(&mut editor, "First", "one");
+        add_send(&mut editor, "", "two");
+        add_script(&mut editor, "Third", "backup.lua");
+        assert_eq!(editor.take_options_request(), None);
+
+        editor.edit(Edit::OpenOptions(1));
+        assert_eq!(editor.take_options_request(), Some(editor.buttons[1].uid));
+        assert_eq!(editor.take_options_request(), None, "taken once");
+
+        editor.edit(Edit::OpenOptions(2));
+        assert_eq!(
+            editor.take_options_request(),
+            None,
+            "a script row has no options"
+        );
+        editor.edit(Edit::OpenOptions(9));
+        assert_eq!(editor.take_options_request(), None);
+    }
+
+    #[test]
+    fn a_send_button_is_found_and_named_by_its_uid_until_it_is_removed() {
+        let mut editor = empty_editor();
+        add_send(&mut editor, " First ", "one");
+        add_send(&mut editor, "", "two");
+        add_script(&mut editor, "Third", "backup.lua");
+        let uids: Vec<u64> = editor.buttons.iter().map(|draft| draft.uid).collect();
+
+        assert_eq!(editor.send_button_name(uids[0]).as_deref(), Some("First"));
+        assert_eq!(
+            editor.send_button_name(uids[1]),
+            Some(strings::send_options_unnamed(2)),
+            "an unlabelled button is named by its place"
+        );
+        assert!(
+            !editor.has_send_button(uids[2]),
+            "a script button takes no text"
+        );
+        editor.edit(Edit::RemoveButton(0));
+        assert!(!editor.has_send_button(uids[0]));
+        assert_eq!(
+            editor.send_button_name(uids[1]),
+            Some(strings::send_options_unnamed(1))
+        );
+    }
+
     mod keyboard {
         use iced::keyboard::key::Named;
 
@@ -2268,6 +2416,8 @@ mod tests {
                 // The first row cannot move up and the last cannot move down.
                 id(1, "down"),
                 id(1, "remove"),
+                // The credential row has no picker while the vault has no credentials.
+                id(1, "options"),
                 id(2, "label"),
                 id(2, "kind"),
                 id(2, "text"),
@@ -2316,6 +2466,7 @@ mod tests {
                 .chain([
                     row("credential"),
                     // The insert buttons wait for a pick.
+                    row("options"),
                     format!("{:?}", Id::new(ADD_ID)),
                 ])
                 .collect();
@@ -2331,6 +2482,7 @@ mod tests {
                     row("insert-password"),
                     row("insert-username"),
                     row("password-enter"),
+                    row("options"),
                     format!("{:?}", Id::new(ADD_ID)),
                 ])
                 .collect();
@@ -2349,6 +2501,8 @@ mod tests {
                 format!("{:?}", ui.tap(Named::Space)),
                 format!("[InsertText(1, \"{{vault-user:{}}}\")]", prod.id.0)
             );
+            ui.focus(Id::from("bar-button-1-options".to_owned()));
+            assert_eq!(format!("{:?}", ui.tap(Named::Enter)), "[OpenOptions(0)]");
         }
 
         #[test]

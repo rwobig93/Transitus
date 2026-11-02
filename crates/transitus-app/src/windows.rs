@@ -151,6 +151,10 @@ pub enum WindowRole {
     /// Every keyboard shortcut (`dialogs::keymaps`); at most one is open. The OS or the title bar
     /// closes it directly.
     Keymaps,
+    /// What a button text can contain, to insert into one button's text
+    /// (`dialogs::profile_editors::send_options`); at most one is open. The OS or the title bar
+    /// closes it directly.
+    SendOptions,
 }
 
 impl WindowRole {
@@ -178,6 +182,7 @@ impl WindowRole {
             Self::SessionWarnings => Some(ChildKind::SessionWarnings),
             Self::LogFormatHelp => Some(ChildKind::LogFormatHelp),
             Self::Keymaps => Some(ChildKind::Keymaps),
+            Self::SendOptions => Some(ChildKind::SendOptions),
             Self::Main | Self::Workspace | Self::RemoteMonitor => None,
         }
     }
@@ -1497,6 +1502,7 @@ mod tests {
             WindowRole::SessionWarnings,
             WindowRole::LogFormatHelp,
             WindowRole::Keymaps,
+            WindowRole::SendOptions,
         ];
         for role in titled {
             assert!(

@@ -634,7 +634,7 @@ impl<E: ProfileEditor> Shell<E> {
         self.notice.as_ref()
     }
 
-    #[cfg(test)]
+    /// The open editor.
     pub fn editor(&self) -> Option<&E> {
         self.current.as_ref().map(|current| &current.editor)
     }

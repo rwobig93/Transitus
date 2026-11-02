@@ -60,7 +60,8 @@ pub enum KeyToken {
 }
 
 impl KeyToken {
-    pub(crate) const NAMED: [(&'static str, KeyToken); 16] = [
+    /// The key names a token accepts, in the order they are listed.
+    pub const NAMED: [(&'static str, KeyToken); 16] = [
         ("enter", KeyToken::Enter),
         ("tab", KeyToken::Tab),
         ("esc", KeyToken::Esc),

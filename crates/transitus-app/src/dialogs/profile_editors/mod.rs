@@ -66,6 +66,7 @@ pub mod highlight;
 pub mod keepalive;
 pub mod kind;
 pub mod protocol;
+pub mod send_options;
 pub mod shell;
 pub mod ssh_config;
 
@@ -329,6 +330,16 @@ pub struct ProfileEditors {
     policy: FieldPolicy,
     /// What the Protocols tab wrote since the last [`Self::take_changes`].
     protocol_changes: Vec<ProtocolChange>,
+    /// The send button the options window inserts into.
+    options_target: Option<OptionsTarget>,
+}
+
+/// A send button of a bar, named so a button of another bar that happens to have the same uid
+/// is not mistaken for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OptionsTarget {
+    bar: ButtonBarId,
+    uid: u64,
 }
 
 /// What the editors wrote that open tabs show: the app applies the profiles to them again.
@@ -366,6 +377,7 @@ impl ProfileEditors {
             appearance_changed: false,
             policy: FieldPolicy::default(),
             protocol_changes: Vec::new(),
+            options_target: None,
         }
     }
 
@@ -391,6 +403,86 @@ impl ProfileEditors {
             }) => pane.take_credential_request(),
             _ => false,
         }
+    }
+
+    /// The open button bar tab, when it is the one shown.
+    fn bar_pane(&self) -> Option<&Pane<button_bar::ButtonBarEditor>> {
+        match &self.dialog {
+            Some(Dialog {
+                state: State::Ready(Open::ButtonBar(pane)),
+                ..
+            }) => Some(pane),
+            _ => None,
+        }
+    }
+
+    /// Whether a send button's Options button was pressed since the last call; that button
+    /// becomes the one the options window inserts into, and the app opens the window.
+    pub fn take_options_request(&mut self) -> bool {
+        let Some(Dialog {
+            state: State::Ready(Open::ButtonBar(pane)),
+            ..
+        }) = self.dialog.as_mut()
+        else {
+            return false;
+        };
+        let Some(bar) = pane.shell.current_id() else {
+            return false;
+        };
+        let Some(uid) = pane
+            .shell
+            .editor_mut()
+            .and_then(button_bar::ButtonBarEditor::take_options_request)
+        else {
+            return false;
+        };
+        self.options_target = Some(OptionsTarget { bar, uid });
+        true
+    }
+
+    /// The target of the options window while its button is still in the open bar of the open
+    /// button bar tab.
+    fn live_options_target(&self) -> Option<OptionsTarget> {
+        let target = self.options_target?;
+        let pane = self.bar_pane()?;
+        (pane.shell.current_id() == Some(target.bar)
+            && pane.shell.editor()?.has_send_button(target.uid))
+        .then_some(target)
+    }
+
+    /// The label of the button the options window inserts into; `None` once the button, its
+    /// bar or the tab is gone, which is when the app closes the window.
+    pub fn options_target_name(&self) -> Option<String> {
+        let target = self.live_options_target()?;
+        self.bar_pane()?
+            .shell
+            .editor()?
+            .send_button_name(target.uid)
+    }
+
+    /// Forgets the button the options window inserts into.
+    pub fn clear_options_target(&mut self) {
+        self.options_target = None;
+    }
+
+    /// Types `text` into the text box of the options target, at its caret or at the end when it
+    /// was never clicked. Nothing is typed when the target is gone, the bar cannot be changed or
+    /// a question is open; whether it was typed.
+    pub fn insert_into_button_text(&mut self, text: &str) -> bool {
+        let Some(target) = self.live_options_target() else {
+            return false;
+        };
+        if self.is_asking()
+            || self
+                .bar_pane()
+                .is_some_and(|pane| pane.shell.is_read_only())
+        {
+            return false;
+        }
+        self.forward(Message::ButtonBar(shell::ShellMessage::Edit(
+            button_bar::Edit::InsertText(target.uid, text.to_owned()),
+        )));
+        true
     }
 
     /// What was saved, deleted or made the default since the last call; the app then applies
@@ -464,6 +556,12 @@ impl ProfileEditors {
             }) => Some(pane.shell.editor()?.credential_names()),
             _ => None,
         }
+    }
+
+    /// What each button of the open button bar editor sends; `None` unless that editor is open.
+    #[cfg(test)]
+    pub(crate) fn button_bar_texts(&self) -> Option<Vec<String>> {
+        Some(self.bar_pane()?.shell.editor()?.texts())
     }
 
     /// The id of the bar the open button bar editor holds; `None` unless that editor is open.
@@ -674,6 +772,7 @@ impl ProfileEditors {
     /// Closes the editors, dropping whatever was being edited: their window is gone.
     pub fn close(&mut self) {
         self.dialog = None;
+        self.options_target = None;
     }
 
     #[cfg(test)]

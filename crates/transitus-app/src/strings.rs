@@ -4425,7 +4425,124 @@ pub const BAR_ASK_TIP: &str = "Pressing the button shows the script's declared p
 pub const BAR_NO_SCRIPTS: &str = "The script library has no scripts to run";
 pub const BAR_SCRIPTS_UNAVAILABLE: &str =
     "The script library cannot be read, so scripts cannot be listed";
-pub const BAR_SYNTAX_HINT: &str = "In the text: \\r \\n \\t \\\\ for control characters and a backslash, {host} {user} {prompt:Label} {vault:id} {delay:500ms} {key:ctrl-c} for variables, pauses and keys";
+
+// Send text options window
+pub const BAR_OPTIONS: &str = "Options";
+pub const SEND_OPTIONS_TITLE: &str = "Send text options";
+pub const SEND_OPTIONS_NOTE: &str = "Insert puts the text where the caret was in the button's text box, or at its end when the box was not clicked. Passwords and usernames come from the buttons next to the credential picker";
+pub const SEND_OPTIONS_INSERT: &str = "Insert";
+pub const SEND_OPTIONS_CLOSE: &str = "Close";
+pub const SEND_OPTIONS_GROUP_VARIABLES: &str = "Variables";
+pub const SEND_OPTIONS_GROUP_CONTROL: &str = "Control characters";
+pub const SEND_OPTIONS_GROUP_KEYS: &str = "Keys";
+pub const SEND_OPTIONS_GROUP_PAUSES: &str = "Pauses and prompts";
+pub const SEND_OPTIONS_DELAY_LABEL: &str = "Pause";
+pub const SEND_OPTIONS_DELAY_HINT: &str = "Waits before the rest is sent, at most 60 seconds";
+pub const SEND_OPTIONS_PROMPT_LABEL: &str = "Ask for a value";
+pub const SEND_OPTIONS_PROMPT_HINT: &str =
+    "Asks once each time the button is pressed; the text after | is the suggested answer";
+/// The control characters and escapes: the text inserted, its name and what it does.
+pub const SEND_OPTIONS_ESCAPES: [(&str, &str, &str); 8] = [
+    (
+        "\\r",
+        "Enter",
+        "A carriage return, what the Enter key sends",
+    ),
+    ("\\n", "Line feed", "A new line"),
+    ("\\t", "Tab", "A tab character"),
+    (
+        "\\e",
+        "Escape",
+        "The escape character, which starts terminal key sequences",
+    ),
+    ("\\0", "NUL", "A zero byte"),
+    (
+        "\\\\",
+        "Backslash",
+        "A backslash that is not the start of an escape",
+    ),
+    (
+        "\\{",
+        "Opening brace",
+        "A brace that is not the start of a variable or key",
+    ),
+    (
+        "\\}",
+        "Closing brace",
+        "A closing brace that is not the end of a variable or key",
+    ),
+];
+/// The Ctrl+letter keys offered besides the ones the send panel has chips for.
+pub const SEND_OPTIONS_EXTRA_CTRL: [char; 4] = ['a', 'e', 'l', 'r'];
+
+/// The title of the send text options window.
+pub fn send_options_window_title() -> String {
+    format!("{SEND_OPTIONS_TITLE} - {APP_NAME}")
+}
+
+/// The line naming the button the window inserts into.
+pub fn send_options_target(label: &str) -> String {
+    format!("Inserting into the button: {label}")
+}
+
+/// What `send_options_target` names a button that has no label yet; `position` counts from 1.
+pub fn send_options_unnamed(position: usize) -> String {
+    format!("Button {position}")
+}
+
+/// The name and the meaning of a built-in variable.
+pub fn send_options_variable(
+    builtin: transitus_core::variables::Builtin,
+) -> (&'static str, &'static str) {
+    use transitus_core::variables::Builtin;
+    match builtin {
+        Builtin::Session => ("Session name", "The name of the session, as in its tab"),
+        Builtin::Host => ("Host", "The host name or address the session connects to"),
+        Builtin::Port => ("Port", "The port the session connects to"),
+        Builtin::User => ("User", "The user name the session signs in with"),
+        Builtin::Date => ("Date", "Today's date as YYYY-MM-DD, in UTC"),
+        Builtin::Time => ("Time", "The time as HH:MM:SS, in UTC"),
+    }
+}
+
+/// The name of a key that has a name of its own.
+pub fn send_options_key(key: transitus_core::button_bar::KeyToken) -> String {
+    use transitus_core::button_bar::KeyToken;
+    match key {
+        KeyToken::Ctrl(letter) => format!("Ctrl+{}", letter.to_ascii_uppercase()),
+        KeyToken::Function(number) => format!("F{number}"),
+        KeyToken::Enter => "Enter".to_owned(),
+        KeyToken::Tab => "Tab".to_owned(),
+        KeyToken::Esc => "Esc".to_owned(),
+        KeyToken::Backspace => "Backspace".to_owned(),
+        KeyToken::Delete => "Delete".to_owned(),
+        KeyToken::Insert => "Insert".to_owned(),
+        KeyToken::Space => "Space".to_owned(),
+        KeyToken::Nul => "NUL".to_owned(),
+        KeyToken::Up => "Up".to_owned(),
+        KeyToken::Down => "Down".to_owned(),
+        KeyToken::Right => "Right".to_owned(),
+        KeyToken::Left => "Left".to_owned(),
+        KeyToken::Home => "Home".to_owned(),
+        KeyToken::End => "End".to_owned(),
+        KeyToken::PageUp => "Page up".to_owned(),
+        KeyToken::PageDown => "Page down".to_owned(),
+    }
+}
+
+/// What a Ctrl+letter key usually does in a shell or an editor, for the letters worth a note.
+pub fn send_options_ctrl_hint(letter: char) -> Option<&'static str> {
+    match letter {
+        'a' => Some("Start of the line"),
+        'c' => Some("Interrupts the running command"),
+        'd' => Some("End of input, which logs out of an empty prompt"),
+        'e' => Some("End of the line"),
+        'l' => Some("Clears the screen"),
+        'r' => Some("Searches the command history"),
+        'z' => Some("Suspends the running command"),
+        _ => None,
+    }
+}
 
 pub fn bar_button_count(count: usize, limit: usize) -> String {
     format!("{count} of {limit} buttons")
@@ -5706,6 +5823,7 @@ pub const WINDOW_SCRIPT_RUN: &str = "Script results";
 pub const WINDOW_SESSION_WARNINGS: &str = "Session warnings";
 pub const WINDOW_LOG_FORMAT_HELP: &str = "Log file name help";
 pub const WINDOW_KEYMAPS: &str = "Keyboard shortcuts";
+pub const WINDOW_SEND_OPTIONS: &str = "Send text options";
 
 pub fn window_memory_label(not_remembered: usize) -> String {
     match not_remembered {

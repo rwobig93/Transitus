@@ -58,6 +58,7 @@ pub enum WindowKey {
     SessionWarnings,
     LogFormatHelp,
     Keymaps,
+    SendOptions,
 }
 
 impl WindowKey {
@@ -80,6 +81,7 @@ impl WindowKey {
             Self::SessionWarnings => "session-warnings",
             Self::LogFormatHelp => "log-format-help",
             Self::Keymaps => "keymaps",
+            Self::SendOptions => "send-options",
         }
     }
 }

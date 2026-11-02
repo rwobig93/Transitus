@@ -97,6 +97,7 @@ use crate::dialogs::folder_picker::{self, FolderPicker};
 use crate::dialogs::keymaps::{self, KeymapsWindow};
 use crate::dialogs::log_format_help::{self, LogFormatHelp};
 use crate::dialogs::paste_review::{self, Answer, PasteReviews};
+use crate::dialogs::profile_editors::send_options::{self, SendOptions};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, BulkEditors, FieldPolicy, SessionEditors};
 use crate::dialogs::theme_editor::{self, ThemeEditors};
@@ -264,6 +265,8 @@ pub enum Message {
     ToggleKeymaps,
     /// The content of the keyboard shortcuts window.
     Keymaps(window::Id, keymaps::Message),
+    /// The content of the send text options window.
+    SendOptions(window::Id, send_options::Message),
 }
 
 /// The widget id of the toolbar connect bar's input.
@@ -697,6 +700,7 @@ impl App {
             self.sync_import_export_window(),
             self.sync_credentials_window(),
             self.sync_profiles_window(),
+            self.sync_send_options_window(),
             self.sync_theme_editor_window(),
             self.sync_update_window(),
             self.sync_session_warning_windows(),
@@ -1299,6 +1303,16 @@ impl App {
             Message::ToggleKeymaps => return self.toggle_keymaps(),
             Message::Keymaps(window, keymaps::Message::Close) => {
                 if self.windows.role(window) == Some(WindowRole::Keymaps) {
+                    return self.windows.close_window(window).map(Message::Windows);
+                }
+                return Task::none();
+            }
+            Message::SendOptions(_, send_options::Message::Insert(text)) => {
+                self.profile_editors.insert_into_button_text(&text);
+                return Task::none();
+            }
+            Message::SendOptions(window, send_options::Message::Close) => {
+                if self.windows.role(window) == Some(WindowRole::SendOptions) {
                     return self.windows.close_window(window).map(Message::Windows);
                 }
                 return Task::none();
@@ -2645,6 +2659,17 @@ impl App {
                     KeymapsWindow::current().map(move |message| Message::Keymaps(window, message));
                 ChildWindows::frame(slim, shortcuts)
             }
+            // The window's own keys keep Tab inside it; empty once its button is gone.
+            Some(WindowRole::SendOptions) => {
+                let options = self.profile_editors.options_target_name().map_or_else(
+                    || space().into(),
+                    |target| {
+                        SendOptions::view(&target)
+                            .map(move |message| Message::SendOptions(window, message))
+                    },
+                );
+                ChildWindows::frame(slim, options)
+            }
             // A window that is still opening or already closed.
             None => space().into(),
         }
@@ -3748,6 +3773,30 @@ impl App {
         }
     }
 
+    /// Opens the send text options window for the button the profile editors named, or focuses
+    /// the open one (which then inserts into that button).
+    fn open_send_options(&mut self) -> Task<Message> {
+        if let Some(window) = self.open_window_of(WindowRole::SendOptions) {
+            return self.windows.focus_window(window).map(Message::Windows);
+        }
+        self.open_child(ChildKind::SendOptions).1
+    }
+
+    /// Keeps the send text options window and its button together: the window closes once the
+    /// button, its bar or the button bar tab is gone, and a window that went away forgets the
+    /// button.
+    fn sync_send_options_window(&mut self) -> Task<Message> {
+        let window = self.open_window_of(WindowRole::SendOptions);
+        match (self.profile_editors.options_target_name(), window) {
+            (None, Some(window)) => self.windows.close_window(window).map(Message::Windows),
+            (Some(_), None) => {
+                self.profile_editors.clear_options_target();
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
     /// Opens the session log file name help window, or focuses it when it is already open.
     fn open_log_format_help(&mut self) -> Task<Message> {
         if let Some(window) = self.open_window_of(WindowRole::LogFormatHelp) {
@@ -3810,6 +3859,9 @@ impl App {
             .map(Message::ProfileEditors);
         if self.profile_editors.take_credential_request() {
             task = Task::batch([task, self.open_vault_manager()]);
+        }
+        if self.profile_editors.take_options_request() {
+            task = Task::batch([task, self.open_send_options()]);
         }
         if !self.profile_editors.take_changes().is_empty() {
             self.reapply_profiles();
@@ -7319,6 +7371,160 @@ mod tests {
         assert!(!app.profile_editors.is_open());
         assert!(closing(&app, window));
         assert_eq!(app.profiles_window(), None);
+    }
+
+    fn options_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::SendOptions)
+            .collect()
+    }
+
+    /// Applies `edit` to the open button bar editor.
+    fn edit_bar(app: &mut App, edit: profile_editors::button_bar::Edit) -> Task<Message> {
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+
+        app.update(Message::ProfileEditors(
+            profile_editors::Message::ButtonBar(ShellMessage::Edit(edit)),
+        ))
+    }
+
+    /// An app with the button bar tab open on a new bar of two send buttons; the first holds
+    /// `ab` with its caret between the letters.
+    fn app_with_send_buttons(dir: &tempfile::TempDir) -> App {
+        use iced::widget::text_editor::{Action, Edit as TextEdit, Motion};
+
+        use crate::dialogs::profile_editors::button_bar::Edit;
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+        use crate::panels::send_text::EditAction;
+
+        let mut app = app_with_profiles(dir);
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Open(
+            profile_editors::ProfileType::ButtonBar,
+        )));
+        let _ = app.update(Message::ProfileEditors(
+            profile_editors::Message::ButtonBar(ShellMessage::New),
+        ));
+        for _ in 0..2 {
+            let _ = edit_bar(&mut app, Edit::AddButton);
+        }
+        let act = |action| Edit::TextAction(0, EditAction(action));
+        let paste = Action::Edit(TextEdit::Paste(std::sync::Arc::new("ab".to_owned())));
+        let _ = edit_bar(&mut app, act(paste));
+        let _ = edit_bar(&mut app, act(Action::Move(Motion::Left)));
+        app
+    }
+
+    fn texts_of_bar(app: &App) -> Vec<String> {
+        app.profile_editors.button_bar_texts().expect("open")
+    }
+
+    #[test]
+    fn the_options_button_opens_one_window_a_second_press_focuses_it_and_an_insert_lands_at_the_caret()
+     {
+        use crate::dialogs::profile_editors::button_bar::Edit;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_send_buttons(&dir);
+        assert!(options_windows(&app).is_empty());
+
+        let opened = edit_bar(&mut app, Edit::OpenOptions(0));
+        let windows = options_windows(&app);
+        assert_eq!(windows.len(), 1);
+        assert!(opened.units() > 0, "a window is requested");
+        let window = windows[0];
+        assert_eq!(app.title(window), strings::send_options_window_title());
+        drop(app.view(window));
+
+        let again = edit_bar(&mut app, Edit::OpenOptions(0));
+        assert_eq!(options_windows(&app), [window], "no second window");
+        assert!(again.units() > 0, "a focus request");
+
+        let _ = app.update(Message::SendOptions(
+            window,
+            send_options::Message::Insert("{host}".to_owned()),
+        ));
+        assert_eq!(texts_of_bar(&app), ["a{host}b", ""]);
+        assert!(
+            !closing(&app, window),
+            "the window stays open across inserts"
+        );
+        let _ = app.update(Message::SendOptions(
+            window,
+            send_options::Message::Insert("\\r".to_owned()),
+        ));
+        assert_eq!(
+            texts_of_bar(&app),
+            ["a{host}\\rb", ""],
+            "the caret moved on"
+        );
+
+        let _ = edit_bar(&mut app, Edit::OpenOptions(1));
+        assert_eq!(options_windows(&app), [window]);
+        let _ = app.update(Message::SendOptions(
+            window,
+            send_options::Message::Insert("{key:esc}".to_owned()),
+        ));
+        assert_eq!(
+            texts_of_bar(&app),
+            ["a{host}\\rb", "{key:esc}"],
+            "a box nobody clicked takes it at the end; another row's press retargets the window"
+        );
+
+        let _ = app.update(Message::SendOptions(window, send_options::Message::Close));
+        assert!(closing(&app, window));
+    }
+
+    #[test]
+    fn closing_the_profiles_window_closes_the_options_window() {
+        use crate::dialogs::profile_editors::button_bar::Edit;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_send_buttons(&dir);
+        let profiles = profiles_windows(&app)[0];
+        let _ = edit_bar(&mut app, Edit::OpenOptions(0));
+        let window = options_windows(&app)[0];
+
+        close_window(&mut app, profiles);
+
+        assert!(!app.profile_editors.is_open());
+        assert!(closing(&app, window));
+    }
+
+    #[test]
+    fn removing_the_target_row_closes_the_options_window_and_a_late_insert_does_nothing() {
+        use crate::dialogs::profile_editors::button_bar::Edit;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_send_buttons(&dir);
+        let _ = edit_bar(&mut app, Edit::OpenOptions(1));
+        let window = options_windows(&app)[0];
+        assert!(!closing(&app, window));
+
+        let _ = edit_bar(&mut app, Edit::RemoveButton(1));
+        assert!(closing(&app, window), "its row is gone");
+
+        let _ = app.update(Message::SendOptions(
+            window,
+            send_options::Message::Insert("{host}".to_owned()),
+        ));
+        assert_eq!(texts_of_bar(&app), ["ab"], "nothing was inserted anywhere");
+    }
+
+    #[test]
+    fn a_window_the_os_closed_forgets_its_row() {
+        use crate::dialogs::profile_editors::button_bar::Edit;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_send_buttons(&dir);
+        let _ = edit_bar(&mut app, Edit::OpenOptions(0));
+        let window = options_windows(&app)[0];
+
+        close_window(&mut app, window);
+
+        assert!(options_windows(&app).is_empty());
+        assert!(!app.profile_editors.insert_into_button_text("{host}"));
+        assert_eq!(texts_of_bar(&app), ["ab", ""]);
     }
 
     #[test]

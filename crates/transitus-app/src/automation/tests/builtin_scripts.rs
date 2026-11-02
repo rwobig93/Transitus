@@ -47,16 +47,23 @@ async fn turning_built_ins_off_clears_the_panel_and_the_offers_and_on_lists_them
     let _ = rig.update(Message::Panel(panel::Message::Refresh));
     assert!(listed(&mut rig));
     assert!(offered(&rig));
+    assert!(rig.automation.hidden_script_names().is_empty());
 
     set_enabled(&mut rig, false);
 
     assert!(!listed(&mut rig), "the drawer list drops them at once");
     assert!(!offered(&rig), "the editor's script offers drop them");
+    assert_eq!(
+        rig.automation.hidden_script_names().to_vec(),
+        [NAME],
+        "a hook to a hidden built-in is still known"
+    );
 
     set_enabled(&mut rig, true);
 
     assert!(listed(&mut rig));
     assert!(offered(&rig));
+    assert!(rig.automation.hidden_script_names().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

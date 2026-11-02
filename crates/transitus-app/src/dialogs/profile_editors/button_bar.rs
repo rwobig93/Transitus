@@ -380,8 +380,9 @@ impl ButtonDraft {
     }
 
     /// What is wrong with the button, warnings included (see [`ButtonProblem::blocks`]); `scripts`
-    /// is `None` while the library cannot be read.
-    fn problems(&self, scripts: Option<&[String]>) -> Vec<ButtonProblem> {
+    /// is `None` while the library cannot be read, and `hidden` are scripts a hook may name
+    /// that the pickers do not list.
+    fn problems(&self, scripts: Option<&[String]>, hidden: &[String]) -> Vec<ButtonProblem> {
         let mut problems = Vec::new();
         if self.label.trim().is_empty() {
             problems.push(ButtonProblem::LabelEmpty);
@@ -406,7 +407,9 @@ impl ButtonDraft {
                     (Some(hook), None) => {
                         problems.push(ButtonProblem::ScriptUnverified(hook.clone()));
                     }
-                    (Some(hook), Some(scripts)) if !scripts.contains(hook) => {
+                    (Some(hook), Some(scripts))
+                        if !scripts.contains(hook) && !hidden.contains(hook) =>
+                    {
                         problems.push(ButtonProblem::ScriptMissing(hook.clone()));
                     }
                     (Some(_), Some(_)) => {}
@@ -517,6 +520,9 @@ pub struct ButtonBarEditor {
     /// The names of the library scripts a button can run; `None` while the library cannot be
     /// read, which leaves hooks unchecked.
     scripts: Option<Arc<[String]>>,
+    /// Scripts a hook may name although the pickers do not list them (the built-in ones while
+    /// they are turned off, which still run from a button).
+    hidden_scripts: Arc<[String]>,
     /// The parameters those scripts declare, offered as argument names and values.
     script_params: Arc<ScriptParams>,
     /// The vault's credentials the picker offers, by name only.
@@ -573,6 +579,11 @@ impl ButtonBarEditor {
         self.scripts.as_deref()
     }
 
+    /// What is wrong with `draft`: a hook may name a script the pickers do not list.
+    fn draft_problems(&self, draft: &ButtonDraft) -> Vec<ButtonProblem> {
+        draft.problems(self.script_names(), &self.hidden_scripts)
+    }
+
     /// The names the credential picker shows.
     #[cfg(test)]
     pub(super) fn credential_names(&self) -> Vec<String> {
@@ -595,7 +606,7 @@ impl ButtonBarEditor {
     fn problems(&self, index: usize) -> Vec<ButtonProblem> {
         self.buttons
             .get(index)
-            .map(|draft| draft.problems(self.script_names()))
+            .map(|draft| self.draft_problems(draft))
             .unwrap_or_default()
     }
 
@@ -629,6 +640,7 @@ impl ProfileEditor for ButtonBarEditor {
             saved: Vec::new(),
             buttons: Vec::new(),
             scripts: Some(Arc::default()),
+            hidden_scripts: Arc::default(),
             script_params: Arc::default(),
             credentials: Arc::default(),
             next_uid: 0,
@@ -642,6 +654,10 @@ impl ProfileEditor for ButtonBarEditor {
 
     fn set_scripts(&mut self, scripts: Option<Arc<[String]>>) {
         self.scripts = scripts;
+    }
+
+    fn set_hidden_scripts(&mut self, hidden: Arc<[String]>) {
+        self.hidden_scripts = hidden;
     }
 
     fn set_script_params(&mut self, params: Arc<ScriptParams>) {
@@ -812,7 +828,7 @@ impl ProfileEditor for ButtonBarEditor {
         }
         let mut buttons = Vec::with_capacity(self.buttons.len());
         for (index, draft) in self.buttons.iter().enumerate() {
-            let found = draft.problems(self.script_names());
+            let found = self.draft_problems(draft);
             match draft.button() {
                 Some(button) if !found.iter().any(ButtonProblem::blocks) => buttons.push(button),
                 _ => problems.extend(
@@ -1153,7 +1169,7 @@ impl ButtonBarEditor {
                 tooltip::Position::Top,
             ));
         }
-        for problem in draft.problems(self.script_names()) {
+        for problem in self.draft_problems(draft) {
             let line = text(strings::bar_button_problem(&problem)).size(12);
             cell = cell.push(if problem.blocks() {
                 line.style(text::danger)
@@ -1639,6 +1655,39 @@ mod tests {
 
         editor.set_scripts(Some(library(&["backup.lua"])));
         assert!(editor.problems(1).is_empty());
+    }
+
+    #[test]
+    fn a_hook_to_a_hidden_script_is_known_and_saves_but_the_picker_never_lists_it() {
+        const HIDDEN: &str = "builtin:net/ping.lua";
+        let base = ButtonBar::blank("Bar".to_owned());
+        let mut editor = editor_over(&base, &["backup.lua"]);
+        add_script(&mut editor, "Ping", HIDDEN);
+        add_script(&mut editor, "Gone", "builtin:net/gone.lua");
+        assert_eq!(
+            editor.problems(0),
+            [ButtonProblem::ScriptMissing(HIDDEN.to_owned())],
+            "unknown until the app says the built-ins are only hidden"
+        );
+
+        editor.set_hidden_scripts(Arc::from(vec![HIDDEN.to_owned()]));
+
+        assert!(editor.problems(0).is_empty());
+        assert_eq!(
+            editor.problems(1),
+            [ButtonProblem::ScriptMissing(
+                "builtin:net/gone.lua".to_owned()
+            )],
+            "a name nobody knows is still missing"
+        );
+        editor.edit(Edit::RemoveButton(1));
+        let saved = editor.build(&base).expect("the bar saves");
+        assert_eq!(saved.buttons.len(), 1);
+        assert_eq!(
+            editor.script_options(&ButtonDraft::blank(99)),
+            ["backup.lua"],
+            "only visible scripts are offered"
+        );
     }
 
     #[test]

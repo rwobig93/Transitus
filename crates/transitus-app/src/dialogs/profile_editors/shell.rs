@@ -111,6 +111,10 @@ pub trait ProfileEditor: Sized {
     /// Editors whose profiles run none ignore it.
     fn set_scripts(&mut self, _scripts: Option<Arc<[String]>>) {}
 
+    /// Tells the editor which scripts a profile may name although they are not listed (the
+    /// built-in ones while they are turned off); called with [`Self::set_scripts`].
+    fn set_hidden_scripts(&mut self, _hidden: Arc<[String]>) {}
+
     /// Tells the editor which parameters the library scripts declare, to offer as argument
     /// names and values; called with [`Self::set_scripts`].
     fn set_script_params(&mut self, _params: Arc<ScriptParams>) {}
@@ -191,6 +195,8 @@ pub enum StoredChange<Id> {
 pub struct PaneOffers {
     /// The library scripts a profile can run (`None` while the library cannot be read).
     pub scripts: Option<Arc<[String]>>,
+    /// Scripts a profile may name although they are not listed.
+    pub hidden_scripts: Arc<[String]>,
     /// What those scripts declare as parameters.
     pub script_params: Arc<ScriptParams>,
     pub credentials: Arc<[CredentialName]>,
@@ -213,6 +219,9 @@ pub trait TabPane: Sized {
 
     /// Hands the open editor the parameters the library scripts declare again.
     fn set_script_params(&mut self, _params: Arc<ScriptParams>) {}
+
+    /// Hands the open editor the scripts a profile may name without their being listed again.
+    fn set_hidden_scripts(&mut self, _hidden: Arc<[String]>) {}
 
     /// Hands the open editor the vault's credentials again.
     fn set_credentials(&mut self, credentials: Arc<[CredentialName]>);
@@ -265,8 +274,14 @@ where
         let mut pane = Self::over(env, offers.scripts.clone());
         pane.shell.set_credentials(Arc::clone(&offers.credentials));
         pane.shell
+            .set_hidden_scripts(Arc::clone(&offers.hidden_scripts));
+        pane.shell
             .set_script_params(Arc::clone(&offers.script_params));
         Ok(pane)
+    }
+
+    fn set_hidden_scripts(&mut self, hidden: Arc<[String]>) {
+        self.shell.set_hidden_scripts(hidden);
     }
 
     fn set_scripts(&mut self, scripts: Option<Arc<[String]>>) {
@@ -521,6 +536,9 @@ pub struct Shell<E: ProfileEditor> {
     /// The library scripts handed to every editor the shell opens; `None` while the library
     /// cannot be read.
     scripts: Option<Arc<[String]>>,
+    /// The scripts a profile may name without their being listed, handed to every editor the
+    /// shell opens.
+    hidden_scripts: Arc<[String]>,
     /// The parameters those scripts declare, handed to every editor the shell opens.
     script_params: Arc<ScriptParams>,
     /// The vault credentials handed to every editor the shell opens.
@@ -540,6 +558,7 @@ impl<E: ProfileEditor> Shell<E> {
             confirm: None,
             notice: None,
             scripts: Some(Arc::default()),
+            hidden_scripts: Arc::default(),
             script_params: Arc::default(),
             credentials: Arc::default(),
             changes: Vec::new(),
@@ -582,6 +601,15 @@ impl<E: ProfileEditor> Shell<E> {
         self.scripts = scripts;
     }
 
+    /// Sets the scripts a profile may name without their being listed, for the open editor and
+    /// the ones opened from now on.
+    pub fn set_hidden_scripts(&mut self, hidden: Arc<[String]>) {
+        if let Some(current) = self.current.as_mut() {
+            current.editor.set_hidden_scripts(Arc::clone(&hidden));
+        }
+        self.hidden_scripts = hidden;
+    }
+
     /// Sets the script parameters the open editor and the ones opened from now on offer.
     pub fn set_script_params(&mut self, params: Arc<ScriptParams>) {
         if let Some(current) = self.current.as_mut() {
@@ -601,6 +629,7 @@ impl<E: ProfileEditor> Shell<E> {
     fn offers(&self) -> Offers<'_> {
         Offers {
             scripts: &self.scripts,
+            hidden_scripts: &self.hidden_scripts,
             script_params: &self.script_params,
             credentials: &self.credentials,
         }
@@ -1100,6 +1129,7 @@ impl<E: ProfileEditor> Shell<E> {
 #[derive(Clone, Copy)]
 struct Offers<'a> {
     scripts: &'a Option<Arc<[String]>>,
+    hidden_scripts: &'a Arc<[String]>,
     script_params: &'a Arc<ScriptParams>,
     credentials: &'a Arc<[CredentialName]>,
 }
@@ -1116,6 +1146,7 @@ impl<E: ProfileEditor> Current<E> {
         let mut editor = E::open(&profile);
         editor.set_read_only(read_only.is_some());
         editor.set_scripts(offers.scripts.clone());
+        editor.set_hidden_scripts(Arc::clone(offers.hidden_scripts));
         editor.set_script_params(Arc::clone(offers.script_params));
         editor.set_credentials(Arc::clone(offers.credentials));
         Self {

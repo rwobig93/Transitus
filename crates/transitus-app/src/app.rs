@@ -4187,6 +4187,8 @@ impl App {
             .map(|names| self.automation.script_params(names))
             .unwrap_or_default();
         self.profile_editors.refresh_scripts(names);
+        self.profile_editors
+            .refresh_hidden_scripts(self.automation.hidden_script_names());
         self.profile_editors.refresh_script_params(params);
         self.profile_editors
             .refresh_credentials(self.session_lock.credential_names());

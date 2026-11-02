@@ -169,6 +169,15 @@ macro_rules! profile_types {
                 }
             }
 
+            /// Hands the open editor the scripts a profile may name without their being listed.
+            fn set_hidden_scripts(&mut self, hidden: &Arc<[String]>) {
+                match self {
+                    $(Self::$variant(pane) => {
+                        TabPane::set_hidden_scripts(pane.as_mut(), Arc::clone(hidden));
+                    })+
+                }
+            }
+
             /// Hands the open editor the parameters the library scripts declare again.
             fn set_script_params(&mut self, params: &Arc<ScriptParams>) {
                 match self {
@@ -313,6 +322,9 @@ pub struct ProfileEditors {
     /// The names of the library scripts a button can run, as of the last
     /// [`Self::refresh_scripts`]; `None` while the library cannot be read.
     scripts: Option<Arc<[String]>>,
+    /// The scripts a button may run although the pickers do not list them, as of the last
+    /// [`Self::refresh_hidden_scripts`].
+    hidden_scripts: Arc<[String]>,
     /// The parameters those scripts declare, as of the last [`Self::refresh_script_params`].
     script_params: Arc<ScriptParams>,
     /// The vault's credentials a button can name, as of the last [`Self::refresh_credentials`].
@@ -369,6 +381,7 @@ impl ProfileEditors {
         Self {
             data_dir: None,
             scripts: None,
+            hidden_scripts: Arc::default(),
             script_params: Arc::default(),
             credentials: Arc::default(),
             dialog: None,
@@ -518,6 +531,19 @@ impl ProfileEditors {
         self.scripts = names;
     }
 
+    /// Sets the scripts a button bar may name although the pickers do not list them (the
+    /// built-in ones while they are turned off); called with [`Self::refresh_scripts`].
+    pub fn refresh_hidden_scripts(&mut self, hidden: Arc<[String]>) {
+        if let Some(Dialog {
+            state: State::Ready(open),
+            ..
+        }) = self.dialog.as_mut()
+        {
+            open.set_hidden_scripts(&hidden);
+        }
+        self.hidden_scripts = hidden;
+    }
+
     /// Sets what the library scripts declare as parameters, which a button bar offers as
     /// argument names and values; called with [`Self::refresh_scripts`].
     pub fn refresh_script_params(&mut self, params: Arc<ScriptParams>) {
@@ -582,6 +608,7 @@ impl ProfileEditors {
         };
         let offers = PaneOffers {
             scripts: self.scripts.clone(),
+            hidden_scripts: Arc::clone(&self.hidden_scripts),
             script_params: Arc::clone(&self.script_params),
             credentials: Arc::clone(&self.credentials),
             policy: self.policy.clone(),
@@ -1310,6 +1337,29 @@ mod tests {
         let _ = editors.update(Message::ButtonBar(ShellMessage::Save));
 
         assert_eq!(stored_bars(&dir), 1, "the same open editor now saves");
+    }
+
+    #[test]
+    fn hidden_scripts_let_a_hook_save_whether_given_before_or_while_the_editor_is_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let hidden: Arc<[String]> = vec!["backup.lua".to_owned()].into();
+        editors.refresh_scripts(Some(Arc::default()));
+        let _ = editors.update(Message::Open(ProfileType::ButtonBar));
+        save_script_bar(&mut editors);
+        assert_eq!(stored_bars(&dir), 0, "no one knows the script");
+
+        editors.refresh_hidden_scripts(Arc::clone(&hidden));
+        let _ = editors.update(Message::ButtonBar(ShellMessage::Save));
+        assert_eq!(stored_bars(&dir), 1, "the open editor was told");
+
+        let later = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&later);
+        editors.refresh_scripts(Some(Arc::default()));
+        editors.refresh_hidden_scripts(hidden);
+        let _ = editors.update(Message::Open(ProfileType::ButtonBar));
+        save_script_bar(&mut editors);
+        assert_eq!(stored_bars(&later), 1, "an editor opened later is told too");
     }
 
     #[test]

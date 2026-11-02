@@ -807,6 +807,21 @@ impl Automation {
         }
     }
 
+    /// The names of the built-in scripts that [`Self::script_names`] leaves out while they are
+    /// turned off. A hook that names one still runs, so a bar is checked against these too.
+    pub fn hidden_script_names(&self) -> Arc<[String]> {
+        let Some(scripts) = &self.scripts else {
+            return Arc::default();
+        };
+        if self.builtin_enabled {
+            return Arc::default();
+        }
+        self.read_builtin(scripts.registry())
+            .into_iter()
+            .map(|script| script.name)
+            .collect()
+    }
+
     /// The parameters the scripts `names` (from [`Self::script_names`]) declare; a file is read
     /// again only when its modification time changed. Empty while the library or the script
     /// host is missing.
@@ -827,6 +842,11 @@ impl Automation {
         if !self.builtin_enabled {
             return Vec::new();
         }
+        self.read_builtin(registry)
+    }
+
+    /// Every built-in script, whether or not they are listed.
+    fn read_builtin(&self, registry: &EngineRegistry) -> Vec<LibraryScript> {
         self.builtin.list(registry).unwrap_or_else(|err| {
             tracing::warn!(error = %err, "the built-in scripts could not be listed");
             Vec::new()

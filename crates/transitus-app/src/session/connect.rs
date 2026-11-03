@@ -18,15 +18,19 @@
 //!
 //! While connecting it keeps a [`ConnectClock`] for the tab's connecting view
 //! ([`SessionConnection::sync_clock`]): a fresh one for every `Connecting` or `Reconnecting`,
-//! paused while a prompt waits on the user.
+//! every attempt of the first connect and the start of signing in, paused while a prompt waits
+//! on the user. Its limit is the one that can end the connect then: an attempt's connect
+//! timeout, then the sign-in's own. A connect that gave up after several attempts says so in
+//! its reason ([`AttemptSummary`]).
 
 use std::time::{Duration, Instant};
 
 use transitus_local::ShellExit;
+use transitus_proto::attempts::{Attempt, AttemptSummary};
 use transitus_proto::transport::{ErrorKind, TransportEvent, TransportState};
 
 use crate::strings;
-use crate::widgets::connecting::ConnectClock;
+use crate::widgets::connecting::{ConnectClock, ConnectStage};
 use crate::widgets::failure_panel::{FailureReason, FailureReport, says_timed_out};
 
 /// Why a session is disconnected.
@@ -36,8 +40,12 @@ pub enum DisconnectReason {
     ClosedByUser,
     /// The transport closed on its own without an error (`Closed` from the lifecycle).
     Closed,
-    /// A connect attempt failed; `detail` is the transport's error text when it reported one.
-    ConnectFailed { detail: Option<String> },
+    /// The connect failed; `detail` is the transport's error text of the last attempt when it
+    /// reported one, `attempts` what was tried when the connect made more than one attempt.
+    ConnectFailed {
+        detail: Option<String>,
+        attempts: Option<AttemptSummary>,
+    },
     /// An established connection was lost (server closed it, network error, unplug).
     ConnectionLost { detail: Option<String> },
     /// The protocol broke down.
@@ -69,11 +77,24 @@ impl DisconnectReason {
         )
     }
 
-    fn from_failure(kind: ErrorKind, detail: Option<String>, was_connected: bool) -> Self {
+    /// A failed connect of `detail`, with `attempts` when it was tried more than once.
+    pub fn connect_failed(detail: Option<String>, attempts: Option<AttemptSummary>) -> Self {
+        Self::ConnectFailed {
+            detail,
+            attempts: attempts.filter(AttemptSummary::retried),
+        }
+    }
+
+    fn from_failure(
+        kind: ErrorKind,
+        detail: Option<String>,
+        was_connected: bool,
+        attempts: Option<AttemptSummary>,
+    ) -> Self {
         match kind {
-            ErrorKind::Connect => Self::ConnectFailed { detail },
+            ErrorKind::Connect => Self::connect_failed(detail, attempts),
             ErrorKind::Io if was_connected => Self::ConnectionLost { detail },
-            ErrorKind::Io => Self::ConnectFailed { detail },
+            ErrorKind::Io => Self::connect_failed(detail, attempts),
             ErrorKind::Protocol => Self::Protocol { detail },
             ErrorKind::Keepalive => Self::KeepaliveFailed { detail },
             ErrorKind::Auth => Self::AuthFailed { detail },
@@ -83,19 +104,25 @@ impl DisconnectReason {
 }
 
 impl From<&DisconnectReason> for FailureReport {
-    /// The detail is the transport's whole error text when there is one, else the reason.
+    /// The detail is the transport's whole error text when there is one, else the reason. A
+    /// connect that gave up after several attempts leads its panel line with them.
     fn from(reason: &DisconnectReason) -> Self {
         let (kind, detail) = match reason {
             DisconnectReason::ClosedByUser
             | DisconnectReason::Closed
             | DisconnectReason::ShellExited { .. } => (FailureReason::Closed, None),
-            DisconnectReason::ConnectFailed { detail } => {
+            DisconnectReason::ConnectFailed { detail, attempts } => {
                 let timed_out = detail.as_deref().is_some_and(says_timed_out);
                 let kind = if timed_out {
                     FailureReason::TimedOut
                 } else {
                     FailureReason::ConnectFailed
                 };
+                if let Some(attempts) = attempts {
+                    let detail = detail.clone().unwrap_or_else(|| reason.text());
+                    let line = strings::connect_failed_after(attempts, &detail);
+                    return FailureReport::new(kind, detail).with_line(&line);
+                }
                 (kind, detail.as_deref())
             }
             DisconnectReason::ConnectionLost { detail } => {
@@ -148,10 +175,18 @@ pub struct SessionConnection {
     ended: Option<String>,
     /// How many times the state changed (tests and diagnostics).
     transitions: usize,
-    /// The connect timeout the protocol enforces, shown against the clock.
+    /// The connect timeout of one attempt the protocol enforces, shown against the clock.
     timeout: Option<Duration>,
-    /// The clock of the connect in progress, and the transition count it started at.
-    clock: Option<(usize, ConnectClock)>,
+    /// The attempt of the first connect in progress, as the lifecycle announced it.
+    attempt: Option<Attempt>,
+    /// Signing in started, with its own limit.
+    signing_in: Option<Duration>,
+    /// What the first connect tried, once it gave up.
+    gave_up: Option<AttemptSummary>,
+    /// Counts the attempts and stages that start a fresh clock without a state change.
+    stages: usize,
+    /// The clock of the connect in progress, and the transition and stage counts it started at.
+    clock: Option<((usize, usize), ConnectClock)>,
 }
 
 impl Default for SessionConnection {
@@ -170,36 +205,56 @@ impl SessionConnection {
             ended: None,
             transitions: 0,
             timeout: None,
+            attempt: None,
+            signing_in: None,
+            gave_up: None,
+            stages: 0,
             clock: None,
         }
     }
 
-    /// The connect timeout the protocol enforces (`None`: it has none).
+    /// The connect timeout of one attempt the protocol enforces (`None`: it has none).
     pub fn with_timeout(mut self, timeout: Option<Duration>) -> Self {
         self.timeout = timeout;
         self
     }
 
     /// Keeps the connect clock in step with the state at `now`: a fresh one whenever the
-    /// session entered `Connecting` (counted against the timeout) or `Reconnecting` (several
-    /// attempts, so no single timeout), paused while `paused` (a prompt waits on the user),
-    /// none otherwise. Returns whether the clock changed.
+    /// session entered `Connecting`, an attempt started (counted against the attempt's
+    /// timeout) or signing in started (counted against its own limit), or the session entered
+    /// `Reconnecting` (several attempts, so no single timeout); paused while `paused` (a prompt
+    /// waits on the user), none otherwise. Returns whether the clock changed.
     pub fn sync_clock(&mut self, now: Instant, paused: bool) -> bool {
-        let timeout = match self.state {
-            ConnectionState::Connecting => self.timeout,
-            ConnectionState::Reconnecting => None,
+        let (timeout, stage) = match self.state {
+            ConnectionState::Connecting => match (self.signing_in, self.attempt) {
+                (Some(limit), _) => (Some(limit), ConnectStage::SigningIn),
+                (None, Some(Attempt { attempt, of, .. })) => {
+                    (self.timeout, ConnectStage::Attempt { attempt, of })
+                }
+                (None, None) => (self.timeout, ConnectStage::Connecting),
+            },
+            ConnectionState::Reconnecting => (None, ConnectStage::Connecting),
             ConnectionState::Connected | ConnectionState::Disconnected(_) => {
                 return self.clock.take().is_some();
             }
         };
+        let key = (self.transitions, self.stages);
         match &mut self.clock {
-            Some((since, clock)) if *since == self.transitions => clock.set_paused(paused, now),
+            Some((since, clock)) if *since == key => clock.set_paused(paused, now),
             slot => {
-                let mut clock = ConnectClock::start(now, timeout);
+                let mut clock = ConnectClock::start(now, timeout).at(stage);
                 clock.set_paused(paused, now);
-                *slot = Some((self.transitions, clock));
+                *slot = Some((key, clock));
                 true
             }
+        }
+    }
+
+    /// Signing in to the session's destination started; it may take `limit`.
+    pub fn signing_in(&mut self, limit: Duration) {
+        if self.state == ConnectionState::Connecting {
+            self.signing_in = Some(limit);
+            self.stages += 1;
         }
     }
 
@@ -229,6 +284,16 @@ impl SessionConnection {
     pub fn on_event(&mut self, event: &TransportEvent) -> bool {
         match event {
             TransportEvent::StateChanged(state) => self.on_state(*state),
+            TransportEvent::Attempt(attempt) => {
+                self.attempt = Some(*attempt);
+                self.signing_in = None;
+                self.stages += 1;
+                false
+            }
+            TransportEvent::ConnectGaveUp(summary) => {
+                self.gave_up = Some(*summary);
+                false
+            }
             // The state change that follows says what happens next (reconnect or failure).
             TransportEvent::Disconnected | TransportEvent::KeepaliveTimeout => false,
         }
@@ -261,9 +326,14 @@ impl SessionConnection {
             }
             TransportState::Reconnecting => ConnectionState::Reconnecting,
             TransportState::Closed => ConnectionState::Disconnected(DisconnectReason::Closed),
-            TransportState::Failed(kind) => ConnectionState::Disconnected(
-                DisconnectReason::from_failure(kind, self.detail(), self.was_connected),
-            ),
+            TransportState::Failed(kind) => {
+                ConnectionState::Disconnected(DisconnectReason::from_failure(
+                    kind,
+                    self.detail(),
+                    self.was_connected,
+                    self.gave_up,
+                ))
+            }
         };
         self.set(next)
     }
@@ -276,7 +346,7 @@ impl SessionConnection {
         // A reason already shown picks up the detail that arrived just after it.
         let detail = self.detail();
         if let ConnectionState::Disconnected(
-            DisconnectReason::ConnectFailed { detail: shown }
+            DisconnectReason::ConnectFailed { detail: shown, .. }
             | DisconnectReason::ConnectionLost { detail: shown }
             | DisconnectReason::Protocol { detail: shown }
             | DisconnectReason::AuthFailed { detail: shown }
@@ -330,6 +400,9 @@ impl SessionConnection {
         self.was_connected = false;
         self.connect_error = None;
         self.ended = None;
+        self.attempt = None;
+        self.signing_in = None;
+        self.gave_up = None;
         self.set(ConnectionState::Connecting)
     }
 
@@ -344,9 +417,7 @@ impl SessionConnection {
                         detail: self.detail(),
                     }
                 } else {
-                    DisconnectReason::ConnectFailed {
-                        detail: self.detail(),
-                    }
+                    DisconnectReason::connect_failed(self.detail(), self.gave_up)
                 };
                 self.set(ConnectionState::Disconnected(reason))
             }
@@ -401,7 +472,7 @@ mod tests {
         c.on_state(TransportState::Failed(ErrorKind::Connect));
         assert_eq!(
             c.state(),
-            &ConnectionState::Disconnected(DisconnectReason::ConnectFailed { detail: None })
+            &ConnectionState::Disconnected(DisconnectReason::connect_failed(None, None))
         );
 
         c.set_connect_error(Some("host key rejected: changed".into()));
@@ -554,7 +625,7 @@ mod tests {
         c.on_state(TransportState::Failed(ErrorKind::Connect));
         assert_eq!(
             c.state(),
-            &ConnectionState::Disconnected(DisconnectReason::ConnectFailed { detail: None })
+            &ConnectionState::Disconnected(DisconnectReason::connect_failed(None, None))
         );
     }
 
@@ -617,19 +688,15 @@ mod tests {
         let long = format!("connecting to h:22 timed out after 20s {}", "x".repeat(500));
         let cases = [
             (
-                DisconnectReason::ConnectFailed {
-                    detail: Some(long.clone()),
-                },
+                DisconnectReason::connect_failed(Some(long.clone()), None),
                 FailureReason::TimedOut,
             ),
             (
-                DisconnectReason::ConnectFailed {
-                    detail: Some("refused".into()),
-                },
+                DisconnectReason::connect_failed(Some("refused".into()), None),
                 FailureReason::ConnectFailed,
             ),
             (
-                DisconnectReason::ConnectFailed { detail: None },
+                DisconnectReason::connect_failed(None, None),
                 FailureReason::ConnectFailed,
             ),
             (
@@ -669,14 +736,137 @@ mod tests {
                 "{reason:?}"
             );
         }
-        let timed_out = FailureReport::from(&DisconnectReason::ConnectFailed {
-            detail: Some(long.clone()),
-        });
+        let timed_out =
+            FailureReport::from(&DisconnectReason::connect_failed(Some(long.clone()), None));
         assert_eq!(timed_out.detail, long, "never truncated");
         assert!(timed_out.short.chars().count() < long.chars().count());
         assert_eq!(
-            FailureReport::from(&DisconnectReason::ConnectFailed { detail: None }).detail,
-            DisconnectReason::ConnectFailed { detail: None }.text()
+            FailureReport::from(&DisconnectReason::connect_failed(None, None)).detail,
+            DisconnectReason::connect_failed(None, None).text()
+        );
+    }
+
+    fn summary(made: u32, total_ms: u64) -> AttemptSummary {
+        AttemptSummary {
+            made,
+            of: 3,
+            per_attempt: Some(Duration::from_secs(10)),
+            total: Duration::from_millis(total_ms),
+        }
+    }
+
+    fn attempt(attempt: u32) -> TransportEvent {
+        TransportEvent::Attempt(Attempt {
+            attempt,
+            of: 3,
+            per_attempt: Some(Duration::from_secs(10)),
+        })
+    }
+
+    #[test]
+    fn each_attempt_and_the_sign_in_start_a_clock_against_the_limit_that_can_fire() {
+        let t0 = Instant::now();
+        let secs = Duration::from_secs;
+        let mut c = SessionConnection::new().with_timeout(Some(secs(10)));
+        let shown = |c: &SessionConnection, at| c.clock().map(|clock| clock.label(at));
+
+        c.on_event(&attempt(1));
+        c.sync_clock(t0, false);
+        assert_eq!(
+            shown(&c, t0 + secs(4)).as_deref(),
+            Some("Attempt 1 of 3 - 4.0s / 10s")
+        );
+
+        c.on_event(&attempt(2));
+        assert!(c.sync_clock(t0 + secs(12), false), "a fresh clock");
+        assert_eq!(
+            shown(&c, t0 + secs(13)).as_deref(),
+            Some("Attempt 2 of 3 - 1.0s / 10s")
+        );
+
+        c.signing_in(secs(20));
+        assert!(c.sync_clock(t0 + secs(14), false));
+        let clock = c.clock().expect("a clock");
+        assert_eq!(clock.timeout(), Some(secs(20)), "the sign-in's own limit");
+        assert_eq!(clock.stage(), ConnectStage::SigningIn);
+        assert_eq!(
+            shown(&c, t0 + secs(17)).as_deref(),
+            Some("Signing in - 3.0s / 20s")
+        );
+
+        c.on_event(&attempt(3));
+        c.sync_clock(t0 + secs(30), false);
+        let clock = c.clock().expect("a clock");
+        assert_eq!(
+            clock.timeout(),
+            Some(secs(10)),
+            "back to the attempt's limit"
+        );
+        assert_eq!(clock.stage(), ConnectStage::Attempt { attempt: 3, of: 3 });
+    }
+
+    #[test]
+    fn a_connect_that_gave_up_after_several_attempts_says_so_and_keeps_the_last_error() {
+        let error = "connecting to 10.100.0.144:22 timed out after 10s (opening the connection)";
+        let mut c = SessionConnection::new();
+        c.on_event(&TransportEvent::ConnectGaveUp(summary(3, 34_200)));
+        c.set_connect_error(Some(error.into()));
+        c.on_state(TransportState::Failed(ErrorKind::Connect));
+
+        let ConnectionState::Disconnected(reason) = c.state() else {
+            panic!("disconnected");
+        };
+        assert_eq!(
+            reason,
+            &DisconnectReason::connect_failed(Some(error.into()), Some(summary(3, 34_200)))
+        );
+        let report = FailureReport::from(reason);
+        assert_eq!(report.reason, FailureReason::TimedOut);
+        assert_eq!(
+            report.short,
+            format!("Could not connect after 3 attempts (10s each, 34s in total): {error}")
+        );
+        assert_eq!(report.detail, error, "the raw error, whole");
+        assert!(reason.text().contains("after 3 attempts"));
+    }
+
+    #[test]
+    fn one_attempt_or_a_refused_sign_in_reports_no_attempts() {
+        let mut once = SessionConnection::new();
+        once.on_event(&TransportEvent::ConnectGaveUp(summary(1, 0)));
+        once.on_state(TransportState::Failed(ErrorKind::Connect));
+        assert_eq!(
+            once.state(),
+            &ConnectionState::Disconnected(DisconnectReason::connect_failed(None, None))
+        );
+
+        let mut denied = SessionConnection::new();
+        denied.on_event(&TransportEvent::ConnectGaveUp(summary(2, 12_000)));
+        denied.on_state(TransportState::Failed(ErrorKind::Auth));
+        assert_eq!(
+            denied.state(),
+            &ConnectionState::Disconnected(DisconnectReason::AuthFailed { detail: None })
+        );
+    }
+
+    #[test]
+    fn a_manual_reconnect_forgets_the_attempts_of_the_last_connect() {
+        let mut c = SessionConnection::new();
+        c.on_event(&attempt(3));
+        c.signing_in(Duration::from_secs(20));
+        c.on_event(&TransportEvent::ConnectGaveUp(summary(3, 34_000)));
+        c.on_state(TransportState::Failed(ErrorKind::Connect));
+
+        c.reconnect();
+        c.sync_clock(Instant::now(), false);
+        assert_eq!(
+            c.clock().map(ConnectClock::stage),
+            Some(ConnectStage::Connecting)
+        );
+        c.on_state(TransportState::Failed(ErrorKind::Connect));
+        assert_eq!(
+            c.state(),
+            &ConnectionState::Disconnected(DisconnectReason::connect_failed(None, None))
         );
     }
 
@@ -685,7 +875,7 @@ mod tests {
         for reason in [
             DisconnectReason::ClosedByUser,
             DisconnectReason::Closed,
-            DisconnectReason::ConnectFailed { detail: None },
+            DisconnectReason::connect_failed(None, None),
             DisconnectReason::ConnectionLost {
                 detail: Some("x".into()),
             },

@@ -1471,6 +1471,11 @@ pub fn files_connecting(endpoint: &str) -> String {
     format!("Connecting to {endpoint}")
 }
 
+/// `Connecting to alice@files:22 - attempt 2 of 3`.
+pub fn files_connecting_attempt(endpoint: &str, attempt: u32, of: u32) -> String {
+    format!("Connecting to {endpoint} - attempt {attempt} of {of}")
+}
+
 pub fn files_connected(protocol: &str, endpoint: &str) -> String {
     format!("{protocol} - {endpoint}")
 }
@@ -3731,7 +3736,14 @@ pub fn disconnect_reason(reason: &DisconnectReason) -> String {
     match reason {
         DisconnectReason::ClosedByUser => "closed by you".to_owned(),
         DisconnectReason::Closed => "the connection was closed".to_owned(),
-        DisconnectReason::ConnectFailed { detail } => with("could not connect", detail),
+        DisconnectReason::ConnectFailed {
+            detail,
+            attempts: Some(attempts),
+        } => with(
+            &format!("could not connect {}", connect_attempts_made(attempts)),
+            detail,
+        ),
+        DisconnectReason::ConnectFailed { detail, .. } => with("could not connect", detail),
         DisconnectReason::ConnectionLost { detail } => with("the connection was lost", detail),
         DisconnectReason::Protocol { detail } => with("protocol error", detail),
         DisconnectReason::KeepaliveFailed { detail } => {
@@ -6799,6 +6811,66 @@ pub fn connect_elapsed(
         Some(timeout) => format!("{elapsed} / {}s", timeout.as_secs()),
         None => elapsed,
     }
+}
+
+/// `Attempt 2 of 3 - 4.1s / 10s`; the attempt words only when there are several attempts.
+pub fn connect_attempt(
+    attempt: u32,
+    of: u32,
+    elapsed: std::time::Duration,
+    limit: Option<std::time::Duration>,
+) -> String {
+    let clock = connect_elapsed(elapsed, limit);
+    if of > 1 {
+        format!("Attempt {attempt} of {of} - {clock}")
+    } else {
+        clock
+    }
+}
+
+/// `Signing in - 3.2s / 20s`.
+pub fn connect_signing_in(
+    elapsed: std::time::Duration,
+    limit: Option<std::time::Duration>,
+) -> String {
+    format!("Signing in - {}", connect_elapsed(elapsed, limit))
+}
+
+/// `after 3 attempts (10s each, 34s in total)`: the whole seconds, rounded.
+pub fn connect_attempts_made(summary: &transitus_proto::attempts::AttemptSummary) -> String {
+    let secs = |duration: std::time::Duration| (duration.as_millis() + 500) / 1000;
+    let total = secs(summary.total);
+    match summary.per_attempt {
+        Some(each) => format!(
+            "after {} attempts ({}s each, {total}s in total)",
+            summary.made,
+            secs(each)
+        ),
+        None => format!("after {} attempts ({total}s in total)", summary.made),
+    }
+}
+
+/// The panel line of a connect that gave up after several attempts: `Could not connect after 3
+/// attempts (10s each, 34s in total): <the last attempt's error>`.
+pub fn connect_failed_after(
+    summary: &transitus_proto::attempts::AttemptSummary,
+    error: &str,
+) -> String {
+    format!(
+        "Could not connect {}: {error}",
+        connect_attempts_made(summary)
+    )
+}
+
+/// [`connect_failed_after`] inside a sentence: `could not connect after 3 attempts (...): ...`.
+pub fn connect_failed_after_reason(
+    summary: &transitus_proto::attempts::AttemptSummary,
+    error: &str,
+) -> String {
+    format!(
+        "could not connect {}: {error}",
+        connect_attempts_made(summary)
+    )
 }
 
 pub fn failure_heading(reason: crate::widgets::failure_panel::FailureReason) -> &'static str {

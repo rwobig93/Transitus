@@ -304,6 +304,11 @@ impl SshClient {
         prompter: Arc<dyn AuthPrompter>,
     ) -> Result<AuthSuccess, SshError> {
         let handle = Arc::get_mut(&mut self.handle).ok_or(SshError::HandleShared)?;
+        let _ = self.shared.events.send(SshEvent::SigningIn {
+            host: self.config.host.clone(),
+            port: self.config.port,
+            limit: SIGN_IN_TIMEOUT,
+        });
         let mut session = AuthSession::new(
             handle,
             self.config.username.clone(),

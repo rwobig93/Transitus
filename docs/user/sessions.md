@@ -151,9 +151,22 @@ Select several sessions, right-click inside the selection and choose **Bulk prop
 - Each connection opens in its own tab. In [Session list mode](window-modes.md) it opens in its own window
 - **Disconnect** ends the connection and keeps the tab and its scrollback; choose it in the [tab menu](tiling.md#tab-menu) or press Ctrl+Shift+D. **Reconnect** starts a new connection in the same tab and reads the saved session again, so edits made in its properties window apply on Reconnect; the status bar shows a **Reconnect** button once the tab is disconnected, and the tab menu and Ctrl+Shift+R do the same. In a disconnected terminal tab, pressing Enter reconnects too (the status bar says so)
 - RDP, VNC and serial tabs also reconnect by themselves, and each automatic attempt reads the saved session again like **Reconnect** does. The retry stops, shows the reason and leaves **Reconnect** when the session was deleted or changed its protocol, no longer validates, or an edit needs you (a changed credential, a locked vault, a password to type, another host or port for an RDP or VNC session). Unlike a manual **Reconnect** on a deleted session, which reconnects with the settings the tab had, an automatic retry does not continue
-- SSH and Telnet do not reconnect by themselves, so a changed host key cannot be hidden by a silent retry. Serial sessions reconnect when the device comes back after being unplugged
+- SSH, Telnet and FTP do not reconnect by themselves once connected, so a changed host key cannot be hidden by a silent retry. Serial sessions reconnect when the device comes back after being unplugged
 - Closing a tab ends its connection and frees its scrollback
 - When a connection fails, the tab shows the reason and **Retry**. **Show detail** opens a window with the session, protocol, server, time and the complete error, which can be selected and copied with **Copy**. Each tab has one such window; asking again brings it forward
+
+### Connecting
+
+SSH, SFTP, SCP, Telnet and FTP sessions make the **Connect attempts** of the session, each limited to its **Connect timeout** (see [Create and edit a session](#create-and-edit-a-session)):
+
+- While a terminal tab connects, the middle of the tab shows the attempt and how long it has taken against the limit that can end it, for example `Attempt 2 of 3 - 4.1s / 10s`. With one attempt only the time is shown. The limit is left out once the time has passed it
+- The connect timeout covers opening the connection and the server's greeting. Signing in to an SSH server has its own limit of 20 seconds: once it starts the tab shows `Signing in - 3.2s / 20s`
+- Time spent waiting for you (a host key question, a password, the vault unlock) does not count
+- Through a jump host or proxy every hop gets the connect timeout, and the next attempt opens the whole chain again. The tab then shows the attempt and the time without a limit
+- A failed attempt is tried again after a 2 second pause only when another attempt may help: the server refused or did not answer, or the connection broke off before signing in. A refused password or key, a rejected host key or certificate, a cancelled question and a sign-in that ran out of time are not tried again, so a wrong password cannot lock the account
+- Disconnect during the pause stops at once
+- When every attempt failed the tab says so, for example `Could not connect after 3 attempts (10s each, 34s in total): connecting to 10.100.0.144:22 timed out after 10s`. The total includes the pauses. **Show detail** shows the complete error of the last attempt
+- File-manager tabs show the attempt in their top line instead ([File-manager sessions](sftp.md#file-manager-sessions))
 
 When you close and reopen Transitus, a saved tab layout is offered for restore: **Restore** reconnects the terminal, RDP and VNC tabs, **Start fresh** discards it
 

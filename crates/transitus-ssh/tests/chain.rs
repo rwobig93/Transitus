@@ -899,6 +899,46 @@ async fn silent_proxy_times_out_instead_of_hanging() {
 }
 
 #[tokio::test]
+async fn the_attempt_timeout_bounds_a_silent_ssh_hop_whatever_its_own_config_says() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hold = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    let env = TestEnv::default();
+    env.ssh.lock().unwrap().insert(
+        port,
+        HopAuth {
+            password: "unused",
+            verifier: Arc::new(PinnedHostKeys::new([])),
+        },
+    );
+    let limit = Duration::from_millis(300);
+    let connector = ChainConnector::new(Arc::new(env)).with_attempt_timeout(limit);
+    let chain = ProxyChain::new(ssh_hops(&[port]), "target.example", 22).unwrap();
+
+    let started = Instant::now();
+    let err = bounded(connector.open(&chain)).await.unwrap_err();
+
+    assert!(
+        matches!(
+            err.hop_failure(),
+            Some(HopFailure::Ssh(SshError::Timeout { timeout, .. })) if *timeout == limit
+        ),
+        "{err}"
+    );
+    assert!(err.retryable(), "a silent hop may answer the next attempt");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "not the hop's 10 s"
+    );
+    hold.abort();
+}
+
+#[tokio::test]
 async fn an_app_wide_socks4_proxy_sends_its_user_id_and_reaches_the_target() {
     // SOCKS4 needs an address; SOCKS4a hands the proxy a host name to resolve.
     for (version, tag, host) in [

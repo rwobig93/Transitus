@@ -7,6 +7,11 @@
 //!
 //! # Defaults for what the model does not say (reported as gaps)
 //!
+//! - Connect attempts: SSH (direct or through a chain), SFTP, SCP and Telnet make the attempts
+//!   the session resolves, each bounded by its per-attempt timeout (every hop of a chain too; a
+//!   retry opens the whole chain again), with a fixed pause between them. Only a failure that
+//!   may pass is tried again: never a refused sign-in or host key, a cancelled prompt or a
+//!   sign-in that ran out of time.
 //! - Reconnect: off for SSH and Telnet (a silent reconnect could hide a host key change),
 //!   on for serial (5-9 reconnect-on-unplug, always shown as "Reconnecting"); a saved serial
 //!   session is read again before each attempt and stops reconnecting once it is gone or no
@@ -47,6 +52,7 @@ use transitus_core::storage::LoadError;
 use transitus_local::{
     LocalShellTransport, PtyBackend, ShellExit, ShellLaunch, SystemEnv, local_policy,
 };
+use transitus_proto::attempts::{Attempt, ConnectAttempts};
 use transitus_proto::keepalive::{CustomKeepaliveHook, KeepaliveHooks, ProtocolKeepaliveHook};
 use transitus_proto::lifecycle::{ConnectionLifecycle, ReconnectPolicy, Refresh};
 use transitus_proto::transport::{
@@ -58,6 +64,7 @@ use transitus_ssh::agent::{AgentSigner, SystemAgent};
 use transitus_ssh::auth::{AuthMethodKind, AuthOrder, AuthRegistry, OrderDecider, PasswordSource};
 use transitus_ssh::client::{SshClient, SshConnectConfig};
 use transitus_ssh::credentials::{CredentialError, CredentialProvider, VaultCredentials};
+use transitus_ssh::error::SshError;
 use transitus_ssh::events::SshEvent;
 use transitus_ssh::fido::{CounterStore, FidoKeySource, FidoKeySpec, FidoSigner};
 use transitus_ssh::gssapi::{KerberosBackend, KerberosConfig};
@@ -278,6 +285,22 @@ impl Launch {
         )
     }
 
+    /// Starts `transport` under a lifecycle that makes `attempts` at its first connect and never
+    /// reconnects, capturing its connect errors.
+    pub fn attempting<T: Transport>(
+        transport: T,
+        target: ConnectTarget,
+        attempts: ConnectAttempts,
+        keepalive: Option<(KeepaliveProfile, KeepaliveHooks)>,
+    ) -> Self {
+        let errors = ErrorSlot::default();
+        let transport = ErrorCapture::new(transport, errors.clone());
+        Self::with_lifecycle(
+            ConnectionLifecycle::spawn_attempting(transport, target, attempts, keepalive),
+            errors,
+        )
+    }
+
     /// [`spawn`](Self::spawn), with `refresh` run before every automatic reconnect: it may
     /// change the transport and the target, or stop reconnecting with the reason the tab shows.
     pub fn spawn_refreshing<T: Transport>(
@@ -347,9 +370,9 @@ pub trait Connector {
 }
 
 /// Dials authenticated SSH connections that run no shell, for file sessions (`files`): the
-/// verifier, prompts, credentials, algorithms and jump chain a terminal session to the same
-/// target uses, without agent or X11 forwarding and port forwards. Every [`dial`](Self::dial)
-/// is a new connection, so a reconnect dials again.
+/// verifier, prompts, credentials, algorithms, jump chain and connect attempts a terminal
+/// session to the same target uses, without agent or X11 forwarding and port forwards. Every
+/// [`dial`](Self::dial) is a new connection, so a reconnect dials again.
 #[derive(Clone)]
 pub struct SshDialer {
     config: SshConnectConfig,
@@ -357,6 +380,7 @@ pub struct SshDialer {
     registry: AuthRegistry,
     prompter: Arc<dyn AuthPrompter>,
     chain: Option<(ChainConnector, ProxyChain)>,
+    attempts: ConnectAttempts,
     /// The algorithm profile's standing legacy warning, when it needs one.
     pub legacy: Option<String>,
     /// The standing notice that the port knock is not sent: through a jump host or proxy, or
@@ -371,38 +395,57 @@ impl SshDialer {
         self.config.keepalive.as_ref()
     }
 
-    /// Connects and authenticates; the error is the text to show.
+    /// Connects and authenticates (see [`dial_reporting`](Self::dial_reporting)).
     pub fn dial(&self) -> BoxFuture<'static, Result<SshClient, String>> {
+        self.dial_reporting(|_| {})
+    }
+
+    /// Connects and authenticates, making the session's attempts (a retry opens the whole chain
+    /// again); `report` hears each attempt as it starts. The error is the text to show: the
+    /// last attempt's, after the attempts made when there were several.
+    pub fn dial_reporting(
+        &self,
+        report: impl FnMut(Attempt) + Send + 'static,
+    ) -> BoxFuture<'static, Result<SshClient, String>> {
         let dialer = self.clone();
         Box::pin(async move {
-            let Self {
-                config,
-                verifier,
-                registry,
-                prompter,
-                chain,
-                ..
-            } = dialer;
-            match chain {
-                None => {
-                    let mut client = SshClient::connect(config, verifier)
-                        .await
-                        .map_err(|err| err.to_string())?;
-                    if let Err(err) = client.authenticate(&registry, prompter).await {
-                        let _ = client.disconnect().await;
-                        return Err(err.to_string());
+            dialer
+                .attempts
+                .run(|| dialer.dial_once(), |failed| failed.1, report)
+                .await
+                .map_err(|gave_up| {
+                    let (text, _) = gave_up.error;
+                    if gave_up.summary.retried() {
+                        crate::strings::connect_failed_after_reason(&gave_up.summary, &text)
+                    } else {
+                        text
                     }
-                    Ok(client)
-                }
-                Some((connector, chain)) => {
-                    let setup = SshHopSetup::new(config, verifier, registry, prompter);
-                    connector
-                        .open_ssh(&chain, setup)
-                        .await
-                        .map_err(|err| err.to_string())
-                }
-            }
+                })
         })
+    }
+
+    /// One attempt; the error is its text and whether another attempt may pass.
+    async fn dial_once(&self) -> Result<SshClient, (String, bool)> {
+        let config = self.config.clone();
+        let (verifier, prompter) = (self.verifier.clone(), self.prompter.clone());
+        match &self.chain {
+            None => {
+                let failed = |err: SshError| (err.to_string(), err.retryable());
+                let mut client = SshClient::connect(config, verifier).await.map_err(failed)?;
+                if let Err(err) = client.authenticate(&self.registry, prompter).await {
+                    let _ = client.disconnect().await;
+                    return Err(failed(err));
+                }
+                Ok(client)
+            }
+            Some((connector, chain)) => {
+                let setup = SshHopSetup::new(config, verifier, self.registry.clone(), prompter);
+                connector
+                    .open_ssh(chain, setup)
+                    .await
+                    .map_err(|err| (err.to_string(), err.retryable()))
+            }
+        }
     }
 }
 
@@ -943,6 +986,9 @@ struct SshShared {
     events: broadcast::Sender<SshEvent>,
     /// The admin policy forbids port knocking: no knock is sent to the destination or a hop.
     knock_forbidden: Shared<bool>,
+    /// How long one attempt may take to connect and shake hands, at every hop and the
+    /// destination.
+    per_attempt: Duration,
 }
 
 impl SshShared {
@@ -977,6 +1023,7 @@ impl SshShared {
             .validate()
             .map_err(|err| crate::strings::knock_invalid(&err))?;
         let mut config = SshConnectConfig::new(host, port, self.username.clone()).with_knock(knock);
+        config.connect_timeout = self.per_attempt;
         self.profiles
             .algorithms(profile, custom)?
             .apply_to(&mut config, &self.profiles.rules.host_keys)
@@ -1386,10 +1433,17 @@ impl SystemConnector {
         profiles
     }
 
-    /// What every SSH connection of one launch shares (destination and jump hops). With a
-    /// `tab`, its prompts and host key questions are asked for that tab; the verifier behind
-    /// them stays the one shared by every connection.
-    fn shared(&self, username: &str, profiles: ProfileSet, tab: Option<TabId>) -> SshShared {
+    /// What every SSH connection of one launch shares (destination and jump hops), each
+    /// attempt of which may take `per_attempt` to connect and shake hands. With a `tab`, its
+    /// prompts and host key questions are asked for that tab; the verifier behind them stays
+    /// the one shared by every connection.
+    fn shared(
+        &self,
+        username: &str,
+        profiles: ProfileSet,
+        tab: Option<TabId>,
+        per_attempt: Duration,
+    ) -> SshShared {
         let (verifier, prompter): (Arc<dyn HostKeyVerifier>, Arc<dyn AuthPrompter>) = match tab {
             Some(tab) => (
                 Arc::new(TabVerifier::new(tab, self.env.verifier.clone())),
@@ -1406,6 +1460,7 @@ impl SystemConnector {
             profiles,
             events: broadcast::channel(64).0,
             knock_forbidden: self.env.knock_forbidden.clone(),
+            per_attempt,
         }
     }
 
@@ -1421,7 +1476,10 @@ impl SystemConnector {
     }
 
     fn chain_connector(&self, shared: SshShared) -> ChainConnector {
-        ChainConnector::new(Arc::new(AppChainEnv(shared))).with_probe(self.env.chain_probe.clone())
+        let per_attempt = shared.per_attempt;
+        ChainConnector::new(Arc::new(AppChainEnv(shared)))
+            .with_probe(self.env.chain_probe.clone())
+            .with_attempt_timeout(per_attempt)
     }
 
     fn launch_ssh(
@@ -1442,7 +1500,10 @@ impl SystemConnector {
         let legacy = profiles
             .algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref())?
             .legacy_report();
-        let shared = self.shared(&username, profiles, Some(tab)).noting(ssh);
+        let attempts = ConnectAttempts::from(&ssh.connect);
+        let shared = self
+            .shared(&username, profiles, Some(tab), ssh.connect.per_attempt())
+            .noting(ssh);
         let registry = self.env.auth.registry(
             &ssh.auth_method,
             ssh.credential,
@@ -1503,13 +1564,13 @@ impl SystemConnector {
                     request,
                 );
                 let keepalive = transport.keepalive();
-                let mut launch = Launch::spawn(
+                let mut launch = Launch::attempting(
                     SshTap {
                         inner: transport,
                         tap: tap.clone(),
                     },
                     ConnectTarget::new(""),
-                    ReconnectPolicy::default(),
+                    attempts,
                     keepalive,
                 );
                 launch.ssh_probe = Some(probe);
@@ -1530,12 +1591,8 @@ impl SystemConnector {
                     events: broadcast::channel(16).0,
                 };
                 let keepalive = transport.keepalive();
-                let mut launch = Launch::spawn(
-                    transport,
-                    ConnectTarget::new(""),
-                    ReconnectPolicy::default(),
-                    keepalive,
-                );
+                let mut launch =
+                    Launch::attempting(transport, ConnectTarget::new(""), attempts, keepalive);
                 launch.ssh_probe = Some(self.env.chain_probe.clone());
                 launch
             }
@@ -1571,7 +1628,9 @@ impl SystemConnector {
         let legacy = profiles
             .algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref())?
             .legacy_report();
-        let shared = self.shared(&username, profiles, None).noting(ssh);
+        let shared = self
+            .shared(&username, profiles, None, ssh.connect.per_attempt())
+            .noting(ssh);
         let registry = self.env.auth.registry(
             &ssh.auth_method,
             ssh.credential,
@@ -1595,6 +1654,7 @@ impl SystemConnector {
             registry,
             prompter: shared.prompter.clone(),
             chain,
+            attempts: ConnectAttempts::from(&ssh.connect),
             legacy: legacy.needs_warning().then(|| legacy.summary()),
             knock_notice: ssh
                 .knock_warning(shared.knock_forbidden.get())
@@ -1628,26 +1688,18 @@ impl SystemConnector {
                 },
             )
         });
+        let connect = config.connect_settings();
+        let attempts = ConnectAttempts::from(&connect);
         let mut launch = match chain {
-            None => Launch::spawn(
-                transport,
-                connect_target(config),
-                ReconnectPolicy::default(),
-                keepalive,
-            ),
+            None => Launch::attempting(transport, connect_target(config), attempts, keepalive),
             Some((chain, username)) => {
-                let shared = self.shared(username, profiles, Some(tab));
+                let shared = self.shared(username, profiles, Some(tab), connect.per_attempt());
                 let tunneled = TunneledTelnet {
                     inner: transport,
                     connector: self.chain_connector(shared),
                     chain: chain.clone(),
                 };
-                Launch::spawn(
-                    tunneled,
-                    ConnectTarget::new(""),
-                    ReconnectPolicy::default(),
-                    keepalive,
-                )
+                Launch::attempting(tunneled, ConnectTarget::new(""), attempts, keepalive)
             }
         };
         launch.sources.telnet_options = Some(options);
@@ -1749,7 +1801,13 @@ impl Connector for SystemConnector {
             dir.and_then(ProfileSet::default_keepalive),
             ProfileProtocol::Ssh,
         );
-        Some(self.chain_connector(self.shared(username, profiles, tab)))
+        let shared = self.shared(
+            username,
+            profiles,
+            tab,
+            transitus_ssh::client::DEFAULT_CONNECT_TIMEOUT,
+        );
+        Some(self.chain_connector(shared))
     }
 
     fn dialer(&self, spec: &ConnectSpec) -> Result<SshDialer, String> {
@@ -2237,6 +2295,9 @@ mod tests {
         SshHop::from_session(&session).expect("an SSH session is a jump host")
     }
 
+    /// The limit of one attempt the tests' SSH connections share.
+    const HOP_ATTEMPT: Duration = Duration::from_secs(7);
+
     /// What the chain's environment hands the connector for `hop`.
     async fn hop_setup(
         connector: &SystemConnector,
@@ -2246,6 +2307,7 @@ mod tests {
             "alice",
             connector.profiles(None, ProfileProtocol::Ssh),
             None,
+            HOP_ATTEMPT,
         ));
         env.ssh_hop(hop).await
     }
@@ -2262,6 +2324,10 @@ mod tests {
                 .await
                 .unwrap_or_else(|err| panic!("{err}"));
             assert_eq!(setup.config.username, expected);
+            assert_eq!(
+                setup.config.connect_timeout, HOP_ATTEMPT,
+                "a hop connects within the limit of one attempt"
+            );
         }
     }
 
@@ -2426,6 +2492,7 @@ mod tests {
             forward_policy: ForwardPolicy::LOOPBACK_ONLY,
             inherited_login: None,
             hop_logins: Vec::new(),
+            connect: transitus_core::model::ConnectAttemptsSettings::SSH,
         }
     }
 
@@ -2874,6 +2941,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_dial_whose_sign_in_fails_is_not_tried_again() {
+        let server = super::super::test_support::SshServer::start().await;
+        let mut connector = connector(false, AlgorithmPolicy::default());
+        connector.env.verifier = Arc::new(PinnedHostKeys::new([server.host_key.clone()]));
+        connector.env.prompter = Arc::new(CountingPrompter::default());
+        let target = SshTarget {
+            port: server.addr.port(),
+            ..direct_target(false)
+        };
+        let dialer = connector
+            .ssh_dialer(&target, None, ProfileProtocol::Sftp)
+            .unwrap_or_else(|err| panic!("{err}"));
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let Err(err) = super::super::test_support::bounded(
+            dialer.dial_reporting(move |attempt| log.lock().unwrap().push(attempt)),
+        )
+        .await
+        else {
+            panic!("signed in without a password");
+        };
+
+        assert_eq!(seen.lock().unwrap().len(), 1, "{err}");
+        assert!(!err.contains("attempts"), "{err}");
+    }
+
+    #[tokio::test]
     async fn a_password_session_with_a_key_credential_signs_in_with_the_key() {
         let key = random_key();
         let server =
@@ -3004,7 +3099,7 @@ mod tests {
         let mut connector = connector(false, AlgorithmPolicy::default());
         connector.env.verifier = Arc::new(KnownHostsVerifier::new(store, Arc::new(hub)));
         let verifier = connector
-            .shared("alice", ProfileSet::default(), None)
+            .shared("alice", ProfileSet::default(), None, HOP_ATTEMPT)
             .noting(target)
             .verifier;
         let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("key");
@@ -3237,6 +3332,7 @@ mod tests {
             "alice",
             connector.profiles(None, ProfileProtocol::Ssh),
             None,
+            HOP_ATTEMPT,
         ))
     }
 

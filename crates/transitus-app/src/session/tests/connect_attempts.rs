@@ -1,0 +1,107 @@
+//! A terminal session's first connect makes the attempts the session resolves: the tab's
+//! connecting view counts each against the per-attempt limit, the failure names the attempts
+//! made, and a refused sign-in is never tried again.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use transitus_serial::fake::FakeBackend;
+use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
+
+use super::{
+    ConnectionState, DisconnectReason, Harness, SshServer, TabId, close_tab, connect, quick,
+    ssh_spec, state, system, system_harness,
+};
+use crate::panels::session_tree::QuickProtocol;
+use crate::session::prompt::PromptHub;
+use crate::session::test_support::{ClosedPort, bounded};
+use crate::workspace::SessionOverlay;
+
+/// Pumps `tab` until it is disconnected, collecting the labels its connecting view showed (cut
+/// at the clock's tenths, so each attempt and limit is one entry).
+async fn labels_until_down(h: &mut Harness, tab: TabId) -> BTreeSet<String> {
+    let mut labels = BTreeSet::new();
+    bounded(async {
+        loop {
+            h.pump();
+            let now = Instant::now();
+            h.sessions.sync_connect_clocks(now, |_| false);
+            if let Some(SessionOverlay::Connecting {
+                clock: Some(clock), ..
+            }) = h.sessions.tab_overlay(tab)
+            {
+                let label = clock.label(now);
+                let words = label.split(" - ").next().unwrap_or_default().to_owned();
+                let limit = label.rsplit(" / ").next().filter(|_| label.contains(" / "));
+                labels.insert(format!("{words} / {}", limit.unwrap_or("-")));
+            }
+            if state(h, tab).is_disconnected() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    labels
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_telnet_port_takes_every_attempt_against_its_limit_and_says_so() {
+    let closed = ClosedPort::reserve();
+    let mut h = system_harness(None, FakeBackend::new());
+
+    let tab = connect(&mut h, quick(QuickProtocol::Telnet, closed.port()));
+    let labels = labels_until_down(&mut h, tab).await;
+
+    for attempt in 1..=3 {
+        assert!(
+            labels.contains(&format!("Attempt {attempt} of 3 / 15s")),
+            "{labels:?}"
+        );
+    }
+    let ConnectionState::Disconnected(DisconnectReason::ConnectFailed {
+        detail: Some(detail),
+        attempts: Some(summary),
+    }) = state(&h, tab)
+    else {
+        panic!("{:?}", state(&h, tab));
+    };
+    assert_eq!((summary.made, summary.of), (3, 3));
+    assert_eq!(summary.per_attempt, Some(Duration::from_secs(15)));
+    assert!(summary.total >= Duration::from_secs(4), "two pauses");
+    assert!(detail.contains(&closed.port().to_string()), "{detail}");
+    close_tab(&mut h, tab);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_ssh_password_is_not_tried_again() {
+    let server = SshServer::start().await;
+    let (hub, rx) = PromptHub::new();
+    let verifier: Arc<dyn HostKeyVerifier> =
+        Arc::new(PinnedHostKeys::new(Some(server.host_key.clone())));
+    let mut h =
+        Harness::new(system(verifier, hub, FakeBackend::new())).answering(rx, Some("wrong"));
+
+    let tab = connect(&mut h, ssh_spec(&server));
+    let labels = labels_until_down(&mut h, tab).await;
+
+    assert!(
+        matches!(
+            state(&h, tab),
+            ConnectionState::Disconnected(DisconnectReason::AuthFailed { .. })
+        ),
+        "{:?}",
+        state(&h, tab)
+    );
+    assert!(labels.contains("Attempt 1 of 3 / 10s"), "{labels:?}");
+    assert!(
+        labels.iter().all(|label| !label.starts_with("Attempt 2")),
+        "one attempt only: {labels:?}"
+    );
+    assert!(
+        labels.contains("Signing in / 20s"),
+        "the sign-in shows its own limit: {labels:?}"
+    );
+    close_tab(&mut h, tab);
+}

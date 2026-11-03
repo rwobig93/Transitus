@@ -244,7 +244,7 @@ impl SessionStatus {
                 }
                 self.negotiated = Some(negotiated.clone());
             }
-            SshEvent::AuthAttempt { .. } => {}
+            SshEvent::SigningIn { .. } | SshEvent::AuthAttempt { .. } => {}
             SshEvent::AuthSucceeded { label, .. } => {
                 self.auth = Some(clean_remote_text(label, MAX_BANNER_CHARS));
             }

@@ -1,11 +1,12 @@
 //! The connecting view of a session tab: a spinner, what is going on and how long the connect
-//! has taken against the protocol's connect timeout (the limit is left out once the time has
-//! reached it).
+//! has taken against the limit that can end it now (the limit is left out once the time has
+//! reached it): "Attempt 2 of 3 - 4.1s / 10s" while an attempt connects, "Signing in - 3.2s /
+//! 20s" once it signs in.
 //!
-//! [`ConnectClock`] is the model: started when a connect begins, paused while a prompt (host
-//! key, password, certificate, vault unlock) waits on the user, so it shows what the enforced
-//! timeout counts. [`ConnectingView`] draws it in a centred card; the app redraws every
-//! [`TICK`] only while a tab is connecting.
+//! [`ConnectClock`] is the model: started when an attempt or a [`ConnectStage`] begins, paused
+//! while a prompt (host key, password, certificate, vault unlock) waits on the user, so it
+//! shows what the enforced timeout counts. [`ConnectingView`] draws it in a centred card; the
+//! app redraws every [`TICK`] only while a tab is connecting.
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -26,6 +27,18 @@ pub const CARD_WIDTH: f32 = 520.0;
 const SPINNER_SIZE: f32 = 28.0;
 const DOTS: usize = 8;
 
+/// What a connect is doing, which names the limit its clock counts against.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConnectStage {
+    /// Connecting, with no attempt count to show.
+    #[default]
+    Connecting,
+    /// Attempt `attempt` (from 1) of `of`; shown only when there is more than one.
+    Attempt { attempt: u32, of: u32 },
+    /// Signing in, which has a limit of its own.
+    SigningIn,
+}
+
 /// How long a connect has taken, leaving out the time prompts waited on the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConnectClock {
@@ -34,6 +47,7 @@ pub struct ConnectClock {
     paused: Duration,
     paused_since: Option<Instant>,
     timeout: Option<Duration>,
+    stage: ConnectStage,
 }
 
 impl ConnectClock {
@@ -45,7 +59,15 @@ impl ConnectClock {
             paused: Duration::ZERO,
             paused_since: None,
             timeout,
+            stage: ConnectStage::Connecting,
         }
+    }
+
+    /// This clock counting `stage`.
+    #[must_use]
+    pub fn at(mut self, stage: ConnectStage) -> Self {
+        self.stage = stage;
+        self
     }
 
     /// Pauses or resumes at `now`; whether that changed anything.
@@ -70,6 +92,11 @@ impl ConnectClock {
         self.timeout
     }
 
+    #[cfg(test)]
+    pub fn stage(&self) -> ConnectStage {
+        self.stage
+    }
+
     /// The connect time up to `now`, paused time left out.
     pub fn elapsed(&self, now: Instant) -> Duration {
         let until = self.paused_since.unwrap_or(now);
@@ -80,11 +107,18 @@ impl ConnectClock {
 
     /// `0.8s / 30s`, or `0.8s` without a timeout or once the time has reached it (waits the
     /// clock cannot see, like an agent confirmation, and the budgets of jump hops would
-    /// otherwise show a limit that is already passed).
+    /// otherwise show a limit that is already passed), after the stage: `Attempt 2 of 3 - ...`
+    /// or `Signing in - ...`.
     pub fn label(&self, now: Instant) -> String {
         let elapsed = self.elapsed(now);
         let timeout = self.timeout.filter(|timeout| elapsed < *timeout);
-        strings::connect_elapsed(elapsed, timeout)
+        match self.stage {
+            ConnectStage::Connecting => strings::connect_elapsed(elapsed, timeout),
+            ConnectStage::Attempt { attempt, of } => {
+                strings::connect_attempt(attempt, of, elapsed, timeout)
+            }
+            ConnectStage::SigningIn => strings::connect_signing_in(elapsed, timeout),
+        }
     }
 }
 
@@ -239,6 +273,39 @@ mod tests {
         clock.set_paused(false, t0 + secs(50.0));
         assert_eq!(clock.label(t0 + secs(60.0)), "20.0s / 30s");
         assert_eq!(clock.label(t0 + secs(75.0)), "35.0s");
+    }
+
+    #[test]
+    fn an_attempt_names_its_number_only_when_there_are_several() {
+        let t0 = Instant::now();
+        let second = ConnectClock::start(t0, Some(secs(10.0)))
+            .at(ConnectStage::Attempt { attempt: 2, of: 3 });
+        assert_eq!(second.label(t0 + secs(4.15)), "Attempt 2 of 3 - 4.1s / 10s");
+        assert_eq!(second.label(t0 + secs(12.0)), "Attempt 2 of 3 - 12.0s");
+
+        let only = ConnectClock::start(t0, Some(secs(10.0)))
+            .at(ConnectStage::Attempt { attempt: 1, of: 1 });
+        assert_eq!(only.label(t0 + secs(4.15)), "4.1s / 10s");
+    }
+
+    #[test]
+    fn signing_in_shows_its_own_limit() {
+        let t0 = Instant::now();
+        let clock = ConnectClock::start(t0, Some(secs(20.0))).at(ConnectStage::SigningIn);
+        assert_eq!(clock.label(t0 + secs(3.2)), "Signing in - 3.2s / 20s");
+    }
+
+    #[test]
+    fn the_view_shows_the_attempt_label() {
+        let t0 = Instant::now();
+        let clock = ConnectClock::start(t0, Some(secs(10.0)))
+            .at(ConnectStage::Attempt { attempt: 1, of: 3 });
+        let view: Element<'_, ()> =
+            ConnectingView::new("Connecting", Some(&clock), t0 + secs(0.5)).view();
+        assert_eq!(
+            probe::connecting(view)[0].elapsed.as_deref(),
+            Some("Attempt 1 of 3 - 0.5s / 10s")
+        );
     }
 
     #[test]

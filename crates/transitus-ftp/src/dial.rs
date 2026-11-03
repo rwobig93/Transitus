@@ -55,6 +55,12 @@ impl fmt::Debug for Dialed {
 pub trait Dialer: Send + Sync {
     fn dial<'a>(&'a self, host: &'a str, port: u16) -> BoxFuture<'a, io::Result<Dialed>>;
 
+    /// Whether every step of a dial is bounded by the dialer itself (the hops of a chain, which
+    /// may also wait on the user signing in), so the connect timeout does not bound it whole.
+    fn bounds_hops(&self) -> bool {
+        false
+    }
+
     /// Checks the connections the dialer keeps between dials (shared jump hops) and drops the
     /// ones that do not answer.
     fn keepalive(&self) -> BoxFuture<'_, ()> {
@@ -121,6 +127,10 @@ impl Dialer for ChainDialer {
                 .map_err(io::Error::other)?;
             Ok(Dialed::tunnelled(Box::new(tunnel)))
         })
+    }
+
+    fn bounds_hops(&self) -> bool {
+        true
     }
 
     fn keepalive(&self) -> BoxFuture<'_, ()> {

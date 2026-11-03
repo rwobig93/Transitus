@@ -77,6 +77,12 @@ pub enum SshEvent {
     Banner(String),
     /// Key exchange finished with these algorithms.
     Negotiated(NegotiatedAlgorithms),
+    /// Signing in to `host`:`port` starts; it may take `limit`, waits on the user left out.
+    SigningIn {
+        host: String,
+        port: u16,
+        limit: std::time::Duration,
+    },
     /// The negotiator is about to try `method` (`label` is the method's display label).
     AuthAttempt {
         method: AuthMethodKind,

@@ -211,6 +211,45 @@ async fn exercise_everything(options: Options) {
 }
 
 #[tokio::test]
+async fn a_server_that_never_greets_fails_at_the_connect_timeout_not_the_reply_timeout() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let hold = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    let config = FtpConnectConfig::new(
+        "127.0.0.1",
+        port,
+        FtpSecurity::Plain,
+        USER,
+        Secret::new(PASSWORD.to_owned()),
+    )
+    .with_connect_timeout(Duration::from_millis(200));
+    assert!(config.timeout > Duration::from_secs(5));
+
+    let started = std::time::Instant::now();
+    let Err(err) = bounded(transitus_ftp::FtpClient::connect(
+        &config,
+        Arc::new(TcpDialer),
+        None,
+    ))
+    .await
+    else {
+        panic!("connected without a greeting");
+    };
+
+    assert!(matches!(err, FtpError::Timeout(_)), "{err}");
+    assert!(err.retryable());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    hold.abort();
+}
+
+#[tokio::test]
 async fn plain_ftp_lists_transfers_and_manages_files() {
     exercise_everything(Options::plain()).await;
 }

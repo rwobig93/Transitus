@@ -1806,8 +1806,18 @@ impl Sessions {
                 }
             }
             PumpEvent::Ssh(event) => {
-                if let transitus_ssh::events::SshEvent::SessionEnded { end } = &event {
-                    entry.connection.set_session_ended(end.describe());
+                use transitus_ssh::events::SshEvent;
+                match &event {
+                    SshEvent::SessionEnded { end } => {
+                        entry.connection.set_session_ended(end.describe());
+                    }
+                    // A jump host signing in leaves the destination's attempt counting.
+                    SshEvent::SigningIn { host, port, limit }
+                        if entry.spec.host_port() == Some((host.as_str(), *port)) =>
+                    {
+                        entry.connection.signing_in(*limit);
+                    }
+                    _ => {}
                 }
                 entry.status.on_ssh_event(&event);
             }

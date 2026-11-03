@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use transitus_core::model::KeepaliveProfile;
 
+use crate::attempts::{AttemptRun, ConnectAttempts};
 use crate::keepalive::{ActivityTracker, KeepaliveHooks, KeepaliveScheduler};
 use crate::transport::{
     ConnectTarget, ErrorKind, Transport, TransportError, TransportEvent, TransportHalves,
@@ -140,7 +141,32 @@ impl ConnectionLifecycle {
         policy: ReconnectPolicy,
         keepalive: Option<(KeepaliveProfile, KeepaliveHooks)>,
     ) -> Self {
-        Self::spawn_with(transport, target, policy, keepalive, None)
+        Self::spawn_with(
+            transport,
+            target,
+            (policy, ConnectAttempts::once()),
+            keepalive,
+            None,
+        )
+    }
+
+    /// Spawns a lifecycle whose first connect makes up to `attempts` (an attempt starts again
+    /// only after a failure [`TransportError::retryable`] allows, each announced as
+    /// [`TransportEvent::Attempt`], [`TransportEvent::ConnectGaveUp`] before it fails) and that
+    /// never reconnects once the connection is lost.
+    pub fn spawn_attempting<T: Transport>(
+        transport: T,
+        target: ConnectTarget,
+        attempts: ConnectAttempts,
+        keepalive: Option<(KeepaliveProfile, KeepaliveHooks)>,
+    ) -> Self {
+        Self::spawn_with(
+            transport,
+            target,
+            (ReconnectPolicy::default(), attempts),
+            keepalive,
+            None,
+        )
     }
 
     /// [`spawn`](Self::spawn), with `refresh` run before every connect
@@ -152,13 +178,19 @@ impl ConnectionLifecycle {
         keepalive: Option<(KeepaliveProfile, KeepaliveHooks)>,
         refresh: Refresh<T>,
     ) -> Self {
-        Self::spawn_with(transport, target, policy, keepalive, Some(refresh))
+        Self::spawn_with(
+            transport,
+            target,
+            (policy, ConnectAttempts::once()),
+            keepalive,
+            Some(refresh),
+        )
     }
 
     fn spawn_with<T: Transport>(
         transport: T,
         target: ConnectTarget,
-        policy: ReconnectPolicy,
+        (policy, attempts): (ReconnectPolicy, ConnectAttempts),
         keepalive: Option<(KeepaliveProfile, KeepaliveHooks)>,
         refresh: Option<Refresh<T>>,
     ) -> Self {
@@ -173,6 +205,7 @@ impl ConnectionLifecycle {
             transport,
             target,
             policy,
+            attempts,
             commands: commands_rx,
             data_tx,
             events: events.clone(),
@@ -257,6 +290,8 @@ struct Supervisor<T: Transport> {
     transport: T,
     target: ConnectTarget,
     policy: ReconnectPolicy,
+    /// The attempts of the first connect.
+    attempts: ConnectAttempts,
     commands: mpsc::Receiver<Command>,
     data_tx: mpsc::Sender<Vec<u8>>,
     events: broadcast::Sender<TransportEvent>,
@@ -306,6 +341,8 @@ impl<T: Transport> Supervisor<T> {
     async fn run(mut self) {
         let mut attempt: u32 = 0;
         let mut first = true;
+        // The attempts of the first connect; gone once it connected or gave up.
+        let mut initial: Option<AttemptRun> = Some(self.attempts.start());
         loop {
             if !std::mem::take(&mut first)
                 && let Some(refresh) = &mut self.refresh
@@ -314,12 +351,23 @@ impl<T: Transport> Supervisor<T> {
                 self.set_state(TransportState::Failed(err.kind()));
                 return;
             }
+            if let Some(run) = &mut initial {
+                let _ = self.events.send(TransportEvent::Attempt(run.begin()));
+            }
             self.set_state(TransportState::Connecting);
             let connected = tokio::select! {
                 _ = self.cancel.cancelled() => return,
                 result = self.transport.connect(self.target.clone()) => result,
             };
             if let Err(err) = connected {
+                if let Some(pause) = initial.as_ref().and_then(|run| run.failed(err.retryable())) {
+                    tokio::select! {
+                        _ = self.cancel.cancelled() => return,
+                        () = tokio::time::sleep(pause) => {}
+                    }
+                    continue;
+                }
+                let gave_up = initial.take().map(|run| run.summary());
                 if self.policy.enabled && attempt < self.policy.max_attempts {
                     attempt += 1;
                     if Self::wait_backoff(
@@ -335,9 +383,13 @@ impl<T: Transport> Supervisor<T> {
                     }
                     continue;
                 }
+                if let Some(summary) = gave_up {
+                    let _ = self.events.send(TransportEvent::ConnectGaveUp(summary));
+                }
                 self.set_state(TransportState::Failed(err.kind()));
                 return;
             }
+            initial = None;
             attempt = 0;
             self.set_state(TransportState::Connected);
 
@@ -504,9 +556,9 @@ mod tests {
         }
     }
 
-    /// Advances paused time in small steps until `done` holds (or gives up).
+    /// Advances paused time in small steps until `done` holds (or gives up after 10 s).
     async fn advance_until(done: impl Fn() -> bool) {
-        for _ in 0..200 {
+        for _ in 0..2000 {
             tokio::time::advance(Duration::from_millis(5)).await;
             settle().await;
             if done() {
@@ -582,6 +634,176 @@ mod tests {
             TransportState::Failed(ErrorKind::Connect)
         );
         assert_eq!(connect_calls.load(AtomicOrdering::SeqCst), 1);
+    }
+
+    /// A [`MockTransport`] whose connects first fail with the scripted errors, in order.
+    struct Scripted {
+        failures: std::collections::VecDeque<fn() -> TransportError>,
+        calls: Arc<AtomicUsize>,
+        inner: MockTransport,
+    }
+
+    impl Scripted {
+        fn new(failures: &[fn() -> TransportError]) -> Self {
+            Self {
+                failures: failures.iter().copied().collect(),
+                calls: Arc::default(),
+                inner: MockTransport::new(MockTransportConfig::default()),
+            }
+        }
+    }
+
+    impl Transport for Scripted {
+        async fn connect(&mut self, target: ConnectTarget) -> Result<(), TransportError> {
+            self.calls.fetch_add(1, AtomicOrdering::SeqCst);
+            match self.failures.pop_front() {
+                Some(failure) => Err(failure()),
+                None => self.inner.connect(target).await,
+            }
+        }
+
+        fn split(&mut self) -> TransportHalves {
+            self.inner.split()
+        }
+
+        async fn resize(&mut self, cols: u16, rows: u16) -> Result<(), TransportError> {
+            self.inner.resize(cols, rows).await
+        }
+
+        async fn close(&mut self) -> Result<(), TransportError> {
+            self.inner.close().await
+        }
+
+        fn state(&self) -> TransportState {
+            self.inner.state()
+        }
+
+        fn subscribe_events(&self) -> broadcast::Receiver<TransportEvent> {
+            self.inner.subscribe_events()
+        }
+    }
+
+    const PER: Duration = Duration::from_secs(10);
+    const PAUSE: Duration = Duration::from_secs(2);
+
+    fn refused() -> TransportError {
+        TransportError::Transient("refused".into())
+    }
+
+    fn denied() -> TransportError {
+        TransportError::Auth("denied".into())
+    }
+
+    const REFUSED_EVERY_TIME: [fn() -> TransportError; 3] = [refused; 3];
+
+    fn drain(events: &mut broadcast::Receiver<TransportEvent>) -> Vec<TransportEvent> {
+        std::iter::from_fn(|| events.try_recv().ok()).collect()
+    }
+
+    fn attempt(attempt: u32) -> TransportEvent {
+        TransportEvent::Attempt(crate::attempts::Attempt {
+            attempt,
+            of: 3,
+            per_attempt: Some(PER),
+        })
+    }
+
+    /// Spawns `transport` under three attempts and returns it with its events and connect count.
+    fn attempting(
+        transport: Scripted,
+    ) -> (
+        ConnectionLifecycle,
+        broadcast::Receiver<TransportEvent>,
+        Arc<AtomicUsize>,
+    ) {
+        let calls = transport.calls.clone();
+        let lifecycle = ConnectionLifecycle::spawn_attempting(
+            transport,
+            ConnectTarget::new("mock"),
+            ConnectAttempts::new(3, Some(PER), PAUSE),
+            None,
+        );
+        let events = lifecycle.subscribe_events();
+        (lifecycle, events, calls)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retryable_failure_takes_every_attempt_then_gives_up_with_the_summary() {
+        let (lifecycle, mut events, calls) = attempting(Scripted::new(&REFUSED_EVERY_TIME));
+
+        advance_until(|| matches!(lifecycle.state(), TransportState::Failed(_))).await;
+
+        assert_eq!(calls.load(AtomicOrdering::SeqCst), 3);
+        let seen = drain(&mut events);
+        let attempts: Vec<_> = seen
+            .iter()
+            .filter(|event| matches!(event, TransportEvent::Attempt(_)))
+            .cloned()
+            .collect();
+        assert_eq!(attempts, [attempt(1), attempt(2), attempt(3)]);
+        let Some(TransportEvent::ConnectGaveUp(summary)) = seen
+            .iter()
+            .find(|event| matches!(event, TransportEvent::ConnectGaveUp(_)))
+        else {
+            panic!("no summary in {seen:?}");
+        };
+        assert_eq!((summary.made, summary.of), (3, 3));
+        assert!(summary.total >= PAUSE * 2, "the pauses count: {summary:?}");
+        assert_eq!(
+            seen.last(),
+            Some(&TransportEvent::StateChanged(TransportState::Failed(
+                ErrorKind::Connect
+            )))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_sign_in_is_not_tried_again() {
+        let (lifecycle, mut events, calls) = attempting(Scripted::new(&[denied, refused]));
+
+        advance_until(|| matches!(lifecycle.state(), TransportState::Failed(_))).await;
+        tokio::time::advance(PAUSE * 5).await;
+        settle().await;
+
+        assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(lifecycle.state(), TransportState::Failed(ErrorKind::Auth));
+        assert!(drain(&mut events).contains(&TransportEvent::ConnectGaveUp(
+            crate::attempts::AttemptSummary {
+                made: 1,
+                of: 3,
+                per_attempt: Some(PER),
+                total: Duration::ZERO,
+            }
+        )));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_later_attempt_can_connect() {
+        let (lifecycle, _events, calls) = attempting(Scripted::new(&[refused]));
+
+        advance_until(|| lifecycle.state() == TransportState::Connected).await;
+        assert_eq!(calls.load(AtomicOrdering::SeqCst), 2);
+        assert_eq!(lifecycle.state(), TransportState::Connected);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_lifecycle_during_the_pause_stops_it_at_once() {
+        let (lifecycle, _events, calls) = attempting(Scripted::new(&REFUSED_EVERY_TIME));
+        let probe = lifecycle.task_probe();
+        settle().await;
+        assert_eq!(
+            calls.load(AtomicOrdering::SeqCst),
+            1,
+            "pausing after the first"
+        );
+
+        drop(lifecycle);
+        settle().await;
+
+        assert_eq!(probe.active(), 0, "the pause did not hold the task");
+        tokio::time::advance(PAUSE * 5).await;
+        settle().await;
+        assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -72,6 +72,12 @@ impl FailureReport {
         self.short = short.into();
         self
     }
+
+    /// The panel shows `line`, cleaned and cut like the detail, instead of the detail.
+    pub fn with_line(mut self, line: &str) -> Self {
+        self.short = clean_remote_text(line, MAX_SHORT);
+        self
+    }
 }
 
 /// Whether an error says a connect ran out of time: the SSH, Telnet, RDP and VNC connect

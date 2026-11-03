@@ -139,10 +139,20 @@ async fn negotiator_tries_methods_in_documented_order_and_stops_at_first_success
     assert_eq!(seen[0].instructions, "Enter the codes");
     assert_eq!(seen[0].fields[0].text, "Verification code: ");
     assert!(!seen[0].fields[0].echo);
-    assert!(drain(&mut events).contains(&SshEvent::AuthSucceeded {
+    let events = drain(&mut events);
+    assert!(events.contains(&SshEvent::AuthSucceeded {
         method: AuthMethodKind::KeyboardInteractive,
         label: "keyboard-interactive".into(),
     }));
+    assert_eq!(
+        events.first(),
+        Some(&SshEvent::SigningIn {
+            host: client.config().host.clone(),
+            port: client.config().port,
+            limit: transitus_ssh::client::SIGN_IN_TIMEOUT,
+        }),
+        "the sign-in and its own limit are announced before any method"
+    );
     assert_eq!(
         client.authenticated().map(|a| a.method),
         Some(AuthMethodKind::KeyboardInteractive)

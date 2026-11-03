@@ -421,9 +421,10 @@ mod tests {
         let timed_out = "connecting timed out after 30 s";
         let snapshot = Snapshot {
             reason: Some(timed_out.into()),
-            ..disconnected(DisconnectReason::ConnectFailed {
-                detail: Some(timed_out.into()),
-            })
+            ..disconnected(DisconnectReason::connect_failed(
+                Some(timed_out.into()),
+                None,
+            ))
         };
         let report = snapshot.failure().expect("a failure");
         assert_eq!(report.reason, FailureReason::TimedOut);

@@ -51,6 +51,7 @@ use crate::session_lock::VaultSlot;
 use crate::strings;
 use crate::workspace::{self, Content, TabId};
 
+mod connect_attempts;
 mod credential_username;
 mod forward_policy;
 mod inherited_credentials;

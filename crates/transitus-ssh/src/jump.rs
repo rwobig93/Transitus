@@ -594,6 +594,17 @@ impl ChainError {
             _ => None,
         }
     }
+
+    /// Whether opening the chain again may succeed: a hop that could not be reached or timed
+    /// out, never a refused sign-in or host key, nor a chain that cannot resolve.
+    pub fn retryable(&self) -> bool {
+        match self.hop_failure() {
+            Some(HopFailure::Ssh(ssh)) => ssh.retryable(),
+            Some(HopFailure::Io(io)) => TransportError::io_retryable(io),
+            Some(HopFailure::Timeout(_)) => true,
+            Some(HopFailure::Proxy(_) | HopFailure::Setup(_)) | None => false,
+        }
+    }
 }
 
 /// What went wrong at one hop.
@@ -630,10 +641,7 @@ impl From<ChainError> for TransportError {
         let text = err.to_string();
         match err.hop_failure() {
             Some(HopFailure::Ssh(ssh)) => ssh.connect_failure(text),
-            Some(HopFailure::Io(io)) if TransportError::io_retryable(io) => {
-                TransportError::Transient(text)
-            }
-            Some(HopFailure::Timeout(_)) => TransportError::Transient(text),
+            _ if err.retryable() => TransportError::Transient(text),
             _ => TransportError::Connect(text),
         }
     }
@@ -708,6 +716,8 @@ pub trait ChainEnvironment: Send + Sync {
 pub struct ChainConnector {
     env: Arc<dyn ChainEnvironment>,
     connect_timeout: Duration,
+    /// Replaces the `connect_timeout` of every SSH hop's config when set.
+    hop_timeout: Option<Duration>,
     teardown_timeout: Duration,
     probe: ResourceProbe,
 }
@@ -717,6 +727,7 @@ impl ChainConnector {
         Self {
             env,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            hop_timeout: None,
             teardown_timeout: DEFAULT_TEARDOWN_TIMEOUT,
             probe: ResourceProbe::new(),
         }
@@ -727,6 +738,14 @@ impl ChainConnector {
     /// [`SshClient::authenticate`]), not this one.
     pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout;
+        self
+    }
+
+    /// Bound on every step of every hop, the connect and handshake of the SSH hops included
+    /// (whatever their own config says); signing in keeps its own limit.
+    pub fn with_attempt_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = timeout;
+        self.hop_timeout = Some(timeout);
         self
     }
 
@@ -981,6 +1000,9 @@ impl ChainConnector {
         config.host = hop.host.clone();
         config.port = hop.port;
         config.probe = self.probe.clone();
+        if let Some(timeout) = self.hop_timeout {
+            config.connect_timeout = timeout;
+        }
         // A jump hop only carries direct-tcpip channels.
         config.agent_forwarding = false;
         config.forwarding_agent = None;
@@ -1768,6 +1790,30 @@ mod tests {
             TransportError::from(ChainError::TooManyHops { limit: 1 }),
             TransportError::Connect(_)
         ));
+    }
+
+    #[test]
+    fn a_chain_says_whether_opening_it_again_may_help() {
+        let at_hop = |failure| ChainError::hop(0, endpoint("h", 22), failure);
+        assert!(at_hop(HopFailure::Io(std::io::ErrorKind::ConnectionRefused.into())).retryable());
+        assert!(at_hop(HopFailure::Timeout(Duration::from_secs(1))).retryable());
+        assert!(
+            at_hop(HopFailure::Ssh(SshError::HandshakeClosed(
+                russh::Error::Disconnect
+            )))
+            .retryable()
+        );
+        for permanent in [
+            at_hop(HopFailure::Ssh(SshError::Auth(
+                crate::auth::AuthError::Cancelled,
+            ))),
+            at_hop(HopFailure::Ssh(SshError::HostKeyRejected("changed".into()))),
+            at_hop(HopFailure::Setup(HopSetupError("no settings".into()))),
+            at_hop(HopFailure::Io(std::io::ErrorKind::PermissionDenied.into())),
+            ChainError::TooManyHops { limit: 1 },
+        ] {
+            assert!(!permanent.retryable(), "{permanent}");
+        }
     }
 
     struct FakeHop {

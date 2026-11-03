@@ -8,6 +8,8 @@ use std::io;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::broadcast;
 
+use crate::attempts::{Attempt, AttemptSummary};
+
 /// Address/target passed to [`Transport::connect`]: `host:port`, a serial
 /// device path, a URI, ... kept as an opaque string since parsing and
 /// validating a concrete target is protocol-specific (5-1, 5-8, 5-9).
@@ -129,6 +131,10 @@ pub enum TransportEvent {
     KeepaliveTimeout,
     /// The transport's read side observed a disconnect (EOF or I/O error).
     Disconnected,
+    /// An attempt of a lifecycle's first connect starts.
+    Attempt(Attempt),
+    /// A lifecycle's first connect gave up after these attempts; the `Failed` state follows.
+    ConnectGaveUp(AttemptSummary),
 }
 
 /// Owned read/write halves returned by [`Transport::split`]. Boxed rather

@@ -124,16 +124,15 @@ impl FtpClient {
             (true, None) => return Err(FtpError::Tls("no TLS configuration was given".into())),
         };
         let endpoint = config.endpoint();
-        let dialed = match tokio::time::timeout(
-            config.timeout,
-            dialer.dial(&config.host, config.port),
-        )
-        .await
-        {
-            Err(_) => return Err(FtpError::Timeout("connecting")),
-            Ok(Err(source)) => return Err(FtpError::Connect { endpoint, source }),
-            Ok(Ok(dialed)) => dialed,
-        };
+        let dial = dialer.dial(&config.host, config.port);
+        let dialed = if dialer.bounds_hops() {
+            dial.await
+        } else {
+            tokio::time::timeout(config.connect_timeout, dial)
+                .await
+                .map_err(|_| FtpError::Timeout("connecting"))?
+        }
+        .map_err(|source| FtpError::Connect { endpoint, source })?;
         if config.data_mode == DataMode::Active && dialed.local_addr.is_none() {
             return Err(FtpError::ActiveNeedsDirect);
         }
@@ -158,16 +157,9 @@ impl FtpClient {
     }
 
     async fn handshake(&mut self, config: &FtpConnectConfig) -> Result<(), FtpError> {
-        if config.security == FtpSecurity::ImplicitTls {
-            self.start_tls().await?;
-        }
-        let mut greeting = self.control.read_reply().await?;
-        while greeting.is_preliminary() {
-            greeting = self.control.read_reply().await?;
-        }
-        if greeting.code != 220 {
-            return Err(FtpError::reply(&greeting));
-        }
+        tokio::time::timeout(config.connect_timeout, self.greet(config))
+            .await
+            .map_err(|_| FtpError::Timeout("waiting for the greeting"))??;
         if config.security == FtpSecurity::ExplicitTls {
             let reply = self.control.command("AUTH", Some("TLS")).await?;
             if reply.code != 234 {
@@ -196,6 +188,21 @@ impl FtpClient {
         self.start_dir = parse_quoted_path(pwd.first())
             .filter(|dir| dir.starts_with('/'))
             .unwrap_or_else(|| "/".to_owned());
+        Ok(())
+    }
+
+    /// The implicit TLS handshake, when the session uses it, and the server's greeting.
+    async fn greet(&mut self, config: &FtpConnectConfig) -> Result<(), FtpError> {
+        if config.security == FtpSecurity::ImplicitTls {
+            self.start_tls().await?;
+        }
+        let mut greeting = self.control.read_reply().await?;
+        while greeting.is_preliminary() {
+            greeting = self.control.read_reply().await?;
+        }
+        if greeting.code != 220 {
+            return Err(FtpError::reply(&greeting));
+        }
         Ok(())
     }
 

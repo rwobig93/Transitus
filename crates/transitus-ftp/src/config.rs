@@ -35,7 +35,11 @@ pub struct FtpConnectConfig {
     pub username: String,
     pub password: Secret<String>,
     pub data_mode: DataMode,
+    /// How long a reply, a data connection or a TLS handshake may take.
     pub timeout: Duration,
+    /// How long one attempt at reaching the server may take: the direct connect, then the
+    /// implicit TLS handshake and the greeting. A dialer through a chain bounds its own hops.
+    pub connect_timeout: Duration,
     pub max_connections: usize,
 }
 
@@ -66,13 +70,15 @@ impl FtpConnectConfig {
             password,
             data_mode: DataMode::Passive,
             timeout: DEFAULT_TIMEOUT,
+            connect_timeout: DEFAULT_TIMEOUT,
             max_connections: DEFAULT_MAX_CONNECTIONS,
         }
     }
 
     /// The settings of a saved session. The user name is the session's, else
     /// `credential_username` (the vault entry's), else [`ANONYMOUS`]; `password` is the
-    /// credential's secret (empty when there is none). Fails on anything
+    /// credential's secret (empty when there is none); the connect timeout is the limit of one
+    /// connect attempt of the session. Fails on anything
     /// [`FtpSessionConfig::validate`] refuses, including a resolved user name with a control
     /// character.
     pub fn from_session(
@@ -101,6 +107,7 @@ impl FtpConnectConfig {
         } else {
             DataMode::Active
         };
+        config.connect_timeout = session.connect_settings().per_attempt();
         config.check()?;
         Ok(config)
     }
@@ -114,6 +121,12 @@ impl FtpConnectConfig {
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    #[must_use]
+    pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = timeout;
         self
     }
 
@@ -179,6 +192,20 @@ mod tests {
         };
         let config = FtpConnectConfig::from_session(&active, None, None).expect("ok");
         assert_eq!(config.data_mode, DataMode::Active);
+    }
+
+    #[test]
+    fn a_connect_attempt_takes_the_sessions_limit_and_replies_keep_theirs() {
+        let config = FtpConnectConfig::from_session(&session(), None, None).expect("ok");
+        assert_eq!(config.connect_timeout, Duration::from_secs(15), "baseline");
+        assert_eq!(config.timeout, DEFAULT_TIMEOUT);
+        let own = FtpSessionConfig {
+            connect_timeout_secs: Some(4),
+            ..session()
+        };
+        let config = FtpConnectConfig::from_session(&own, None, None).expect("ok");
+        assert_eq!(config.connect_timeout, Duration::from_secs(4));
+        assert_eq!(config.timeout, DEFAULT_TIMEOUT);
     }
 
     #[test]

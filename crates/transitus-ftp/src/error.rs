@@ -3,6 +3,8 @@
 use std::io;
 
 use transitus_core::model::FtpConfigError;
+use transitus_proto::transport::TransportError;
+use transitus_ssh::jump::ChainError;
 use transitus_ssh::sftp::SftpError;
 use transitus_ssh::transfer::paths::display_safe;
 
@@ -77,6 +79,25 @@ impl FtpError {
         matches!(self, Self::Login(_))
     }
 
+    /// Whether another attempt at opening the session may succeed where this one failed: the
+    /// server could not be reached, timed out or hung up. A refused sign-in, a certificate or
+    /// TLS problem and a hop of a chain that refused the sign-in or host key never are.
+    pub fn retryable(&self) -> bool {
+        match self {
+            Self::Connect { source, .. } | Self::Io(source) => {
+                match source
+                    .get_ref()
+                    .and_then(|inner| inner.downcast_ref::<ChainError>())
+                {
+                    Some(chain) => chain.retryable(),
+                    None => TransportError::io_retryable(source),
+                }
+            }
+            Self::Timeout(_) | Self::Closed => true,
+            _ => false,
+        }
+    }
+
     /// Whether a failed new sign-in means the server is gone for this session: it cannot be
     /// reached, or it refuses the credentials (the session cannot recover without new ones).
     /// Certificate and TLS errors are not included: the server answered.
@@ -119,6 +140,56 @@ impl From<FtpError> for io::Error {
         match err {
             FtpError::Io(err) => err,
             other => io::Error::other(other),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use transitus_ssh::auth::AuthError;
+    use transitus_ssh::error::SshError;
+    use transitus_ssh::jump::HopFailure;
+
+    use super::*;
+
+    fn connect(source: io::Error) -> FtpError {
+        FtpError::Connect {
+            endpoint: "h:21".into(),
+            source,
+        }
+    }
+
+    fn through_chain(failure: HopFailure) -> FtpError {
+        connect(io::Error::other(ChainError::Hop {
+            index: 0,
+            endpoint: "jump:22".into(),
+            source: Box::new(failure),
+        }))
+    }
+
+    #[test]
+    fn only_a_server_that_could_not_be_reached_is_tried_again() {
+        for retryable in [
+            connect(io::ErrorKind::ConnectionRefused.into()),
+            FtpError::Io(io::ErrorKind::ConnectionReset.into()),
+            FtpError::Timeout("connecting"),
+            FtpError::Closed,
+            through_chain(HopFailure::Timeout(Duration::from_secs(1))),
+        ] {
+            assert!(retryable.retryable(), "{retryable}");
+        }
+        for permanent in [
+            FtpError::Login("530 no".into()),
+            FtpError::CertificateRejected,
+            FtpError::Tls("bad".into()),
+            FtpError::TlsRefused("502".into()),
+            connect(io::ErrorKind::PermissionDenied.into()),
+            through_chain(HopFailure::Ssh(SshError::Auth(AuthError::Cancelled))),
+            connect(io::Error::other(ChainError::TooManyHops { limit: 1 })),
+        ] {
+            assert!(!permanent.retryable(), "{permanent}");
         }
     }
 }

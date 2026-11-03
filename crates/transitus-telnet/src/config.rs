@@ -42,10 +42,12 @@ impl Default for TelnetConfig {
 }
 
 impl TelnetConfig {
-    /// Settings for a saved Telnet session (its resolved `terminal_type`).
+    /// Settings for a saved Telnet session (its resolved `terminal_type`, and the limit of one
+    /// connect attempt as its connect timeout).
     pub fn from_session(session: &TelnetSessionConfig) -> Self {
         Self {
             terminal_type: session.settings().terminal_type,
+            connect_timeout: session.connect_settings().per_attempt(),
             ..Self::default()
         }
     }
@@ -82,6 +84,23 @@ mod tests {
         let config = TelnetConfig::from_session(&session("h"));
         assert_eq!(config.terminal_type, "vt220");
         assert_eq!((config.cols, config.rows), (80, 24));
+    }
+
+    #[test]
+    fn the_connect_timeout_is_the_limit_of_one_attempt() {
+        assert_eq!(
+            TelnetConfig::from_session(&session("h")).connect_timeout,
+            Duration::from_secs(15),
+            "the Telnet baseline"
+        );
+        let own = TelnetSessionConfig {
+            connect_timeout_secs: Some(7),
+            ..session("h")
+        };
+        assert_eq!(
+            TelnetConfig::from_session(&own).connect_timeout,
+            Duration::from_secs(7)
+        );
     }
 
     #[test]

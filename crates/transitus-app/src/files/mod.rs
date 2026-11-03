@@ -58,6 +58,7 @@ use iced::{Subscription, Task, window};
 use tokio::sync::mpsc;
 use transitus_core::settings::{EffectiveSettings, LockedFields};
 use transitus_core::tab_title::TabTitle;
+use transitus_proto::attempts::Attempt;
 use transitus_ssh::BoxFuture;
 use transitus_ssh::transfer::TransferQueue;
 
@@ -86,12 +87,20 @@ pub struct Link {
     pub connection: Box<dyn Any + Send + Sync>,
 }
 
+/// Hears each connect attempt of a tab as it starts.
+pub type AttemptReport = Box<dyn FnMut(Attempt) + Send>;
+
 /// Connects one tab's server, again on every reconnect (see the module docs).
 pub trait FileConnect: Send + Sync {
-    /// Connects and returns the link. `queue` is the tab's queue from its first connection on:
-    /// register the backend on it, so failed jobs resume over the new connection; `None` the
-    /// first time (create one, `TransferQueue::current()`). The error is the text to show.
-    fn connect(&self, queue: Option<TransferQueue>) -> BoxFuture<'static, Result<Link, String>>;
+    /// Connects and returns the link, making the session's connect attempts and telling
+    /// `report` about each. `queue` is the tab's queue from its first connection on: register
+    /// the backend on it, so failed jobs resume over the new connection; `None` the first time
+    /// (create one, `TransferQueue::current()`). The error is the text to show.
+    fn connect(
+        &self,
+        queue: Option<TransferQueue>,
+        report: AttemptReport,
+    ) -> BoxFuture<'static, Result<Link, String>>;
 }
 
 /// A task of a connection, aborted when dropped.
@@ -138,6 +147,12 @@ impl<T> fmt::Debug for Handoff<T> {
 /// What the connection tasks report. Routed by `App::update` to [`FileSessions::update`].
 #[derive(Clone, Debug)]
 pub enum Message {
+    /// The connect of `tab`'s connection number `generation` starts an attempt.
+    Attempt {
+        tab: TabId,
+        generation: u64,
+        attempt: Attempt,
+    },
     /// The connect of `tab`'s connection number `generation` finished.
     Connected {
         tab: TabId,
@@ -381,8 +396,16 @@ impl FileSessions {
             return Task::none();
         };
         let hub = self.hub.clone();
+        let attempts = hub.clone();
+        let report: AttemptReport = Box::new(move |attempt| {
+            let _ = attempts.send(Message::Attempt {
+                tab,
+                generation,
+                attempt,
+            });
+        });
         let connect = runtime.spawn(async move {
-            let result = recipe.connect(queue).await;
+            let result = recipe.connect(queue, report).await;
             let _ = hub.send(Message::Connected {
                 tab,
                 generation,
@@ -415,6 +438,19 @@ impl FileSessions {
         windows: &mut WindowModes,
     ) -> Task<window_modes::Message> {
         match message {
+            Message::Attempt {
+                tab,
+                generation,
+                attempt,
+            } => {
+                if let Some(files) = windows
+                    .files_tab_mut(tab)
+                    .filter(|files| files.generation() == generation)
+                {
+                    files.attempt(attempt);
+                }
+                Task::none()
+            }
             Message::Connected {
                 tab,
                 generation,

@@ -20,6 +20,10 @@
 //!   (`crate::credential_origin`).
 //! - Connections go direct or through the session's proxy or jump chain; SSH hops without a
 //!   user name of their own log in as the local user, like RDP.
+//! - Each sign-in makes the session's connect attempts: one that could not reach the server
+//!   (refused, timed out, hung up) is tried again after a pause, a refused sign-in or an
+//!   untrusted certificate never is. Each attempt is bounded by the session's connect timeout
+//!   (every hop of a chain too); replies keep their own, longer timeout.
 //!
 //! The pool opens connections as it needs them, so one dropped connection is invisible and a
 //! failed transfer resumes over a new connection. A server that a new connection cannot reach
@@ -37,12 +41,13 @@ use transitus_ftp::{
     KEEPALIVE_INTERVAL, KeepaliveTask, MemoryPinStore, PinStore, RejectUntrusted, TcpDialer,
     TrustDecision, TrustPrompter, UntrustedCertificate,
 };
+use transitus_proto::attempts::ConnectAttempts;
 use transitus_ssh::BoxFuture;
 use transitus_ssh::prompt::{AuthPrompter, PromptField, PromptKind, PromptRequest, PromptResponse};
 use transitus_ssh::transfer::{TransferProtocol, TransferQueue};
 use transitus_vault::{EntryKind, Vault, VaultEntry, VaultError};
 
-use super::{FileConnect, FileSessions, Link};
+use super::{AttemptReport, FileConnect, FileSessions, Link};
 use crate::credential_origin::InheritedUse;
 use crate::file_browser::RemoteSide;
 use crate::session::Sessions;
@@ -137,6 +142,7 @@ pub struct FtpFiles {
 
 struct Inner {
     config: FtpSessionConfig,
+    attempts: ConnectAttempts,
     dialer: Arc<dyn Dialer>,
     trust: Arc<CertificateTrust>,
     hub: Option<PromptHub>,
@@ -159,12 +165,14 @@ impl FtpFiles {
         let Target::Ftp(target) = &spec.target else {
             return Err(strings::FILES_NOT_A_FILE_SESSION.to_owned());
         };
+        let connect = target.config.connect_settings();
         let dialer: Arc<dyn Dialer> = match &target.chain {
             None => Arc::new(TcpDialer),
             Some(chain) => {
                 let connector = sessions
                     .chain_connector(&local_username(), None)
-                    .ok_or_else(|| strings::SESSION_NOT_AVAILABLE.to_owned())?;
+                    .ok_or_else(|| strings::SESSION_NOT_AVAILABLE.to_owned())?
+                    .with_attempt_timeout(connect.per_attempt());
                 Arc::new(ChainDialer::for_chain(connector, chain))
             }
         };
@@ -172,6 +180,7 @@ impl FtpFiles {
         Ok(Self {
             inner: Arc::new(Inner {
                 config: target.config.clone(),
+                attempts: ConnectAttempts::from(&connect),
                 dialer,
                 trust,
                 hub: sessions.prompt_hub(),
@@ -194,18 +203,26 @@ impl FtpFiles {
 }
 
 impl FileConnect for FtpFiles {
-    fn connect(&self, queue: Option<TransferQueue>) -> BoxFuture<'static, Result<Link, String>> {
+    fn connect(
+        &self,
+        queue: Option<TransferQueue>,
+        report: AttemptReport,
+    ) -> BoxFuture<'static, Result<Link, String>> {
         let inner = self.inner.clone();
-        Box::pin(async move { inner.connect(queue).await })
+        Box::pin(async move { inner.connect(queue, report).await })
     }
 }
 
 impl Inner {
-    async fn connect(&self, queue: Option<TransferQueue>) -> Result<Link, String> {
+    async fn connect(
+        &self,
+        queue: Option<TransferQueue>,
+        report: AttemptReport,
+    ) -> Result<Link, String> {
         if let (Some(hub), Some(notice)) = (&self.hub, &self.notice) {
             hub.notice(notice.clone());
         }
-        let fs = self.sign_in().await?;
+        let fs = self.sign_in(report).await?;
         let queue = queue.unwrap_or_else(TransferQueue::current);
         fs.register_transfers(&queue);
         let lost = fs.lost();
@@ -229,8 +246,9 @@ impl Inner {
         })
     }
 
-    /// Signs in (see the module docs), asking for what is missing or refused.
-    async fn sign_in(&self) -> Result<FtpFs, String> {
+    /// Signs in (see the module docs), asking for what is missing or refused; each sign-in
+    /// makes the session's connect attempts, told to `report`.
+    async fn sign_in(&self, mut report: AttemptReport) -> Result<FtpFs, String> {
         let stored = self.stored().await;
         let mut login = Login {
             user: None,
@@ -253,22 +271,32 @@ impl Inner {
             if let Some(user) = &login.user {
                 session.username = Some(user.clone());
             }
-            let config = FtpConnectConfig::from_session(
-                &session,
-                stored.username.as_deref(),
-                login.password.as_ref().map(copy_secret),
-            )
-            .map_err(|err| reason(&err))?;
-            let connected = FtpFs::connect(
-                config,
-                self.dialer.clone(),
-                self.trust.clone(),
-                prompter.clone(),
-            )
-            .await;
+            let (session, login_now, stored_now, prompter) = (&session, &login, &stored, &prompter);
+            let connected = self
+                .attempts
+                .run(
+                    move || async move {
+                        let config = FtpConnectConfig::from_session(
+                            session,
+                            stored_now.username.as_deref(),
+                            login_now.password.as_ref().map(copy_secret),
+                        )?;
+                        FtpFs::connect(
+                            config,
+                            self.dialer.clone(),
+                            self.trust.clone(),
+                            prompter.clone(),
+                        )
+                        .await
+                    },
+                    FtpError::retryable,
+                    &mut report,
+                )
+                .await;
             match connected {
                 Ok(fs) => return Ok(fs),
-                Err(err) if err.is_auth() => {
+                Err(gave_up) if gave_up.error.is_auth() => {
+                    let err = gave_up.error;
                     if attempt >= MAX_SIGN_INS {
                         return Err(reason(&err));
                     }
@@ -279,7 +307,13 @@ impl Inner {
                         .await
                         .ok_or_else(|| reason(&err))?;
                 }
-                Err(err) => return Err(reason(&err)),
+                Err(gave_up) if gave_up.summary.retried() => {
+                    return Err(strings::connect_failed_after_reason(
+                        &gave_up.summary,
+                        &reason(&gave_up.error),
+                    ));
+                }
+                Err(gave_up) => return Err(reason(&gave_up.error)),
             }
         }
     }

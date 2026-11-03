@@ -718,6 +718,86 @@ fn the_tab_status_maps_to_its_mark_and_words() {
     drop(tab.view());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_sftp_tab_shows_each_attempt_and_then_the_attempts_it_made() {
+    let server = SshServer::start_with_sftp(SftpFiles::new()).await;
+    let mut rig = Rig::new(&server);
+    let closed = ClosedPort::reserve();
+    let spec = ConnectSpec::quick(
+        &QuickConnect {
+            protocol: QuickProtocol::Sftp,
+            username: Some("alice".into()),
+            host: "127.0.0.1".into(),
+            port: closed.port(),
+            port_typed: true,
+        },
+        &crate::session::spec::no_profiles(),
+        &ProxyMode::System,
+    )
+    .expect("sftp spec");
+
+    let tab = rig.open(spec, None);
+    let mut words = std::collections::BTreeSet::new();
+    bounded(async {
+        loop {
+            let files = rig.tab(tab).expect("tab");
+            words.insert(files.status_words());
+            if matches!(files.status(), Status::Down(Some(_))) {
+                return;
+            }
+            rig.h.pump();
+            match rig.hub.try_recv() {
+                Ok(message) => drop(rig.files.update(message, &mut rig.h.windows)),
+                Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
+        }
+    })
+    .await;
+
+    for attempt in 1..=3 {
+        assert!(
+            words
+                .iter()
+                .any(|shown| shown.ends_with(&format!("attempt {attempt} of 3"))),
+            "{words:?}"
+        );
+    }
+    let Some(Status::Down(Some(reason))) = rig.tab(tab).map(FilesTab::status) else {
+        panic!("down");
+    };
+    assert!(
+        reason.starts_with("could not connect after 3 attempts (10s each, "),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_connecting_tab_names_its_attempt_when_it_makes_several() {
+    use transitus_proto::attempts::Attempt;
+
+    let mut tab = FilesTab::new("alice@files:22", "SFTP", Arc::new(OsFs), None);
+    let attempt = |attempt, of| Attempt {
+        attempt,
+        of,
+        per_attempt: Some(Duration::from_secs(10)),
+    };
+    tab.attempt(attempt(2, 3));
+    assert_eq!(
+        tab.status_words(),
+        "Connecting to alice@files:22 - attempt 2 of 3"
+    );
+    tab.attempt(attempt(1, 1));
+    assert_eq!(tab.status_words(), "Connecting to alice@files:22");
+
+    tab.attempt(attempt(3, 3));
+    tab.begin();
+    assert_eq!(
+        tab.status_words(),
+        "Connecting to alice@files:22",
+        "a new connect starts without an attempt"
+    );
+}
+
 #[test]
 fn working_in_a_tab_claims_the_keyboard_and_reconnect_is_the_hosts() {
     let tab = FilesTab::new("h", "SFTP", Arc::new(OsFs), None);

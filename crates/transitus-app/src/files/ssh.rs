@@ -25,7 +25,7 @@ use transitus_ssh::client::{DEFAULT_KEEPALIVE_REPLY_TIMEOUT, SshClient};
 use transitus_ssh::scp::{ScpOptions, TransferSetupError, prepare_transfers};
 use transitus_ssh::transfer::{DestinationProbe, TransferQueue};
 
-use super::{FileConnect, Link};
+use super::{AttemptReport, FileConnect, Link};
 use crate::file_browser::RemoteSide;
 use crate::session::Sessions;
 use crate::session::spec::{ConnectSpec, FileProtocol};
@@ -69,8 +69,12 @@ impl SshFiles {
 }
 
 impl FileConnect for SshFiles {
-    fn connect(&self, queue: Option<TransferQueue>) -> BoxFuture<'static, Result<Link, String>> {
-        let dial = self.dialer.dial();
+    fn connect(
+        &self,
+        queue: Option<TransferQueue>,
+        report: AttemptReport,
+    ) -> BoxFuture<'static, Result<Link, String>> {
+        let dial = self.dialer.dial_reporting(report);
         let keepalive = self.dialer.keepalive().cloned();
         let warnings: Vec<String> = self
             .dialer

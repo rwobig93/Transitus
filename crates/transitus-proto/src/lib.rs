@@ -7,6 +7,7 @@
 //! this crate uses native return-position `impl Future` instead of the
 //! `async-trait` crate.
 
+pub mod attempts;
 pub mod keepalive;
 pub mod knock;
 pub mod lifecycle;

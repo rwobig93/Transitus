@@ -52,11 +52,12 @@ use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
 
 use transitus_core::model::{
-    CredentialChoice, CredentialRef, Folder, ForwardingFeature, FtpSessionConfig, KnockSequence,
-    LocalShellConfig, ProfileProtocol, ProtocolConfig, ProtocolProfileId, ProxyChoice,
-    RdpSessionConfig, SerialSessionConfig, Session, SessionId, Source, SshAuthMethod,
-    SshConfigProfileId, SshForwardingGate, SshOptionSettings, SshSessionConfig, SshSessionOptions,
-    TelnetSessionConfig, TerminalGroupSettings, TerminalSettings, TransferMode,
+    ConnectAttemptsSettings, CredentialChoice, CredentialRef, Folder, ForwardingFeature,
+    FtpSessionConfig, KnockSequence, LocalShellConfig, ProfileProtocol, ProtocolConfig,
+    ProtocolProfileId, ProxyChoice, RdpSessionConfig, SerialSessionConfig, Session, SessionId,
+    Source, SshAuthMethod, SshConfigProfileId, SshForwardingGate, SshOptionSettings,
+    SshSessionConfig, SshSessionOptions, TelnetSessionConfig, TerminalGroupSettings,
+    TerminalSettings, TransferMode,
 };
 use transitus_core::profiles::protocol::{Effective, Parent, ProtocolStores};
 use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
@@ -110,6 +111,8 @@ pub struct SshTarget {
     /// The logins the SSH jump hosts inherit from protocol profiles; their host key questions
     /// name them.
     pub hop_logins: Vec<HopLogin>,
+    /// How long one connect attempt may take and how many are made, resolved.
+    pub connect: ConnectAttemptsSettings,
 }
 
 /// The login a jump host inherits from a protocol profile and signs in with.
@@ -201,6 +204,7 @@ impl SshTarget {
             denied: Vec::new(),
             inherited_login: None,
             hop_logins: Vec::new(),
+            connect: ssh.connect_settings(),
         }
     }
 
@@ -516,20 +520,28 @@ impl ConnectSpec {
         }
     }
 
-    /// The connect limit the protocol enforces: SSH's two budgets (connect and handshake, then
-    /// the sign-in one) after the port knock that is sent, and Telnet's. None
-    /// for serial, a local shell or FTP, nor through a chain, where every hop has budgets of its
-    /// own.
-    pub fn connect_timeout(&self) -> Option<std::time::Duration> {
+    /// How long one connect attempt may take and how many are made: `None` for serial and a
+    /// local shell, which dial nothing.
+    pub fn connect_attempts(&self) -> Option<ConnectAttemptsSettings> {
         match &self.target {
-            Target::Ssh(ssh) if ssh.chain.is_none() => Some(
-                transitus_ssh::client::DEFAULT_CONNECT_TIMEOUT
-                    + transitus_ssh::client::SIGN_IN_TIMEOUT
-                    + ssh.dialled_knock().budget(),
-            ),
-            Target::Telnet { chain: None, .. } => {
-                Some(transitus_telnet::TelnetConfig::default().connect_timeout)
+            Target::Ssh(ssh) => Some(ssh.connect.clone()),
+            Target::Ftp(ftp) => Some(ftp.config.connect_settings()),
+            Target::Telnet { config, .. } => Some(config.connect_settings()),
+            Target::Serial(_) | Target::LocalShell => None,
+        }
+    }
+
+    /// The limit one connect attempt counts against until it signs in: SSH's connect and
+    /// handshake after the port knock that is sent, Telnet's connect. None for serial, a local
+    /// shell or FTP, nor through a chain, where every hop has that limit of its own. Signing in
+    /// has its own limit (`SshEvent::SigningIn`).
+    pub fn connect_timeout(&self) -> Option<std::time::Duration> {
+        let per_attempt = self.connect_attempts()?.per_attempt();
+        match &self.target {
+            Target::Ssh(ssh) if ssh.chain.is_none() => {
+                Some(per_attempt + ssh.dialled_knock().budget())
             }
+            Target::Telnet { chain: None, .. } => Some(per_attempt),
             Target::Ssh(_)
             | Target::Telnet { .. }
             | Target::Ftp(_)
@@ -1583,6 +1595,7 @@ impl SavedResolver {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::time::Duration;
 
     use transitus_core::model::{
         DataBits, FlowControl, FolderId, FtpSecurity, Parity, ProfileChoice, ProxyRef,
@@ -1708,12 +1721,10 @@ mod tests {
         assert_eq!(spec.route(), None);
         assert_eq!(
             spec.connect_timeout(),
-            Some(
-                transitus_ssh::client::DEFAULT_CONNECT_TIMEOUT
-                    + transitus_ssh::client::SIGN_IN_TIMEOUT
-            ),
-            "the handshake budget, then the sign-in one"
+            Some(Duration::from_secs(10)),
+            "one attempt's limit, the sign-in has its own"
         );
+        assert_eq!(spec.connect_attempts(), Some(ConnectAttemptsSettings::SSH));
         let spec = spec.with_username("alice");
         assert!(!spec.needs_username());
         assert_eq!(spec.endpoint(), "alice@core.lan:22");
@@ -2715,11 +2726,13 @@ mod tests {
 
         assert_eq!(locked.route(), None);
         assert!(open.route().is_some());
-        assert_eq!(
-            locked.connect_timeout(),
-            Some(transitus_telnet::TelnetConfig::default().connect_timeout)
-        );
+        assert_eq!(locked.connect_timeout(), Some(Duration::from_secs(15)));
         assert_eq!(open.connect_timeout(), None);
+        assert_eq!(
+            open.connect_attempts(),
+            Some(ConnectAttemptsSettings::TELNET),
+            "a chain still makes its attempts"
+        );
     }
 
     #[test]
@@ -2896,6 +2909,7 @@ mod tests {
         assert_eq!(spec.route(), None);
         assert_eq!(spec.host_port(), None);
         assert_eq!(spec.connect_timeout(), None);
+        assert_eq!(spec.connect_attempts(), None);
         let context = spec.title_context();
         assert_eq!(context.protocol, "local");
         assert_eq!(context.host.as_deref(), Some("localhost"));

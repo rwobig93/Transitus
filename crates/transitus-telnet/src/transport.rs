@@ -427,10 +427,15 @@ async fn dial(target: &ConnectTarget, config: &TelnetConfig) -> Result<TcpStream
     let stream = match tokio::time::timeout(config.connect_timeout, attempt).await {
         Ok(Ok(stream)) => stream,
         Ok(Err(error)) => {
-            return Err(TransportError::Connect(format!("{host}:{port}: {error}")));
+            let text = format!("{host}:{port}: {error}");
+            return Err(if TransportError::io_retryable(&error) {
+                TransportError::Transient(text)
+            } else {
+                TransportError::Connect(text)
+            });
         }
         Err(_) => {
-            return Err(TransportError::Connect(format!(
+            return Err(TransportError::Transient(format!(
                 "{host}:{port}: timed out after {:?}",
                 config.connect_timeout
             )));

@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use iced::widget::{column, container, row, space, text};
 use iced::{Alignment, Element, Length, Task};
+use transitus_proto::attempts::Attempt;
 use transitus_ssh::transfer::TransferQueue;
 use transitus_ssh::transfer::paths::display_safe;
 
@@ -127,6 +128,8 @@ pub struct FilesTab {
     /// "SFTP", "SCP", ...: what the status line names.
     protocol: &'static str,
     status: Status,
+    /// The attempt the connect in progress makes.
+    attempt: Option<Attempt>,
     /// Numbers the connections of the tab; reports of older ones are ignored.
     generation: u64,
     /// Standing warnings of the current connection.
@@ -158,6 +161,7 @@ impl FilesTab {
             endpoint: display_safe(endpoint),
             protocol,
             status: Status::Connecting,
+            attempt: None,
             generation: 0,
             warnings: Vec::new(),
             local,
@@ -234,7 +238,13 @@ impl FilesTab {
     pub fn begin(&mut self) -> (u64, Option<TransferQueue>) {
         self.drop_connection();
         self.status = Status::Connecting;
+        self.attempt = None;
         (self.generation, self.queue.clone())
+    }
+
+    /// The connect of the current generation starts `attempt`.
+    pub fn attempt(&mut self, attempt: Attempt) {
+        self.attempt = Some(attempt);
     }
 
     /// Keeps a task of the current connection, aborted when the connection ends.
@@ -330,7 +340,12 @@ impl FilesTab {
     /// What the status line says about the connection.
     pub fn status_words(&self) -> String {
         match &self.status {
-            Status::Connecting => strings::files_connecting(&self.endpoint),
+            Status::Connecting => match self.attempt {
+                Some(Attempt { attempt, of, .. }) if of > 1 => {
+                    strings::files_connecting_attempt(&self.endpoint, attempt, of)
+                }
+                _ => strings::files_connecting(&self.endpoint),
+            },
             Status::Connected => strings::files_connected(self.protocol, &self.endpoint),
             Status::Down(None) => strings::files_disconnected(&self.endpoint),
             Status::Down(Some(reason)) => {

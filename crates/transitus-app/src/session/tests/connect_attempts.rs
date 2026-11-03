@@ -56,7 +56,9 @@ async fn a_closed_telnet_port_takes_every_attempt_against_its_limit_and_says_so(
     let tab = connect(&mut h, quick(QuickProtocol::Telnet, closed.port()));
     let labels = labels_until_down(&mut h, tab).await;
 
-    for attempt in 1..=3 {
+    // The last refusal can arrive in the same pump as the failure, so only the attempts followed
+    // by a pause are sure to be seen; the summary below proves the third was made.
+    for attempt in 1..=2 {
         assert!(
             labels.contains(&format!("Attempt {attempt} of 3 / 15s")),
             "{labels:?}"

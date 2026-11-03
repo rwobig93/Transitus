@@ -79,6 +79,8 @@ pub use control::UpdateControl;
 use dialog::UpdateUi;
 use exit::ExitSlot;
 pub use exit::finish_exit;
+#[cfg(test)]
+pub use view::INDICATOR_ID;
 pub use view::{GlowPulse, Offer};
 
 use crate::session_lock::VaultSlot;

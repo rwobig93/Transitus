@@ -192,7 +192,13 @@ impl PillKind {
     /// The fill and text of the pill, or of the hovered pill when it can be clicked.
     fn pair(self, theme: &Theme, hovered: bool) -> Pair {
         let extended = theme.extended_palette();
-        let pick = |base: Pair, strong: Pair| if hovered { strong } else { base };
+        let pick = |base: Pair, strong: Pair| {
+            if hovered {
+                Derived::readable_pill(strong)
+            } else {
+                base
+            }
+        };
         match self {
             Self::Success => pick(extended.success.base, extended.success.strong),
             Self::Danger => pick(extended.danger.base, extended.danger.strong),
@@ -327,7 +333,7 @@ fn button_accent(
     let (base, strong) = pair(theme.extended_palette());
     let shown = match status {
         button::Status::Active => base,
-        button::Status::Hovered | button::Status::Pressed => strong,
+        button::Status::Hovered | button::Status::Pressed => Derived::readable_pill(strong),
         button::Status::Disabled => return button_disabled(theme),
     };
     button::Style {

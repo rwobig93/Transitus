@@ -1636,16 +1636,14 @@ fn base() -> Element<'static, Message> {
 }
 
 #[test]
-fn the_status_line_gets_the_indicator_only_when_there_is_news() {
+fn the_status_bar_gets_the_update_pill_only_when_there_is_news() {
     let mut rig = Rig::new(portable());
     let _ = rig.event(UpdateStatus::UpToDate);
-    {
-        let mut ui = Ui::new(rig.updates.status_line(base(), |message| message));
-        assert!(ui.focusables().is_empty());
-    }
+    assert!(rig.updates.status_pill(|message| message).is_none());
 
     let _ = rig.event(available());
-    let mut ui = Ui::new(rig.updates.status_line(base(), |message| message));
+    let pill = rig.updates.status_pill(|message| message).expect("a pill");
+    let mut ui = Ui::new(iced::widget::row![base(), pill].into());
     ui.tab();
     assert_eq!(ui.focused(), Some(Ui::<Message>::named(view::INDICATOR_ID)));
     assert_eq!(ui.tap(Named::Enter), vec![Message::Open]);

@@ -6467,14 +6467,6 @@ pub fn tooltip_delay_label(millis: u32) -> String {
 }
 
 // Updates (15-7): status line indicator, details, confirmation, progress and error dialogs
-/// Marks in front of the status line indicator, so its state never rests on color alone.
-pub const UPDATE_MARK_AVAILABLE: &str = "[^]";
-pub const UPDATE_MARK_PROGRESS: &str = "[v]";
-pub const UPDATE_MARK_RESTART: &str = "[>]";
-pub const UPDATE_MARK_WAITING: &str = "[~]";
-pub const UPDATE_MARK_FAILED: &str = "[!]";
-pub const UPDATE_MARK_DONE: &str = "[ok]";
-
 pub fn update_available_indicator(version: impl Display) -> String {
     format!("Update {version} available")
 }

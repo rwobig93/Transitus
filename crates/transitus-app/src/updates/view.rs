@@ -7,21 +7,21 @@
 //!
 //! # The indicator
 //!
-//! | Status | Indicator |
-//! |---|---|
-//! | `Disabled`, `Idle`, `Checking`, `UpToDate` | none |
-//! | `Available` | "Update 1.2.0 available" |
-//! | `Downloading` | "Downloading update 42 percent" |
-//! | `Ready`, `Applying`, `InstallerLaunched` | "Installing update" |
-//! | `RestartRequired` | "Restart to finish the update" |
-//! | `ManualInstall` | "Update 1.2.0 downloaded" |
-//! | `Deferred` | "Update 1.2.0 installs on next start" / "... when sessions close" |
-//! | `Failed` (cancelled download) | "Download paused" |
-//! | `Failed` (anything else) | "Update failed" ("Update check failed" for a check) |
+//! | Status | Pill | Text |
+//! |---|---|---|
+//! | `Disabled`, `Idle`, `Checking`, `UpToDate` | none | |
+//! | `Available` | Active (primary) | "Update 1.2.0 available" |
+//! | `Downloading` | Running | "Downloading update 42 percent" |
+//! | `Ready`, `Applying`, `InstallerLaunched` | Running | "Installing update" |
+//! | `RestartRequired` | Success | "Restart to finish the update" |
+//! | `ManualInstall` | Success | "Update 1.2.0 downloaded" |
+//! | `Deferred` | Success | "Update 1.2.0 installs on next start" / "... when sessions close" |
+//! | `Failed` (cancelled download) | Warning | "Download paused" |
+//! | `Failed` (anything else) | Warning | "Update failed" ("Update check failed" for a check) |
 //!
-//! Every indicator starts with a mark (`[^]`, `[v]`, `[!]`), so no state rests on color alone.
-//! The service itself holds back failed background checks until the third in a row, so a
-//! `Failed` check that reaches here is one worth showing.
+//! The text always names the state, so no state rests on color alone. The service itself holds
+//! back failed background checks until the third in a row, so a `Failed` check that reaches here
+//! is one worth showing.
 //!
 //! # Release notes
 //!
@@ -31,9 +31,8 @@
 use std::path::Path;
 use std::time::Duration;
 
+use iced::Element;
 use iced::time::Instant;
-use iced::widget::{row, text};
-use iced::{Alignment, Element};
 use transitus_update::install::{MsiExitStatus, MsiInstallResult};
 use transitus_update::{
     InstallError, MAX_RELEASE_NOTES_BYTES, UpdateCheckError, UpdateFailure, UpdateStatus,
@@ -42,26 +41,22 @@ use transitus_update::{
 use super::Message;
 use crate::os_motion::SystemMotion;
 use crate::strings;
-use crate::widgets::key_button::key_button;
-use crate::widgets::ui::ButtonKind;
+use crate::widgets::ui::{Pill, PillKind};
 
 /// Id of the indicator button, so closing a dialog can give it focus back.
 pub const INDICATOR_ID: &str = "update-indicator";
 
-/// Text size of the indicator, like the status line it sits in.
-const INDICATOR_SIZE: f32 = 13.0;
-
-/// The segment of the status line that opens the update dialog.
+/// The pill at the right end of the status line that opens the update dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Indicator {
-    /// The mark in front of the text.
-    pub mark: &'static str,
+    /// What the pill states, which decides its color.
+    pub kind: PillKind,
     pub text: String,
 }
 
 impl Indicator {
-    fn new(mark: &'static str, text: String) -> Self {
-        Self { mark, text }
+    fn new(kind: PillKind, text: String) -> Self {
+        Self { kind, text }
     }
 
     /// The indicator for `status`, `None` when there is nothing to say.
@@ -72,29 +67,29 @@ impl Indicator {
             | UpdateStatus::Checking
             | UpdateStatus::UpToDate => return None,
             UpdateStatus::Available { info, .. } => Self::new(
-                strings::UPDATE_MARK_AVAILABLE,
+                PillKind::Active,
                 strings::update_available_indicator(&info.version),
             ),
             UpdateStatus::Downloading { done, total } => Self::new(
-                strings::UPDATE_MARK_PROGRESS,
+                PillKind::Running,
                 strings::update_downloading_indicator(percent(*done, *total)),
             ),
             UpdateStatus::Ready
             | UpdateStatus::Applying
             | UpdateStatus::InstallerLaunched { .. } => Self::new(
-                strings::UPDATE_MARK_PROGRESS,
+                PillKind::Running,
                 strings::UPDATE_INSTALLING_INDICATOR.to_owned(),
             ),
             UpdateStatus::RestartRequired { .. } => Self::new(
-                strings::UPDATE_MARK_RESTART,
+                PillKind::Success,
                 strings::UPDATE_RESTART_INDICATOR.to_owned(),
             ),
             UpdateStatus::ManualInstall { version, .. } => Self::new(
-                strings::UPDATE_MARK_AVAILABLE,
+                PillKind::Success,
                 strings::update_downloaded_indicator(version),
             ),
             UpdateStatus::Deferred { version, until } => Self::new(
-                strings::UPDATE_MARK_WAITING,
+                PillKind::Success,
                 strings::update_waiting_indicator(
                     version,
                     matches!(until, transitus_update::DeferredUntil::NextStart),
@@ -102,15 +97,15 @@ impl Indicator {
             ),
             UpdateStatus::Failed { error, .. } => match error {
                 UpdateFailure::Install(InstallError::Cancelled) => Self::new(
-                    strings::UPDATE_MARK_WAITING,
+                    PillKind::Warning,
                     strings::UPDATE_PAUSED_INDICATOR.to_owned(),
                 ),
                 UpdateFailure::Check(_) => Self::new(
-                    strings::UPDATE_MARK_FAILED,
+                    PillKind::Warning,
                     strings::UPDATE_CHECK_FAILED_INDICATOR.to_owned(),
                 ),
                 UpdateFailure::Install(_) => Self::new(
-                    strings::UPDATE_MARK_FAILED,
+                    PillKind::Warning,
                     strings::UPDATE_FAILED_INDICATOR.to_owned(),
                 ),
             },
@@ -121,31 +116,22 @@ impl Indicator {
     pub fn of_notice(result: &MsiInstallResult) -> Self {
         match result {
             MsiInstallResult::Succeeded { version } => Self::new(
-                strings::UPDATE_MARK_DONE,
+                PillKind::Success,
                 strings::update_notice_installed_indicator(version),
             ),
             MsiInstallResult::Failed { version, .. } => Self::new(
-                strings::UPDATE_MARK_FAILED,
+                PillKind::Warning,
                 strings::update_notice_failed_indicator(version),
             ),
         }
     }
 
-    /// The focusable status line button: mark and text, opening the dialog.
+    /// The focusable pill: its text in the color of its kind, opening the dialog.
     pub fn view<'a>(&self) -> Element<'a, Message> {
-        key_button(
-            row![
-                text(self.mark).size(INDICATOR_SIZE),
-                text(self.text.clone()).size(INDICATOR_SIZE)
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        )
-        .id(INDICATOR_ID)
-        .padding([0.0, 8.0])
-        .style(ButtonKind::Ghost.style())
-        .on_press(Message::Open)
-        .into()
+        Pill::new(self.kind, self.text.clone())
+            .id(INDICATOR_ID)
+            .on_press(Message::Open)
+            .view()
     }
 }
 

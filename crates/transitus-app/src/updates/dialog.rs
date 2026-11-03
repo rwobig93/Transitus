@@ -873,18 +873,12 @@ fn feedback_of(outcome: &CommandOutcome) -> Option<&'static str> {
 pub(super) type FocusTarget = Option<(&'static str, &'static str)>;
 
 impl Updates {
-    /// The status line with the update indicator after it, when there is one.
-    pub fn status_line<'a, M: 'a>(
-        &'a self,
-        line: Element<'a, M>,
+    /// The update pill for the right end of a status bar, when there is news.
+    pub fn status_pill<'a, M: 'a>(
+        &self,
         wrap: impl Fn(Message) -> M + 'a,
-    ) -> Element<'a, M> {
-        match self.indicator() {
-            Some(indicator) => row![line, indicator.view().map(wrap)]
-                .align_y(iced::Alignment::Center)
-                .into(),
-            None => line,
-        }
+    ) -> Option<Element<'a, M>> {
+        self.indicator().map(|indicator| indicator.view().map(wrap))
     }
 
     /// What the status line says about updates: the one-time installer result first, then the

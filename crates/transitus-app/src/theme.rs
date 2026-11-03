@@ -746,6 +746,26 @@ impl Derived {
         Self::blend(fill, text, Self::PILL_HOVER_MIX)
     }
 
+    /// `pair` with its fill moved away from its text, toward black or white, until the text
+    /// reaches [`floor::TEXT`] plus the margin on it; `pair` itself when it already does. iced
+    /// picks the text of a palette pair but not the fill, so a status color's hovered pair can
+    /// fall short.
+    pub fn readable_pill(pair: palette::Pair) -> palette::Pair {
+        let min = floor::TEXT + Self::MARGIN;
+        let away = if pair.text.relative_luminance() > pair.color.relative_luminance() {
+            Color::BLACK
+        } else {
+            Color::WHITE
+        };
+        let fill = Self::toward(pair.color, away, |color| {
+            pair.text.relative_contrast(color) >= min
+        });
+        palette::Pair {
+            color: fill,
+            text: pair.text,
+        }
+    }
+
     /// `from` moved toward `to` by `amount` (0 to 1), mixed in sRGB so a small amount is a small
     /// step on a near-black page (`palette::mix` blends in linear light, which jumps far at the
     /// dark end).

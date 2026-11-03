@@ -8,7 +8,7 @@ To read what changed in earlier versions, choose **Release notes** under [Update
 
 ## Install an update
 
-1. When a new version exists, the status bar shows `Update 1.2.0 available`. Choose it, click the glowing application name in the title bar (or in the toolbar with the system title bar), or choose **Update now** in [Settings](settings.md#updates), to open the update window. It shows **Current version**, **Available version**, **Download size**, **What will happen** (a numbered list of steps) for your install type and the **Changelog** (plain text). When a release has no notes, the changelog links to the release page instead
+1. When a new version exists, the status bar shows a pill `Update 1.2.0 available`. Choose it, click the glowing application name in the title bar (or in the toolbar with the system title bar), or choose **Update now** in [Settings](settings.md#updates), to open the update window. It shows **Current version**, **Available version**, **Download size**, **What will happen** (a numbered list of steps) for your install type and the **Changelog** (plain text). When a release has no notes, the changelog links to the release page instead
 2. Choose **Install now** (**Download now** for a Debian package). Transitus downloads the package, shows the progress in the same window and verifies it. **Close** closes the window and the download goes on. **Cancel download** stops it, and **Resume** continues where it left off
 3. If sessions are open, Transitus asks first, in the same window: **Close N sessions and install**, or **Install on next start**. **Cancel** goes back. The question starts on **Cancel**, so a stray Enter never closes your sessions
 4. Finish as your install type needs, see [what happens per install type](#what-happens-per-install-type)
@@ -23,7 +23,9 @@ The check itself only finds out that a newer version exists. Nothing is download
 
 ## What the status bar says
 
-| Status bar | Meaning | Choose it to |
+The update state is a pill at the right end of the status bar, drawn on top of the status text, so the text keeps its width and the pill hides what lies under it. When the active session has warnings, their pill sits just left of it and stays clear. Click the pill, or reach it with **Tab** (it comes after the warnings pill) and press **Enter**, to open the update window. The pill states the state in words as well as color: the primary color for a new version, the success color for an update that is ready (a downloaded package, a restart to finish, an install that waits), the warning color for a failure and the running color while a download or install is under way. With the status bar hidden the pill is not shown, and the glowing application name in the title bar still points to the update
+
+| Pill | Meaning | Choose it to |
 | --- | --- | --- |
 | `Update X available` | A newer version exists | See the details and install |
 | `Downloading update N percent` | The package is coming in | See progress, cancel |

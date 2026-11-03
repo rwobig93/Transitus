@@ -182,6 +182,23 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
             "text on warning pill",
             theme.extended_palette().warning.base,
         ),
+        pill_contrast(
+            "text on hovered success pill",
+            Derived::readable_pill(theme.extended_palette().success.strong),
+        ),
+        pill_contrast(
+            "text on hovered failure pill",
+            Derived::readable_pill(theme.extended_palette().danger.strong),
+        ),
+        pill_contrast(
+            "text on hovered warning pill",
+            Derived::readable_pill(theme.extended_palette().warning.strong),
+        ),
+        pill_contrast("text on active pill", theme.extended_palette().primary.base),
+        pill_contrast(
+            "text on hovered active pill",
+            Derived::readable_pill(theme.extended_palette().primary.strong),
+        ),
         on_page(
             "focus ring",
             theme.extended_palette().primary.strong.color,
@@ -623,6 +640,11 @@ mod tests {
             let checked = checks(&app_theme.iced(), &floors);
             for name in [
                 "text on warning pill",
+                "text on hovered success pill",
+                "text on hovered failure pill",
+                "text on hovered warning pill",
+                "text on active pill",
+                "text on hovered active pill",
                 "text on inactive pill",
                 "text on hovered inactive pill",
                 "active vs inactive pill fill",

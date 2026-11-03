@@ -127,44 +127,36 @@ fn statuses_with_nothing_to_say_show_no_indicator() {
 }
 
 #[test]
-fn each_status_with_news_shows_its_own_text_and_a_mark() {
+fn each_status_with_news_shows_its_own_text_and_pill_kind() {
     let cases = [
-        (
-            available(),
-            strings::UPDATE_MARK_AVAILABLE,
-            "Update 1.2.0 available",
-        ),
+        (available(), PillKind::Active, "Update 1.2.0 available"),
         (
             UpdateStatus::Downloading {
                 done: 42,
                 total: 100,
             },
-            strings::UPDATE_MARK_PROGRESS,
+            PillKind::Running,
             "Downloading update 42 percent",
         ),
         (
             UpdateStatus::Downloading { done: 5, total: 0 },
-            strings::UPDATE_MARK_PROGRESS,
+            PillKind::Running,
             "Downloading update",
         ),
-        (
-            UpdateStatus::Ready,
-            strings::UPDATE_MARK_PROGRESS,
-            "Installing update",
-        ),
+        (UpdateStatus::Ready, PillKind::Running, "Installing update"),
         (
             UpdateStatus::Applying,
-            strings::UPDATE_MARK_PROGRESS,
+            PillKind::Running,
             "Installing update",
         ),
         (
             UpdateStatus::InstallerLaunched { version: v(1, 2) },
-            strings::UPDATE_MARK_PROGRESS,
+            PillKind::Running,
             "Installing update",
         ),
         (
             UpdateStatus::RestartRequired { version: v(1, 2) },
-            strings::UPDATE_MARK_RESTART,
+            PillKind::Success,
             "Restart to finish the update",
         ),
         (
@@ -172,7 +164,7 @@ fn each_status_with_news_shows_its_own_text_and_a_mark() {
                 version: v(1, 2),
                 package: PathBuf::from("transitus.deb"),
             },
-            strings::UPDATE_MARK_AVAILABLE,
+            PillKind::Success,
             "Update 1.2.0 downloaded",
         ),
         (
@@ -180,7 +172,7 @@ fn each_status_with_news_shows_its_own_text_and_a_mark() {
                 version: v(1, 2),
                 until: DeferredUntil::NextStart,
             },
-            strings::UPDATE_MARK_WAITING,
+            PillKind::Success,
             "Update 1.2.0 installs on next start",
         ),
         (
@@ -188,17 +180,17 @@ fn each_status_with_news_shows_its_own_text_and_a_mark() {
                 version: v(1, 2),
                 until: DeferredUntil::SessionsClose,
             },
-            strings::UPDATE_MARK_WAITING,
+            PillKind::Success,
             "Update 1.2.0 installs when sessions close",
         ),
     ];
-    for (status, mark, text) in cases {
+    for (status, kind, text) in cases {
         let indicator = Indicator::of_status(&status).unwrap_or_else(|| panic!("{status:?}"));
         assert_eq!(indicator.text, text, "{status:?}");
-        assert_eq!(indicator.mark, mark, "{status:?}");
+        assert_eq!(indicator.kind, kind, "{status:?}");
         assert!(
-            !indicator.mark.is_empty(),
-            "never color alone: {status:?} has a mark"
+            !indicator.text.is_empty(),
+            "never color alone: {status:?} has words"
         );
     }
 }
@@ -207,11 +199,12 @@ fn each_status_with_news_shows_its_own_text_and_a_mark() {
 fn a_cancelled_download_reads_as_paused_and_other_failures_as_failed() {
     let paused = Indicator::of_status(&failed_install(InstallError::Cancelled)).expect("paused");
     assert_eq!(paused.text, "Download paused");
+    assert_eq!(paused.kind, PillKind::Warning);
 
     let failed = Indicator::of_status(&failed_install(InstallError::BadPackage("x".to_owned())))
         .expect("failed");
     assert_eq!(failed.text, "Update failed");
-    assert_eq!(failed.mark, strings::UPDATE_MARK_FAILED);
+    assert_eq!(failed.kind, PillKind::Warning);
 
     let check = Indicator::of_status(&UpdateStatus::Failed {
         error: UpdateFailure::Check(UpdateCheckError::Network("down".to_owned())),
@@ -219,13 +212,14 @@ fn a_cancelled_download_reads_as_paused_and_other_failures_as_failed() {
     })
     .expect("check failed");
     assert_eq!(check.text, "Update check failed");
+    assert_eq!(check.kind, PillKind::Warning);
 }
 
 #[test]
 fn the_installer_result_notice_names_the_version_and_the_outcome() {
     let done = Indicator::of_notice(&MsiInstallResult::Succeeded { version: v(1, 2) });
     assert_eq!(done.text, "Update 1.2.0 installed");
-    assert_eq!(done.mark, strings::UPDATE_MARK_DONE);
+    assert_eq!(done.kind, PillKind::Success);
 
     let failed = Indicator::of_notice(&MsiInstallResult::Failed {
         version: v(1, 2),
@@ -233,7 +227,7 @@ fn the_installer_result_notice_names_the_version_and_the_outcome() {
         log: PathBuf::from("msi.log"),
     });
     assert_eq!(failed.text, "Update 1.2.0 was not installed");
-    assert_eq!(failed.mark, strings::UPDATE_MARK_FAILED);
+    assert_eq!(failed.kind, PillKind::Warning);
 }
 
 #[test]
@@ -255,6 +249,32 @@ fn the_indicator_is_a_focusable_button_that_opens_the_dialog() {
     assert_eq!(ui.focused(), Some(Ui::<Message>::named(INDICATOR_ID)));
     assert_eq!(ui.tap(Named::Enter), vec![Message::Open]);
     assert_eq!(ui.tap(Named::Space), vec![Message::Open]);
+}
+
+#[test]
+fn the_indicator_is_drawn_as_a_pill_of_its_kind_with_its_text() {
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::ui::Part;
+
+    for (status, kind) in [
+        (available(), PillKind::Active),
+        (UpdateStatus::Ready, PillKind::Running),
+        (
+            UpdateStatus::RestartRequired { version: v(1, 2) },
+            PillKind::Success,
+        ),
+        (
+            failed_install(InstallError::BadPackage("x".to_owned())),
+            PillKind::Warning,
+        ),
+    ] {
+        let indicator = Indicator::of_status(&status).expect("indicator");
+        assert_eq!(
+            collect::<Part, Message>(indicator.view()),
+            [Part::Pill(kind, indicator.text.clone())],
+            "{status:?}"
+        );
+    }
 }
 
 // ---- release notes as plain text -----------------------------------------------------------------

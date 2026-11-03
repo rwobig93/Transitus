@@ -2786,8 +2786,8 @@ impl App {
     }
 
     /// The status bar content of `window`: the panels notice when `notice` (the main window
-    /// only), the segment of the active session, the warnings pill, and the update indicator at
-    /// the far right.
+    /// only), the segment of the active session, the warnings pill, and the update pill drawn
+    /// over the right end.
     fn status_bar(&self, window: window::Id, notice: bool) -> Element<'_, Message> {
         let status = self
             .panels
@@ -2795,10 +2795,11 @@ impl App {
             .filter(|_| notice)
             .unwrap_or_default()
             .to_owned();
-        let bar = layout::StatusBar::new(status)
+        layout::StatusBar::new(status)
             .session(self.session_segment(window))
-            .warnings(self.warnings_pill(window));
-        self.updates.status_line(bar.into(), Message::Updates)
+            .warnings(self.warnings_pill(window))
+            .update(self.updates.status_pill(Message::Updates))
+            .into()
     }
 
     /// The paste review popup over `base`, in the window that holds the pasting tab only.
@@ -9996,6 +9997,42 @@ mod tests {
             "the indicator is the last control and opens the update window from any window"
         );
         assert_eq!(pressed.len(), 2, "the warnings pill and the indicator");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_update_pill_ends_the_status_bar_after_the_warnings_pill_and_a_hidden_bar_has_none()
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_offer(&dir);
+        let main = app.windows.main_window();
+        let _ = quick_telnet(&mut app, 23);
+
+        let shown = focus_order(&app, main);
+        let update = shown
+            .bounds(updates::INDICATOR_ID)
+            .expect("the update pill");
+        let warnings = shown
+            .bounds(status_bar::WARNINGS_PILL)
+            .expect("the warnings pill");
+        assert!(
+            shown.position(status_bar::WARNINGS_PILL) < shown.position(updates::INDICATOR_ID),
+            "the warnings pill comes before the update pill"
+        );
+        assert!(
+            warnings.x + warnings.width <= update.x,
+            "no overlap: {warnings:?} {update:?}"
+        );
+        assert!(update.y > 0.0, "inside the window: {update:?}");
+
+        let _ = app.update(Message::Panels(panels::Message::ToggleView(
+            ViewItem::StatusBar,
+        )));
+        assert!(
+            focus_order(&app, main)
+                .position(updates::INDICATOR_ID)
+                .is_none(),
+            "a hidden status bar shows no update pill"
+        );
     }
 
     /// Whether `window` draws the session details popup (its Close button can take focus).

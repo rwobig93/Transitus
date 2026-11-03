@@ -174,10 +174,22 @@ mod tests {
             let theme = app_theme.iced();
             let extended = theme.extended_palette();
             for (kind, pair) in [
-                (PillKind::Success, extended.success.strong),
-                (PillKind::Danger, extended.danger.strong),
-                (PillKind::Warning, extended.warning.strong),
-                (PillKind::Active, extended.primary.strong),
+                (
+                    PillKind::Success,
+                    Derived::readable_pill(extended.success.strong),
+                ),
+                (
+                    PillKind::Danger,
+                    Derived::readable_pill(extended.danger.strong),
+                ),
+                (
+                    PillKind::Warning,
+                    Derived::readable_pill(extended.warning.strong),
+                ),
+                (
+                    PillKind::Active,
+                    Derived::readable_pill(extended.primary.strong),
+                ),
                 (PillKind::Running, Derived::running(&theme, true)),
                 (PillKind::Inactive, Derived::inactive(&theme, true)),
             ] {

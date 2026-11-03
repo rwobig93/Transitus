@@ -271,10 +271,16 @@ pub fn toolbar_row<'a, M: 'a>(
 /// ([`APP_TEXT_PORTION`]), so the segment keeps its room. A warnings pill ends the row and keeps
 /// its width. Put it in a [`status_region`], which the main window's layout does for its status
 /// slot.
+///
+/// An update pill is drawn on top of the right end of the row instead of taking a cell, so the
+/// text and the segment keep their width and the pill hides what lies under it. The warnings pill
+/// then joins it in that layer, left of it, so neither is covered by the other. The focus order
+/// is the text and segment, the warnings pill, then the update pill.
 pub struct StatusBar<'a, M> {
     text: String,
     session: Option<Element<'a, M>>,
     warnings: Option<Element<'a, M>>,
+    update: Option<Element<'a, M>>,
 }
 
 impl<'a, M: 'a> StatusBar<'a, M> {
@@ -283,6 +289,7 @@ impl<'a, M: 'a> StatusBar<'a, M> {
             text,
             session: None,
             warnings: None,
+            update: None,
         }
     }
 
@@ -296,6 +303,12 @@ impl<'a, M: 'a> StatusBar<'a, M> {
     /// segment give way to it, so it is never clipped or overlapped.
     pub fn warnings(mut self, pill: Option<Element<'a, M>>) -> Self {
         self.warnings = pill;
+        self
+    }
+
+    /// Draws the update pill over the right end of the row, over the text and the segment.
+    pub fn update(mut self, pill: Option<Element<'a, M>>) -> Self {
+        self.update = pill;
         self
     }
 }
@@ -321,12 +334,30 @@ impl<'a, M: 'a> From<StatusBar<'a, M>> for Element<'a, M> {
                 }
             }
         };
-        let content = match bar.warnings {
-            Some(pill) => row![container(content).width(Length::Fill), pill]
+        let content = match (bar.update, bar.warnings) {
+            (Some(update), warnings) => {
+                let pills = row![]
+                    .extend(warnings)
+                    .push(update)
+                    .spacing(style::SPACE_MD)
+                    .align_y(Alignment::Center);
+                stack![
+                    container(content)
+                        .center_y(Length::Fill)
+                        .width(Length::Fill),
+                    container(pills)
+                        .align_right(Length::Fill)
+                        .center_y(Length::Fill)
+                ]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+            }
+            (None, Some(pill)) => row![container(content).width(Length::Fill), pill]
                 .spacing(style::SPACE_MD)
                 .align_y(Alignment::Center)
                 .into(),
-            None => content,
+            (None, None) => content,
         };
         container(content)
             .padding([2.0, PADDING])
@@ -920,6 +951,113 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The update pill the status bar tests draw over the row.
+    fn update_pill() -> Element<'static, ()> {
+        crate::widgets::ui::Pill::new(style::PillKind::Active, "Update 12.34.56 available")
+            .on_press(())
+            .id("layout-test-update")
+            .view()
+    }
+
+    fn bounds_of(placed: &Placed, id: &'static str) -> iced::Rectangle {
+        let id = iced::advanced::widget::Id::new(id);
+        placed
+            .focusables
+            .iter()
+            .find(|(found, _)| found.as_ref() == Some(&id))
+            .map(|(_, bounds)| *bounds)
+            .expect("the control")
+    }
+
+    #[test]
+    fn the_update_pill_is_drawn_over_the_right_end_and_leaves_the_text_at_full_width() {
+        use crate::session::connect::ConnectionState;
+
+        let status = crowded_status();
+        let state = ConnectionState::Connected;
+        let long = "Panel layout notice  |  ".to_owned() + &"notice ".repeat(80);
+        let segment = || Some(crate::session::status_bar::view(&status, &state, |_| ()));
+        for window in [900.0, 700.0, 520.0] {
+            let bare = placed_status(StatusBar::new(long.clone()).session(segment()), window);
+            let covered = placed_status(
+                StatusBar::new(long.clone())
+                    .session(segment())
+                    .update(Some(update_pill())),
+                window,
+            );
+            assert_eq!(
+                status_separators(&covered),
+                status_separators(&bare),
+                "the text keeps its width under the pill at {window}"
+            );
+            let [(_, details), (_, _)] = &covered.focusables[..] else {
+                panic!("Details and the pill at {window}");
+            };
+            assert_eq!(*details, bare.focusables[0].1, "{window}");
+
+            let update = bounds_of(&covered, "layout-test-update");
+            assert!(
+                (update.x + update.width - (window - PADDING)).abs() < 0.5,
+                "the pill ends at the padding at {window}: {update:?}"
+            );
+            assert!(update.y >= 0.0 && update.y + update.height <= STATUS_BAR_HEIGHT);
+            assert!(
+                update.x < details.x + details.width,
+                "the pill covers the end of the row at {window}: {details:?} {update:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_update_pill_never_covers_the_warnings_pill_and_is_the_last_control() {
+        use crate::session::connect::ConnectionState;
+
+        let status = crowded_status();
+        let state = ConnectionState::Connected;
+        let long = "Panel layout notice  |  ".to_owned() + &"notice ".repeat(80);
+        let segment = || Some(crate::session::status_bar::view(&status, &state, |_| ()));
+        for window in [900.0, 700.0, 520.0] {
+            let placed = placed_status(
+                StatusBar::new(long.clone())
+                    .session(segment())
+                    .warnings(Some(pill(3)))
+                    .update(Some(update_pill())),
+                window,
+            );
+            let order: Vec<_> = placed.focusables.iter().map(|(id, _)| id.clone()).collect();
+            let named = |name: &'static str| Some(iced::advanced::widget::Id::new(name));
+            assert_eq!(
+                order[1..],
+                [named("layout-test-pill"), named("layout-test-update")],
+                "text, warnings, update at {window}"
+            );
+            let warnings = bounds_of(&placed, "layout-test-pill");
+            let update = bounds_of(&placed, "layout-test-update");
+            assert!(
+                warnings.x + warnings.width <= update.x,
+                "the update pill leaves the warnings pill clear at {window}: {warnings:?} {update:?}"
+            );
+            assert!(
+                (update.x + update.width - (window - PADDING)).abs() < 0.5,
+                "{update:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_update_pill_alone_sits_at_the_right_edge_of_an_empty_bar() {
+        let placed = placed_status(
+            StatusBar::new(String::new()).update(Some(update_pill())),
+            700.0,
+        );
+        let update = bounds_of(&placed, "layout-test-update");
+        assert!(
+            (update.x + update.width - (700.0 - PADDING)).abs() < 0.5,
+            "{update:?}"
+        );
+        assert_eq!(placed.focusables.len(), 1);
     }
 
     #[test]

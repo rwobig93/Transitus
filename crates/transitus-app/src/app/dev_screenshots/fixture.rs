@@ -189,6 +189,8 @@ fn sessions() -> Vec<Session> {
                 proxy: None,
                 action_bar: None,
                 allow_cleartext_credential: None,
+                connect_timeout_secs: None,
+                connect_attempts: None,
             }),
         ),
         session(
@@ -204,6 +206,8 @@ fn sessions() -> Vec<Session> {
                 credential: None,
                 proxy: None,
                 allow_cleartext_credential: None,
+                connect_timeout_secs: None,
+                connect_attempts: None,
             }),
         ),
     ]

@@ -3238,6 +3238,7 @@ dependencies = [
  "keyring",
  "region",
  "serde",
+ "serde_json",
  "subtle",
  "thiserror",
  "tracing",

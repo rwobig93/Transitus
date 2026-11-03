@@ -911,7 +911,11 @@ fn an_unattended_run_gets_defaults_and_no_dialog_through_its_token() {
     assert!(server.fixture.host.prompts.lock().expect("lock").is_empty());
     assert_eq!(
         server.claims(),
-        [RunClaims::new("nightly.py", false, origin.run)]
+        [
+            RunClaims::new("nightly.py", false, origin.run).with_script(Some(
+                transitus_core::model::ScriptIdentity::parse("nightly.py").expect("id")
+            ))
+        ]
     );
 }
 
@@ -933,7 +937,10 @@ fn an_attended_run_asks_as_its_script_through_its_token() {
     let asked = crate::api::CallOrigin::new("deploy.py", true)
         .with_run(origin.run)
         .with_tab_access(crate::api::TabAccess::Unbound)
-        .with_local_shells(crate::api::LocalShellAccess::Refused);
+        .with_local_shells(crate::api::LocalShellAccess::Refused)
+        .with_script(Some(
+            transitus_core::model::ScriptIdentity::parse("deploy.py").expect("id"),
+        ));
     assert_eq!(
         *server.fixture.host.prompts.lock().expect("lock"),
         [asked.clone(), asked]

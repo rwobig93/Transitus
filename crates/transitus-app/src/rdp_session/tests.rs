@@ -150,7 +150,7 @@ fn a_saved_rdp_session_becomes_a_target_and_other_protocols_are_left_alone() {
         (
             target.security,
             target.scale_percent,
-            target.reconnect_attempts
+            target.connect.max_attempts()
         ),
         (RdpSecurity::TlsOnly, Some(150), 3)
     );

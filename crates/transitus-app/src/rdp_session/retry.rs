@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use transitus_core::model::{RdpChannelGate, RdpChannelSettings};
 use transitus_core::settings::ProxyMode;
-use transitus_rdp::{Reconnector, Refreshed, RetryRefresh, RetryTarget};
+use transitus_rdp::{ConnectAttempts, Refreshed, RetryRefresh, RetryTarget};
 
 use super::RdpTarget;
 use super::gateway::GatewayLeg;
@@ -110,7 +110,7 @@ impl SavedRetry {
             port: target.port,
             security: target.security,
             dialer,
-            reconnect: Reconnector::policy(target.reconnect_attempts),
+            connect: ConnectAttempts::from(&target.connect),
         }))
     }
 }

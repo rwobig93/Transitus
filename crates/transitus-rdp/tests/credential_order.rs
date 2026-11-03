@@ -14,12 +14,11 @@ use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use transitus_core::logging::Secret;
 use transitus_display::{Framebuffer, SharedFramebuffer};
-use transitus_proto::lifecycle::ReconnectPolicy;
 use transitus_proto::transport::TransportState;
 use transitus_rdp::{
-    BoxFuture, CertificateTrust, Credentials, Dialer, MemoryPinStore, RdpConfig, RdpEvent,
-    RdpSecurity, RdpSession, RoutingCookie, SessionEnv, TrustDecision, TrustPrompter,
-    UntrustedCertificate,
+    BoxFuture, CertificateTrust, ConnectAttempts, Credentials, Dialer, MemoryPinStore,
+    RDP_CONNECT_TIMEOUT, RdpConfig, RdpEvent, RdpSecurity, RdpSession, RoutingCookie, SessionEnv,
+    TrustDecision, TrustPrompter, UntrustedCertificate,
 };
 
 const STEP: Duration = Duration::from_secs(20);
@@ -122,10 +121,7 @@ async fn connect(
         trust: Arc::new(CertificateTrust::new(Arc::new(MemoryPinStore::default()))),
         gateway_trust: None,
         prompter: prompter.clone(),
-        reconnect: ReconnectPolicy {
-            enabled: false,
-            ..ReconnectPolicy::default()
-        },
+        connect: ConnectAttempts::off(RDP_CONNECT_TIMEOUT),
         scale_override: None,
     };
     let framebuffer = SharedFramebuffer::new(Framebuffer::new(1, 1).expect("framebuffer"));

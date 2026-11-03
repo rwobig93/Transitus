@@ -69,9 +69,9 @@ use iced::{Element, Task, window};
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    CredentialRef, GatewayCredential, ProfileProtocol, ProtocolConfig, ProxyChoice, RdpBarPosition,
-    RdpChannelGate, RdpChannelSettings, RdpMonitorChoice, RdpSecurity, RdpSettings,
-    RemoteDesktopUiSettings, Session, SessionId,
+    ConnectAttemptsSettings, CredentialRef, GatewayCredential, ProfileProtocol, ProtocolConfig,
+    ProxyChoice, RdpBarPosition, RdpChannelGate, RdpChannelSettings, RdpMonitorChoice, RdpSecurity,
+    RdpSettings, RemoteDesktopUiSettings, Session, SessionId,
 };
 use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode, Tightened};
 use transitus_core::tab_title::{TabTitle, TitleContext};
@@ -79,9 +79,9 @@ use transitus_display::{
     ClipboardError, DesktopSurfaces, DisplayRequest, KeyCombo, KeyboardLayout, Monitor,
 };
 use transitus_rdp::{
-    BoxFuture, CertificateRole, CertificateTrust, Connection, Credentials, DesktopLayout, Dialer,
-    FilePinStore, MultiMonitor, RdpConfig, RdpEvent, RdpSession, Reconnector, RoutingCookie,
-    SessionEnv, TrustDecision, TrustPrompter, UntrustedCertificate, sync_stream,
+    BoxFuture, CertificateRole, CertificateTrust, ConnectAttempts, Connection, Credentials,
+    DesktopLayout, Dialer, FilePinStore, MultiMonitor, RdpConfig, RdpEvent, RdpSession,
+    RoutingCookie, SessionEnv, TrustDecision, TrustPrompter, UntrustedCertificate, sync_stream,
 };
 use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
 use transitus_vault::EntryKind;
@@ -187,7 +187,9 @@ pub struct RdpTarget {
     pub security: RdpSecurity,
     pub credential: Option<CredentialRef>,
     pub scale_percent: Option<u32>,
-    pub reconnect_attempts: u32,
+    /// The per-attempt timeout and the total attempts of a connect; the attempts also bound the
+    /// reconnects after a lost connection.
+    pub connect: ConnectAttemptsSettings,
     /// Jump hosts and proxies before the server (the tunnel); `None` connects directly.
     pub chain: Option<Box<ProxyChain>>,
     /// What the session's tab shows; the default profile's choice for a quick connect.
@@ -245,7 +247,7 @@ impl RdpTarget {
             security: settings.security,
             credential: connection.login.credential.id(),
             scale_percent: settings.scale.percent(),
-            reconnect_attempts: rdp.connect_settings().max_attempts(),
+            connect: rdp.connect_settings(),
             chain: chain.map(Box::new),
             tab_title: session.terminal.tab_title.clone(),
             folder: None,
@@ -330,7 +332,7 @@ impl RdpTarget {
             security: settings.security,
             credential: None,
             scale_percent: settings.scale.percent(),
-            reconnect_attempts: defaults.connect().max_attempts(),
+            connect: defaults.connect(),
             chain: chain.map(Box::new),
             tab_title: defaults.tab_title(),
             folder: None,
@@ -427,7 +429,7 @@ impl RdpTarget {
             && self.security == other.security
             && self.chain == other.chain
             && self.same_gateway(other)
-            && self.reconnect_attempts == other.reconnect_attempts
+            && self.connect == other.connect
     }
 
     /// Whether `other` goes through the same RD Gateway signed in to the same way, or neither
@@ -440,7 +442,7 @@ impl RdpTarget {
         }
     }
 
-    /// Takes `other`'s endpoint, security mode, route and reconnect count (what an automatic
+    /// Takes `other`'s endpoint, security mode, route and connect attempts (what an automatic
     /// reconnect applies); the names, the credential, where it came from and the display scale
     /// stay.
     pub fn follow(&mut self, other: &Self) {
@@ -448,7 +450,7 @@ impl RdpTarget {
         self.port = other.port;
         self.security = other.security;
         self.chain.clone_from(&other.chain);
-        self.reconnect_attempts = other.reconnect_attempts;
+        self.connect = other.connect.clone();
     }
 }
 
@@ -1310,7 +1312,7 @@ impl RdpSessions {
                     .as_ref()
                     .and_then(GatewayTarget::sign_in_note),
             }),
-            reconnect: Reconnector::policy(target.reconnect_attempts),
+            connect: ConnectAttempts::from(&target.connect),
             scale_override: target.scale_percent,
         };
         let started = match retry {
@@ -1779,6 +1781,9 @@ impl RdpSessions {
                 entry.redirected = Some(endpoint);
                 entry.sync_chrome(tab);
             }
+            // The attempt count is not shown yet; the failure that ends each attempt arrives as
+            // `RdpEvent::Error`.
+            RdpEvent::ConnectAttempt { .. } => {}
             RdpEvent::Reconnecting {
                 attempt,
                 max_attempts,
@@ -2088,10 +2093,10 @@ impl Entry {
         keyboard_layout: u32,
         guard: Option<LiveGuard>,
     ) -> Self {
+        let timeout = target.connect.per_attempt();
         Self {
             target,
-            connection: SessionConnection::new()
-                .with_timeout(Some(transitus_rdp::RDP_CONNECT_TIMEOUT)),
+            connection: SessionConnection::new().with_timeout(Some(timeout)),
             session: None,
             generation: 1,
             waiting: None,

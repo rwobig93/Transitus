@@ -217,7 +217,6 @@ impl TrustPrompter for Accept {
 #[ignore = "needs the RDP test servers (scripts/rdp-e2e.sh)"]
 async fn rdp_e2e_a_session_connects_and_draws_through_a_jump_host() {
     use transitus_display::{Framebuffer, SharedFramebuffer};
-    use transitus_proto::lifecycle::ReconnectPolicy;
     use transitus_rdp::{MemoryPinStore, PinStore as _};
 
     assert_eq!(
@@ -250,10 +249,7 @@ async fn rdp_e2e_a_session_connects_and_draws_through_a_jump_host() {
         trust: Arc::new(CertificateTrust::new(pins.clone())),
         gateway_trust: None,
         prompter: Arc::new(Accept),
-        reconnect: ReconnectPolicy {
-            enabled: false,
-            ..ReconnectPolicy::default()
-        },
+        connect: transitus_rdp::ConnectAttempts::off(transitus_rdp::RDP_CONNECT_TIMEOUT),
         scale_override: None,
     };
     let (session, mut events) = RdpSession::spawn(config, env, framebuffer).expect("spawn");

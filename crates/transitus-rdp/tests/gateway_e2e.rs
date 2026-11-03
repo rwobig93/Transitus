@@ -27,13 +27,13 @@ use tokio::sync::mpsc;
 use transitus_core::logging::Secret;
 use transitus_core::model::ClipboardSharing;
 use transitus_display::{Framebuffer, SharedFramebuffer};
-use transitus_proto::lifecycle::ReconnectPolicy;
 use transitus_proto::transport::{ErrorKind, TransportState};
 use transitus_rdp::{
-    BoxFuture, CertificateRole, CertificateTrust, ChannelConfig, ClipboardFailure, Connection,
-    ConnectionInfo, Credentials, Dialer, Fingerprint, GatewayCredentials, GatewayDialer,
-    GatewayEndpoint, GatewayLimits, MemoryPinStore, PinStore as _, RdpConfig, RdpEvent,
-    RdpSecurity, RdpSession, SessionEnv, TrustDecision, TrustPrompter, UntrustedCertificate,
+    BoxFuture, CertificateRole, CertificateTrust, ChannelConfig, ClipboardFailure, ConnectAttempts,
+    Connection, ConnectionInfo, Credentials, Dialer, Fingerprint, GatewayCredentials,
+    GatewayDialer, GatewayEndpoint, GatewayLimits, MemoryPinStore, PinStore as _,
+    RDP_CONNECT_TIMEOUT, RdpConfig, RdpEvent, RdpSecurity, RdpSession, SessionEnv, TrustDecision,
+    TrustPrompter, UntrustedCertificate,
 };
 
 /// How long a step may take before a test fails (nothing waits for it to pass).
@@ -336,11 +336,8 @@ impl TrustPrompter for Prompter {
     }
 }
 
-fn no_reconnect() -> ReconnectPolicy {
-    ReconnectPolicy {
-        enabled: false,
-        ..ReconnectPolicy::default()
-    }
+fn no_reconnect() -> ConnectAttempts {
+    ConnectAttempts::off(RDP_CONNECT_TIMEOUT)
 }
 
 /// A session toward `SERVER` through `dialer`, with the gateway's certificates decided on
@@ -357,7 +354,7 @@ fn spawn_session(
         trust: Arc::new(trust),
         gateway_trust: Some(gateway_trust),
         prompter,
-        reconnect: no_reconnect(),
+        connect: no_reconnect(),
         scale_override: None,
     };
     let framebuffer = SharedFramebuffer::new(Framebuffer::new(1, 1).expect("framebuffer"));

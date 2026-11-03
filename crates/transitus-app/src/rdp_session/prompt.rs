@@ -588,7 +588,7 @@ mod tests {
             security: RdpSecurity::Nla,
             credential: None,
             scale_percent: None,
-            reconnect_attempts: 5,
+            connect: transitus_core::model::ConnectAttemptsSettings::RDP,
             chain: None,
             tab_title: Default::default(),
             folder: None,

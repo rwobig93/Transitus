@@ -13,11 +13,10 @@ use tokio::sync::mpsc;
 use transitus_core::logging::Secret;
 use transitus_core::model::ClipboardSharing;
 use transitus_display::{ClipboardBridge, ClipboardContent, Framebuffer, SharedFramebuffer};
-use transitus_proto::lifecycle::ReconnectPolicy;
 use transitus_rdp::{
-    BoxFuture, CertificateTrust, ChannelConfig, ClipboardFailure, Credentials, Dialer, DriveShare,
-    MemoryPinStore, RdpConfig, RdpEvent, RdpSecurity, RdpSession, SessionEnv, TrustDecision,
-    TrustPrompter, UntrustedCertificate,
+    BoxFuture, CertificateTrust, ChannelConfig, ClipboardFailure, ConnectAttempts, Credentials,
+    Dialer, DriveShare, MemoryPinStore, RDP_CONNECT_TIMEOUT, RdpConfig, RdpEvent, RdpSecurity,
+    RdpSession, SessionEnv, TrustDecision, TrustPrompter, UntrustedCertificate,
 };
 
 const STEP: Duration = Duration::from_secs(30);
@@ -58,10 +57,7 @@ fn start(channels: ChannelConfig) -> (RdpSession, mpsc::Receiver<RdpEvent>) {
         trust: Arc::new(CertificateTrust::new(Arc::new(MemoryPinStore::default()))),
         gateway_trust: None,
         prompter: Arc::new(AcceptOnce),
-        reconnect: ReconnectPolicy {
-            enabled: false,
-            ..ReconnectPolicy::default()
-        },
+        connect: ConnectAttempts::off(RDP_CONNECT_TIMEOUT),
         scale_override: None,
     };
     let framebuffer = SharedFramebuffer::new(Framebuffer::new(1, 1).expect("framebuffer"));

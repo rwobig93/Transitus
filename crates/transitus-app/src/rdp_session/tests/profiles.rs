@@ -292,6 +292,7 @@ fn a_profile_provides_what_the_session_leaves_unset() {
         profile.rdp.security = Some(RdpSecurity::TlsOnly);
         profile.rdp.scale = Some(RdpScale::Percent(125));
         profile.connect.attempts = Some(9);
+        profile.connect.timeout_secs = Some(12);
         profile.rdp.clipboard = Some(ClipboardSharing::Off);
         profile.rdp.drive = Some(RdpShare::On(RdpDriveShare::new(share.path())));
         profile.rdp.smartcard = Some(RdpShare::On(RdpSmartCardShare {
@@ -315,7 +316,11 @@ fn a_profile_provides_what_the_session_leaves_unset() {
     );
     assert_eq!(target.endpoint(), "win.example:3391");
     assert_eq!(target.scale_percent, Some(125));
-    assert_eq!(target.reconnect_attempts, 9);
+    assert_eq!(target.connect.max_attempts(), 9);
+    assert_eq!(
+        target.connect.per_attempt(),
+        std::time::Duration::from_secs(12)
+    );
     let channels = desk.rdp.channel_settings(&target.key);
     assert_eq!(channels.clipboard, ClipboardSharing::Off);
     assert_eq!(
@@ -352,7 +357,7 @@ fn what_the_session_sets_wins_over_the_profile() {
 
     assert_eq!((target.port, target.security), (3390, RdpSecurity::Nla));
     assert_eq!(
-        (target.scale_percent, target.reconnect_attempts),
+        (target.scale_percent, target.connect.max_attempts()),
         (Some(150), 3)
     );
     assert_eq!(
@@ -385,7 +390,7 @@ fn an_empty_profile_directory_changes_nothing() {
     desk.save_bare(&bare);
     let target = desk.target(&bare);
     assert_eq!(
-        (target.port, target.security, target.reconnect_attempts),
+        (target.port, target.security, target.connect.max_attempts()),
         (3389, RdpSecurity::Nla, 5)
     );
 }
@@ -605,7 +610,7 @@ fn an_automatic_reconnect_follows_an_edited_profile() {
 
     assert_eq!((next.host.as_str(), next.port), ("win.example", 3389));
     assert_eq!(next.security, RdpSecurity::TlsOnly);
-    assert_eq!(next.reconnect.max_attempts, 8);
+    assert_eq!(next.connect.attempts, 8);
     assert!(matches!(hook.refresh(), Refreshed::Keep), "applied once");
 
     desk.default_profile(|profile| profile.endpoint.port = Some(3392));
@@ -646,7 +651,7 @@ fn a_quick_connect_takes_the_behaviour_and_port_of_the_default_profile() {
         (3391, RdpSecurity::TlsOnly)
     );
     assert_eq!(
-        (untyped.scale_percent, untyped.reconnect_attempts),
+        (untyped.scale_percent, untyped.connect.max_attempts()),
         (Some(125), 9)
     );
     assert_eq!(untyped.title, "quick.example:3391");

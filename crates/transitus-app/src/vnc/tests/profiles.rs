@@ -113,6 +113,8 @@ fn a_profile_provides_what_the_session_leaves_unset() {
         profile.vnc.view_only = Some(true);
         profile.vnc.scale = Some(VncScaleMode::Fit);
         profile.vnc.clipboard = Some(VncClipboard::Both);
+        profile.connect.attempts = Some(4);
+        profile.connect.timeout_secs = Some(12);
         profile.login.user_name = Some("viewer".into());
         profile.login.credential = Some(CredentialRef::random().into());
     });
@@ -131,6 +133,10 @@ fn a_profile_provides_what_the_session_leaves_unset() {
     assert_eq!(settings.clipboard, VncClipboard::Both);
     assert_eq!(settings.username.as_deref(), Some("viewer"));
     assert!(target.credential.is_some());
+    assert_eq!(
+        (target.connect.max_attempts(), target.connect.per_attempt()),
+        (4, std::time::Duration::from_secs(12))
+    );
 }
 
 #[test]

@@ -70,7 +70,6 @@ use transitus_core::model::RdpSecurity;
 use transitus_display::{
     CursorImage, DesktopSurfaces, DisplayRequest, Rect, RemoteInputEvent, TARGET_FRAME_RATE,
 };
-use transitus_proto::lifecycle::ReconnectPolicy;
 use transitus_proto::transport::{ErrorKind, TransportState};
 
 use crate::channels::{Channels, ClipboardCommand, ClipboardFailure};
@@ -84,7 +83,7 @@ use crate::kdc::KdcClient;
 use crate::multimonitor::{self, MultiMonitor};
 use crate::negotiation;
 use crate::pins::Fingerprint;
-use crate::reconnect::{Next, Reconnector, Refreshed, RetryRefresh, RetryTarget};
+use crate::reconnect::{ConnectAttempts, Next, Reconnector, Refreshed, RetryRefresh, RetryTarget};
 use crate::redirect::{RedirectChain, RedirectHop};
 use crate::stream::{Dialer, RdpStream};
 use crate::tls::{
@@ -120,6 +119,13 @@ pub enum RdpEvent {
     Cursor(Option<CursorImage>),
     /// The framebuffer changed (at most [`TARGET_FRAME_RATE`] per second).
     Frame,
+    /// A first-connect attempt starts: number `attempt` of `of`, each bounded by the
+    /// per-attempt timeout. The failure that ended the attempt before arrives as
+    /// [`RdpEvent::Error`] ahead of the pause.
+    ConnectAttempt {
+        attempt: u32,
+        of: u32,
+    },
     Reconnecting {
         attempt: u32,
         max_attempts: u32,
@@ -158,7 +164,8 @@ pub struct SessionEnv {
     /// The RD Gateway certificates, when the dialer goes through a gateway ([`crate::gateway`]).
     pub gateway_trust: Option<Arc<CertificateTrust>>,
     pub prompter: Arc<dyn TrustPrompter>,
-    pub reconnect: ReconnectPolicy,
+    /// The bound on one connect, the attempts of a first connect and the reconnect tries.
+    pub connect: ConnectAttempts,
     /// Desktop scale override in percent (see `display`).
     pub scale_override: Option<u32>,
 }
@@ -238,8 +245,7 @@ impl RdpSession {
             gateway_trust: env.gateway_trust,
             prompter: env.prompter,
             prompt_timeout: RDP_PROMPT_TIMEOUT,
-            connect_timeout: RDP_CONNECT_TIMEOUT,
-            reconnector: Reconnector::new(env.reconnect),
+            reconnector: Reconnector::new(env.connect),
             refresh,
         };
         let stop = cancel.clone();
@@ -385,8 +391,7 @@ struct Supervisor {
     prompter: Arc<dyn TrustPrompter>,
     /// How long a certificate question may stay unanswered before it counts as rejected.
     prompt_timeout: Duration,
-    /// Bound on one connect, certificate questions excluded.
-    connect_timeout: Duration,
+    /// Owns the bound on one connect (certificate questions excluded) and the attempt counts.
     reconnector: Reconnector,
     /// Asked before every automatic reconnect.
     refresh: Option<Box<dyn RetryRefresh>>,
@@ -395,27 +400,36 @@ struct Supervisor {
 impl Supervisor {
     async fn run<D: Driver>(mut self, mut driver: D, cx: &mut Context) {
         cx.emit(RdpEvent::State(TransportState::Connecting)).await;
+        cx.emit(RdpEvent::ConnectAttempt {
+            attempt: 1,
+            of: self.reconnector.connect_attempts(),
+        })
+        .await;
         let close = cx.close.clone();
         // Connect time of the current connect so far; an accepted certificate carries it over.
         let mut spent = Duration::ZERO;
         loop {
             cx.shown = false;
-            let budget = self.connect_timeout.saturating_sub(spent);
+            let timeout = self.reconnector.timeout();
+            let budget = timeout.saturating_sub(spent);
             let started = Instant::now();
             let attempt = tokio::select! {
                 () = close.cancelled() => Err(None),
                 result = tokio::time::timeout(budget, driver.connect(cx)) => match result {
                     Ok(result) => result.map_err(Some),
-                    Err(_) => Err(Some(RdpError::ConnectTimedOut(self.connect_timeout))),
+                    Err(_) => Err(Some(RdpError::ConnectTimedOut(timeout))),
                 },
             };
             spent += started.elapsed();
             if !matches!(attempt, Err(Some(RdpError::Untrusted(_)))) {
                 spent = Duration::ZERO;
             }
+            // Whether the connect came up: a loss after that is not a failed connect attempt.
+            let mut ran = false;
             let failure = match attempt {
                 Err(None) => return cx.emit(RdpEvent::State(TransportState::Closed)).await,
                 Ok(()) => {
+                    ran = true;
                     cx.emit(RdpEvent::State(TransportState::Connected)).await;
                     let ended = driver.run(cx).await;
                     // Established only once drawn: a dropped bad sign-in is never retried.
@@ -477,7 +491,12 @@ impl Supervisor {
                 }
                 Err(Some(error)) => error,
             };
-            match self.reconnector.on_failure(&failure) {
+            let next = if ran {
+                self.reconnector.on_failure(&failure)
+            } else {
+                self.reconnector.on_connect_failure(&failure)
+            };
+            match next {
                 Next::Retry { attempt, delay } => {
                     tracing::info!(attempt, ?delay, error = %failure, "RDP connection lost, reconnecting");
                     cx.emit(RdpEvent::Error(failure.to_string())).await;
@@ -502,6 +521,17 @@ impl Supervisor {
                             .await;
                     }
                     cx.emit(RdpEvent::State(TransportState::Connecting)).await;
+                }
+                Next::Again { attempt, of, delay } => {
+                    tracing::info!(attempt, of, ?delay, error = %failure, "RDP connect failed, trying again");
+                    cx.emit(RdpEvent::Error(failure.to_string())).await;
+                    tokio::select! {
+                        () = cx.close.cancelled() => {
+                            return cx.emit(RdpEvent::State(TransportState::Closed)).await;
+                        }
+                        () = tokio::time::sleep(delay) => {}
+                    }
+                    cx.emit(RdpEvent::ConnectAttempt { attempt, of }).await;
                 }
                 Next::GiveUp => {
                     tracing::info!(error = %failure, "RDP session failed");
@@ -532,7 +562,7 @@ impl Supervisor {
         match self.refresh.as_mut()?.refresh() {
             Refreshed::Keep => None,
             Refreshed::Update(target) => {
-                self.reconnector.set_policy(target.reconnect.clone());
+                self.reconnector.set_connect(target.connect);
                 driver.retarget(target);
                 None
             }
@@ -1413,6 +1443,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
+    use transitus_core::model::ConnectAttemptsSettings;
     use transitus_display::{Framebuffer, SharedFramebuffer};
 
     use super::*;
@@ -1596,8 +1627,7 @@ mod tests {
             gateway_trust: None,
             prompter,
             prompt_timeout,
-            connect_timeout: RDP_CONNECT_TIMEOUT,
-            reconnector: Reconnector::new(Reconnector::policy(max_attempts)),
+            reconnector: Reconnector::new(ConnectAttempts::new(RDP_CONNECT_TIMEOUT, max_attempts)),
             refresh,
         };
         run_supervised(driver, supervisor).await
@@ -1608,17 +1638,33 @@ mod tests {
         driver: FakeDriver,
         supervisor: Supervisor,
     ) -> (Vec<RdpEvent>, Vec<Instant>) {
+        run_closing(driver, supervisor, None).await
+    }
+
+    /// [`run_supervised`] with the user disconnecting after `close_after`.
+    async fn run_closing(
+        driver: FakeDriver,
+        supervisor: Supervisor,
+        close_after: Option<Duration>,
+    ) -> (Vec<RdpEvent>, Vec<Instant>) {
         let attempts = driver.attempts.clone();
         let (_commands, command_rx) = mpsc::channel(8);
         let (events, mut event_rx) = mpsc::channel(256);
+        let close = CancellationToken::new();
         let mut cx = Context {
             commands: command_rx,
             events,
             negotiator: ResizeNegotiator::new(DesktopLayout::default(), None),
-            close: CancellationToken::new(),
+            close: close.clone(),
             shown: false,
         };
-        supervisor.run(driver, &mut cx).await;
+        let closer = async {
+            if let Some(wait) = close_after {
+                tokio::time::sleep(wait).await;
+                close.cancel();
+            }
+        };
+        tokio::join!(supervisor.run(driver, &mut cx), closer);
         drop(cx);
         let mut seen = Vec::new();
         while let Some(event) = event_rx.recv().await {
@@ -1685,7 +1731,7 @@ mod tests {
             port: 3391,
             security: RdpSecurity::Nla,
             dialer: Dialer::tcp("edited", 3391),
-            reconnect: Reconnector::policy(max_attempts),
+            connect: ConnectAttempts::new(RDP_CONNECT_TIMEOUT, max_attempts),
         })
     }
 
@@ -1827,15 +1873,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_failed_first_connect_and_a_server_logoff_are_not_retried() {
-        let (events, attempts) =
-            supervise(vec![Err(refused())], vec![], 5, Arc::new(RejectUntrusted)).await;
-        assert_eq!(attempts.len(), 1);
-        assert_eq!(
-            states(&events).last(),
-            Some(&TransportState::Failed(ErrorKind::Connect))
-        );
-
+    async fn a_server_logoff_is_not_retried() {
         let (events, attempts) = supervise(
             vec![Ok(())],
             vec![drawn(Ended::Terminated("logged off".into()))],
@@ -1849,6 +1887,182 @@ mod tests {
             events
                 .iter()
                 .any(|e| matches!(e, RdpEvent::Error(reason) if reason == "logged off"))
+        );
+    }
+
+    /// A supervisor over a pin-only trust that rejects every unknown certificate.
+    fn supervisor_with(connect: ConnectAttempts) -> Supervisor {
+        Supervisor {
+            trust: Arc::new(CertificateTrust::pins_only(Arc::new(
+                MemoryPinStore::default(),
+            ))),
+            gateway_trust: None,
+            prompter: Arc::new(RejectUntrusted),
+            prompt_timeout: RDP_PROMPT_TIMEOUT,
+            reconnector: Reconnector::new(connect),
+            refresh: None,
+        }
+    }
+
+    fn connect_attempts_seen(events: &[RdpEvent]) -> Vec<(u32, u32)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                RdpEvent::ConnectAttempt { attempt, of } => Some((*attempt, *of)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn gaps(starts: &[Instant]) -> Vec<Duration> {
+        starts.windows(2).map(|pair| pair[1] - pair[0]).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_first_connect_is_attempted_again_after_the_pause_up_to_the_attempts() {
+        let (events, attempts) = supervise(
+            vec![Err(refused()), Err(refused()), Err(refused()), Ok(())],
+            vec![],
+            3,
+            Arc::new(RejectUntrusted),
+        )
+        .await;
+
+        assert_eq!(attempts.len(), 3, "three attempts of three, not a fourth");
+        assert_eq!(gaps(&attempts), [ConnectAttemptsSettings::PAUSE; 2]);
+        assert_eq!(connect_attempts_seen(&events), [(1, 3), (2, 3), (3, 3)]);
+        let failures = events
+            .iter()
+            .filter(|event| matches!(event, RdpEvent::Error(_)))
+            .count();
+        assert_eq!(failures, 3, "each failed attempt reports its reason");
+        assert_eq!(
+            states(&events),
+            [
+                TransportState::Connecting,
+                TransportState::Failed(ErrorKind::Connect)
+            ],
+            "retried attempts are not reconnects"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_first_connect_that_times_out_is_attempted_again_with_the_configured_timeout() {
+        let timeout = Duration::from_secs(7);
+        let started = Instant::now();
+        let driver = FakeDriver::new(
+            vec![Ok(()), Ok(()), Ok(())],
+            vec![timeout * 10; 3],
+            Vec::new(),
+        );
+        let (events, attempts) =
+            run_supervised(driver, supervisor_with(ConnectAttempts::new(timeout, 3))).await;
+
+        assert_eq!(attempts.len(), 3);
+        assert_eq!(
+            gaps(&attempts),
+            [timeout + ConnectAttemptsSettings::PAUSE; 2],
+            "each attempt gets the configured timeout, then the pause"
+        );
+        assert_eq!(
+            started.elapsed(),
+            timeout * 3 + ConnectAttemptsSettings::PAUSE * 2
+        );
+        let timed_out = RdpError::ConnectTimedOut(timeout).to_string();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, RdpEvent::Error(reason) if *reason == timed_out))
+        );
+        assert_eq!(
+            states(&events).last(),
+            Some(&TransportState::Failed(ErrorKind::Connect))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_first_connect_that_cannot_succeed_on_retry_is_made_once() {
+        for fatal in [
+            RdpError::Authentication("denied".into()),
+            RdpError::GatewayAuthentication("denied".into()),
+            RdpError::Tls("alert".into()),
+            RdpError::Negotiation("no NLA".into()),
+            untrusted(),
+        ] {
+            let (events, attempts) = supervise(
+                vec![Err(fatal), Ok(())],
+                vec![],
+                5,
+                Arc::new(RejectUntrusted),
+            )
+            .await;
+            assert_eq!(attempts.len(), 1, "{events:?}");
+            assert_eq!(connect_attempts_seen(&events), [(1, 5)]);
+            assert!(matches!(
+                states(&events).last(),
+                Some(TransportState::Failed(_))
+            ));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnecting_during_the_pause_stops_the_attempts() {
+        let driver = FakeDriver::new(
+            (0..5).map(|_| Err(refused())).collect(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let (events, attempts) = run_closing(
+            driver,
+            supervisor_with(ConnectAttempts::new(RDP_CONNECT_TIMEOUT, 5)),
+            Some(ConnectAttemptsSettings::PAUSE / 2),
+        )
+        .await;
+
+        assert_eq!(attempts.len(), 1, "no attempt after the cancel");
+        assert_eq!(connect_attempts_seen(&events), [(1, 5)]);
+        assert_eq!(states(&events).last(), Some(&TransportState::Closed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reconnect_after_a_loss_makes_at_most_the_attempts_each_with_the_timeout() {
+        let timeout = Duration::from_secs(7);
+        // The first connect is instant; every reconnect try hangs until its timeout.
+        let mut delays = vec![Duration::ZERO];
+        delays.extend([timeout * 10; 4]);
+        let driver = FakeDriver::new(
+            (0..5).map(|_| Ok(())).collect(),
+            delays,
+            vec![drawn(Ended::Lost(lost()))],
+        );
+        let (events, attempts) =
+            run_supervised(driver, supervisor_with(ConnectAttempts::new(timeout, 3))).await;
+
+        assert_eq!(attempts.len(), 4, "the first connect and three tries");
+        let tries: Vec<(u32, u32)> = events
+            .iter()
+            .filter_map(|event| match event {
+                RdpEvent::Reconnecting {
+                    attempt,
+                    max_attempts,
+                    ..
+                } => Some((*attempt, *max_attempts)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tries, [(1, 3), (2, 3), (3, 3)]);
+        // Backoff grows from 1 s (jittered) and a try that hangs ends at the timeout.
+        for gap in gaps(&attempts).into_iter().skip(1) {
+            assert!(gap >= timeout, "{gap:?}");
+        }
+        assert_eq!(
+            states(&events).last(),
+            Some(&TransportState::Failed(ErrorKind::Connect))
+        );
+        assert_eq!(
+            connect_attempts_seen(&events),
+            [(1, 3)],
+            "reconnects report as reconnects"
         );
     }
 
@@ -1974,8 +2188,7 @@ mod tests {
             gateway_trust: Some(Arc::new(CertificateTrust::pins_only(gateway_pins.clone()))),
             prompter: Arc::new(Prompter(TrustDecision::AcceptAndRemember, asked.clone())),
             prompt_timeout: RDP_PROMPT_TIMEOUT,
-            connect_timeout: RDP_CONNECT_TIMEOUT,
-            reconnector: Reconnector::new(Reconnector::policy(5)),
+            reconnector: Reconnector::new(ConnectAttempts::new(RDP_CONNECT_TIMEOUT, 5)),
             refresh: None,
         };
         let driver = FakeDriver::new(
@@ -2112,7 +2325,7 @@ mod tests {
         )
         .await;
         assert_eq!(started.elapsed(), RDP_CONNECT_TIMEOUT);
-        assert_eq!(attempts.len(), 1, "a first connect is not retried");
+        assert_eq!(attempts.len(), 1, "a single attempt is made");
         let timed_out = RdpError::ConnectTimedOut(RDP_CONNECT_TIMEOUT).to_string();
         assert!(timed_out.contains("timed out"));
         assert!(
@@ -2656,7 +2869,7 @@ mod tests {
             ))),
             gateway_trust: None,
             prompter: Arc::new(RejectUntrusted),
-            reconnect: Reconnector::policy(3),
+            connect: ConnectAttempts::new(RDP_CONNECT_TIMEOUT, 3),
             scale_override: None,
         };
         let framebuffer = SharedFramebuffer::new(Framebuffer::new(1, 1).expect("fb"));

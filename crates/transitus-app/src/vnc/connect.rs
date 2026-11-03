@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use transitus_core::model::{
-    CredentialRef, ProtocolConfig, RemoteDesktopUiSettings, Session, VncDisplaySettings,
-    VncSecurityPreference,
+    ConnectAttemptsSettings, CredentialRef, ProtocolConfig, RemoteDesktopUiSettings, Session,
+    VncDisplaySettings, VncSecurityPreference,
 };
 use transitus_core::settings::ProxyMode;
 use transitus_core::tab_title::{TabTitle, TitleContext};
@@ -73,6 +73,9 @@ pub struct VncTarget {
     pub inherited_login: Option<InheritedUse>,
     /// Whether the tab shows the remote action bar's chords: the resolved unit.
     pub action_bar: bool,
+    /// The per-attempt timeout and the total attempts of a connect; the attempts also bound the
+    /// reconnects after a lost connection.
+    pub connect: ConnectAttemptsSettings,
 }
 
 /// The security types a VNC session's display settings let it negotiate.
@@ -169,6 +172,7 @@ impl VncTarget {
             action_bar: config
                 .action_bar
                 .unwrap_or_else(|| RemoteDesktopUiSettings::builtin().action_bar),
+            connect: config.connect_settings(),
         }))
     }
 
@@ -273,6 +277,7 @@ impl VncTarget {
             folder: None,
             inherited_login: None,
             action_bar: defaults.action_bar(),
+            connect: defaults.connect(),
         }
         .inheriting(inherited)))
     }
@@ -416,6 +421,22 @@ impl Recipe {
         }
     }
 
+    /// The connection's options and reconnect policy with the target's per-attempt timeout and
+    /// attempts: the first connect and every reconnect after a loss make that many tries.
+    fn connect_limits(&self) -> (SessionOptions, ReconnectPolicy) {
+        let options = SessionOptions {
+            view_only: self.target.settings.view_only,
+            connect_timeout: self.target.connect.per_attempt(),
+            connect_attempts: self.target.connect.max_attempts(),
+            ..SessionOptions::default()
+        };
+        let policy = ReconnectPolicy {
+            max_attempts: self.target.connect.max_attempts(),
+            ..self.policy
+        };
+        (options, policy)
+    }
+
     /// This recipe connecting `target` instead.
     pub fn with_target(&self, target: VncTarget) -> Self {
         Self {
@@ -532,23 +553,14 @@ impl Recipe {
     ) -> Result<(SessionHandle, ConnectionTask), String> {
         let connect = self.connector()?;
         let negotiator = self.negotiator(typed, prompter.clone());
-        let options = SessionOptions {
-            view_only: self.target.settings.view_only,
-            ..SessionOptions::default()
-        };
+        let (options, policy) = self.connect_limits();
         let sink = Box::new(SplitSink::new(framebuffer, split));
         let respec = self.follow.clone().map(|follow| {
             let running = Arc::new(self.clone());
             SavedRetry::new(follow, running, typed, tab, prompter, retargets).hook()
         });
         Ok(RfbConnection::spawn_respec(
-            connect,
-            negotiator,
-            options,
-            self.policy,
-            sink,
-            deliver,
-            respec,
+            connect, negotiator, options, policy, sink, deliver, respec,
         ))
     }
 }
@@ -919,6 +931,7 @@ mod tests {
                 tab_title: TabTitle::default(),
                 folder: None,
                 action_bar: true,
+                connect: ConnectAttemptsSettings::VNC,
                 inherited_login: None,
             },
             vault: Some(Arc::new(Mutex::new(vault))),
@@ -929,6 +942,21 @@ mod tests {
             follow: None,
         };
         (recipe, dir)
+    }
+
+    #[test]
+    fn the_connection_takes_its_timeout_and_attempts_from_the_target() {
+        let (mut recipe, _dir) = recipe_with_credential(None);
+        recipe.target.connect = ConnectAttemptsSettings {
+            timeout_secs: 12,
+            attempts: 4,
+        };
+
+        let (options, policy) = recipe.connect_limits();
+
+        assert_eq!(options.connect_timeout, std::time::Duration::from_secs(12));
+        assert_eq!(options.connect_attempts, 4);
+        assert_eq!(policy.max_attempts, 4, "reconnects make as many tries");
     }
 
     #[test]

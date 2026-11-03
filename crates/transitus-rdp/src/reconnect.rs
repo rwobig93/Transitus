@@ -1,18 +1,54 @@
-//! Auto-reconnect decisions ([`Reconnector`]): an established session that loses its network
-//! link is retried with exponential backoff (`transitus_proto`'s [`ReconnectPolicy`]), up to
-//! the policy's attempt limit. A first connect that fails, a user disconnect, a server that
-//! ends the session, and any trust, security or authentication failure are never retried.
+//! Connect and reconnect decisions ([`Reconnector`]): a first connect that fails on the network
+//! is attempted again after a fixed pause, up to [`ConnectAttempts::attempts`] in total. An
+//! established session that loses its network link is retried with exponential backoff
+//! (`transitus_proto`'s [`ReconnectPolicy`]), at most that many times. A user disconnect, a
+//! server that ends the session, and any trust, security or authentication failure are never
+//! retried.
 //!
-//! A session spawned with a [`RetryRefresh`] asks it before every such retry where the retry
+//! A session spawned with a [`RetryRefresh`] asks it before every reconnect where the retry
 //! goes ([`Refreshed`]): the owner may point it at another endpoint or stop retrying.
 
 use std::time::Duration;
 
-use transitus_core::model::RdpSecurity;
+use transitus_core::model::{ConnectAttemptsSettings, RdpSecurity};
 use transitus_proto::lifecycle::ReconnectPolicy;
 
 use crate::error::RdpError;
 use crate::stream::Dialer;
+
+/// How a connect is attempted: each attempt gets `timeout`; a first connect that fails on the
+/// network waits `pause` and tries again, `attempts` times in all. After a lost connection
+/// `attempts` also bounds the reconnect tries, each with `timeout`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConnectAttempts {
+    pub timeout: Duration,
+    /// Total attempts. 0 makes the single first connect and never reconnects (the settings
+    /// always give at least 1).
+    pub attempts: u32,
+    /// The wait between a first-connect attempt failing and the next starting.
+    pub pause: Duration,
+}
+
+impl ConnectAttempts {
+    pub fn new(timeout: Duration, attempts: u32) -> Self {
+        Self {
+            timeout,
+            attempts,
+            pause: ConnectAttemptsSettings::PAUSE,
+        }
+    }
+
+    /// One first-connect attempt and no reconnect.
+    pub fn off(timeout: Duration) -> Self {
+        Self::new(timeout, 0)
+    }
+}
+
+impl From<&ConnectAttemptsSettings> for ConnectAttempts {
+    fn from(settings: &ConnectAttemptsSettings) -> Self {
+        Self::new(settings.per_attempt(), settings.max_attempts())
+    }
+}
 
 /// Where the next automatic reconnect goes. The credentials, the channels, the display and the
 /// certificate trust stay the session's; the certificate is checked on the new endpoint as on
@@ -24,7 +60,7 @@ pub struct RetryTarget {
     pub security: RdpSecurity,
     pub dialer: Dialer,
     /// Applies from the next failure on; the attempts made so far still count.
-    pub reconnect: ReconnectPolicy,
+    pub connect: ConnectAttempts,
 }
 
 /// What a [`RetryRefresh`] decided for the next automatic reconnect.
@@ -51,21 +87,33 @@ pub enum Next {
         attempt: u32,
         delay: Duration,
     },
+    /// The first connect failed on the network: wait `delay`, then make connect attempt
+    /// number `attempt` (from 2) of `of`.
+    Again {
+        attempt: u32,
+        of: u32,
+        delay: Duration,
+    },
     GiveUp,
 }
 
 #[derive(Clone, Debug)]
 pub struct Reconnector {
+    connect: ConnectAttempts,
     policy: ReconnectPolicy,
     attempt: u32,
+    /// First-connect attempts made, the one in flight included.
+    connects: u32,
     established: bool,
 }
 
 impl Reconnector {
-    pub fn new(policy: ReconnectPolicy) -> Self {
+    pub fn new(connect: ConnectAttempts) -> Self {
         Self {
-            policy,
+            policy: Self::policy(connect.attempts),
+            connect,
             attempt: 0,
+            connects: 1,
             established: false,
         }
     }
@@ -84,9 +132,20 @@ impl Reconnector {
         self.policy.max_attempts
     }
 
-    /// Replaces the policy and keeps the count of attempts made.
-    pub fn set_policy(&mut self, policy: ReconnectPolicy) {
-        self.policy = policy;
+    /// The bound on one attempt.
+    pub fn timeout(&self) -> Duration {
+        self.connect.timeout
+    }
+
+    /// The total first-connect attempts.
+    pub fn connect_attempts(&self) -> u32 {
+        self.connect.attempts.max(1)
+    }
+
+    /// Replaces the attempts and keeps the count of attempts made.
+    pub fn set_connect(&mut self, connect: ConnectAttempts) {
+        self.policy = Self::policy(connect.attempts);
+        self.connect = connect;
     }
 
     /// A connection came up and showed the desktop: the attempt count starts over.
@@ -100,6 +159,26 @@ impl Reconnector {
         self.attempt > 0
     }
 
+    /// A connect attempt failed before the connection came up. A session that never showed
+    /// the desktop tries again after the pause while the attempts last; one that did is
+    /// reconnected as after any other failure.
+    pub fn on_connect_failure(&mut self, error: &RdpError) -> Next {
+        if self.established {
+            return self.on_failure(error);
+        }
+        if !error.is_transient() || self.connects >= self.connect_attempts() {
+            return Next::GiveUp;
+        }
+        self.connects += 1;
+        Next::Again {
+            attempt: self.connects,
+            of: self.connect_attempts(),
+            delay: self.connect.pause,
+        }
+    }
+
+    /// A connection that came up failed or was lost: reconnected only once it has shown the
+    /// desktop (a dropped bad sign-in is never retried).
     pub fn on_failure(&mut self, error: &RdpError) -> Next {
         let retry = self.established
             && self.policy.enabled
@@ -120,13 +199,26 @@ impl Reconnector {
 mod tests {
     use super::*;
 
+    const TIMEOUT: Duration = Duration::from_secs(30);
+
+    fn attempts(count: u32) -> Reconnector {
+        Reconnector::new(ConnectAttempts::new(TIMEOUT, count))
+    }
+
     fn lost() -> RdpError {
         RdpError::Io("connection reset".into())
     }
 
+    fn refused() -> RdpError {
+        RdpError::Connect {
+            endpoint: "h:3389".into(),
+            source: std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
+        }
+    }
+
     #[test]
     fn a_lost_session_is_retried_with_growing_backoff_up_to_the_limit() {
-        let mut r = Reconnector::new(Reconnector::policy(3));
+        let mut r = attempts(3);
         r.connected();
 
         let delays: Vec<Duration> = (1..=3)
@@ -135,7 +227,7 @@ mod tests {
                     assert_eq!(attempt, expected);
                     delay
                 }
-                Next::GiveUp => panic!("attempt {expected} must be retried"),
+                other => panic!("attempt {expected} must be retried, got {other:?}"),
             })
             .collect();
         assert_eq!(r.on_failure(&lost()), Next::GiveUp, "capped at 3");
@@ -152,7 +244,7 @@ mod tests {
 
     #[test]
     fn a_successful_reconnect_starts_the_count_over() {
-        let mut r = Reconnector::new(Reconnector::policy(1));
+        let mut r = attempts(1);
         r.connected();
         assert!(matches!(
             r.on_failure(&lost()),
@@ -168,11 +260,68 @@ mod tests {
     }
 
     #[test]
-    fn first_connects_fatal_errors_and_a_disabled_policy_are_not_retried() {
-        let mut fresh = Reconnector::new(Reconnector::policy(5));
-        assert_eq!(fresh.on_failure(&lost()), Next::GiveUp, "never connected");
+    fn a_first_connect_is_attempted_again_after_the_pause_up_to_the_total() {
+        let mut r = attempts(3);
+        assert_eq!(r.connect_attempts(), 3);
+        for expected in 2..=3 {
+            assert_eq!(
+                r.on_connect_failure(&refused()),
+                Next::Again {
+                    attempt: expected,
+                    of: 3,
+                    delay: ConnectAttemptsSettings::PAUSE
+                }
+            );
+        }
+        assert_eq!(
+            r.on_connect_failure(&refused()),
+            Next::GiveUp,
+            "three made of three"
+        );
 
-        let mut r = Reconnector::new(Reconnector::policy(5));
+        assert!(matches!(
+            attempts(2).on_connect_failure(&RdpError::ConnectTimedOut(TIMEOUT)),
+            Next::Again { attempt: 2, .. }
+        ));
+        assert!(matches!(
+            attempts(2).on_connect_failure(&lost()),
+            Next::Again { attempt: 2, .. }
+        ));
+    }
+
+    #[test]
+    fn a_first_connect_that_cannot_succeed_on_retry_is_not_attempted_again() {
+        for fatal in [
+            RdpError::Authentication("denied".into()),
+            RdpError::Tls("alert".into()),
+            RdpError::Negotiation("no NLA".into()),
+            RdpError::CertificateRejected(crate::tls::CertificateRole::Server),
+            RdpError::CertificatePromptTimedOut,
+        ] {
+            assert_eq!(
+                attempts(5).on_connect_failure(&fatal),
+                Next::GiveUp,
+                "{fatal}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_loss_after_the_connect_came_up_but_before_the_desktop_is_not_attempted_again() {
+        assert_eq!(attempts(5).on_failure(&lost()), Next::GiveUp);
+    }
+
+    #[test]
+    fn a_session_set_to_off_connects_once_and_never_reconnects() {
+        let mut off = Reconnector::new(ConnectAttempts::off(TIMEOUT));
+        assert_eq!(off.on_connect_failure(&refused()), Next::GiveUp);
+        off.connected();
+        assert_eq!(off.on_failure(&lost()), Next::GiveUp);
+    }
+
+    #[test]
+    fn reconnect_failures_that_cannot_succeed_are_not_retried() {
+        let mut r = attempts(5);
         r.connected();
         assert_eq!(
             r.on_failure(&RdpError::Authentication("denied".into())),
@@ -184,23 +333,21 @@ mod tests {
             )),
             Next::GiveUp
         );
-
-        let mut off = Reconnector::new(Reconnector::policy(0));
-        off.connected();
-        assert_eq!(off.on_failure(&lost()), Next::GiveUp);
     }
 
     #[test]
-    fn a_new_policy_keeps_the_attempts_already_made() {
-        let mut r = Reconnector::new(Reconnector::policy(5));
+    fn new_attempts_keep_the_tries_already_made() {
+        let mut r = attempts(5);
         r.connected();
         assert!(matches!(
             r.on_failure(&lost()),
             Next::Retry { attempt: 1, .. }
         ));
 
-        r.set_policy(Reconnector::policy(2));
+        let shorter = Duration::from_secs(7);
+        r.set_connect(ConnectAttempts::new(shorter, 2));
         assert_eq!(r.max_attempts(), 2);
+        assert_eq!(r.timeout(), shorter);
         assert!(matches!(
             r.on_failure(&lost()),
             Next::Retry { attempt: 2, .. }

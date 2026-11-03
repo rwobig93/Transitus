@@ -17,12 +17,11 @@ use tokio::sync::mpsc;
 use transitus_core::logging::Secret;
 use transitus_core::model::ClipboardSharing;
 use transitus_display::{Framebuffer, SharedFramebuffer};
-use transitus_proto::lifecycle::ReconnectPolicy;
 use transitus_proto::transport::TransportState;
 use transitus_rdp::{
-    BoxFuture, CertificateTrust, ChannelConfig, Credentials, Dialer, MemoryPinStore, RdpConfig,
-    RdpEvent, RdpSecurity, RdpSession, SessionEnv, SmartCardShare, TrustDecision, TrustPrompter,
-    UntrustedCertificate,
+    BoxFuture, CertificateTrust, ChannelConfig, ConnectAttempts, Credentials, Dialer,
+    MemoryPinStore, RDP_CONNECT_TIMEOUT, RdpConfig, RdpEvent, RdpSecurity, RdpSession, SessionEnv,
+    SmartCardShare, TrustDecision, TrustPrompter, UntrustedCertificate,
 };
 
 /// xrdp starts its smart card service a while after the session starts.
@@ -66,10 +65,7 @@ fn start(reader: &str) -> (RdpSession, mpsc::Receiver<RdpEvent>) {
         trust: Arc::new(CertificateTrust::new(Arc::new(MemoryPinStore::default()))),
         gateway_trust: None,
         prompter: Arc::new(AcceptOnce),
-        reconnect: ReconnectPolicy {
-            enabled: false,
-            ..ReconnectPolicy::default()
-        },
+        connect: ConnectAttempts::off(RDP_CONNECT_TIMEOUT),
         scale_override: None,
     };
     let framebuffer = SharedFramebuffer::new(Framebuffer::new(1, 1).expect("framebuffer"));
@@ -163,10 +159,7 @@ async fn rdp_smartcard_e2e_card_sign_in_connects_without_nla() {
         trust: Arc::new(CertificateTrust::new(Arc::new(MemoryPinStore::default()))),
         gateway_trust: None,
         prompter: Arc::new(AcceptOnce),
-        reconnect: ReconnectPolicy {
-            enabled: false,
-            ..ReconnectPolicy::default()
-        },
+        connect: ConnectAttempts::off(RDP_CONNECT_TIMEOUT),
         scale_override: None,
     };
     let framebuffer = SharedFramebuffer::new(Framebuffer::new(1, 1).expect("framebuffer"));

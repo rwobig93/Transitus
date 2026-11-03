@@ -2190,7 +2190,7 @@ mod tests {
                 security,
                 credential: credential.map(|n| CredentialRef(fixture_id(n))),
                 scale_percent: None,
-                reconnect_attempts: 5,
+                connect: transitus_core::model::ConnectAttemptsSettings::RDP,
                 chain: None,
                 tab_title: TabTitle::default(),
                 folder: None,
@@ -2205,7 +2205,10 @@ mod tests {
                 RdpTarget {
                     scale_percent: Some(150),
                     // A stored 0 (reconnecting off) reads as one attempt.
-                    reconnect_attempts: 1,
+                    connect: transitus_core::model::ConnectAttemptsSettings {
+                        attempts: 1,
+                        ..transitus_core::model::ConnectAttemptsSettings::RDP
+                    },
                     ..expected(
                         9,
                         "desktop",
@@ -2251,7 +2254,10 @@ mod tests {
                 "rdp-shares",
                 RdpTarget {
                     scale_percent: Some(125),
-                    reconnect_attempts: 3,
+                    connect: transitus_core::model::ConnectAttemptsSettings {
+                        attempts: 3,
+                        ..transitus_core::model::ConnectAttemptsSettings::RDP
+                    },
                     ..expected(
                         15,
                         "build-host",
@@ -2327,6 +2333,7 @@ mod tests {
             tab_title: TabTitle::default(),
             folder: None,
             action_bar: true,
+            connect: transitus_core::model::ConnectAttemptsSettings::VNC,
             inherited_login: None,
         };
         let mut cases = vec![

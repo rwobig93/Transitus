@@ -182,6 +182,9 @@ pub trait FramebufferSink: Send {
 /// question waits on the user does not count.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The wait between a first-connect attempt failing and the next starting.
+pub const CONNECT_PAUSE: Duration = Duration::from_secs(2);
+
 /// Per-connection choices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionOptions {
@@ -193,8 +196,12 @@ pub struct SessionOptions {
     pub jpeg_quality: Option<u8>,
     /// Tight zlib level 0-9; `None` leaves it to the server.
     pub compression_level: Option<u8>,
-    /// Bound on each connect attempt, identity questions excluded.
+    /// Bound on each connect attempt, first connect and reconnects alike, identity questions
+    /// excluded.
     pub connect_timeout: Duration,
+    /// Total attempts of the first connect: a transport failure waits [`CONNECT_PAUSE`] and
+    /// tries again until they are used up (0 counts as 1).
+    pub connect_attempts: u32,
     /// Offer only this real encoding (plus the Raw and CopyRect baseline) so the server has
     /// no other choice; `None` offers every decoder. For interop tests.
     pub only_encoding: Option<ForcedEncoding>,
@@ -208,6 +215,7 @@ impl Default for SessionOptions {
             jpeg_quality: None,
             compression_level: Some(2),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            connect_attempts: 1,
             only_encoding: None,
         }
     }
@@ -293,7 +301,13 @@ impl SessionInfo {
 /// Connection state reported by [`RfbConnection`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkState {
-    Connecting,
+    /// A first-connect attempt starts: number `attempt` of `of`, each bounded by the connect
+    /// timeout. `last_error` is why the attempt before it failed.
+    Connecting {
+        attempt: u32,
+        of: u32,
+        last_error: Option<String>,
+    },
     /// The link was lost; attempt `attempt` of `max_attempts` starts after `delay`.
     Reconnecting {
         attempt: u32,
@@ -302,9 +316,7 @@ pub enum LinkState {
         reason: String,
     },
     /// Ended for good: `None` when the user closed it, otherwise why.
-    Closed {
-        error: Option<String>,
-    },
+    Closed { error: Option<String> },
 }
 
 /// What a connection reports to its owner.
@@ -1143,7 +1155,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
     async fn run(mut self) {
         let mut attempt = 0u32;
         let mut was_up = false;
-        if !self.events.send(SessionEvent::Link(LinkState::Connecting)) {
+        let of = self.options.connect_attempts.max(1);
+        let mut connects = 1u32;
+        if !self.events.send(SessionEvent::Link(LinkState::Connecting {
+            attempt: 1,
+            of,
+            last_error: None,
+        })) {
             return;
         }
         loop {
@@ -1173,8 +1191,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
                 }
                 Err(error) => error,
             };
-            if !(was_up && is_transient(&error)) {
+            if !is_transient(&error) || (!was_up && connects >= of) {
                 return self.closed(Some(error.to_string()));
+            }
+            if !was_up {
+                connects += 1;
+                if !self.wait(CONNECT_PAUSE).await {
+                    return;
+                }
+                let state = LinkState::Connecting {
+                    attempt: connects,
+                    of,
+                    last_error: Some(error.to_string()),
+                };
+                if !self.events.send(SessionEvent::Link(state)) {
+                    return;
+                }
+                continue;
             }
             attempt += 1;
             if attempt > self.policy.max_attempts {
@@ -1626,10 +1659,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_wrong_password_fails_without_reconnecting() {
+    async fn a_wrong_password_fails_without_reconnecting_or_trying_again() {
         let (mut connection, mut accepted, count, _) = spawn(
             Some(b"wrong"),
-            SessionOptions::default(),
+            SessionOptions {
+                connect_attempts: 5,
+                ..SessionOptions::default()
+            },
             ReconnectPolicy::default(),
         );
         let far = accepted.recv().await.unwrap();
@@ -1925,6 +1961,183 @@ mod tests {
             "a first connect is not retried"
         );
         assert!(is_transient(&RfbError::TimedOut(DEFAULT_CONNECT_TIMEOUT)));
+    }
+
+    /// A connection whose every connect is refused; the start of each connect is recorded.
+    fn refusing(options: SessionOptions) -> (RfbConnection, Arc<Mutex<Vec<tokio::time::Instant>>>) {
+        let starts = Arc::new(Mutex::new(Vec::new()));
+        let recorded = starts.clone();
+        let connection = RfbConnection::spawn(
+            move || {
+                recorded.lock().unwrap().push(tokio::time::Instant::now());
+                std::future::ready(Err::<DuplexStream, _>(io::Error::from(
+                    io::ErrorKind::ConnectionRefused,
+                )))
+            },
+            negotiator(None),
+            options,
+            ReconnectPolicy::default(),
+            Box::new(Recorder::default()),
+        );
+        (connection, starts)
+    }
+
+    /// The link states up to and including the one that closes the connection.
+    async fn link_states(events: &mut mpsc::UnboundedReceiver<SessionEvent>) -> Vec<LinkState> {
+        let mut seen = Vec::new();
+        while let Some(event) = events.recv().await {
+            if let SessionEvent::Link(state) = event {
+                let closed = matches!(state, LinkState::Closed { .. });
+                seen.push(state);
+                if closed {
+                    break;
+                }
+            }
+        }
+        seen
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_first_connect_is_attempted_again_after_the_pause_up_to_the_attempts() {
+        let options = SessionOptions {
+            connect_attempts: 3,
+            ..SessionOptions::default()
+        };
+        let (mut connection, starts) = refusing(options);
+        let states = link_states(&mut connection.events).await;
+
+        let refused = RfbError::Io(io::ErrorKind::ConnectionRefused.into()).to_string();
+        let connecting = |attempt, last_error: Option<&str>| LinkState::Connecting {
+            attempt,
+            of: 3,
+            last_error: last_error.map(str::to_owned),
+        };
+        assert_eq!(
+            states,
+            [
+                connecting(1, None),
+                connecting(2, Some(&refused)),
+                connecting(3, Some(&refused)),
+                LinkState::Closed {
+                    error: Some(refused.clone())
+                },
+            ]
+        );
+        let starts = starts.lock().unwrap().clone();
+        assert_eq!(starts.len(), 3, "three attempts of three");
+        let gaps: Vec<_> = starts.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert_eq!(gaps, [CONNECT_PAUSE; 2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_first_connect_that_times_out_is_attempted_again_with_the_configured_timeout() {
+        let timeout = Duration::from_secs(7);
+        let options = SessionOptions {
+            connect_timeout: timeout,
+            connect_attempts: 3,
+            ..SessionOptions::default()
+        };
+        let (mut connection, mut accepted, count, _) =
+            spawn(None, options, ReconnectPolicy::default());
+        let started = tokio::time::Instant::now();
+        let mut silent = Vec::new();
+        let closed = loop {
+            tokio::select! {
+                Some(far) = accepted.recv() => silent.push(far),
+                event = connection.events.recv() => {
+                    if let SessionEvent::Link(LinkState::Closed { error }) = event.expect("alive") {
+                        break error;
+                    }
+                }
+            }
+        };
+
+        assert_eq!(closed, Some(RfbError::TimedOut(timeout).to_string()));
+        assert_eq!(count.load(Ordering::SeqCst), 3);
+        assert_eq!(started.elapsed(), timeout * 3 + CONNECT_PAUSE * 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnecting_during_the_pause_stops_the_attempts() {
+        let options = SessionOptions {
+            connect_attempts: 5,
+            ..SessionOptions::default()
+        };
+        let (mut connection, starts) = refusing(options);
+        let first = connection.events.recv().await.expect("alive");
+        assert!(matches!(
+            first,
+            SessionEvent::Link(LinkState::Connecting { attempt: 1, .. })
+        ));
+        assert!(connection.handle.close());
+
+        let states = link_states(&mut connection.events).await;
+        assert_eq!(states, [LinkState::Closed { error: None }]);
+        assert_eq!(
+            starts.lock().unwrap().len(),
+            1,
+            "no attempt after the cancel"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reconnect_makes_at_most_the_attempts_each_with_the_connect_timeout() {
+        let timeout = Duration::from_secs(7);
+        let options = SessionOptions {
+            connect_timeout: timeout,
+            connect_attempts: 5,
+            ..SessionOptions::default()
+        };
+        let policy = ReconnectPolicy {
+            max_attempts: 3,
+            ..ReconnectPolicy::default()
+        };
+        let (mut connection, mut accepted, count, _) = spawn(None, options, policy);
+        let far = accepted.recv().await.unwrap();
+        let server = Server::accept(far, 1, 8, 8).await;
+        until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Connected(_))
+        })
+        .await;
+
+        drop(server);
+        let lost_at = tokio::time::Instant::now();
+        let mut delays = Vec::new();
+        let mut silent = Vec::new();
+        let closed = loop {
+            let event = connection.events.recv().await.expect("alive");
+            match event {
+                SessionEvent::Link(LinkState::Reconnecting {
+                    attempt,
+                    max_attempts,
+                    delay,
+                    ..
+                }) => {
+                    assert_eq!((attempt as usize, max_attempts), (delays.len() + 1, 3));
+                    delays.push(delay);
+                    // This try reaches a peer that never answers.
+                    silent.push(accepted.recv().await.unwrap());
+                }
+                SessionEvent::Link(LinkState::Closed { error }) => break error,
+                _ => {}
+            }
+        };
+
+        assert_eq!(delays.len(), 3);
+        let closed = closed.unwrap();
+        assert!(closed.contains("gave up after 3"), "{closed}");
+        assert!(
+            closed.contains(&RfbError::TimedOut(timeout).to_string()),
+            "{closed}"
+        );
+        assert_eq!(count.load(Ordering::SeqCst), 4, "one connect, three tries");
+        // The timers tick in whole milliseconds, so allow a little over.
+        let expected = delays.iter().sum::<Duration>() + timeout * 3;
+        let elapsed = lost_at.elapsed();
+        assert!(
+            elapsed >= expected && elapsed <= expected + Duration::from_millis(50),
+            "each try gets the connect timeout: {elapsed:?} vs {expected:?}"
+        );
     }
 
     #[test]

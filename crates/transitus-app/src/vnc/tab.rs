@@ -439,7 +439,7 @@ impl VncTab {
                 });
                 self.state = TabState::Connecting;
                 self.failure = None;
-                let timeout = transitus_rfb::session::DEFAULT_CONNECT_TIMEOUT;
+                let timeout = self.recipe.target.connect.per_attempt();
                 self.clock = Some(ConnectClock::start(Instant::now(), Some(timeout)));
             }
             Err(error) => self.close(Some(error)),
@@ -685,7 +685,7 @@ impl VncTab {
             return Task::none();
         }
         match event {
-            SessionEvent::Link(LinkState::Connecting) => self.state = TabState::Connecting,
+            SessionEvent::Link(LinkState::Connecting { .. }) => self.state = TabState::Connecting,
             SessionEvent::Link(LinkState::Reconnecting {
                 attempt,
                 max_attempts,
@@ -1273,6 +1273,7 @@ mod tests {
                 tab_title: Default::default(),
                 folder: None,
                 action_bar: true,
+                connect: transitus_core::model::ConnectAttemptsSettings::VNC,
                 inherited_login: None,
             },
             vault: None,
@@ -1319,7 +1320,11 @@ mod tests {
         connected(&mut tab, NegotiatedSecurity::Tight(TightAuth::None));
         assert_eq!(tab.warnings().len(), 2);
         // Events of another connection number are ignored.
-        let stale = SessionEvent::Link(LinkState::Connecting);
+        let stale = SessionEvent::Link(LinkState::Connecting {
+            attempt: 1,
+            of: 1,
+            last_error: None,
+        });
         let _ = tab.on_session_event(&mut RemoteDisplay::blank(), 7, stale);
         assert_eq!(tab.state, TabState::Connected);
     }
@@ -1402,7 +1407,11 @@ mod tests {
         tab.use_password(Zeroizing::new(b"hunter2".to_vec()));
         assert_eq!(tab.generation, 2);
         assert_eq!(tab.spawned_with.as_deref(), Some(&b"hunter2"[..]));
-        let stale = SessionEvent::Link(LinkState::Connecting);
+        let stale = SessionEvent::Link(LinkState::Connecting {
+            attempt: 1,
+            of: 1,
+            last_error: None,
+        });
         let _ = tab.on_session_event(&mut display, 1, stale);
         assert!(!tab.is_current(1));
         tab.reconnect();
@@ -1805,7 +1814,11 @@ mod tests {
         let _ = tab.on_session_event(
             &mut RemoteDisplay::blank(),
             0,
-            SessionEvent::Link(LinkState::Connecting),
+            SessionEvent::Link(LinkState::Connecting {
+                attempt: 1,
+                of: 1,
+                last_error: None,
+            }),
         );
         tab.set_asking(true);
         assert_eq!(

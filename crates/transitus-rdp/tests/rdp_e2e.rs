@@ -18,12 +18,11 @@ use transitus_core::logging::Secret;
 use transitus_display::{
     DesktopSurfaces, DisplayRequest, Framebuffer, Monitor, MonitorLayout, SharedFramebuffer,
 };
-use transitus_proto::lifecycle::ReconnectPolicy;
 use transitus_proto::transport::{ErrorKind, TransportState};
 use transitus_rdp::{
-    BoxFuture, CertificateTrust, Credentials, Dialer, Fingerprint, MemoryPinStore, MultiMonitor,
-    PinStore, RdpConfig, RdpEvent, RdpSecurity, RdpSession, SessionEnv, TrustDecision,
-    TrustProblem, TrustPrompter, UntrustedCertificate,
+    BoxFuture, CertificateTrust, ConnectAttempts, Credentials, Dialer, Fingerprint, MemoryPinStore,
+    MultiMonitor, PinStore, RDP_CONNECT_TIMEOUT, RdpConfig, RdpEvent, RdpSecurity, RdpSession,
+    SessionEnv, TrustDecision, TrustProblem, TrustPrompter, UntrustedCertificate,
 };
 
 const STEP: Duration = Duration::from_secs(30);
@@ -96,11 +95,11 @@ fn start(
     security: RdpSecurity,
     dialer: Dialer,
     prompter: Arc<Prompter>,
-    reconnect: ReconnectPolicy,
+    connect: ConnectAttempts,
 ) -> Session {
     // The OS store and no pins: a self-signed certificate is never trusted on its own.
     let trust = CertificateTrust::new(Arc::new(MemoryPinStore::default()));
-    start_with_trust(env, port, security, dialer, trust, prompter, reconnect)
+    start_with_trust(env, port, security, dialer, trust, prompter, connect)
 }
 
 fn start_with_trust(
@@ -110,7 +109,7 @@ fn start_with_trust(
     dialer: Dialer,
     trust: CertificateTrust,
     prompter: Arc<Prompter>,
-    reconnect: ReconnectPolicy,
+    connect: ConnectAttempts,
 ) -> Session {
     let credentials = Credentials::new(&env.username, Secret::new(env.password.clone()));
     let mut config = RdpConfig::new(env.host.clone(), port, credentials);
@@ -121,7 +120,7 @@ fn start_with_trust(
         trust: Arc::new(trust),
         gateway_trust: None,
         prompter,
-        reconnect,
+        connect,
         scale_override: None,
     };
     let (session, events) =
@@ -133,11 +132,8 @@ fn start_with_trust(
     }
 }
 
-fn no_reconnect() -> ReconnectPolicy {
-    ReconnectPolicy {
-        enabled: false,
-        ..ReconnectPolicy::default()
-    }
+fn no_reconnect() -> ConnectAttempts {
+    ConnectAttempts::off(RDP_CONNECT_TIMEOUT)
 }
 
 /// Waits for the first event `pick` accepts, failing after [`STEP`] or when the session ends.
@@ -549,10 +545,7 @@ async fn rdp_e2e_wrong_nla_credentials_are_refused_without_retrying() {
         RdpSecurity::Nla,
         Dialer::tcp(bad.host.clone(), bad.nla_port),
         Prompter::new(TrustDecision::AcceptOnce),
-        ReconnectPolicy {
-            enabled: true,
-            ..ReconnectPolicy::default()
-        },
+        ConnectAttempts::new(RDP_CONNECT_TIMEOUT, 5),
     );
     let events = drain(&mut s.events).await;
     let states: Vec<_> = events.iter().filter_map(state).collect();
@@ -644,12 +637,7 @@ async fn connected(events: &mut mpsc::Receiver<RdpEvent>) {
 async fn rdp_e2e_a_killed_link_reconnects_with_backoff_up_to_the_limit() {
     let env = env();
     let link = Link::start((env.host.clone(), env.tls_port)).await;
-    let policy = ReconnectPolicy {
-        enabled: true,
-        max_attempts: 3,
-        initial_backoff: Duration::from_millis(250),
-        max_backoff: Duration::from_secs(2),
-    };
+    let policy = ConnectAttempts::new(RDP_CONNECT_TIMEOUT, 3);
     let prompter = Prompter::new(TrustDecision::AcceptOnce);
     let mut s = start(
         &env,
@@ -747,7 +735,7 @@ async fn rdp_e2e_a_multi_monitor_layout_fills_each_monitors_framebuffer() {
         trust: Arc::new(CertificateTrust::new(Arc::new(MemoryPinStore::default()))),
         gateway_trust: None,
         prompter: Prompter::new(TrustDecision::AcceptOnce),
-        reconnect: no_reconnect(),
+        connect: no_reconnect(),
         scale_override: None,
     };
     let (session, mut events) =

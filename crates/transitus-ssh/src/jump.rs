@@ -627,7 +627,15 @@ impl From<CredentialError> for HopSetupError {
 
 impl From<ChainError> for TransportError {
     fn from(err: ChainError) -> Self {
-        TransportError::Connect(err.to_string())
+        let text = err.to_string();
+        match err.hop_failure() {
+            Some(HopFailure::Ssh(ssh)) => ssh.connect_failure(text),
+            Some(HopFailure::Io(io)) if TransportError::io_retryable(io) => {
+                TransportError::Transient(text)
+            }
+            Some(HopFailure::Timeout(_)) => TransportError::Transient(text),
+            _ => TransportError::Connect(text),
+        }
     }
 }
 
@@ -1732,6 +1740,28 @@ mod tests {
         assert!(ChainError::TooManyHops { limit: 1 }.hop_failure().is_none());
         assert!(matches!(
             TransportError::from(err),
+            TransportError::Untrusted(_)
+        ));
+    }
+
+    #[test]
+    fn a_hop_failure_keeps_its_kind_and_retryability_as_a_transport_error() {
+        let at_hop = |failure| TransportError::from(ChainError::hop(0, endpoint("h", 22), failure));
+        let refused = at_hop(HopFailure::Io(std::io::ErrorKind::ConnectionRefused.into()));
+        assert!(refused.retryable() && refused.to_string().contains("hop 1 (h:22)"));
+        assert!(at_hop(HopFailure::Timeout(Duration::from_secs(1))).retryable());
+        let auth = at_hop(HopFailure::Ssh(SshError::Auth(
+            crate::auth::AuthError::Cancelled,
+        )));
+        assert!(matches!(auth, TransportError::Auth(_)) && !auth.retryable());
+        let sign_in = at_hop(HopFailure::Ssh(SshError::Timeout {
+            target: "h:22".into(),
+            timeout: Duration::from_secs(1),
+            phase: Some(crate::error::ConnectPhase::SignIn),
+        }));
+        assert!(matches!(sign_in, TransportError::Connect(_)));
+        assert!(matches!(
+            TransportError::from(ChainError::TooManyHops { limit: 1 }),
             TransportError::Connect(_)
         ));
     }

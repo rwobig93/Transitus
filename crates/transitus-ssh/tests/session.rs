@@ -16,8 +16,8 @@ use transitus_proto::lifecycle::{ConnectionLifecycle, ReconnectPolicy};
 use transitus_proto::transport::{
     ConnectTarget, ErrorKind, Transport, TransportEvent, TransportState,
 };
-use transitus_ssh::client::SshClient;
-use transitus_ssh::error::SshError;
+use transitus_ssh::client::{SessionEnd, SshClient};
+use transitus_ssh::error::{ConnectPhase, SshError};
 use transitus_ssh::events::{SshEvent, SshWarning};
 use transitus_ssh::prompt::NoPrompter;
 use transitus_ssh::pty::{PtyRequest, SessionRequest, SshChannelReader};
@@ -261,11 +261,10 @@ async fn killing_the_server_mid_session_leaves_no_open_handles() {
     .await;
     let seen = drain(&mut events);
     assert!(seen.contains(&TransportEvent::Disconnected), "{seen:?}");
-    assert!(
-        drain(&mut ssh_events)
-            .iter()
-            .any(|e| matches!(e, SshEvent::SessionEnded { .. }))
-    );
+    assert!(drain(&mut ssh_events).iter().any(|e| matches!(
+        e,
+        SshEvent::SessionEnded { end: SessionEnd::Failed { cause, .. } } if cause.hung_up()
+    )));
 
     // ... the russh session task is gone although the halves are still held ...
     assert_eq!(probe.count(Resource::Session), 0);
@@ -359,6 +358,46 @@ async fn keepalive_ping_fails_once_the_server_is_gone() {
 }
 
 #[tokio::test]
+async fn a_refused_sign_in_reaches_the_transport_as_an_auth_failure() {
+    let server = TestServer::start(password_behavior()).await;
+    let mut transport = SshTransport::new(
+        server.config("alice"),
+        server.verifier(),
+        password_registry("wrong"),
+        Arc::new(NoPrompter),
+        shell_request(),
+    );
+    let err = bounded(transport.connect(ConnectTarget::new("")))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Auth);
+    assert!(!err.retryable());
+    assert_eq!(transport.state(), TransportState::Failed(ErrorKind::Auth));
+}
+
+#[tokio::test]
+async fn a_refused_port_is_a_retryable_connect_failure() {
+    // Bound but never listening: connects are refused and no other test is handed the port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let config = transitus_ssh::client::SshConnectConfig::new("127.0.0.1", port, "alice");
+    let mut transport = SshTransport::new(
+        config,
+        Arc::new(RejectAllHostKeys),
+        password_registry("hunter2"),
+        Arc::new(NoPrompter),
+        shell_request(),
+    );
+    let err = bounded(transport.connect(ConnectTarget::new("")))
+        .await
+        .unwrap_err();
+    assert!(err.retryable(), "{err}");
+    // The reserved port stays bound until here.
+    drop(socket);
+}
+
+#[tokio::test]
 async fn host_keys_are_rejected_unless_trusted() {
     let server = TestServer::start(password_behavior()).await;
 
@@ -386,10 +425,10 @@ async fn host_keys_are_rejected_unless_trusted() {
     let err = bounded(transport.connect(ConnectTarget::new("")))
         .await
         .unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::Connect);
+    assert_eq!(err.kind(), ErrorKind::Untrusted);
     assert_eq!(
         transport.state(),
-        TransportState::Failed(ErrorKind::Connect)
+        TransportState::Failed(ErrorKind::Untrusted)
     );
 }
 
@@ -410,7 +449,17 @@ async fn connect_timeout_bounds_a_silent_server() {
     let err = SshClient::connect(config, Arc::new(RejectAllHostKeys))
         .await
         .unwrap_err();
-    assert!(matches!(err, SshError::Timeout { .. }), "{err}");
+    assert!(
+        matches!(
+            err,
+            SshError::Timeout {
+                phase: Some(ConnectPhase::Handshake),
+                ..
+            }
+        ),
+        "{err}"
+    );
+    assert!(err.to_string().contains("timed out after"), "{err}");
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 

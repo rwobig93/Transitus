@@ -46,6 +46,8 @@ pub enum DisconnectReason {
     KeepaliveFailed { detail: Option<String> },
     /// The server refused the credentials or the account's access.
     AuthFailed { detail: Option<String> },
+    /// The server's identity (host key) was refused.
+    Untrusted { detail: Option<String> },
     /// The session could not be started at all (no runtime, bad configuration).
     NotStarted { detail: String },
     /// The local shell ended on its own; Enter starts a new one.
@@ -75,6 +77,7 @@ impl DisconnectReason {
             ErrorKind::Protocol => Self::Protocol { detail },
             ErrorKind::Keepalive => Self::KeepaliveFailed { detail },
             ErrorKind::Auth => Self::AuthFailed { detail },
+            ErrorKind::Untrusted => Self::Untrusted { detail },
         }
     }
 }
@@ -105,6 +108,7 @@ impl From<&DisconnectReason> for FailureReport {
             DisconnectReason::AuthFailed { detail } => {
                 (FailureReason::SignInFailed, detail.as_deref())
             }
+            DisconnectReason::Untrusted { detail } => (FailureReason::Untrusted, detail.as_deref()),
             DisconnectReason::NotStarted { detail } => {
                 (FailureReason::NotStarted, Some(detail.as_str()))
             }
@@ -275,7 +279,8 @@ impl SessionConnection {
             DisconnectReason::ConnectFailed { detail: shown }
             | DisconnectReason::ConnectionLost { detail: shown }
             | DisconnectReason::Protocol { detail: shown }
-            | DisconnectReason::AuthFailed { detail: shown },
+            | DisconnectReason::AuthFailed { detail: shown }
+            | DisconnectReason::Untrusted { detail: shown },
         ) = &mut self.state
             && shown.is_none()
         {
@@ -405,6 +410,28 @@ mod tests {
             panic!("disconnected");
         };
         assert!(reason.text().contains("host key rejected"));
+    }
+
+    #[test]
+    fn a_refused_sign_in_and_a_refused_host_key_are_their_own_failures() {
+        for (kind, text) in [
+            (ErrorKind::Auth, "authentication was cancelled"),
+            (ErrorKind::Untrusted, "host key rejected: changed"),
+        ] {
+            let mut c = SessionConnection::new();
+            c.on_state(TransportState::Failed(kind));
+            c.set_connect_error(Some(text.into()));
+            let ConnectionState::Disconnected(reason) = c.state() else {
+                panic!("disconnected");
+            };
+            let report = FailureReport::from(reason);
+            let expected = match kind {
+                ErrorKind::Auth => FailureReason::SignInFailed,
+                _ => FailureReason::Untrusted,
+            };
+            assert_eq!(report.reason, expected, "{kind:?}");
+            assert!(report.detail.contains(text), "{kind:?}");
+        }
     }
 
     #[test]
@@ -620,6 +647,10 @@ mod tests {
             (
                 DisconnectReason::AuthFailed { detail: None },
                 FailureReason::SignInFailed,
+            ),
+            (
+                DisconnectReason::Untrusted { detail: None },
+                FailureReason::Untrusted,
             ),
             (
                 DisconnectReason::NotStarted { detail: "y".into() },

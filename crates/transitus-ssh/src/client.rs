@@ -14,11 +14,13 @@ use transitus_core::model::{KeepaliveProfile, KnockSequence, SshSessionConfig};
 use transitus_proto::knock::PortKnocker;
 use transitus_proto::timeout::pausable_timeout;
 
-pub use crate::handler::{ClientHandler, InboundChannelKind, InboundChannels, SessionEnd};
+pub use crate::handler::{
+    ClientHandler, EndCause, InboundChannelKind, InboundChannels, SessionEnd,
+};
 
 use crate::agent::{SshAgentClient, SystemAgent};
 use crate::auth::{AuthNegotiator, AuthRegistry, AuthSession, AuthSuccess};
-use crate::error::SshError;
+use crate::error::{ConnectPhase, SshError};
 use crate::events::{self, NegotiatedAlgorithms, SshEvent};
 use crate::forward::ForwardRouter;
 use crate::handler::SessionShared;
@@ -27,9 +29,11 @@ use crate::pty::{SessionRequest, SshSession};
 use crate::resources::{Resource, ResourceGuard, ResourceProbe};
 use crate::verifier::{HostKeyContext, HostKeyVerifier};
 
-/// Default bound for TCP connect plus SSH version exchange and key exchange, and afresh for
-/// authentication.
+/// Default bound for TCP connect plus SSH version exchange and key exchange.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Bound for signing in, whatever the connect timeout is. Waits on the user (prompts, signer
+/// calls, vault unlock) do not count.
+pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(20);
 /// Default wait for a `keepalive@openssh.com` reply.
 pub const DEFAULT_KEEPALIVE_REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 /// Default wait for the server to answer a pty/shell/exec channel request.
@@ -42,10 +46,10 @@ pub struct SshConnectConfig {
     pub port: u16,
     /// Login name. `SshSessionConfig` (2-1) has no user field yet, so callers supply it.
     pub username: String,
-    /// Bound on TCP connect + SSH handshake (version exchange and key exchange). The clock is
-    /// paused while the [`HostKeyVerifier`] runs, so a TOFU prompt waiting on the user does not
-    /// time out the connection; the verifier bounds its own prompt. Authentication gets a
-    /// fresh budget of the same length (see [`SshClient::authenticate`]).
+    /// Bound on TCP connect + SSH handshake (version exchange and key exchange), set per
+    /// attempt by the caller. The clock is paused while the [`HostKeyVerifier`] runs, so a TOFU
+    /// prompt waiting on the user does not time out the connection; the verifier bounds its own
+    /// prompt. Signing in has its own budget ([`SIGN_IN_TIMEOUT`]).
     pub connect_timeout: Duration,
     /// Port knock sent before [`SshClient::connect`] dials; empty sends none. Connections over
     /// an existing stream ([`SshClient::connect_stream`]) never knock.
@@ -155,7 +159,7 @@ impl SshClient {
         };
         let stream = match tokio::time::timeout(timeout, dial).await {
             Ok(stream) => stream?,
-            Err(_) => return Err(timeout_error(&config)),
+            Err(_) => return Err(timeout_error(&config, ConnectPhase::Tcp, timeout)),
         };
         if let Err(err) = stream.set_nodelay(true) {
             tracing::debug!(error = %err, "could not disable Nagle on ssh socket");
@@ -247,7 +251,11 @@ impl SshClient {
         let handshake = russh::client::connect_stream(russh_config, stream, handler);
         let Some(result) = pausable_timeout(budget, shared.subscribe_verifying(), handshake).await
         else {
-            return Err(timeout_error(&config));
+            return Err(timeout_error(
+                &config,
+                ConnectPhase::Handshake,
+                config.connect_timeout,
+            ));
         };
         match result {
             Ok(handle) => {
@@ -271,6 +279,9 @@ impl SshClient {
                     match (take(&shared.kex_refusal), take(&shared.host_key_rejection)) {
                         (Some(reason), _) => SshError::KexRefused(reason),
                         (None, Some(reason)) => SshError::HostKeyRejected(reason),
+                        (None, None) if EndCause::of(&err).hung_up() => {
+                            SshError::HandshakeClosed(err)
+                        }
                         (None, None) => SshError::Protocol(err),
                     },
                 )
@@ -280,9 +291,9 @@ impl SshClient {
 
     /// Runs the registry's auth plan (see [`AuthNegotiator`]) and records the winner.
     ///
-    /// Bounded by a fresh `config.connect_timeout` ([`SshError::Timeout`]) that does not count
-    /// the waits on the user: prompts, signer calls and whatever holds the registry's
-    /// [`pause`](AuthRegistry::pause).
+    /// Bounded by [`SIGN_IN_TIMEOUT`] ([`SshError::Timeout`]) whatever `config.connect_timeout`
+    /// is; the bound does not count the waits on the user: prompts, signer calls and whatever
+    /// holds the registry's [`pause`](AuthRegistry::pause).
     ///
     /// Fails with [`SshError::HandleShared`] while a
     /// [`ForwardManager`](crate::forward::ForwardManager) (which shares the connection) is
@@ -302,9 +313,13 @@ impl SshClient {
             registry.pause().clone(),
             self.shared.events.clone(),
         );
-        let budget = self.config.connect_timeout;
-        let Some(result) = AuthNegotiator::run(registry, &mut session, budget).await else {
-            return Err(timeout_error(&self.config));
+        let Some(result) = AuthNegotiator::run(registry, &mut session, SIGN_IN_TIMEOUT).await
+        else {
+            return Err(timeout_error(
+                &self.config,
+                ConnectPhase::SignIn,
+                SIGN_IN_TIMEOUT,
+            ));
         };
         let success = result?;
         self.authenticated = Some(success.clone());
@@ -376,6 +391,7 @@ impl SshClient {
             }
             if ended.changed().await.is_err() {
                 return SessionEnd::Failed {
+                    cause: EndCause::Other,
                     error: "session state dropped".into(),
                 };
             }
@@ -388,6 +404,7 @@ impl SshClient {
             Err(_) => Err(SshError::Timeout {
                 target: format!("{}:{} keepalive", self.config.host, self.config.port),
                 timeout,
+                phase: None,
             }),
             Ok(Err(err)) => Err(SshError::Protocol(err)),
             // russh resolves the ping as soon as its reply slot is dropped, which also
@@ -414,10 +431,11 @@ impl SshClient {
     }
 }
 
-fn timeout_error(config: &SshConnectConfig) -> SshError {
+fn timeout_error(config: &SshConnectConfig, phase: ConnectPhase, after: Duration) -> SshError {
     SshError::Timeout {
         target: format!("{}:{}", config.host, config.port),
-        timeout: config.connect_timeout,
+        timeout: after,
+        phase: Some(phase),
     }
 }
 

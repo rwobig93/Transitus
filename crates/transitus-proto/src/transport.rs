@@ -38,6 +38,8 @@ pub enum ErrorKind {
     /// The server refused the credentials or the account's access; never retried
     /// automatically, so a wrong password cannot lock the account.
     Auth,
+    /// The server's identity (host key, certificate) was refused; never retried automatically.
+    Untrusted,
 }
 
 /// Error produced by a [`Transport`] operation.
@@ -45,6 +47,16 @@ pub enum ErrorKind {
 pub enum TransportError {
     #[error("connect failed: {0}")]
     Connect(String),
+    /// A connect failure a later attempt may not repeat (refused, unreachable, timed out
+    /// before sign-in, hung up during the handshake).
+    #[error("connect failed: {0}")]
+    Transient(String),
+    /// The server refused the credentials or the account.
+    #[error("connect failed: {0}")]
+    Auth(String),
+    /// The server's identity was refused (changed or rejected host key).
+    #[error("connect failed: {0}")]
+    Untrusted(String),
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error("protocol error: {0}")]
@@ -59,11 +71,36 @@ impl TransportError {
     /// The [`ErrorKind`] this error maps to, for [`TransportState::Failed`].
     pub fn kind(&self) -> ErrorKind {
         match self {
-            TransportError::Connect(_) => ErrorKind::Connect,
+            TransportError::Connect(_) | TransportError::Transient(_) => ErrorKind::Connect,
+            TransportError::Auth(_) => ErrorKind::Auth,
+            TransportError::Untrusted(_) => ErrorKind::Untrusted,
             TransportError::Io(_) | TransportError::Closed => ErrorKind::Io,
             TransportError::Protocol(_) => ErrorKind::Protocol,
             TransportError::Keepalive(_) => ErrorKind::Keepalive,
         }
+    }
+
+    /// Whether another connect attempt may succeed where this one failed. Auth and trust
+    /// failures never do, so a wrong password cannot lock the account.
+    pub fn retryable(&self) -> bool {
+        match self {
+            TransportError::Transient(_) => true,
+            TransportError::Io(err) => Self::io_retryable(err),
+            _ => false,
+        }
+    }
+
+    /// Whether an I/O error from opening a connection (refused, unreachable, reset, a failed
+    /// lookup) may pass; a refused permission or a malformed request will not.
+    pub fn io_retryable(err: &io::Error) -> bool {
+        !matches!(
+            err.kind(),
+            io::ErrorKind::PermissionDenied
+                | io::ErrorKind::InvalidInput
+                | io::ErrorKind::InvalidData
+                | io::ErrorKind::Unsupported
+                | io::ErrorKind::NotFound
+        )
     }
 }
 
@@ -167,4 +204,65 @@ pub trait Transport: Send + 'static {
     /// Subscribes to state-change and health events; each call returns an
     /// independent receiver.
     fn subscribe_events(&self) -> broadcast::Receiver<TransportEvent>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_error_maps_to_its_kind_and_says_whether_a_retry_may_help() {
+        let refused = || io::Error::from(io::ErrorKind::ConnectionRefused);
+        let cases = [
+            (
+                TransportError::Connect("x".into()),
+                ErrorKind::Connect,
+                false,
+            ),
+            (
+                TransportError::Transient("x".into()),
+                ErrorKind::Connect,
+                true,
+            ),
+            (TransportError::Auth("x".into()), ErrorKind::Auth, false),
+            (
+                TransportError::Untrusted("x".into()),
+                ErrorKind::Untrusted,
+                false,
+            ),
+            (TransportError::Io(refused()), ErrorKind::Io, true),
+            (
+                TransportError::Io(io::Error::from(io::ErrorKind::PermissionDenied)),
+                ErrorKind::Io,
+                false,
+            ),
+            (
+                TransportError::Protocol("x".into()),
+                ErrorKind::Protocol,
+                false,
+            ),
+            (
+                TransportError::Keepalive("x".into()),
+                ErrorKind::Keepalive,
+                false,
+            ),
+            (TransportError::Closed, ErrorKind::Io, false),
+        ];
+        for (error, kind, retryable) in cases {
+            assert_eq!(error.kind(), kind, "{error}");
+            assert_eq!(error.retryable(), retryable, "{error}");
+        }
+    }
+
+    #[test]
+    fn every_connect_flavour_reads_the_same() {
+        for error in [
+            TransportError::Connect("down".into()),
+            TransportError::Transient("down".into()),
+            TransportError::Auth("down".into()),
+            TransportError::Untrusted("down".into()),
+        ] {
+            assert_eq!(error.to_string(), "connect failed: down");
+        }
+    }
 }

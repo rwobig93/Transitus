@@ -3735,6 +3735,7 @@ pub fn disconnect_reason(reason: &DisconnectReason) -> String {
             with("the server stopped answering keepalives", detail)
         }
         DisconnectReason::AuthFailed { detail } => with(AUTH_FAILED_REASON, detail),
+        DisconnectReason::Untrusted { detail } => with("the server is not trusted", detail),
         DisconnectReason::NotStarted { detail } => format!("not started ({detail})"),
         DisconnectReason::ShellExited { exit } => match (exit.code, exit.signal) {
             (Some(code), _) => format!("the shell exited (code {code})"),

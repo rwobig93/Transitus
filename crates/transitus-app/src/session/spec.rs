@@ -517,13 +517,15 @@ impl ConnectSpec {
     }
 
     /// The connect limit the protocol enforces: SSH's two budgets (connect and handshake, then
-    /// a fresh one for authentication) after the port knock that is sent, and Telnet's. None
+    /// the sign-in one) after the port knock that is sent, and Telnet's. None
     /// for serial, a local shell or FTP, nor through a chain, where every hop has budgets of its
     /// own.
     pub fn connect_timeout(&self) -> Option<std::time::Duration> {
         match &self.target {
             Target::Ssh(ssh) if ssh.chain.is_none() => Some(
-                transitus_ssh::client::DEFAULT_CONNECT_TIMEOUT * 2 + ssh.dialled_knock().budget(),
+                transitus_ssh::client::DEFAULT_CONNECT_TIMEOUT
+                    + transitus_ssh::client::SIGN_IN_TIMEOUT
+                    + ssh.dialled_knock().budget(),
             ),
             Target::Telnet { chain: None, .. } => {
                 Some(transitus_telnet::TelnetConfig::default().connect_timeout)
@@ -1698,8 +1700,11 @@ mod tests {
         assert_eq!(spec.route(), None);
         assert_eq!(
             spec.connect_timeout(),
-            Some(transitus_ssh::client::DEFAULT_CONNECT_TIMEOUT * 2),
-            "the handshake budget, then a fresh one for authentication"
+            Some(
+                transitus_ssh::client::DEFAULT_CONNECT_TIMEOUT
+                    + transitus_ssh::client::SIGN_IN_TIMEOUT
+            ),
+            "the handshake budget, then the sign-in one"
         );
         let spec = spec.with_username("alice");
         assert!(!spec.needs_username());

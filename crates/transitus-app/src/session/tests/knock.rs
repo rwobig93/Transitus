@@ -19,7 +19,7 @@ use transitus_core::model::{
 };
 use transitus_core::settings::{ProxyConfig, ProxyKind, ProxyMode};
 use transitus_serial::fake::FakeBackend;
-use transitus_ssh::client::DEFAULT_CONNECT_TIMEOUT;
+use transitus_ssh::client::{DEFAULT_CONNECT_TIMEOUT, SIGN_IN_TIMEOUT};
 use transitus_ssh::jump::JumpHop;
 
 use super::protocol_profiles::{bare_ssh, quick_in, spec_of, ssh_target, store_profile};
@@ -610,7 +610,7 @@ fn the_connect_clock_adds_the_budget_of_the_sequence_that_is_sent() {
             delay_ms: 100,
         },
     ]);
-    let base = DEFAULT_CONNECT_TIMEOUT * 2;
+    let base = DEFAULT_CONNECT_TIMEOUT + SIGN_IN_TIMEOUT;
     let mut direct = bare_ssh("router");
     direct.options.knock = Some(sequence.clone());
     let spec = spec_of(dir.path(), &saved("router", ProtocolConfig::Ssh(direct)));

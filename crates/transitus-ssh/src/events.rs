@@ -7,6 +7,7 @@
 use tokio::sync::broadcast;
 
 use crate::auth::AuthMethodKind;
+use crate::handler::SessionEnd;
 
 pub(crate) const EVENTS_CAPACITY: usize = 64;
 
@@ -90,8 +91,8 @@ pub enum SshEvent {
     Warning(SshWarning),
     /// The remote command/shell exited with this status.
     ExitStatus(u32),
-    /// The SSH session ended; `reason` is a human-readable cause.
-    SessionEnded { reason: String },
+    /// The SSH session ended, and how.
+    SessionEnded { end: SessionEnd },
 }
 
 pub(crate) fn channel() -> broadcast::Sender<SshEvent> {

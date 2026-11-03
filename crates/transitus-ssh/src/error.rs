@@ -6,13 +6,44 @@ use transitus_proto::transport::TransportError;
 
 use crate::auth::AuthError;
 
+/// Which stage of opening a connection ran out of time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectPhase {
+    /// Opening the TCP connection.
+    Tcp,
+    /// The version and key exchange.
+    Handshake,
+    /// Signing in.
+    SignIn,
+}
+
+impl ConnectPhase {
+    fn describe(self) -> &'static str {
+        match self {
+            ConnectPhase::Tcp => "opening the connection",
+            ConnectPhase::Handshake => "waiting for the server's greeting",
+            ConnectPhase::SignIn => "waiting for the sign-in to finish",
+        }
+    }
+}
+
+fn phase_note(phase: &Option<ConnectPhase>) -> String {
+    phase.map_or_else(String::new, |phase| format!(" ({})", phase.describe()))
+}
+
 /// Errors from connecting, authenticating and running SSH sessions. Never carries secrets.
 #[derive(Debug, thiserror::Error)]
 pub enum SshError {
     #[error("invalid connect target `{0}`")]
     InvalidTarget(String),
-    #[error("connecting to {target} timed out after {timeout:?}")]
-    Timeout { target: String, timeout: Duration },
+    /// A wait ran out. `phase` names the connect stage; it is `None` for waits that are not part
+    /// of opening a connection (a keepalive, a tunnel channel).
+    #[error("connecting to {target} timed out after {timeout:?}{}", phase_note(.phase))]
+    Timeout {
+        target: String,
+        timeout: Duration,
+        phase: Option<ConnectPhase>,
+    },
     /// The port knock did not run: an invalid sequence or an unresolvable host. Never names a
     /// port.
     #[error("port knock failed: {0}")]
@@ -27,6 +58,9 @@ pub enum SshError {
     KexRefused(String),
     #[error("ssh protocol error: {0}")]
     Protocol(#[from] russh::Error),
+    /// The server hung up or the link dropped during the handshake.
+    #[error("ssh protocol error: {0}")]
+    HandshakeClosed(russh::Error),
     #[error(transparent)]
     Auth(#[from] AuthError),
     #[error("the connection is not authenticated")]
@@ -50,6 +84,43 @@ pub enum SshError {
     HandleShared,
 }
 
+impl SshError {
+    /// Whether another attempt at opening the connection may succeed where this one failed.
+    /// Only meaningful for an error that ended a connect attempt. Sign-in problems (refused,
+    /// cancelled, timed out) and policy refusals never are.
+    pub fn retryable(&self) -> bool {
+        match self {
+            SshError::Timeout { phase, .. } => *phase != Some(ConnectPhase::SignIn),
+            SshError::Io(err) => TransportError::io_retryable(err),
+            SshError::HandshakeClosed(_) => true,
+            SshError::InvalidTarget(_)
+            | SshError::Knock(_)
+            | SshError::HostKeyRejected(_)
+            | SshError::KexRefused(_)
+            | SshError::Protocol(_)
+            | SshError::Auth(_)
+            | SshError::NotAuthenticated
+            | SshError::ChannelRequestRefused(_)
+            | SshError::ChannelRequestTimeout(_)
+            | SshError::ChannelClosed
+            | SshError::Closed
+            | SshError::ExecBusy
+            | SshError::ExecTimeout { .. }
+            | SshError::HandleShared => false,
+        }
+    }
+
+    /// The transport error for a failure to open the connection, carrying `text` as its message.
+    pub(crate) fn connect_failure(&self, text: String) -> TransportError {
+        match self {
+            SshError::Auth(_) => TransportError::Auth(text),
+            SshError::HostKeyRejected(_) => TransportError::Untrusted(text),
+            _ if self.retryable() => TransportError::Transient(text),
+            _ => TransportError::Connect(text),
+        }
+    }
+}
+
 impl From<SshError> for TransportError {
     fn from(err: SshError) -> Self {
         match err {
@@ -65,45 +136,140 @@ impl From<SshError> for TransportError {
             | SshError::Knock(_)
             | SshError::HostKeyRejected(_)
             | SshError::KexRefused(_)
+            | SshError::HandshakeClosed(_)
             | SshError::Auth(_)
             | SshError::NotAuthenticated
-            | SshError::HandleShared => TransportError::Connect(err.to_string()),
+            | SshError::HandleShared => err.connect_failure(err.to_string()),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use transitus_proto::transport::ErrorKind;
 
     use super::*;
 
+    fn timeout(phase: Option<ConnectPhase>) -> SshError {
+        SshError::Timeout {
+            target: "h:22".into(),
+            timeout: Duration::from_secs(10),
+            phase,
+        }
+    }
+
+    fn io_error(kind: io::ErrorKind) -> SshError {
+        SshError::Io(io::Error::from(kind))
+    }
+
+    #[test]
+    fn each_error_says_whether_another_attempt_may_help() {
+        let retryable = [
+            timeout(Some(ConnectPhase::Tcp)),
+            timeout(Some(ConnectPhase::Handshake)),
+            timeout(None),
+            io_error(io::ErrorKind::ConnectionRefused),
+            io_error(io::ErrorKind::ConnectionReset),
+            io_error(io::ErrorKind::HostUnreachable),
+            io_error(io::ErrorKind::Other),
+            SshError::HandshakeClosed(russh::Error::Disconnect),
+        ];
+        for error in retryable {
+            assert!(error.retryable(), "{error}");
+        }
+        let permanent = [
+            timeout(Some(ConnectPhase::SignIn)),
+            io_error(io::ErrorKind::PermissionDenied),
+            io_error(io::ErrorKind::InvalidInput),
+            SshError::InvalidTarget("x".into()),
+            SshError::Knock("no address".into()),
+            SshError::HostKeyRejected("changed".into()),
+            SshError::KexRefused("legacy".into()),
+            SshError::Protocol(russh::Error::Kex),
+            SshError::Auth(AuthError::Cancelled),
+            SshError::Auth(AuthError::Exhausted { attempts: vec![] }),
+            SshError::NotAuthenticated,
+            SshError::ChannelRequestRefused("pty-req"),
+            SshError::ChannelRequestTimeout("shell"),
+            SshError::ChannelClosed,
+            SshError::Closed,
+            SshError::ExecBusy,
+            SshError::ExecTimeout {
+                after: Duration::from_secs(1),
+            },
+            SshError::HandleShared,
+        ];
+        for error in permanent {
+            assert!(!error.retryable(), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_timeout_names_its_phase_and_keeps_the_literal_the_app_matches() {
+        for (phase, note) in [
+            (ConnectPhase::Tcp, "opening the connection"),
+            (ConnectPhase::Handshake, "waiting for the server's greeting"),
+            (ConnectPhase::SignIn, "waiting for the sign-in to finish"),
+        ] {
+            assert_eq!(
+                timeout(Some(phase)).to_string(),
+                format!("connecting to h:22 timed out after 10s ({note})")
+            );
+        }
+        assert_eq!(
+            timeout(None).to_string(),
+            "connecting to h:22 timed out after 10s"
+        );
+    }
+
     #[test]
     fn maps_onto_transport_error_kinds() {
-        let timeout = SshError::Timeout {
-            target: "h:22".into(),
-            timeout: Duration::from_secs(1),
-        };
-        assert_eq!(TransportError::from(timeout).kind(), ErrorKind::Connect);
+        let kind = |error: SshError| TransportError::from(error).kind();
+        assert_eq!(kind(timeout(Some(ConnectPhase::Tcp))), ErrorKind::Connect);
         assert_eq!(
-            TransportError::from(SshError::HostKeyRejected("x".into())).kind(),
+            kind(timeout(Some(ConnectPhase::SignIn))),
             ErrorKind::Connect
         );
         assert_eq!(
-            TransportError::from(SshError::Auth(AuthError::Cancelled)).kind(),
-            ErrorKind::Connect
+            kind(SshError::HostKeyRejected("x".into())),
+            ErrorKind::Untrusted
         );
+        assert_eq!(kind(SshError::Auth(AuthError::Cancelled)), ErrorKind::Auth);
+        assert_eq!(kind(SshError::KexRefused("x".into())), ErrorKind::Connect);
         assert_eq!(
-            TransportError::from(SshError::ChannelRequestRefused("pty-req")).kind(),
+            kind(SshError::ChannelRequestRefused("pty-req")),
             ErrorKind::Protocol
         );
         assert_eq!(
-            TransportError::from(SshError::Knock("no address".into())).kind(),
+            kind(SshError::Knock("no address".into())),
+            ErrorKind::Connect
+        );
+        assert_eq!(
+            kind(SshError::HandshakeClosed(russh::Error::HUP)),
             ErrorKind::Connect
         );
         assert!(matches!(
             TransportError::from(SshError::Closed),
             TransportError::Closed
         ));
+    }
+
+    #[test]
+    fn the_transport_error_carries_retryability_and_keeps_the_text() {
+        assert!(TransportError::from(io_error(io::ErrorKind::ConnectionRefused)).retryable());
+        assert!(TransportError::from(timeout(Some(ConnectPhase::Tcp))).retryable());
+        let sign_in = TransportError::from(timeout(Some(ConnectPhase::SignIn)));
+        assert!(!sign_in.retryable());
+        assert!(sign_in.to_string().contains("timed out after"));
+        let auth = TransportError::from(SshError::Auth(AuthError::Cancelled));
+        assert!(!auth.retryable());
+        assert_eq!(
+            auth.to_string(),
+            "connect failed: authentication was cancelled by the user"
+        );
+        assert!(!TransportError::from(SshError::HostKeyRejected("x".into())).retryable());
+        assert!(TransportError::from(SshError::HandshakeClosed(russh::Error::HUP)).retryable());
     }
 }

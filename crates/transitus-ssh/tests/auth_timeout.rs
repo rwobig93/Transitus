@@ -1,14 +1,14 @@
-//! The authentication phase is bounded by a fresh connect timeout that leaves out the waits on
-//! the user: a server that never answers authentication times out, a prompt or a signer
-//! waiting on the user does not count. Runs on a paused clock against an in-memory server, so
-//! the elapsed times are exact.
+//! The authentication phase is bounded by its own sign-in timeout, whatever the connect timeout
+//! is, and the bound leaves out the waits on the user: a server that never answers
+//! authentication times out, a prompt or a signer waiting on the user does not count. Runs on a
+//! paused clock against an in-memory server, so the elapsed times are exact.
 
 mod common;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{bounded, ed25519_key};
+use common::ed25519_key;
 use russh::keys::{HashAlg, PrivateKey, PublicKey};
 use russh::server::{Auth, Handler};
 use russh::{MethodKind, MethodSet};
@@ -16,15 +16,24 @@ use tokio::time::Instant;
 use transitus_core::logging::Secret;
 use transitus_ssh::BoxFuture;
 use transitus_ssh::auth::{AuthMethodKind, AuthOrder, AuthRegistry, PasswordSource};
-use transitus_ssh::client::{SshClient, SshConnectConfig};
-use transitus_ssh::error::SshError;
+use transitus_ssh::client::{SIGN_IN_TIMEOUT, SshClient, SshConnectConfig};
+use transitus_ssh::error::{ConnectPhase, SshError};
 use transitus_ssh::prompt::{AuthPrompter, NoPrompter, PromptRequest, PromptResponse};
 use transitus_ssh::signer::{
     SignerContext, SignerError, SignerIdentity, SshSigner, sign_with_private_key,
 };
 use transitus_ssh::verifier::PinnedHostKeys;
 
-const BUDGET: Duration = Duration::from_secs(2);
+/// Deliberately shorter than the sign-in timeout: it must not bound signing in.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Fails a hung test instead of blocking CI; generous because the clock is paused and the
+/// sign-in budget is long.
+async fn bounded<F: std::future::Future>(future: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(600), future)
+        .await
+        .expect("test step timed out")
+}
 
 /// A server that takes its time over authentication and never decides `password` or a
 /// signed `publickey` request.
@@ -84,7 +93,7 @@ async fn connect(server: Stalling) -> SshClient {
         }
     });
     let mut config = SshConnectConfig::new("127.0.0.1", 22, "alice");
-    config.connect_timeout = BUDGET;
+    config.connect_timeout = CONNECT_TIMEOUT;
     bounded(SshClient::connect_stream(client_end, config, verifier))
         .await
         .expect("handshake")
@@ -97,10 +106,18 @@ fn password_registry() -> AuthRegistry {
 }
 
 fn assert_timed_out(result: Result<impl std::fmt::Debug, SshError>) {
-    match result {
-        Err(SshError::Timeout { timeout, .. }) => assert_eq!(timeout, BUDGET),
+    let Err(err) = result else {
+        panic!("expected an authentication timeout, got {result:?}");
+    };
+    match &err {
+        SshError::Timeout { timeout, phase, .. } => {
+            assert_eq!(*timeout, SIGN_IN_TIMEOUT);
+            assert_eq!(*phase, Some(ConnectPhase::SignIn));
+        }
         other => panic!("expected an authentication timeout, got {other:?}"),
     }
+    assert!(err.to_string().contains("timed out after"), "{err}");
+    assert!(!err.retryable());
 }
 
 /// Answers every prompt after `delay`.
@@ -165,17 +182,17 @@ async fn a_server_that_never_answers_authentication_times_out_after_one_budget()
     let started = Instant::now();
     let result = bounded(client.authenticate(&password_registry(), Arc::new(NoPrompter))).await;
     assert_timed_out(result);
-    assert_eq!(started.elapsed(), BUDGET);
+    assert_eq!(started.elapsed(), SIGN_IN_TIMEOUT);
 }
 
 #[tokio::test(start_paused = true)]
 async fn an_open_prompt_pauses_the_budget_and_the_rest_applies_after_the_answer() {
     let mut client = connect(Stalling {
-        none: Some(BUDGET / 4),
+        none: Some(SIGN_IN_TIMEOUT / 4),
         offered: Duration::ZERO,
     })
     .await;
-    let prompt = BUDGET * 5;
+    let prompt = SIGN_IN_TIMEOUT * 5;
     let started = Instant::now();
     let result = bounded(client.authenticate(
         &password_registry(),
@@ -184,17 +201,17 @@ async fn an_open_prompt_pauses_the_budget_and_the_rest_applies_after_the_answer(
     .await;
     assert_timed_out(result);
     // A quarter of the budget before the prompt, the rest after the answer.
-    assert_eq!(started.elapsed(), prompt + BUDGET);
+    assert_eq!(started.elapsed(), prompt + SIGN_IN_TIMEOUT);
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_signer_waiting_on_the_user_pauses_the_budget() {
     let mut client = connect(Stalling {
-        none: Some(BUDGET / 4),
-        offered: BUDGET / 4,
+        none: Some(SIGN_IN_TIMEOUT / 4),
+        offered: SIGN_IN_TIMEOUT / 4,
     })
     .await;
-    let delay = BUDGET * 3;
+    let delay = SIGN_IN_TIMEOUT * 3;
     let mut registry = AuthRegistry::standard(AuthOrder::new([
         AuthMethodKind::None,
         AuthMethodKind::PublicKey,
@@ -207,5 +224,28 @@ async fn a_signer_waiting_on_the_user_pauses_the_budget() {
     let result = bounded(client.authenticate(&registry, Arc::new(NoPrompter))).await;
     assert_timed_out(result);
     // Listing and signing are left out; the server's time before and after them counts.
-    assert_eq!(started.elapsed(), delay * 2 + BUDGET);
+    assert_eq!(started.elapsed(), delay * 2 + SIGN_IN_TIMEOUT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_server_times_out_the_handshake_after_the_connect_timeout() {
+    // Nothing answers on the other end, so the version exchange never starts.
+    let (client_end, _silent) = tokio::io::duplex(64 * 1024);
+    let verifier = Arc::new(PinnedHostKeys::new([]));
+    let mut config = SshConnectConfig::new("127.0.0.1", 22, "alice");
+    config.connect_timeout = CONNECT_TIMEOUT;
+    let started = Instant::now();
+    let err = bounded(SshClient::connect_stream(client_end, config, verifier))
+        .await
+        .unwrap_err();
+    match &err {
+        SshError::Timeout { timeout, phase, .. } => {
+            assert_eq!(*timeout, CONNECT_TIMEOUT);
+            assert_eq!(*phase, Some(ConnectPhase::Handshake));
+        }
+        other => panic!("expected a handshake timeout, got {other:?}"),
+    }
+    assert!(err.to_string().contains("timed out after"), "{err}");
+    assert!(err.retryable());
+    assert_eq!(started.elapsed(), CONNECT_TIMEOUT);
 }

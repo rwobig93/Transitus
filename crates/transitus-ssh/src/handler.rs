@@ -46,24 +46,69 @@ pub trait InboundChannels: Send + Sync {
     fn accepted(&self, kind: InboundChannelKind, channel: Channel<Msg>);
 }
 
+/// Why a connection failed, as far as the error says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndCause {
+    /// The peer closed the stream without a disconnect message (end of stream, hang-up).
+    PeerClosed,
+    /// The link was reset or aborted (connection reset, aborted, broken pipe).
+    Reset,
+    TimedOut,
+    Other,
+}
+
+impl EndCause {
+    /// The cause behind a russh error.
+    pub fn of(err: &russh::Error) -> Self {
+        use std::io::ErrorKind;
+        match err {
+            russh::Error::HUP | russh::Error::Disconnect => EndCause::PeerClosed,
+            russh::Error::ConnectionTimeout
+            | russh::Error::KeepaliveTimeout
+            | russh::Error::InactivityTimeout => EndCause::TimedOut,
+            russh::Error::IO(io) => match io.kind() {
+                ErrorKind::UnexpectedEof => EndCause::PeerClosed,
+                ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe => EndCause::Reset,
+                ErrorKind::TimedOut => EndCause::TimedOut,
+                _ => EndCause::Other,
+            },
+            _ => EndCause::Other,
+        }
+    }
+
+    /// Whether the other side or the link ended the connection, as opposed to a fault in what
+    /// was exchanged.
+    pub fn hung_up(self) -> bool {
+        matches!(self, EndCause::PeerClosed | EndCause::Reset)
+    }
+}
+
 /// How a russh session task ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionEnd {
     /// The server sent `SSH_MSG_DISCONNECT`, or the session was closed after a local
-    /// disconnect request.
-    Disconnected { description: String },
-    /// The connection failed (I/O error, protocol error, EOF without disconnect).
-    Failed { error: String },
+    /// disconnect request. `reason_code` is the server's reason code when it sent one.
+    Disconnected {
+        reason_code: Option<u32>,
+        description: String,
+    },
+    /// The connection failed (I/O error, protocol error, EOF without disconnect). `error` is
+    /// the raw error text.
+    Failed { cause: EndCause, error: String },
 }
 
 impl SessionEnd {
     pub fn describe(&self) -> String {
         match self {
-            SessionEnd::Disconnected { description } if description.is_empty() => {
+            SessionEnd::Disconnected { description, .. } if description.is_empty() => {
                 "disconnected".into()
             }
-            SessionEnd::Disconnected { description } => format!("disconnected: {description}"),
-            SessionEnd::Failed { error } => format!("connection lost: {error}"),
+            SessionEnd::Disconnected { description, .. } => {
+                format!("disconnected: {description}")
+            }
+            SessionEnd::Failed { error, .. } => format!("connection lost: {error}"),
         }
     }
 }
@@ -144,11 +189,12 @@ impl SessionShared {
         let end = lock(&self.end_reason)
             .take()
             .unwrap_or_else(|| SessionEnd::Failed {
+                cause: EndCause::Other,
                 error: "session task ended".into(),
             });
-        let _ = self.events.send(SshEvent::SessionEnded {
-            reason: end.describe(),
-        });
+        let _ = self
+            .events
+            .send(SshEvent::SessionEnded { end: end.clone() });
         let listeners = {
             let mut listeners = lock(&self.listeners);
             self.ended.send_replace(Some(end.clone()));
@@ -454,12 +500,14 @@ impl russh::client::Handler for ClientHandler {
         match reason {
             DisconnectReason::ReceivedDisconnect(info) => {
                 self.shared.record_end_reason(SessionEnd::Disconnected {
+                    reason_code: Some(info.reason_code as u32),
                     description: info.message,
                 });
                 Ok(())
             }
             DisconnectReason::Error(err) => {
                 self.shared.record_end_reason(SessionEnd::Failed {
+                    cause: EndCause::of(&err),
                     error: err.to_string(),
                 });
                 Err(err)
@@ -483,16 +531,19 @@ mod tests {
             assert_eq!(
                 end,
                 &SessionEnd::Disconnected {
+                    reason_code: None,
                     description: "bye".into()
                 }
             );
             early.fetch_add(1, Ordering::SeqCst);
         }));
         shared.record_end_reason(SessionEnd::Disconnected {
+            reason_code: None,
             description: "bye".into(),
         });
         // A later reason never overwrites the first one.
         shared.record_end_reason(SessionEnd::Failed {
+            cause: EndCause::Other,
             error: "late".into(),
         });
         assert_eq!(
@@ -512,5 +563,101 @@ mod tests {
             2,
             "late listener runs immediately"
         );
+    }
+
+    fn io_error(kind: std::io::ErrorKind) -> russh::Error {
+        russh::Error::IO(std::io::Error::from(kind))
+    }
+
+    #[test]
+    fn a_russh_error_is_sorted_by_what_ended_the_connection() {
+        use std::io::ErrorKind;
+        for (err, cause) in [
+            (io_error(ErrorKind::UnexpectedEof), EndCause::PeerClosed),
+            (russh::Error::HUP, EndCause::PeerClosed),
+            (io_error(ErrorKind::ConnectionReset), EndCause::Reset),
+            (io_error(ErrorKind::ConnectionAborted), EndCause::Reset),
+            (io_error(ErrorKind::BrokenPipe), EndCause::Reset),
+            (io_error(ErrorKind::TimedOut), EndCause::TimedOut),
+            (russh::Error::KeepaliveTimeout, EndCause::TimedOut),
+            (io_error(ErrorKind::PermissionDenied), EndCause::Other),
+            (russh::Error::Kex, EndCause::Other),
+        ] {
+            assert_eq!(EndCause::of(&err), cause, "{err}");
+        }
+    }
+
+    /// Runs a handler's `disconnected` hook with `reason` and returns the end it published.
+    async fn end_after(reason: DisconnectReason<russh::Error>) -> SessionEnd {
+        let shared = Arc::new(SessionShared::new(
+            crate::events::channel(),
+            ResourceProbe::new(),
+            None,
+            None,
+        ));
+        let mut ended = shared.subscribe_end();
+        let mut handler = ClientHandler::new(
+            HostKeyContext {
+                host: "h".into(),
+                port: 22,
+            },
+            Arc::new(crate::verifier::PinnedHostKeys::new([])),
+            shared,
+        );
+        let _ = russh::client::Handler::disconnected(&mut handler, reason).await;
+        drop(handler);
+        let end = ended.borrow_and_update().clone();
+        end.expect("the end is published once the handler is dropped")
+    }
+
+    #[tokio::test]
+    async fn an_early_eof_ends_the_session_as_peer_closed_and_keeps_the_raw_text() {
+        let end = end_after(DisconnectReason::Error(russh::Error::IO(
+            std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "early eof"),
+        )))
+        .await;
+        assert_eq!(
+            end,
+            SessionEnd::Failed {
+                cause: EndCause::PeerClosed,
+                error: "early eof".into()
+            }
+        );
+        assert_eq!(end.describe(), "connection lost: early eof");
+    }
+
+    #[tokio::test]
+    async fn a_reset_ends_the_session_as_reset() {
+        let end = end_after(DisconnectReason::Error(io_error(
+            std::io::ErrorKind::ConnectionReset,
+        )))
+        .await;
+        assert!(matches!(
+            end,
+            SessionEnd::Failed {
+                cause: EndCause::Reset,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_server_disconnect_keeps_its_reason_code_and_message() {
+        let end = end_after(DisconnectReason::ReceivedDisconnect(
+            russh::client::RemoteDisconnectInfo {
+                reason_code: russh::Disconnect::TooManyConnections,
+                message: "try later".into(),
+                lang_tag: String::new(),
+            },
+        ))
+        .await;
+        assert_eq!(
+            end,
+            SessionEnd::Disconnected {
+                reason_code: Some(12),
+                description: "try later".into()
+            }
+        );
+        assert_eq!(end.describe(), "disconnected: try later");
     }
 }

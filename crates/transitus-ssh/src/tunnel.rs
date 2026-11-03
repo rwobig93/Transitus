@@ -141,6 +141,7 @@ pub(crate) async fn open_direct_tcpip(
         Err(_) => Err(SshError::Timeout {
             target: format!("direct-tcpip {}", crate::jump::endpoint(host, port)),
             timeout,
+            phase: None,
         }),
     }
 }

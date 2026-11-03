@@ -1806,8 +1806,8 @@ impl Sessions {
                 }
             }
             PumpEvent::Ssh(event) => {
-                if let transitus_ssh::events::SshEvent::SessionEnded { reason } = &event {
-                    entry.connection.set_session_ended(reason.clone());
+                if let transitus_ssh::events::SshEvent::SessionEnded { end } = &event {
+                    entry.connection.set_session_ended(end.describe());
                 }
                 entry.status.on_ssh_event(&event);
             }

@@ -54,6 +54,9 @@ pub struct FailureReport {
     pub short: String,
     /// The whole error as it came, untruncated.
     pub detail: String,
+    /// The error cleaned to one line for the quiet `Details` line under `short`; set when
+    /// `short` explains the error in plain words and does not show it.
+    pub note: Option<String>,
 }
 
 impl FailureReport {
@@ -64,7 +67,15 @@ impl FailureReport {
             reason,
             short: clean_remote_text(&detail, MAX_SHORT),
             detail,
+            note: None,
         }
+    }
+
+    /// The panel says `sentence` in plain words and keeps the error as its `Details` line.
+    pub fn explained(mut self, sentence: &str) -> Self {
+        self.short = clean_remote_text(sentence, MAX_SHORT);
+        self.note = Some(clean_remote_text(&self.detail, MAX_SHORT));
+        self
     }
 
     /// The panel shows `short` instead of the cleaned detail.
@@ -124,6 +135,13 @@ impl<'a, M: Clone + 'a> FailurePanel<'a, M> {
         if !self.report.short.is_empty() {
             lines = lines.push(text(self.report.short.clone()).style(crate::theme::secondary_text));
         }
+        if let Some(note) = &self.report.note {
+            lines = lines.push(
+                text(strings::failure_details(note))
+                    .size(style::TEXT_SM)
+                    .style(crate::theme::secondary_text),
+            );
+        }
         if let Some(hint) = self.hint {
             lines = lines.push(text(hint).style(crate::theme::secondary_text));
         }
@@ -180,6 +198,50 @@ mod tests {
         let shorter = report.with_short("Last reason: refused");
         assert_eq!(shorter.short, "Last reason: refused");
         assert_eq!(shorter.detail, long);
+    }
+
+    #[test]
+    fn an_explained_report_keeps_the_error_cleaned_for_the_panel_and_whole_in_the_detail() {
+        let raw = format!("connection lost:\n early eof {}", "x".repeat(MAX_SHORT * 2));
+        let report = FailureReport::new(FailureReason::ConnectionLost, raw.clone())
+            .explained("The server closed the connection");
+
+        assert_eq!(report.short, "The server closed the connection");
+        assert_eq!(report.detail, raw);
+        let note = report.note.expect("a details line");
+        assert!(note.starts_with("connection lost: early eof"));
+        assert!(!note.contains('\n'));
+        assert!(note.chars().count() <= MAX_SHORT + 1);
+        assert_eq!(FailureReport::new(FailureReason::Closed, "gone").note, None);
+    }
+
+    #[test]
+    fn the_panel_shows_the_sentence_then_a_details_line_only_for_an_explained_report() {
+        let texts = |report: FailureReport| {
+            crate::credential_origin::probe::texts(FailurePanel::new(report, Pressed::Retry).view())
+        };
+        let plain = texts(FailureReport::new(
+            FailureReason::ConnectionLost,
+            "connection lost: early eof",
+        ));
+        assert!(
+            plain.contains(&"connection lost: early eof".to_owned()),
+            "{plain:?}"
+        );
+        assert!(
+            !plain.iter().any(|line| line.starts_with("Details:")),
+            "{plain:?}"
+        );
+
+        let explained = texts(
+            FailureReport::new(FailureReason::ConnectionLost, "connection lost: early eof")
+                .explained("The server closed the connection"),
+        );
+        let at = |line: &str| explained.iter().position(|shown| shown == line);
+        let sentence = at("The server closed the connection").expect("the sentence");
+        let details = at("Details: connection lost: early eof").expect("the details line");
+        assert!(sentence < details, "{explained:?}");
+        assert_eq!(at("connection lost: early eof"), None, "not repeated bare");
     }
 
     #[test]

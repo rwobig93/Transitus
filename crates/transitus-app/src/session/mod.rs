@@ -49,6 +49,7 @@ mod colors;
 pub mod command;
 pub mod connect;
 mod default_choices;
+pub mod failure_cause;
 pub mod forward_policy;
 pub mod forwards;
 mod highlight;
@@ -679,7 +680,7 @@ impl Sessions {
                 })
             }
             ConnectionState::Disconnected(reason) if reason.is_failure() => {
-                Some(SessionOverlay::Failed(reason.into()))
+                connection.failure().map(SessionOverlay::Failed)
             }
             ConnectionState::Connected | ConnectionState::Disconnected(_) => None,
         }
@@ -1809,7 +1810,7 @@ impl Sessions {
                 use transitus_ssh::events::SshEvent;
                 match &event {
                     SshEvent::SessionEnded { end } => {
-                        entry.connection.set_session_ended(end.describe());
+                        entry.connection.set_session_ended(end);
                     }
                     // A jump host signing in leaves the destination's attempt counting.
                     SshEvent::SigningIn { host, port, limit }

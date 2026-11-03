@@ -47,7 +47,7 @@ use transitus_ssh::prompt::{AuthPrompter, PromptField, PromptKind, PromptRequest
 use transitus_ssh::transfer::{TransferProtocol, TransferQueue};
 use transitus_vault::{EntryKind, Vault, VaultEntry, VaultError};
 
-use super::{AttemptReport, FileConnect, FileSessions, Link};
+use super::{AttemptReport, FileConnect, FileSessions, Link, LinkEnd};
 use crate::credential_origin::InheritedUse;
 use crate::file_browser::RemoteSide;
 use crate::session::Sessions;
@@ -238,7 +238,7 @@ impl Inner {
                 protocol: TransferProtocol::Ftp,
             },
             warnings,
-            ended: Box::pin(async move { clean_remote_text(&lost.await, MAX_REASON_CHARS) }),
+            ended: Box::pin(async move { LinkEnd::of_text(lost.await) }),
             connection: Box::new(FtpConnection {
                 _keepalive: fs.start_keepalive(KEEPALIVE_INTERVAL),
                 fs,

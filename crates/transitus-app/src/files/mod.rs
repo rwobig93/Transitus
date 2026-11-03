@@ -66,7 +66,9 @@ pub use self::tab::{FilesTab, Status, TabMessage};
 use crate::file_browser::{
     self, FileCache, HostEvent, LocalFs, OsFs, RemoteSide, pick_drop_target,
 };
+use crate::session::failure_cause::FailureCause;
 use crate::session::spec::{ConnectSpec, FileProtocol};
+use crate::session::status_bar::clean_remote_text;
 use crate::session::{FileOpen, Sessions};
 use crate::strings;
 use crate::window_modes::{self, WindowModes};
@@ -81,10 +83,45 @@ pub struct Link {
     pub remote: RemoteSide,
     /// Shown in the tab for the connection's life (legacy algorithms, an unencrypted protocol).
     pub warnings: Vec<String>,
-    /// Ends when the connection ends by itself, with the reason to show.
-    pub ended: BoxFuture<'static, String>,
+    /// Ends when the connection ends by itself, with how it ended.
+    pub ended: BoxFuture<'static, LinkEnd>,
     /// Holds the connection open; dropping it closes the connection and all opened on it.
     pub connection: Box<dyn Any + Send + Sync>,
+}
+
+/// How a connection ended or failed to start: the error as it came, and what brought it down
+/// when that is known.
+pub struct LinkEnd {
+    cause: Option<FailureCause>,
+    detail: String,
+}
+
+impl LinkEnd {
+    /// Longest error shown on the status line, in characters.
+    const MAX_DETAIL_CHARS: usize = 300;
+
+    /// An end that carries `cause` for the error `detail`.
+    pub fn caused(cause: Option<FailureCause>, detail: String) -> Self {
+        Self { cause, detail }
+    }
+
+    /// An end whose cause is read from the error text `detail`.
+    pub fn of_text(detail: String) -> Self {
+        Self {
+            cause: FailureCause::of_text(&detail),
+            detail,
+        }
+    }
+
+    /// What the status line says: the cause in plain words with the error after it, or the
+    /// error alone when nothing names the cause.
+    pub fn reason(&self) -> String {
+        let detail = clean_remote_text(&self.detail, Self::MAX_DETAIL_CHARS);
+        match &self.cause {
+            Some(cause) => cause.explain(&detail),
+            None => detail,
+        }
+    }
 }
 
 /// Hears each connect attempt of a tab as it starts.
@@ -473,7 +510,7 @@ impl FileSessions {
                         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                             let hub = self.hub.clone();
                             let watch = runtime.spawn(async move {
-                                let reason = ended.await;
+                                let reason = ended.await.reason();
                                 let _ = hub.send(Message::Ended {
                                     tab,
                                     generation,
@@ -486,7 +523,7 @@ impl FileSessions {
                         window.map_or_else(Task::none, |window| route(window, task))
                     }
                     Err(reason) => {
-                        files.down(reason);
+                        files.down(LinkEnd::of_text(reason).reason());
                         Task::none()
                     }
                 }

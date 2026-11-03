@@ -14,8 +14,10 @@ use super::{
     ssh_spec, state, system, system_harness,
 };
 use crate::panels::session_tree::QuickProtocol;
+use crate::session::failure_cause::FailureCause;
 use crate::session::prompt::PromptHub;
 use crate::session::test_support::{ClosedPort, bounded};
+use crate::widgets::failure_panel::FailureReason;
 use crate::workspace::SessionOverlay;
 
 /// Pumps `tab` until it is disconnected, collecting the labels its connecting view showed (cut
@@ -71,6 +73,21 @@ async fn a_closed_telnet_port_takes_every_attempt_against_its_limit_and_says_so(
     assert_eq!(summary.per_attempt, Some(Duration::from_secs(15)));
     assert!(summary.total >= Duration::from_secs(4), "two pauses");
     assert!(detail.contains(&closed.port().to_string()), "{detail}");
+
+    let Some(SessionOverlay::Failed(report)) = h.sessions.tab_overlay(tab) else {
+        panic!("the failure panel");
+    };
+    assert!(
+        report.short.contains(&FailureCause::Refused.sentence()),
+        "{}",
+        report.short
+    );
+    assert_eq!(
+        report.note.as_deref(),
+        Some(detail.as_str()),
+        "the raw error"
+    );
+    assert_eq!(report.detail, detail);
     close_tab(&mut h, tab);
 }
 
@@ -103,5 +120,11 @@ async fn a_refused_ssh_password_is_not_tried_again() {
         labels.contains("Signing in / 20s"),
         "the sign-in shows its own limit: {labels:?}"
     );
+    let Some(SessionOverlay::Failed(report)) = h.sessions.tab_overlay(tab) else {
+        panic!("the failure panel");
+    };
+    assert_eq!(report.reason, FailureReason::SignInFailed);
+    assert_eq!(report.short, FailureCause::SignInFailed.sentence());
+    assert!(report.note.is_some(), "the error as it came: {report:?}");
     close_tab(&mut h, tab);
 }

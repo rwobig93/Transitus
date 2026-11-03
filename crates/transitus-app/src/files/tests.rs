@@ -766,8 +766,66 @@ async fn an_sftp_tab_shows_each_attempt_and_then_the_attempts_it_made() {
         panic!("down");
     };
     assert!(
-        reason.starts_with("could not connect after 3 attempts (10s each, "),
-        "{reason}"
+        reason.starts_with(&FailureCause::Refused.sentence()),
+        "the cause in plain words: {reason}"
+    );
+    assert!(
+        reason.contains("(Details: could not connect after 3 attempts (10s each, "),
+        "the error as it came: {reason}"
+    );
+}
+
+#[test]
+fn a_file_connection_that_ends_says_the_cause_in_plain_words_and_keeps_the_error() {
+    use transitus_ssh::{EndCause, SessionEnd};
+
+    let end = SessionEnd::Failed {
+        cause: EndCause::PeerClosed,
+        error: "early eof".into(),
+    };
+    let reason = LinkEnd::caused(FailureCause::of_end(&end), end.describe()).reason();
+    assert_eq!(
+        reason,
+        format!(
+            "{} (Details: connection lost: early eof)",
+            FailureCause::PeerClosed.sentence()
+        )
+    );
+
+    // An error that names no cause is shown as it is.
+    assert_eq!(
+        LinkEnd::of_text("SFTP is not available on this server: no subsystem".into()).reason(),
+        "SFTP is not available on this server: no subsystem"
+    );
+
+    // The text from the server is cleaned and cut on the status line.
+    let said = LinkEnd::caused(
+        Some(FailureCause::ServerDisconnected("bye\u{1b}[2J".into())),
+        format!("disconnected: bye\u{1b}[2J\n{}", "x".repeat(600)),
+    )
+    .reason();
+    assert!(!said.chars().any(char::is_control), "{said:?}");
+    assert!(said.chars().count() < 600, "{said:?}");
+    assert!(said.contains("(Details: disconnected: bye"), "{said}");
+}
+
+#[test]
+fn the_tab_status_line_shows_the_sentence_and_the_error() {
+    let mut tab = FilesTab::new("alice@files:22", "SFTP", Arc::new(OsFs), None);
+    tab.down(LinkEnd::of_text("connecting to files:22 timed out after 20s".into()).reason());
+
+    let words = tab.status_words();
+    assert!(
+        words.contains(&FailureCause::TimedOut.sentence()),
+        "{words}"
+    );
+    assert!(
+        words.contains("(Details: connecting to files:22 timed out after 20s)"),
+        "{words}"
+    );
+    assert!(
+        words.starts_with("Not connected to alice@files:22: "),
+        "{words}"
     );
 }
 

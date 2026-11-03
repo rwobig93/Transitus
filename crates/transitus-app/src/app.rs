@@ -7826,7 +7826,8 @@ mod tests {
         let mut app = app_in(&dir, LockedFields::default());
         let main = app.windows.main_window();
         let (tab, _received) = main_terminal(&mut app);
-        let report = FailureReport::new(FailureReason::ConnectFailed, "connection refused");
+        let report = FailureReport::new(FailureReason::ConnectFailed, "connection refused")
+            .explained("The server refused the connection");
         let show = |app: &mut App, tab: TabId| {
             let _ = app.update(Message::Windows(window_modes::Message::Workspace(
                 main,

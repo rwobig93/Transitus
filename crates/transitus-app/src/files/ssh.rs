@@ -12,6 +12,7 @@
 //! end the connection, which the tab then reports as lost.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::broadcast;
 use transitus_core::model::{KeepaliveProfile, TransferMode};
@@ -25,9 +26,10 @@ use transitus_ssh::client::{DEFAULT_KEEPALIVE_REPLY_TIMEOUT, SshClient};
 use transitus_ssh::scp::{ScpOptions, TransferSetupError, prepare_transfers};
 use transitus_ssh::transfer::{DestinationProbe, TransferQueue};
 
-use super::{AttemptReport, FileConnect, Link};
+use super::{AttemptReport, FileConnect, Link, LinkEnd};
 use crate::file_browser::RemoteSide;
 use crate::session::Sessions;
+use crate::session::failure_cause::FailureCause;
 use crate::session::spec::{ConnectSpec, FileProtocol};
 use crate::session::status_bar::clean_remote_text;
 use crate::session::transports::SshDialer;
@@ -107,12 +109,24 @@ impl FileConnect for SshFiles {
                 },
             };
             let watched = client.clone();
+            let silent = Arc::new(AtomicBool::new(false));
+            let ended = silent.clone();
             Ok(Link {
                 queue,
                 remote,
                 warnings,
-                ended: Box::pin(async move { watched.closed().await.describe() }),
-                connection: Box::new(SshConnection::new(client, keepalive)),
+                ended: Box::pin(async move {
+                    let end = watched.closed().await;
+                    // The keepalive closes the connection itself, which the SSH layer reports
+                    // as a plain disconnect.
+                    let cause = if ended.load(Ordering::SeqCst) {
+                        Some(FailureCause::Unresponsive)
+                    } else {
+                        FailureCause::of_end(&end)
+                    };
+                    LinkEnd::caused(cause, end.describe())
+                }),
+                connection: Box::new(SshConnection::new(client, keepalive, silent)),
             })
         })
     }
@@ -136,10 +150,16 @@ struct SshConnection {
 
 impl SshConnection {
     /// Must run inside the runtime: the keepalive is a task.
-    fn new(client: Arc<SshClient>, profile: Option<KeepaliveProfile>) -> Self {
+    /// `silent` is set when the keepalive gave up on the server, before it closes the
+    /// connection.
+    fn new(
+        client: Arc<SshClient>,
+        profile: Option<KeepaliveProfile>,
+        silent: Arc<AtomicBool>,
+    ) -> Self {
         let keepalive = profile
             .filter(|profile| profile.protocol_keepalive.is_some())
-            .map(|profile| Self::keepalive(&client, profile));
+            .map(|profile| Self::keepalive(&client, profile, silent));
         Self {
             client,
             _keepalive: keepalive,
@@ -148,7 +168,11 @@ impl SshConnection {
 
     /// Pings the server on the profile's schedule (the client held weakly); when too many pings
     /// go unanswered the connection is closed, which ends the tab's connection as lost.
-    fn keepalive(client: &Arc<SshClient>, profile: KeepaliveProfile) -> KeepaliveScheduler {
+    fn keepalive(
+        client: &Arc<SshClient>,
+        profile: KeepaliveProfile,
+        silent: Arc<AtomicBool>,
+    ) -> KeepaliveScheduler {
         let pinged = Arc::downgrade(client);
         let hook = ProtocolKeepaliveHook::new(move || {
             let client = pinged.upgrade();
@@ -167,6 +191,7 @@ impl SshConnection {
             loop {
                 match heard.recv().await {
                     Ok(TransportEvent::KeepaliveTimeout) => {
+                        silent.store(true, Ordering::SeqCst);
                         if let Some(client) = closed.upgrade() {
                             let _ = client.disconnect().await;
                         }

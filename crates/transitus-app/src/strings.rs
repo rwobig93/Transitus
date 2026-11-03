@@ -6888,7 +6888,81 @@ pub fn failure_heading(reason: crate::widgets::failure_panel::FailureReason) -> 
     }
 }
 
+/// Longest reason a server gave for ending a session, in characters.
+const FAILURE_SERVER_REASON_CHARS: usize = 200;
+
+/// What a failure cause means and what to do about it, as one panel line.
+pub fn failure_cause(cause: &crate::session::failure_cause::FailureCause) -> String {
+    use crate::session::failure_cause::FailureCause;
+    match cause {
+        FailureCause::PeerClosed => {
+            "The server closed the connection. It may have restarted or lost its network \
+             connection"
+                .to_owned()
+        }
+        FailureCause::Reset => {
+            "The connection was reset. The server or something on the network dropped it".to_owned()
+        }
+        FailureCause::Refused => {
+            "The server refused the connection. Check that the service is running and the port \
+             is right"
+                .to_owned()
+        }
+        FailureCause::NameNotFound => {
+            "The host name could not be found. Check the spelling and your network or DNS \
+             settings"
+                .to_owned()
+        }
+        FailureCause::Unreachable => {
+            "The server could not be reached. Check your network connection and that the address \
+             is right"
+                .to_owned()
+        }
+        FailureCause::TimedOut => {
+            "The server did not answer in time. It may be offline, or a firewall may be blocking \
+             the connection"
+                .to_owned()
+        }
+        FailureCause::SignInFailed => {
+            "The server refused the sign-in. Check the user name and the credentials".to_owned()
+        }
+        FailureCause::HostKeyRejected => {
+            "The server's host key was not accepted. Check that this is the right server before \
+             connecting again"
+                .to_owned()
+        }
+        FailureCause::ServerDisconnected(reason) => {
+            let reason =
+                crate::session::status_bar::clean_remote_text(reason, FAILURE_SERVER_REASON_CHARS);
+            if reason.is_empty() {
+                "The server ended the session".to_owned()
+            } else {
+                format!("The server ended the session: {reason}")
+            }
+        }
+        FailureCause::Unresponsive => {
+            "The server stopped answering. Its network connection may have been lost".to_owned()
+        }
+        FailureCause::Lost => {
+            "The connection to the server was lost. It may have closed it or lost its network \
+             connection"
+                .to_owned()
+        }
+    }
+}
+
+/// The quiet line under a plain-words failure sentence: the error as it came.
+pub fn failure_details(raw: &str) -> String {
+    format!("Details: {raw}")
+}
+
+/// A plain-words failure sentence with the error as it came after it, on one line.
+pub fn failure_explained(sentence: &str, raw: &str) -> String {
+    format!("{sentence} ({})", failure_details(raw))
+}
+
 // Failure detail window
+pub const FAILURE_DETAIL_SUMMARY: &str = "Summary";
 pub const FAILURE_DETAIL_COPY: &str = "Copy";
 pub const FAILURE_DETAIL_COPIED: &str = "Copied";
 pub const FAILURE_DETAIL_CLOSE: &str = "Close";

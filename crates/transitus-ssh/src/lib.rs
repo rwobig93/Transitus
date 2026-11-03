@@ -53,6 +53,7 @@ pub mod forward;
 // 5-10: Kerberos `gssapi-with-mic` backend (SSPI on Windows, system GSSAPI on Unix).
 pub mod gssapi;
 mod handler;
+pub use handler::{EndCause, SessionEnd};
 pub mod hostkey;
 // 5-4: jump hosts and proxies (`jump`), HTTP CONNECT/SOCKS handshakes (`proxy`) and the
 // russh-free `TunnelStream` for other protocols (`tunnel`).

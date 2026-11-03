@@ -2170,13 +2170,18 @@ mod tests {
                 .is_some_and(|label| label.ends_with(" / 20s"))
         );
 
-        let report = FailureReport::new(FailureReason::ConnectFailed, "refused");
+        let report = FailureReport::new(FailureReason::ConnectFailed, "refused")
+            .explained("The server refused the connection");
         workspace.set_tab_overlays(|_| Some(SessionOverlay::Failed(report.clone())));
         assert!(connecting::connecting(view(&workspace)).is_empty());
         assert_eq!(
             failures::reports(view(&workspace)),
             std::slice::from_ref(&report)
         );
+        let shown = crate::credential_origin::probe::texts(view(&workspace));
+        for line in ["The server refused the connection", "Details: refused"] {
+            assert!(shown.contains(&line.to_owned()), "{line}: {shown:?}");
+        }
 
         let mut pressed = Vec::new();
         {

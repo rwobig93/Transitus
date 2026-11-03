@@ -1,0 +1,330 @@
+//! What brought a connection down, in terms a user can act on ([`FailureCause`]).
+//!
+//! An SSH session that ended reports it typed ([`SessionEnd`]); every other failure reaches the
+//! app as the error's text, so [`FailureCause::of_text`] reads it: the platform's OS error
+//! number first (the words of an OS message follow the system language, its number does not),
+//! then the wording of the errors the protocol crates raise themselves.
+
+use std::io;
+
+use transitus_ssh::{EndCause, SessionEnd};
+
+use crate::strings;
+use crate::widgets::failure_panel::says_timed_out;
+
+/// Windows Sockets codes of a failed host name lookup (`WSAHOST_NOT_FOUND`, `WSATRY_AGAIN`,
+/// `WSANO_DATA`); `io::ErrorKind` has no kind for them.
+const NAME_LOOKUP_CODES: [i32; 3] = [11001, 11002, 11004];
+
+/// Wording of a failed host name lookup on the platforms that report it as plain text.
+const NAME_LOOKUP_WORDS: [&str; 5] = [
+    "failed to lookup address information",
+    "name or service not known",
+    "nodename nor servname provided",
+    "no address associated with hostname",
+    "temporary failure in name resolution",
+];
+
+/// Wording of a peer that ended the stream.
+const PEER_CLOSED_WORDS: [&str; 6] = [
+    "early eof",
+    "failed to fill whole buffer",
+    "unexpected end of file",
+    "the server closed the connection",
+    "connection closed by the remote",
+    "ssh protocol error: disconnected",
+];
+
+/// Wording of a refused sign-in.
+const SIGN_IN_WORDS: [&str; 2] = ["no authentication method succeeded", "sign-in failed"];
+
+/// Why a session or connect attempt ended, as far as its error says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FailureCause {
+    /// The server closed the stream without saying why (a restart, a crash).
+    PeerClosed,
+    /// The link was reset or aborted.
+    Reset,
+    /// Nothing listens on the port.
+    Refused,
+    /// The host name has no address.
+    NameNotFound,
+    /// There is no route to the host.
+    Unreachable,
+    /// The server did not answer in time.
+    TimedOut,
+    SignInFailed,
+    HostKeyRejected,
+    /// The server ended the session and said why (possibly nothing).
+    ServerDisconnected(String),
+    /// An established connection stopped answering.
+    Unresponsive,
+    /// An established connection ended and nothing says how.
+    Lost,
+}
+
+impl FailureCause {
+    /// The cause behind the error `text`, when it names one.
+    pub fn of_text(text: &str) -> Option<Self> {
+        let lower = text.to_lowercase();
+        let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+        if let Some(cause) = Self::os_error_in(&lower) {
+            return Some(cause);
+        }
+        if has(&NAME_LOOKUP_WORDS) {
+            Some(Self::NameNotFound)
+        } else if lower.contains("host key rejected") {
+            Some(Self::HostKeyRejected)
+        } else if has(&SIGN_IN_WORDS) {
+            Some(Self::SignInFailed)
+        } else if says_timed_out(&lower) || lower.contains("did not answer in time") {
+            Some(Self::TimedOut)
+        } else if has(&PEER_CLOSED_WORDS) {
+            Some(Self::PeerClosed)
+        } else {
+            None
+        }
+    }
+
+    /// The cause behind an I/O error of `kind`.
+    pub fn of_io(kind: io::ErrorKind) -> Option<Self> {
+        use io::ErrorKind;
+        match kind {
+            ErrorKind::ConnectionRefused => Some(Self::Refused),
+            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe => {
+                Some(Self::Reset)
+            }
+            ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable | ErrorKind::NetworkDown => {
+                Some(Self::Unreachable)
+            }
+            ErrorKind::TimedOut => Some(Self::TimedOut),
+            ErrorKind::UnexpectedEof => Some(Self::PeerClosed),
+            _ => None,
+        }
+    }
+
+    /// The cause of an SSH session's end.
+    pub fn of_end(end: &SessionEnd) -> Option<Self> {
+        match end {
+            SessionEnd::Disconnected { description, .. } => {
+                Some(Self::ServerDisconnected(description.clone()))
+            }
+            SessionEnd::Failed { cause, error } => match cause {
+                EndCause::PeerClosed => Some(Self::PeerClosed),
+                EndCause::Reset => Some(Self::Reset),
+                EndCause::TimedOut => Some(Self::Unresponsive),
+                EndCause::Other => Self::of_text(error),
+            },
+        }
+    }
+
+    /// The cause named by the `(os error N)` an I/O error's text ends with.
+    fn os_error_in(lower: &str) -> Option<Self> {
+        let (_, tail) = lower.rsplit_once("(os error ")?;
+        let code: i32 = tail.split(')').next()?.trim().parse().ok()?;
+        if NAME_LOOKUP_CODES.contains(&code) {
+            return Some(Self::NameNotFound);
+        }
+        Self::of_io(io::Error::from_raw_os_error(code).kind())
+    }
+
+    /// The plain-words sentence for the user.
+    pub fn sentence(&self) -> String {
+        strings::failure_cause(self)
+    }
+
+    /// `raw` with the plain-words sentence in front, for a place that has one line (a status
+    /// line).
+    pub fn explain(&self, raw: &str) -> String {
+        strings::failure_explained(&self.sentence(), raw)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `(os error N)` suffix of a refused connection on this platform.
+    fn refused_text() -> String {
+        let code = if cfg!(windows) {
+            10061
+        } else if cfg!(target_os = "macos") {
+            61
+        } else {
+            111
+        };
+        format!("h:23: connection failed (os error {code})")
+    }
+
+    fn os_text(kind_code: (i32, i32, i32)) -> String {
+        let code = if cfg!(windows) {
+            kind_code.0
+        } else if cfg!(target_os = "macos") {
+            kind_code.1
+        } else {
+            kind_code.2
+        };
+        format!("x (os error {code})")
+    }
+
+    #[test]
+    fn text_names_the_cause_of_each_kind_of_connect_error() {
+        let cases = [
+            (refused_text(), FailureCause::Refused),
+            (
+                // WSAECONNRESET, ECONNRESET (macOS), ECONNRESET (Linux)
+                os_text((10054, 54, 104)),
+                FailureCause::Reset,
+            ),
+            (
+                // WSAEHOSTUNREACH, EHOSTUNREACH
+                os_text((10065, 65, 113)),
+                FailureCause::Unreachable,
+            ),
+            (
+                // WSAETIMEDOUT, ETIMEDOUT
+                os_text((10060, 60, 110)),
+                FailureCause::TimedOut,
+            ),
+            (
+                "No such host is known. (os error 11001)".into(),
+                FailureCause::NameNotFound,
+            ),
+            (
+                "failed to lookup address information: Name or service not known".into(),
+                FailureCause::NameNotFound,
+            ),
+            (
+                "connecting to h:22 timed out after 20s (opening the connection)".into(),
+                FailureCause::TimedOut,
+            ),
+            (
+                "the server did not answer in time (login)".into(),
+                FailureCause::TimedOut,
+            ),
+            (
+                "host key rejected: changed".into(),
+                FailureCause::HostKeyRejected,
+            ),
+            (
+                "no authentication method succeeded (password)".into(),
+                FailureCause::SignInFailed,
+            ),
+            (
+                "sign-in failed: 530 Login incorrect".into(),
+                FailureCause::SignInFailed,
+            ),
+            (
+                "connection lost: early eof".into(),
+                FailureCause::PeerClosed,
+            ),
+            (
+                "ssh protocol error: Connection closed by the remote side".into(),
+                FailureCause::PeerClosed,
+            ),
+            (
+                "the server closed the connection".into(),
+                FailureCause::PeerClosed,
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(FailureCause::of_text(&text), Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn text_that_names_nothing_has_no_cause() {
+        for text in ["", "something odd happened", "protocol error: bad packet"] {
+            assert_eq!(FailureCause::of_text(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_os_error_number_wins_over_the_words_around_it() {
+        let text = format!("{} - the connection timed out after 5s", refused_text());
+        assert_eq!(FailureCause::of_text(&text), Some(FailureCause::Refused));
+    }
+
+    #[test]
+    fn io_kinds_map_to_causes() {
+        use io::ErrorKind;
+        let cases = [
+            (ErrorKind::ConnectionRefused, Some(FailureCause::Refused)),
+            (ErrorKind::ConnectionReset, Some(FailureCause::Reset)),
+            (ErrorKind::ConnectionAborted, Some(FailureCause::Reset)),
+            (ErrorKind::BrokenPipe, Some(FailureCause::Reset)),
+            (ErrorKind::HostUnreachable, Some(FailureCause::Unreachable)),
+            (
+                ErrorKind::NetworkUnreachable,
+                Some(FailureCause::Unreachable),
+            ),
+            (ErrorKind::TimedOut, Some(FailureCause::TimedOut)),
+            (ErrorKind::UnexpectedEof, Some(FailureCause::PeerClosed)),
+            (ErrorKind::PermissionDenied, None),
+        ];
+        for (kind, expected) in cases {
+            assert_eq!(FailureCause::of_io(kind), expected, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_ssh_end_is_classified_by_what_the_ssh_layer_saw() {
+        let failed = |cause, error: &str| SessionEnd::Failed {
+            cause,
+            error: error.into(),
+        };
+        let cases = [
+            (
+                failed(EndCause::PeerClosed, "early eof"),
+                Some(FailureCause::PeerClosed),
+            ),
+            (
+                failed(EndCause::Reset, "Connection reset by peer"),
+                Some(FailureCause::Reset),
+            ),
+            (
+                failed(EndCause::TimedOut, "Keepalive timeout"),
+                Some(FailureCause::Unresponsive),
+            ),
+            (failed(EndCause::Other, "bad packet"), None),
+            (
+                failed(EndCause::Other, "the server closed the connection"),
+                Some(FailureCause::PeerClosed),
+            ),
+            (
+                SessionEnd::Disconnected {
+                    reason_code: Some(2),
+                    description: "too many tries".into(),
+                },
+                Some(FailureCause::ServerDisconnected("too many tries".into())),
+            ),
+        ];
+        for (end, expected) in cases {
+            assert_eq!(FailureCause::of_end(&end), expected, "{end:?}");
+        }
+    }
+
+    #[test]
+    fn every_cause_has_a_sentence_and_the_server_text_is_cleaned() {
+        let causes = [
+            FailureCause::PeerClosed,
+            FailureCause::Reset,
+            FailureCause::Refused,
+            FailureCause::NameNotFound,
+            FailureCause::Unreachable,
+            FailureCause::TimedOut,
+            FailureCause::SignInFailed,
+            FailureCause::HostKeyRejected,
+            FailureCause::ServerDisconnected(String::new()),
+            FailureCause::Unresponsive,
+            FailureCause::Lost,
+        ];
+        let sentences: std::collections::BTreeSet<_> =
+            causes.iter().map(FailureCause::sentence).collect();
+        assert_eq!(sentences.len(), causes.len(), "each is worded on its own");
+
+        let said = FailureCause::ServerDisconnected("bye\u{1b}[2J\nnow".into()).sentence();
+        assert!(!said.chars().any(char::is_control), "{said:?}");
+        assert!(said.contains("bye"), "{said:?}");
+    }
+}

@@ -153,7 +153,7 @@ Select several sessions, right-click inside the selection and choose **Bulk prop
 - RDP, VNC and serial tabs also reconnect by themselves, and each automatic attempt reads the saved session again like **Reconnect** does. The retry stops, shows the reason and leaves **Reconnect** when the session was deleted or changed its protocol, no longer validates, or an edit needs you (a changed credential, a locked vault, a password to type, another host or port for an RDP or VNC session). Unlike a manual **Reconnect** on a deleted session, which reconnects with the settings the tab had, an automatic retry does not continue
 - SSH, Telnet and FTP do not reconnect by themselves once connected, so a changed host key cannot be hidden by a silent retry. Serial sessions reconnect when the device comes back after being unplugged
 - Closing a tab ends its connection and frees its scrollback
-- When a connection fails, the tab shows the reason and **Retry**. **Show detail** opens a window with the session, protocol, server, time and the complete error, which can be selected and copied with **Copy**. Each tab has one such window; asking again brings it forward
+- When a connection fails or is lost, the tab says in plain words what happened and what to do, with **Retry**. The error as the system reported it stays on the panel as a quieter `Details:` line, for example `Details: connection lost: early eof`. **Show detail** opens a window with the session, protocol, server, time, the plain words and the complete error, which can be selected and copied with **Copy**. Each tab has one such window; asking again brings it forward. See [Why did my session close?](#why-did-my-session-close)
 
 ### Connecting
 
@@ -441,12 +441,32 @@ A template is up to 200 characters. These placeholders are replaced with the ses
 - A choice made on a session is applied when a tab connects or reconnects, and does not relabel tabs that are already open. A tab text saved in a protocol profile also updates the open tabs that inherit it. The window title, the send panel, button bar `{session}` and scripts keep using the session name
 - No administrator policy governs the tab text
 
+## Why did my session close?
+
+SSH, Telnet and FTP tabs, and the status line of SFTP, SCP and FTP file-manager tabs, put the cause in plain words first and the error as the system reported it after it. RDP and VNC tabs word their own failures
+
+| The tab says | What happened | What to do |
+| --- | --- | --- |
+| The server closed the connection | The server ended the stream without a goodbye (`early eof`), usually because it restarted, crashed or lost its network | Wait for the server to come back, then **Retry** |
+| The connection was reset | The server or a device on the network cut the connection (`connection reset`, `broken pipe`) | **Retry**. If it repeats, look at firewalls and VPNs between you and the server |
+| The server refused the connection | Nothing listens on that port (`connection refused`) | Check that the service runs and that the port in the session is right |
+| The host name could not be found | The name has no address | Check the spelling, your network and your DNS settings |
+| The server could not be reached | There is no route to the address (`host unreachable`, `network unreachable`) | Check your network connection and the address |
+| The server did not answer in time | The connect timeout passed (`timed out after`) | Check that the server is online and that a firewall does not drop the traffic. Raise the connect timeout for a slow link |
+| The server refused the sign-in | The user name, password or key was refused | Check the credentials. A refused sign-in is not tried again by itself |
+| The server's host key was not accepted | The key differs from the stored one, or you rejected it | Check that it is the right server before connecting again. See [Host keys](#host-keys) |
+| The server ended the session: *reason* | The server sent a disconnect with its own words | Follow the reason, for example a maintenance notice |
+| The server stopped answering | A file session's keepalive got no reply for too many tries | Check the network. **Reconnect** in the status line |
+
+When none of these fits, the tab shows the error as it came. The log and the status bar keep the error as it came too, and **Show detail** has the plain words under `Summary:` and the whole error under `Error:`
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | Tab shows "Disconnected: could not connect" | The host or port is wrong, or unreachable | Check the address, then **Reconnect** |
-| The error on the failed tab is cut short | The tab shows one line of at most 300 characters | Choose **Show detail** for the complete error, then **Copy** to paste it into a ticket. The text holds no passwords |
+| The `Details:` line on the failed tab is cut short | The tab shows one line of at most 300 characters | Choose **Show detail** for the complete error, then **Copy** to paste it into a ticket. The text holds no passwords |
+| The tab says why in plain words but I need the exact error | The plain words are chosen from the error | Read the `Details:` line, or choose **Show detail**. See [Why did my session close?](#why-did-my-session-close) |
 | "HOST KEY CHANGED" | The server was reinstalled, or the connection is intercepted | Verify the new fingerprint out of band before using the override |
 | Password asked although a credential is chosen | No vault exists, or its unlock was skipped | Type the password, or unlock the vault first with **Vault: locked** in the toolbar. See [Vault](vault.md#unlocking) |
 | "SFTP needs a connected SSH session" | The tab is not connected, or is not SSH | Connect first. See [SFTP](sftp.md) |

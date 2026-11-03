@@ -403,6 +403,10 @@ async fn a_server_that_vanishes_takes_the_tab_down_with_a_reconnect() {
     rig.send(tab, Browser::Refresh(Side::Remote)).await;
     let reason = rig.down_reason(tab).await;
     assert!(reason.contains("cannot connect"), "{reason}");
+    assert!(
+        reason.starts_with(&FailureCause::Refused.sentence()),
+        "the cause in plain words first, the error after it: {reason}"
+    );
     let files = rig.tab(tab).expect("tab");
     assert!(files.status_words().contains(&reason));
 

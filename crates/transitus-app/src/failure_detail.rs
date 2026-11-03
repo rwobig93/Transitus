@@ -128,6 +128,13 @@ impl FailureDetail {
             strings::FAILURE_DETAIL_REASON,
             report.reason.heading()
         ));
+        if report.note.is_some() {
+            lines.push(format!(
+                "{}: {}",
+                strings::FAILURE_DETAIL_SUMMARY,
+                report.short
+            ));
+        }
         lines.push(String::new());
         lines.push(format!("{}:", strings::FAILURE_DETAIL_ERROR));
         lines.push(report.detail.clone());
@@ -371,6 +378,28 @@ mod tests {
             "the chain is neither cut nor cleaned"
         );
         assert!(chain.len() > 300, "longer than the panel line");
+    }
+
+    #[test]
+    fn an_explained_failure_shows_the_plain_words_and_the_whole_raw_error() {
+        let raw = format!("connection lost: early eof {}", "x".repeat(400));
+        let detail = detail_of(
+            FailureReport::new(FailureReason::ConnectionLost, raw.clone())
+                .explained("The server closed the connection"),
+        );
+
+        let text = detail.text.text();
+        assert!(
+            text.contains("Summary: The server closed the connection\n"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(&raw),
+            "the raw error is neither cut nor cleaned"
+        );
+
+        let plain = detail_of(FailureReport::new(FailureReason::ConnectionLost, "gone"));
+        assert!(!plain.text.text().contains("Summary"));
     }
 
     #[test]

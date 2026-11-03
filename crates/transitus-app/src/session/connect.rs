@@ -22,13 +22,19 @@
 //! on the user. Its limit is the one that can end the connect then: an attempt's connect
 //! timeout, then the sign-in's own. A connect that gave up after several attempts says so in
 //! its reason ([`AttemptSummary`]).
+//!
+//! A failed session's panel report ([`SessionConnection::failure`]) puts the cause in plain
+//! words ([`FailureCause`]) ahead of the error as it came; the reason and its status-line text
+//! keep the raw error.
 
 use std::time::{Duration, Instant};
 
 use transitus_local::ShellExit;
 use transitus_proto::attempts::{Attempt, AttemptSummary};
 use transitus_proto::transport::{ErrorKind, TransportEvent, TransportState};
+use transitus_ssh::SessionEnd;
 
+use super::failure_cause::FailureCause;
 use crate::strings;
 use crate::widgets::connecting::{ConnectClock, ConnectStage};
 use crate::widgets::failure_panel::{FailureReason, FailureReport, says_timed_out};
@@ -173,6 +179,8 @@ pub struct SessionConnection {
     connect_error: Option<String>,
     /// Why the SSH session ended, as the SSH layer reported it.
     ended: Option<String>,
+    /// What the SSH layer says brought the session down.
+    ended_cause: Option<FailureCause>,
     /// How many times the state changed (tests and diagnostics).
     transitions: usize,
     /// The connect timeout of one attempt the protocol enforces, shown against the clock.
@@ -203,6 +211,7 @@ impl SessionConnection {
             was_connected: false,
             connect_error: None,
             ended: None,
+            ended_cause: None,
             transitions: 0,
             timeout: None,
             attempt: None,
@@ -359,13 +368,65 @@ impl SessionConnection {
     }
 
     /// Why the SSH layer says the session ended (`SshEvent::SessionEnded`).
-    pub fn set_session_ended(&mut self, reason: String) {
-        self.ended = Some(reason);
+    pub fn set_session_ended(&mut self, end: &SessionEnd) {
+        self.ended = Some(end.describe());
+        self.ended_cause = FailureCause::of_end(end);
         self.set_connect_error(None);
     }
 
     fn detail(&self) -> Option<String> {
         self.connect_error.clone().or_else(|| self.ended.clone())
+    }
+
+    /// What brought the session down, when the failure says: typed from the SSH layer for a
+    /// connection that was up, else read from the error text.
+    fn cause(&self, reason: &DisconnectReason) -> Option<FailureCause> {
+        let of_text = |detail: &Option<String>| detail.as_deref().and_then(FailureCause::of_text);
+        match reason {
+            DisconnectReason::AuthFailed { .. } => Some(FailureCause::SignInFailed),
+            DisconnectReason::Untrusted { .. } => Some(FailureCause::HostKeyRejected),
+            DisconnectReason::ConnectFailed { detail, .. } => {
+                of_text(detail).or_else(|| self.ended_cause.clone())
+            }
+            DisconnectReason::ConnectionLost { detail } => self
+                .ended_cause
+                .clone()
+                .or_else(|| of_text(detail))
+                .or(Some(FailureCause::Lost)),
+            DisconnectReason::ClosedByUser
+            | DisconnectReason::Closed
+            | DisconnectReason::Protocol { .. }
+            | DisconnectReason::KeepaliveFailed { .. }
+            | DisconnectReason::NotStarted { .. }
+            | DisconnectReason::ShellExited { .. } => None,
+        }
+    }
+
+    /// What the failure panel of a disconnected session reports: the reason's own report, with
+    /// the cause in plain words (the error itself becomes the panel's `Details` line and stays
+    /// whole in the detail). `None` while the session is not disconnected.
+    pub fn failure(&self) -> Option<FailureReport> {
+        let ConnectionState::Disconnected(reason) = &self.state else {
+            return None;
+        };
+        let report = FailureReport::from(reason);
+        let Some(cause) = self.cause(reason) else {
+            return Some(report);
+        };
+        let sentence = cause.sentence();
+        let line = match reason {
+            DisconnectReason::ConnectFailed {
+                attempts: Some(attempts),
+                ..
+            } => strings::connect_failed_after(attempts, &sentence),
+            _ => sentence,
+        };
+        // A report without an error of its own holds the reason's words, not worth a `Details`.
+        Some(if report.detail == reason.text() {
+            report.with_line(&line)
+        } else {
+            report.explained(&line)
+        })
     }
 
     /// The local shell has ended with `exit`: a link that went down without the user closing it
@@ -400,6 +461,7 @@ impl SessionConnection {
         self.was_connected = false;
         self.connect_error = None;
         self.ended = None;
+        self.ended_cause = None;
         self.attempt = None;
         self.signing_in = None;
         self.gave_up = None;
@@ -427,6 +489,8 @@ impl SessionConnection {
 
 #[cfg(test)]
 mod tests {
+    use transitus_ssh::EndCause;
+
     use super::*;
 
     fn state(kind: TransportState) -> TransportEvent {
@@ -449,7 +513,7 @@ mod tests {
     fn a_lost_connection_is_disconnected_with_the_reason_the_ssh_layer_gave() {
         let mut c = SessionConnection::new();
         c.on_state(TransportState::Connected);
-        c.set_session_ended("server closed the connection".into());
+        c.set_session_ended(&failed_end(EndCause::PeerClosed, "early eof"));
 
         c.on_event(&TransportEvent::Disconnected);
         c.on_event(&state(TransportState::Failed(ErrorKind::Io)));
@@ -460,10 +524,245 @@ mod tests {
         assert_eq!(
             reason,
             &DisconnectReason::ConnectionLost {
-                detail: Some("server closed the connection".into())
+                detail: Some("connection lost: early eof".into())
             }
         );
-        assert!(reason.text().contains("server closed the connection"));
+        assert!(reason.text().contains("early eof"));
+    }
+
+    fn failed_end(cause: EndCause, error: &str) -> SessionEnd {
+        SessionEnd::Failed {
+            cause,
+            error: error.into(),
+        }
+    }
+
+    /// The failure report of a session that was up and whose SSH session ended as `end`.
+    fn lost_with(end: &SessionEnd) -> FailureReport {
+        let mut c = SessionConnection::new();
+        c.on_state(TransportState::Connected);
+        c.set_session_ended(end);
+        c.on_event(&TransportEvent::Disconnected);
+        c.on_state(TransportState::Failed(ErrorKind::Io));
+        c.failure().expect("disconnected")
+    }
+
+    /// The failure report of a first connect that failed as `kind` with the error `text`.
+    fn refused_with(kind: ErrorKind, text: &str) -> FailureReport {
+        let mut c = SessionConnection::new();
+        c.set_connect_error(Some(text.into()));
+        c.on_state(TransportState::Failed(kind));
+        c.failure().expect("disconnected")
+    }
+
+    #[test]
+    fn a_server_that_closes_an_established_session_reads_as_a_closed_connection_with_the_raw_text()
+    {
+        let report = lost_with(&failed_end(EndCause::PeerClosed, "early eof"));
+
+        assert_eq!(report.reason, FailureReason::ConnectionLost);
+        assert_eq!(report.short, FailureCause::PeerClosed.sentence());
+        assert!(report.short.starts_with("The server closed the connection"));
+        assert_eq!(report.note.as_deref(), Some("connection lost: early eof"));
+        assert_eq!(report.detail, "connection lost: early eof");
+    }
+
+    #[test]
+    fn each_ssh_end_reads_as_its_own_cause() {
+        let disconnected = SessionEnd::Disconnected {
+            reason_code: Some(11),
+            description: "maintenance in progress".into(),
+        };
+        let cases = [
+            (
+                failed_end(EndCause::PeerClosed, "early eof"),
+                FailureCause::PeerClosed,
+            ),
+            (
+                failed_end(EndCause::Reset, "Connection reset by peer"),
+                FailureCause::Reset,
+            ),
+            (
+                failed_end(EndCause::TimedOut, "Keepalive timeout"),
+                FailureCause::Unresponsive,
+            ),
+            (
+                disconnected,
+                FailureCause::ServerDisconnected("maintenance in progress".into()),
+            ),
+        ];
+        for (end, cause) in cases {
+            let report = lost_with(&end);
+            assert_eq!(report.short, cause.sentence(), "{end:?}");
+            assert_eq!(report.note.as_deref(), Some(end.describe().as_str()));
+            assert_eq!(report.detail, end.describe());
+        }
+        assert!(
+            lost_with(&SessionEnd::Disconnected {
+                reason_code: Some(11),
+                description: "maintenance in progress".into(),
+            })
+            .short
+            .contains("maintenance in progress")
+        );
+    }
+
+    #[test]
+    fn a_session_lost_without_a_known_cause_says_so_and_has_no_details() {
+        let mut c = SessionConnection::new();
+        c.on_state(TransportState::Connected);
+        c.on_state(TransportState::Failed(ErrorKind::Io));
+
+        let report = c.failure().expect("disconnected");
+        assert_eq!(report.short, FailureCause::Lost.sentence());
+        assert_eq!(report.note, None, "nothing but the reason's own words");
+    }
+
+    #[test]
+    fn a_failed_connect_reads_as_the_cause_its_error_text_names() {
+        let refused = if cfg!(windows) {
+            "10061"
+        } else if cfg!(target_os = "macos") {
+            "61"
+        } else {
+            "111"
+        };
+        let cases = [
+            (
+                format!("connect failed: network error: refused (os error {refused})"),
+                FailureCause::Refused,
+            ),
+            (
+                "h:23: No such host is known. (os error 11001)".to_owned(),
+                FailureCause::NameNotFound,
+            ),
+            (
+                "connecting to h:22 timed out after 20s (opening the connection)".to_owned(),
+                FailureCause::TimedOut,
+            ),
+            (
+                "ssh protocol error: Connection closed by the remote side".to_owned(),
+                FailureCause::PeerClosed,
+            ),
+        ];
+        for (text, cause) in cases {
+            let report = refused_with(ErrorKind::Connect, &text);
+            assert_eq!(report.short, cause.sentence(), "{text}");
+            assert_eq!(report.note.as_deref(), Some(text.as_str()), "{text}");
+            assert_eq!(report.detail, text);
+        }
+    }
+
+    #[test]
+    fn a_refused_sign_in_and_a_refused_host_key_keep_their_headings_and_add_a_cause() {
+        let cases = [
+            (
+                ErrorKind::Auth,
+                "no authentication method succeeded (password)",
+                FailureReason::SignInFailed,
+                FailureCause::SignInFailed,
+            ),
+            (
+                ErrorKind::Untrusted,
+                "host key rejected: changed",
+                FailureReason::Untrusted,
+                FailureCause::HostKeyRejected,
+            ),
+        ];
+        for (kind, text, reason, cause) in cases {
+            let report = refused_with(kind, text);
+            assert_eq!(report.reason, reason);
+            assert_eq!(report.short, cause.sentence());
+            assert_eq!(report.note.as_deref(), Some(text));
+        }
+    }
+
+    #[test]
+    fn an_error_that_names_no_cause_is_shown_as_it_is() {
+        let report = refused_with(ErrorKind::Connect, "something odd happened");
+        assert_eq!(report.short, "something odd happened");
+        assert_eq!(report.note, None);
+
+        let mut c = SessionConnection::new();
+        c.set_connect_error(Some("bad packet".into()));
+        c.on_state(TransportState::Failed(ErrorKind::Protocol));
+        let report = c.failure().expect("disconnected");
+        assert_eq!((report.short.as_str(), report.note), ("bad packet", None));
+    }
+
+    #[test]
+    fn a_connect_that_gave_up_names_the_attempts_the_cause_and_keeps_the_raw_error() {
+        let error = "connecting to 10.100.0.144:22 timed out after 10s (opening the connection)";
+        let mut c = SessionConnection::new();
+        c.on_event(&TransportEvent::ConnectGaveUp(summary(3, 34_200)));
+        c.set_connect_error(Some(error.into()));
+        c.on_state(TransportState::Failed(ErrorKind::Connect));
+
+        let report = c.failure().expect("disconnected");
+        assert_eq!(report.reason, FailureReason::TimedOut);
+        assert_eq!(
+            report.short,
+            strings::connect_failed_after(&summary(3, 34_200), &FailureCause::TimedOut.sentence())
+        );
+        assert!(
+            report
+                .short
+                .starts_with("Could not connect after 3 attempts")
+        );
+        assert_eq!(report.note.as_deref(), Some(error));
+        assert_eq!(report.detail, error);
+    }
+
+    #[test]
+    fn remote_text_is_cleaned_on_the_panel_and_the_detail_keeps_it_whole() {
+        let description = "bye\u{1b}[2J\nnow";
+        let report = lost_with(&SessionEnd::Disconnected {
+            reason_code: None,
+            description: description.into(),
+        });
+
+        assert!(
+            !report.short.chars().any(char::is_control),
+            "{:?}",
+            report.short
+        );
+        let note = report.note.expect("details");
+        assert!(!note.chars().any(char::is_control), "{note:?}");
+        assert!(
+            report.detail.contains(description),
+            "the detail is as it came"
+        );
+    }
+
+    #[test]
+    fn the_details_line_is_cut_but_the_detail_is_whole() {
+        let long = format!("connection lost: {}", "x".repeat(900));
+        let report = lost_with(&failed_end(EndCause::Reset, &"x".repeat(900)));
+
+        assert_eq!(report.detail, long);
+        let note = report.note.expect("details");
+        assert!(note.chars().count() < long.chars().count());
+        assert!(note.ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn a_new_connect_forgets_how_the_last_session_ended() {
+        let mut c = SessionConnection::new();
+        c.on_state(TransportState::Connected);
+        c.set_session_ended(&failed_end(EndCause::PeerClosed, "early eof"));
+        c.reconnect();
+        c.on_state(TransportState::Connected);
+        c.on_state(TransportState::Failed(ErrorKind::Io));
+
+        assert_eq!(
+            c.failure().expect("disconnected").short,
+            FailureCause::Lost.sentence()
+        );
+    }
+
+    #[test]
+    fn a_session_that_is_not_disconnected_has_no_failure() {
+        assert_eq!(SessionConnection::new().failure(), None);
     }
 
     #[test]

@@ -64,7 +64,7 @@ A session inherits each of these from its [protocol profile](profiles.md#protoco
 | Require Network Level Authentication | On | The server must support NLA, or the connection fails. Turning it off connects with TLS only and the server's own logon screen, and shows a warning for the whole session |
 | Desktop scale (%) | Follow the screen | 100 to 500. Overrides the OS scale for the remote desktop |
 | Connect timeout (seconds) | 30 | 1 to 300. How long one attempt to connect may take |
-| Connect attempts | 5 | 1 to 20. How many attempts are made to connect, and how often a lost connection is reconnected with growing delays once the desktop was shown, each attempt using the session as saved at that moment. Saved sessions and profiles that had **Reconnect attempts** keep their number, and 0 (auto-reconnect off) becomes 1 |
+| Connect attempts | 5 | 1 to 20. How many attempts are made to connect, and at most how many tries a lost connection gets once the desktop was shown. See [Connect attempts and reconnects](#connect-attempts-and-reconnects). Saved sessions and profiles that had **Reconnect attempts** keep their number, and 0 (auto-reconnect off) becomes 1 |
 | Clipboard | Both | Off, to the server only, from the server only, or both. Text only. Sessions saved without a choice and imported sessions share both ways |
 | Display | Tab | The tab, or full screen on the monitors you tick, optionally spanned. Saved with the session; see [Several monitors](#several-monitors) |
 | Shared folder | None | One local folder, shared with the server as a drive. See below |
@@ -75,6 +75,16 @@ A session inherits each of these from its [protocol profile](profiles.md#protoco
 | RD Gateway | None | Connect through an RD Gateway: **Custom** takes the gateway host, its port (443 by default) and **Ask at connect**, a vault entry or the session's own credential as the gateway sign-in. The gateway and a jump host or proxy cannot be combined |
 
 The desktop resolution follows the size of the tab or window, not which tab has focus: switching tabs or tiles does not resize it, and the status bar is always one line high, so a remote desktop is never resized by it. A tab opened behind another connects when you first show it, so it starts at the right size. A session whose vault credential has a username and a password connects straight away, also on a manual reconnect, with no connect dialog (the certificate question still appears for a server you have not trusted yet). It uses the display choice saved with the session, so the monitor picker is not offered. Otherwise the connect dialog opens: its user name starts with the username of the credential while the vault is unlocked, else the name you typed for the session earlier in this run, else empty. The dialog appears when the session has no vault credential, the credential has no username, the vault is locked or the credential is not a password. The name you type is used for that connect and remembered for this run of Transitus only, never saved to the credential; the password comes from the session's vault credential or from the dialog
+
+### Connect attempts and reconnects
+
+A first connect makes the **Connect attempts** of the session, each limited to its **Connect timeout**, with a 2 second pause between attempts:
+
+- While the tab connects, its middle shows the attempt and how long it has taken against the limit of that attempt, for example `Attempt 2 of 5 - 4.1s / 30s`. The time starts over with each attempt. With one attempt only the time is shown
+- A failed attempt is tried again only when another attempt may help: the server refused or did not answer, or the connection broke off while connecting. A refused sign-in, an untrusted certificate or identity, a cancelled question and a server that answered in a way Transitus does not support are not tried again, so a wrong password cannot lock the account. A connection that broke off after the sign-in, before the desktop showed, is not tried again either
+- When every attempt failed the tab says so, for example `Could not connect after 5 attempts (30s each, 158s in total): connecting timed out after 30 s`. The total includes the pauses. **Show detail** shows the complete error of the last attempt
+
+A connection that was up and is lost is reconnected with the same number of attempts, each limited to the connect timeout. Between those tries the delay grows from 1 second up to 30 seconds instead of the fixed 2 second pause, and the tab shows `reconnect attempt n of N` with **Cancel**
 
 ### When the connection fails
 
@@ -167,12 +177,24 @@ A session inherits each of these from its [protocol profile](profiles.md#protoco
 | Security type | Strongest available | Or pin one: None, VNC password (DES), VeNCrypt (TLS), Tight, RealVNC RA2, Apple Remote Desktop. A pinned type that the server does not offer fails the connection |
 | Username | none | For VeNCrypt Plain, Apple Remote Desktop, RA2 and the jump hosts on the way. When empty, the username of the session's vault credential is used while the vault is unlocked; the jump hosts then fall back to your local user name |
 | VeNCrypt Plain (no TLS) | Off | Sends the password in clear text; stays off unless you opt in |
+| Connect timeout (seconds) | 30 | 1 to 300. How long one attempt to connect may take |
+| Connect attempts | 5 | 1 to 20. How many attempts are made to connect, and at most how many tries a lost connection gets. See [Connect attempts and reconnects](#connect-attempts-and-reconnects-1) |
 | Open view only | Off | No keyboard, pointer or clipboard is sent |
 | Scaling | Fit to tab | Or **Sharp (whole factors)**, or **Actual size** |
 | Clipboard | Off | Off, to the server only, from the server only, or both |
 | Remote action bar | On | The key buttons on the left edge of the desktop, see [above](#send-ctrlaltdel-and-other-keys-windows-keeps) |
 
-The tab's bar shows the connection state, the negotiated security and a **View only / Interactive** switch (a connected tab has no Disconnect button: use the tab menu or Ctrl+Shift+D), and it reconnects with backoff after a transient loss, each attempt using the session as saved at that moment. The tab stops and offers **Reconnect** when an edit needs your input, when the session was deleted or when the saved host or port changed; a changed jump route to the same host and port is followed. Sessions with no authentication, classic VNC password authentication or Plain VeNCrypt show a standing warning, listed by the warnings pill of the status bar, that the screen, keystrokes and clipboard can be read on the network, and password exchanges using DES or MD5 get a legacy-cryptography warning. Prefer VeNCrypt with TLS or a [jump host](sessions.md#jump-hosts-and-proxies)
+The tab's bar shows the connection state, the negotiated security and a **View only / Interactive** switch (a connected tab has no Disconnect button: use the tab menu or Ctrl+Shift+D), and it reconnects with backoff after a transient loss, each attempt using the session as saved at that moment (see [Connect attempts and reconnects](#connect-attempts-and-reconnects-1)). The tab stops and offers **Reconnect** when an edit needs your input, when the session was deleted or when the saved host or port changed; a changed jump route to the same host and port is followed. Sessions with no authentication, classic VNC password authentication or Plain VeNCrypt show a standing warning, listed by the warnings pill of the status bar, that the screen, keystrokes and clipboard can be read on the network, and password exchanges using DES or MD5 get a legacy-cryptography warning. Prefer VeNCrypt with TLS or a [jump host](sessions.md#jump-hosts-and-proxies)
+
+### Connect attempts and reconnects
+
+A first connect makes the **Connect attempts** of the session, each limited to its **Connect timeout**, with a 2 second pause between attempts:
+
+- While the tab connects, its middle shows the attempt and how long it has taken against the limit of that attempt, for example `Attempt 2 of 5 - 4.1s / 30s`. The time starts over with each attempt. With one attempt only the time is shown
+- A failed attempt is tried again only when the server refused or did not answer, or the connection broke off while connecting. A refused password, a rejected server identity, a cancelled question and a server that answered in a way Transitus does not support are not tried again
+- When every attempt failed the tab says so, for example `Could not connect after 5 attempts (30s each, 158s in total)`, followed by the error of the last attempt. The total includes the pauses. **Show detail** shows the complete error
+
+A connection that was up and is lost is reconnected with the same number of attempts, each limited to the connect timeout. Between those tries the delay grows from 1 second up to 30 seconds instead of the fixed 2 second pause
 
 ### Server identities
 

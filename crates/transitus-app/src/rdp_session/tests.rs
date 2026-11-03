@@ -16,6 +16,7 @@ use super::*;
 use crate::session::spec::SessionKey;
 use crate::session::test_support::policy;
 
+mod attempts;
 mod gateway;
 mod profiles;
 mod retry;

@@ -34,6 +34,7 @@ mod os_motion;
 mod os_session;
 mod panels;
 mod rdp_session;
+mod remote_attempts;
 mod remote_profiles;
 mod remote_prompt;
 mod reserved_keys;

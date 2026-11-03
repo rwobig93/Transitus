@@ -18,6 +18,7 @@ use transitus_core::model::{
 use transitus_core::settings::ProxyMode;
 use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{Framebuffer, Rect, SharedFramebuffer};
+use transitus_proto::attempts::AttemptSummary;
 use transitus_rfb::RfbError;
 use transitus_rfb::security::BoxFuture;
 use transitus_rfb::security::{
@@ -569,7 +570,11 @@ impl Recipe {
 /// the `RfbError` as text, so the reason is read from the words each kind of error starts with;
 /// the whole text stays the detail. `was_connected`: the link had been up, so a transport error
 /// is a lost connection rather than a failed connect.
-pub fn failure_report(error: &str, was_connected: bool) -> FailureReport {
+pub fn failure_report(
+    error: &str,
+    was_connected: bool,
+    attempts: Option<AttemptSummary>,
+) -> FailureReport {
     const STARTS: [(&str, FailureReason); 9] = [
         ("untrusted server identity", FailureReason::Untrusted),
         ("VNC authentication error", FailureReason::SignInFailed),
@@ -600,7 +605,19 @@ pub fn failure_report(error: &str, was_connected: bool) -> FailureReport {
             .find(|(start, _)| error.starts_with(start))
             .map_or(transport, |(_, reason)| *reason)
     };
-    FailureReport::new(reason, error)
+    let report = FailureReport::new(reason, error);
+    // Only a connect that never came up is tried again, so only it leads with the attempts.
+    match attempts.filter(AttemptSummary::retried) {
+        Some(attempts)
+            if matches!(
+                reason,
+                FailureReason::ConnectFailed | FailureReason::TimedOut
+            ) =>
+        {
+            report.with_line(&strings::connect_failed_after(&attempts, error))
+        }
+        _ => report,
+    }
 }
 
 /// Writes decoded updates into the display's framebuffer, one lock per update.
@@ -755,7 +772,7 @@ mod tests {
         ];
         for error in &errors {
             let text = error.to_string();
-            let report = failure_report(&text, false);
+            let report = failure_report(&text, false, None);
             assert_eq!(report.reason, expected(error), "{text}");
             assert_eq!(report.detail, text);
         }
@@ -765,7 +782,7 @@ mod tests {
             RfbError::Io(io::ErrorKind::ConnectionReset.into())
         );
         assert_eq!(
-            failure_report(&gave_up, true).reason,
+            failure_report(&gave_up, true, None).reason,
             FailureReason::ConnectionLost
         );
     }
@@ -788,7 +805,7 @@ mod tests {
         ];
         for reason in reasons {
             assert!(reason.starts_with(strings::SAVED_STOP_START), "{reason}");
-            let report = failure_report(&reason, true);
+            let report = failure_report(&reason, true, None);
             assert_eq!(report.reason, FailureReason::ConnectionLost, "{reason}");
             assert_eq!(report.detail, reason);
         }

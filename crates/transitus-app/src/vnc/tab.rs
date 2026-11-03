@@ -45,12 +45,13 @@ use super::multimonitor::{MonitorSplit, MonitorTarget, Request, SplitSource};
 use super::prompt::Asked;
 use super::retry::Retargets;
 use super::{Hub, Message, Reply};
+use crate::remote_attempts::FirstConnect;
 use crate::remote_profiles::RemoteLook;
 use crate::session::status_bar::{ClippedLine, clean_remote_text};
 use crate::strings;
 use crate::style;
 use crate::widgets::action_bar::{KeyCombo, TabBar};
-use crate::widgets::connecting::{ConnectClock, ConnectingView};
+use crate::widgets::connecting::{ConnectClock, ConnectStage, ConnectingView};
 use crate::widgets::failure_panel::{self, FailurePanel, FailureReason, FailureReport};
 use crate::widgets::remote_display::{self, RemoteDisplay, cue};
 use crate::widgets::ui::ButtonKind;
@@ -141,6 +142,8 @@ pub struct VncTab {
     needs_password: bool,
     /// The connect clock while connecting or reconnecting, paused while a question is open.
     clock: Option<ConnectClock>,
+    /// The attempts of the first connect, until it comes up or gives up.
+    first_connect: FirstConnect,
     /// What went wrong when the connection ended with an error.
     failure: Option<FailureReport>,
     /// The display takes the keyboard when the connection comes up (a first connect, or one the
@@ -202,6 +205,7 @@ impl VncTab {
             spawned_with: None,
             needs_password: false,
             clock: None,
+            first_connect: FirstConnect::default(),
             failure: None,
             claim_on_connect: false,
             start_pending: false,
@@ -452,11 +456,25 @@ impl VncTab {
             self.state,
             TabState::Connected | TabState::Reconnecting { .. }
         );
+        let attempts = self.first_connect.gave_up();
         self.failure = error
             .as_deref()
-            .map(|error| failure_report(error, was_connected));
+            .map(|error| failure_report(error, was_connected, attempts));
         self.clock = None;
         self.state = TabState::Closed { error };
+    }
+
+    /// A first-connect attempt starts: its clock counts from now against the limit of one
+    /// attempt.
+    fn attempt_started(&mut self, attempt: u32, of: u32) {
+        let per_attempt = self.recipe.target.connect.per_attempt();
+        let attempt = self.first_connect.begin(attempt, of, per_attempt);
+        let stage = ConnectStage::Attempt {
+            attempt: attempt.attempt,
+            of: attempt.of,
+        };
+        self.clock = Some(ConnectClock::start(Instant::now(), Some(per_attempt)).at(stage));
+        self.sync_clock();
     }
 
     /// Pauses the connect clock while a question waits on the tab.
@@ -685,7 +703,12 @@ impl VncTab {
             return Task::none();
         }
         match event {
-            SessionEvent::Link(LinkState::Connecting { .. }) => self.state = TabState::Connecting,
+            // Why the attempt before failed is not shown: the last attempt's error ends up in the
+            // failure report.
+            SessionEvent::Link(LinkState::Connecting { attempt, of, .. }) => {
+                self.state = TabState::Connecting;
+                self.attempt_started(attempt, of);
+            }
             SessionEvent::Link(LinkState::Reconnecting {
                 attempt,
                 max_attempts,
@@ -708,6 +731,7 @@ impl VncTab {
             }
             SessionEvent::Connected(info) => {
                 self.info = Some(info);
+                self.first_connect.connected();
                 self.state = TabState::Connected;
                 self.clock = None;
                 // A connection starts with no confirmed extensions.
@@ -1374,6 +1398,139 @@ mod tests {
         SessionEvent::Link(LinkState::Closed {
             error: Some(error.to_owned()),
         })
+    }
+
+    fn connecting(attempt: u32, of: u32) -> SessionEvent {
+        SessionEvent::Link(LinkState::Connecting {
+            attempt,
+            of,
+            last_error: (attempt > 1).then(|| "refused".to_owned()),
+        })
+    }
+
+    /// A tab showing its connect, each attempt limited to 20 seconds.
+    fn attempting() -> (VncTab, RemoteDisplay) {
+        let (mut tab, _hub) = tab();
+        Arc::make_mut(&mut tab.recipe).target.connect =
+            transitus_core::model::ConnectAttemptsSettings {
+                timeout_secs: 20,
+                attempts: 3,
+            };
+        tab.tab = Some(TabId::test(1));
+        (tab, RemoteDisplay::blank())
+    }
+
+    fn clock_label(tab: &VncTab, display: &RemoteDisplay) -> String {
+        use crate::widgets::connecting::probe as connecting;
+
+        let shown = connecting::connecting(tab.view(display));
+        assert_eq!(shown.len(), 1);
+        shown[0].elapsed.clone().expect("a clock")
+    }
+
+    #[test]
+    fn each_attempt_shows_its_number_against_the_limit_of_one_attempt() {
+        let (mut tab, mut display) = attempting();
+
+        for number in 1..=3 {
+            let _ = tab.on_session_event(&mut display, 0, connecting(number, 3));
+            let label = clock_label(&tab, &display);
+            assert!(
+                label.starts_with(&format!("Attempt {number} of 3 - "))
+                    && label.ends_with(" / 20s"),
+                "{label}"
+            );
+            assert_eq!(tab.state, TabState::Connecting);
+        }
+    }
+
+    #[test]
+    fn a_single_attempt_shows_the_time_without_attempt_words() {
+        let (mut tab, mut display) = attempting();
+
+        let _ = tab.on_session_event(&mut display, 0, connecting(1, 1));
+
+        let label = clock_label(&tab, &display);
+        assert!(!label.contains("Attempt"), "{label}");
+        assert!(label.ends_with(" / 20s"), "{label}");
+    }
+
+    #[test]
+    fn a_connect_that_gave_up_after_several_attempts_leads_with_them_and_keeps_the_whole_error() {
+        use crate::widgets::failure_panel::probe as failures;
+
+        let (mut tab, mut display) = attempting();
+        for number in 1..=3 {
+            let _ = tab.on_session_event(&mut display, 0, connecting(number, 3));
+        }
+        assert!(
+            failures::reports(tab.view(&display)).is_empty(),
+            "the attempts in between are not failures"
+        );
+
+        let timed_out = RfbError::TimedOut(std::time::Duration::from_secs(20)).to_string();
+        let _ = tab.on_session_event(&mut display, 0, closed_with(&timed_out));
+
+        let reports = failures::reports(tab.view(&display));
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].reason, FailureReason::TimedOut);
+        assert!(
+            reports[0]
+                .short
+                .starts_with("Could not connect after 3 attempts (20s each, "),
+            "{}",
+            reports[0].short
+        );
+        assert_eq!(reports[0].detail, timed_out);
+    }
+
+    #[test]
+    fn a_connect_made_once_reports_only_its_error() {
+        use crate::widgets::failure_panel::probe as failures;
+
+        let (mut tab, mut display) = attempting();
+        let _ = tab.on_session_event(&mut display, 0, connecting(1, 1));
+        let _ = tab.on_session_event(&mut display, 0, closed_with("connection refused"));
+
+        let reports = failures::reports(tab.view(&display));
+        assert_eq!(reports[0].short, "connection refused");
+    }
+
+    #[test]
+    fn a_connection_that_was_lost_after_coming_up_does_not_report_the_first_connect() {
+        use crate::widgets::failure_panel::probe as failures;
+
+        let (mut tab, mut display) = attempting();
+        let _ = tab.on_session_event(&mut display, 0, connecting(1, 3));
+        let _ = tab.on_session_event(&mut display, 0, connecting(2, 3));
+        connected(&mut tab, NegotiatedSecurity::VncAuth);
+        let _ = tab.on_session_event(&mut display, 0, closed_with("connection reset"));
+
+        let reports = failures::reports(tab.view(&display));
+        assert_eq!(reports[0].reason, FailureReason::ConnectionLost);
+        assert_eq!(reports[0].short, "connection reset");
+    }
+
+    #[test]
+    fn a_refusal_after_retried_attempts_is_a_refusal_not_a_failed_connect() {
+        use crate::widgets::failure_panel::probe as failures;
+
+        let (mut tab, mut display) = attempting();
+        let _ = tab.on_session_event(&mut display, 0, connecting(1, 3));
+        let _ = tab.on_session_event(&mut display, 0, connecting(2, 3));
+        let _ = tab.on_session_event(
+            &mut display,
+            0,
+            closed_with("VNC authentication error: wrong password"),
+        );
+
+        let reports = failures::reports(tab.view(&display));
+        assert_eq!(reports[0].reason, FailureReason::SignInFailed);
+        assert!(
+            !reports[0].short.contains("attempts"),
+            "{}",
+            reports[0].short
+        );
     }
 
     #[test]

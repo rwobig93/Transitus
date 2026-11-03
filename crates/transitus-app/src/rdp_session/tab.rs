@@ -153,8 +153,17 @@ impl Snapshot {
             return None;
         };
         let report = FailureReport::from(reason);
+        // A connect that gave up after several attempts leads with what it tried, which
+        // already carries the last error.
+        let retried = matches!(
+            reason,
+            DisconnectReason::ConnectFailed {
+                attempts: Some(_),
+                ..
+            }
+        );
         Some(match self.reason.as_deref() {
-            Some(line) if *reason != DisconnectReason::ClosedByUser => {
+            Some(line) if *reason != DisconnectReason::ClosedByUser && !retried => {
                 report.with_short(strings::rdp_server_reason(line))
             }
             _ => report,

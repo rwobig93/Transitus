@@ -78,6 +78,7 @@ use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{
     ClipboardError, DesktopSurfaces, DisplayRequest, KeyCombo, KeyboardLayout, Monitor,
 };
+use transitus_proto::transport::{TransportEvent, TransportState};
 use transitus_rdp::{
     BoxFuture, CertificateRole, CertificateTrust, ConnectAttempts, Connection, Credentials,
     DesktopLayout, Dialer, FilePinStore, MultiMonitor, RdpConfig, RdpEvent, RdpSession,
@@ -98,6 +99,7 @@ use crate::dialogs::home::DialogOwner;
 use crate::keyboard_layout::KeyboardLayoutChoice;
 use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
+use crate::remote_attempts::FirstConnect;
 use crate::remote_profiles::{ProfileInputs, QuickProfile, ResolvedSession};
 use crate::session::ChainSource;
 use crate::session::connect::{ConnectionState, DisconnectReason, SessionConnection};
@@ -589,6 +591,8 @@ struct Entry {
     request: Option<DisplayRequest>,
     desktop: Option<(u32, u32, f32)>,
     reconnect: Option<(u32, u32)>,
+    /// The attempts of the first connect, until it comes up or gives up.
+    first_connect: FirstConnect,
     /// The server the connection was redirected to (`host:port`), when it is not the saved one.
     redirected: Option<String>,
     /// The latest reason the server or the connection gave.
@@ -1731,6 +1735,7 @@ impl RdpSessions {
         match event {
             RdpEvent::State(state) => {
                 entry.follow_retarget();
+                entry.first_connect_state(state);
                 entry.connection.on_state(state);
                 match entry.connection.state() {
                     ConnectionState::Connected => {
@@ -1781,9 +1786,16 @@ impl RdpSessions {
                 entry.redirected = Some(endpoint);
                 entry.sync_chrome(tab);
             }
-            // The attempt count is not shown yet; the failure that ends each attempt arrives as
-            // `RdpEvent::Error`.
-            RdpEvent::ConnectAttempt { .. } => {}
+            // The failure that ended the attempt before arrives as `RdpEvent::Error`; the tab stays
+            // connecting until the last attempt gives up.
+            RdpEvent::ConnectAttempt { attempt, of } => {
+                let attempt =
+                    entry
+                        .first_connect
+                        .begin(attempt, of, entry.target.connect.per_attempt());
+                entry.connection.on_event(&TransportEvent::Attempt(attempt));
+                entry.sync_chrome(tab);
+            }
             RdpEvent::Reconnecting {
                 attempt,
                 max_attempts,
@@ -2103,6 +2115,7 @@ impl Entry {
             request: None,
             desktop: None,
             reconnect: None,
+            first_connect: FirstConnect::default(),
             redirected: None,
             reason: None,
             monitors: None,
@@ -2117,6 +2130,21 @@ impl Entry {
             retargeted: Retargeted::default(),
             chrome,
             _guard: guard,
+        }
+    }
+
+    /// Keeps the first connect's attempts in step with the lifecycle: a connection that came up
+    /// ends them, a connect that failed hands its summary to the connection before the failure.
+    fn first_connect_state(&mut self, state: TransportState) {
+        match state {
+            TransportState::Connected => self.first_connect.connected(),
+            TransportState::Failed(_) => {
+                if let Some(summary) = self.first_connect.gave_up() {
+                    self.connection
+                        .on_event(&TransportEvent::ConnectGaveUp(summary));
+                }
+            }
+            _ => {}
         }
     }
 

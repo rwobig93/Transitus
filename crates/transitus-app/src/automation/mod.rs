@@ -326,11 +326,7 @@ impl Automation {
         );
         let library = ScriptLibrary::new(library_root.to_owned());
         let builtin = BuiltinLibrary::installed(&current_exe_dir());
-        let identities = ScriptIdentities::new(library.root());
-        let identities = match builtin.root() {
-            Some(root) => identities.with_builtin_root(root),
-            None => identities,
-        };
+        let identities = Self::identities_of(&library, &builtin);
         let grants = ScriptGrants::in_config_dir(config_dir, library_root);
         if let Err(err) = library.ensure() {
             tracing::warn!(error = %err, "the script library folder could not be created");
@@ -815,6 +811,21 @@ impl Automation {
             data_dir: self.data_dir.as_deref(),
             holds: self.holds.clone(),
         }
+    }
+
+    /// How the host names the script file it runs, from the library and built-in folders.
+    fn identities_of(library: &ScriptLibrary, builtin: &BuiltinLibrary) -> ScriptIdentities {
+        let identities = ScriptIdentities::new(library.root());
+        match builtin.root() {
+            Some(root) => identities.with_builtin_root(root),
+            None => identities,
+        }
+    }
+
+    /// The identities the host derives for the scripts it runs, to name a script file on a
+    /// script secret's allowed list; `None` before [`Self::open`].
+    pub fn script_identities(&self) -> Option<ScriptIdentities> {
+        Some(Self::identities_of(self.library.as_ref()?, &self.builtin))
     }
 
     /// The names of the scripts a button bar can run, as its script hooks name them: the

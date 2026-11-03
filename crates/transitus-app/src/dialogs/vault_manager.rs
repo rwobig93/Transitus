@@ -55,6 +55,15 @@
 //! (asking first when something was typed, with "Keep editing" as Enter's answer) and answers the
 //! delete and turn off questions with Keep; Enter saves a form. Tab stays inside the window.
 //!
+//! # Script secrets
+//!
+//! A tab strip under the title switches between the credentials and the script secrets
+//! (`script_secrets.rs`, with the allowed scripts of each in `allowed_scripts.rs`): named values
+//! that scripts read, kept apart from the credentials, with the same rules (a stored value is
+//! never shown, an empty value keeps it). Both tabs share the window's lifecycle: the discard
+//! question, Escape, Enter = Save, the close button and the vault locking work the same on
+//! either, and leaving a tab with something typed asks first.
+//!
 //! # Security
 //!
 //! Typed secrets live in [`SecretField`]s and a pasted key in a `Zeroizing` buffer; they are
@@ -63,8 +72,10 @@
 //! come from the vault and key errors, which carry none. "Show" is a toggle that hides again by
 //! itself.
 
+mod allowed_scripts;
 mod key_file;
 mod references;
+mod script_secrets;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -72,9 +83,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use iced::advanced::widget::Id;
 use iced::widget::{column, container, row, space, text};
-use iced::{Element, Length, Task};
+use iced::{Element, Length, Task, window};
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
+use transitus_script::host::ScriptIdentities;
 use transitus_ssh::keys::{KeyFormat, detect_format, key_text};
 use transitus_vault::{
     EntryKind, EntryLabel, EntryUsername, KekProvider, Slot, UnattendedKeyringKek, Vault,
@@ -83,8 +95,10 @@ use transitus_vault::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use self::allowed_scripts::{Browse, ScriptOffers};
 use self::key_file::{KeyFile, KeyFileError};
 pub use self::references::{Sources, Uses};
+use self::script_secrets::ScriptSecrets;
 use super::ModalKeys;
 use super::popup::{self, Popup, PopupButton};
 use super::secret_field::{Reveal, SecretField};
@@ -95,7 +109,7 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
-use crate::widgets::tab_strip::TAB_PADDING;
+use crate::widgets::tab_strip::{TAB_PADDING, tab_pane, tab_strip};
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 pub const NEW_ID: &str = "vault-manager-new";
@@ -117,6 +131,7 @@ pub const SHOW_ID: &str = "vault-manager-show";
 pub const BACK_ID: &str = "vault-manager-back";
 pub const SAVE_ID: &str = "vault-manager-save";
 pub const TURN_OFF_ID: &str = "vault-manager-turn-off";
+pub const TAB_ID: &str = "vault-manager-tab";
 /// The popup scopes of the discard, delete and turn off questions.
 pub const DISCARD_POPUP: &str = "vault-manager-discard";
 pub const DELETE_POPUP: &str = "vault-manager-delete-question";
@@ -160,9 +175,30 @@ impl fmt::Display for EntryChoice {
     }
 }
 
+/// The two tabs of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Credentials,
+    ScriptSecrets,
+}
+
+impl Tab {
+    const ALL: [Self; 2] = [Self::Credentials, Self::ScriptSecrets];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Credentials => strings::VAULT_MANAGER_TAB_CREDENTIALS,
+            Self::ScriptSecrets => strings::VAULT_MANAGER_TAB_SCRIPT_SECRETS,
+        }
+    }
+}
+
 /// Messages of the dialog. Typed text is never printed (see `Debug`).
 #[derive(Clone)]
 pub enum Message {
+    Tab(Tab),
+    /// A message of the script secrets tab.
+    Secrets(script_secrets::Message),
     Select(CredentialRef),
     New,
     Edit,
@@ -201,6 +237,8 @@ impl fmt::Debug for Message {
             Self::Kind(kind) => return write!(f, "Kind({kind:?})"),
             Self::Show(show) => return write!(f, "Show({show})"),
             Self::Hide(generation) => return write!(f, "Hide({generation})"),
+            Self::Tab(tab) => return write!(f, "Tab({tab:?})"),
+            Self::Secrets(message) => return write!(f, "Secrets({message:?})"),
             Self::New => "New",
             Self::Edit => "Edit",
             Self::Rename => "Rename",
@@ -231,8 +269,10 @@ impl fmt::Debug for Message {
 impl Message {
     /// Drops a message nobody takes, wiping the secret it carries.
     pub(crate) fn wipe(self) {
-        if let Self::Password(secret) | Self::Passphrase(secret) | Self::KeyPasted(Some(secret)) =
-            self
+        if let Self::Password(secret)
+        | Self::Passphrase(secret)
+        | Self::KeyPasted(Some(secret))
+        | Self::Secrets(script_secrets::Message::Value(secret)) = self
         {
             #[cfg(test)]
             WIPED_BYTES.with(|wiped| wiped.set(wiped.get() + secret.len()));
@@ -559,6 +599,11 @@ struct Open {
     error: Option<String>,
     /// What the last change did, when it is worth saying.
     notice: Option<&'static str>,
+    tab: Tab,
+    /// The tab to show once the discard question is answered with Discard.
+    leaving: Option<Tab>,
+    secrets: ScriptSecrets,
+    browse: Browse,
 }
 
 fn guard(vault: &Mutex<Vault>) -> MutexGuard<'_, Vault> {
@@ -570,7 +615,13 @@ fn focus(id: impl Into<Id>) -> Task<Message> {
 }
 
 impl Open {
-    fn new(vault: &Vault, retire: Retire, forbidden: bool) -> Self {
+    fn new(
+        vault: &Vault,
+        retire: Retire,
+        forbidden: bool,
+        secrets: ScriptSecrets,
+        browse: Browse,
+    ) -> Self {
         let mut open = Self {
             entries: Vec::new(),
             selected: None,
@@ -582,14 +633,42 @@ impl Open {
             closing: false,
             error: None,
             notice: None,
+            tab: Tab::Credentials,
+            leaving: None,
+            secrets,
+            browse,
         };
         open.refresh(vault);
         open
     }
 
+    /// Whether something typed in the shown tab is not saved.
+    fn is_dirty(&self) -> bool {
+        match self.tab {
+            Tab::Credentials => self.view.is_dirty(),
+            Tab::ScriptSecrets => self.secrets.is_dirty(),
+        }
+    }
+
+    /// Whether the shown tab is on its list, where Lock is offered.
+    fn in_list(&self) -> bool {
+        match self.tab {
+            Tab::Credentials => matches!(self.view, View::List),
+            Tab::ScriptSecrets => self.secrets.is_list(),
+        }
+    }
+
+    /// Whether a form or the rename field is shown, which the discard question covers.
+    fn is_editing(&self) -> bool {
+        match self.tab {
+            Tab::Credentials => matches!(self.view, View::Form(_) | View::Rename { .. }),
+            Tab::ScriptSecrets => self.secrets.is_editing(),
+        }
+    }
+
     /// Whether the window cannot just close: something is typed or a question is up.
     fn must_ask_before_closing(&self) -> bool {
-        self.asking_discard || self.view.is_dirty()
+        self.asking_discard || self.is_dirty()
     }
 
     /// Asks whether to discard what was typed; `closing` when the window's close button asked.
@@ -619,7 +698,9 @@ impl Open {
     }
 
     fn focus_list(&self) -> Task<Message> {
-        if self.entries.is_empty() {
+        if self.tab == Tab::ScriptSecrets {
+            self.secrets.focus_list()
+        } else if self.entries.is_empty() {
             focus(NEW_ID)
         } else {
             focus(row_id(0))
@@ -640,11 +721,17 @@ impl Open {
         if self.asking_discard {
             return match message {
                 Message::KeepEditing | Message::Back => self.keep_editing(),
-                Message::Discard => self.back_to_list(),
+                Message::Discard => self.discard(vault),
                 // Typing goes on under the question; Enter in a field does not save.
                 Message::Save => Task::none(),
                 other => self.edit(other),
             };
+        }
+        if let Message::Tab(tab) = message {
+            return self.switch_tab(tab, vault);
+        }
+        if self.tab == Tab::ScriptSecrets {
+            return self.update_secrets(message, vault);
         }
         let in_list = matches!(self.view, View::List);
         match message {
@@ -714,8 +801,51 @@ impl Open {
         Task::none()
     }
 
+    /// Handles a message while the script secrets tab is shown.
+    fn update_secrets(&mut self, message: Message, vault: &Mutex<Vault>) -> Task<Message> {
+        match message {
+            Message::Back if self.secrets.is_list() => Task::none(),
+            Message::Back if self.secrets.is_dirty() => self.ask_discard(false),
+            Message::Back => self.back_to_list(),
+            Message::Save => self.secrets.save(vault),
+            Message::ConfirmDelete => self.secrets.confirm_delete(vault),
+            other => self.edit(other),
+        }
+    }
+
+    /// Shows `tab`, asking first to discard what is typed in the one shown.
+    fn switch_tab(&mut self, tab: Tab, vault: &Mutex<Vault>) -> Task<Message> {
+        let question =
+            matches!(self.view, View::Delete(_) | View::TurnOff) || self.secrets.is_question();
+        if tab == self.tab || question {
+            return Task::none();
+        }
+        self.leaving = Some(tab);
+        if self.is_dirty() {
+            return self.ask_discard(false);
+        }
+        self.discard(vault)
+    }
+
+    /// Drops what was typed and returns to the list, or to the other tab asked for.
+    fn discard(&mut self, vault: &Mutex<Vault>) -> Task<Message> {
+        if self.leaving == Some(Tab::ScriptSecrets) {
+            self.secrets.refresh(&guard(vault));
+        }
+        self.back_to_list()
+    }
+
     /// Typing and the form's own buttons.
     fn edit(&mut self, message: Message) -> Task<Message> {
+        if self.tab == Tab::ScriptSecrets {
+            return match message {
+                Message::Secrets(message) => self.secrets.update(message, &self.browse),
+                other => {
+                    other.wipe();
+                    Task::none()
+                }
+            };
+        }
         match &mut self.view {
             View::Form(form) => form.update(message),
             View::Rename { name, .. } => {
@@ -763,12 +893,23 @@ impl Open {
     fn keep_editing(&mut self) -> Task<Message> {
         self.asking_discard = false;
         self.closing = false;
-        focus(NAME_ID)
+        self.leaving = None;
+        match self.tab {
+            Tab::Credentials => focus(NAME_ID),
+            Tab::ScriptSecrets => self.secrets.focus_form(),
+        }
     }
 
-    /// Back to the list; whatever the form held is wiped as it is dropped.
+    /// Back to the list of the shown tab, or of the one being switched to; whatever the forms
+    /// held is wiped as they are dropped.
     fn back_to_list(&mut self) -> Task<Message> {
         self.view = View::List;
+        self.secrets.reset();
+        if let Some(tab) = self.leaving.take() {
+            self.tab = tab;
+            self.error = None;
+            self.notice = None;
+        }
         self.asking_discard = false;
         self.closing = false;
         self.focus_list()
@@ -809,15 +950,16 @@ pub struct VaultManager {
     retire: Retire,
     /// Whether the administrator forbids unattended unlock; given to each dialog that opens.
     forbidden: bool,
+    /// Whether the administrator forbids scripts to use script secrets; given the same way.
+    secrets_forbidden: bool,
+    /// The scripts the allowed lists can offer; given the same way.
+    offers: ScriptOffers,
+    browse: Browse,
 }
 
 impl Default for VaultManager {
     fn default() -> Self {
-        Self {
-            open: None,
-            retire: Retire::keyring(),
-            forbidden: false,
-        }
+        Self::with_browse(Browse::native())
     }
 }
 
@@ -830,6 +972,18 @@ impl fmt::Debug for VaultManager {
 }
 
 impl VaultManager {
+    /// A closed dialog that asks for script files through `browse`.
+    fn with_browse(browse: Browse) -> Self {
+        Self {
+            open: None,
+            retire: Retire::keyring(),
+            forbidden: false,
+            secrets_forbidden: false,
+            offers: ScriptOffers::default(),
+            browse,
+        }
+    }
+
     /// A closed dialog whose turning off of unattended unlock deletes keyring entries through
     /// `retire` instead of the OS keyring.
     #[cfg(test)]
@@ -837,14 +991,43 @@ impl VaultManager {
         retire: impl Fn(Uuid) -> transitus_vault::Result<()> + Send + Sync + 'static,
     ) -> Self {
         Self {
-            open: None,
             retire: Retire(Arc::new(retire)),
-            forbidden: false,
+            ..Self::with_browse(Browse::native())
         }
     }
 
     pub fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// Sets the window the Browse dialog of the allowed scripts opens in front of.
+    pub fn set_window(&mut self, window: Option<window::Id>) {
+        self.browse.set_parent(window);
+        if let Some(open) = &mut self.open {
+            open.browse.set_parent(window);
+        }
+    }
+
+    /// Sets the scripts an allowed list can offer (`names`, as the host lists them) and how a
+    /// typed path is named; an open dialog uses them at once.
+    pub fn set_script_offers(
+        &mut self,
+        names: Option<Arc<[String]>>,
+        identities: Option<ScriptIdentities>,
+    ) {
+        self.offers = ScriptOffers::new(names, identities);
+        if let Some(open) = &mut self.open {
+            open.secrets.set_offers(self.offers.clone());
+        }
+    }
+
+    /// Sets whether the administrator forbids scripts to use script secrets, which the tab
+    /// says; an open dialog shows it at once.
+    pub fn set_script_secrets_forbidden(&mut self, forbidden: bool) {
+        self.secrets_forbidden = forbidden;
+        if let Some(open) = &mut self.open {
+            open.secrets.set_forbidden(forbidden);
+        }
     }
 
     /// Sets whether the administrator forbids unattended unlock; an open dialog shows it at
@@ -862,7 +1045,13 @@ impl VaultManager {
         if self.open.is_some() {
             return Task::none();
         }
-        let open = Open::new(&guard(vault), self.retire.clone(), self.forbidden);
+        let open = Open::new(
+            &guard(vault),
+            self.retire.clone(),
+            self.forbidden,
+            ScriptSecrets::new(self.offers.clone(), self.secrets_forbidden),
+            self.browse.clone(),
+        );
         let focus = open.focus_list();
         self.open = Some(open);
         focus
@@ -870,7 +1059,7 @@ impl VaultManager {
 
     /// How many open dialogs (zero or one) hold something typed that is not saved.
     pub fn dirty_count(&self) -> usize {
-        usize::from(self.open.as_ref().is_some_and(|open| open.view.is_dirty()))
+        usize::from(self.open.as_ref().is_some_and(Open::is_dirty))
     }
 
     /// Closes, wiping what was typed: the vault locked or the window is gone.
@@ -886,10 +1075,7 @@ impl VaultManager {
         vault: &Mutex<Vault>,
         sources: Option<&Sources>,
     ) -> (Task<Message>, Option<Request>) {
-        let in_list = self
-            .open
-            .as_ref()
-            .is_some_and(|open| matches!(open.view, View::List));
+        let in_list = self.open.as_ref().is_some_and(Open::in_list);
         match message {
             Message::Close => match self.open.as_mut() {
                 Some(open) if open.must_ask_before_closing() => {
@@ -914,24 +1100,66 @@ impl VaultManager {
         (Task::none(), None)
     }
 
-    /// The window's content while the dialog is open: the list, a form or the rename field, with
-    /// a question over it when one is asked.
+    /// The window's content while the dialog is open: the title, the tab strip and, in the
+    /// pane below it, the list, a form or the rename field of the shown tab, with a question
+    /// over it when one is asked.
     pub fn view(&self) -> Option<Element<'_, Message>> {
         let open = self.open.as_ref()?;
-        let (content, keys) = match &open.view {
+        let (title, content, keys) = match open.tab {
+            Tab::Credentials => Self::credentials_page(open),
+            Tab::ScriptSecrets => Self::secrets_page(open),
+        };
+        let strip = tab_strip(
+            Tab::ALL.map(|tab| (tab, tab.label().to_owned())),
+            open.tab,
+            Message::Tab,
+        )
+        .selected_id(TAB_ID);
+        let window: Element<'_, Message> =
+            container(column![WindowHeader::new(title), tab_pane(strip, content)].spacing(10))
+                .padding(PADDING)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        let question = match (open.tab, &open.view) {
+            (Tab::Credentials, View::Delete(question)) => Some(Self::delete_question(question)),
+            (Tab::Credentials, View::TurnOff) => Some(Self::turn_off_question()),
+            (Tab::Credentials, _) => None,
+            (Tab::ScriptSecrets, _) => open.secrets.question(),
+        };
+        let question = question
+            .or_else(|| (open.asking_discard && open.is_editing()).then(Self::discard_question));
+        let window = match question {
+            Some(question) => popup::over(window, question),
+            None => window,
+        };
+        Some(keys.with_tab_traversal().wrap(window))
+    }
+
+    /// The title, pane content and keys of the credentials tab.
+    fn credentials_page(open: &Open) -> (&'static str, Element<'_, Message>, ModalKeys<Message>) {
+        let (title, content, keys) = match &open.view {
             View::List => (
+                strings::VAULT_MANAGER_TITLE,
                 Self::list_view(open),
                 ModalKeys::new("vault-manager").cancel(Message::Close),
             ),
             View::Delete(_) | View::TurnOff => (
+                strings::VAULT_MANAGER_TITLE,
                 Self::list_view(open),
                 ModalKeys::new("vault-manager").cancel(Message::Back),
             ),
             View::Form(form) => (
+                if form.target.is_some() {
+                    strings::VAULT_MANAGER_EDIT_TITLE
+                } else {
+                    strings::VAULT_MANAGER_NEW_TITLE
+                },
                 Self::form_view(form),
                 Self::editing_keys(open.asking_discard),
             ),
             View::Rename { name, .. } => (
+                strings::VAULT_MANAGER_RENAME_TITLE,
                 Self::rename_view(name),
                 Self::editing_keys(open.asking_discard),
             ),
@@ -951,20 +1179,29 @@ impl VaultManager {
                 .into(),
             View::List | View::Delete(_) | View::TurnOff | View::Rename { .. } => content.into(),
         };
-        let window: Element<'_, Message> = container(content)
-            .padding(PADDING)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-        let window = match (&open.view, open.asking_discard) {
-            (View::Delete(question), _) => popup::over(window, Self::delete_question(question)),
-            (View::TurnOff, _) => popup::over(window, Self::turn_off_question()),
-            (View::Form(_) | View::Rename { .. }, true) => {
-                popup::over(window, Self::discard_question())
-            }
-            _ => window,
+        (title, content, keys)
+    }
+
+    /// The title, pane content and keys of the script secrets tab.
+    fn secrets_page(open: &Open) -> (&'static str, Element<'_, Message>, ModalKeys<Message>) {
+        let secrets = &open.secrets;
+        let keys = if secrets.is_editing() {
+            Self::editing_keys(open.asking_discard)
+        } else if secrets.is_question() {
+            ModalKeys::new("vault-manager").cancel(Message::Back)
+        } else {
+            ModalKeys::new("vault-manager").cancel(Message::Close)
         };
-        Some(keys.with_tab_traversal().wrap(window))
+        let content = secrets.body();
+        let content: Element<'_, Message> = if secrets.is_editing() {
+            style::scroll(content)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            content.into()
+        };
+        (secrets.title(), content, keys)
     }
 
     fn editing_keys(asking_discard: bool) -> ModalKeys<Message> {
@@ -978,9 +1215,7 @@ impl VaultManager {
     }
 
     fn list_view(open: &Open) -> iced::widget::Column<'_, Message> {
-        let mut content = column![WindowHeader::new(strings::VAULT_MANAGER_TITLE)]
-            .spacing(10)
-            .height(Length::Fill);
+        let mut content = column![].spacing(10).height(Length::Fill);
         if open.entries.is_empty() {
             content =
                 content.push(container(text(strings::VAULT_MANAGER_EMPTY)).height(Length::Fill));
@@ -1083,14 +1318,8 @@ impl VaultManager {
     }
 
     fn form_view(form: &EntryForm) -> iced::widget::Column<'_, Message> {
-        let title = if form.target.is_some() {
-            strings::VAULT_MANAGER_EDIT_TITLE
-        } else {
-            strings::VAULT_MANAGER_NEW_TITLE
-        };
         let editing = form.target.is_some();
         let mut content = column![
-            WindowHeader::new(title),
             Self::labelled(
                 strings::VAULT_ENTRY_NAME,
                 style::text_field(strings::VAULT_ENTRY_NAME_PLACEHOLDER, &form.name)
@@ -1200,7 +1429,6 @@ impl VaultManager {
 
     fn rename_view(name: &str) -> iced::widget::Column<'_, Message> {
         column![
-            WindowHeader::new(strings::VAULT_MANAGER_RENAME_TITLE),
             Self::labelled(
                 strings::VAULT_ENTRY_NAME,
                 style::text_field(strings::VAULT_ENTRY_NAME_PLACEHOLDER, name)

@@ -6015,6 +6015,70 @@ pub const VAULT_MANAGER_TURN_OFF: &str = "Turn off";
 pub const VAULT_MANAGER_TURN_OFF_TITLE: &str = "Turn off unattended unlock?";
 pub const VAULT_MANAGER_TURN_OFF_QUESTION: &str = "Scheduled runs that read credentials from this vault fail until it is turned on again with transitus-cli. The key in the keyring of the account that turned it on no longer opens this vault. Copies of this vault folder share that key, so unattended runs stop opening them too";
 pub const VAULT_MANAGER_TURNED_OFF: &str = "Unattended unlock is off";
+pub const VAULT_MANAGER_TAB_CREDENTIALS: &str = "Credentials";
+pub const VAULT_MANAGER_TAB_SCRIPT_SECRETS: &str = "Script secrets";
+pub const SCRIPT_SECRETS_EMPTY: &str = "No script secrets yet. A script secret is a value, such as an API token, that allowed scripts read by name";
+pub const SCRIPT_SECRETS_NEW_TITLE: &str = "New script secret";
+pub const SCRIPT_SECRETS_EDIT_TITLE: &str = "Edit script secret";
+pub const SCRIPT_SECRETS_RENAME_TITLE: &str = "Rename script secret";
+pub const SCRIPT_SECRETS_DELETE_TITLE: &str = "Delete script secret";
+pub const SCRIPT_SECRETS_NAME_LABEL: &str = "Name";
+pub const SCRIPT_SECRETS_NAME_PLACEHOLDER: &str = "For example: netbox";
+pub const SCRIPT_SECRETS_NAME_RULE: &str = "Use lowercase letters, digits, \".\", \"_\" and \"-\", starting with a letter or digit, up to 64 characters";
+pub const SCRIPT_SECRETS_VALUE_LABEL: &str = "Value";
+pub const SCRIPT_SECRETS_NEW_VALUE_LABEL: &str = "New value";
+pub const SCRIPT_SECRETS_KEEP_VALUE: &str = "Leave it empty to keep the stored value";
+pub const SCRIPT_SECRETS_VALUE_REQUIRED: &str = "Type the value to store";
+pub const SCRIPT_SECRETS_RENAME_NOTE: &str = "Scripts find a secret by its name, so scripts and button arguments that use the old name stop finding it. The allowed scripts stay with the secret";
+pub const SCRIPT_SECRETS_NOTE: &str = "A script reads a secret only when its manifest lists the secret's name and the script is on the secret's allowed list. See Script secrets in the scripting guide";
+pub const SCRIPT_SECRETS_FORBIDDEN: &str = "Scripts may not read script secrets on this computer";
+pub const SCRIPT_SECRETS_NONE_ALLOWED: &str = "no scripts allowed";
+
+pub fn script_secrets_allowed_count(count: usize) -> String {
+    match count {
+        1 => "1 allowed script".to_owned(),
+        count => format!("{count} allowed scripts"),
+    }
+}
+
+pub fn script_secrets_list_failed(reason: &str) -> String {
+    format!("The script secrets could not be listed: {reason}")
+}
+
+pub fn script_secrets_delete_question(name: &str) -> String {
+    format!(
+        "Delete \"{name}\"? Scripts that read it fail until a secret with this name is stored again. This cannot be undone"
+    )
+}
+
+pub const ALLOWED_SCRIPTS_HEADING: &str = "Allowed scripts";
+pub const ALLOWED_SCRIPTS_NEW_VALUE_HEADING: &str =
+    "These scripts will be able to read the new value";
+pub const ALLOWED_SCRIPTS_NONE: &str = "No script is allowed, so no script can read this secret";
+pub const ALLOWED_SCRIPTS_LIBRARY_LABEL: &str = "Add from library";
+pub const ALLOWED_SCRIPTS_LIBRARY_PLACEHOLDER: &str = "Search the script library";
+pub const ALLOWED_SCRIPTS_LIBRARY_EMPTY: &str = "No more scripts to add";
+pub const ALLOWED_SCRIPTS_NO_LIBRARY: &str = "The script library is not available";
+pub const ALLOWED_SCRIPTS_PATH_LABEL: &str = "Add by path";
+pub const ALLOWED_SCRIPTS_PATH_PLACEHOLDER: &str = "Full path of a script outside the library";
+pub const ALLOWED_SCRIPTS_BROWSE: &str = "Browse...";
+pub const ALLOWED_SCRIPTS_BROWSE_TITLE: &str = "Choose a script";
+pub const ALLOWED_SCRIPTS_FILTER_NAME: &str = "Scripts";
+pub const ALLOWED_SCRIPTS_ADD: &str = "Add";
+pub const ALLOWED_SCRIPTS_REMOVE: &str = "Remove";
+pub const ALLOWED_SCRIPTS_NOT_FOUND: &str = "not found - renamed, moved or turned off?";
+pub const ALLOWED_SCRIPTS_BUILTIN_TAG: &str = "Built-in";
+pub const ALLOWED_SCRIPTS_MISSING_FILE: &str = "There is no script file at that path";
+pub const ALLOWED_SCRIPTS_UNUSABLE_PATH: &str =
+    "That path cannot be used as a script name: it is too long or not plain text";
+pub const ALLOWED_SCRIPTS_DUPLICATE: &str = "That script is already allowed";
+
+pub fn allowed_scripts_limit() -> String {
+    format!(
+        "A script secret allows at most {} scripts",
+        transitus_vault::MAX_ALLOWED_SCRIPTS
+    )
+}
 pub const VAULT_ENTRY_NAME: &str = "Name";
 pub const VAULT_ENTRY_NAME_PLACEHOLDER: &str = "For example: prod bastion key";
 pub const VAULT_ENTRY_NAME_PROBLEM: &str =

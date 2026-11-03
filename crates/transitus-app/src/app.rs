@@ -622,6 +622,7 @@ impl App {
         session_lock.set_idle_minutes(settings.effective().vault_idle_lock_minutes);
         session_lock.set_lock_on_screen_lock(settings.effective().lock_vault_on_screen_lock);
         session_lock.set_forbid_unattended(settings.effective().forbid_unattended_vault_unlock);
+        session_lock.set_forbid_script_secrets(settings.effective().forbid_script_secrets);
         let mut rdp = RdpSessions::default();
         rdp.set_tracker(windows.live_tracker().clone());
         // 7-1: debug builds with TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1 only.
@@ -994,6 +995,8 @@ impl App {
                 self.session_lock.set_forbid_unattended(
                     self.settings.effective().forbid_unattended_vault_unlock,
                 );
+                self.session_lock
+                    .set_forbid_script_secrets(self.settings.effective().forbid_script_secrets);
                 // New tabs and reconnects use the policy and host key choices saved now.
                 self.sessions.refresh_policy(self.settings.effective());
                 self.sessions.set_scrollback_cap(
@@ -1093,6 +1096,8 @@ impl App {
                 return task.map(Message::VaultSetup);
             }
             Message::VaultManager(message) => {
+                self.session_lock
+                    .set_manager_window(self.credentials_window());
                 let task = self.session_lock.manager_update(message);
                 if !self.session_lock.is_manager_open() {
                     self.refresh_editor_credentials();
@@ -4065,6 +4070,10 @@ impl App {
     /// vault or none asks first (unlock or "Create vault", drawn on the main window, which comes
     /// forward); the window opens once the vault is unlocked.
     fn open_vault_manager(&mut self) -> Task<Message> {
+        self.session_lock.set_script_offers(
+            self.automation.script_names(),
+            self.automation.script_identities(),
+        );
         match self.session_lock.open_manager() {
             ManagerOpening::Manager(task) => {
                 let task = task.map(Message::VaultManager);
@@ -4191,6 +4200,8 @@ impl App {
             .as_deref()
             .map(|names| self.automation.script_params(names))
             .unwrap_or_default();
+        self.session_lock
+            .set_script_offers(names.clone(), self.automation.script_identities());
         self.profile_editors.refresh_scripts(names);
         self.profile_editors
             .refresh_hidden_scripts(self.automation.hidden_script_names());

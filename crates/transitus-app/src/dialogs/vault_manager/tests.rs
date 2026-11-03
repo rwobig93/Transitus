@@ -1287,6 +1287,8 @@ mod keyboard {
 
         let order: Vec<Option<String>> = ui.focusables().into_iter().map(|(id, _)| id).collect();
         let expected = [
+            Some(Ui::<Message>::named(TAB_ID)),
+            None,
             Some(format!("{:?}", row_id(0))),
             Some(Ui::<Message>::named(NEW_ID)),
             Some(Ui::<Message>::named(EDIT_ID)),
@@ -1312,16 +1314,18 @@ mod keyboard {
 
         let order: Vec<Option<String>> = ui.focusables().into_iter().map(|(id, _)| id).collect();
         let expected: Vec<Option<String>> = [
-            NAME_ID,
-            USERNAME_ID,
-            KIND_ID,
-            PASSWORD_ID,
-            SHOW_ID,
-            BACK_ID,
-            SAVE_ID,
+            Some(TAB_ID),
+            None,
+            Some(NAME_ID),
+            Some(USERNAME_ID),
+            Some(KIND_ID),
+            Some(PASSWORD_ID),
+            Some(SHOW_ID),
+            Some(BACK_ID),
+            Some(SAVE_ID),
         ]
         .into_iter()
-        .map(|id| Some(Ui::<Message>::named(id)))
+        .map(|id| id.map(Ui::<Message>::named))
         .collect();
         assert_eq!(order, expected);
         ui.focus(USERNAME_ID);
@@ -1401,6 +1405,8 @@ mod keyboard {
     }
 }
 
+mod allowed_scripts;
+mod script_secrets;
 mod unattended;
 
 #[test]

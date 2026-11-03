@@ -24,7 +24,7 @@ SSH keys in `~/.ssh` and the SSH agent keep working as before, and are not part 
 
 Choose **Credentials** (the key icon) in the toolbar while the vault is unlocked, or **Manage credentials...** under the **Credential** list in the session dialog (which asks you to unlock the vault first when it is locked). The list shows each entry by its name, followed by its username in brackets when it has one, for example `prod bastion (deploy)`
 
-The manager opens in a window of its own, centered over the main window and opening at the size you last gave it; choosing it again brings that window forward. New, Edit and Rename show their form in the same window, and the discard and delete questions appear over it. The window's close button closes the manager, asking first if a form holds typed text
+The manager opens in a window of its own, centered over the main window and opening at the size you last gave it; choosing it again brings that window forward. It has two tabs under the title: **Credentials**, described here, and [**Script secrets**](#script-secrets). New, Edit and Rename show their form in the same window, and the discard and delete questions appear over it. Switching tabs with a form that holds typed text asks first, like leaving the form. The window's close button closes the manager, asking first if a form holds typed text
 
 | Action | What it does |
 | --- | --- |
@@ -46,6 +46,32 @@ A [button bar](button-bars.md) button can type a Password entry's password and, 
 **Show** displays typed passwords and passphrases for 20 seconds. Escape leaves a form, asking first if you typed something. A save that fails changes nothing and keeps what you typed, and the vault locking closes the manager window and discards what was typed
 
 ![The credentials manager listing three credentials by name and user, with New, Edit, Rename, Delete, Lock vault and Close buttons and, under them, the Unattended unlock status row reading Off with the command that turns it on](../assets/screenshots/credentials.png)
+
+## Script secrets
+
+A [script secret](scripting.md#script-secrets) is a named value, such as the API token of an inventory system, that scripts read with `secrets.get`. It is kept in the vault apart from the credentials: the **Credentials** tab and the session dialog's **Credential** list never show one, and no session can sign in with one. Open the **Script secrets** tab of the credential manager (the vault must be unlocked, so the manager asks you to unlock it first). The list shows each secret by its name with how many scripts it allows, `no scripts allowed` standing out because no script can read such a secret. A note under the list says that a script reads a secret only when its manifest lists the secret's name and the script is on the secret's allowed list
+
+| Action | What it does |
+| --- | --- |
+| **New** | Adds a secret. Give it a **Name** and a **Value**, and the scripts allowed to read it. The name has lowercase letters, digits, `.`, `_` and `-`, starts with a letter or digit and has at most 64 characters; the form says so under the field while the name does not fit. A name another secret has is refused, and so is a vault that holds the most secrets it can (256) |
+| **Edit** | Changes the value or the allowed scripts of the selected secret. The stored value is never shown: leave **New value** empty to keep it, or type a new one to replace it. Saving with nothing typed and the allowed scripts unchanged writes nothing. The name is changed with **Rename** |
+| **Rename** | Changes only the name. Scripts and button arguments that use the old name stop finding the secret; the allowed scripts stay with it |
+| **Delete** | Asks first, with **Keep** as the safe answer. Scripts that read the secret fail until a secret with that name is stored again |
+
+**Show** displays the typed value for 20 seconds, like for a password. Escape leaves a form, asking first if you typed something, and a save that fails (for example because another process changed the same secret) changes nothing and keeps what you typed
+
+### Allowed scripts
+
+Each secret has its own list of allowed scripts, edited in its form. A script outside the list is refused, even when its manifest names the secret. Each entry names a script the way Transitus names the script file it runs (see [The script's identity](scripting.md#the-scripts-identity)): its path below your script folder (`network/netbox_sync.py`), `builtin:` and its path for a [built-in script](builtin-scripts.md), or `file:` and the full path for any other file
+
+- **Add from library**: type part of a script's name and choose it from the list, which offers the library and, while they are turned on, the built-in scripts, minus those already listed. Enter adds the first match. The field says the library is not available when there is no script library
+- **Add by path**: type the full path of a script file, or choose **Browse...**, then **Add** (or Enter). The path must be a file that exists. A file inside your script folder or the built-in scripts folder is listed under that identity, any other file as `file:` with its full path. A script that is already listed is not added twice
+- **Remove**: drops the entry. Nothing is written until you choose **Save**
+- A secret allows at most 64 scripts
+- An entry whose script is no longer there reads `not found - renamed, moved or turned off?`: a renamed or moved script has a new identity and is refused until you add it again, and a built-in script that is turned off is not found by the list. Remove such entries when the script is gone
+- A script can create a secret and put itself on its list with `secrets.set`, and cannot change the list afterwards. When you type a new value for an existing secret, the list is headed **These scripts will be able to read the new value**, so check it before saving
+
+Scripts can use script secrets only when they are not forbidden: an administrator can turn script secrets off with the `ForbidScriptSecrets` policy ([policy reference](../admin/policy-reference.md)). The tab still works then and says `Scripts may not read script secrets on this computer`. A script secret is read in the window while the vault is unlocked; when it is locked the window asks you to unlock it, and a headless `transitus-cli` run needs [unattended unlock](#unattended-unlock). The manifest `secrets` key and the scopes are described in [Script secrets](scripting.md#script-secrets). Script secrets are not part of an export
 
 ## Unlocking
 

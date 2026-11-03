@@ -73,6 +73,7 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{CredentialRef, ProtocolConfig, Session, SessionId};
 use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
 use transitus_core::storage::TypedStore;
+use transitus_script::host::ScriptIdentities;
 use transitus_vault::{KeyringKek, MasterPasswordKek, VAULT_FILE, Vault};
 use uuid::Uuid;
 
@@ -769,6 +770,27 @@ impl SessionLock {
     /// status row.
     pub fn set_forbid_unattended(&mut self, forbidden: bool) {
         self.manager.set_unattended_forbidden(forbidden);
+    }
+
+    /// Whether the administrator forbids scripts to use script secrets, for the credential
+    /// manager's Script secrets tab.
+    pub fn set_forbid_script_secrets(&mut self, forbidden: bool) {
+        self.manager.set_script_secrets_forbidden(forbidden);
+    }
+
+    /// The scripts the credential manager can offer on a secret's allowed list and how it
+    /// names a script file the user types.
+    pub fn set_script_offers(
+        &mut self,
+        names: Option<Arc<[String]>>,
+        identities: Option<ScriptIdentities>,
+    ) {
+        self.manager.set_script_offers(names, identities);
+    }
+
+    /// The window the credential manager's file dialog opens in front of.
+    pub fn set_manager_window(&mut self, window: Option<window::Id>) {
+        self.manager.set_window(window);
     }
 
     /// Whether one of the vault's modal dialogs (unlock, create) is open. The credential manager

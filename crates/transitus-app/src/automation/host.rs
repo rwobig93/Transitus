@@ -41,6 +41,7 @@ use super::prompt::PromptId;
 use super::run_board::RunBoard;
 use crate::files::{self, FilesTab};
 use crate::panels::button_bar_panel::InvokeError;
+use crate::panels::button_gate::Reason;
 use crate::panels::command_panel::OpenTabs;
 use crate::panels::send_sink::{ByteKeys, SendSink, SendTabs, TabKind as SendKind};
 use crate::rdp_session::RdpSessions;
@@ -691,8 +692,13 @@ impl From<InvokeError> for ApiError {
             InvokeError::NoSuchBar => ApiError::not_found("no such button bar"),
             InvokeError::NoSuchButton => ApiError::not_found("the bar has no such button"),
             InvokeError::NoSuchTab => ApiError::not_found("the tab is not a session"),
-            InvokeError::NotConnected => {
-                ApiError::new(ErrorKind::Unavailable, "the tab is not connected")
+            InvokeError::Refused(reason) => {
+                let message = strings::button_bars_refusal(reason);
+                match reason {
+                    Reason::NotConnected => ApiError::new(ErrorKind::Unavailable, message),
+                    Reason::LocalShell => ApiError::denied(message),
+                    _ => ApiError::invalid(message),
+                }
             }
             InvokeError::MissingAnswers(labels) => ApiError::invalid(format!(
                 "the button asks for values the call did not answer: {}; pass them in `answers` \

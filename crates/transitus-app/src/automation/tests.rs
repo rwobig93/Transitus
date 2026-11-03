@@ -29,6 +29,7 @@ mod run_command;
 mod run_updates;
 mod script_secrets;
 mod tab_holds;
+mod tab_needs;
 
 /// Hands the one connection its recording transport.
 struct OneTransport(Mutex<VecDeque<RecordingTransport>>);
@@ -389,6 +390,7 @@ async fn a_script_invokes_a_bar_button_on_a_tab_through_the_button_bar_panel() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_invoke_names_the_kind_of_what_went_wrong() {
     use crate::panels::button_bar_panel::InvokeError;
+    use crate::panels::button_gate::Reason;
 
     let (mut h, tab, _transport) = connected().await;
     let mut rdp = RdpSessions::default();
@@ -411,7 +413,11 @@ async fn an_invoke_names_the_kind_of_what_went_wrong() {
     assert_eq!(kinds(InvokeError::NoSuchBar), ErrorKind::NotFound);
     assert_eq!(kinds(InvokeError::NoSuchButton), ErrorKind::NotFound);
     assert_eq!(kinds(InvokeError::NoSuchTab), ErrorKind::NotFound);
-    assert_eq!(kinds(InvokeError::NotConnected), ErrorKind::Unavailable);
+    let refused = |reason| kinds(InvokeError::Refused(reason));
+    assert_eq!(refused(Reason::NotConnected), ErrorKind::Unavailable);
+    assert_eq!(refused(Reason::Rdp), ErrorKind::InvalidRequest);
+    assert_eq!(refused(Reason::Files), ErrorKind::InvalidRequest);
+    assert_eq!(refused(Reason::LocalShell), ErrorKind::PermissionDenied);
     assert_eq!(
         kinds(InvokeError::MissingAnswers(vec!["Name".into()])),
         ErrorKind::InvalidRequest
@@ -700,11 +706,11 @@ async fn a_button_invoked_by_the_api_types_into_a_vnc_tab() {
             "only the answered call typed"
         );
     }
+    let refused = invoke_with(display, 0, none(), &mut h).expect_err("RDP takes no text");
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
     assert_eq!(
-        invoke_with(display, 0, none(), &mut h)
-            .expect_err("RDP takes no text")
-            .kind,
-        ErrorKind::InvalidRequest
+        refused.message,
+        strings::button_bars_refusal(crate::panels::button_gate::Reason::Rdp)
     );
 }
 

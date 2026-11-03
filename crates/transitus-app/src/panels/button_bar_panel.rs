@@ -13,12 +13,14 @@
 //!
 //! # Sending
 //!
-//! The target is the session tab the user is working in: the active tab of the focused window,
-//! else of the window used most recently ([`ActiveSession::follow`]); the panel names that tab
-//! ("Sends to: ...", as the tab strip titles it) while clicks go to it. The "Send to" list can
-//! point a click at a broadcast group instead (the groups of the send panel, resolved to the
-//! open tabs at click time; more sessions than the send panel's confirmation threshold wait for
-//! a confirmation). A click resolves variables once per target session and writes through
+//! The target is the tab the user is working in, of any kind: the active tab of the focused
+//! window, else of the window used most recently ([`ActiveSession::follow`]); the panel names
+//! that tab ("Sends to: ...", as the tab strip titles it) while clicks go to it. A button the tab
+//! cannot take is greyed out with the reason as its tooltip, and the automation API refuses it
+//! with the same reason ([`ButtonGate`]). The "Send to" list can point a click at a broadcast
+//! group instead (the groups of the send panel, resolved to the open tabs at click time; more
+//! sessions than the send panel's confirmation threshold wait for a confirmation; open tabs of
+//! the group that take no text are skipped and named). A click resolves variables once per target session and writes through
 //! [`SendSink`] (`Sessions::send`, the same path as typing); targets that are not connected are
 //! skipped and named in the notice. A VNC tab is typed into instead: text and key tokens become
 //! key events, and characters with no key are counted in the notice. A string with
@@ -91,9 +93,11 @@ use transitus_script::api::ButtonAnswers;
 use transitus_vault::{EntryKind, VaultError};
 use zeroize::Zeroizing;
 
+use super::button_gate::{ButtonGate, FocusKind, GroupReach, NoTextTab, Reason};
 use super::command_panel::{OpenTabs, PREFS_FILE};
 use super::send_sink::{SendSink, SendTabs, TabKind};
 use super::{PanelHost, PanelId, Slot};
+use crate::automation::tab_needs::TabNeeds;
 use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::modal_gate::ModalGate;
 use crate::session::Sessions;
@@ -193,11 +197,11 @@ impl UnlockAsk for UnlockHub {
     }
 }
 
-/// The session a click would send to, pushed by the app whenever tabs or connections change.
+/// The tab a click acts on, pushed by the app whenever tabs or connections change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveSession {
     pub tab: TabId,
-    pub kind: TabKind,
+    pub focus: FocusKind,
     /// The saved session, `None` for a quick connect.
     pub session: Option<SessionId>,
     /// A VNC tab that is view-only counts as connected: the write says why it is refused.
@@ -207,33 +211,20 @@ pub struct ActiveSession {
 }
 
 impl ActiveSession {
-    /// The session the user is working in: the active session or VNC tab of the window that has
-    /// focus, else of the window used most recently, else any such tab of those windows.
+    /// The tab the user is working in: the active tab of the window that has focus, else of the
+    /// window used most recently, whatever it shows.
     pub fn follow(windows: &WindowModes, sessions: &Sessions) -> Option<Self> {
-        let tabs = SendTabs::new(windows, sessions);
-        let tab = Self::follow_tab(windows, |tab| tabs.kind(tab).is_some())?;
-        tabs.session(tab)
+        SendTabs::new(windows, sessions).session(Self::follow_tab(windows)?)
     }
 
-    fn follow_tab(windows: &WindowModes, is_session: impl Fn(TabId) -> bool) -> Option<TabId> {
-        let recent: Vec<_> = windows
+    fn follow_tab(windows: &WindowModes) -> Option<TabId> {
+        windows
             .registry()
             .recent_first()
             .into_iter()
             .filter_map(|window| windows.workspace(window))
-            .collect();
-        recent
-            .iter()
-            .filter_map(|workspace| workspace.active_tab())
+            .find_map(|workspace| workspace.active_tab())
             .map(|tab| tab.id())
-            .find(|tab| is_session(*tab))
-            .or_else(|| {
-                recent
-                    .iter()
-                    .flat_map(|workspace| workspace.tabs())
-                    .map(|tab| tab.id())
-                    .find(|tab| is_session(*tab))
-            })
     }
 
     /// The session behind `tab`, or `None` when the tab is not a session tab.
@@ -245,7 +236,7 @@ impl ActiveSession {
         };
         Some(Self {
             tab,
-            kind: TabKind::Terminal,
+            focus: FocusKind::of_protocol(spec.protocol()),
             session: match spec.key {
                 SessionKey::Saved(id) => Some(id),
                 SessionKey::Quick(_) => None,
@@ -266,7 +257,7 @@ impl ActiveSession {
         let (host, port) = vnc.host_port();
         Self {
             tab: tab.id(),
-            kind: TabKind::Vnc,
+            focus: FocusKind::Vnc,
             session,
             connected: vnc.refusal() != Some(Refusal::NotConnected),
             context: SessionContext {
@@ -297,13 +288,14 @@ pub struct SendPlan {
 }
 
 impl SendPlan {
-    /// A send of `text` to `session`, every prompt at its default and the clock read now.
-    fn new(session: &ActiveSession, text: EscapedString) -> Self {
+    /// A send of `text` to `session`, written as `kind`, every prompt at its default and the
+    /// clock read now.
+    fn new(session: &ActiveSession, kind: TabKind, text: EscapedString) -> Self {
         let mut context = session.context.clone();
         context.now = DateTime::now();
         Self {
             tab: session.tab,
-            kind: session.kind,
+            kind,
             context,
             answers: PromptAnswers::defaults(&text.prompts()),
             text,
@@ -347,9 +339,10 @@ impl SendPlan {
     /// `text` to `session` as it resumes after the delay before chunk `next`.
     pub fn resuming(session: &ActiveSession, text: &str, next: usize) -> Self {
         let text = EscapedString::parse(text).expect("parses");
+        let kind = session.focus.text_kind().expect("a tab that takes text");
         Self {
             next,
-            ..Self::new(session, text)
+            ..Self::new(session, kind, text)
         }
     }
 }
@@ -390,22 +383,29 @@ pub struct GroupSend {
     plans: Vec<SendPlan>,
     /// The names of the targets that were skipped for not being connected.
     not_connected: Vec<String>,
+    /// The names of the targets that were skipped for taking no text.
+    no_text: Vec<String>,
 }
 
 impl GroupSend {
-    pub fn plan(text: &EscapedString, targets: &[ActiveSession]) -> Self {
-        let (connected, others): (Vec<_>, Vec<_>) =
-            targets.iter().partition(|target| target.connected);
-        Self {
-            plans: connected
-                .into_iter()
-                .map(|target| SendPlan::new(target, text.clone()))
-                .collect(),
-            not_connected: others
-                .into_iter()
-                .map(|target| target.context.session.clone())
-                .collect(),
+    /// The sends to `targets`; `no_text` names the tabs of the group that take none, which
+    /// the notice reports.
+    pub fn plan(text: &EscapedString, targets: &[ActiveSession], no_text: Vec<String>) -> Self {
+        let mut send = Self {
+            plans: Vec::new(),
+            not_connected: Vec::new(),
+            no_text,
+        };
+        for target in targets {
+            match target.text_kind() {
+                Ok(kind) => send.plans.push(SendPlan::new(target, kind, text.clone())),
+                Err(Reason::NotConnected) => {
+                    send.not_connected.push(target.context.session.clone());
+                }
+                Err(_) => send.no_text.push(target.context.session.clone()),
+            }
         }
+        send
     }
 
     /// Whether the send reaches more sessions than the send panel lets through unasked.
@@ -423,7 +423,7 @@ impl GroupSend {
 
     /// Whether the click is worth a notice: a single connected target needs none.
     fn is_reported(&self) -> bool {
-        self.plans.len() != 1 || !self.not_connected.is_empty()
+        self.plans.len() != 1 || !self.not_connected.is_empty() || !self.no_text.is_empty()
     }
 }
 
@@ -440,7 +440,8 @@ pub enum InvokeError {
     NoSuchBar,
     NoSuchButton,
     NoSuchTab,
-    NotConnected,
+    /// The tab cannot take the button.
+    Refused(Reason),
     /// Prompts of the button the call neither answered nor left to their defaults, by label.
     MissingAnswers(Vec<String>),
     /// The call answered a label the button does not ask.
@@ -637,6 +638,10 @@ pub struct ButtonBarPanel {
     target_title: Option<String>,
     /// The open session tabs, to resolve a group to tabs.
     open: OpenTabs,
+    /// The open tabs of saved sessions that take no text, to name in a group send.
+    no_text: Vec<NoTextTab>,
+    /// What the library scripts need of the tab a button run is bound to.
+    tab_needs: Arc<TabNeeds>,
     groups: Vec<BroadcastGroup>,
     send_to: SendChoice,
     secrets: Box<dyn SecretSource>,
@@ -664,6 +669,8 @@ impl Default for ButtonBarPanel {
             active: None,
             target_title: None,
             open: OpenTabs::default(),
+            no_text: Vec::new(),
+            tab_needs: Arc::default(),
             groups: Vec::new(),
             send_to: SendChoice::default(),
             secrets: Box::new(VaultSecrets::default()),
@@ -775,7 +782,7 @@ impl ButtonBarPanel {
         self.hooks = hooks;
     }
 
-    /// The session clicks send to; `None` when the active tab is not a session.
+    /// The tab clicks act on; `None` when no tab is open.
     pub fn set_active(&mut self, active: Option<ActiveSession>) {
         self.active = active;
     }
@@ -788,6 +795,64 @@ impl ButtonBarPanel {
     /// The open session tabs a group resolves against.
     pub fn set_open(&mut self, open: OpenTabs) {
         self.open = open;
+    }
+
+    /// The open tabs of saved sessions that take no text, which a send to a group skips and names.
+    pub fn set_no_text(&mut self, tabs: Vec<NoTextTab>) {
+        self.no_text = tabs;
+    }
+
+    /// What the scripts of [`Self::hook_names`] need of their tab; a script not listed is
+    /// taken to run anywhere.
+    pub fn set_tab_needs(&mut self, needs: Arc<TabNeeds>) {
+        self.tab_needs = needs;
+    }
+
+    /// The scripts the buttons of every bar run, each once.
+    pub fn hook_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .bars
+            .iter()
+            .flat_map(|bar| &bar.buttons)
+            .filter_map(|button| match &button.action {
+                ButtonAction::RunScriptHook(hook) => Some(hook.0.clone()),
+                ButtonAction::SendString(_) => None,
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// The names of the open tabs of group `id` that take no text.
+    fn group_no_text(&self, id: BroadcastGroupId) -> Vec<String> {
+        let Some(group) = self.groups.iter().find(|group| group.id == id) else {
+            return Vec::new();
+        };
+        self.no_text
+            .iter()
+            .filter(|tab| group.session_ids.contains(&tab.session))
+            .map(|tab| tab.title.clone())
+            .collect()
+    }
+
+    /// What a click reaches when the "Send to" choice is a group, `None` for the focused tab.
+    fn group_reach(&self) -> Option<GroupReach> {
+        let SendChoice::Group(id, _) = &self.send_to else {
+            return None;
+        };
+        let takes = SendTarget::Group(*id)
+            .resolve(&self.open.context, &self.groups, &HashSet::new())
+            .len();
+        Some(GroupReach {
+            takes,
+            skipped: self.group_no_text(*id).len(),
+        })
+    }
+
+    /// The rule for what the buttons can do now.
+    fn gate(&self) -> ButtonGate<'_> {
+        ButtonGate::new(self.active.as_ref(), &self.tab_needs).sending_to(self.group_reach())
     }
 
     /// Reads the send panel's groups again; a chosen group that is gone falls back to the
@@ -1062,6 +1127,11 @@ impl ButtonBarPanel {
             return Task::none();
         };
         self.notice = None;
+        self.refresh_groups();
+        if let Err(reason) = self.gate().check(&button.action) {
+            self.notice = Some(strings::button_bars_refusal(reason).to_owned());
+            return Task::none();
+        }
         match button.action {
             ButtonAction::RunScriptHook(hook) => {
                 // The run is bound to the tab the bar acts on, the one a text would go to.
@@ -1087,10 +1157,9 @@ impl ButtonBarPanel {
         text: EscapedString,
         sink: &dyn SendSink,
     ) -> Task<Message> {
-        self.refresh_groups();
-        let members = match &self.send_to {
-            SendChoice::ThisSession => self.active.iter().cloned().collect(),
-            SendChoice::Group(id, _) => self.group_members(*id, sink),
+        let (members, no_text) = match &self.send_to {
+            SendChoice::ThisSession => (self.active.iter().cloned().collect(), Vec::new()),
+            SendChoice::Group(id, _) => (self.group_members(*id, sink), self.group_no_text(*id)),
         };
         if matches!(self.send_to, SendChoice::ThisSession)
             && let Some(script) = members.iter().find_map(|member| sink.held_by(member.tab))
@@ -1098,15 +1167,15 @@ impl ButtonBarPanel {
             self.notice = Some(strings::scripts_tab_busy(&script));
             return Task::none();
         }
-        let send = GroupSend::plan(&text, &members);
+        let send = GroupSend::plan(&text, &members, no_text);
         if send.plans.is_empty() {
             self.notice = Some(match &self.send_to {
-                SendChoice::ThisSession => strings::BUTTON_BARS_NO_SESSION.to_owned(),
-                SendChoice::Group(..) if members.is_empty() => {
-                    strings::BUTTON_BARS_GROUP_NOT_OPEN.to_owned()
+                SendChoice::ThisSession => strings::button_bars_refusal(Reason::NoTab).to_owned(),
+                SendChoice::Group(..) if members.is_empty() && send.no_text.is_empty() => {
+                    strings::button_bars_refusal(Reason::GroupNotOpen).to_owned()
                 }
                 SendChoice::Group(..) => {
-                    strings::button_bars_group_sent(0, &send.not_connected, None)
+                    strings::button_bars_group_sent(0, &send.not_connected, &send.no_text, None)
                 }
             });
             return Task::none();
@@ -1165,6 +1234,9 @@ impl ButtonBarPanel {
             .ok_or(InvokeError::NoSuchButton)?
             .clone();
         let session = sink.session(tab).ok_or(InvokeError::NoSuchTab)?;
+        ButtonGate::new(Some(&session), &self.tab_needs)
+            .check(&button.action)
+            .map_err(InvokeError::Refused)?;
         match button.action {
             ButtonAction::RunScriptHook(hook) => {
                 if let Some(label) = answers.and_then(|answers| answers.labels().next()) {
@@ -1181,10 +1253,8 @@ impl ButtonBarPanel {
                     .map_err(|err| InvokeError::Failed(strings::button_bars_hook_error(&err)))
             }
             ButtonAction::SendString(text) => {
-                if !session.connected {
-                    return Err(InvokeError::NotConnected);
-                }
-                let plan = SendPlan::new(&session, text).scripted(answers)?;
+                let kind = session.text_kind().map_err(InvokeError::Refused)?;
+                let plan = SendPlan::new(&session, kind, text).scripted(answers)?;
                 self.advance(&plan, sink)
                     .map(|written| written.task)
                     .map_err(|err| InvokeError::Failed(err.into_notice()))
@@ -1230,6 +1300,7 @@ impl ButtonBarPanel {
             Some(strings::button_bars_group_sent(
                 send.plans.len() - failed,
                 &send.not_connected,
+                &send.no_text,
                 failure.as_deref(),
             ))
         } else {
@@ -1600,20 +1671,21 @@ impl ButtonBarPanel {
 
     /// One button per entry of `bar`, in order, as the drawer and the strip both show them.
     fn button_items<'a>(&self, bar: &'a ButtonBar) -> Vec<Element<'a, Message>> {
-        // A group is resolved when clicked, so its click can always say why nothing was sent.
-        let connected = matches!(self.send_to, SendChoice::Group(..))
-            || self.active.as_ref().is_some_and(|active| active.connected);
+        let gate = self.gate();
         bar.buttons
             .iter()
             .enumerate()
             .map(|(index, entry)| {
-                // A script hook needs no session; a string needs a connected one.
-                let enabled = matches!(entry.action, ButtonAction::RunScriptHook(_)) || connected;
-                ButtonKind::Secondary
+                let refusal = gate.check(&entry.action).err();
+                let button = ButtonKind::Secondary
                     .compact(&entry.label)
                     .focus_on_click(false)
-                    .on_press_maybe(enabled.then_some(Message::Pressed(index)))
-                    .into()
+                    .on_press_maybe(refusal.is_none().then_some(Message::Pressed(index)));
+                with_reason(
+                    button,
+                    refusal.map(strings::button_bars_refusal),
+                    Position::Top,
+                )
             })
             .collect()
     }
@@ -1817,7 +1889,8 @@ mod tests {
 
     impl SendSink for Recorder {
         fn kind(&self, tab: TabId) -> Option<TabKind> {
-            self.session(tab).map(|session| session.kind)
+            self.session(tab)
+                .and_then(|session| session.focus.text_kind())
         }
 
         fn send(&self, tab: TabId, bytes: &[u8]) -> bool {
@@ -2008,7 +2081,7 @@ mod tests {
     fn active(session: Option<SessionId>) -> ActiveSession {
         ActiveSession {
             tab: TabId::test(1),
-            kind: TabKind::Terminal,
+            focus: FocusKind::Terminal,
             session,
             connected: true,
             context: SessionContext {
@@ -2159,6 +2232,7 @@ mod tests {
         let sink = Recorder::default();
         let plan = SendPlan::new(
             &active(None),
+            TabKind::Terminal,
             EscapedString::parse(&format!(
                 "user{{delay:10ms}}{{vault:{}}}\\r",
                 rig.credential.0
@@ -2339,6 +2413,7 @@ mod tests {
     fn the_unlock_message_prints_no_prompt_answers() {
         let mut plan = SendPlan::new(
             &active(None),
+            TabKind::Terminal,
             EscapedString::parse("{prompt:Pw}").expect("parses"),
         );
         plan.answers.set("Pw", "hunter2");
@@ -2467,7 +2542,7 @@ mod tests {
         assert!(sink.written().is_empty());
         assert_eq!(
             panel.notice.as_deref(),
-            Some(strings::BUTTON_BARS_NO_SESSION)
+            Some(strings::button_bars_refusal(Reason::NoTab))
         );
     }
 
@@ -2566,7 +2641,13 @@ mod tests {
 
     /// Two strings of two buttons on one tab: the first waits twice, the second once.
     fn two_delayed_plans() -> (SendPlan, SendPlan) {
-        let plan = |text| SendPlan::new(&active(None), EscapedString::parse(text).expect("parses"));
+        let plan = |text| {
+            SendPlan::new(
+                &active(None),
+                TabKind::Terminal,
+                EscapedString::parse(text).expect("parses"),
+            )
+        };
         (plan("a{delay:10ms}b{delay:10ms}c"), plan("x{delay:10ms}y"))
     }
 
@@ -3042,7 +3123,7 @@ mod tests {
         assert!(!panel.take_acted());
         assert_eq!(
             panel.notice.as_deref(),
-            Some(strings::BUTTON_BARS_NO_SESSION)
+            Some(strings::button_bars_refusal(Reason::NoTab))
         );
     }
 
@@ -3303,7 +3384,7 @@ mod tests {
             member(3, "sw3", SessionId::random(), true),
         ];
 
-        let send = GroupSend::plan(&text, &targets);
+        let send = GroupSend::plan(&text, &targets, Vec::new());
 
         assert_eq!(
             send.plans.iter().map(|plan| plan.tab).collect::<Vec<_>>(),
@@ -3364,7 +3445,7 @@ mod tests {
 
     fn vnc_member(n: u64, name: &str, session: SessionId) -> ActiveSession {
         let mut member = member(n, name, session, true);
-        member.kind = TabKind::Vnc;
+        member.focus = FocusKind::Vnc;
         member
     }
 
@@ -3395,7 +3476,7 @@ mod tests {
         let mut panel = panel_with(&dir, vec![login]);
         panel.secrets = Box::new(OneCredential(credential));
         let mut tab = active(None);
-        tab.kind = TabKind::Vnc;
+        tab.focus = FocusKind::Vnc;
         panel.set_active(Some(tab));
         let sink = Recorder::default();
 
@@ -3416,7 +3497,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut panel = panel_with(&dir, vec![bar("Diag", &[("Ping", send("ping"))])]);
         let mut tab = active(None);
-        tab.kind = TabKind::Vnc;
+        tab.focus = FocusKind::Vnc;
         panel.set_active(Some(tab));
         let sink = Recorder {
             refusal: Some(Refusal::ViewOnly),
@@ -3759,8 +3840,8 @@ mod tests {
                 let _ = self.modes.update(message, &mut self.settings);
             }
 
-            fn target(&self, sessions: &[TabId]) -> Option<TabId> {
-                ActiveSession::follow_tab(&self.modes, |tab| sessions.contains(&tab))
+            fn target(&self) -> Option<TabId> {
+                ActiveSession::follow_tab(&self.modes)
             }
         }
 
@@ -3772,17 +3853,17 @@ mod tests {
             assert!(rig.modes.main_workspace().is_none(), "the list has no tabs");
 
             rig.focus(first);
-            assert_eq!(rig.target(&[a, b]), Some(a));
+            assert_eq!(rig.target(), Some(a));
             rig.focus(second);
-            assert_eq!(rig.target(&[a, b]), Some(b));
+            assert_eq!(rig.target(), Some(b));
             rig.focus(first);
-            assert_eq!(rig.target(&[a, b]), Some(a));
+            assert_eq!(rig.target(), Some(a));
         }
 
         #[test]
         fn focusing_the_window_without_tabs_keeps_the_last_used_session() {
             let mut rig = Rig::new(WindowMode::SessionList);
-            let (first, a) = rig.open("a");
+            let (first, _a) = rig.open("a");
             let (second, b) = rig.open("b");
             rig.focus(first);
             rig.focus(second);
@@ -3790,29 +3871,29 @@ mod tests {
             let main = rig.modes.main_window();
             rig.focus(main);
 
-            assert_eq!(rig.target(&[a, b]), Some(b), "the most recently used one");
-            assert_eq!(rig.target(&[]), None);
+            assert_eq!(rig.target(), Some(b), "the most recently used one");
         }
 
         #[test]
-        fn a_focused_window_without_a_session_tab_gives_way_to_the_next_one() {
+        fn a_focused_window_is_followed_whatever_its_tab_shows() {
             let mut rig = Rig::new(WindowMode::SessionList);
-            let (first, a) = rig.open("a");
-            let (second, _other) = rig.open("not a session");
+            let (first, _a) = rig.open("a");
+            let (second, other) = rig.open("not a session");
             rig.focus(first);
             rig.focus(second);
 
-            assert_eq!(rig.target(&[a]), Some(a));
+            assert_eq!(rig.target(), Some(other));
         }
 
         #[test]
-        fn central_mode_uses_a_session_tab_that_is_not_the_active_one() {
+        fn central_mode_follows_the_active_tab_and_never_a_hidden_one() {
             let mut rig = Rig::new(WindowMode::Central);
-            let (main, session) = rig.open("router");
-            let (_, _notes) = rig.open("notes");
+            let (main, hidden) = rig.open("router");
+            let (_, notes) = rig.open("notes");
             rig.focus(main);
 
-            assert_eq!(rig.target(&[session]), Some(session));
+            assert_eq!(rig.target(), Some(notes));
+            assert_ne!(rig.target(), Some(hidden));
         }
     }
 
@@ -3866,7 +3947,7 @@ mod tests {
         );
         assert_eq!(
             invoke(TabId::test(3), ops_id, 0),
-            Some(InvokeError::NotConnected)
+            Some(InvokeError::Refused(Reason::NotConnected))
         );
         assert_eq!(
             invoke(tab, ops_id, 1),
@@ -4701,5 +4782,311 @@ mod tests {
 
         let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut panel, false);
         assert_eq!(panel.subscription().units(), 0, "hidden");
+    }
+
+    /// A focused tab of `focus`, connected or not.
+    fn focused(focus: FocusKind, connected: bool) -> ActiveSession {
+        ActiveSession {
+            focus,
+            connected,
+            ..active(None)
+        }
+    }
+
+    fn script(name: &str) -> ButtonAction {
+        ButtonAction::RunScriptHook(ScriptHookId(name.into()))
+    }
+
+    /// The needs of scripts that act on their tab (`bound.lua` may reach a local shell,
+    /// `typing.lua` may not), on any tab (`any.lua`) or on none (`free.lua`).
+    fn needs() -> Arc<TabNeeds> {
+        use crate::automation::tab_needs::ScriptTabNeeds as Needs;
+        Arc::new(TabNeeds::from_needs([
+            ("bound.lua".to_owned(), Needs::Bound { local: true }),
+            ("typing.lua".to_owned(), Needs::Bound { local: false }),
+            ("any.lua".to_owned(), Needs::Any),
+            ("free.lua".to_owned(), Needs::None),
+        ]))
+    }
+
+    /// A panel whose bar has a string button and one button per script of [`needs`], plus
+    /// `unknown.lua`, whose needs are not known; `focus` is the focused tab.
+    fn gated_panel(dir: &tempfile::TempDir, focus: Option<ActiveSession>) -> ButtonBarPanel {
+        let scripts = [
+            "bound.lua",
+            "typing.lua",
+            "any.lua",
+            "free.lua",
+            "unknown.lua",
+        ];
+        let mut buttons = vec![("Ping", send("ping"))];
+        buttons.extend(scripts.map(|name| (name, script(name))));
+        let mut panel = panel_with(dir, vec![bar("Gated", &buttons)]);
+        panel.set_tab_needs(needs());
+        panel.set_active(focus);
+        panel
+    }
+
+    /// The buttons of the shown bar that do not act now, with why, by label.
+    fn refused(panel: &ButtonBarPanel) -> Vec<(String, Reason)> {
+        let gate = panel.gate();
+        panel
+            .shown()
+            .expect("a bar")
+            .buttons
+            .iter()
+            .filter_map(|button| Some((button.label.clone(), gate.check(&button.action).err()?)))
+            .collect()
+    }
+
+    fn refusal(label: &str, reason: Reason) -> (String, Reason) {
+        (label.to_owned(), reason)
+    }
+
+    /// The labels of the buttons that can be pressed, in the order the bar shows them.
+    fn enabled_labels(panel: &ButtonBarPanel) -> Vec<String> {
+        let bar = panel.shown().expect("a bar");
+        presses(iced::widget::row(panel.button_items(bar)).into())
+            .iter()
+            .map(|press| {
+                let index: usize = press
+                    .trim_start_matches("Pressed(")
+                    .trim_end_matches(')')
+                    .parse()
+                    .expect("a button index");
+                bar.buttons[index].label.clone()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_rdp_tab_greys_out_text_and_tab_bound_scripts_but_not_the_others() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let panel = gated_panel(&dir, Some(focused(FocusKind::Rdp, false)));
+
+        assert_eq!(
+            refused(&panel),
+            [
+                refusal("Ping", Reason::Rdp),
+                refusal("bound.lua", Reason::Rdp),
+                refusal("typing.lua", Reason::Rdp),
+            ]
+        );
+        assert_eq!(
+            enabled_labels(&panel),
+            ["any.lua", "free.lua", "unknown.lua"],
+            "scripts that need no tab, any tab or have unknown needs stay enabled"
+        );
+    }
+
+    #[test]
+    fn a_file_manager_tab_greys_out_the_same_buttons_with_its_own_reason() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let panel = gated_panel(&dir, Some(focused(FocusKind::Files, false)));
+
+        assert_eq!(
+            refused(&panel),
+            [
+                refusal("Ping", Reason::Files),
+                refusal("bound.lua", Reason::Files),
+                refusal("typing.lua", Reason::Files),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_connected_terminal_or_vnc_tab_enables_every_button() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for focus in [FocusKind::Terminal, FocusKind::Vnc] {
+            let panel = gated_panel(&dir, Some(focused(focus, true)));
+            assert_eq!(refused(&panel), [], "{focus:?}");
+            assert_eq!(enabled_labels(&panel).len(), 6, "{focus:?}");
+        }
+    }
+
+    #[test]
+    fn a_local_shell_refuses_only_the_scripts_without_the_local_scope() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let panel = gated_panel(&dir, Some(focused(FocusKind::LocalShell, true)));
+
+        assert_eq!(refused(&panel), [refusal("typing.lua", Reason::LocalShell)]);
+        assert_eq!(
+            enabled_labels(&panel),
+            ["Ping", "bound.lua", "any.lua", "free.lua", "unknown.lua"],
+            "text and scripts with the scope reach a local shell"
+        );
+    }
+
+    #[test]
+    fn a_tab_that_is_not_connected_refuses_text_and_bound_scripts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let panel = gated_panel(&dir, Some(focused(FocusKind::Terminal, false)));
+
+        assert_eq!(
+            refused(&panel),
+            [
+                refusal("Ping", Reason::NotConnected),
+                refusal("bound.lua", Reason::NotConnected),
+                refusal("typing.lua", Reason::NotConnected),
+            ]
+        );
+    }
+
+    #[test]
+    fn with_no_tab_open_text_and_bound_scripts_are_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let panel = gated_panel(&dir, None);
+
+        assert_eq!(
+            refused(&panel),
+            [
+                refusal("Ping", Reason::NoTab),
+                refusal("bound.lua", Reason::NoTab),
+                refusal("typing.lua", Reason::NoTab),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_script_whose_needs_are_unknown_is_never_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = gated_panel(&dir, Some(focused(FocusKind::Rdp, false)));
+        panel.set_tab_needs(Arc::default());
+
+        assert_eq!(refused(&panel), [refusal("Ping", Reason::Rdp)]);
+    }
+
+    #[test]
+    fn a_click_on_a_refused_button_says_why_and_does_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = gated_panel(&dir, Some(focused(FocusKind::Rdp, false)));
+        let hooks = RecordingHooks::default();
+        panel.set_hooks(Box::new(hooks.clone()));
+        let sink = Recorder::default();
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+        assert_eq!(
+            panel.notice.as_deref(),
+            Some(strings::button_bars_refusal(Reason::Rdp))
+        );
+        let _ = panel.update(Message::Pressed(1), &sink);
+
+        assert!(sink.written().is_empty());
+        assert!(hooks.0.borrow().is_empty(), "the script did not start");
+        assert!(!panel.take_acted());
+    }
+
+    #[test]
+    fn a_script_button_runs_bound_to_the_focused_tab_even_when_it_is_a_remote_display() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = gated_panel(&dir, Some(focused(FocusKind::Rdp, false)));
+        let hooks = RecordingHooks::default();
+        panel.set_hooks(Box::new(hooks.clone()));
+
+        let _ = panel.update(Message::Pressed(4), &Recorder::default());
+
+        assert_eq!(
+            *hooks.1.borrow(),
+            [(false, Some(HookTab(TabId::test(1).get())))],
+            "the RDP tab the user looks at, not a hidden terminal"
+        );
+    }
+
+    #[test]
+    fn invoke_refuses_what_the_tab_cannot_take_with_the_reason() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let gated = bar(
+            "Gated",
+            &[("Ping", send("ping")), ("Bound", script("bound.lua"))],
+        );
+        let gated_id = gated.id;
+        let mut panel = panel_with(&dir, vec![gated]);
+        panel.set_tab_needs(needs());
+        let hooks = RecordingHooks::default();
+        panel.set_hooks(Box::new(hooks.clone()));
+        let desktop = ActiveSession {
+            tab: TabId::test(4),
+            ..focused(FocusKind::Rdp, false)
+        };
+        let sink = Recorder::with_sessions(vec![active(None), desktop]);
+
+        let mut invoke = |tab, index| panel.invoke(tab, gated_id, index, None, &sink).err();
+
+        assert_eq!(
+            invoke(TabId::test(4), 0),
+            Some(InvokeError::Refused(Reason::Rdp))
+        );
+        assert_eq!(
+            invoke(TabId::test(4), 1),
+            Some(InvokeError::Refused(Reason::Rdp))
+        );
+        assert_eq!(
+            invoke(TabId::test(1), 1),
+            None,
+            "a connected terminal runs it"
+        );
+        assert!(sink.written().is_empty());
+        assert_eq!(hooks.0.borrow().len(), 1);
+    }
+
+    #[test]
+    fn the_scripts_of_every_bar_are_listed_once_for_the_needs_lookup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = bar("A", &[("Go", send("go")), ("One", script("b.lua"))]);
+        let second = bar("B", &[("Two", script("a.lua")), ("Again", script("b.lua"))]);
+        let panel = panel_with(&dir, vec![first, second]);
+
+        assert_eq!(panel.hook_names(), ["a.lua", "b.lua"]);
+    }
+
+    /// A panel whose "Send to" is a group of the saved session of `member` and of an RDP tab
+    /// called `desk`, with `member` open.
+    fn mixed_group_panel(dir: &tempfile::TempDir, member: &ActiveSession) -> ButtonBarPanel {
+        let rdp_session = SessionId::random();
+        let mut panel = group_panel(
+            dir,
+            vec![bar("Net", &[("Go", send("go"))])],
+            std::slice::from_ref(member),
+            &[member.session.expect("saved"), rdp_session],
+        );
+        panel.set_no_text(vec![NoTextTab {
+            title: "desk".into(),
+            session: rdp_session,
+        }]);
+        panel
+    }
+
+    #[test]
+    fn a_group_with_one_rdp_and_one_ssh_member_enables_text_and_names_the_skipped_member() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ssh = member(2, "sw2", SessionId::random(), true);
+        let mut panel = mixed_group_panel(&dir, &ssh);
+        panel.set_active(Some(focused(FocusKind::Rdp, false)));
+        let sink = Recorder::with_sessions(vec![ssh]);
+
+        assert_eq!(
+            refused(&panel),
+            [],
+            "the group has a member that takes text"
+        );
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert_eq!(sink.written_to(TabId::test(2)), b"go");
+        assert_eq!(
+            panel.notice.as_deref(),
+            Some("Sent to 1 session; takes no text: desk")
+        );
+    }
+
+    #[test]
+    fn a_group_whose_open_tabs_take_no_text_greys_out_text_with_its_own_reason() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ssh = member(2, "sw2", SessionId::random(), true);
+        let mut panel = mixed_group_panel(&dir, &ssh);
+        panel.set_open(OpenTabs::default());
+
+        assert_eq!(refused(&panel), [refusal("Go", Reason::GroupTakesNoText)]);
+        panel.set_no_text(Vec::new());
+        assert_eq!(refused(&panel), [refusal("Go", Reason::GroupNotOpen)]);
     }
 }

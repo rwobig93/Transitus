@@ -47,7 +47,8 @@ pub trait SendSink {
     /// out, or why nothing was typed.
     fn type_pieces(&self, tab: TabId, pieces: &[Piece<'_>]) -> Result<usize, Refusal>;
 
-    /// The session behind `tab`, `None` when it is not a tab that takes sent text.
+    /// The tab as a target of the button bar, whatever it shows: a tab that takes no text says
+    /// so in its kind. `None` when the tab is not open.
     fn session(&self, tab: TabId) -> Option<ActiveSession>;
 
     /// The script whose run holds `tab`. Only the user's send paths report it; the automation
@@ -190,9 +191,15 @@ impl<'a> SendTabs<'a> {
                 VncKey::Saved(id) => Some(id),
                 VncKey::Quick { .. } => None,
             },
-            None => match self.sessions.spec(tab.id())?.key {
-                SessionKey::Saved(id) => Some(id),
-                SessionKey::Quick(_) => None,
+            None => match self.sessions.spec(tab.id()) {
+                Some(spec) => match spec.key {
+                    SessionKey::Saved(id) => Some(id),
+                    SessionKey::Quick(_) => None,
+                },
+                None => match tab.session()?.parse::<SessionKey>().ok()? {
+                    SessionKey::Saved(id) => Some(id),
+                    SessionKey::Quick(_) => None,
+                },
             },
         }
     }
@@ -232,7 +239,8 @@ impl SendSink for SendTabs<'_> {
                 vnc,
                 self.saved_session(found),
             )),
-            None => ActiveSession::from_sessions(tab, self.sessions),
+            None => ActiveSession::from_sessions(tab, self.sessions)
+                .or_else(|| Some(ActiveSession::of_tab(found, self.saved_session(found)))),
         }
     }
 }

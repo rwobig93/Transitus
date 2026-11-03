@@ -57,6 +57,7 @@ pub mod prompt;
 pub mod python;
 pub mod run_board;
 pub mod script_windows;
+pub mod tab_needs;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -85,6 +86,7 @@ use self::panel::{RunId, ScriptsPanel};
 use self::parameters::{Answered, Asking, Decision, Declared, Launch, ParamCache, ScriptParams};
 use self::prompt::ScriptPrompts;
 use self::python::{GuiPython, ServedApi, current_exe_dir};
+use self::tab_needs::{TabNeeds, TabNeedsCache};
 use crate::dialogs::home::DialogOwner;
 use crate::panels::Panels;
 use crate::panels::button_bar_panel::{self, ButtonBarPanel};
@@ -239,6 +241,8 @@ pub struct Automation {
     unlock: Option<UnlockHub>,
     /// The declared parameters read from the library scripts, for the button bar editor.
     script_params: ParamCache,
+    /// The tab scopes read from the library scripts, for the button bars to grey out buttons.
+    tab_needs: TabNeedsCache,
     /// The user's choice whether a finished run's result window opens by itself.
     result_window: ResultWindowSetting,
     /// What each running script says about opening its result window.
@@ -275,6 +279,7 @@ impl Default for Automation {
             script_secrets_forbidden: false,
             unlock: None,
             script_params: ParamCache::default(),
+            tab_needs: TabNeedsCache::default(),
             result_window: ResultWindowSetting::default(),
             opens_result: HashMap::new(),
             builtin_enabled: true,
@@ -511,8 +516,11 @@ impl Automation {
                 answers,
                 reply,
             ))) => {
-                let tab = self.live(sessions, rdp, windows).send_target(tab);
-                let invoked = tab.and_then(|(tab, _)| {
+                let tab = self
+                    .live(sessions, rdp, windows)
+                    .open_tab(tab)
+                    .ok_or_else(|| ApiError::not_found(format!("no tab {}", tab.0)));
+                let invoked = tab.and_then(|tab| {
                     let bars = panels
                         .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
                         .ok_or_else(|| {
@@ -877,6 +885,22 @@ impl Automation {
             Some((name.clone(), path))
         });
         Arc::new(self.script_params.scan(scripts.registry(), files))
+    }
+
+    /// What the scripts `names` need of their tab; a file is read again only when it or the
+    /// grants file changed. Empty while the library or the script host is missing.
+    pub fn script_tab_needs(&mut self, names: &[String]) -> Arc<TabNeeds> {
+        let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
+            return Arc::default();
+        };
+        let files = names.iter().filter_map(|name| {
+            let path = self.builtin.resolve_in(library, name).ok()?;
+            Some((name.clone(), path))
+        });
+        Arc::new(
+            self.tab_needs
+                .scan(scripts.registry(), self.grants.as_ref(), files),
+        )
     }
 
     /// The built-in scripts, none while they are turned off; a folder that cannot be read counts

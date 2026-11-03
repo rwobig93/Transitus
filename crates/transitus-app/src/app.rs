@@ -112,6 +112,7 @@ use crate::layout;
 use crate::os_contrast::SystemContrast;
 use crate::os_motion::SystemMotion;
 use crate::panels::button_bar_panel::{self, ActiveSession, ButtonBarPanel};
+use crate::panels::button_gate::NoTextTab;
 use crate::panels::command_panel::{self, CommandPanel};
 use crate::panels::send_sink::UserSendTabs;
 use crate::panels::session_tree::{self, SessionTree};
@@ -2382,10 +2383,18 @@ impl App {
             .map(Message::Files)
     }
 
-    /// Tells the button bar panel which session its buttons send to (the session tab of the
-    /// focused window, see [`ActiveSession::follow`]) and which session tabs are open.
+    /// Tells the button bar panel which tab its buttons act on (the active tab of the focused
+    /// window, see [`ActiveSession::follow`]), which session tabs are open and what its script
+    /// buttons need of their tab.
     fn sync_button_bar(&mut self) {
         let active = ActiveSession::follow(&self.windows, &self.sessions);
+        let hooks = self
+            .panels
+            .host::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+            .map(ButtonBarPanel::hook_names)
+            .unwrap_or_default();
+        let needs = self.automation.script_tab_needs(&hooks);
+        let no_text = NoTextTab::collect(&self.windows, &self.sessions);
         let title = active.as_ref().and_then(|active| {
             let window = self.windows.find_tab(active.tab)?;
             let workspace = self.windows.workspace(window)?;
@@ -2401,6 +2410,8 @@ impl App {
             bars.set_active(active);
             bars.set_target_title(title);
             bars.set_open(open);
+            bars.set_no_text(no_text);
+            bars.set_tab_needs(needs);
         }
     }
 
@@ -5788,7 +5799,7 @@ mod tests {
         let mut app = app_with_nested_folders(&dir);
         let session = ActiveSession {
             tab: TabId::test(9),
-            kind: crate::panels::send_sink::TabKind::Terminal,
+            focus: crate::panels::button_gate::FocusKind::Terminal,
             session: None,
             connected: true,
             context: transitus_core::variables::SessionContext {

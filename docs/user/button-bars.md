@@ -10,7 +10,7 @@ The panel header holds **Use default**, **Export**, **Import** and **Edit bars..
 
 ## Status
 
-Bars are created and managed with **Edit bars...** (see [Managing bars](#managing-bars)), or come into Transitus by **Import**, from text on the clipboard in the format shown below, and leave by **Export**. The buttons of a bar are edited in the same dialog (see [Editing the buttons of a bar](#editing-the-buttons-of-a-bar)) or come from an import. Scripts can list bars and click their buttons on a given tab through the [automation API](scripting.md) (`button_bars.invoke`) but cannot create bars. A script answers the `{prompt:...}` questions of a button through the `answers` parameter of `button_bars.invoke`, an object of answers by prompt label (at most 16, each label and value at most 256 bytes with no control characters), and no dialog is shown. A prompt it leaves unanswered fails with an invalid request error naming the labels unless the call sets `use_defaults` to true, which gives it its default; an answer for a label the button does not ask is an invalid request error too. An unknown bar, button or tab is `not_found`, and a tab that is not connected is `unavailable`. The first chunk of the string is written at once, also while a dialog is open; the pieces after a `{delay:...}` wait for the dialog to close
+Bars are created and managed with **Edit bars...** (see [Managing bars](#managing-bars)), or come into Transitus by **Import**, from text on the clipboard in the format shown below, and leave by **Export**. The buttons of a bar are edited in the same dialog (see [Editing the buttons of a bar](#editing-the-buttons-of-a-bar)) or come from an import. Scripts can list bars and click their buttons on a given tab through the [automation API](scripting.md) (`button_bars.invoke`) but cannot create bars. A script answers the `{prompt:...}` questions of a button through the `answers` parameter of `button_bars.invoke`, an object of answers by prompt label (at most 16, each label and value at most 256 bytes with no control characters), and no dialog is shown. A prompt it leaves unanswered fails with an invalid request error naming the labels unless the call sets `use_defaults` to true, which gives it its default; an answer for a label the button does not ask is an invalid request error too. An unknown bar, button or tab is `not_found`, and a tab that is not connected is `unavailable`. A button the tab cannot take (see [When buttons are disabled](#when-buttons-are-disabled)) is an invalid request error naming the reason, or `permission_denied` for a script that lacks `tabs:local` on a local shell tab. The first chunk of the string is written at once, also while a dialog is open; the pieces after a `{delay:...}` wait for the dialog to close
 
 ## Quickstart: import a bar and click it
 
@@ -40,9 +40,21 @@ Buttons that send a string are enabled only when the target is a connected termi
 
 ## Which session a button sends to
 
-The panel follows the window you are working in. The target is the active tab of the window that has focus, when that tab is a terminal session or a VNC tab. In Session list mode the main window holds no tabs, so while it has focus (for example when you click the panel) the target stays the session window you used last. If the active tab of that window is neither, the panel uses another terminal or VNC tab of the same window
+The panel follows the window you are working in. The target is the active tab of the window that has focus, whatever it shows. In Session list mode the main window holds no tabs, so while it has focus (for example when you click the panel) the target stays the tab of the session window you used last. A tab hidden behind the active one is never the target
 
-The panel names the tab its buttons send to on a line under the bar list (**Sends to: ...**, the tab's name as the tab strip shows it), so a wrong target is visible before you click. The line is hidden while a group is chosen in **Send to**, and when no session tab is open
+The panel names the tab its buttons act on on a line under the bar list (**Sends to: ...**, the tab's name as the tab strip shows it), so a wrong target is visible before you click. The line is hidden while a group is chosen in **Send to**, and when no tab is open
+
+### When buttons are disabled
+
+A button the target tab cannot take is greyed out, and hovering it says why. The automation API's `button_bars.invoke` refuses the same buttons with the same reason
+
+| Button | Disabled when |
+| --- | --- |
+| A string | The target is not a connected terminal, local shell or VNC tab: an RDP desktop or a file manager takes no text, and a tab that is not connected receives nothing |
+| A script that acts on its own tab (its manifest has `tabs:read`, `tabs:write` or `tabs:exec` without `tabs:any`) | The target is an RDP desktop, a file manager or a tab that is not connected, or a local shell while the script lacks `tabs:local` for typing into it |
+| Any other script | Never: a script that needs no tab, may use any tab (`tabs:any`) or whose manifest cannot be read still runs, and reports at run time what it could not do |
+
+With a group chosen in **Send to**, string buttons stay enabled while at least one open session of the group takes text. Script buttons follow the target tab as above, whatever **Send to** says
 
 ### Buttons on a VNC tab
 
@@ -55,6 +67,7 @@ When you have saved [groups](broadcast.md) in the send panel, a **Send to** list
 - Each session gets the string with its own `{host}`, `{port}`, `{user}` and `{session}`, and a `{delay}` pauses each session on its own
 - A `{prompt:...}` is asked once and the answer goes to every session
 - Sessions of the group that are open but not connected are skipped, and the notice names them, for example `Sent to 2 sessions; not connected: sw3`
+- Open RDP and file manager tabs of the group take no text and are skipped too, and the notice names them, for example `Sent to 2 sessions; takes no text: desk`
 - A send to more sessions than the confirmation threshold of the send panel asks first: `Send Show version to 8 sessions?`. The threshold is the one in the send panel's settings (1 by default, 0 never asks). When a VNC tab is among them the question adds `VNC tabs receive typed keys`
 - If no session of the group is open, nothing is sent and the notice says so
 
@@ -193,7 +206,7 @@ A credential without a password (an SSH key) or without a username reports `A cr
 | "The clipboard has no text to import" | Empty clipboard | Copy the bar text first |
 | "Not a button bar file: ..." | The text is not valid bar TOML, or a string does not parse | Fix the line the message names |
 | "Button bar file format N is not supported" | Wrong `format` | Use `format = 1` |
-| Buttons are greyed out | The target is not a connected terminal session or VNC tab | Select a connected tab, or choose a group in **Send to** |
+| Buttons are greyed out | The target tab cannot take them, for example an RDP desktop, a file manager or a tab that is not connected | Hover a button to read the reason, then select a connected terminal or VNC tab, or choose a group in **Send to**. See [When buttons are disabled](#when-buttons-are-disabled) |
 | "No session of the group is open" | None of the group's saved sessions has an open tab | Connect to a session of the group |
 | "Button N (label): The text is not valid: ..." when saving | The text of that button has a mistake | Fix the text the message names |
 | "Button N (label): The script ... is not in the script library" when saving | The script was removed or renamed | Pick another script, or put it back in the scripts folder and return to the profile editors window |

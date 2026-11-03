@@ -87,6 +87,7 @@
 
 // 6-2: the button bar panel.
 pub mod button_bar_panel;
+pub mod button_gate;
 pub mod dock;
 pub mod session_tree;
 // The Open SFTP tab of the Extensibility drawer.

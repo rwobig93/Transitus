@@ -4617,9 +4617,28 @@ pub const BUTTON_BARS_SEND: &str = "Send";
 pub const BUTTON_BARS_CANCEL: &str = "Cancel";
 pub const BUTTON_BARS_CONFIRM_HEADING: &str = "Confirm send";
 pub const BUTTON_BARS_EXPORTED: &str = "The bar was copied to the clipboard";
-pub const BUTTON_BARS_NO_SESSION: &str = "The active tab is not a connected session";
 pub const BUTTON_BARS_SEND_FAILED: &str = "The session did not accept the input";
 pub const BUTTON_BARS_NOTHING_TO_IMPORT: &str = "The clipboard has no text to import";
+
+/// Why a button bar button cannot act now: the tooltip of the greyed-out button, the notice of a
+/// click and the message of the API call that was refused.
+pub fn button_bars_refusal(reason: crate::panels::button_gate::Reason) -> &'static str {
+    use crate::panels::button_gate::Reason;
+    match reason {
+        Reason::NoTab => "No tab is open",
+        Reason::NotConnected => "The focused tab is not connected",
+        Reason::Rdp => "The focused tab is an RDP desktop, which takes no text or script commands",
+        Reason::Files => {
+            "The focused tab is a file manager, which takes no text or script commands"
+        }
+        Reason::Other => "The focused tab is not a session",
+        Reason::LocalShell => {
+            "The script needs the tabs:local permission to act on a local shell tab"
+        }
+        Reason::GroupNotOpen => BUTTON_BARS_GROUP_NOT_OPEN,
+        Reason::GroupTakesNoText => "None of the group's open tabs takes text",
+    }
+}
 
 pub fn button_bars_imported(count: usize) -> String {
     match count {
@@ -4740,6 +4759,7 @@ pub fn button_bars_confirm_title(button: &str, sessions: usize, vnc: usize) -> S
 pub fn button_bars_group_sent(
     sent: usize,
     not_connected: &[String],
+    no_text: &[String],
     failure: Option<&str>,
 ) -> String {
     let mut notice = match sent {
@@ -4748,6 +4768,9 @@ pub fn button_bars_group_sent(
     };
     if !not_connected.is_empty() {
         notice.push_str(&format!("; not connected: {}", not_connected.join(", ")));
+    }
+    if !no_text.is_empty() {
+        notice.push_str(&format!("; takes no text: {}", no_text.join(", ")));
     }
     if let Some(reason) = failure {
         notice.push_str(&format!("; failed: {reason}"));

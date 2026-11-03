@@ -10,6 +10,7 @@ use transitus_script::python::PythonManifest;
 use transitus_script::rpc::Scope;
 
 use super::panel;
+use super::tab_needs::ScriptTabNeeds;
 use crate::strings;
 
 /// Where a script's capabilities come from.
@@ -206,6 +207,12 @@ impl ScriptCaps {
             error: Some(message),
             ..Self::default()
         }
+    }
+
+    /// What the script needs of the tab it is bound to; `None` while its manifest is unread or
+    /// unusable, when nothing is known.
+    pub fn tab_needs(&self) -> Option<ScriptTabNeeds> {
+        (!self.pending && self.error.is_none()).then(|| ScriptTabNeeds::of_scopes(&self.scopes))
     }
 
     /// Whether the script declares parameters, so its row offers the form.

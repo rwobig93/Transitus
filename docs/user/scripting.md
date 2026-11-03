@@ -542,7 +542,7 @@ A run acts on one tab only: the tab it was started from. Transitus enforces this
 | How the run starts | The tab it is bound to |
 | --- | --- |
 | **Run (Defaults)** or **Run (Prompt All)** in the Scripts panel | The active tab of the window you used last |
-| A [button bar](button-bars.md) button that runs a script | The tab the button was pressed in, also when it is not the active one |
+| A [button bar](button-bars.md) button that runs a script | The tab the button was pressed in, also when it is not the active one. The bar acts on the active tab of the window you used last, whatever it shows, and greys out the button of a script that acts on its own tab (`tabs:read`, `tabs:write` or `tabs:exec` without `tabs:any`) when that tab is an RDP desktop, a file manager, not connected, or a local shell and the script lacks `tabs:local` |
 | `transitus-cli run-script --tab TAB` | The tab `TAB` names, see [Run scripts from the command line](cli-and-scheduler.md) |
 | `transitus-cli run-script` without `--tab`, or with no tab open | No tab |
 

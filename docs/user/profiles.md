@@ -65,13 +65,13 @@ A protocol profile is the place where the settings of one protocol are chosen on
 
 | Protocol | What its profile can set |
 | --- | --- |
-| SSH | Port, credential and user name, connect through, authentication, algorithms, Kerberos delegation, smart card key, port knock, file transfer mode, port forwards, agent and X11 forwarding, color, highlight and keepalive profiles, logging, cursor blink, blinking text, scrollback lines, copy on select, confirm multiline paste, wheel as arrows, tab text |
-| SFTP, SCP | Port, credential and user name, connect through, authentication, algorithms, Kerberos delegation, smart card key, port knock, tab text. They are independent of the SSH profiles |
-| Telnet | Port, connect through, terminal type, color, highlight and keepalive profiles, logging, cursor blink, blinking text, scrollback lines, copy on select, confirm multiline paste, wheel as arrows, tab text |
+| SSH | Port, connect timeout and attempts, credential and user name, connect through, authentication, algorithms, Kerberos delegation, smart card key, port knock, file transfer mode, port forwards, agent and X11 forwarding, color, highlight and keepalive profiles, logging, cursor blink, blinking text, scrollback lines, copy on select, confirm multiline paste, wheel as arrows, tab text |
+| SFTP, SCP | Port, connect timeout and attempts, credential and user name, connect through, authentication, algorithms, Kerberos delegation, smart card key, port knock, tab text. They are independent of the SSH profiles |
+| Telnet | Port, connect timeout and attempts, connect through, terminal type, color, highlight and keepalive profiles, logging, cursor blink, blinking text, scrollback lines, copy on select, confirm multiline paste, wheel as arrows, tab text |
 | Serial | The line settings, color and highlight profiles, logging, cursor blink, blinking text, scrollback lines, copy on select, confirm multiline paste, wheel as arrows, tab text |
-| RDP | Port, credential, connect through, security, scale, reconnect attempts, display, clipboard, shared folder and smart card, remote action bar and its position, tab text |
-| VNC | Port, credential and user name, connect through, security type, view only, scaling, clipboard, the opt-in to send a credential unencrypted, remote action bar, tab text |
-| FTP, FTPS | Port, credential and user name, connect through, encryption, passive mode, the opt-in to send a credential unencrypted, tab text |
+| RDP | Port, connect timeout and attempts, credential, connect through, security, scale, display, clipboard, shared folder and smart card, remote action bar and its position, tab text |
+| VNC | Port, connect timeout and attempts, credential and user name, connect through, security type, view only, scaling, clipboard, the opt-in to send a credential unencrypted, remote action bar, tab text |
+| FTP, FTPS | Port, connect timeout and attempts, credential and user name, connect through, encryption, passive mode, the opt-in to send a credential unencrypted, tab text |
 
 Host, name, description, notes and the serial device are never inherited, they always belong to the session
 

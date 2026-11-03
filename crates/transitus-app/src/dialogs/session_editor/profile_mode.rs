@@ -431,6 +431,12 @@ fn carry_connection(profile: &impl ProfileUnits, carrier: &mut Session) {
             .cleartext_unit()
             .and_then(|units| units.allow_cleartext_credential);
     }
+    if let (Some(units), Some((timeout_secs, attempts))) =
+        (profile.connect(), config.connect_units_mut())
+    {
+        *timeout_secs = units.timeout_secs;
+        *attempts = units.attempts;
+    }
     let Some(ssh) = config.ssh_mut() else {
         return;
     };
@@ -468,6 +474,9 @@ fn write_connection(carrier: &Session, profile: &mut impl ProfileUnits) {
         units.allow_cleartext_credential = config
             .cleartext_overrides()
             .and_then(|own| own.allow_cleartext_credential);
+    }
+    if let Some(units) = profile.connect_mut() {
+        *units = config.connect_overrides().unwrap_or_default();
     }
     let Some(ssh) = config.ssh() else {
         return;
@@ -621,6 +630,81 @@ mod tests {
         form.write_profile(&mut rdp);
         assert_eq!(rdp.rdp.action_bar_position, None);
     }
+    #[test]
+    fn the_connect_units_of_every_profile_that_dials_out_go_through_the_form_and_reset() {
+        use std::fmt::Debug;
+
+        use transitus_core::model::{
+            ConnectAttemptsOverrides, FtpProtocolProfile, LocalShellProtocolProfile,
+            ScpProtocolProfile, SerialProtocolProfile, SftpProtocolProfile, TelnetProtocolProfile,
+            VncProtocolProfile,
+        };
+
+        use super::super::connect_attempts::ConnectEdit;
+        use super::super::protocol_tabs::ProtocolEdit;
+
+        fn check<P: ProfileUnits + Clone + PartialEq + Debug>(mut profile: P) {
+            let protocol = profile.protocol();
+            let mut form = SessionForm::for_profile(&profile, FieldPolicy::default());
+            let edit = |form: &mut SessionForm, edit| {
+                form.edit(Edit::Protocol(ProtocolEdit::Connect(edit)))
+                    .expect("a protocol that dials out");
+            };
+            form.write_profile(&mut profile);
+            assert_eq!(
+                profile.connect().cloned(),
+                Some(ConnectAttemptsOverrides::default()),
+                "{protocol:?} inherits until set"
+            );
+
+            edit(&mut form, ConnectEdit::Timeout("5".to_owned()));
+            edit(&mut form, ConnectEdit::Attempts("2".to_owned()));
+            form.write_profile(&mut profile);
+            let set = ConnectAttemptsOverrides {
+                timeout_secs: Some(5),
+                attempts: Some(2),
+            };
+            assert_eq!(profile.connect().cloned(), Some(set), "{protocol:?}");
+
+            let reopened = SessionForm::for_profile(&profile, FieldPolicy::default());
+            let mut copy = profile.clone();
+            reopened.write_profile(&mut copy);
+            assert_eq!(copy, profile, "{protocol:?} read back as it was saved");
+
+            form.edit(Edit::inherit(FieldId::ConnectTimeout))
+                .expect("reset");
+            form.write_profile(&mut profile);
+            let attempts_only = ConnectAttemptsOverrides {
+                timeout_secs: None,
+                attempts: Some(2),
+            };
+            assert_eq!(
+                profile.connect().cloned(),
+                Some(attempts_only),
+                "{protocol:?}"
+            );
+        }
+
+        check(SshProtocolProfile::empty("P".to_owned()));
+        check(SftpProtocolProfile::empty("P".to_owned()));
+        check(ScpProtocolProfile::empty("P".to_owned()));
+        check(TelnetProtocolProfile::empty("P".to_owned()));
+        check(RdpProtocolProfile::empty("P".to_owned()));
+        check(VncProtocolProfile::empty("P".to_owned()));
+        check(FtpProtocolProfile::empty("P".to_owned()));
+
+        assert!(
+            SerialProtocolProfile::empty("P".to_owned())
+                .connect()
+                .is_none()
+        );
+        assert!(
+            LocalShellProtocolProfile::empty("P".to_owned())
+                .connect()
+                .is_none()
+        );
+    }
+
     #[test]
     fn the_gateway_of_an_rdp_profile_goes_through_the_form_and_resets() {
         use transitus_core::model::RdpGatewayChoice;

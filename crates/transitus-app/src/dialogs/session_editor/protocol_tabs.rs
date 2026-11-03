@@ -41,11 +41,10 @@ use std::fmt;
 use iced::Element;
 use iced::widget::{column, row, text};
 use transitus_core::model::{
-    AlgorithmChoice, ConnectAttemptsSettings, FtpSettings, InlineAlgorithms, LoginSettings,
-    RDP_MAX_SCALE_PERCENT, RDP_MIN_SCALE_PERCENT, RdpSettings, RemoteDesktopUiSettings,
-    SerialLineSettings, SmartCardKey, SmartCardKeyChoice, SshConnectionSettings, SshExtrasSettings,
-    SshSessionOptions, TelnetSettings, VncClipboard, VncScaleMode, VncSecurityPreference,
-    VncSettings,
+    AlgorithmChoice, FtpSettings, InlineAlgorithms, LoginSettings, RDP_MAX_SCALE_PERCENT,
+    RDP_MIN_SCALE_PERCENT, RdpSettings, RemoteDesktopUiSettings, SerialLineSettings, SmartCardKey,
+    SmartCardKeyChoice, SshConnectionSettings, SshExtrasSettings, SshSessionOptions,
+    TelnetSettings, VncClipboard, VncScaleMode, VncSecurityPreference, VncSettings,
 };
 use transitus_core::model::{
     ClipboardSharing, RdpBarPosition, RdpChannelOverrides, RdpDriveShare, RdpMonitorChoice,
@@ -63,6 +62,7 @@ use transitus_core::model::{
 use transitus_display::Monitor;
 
 use super::Message;
+use super::connect_attempts::{self, ConnectEdit, ConnectForm};
 use super::fields::{Choice, FieldView, ROW_GAP, check_line, framed};
 use super::form::SessionForm;
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
@@ -167,7 +167,7 @@ impl fmt::Display for ProtocolKind {
 /// takes back to the inherited value through [`ProtocolEdit::Reset`]. The other SSH tab units
 /// (the forwards, X11, the smart card key and the algorithms) keep drafts of their own shape and
 /// reset through `SshForm::reset` too.
-const UNIT_FIELDS: [FieldId; 31] = [
+const UNIT_FIELDS: [FieldId; 32] = [
     FieldId::SshUsername,
     FieldId::SshAuthMethod,
     FieldId::SshDelegation,
@@ -188,7 +188,8 @@ const UNIT_FIELDS: [FieldId; 31] = [
     FieldId::VncActionBar,
     FieldId::RdpNla,
     FieldId::RdpScale,
-    FieldId::RdpReconnects,
+    FieldId::ConnectTimeout,
+    FieldId::ConnectAttempts,
     FieldId::RdpMonitors,
     FieldId::RdpClipboard,
     FieldId::RdpDrive,
@@ -210,6 +211,8 @@ pub enum ProtocolEdit {
     Vnc(VncEdit),
     Rdp(RdpEdit),
     Ftp(FtpEdit),
+    /// The connect timeout or attempts of the protocols that dial out.
+    Connect(ConnectEdit),
     /// The unit of a row goes back to the value it inherits.
     Reset(FieldId),
 }
@@ -223,6 +226,7 @@ impl ProtocolEdit {
             Self::Vnc(edit) => edit.field(),
             Self::Rdp(edit) => edit.field(),
             Self::Ftp(edit) => edit.field(),
+            Self::Connect(edit) => edit.field(),
             Self::Reset(field) => *field,
         }
     }
@@ -665,7 +669,6 @@ impl SerialForm {
 pub enum RdpEdit {
     Nla(bool),
     Scale(String),
-    Reconnects(String),
     /// A change of the monitors the session uses.
     Monitors(monitor_picker::Message),
     /// A change of the monitors, made to the choice the session inherits: the session then sets
@@ -701,7 +704,6 @@ impl RdpEdit {
         match self {
             Self::Nla(_) => FieldId::RdpNla,
             Self::Scale(_) => FieldId::RdpScale,
-            Self::Reconnects(_) => FieldId::RdpReconnects,
             Self::Monitors(_) | Self::MonitorsOver(..) => FieldId::RdpMonitors,
             Self::Clipboard(_) => FieldId::RdpClipboard,
             Self::DriveFolder(_) | Self::DriveAccepted(_) => FieldId::RdpDrive,
@@ -1001,14 +1003,13 @@ impl GatewayForm {
 }
 
 /// The RDP tab (7-2): NLA (on by default; off is the legacy opt-out with a standing warning),
-/// the desktop scale override and the auto-reconnect attempts.
+/// the desktop scale override, the monitors, the shared channels and the gateway.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RdpForm {
     /// Whether NLA is required.
     pub nla: Unit<bool>,
     /// Percent; empty follows the screen's scale.
     pub scale: Unit<String>,
-    pub reconnects: Unit<String>,
     /// The monitors the session uses; a tab by default.
     pub monitors: Unit<RdpMonitorChoice>,
     /// Clipboard directions (7-4), both by default.
@@ -1046,7 +1047,6 @@ impl RdpForm {
                     .map(|percent| percent.to_string())
                     .unwrap_or_default()
             })),
-            reconnects: Unit::new(config.connect_attempts.map(|attempts| attempts.to_string())),
             monitors: Unit::new(config.display.monitors.clone()),
             clipboard: Unit::new(channels.clipboard),
             drive: DriveForm::from_config(&channels.drive),
@@ -1062,7 +1062,6 @@ impl RdpForm {
         match edit {
             RdpEdit::Nla(on) => self.nla.set(on),
             RdpEdit::Scale(value) => self.scale.set(value),
-            RdpEdit::Reconnects(value) => self.reconnects.set(value),
             RdpEdit::Monitors(change) => {
                 let mut choice = self.monitors.stored().unwrap_or_default();
                 change.apply(&mut choice);
@@ -1096,7 +1095,6 @@ impl RdpForm {
         match field {
             FieldId::RdpNla => self.nla.reset(),
             FieldId::RdpScale => self.scale.reset(),
-            FieldId::RdpReconnects => self.reconnects.reset(),
             FieldId::RdpMonitors => self.monitors.reset(),
             FieldId::RdpClipboard => self.clipboard.reset(),
             FieldId::RdpDrive => self.drive.reset(),
@@ -1128,18 +1126,6 @@ impl RdpForm {
         }
     }
 
-    /// The reconnect attempts the draft sets: `Ok(None)` while they inherit.
-    fn reconnects(&self) -> Result<Option<u8>, ()> {
-        self.reconnects.get().map_or(Ok(None), |text| {
-            text.trim()
-                .parse::<u8>()
-                .ok()
-                .filter(|attempts| ConnectAttemptsSettings::ATTEMPTS.contains(attempts))
-                .map(Some)
-                .ok_or(())
-        })
-    }
-
     fn apply(&self, config: &mut RdpSessionConfig, policy: &FieldPolicy) {
         if policy.allows(FieldId::RdpNla) {
             config.security = self.nla.get().map(|nla| {
@@ -1158,11 +1144,6 @@ impl RdpForm {
             && let Ok(scale) = self.scale()
         {
             config.display.scale_percent = scale;
-        }
-        if policy.allows(FieldId::RdpReconnects)
-            && let Ok(attempts) = self.reconnects()
-        {
-            config.connect_attempts = attempts;
         }
         if policy.allows(FieldId::RdpMonitors)
             && self
@@ -1216,12 +1197,6 @@ impl RdpForm {
             errors.push(FormError::new(
                 FieldId::RdpScale,
                 ErrorKind::RdpScaleInvalid,
-            ));
-        }
-        if policy.allows(FieldId::RdpReconnects) && self.reconnects().is_err() {
-            errors.push(FormError::new(
-                FieldId::RdpReconnects,
-                ErrorKind::RdpReconnectsInvalid,
             ));
         }
         if policy.allows(FieldId::RdpMonitors)
@@ -1461,6 +1436,8 @@ pub struct ProtocolForms {
     pub rdp: RdpForm,
     pub vnc: VncForm,
     pub ftp: FtpForm,
+    /// The connect timeout and attempts, shared by the protocols that dial out.
+    pub connect: ConnectForm,
 }
 
 impl ProtocolForms {
@@ -1479,11 +1456,15 @@ impl ProtocolForms {
             ProtocolConfig::Ftp(c) => forms.ftp = FtpForm::from_config(c),
             ProtocolConfig::LocalShell(_) => {}
         }
+        if let Some(units) = config.connect_overrides() {
+            forms.connect = ConnectForm::from_units(units.timeout_secs, units.attempts);
+        }
         forms
     }
 
     pub fn edit(&mut self, edit: ProtocolEdit) {
         match edit {
+            ProtocolEdit::Connect(edit) => self.connect.edit(edit),
             ProtocolEdit::Ssh(edit) => self.ssh.edit(edit),
             ProtocolEdit::Telnet(edit) => self.telnet.edit(edit),
             ProtocolEdit::Serial(edit) => self.serial.edit(edit),
@@ -1503,6 +1484,7 @@ impl ProtocolForms {
         self.rdp.reset(field);
         self.vnc.reset(field);
         self.ftp.reset(field);
+        self.connect.reset(field);
     }
 
     /// Writes the draft of `config`'s protocol into it, leaving every field the tab does not
@@ -1520,6 +1502,9 @@ impl ProtocolForms {
             ProtocolConfig::Ftp(c) => self.ftp.apply(c, policy),
             ProtocolConfig::LocalShell(_) => {}
         }
+        if let Some((timeout_secs, attempts)) = config.connect_units_mut() {
+            self.connect.apply(timeout_secs, attempts, policy);
+        }
     }
 
     /// What is wrong with the draft of `kind`'s tab.
@@ -1535,6 +1520,9 @@ impl ProtocolForms {
             }
             ProtocolKind::Ftp => self.ftp.validate(policy, &mut errors),
             ProtocolKind::Vnc | ProtocolKind::LocalShell => {}
+        }
+        if kind.is_network() {
+            self.connect.validate(policy, &mut errors);
         }
         errors
     }
@@ -1637,6 +1625,25 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
 /// The tab of the session's protocol. `form` is the form `fields` shows; the text areas of the
 /// SSH tab borrow from it.
 pub fn view<'a>(
+    fields: &FieldView<'_>,
+    form: &'a SessionForm,
+    context: &EditorContext,
+) -> Element<'a, Message> {
+    let kind = form.kind();
+    let tab = tab(fields, form, context);
+    if !kind.is_network() {
+        return tab;
+    }
+    column![
+        tab,
+        connect_attempts::rows(fields, &form.protocols().connect, kind)
+    ]
+    .spacing(ROW_GAP)
+    .into()
+}
+
+/// The rows of the protocol's own settings, without the connect rows the network protocols share.
+fn tab<'a>(
     fields: &FieldView<'_>,
     form: &'a SessionForm,
     context: &EditorContext,
@@ -2017,16 +2024,6 @@ fn rdp_view<'a>(
             .unwrap_or_default(),
         source: scale.source,
     };
-    let reconnects = rows.inherited(
-        effective.connect.as_ref(),
-        || ConnectAttemptsSettings::RDP,
-        |s| &s.attempts,
-        |r| r.attempts,
-    );
-    let inherited_reconnects = Inherited {
-        value: reconnects.value.to_string(),
-        source: reconnects.source,
-    };
     let nla = *form.nla.shown(&inherited_nla.value);
     let mut content = column![rows.flag(
         FieldId::RdpNla,
@@ -2059,15 +2056,6 @@ fn rdp_view<'a>(
             &inherited_scale,
             strings::EDITOR_INHERIT_FOLLOW_SCREEN,
             |value| ProtocolEdit::Rdp(RdpEdit::Scale(value)),
-        ))
-        .push(rows.text(
-            FieldId::RdpReconnects,
-            strings::EDITOR_RDP_RECONNECTS,
-            strings::EDITOR_RDP_RECONNECTS_PLACEHOLDER,
-            &form.reconnects,
-            &inherited_reconnects,
-            strings::EDITOR_INHERIT_NONE,
-            |value| ProtocolEdit::Rdp(RdpEdit::Reconnects(value)),
         ))
         .push(rdp_gateway_rows(fields, form, context))
         .push(rdp_monitor_rows(fields, form, &context.monitors))
@@ -3410,7 +3398,7 @@ mod tests {
         assert!(!forms.rdp.nla.is_set(), "NLA is inherited, not stored");
         forms.edit(ProtocolEdit::Rdp(RdpEdit::Nla(false)));
         forms.edit(ProtocolEdit::Rdp(RdpEdit::Scale("150 %".into())));
-        forms.edit(ProtocolEdit::Rdp(RdpEdit::Reconnects("1".into())));
+        forms.edit(ProtocolEdit::Connect(ConnectEdit::Attempts("1".into())));
         assert!(forms.validate(ProtocolKind::Rdp, &none()).is_empty());
 
         let mut config = ProtocolConfig::Rdp(stored);
@@ -3704,16 +3692,15 @@ mod tests {
     }
 
     #[test]
-    fn rdp_scale_and_reconnects_are_validated_and_a_locked_nla_stays() {
+    fn rdp_scale_is_validated_and_a_locked_nla_stays() {
         let mut forms = ProtocolForms::default();
         forms.edit(ProtocolEdit::Rdp(RdpEdit::Scale("99".into())));
-        forms.edit(ProtocolEdit::Rdp(RdpEdit::Reconnects("21".into())));
         assert_eq!(
             forms.validate(ProtocolKind::Rdp, &none()),
-            vec![
-                FormError::new(FieldId::RdpScale, ErrorKind::RdpScaleInvalid),
-                FormError::new(FieldId::RdpReconnects, ErrorKind::RdpReconnectsInvalid),
-            ]
+            vec![FormError::new(
+                FieldId::RdpScale,
+                ErrorKind::RdpScaleInvalid
+            )]
         );
 
         forms.edit(ProtocolEdit::Rdp(RdpEdit::Nla(false)));
@@ -3731,6 +3718,127 @@ mod tests {
             saved.display.scale_percent, None,
             "an invalid scale is not written"
         );
+    }
+
+    fn form_of(kind: ProtocolKind) -> SessionForm {
+        let mut form = SessionForm::new_session(None, FieldPolicy::default());
+        form.edit(Edit::Kind(kind)).expect("a kind");
+        form
+    }
+
+    #[test]
+    fn the_connect_rows_are_on_the_tab_of_every_protocol_that_dials_out_and_of_no_other() {
+        use crate::dialogs::keys::harness::Ui;
+        fn stops(element: Element<'_, Message>) -> usize {
+            Ui::new(element).focusables().len()
+        }
+
+        for kind in ProtocolKind::ALL {
+            let form = form_of(kind);
+            let fields = FieldView::new(&form, &[]);
+            let context = EditorContext::default();
+
+            let with = stops(view(&fields, &form, &context));
+            let without = stops(tab(&fields, &form, &context));
+
+            let rows = if kind.is_network() { 2 } else { 0 };
+            assert_eq!(with - without, rows, "{kind:?}");
+            let own = connect_attempts::rows(&fields, &form.protocols().connect, kind);
+            assert_eq!(stops(own), rows, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn typing_in_a_connect_row_edits_its_unit() {
+        use crate::dialogs::keys::harness::Ui;
+
+        let form = form_of(ProtocolKind::Rdp);
+        let fields = FieldView::new(&form, &[]);
+        let mut ui = Ui::new(connect_attempts::rows(
+            &fields,
+            &form.protocols().connect,
+            ProtocolKind::Rdp,
+        ));
+
+        ui.tab();
+        let timeout = ui.type_text("5");
+        ui.tab();
+        let attempts = ui.type_text("3");
+
+        let connect = |messages: Vec<Message>| match messages.into_iter().last() {
+            Some(Message::Edit(Edit::Protocol(ProtocolEdit::Connect(edit)))) => edit,
+            other => panic!("not a connect edit: {other:?}"),
+        };
+        // The boxes start with the inherited values, 30 and 5.
+        assert_eq!(connect(timeout), ConnectEdit::Timeout("305".to_owned()));
+        assert_eq!(connect(attempts), ConnectEdit::Attempts("53".to_owned()));
+    }
+
+    #[test]
+    fn out_of_range_connect_input_is_refused_and_never_written_for_every_protocol() {
+        let timeouts = [("0", false), ("1", true), (" 300 ", true), ("301", false)]
+            .into_iter()
+            .chain([("-1", false), ("abc", false), ("", false), ("70000", false)]);
+        let attempts = [("0", false), ("1", true), ("20", true), ("21", false)]
+            .into_iter()
+            .chain([("256", false), ("x", false), ("", false), ("1.5", false)]);
+        for kind in ProtocolKind::ALL
+            .into_iter()
+            .filter(|kind| kind.is_network())
+        {
+            let blank = blank_config(kind);
+            for (text, valid) in timeouts.clone() {
+                let mut forms = ProtocolForms::from_config(&blank);
+                forms.edit(ProtocolEdit::Connect(ConnectEdit::Timeout(text.into())));
+                let errors = forms.validate(kind, &none());
+                let wanted = (!valid).then(|| {
+                    FormError::new(FieldId::ConnectTimeout, ErrorKind::ConnectTimeoutInvalid)
+                });
+                assert_eq!(
+                    errors,
+                    wanted.into_iter().collect::<Vec<_>>(),
+                    "{kind:?} {text:?}"
+                );
+                let mut config = blank.clone();
+                forms.apply(&mut config, &none());
+                let stored = config.connect_overrides().expect("dials out").timeout_secs;
+                assert_eq!(stored.is_some(), valid, "{kind:?} {text:?}");
+            }
+            for (text, valid) in attempts.clone() {
+                let mut forms = ProtocolForms::from_config(&blank);
+                forms.edit(ProtocolEdit::Connect(ConnectEdit::Attempts(text.into())));
+                let errors = forms.validate(kind, &none());
+                let wanted = (!valid).then(|| {
+                    FormError::new(FieldId::ConnectAttempts, ErrorKind::ConnectAttemptsInvalid)
+                });
+                assert_eq!(
+                    errors,
+                    wanted.into_iter().collect::<Vec<_>>(),
+                    "{kind:?} {text:?}"
+                );
+                let mut config = blank.clone();
+                forms.apply(&mut config, &none());
+                let stored = config.connect_overrides().expect("dials out").attempts;
+                assert_eq!(stored.is_some(), valid, "{kind:?} {text:?}");
+            }
+        }
+        for kind in [ProtocolKind::Serial, ProtocolKind::LocalShell] {
+            let mut forms = ProtocolForms::default();
+            forms.edit(ProtocolEdit::Connect(ConnectEdit::Timeout("0".into())));
+            let connect_errors = forms
+                .validate(kind, &none())
+                .into_iter()
+                .filter(|error| {
+                    matches!(
+                        error.field,
+                        FieldId::ConnectTimeout | FieldId::ConnectAttempts
+                    )
+                })
+                .count();
+            assert_eq!(connect_errors, 0, "{kind:?}");
+            let blank = blank_config(kind);
+            assert_eq!(saved(&forms, blank.clone()), blank, "{kind:?}");
+        }
     }
 
     /// A policy forbidding TLS only locks the choice to NLA; a session stored without NLA opens
@@ -4422,7 +4530,7 @@ mod tests {
     /// One edit per unit row of the protocol tabs, each to an explicit value, with the kind it
     /// belongs to.
     fn unit_edits() -> Vec<(ProtocolKind, ProtocolEdit)> {
-        use ProtocolKind::{Ftp, Rdp, Serial, Ssh, Telnet, Vnc};
+        use ProtocolKind::{Ftp, Rdp, Scp, Serial, Sftp, Ssh, Telnet, Vnc};
         let (rdp, vnc) = (ProtocolEdit::Rdp, ProtocolEdit::Vnc);
         vec![
             (Ssh, ProtocolEdit::Ssh(SshEdit::Username(String::new()))),
@@ -4469,7 +4577,6 @@ mod tests {
             (Vnc, vnc(VncEdit::ActionBar(true))),
             (Rdp, rdp(RdpEdit::Nla(true))),
             (Rdp, rdp(RdpEdit::Scale(String::new()))),
-            (Rdp, rdp(RdpEdit::Reconnects("5".into()))),
             (
                 Rdp,
                 rdp(RdpEdit::Monitors(monitor_picker::Message::Span(false))),
@@ -4487,6 +4594,19 @@ mod tests {
             (Ftp, ProtocolEdit::Ftp(FtpEdit::Username(String::new()))),
             (Ftp, ProtocolEdit::Ftp(FtpEdit::Passive(true))),
         ]
+        .into_iter()
+        .chain(
+            [Ssh, Sftp, Scp, Telnet, Vnc, Rdp, Ftp]
+                .into_iter()
+                .flat_map(|kind| {
+                    [
+                        ConnectEdit::Timeout("10".into()),
+                        ConnectEdit::Attempts("3".into()),
+                    ]
+                    .map(|edit| (kind, ProtocolEdit::Connect(edit)))
+                }),
+        )
+        .collect()
     }
 
     #[test]

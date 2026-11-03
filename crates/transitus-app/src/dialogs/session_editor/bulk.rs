@@ -226,6 +226,7 @@ impl BulkForm {
             | FieldId::ProxyUser
             | FieldId::ProxyCredential
             | FieldId::ProxyVersion => every(ProtocolKind::is_network),
+            FieldId::ConnectTimeout | FieldId::ConnectAttempts => every(ProtocolKind::is_network),
             FieldId::TerminalKeepalive => every(TerminalForm::has_keepalive),
             FieldId::TerminalColor
             | FieldId::TerminalHighlight
@@ -266,7 +267,6 @@ impl BulkForm {
             | FieldId::VncActionBar => only(ProtocolKind::Vnc),
             FieldId::RdpNla
             | FieldId::RdpScale
-            | FieldId::RdpReconnects
             | FieldId::RdpMonitors
             | FieldId::RdpClipboard
             | FieldId::RdpDrive
@@ -562,8 +562,14 @@ impl BulkForm {
                 FieldId::VncActionBar => protocols.vnc.action_bar = typed.vnc.action_bar,
                 FieldId::RdpNla => protocols.rdp.nla = typed.rdp.nla,
                 FieldId::RdpScale => protocols.rdp.scale.clone_from(&typed.rdp.scale),
-                FieldId::RdpReconnects => {
-                    protocols.rdp.reconnects.clone_from(&typed.rdp.reconnects);
+                FieldId::ConnectTimeout => {
+                    protocols.connect.timeout.clone_from(&typed.connect.timeout);
+                }
+                FieldId::ConnectAttempts => {
+                    protocols
+                        .connect
+                        .attempts
+                        .clone_from(&typed.connect.attempts);
                 }
                 FieldId::RdpMonitors => protocols.rdp.monitors.clone_from(&typed.rdp.monitors),
                 FieldId::RdpClipboard => protocols.rdp.clipboard = typed.rdp.clipboard,

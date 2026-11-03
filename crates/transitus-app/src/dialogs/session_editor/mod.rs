@@ -54,6 +54,7 @@
 mod bulk;
 mod bulk_editor;
 mod bulk_state;
+mod connect_attempts;
 mod fields;
 mod form;
 mod general;

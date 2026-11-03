@@ -63,7 +63,8 @@ A session inherits each of these from its [protocol profile](profiles.md#protoco
 | --- | --- | --- |
 | Require Network Level Authentication | On | The server must support NLA, or the connection fails. Turning it off connects with TLS only and the server's own logon screen, and shows a warning for the whole session |
 | Desktop scale (%) | Follow the screen | 100 to 500. Overrides the OS scale for the remote desktop |
-| Reconnect attempts | 5 | 0 to 20 retries with growing delays after a lost connection, once the desktop was shown, each attempt using the session as saved at that moment. 0 turns auto-reconnect off |
+| Connect timeout (seconds) | 30 | 1 to 300. How long one attempt to connect may take |
+| Connect attempts | 5 | 1 to 20. How many attempts are made to connect, and how often a lost connection is reconnected with growing delays once the desktop was shown, each attempt using the session as saved at that moment. Saved sessions and profiles that had **Reconnect attempts** keep their number, and 0 (auto-reconnect off) becomes 1 |
 | Clipboard | Both | Off, to the server only, from the server only, or both. Text only. Sessions saved without a choice and imported sessions share both ways |
 | Display | Tab | The tab, or full screen on the monitors you tick, optionally spanned. Saved with the session; see [Several monitors](#several-monitors) |
 | Shared folder | None | One local folder, shared with the server as a drive. See below |

@@ -2219,7 +2219,10 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::RdpScaleInvalid => {
             "The desktop scale is a whole percentage from 100 to 500, or empty"
         }
-        ErrorKind::RdpReconnectsInvalid => "Reconnect attempts are a whole number from 1 to 20",
+        ErrorKind::ConnectTimeoutInvalid => {
+            "The connect timeout is a whole number of seconds from 1 to 300"
+        }
+        ErrorKind::ConnectAttemptsInvalid => "Connect attempts are a whole number from 1 to 20",
         ErrorKind::RdpGatewayHostEmpty => "Enter the gateway host",
         ErrorKind::RdpGatewayHostInvalid => "That is not a valid gateway host name or address",
         ErrorKind::RdpGatewayPortInvalid => "The gateway port must be a number from 1 to 65535",
@@ -5035,8 +5038,16 @@ pub const EDITOR_RDP_NLA_OFF: &str = "Without NLA the server's logon screen is e
      authentication; the session shows a warning while connected.";
 pub const EDITOR_RDP_SCALE: &str = "Desktop scale (%)";
 pub const EDITOR_RDP_SCALE_PLACEHOLDER: &str = "Follow the screen";
-pub const EDITOR_RDP_RECONNECTS: &str = "Reconnect attempts";
-pub const EDITOR_RDP_RECONNECTS_PLACEHOLDER: &str = "1 to 20";
+pub const EDITOR_CONNECT_TIMEOUT: &str = "Connect timeout (seconds)";
+pub const EDITOR_CONNECT_TIMEOUT_PLACEHOLDER: &str = "1 to 300";
+pub const EDITOR_CONNECT_TIMEOUT_NOTE: &str =
+    "Each attempt may take this long; attempts are tried with a 2 second pause between them";
+pub const EDITOR_CONNECT_ATTEMPTS: &str = "Connect attempts";
+pub const EDITOR_CONNECT_ATTEMPTS_PLACEHOLDER: &str = "1 to 20";
+pub const EDITOR_CONNECT_ATTEMPTS_NOTE: &str =
+    "The most times a connection is tried, the first included";
+/// [`EDITOR_CONNECT_ATTEMPTS_NOTE`] for the protocols whose attempts also bound the reconnects.
+pub const EDITOR_CONNECT_ATTEMPTS_RECONNECT_NOTE: &str = "The most times a connection is tried, the first included; also used to reconnect after a lost connection";
 
 pub fn rdp_account_intro(endpoint: &str) -> String {
     format!("Account for {endpoint}")

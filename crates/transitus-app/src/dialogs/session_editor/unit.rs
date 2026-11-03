@@ -166,6 +166,22 @@ impl<'f, 'v> UnitRows<'f, 'v> {
         empty: &'static str,
         edit: impl Fn(String) -> ProtocolEdit + 'a,
     ) -> Element<'a, Message> {
+        self.noted_text(field, label, &[], placeholder, unit, inherited, empty, edit)
+    }
+
+    /// A [`Self::text`] with `notes` inside its block, under the line.
+    #[allow(clippy::too_many_arguments)]
+    pub fn noted_text<'a>(
+        &self,
+        field: FieldId,
+        label: &'static str,
+        notes: &[&'static str],
+        placeholder: &'static str,
+        unit: &Unit<String>,
+        inherited: &Inherited<String>,
+        empty: &'static str,
+        edit: impl Fn(String) -> ProtocolEdit + 'a,
+    ) -> Element<'a, Message> {
         let value = unit.shown(&inherited.value).clone();
         let caption = if inherited.value.is_empty() {
             empty
@@ -174,7 +190,7 @@ impl<'f, 'v> UnitRows<'f, 'v> {
         };
         let state = state(unit.is_set(), caption, &inherited.source);
         let fields = self.fields;
-        fields.unit_row(field, label, &state, value.clone(), move || {
+        fields.noted_unit_row(field, label, notes, &state, value.clone(), move || {
             fields
                 .input(field, placeholder, &value)
                 .on_input(move |text| Message::Edit(Edit::Protocol(edit(text))))

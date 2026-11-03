@@ -275,9 +275,9 @@ mod tests {
     use iced::advanced::widget::{Id, Operation};
     use iced::{Element, Rectangle};
     use transitus_core::model::{
-        FolderId, ProtocolProfileId, RdpProtocolProfile, SerialProtocolProfile, SessionId,
-        SshProtocolProfile, TabTitleMode, TelnetProtocolProfile, TerminalOverrides,
-        TerminalSettings,
+        ConnectAttemptsOverrides, FolderId, ProtocolProfileId, RdpProtocolProfile,
+        SerialProtocolProfile, SessionId, SshProtocolProfile, TabTitleMode, TelnetProtocolProfile,
+        TerminalOverrides, TerminalSettings,
     };
     use transitus_core::profiles::{ProfileStore, Profiles};
 
@@ -486,6 +486,71 @@ mod tests {
             by_name.contains(&logging),
             "no layer below the profiles holds a Settings value"
         );
+    }
+
+    fn protocol_texts(form: &SessionForm, context: &EditorContext) -> Vec<String> {
+        let view = super::super::protocol_tabs::view(&FieldView::new(form, &[]), form, context);
+        texts(view)
+    }
+
+    #[test]
+    fn the_connect_rows_caption_the_inherited_value_and_the_session_can_override_and_clear_it() {
+        use super::super::connect_attempts::ConnectEdit;
+        use super::super::protocol_tabs::ProtocolEdit;
+
+        let (dir, _store) = store_with(&[], &[]);
+        let quick = SshProtocolProfile {
+            connect: ConnectAttemptsOverrides {
+                timeout_secs: Some(5),
+                attempts: Some(2),
+            },
+            ..SshProtocolProfile::empty("Quick".to_owned())
+        };
+        ProfileStore::<SshProtocolProfile>::open(dir.path())
+            .expect("open")
+            .save(&quick)
+            .expect("save");
+        let context = context_in(dir.path());
+        let mut form = filled();
+        form.set_parents(context.parents.clone());
+
+        let built_in = protocol_texts(&form, &context);
+        assert!(
+            built_in.contains(&caption("10", "Built-in")),
+            "{built_in:?}"
+        );
+        assert!(built_in.contains(&caption("3", "Built-in")), "{built_in:?}");
+
+        form.edit(Edit::ProtocolProfile(Some(quick.id)))
+            .expect("profile");
+        let inherited = protocol_texts(&form, &context);
+        assert!(inherited.contains(&caption("5", "Quick")), "{inherited:?}");
+        assert!(inherited.contains(&caption("2", "Quick")), "{inherited:?}");
+        let units = |form: &SessionForm| {
+            let own = form.new_session_record().protocol.connect_overrides();
+            let own = own.expect("an SSH session dials out");
+            (own.timeout_secs, own.attempts)
+        };
+        assert_eq!(units(&form), (None, None), "a session left empty inherits");
+
+        form.edit(Edit::Protocol(ProtocolEdit::Connect(ConnectEdit::Timeout(
+            "7".to_owned(),
+        ))))
+        .expect("timeout");
+        assert_eq!(units(&form), (Some(7), None));
+        let own = protocol_texts(&form, &context);
+        assert!(
+            own.contains(&caption("2", "Quick")),
+            "the other row still inherits: {own:?}"
+        );
+        assert!(
+            !own.contains(&caption("5", "Quick")),
+            "the overridden row no longer says it inherits: {own:?}"
+        );
+
+        form.edit(Edit::inherit(FieldId::ConnectTimeout))
+            .expect("reset");
+        assert_eq!(units(&form), (None, None));
     }
 
     fn managed_logging(on: bool) -> FieldPolicy {

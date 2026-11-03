@@ -87,6 +87,10 @@ pub enum FieldId {
     SshTransferMode,
     /// The port knock sequence, one unit.
     SshPortKnock,
+    /// How long one connect attempt may take (every protocol that dials out).
+    ConnectTimeout,
+    /// The total connect attempts (every protocol that dials out).
+    ConnectAttempts,
     // Telnet tab
     TelnetTerminalType,
     // Serial tab
@@ -108,7 +112,6 @@ pub enum FieldId {
     // RDP tab (7-2)
     RdpNla,
     RdpScale,
-    RdpReconnects,
     RdpMonitors,
     // RDP channels (7-4)
     RdpClipboard,
@@ -378,7 +381,8 @@ pub enum ErrorKind {
     /// limit.
     ScrollbackAboveCap,
     RdpScaleInvalid,
-    RdpReconnectsInvalid,
+    ConnectTimeoutInvalid,
+    ConnectAttemptsInvalid,
     RdpGatewayHostEmpty,
     RdpGatewayHostInvalid,
     RdpGatewayPortInvalid,

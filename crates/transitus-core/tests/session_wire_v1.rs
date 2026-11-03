@@ -808,9 +808,9 @@ fn the_frozen_files_are_the_v1_samples() {
 /// The session the v1 reader's values make, every value set on the session as v1 had them.
 mod from_v1 {
     use transitus_core::model::{
-        CredentialChoice, FtpSessionConfig, ProfileChoice, ProtocolConfig, ProxyChoice,
-        RdpChannelOverrides, RdpDisplayOverrides, RdpDriveShare, RdpMonitorChoice, RdpScale,
-        RdpSessionConfig, RdpShare, RdpSmartCardShare, SerialSessionConfig, Session,
+        ConnectAttemptsSettings, CredentialChoice, FtpSessionConfig, ProfileChoice, ProtocolConfig,
+        ProxyChoice, RdpChannelOverrides, RdpDisplayOverrides, RdpDriveShare, RdpMonitorChoice,
+        RdpScale, RdpSessionConfig, RdpShare, RdpSmartCardShare, SerialSessionConfig, Session,
         SessionLogging, SmartCardKey, SshSessionConfig, SshSessionOptions, TabTitle, TabTitleMode,
         TelnetSessionConfig, TerminalSettings, VncDisplayOverrides, VncSessionConfig,
     };
@@ -859,6 +859,8 @@ mod from_v1 {
         // none of them.
         let options = (c.options != SshSessionOptionsV1::default()).then_some(c.options);
         SshSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: c.host,
             port: Some(c.port),
             auth_method: Some(c.auth_method),
@@ -885,6 +887,8 @@ mod from_v1 {
             ProtocolConfigV1::Sftp(c) => ProtocolConfig::Sftp(ssh(c)),
             ProtocolConfigV1::Scp(c) => ProtocolConfig::Scp(ssh(c)),
             ProtocolConfigV1::Telnet(c) => ProtocolConfig::Telnet(TelnetSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 host: c.host,
                 port: Some(c.port),
                 terminal_type: Some(c.terminal_type),
@@ -919,7 +923,10 @@ mod from_v1 {
                 credential: c.credential.map(CredentialChoice::Use),
                 proxy: c.proxy.map(ProxyChoice::Via),
                 security: Some(c.security),
-                reconnect_attempts: Some(c.reconnect_attempts),
+                connect_timeout_secs: None,
+                connect_attempts: Some(ConnectAttemptsSettings::clamp_attempts(
+                    c.reconnect_attempts,
+                )),
                 channels: RdpChannelOverrides {
                     clipboard: Some(c.channels.clipboard),
                     drive: Some(RdpShare::from(c.channels.drive.map(|drive| {
@@ -940,6 +947,8 @@ mod from_v1 {
                 gateway: None,
             }),
             ProtocolConfigV1::Vnc(c) => ProtocolConfig::Vnc(VncSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 host: c.host,
                 port: Some(c.port),
                 display: VncDisplayOverrides {
@@ -956,6 +965,8 @@ mod from_v1 {
                 allow_cleartext_credential: None,
             }),
             ProtocolConfigV1::Ftp(c) => ProtocolConfig::Ftp(FtpSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 host: c.host,
                 port: Some(c.port),
                 security: Some(c.security),
@@ -1057,6 +1068,8 @@ mod written {
 
     pub(super) fn blank_ssh() -> SshSessionConfig {
         SshSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "h".into(),
             port: None,
             auth_method: None,
@@ -1075,6 +1088,8 @@ mod written {
             "sftp" => ProtocolConfig::Sftp(blank_ssh()),
             "scp" => ProtocolConfig::Scp(blank_ssh()),
             "telnet" => ProtocolConfig::Telnet(TelnetSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 host: "h".into(),
                 port: None,
                 terminal_type: None,
@@ -1092,6 +1107,8 @@ mod written {
                 credential: None,
             }),
             "ftp" => ProtocolConfig::Ftp(FtpSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 host: "h".into(),
                 port: None,
                 security: None,
@@ -1108,13 +1125,16 @@ mod written {
                 credential: None,
                 proxy: None,
                 security: None,
-                reconnect_attempts: None,
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 channels: RdpChannelOverrides::default(),
                 action_bar: None,
                 action_bar_position: None,
                 gateway: None,
             }),
             "vnc" => ProtocolConfig::Vnc(VncSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 host: "h".into(),
                 port: None,
                 display: VncDisplayOverrides::default(),
@@ -1228,6 +1248,9 @@ mod written {
                 "color_profile",
                 "highlight_profile",
                 "keepalive_profile",
+                "connect_timeout_secs",
+                "connect_attempts",
+                "reconnect_attempts",
             ] {
                 assert!(!keys.iter().any(|key| key == inherited), "{kind}: {text}");
             }
@@ -1354,7 +1377,8 @@ mod written {
                 }),
             };
             config.security = Some(RdpSecurity::TlsOnly);
-            config.reconnect_attempts = Some(0);
+            config.connect_timeout_secs = Some(45);
+            config.connect_attempts = Some(1);
             config.channels = RdpChannelOverrides {
                 clipboard: Some(ClipboardSharing::Off),
                 drive: Some(RdpShare::On(RdpDriveShare {
@@ -1436,6 +1460,107 @@ mod written {
             let (back, text) = through_store(&created);
             assert_eq!(store_read::<Session>(&store_text(&back)), created, "{text}");
         }
+    }
+}
+
+/// The connect timeout and attempts units, and the RDP `reconnect_attempts` key they replace.
+mod connect_attempts {
+    use transitus_core::model::{
+        ConnectAttemptsSettings, ProtocolConfig, Session, TerminalSettings,
+    };
+
+    use super::store_read;
+    use super::written::{KINDS, blank, session, through_store};
+
+    fn rdp_text(attempts_line: &str) -> String {
+        format!(
+            r#"id = "11111111-0000-4000-8000-0000000000aa"
+name = "desk"
+tags = []
+schema_version = 2
+
+[protocol]
+protocol = "Rdp"
+host = "desk.example"
+{attempts_line}
+
+[terminal]
+logging = "inherit"
+"#
+        )
+    }
+
+    fn attempts_of(session: &Session) -> Option<u8> {
+        let ProtocolConfig::Rdp(rdp) = &session.protocol else {
+            panic!("an RDP session");
+        };
+        rdp.connect_attempts
+    }
+
+    #[test]
+    fn an_rdp_session_with_the_old_reconnect_attempts_loads_them_as_connect_attempts() {
+        for (old, wanted) in [(7, 7), (5, 5), (0, 1), (20, 20), (21, 20), (4000, 20)] {
+            let session: Session = store_read(&rdp_text(&format!("reconnect_attempts = {old}")));
+            assert_eq!(attempts_of(&session), Some(wanted), "old value {old}");
+            assert_eq!(
+                session
+                    .protocol
+                    .connect_attempts()
+                    .expect("dials out")
+                    .attempts,
+                wanted
+            );
+        }
+        let none: Session = store_read(&rdp_text(""));
+        assert_eq!(attempts_of(&none), None);
+    }
+
+    #[test]
+    fn saving_writes_only_the_new_key() {
+        let session: Session = store_read(&rdp_text("reconnect_attempts = 7"));
+        let (back, text) = through_store(&session);
+        assert!(text.contains("connect_attempts = 7"), "{text}");
+        assert!(!text.contains("reconnect_attempts"), "{text}");
+        assert_eq!(attempts_of(&back), Some(7));
+        assert!(!text.contains("connect_timeout_secs"), "{text}");
+    }
+
+    #[test]
+    fn the_units_round_trip_on_every_protocol_that_dials_out_and_serial_has_none() {
+        for kind in KINDS {
+            let mut protocol = blank(kind);
+            let has_units = protocol.connect_units_mut().is_some();
+            assert_eq!(has_units, kind != "serial", "{kind}");
+            let Some((timeout, attempts)) = protocol.connect_units_mut() else {
+                continue;
+            };
+            *timeout = Some(5);
+            *attempts = Some(2);
+            let (back, text) = through_store(&session(protocol, TerminalSettings::default()));
+            assert!(
+                text.contains("connect_timeout_secs = 5") && text.contains("connect_attempts = 2"),
+                "{kind}: {text}"
+            );
+            let settings = back.protocol.connect_attempts().expect(kind);
+            assert_eq!((settings.timeout_secs, settings.attempts), (5, 2), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_session_without_the_units_reads_the_baseline_of_its_protocol() {
+        let wanted = [
+            ("ssh", ConnectAttemptsSettings::SSH),
+            ("sftp", ConnectAttemptsSettings::SSH),
+            ("scp", ConnectAttemptsSettings::SSH),
+            ("telnet", ConnectAttemptsSettings::TELNET),
+            ("ftp", ConnectAttemptsSettings::FTP),
+            ("rdp", ConnectAttemptsSettings::RDP),
+            ("vnc", ConnectAttemptsSettings::VNC),
+        ];
+        for (kind, baseline) in wanted {
+            assert_eq!(blank(kind).connect_attempts(), Some(baseline), "{kind}");
+        }
+        assert_eq!(blank("serial").connect_attempts(), None);
     }
 }
 

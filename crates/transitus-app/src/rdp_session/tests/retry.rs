@@ -117,7 +117,7 @@ fn a_host_edited_only_in_case_is_followed() {
 fn a_reconnect_count_edit_on_the_same_endpoint_applies_once_and_the_tab_keeps_its_name() {
     let mut f = Fixture::new();
     let mut hook = f.hook();
-    f.edit(|config| config.reconnect_attempts = Some(7));
+    f.edit(|config| config.connect_attempts = Some(7));
 
     let target = update(hook.refresh());
 

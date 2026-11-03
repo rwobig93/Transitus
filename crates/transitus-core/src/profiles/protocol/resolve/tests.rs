@@ -7,7 +7,7 @@ use crate::model::{
     ColorProfileId, CredentialChoice, CredentialRef, FtpSecurity, FtpSessionConfig,
     GatewayCredential, HighlightProfileId, InlineAlgorithms, KeepaliveProfileId, LocalShellConfig,
     PortForwardSpec, ProfileChoice, ProxyRef, RdpBarPosition, RdpGateway, RdpGatewayChoice,
-    RdpSessionConfig, SerialSessionConfig, SessionId, SocksVersion, SshAuthMethod,
+    RdpScale, RdpSessionConfig, SerialSessionConfig, SessionId, SocksVersion, SshAuthMethod,
     SshConfigProfileId, SshSessionConfig, TabTitle, TabTitleMode, TelnetSessionConfig,
     TerminalSettings, VncScaleMode, VncSecurityPreference, VncSessionConfig,
 };
@@ -22,6 +22,8 @@ fn id(n: u8) -> Uuid {
 /// A session of `protocol` that sets no unit.
 pub(in crate::profiles::protocol) fn blank(protocol: ProfileProtocol) -> Session {
     let ssh = || SshSessionConfig {
+        connect_timeout_secs: None,
+        connect_attempts: None,
         host: "h".into(),
         port: None,
         auth_method: None,
@@ -37,6 +39,8 @@ pub(in crate::profiles::protocol) fn blank(protocol: ProfileProtocol) -> Session
         Sftp => ProtocolConfig::Sftp(ssh()),
         Scp => ProtocolConfig::Scp(ssh()),
         Telnet => ProtocolConfig::Telnet(TelnetSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "h".into(),
             port: None,
             terminal_type: None,
@@ -60,13 +64,16 @@ pub(in crate::profiles::protocol) fn blank(protocol: ProfileProtocol) -> Session
             credential: None,
             proxy: None,
             security: None,
-            reconnect_attempts: None,
+            connect_timeout_secs: None,
+            connect_attempts: None,
             channels: Default::default(),
             action_bar: None,
             action_bar_position: None,
             gateway: None,
         }),
         Vnc => ProtocolConfig::Vnc(VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "h".into(),
             port: None,
             display: Default::default(),
@@ -76,6 +83,8 @@ pub(in crate::profiles::protocol) fn blank(protocol: ProfileProtocol) -> Session
             allow_cleartext_credential: None,
         }),
         Ftp => ProtocolConfig::Ftp(FtpSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "h".into(),
             port: None,
             security: None,
@@ -112,6 +121,11 @@ fn forward(n: u16) -> PortForwardSpec {
     }
 }
 
+/// The built-in connect attempts of a protocol that dials out.
+fn builtin_connect(protocol: ProfileProtocol) -> ConnectAttemptsSettings {
+    ConnectAttemptsSettings::for_protocol(protocol).expect("dials out")
+}
+
 /// One unit of each class, readable and writable on every protocol that has it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Unit {
@@ -129,6 +143,10 @@ enum Unit {
     BarPosition,
     /// The RD Gateway: a whole-value unit of the RDP group.
     Gateway,
+    /// The seconds one connect attempt may take: a unit of the connect group.
+    ConnectTimeout,
+    /// The total connect attempts: a unit of the connect group.
+    ConnectAttempts,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -144,7 +162,9 @@ enum Value {
     AuthMethod(SshAuthMethod),
     TerminalType(String),
     Baud(u32),
-    Reconnect(u32),
+    Scale(RdpScale),
+    Timeout(u16),
+    Attempts(u8),
     VncSecurity(VncSecurityPreference),
     FtpSecurity(FtpSecurity),
     BarPosition(RdpBarPosition),
@@ -152,7 +172,7 @@ enum Value {
 }
 
 impl Unit {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 13] = [
         Self::Port,
         Self::Credential,
         Self::UserName,
@@ -164,12 +184,16 @@ impl Unit {
         Self::Plain,
         Self::BarPosition,
         Self::Gateway,
+        Self::ConnectTimeout,
+        Self::ConnectAttempts,
     ];
 
     /// Whether sessions and profiles of `protocol` both carry the unit.
     fn applies(self, protocol: ProfileProtocol) -> bool {
         match self {
-            Self::Port | Self::ConnectThrough => !matches!(protocol, Serial | LocalShell),
+            Self::Port | Self::ConnectThrough | Self::ConnectTimeout | Self::ConnectAttempts => {
+                !matches!(protocol, Serial | LocalShell)
+            }
             Self::TabTitle => true,
             Self::Credential | Self::Plain => protocol != LocalShell,
             Self::UserName => matches!(protocol, Ssh | Sftp | Scp | Vnc | Ftp),
@@ -210,6 +234,8 @@ impl Unit {
                 port: None,
                 credential: GatewayCredential::SameAsSession,
             })),
+            Self::ConnectTimeout => Value::Timeout(40 + u16::from(n)),
+            Self::ConnectAttempts => Value::Attempts(6 + n),
             Self::Plain => match protocol {
                 Ssh | Sftp | Scp => Value::AuthMethod(
                     [
@@ -221,7 +247,7 @@ impl Unit {
                 ),
                 Telnet => Value::TerminalType(format!("vt{n}")),
                 Serial => Value::Baud(1000 * u32::from(n)),
-                Rdp => Value::Reconnect(u32::from(n)),
+                Rdp => Value::Scale(RdpScale::Percent(100 + u32::from(n))),
                 Vnc => Value::VncSecurity(
                     [
                         VncSecurityPreference::None,
@@ -256,11 +282,13 @@ impl Unit {
             Self::Forwards => Value::Forwards(Vec::new()),
             Self::BarPosition => Value::BarPosition(RdpBarPosition::Left),
             Self::Gateway => Value::Gateway(RdpGatewayChoice::None),
+            Self::ConnectTimeout => Value::Timeout(builtin_connect(protocol).timeout_secs),
+            Self::ConnectAttempts => Value::Attempts(builtin_connect(protocol).attempts),
             Self::Plain => match protocol {
                 Ssh | Sftp | Scp => Value::AuthMethod(SshAuthMethod::PublicKey),
                 Telnet => Value::TerminalType("xterm-256color".into()),
                 Serial => Value::Baud(115_200),
-                Rdp => Value::Reconnect(5),
+                Rdp => Value::Scale(RdpScale::FollowOs),
                 Vnc => Value::VncSecurity(VncSecurityPreference::Auto),
                 Ftp => Value::FtpSecurity(FtpSecurity::ExplicitTls),
                 LocalShell => unreachable!("a local shell has no group of its own"),
@@ -326,6 +354,20 @@ impl Unit {
                     rdp.sources.gateway,
                 )
             }
+            Self::ConnectTimeout => {
+                let connect = e.connect.as_ref().expect("connect");
+                (
+                    Value::Timeout(connect.settings.timeout_secs),
+                    connect.sources.timeout_secs,
+                )
+            }
+            Self::ConnectAttempts => {
+                let connect = e.connect.as_ref().expect("connect");
+                (
+                    Value::Attempts(connect.settings.attempts),
+                    connect.sources.attempts,
+                )
+            }
             Self::Plain => match e.protocol {
                 Ssh | Sftp | Scp => {
                     let ssh = e.ssh.as_ref().expect("ssh");
@@ -350,10 +392,7 @@ impl Unit {
                 }
                 Rdp => {
                     let rdp = e.rdp.as_ref().expect("rdp");
-                    (
-                        Value::Reconnect(rdp.settings.reconnect_attempts),
-                        rdp.sources.reconnect_attempts,
-                    )
+                    (Value::Scale(rdp.settings.scale), rdp.sources.scale)
                 }
                 Vnc => {
                     let vnc = e.vnc.as_ref().expect("vnc");
@@ -389,7 +428,9 @@ impl Value {
             Self::AuthMethod(method) => layer.ssh.auth_method = Some(method),
             Self::TerminalType(terminal_type) => layer.telnet.terminal_type = Some(terminal_type),
             Self::Baud(baud) => layer.serial.baud_rate = Some(baud),
-            Self::Reconnect(attempts) => layer.rdp.reconnect_attempts = Some(attempts),
+            Self::Scale(scale) => layer.rdp.scale = Some(scale),
+            Self::Timeout(secs) => layer.connect.timeout_secs = Some(secs),
+            Self::Attempts(count) => layer.connect.attempts = Some(count),
             Self::VncSecurity(security) => layer.vnc.security = Some(security),
             Self::FtpSecurity(security) => layer.ftp.security = Some(security),
             Self::BarPosition(position) => layer.rdp.action_bar_position = Some(position),
@@ -416,6 +457,12 @@ impl Value {
             (Self::ConnectThrough(choice), protocol) => {
                 *protocol.proxy_mut().expect("network") = Some(choice);
             }
+            (Self::Timeout(secs), protocol) => {
+                *protocol.connect_units_mut().expect("dials out").0 = Some(secs);
+            }
+            (Self::Attempts(count), protocol) => {
+                *protocol.connect_units_mut().expect("dials out").1 = Some(count);
+            }
             (Self::TabTitle(title), _) => session.terminal.tab_title = title,
             (Self::Keepalive(choice), _) => session.terminal.keepalive_profile = Some(choice),
             (Self::Colour(choice), _) => session.terminal.color_profile = Some(choice),
@@ -429,8 +476,8 @@ impl Value {
                 c.terminal_type = Some(terminal_type);
             }
             (Self::Baud(baud), ProtocolConfig::Serial(c)) => c.baud_rate = Some(baud),
-            (Self::Reconnect(attempts), ProtocolConfig::Rdp(c)) => {
-                c.reconnect_attempts = Some(attempts);
+            (Self::Scale(scale), ProtocolConfig::Rdp(c)) => {
+                c.display.scale_percent = Some(scale);
             }
             (Self::VncSecurity(security), ProtocolConfig::Vnc(c)) => {
                 c.display.security = Some(security);
@@ -952,6 +999,7 @@ fn materialise_sets_every_connection_unit_to_its_effective_value() {
             Unit::Credential,
             Unit::UserName,
             Unit::ConnectThrough,
+            Unit::ConnectTimeout,
         ] {
             if unit.applies(protocol) {
                 unit.value(protocol, 3).set_on(&mut layer);
@@ -994,6 +1042,17 @@ fn materialise_sets_every_connection_unit_to_its_effective_value() {
             assert_eq!(
                 config.login_overrides().user_name,
                 Some(effective.login.settings.user_name.clone())
+            );
+        }
+        assert_eq!(
+            config.connect_attempts().as_ref(),
+            effective.connect_attempts(),
+            "{protocol:?}"
+        );
+        if let Some(connect) = config.connect_overrides() {
+            assert!(
+                connect.timeout_secs.is_some() && connect.attempts.is_some(),
+                "{protocol:?}"
             );
         }
         if let Some(cleartext) = config.cleartext_overrides() {

@@ -63,6 +63,8 @@ pub(super) fn store_unpinned(dir: &Path, session: &Session, keys: &[&str]) {
 /// An SSH session to `<name>.lan` that sets nothing else.
 pub(super) fn bare_ssh(name: &str) -> SshSessionConfig {
     SshSessionConfig {
+        connect_timeout_secs: None,
+        connect_attempts: None,
         host: format!("{name}.lan"),
         port: None,
         auth_method: None,
@@ -77,6 +79,8 @@ pub(super) fn bare_ssh(name: &str) -> SshSessionConfig {
 
 pub(super) fn bare_telnet(host: &str) -> TelnetSessionConfig {
     TelnetSessionConfig {
+        connect_timeout_secs: None,
+        connect_attempts: None,
         host: host.into(),
         port: None,
         terminal_type: None,
@@ -88,6 +92,8 @@ pub(super) fn bare_telnet(host: &str) -> TelnetSessionConfig {
 
 pub(super) fn bare_ftp(host: &str) -> FtpSessionConfig {
     FtpSessionConfig {
+        connect_timeout_secs: None,
+        connect_attempts: None,
         host: host.into(),
         port: None,
         security: None,

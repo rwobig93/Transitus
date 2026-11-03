@@ -262,6 +262,8 @@ mod stored_tests {
         knock: Option<KnockSequence>,
     ) -> Session {
         let mut config = SshSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "h".into(),
             port: None,
             auth_method: None,

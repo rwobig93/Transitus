@@ -45,15 +45,16 @@ pub use port_knock::{
 };
 pub use protocol_profile::{
     BuiltinOverlay, FtpProtocolProfile, LocalShellProtocolProfile, OverlayCheck, ProfileProtocol,
-    ProtocolProfile, ProtocolProfileId, RDP_MAX_RECONNECT_ATTEMPTS, RDP_MAX_SCALE_PERCENT,
-    RDP_MIN_SCALE_PERCENT, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile,
-    SftpProtocolProfile, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
+    ProtocolProfile, ProtocolProfileId, RDP_MAX_SCALE_PERCENT, RDP_MIN_SCALE_PERCENT,
+    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, SftpProtocolProfile,
+    SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile, adopt_legacy_reconnect_attempts,
 };
 pub use protocol_settings::{
     CleartextOverrides, CleartextSettings, CleartextSources, RDP_PORT, SSH_PORT, TELNET_PORT,
     VNC_PORT,
 };
 pub use protocol_settings::{
+    ConnectAttemptsOverrides, ConnectAttemptsSettings, ConnectAttemptsSources,
     ConnectThroughOverrides, ConnectThroughSettings, ConnectThroughSources, EndpointOverrides,
     EndpointSettings, EndpointSources, FtpOverrides, FtpSettings, FtpSources, KeepaliveOverrides,
     KeepaliveSettings, KeepaliveSources, LoginOverrides, LoginSettings, LoginSources, RdpOverrides,
@@ -81,10 +82,9 @@ pub use session::{
 pub use session::{
     ConnectionSettings, DataBits, FlowControl, Folder, FolderId, FtpConfigError, FtpSecurity,
     FtpSessionConfig, LocalShellConfig, MAX_FTP_USERNAME_LEN, Parity, ProtocolConfig,
-    RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpBarPosition, RdpDisplayOverrides, RdpSecurity,
-    RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig,
-    StopBits, TelnetSessionConfig, TransferMode, Units, VncDisplayOverrides, VncDisplaySettings,
-    VncSessionConfig,
+    RdpBarPosition, RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SerialSessionConfig,
+    Session, SessionId, SshAuthMethod, SshSessionConfig, StopBits, TelnetSessionConfig,
+    TransferMode, Units, VncDisplayOverrides, VncDisplaySettings, VncSessionConfig,
 };
 pub use session::{VncClipboard, VncScaleMode, VncSecurityPreference};
 pub use ssh_config_profile::{SshConfigProfile, SshConfigProfileId};

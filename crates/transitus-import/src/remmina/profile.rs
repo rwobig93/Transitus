@@ -2,10 +2,10 @@ use std::path::PathBuf;
 
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    ClipboardSharing, CredentialRef, GatewayCredential, ProtocolConfig,
-    RDP_DEFAULT_RECONNECT_ATTEMPTS, RDP_GATEWAY_PORT, RdpChannelSettings, RdpDisplayOverrides,
-    RdpGateway, RdpGatewayChoice, RdpSecurity, RdpSessionConfig, SshAuthMethod, SshSessionConfig,
-    TransferMode, VncDisplayOverrides, VncDisplaySettings, VncSessionConfig,
+    ClipboardSharing, CredentialRef, GatewayCredential, ProtocolConfig, RDP_GATEWAY_PORT,
+    RdpChannelSettings, RdpDisplayOverrides, RdpGateway, RdpGatewayChoice, RdpSecurity,
+    RdpSessionConfig, SshAuthMethod, SshSessionConfig, TransferMode, VncDisplayOverrides,
+    VncDisplaySettings, VncSessionConfig,
 };
 use transitus_vault::{EntryKind, EntryLabel, EntryUsername, VaultEntry};
 
@@ -273,7 +273,8 @@ impl<'a> ProfileMapper<'a> {
             credential: credential.map(Into::into),
             proxy: None,
             security: Some(security),
-            reconnect_attempts: Some(RDP_DEFAULT_RECONNECT_ATTEMPTS),
+            connect_timeout_secs: None,
+            connect_attempts: None,
             channels: channels.into(),
             action_bar: None,
             action_bar_position: None,
@@ -408,6 +409,8 @@ impl<'a> ProfileMapper<'a> {
         let view_only = file.take_flag("viewonly")?;
         let credential = self.password(file, key, extra, credentials);
         Ok(ProtocolConfig::Vnc(VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host,
             port: Some(port),
             // Remmina has no scaling mode to carry over, so the scale stays unset and inherits.

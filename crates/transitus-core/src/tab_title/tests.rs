@@ -311,6 +311,8 @@ fn the_context_of_a_session_reads_its_endpoint_and_protocol() {
     );
     let telnet = TitleContext::of(
         &session(ProtocolConfig::Telnet(TelnetSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "t".to_owned(),
             port: Some(23),
             terminal_type: Some("xterm".to_owned()),

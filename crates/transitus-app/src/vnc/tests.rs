@@ -239,6 +239,8 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
     let target = session(
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "127.0.0.1".into(),
             port: Some(vnc_addr.port()),
             display: VncDisplaySettings {
@@ -361,6 +363,8 @@ async fn a_missing_password_fails_closed_and_is_reported_in_the_tab() {
     let target = session(
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "127.0.0.1".into(),
             port: Some(vnc_addr.port()),
             display: VncDisplaySettings::default().into(),
@@ -414,6 +418,8 @@ async fn a_tight_server_asks_for_the_password_and_the_typed_one_connects_with_th
     let target = session(
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "127.0.0.1".into(),
             port: Some(addr.port()),
             display: VncDisplaySettings::default().into(),
@@ -625,6 +631,8 @@ async fn open_focus_tab(
     let target = session(
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "127.0.0.1".into(),
             port: Some(vnc_addr.port()),
             display: VncDisplaySettings::default().into(),
@@ -828,6 +836,8 @@ pub(crate) async fn open_key_tab(
     let target = session(
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "127.0.0.1".into(),
             port: Some(addr.port()),
             display: VncDisplaySettings::default().into(),
@@ -945,6 +955,8 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
     let target = session(
         "wide",
         ProtocolConfig::Vnc(VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "127.0.0.1".into(),
             port: Some(addr.port()),
             display: VncDisplaySettings::default().into(),
@@ -1170,6 +1182,8 @@ fn vnc_session(name: &str, port: u16, credential: Option<CredentialRef>) -> Sess
     session(
         name,
         ProtocolConfig::Vnc(VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "127.0.0.1".into(),
             port: Some(port),
             display: VncDisplaySettings {
@@ -1933,6 +1947,8 @@ async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_conn
     let target = session(
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "127.0.0.1".into(),
             port: Some(addr.port()),
             display: VncDisplaySettings::default().into(),
@@ -2054,6 +2070,8 @@ async fn ctrl_alt_del_from_the_action_bar_or_the_tab_menu_reaches_the_server() {
     let target = session(
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "127.0.0.1".into(),
             port: Some(addr.port()),
             display: VncDisplaySettings::default().into(),

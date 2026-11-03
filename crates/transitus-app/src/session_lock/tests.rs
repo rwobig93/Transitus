@@ -533,7 +533,8 @@ fn an_rdp_connect_with_a_stored_password_waits_for_the_dialog_and_then_goes_on()
         credential: Some(credential.into()),
         proxy: None,
         security: Some(RdpSecurity::Nla),
-        reconnect_attempts: Some(3),
+        connect_timeout_secs: None,
+        connect_attempts: Some(3),
         channels: Default::default(),
         action_bar: None,
         action_bar_position: None,
@@ -585,7 +586,8 @@ fn rdp_session(credential: Option<CredentialRef>) -> Session {
         credential: credential.map(Into::into),
         proxy: None,
         security: Some(RdpSecurity::Nla),
-        reconnect_attempts: Some(3),
+        connect_timeout_secs: None,
+        connect_attempts: Some(3),
         channels: Default::default(),
         action_bar: None,
         action_bar_position: None,
@@ -595,6 +597,8 @@ fn rdp_session(credential: Option<CredentialRef>) -> Session {
 
 fn vnc_session(credential: Option<CredentialRef>) -> Session {
     saved(ProtocolConfig::Vnc(VncSessionConfig {
+        connect_timeout_secs: None,
+        connect_attempts: None,
         host: "desk.example".into(),
         port: Some(5900),
         display: VncDisplaySettings::default().into(),

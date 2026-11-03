@@ -5,8 +5,9 @@
 use std::path::Path;
 
 use transitus_core::model::{
-    CredentialRef, ProfileProtocol, ProtocolConfig, RdpBarPosition, RdpSettings, RdpSources,
-    RemoteDesktopUiSettings, RemoteDesktopUiSources, Session, SessionId, VncSettings,
+    ConnectAttemptsSettings, CredentialRef, ProfileProtocol, ProtocolConfig, RdpBarPosition,
+    RdpSettings, RdpSources, RemoteDesktopUiSettings, RemoteDesktopUiSources, Session, SessionId,
+    VncSettings,
 };
 use transitus_core::profiles::protocol::{Effective, Resolved};
 use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
@@ -197,6 +198,16 @@ impl QuickProfile {
         } else {
             self.effective.port().unwrap_or(requested)
         }
+    }
+
+    /// The connect timeout and attempts the default profile gives, else the built-in ones.
+    pub fn connect(&self) -> ConnectAttemptsSettings {
+        let builtin = ConnectAttemptsSettings::for_protocol(self.effective.protocol);
+        self.effective
+            .connect_attempts()
+            .cloned()
+            .or(builtin)
+            .unwrap_or(ConnectAttemptsSettings::SSH)
     }
 
     pub fn rdp(&self) -> RdpSettings {

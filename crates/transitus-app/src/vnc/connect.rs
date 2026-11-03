@@ -672,6 +672,8 @@ mod tests {
             folder: Some(FolderId::random()),
             tags: Vec::new(),
             protocol: ProtocolConfig::Vnc(VncSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 host: "10.0.0.5".into(),
                 port: Some(5901),
                 display: VncDisplaySettings {

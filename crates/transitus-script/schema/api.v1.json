@@ -788,6 +788,56 @@
       ],
       "type": "object"
     },
+    "ConnectAttemptsOverrides": {
+      "description": "How long one connect attempt may take and how many attempts are made (every protocol\nthat dials out). For RDP and VNC the attempts also bound the reconnects after a lost\nconnection.",
+      "properties": {
+        "attempts": {
+          "description": "Total attempts, the first included; used clamped to\n[`ConnectAttemptsSettings::ATTEMPTS`].",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "timeout_secs": {
+          "description": "Seconds one attempt may take; used clamped to [`ConnectAttemptsSettings::TIMEOUT_SECS`].",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ConnectAttemptsSettings": {
+      "description": "The resolved values of [`ConnectAttemptsOverrides`].",
+      "properties": {
+        "attempts": {
+          "description": "Total attempts, the first included; used clamped to\n[`ConnectAttemptsSettings::ATTEMPTS`].",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timeout_secs": {
+          "description": "Seconds one attempt may take; used clamped to [`ConnectAttemptsSettings::TIMEOUT_SECS`].",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "timeout_secs",
+        "attempts"
+      ],
+      "type": "object"
+    },
     "ConnectThroughOverrides": {
       "description": "The hop a network session connects through (every protocol but serial).",
       "properties": {
@@ -1158,6 +1208,17 @@
             }
           ],
           "description": "Whether an inherited credential may cross an unencrypted connection."
+        },
+        "connect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectAttemptsSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long one connect attempt may take (`timeout_secs`) and how many attempts are made\n(`attempts`); left out for serial and local shell sessions, which never dial out."
         },
         "connect_through": {
           "anyOf": [
@@ -1990,6 +2051,9 @@
         "cleartext": {
           "$ref": "#/$defs/CleartextOverrides"
         },
+        "connect": {
+          "$ref": "#/$defs/ConnectAttemptsOverrides"
+        },
         "connect_through": {
           "$ref": "#/$defs/ConnectThroughOverrides"
         },
@@ -2052,6 +2116,26 @@
           "description": "Whether a credential inherited from a profile may be sent over plain FTP, which encrypts\nnothing; absent inherits (off).",
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "connect_attempts": {
+          "description": "Total connect attempts, the first included; absent inherits (3).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "connect_timeout_secs": {
+          "description": "Seconds one connect attempt may take; absent inherits (15).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -3060,6 +3144,9 @@
         },
         {
           "properties": {
+            "connect": {
+              "$ref": "#/$defs/ConnectAttemptsOverrides"
+            },
             "connect_through": {
               "$ref": "#/$defs/ConnectThroughOverrides"
             },
@@ -3109,6 +3196,9 @@
         },
         {
           "properties": {
+            "connect": {
+              "$ref": "#/$defs/ConnectAttemptsOverrides"
+            },
             "connect_through": {
               "$ref": "#/$defs/ConnectThroughOverrides"
             },
@@ -3152,6 +3242,9 @@
         },
         {
           "properties": {
+            "connect": {
+              "$ref": "#/$defs/ConnectAttemptsOverrides"
+            },
             "connect_through": {
               "$ref": "#/$defs/ConnectThroughOverrides"
             },
@@ -3197,6 +3290,9 @@
           "properties": {
             "cleartext": {
               "$ref": "#/$defs/CleartextOverrides"
+            },
+            "connect": {
+              "$ref": "#/$defs/ConnectAttemptsOverrides"
             },
             "connect_through": {
               "$ref": "#/$defs/ConnectThroughOverrides"
@@ -3281,6 +3377,9 @@
         },
         {
           "properties": {
+            "connect": {
+              "$ref": "#/$defs/ConnectAttemptsOverrides"
+            },
             "connect_through": {
               "$ref": "#/$defs/ConnectThroughOverrides"
             },
@@ -3327,6 +3426,9 @@
             "cleartext": {
               "$ref": "#/$defs/CleartextOverrides"
             },
+            "connect": {
+              "$ref": "#/$defs/ConnectAttemptsOverrides"
+            },
             "connect_through": {
               "$ref": "#/$defs/ConnectThroughOverrides"
             },
@@ -3372,6 +3474,9 @@
           "properties": {
             "cleartext": {
               "$ref": "#/$defs/CleartextOverrides"
+            },
+            "connect": {
+              "$ref": "#/$defs/ConnectAttemptsOverrides"
             },
             "connect_through": {
               "$ref": "#/$defs/ConnectThroughOverrides"
@@ -4435,15 +4540,6 @@
             }
           ]
         },
-        "reconnect_attempts": {
-          "description": "Retries of a lost connection; 0 turns auto-reconnect off.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
         "scale": {
           "anyOf": [
             {
@@ -4480,6 +4576,9 @@
     "RdpProtocolProfile": {
       "description": "The defaults of RDP sessions.",
       "properties": {
+        "connect": {
+          "$ref": "#/$defs/ConnectAttemptsOverrides"
+        },
         "connect_through": {
           "$ref": "#/$defs/ConnectThroughOverrides"
         },
@@ -4570,6 +4669,26 @@
           "$ref": "#/$defs/RdpChannelOverrides",
           "description": "Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."
         },
+        "connect_attempts": {
+          "description": "Total connect attempts, the first included, which also bound the reconnects of a lost\nconnection; absent inherits (5). Sessions saved before this read the `reconnect_attempts`\nthey stored (0, which turned reconnecting off, reads as one attempt).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "connect_timeout_secs": {
+          "description": "Seconds one connect attempt may take; absent inherits (30).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "credential": {
           "anyOf": [
             {
@@ -4620,15 +4739,6 @@
           ],
           "description": "The jump host or proxy the session connects through; absent inherits (direct)."
         },
-        "reconnect_attempts": {
-          "description": "How many times a lost connection is retried with backoff before giving up; 0 turns\nauto-reconnect off. Absent inherits (5).",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
         "security": {
           "anyOf": [
             {
@@ -4666,12 +4776,6 @@
         "monitors": {
           "$ref": "#/$defs/RdpMonitorChoice"
         },
-        "reconnect_attempts": {
-          "description": "Retries of a lost connection; 0 turns auto-reconnect off.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
         "scale": {
           "$ref": "#/$defs/RdpScale"
         },
@@ -4684,7 +4788,6 @@
       },
       "required": [
         "security",
-        "reconnect_attempts",
         "scale",
         "monitors",
         "clipboard",
@@ -5051,6 +5154,9 @@
     "ScpProtocolProfile": {
       "description": "The defaults of SCP file sessions (independent of the SSH profiles).",
       "properties": {
+        "connect": {
+          "$ref": "#/$defs/ConnectAttemptsOverrides"
+        },
         "connect_through": {
           "$ref": "#/$defs/ConnectThroughOverrides"
         },
@@ -5829,6 +5935,9 @@
     "SftpProtocolProfile": {
       "description": "The defaults of SFTP file sessions (independent of the SSH profiles).",
       "properties": {
+        "connect": {
+          "$ref": "#/$defs/ConnectAttemptsOverrides"
+        },
         "connect_through": {
           "$ref": "#/$defs/ConnectThroughOverrides"
         },
@@ -6221,6 +6330,9 @@
     "SshProtocolProfile": {
       "description": "The defaults of SSH terminal sessions.",
       "properties": {
+        "connect": {
+          "$ref": "#/$defs/ConnectAttemptsOverrides"
+        },
         "connect_through": {
           "$ref": "#/$defs/ConnectThroughOverrides"
         },
@@ -6285,6 +6397,26 @@
             }
           ],
           "description": "How the session signs in; absent inherits (public key)."
+        },
+        "connect_attempts": {
+          "description": "Total connect attempts, the first included; absent inherits (3).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "connect_timeout_secs": {
+          "description": "Seconds one connect attempt may take; absent inherits (10).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "credential": {
           "anyOf": [
@@ -6646,6 +6778,9 @@
         "cleartext": {
           "$ref": "#/$defs/CleartextOverrides"
         },
+        "connect": {
+          "$ref": "#/$defs/ConnectAttemptsOverrides"
+        },
         "connect_through": {
           "$ref": "#/$defs/ConnectThroughOverrides"
         },
@@ -6693,6 +6828,26 @@
           "description": "Whether a credential inherited from a profile may be sent over Telnet, which encrypts\nnothing; absent inherits (off).",
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "connect_attempts": {
+          "description": "Total connect attempts, the first included; absent inherits (3).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "connect_timeout_secs": {
+          "description": "Seconds one connect attempt may take; absent inherits (15).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -7284,6 +7439,9 @@
         "cleartext": {
           "$ref": "#/$defs/CleartextOverrides"
         },
+        "connect": {
+          "$ref": "#/$defs/ConnectAttemptsOverrides"
+        },
         "connect_through": {
           "$ref": "#/$defs/ConnectThroughOverrides"
         },
@@ -7381,6 +7539,26 @@
           "description": "Whether a credential inherited from a profile may be sent over a connection that does\nnot authenticate and encrypt it; absent inherits (off).",
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "connect_attempts": {
+          "description": "Total connect attempts, the first included, which also bound the reconnects of a lost\nconnection; absent inherits (5).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "connect_timeout_secs": {
+          "description": "Seconds one connect attempt may take; absent inherits (30).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },

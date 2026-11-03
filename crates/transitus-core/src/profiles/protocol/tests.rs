@@ -63,6 +63,8 @@ fn config(protocol: ProfileProtocol) -> ProtocolConfig {
         ProfileProtocol::Sftp => ProtocolConfig::Sftp(SshSessionConfig::default()),
         ProfileProtocol::Scp => ProtocolConfig::Scp(SshSessionConfig::default()),
         ProfileProtocol::Telnet => ProtocolConfig::Telnet(TelnetSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "h".to_owned(),
             port: Some(23),
             terminal_type: Some("xterm".to_owned()),
@@ -86,13 +88,16 @@ fn config(protocol: ProfileProtocol) -> ProtocolConfig {
             credential: None,
             proxy: None,
             security: Some(RdpSecurity::Nla),
-            reconnect_attempts: Some(5),
+            connect_timeout_secs: None,
+            connect_attempts: Some(5),
             channels: RdpChannelSettings::default().into(),
             action_bar: None,
             action_bar_position: None,
             gateway: None,
         }),
         ProfileProtocol::Vnc => ProtocolConfig::Vnc(VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "h".to_owned(),
             port: Some(5900),
             display: VncDisplaySettings::default().into(),
@@ -1175,7 +1180,7 @@ fn forwards_are_validated_one_by_one_and_an_empty_list_passes() {
 }
 
 #[test]
-fn rdp_scale_and_reconnect_attempts_have_ranges() {
+fn rdp_scale_has_a_range() {
     let mut profile = RdpProtocolProfile::blank("p".to_owned());
     for (scale, ok) in [
         (RdpScale::Percent(99), false),
@@ -1187,11 +1192,44 @@ fn rdp_scale_and_reconnect_attempts_have_ranges() {
         profile.rdp.scale = Some(scale);
         assert_eq!(problems(&profile).is_empty(), ok, "{scale:?}");
     }
-    profile.rdp.scale = None;
-    for (attempts, ok) in [(0, true), (20, true), (21, false)] {
-        profile.rdp.reconnect_attempts = Some(attempts);
-        assert_eq!(problems(&profile).is_empty(), ok, "{attempts}");
+}
+
+#[test]
+fn the_connect_timeout_and_attempts_have_ranges_on_every_protocol_that_dials_out() {
+    fn check<P: ProtocolKind + ProtocolProfile>() {
+        let mut profile = P::blank("p".to_owned());
+        let label = P::PROTOCOL.label();
+        for (secs, valid) in [(0, false), (1, true), (300, true), (301, false)] {
+            profile.connect_mut().expect(label).timeout_secs = Some(secs);
+            assert_eq!(problems(&profile).is_empty(), valid, "{label} {secs} s");
+        }
+        profile.connect_mut().expect(label).timeout_secs = None;
+        for (attempts, valid) in [(0, false), (1, true), (20, true), (21, false)] {
+            profile.connect_mut().expect(label).attempts = Some(attempts);
+            assert_eq!(
+                problems(&profile).is_empty(),
+                valid,
+                "{label} {attempts} attempts"
+            );
+        }
     }
+    check::<SshProtocolProfile>();
+    check::<SftpProtocolProfile>();
+    check::<ScpProtocolProfile>();
+    check::<TelnetProtocolProfile>();
+    check::<RdpProtocolProfile>();
+    check::<VncProtocolProfile>();
+    check::<FtpProtocolProfile>();
+    assert!(
+        SerialProtocolProfile::blank("p".to_owned())
+            .connect()
+            .is_none()
+    );
+    assert!(
+        LocalShellProtocolProfile::blank("p".to_owned())
+            .connect()
+            .is_none()
+    );
 }
 
 #[test]

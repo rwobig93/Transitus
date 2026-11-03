@@ -229,6 +229,22 @@ class Confirmed(TypedDict):
 
 	confirmed: bool
 
+class ConnectAttemptsOverrides(TypedDict):
+	"""How long one connect attempt may take and how many attempts are made (every protocol that dials out). For RDP and VNC the attempts also bound the reconnects after a lost connection."""
+
+	attempts: NotRequired[int | None]
+	"""Total attempts, the first included; used clamped to [`ConnectAttemptsSettings::ATTEMPTS`]."""
+	timeout_secs: NotRequired[int | None]
+	"""Seconds one attempt may take; used clamped to [`ConnectAttemptsSettings::TIMEOUT_SECS`]."""
+
+class ConnectAttemptsSettings(TypedDict):
+	"""The resolved values of [`ConnectAttemptsOverrides`]."""
+
+	attempts: int
+	"""Total attempts, the first included; used clamped to [`ConnectAttemptsSettings::ATTEMPTS`]."""
+	timeout_secs: int
+	"""Seconds one attempt may take; used clamped to [`ConnectAttemptsSettings::TIMEOUT_SECS`]."""
+
 class ConnectThroughOverrides(TypedDict):
 	"""The hop a network session connects through (every protocol but serial)."""
 
@@ -334,6 +350,8 @@ class EffectiveSettings(TypedDict):
 
 	cleartext: NotRequired[CleartextSettings | None]
 	"""Whether an inherited credential may cross an unencrypted connection."""
+	connect: NotRequired[ConnectAttemptsSettings | None]
+	"""How long one connect attempt may take (`timeout_secs`) and how many attempts are made (`attempts`); left out for serial and local shell sessions, which never dial out."""
 	connect_through: NotRequired[ConnectThroughSettings | None]
 	"""Direct, or the jump host or proxy the session connects through."""
 	endpoint: NotRequired[EndpointSettings | None]
@@ -527,6 +545,7 @@ class FtpProtocolProfile(TypedDict):
 	"""The defaults of FTP and FTPS sessions."""
 
 	cleartext: NotRequired[CleartextOverrides]
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	ftp: NotRequired[FtpOverrides]
@@ -544,6 +563,10 @@ class FtpSessionConfig(TypedDict):
 
 	allow_cleartext_credential: NotRequired[bool | None]
 	"""Whether a credential inherited from a profile may be sent over plain FTP, which encrypts nothing; absent inherits (off)."""
+	connect_attempts: NotRequired[int | None]
+	"""Total connect attempts, the first included; absent inherits (3)."""
+	connect_timeout_secs: NotRequired[int | None]
+	"""Seconds one connect attempt may take; absent inherits (15)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
@@ -789,6 +812,7 @@ class NewProfileButtonBar(TypedDict):
 	schema_version: NotRequired[int]
 
 class NewProfileProtocolSsh(TypedDict):
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: NotRequired[str]
@@ -803,6 +827,7 @@ class NewProfileProtocolSsh(TypedDict):
 	terminal: NotRequired[TerminalOverrides]
 
 class NewProfileProtocolSftp(TypedDict):
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: NotRequired[str]
@@ -815,6 +840,7 @@ class NewProfileProtocolSftp(TypedDict):
 	tab_title: NotRequired[TabTitleOverrides]
 
 class NewProfileProtocolScp(TypedDict):
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: NotRequired[str]
@@ -828,6 +854,7 @@ class NewProfileProtocolScp(TypedDict):
 
 class NewProfileProtocolTelnet(TypedDict):
 	cleartext: NotRequired[CleartextOverrides]
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: NotRequired[str]
@@ -851,6 +878,7 @@ class NewProfileProtocolSerial(TypedDict):
 	terminal: NotRequired[TerminalOverrides]
 
 class NewProfileProtocolRdp(TypedDict):
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: NotRequired[str]
@@ -864,6 +892,7 @@ class NewProfileProtocolRdp(TypedDict):
 
 class NewProfileProtocolVnc(TypedDict):
 	cleartext: NotRequired[CleartextOverrides]
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: NotRequired[str]
@@ -877,6 +906,7 @@ class NewProfileProtocolVnc(TypedDict):
 
 class NewProfileProtocolFtp(TypedDict):
 	cleartext: NotRequired[CleartextOverrides]
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	ftp: NotRequired[FtpOverrides]
@@ -995,6 +1025,7 @@ class ProfileButtonBar(TypedDict):
 
 class ProfileProtocolSsh(TypedDict):
 	kind: Literal["protocol_ssh"]
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: str
@@ -1009,6 +1040,7 @@ class ProfileProtocolSsh(TypedDict):
 
 class ProfileProtocolSftp(TypedDict):
 	kind: Literal["protocol_sftp"]
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: str
@@ -1021,6 +1053,7 @@ class ProfileProtocolSftp(TypedDict):
 
 class ProfileProtocolScp(TypedDict):
 	kind: Literal["protocol_scp"]
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: str
@@ -1034,6 +1067,7 @@ class ProfileProtocolScp(TypedDict):
 class ProfileProtocolTelnet(TypedDict):
 	kind: Literal["protocol_telnet"]
 	cleartext: NotRequired[CleartextOverrides]
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: str
@@ -1057,6 +1091,7 @@ class ProfileProtocolSerial(TypedDict):
 
 class ProfileProtocolRdp(TypedDict):
 	kind: Literal["protocol_rdp"]
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: str
@@ -1070,6 +1105,7 @@ class ProfileProtocolRdp(TypedDict):
 class ProfileProtocolVnc(TypedDict):
 	kind: Literal["protocol_vnc"]
 	cleartext: NotRequired[CleartextOverrides]
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: str
@@ -1083,6 +1119,7 @@ class ProfileProtocolVnc(TypedDict):
 class ProfileProtocolFtp(TypedDict):
 	kind: Literal["protocol_ftp"]
 	cleartext: NotRequired[CleartextOverrides]
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	ftp: NotRequired[FtpOverrides]
@@ -1138,6 +1175,10 @@ class ProtocolConfigSsh(TypedDict):
 	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`])."""
 	auth_method: NotRequired[SshAuthMethod | None]
 	"""How the session signs in; absent inherits (public key)."""
+	connect_attempts: NotRequired[int | None]
+	"""Total connect attempts, the first included; absent inherits (3)."""
+	connect_timeout_secs: NotRequired[int | None]
+	"""Seconds one connect attempt may take; absent inherits (10)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
@@ -1156,6 +1197,10 @@ class ProtocolConfigTelnet(TypedDict):
 	protocol: Literal["Telnet"]
 	allow_cleartext_credential: NotRequired[bool | None]
 	"""Whether a credential inherited from a profile may be sent over Telnet, which encrypts nothing; absent inherits (off)."""
+	connect_attempts: NotRequired[int | None]
+	"""Total connect attempts, the first included; absent inherits (3)."""
+	connect_timeout_secs: NotRequired[int | None]
+	"""Seconds one connect attempt may take; absent inherits (15)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry of the device login; absent inherits (none)."""
 	host: str
@@ -1186,6 +1231,10 @@ class ProtocolConfigRdp(TypedDict):
 	"""The edge the action bar sits on; absent inherits (left)."""
 	channels: NotRequired[RdpChannelOverrides]
 	"""Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."""
+	connect_attempts: NotRequired[int | None]
+	"""Total connect attempts, the first included, which also bound the reconnects of a lost connection; absent inherits (5). Sessions saved before this read the `reconnect_attempts` they stored (0, which turned reconnecting off, reads as one attempt)."""
+	connect_timeout_secs: NotRequired[int | None]
+	"""Seconds one connect attempt may take; absent inherits (30)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry the session signs in with; absent inherits (none)."""
 	display: NotRequired[RdpDisplayOverrides]
@@ -1197,8 +1246,6 @@ class ProtocolConfigRdp(TypedDict):
 	"""The port; absent inherits (3389)."""
 	proxy: NotRequired[ProxyChoice | None]
 	"""The jump host or proxy the session connects through; absent inherits (direct)."""
-	reconnect_attempts: NotRequired[int | None]
-	"""How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. Absent inherits (5)."""
 	security: NotRequired[RdpSecurity | None]
 	"""How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2."""
 
@@ -1208,6 +1255,10 @@ class ProtocolConfigVnc(TypedDict):
 	"""Show the action bar over the remote desktop; absent inherits (shown)."""
 	allow_cleartext_credential: NotRequired[bool | None]
 	"""Whether a credential inherited from a profile may be sent over a connection that does not authenticate and encrypt it; absent inherits (off)."""
+	connect_attempts: NotRequired[int | None]
+	"""Total connect attempts, the first included, which also bound the reconnects of a lost connection; absent inherits (5)."""
+	connect_timeout_secs: NotRequired[int | None]
+	"""Seconds one connect attempt may take; absent inherits (30)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry holding the password; absent inherits (none)."""
 	display: NotRequired[VncDisplayOverrides]
@@ -1226,6 +1277,10 @@ class ProtocolConfigSftp(TypedDict):
 	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`])."""
 	auth_method: NotRequired[SshAuthMethod | None]
 	"""How the session signs in; absent inherits (public key)."""
+	connect_attempts: NotRequired[int | None]
+	"""Total connect attempts, the first included; absent inherits (3)."""
+	connect_timeout_secs: NotRequired[int | None]
+	"""Seconds one connect attempt may take; absent inherits (10)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
@@ -1248,6 +1303,10 @@ class ProtocolConfigScp(TypedDict):
 	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`])."""
 	auth_method: NotRequired[SshAuthMethod | None]
 	"""How the session signs in; absent inherits (public key)."""
+	connect_attempts: NotRequired[int | None]
+	"""Total connect attempts, the first included; absent inherits (3)."""
+	connect_timeout_secs: NotRequired[int | None]
+	"""Seconds one connect attempt may take; absent inherits (10)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
@@ -1268,6 +1327,10 @@ class ProtocolConfigFtp(TypedDict):
 	protocol: Literal["Ftp"]
 	allow_cleartext_credential: NotRequired[bool | None]
 	"""Whether a credential inherited from a profile may be sent over plain FTP, which encrypts nothing; absent inherits (off)."""
+	connect_attempts: NotRequired[int | None]
+	"""Total connect attempts, the first included; absent inherits (3)."""
+	connect_timeout_secs: NotRequired[int | None]
+	"""Seconds one connect attempt may take; absent inherits (15)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
@@ -1386,8 +1449,6 @@ class RdpOverrides(TypedDict):
 	gateway: NotRequired[RdpGatewayChoice | None]
 	"""The RD Gateway the session reaches the server through; none connects directly."""
 	monitors: NotRequired[RdpMonitorChoice | None]
-	reconnect_attempts: NotRequired[int | None]
-	"""Retries of a lost connection; 0 turns auto-reconnect off."""
 	scale: NotRequired[RdpScale | None]
 	security: NotRequired[RdpSecurity | None]
 	smartcard: NotRequired[RdpSmartCardShareChoice | None]
@@ -1395,6 +1456,7 @@ class RdpOverrides(TypedDict):
 class RdpProtocolProfile(TypedDict):
 	"""The defaults of RDP sessions."""
 
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: str
@@ -1417,6 +1479,10 @@ class RdpSessionConfig(TypedDict):
 	"""The edge the action bar sits on; absent inherits (left)."""
 	channels: NotRequired[RdpChannelOverrides]
 	"""Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."""
+	connect_attempts: NotRequired[int | None]
+	"""Total connect attempts, the first included, which also bound the reconnects of a lost connection; absent inherits (5). Sessions saved before this read the `reconnect_attempts` they stored (0, which turned reconnecting off, reads as one attempt)."""
+	connect_timeout_secs: NotRequired[int | None]
+	"""Seconds one connect attempt may take; absent inherits (30)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry the session signs in with; absent inherits (none)."""
 	display: NotRequired[RdpDisplayOverrides]
@@ -1428,8 +1494,6 @@ class RdpSessionConfig(TypedDict):
 	"""The port; absent inherits (3389)."""
 	proxy: NotRequired[ProxyChoice | None]
 	"""The jump host or proxy the session connects through; absent inherits (direct)."""
-	reconnect_attempts: NotRequired[int | None]
-	"""How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. Absent inherits (5)."""
 	security: NotRequired[RdpSecurity | None]
 	"""How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2."""
 
@@ -1443,8 +1507,6 @@ class RdpSettings(TypedDict):
 	gateway: RdpGatewayChoice
 	"""The RD Gateway the session reaches the server through; none connects directly."""
 	monitors: RdpMonitorChoice
-	reconnect_attempts: int
-	"""Retries of a lost connection; 0 turns auto-reconnect off."""
 	scale: RdpScale
 	security: RdpSecurity
 	smartcard: RdpSmartCardShareChoice
@@ -1561,6 +1623,7 @@ RunMode: TypeAlias = Literal["auto", "exec", "shell"]
 class ScpProtocolProfile(TypedDict):
 	"""The defaults of SCP file sessions (independent of the SSH profiles)."""
 
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: str
@@ -1771,6 +1834,7 @@ class SetScriptSecretRequest(TypedDict):
 class SftpProtocolProfile(TypedDict):
 	"""The defaults of SFTP file sessions (independent of the SSH profiles)."""
 
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: str
@@ -1870,6 +1934,7 @@ class SshExtrasSettings(TypedDict):
 class SshProtocolProfile(TypedDict):
 	"""The defaults of SSH terminal sessions."""
 
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: str
@@ -1887,6 +1952,10 @@ class SshSessionConfig(TypedDict):
 	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`])."""
 	auth_method: NotRequired[SshAuthMethod | None]
 	"""How the session signs in; absent inherits (public key)."""
+	connect_attempts: NotRequired[int | None]
+	"""Total connect attempts, the first included; absent inherits (3)."""
+	connect_timeout_secs: NotRequired[int | None]
+	"""Seconds one connect attempt may take; absent inherits (10)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
@@ -1985,6 +2054,7 @@ class TelnetProtocolProfile(TypedDict):
 	"""The defaults of Telnet sessions."""
 
 	cleartext: NotRequired[CleartextOverrides]
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: str
@@ -1999,6 +2069,10 @@ class TelnetProtocolProfile(TypedDict):
 class TelnetSessionConfig(TypedDict):
 	allow_cleartext_credential: NotRequired[bool | None]
 	"""Whether a credential inherited from a profile may be sent over Telnet, which encrypts nothing; absent inherits (off)."""
+	connect_attempts: NotRequired[int | None]
+	"""Total connect attempts, the first included; absent inherits (3)."""
+	connect_timeout_secs: NotRequired[int | None]
+	"""Seconds one connect attempt may take; absent inherits (15)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry of the device login; absent inherits (none)."""
 	host: str
@@ -2167,6 +2241,7 @@ class VncProtocolProfile(TypedDict):
 	"""The defaults of VNC sessions."""
 
 	cleartext: NotRequired[CleartextOverrides]
+	connect: NotRequired[ConnectAttemptsOverrides]
 	connect_through: NotRequired[ConnectThroughOverrides]
 	endpoint: NotRequired[EndpointOverrides]
 	id: str
@@ -2188,6 +2263,10 @@ class VncSessionConfig(TypedDict):
 	"""Show the action bar over the remote desktop; absent inherits (shown)."""
 	allow_cleartext_credential: NotRequired[bool | None]
 	"""Whether a credential inherited from a profile may be sent over a connection that does not authenticate and encrypt it; absent inherits (off)."""
+	connect_attempts: NotRequired[int | None]
+	"""Total connect attempts, the first included, which also bound the reconnects of a lost connection; absent inherits (5)."""
+	connect_timeout_secs: NotRequired[int | None]
+	"""Seconds one connect attempt may take; absent inherits (30)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry holding the password; absent inherits (none)."""
 	display: NotRequired[VncDisplayOverrides]

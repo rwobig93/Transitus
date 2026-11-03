@@ -28,6 +28,8 @@ A provided profile is written like a saved profile file plus its protocol:
 | `endpoint`, `login`, `terminal` and the other units | what the profile sets, as in a saved profile; a unit left out is inherited |
 | `schema_version` | optional, `1` |
 
+The `connect` unit, `connect = { timeout_secs = 10, attempts = 3 }`, sets how many seconds one connect attempt may take (1 to 300) and how many attempts are made in total (1 to 20) for SSH, SFTP, SCP, Telnet, RDP, VNC and FTP profiles. A provided RDP profile that sets `reconnect_attempts` in `rdp`, as earlier versions did, is read as `attempts` of `connect` (0 counts as 1)
+
 The units each protocol uses are listed in [scripting.md](../user/scripting.md) (the `profiles` methods) and in the script API typings. A profile cannot name vault entries (a login credential, the credential of a jump host or of a SOCKS forward), because a vault is per user
 
 ## Linux
@@ -72,7 +74,8 @@ protocol = "rdp"
 id = "5daf6e84-70c1-4152-9e9b-a26fc0418d55"
 name = "Desktops"
 endpoint = { port = 3390 }
-rdp = { reconnect_attempts = 3, gateway = { host = "rdgw.example.com", credential = "same_as_session" } }
+connect = { attempts = 3 }
+rdp = { gateway = { host = "rdgw.example.com", credential = "same_as_session" } }
 
 [[protocol_profiles]]
 protocol = "vnc"

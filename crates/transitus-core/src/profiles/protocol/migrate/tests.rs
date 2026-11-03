@@ -5,7 +5,8 @@ use tempfile::TempDir;
 use super::*;
 use crate::model::{
     CredentialChoice, CredentialRef, FtpSecurity, ProfileProtocol, ProtocolConfig,
-    ProtocolProfileId, SessionId, Source, SshAuthMethod, TabTitleOverrides, TransferMode,
+    ProtocolProfileId, RdpSecurity, SessionId, Source, SshAuthMethod, TabTitleOverrides,
+    TransferMode,
 };
 use crate::settings::TerminalInputSettings;
 
@@ -710,7 +711,8 @@ fn an_install_at_step_1_runs_only_step_2_and_fills_only_unset_units() {
         vec![
             KIND_DEFAULTS_TO_PROFILES,
             SETTINGS_TO_PROFILES,
-            LOCAL_SHELL_DEFAULT_PROFILE
+            LOCAL_SHELL_DEFAULT_PROFILE,
+            RDP_RECONNECTS_TO_CONNECT_ATTEMPTS
         ]
     );
     assert_eq!(outcome.sessions_rewritten, 0);
@@ -835,7 +837,8 @@ fn a_default_whose_profile_is_gone_is_left_out() {
         vec![
             KIND_DEFAULTS_TO_PROFILES,
             SETTINGS_TO_PROFILES,
-            LOCAL_SHELL_DEFAULT_PROFILE
+            LOCAL_SHELL_DEFAULT_PROFILE,
+            RDP_RECONNECTS_TO_CONNECT_ATTEMPTS
         ]
     );
     assert_eq!(outcome.profiles_filled, 0);
@@ -1101,7 +1104,11 @@ fn an_install_at_step_2_runs_only_step_3_and_keeps_the_units_already_set() {
     assert_eq!(outcome.failure, None);
     assert_eq!(
         outcome.applied,
-        vec![SETTINGS_TO_PROFILES, LOCAL_SHELL_DEFAULT_PROFILE]
+        vec![
+            SETTINGS_TO_PROFILES,
+            LOCAL_SHELL_DEFAULT_PROFILE,
+            RDP_RECONNECTS_TO_CONNECT_ATTEMPTS
+        ]
     );
     assert_eq!(
         (outcome.sessions_rewritten, outcome.profiles_filled),
@@ -1158,7 +1165,11 @@ fn settings_on_the_built_in_baseline_change_no_profile() {
 
     assert_eq!(
         outcome.applied,
-        vec![SETTINGS_TO_PROFILES, LOCAL_SHELL_DEFAULT_PROFILE]
+        vec![
+            SETTINGS_TO_PROFILES,
+            LOCAL_SHELL_DEFAULT_PROFILE,
+            RDP_RECONNECTS_TO_CONNECT_ATTEMPTS
+        ]
     );
     assert_eq!(outcome.profiles_seeded, 0);
     assert_eq!(profiles(), before);
@@ -1188,7 +1199,11 @@ fn unreadable_settings_leave_step_3_to_the_next_start() {
     assert_eq!(retried.failure, None);
     assert_eq!(
         retried.applied,
-        vec![SETTINGS_TO_PROFILES, LOCAL_SHELL_DEFAULT_PROFILE]
+        vec![
+            SETTINGS_TO_PROFILES,
+            LOCAL_SHELL_DEFAULT_PROFILE,
+            RDP_RECONNECTS_TO_CONNECT_ATTEMPTS
+        ]
     );
     assert_eq!(
         install
@@ -1254,8 +1269,14 @@ fn step_4_gives_local_shells_a_default_with_the_ssh_terminal_group_and_no_snapsh
     let outcome = install.runner().run();
 
     assert_eq!(outcome.failure, None);
-    assert_eq!(outcome.applied, vec![LOCAL_SHELL_DEFAULT_PROFILE]);
-    assert_eq!(outcome.snapshot, None, "step 4 alone copies nothing");
+    assert_eq!(
+        outcome.applied,
+        vec![
+            LOCAL_SHELL_DEFAULT_PROFILE,
+            RDP_RECONNECTS_TO_CONNECT_ATTEMPTS
+        ]
+    );
+    assert_eq!(outcome.snapshot, None, "steps 4 and 5 alone copy nothing");
     assert!(install.snapshots().is_empty());
     assert_eq!(install.session_text(v1), SSH_V1, "no session is touched");
     let local = install
@@ -1307,7 +1328,13 @@ fn an_existing_local_shell_default_is_left_alone() {
 
     let outcome = install.runner().run();
 
-    assert_eq!(outcome.applied, vec![LOCAL_SHELL_DEFAULT_PROFILE]);
+    assert_eq!(
+        outcome.applied,
+        vec![
+            LOCAL_SHELL_DEFAULT_PROFILE,
+            RDP_RECONNECTS_TO_CONNECT_ATTEMPTS
+        ]
+    );
     assert_eq!(outcome.local_shell_default, None);
     assert_eq!(
         install.default_of::<LocalShellProtocolProfile>(),
@@ -1358,4 +1385,114 @@ fn a_new_install_gets_one_local_shell_default() {
         install.default_of::<LocalShellProtocolProfile>(),
         Some(local)
     );
+}
+
+/// Records steps 1 to 4 as applied, as an install that ran them before connect attempts existed.
+fn at_step_4(install: &Install) {
+    let dir = install.data().join("profiles").join("protocol");
+    fs::create_dir_all(&dir).expect("mkdir");
+    fs::write(
+        dir.join(RECORD_FILE),
+        "applied = [1, 2, 3, 4]\nschema_version = 1\n",
+    )
+    .expect("record");
+}
+
+/// Writes an RDP profile file as an older build left it.
+fn write_rdp_profile(install: &Install, n: u128, body: &str) -> (ProtocolProfileId, PathBuf) {
+    let id = ProtocolProfileId(uuid::Uuid::from_u128(n));
+    let store =
+        TypedStore::<RdpProtocolProfile>::open(&install.data(), MAX_BACKUPS).expect("store");
+    let path = store.dir().join(format!("{}.toml", id.0));
+    let text = format!(
+        "id = \"{}\"\nname = \"Desktops {n}\"\nschema_version = 1\n{body}",
+        id.0
+    );
+    fs::write(&path, text).expect("write the profile");
+    (id, path)
+}
+
+#[test]
+fn step_5_turns_the_reconnect_attempts_of_stored_rdp_profiles_into_connect_attempts() {
+    let install = Install::new();
+    let (seven, seven_path) = write_rdp_profile(
+        &install,
+        1,
+        "[rdp]\nreconnect_attempts = 7\nsecurity = \"TlsOnly\"\n",
+    );
+    let (off, _) = write_rdp_profile(&install, 2, "[rdp]\nreconnect_attempts = 0\n");
+    let (huge, _) = write_rdp_profile(&install, 3, "[rdp]\nreconnect_attempts = 99\n");
+    let (both, _) = write_rdp_profile(
+        &install,
+        4,
+        "[rdp]\nreconnect_attempts = 7\n\n[connect]\nattempts = 2\ntimeout_secs = 12\n",
+    );
+    let (untouched, untouched_path) =
+        write_rdp_profile(&install, 5, "[rdp]\nsecurity = \"TlsOnly\"\n");
+    let untouched_text = fs::read_to_string(&untouched_path).expect("read");
+    let old_text = fs::read_to_string(&seven_path).expect("read");
+    at_step_4(&install);
+
+    let outcome = install.runner().run();
+
+    assert_eq!(outcome.failure, None);
+    assert_eq!(outcome.applied, vec![RDP_RECONNECTS_TO_CONNECT_ATTEMPTS]);
+    assert_eq!(outcome.rdp_profiles_adopted, 4);
+    assert_eq!(outcome.snapshot, None, "the store keeps the previous files");
+    let connect = |id| stored::<RdpProtocolProfile>(&install, id).connect;
+    assert_eq!(connect(seven).attempts, Some(7));
+    assert_eq!(connect(seven).timeout_secs, None);
+    assert_eq!(connect(off).attempts, Some(1));
+    assert_eq!(connect(huge).attempts, Some(20));
+    assert_eq!(
+        connect(both).attempts,
+        Some(2),
+        "an attempts already there wins"
+    );
+    assert_eq!(connect(both).timeout_secs, Some(12));
+    assert_eq!(connect(untouched).attempts, None);
+    assert_eq!(
+        stored::<RdpProtocolProfile>(&install, seven).rdp.security,
+        Some(RdpSecurity::TlsOnly),
+        "the other units stay"
+    );
+    assert_eq!(
+        fs::read_to_string(&untouched_path).expect("read"),
+        untouched_text
+    );
+
+    let saved = fs::read_to_string(&seven_path).expect("read");
+    assert!(!saved.contains("reconnect_attempts"), "{saved}");
+    assert!(saved.contains("attempts = 7"), "{saved}");
+    let backups: Vec<String> = fs::read_dir(seven_path.parent().expect("dir").join(".backups"))
+        .expect("backups")
+        .filter_map(|entry| fs::read_to_string(entry.expect("entry").path()).ok())
+        .collect();
+    assert!(
+        backups.contains(&old_text),
+        "the store backs the old file up"
+    );
+
+    assert_eq!(install.runner().run(), MigrationOutcome::default());
+    assert_eq!(connect(seven).attempts, Some(7));
+}
+
+#[test]
+fn a_session_of_a_migrated_rdp_profile_resolves_its_connect_attempts() {
+    let install = Install::new();
+    let (id, _) = write_rdp_profile(&install, 1, "[rdp]\nreconnect_attempts = 7\n");
+    at_step_4(&install);
+    install.runner().run();
+    let mut session = crate::profiles::protocol::resolve::tests::blank(ProfileProtocol::Rdp);
+    session.protocol_profile = Some(id);
+
+    let profiles = install.profile_set();
+    let effective = profiles.resolve(&session);
+
+    let connect = effective.connect.expect("rdp dials out");
+    assert_eq!(
+        (connect.settings.attempts, connect.sources.attempts),
+        (7, Source::Profile)
+    );
+    assert_eq!(connect.settings.timeout_secs, 30);
 }

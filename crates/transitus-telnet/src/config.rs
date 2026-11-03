@@ -66,6 +66,8 @@ mod tests {
 
     fn session(host: &str) -> TelnetSessionConfig {
         TelnetSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: host.into(),
             port: Some(2323),
             terminal_type: Some("vt220".into()),

@@ -176,6 +176,16 @@
 ---@class Confirmed
 ---@field confirmed boolean
 
+--- How long one connect attempt may take and how many attempts are made (every protocol that dials out). For RDP and VNC the attempts also bound the reconnects after a lost connection.
+---@class ConnectAttemptsOverrides
+---@field attempts? integer # Total attempts, the first included; used clamped to [`ConnectAttemptsSettings::ATTEMPTS`].
+---@field timeout_secs? integer # Seconds one attempt may take; used clamped to [`ConnectAttemptsSettings::TIMEOUT_SECS`].
+
+--- The resolved values of [`ConnectAttemptsOverrides`].
+---@class ConnectAttemptsSettings
+---@field attempts integer # Total attempts, the first included; used clamped to [`ConnectAttemptsSettings::ATTEMPTS`].
+---@field timeout_secs integer # Seconds one attempt may take; used clamped to [`ConnectAttemptsSettings::TIMEOUT_SECS`].
+
 --- The hop a network session connects through (every protocol but serial).
 ---@class ConnectThroughOverrides
 ---@field proxy? ProxyChoice
@@ -256,6 +266,7 @@
 --- The resolved value of every unit of the groups the session's protocol uses; a group the protocol does not use is left out. Credentials are vault ids, never secrets.
 ---@class EffectiveSettings
 ---@field cleartext? CleartextSettings # Whether an inherited credential may cross an unencrypted connection.
+---@field connect? ConnectAttemptsSettings # How long one connect attempt may take (`timeout_secs`) and how many attempts are made (`attempts`); left out for serial and local shell sessions, which never dial out.
 ---@field connect_through? ConnectThroughSettings # Direct, or the jump host or proxy the session connects through.
 ---@field endpoint? EndpointSettings # The port.
 ---@field ftp? FtpSettings
@@ -422,6 +433,7 @@
 --- The defaults of FTP and FTPS sessions.
 ---@class FtpProtocolProfile
 ---@field cleartext? CleartextOverrides
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field ftp? FtpOverrides
@@ -440,6 +452,8 @@
 --- FTP and FTPS session settings. A port left out of a file or an API call inherits: the default port of the security (21, or 990 for implicit TLS).
 ---@class FtpSessionConfig
 ---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over plain FTP, which encrypts nothing; absent inherits (off).
+---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (15).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field passive? boolean # Passive mode (the client opens the data connections), which works through NAT and firewalls; absent inherits (on).
@@ -643,6 +657,7 @@
 ---@field schema_version? integer
 
 ---@class NewProfileProtocolSsh
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id? string
@@ -657,6 +672,7 @@
 ---@field terminal? TerminalOverrides
 
 ---@class NewProfileProtocolSftp
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id? string
@@ -669,6 +685,7 @@
 ---@field tab_title? TabTitleOverrides
 
 ---@class NewProfileProtocolScp
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id? string
@@ -682,6 +699,7 @@
 
 ---@class NewProfileProtocolTelnet
 ---@field cleartext? CleartextOverrides
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id? string
@@ -705,6 +723,7 @@
 ---@field terminal? TerminalOverrides
 
 ---@class NewProfileProtocolRdp
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id? string
@@ -718,6 +737,7 @@
 
 ---@class NewProfileProtocolVnc
 ---@field cleartext? CleartextOverrides
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id? string
@@ -731,6 +751,7 @@
 
 ---@class NewProfileProtocolFtp
 ---@field cleartext? CleartextOverrides
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field ftp? FtpOverrides
@@ -840,6 +861,7 @@
 
 ---@class ProfileProtocolSsh
 ---@field kind "protocol_ssh"
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id string
@@ -854,6 +876,7 @@
 
 ---@class ProfileProtocolSftp
 ---@field kind "protocol_sftp"
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id string
@@ -866,6 +889,7 @@
 
 ---@class ProfileProtocolScp
 ---@field kind "protocol_scp"
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id string
@@ -879,6 +903,7 @@
 ---@class ProfileProtocolTelnet
 ---@field kind "protocol_telnet"
 ---@field cleartext? CleartextOverrides
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id string
@@ -902,6 +927,7 @@
 
 ---@class ProfileProtocolRdp
 ---@field kind "protocol_rdp"
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id string
@@ -915,6 +941,7 @@
 ---@class ProfileProtocolVnc
 ---@field kind "protocol_vnc"
 ---@field cleartext? CleartextOverrides
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id string
@@ -928,6 +955,7 @@
 ---@class ProfileProtocolFtp
 ---@field kind "protocol_ftp"
 ---@field cleartext? CleartextOverrides
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field ftp? FtpOverrides
@@ -999,6 +1027,8 @@
 ---@field protocol "Ssh"
 ---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
 ---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
+---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (10).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
@@ -1010,6 +1040,8 @@
 ---@class ProtocolConfigTelnet
 ---@field protocol "Telnet"
 ---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over Telnet, which encrypts nothing; absent inherits (off).
+---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (15).
 ---@field credential? CredentialChoice # The vault entry of the device login; absent inherits (none).
 ---@field host string
 ---@field port? integer # The port; absent inherits (23).
@@ -1031,19 +1063,22 @@
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
 ---@field action_bar_position? RdpBarPosition # The edge the action bar sits on; absent inherits (left).
 ---@field channels? RdpChannelOverrides # Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
+---@field connect_attempts? integer # Total connect attempts, the first included, which also bound the reconnects of a lost connection; absent inherits (5). Sessions saved before this read the `reconnect_attempts` they stored (0, which turned reconnecting off, reads as one attempt).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (30).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field display? RdpDisplayOverrides # Scale and monitors; a unit left out, or the whole table, inherits.
 ---@field gateway? RdpGatewayChoice # The RD Gateway the session reaches the server through; absent inherits (none).
 ---@field host string
 ---@field port? integer # The port; absent inherits (3389).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
----@field reconnect_attempts? integer # How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. Absent inherits (5).
 ---@field security? RdpSecurity # How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2.
 
 ---@class ProtocolConfigVnc
 ---@field protocol "Vnc"
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
 ---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over a connection that does not authenticate and encrypt it; absent inherits (off).
+---@field connect_attempts? integer # Total connect attempts, the first included, which also bound the reconnects of a lost connection; absent inherits (5).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (30).
 ---@field credential? CredentialChoice # The vault entry holding the password; absent inherits (none).
 ---@field display? VncDisplayOverrides # Security and display; a unit left out, or the whole table, inherits.
 ---@field host string
@@ -1055,6 +1090,8 @@
 ---@field protocol "Sftp"
 ---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
 ---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
+---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (10).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
@@ -1068,6 +1105,8 @@
 ---@field protocol "Scp"
 ---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
 ---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
+---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (10).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
@@ -1080,6 +1119,8 @@
 ---@class ProtocolConfigFtp
 ---@field protocol "Ftp"
 ---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over plain FTP, which encrypts nothing; absent inherits (off).
+---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (15).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field passive? boolean # Passive mode (the client opens the data connections), which works through NAT and firewalls; absent inherits (on).
@@ -1172,13 +1213,13 @@
 ---@field drive? RdpDriveShareChoice
 ---@field gateway? RdpGatewayChoice # The RD Gateway the session reaches the server through; none connects directly.
 ---@field monitors? RdpMonitorChoice
----@field reconnect_attempts? integer # Retries of a lost connection; 0 turns auto-reconnect off.
 ---@field scale? RdpScale
 ---@field security? RdpSecurity
 ---@field smartcard? RdpSmartCardShareChoice
 
 --- The defaults of RDP sessions.
 ---@class RdpProtocolProfile
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id string
@@ -1200,13 +1241,14 @@
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
 ---@field action_bar_position? RdpBarPosition # The edge the action bar sits on; absent inherits (left).
 ---@field channels? RdpChannelOverrides # Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
+---@field connect_attempts? integer # Total connect attempts, the first included, which also bound the reconnects of a lost connection; absent inherits (5). Sessions saved before this read the `reconnect_attempts` they stored (0, which turned reconnecting off, reads as one attempt).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (30).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field display? RdpDisplayOverrides # Scale and monitors; a unit left out, or the whole table, inherits.
 ---@field gateway? RdpGatewayChoice # The RD Gateway the session reaches the server through; absent inherits (none).
 ---@field host string
 ---@field port? integer # The port; absent inherits (3389).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
----@field reconnect_attempts? integer # How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. Absent inherits (5).
 ---@field security? RdpSecurity # How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2.
 
 --- The resolved values of [`RdpOverrides`].
@@ -1216,7 +1258,6 @@
 ---@field drive RdpDriveShareChoice
 ---@field gateway RdpGatewayChoice # The RD Gateway the session reaches the server through; none connects directly.
 ---@field monitors RdpMonitorChoice
----@field reconnect_attempts integer # Retries of a lost connection; 0 turns auto-reconnect off.
 ---@field scale RdpScale
 ---@field security RdpSecurity
 ---@field smartcard RdpSmartCardShareChoice
@@ -1300,6 +1341,7 @@
 
 --- The defaults of SCP file sessions (independent of the SSH profiles).
 ---@class ScpProtocolProfile
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id string
@@ -1465,6 +1507,7 @@
 
 --- The defaults of SFTP file sessions (independent of the SSH profiles).
 ---@class SftpProtocolProfile
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id string
@@ -1549,6 +1592,7 @@
 
 --- The defaults of SSH terminal sessions.
 ---@class SshProtocolProfile
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id string
@@ -1564,6 +1608,8 @@
 ---@class SshSessionConfig
 ---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
 ---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
+---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (10).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
@@ -1649,6 +1695,7 @@
 --- The defaults of Telnet sessions.
 ---@class TelnetProtocolProfile
 ---@field cleartext? CleartextOverrides
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id string
@@ -1662,6 +1709,8 @@
 
 ---@class TelnetSessionConfig
 ---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over Telnet, which encrypts nothing; absent inherits (off).
+---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (15).
 ---@field credential? CredentialChoice # The vault entry of the device login; absent inherits (none).
 ---@field host string
 ---@field port? integer # The port; absent inherits (23).
@@ -1793,6 +1842,7 @@
 --- The defaults of VNC sessions.
 ---@class VncProtocolProfile
 ---@field cleartext? CleartextOverrides
+---@field connect? ConnectAttemptsOverrides
 ---@field connect_through? ConnectThroughOverrides
 ---@field endpoint? EndpointOverrides
 ---@field id string
@@ -1822,6 +1872,8 @@
 ---@class VncSessionConfig
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
 ---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over a connection that does not authenticate and encrypt it; absent inherits (off).
+---@field connect_attempts? integer # Total connect attempts, the first included, which also bound the reconnects of a lost connection; absent inherits (5).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (30).
 ---@field credential? CredentialChoice # The vault entry holding the password; absent inherits (none).
 ---@field display? VncDisplayOverrides # Security and display; a unit left out, or the whole table, inherits.
 ---@field host string

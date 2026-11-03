@@ -694,6 +694,8 @@ mod tests {
     fn telnet(name: &str, folder: FolderId, host: &str) -> Session {
         Session {
             protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 host: host.to_owned(),
                 port: Some(23),
                 terminal_type: Some("vt220".to_owned()),

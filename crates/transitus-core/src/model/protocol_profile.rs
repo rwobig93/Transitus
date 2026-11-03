@@ -9,14 +9,15 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::model::{
-    CleartextOverrides, CleartextSettings, ConnectThroughOverrides, ConnectThroughSettings,
-    CredentialChoice, CredentialRef, EndpointOverrides, EndpointSettings, FtpOverrides,
-    FtpSettings, KeepaliveOverrides, KeepaliveSettings, KnockSequence, LoginOverrides,
-    LoginSettings, PortForwardSpec, ProtocolConfig, ProxyChoice, RdpGatewayChoice, RdpOverrides,
-    RdpScale, RdpSettings, RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SerialLineOverrides,
-    SerialLineSettings, SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides,
-    SshExtrasSettings, TabTitleOverrides, TabTitleSettings, TelnetOverrides, TelnetSettings,
-    TerminalGroupSettings, TerminalOverrides, VncOverrides, VncSettings, id_type,
+    CleartextOverrides, CleartextSettings, ConnectAttemptsOverrides, ConnectAttemptsSettings,
+    ConnectThroughOverrides, ConnectThroughSettings, CredentialChoice, CredentialRef,
+    EndpointOverrides, EndpointSettings, FtpOverrides, FtpSettings, KeepaliveOverrides,
+    KeepaliveSettings, KnockSequence, LoginOverrides, LoginSettings, PortForwardSpec,
+    ProtocolConfig, ProxyChoice, RdpGatewayChoice, RdpOverrides, RdpScale, RdpSettings,
+    RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SerialLineOverrides, SerialLineSettings,
+    SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides, SshExtrasSettings,
+    TabTitleOverrides, TabTitleSettings, TelnetOverrides, TelnetSettings, TerminalGroupSettings,
+    TerminalOverrides, VncOverrides, VncSettings, id_type,
 };
 
 id_type!(
@@ -24,8 +25,6 @@ id_type!(
     "Unique id of a protocol profile; shared by the nine kinds, whose store directories keep them apart."
 );
 
-/// The most auto-reconnect attempts an RDP session or profile may ask for.
-pub const RDP_MAX_RECONNECT_ATTEMPTS: u32 = 20;
 /// The smallest and largest RDP desktop scale, in percent.
 pub const RDP_MIN_SCALE_PERCENT: u32 = 100;
 pub const RDP_MAX_SCALE_PERCENT: u32 = 500;
@@ -188,6 +187,14 @@ pub trait ProtocolProfile {
     fn rdp_mut(&mut self) -> Option<&mut RdpOverrides> {
         None
     }
+
+    fn connect(&self) -> Option<&ConnectAttemptsOverrides> {
+        None
+    }
+
+    fn connect_mut(&mut self) -> Option<&mut ConnectAttemptsOverrides> {
+        None
+    }
 }
 
 /// The check one group makes of the units it holds. A group with nothing to check keeps the
@@ -316,6 +323,38 @@ impl OverlayCheck for TelnetOverrides {
     }
 }
 
+impl BuiltinOverlay for ConnectAttemptsOverrides {
+    fn builtin_overlay(protocol: ProfileProtocol) -> Self {
+        ConnectAttemptsSettings::for_protocol(protocol)
+            .map_or_else(Self::default, |settings| Self::complete(&settings))
+    }
+}
+
+impl OverlayCheck for ConnectAttemptsOverrides {
+    fn check(&self, problems: &mut Vec<String>) {
+        let timeouts = ConnectAttemptsSettings::TIMEOUT_SECS;
+        if let Some(secs) = self.timeout_secs
+            && !timeouts.contains(&secs)
+        {
+            problems.push(format!(
+                "the connect timeout must be between {} and {} seconds",
+                timeouts.start(),
+                timeouts.end()
+            ));
+        }
+        let attempts = ConnectAttemptsSettings::ATTEMPTS;
+        if let Some(count) = self.attempts
+            && !attempts.contains(&count)
+        {
+            problems.push(format!(
+                "the connect attempts must be between {} and {}",
+                attempts.start(),
+                attempts.end()
+            ));
+        }
+    }
+}
+
 impl OverlayCheck for RdpOverrides {
     fn check(&self, problems: &mut Vec<String>) {
         if let Some(RdpScale::Percent(percent)) = self.scale
@@ -323,13 +362,6 @@ impl OverlayCheck for RdpOverrides {
         {
             problems.push(format!(
                 "the scale must be between {RDP_MIN_SCALE_PERCENT}% and {RDP_MAX_SCALE_PERCENT}%"
-            ));
-        }
-        if let Some(attempts) = self.reconnect_attempts
-            && attempts > RDP_MAX_RECONNECT_ATTEMPTS
-        {
-            problems.push(format!(
-                "the reconnect attempts must be at most {RDP_MAX_RECONNECT_ATTEMPTS}"
             ));
         }
         if let Some(RdpGatewayChoice::Via(gateway)) = &self.gateway
@@ -379,6 +411,7 @@ macro_rules! no_credentials {
 
 no_credentials!(
     EndpointOverrides,
+    ConnectAttemptsOverrides,
     SshConnectionOverrides,
     CleartextOverrides,
     TerminalOverrides,
@@ -449,6 +482,14 @@ macro_rules! group_accessors {
     (rdp) => {
         fn rdp_mut(&mut self) -> Option<&mut RdpOverrides> {
             Some(&mut self.rdp)
+        }
+    };
+    (connect) => {
+        fn connect(&self) -> Option<&ConnectAttemptsOverrides> {
+            Some(&self.connect)
+        }
+        fn connect_mut(&mut self) -> Option<&mut ConnectAttemptsOverrides> {
+            Some(&mut self.connect)
         }
     };
     ($other:ident) => {};
@@ -546,10 +587,40 @@ macro_rules! protocol_profile {
     };
 }
 
+/// Moves the `reconnect_attempts` unit that RDP profiles stored before connect attempts existed
+/// (`[rdp]`, in retries, 0 for "off") to the `attempts` unit of `[connect]`, held to
+/// [`ConnectAttemptsSettings::ATTEMPTS`]; an `attempts` the table already has wins.
+/// Returns whether the table changed.
+pub fn adopt_legacy_reconnect_attempts(profile: &mut toml::Table) -> bool {
+    const OLD: &str = "reconnect_attempts";
+    const NEW: &str = "attempts";
+    let Some(old) = profile
+        .get_mut("rdp")
+        .and_then(toml::Value::as_table_mut)
+        .and_then(|rdp| rdp.remove(OLD))
+    else {
+        return false;
+    };
+    let connect = profile
+        .entry("connect")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    if let (toml::Value::Table(connect), Some(old)) = (connect, old.as_integer())
+        && !connect.contains_key(NEW)
+    {
+        let count = u32::try_from(old.max(0)).unwrap_or(u32::MAX);
+        connect.insert(
+            NEW.to_owned(),
+            i64::from(ConnectAttemptsSettings::clamp_attempts(count)).into(),
+        );
+    }
+    true
+}
+
 protocol_profile! {
     /// The defaults of SSH terminal sessions.
     SshProtocolProfile, Ssh {
         endpoint: EndpointOverrides,
+        connect: ConnectAttemptsOverrides,
         ssh: SshConnectionOverrides,
         ssh_extras: SshExtrasOverrides,
         login: LoginOverrides,
@@ -564,6 +635,7 @@ protocol_profile! {
     /// The defaults of SFTP file sessions (independent of the SSH profiles).
     SftpProtocolProfile, Sftp {
         endpoint: EndpointOverrides,
+        connect: ConnectAttemptsOverrides,
         ssh: SshConnectionOverrides,
         login: LoginOverrides,
         connect_through: ConnectThroughOverrides,
@@ -576,6 +648,7 @@ protocol_profile! {
     /// The defaults of SCP file sessions (independent of the SSH profiles).
     ScpProtocolProfile, Scp {
         endpoint: EndpointOverrides,
+        connect: ConnectAttemptsOverrides,
         ssh: SshConnectionOverrides,
         login: LoginOverrides,
         connect_through: ConnectThroughOverrides,
@@ -588,6 +661,7 @@ protocol_profile! {
     /// The defaults of Telnet sessions.
     TelnetProtocolProfile, Telnet {
         endpoint: EndpointOverrides,
+        connect: ConnectAttemptsOverrides,
         telnet: TelnetOverrides,
         login: LoginOverrides,
         cleartext: CleartextOverrides,
@@ -612,6 +686,7 @@ protocol_profile! {
     /// The defaults of RDP sessions.
     RdpProtocolProfile, Rdp {
         endpoint: EndpointOverrides,
+        connect: ConnectAttemptsOverrides,
         rdp: RdpOverrides,
         login: LoginOverrides,
         connect_through: ConnectThroughOverrides,
@@ -624,6 +699,7 @@ protocol_profile! {
     /// The defaults of VNC sessions.
     VncProtocolProfile, Vnc {
         endpoint: EndpointOverrides,
+        connect: ConnectAttemptsOverrides,
         vnc: VncOverrides,
         login: LoginOverrides,
         cleartext: CleartextOverrides,
@@ -637,6 +713,7 @@ protocol_profile! {
     /// The defaults of FTP and FTPS sessions.
     FtpProtocolProfile, Ftp {
         endpoint: EndpointOverrides,
+        connect: ConnectAttemptsOverrides,
         ftp: FtpOverrides,
         login: LoginOverrides,
         cleartext: CleartextOverrides,

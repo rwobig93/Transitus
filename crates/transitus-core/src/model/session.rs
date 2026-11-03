@@ -1,17 +1,18 @@
 use std::collections::BTreeSet;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::model::{
-    AlgorithmChoice, CleartextOverrides, CleartextSettings, ConnectThroughOverrides,
-    ConnectThroughSettings, CredentialChoice, EndpointOverrides, EndpointSettings, FtpOverrides,
-    FtpSettings, LoginOverrides, LoginSettings, ProtocolProfileId, ProxyChoice, RDP_PORT,
-    RdpGateway, RdpGatewayChoice, RdpOverrides, RdpScale, RdpSettings, RdpShare,
-    RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SSH_PORT, SerialLineOverrides,
-    SerialLineSettings, SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides,
-    SshExtrasSettings, TELNET_PORT, TelnetOverrides, TelnetSettings, VNC_PORT, VncOverrides,
-    VncSettings, credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef,
-    ssh_options::SshSessionOptions, terminal_settings::TerminalSettings,
+    AlgorithmChoice, CleartextOverrides, CleartextSettings, ConnectAttemptsOverrides,
+    ConnectAttemptsSettings, ConnectThroughOverrides, ConnectThroughSettings, CredentialChoice,
+    EndpointOverrides, EndpointSettings, FtpOverrides, FtpSettings, LoginOverrides, LoginSettings,
+    ProfileProtocol, ProtocolProfileId, ProxyChoice, RDP_PORT, RdpGateway, RdpGatewayChoice,
+    RdpOverrides, RdpScale, RdpSettings, RdpShare, RemoteDesktopUiOverrides,
+    RemoteDesktopUiSettings, SSH_PORT, SerialLineOverrides, SerialLineSettings,
+    SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides, SshExtrasSettings,
+    TELNET_PORT, TelnetOverrides, TelnetSettings, VNC_PORT, VncOverrides, VncSettings,
+    credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef, ssh_options::SshSessionOptions,
+    terminal_settings::TerminalSettings,
 };
 
 id_type!(SessionId, "Unique id of a [`Session`].");
@@ -112,6 +113,13 @@ impl Session {
                 clear_if(proxy, &ConnectThroughSettings::builtin().connect_through);
             }
         }
+        let connect = ConnectAttemptsSettings::for_protocol(ProfileProtocol::of(&self.protocol));
+        if let (Some((timeout_secs, attempts)), Some(baseline)) =
+            (self.protocol.connect_units_mut(), connect)
+        {
+            clear_if(timeout_secs, &baseline.timeout_secs);
+            clear_if(attempts, &baseline.attempts);
+        }
         match &mut self.protocol {
             ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
                 let ssh = SshConnectionSettings::builtin();
@@ -156,7 +164,6 @@ impl Session {
                     clear_if(&mut c.port, &RDP_PORT);
                 }
                 clear_if(&mut c.security, &rdp.security);
-                clear_if(&mut c.reconnect_attempts, &rdp.reconnect_attempts);
                 clear_if(&mut c.display.scale_percent, &rdp.scale);
                 clear_if(&mut c.display.monitors, &rdp.monitors);
                 clear_if(&mut c.channels.clipboard, &rdp.clipboard);
@@ -443,6 +450,46 @@ impl ProtocolConfig {
         })
     }
 
+    /// The session's own connect timeout and attempts units; `None` for serial and local shells,
+    /// which never dial out.
+    pub fn connect_overrides(&self) -> Option<ConnectAttemptsOverrides> {
+        Some(match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                c.connect_overrides()
+            }
+            ProtocolConfig::Telnet(c) => c.connect_overrides(),
+            ProtocolConfig::Rdp(c) => c.connect_overrides(),
+            ProtocolConfig::Vnc(c) => c.connect_overrides(),
+            ProtocolConfig::Ftp(c) => c.connect_overrides(),
+            ProtocolConfig::Serial(_) | ProtocolConfig::LocalShell(_) => return None,
+        })
+    }
+
+    /// The stored connect timeout and attempts units of this protocol config; `None` for serial
+    /// and local shells.
+    pub fn connect_units_mut(&mut self) -> Option<(&mut Option<u16>, &mut Option<u8>)> {
+        match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                Some((&mut c.connect_timeout_secs, &mut c.connect_attempts))
+            }
+            ProtocolConfig::Telnet(c) => {
+                Some((&mut c.connect_timeout_secs, &mut c.connect_attempts))
+            }
+            ProtocolConfig::Rdp(c) => Some((&mut c.connect_timeout_secs, &mut c.connect_attempts)),
+            ProtocolConfig::Vnc(c) => Some((&mut c.connect_timeout_secs, &mut c.connect_attempts)),
+            ProtocolConfig::Ftp(c) => Some((&mut c.connect_timeout_secs, &mut c.connect_attempts)),
+            ProtocolConfig::Serial(_) | ProtocolConfig::LocalShell(_) => None,
+        }
+    }
+
+    /// How long a connect attempt may take and how many are made: the session's own units over
+    /// the built-in baseline of its protocol, not profile-resolved (read a session resolved by
+    /// the protocol profiles for the effective value). `None` for serial and local shells.
+    pub fn connect_attempts(&self) -> Option<ConnectAttemptsSettings> {
+        let baseline = ConnectAttemptsSettings::for_protocol(ProfileProtocol::of(self))?;
+        Some(self.connect_overrides()?.effective(&baseline))
+    }
+
     /// The connection units resolved over the built-in baseline only (no protocol profile is
     /// read). The port forwards are [`Self::ssh_extras`]'s.
     pub fn effective_connection(&self) -> ConnectionSettings {
@@ -607,6 +654,12 @@ pub struct SshSessionConfig {
     /// key; absent in sessions saved before they existed.
     #[serde(default, skip_serializing_if = "SshSessionOptions::is_default")]
     pub options: SshSessionOptions,
+    /// Seconds one connect attempt may take; absent inherits (10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_timeout_secs: Option<u16>,
+    /// Total connect attempts, the first included; absent inherits (3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_attempts: Option<u8>,
 }
 
 impl Default for SshSessionConfig {
@@ -621,6 +674,8 @@ impl Default for SshSessionConfig {
             username: None,
             transfer_mode: Some(TransferMode::default()),
             options: SshSessionOptions::default(),
+            connect_timeout_secs: None,
+            connect_attempts: None,
         }
     }
 }
@@ -707,6 +762,12 @@ pub struct TelnetSessionConfig {
     /// nothing; absent inherits (off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_cleartext_credential: Option<bool>,
+    /// Seconds one connect attempt may take; absent inherits (15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_timeout_secs: Option<u16>,
+    /// Total connect attempts, the first included; absent inherits (3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_attempts: Option<u8>,
 }
 
 impl TelnetSessionConfig {
@@ -932,8 +993,43 @@ impl RdpBarPosition {
     }
 }
 
-/// Auto-reconnect attempts after a lost connection when nothing else chooses.
-pub const RDP_DEFAULT_RECONNECT_ATTEMPTS: u32 = 5;
+/// Reads the connect attempts of a stored session: a whole number held to
+/// [`ConnectAttemptsSettings::ATTEMPTS`].
+fn attempts_from_wire<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u8>, D::Error> {
+    Ok(Option::<u32>::deserialize(deserializer)?.map(ConnectAttemptsSettings::clamp_attempts))
+}
+
+/// `connect_overrides()` and `connect_settings()` for a session config that stores the connect
+/// timeout and attempts units, over the built-in baseline `$baseline`.
+macro_rules! connect_units {
+    ($($config:ident => $baseline:ident),* $(,)?) => {
+        $(
+            impl $config {
+                /// The session's own connect timeout and attempts units.
+                pub fn connect_overrides(&self) -> ConnectAttemptsOverrides {
+                    ConnectAttemptsOverrides {
+                        timeout_secs: self.connect_timeout_secs,
+                        attempts: self.connect_attempts,
+                    }
+                }
+
+                /// The connect timeout and attempts: the session's own units over the built-in
+                /// baseline.
+                pub fn connect_settings(&self) -> ConnectAttemptsSettings {
+                    self.connect_overrides().effective(&ConnectAttemptsSettings::$baseline)
+                }
+            }
+        )*
+    };
+}
+
+connect_units!(
+    SshSessionConfig => SSH,
+    TelnetSessionConfig => TELNET,
+    RdpSessionConfig => RDP,
+    VncSessionConfig => VNC,
+    FtpSessionConfig => FTP,
+);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
@@ -954,10 +1050,19 @@ pub struct RdpSessionConfig {
     /// How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security: Option<RdpSecurity>,
-    /// How many times a lost connection is retried with backoff before giving up; 0 turns
-    /// auto-reconnect off. Absent inherits (5).
+    /// Seconds one connect attempt may take; absent inherits (30).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reconnect_attempts: Option<u32>,
+    pub connect_timeout_secs: Option<u16>,
+    /// Total connect attempts, the first included, which also bound the reconnects of a lost
+    /// connection; absent inherits (5). Sessions saved before this read the `reconnect_attempts`
+    /// they stored (0, which turned reconnecting off, reads as one attempt).
+    #[serde(
+        default,
+        alias = "reconnect_attempts",
+        deserialize_with = "attempts_from_wire",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub connect_attempts: Option<u8>,
     /// Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
     #[serde(default, skip_serializing_if = "is_default")]
     pub channels: RdpChannelOverrides,
@@ -982,7 +1087,6 @@ impl RdpSessionConfig {
     pub fn overrides(&self) -> RdpOverrides {
         RdpOverrides {
             security: self.security,
-            reconnect_attempts: self.reconnect_attempts,
             scale: self.display.scale_percent,
             monitors: self.display.monitors.clone(),
             clipboard: self.channels.clipboard,
@@ -1294,6 +1398,13 @@ pub struct VncSessionConfig {
     /// not authenticate and encrypt it; absent inherits (off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_cleartext_credential: Option<bool>,
+    /// Seconds one connect attempt may take; absent inherits (30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_timeout_secs: Option<u16>,
+    /// Total connect attempts, the first included, which also bound the reconnects of a lost
+    /// connection; absent inherits (5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_attempts: Option<u8>,
 }
 
 impl VncSessionConfig {
@@ -1416,6 +1527,12 @@ pub struct FtpSessionConfig {
     /// nothing; absent inherits (off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_cleartext_credential: Option<bool>,
+    /// Seconds one connect attempt may take; absent inherits (15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_timeout_secs: Option<u16>,
+    /// Total connect attempts, the first included; absent inherits (3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_attempts: Option<u8>,
 }
 
 impl Default for FtpSessionConfig {
@@ -1429,6 +1546,8 @@ impl Default for FtpSessionConfig {
             passive: Some(true),
             proxy: None,
             allow_cleartext_credential: None,
+            connect_timeout_secs: None,
+            connect_attempts: None,
         }
     }
 }
@@ -1985,6 +2104,8 @@ mod tests {
         assert!(!display.allow_plaintext_credentials && !display.view_only);
 
         let config = VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "kvm".into(),
             port: Some(5901),
             display: VncDisplaySettings {
@@ -2054,7 +2175,7 @@ mod tests {
         };
         let settings = config.settings();
         assert_eq!(settings.security, RdpSecurity::Nla);
-        assert_eq!(settings.reconnect_attempts, RDP_DEFAULT_RECONNECT_ATTEMPTS);
+        assert_eq!(config.connect_settings(), ConnectAttemptsSettings::RDP);
         assert_eq!(settings.scale.percent(), None);
         let channels = settings.channels();
         assert_eq!(channels, RdpChannelSettings::default());
@@ -2108,7 +2229,8 @@ mod tests {
             credential: None,
             proxy: None,
             security: Some(RdpSecurity::default()),
-            reconnect_attempts: Some(RDP_DEFAULT_RECONNECT_ATTEMPTS),
+            connect_timeout_secs: None,
+            connect_attempts: Some(ConnectAttemptsSettings::RDP.attempts),
             channels: RdpChannelSettings {
                 drive: Some(RdpDriveShare {
                     read_only: true,
@@ -2368,7 +2490,8 @@ port = 3389
             credential: None,
             proxy: None,
             security: None,
-            reconnect_attempts: None,
+            connect_timeout_secs: None,
+            connect_attempts: None,
             channels: RdpChannelOverrides::default(),
             action_bar: None,
             action_bar_position: None,
@@ -2434,6 +2557,8 @@ port = 3389
                 ..Default::default()
             }),
             ProtocolConfig::Telnet(TelnetSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 host: "host".into(),
                 port: Some(23),
                 terminal_type: Some("vt100".into()),
@@ -2457,13 +2582,16 @@ port = 3389
                 credential: Some(credential.into()),
                 proxy: Some(proxy.clone().into()),
                 security: Some(RdpSecurity::default()),
-                reconnect_attempts: Some(RDP_DEFAULT_RECONNECT_ATTEMPTS),
+                connect_timeout_secs: None,
+                connect_attempts: Some(ConnectAttemptsSettings::RDP.attempts),
                 channels: RdpChannelSettings::default().into(),
                 action_bar: None,
                 action_bar_position: None,
                 gateway: None,
             }),
             ProtocolConfig::Vnc(VncSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 host: "host".into(),
                 port: Some(5900),
                 display: VncDisplaySettings::default().into(),
@@ -2742,6 +2870,40 @@ port = 3389
             };
             assert_eq!((c.port, c.passive), (kept, None), "{security:?} {port}");
         }
+    }
+
+    #[test]
+    fn connect_units_holding_the_baseline_of_their_protocol_inherit_and_other_values_stay() {
+        let with = |protocol: ProtocolConfig, timeout: u16, attempts: u8| {
+            let mut session = Session {
+                protocol,
+                ..sample_session()
+            };
+            let (t, a) = session.protocol.connect_units_mut().expect("dials out");
+            (*t, *a) = (Some(timeout), Some(attempts));
+            session.clear_baseline_equal(Units::Behaviour);
+            session.protocol.connect_overrides().expect("dials out")
+        };
+        let rdp = || {
+            toml::from_str::<ProtocolConfig>("protocol = \"Rdp\"\nhost = \"desk\"\n").expect("rdp")
+        };
+        let ssh = || ProtocolConfig::Ssh(SshSessionConfig::default());
+
+        let baseline = with(ssh(), 10, 3);
+        assert_eq!((baseline.timeout_secs, baseline.attempts), (None, None));
+        let other = with(ssh(), 11, 4);
+        assert_eq!((other.timeout_secs, other.attempts), (Some(11), Some(4)));
+        // 10 x 3 is the baseline of SSH, not of RDP (30 x 5).
+        let rdp_other = with(rdp(), 10, 3);
+        assert_eq!(
+            (rdp_other.timeout_secs, rdp_other.attempts),
+            (Some(10), Some(3))
+        );
+        let rdp_baseline = with(rdp(), 30, 5);
+        assert_eq!(
+            (rdp_baseline.timeout_secs, rdp_baseline.attempts),
+            (None, None)
+        );
     }
 
     #[test]

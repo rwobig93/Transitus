@@ -246,6 +246,8 @@ impl SessionMapper {
             })
             .transpose()?;
         Ok(SshSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host,
             port: Some(port),
             auth_method: if credential.is_some() {
@@ -274,6 +276,8 @@ impl SessionMapper {
             .unwrap_or(DEFAULT_TERMINAL_TYPE)
             .to_owned();
         Ok(TelnetSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host,
             port: Some(port),
             terminal_type: Some(terminal_type),

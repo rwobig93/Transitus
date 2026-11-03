@@ -163,6 +163,8 @@ async fn a_telnet_connection_through_a_jump_host_asks_the_hops_password_for_its_
     let target = saved(
         "switch",
         ProtocolConfig::Telnet(TelnetSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "127.0.0.1".into(),
             port: Some(telnet.addr.port()),
             terminal_type: Some("vt100".into()),

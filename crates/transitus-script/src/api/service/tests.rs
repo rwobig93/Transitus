@@ -924,7 +924,7 @@ async fn forbidding_rdp_without_nla_rejects_saving_a_tls_only_session() {
             "credential": null,
             "proxy": null,
             "security": security,
-            "reconnect_attempts": 5
+            "connect_attempts": 5
         })
     };
 

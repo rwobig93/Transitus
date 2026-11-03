@@ -19,6 +19,8 @@ fn bare(host: &str) -> Session {
     session(
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: host.into(),
             port: None,
             display: Default::default(),

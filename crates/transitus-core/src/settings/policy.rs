@@ -3734,7 +3734,7 @@ mod tests {
         let mut rdp = RdpProtocolProfile::empty("Desktops".to_owned());
         rdp.id = ProtocolProfileId(Uuid::parse_str(PROVIDED_B).expect("uuid"));
         rdp.endpoint.port = Some(3390);
-        rdp.rdp.reconnect_attempts = Some(3);
+        rdp.connect.attempts = Some(3);
         let valid = [ProvidedProfile::Ssh(ssh), ProvidedProfile::Rdp(rdp)];
         #[derive(Serialize)]
         struct File<'a> {

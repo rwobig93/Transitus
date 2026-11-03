@@ -1419,6 +1419,8 @@ mod tests {
 
         let telnet = Session {
             protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 host: "switch".into(),
                 port: Some(23),
                 terminal_type: Some("vt100".into()),
@@ -1438,6 +1440,8 @@ mod tests {
         let jump = ssh_session("J", 22, None);
         let telnet_target = Session {
             protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 host: "switch".into(),
                 port: Some(23),
                 terminal_type: Some("vt100".into()),

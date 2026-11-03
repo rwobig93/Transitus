@@ -12,6 +12,7 @@ use std::path::Path;
 
 use crate::model::{
     AlgorithmChoice, CleartextOverrides, CleartextSettings, CleartextSources,
+    ConnectAttemptsOverrides, ConnectAttemptsSettings, ConnectAttemptsSources,
     ConnectThroughOverrides, ConnectThroughSettings, ConnectThroughSources, EndpointOverrides,
     EndpointSettings, EndpointSources, FtpOverrides, FtpProtocolProfile, FtpSettings, FtpSources,
     InheritUnit, KeepaliveOverrides, KeepaliveSettings, KeepaliveSources,
@@ -75,6 +76,7 @@ fn logging(on: bool) -> SessionLogging {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Layer {
     pub(super) endpoint: EndpointOverrides,
+    pub(super) connect: ConnectAttemptsOverrides,
     pub(super) ssh: SshConnectionOverrides,
     pub(super) ssh_extras: SshExtrasOverrides,
     pub(super) login: LoginOverrides,
@@ -98,6 +100,7 @@ impl Layer {
         let terminal = &session.terminal;
         let mut layer = Self {
             endpoint: protocol.endpoint_overrides().unwrap_or_default(),
+            connect: protocol.connect_overrides().unwrap_or_default(),
             login: protocol.login_overrides(),
             cleartext: protocol.cleartext_overrides().unwrap_or_default(),
             connect_through: protocol.connect_through_overrides().unwrap_or_default(),
@@ -149,6 +152,7 @@ impl Layer {
         let e = effective;
         Self {
             endpoint: group(e.endpoint.as_ref(), EndpointOverrides::complete),
+            connect: group(e.connect.as_ref(), ConnectAttemptsOverrides::complete),
             ssh: group(e.ssh.as_ref(), SshConnectionOverrides::complete),
             ssh_extras: group(e.ssh_extras.as_ref(), SshExtrasOverrides::complete),
             login: group(Some(&e.login), LoginOverrides::complete),
@@ -201,6 +205,10 @@ impl Layer {
         if let Some(proxy) = session.protocol.proxy_mut() {
             set(proxy, &self.connect_through.connect_through);
         }
+        if let Some((timeout_secs, attempts)) = session.protocol.connect_units_mut() {
+            set(timeout_secs, &self.connect.timeout_secs);
+            set(attempts, &self.connect.attempts);
+        }
         let port = &self.endpoint.port;
         let user_name = &self.login.user_name;
         let cleartext = &self.cleartext.allow_cleartext_credential;
@@ -248,7 +256,6 @@ impl Layer {
                 let rdp = &self.rdp;
                 set(&mut c.port, port);
                 set(&mut c.security, &rdp.security);
-                set(&mut c.reconnect_attempts, &rdp.reconnect_attempts);
                 set(&mut c.display.scale_percent, &rdp.scale);
                 set(&mut c.display.monitors, &rdp.monitors);
                 set(&mut c.channels.clipboard, &rdp.clipboard);
@@ -327,6 +334,11 @@ impl ProfileLayer {
         &self.layer.ssh_extras
     }
 
+    /// The connect timeout and attempts the profile sets; unset when its protocol has none.
+    pub fn connect(&self) -> &ConnectAttemptsOverrides {
+        &self.layer.connect
+    }
+
     /// The RDP units the profile sets; unset when its protocol is not RDP.
     pub fn rdp(&self) -> &RdpOverrides {
         &self.layer.rdp
@@ -347,6 +359,7 @@ impl ProfileLayer {
 #[derive(Clone, Copy, Default)]
 struct Uses {
     endpoint: bool,
+    connect: bool,
     ssh: bool,
     ssh_extras: bool,
     login: bool,
@@ -467,21 +480,21 @@ macro_rules! protocol_layers {
 
 protocol_layers! {
     SshProtocolProfile, Ssh {
-        endpoint, ssh, ssh_extras, login, connect_through, terminal, keepalive, tab_title
+        endpoint, connect, ssh, ssh_extras, login, connect_through, terminal, keepalive, tab_title
     }
-    SftpProtocolProfile, Sftp { endpoint, ssh, login, connect_through, keepalive, tab_title }
-    ScpProtocolProfile, Scp { endpoint, ssh, login, connect_through, keepalive, tab_title }
+    SftpProtocolProfile, Sftp { endpoint, connect, ssh, login, connect_through, keepalive, tab_title }
+    ScpProtocolProfile, Scp { endpoint, connect, ssh, login, connect_through, keepalive, tab_title }
     TelnetProtocolProfile, Telnet {
-        endpoint, telnet, login, cleartext, connect_through, terminal, keepalive, tab_title
+        endpoint, connect, telnet, login, cleartext, connect_through, terminal, keepalive, tab_title
     }
     SerialProtocolProfile, Serial { serial, login, terminal, tab_title }
     RdpProtocolProfile, Rdp {
-        endpoint, rdp, login, connect_through, remote_desktop, tab_title
+        endpoint, connect, rdp, login, connect_through, remote_desktop, tab_title
     }
     VncProtocolProfile, Vnc {
-        endpoint, vnc, login, cleartext, connect_through, remote_desktop, tab_title
+        endpoint, connect, vnc, login, cleartext, connect_through, remote_desktop, tab_title
     }
-    FtpProtocolProfile, Ftp { endpoint, ftp, login, cleartext, connect_through, tab_title }
+    FtpProtocolProfile, Ftp { endpoint, connect, ftp, login, cleartext, connect_through, tab_title }
     LocalShellProtocolProfile, LocalShell { terminal, tab_title }
 }
 
@@ -587,6 +600,7 @@ pub struct Effective<'a> {
     pub parent: Parent,
     pub notices: Vec<ResolveNotice>,
     pub endpoint: Option<Resolved<EndpointSettings, EndpointSources>>,
+    pub connect: Option<Resolved<ConnectAttemptsSettings, ConnectAttemptsSources>>,
     pub ssh: Option<Resolved<SshConnectionSettings, SshConnectionSources>>,
     pub ssh_extras: Option<Resolved<SshExtrasSettings, SshExtrasSources>>,
     pub login: Resolved<LoginSettings, LoginSources>,
@@ -624,6 +638,12 @@ impl Effective<'_> {
     /// The port to dial; `None` for serial.
     pub fn port(&self) -> Option<u16> {
         self.endpoint.as_ref()?.settings.port
+    }
+
+    /// How long a connect attempt may take and how many are made; `None` for serial and local
+    /// shells, which never dial out.
+    pub fn connect_attempts(&self) -> Option<&ConnectAttemptsSettings> {
+        Some(&self.connect.as_ref()?.settings)
     }
 
     /// Direct, or the hop to connect through, and its layer; `None` for serial.
@@ -823,6 +843,8 @@ impl ProtocolProfileSet {
         let ftp = uses
             .ftp
             .then(|| stack.fold(|l| &l.ftp, FtpOverrides::fold, &FtpSettings::builtin()));
+        let connect_baseline = ConnectAttemptsSettings::for_protocol(protocol);
+        debug_assert_eq!(uses.connect, connect_baseline.is_some());
         let endpoint_baseline = match protocol {
             ProfileProtocol::Ssh | ProfileProtocol::Sftp | ProfileProtocol::Scp => {
                 EndpointSettings::SSH
@@ -845,6 +867,9 @@ impl ProtocolProfileSet {
             endpoint: uses
                 .endpoint
                 .then(|| stack.fold(|l| &l.endpoint, EndpointOverrides::fold, &endpoint_baseline)),
+            connect: connect_baseline.map(|baseline| {
+                stack.fold(|l| &l.connect, ConnectAttemptsOverrides::fold, &baseline)
+            }),
             ssh: uses.ssh.then(|| {
                 stack.fold(
                     |l| &l.ssh,

@@ -6,14 +6,16 @@
 //! title; and so on). Host, name, description, notes and the serial device stay per session and
 //! are not part of any group.
 
+use std::{ops::RangeInclusive, time::Duration};
+
 use crate::model::inheritable;
 use crate::model::{
     AlgorithmChoice, ClipboardSharing, ColorProfileId, CredentialChoice, DataBits, FlowControl,
     FtpSecurity, HighlightProfileId, KeepaliveProfileId, KnockSequence, Parity, PortForwardSpec,
-    ProfileChoice, ProxyChoice, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpBarPosition, RdpChannelSettings,
-    RdpDriveShare, RdpGatewayChoice, RdpMonitorChoice, RdpScale, RdpSecurity, RdpShare,
-    RdpSmartCardShare, SessionLogging, SmartCardKey, Source, SshAuthMethod, StopBits, TabTitle,
-    TransferMode, VncClipboard, VncScaleMode, VncSecurityPreference, X11Settings,
+    ProfileChoice, ProfileProtocol, ProxyChoice, RdpBarPosition, RdpChannelSettings, RdpDriveShare,
+    RdpGatewayChoice, RdpMonitorChoice, RdpScale, RdpSecurity, RdpShare, RdpSmartCardShare,
+    SessionLogging, SmartCardKey, Source, SshAuthMethod, StopBits, TabTitle, TransferMode,
+    VncClipboard, VncScaleMode, VncSecurityPreference, X11Settings,
 };
 
 inheritable! {
@@ -280,8 +282,6 @@ inheritable! {
     /// RDP security, display and what the session shares with the server.
     pub struct RdpOverrides, RdpSettings, RdpSources {
         security: plain RdpSecurity,
-        /// Retries of a lost connection; 0 turns auto-reconnect off.
-        reconnect_attempts: plain u32,
         scale: plain RdpScale,
         monitors: plain RdpMonitorChoice,
         clipboard: plain ClipboardSharing,
@@ -298,7 +298,6 @@ impl RdpSettings {
     pub fn builtin() -> Self {
         Self {
             security: RdpSecurity::default(),
-            reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
             scale: RdpScale::FollowOs,
             monitors: RdpMonitorChoice::default(),
             clipboard: RdpChannelSettings::default().clipboard,
@@ -342,6 +341,93 @@ impl VncSettings {
             scale: VncScaleMode::Fit,
             clipboard: VncClipboard::default(),
         }
+    }
+}
+
+inheritable! {
+    /// How long one connect attempt may take and how many attempts are made (every protocol
+    /// that dials out). For RDP and VNC the attempts also bound the reconnects after a lost
+    /// connection.
+    pub struct ConnectAttemptsOverrides, ConnectAttemptsSettings, ConnectAttemptsSources {
+        /// Seconds one attempt may take; used clamped to [`ConnectAttemptsSettings::TIMEOUT_SECS`].
+        timeout_secs: plain u16,
+        /// Total attempts, the first included; used clamped to
+        /// [`ConnectAttemptsSettings::ATTEMPTS`].
+        attempts: plain u8,
+    }
+}
+
+impl ConnectAttemptsSettings {
+    /// The seconds one attempt may be given.
+    pub const TIMEOUT_SECS: RangeInclusive<u16> = 1..=300;
+    /// The total attempts a connect may make.
+    pub const ATTEMPTS: RangeInclusive<u8> = 1..=20;
+    /// The wait between one attempt failing and the next starting.
+    pub const PAUSE: Duration = Duration::from_secs(2);
+
+    /// The SSH, SFTP and SCP baseline.
+    pub const SSH: Self = Self {
+        timeout_secs: 10,
+        attempts: 3,
+    };
+    pub const TELNET: Self = Self {
+        timeout_secs: 15,
+        attempts: 3,
+    };
+    pub const FTP: Self = Self {
+        timeout_secs: 15,
+        attempts: 3,
+    };
+    pub const RDP: Self = Self {
+        timeout_secs: 30,
+        attempts: 5,
+    };
+    pub const VNC: Self = Self {
+        timeout_secs: 30,
+        attempts: 5,
+    };
+
+    /// The built-in baseline of `protocol`; `None` for the protocols that never dial out
+    /// (serial, local shell).
+    pub fn for_protocol(protocol: ProfileProtocol) -> Option<Self> {
+        match protocol {
+            ProfileProtocol::Ssh | ProfileProtocol::Sftp | ProfileProtocol::Scp => Some(Self::SSH),
+            ProfileProtocol::Telnet => Some(Self::TELNET),
+            ProfileProtocol::Ftp => Some(Self::FTP),
+            ProfileProtocol::Rdp => Some(Self::RDP),
+            ProfileProtocol::Vnc => Some(Self::VNC),
+            ProfileProtocol::Serial | ProfileProtocol::LocalShell => None,
+        }
+    }
+
+    /// How long one attempt may take.
+    pub fn per_attempt(&self) -> Duration {
+        let (min, max) = (*Self::TIMEOUT_SECS.start(), *Self::TIMEOUT_SECS.end());
+        Duration::from_secs(self.timeout_secs.clamp(min, max).into())
+    }
+
+    /// `count` held to [`Self::ATTEMPTS`].
+    pub fn clamp_attempts(count: u32) -> u8 {
+        let (min, max) = (*Self::ATTEMPTS.start(), *Self::ATTEMPTS.end());
+        u8::try_from(count).map_or(max, |count| count.clamp(min, max))
+    }
+
+    /// The total attempts to make, the first included.
+    pub fn max_attempts(&self) -> u32 {
+        Self::clamp_attempts(self.attempts.into()).into()
+    }
+
+    /// The longest a connect can take: every attempt in full and the pauses between them.
+    pub fn total_budget(&self) -> Duration {
+        let attempts = self.max_attempts();
+        self.per_attempt() * attempts + Self::PAUSE * (attempts - 1)
+    }
+}
+
+impl ConnectAttemptsOverrides {
+    /// This overlay over `baseline` (one of the [`ConnectAttemptsSettings`] constants).
+    pub fn effective(&self, baseline: &ConnectAttemptsSettings) -> ConnectAttemptsSettings {
+        Self::fold(&[(Source::Session, self)], baseline).0
     }
 }
 
@@ -711,7 +797,6 @@ mod tests {
     fn full_rdp() -> RdpSettings {
         RdpSettings {
             security: RdpSecurity::TlsOnly,
-            reconnect_attempts: 0,
             scale: RdpScale::Percent(150),
             monitors: RdpMonitorChoice {
                 on_monitors: true,
@@ -1230,6 +1315,14 @@ mod tests {
         );
         check_group!(FtpOverrides, full_ftp(), FtpSettings::builtin());
         check_group!(
+            ConnectAttemptsOverrides,
+            ConnectAttemptsSettings {
+                timeout_secs: 7,
+                attempts: 2
+            },
+            ConnectAttemptsSettings::SSH
+        );
+        check_group!(
             CleartextOverrides,
             CleartextSettings {
                 allow_cleartext_credential: true
@@ -1294,6 +1387,100 @@ mod tests {
         assert_eq!(
             EndpointOverrides::complete(&EndpointSettings::FTP).port,
             None
+        );
+    }
+
+    #[test]
+    fn connect_attempts_baselines_differ_by_protocol_and_serial_and_local_shell_have_none() {
+        let expected = [
+            (ProfileProtocol::Ssh, 10, 3),
+            (ProfileProtocol::Sftp, 10, 3),
+            (ProfileProtocol::Scp, 10, 3),
+            (ProfileProtocol::Telnet, 15, 3),
+            (ProfileProtocol::Ftp, 15, 3),
+            (ProfileProtocol::Rdp, 30, 5),
+            (ProfileProtocol::Vnc, 30, 5),
+        ];
+        for (protocol, timeout_secs, attempts) in expected {
+            assert_eq!(
+                ConnectAttemptsSettings::for_protocol(protocol),
+                Some(ConnectAttemptsSettings {
+                    timeout_secs,
+                    attempts
+                }),
+                "{protocol:?}"
+            );
+        }
+        assert_eq!(
+            ConnectAttemptsSettings::for_protocol(ProfileProtocol::Serial),
+            None
+        );
+        assert_eq!(
+            ConnectAttemptsSettings::for_protocol(ProfileProtocol::LocalShell),
+            None
+        );
+    }
+
+    #[test]
+    fn connect_attempts_are_used_clamped_and_the_budget_counts_the_pauses() {
+        let settings = |timeout_secs, attempts| ConnectAttemptsSettings {
+            timeout_secs,
+            attempts,
+        };
+        let ssh = ConnectAttemptsSettings::SSH;
+        assert_eq!(ssh.per_attempt(), Duration::from_secs(10));
+        assert_eq!(ssh.max_attempts(), 3);
+        // 3 attempts of 10 s and two 2 s pauses.
+        assert_eq!(ssh.total_budget(), Duration::from_secs(34));
+        assert_eq!(settings(10, 1).total_budget(), Duration::from_secs(10));
+
+        assert_eq!(settings(0, 0).per_attempt(), Duration::from_secs(1));
+        assert_eq!(settings(0, 0).max_attempts(), 1);
+        assert_eq!(settings(0, 0).total_budget(), Duration::from_secs(1));
+        assert_eq!(settings(9000, 200).per_attempt(), Duration::from_secs(300));
+        assert_eq!(settings(9000, 200).max_attempts(), 20);
+    }
+
+    #[test]
+    fn connect_attempts_resolve_unit_by_unit_and_write_their_session_keys() {
+        let session = ConnectAttemptsOverrides {
+            timeout_secs: Some(5),
+            attempts: None,
+        };
+        let profile = ConnectAttemptsOverrides {
+            timeout_secs: Some(20),
+            attempts: Some(2),
+        };
+        let (settings, sources) = ConnectAttemptsOverrides::fold(
+            &[(Source::Session, &session), (Source::Profile, &profile)],
+            &ConnectAttemptsSettings::RDP,
+        );
+        assert_eq!(
+            settings,
+            ConnectAttemptsSettings {
+                timeout_secs: 5,
+                attempts: 2
+            }
+        );
+        assert_eq!(
+            (sources.timeout_secs, sources.attempts),
+            (Source::Session, Source::Profile)
+        );
+        let (settings, sources) =
+            ConnectAttemptsOverrides::fold(&[], &ConnectAttemptsSettings::RDP);
+        assert_eq!(settings, ConnectAttemptsSettings::RDP);
+        assert_eq!(sources.attempts, Source::BuiltIn);
+
+        let text = toml::to_string(&profile).expect("toml");
+        assert_eq!(
+            text,
+            "timeout_secs = 20
+attempts = 2
+"
+        );
+        assert_eq!(
+            toml::to_string(&ConnectAttemptsOverrides::default()).expect("toml"),
+            ""
         );
     }
 
@@ -1387,7 +1574,6 @@ mod tests {
             RdpSettings::builtin(),
             RdpSettings {
                 security: RdpSecurity::Nla,
-                reconnect_attempts: 5,
                 scale: RdpScale::FollowOs,
                 monitors: RdpMonitorChoice {
                     on_monitors: false,
@@ -1475,5 +1661,7 @@ mod tests {
         defs::<VncSettings>();
         defs::<RemoteDesktopUiSettings>();
         defs::<FtpSettings>();
+        defs::<ConnectAttemptsOverrides>();
+        defs::<ConnectAttemptsSettings>();
     }
 }

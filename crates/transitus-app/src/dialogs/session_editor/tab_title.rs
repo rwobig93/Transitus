@@ -243,6 +243,8 @@ mod tests {
             (
                 ProtocolKind::Telnet,
                 ProtocolConfig::Telnet(TelnetSessionConfig {
+                    connect_timeout_secs: None,
+                    connect_attempts: None,
                     host: "h".to_owned(),
                     port: Some(23),
                     terminal_type: Some("xterm".to_owned()),

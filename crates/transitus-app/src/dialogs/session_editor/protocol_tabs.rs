@@ -41,10 +41,11 @@ use std::fmt;
 use iced::Element;
 use iced::widget::{column, row, text};
 use transitus_core::model::{
-    AlgorithmChoice, FtpSettings, InlineAlgorithms, LoginSettings, RDP_MAX_SCALE_PERCENT,
-    RDP_MIN_SCALE_PERCENT, RdpSettings, RemoteDesktopUiSettings, SerialLineSettings, SmartCardKey,
-    SmartCardKeyChoice, SshConnectionSettings, SshExtrasSettings, SshSessionOptions,
-    TelnetSettings, VncClipboard, VncScaleMode, VncSecurityPreference, VncSettings,
+    AlgorithmChoice, ConnectAttemptsSettings, FtpSettings, InlineAlgorithms, LoginSettings,
+    RDP_MAX_SCALE_PERCENT, RDP_MIN_SCALE_PERCENT, RdpSettings, RemoteDesktopUiSettings,
+    SerialLineSettings, SmartCardKey, SmartCardKeyChoice, SshConnectionSettings, SshExtrasSettings,
+    SshSessionOptions, TelnetSettings, VncClipboard, VncScaleMode, VncSecurityPreference,
+    VncSettings,
 };
 use transitus_core::model::{
     ClipboardSharing, RdpBarPosition, RdpChannelOverrides, RdpDriveShare, RdpMonitorChoice,
@@ -999,9 +1000,6 @@ impl GatewayForm {
     }
 }
 
-/// The most auto-reconnect attempts a session may ask for.
-const MAX_RDP_RECONNECTS: u32 = transitus_core::model::RDP_MAX_RECONNECT_ATTEMPTS;
-
 /// The RDP tab (7-2): NLA (on by default; off is the legacy opt-out with a standing warning),
 /// the desktop scale override and the auto-reconnect attempts.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1048,11 +1046,7 @@ impl RdpForm {
                     .map(|percent| percent.to_string())
                     .unwrap_or_default()
             })),
-            reconnects: Unit::new(
-                config
-                    .reconnect_attempts
-                    .map(|attempts| attempts.to_string()),
-            ),
+            reconnects: Unit::new(config.connect_attempts.map(|attempts| attempts.to_string())),
             monitors: Unit::new(config.display.monitors.clone()),
             clipboard: Unit::new(channels.clipboard),
             drive: DriveForm::from_config(&channels.drive),
@@ -1135,12 +1129,12 @@ impl RdpForm {
     }
 
     /// The reconnect attempts the draft sets: `Ok(None)` while they inherit.
-    fn reconnects(&self) -> Result<Option<u32>, ()> {
+    fn reconnects(&self) -> Result<Option<u8>, ()> {
         self.reconnects.get().map_or(Ok(None), |text| {
             text.trim()
-                .parse::<u32>()
+                .parse::<u8>()
                 .ok()
-                .filter(|attempts| *attempts <= MAX_RDP_RECONNECTS)
+                .filter(|attempts| ConnectAttemptsSettings::ATTEMPTS.contains(attempts))
                 .map(Some)
                 .ok_or(())
         })
@@ -1168,7 +1162,7 @@ impl RdpForm {
         if policy.allows(FieldId::RdpReconnects)
             && let Ok(attempts) = self.reconnects()
         {
-            config.reconnect_attempts = attempts;
+            config.connect_attempts = attempts;
         }
         if policy.allows(FieldId::RdpMonitors)
             && self
@@ -1550,6 +1544,8 @@ impl ProtocolForms {
 /// inheritable setting unset.
 fn blank_ssh(port: u16) -> SshSessionConfig {
     SshSessionConfig {
+        connect_timeout_secs: None,
+        connect_attempts: None,
         host: String::new(),
         port: Some(port),
         auth_method: None,
@@ -1566,6 +1562,8 @@ fn blank_ssh(port: u16) -> SshSessionConfig {
 /// setting unset.
 fn blank_ftp(port: u16) -> FtpSessionConfig {
     FtpSessionConfig {
+        connect_timeout_secs: None,
+        connect_attempts: None,
         host: String::new(),
         port: Some(port),
         security: None,
@@ -1587,6 +1585,8 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
         ProtocolKind::Scp => ProtocolConfig::Scp(blank_ssh(default_port)),
         ProtocolKind::Ftp => ProtocolConfig::Ftp(blank_ftp(default_port)),
         ProtocolKind::Telnet => ProtocolConfig::Telnet(TelnetSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: String::new(),
             port: Some(default_port),
             terminal_type: None,
@@ -1609,7 +1609,8 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
             display: RdpDisplayOverrides::default(),
             channels: RdpChannelOverrides::default(),
             security: None,
-            reconnect_attempts: None,
+            connect_timeout_secs: None,
+            connect_attempts: None,
             credential: None,
             proxy: None,
             action_bar: None,
@@ -1617,6 +1618,8 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
             gateway: None,
         }),
         ProtocolKind::Vnc => ProtocolConfig::Vnc(VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: String::new(),
             port: Some(default_port),
             display: VncDisplayOverrides::default(),
@@ -2015,10 +2018,10 @@ fn rdp_view<'a>(
         source: scale.source,
     };
     let reconnects = rows.inherited(
-        group,
-        RdpSettings::builtin,
-        |s| &s.reconnect_attempts,
-        |r| r.reconnect_attempts,
+        effective.connect.as_ref(),
+        || ConnectAttemptsSettings::RDP,
+        |s| &s.attempts,
+        |r| r.attempts,
     );
     let inherited_reconnects = Inherited {
         value: reconnects.value.to_string(),
@@ -3407,7 +3410,7 @@ mod tests {
         assert!(!forms.rdp.nla.is_set(), "NLA is inherited, not stored");
         forms.edit(ProtocolEdit::Rdp(RdpEdit::Nla(false)));
         forms.edit(ProtocolEdit::Rdp(RdpEdit::Scale("150 %".into())));
-        forms.edit(ProtocolEdit::Rdp(RdpEdit::Reconnects("0".into())));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Reconnects("1".into())));
         assert!(forms.validate(ProtocolKind::Rdp, &none()).is_empty());
 
         let mut config = ProtocolConfig::Rdp(stored);
@@ -3418,7 +3421,7 @@ mod tests {
         };
         assert_eq!(saved.settings().security, RdpSecurity::TlsOnly);
         assert_eq!(saved.display.scale_percent, Some(RdpScale::Percent(150)));
-        assert_eq!(saved.reconnect_attempts, Some(0));
+        assert_eq!(saved.connect_attempts, Some(1));
         assert_eq!(
             ProtocolForms::from_config(&ProtocolConfig::Rdp(saved))
                 .rdp
@@ -3638,7 +3641,7 @@ mod tests {
         assert_eq!(changed.display.scale_percent, Some(RdpScale::Percent(125)));
         assert_eq!(changed.channels.clipboard, Some(ClipboardSharing::Off));
         assert_eq!(
-            (changed.security, changed.reconnect_attempts),
+            (changed.security, changed.connect_attempts),
             (None, None),
             "units left alone stay unset"
         );
@@ -4975,7 +4978,6 @@ mod tests {
             let rdp = RdpProtocolProfile {
                 rdp: RdpOverrides {
                     security: Some(RdpSecurity::TlsOnly),
-                    reconnect_attempts: Some(0),
                     scale: Some(RdpScale::FollowOs),
                     clipboard: Some(ClipboardSharing::Off),
                     drive: Some(RdpShare::Off),

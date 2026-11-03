@@ -207,6 +207,8 @@ mod tests {
 
     fn vnc_as(host: &str, port: u16, proxy: Option<ProxyRef>, username: &str) -> ProtocolConfig {
         ProtocolConfig::Vnc(VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: host.into(),
             port: Some(port),
             display: VncDisplaySettings {

@@ -820,6 +820,8 @@ fn quick_session(
     let host = request.host.clone();
     let port = request.port_typed.then_some(request.port);
     let ssh = || SshSessionConfig {
+        connect_timeout_secs: None,
+        connect_attempts: None,
         host: host.clone(),
         port,
         auth_method: None,
@@ -834,6 +836,8 @@ fn quick_session(
         QuickProtocol::Ssh => ProtocolConfig::Ssh(ssh()),
         QuickProtocol::Sftp => ProtocolConfig::Sftp(ssh()),
         QuickProtocol::Telnet => ProtocolConfig::Telnet(TelnetSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host,
             port,
             terminal_type: None,
@@ -842,6 +846,8 @@ fn quick_session(
             allow_cleartext_credential: None,
         }),
         QuickProtocol::Ftp => ProtocolConfig::Ftp(FtpSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host,
             port,
             security: None,
@@ -1121,6 +1127,8 @@ mod resolving_lookup_tests {
             folder: None,
             tags: Vec::new(),
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 host: format!("{name}.lan"),
                 port: None,
                 auth_method: None,
@@ -2079,6 +2087,8 @@ mod tests {
 
         let telnet = Session {
             protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 host: "switch.lan".into(),
                 port: Some(23),
                 terminal_type: None,
@@ -2194,7 +2204,8 @@ mod tests {
                 "rdp",
                 RdpTarget {
                     scale_percent: Some(150),
-                    reconnect_attempts: 0,
+                    // A stored 0 (reconnecting off) reads as one attempt.
+                    reconnect_attempts: 1,
                     ..expected(
                         9,
                         "desktop",
@@ -2667,6 +2678,8 @@ mod tests {
         let jump = ssh_session("bastion", None);
         let mut target = ssh_session("switch", None);
         target.protocol = ProtocolConfig::Telnet(TelnetSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "switch.lan".into(),
             port: Some(23),
             terminal_type: Some("xterm".into()),
@@ -3374,7 +3387,8 @@ mod tests {
                     credential: None,
                     proxy: None,
                     security: Some(Default::default()),
-                    reconnect_attempts: Some(3),
+                    connect_timeout_secs: None,
+                    connect_attempts: Some(3),
                     channels: Default::default(),
                     action_bar: None,
                     action_bar_position: None,
@@ -3387,6 +3401,8 @@ mod tests {
             with_protocol(
                 "kvm",
                 ProtocolConfig::Vnc(VncSessionConfig {
+                    connect_timeout_secs: None,
+                    connect_attempts: None,
                     host: host.into(),
                     port: Some(5901),
                     display: Default::default(),

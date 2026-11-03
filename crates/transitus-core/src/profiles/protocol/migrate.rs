@@ -31,9 +31,16 @@
 //! and older installs alike get it here. An older build drops the `local_shell` key of the
 //! protocol defaults on its next save; local shells then use the built-in profile.
 //!
+//! Step 5 moves the `reconnect_attempts` of stored RDP profiles (retries, 0 for off) into the
+//! connect attempts unit (`[connect]`, total attempts held to 1-20, so 0 becomes 1), the unit that
+//! also bounds RDP and VNC reconnects. The store keeps each rewritten file as its previous backup,
+//! so the step makes no copy of its own. Sessions need no step: their file reader takes the old
+//! key.
+//!
 //! Every run copies the files first, once, before the first step it applies that rewrites them
-//! (steps 1-3). Step 4 only adds a profile and the `local_shell` default key, so a run where it is
-//! the only step left makes no copy.
+//! (steps 1-3). Steps 4 and 5 only add a profile and the `local_shell` default key or leave the
+//! previous file as the store backup, so a run where they are
+//! the only steps left makes no copy.
 
 use std::fs;
 use std::io;
@@ -51,6 +58,7 @@ use crate::model::{
     Session, SessionLogging, SftpProtocolProfile, SshConfigProfile, SshConfigProfileId,
     SshProtocolProfile, TabTitle, TabTitleMode, TabTitleSettings, TelnetProtocolProfile,
     TerminalGroupSettings, TerminalOverrides, Units, VncProtocolProfile,
+    adopt_legacy_reconnect_attempts,
 };
 use crate::paths::AppPaths;
 use crate::profiles::defaults::ProfileDefaults;
@@ -77,17 +85,24 @@ pub const SETTINGS_TO_PROFILES: u32 = 3;
 /// Step 4: a Local shell default profile with the terminal group of the SSH default profile.
 pub const LOCAL_SHELL_DEFAULT_PROFILE: u32 = 4;
 
+/// Step 5: the `reconnect_attempts` of stored RDP profiles become their connect attempts.
+pub const RDP_RECONNECTS_TO_CONNECT_ATTEMPTS: u32 = 5;
+
 /// Every step, in the order they apply.
-const STEPS: [u32; 4] = [
+const STEPS: [u32; 5] = [
     SESSIONS_TO_SCHEMA_2,
     KIND_DEFAULTS_TO_PROFILES,
     SETTINGS_TO_PROFILES,
     LOCAL_SHELL_DEFAULT_PROFILE,
+    RDP_RECONNECTS_TO_CONNECT_ATTEMPTS,
 ];
 
 /// Whether `step` rewrites files an older build reads, so the run copies them before it.
 fn needs_snapshot(step: u32) -> bool {
-    step != LOCAL_SHELL_DEFAULT_PROFILE
+    !matches!(
+        step,
+        LOCAL_SHELL_DEFAULT_PROFILE | RDP_RECONNECTS_TO_CONNECT_ATTEMPTS
+    )
 }
 
 const RECORD_FILE: &str = "migrations.toml";
@@ -149,6 +164,8 @@ pub struct MigrationOutcome {
     pub profiles_seeded: usize,
     /// The Local shell default profile this run made.
     pub local_shell_default: Option<ProtocolProfileId>,
+    /// How many stored RDP profiles this run gave connect attempts from their reconnect attempts.
+    pub rdp_profiles_adopted: usize,
     pub failure: Option<StepFailure>,
 }
 
@@ -249,6 +266,12 @@ impl MigrationRunner {
                 snapshot = ?outcome.snapshot,
                 profiles = outcome.profiles_seeded,
                 "the Settings values moved into the protocol default profiles"
+            );
+        } else if step == RDP_RECONNECTS_TO_CONNECT_ATTEMPTS {
+            outcome.rdp_profiles_adopted = self.adopt_rdp_reconnect_attempts()?;
+            tracing::info!(
+                profiles = outcome.rdp_profiles_adopted,
+                "the RDP reconnect attempts became connect attempts"
             );
         } else {
             outcome.local_shell_default = self.ensure_local_shell_default()?;
@@ -378,6 +401,39 @@ impl MigrationRunner {
         ensure_default_with::<LocalShellProtocolProfile>(root, |profile| {
             profile.terminal = terminal;
         })
+    }
+
+    /// Saves every stored RDP profile whose file still holds a `reconnect_attempts` with the
+    /// value as its connect attempts; returns how many it saved. A file that cannot be read is
+    /// left as it is.
+    fn adopt_rdp_reconnect_attempts(&self) -> Result<usize, String> {
+        let failed =
+            |err: &dyn std::fmt::Display| format!("the RDP profiles could not be updated: {err}");
+        let store = TypedStore::<RdpProtocolProfile>::open(&self.data_dir, MAX_BACKUPS)
+            .map_err(|err| failed(&err))?;
+        let mut adopted = 0;
+        for id in store.list().map_err(|err| failed(&err))? {
+            let path = store.dir().join(format!("{}.toml", id.0));
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(mut table) = toml::from_str::<toml::Table>(&text) else {
+                continue;
+            };
+            if !adopt_legacy_reconnect_attempts(&mut table) {
+                continue;
+            }
+            match table.try_into::<RdpProtocolProfile>() {
+                Ok(profile) => {
+                    store.save(&profile).map_err(|err| failed(&err))?;
+                    adopted += 1;
+                }
+                Err(err) => {
+                    tracing::warn!(?id, error = %err, "a protocol profile file is not readable");
+                }
+            }
+        }
+        Ok(adopted)
     }
 
     /// Rewrites every schema 1 session file as schema 2; returns how many it rewrote. A file

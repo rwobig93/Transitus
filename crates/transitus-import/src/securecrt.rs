@@ -45,10 +45,9 @@ use std::path::{Path, PathBuf};
 
 use transitus_core::model::{
     DataBits, FlowControl, Folder, FolderId, FtpSecurity, FtpSessionConfig, LocalShellConfig,
-    Parity, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelSettings,
-    RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SerialSessionConfig, Session, SessionId,
-    SshAuthMethod, SshSessionConfig, StopBits, TelnetSessionConfig, TerminalSettings, TransferMode,
-    Units,
+    Parity, ProtocolConfig, RdpChannelSettings, RdpDisplayOverrides, RdpSecurity, RdpSessionConfig,
+    SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig, StopBits,
+    TelnetSessionConfig, TerminalSettings, TransferMode, Units,
 };
 use transitus_vault::{EntryKind, VaultEntry};
 
@@ -843,6 +842,8 @@ impl MappedSession {
             Kind::Telnet => {
                 read_firewall(fields)?;
                 ProtocolConfig::Telnet(TelnetSessionConfig {
+                    connect_timeout_secs: None,
+                    connect_attempts: None,
                     host: host.clone(),
                     port: Some(port),
                     terminal_type: Some(terminal_type(fields)?),
@@ -858,7 +859,8 @@ impl MappedSession {
                 credential: None,
                 proxy: None,
                 security: Some(RdpSecurity::default()),
-                reconnect_attempts: Some(RDP_DEFAULT_RECONNECT_ATTEMPTS),
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 channels: RdpChannelSettings::default().into(),
                 action_bar: None,
                 action_bar_position: None,

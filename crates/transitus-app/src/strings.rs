@@ -2219,7 +2219,7 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::RdpScaleInvalid => {
             "The desktop scale is a whole percentage from 100 to 500, or empty"
         }
-        ErrorKind::RdpReconnectsInvalid => "Reconnect attempts are a whole number from 0 to 20",
+        ErrorKind::RdpReconnectsInvalid => "Reconnect attempts are a whole number from 1 to 20",
         ErrorKind::RdpGatewayHostEmpty => "Enter the gateway host",
         ErrorKind::RdpGatewayHostInvalid => "That is not a valid gateway host name or address",
         ErrorKind::RdpGatewayPortInvalid => "The gateway port must be a number from 1 to 65535",
@@ -5036,7 +5036,7 @@ pub const EDITOR_RDP_NLA_OFF: &str = "Without NLA the server's logon screen is e
 pub const EDITOR_RDP_SCALE: &str = "Desktop scale (%)";
 pub const EDITOR_RDP_SCALE_PLACEHOLDER: &str = "Follow the screen";
 pub const EDITOR_RDP_RECONNECTS: &str = "Reconnect attempts";
-pub const EDITOR_RDP_RECONNECTS_PLACEHOLDER: &str = "0 turns auto-reconnect off";
+pub const EDITOR_RDP_RECONNECTS_PLACEHOLDER: &str = "1 to 20";
 
 pub fn rdp_account_intro(endpoint: &str) -> String {
     format!("Account for {endpoint}")

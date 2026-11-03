@@ -138,7 +138,6 @@ impl ProtocolUnits for RdpProtocolProfile {
         if let ProtocolConfig::Rdp(config) = config {
             let RdpOverrides {
                 security,
-                reconnect_attempts,
                 scale,
                 monitors,
                 clipboard,
@@ -150,7 +149,8 @@ impl ProtocolUnits for RdpProtocolProfile {
             config.action_bar_position = action_bar_position;
             config.gateway = gateway;
             config.security = security;
-            config.reconnect_attempts = reconnect_attempts;
+            config.connect_timeout_secs = self.connect.timeout_secs;
+            config.connect_attempts = self.connect.attempts;
             config.display.scale_percent = scale;
             config.display.monitors = monitors;
             config.channels = RdpChannelOverrides {
@@ -165,6 +165,7 @@ impl ProtocolUnits for RdpProtocolProfile {
     fn store_units(&mut self, config: &ProtocolConfig) {
         if let ProtocolConfig::Rdp(config) = config {
             self.rdp = config.overrides();
+            self.connect = config.connect_overrides();
             self.remote_desktop.action_bar = config.action_bar;
         }
     }

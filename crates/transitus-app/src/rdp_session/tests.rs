@@ -60,7 +60,8 @@ fn rdp(security: RdpSecurity, proxy: Option<ProxyRef>) -> ProtocolConfig {
         credential: None,
         proxy: proxy.map(Into::into),
         security: Some(security),
-        reconnect_attempts: Some(3),
+        connect_timeout_secs: None,
+        connect_attempts: Some(3),
         channels: Default::default(),
         action_bar: None,
         action_bar_position: None,
@@ -156,6 +157,8 @@ fn a_saved_rdp_session_becomes_a_target_and_other_protocols_are_left_alone() {
 
     let telnet = saved(ProtocolConfig::Telnet(
         transitus_core::model::TelnetSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "h".into(),
             port: Some(23),
             terminal_type: Some("xterm".into()),

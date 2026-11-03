@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use transitus_core::model::{
-    CleartextSettings, ConnectThroughSettings, EndpointSettings, FtpSettings, KeepaliveSettings,
-    LoginSettings, ProfileProtocol, RdpSettings, RemoteDesktopUiSettings, SerialLineSettings,
-    Session, SessionId, Source, SshConnectionSettings, SshExtrasSettings, TabTitleSettings,
-    TelnetSettings, TerminalGroupSettings, VncSettings,
+    CleartextSettings, ConnectAttemptsSettings, ConnectThroughSettings, EndpointSettings,
+    FtpSettings, KeepaliveSettings, LoginSettings, ProfileProtocol, RdpSettings,
+    RemoteDesktopUiSettings, SerialLineSettings, Session, SessionId, Source, SshConnectionSettings,
+    SshExtrasSettings, TabTitleSettings, TelnetSettings, TerminalGroupSettings, VncSettings,
 };
 use transitus_core::profiles::Effective;
 use transitus_core::profiles::protocol::{FieldSource, Parent, ResolveNotice};
@@ -96,6 +96,10 @@ pub struct EffectiveSettings {
     /// The port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<EndpointSettings>,
+    /// How long one connect attempt may take (`timeout_secs`) and how many attempts are made
+    /// (`attempts`); left out for serial and local shell sessions, which never dial out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect: Option<ConnectAttemptsSettings>,
     /// How an SSH, SFTP or SCP session negotiates the connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<SshConnectionSettings>,
@@ -174,6 +178,10 @@ impl EffectiveSession {
             "endpoint",
             sources_of(e.endpoint.as_ref().map(|r| &r.sources)),
         );
+        add(
+            "connect",
+            sources_of(e.connect.as_ref().map(|r| &r.sources)),
+        );
         add("ssh", sources_of(e.ssh.as_ref().map(|r| &r.sources)));
         add(
             "ssh_extras",
@@ -208,6 +216,7 @@ impl EffectiveSession {
         add("ftp", sources_of(e.ftp.as_ref().map(|r| &r.sources)));
         let settings = EffectiveSettings {
             endpoint: e.endpoint.as_ref().map(|r| r.settings.clone()),
+            connect: e.connect.as_ref().map(|r| r.settings.clone()),
             ssh: e.ssh.as_ref().map(|r| r.settings.clone()),
             ssh_extras: e.ssh_extras.as_ref().map(|r| r.settings.clone()),
             login: e.login.settings.clone(),

@@ -6844,7 +6844,8 @@ mod tests {
                     credential: Some(credential.into()),
                     proxy: None,
                     security: Some(RdpSecurity::Nla),
-                    reconnect_attempts: Some(3),
+                    connect_timeout_secs: None,
+                    connect_attempts: Some(3),
                     channels: Default::default(),
                     action_bar: None,
                     action_bar_position: None,
@@ -6857,6 +6858,8 @@ mod tests {
             save_session(
                 dir,
                 ProtocolConfig::Vnc(VncSessionConfig {
+                    connect_timeout_secs: None,
+                    connect_attempts: None,
                     host: "127.0.0.1".into(),
                     port: Some(port),
                     display: VncDisplaySettings::default().into(),
@@ -10203,6 +10206,8 @@ mod tests {
             folder: Some(FolderId::random()),
             tags: Vec::new(),
             protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 host: "switch.lan".into(),
                 port: Some(23),
                 terminal_type: Some("vt100".into()),

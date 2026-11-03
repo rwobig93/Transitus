@@ -23,7 +23,8 @@ fn bare(host: &str) -> Session {
         credential: None,
         proxy: None,
         security: None,
-        reconnect_attempts: None,
+        connect_timeout_secs: None,
+        connect_attempts: None,
         channels: Default::default(),
         action_bar: None,
         action_bar_position: None,
@@ -290,7 +291,7 @@ fn a_profile_provides_what_the_session_leaves_unset() {
         profile.endpoint.port = Some(3391);
         profile.rdp.security = Some(RdpSecurity::TlsOnly);
         profile.rdp.scale = Some(RdpScale::Percent(125));
-        profile.rdp.reconnect_attempts = Some(9);
+        profile.connect.attempts = Some(9);
         profile.rdp.clipboard = Some(ClipboardSharing::Off);
         profile.rdp.drive = Some(RdpShare::On(RdpDriveShare::new(share.path())));
         profile.rdp.smartcard = Some(RdpShare::On(RdpSmartCardShare {
@@ -338,7 +339,7 @@ fn what_the_session_sets_wins_over_the_profile() {
         profile.endpoint.port = Some(3391);
         profile.rdp.security = Some(RdpSecurity::TlsOnly);
         profile.rdp.scale = Some(RdpScale::Percent(125));
-        profile.rdp.reconnect_attempts = Some(9);
+        profile.connect.attempts = Some(9);
         profile.rdp.clipboard = Some(ClipboardSharing::Off);
     });
     let mut session = saved(rdp(RdpSecurity::Nla, None));
@@ -595,7 +596,7 @@ fn an_automatic_reconnect_follows_an_edited_profile() {
     assert!(matches!(hook.refresh(), Refreshed::Keep), "nothing edited");
 
     desk.default_profile(|profile| {
-        profile.rdp.reconnect_attempts = Some(8);
+        profile.connect.attempts = Some(8);
         profile.rdp.security = Some(RdpSecurity::TlsOnly);
     });
     let Refreshed::Update(next) = hook.refresh() else {
@@ -629,7 +630,7 @@ fn a_quick_connect_takes_the_behaviour_and_port_of_the_default_profile() {
         profile.endpoint.port = Some(3391);
         profile.rdp.security = Some(RdpSecurity::TlsOnly);
         profile.rdp.scale = Some(RdpScale::Percent(125));
-        profile.rdp.reconnect_attempts = Some(9);
+        profile.connect.attempts = Some(9);
     });
     let profiles = desk.rdp.profiles.load(Some(desk.dir.path()));
     let quick = |port_typed, request: &QuickConnect| {

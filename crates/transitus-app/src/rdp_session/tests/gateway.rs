@@ -427,7 +427,7 @@ fn a_reconnect_after_the_gateway_was_removed_stops_instead_of_going_direct() {
 
     if let ProtocolConfig::Rdp(config) = &mut session.protocol {
         config.gateway = Some(RdpGatewayChoice::None);
-        config.reconnect_attempts = Some(7);
+        config.connect_attempts = Some(7);
     }
     TypedStore::<Session>::open(dir.path(), STORE_BACKUPS)
         .expect("store")
@@ -460,7 +460,7 @@ fn an_unchanged_gateway_follows_other_edits_through_the_gateway_leg() {
     ));
 
     if let ProtocolConfig::Rdp(config) = &mut session.protocol {
-        config.reconnect_attempts = Some(7);
+        config.connect_attempts = Some(7);
     }
     TypedStore::<Session>::open(dir.path(), STORE_BACKUPS)
         .expect("store")

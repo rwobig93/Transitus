@@ -6,9 +6,8 @@ use std::path::Path;
 
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    Folder, FolderId, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpSessionConfig, Session,
-    SessionId, SshAuthMethod, SshSessionConfig, TelnetSessionConfig, TerminalSettings,
-    VncSessionConfig,
+    Folder, FolderId, ProtocolConfig, RdpSessionConfig, Session, SessionId, SshAuthMethod,
+    SshSessionConfig, TelnetSessionConfig, TerminalSettings, VncSessionConfig,
 };
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{self, UserSettings};
@@ -168,7 +167,8 @@ fn sessions() -> Vec<Session> {
                 credential: None,
                 proxy: None,
                 security: Some(Default::default()),
-                reconnect_attempts: Some(RDP_DEFAULT_RECONNECT_ATTEMPTS),
+                connect_timeout_secs: None,
+                connect_attempts: None,
                 channels: Default::default(),
                 action_bar: None,
                 action_bar_position: None,

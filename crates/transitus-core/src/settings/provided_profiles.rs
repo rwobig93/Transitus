@@ -14,6 +14,7 @@ use crate::model::{
     FtpProtocolProfile, LocalShellProtocolProfile, ProfileProtocol, ProtocolProfile,
     ProtocolProfileId, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile,
     SftpProtocolProfile, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
+    adopt_legacy_reconnect_attempts,
 };
 use crate::profiles::{MAX_NAME_CHARS, NameProblem, ProfileEntry, ProfileLayer, check_name};
 
@@ -55,6 +56,9 @@ macro_rules! provided_profiles {
                 protocol: ProfileProtocol,
                 mut table: toml::Table,
             ) -> Result<(Self, Vec<String>), String> {
+                if protocol == ProfileProtocol::Rdp {
+                    adopt_legacy_reconnect_attempts(&mut table);
+                }
                 match protocol {
                     $(ProfileProtocol::$variant => {
                         let version = table
@@ -321,6 +325,34 @@ mod tests {
             let value = toml::Value::try_from(&profile).expect("serializes");
             assert_eq!(value["protocol"].as_str(), Some(protocol.slug()));
         }
+    }
+
+    #[test]
+    fn a_provided_rdp_profile_with_the_old_reconnect_attempts_reads_them_as_connect_attempts() {
+        let rdp = |rdp: &str| {
+            let text = format!(
+                "protocol = \"rdp\"\nid = \"{SSH_ID}\"\nname = \"Managed\"\nrdp = {{ {rdp} }}\n"
+            );
+            let ProvidedProfile::Rdp(profile) = parsed(&text) else {
+                panic!("an RDP profile");
+            };
+            profile
+        };
+
+        let old = rdp("reconnect_attempts = 3, security = \"TlsOnly\"");
+        assert_eq!(old.connect.attempts, Some(3));
+        assert_eq!(old.rdp.security, Some(crate::model::RdpSecurity::TlsOnly));
+        assert_eq!(rdp("reconnect_attempts = 0").connect.attempts, Some(1));
+        assert_eq!(rdp("reconnect_attempts = 50").connect.attempts, Some(20));
+        assert_eq!(rdp("security = \"Nla\"").connect.attempts, None);
+
+        let text = format!(
+            "protocol = \"rdp\"\nid = \"{SSH_ID}\"\nname = \"Managed\"\nrdp = {{ reconnect_attempts = 3 }}\nconnect = {{ attempts = 9 }}\n"
+        );
+        let ProvidedProfile::Rdp(both) = parsed(&text) else {
+            panic!("an RDP profile");
+        };
+        assert_eq!(both.connect.attempts, Some(9));
     }
 
     #[test]

@@ -178,6 +178,8 @@ impl SshConfigImporter {
                 folder: Some(folder),
                 tags: Vec::new(),
                 protocol: ProtocolConfig::Ssh(SshSessionConfig {
+                    connect_timeout_secs: None,
+                    connect_attempts: None,
                     host: host.host,
                     port: Some(host.port),
                     auth_method: if credential.is_some() {

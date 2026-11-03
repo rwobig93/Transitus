@@ -645,6 +645,8 @@ async fn telnet_is_tunnelled_through_an_ssh_jump_host() {
     let target = saved(
         "switch",
         ProtocolConfig::Telnet(TelnetSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "127.0.0.1".into(),
             port: Some(telnet.addr.port()),
             terminal_type: Some("vt100".into()),
@@ -792,6 +794,8 @@ fn route_of_saved_proxy_session(locked_proxy: bool) -> Option<String> {
     let target = saved(
         "switch",
         ProtocolConfig::Telnet(TelnetSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "switch.lan".into(),
             port: Some(23),
             terminal_type: Some("vt100".into()),
@@ -863,6 +867,8 @@ async fn only_a_connect_for_automation_is_unattended() {
     let target = saved(
         "switch",
         ProtocolConfig::Telnet(TelnetSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
             host: "switch.lan".into(),
             port: Some(23),
             terminal_type: Some("vt100".into()),
@@ -1090,6 +1096,8 @@ async fn a_held_tab_offers_no_reconnect_or_disconnect_and_ignores_them_until_rel
 
 fn telnet_config(host: &str, port: u16) -> ProtocolConfig {
     ProtocolConfig::Telnet(TelnetSessionConfig {
+        connect_timeout_secs: None,
+        connect_attempts: None,
         host: host.into(),
         port: Some(port),
         terminal_type: Some("vt100".into()),

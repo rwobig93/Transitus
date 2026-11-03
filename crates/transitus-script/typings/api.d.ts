@@ -219,6 +219,22 @@ export interface Confirmed {
 	confirmed: boolean;
 }
 
+/** How long one connect attempt may take and how many attempts are made (every protocol that dials out). For RDP and VNC the attempts also bound the reconnects after a lost connection. */
+export interface ConnectAttemptsOverrides {
+	/** Total attempts, the first included; used clamped to [`ConnectAttemptsSettings::ATTEMPTS`]. */
+	attempts?: number | null;
+	/** Seconds one attempt may take; used clamped to [`ConnectAttemptsSettings::TIMEOUT_SECS`]. */
+	timeout_secs?: number | null;
+}
+
+/** The resolved values of [`ConnectAttemptsOverrides`]. */
+export interface ConnectAttemptsSettings {
+	/** Total attempts, the first included; used clamped to [`ConnectAttemptsSettings::ATTEMPTS`]. */
+	attempts: number;
+	/** Seconds one attempt may take; used clamped to [`ConnectAttemptsSettings::TIMEOUT_SECS`]. */
+	timeout_secs: number;
+}
+
 /** The hop a network session connects through (every protocol but serial). */
 export interface ConnectThroughOverrides {
 	proxy?: ProxyChoice | null;
@@ -315,6 +331,8 @@ export interface EffectiveSession {
 export interface EffectiveSettings {
 	/** Whether an inherited credential may cross an unencrypted connection. */
 	cleartext?: CleartextSettings | null;
+	/** How long one connect attempt may take (`timeout_secs`) and how many attempts are made (`attempts`); left out for serial and local shell sessions, which never dial out. */
+	connect?: ConnectAttemptsSettings | null;
 	/** Direct, or the jump host or proxy the session connects through. */
 	connect_through?: ConnectThroughSettings | null;
 	/** The port. */
@@ -507,6 +525,7 @@ export interface FtpOverrides {
 /** The defaults of FTP and FTPS sessions. */
 export interface FtpProtocolProfile {
 	cleartext?: CleartextOverrides;
+	connect?: ConnectAttemptsOverrides;
 	connect_through?: ConnectThroughOverrides;
 	endpoint?: EndpointOverrides;
 	ftp?: FtpOverrides;
@@ -530,6 +549,10 @@ export type FtpSecurity =
 export interface FtpSessionConfig {
 	/** Whether a credential inherited from a profile may be sent over plain FTP, which encrypts nothing; absent inherits (off). */
 	allow_cleartext_credential?: boolean | null;
+	/** Total connect attempts, the first included; absent inherits (3). */
+	connect_attempts?: number | null;
+	/** Seconds one connect attempt may take; absent inherits (15). */
+	connect_timeout_secs?: number | null;
 	/** The vault entry the session signs in with; absent inherits (none). */
 	credential?: CredentialChoice | null;
 	host: string;
@@ -744,14 +767,14 @@ export type NewProfile =
 	| { custom?: CustomKeepalive | null; id?: string; kind: "keepalive"; name: string; protocol_keepalive?: Duration | null; protocol_keepalive_count_max?: number | null; schema_version?: number; tcp_keepalive?: Duration | null }
 	| { allow_legacy: boolean; ciphers: string[]; compression: string[]; host_key_algorithms: string[]; id?: string; kex: string[]; kind: "ssh_config"; macs: string[]; name: string; schema_version?: number }
 	| { buttons: Button[]; id?: string; kind: "button_bar"; name: string; schema_version?: number }
-	| { connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_ssh"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides }
-	| { connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_sftp"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides }
-	| { connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_scp"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides }
-	| { cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_telnet"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides; telnet?: TelnetOverrides; terminal?: TerminalOverrides }
+	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_ssh"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides }
+	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_sftp"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides }
+	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_scp"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides }
+	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_telnet"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides; telnet?: TelnetOverrides; terminal?: TerminalOverrides }
 	| { id?: string; kind: "protocol_serial"; login?: LoginOverrides; name: string; schema_version?: number; serial?: SerialLineOverrides; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides }
-	| { connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; kind: "protocol_rdp"; login?: LoginOverrides; name: string; rdp?: RdpOverrides; remote_desktop?: RemoteDesktopUiOverrides; schema_version?: number; tab_title?: TabTitleOverrides }
-	| { cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; kind: "protocol_vnc"; login?: LoginOverrides; name: string; remote_desktop?: RemoteDesktopUiOverrides; schema_version?: number; tab_title?: TabTitleOverrides; vnc?: VncOverrides }
-	| { cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id?: string; kind: "protocol_ftp"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides }
+	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; kind: "protocol_rdp"; login?: LoginOverrides; name: string; rdp?: RdpOverrides; remote_desktop?: RemoteDesktopUiOverrides; schema_version?: number; tab_title?: TabTitleOverrides }
+	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; kind: "protocol_vnc"; login?: LoginOverrides; name: string; remote_desktop?: RemoteDesktopUiOverrides; schema_version?: number; tab_title?: TabTitleOverrides; vnc?: VncOverrides }
+	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id?: string; kind: "protocol_ftp"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides }
 	| { id?: string; kind: "protocol_local_shell"; name: string; schema_version?: number; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides };
 
 /** Parameters of a method that takes none. */
@@ -783,14 +806,14 @@ export type Profile =
 	| { kind: "keepalive"; custom?: CustomKeepalive | null; id: string; name: string; protocol_keepalive?: Duration | null; protocol_keepalive_count_max?: number | null; schema_version: number; tcp_keepalive?: Duration | null }
 	| { kind: "ssh_config"; allow_legacy: boolean; ciphers: string[]; compression: string[]; host_key_algorithms: string[]; id: string; kex: string[]; macs: string[]; name: string; schema_version: number }
 	| { kind: "button_bar"; buttons: Button[]; id: string; name: string; schema_version: number }
-	| { kind: "protocol_ssh"; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides }
-	| { kind: "protocol_sftp"; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides }
-	| { kind: "protocol_scp"; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides }
-	| { kind: "protocol_telnet"; cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides; telnet?: TelnetOverrides; terminal?: TerminalOverrides }
+	| { kind: "protocol_ssh"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides }
+	| { kind: "protocol_sftp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides }
+	| { kind: "protocol_scp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides }
+	| { kind: "protocol_telnet"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides; telnet?: TelnetOverrides; terminal?: TerminalOverrides }
 	| { kind: "protocol_serial"; id: string; login?: LoginOverrides; name: string; schema_version: number; serial?: SerialLineOverrides; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides }
-	| { kind: "protocol_rdp"; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; login?: LoginOverrides; name: string; rdp?: RdpOverrides; remote_desktop?: RemoteDesktopUiOverrides; schema_version: number; tab_title?: TabTitleOverrides }
-	| { kind: "protocol_vnc"; cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; login?: LoginOverrides; name: string; remote_desktop?: RemoteDesktopUiOverrides; schema_version: number; tab_title?: TabTitleOverrides; vnc?: VncOverrides }
-	| { kind: "protocol_ftp"; cleartext?: CleartextOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id: string; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides }
+	| { kind: "protocol_rdp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; login?: LoginOverrides; name: string; rdp?: RdpOverrides; remote_desktop?: RemoteDesktopUiOverrides; schema_version: number; tab_title?: TabTitleOverrides }
+	| { kind: "protocol_vnc"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; login?: LoginOverrides; name: string; remote_desktop?: RemoteDesktopUiOverrides; schema_version: number; tab_title?: TabTitleOverrides; vnc?: VncOverrides }
+	| { kind: "protocol_ftp"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id: string; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides }
 	| { kind: "protocol_local_shell"; id: string; name: string; schema_version: number; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides };
 
 /** What deleting a profile did to the sessions that used it. */
@@ -859,17 +882,17 @@ export interface ProfileSummary {
 
 /** Per-protocol session configuration. Every variant but [`Self::LocalShell`] carries a [`CredentialChoice`] unit; network protocols also carry a port and a [`ProxyChoice`] unit (not applicable to [`SerialSessionConfig`], a local port). Only the host and the serial device are per session; an absent unit inherits. [`Self::LocalShell`] has no port, proxy or credential, and its target is always [`Self::LOCAL_SHELL_TARGET`]. Nothing converts a session by its host: a network session to `localhost` stays the protocol it was saved, loaded or imported as. */
 export type ProtocolConfig =
-	| { protocol: "Ssh"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
-	| { protocol: "Telnet"; allow_cleartext_credential?: boolean | null; credential?: CredentialChoice | null; host: string; port?: number | null; proxy?: ProxyChoice | null; terminal_type?: string | null }
+	| { protocol: "Ssh"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
+	| { protocol: "Telnet"; allow_cleartext_credential?: boolean | null; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; host: string; port?: number | null; proxy?: ProxyChoice | null; terminal_type?: string | null }
 	| { protocol: "Serial"; baud_rate?: number | null; credential?: CredentialChoice | null; data_bits?: DataBits | null; flow_control?: FlowControl | null; parity?: Parity | null; port: string; stop_bits?: StopBits | null }
-	| { protocol: "Rdp"; action_bar?: boolean | null; action_bar_position?: RdpBarPosition | null; channels?: RdpChannelOverrides; credential?: CredentialChoice | null; display?: RdpDisplayOverrides; gateway?: RdpGatewayChoice | null; host: string; port?: number | null; proxy?: ProxyChoice | null; reconnect_attempts?: number | null; security?: RdpSecurity | null }
-	| { protocol: "Vnc"; action_bar?: boolean | null; allow_cleartext_credential?: boolean | null; credential?: CredentialChoice | null; display?: VncDisplayOverrides; host: string; port?: number | null; proxy?: ProxyChoice | null }
+	| { protocol: "Rdp"; action_bar?: boolean | null; action_bar_position?: RdpBarPosition | null; channels?: RdpChannelOverrides; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; display?: RdpDisplayOverrides; gateway?: RdpGatewayChoice | null; host: string; port?: number | null; proxy?: ProxyChoice | null; security?: RdpSecurity | null }
+	| { protocol: "Vnc"; action_bar?: boolean | null; allow_cleartext_credential?: boolean | null; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; display?: VncDisplayOverrides; host: string; port?: number | null; proxy?: ProxyChoice | null }
 	/** A file session over SFTP. It connects like [`Self::Ssh`] (same settings, jump hosts and admin locks); the terminal-only settings and `transfer_mode` are not used. */
-	| { protocol: "Sftp"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
+	| { protocol: "Sftp"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
 	/** A file session over legacy SCP, otherwise like [`Self::Sftp`]. */
-	| { protocol: "Scp"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
+	| { protocol: "Scp"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
 	/** A file session over FTP or FTPS. */
-	| { protocol: "Ftp"; allow_cleartext_credential?: boolean | null; credential?: CredentialChoice | null; host: string; passive?: boolean | null; port?: number | null; proxy?: ProxyChoice | null; security?: FtpSecurity | null; username?: string | null }
+	| { protocol: "Ftp"; allow_cleartext_credential?: boolean | null; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; host: string; passive?: boolean | null; port?: number | null; proxy?: ProxyChoice | null; security?: FtpSecurity | null; username?: string | null }
 	/** A shell on this computer. */
 	| { protocol: "LocalShell" };
 
@@ -968,8 +991,6 @@ export interface RdpOverrides {
 	/** The RD Gateway the session reaches the server through; none connects directly. */
 	gateway?: RdpGatewayChoice | null;
 	monitors?: RdpMonitorChoice | null;
-	/** Retries of a lost connection; 0 turns auto-reconnect off. */
-	reconnect_attempts?: number | null;
 	scale?: RdpScale | null;
 	security?: RdpSecurity | null;
 	smartcard?: RdpSmartCardShareChoice | null;
@@ -977,6 +998,7 @@ export interface RdpOverrides {
 
 /** The defaults of RDP sessions. */
 export interface RdpProtocolProfile {
+	connect?: ConnectAttemptsOverrides;
 	connect_through?: ConnectThroughOverrides;
 	endpoint?: EndpointOverrides;
 	id: string;
@@ -1004,6 +1026,10 @@ export interface RdpSessionConfig {
 	action_bar_position?: RdpBarPosition | null;
 	/** Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else). */
 	channels?: RdpChannelOverrides;
+	/** Total connect attempts, the first included, which also bound the reconnects of a lost connection; absent inherits (5). Sessions saved before this read the `reconnect_attempts` they stored (0, which turned reconnecting off, reads as one attempt). */
+	connect_attempts?: number | null;
+	/** Seconds one connect attempt may take; absent inherits (30). */
+	connect_timeout_secs?: number | null;
 	/** The vault entry the session signs in with; absent inherits (none). */
 	credential?: CredentialChoice | null;
 	/** Scale and monitors; a unit left out, or the whole table, inherits. */
@@ -1015,8 +1041,6 @@ export interface RdpSessionConfig {
 	port?: number | null;
 	/** The jump host or proxy the session connects through; absent inherits (direct). */
 	proxy?: ProxyChoice | null;
-	/** How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. Absent inherits (5). */
-	reconnect_attempts?: number | null;
 	/** How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2. */
 	security?: RdpSecurity | null;
 }
@@ -1030,8 +1054,6 @@ export interface RdpSettings {
 	/** The RD Gateway the session reaches the server through; none connects directly. */
 	gateway: RdpGatewayChoice;
 	monitors: RdpMonitorChoice;
-	/** Retries of a lost connection; 0 turns auto-reconnect off. */
-	reconnect_attempts: number;
 	scale: RdpScale;
 	security: RdpSecurity;
 	smartcard: RdpSmartCardShareChoice;
@@ -1156,6 +1178,7 @@ export type RunMode =
 
 /** The defaults of SCP file sessions (independent of the SSH profiles). */
 export interface ScpProtocolProfile {
+	connect?: ConnectAttemptsOverrides;
 	connect_through?: ConnectThroughOverrides;
 	endpoint?: EndpointOverrides;
 	id: string;
@@ -1383,6 +1406,7 @@ export interface SetScriptSecretRequest {
 
 /** The defaults of SFTP file sessions (independent of the SSH profiles). */
 export interface SftpProtocolProfile {
+	connect?: ConnectAttemptsOverrides;
 	connect_through?: ConnectThroughOverrides;
 	endpoint?: EndpointOverrides;
 	id: string;
@@ -1493,6 +1517,7 @@ export interface SshExtrasSettings {
 
 /** The defaults of SSH terminal sessions. */
 export interface SshProtocolProfile {
+	connect?: ConnectAttemptsOverrides;
 	connect_through?: ConnectThroughOverrides;
 	endpoint?: EndpointOverrides;
 	id: string;
@@ -1511,6 +1536,10 @@ export interface SshSessionConfig {
 	algorithm_profile?: string | null;
 	/** How the session signs in; absent inherits (public key). */
 	auth_method?: SshAuthMethod | null;
+	/** Total connect attempts, the first included; absent inherits (3). */
+	connect_attempts?: number | null;
+	/** Seconds one connect attempt may take; absent inherits (10). */
+	connect_timeout_secs?: number | null;
 	/** The vault entry the session signs in with; absent inherits (none). */
 	credential?: CredentialChoice | null;
 	host: string;
@@ -1617,6 +1646,7 @@ export interface TelnetOverrides {
 /** The defaults of Telnet sessions. */
 export interface TelnetProtocolProfile {
 	cleartext?: CleartextOverrides;
+	connect?: ConnectAttemptsOverrides;
 	connect_through?: ConnectThroughOverrides;
 	endpoint?: EndpointOverrides;
 	id: string;
@@ -1632,6 +1662,10 @@ export interface TelnetProtocolProfile {
 export interface TelnetSessionConfig {
 	/** Whether a credential inherited from a profile may be sent over Telnet, which encrypts nothing; absent inherits (off). */
 	allow_cleartext_credential?: boolean | null;
+	/** Total connect attempts, the first included; absent inherits (3). */
+	connect_attempts?: number | null;
+	/** Seconds one connect attempt may take; absent inherits (15). */
+	connect_timeout_secs?: number | null;
 	/** The vault entry of the device login; absent inherits (none). */
 	credential?: CredentialChoice | null;
 	host: string;
@@ -1795,6 +1829,7 @@ export interface VncOverrides {
 /** The defaults of VNC sessions. */
 export interface VncProtocolProfile {
 	cleartext?: CleartextOverrides;
+	connect?: ConnectAttemptsOverrides;
 	connect_through?: ConnectThroughOverrides;
 	endpoint?: EndpointOverrides;
 	id: string;
@@ -1831,6 +1866,10 @@ export interface VncSessionConfig {
 	action_bar?: boolean | null;
 	/** Whether a credential inherited from a profile may be sent over a connection that does not authenticate and encrypt it; absent inherits (off). */
 	allow_cleartext_credential?: boolean | null;
+	/** Total connect attempts, the first included, which also bound the reconnects of a lost connection; absent inherits (5). */
+	connect_attempts?: number | null;
+	/** Seconds one connect attempt may take; absent inherits (30). */
+	connect_timeout_secs?: number | null;
 	/** The vault entry holding the password; absent inherits (none). */
 	credential?: CredentialChoice | null;
 	/** Security and display; a unit left out, or the whole table, inherits. */

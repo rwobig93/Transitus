@@ -1,8 +1,8 @@
 # Windows shell-executor GitLab Runner setup
 
-Audience: developers/maintainers registering the `windows`-tagged GitLab Runner used by 1-4/1-7/1-8 for MSI packaging and Windows-target builds
+Audience: maintainers
 
-This runner uses GitLab's shell executor (not Docker): jobs run directly on the host, so the host itself needs the Rust toolchain, MSVC C++ toolchain, WiX, git-cliff and cargo-about pre-installed once, ahead of time
+This page registers the `windows`-tagged GitLab Runner that builds the MSI and zip packages and runs the Windows lint and test jobs. It uses GitLab's shell executor (not Docker): jobs run directly on the host, so the host itself needs the Rust toolchain, MSVC C++ toolchain, WiX, git-cliff and cargo-about pre-installed once, ahead of time
 
 ## Prerequisites
 
@@ -63,7 +63,7 @@ cargo-about --version
 
 ## 3. Register the runner
 
-Register the GitLab Runner with the `windows` tag so 1-4/1-7/1-8 jobs targeting Windows land on this host:
+Register the GitLab Runner with the `windows` tag so the jobs targeting Windows land on this host:
 
 ```powershell
 gitlab-runner register `

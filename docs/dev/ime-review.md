@@ -1,6 +1,8 @@
 # IME review: manual runbook
 
-Audience: developers and QA checking CJK input (IME composition) in the terminal on real desktops. Unit tests cover the terminal's side of the contract; only a real input method shows where the candidate window lands and what the platform does when focus moves mid-composition
+Audience: developers
+
+This runbook checks CJK input (IME composition) in the terminal on real desktops. Unit tests cover the terminal's side of the contract; only a real input method shows where the candidate window lands and what the platform does when focus moves mid-composition
 
 Run it before a release that touches `crates/transitus-app/src/widgets/terminal/{ime,input}.rs`, the workspace focus handling, or the iced/winit versions. One run covers one platform and input method, in both a single pane and tiled panes
 

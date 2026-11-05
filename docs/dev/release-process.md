@@ -1,8 +1,8 @@
 # Release process
 
-Audience: maintainers who configure, run or troubleshoot Transitus releases
+Audience: maintainers
 
-Releases are fully automated: every merge request pipeline validates the change, packaging included; every push to `main` that contains a releasable Conventional Commit gets a `vX.Y.Z` tag; and every protected `vX.Y.Z` tag pipeline builds all packages, signs a release manifest with minisign and publishes a GitLab Release at <https://gitlab.wobig.tech/applications/transitus/-/releases>
+This page describes how releases are cut, signed and published, how to set the pipeline up and how to roll a release back. Releases are fully automated: every merge request pipeline validates the change, packaging included; every push to `main` that contains a releasable Conventional Commit gets a `vX.Y.Z` tag; and every protected `vX.Y.Z` tag pipeline builds all packages, signs a release manifest with minisign and publishes a GitLab Release at <https://gitlab.wobig.tech/applications/transitus/-/releases>
 
 ## How a release happens
 
@@ -26,7 +26,7 @@ Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) an
 | `lint:linux` (fmt-check, clippy), `lint:windows` (clippy), `commit-lint:linux` | yes | - | - | - |
 | `test:linux`, `test:windows` | yes | - | - | - |
 | `vnc-interop:*` (4 jobs), `rdp-interop`, `ftp-interop` | yes | - | - | - |
-| `script-examples:lua-js`, `script-examples:python` | yes | - | - | - |
+| `script-examples:lua-js`, `script-examples:python`, `builtin-scripts:python` | yes | - | - | - |
 | `sast:semgrep-rust`, `secret_detection` | yes | - | - | - |
 | `deny:policy` | yes | - | - | - |
 | `deny:advisories` | yes | - | - | yes |
@@ -37,15 +37,15 @@ Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) an
 | `fuzz:scheduled` | - | - | - | unless `SCHEDULE_KIND` is `advisories` |
 
 - **Why `main` runs no checks** - a check that can fail on `main` blocks nothing it could still prevent, it only reports a broken release path after the fact. Advisories are the clearest case: `cargo deny check advisories` gives a different answer tomorrow for the same tree, so it runs on every MR and on the schedules, never on `main` or tags
-- **Fast-forward merges** - GitLab CE has no merged-results pipelines or merge trains, so only a fast-forward merge guarantees that `main` is exactly the tree the MR pipeline tested; with merge commits, two MRs that pass separately can still break together. See setup step 11
+- **Fast-forward merges** - GitLab CE has no merged-results pipelines or merge trains, so only a fast-forward merge guarantees that `main` is exactly the tree the MR pipeline tested; with merge commits, two MRs that pass separately can still break together. See setting 11 of the [one-time setup](#one-time-setup)
 - **Schedules** - the weekly `fuzz` schedule (no variable) runs `fuzz:scheduled` and `deny:advisories`; a daily schedule with the variable `SCHEDULE_KIND=advisories` runs `deny:advisories` alone. A failed scheduled pipeline means a new advisory or a fuzz finding against `main`: fix it in a merge request
 - **Test-server images** - a merge request that changes `ci/vnc-*.Dockerfile` or `ci/rdp-xrdp.Dockerfile` builds and pushes that image and prints its digest; pin the digest in the same MR so its interop jobs test the new image
 - **Package artifacts** expire after 7 days on both MR and tag pipelines (one job definition for both); the Generic Package Registry upload by `publish-release` is the durable copy of a release
-- **Heavy Linux compiles** - `lint:linux`, `test:linux` and `package:linux` each compile the whole workspace on the one shared Linux runner, and six at once (pipelines 952 and 953) hit the 1 h timeout. `package:linux` waits for `lint:linux` (on MRs only), so one pipeline runs at most two of them at a time, and each has its own `resource_group`, so overlapping pipelines run at most one of each. Explicit timeouts at about 2-2.5x the healthy duration (lint 20 min, test 25 min, `package:linux` 45 min, Windows 15, 25 and 35 min) surface an overloaded runner early. Each of the three Linux jobs prints one `runner capacity:` line (CPUs, memory, load average) at its start; [`ci/quality.yml`](../../ci/quality.yml) explains the numbers
+- **Heavy Linux compiles** - `lint:linux`, `test:linux` and `package:linux` each compile the whole workspace on the one shared Linux runner, and running them all at once exceeds the runner capacity and hits the 1 h timeout. `package:linux` waits for `lint:linux` (on MRs only), so one pipeline runs at most two of them at a time, and each has its own `resource_group`, so overlapping pipelines run at most one of each. Explicit timeouts at about 2-2.5x the healthy duration (lint 20 min, test 25 min, `package:linux` 45 min, Windows 15, 25 and 35 min) surface an overloaded runner early. Each of the three Linux jobs prints one `runner capacity:` line (CPUs, memory, load average) at its start; [`ci/quality.yml`](../../ci/quality.yml) explains the numbers
 
 ## Versions
 
-Versions come from Conventional Commits, and only the header counts: a `!` before the colon is the one breaking-change signal, and a `BREAKING CHANGE:` footer without it is rejected by [commit lint](../../CONTRIBUTING.md#breaking-changes). While the major version is 0, which it is until the first deliberate 1.0.0:
+Versions come from Conventional Commits, and only the header counts: a `!` before the colon is the one breaking-change signal, and a `BREAKING CHANGE:` footer without it is rejected by [commit lint](../../CONTRIBUTING.md#breaking-changes). While the major version is 0:
 
 | Commit type | Next version |
 | --- | --- |
@@ -99,7 +99,7 @@ To verify a download by hand, see [Verify a release](#verify-a-release)
 
 | File | Key ID | Role |
 |---|---|---|
-| [`packaging/keys/transitus.pub`](../../packaging/keys/transitus.pub) | `23E96C26D7128E8C` | Signs every release today |
+| [`packaging/keys/transitus.pub`](../../packaging/keys/transitus.pub) | `23E96C26D7128E8C` | Signs every release |
 | [`packaging/keys/transitus-next.pub`](../../packaging/keys/transitus-next.pub) | `A5771C1D4CABF440` | Rotation key, shipped ahead of use so clients already trust it when the primary is retired |
 
 Both secret keys are held offline by the maintainer. `sign-manifest` refuses to publish a signature that does not verify against `packaging/keys/transitus.pub`
@@ -116,7 +116,7 @@ Both secret keys are held offline by the maintainer. `sign-manifest` refuses to 
 
 ## One-time setup
 
-Steps 1 to 8 were completed by the maintainer on 2026-09-28. The environment-scope step and the merge settings of steps 11 and 12, which the pipeline design relies on, are still required. None of these settings is assumed to be correct: confirm each one with the verification below before the first release
+Settings 1 to 8 were completed by the maintainer on 2026-09-28. Settings 9, 11 and 12 (environment scopes and merge settings) are open, and the pipeline design relies on them. Confirm each setting with [Verify the setup](#verify-the-setup) before a release
 
 | # | Setting | Expected state | Status |
 |---|---|---|---|
@@ -128,15 +128,15 @@ Steps 1 to 8 were completed by the maintainer on 2026-09-28. The environment-sco
 | 6 | Protected branch | `main` | Completed 2026-09-28 |
 | 7 | Runners | The `general` and `windows` runners may run jobs on protected refs | Completed 2026-09-28 |
 | 8 | `CI_JOB_TOKEN` allowlist | Enabled, limited to this project | Completed 2026-09-28 |
-| 9 | Environment scopes | `RELEASE_TOKEN` scope `release-tagging`; `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD` scope `release-signing` | **Required - not yet done** |
+| 9 | Environment scopes | `RELEASE_TOKEN` scope `release-tagging`; `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD` scope `release-signing` | **Open** |
 | 10 | CI image | `ci/linux/Dockerfile` rebuilt with minisign and glab, pushed, and its digest set as `CI_LINUX_IMAGE` in `.gitlab-ci.yml` ([build-image.md](../../ci/linux/build-image.md)) | Completed - v0.1.0 to v0.3.0 were signed and published with it |
-| 11 | Merge method | **Settings > Merge requests > Merge method**: Fast-forward merge, so `main` only ever receives the tree its MR pipeline tested | **Required - not yet done** (merge commit on 2026-10-14) |
-| 12 | Merge checks | **Pipelines must succeed** on, **Skipped pipelines are considered successful** off, so a `[ci skip]` push cannot merge untested | Pipelines must succeed: on. Skipped pipelines: **still allowed** on 2026-10-14 |
+| 11 | Merge method | **Settings > Merge requests > Merge method**: Fast-forward merge, so `main` only ever receives the tree its MR pipeline tested | **Open** (merge commit when last checked, 2026-10-14) |
+| 12 | Merge checks | **Pipelines must succeed** on, **Skipped pipelines are considered successful** off, so a `[ci skip]` push cannot merge untested | Pipelines must succeed: on. Skipped pipelines: **allowed** when last checked, 2026-10-14 |
 | 13 | Maximum artifacts size | At least 250 MB (an administrator setting, in MB, on the project, group or instance), because `package:linux` uploads deb, AppImage and tarball together (about 170 MB) | Raised by the owner on 2026-10-15; the project and group API values were `null` (inherited from the instance, which a project token cannot read), so the first `package:linux` upload is the confirmation |
 
 The `release-tagger` token's expiry date is the maintainer's to track; rotate it before it lapses or `tag-release` fails with an authentication error
 
-To set step 9, edit each variable in **Settings > CI/CD > Variables** and set **Environments** to the scope above (type the name if the environment does not exist yet; it is created on the first job that uses it)
+To set setting 9, edit each variable in **Settings > CI/CD > Variables** and set **Environments** to the scope above (type the name if the environment does not exist yet; it is created on the first job that uses it)
 
 ## Verify the setup
 
@@ -148,7 +148,7 @@ glab auth login --hostname gitlab.wobig.tech
 
 | # | Command | Pass when |
 |---|---|---|
-| 2, 3, 4, 9 | `glab api projects/:id/variables \| jq '.[] \| {key, protected, masked, hidden, variable_type, environment_scope}'` | All three variables show `protected: true`, `masked: true`, `variable_type: "env_var"`, and the environment scopes from step 9 |
+| 2, 3, 4, 9 | `glab api projects/:id/variables \| jq '.[] \| {key, protected, masked, hidden, variable_type, environment_scope}'` | All three variables show `protected: true`, `masked: true`, `variable_type: "env_var"`, and the environment scopes from setting 9 |
 | 4 | `glab api projects/:id/access_tokens \| jq '.[] \| {name, scopes, access_level, expires_at, active, revoked}'` | `release-tagger` is active, not revoked, `scopes: ["write_repository"]`, `access_level: 40`, `expires_at` set |
 | 5 | `glab api projects/:id/protected_tags` | An entry `name: "v*"` whose `create_access_levels` are all `access_level: 40` |
 | 6 | `glab api projects/:id/protected_branches/main` | Returns the branch (HTTP 200) with the intended push and merge access levels |
@@ -188,7 +188,7 @@ To exercise `sign-manifest.sh`, generate a throwaway password-protected key with
 
 ## Verify a release
 
-Run these checks after each tag pipeline. Steps marked **unverified** have not yet been run against a published release
+Run these checks after each tag pipeline. Checks marked **unverified** have not been run against a published release
 
 1. **Pipeline and page** - the tag pipeline passed, and the release page lists the five packages, `SHA256SUMS`, `release-manifest.json` and `release-manifest.json.minisig`, with the notes of the `release-notes` job
 2. **Signature and hashes** - download every asset into one empty folder. The project is public and each asset has a direct link on the release:
@@ -237,20 +237,20 @@ Run these checks after each tag pipeline. Steps marked **unverified** have not y
 
 ## Roll back a release
 
-The updater only moves forward, so the preferred remedy for a bad release is a newer one. None of these steps has been exercised against a real release yet; the ones that rely on tool behaviour nobody has observed here are marked **unverified**
+The updater only moves forward, so the preferred remedy for a bad release is a newer one. Steps that rely on tool behaviour not yet observed on a real release are marked **unverified**
 
-What the plan rests on:
+What the rollback relies on:
 
 - `RollbackGuard` ([`crates/transitus-update/src/rollback.rs`](../../crates/transitus-update/src/rollback.rs)) refuses equal, lower and pre-release versions, before the download and again on the signed manifest, so **Check for updates** never moves anyone down
 - There is no revocation list: a genuinely signed manifest stays valid
 - The updater finds the newest release through `releases/permalink/latest`, so deleting the bad release changes what clients are offered (which release GitLab returns after a deletion is **unverified**)
 - The MSI refuses an in-place downgrade (`MajorUpgrade` with `DowngradeErrorMessage` and no `AllowDowngrades` in [`packaging/wix/main.wxs`](../../packaging/wix/main.wxs)): uninstall the newer version first, in the same scope
-- Data format changes are allowed before 1.0 and reading newer data with an older version is **unverified**: back up the data directory before any rollback
+- Reading data written by a newer version with an older one is **unverified**: back up the data directory before any rollback
 
 Steps, with B the bad version and G the last known-good one:
 
-1. **Classify** - a defect (data loss, crash, broken feature) or a suspected compromise of the pipeline or the signing key. A compromise also needs step 6
-2. **Pick G** - confirm the release vG and the Generic Package Registry package `transitus` version G both exist, and verify G again ([Verify a release](#verify-a-release), step 2) before pointing anyone at it
+1. **Classify** - a defect (data loss, crash, broken feature) or a suspected compromise of the pipeline or the signing key. A compromise also needs the suspected-compromise step below
+2. **Pick G** - confirm the release vG and the Generic Package Registry package `transitus` version G both exist, and verify G again ([Verify a release](#verify-a-release), signature and hashes) before pointing anyone at it
 3. **Contain** - delete the release vB (`glab release delete vB`), then check that `curl -i https://gitlab.wobig.tech/api/v4/projects/applications%2Ftransitus/releases/permalink/latest` no longer returns vB. Deleting a release keeps the tag and the registry files; delete those only if the files themselves are harmful. Never publish a different build under the same version, and do not re-run `publish-release` for vB: `--no-update` makes it fail by design
 4. **Roll forward** (preferred) - fix `main` with a `fix:` or `revert:` commit. Both bump the patch version while the major version is 0, so `tag-release` creates the next patch release. Verify it like any release. Being strictly newer, it reaches updater and manual users alike
 5. **Reinstall G by hand** when users cannot wait for the fix. Back up first: `%LOCALAPPDATA%\Transitus` on Windows, the XDG data and config directories on Linux, the `data` folder of a portable copy
@@ -272,13 +272,13 @@ Steps, with B the bad version and G the last known-good one:
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `sign-manifest: error: required variable MINISIGN_... is missing or empty` | Tag not protected, variable not protected, or environment scope not `release-signing` | Re-check setup steps 2, 3, 5 and 9 |
+| `sign-manifest: error: required variable MINISIGN_... is missing or empty` | Tag not protected, variable not protected, or environment scope not `release-signing` | Re-check settings 2, 3, 5 and 9 |
 | `signature does not verify against packaging/keys/transitus.pub` | `MINISIGN_SECRET_KEY_B64` holds a different key than the committed public key | Re-encode the primary secret key (`23E96C26D7128E8C`) into the variable |
 | `minisign could not sign ... (wrong password or corrupt key?)` | Password does not match the key, or the base64 value was truncated | Re-enter `MINISIGN_KEY_PASSWORD`, re-encode the key with `base64 -w0` |
-| `tag-release: error: required variable RELEASE_TOKEN is missing or empty` | Token variable missing, unprotected, or not scoped to `release-tagging` | Re-check setup steps 4 and 9 |
+| `tag-release: error: required variable RELEASE_TOKEN is missing or empty` | Token variable missing, unprotected, or not scoped to `release-tagging` | Re-check settings 4 and 9 |
 | `tag-release` push fails with HTTP 401/403 | Token expired or revoked, or lacks Maintainer role on the `v*` protected tag | Rotate `release-tagger`, update `RELEASE_TOKEN` |
 | `merge-sha256sums`: `no ... asset for kind(s)` | A package job produced no file matching its artifact path | Fix that package job; the release is intentionally blocked |
-| A package job fails with `413 Request Entity Too Large` while uploading artifacts | The job's artifact archive is above the maximum artifacts size (100 MB by default; `package:linux` uploads about 170 MB) | Check setup step 13, then shrink the packages (see [build.md](build.md)) |
+| A package job fails with `413 Request Entity Too Large` while uploading artifacts | The job's artifact archive is above the maximum artifacts size (100 MB by default; `package:linux` uploads about 170 MB) | Check setting 13 of the one-time setup, then shrink the packages (see [build.md](build.md)) |
 | `glab release create` returns 404 | `GITLAB_TOKEN` was set to `CI_JOB_TOKEN` | Leave `GITLAB_TOKEN` unset; the script uses `GLAB_ENABLE_CI_AUTOLOGIN=true` |
 | Re-running `publish-release` fails at `glab release create` | The release already exists (`--no-update`) | Nothing to do if the release page is complete; otherwise delete the release and re-run |
 

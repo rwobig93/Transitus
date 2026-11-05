@@ -39,9 +39,9 @@ BREAKING CHANGE: old vaults must be re-wrapped before upgrading
 
 is valid; the same body without the `!` on the header line is not
 
-### Merge requests with squash-on-merge
+### Merge requests
 
-If a merge request is set to squash on merge, the merge request **title** becomes the squashed commit's message, so the title itself must also follow this format - the CI pipeline lints it separately from the per-commit history in that case
+Squash on merge is off for this project, so the commits of a merge request are the commits that land, and each one must follow this format. The `commit-lint:linux` job lints them on the merge request pipeline
 
 ## Local hook setup
 

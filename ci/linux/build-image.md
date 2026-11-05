@@ -1,6 +1,8 @@
 # Building and publishing the Linux CI image
 
-This image is built and pushed manually or on a schedule, separately from application CI
+Audience: maintainers
+
+This page covers building the Linux CI image and pushing it to the project registry. The image is built and pushed manually or on a schedule, separately from application CI
 It is not triggered by every commit
 On a merge request that changes `ci/linux`, the `ci-linux-image` job (`ci/linux-image.yml`) builds and pushes it with kaniko and prints the digest to pin; buildah cannot run on the unprivileged `general` runners (Docker's default seccomp profile refuses its user namespace), see the header of `ci/linux-image.yml`
 
@@ -35,7 +37,7 @@ docker inspect --format='{{index .RepoDigests 0}}' registry.gitlab.wobig.tech/ap
 
 ## Consumer pinning convention
 
-CI jobs (1-4, 1-7, 1-8) pin the image by digest, never by a floating tag:
+CI jobs pin the image by digest, never by a floating tag:
 
 ```yaml
 image: registry.gitlab.wobig.tech/applications/transitus/ci-linux@sha256:<digest>
@@ -76,7 +78,7 @@ docker run --rm transitus-ci-linux:local glab --version
 | Tool | Version | Source checked |
 |---|---|---|
 | Base image | `mcr.microsoft.com/devcontainers/base:ubuntu-22.04` | [devcontainers/images](https://github.com/devcontainers/images), tag list at `https://mcr.microsoft.com/v2/devcontainers/base/tags/list` |
-| Rust | 1.98.1 | `/rust-toolchain.toml` (1-1) |
+| Rust | 1.98.1 | `/rust-toolchain.toml` |
 | cargo-nextest | 0.9.146 | [nextest-rs/nextest releases](https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.146) |
 | cargo-deny | 0.20.2 | [EmbarkStudios/cargo-deny releases](https://github.com/EmbarkStudios/cargo-deny/releases/tag/0.20.2) |
 | cargo-audit | 0.22.2 (unused by CI since 2026-10-14, cargo-deny covers advisories; drop it from the Dockerfile on the next image rebuild) | [rustsec/rustsec releases](https://github.com/rustsec/rustsec/releases/tag/cargo-audit%2Fv0.22.2) |
@@ -121,5 +123,5 @@ When bumping, take the asset checksum from the release's `SHA256SUMS` on the rel
 
 `libxkbcommon-dev` and `libgtk-3-dev` are the only apt packages iced's own CI installs to build and test iced (checked at git tag `0.14.0` in `iced-rs/iced`: `.github/workflows/build.yml`, `lint.yml`, `test.yml`)
 winit/wgpu load Wayland, X11, Vulkan and GL libraries at runtime via `dlopen`, not at link time, so no further `-dev` packages are required to compile or run iced's (tiny-skia-backed) test suite
-This deliberately differs from the originally assumed wayland/vulkan/x11/fontconfig/GL `-dev` list (plan 1-3) - see the comment in `ci/linux/Dockerfile` for detail
-If a later task needs to actually open a window (for example an `xvfb`-based smoke test), add the relevant runtime, non-`-dev` packages at that point
+This deliberately differs from the originally assumed wayland/vulkan/x11/fontconfig/GL `-dev` list - see the comment in `ci/linux/Dockerfile` for detail
+To open a window (for example an `xvfb`-based smoke test), add the relevant runtime, non-`-dev` packages at that point

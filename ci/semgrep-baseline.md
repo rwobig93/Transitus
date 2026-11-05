@@ -1,8 +1,8 @@
 # Semgrep baseline
 
-Audience: maintainers triaging a failing `sast:semgrep-rust` job
+Audience: maintainers
 
-`ci/semgrep.yml` runs `scripts/semgrep.sh`, which scans the tree with Semgrep OSS and fails on any finding that `ci/semgrep-baseline.json` does not list. This file explains the baseline; the design and the pins are in [docs/dev/ci-security.md](../docs/dev/ci-security.md)
+This page helps you triage a failing `sast:semgrep-rust` job. `ci/semgrep.yml` runs `scripts/semgrep.sh`, which scans the tree with Semgrep OSS and fails on any finding that `ci/semgrep-baseline.json` does not list. This file explains the baseline; the design and the pins are in [docs/dev/ci-security.md](../docs/dev/ci-security.md)
 
 ## How a finding is matched
 
@@ -10,7 +10,7 @@ A finding is keyed by rule name (the last dotted segment of the Semgrep check id
 
 ## Triage on 2026-10-01 (195 findings, Semgrep 1.178.0, semgrep-rules `a84ff9c`)
 
-Seeded from the 11-1 security review (117 findings, all accepted or false positives); the two differ only through the ruleset (a pinned semgrep-rules checkout instead of the registry packs) and the ignore file (`tests/` is no longer scanned)
+Seeded from the first security review (117 findings, all accepted or false positives); the two differ only through the ruleset (a pinned semgrep-rules checkout instead of the registry packs) and the ignore file (`tests/` is no longer scanned)
 
 | Rule | Count | Disposition | Reason |
 |---|---|---|---|

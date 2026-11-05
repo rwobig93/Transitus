@@ -1,8 +1,8 @@
 # Linux docker runner maintenance
 
-Audience: maintainers administering the Linux GitLab Runner (`general-runner-01`, host `atmos-utility`) that runs the docker-executor CI jobs
+Audience: maintainers
 
-The runner is a shared instance runner: other projects use it too, so maintenance must only touch this project's resources. It creates per-slot volumes named `runner-<token>-project-108-concurrent-<n>-...` for build directories and caches, and they grow without bound unless pruned
+This page covers the maintenance of the Linux GitLab Runner (`general-runner-01`, host `atmos-utility`) that runs the docker-executor CI jobs. The runner is a shared instance runner: other projects use it too, so maintenance must only touch this project's resources. It creates per-slot volumes named `runner-<token>-project-108-concurrent-<n>-...` for build directories and caches, and they grow without bound unless pruned
 
 ## Weekly volume prune
 

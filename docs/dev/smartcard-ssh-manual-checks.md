@@ -1,6 +1,8 @@
 # Smart card SSH auth: manual hardware checks
 
-Audience: developers and QA verifying the smart card signers (`crates/transitus-ssh/src/smartcard/`) on real hardware. CI covers the PKCS#11 path with SoftHSM2 and the Windows CNG path with a fake provider; only a real card proves PIN pad, retry-counter and driver behavior
+Audience: developers
+
+This checklist verifies the smart card signers (`crates/transitus-ssh/src/smartcard/`) on real hardware. CI covers the PKCS#11 path with SoftHSM2 and the Windows CNG path with a fake provider; only a real card proves PIN pad, retry-counter and driver behavior
 
 Run these before a release that touches `transitus-ssh/src/smartcard/` or `transitus-smartcard/`, on both Windows and Linux
 

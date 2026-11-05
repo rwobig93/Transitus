@@ -149,7 +149,7 @@ use std::time::Duration;
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
 use iced::widget::pane_grid::{self, Axis, Direction};
-use iced::widget::{column, container, row, space, text};
+use iced::widget::{column, container, row, space, stack, text};
 use iced::{
     Alignment, Element, Length, Padding, Point, Subscription, Task, event, mouse, time, window,
 };
@@ -169,6 +169,7 @@ pub use tiling::Pane;
 use tiling::{GridContext, Tiling};
 
 use crate::files::{FilesTab, TabMessage};
+use crate::panels::row_cues;
 use crate::panels::session_tree::{ConnectMatch, QuickConnect};
 use crate::strings;
 use crate::style;
@@ -461,6 +462,12 @@ pub struct Workspace {
     local_shells: bool,
     /// Where each tile's tab bar was last scrolled to, to scroll a tile shown again to it.
     tab_offsets: HashMap<Pane, f32>,
+    /// A tab dragged out of another window would move into this one
+    /// ([`set_incoming_drop`](Self::set_incoming_drop)).
+    incoming_drop: bool,
+    /// Where the tab dragged out of this window would go, in words
+    /// ([`set_outgoing_drop`](Self::set_outgoing_drop)).
+    outgoing_drop: Option<String>,
 }
 
 impl Workspace {
@@ -508,6 +515,8 @@ impl Workspace {
             modal: false,
             local_shells: false,
             tab_offsets: HashMap::new(),
+            incoming_drop: false,
+            outgoing_drop: None,
         }
     }
 
@@ -678,6 +687,35 @@ impl Workspace {
             self.modal = modal;
             self.settle();
         }
+    }
+
+    /// The tab being dragged once it moved past the deadband, whether the pointer is outside the
+    /// window, and where it was last reported (window coordinates).
+    pub fn drag_state(&self) -> Option<(TabId, bool, Option<Point>)> {
+        self.drag
+            .as_ref()
+            .filter(|drag| drag.is_active())
+            .map(|drag| (drag.tab(), drag.is_outside(), drag.last_point()))
+    }
+
+    /// Outlines the workspace and says so in words while a tab dragged out of another window
+    /// would move into this one. The host sets and clears it; the workspace cannot see that drag.
+    pub fn set_incoming_drop(&mut self, incoming: bool) {
+        self.incoming_drop = incoming;
+    }
+
+    pub fn incoming_drop(&self) -> bool {
+        self.incoming_drop
+    }
+
+    /// Shows `label` while the tab dragged out of this window would land somewhere if released
+    /// now, the words saying where; `None` shows nothing. Cleared when the drag ends.
+    pub fn set_outgoing_drop(&mut self, label: Option<String>) {
+        self.outgoing_drop = label;
+    }
+
+    pub fn outgoing_drop(&self) -> Option<&str> {
+        self.outgoing_drop.as_deref()
     }
 
     /// Tells every remote display of this window, drawn or not, whether the window has focus (the
@@ -1033,7 +1071,10 @@ impl Workspace {
                 }
             }
             Message::DragReleased => self.finish_drag(),
-            Message::DragCancelled => self.drag = None,
+            Message::DragCancelled => {
+                self.drag = None;
+                self.outgoing_drop = None;
+            }
             Message::RestoreAccepted => self.restore(),
             Message::RestoreDismissed => self.persistence.offer = None,
             Message::PersistTick => self.persistence.resize_dirty = false,
@@ -1535,6 +1576,7 @@ impl Workspace {
     }
 
     fn finish_drag(&mut self) {
+        self.outgoing_drop = None;
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -1618,7 +1660,18 @@ impl Workspace {
                     .into()
             },
         );
-        column![banner, tiling::view(&self.tiling, &context)]
+        let content = column![banner, tiling::view(&self.tiling, &context)].height(Length::Fill);
+        // The cue layer is always there, so the tiles keep their widget state when it shows.
+        let cue = row_cues::window_drop_cue(
+            if self.incoming_drop {
+                Some(strings::TAB_DROP_HERE)
+            } else {
+                self.outgoing_drop.as_deref()
+            },
+            self.incoming_drop,
+        );
+        stack![content, cue]
+            .width(Length::Fill)
             .height(Length::Fill)
             .into()
     }
@@ -3349,6 +3402,78 @@ mod tests {
         send(&mut workspace, Message::CloseTab(dragged));
 
         assert!(workspace.drag.is_none());
+    }
+
+    #[test]
+    fn the_drag_state_reports_an_active_drag_outside_and_its_last_point() {
+        let mut workspace = empty();
+        let dragged = open(&mut workspace, "a");
+        let pane = workspace.tiling.focus();
+        let window = window::Id::unique();
+
+        send(&mut workspace, Message::TabPressed(pane, dragged));
+        assert_eq!(workspace.drag_state(), None, "a press is no drag yet");
+        send(&mut workspace, Message::DragMoved(Point::new(0.0, 0.0)));
+        send(&mut workspace, Message::DragMoved(Point::new(90.0, 0.0)));
+        assert_eq!(
+            workspace.drag_state(),
+            Some((dragged, false, Some(Point::new(90.0, 0.0))))
+        );
+        send(&mut workspace, Message::DragCursorLeft(window));
+        send(&mut workspace, Message::DragMoved(Point::new(-30.0, 5.0)));
+        assert_eq!(
+            workspace.drag_state(),
+            Some((dragged, true, Some(Point::new(-30.0, 5.0))))
+        );
+
+        workspace.set_outgoing_drop(Some("there".to_owned()));
+        send(&mut workspace, Message::DragCancelled);
+        assert_eq!(workspace.drag_state(), None);
+        assert_eq!(workspace.outgoing_drop(), None, "the drag ended");
+    }
+
+    #[test]
+    fn the_drop_cues_are_drawn_over_the_workspace_only_while_set() {
+        use crate::panels::row_cues::{insertion_line_color, paint};
+
+        let catalog = crate::theme::ThemeCatalog::builtin();
+        let theme = catalog.themes()[0].iced();
+        let background = theme.palette().background;
+        let line = paint::rgb8(insertion_line_color(&theme));
+        let fill = paint::rgb8(crate::theme::Derived::drop_fill(&theme, true));
+        let mut workspace = empty();
+        // The left and right edge halfway down, and how many pixels show the label's fill.
+        let draw = |workspace: &Workspace| {
+            let image = paint::render(
+                workspace.view(TerminalTheme::default()),
+                &theme,
+                iced::Size::new(400, 300),
+                background,
+            );
+            let filled = (0..300)
+                .flat_map(|y| (0..400).map(move |x| (x, y)))
+                .filter(|&(x, y)| image.rgb(x, y) == fill)
+                .count();
+            (image.rgb(0, 150), image.rgb(399, 150), filled)
+        };
+
+        let (left, right, plain) = draw(&workspace);
+        assert_ne!(left, line);
+        assert_ne!(right, line);
+
+        workspace.set_incoming_drop(true);
+        let (left, right, filled) = draw(&workspace);
+        assert_eq!((left, right), (line, line), "the target is outlined");
+        assert!(filled > plain + 100, "the target shows its label");
+
+        workspace.set_incoming_drop(false);
+        workspace.set_outgoing_drop(Some(strings::TAB_DROP_NEW_WINDOW.to_owned()));
+        let (left, _, filled) = draw(&workspace);
+        assert_ne!(left, line, "the source is not outlined");
+        assert!(filled > plain + 100, "the source shows its label");
+
+        workspace.set_outgoing_drop(None);
+        assert_eq!(draw(&workspace).2, plain, "nothing is left once cleared");
     }
 
     // ---- Tiles ----

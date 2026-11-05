@@ -59,6 +59,7 @@ pub mod python;
 pub mod run_board;
 pub mod script_windows;
 pub mod tab_needs;
+pub mod triggers;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};

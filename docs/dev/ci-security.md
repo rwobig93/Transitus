@@ -18,7 +18,7 @@ GitLab-side settings cannot be read from a checkout. Each row names the command 
 | Environment scopes | `RELEASE_TOKEN` scoped to `release-tagging`, `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD` to `release-signing` | `glab api projects/:id/variables \| jq '.[] \| {key, environment_scope}'` | `open` |
 | Daily advisory schedule | A pipeline schedule on `main` with a daily cron and the variable `SCHEDULE_KIND` = `advisories` | `glab api projects/:id/pipeline_schedules/<id>` shows it active with that variable | `open` |
 
-### Hardening not yet applied
+### Hardening still to apply
 
 - **Environment scopes.** Without them every job on a protected ref receives all three release secrets in its environment, see [Secret reachability](#secret-reachability). Set them under **Settings > CI/CD > Variables > Environments**
 - **Daily advisory schedule.** `deny:advisories` runs on merge requests and on every schedule pipeline, never on `main` or tags. A schedule object is what produces a schedule pipeline, so YAML alone cannot create one. The weekly `fuzz` schedule also runs `deny:advisories`, so without a daily one an advisory against `main` goes unnoticed for up to a week. Create it under **Settings > CI/CD > Schedules**

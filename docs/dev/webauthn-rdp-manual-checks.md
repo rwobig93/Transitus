@@ -1,6 +1,8 @@
 # RDP WebAuthn redirection: manual checks
 
-Audience: developers and QA verifying WebAuthn redirection (`crates/transitus-rdp/src/channels/webauthn/`) against real hosts and authenticators. The unit tests drive the channel, the request guard and each backend over fakes; only a real host proves what webauthn.dll does as a channel plugin, what the server's browser accepts and how the Windows Security dialog behaves
+Audience: developers
+
+Verify RDP WebAuthn redirection (`crates/transitus-rdp/src/channels/webauthn/`) against real hosts and authenticators. The unit tests drive the channel, the request guard and each backend over fakes; only a real host proves what webauthn.dll does as a channel plugin, what the server's browser accepts and how the Windows Security dialog behaves
 
 Run these before a release that touches `channels/webauthn/`, `transitus-fido` or the WebAuthn settings and policy
 

@@ -237,7 +237,7 @@ Run these checks after each tag pipeline. Checks marked **unverified** have not 
 
 ## Roll back a release
 
-The updater only moves forward, so the preferred remedy for a bad release is a newer one. Steps that rely on tool behaviour not yet observed on a real release are marked **unverified**
+The updater only moves forward, so the preferred remedy for a bad release is a newer one. Steps that rely on tool behaviour that no real release has shown are marked **unverified**
 
 What the rollback relies on:
 

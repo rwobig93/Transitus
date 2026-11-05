@@ -1,0 +1,106 @@
+//! The short text that tells a user a script runs by itself.
+
+use transitus_core::model::ScriptTriggers;
+
+use crate::strings;
+
+/// Why a script's triggers do not run now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Suppressed {
+    /// The administrator's policy turns every trigger off.
+    Policy,
+    /// The user paused every trigger.
+    Paused,
+}
+
+impl Suppressed {
+    /// What holds the triggers back; the policy wins over the user's pause.
+    pub fn of(policy: bool, paused: bool) -> Option<Self> {
+        if policy {
+            Some(Self::Policy)
+        } else if paused {
+            Some(Self::Paused)
+        } else {
+            None
+        }
+    }
+}
+
+/// The triggers of a script in words.
+pub struct TriggerSummary;
+
+impl TriggerSummary {
+    /// The tooltip of a script with a switched-on trigger, listing them in the order they are
+    /// saved; `None` when none is on. `suppressed` says why they do not run now.
+    pub fn of(triggers: &ScriptTriggers, suppressed: Option<Suppressed>) -> Option<String> {
+        let phrases: Vec<String> = triggers
+            .enabled()
+            .map(|spec| strings::trigger_phrase(&spec.kind))
+            .collect();
+        if phrases.is_empty() {
+            return None;
+        }
+        Some(strings::scripts_trigger_tip(
+            &phrases.join(", "),
+            suppressed,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod trigger_summary {
+    use transitus_core::model::{TriggerKind, TriggerSpec};
+
+    use super::*;
+
+    fn triggers(specs: Vec<TriggerSpec>) -> ScriptTriggers {
+        ScriptTriggers::new(specs)
+    }
+
+    #[test]
+    fn a_script_without_an_enabled_trigger_has_no_summary() {
+        assert_eq!(TriggerSummary::of(&ScriptTriggers::default(), None), None);
+        let off = triggers(vec![TriggerSpec {
+            enabled: false,
+            ..TriggerSpec::new(TriggerKind::EveryUnlock)
+        }]);
+        assert_eq!(TriggerSummary::of(&off, None), None);
+    }
+
+    #[test]
+    fn several_triggers_are_listed_in_their_saved_order_and_a_switched_off_one_is_left_out() {
+        let several = triggers(vec![
+            TriggerSpec::new(TriggerKind::FirstUnlockOfDay),
+            TriggerSpec {
+                enabled: false,
+                ..TriggerSpec::new(TriggerKind::AppStart)
+            },
+            TriggerSpec::new(TriggerKind::DailyAt {
+                hour: 8,
+                minute: 30,
+            }),
+            TriggerSpec::new(TriggerKind::Every { minutes: 15 }),
+        ]);
+        assert_eq!(
+            TriggerSummary::of(&several, None).as_deref(),
+            Some("Runs: first unlock of the day, daily 08:30, every 15 min")
+        );
+    }
+
+    #[test]
+    fn a_suppressed_summary_names_the_reason_and_the_policy_wins() {
+        let one = triggers(vec![TriggerSpec::new(TriggerKind::OnVaultLock)]);
+        let policy = TriggerSummary::of(&one, Some(Suppressed::Policy)).expect("summary");
+        let paused = TriggerSummary::of(&one, Some(Suppressed::Paused)).expect("summary");
+        let running = TriggerSummary::of(&one, None).expect("summary");
+
+        assert!(policy.contains("administrator"), "{policy}");
+        assert!(paused.contains("Pause automatic runs"), "{paused}");
+        assert!(running.starts_with("Runs: vault lock"), "{running}");
+        assert_ne!(policy, paused);
+        assert_ne!(policy, running);
+        assert_eq!(Suppressed::of(true, true), Some(Suppressed::Policy));
+        assert_eq!(Suppressed::of(false, true), Some(Suppressed::Paused));
+        assert_eq!(Suppressed::of(false, false), None);
+    }
+}

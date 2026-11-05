@@ -92,6 +92,7 @@ use self::parameters::{
 use self::prompt::ScriptPrompts;
 use self::python::{GuiPython, ServedApi, current_exe_dir};
 use self::script_windows::draft::SettingsStore;
+use self::script_windows::schedule::{LastRun, ScheduleContext};
 use self::script_windows::secrets::{HostVault, SecretVault};
 use self::tab_needs::{TabNeeds, TabNeedsCache};
 use self::triggers::planner::Now as TriggerNow;
@@ -382,9 +383,52 @@ impl Automation {
     }
 
     /// Whether the triggers are paused by the user's setting.
-    #[cfg(test)]
     pub fn triggers_paused(&self) -> bool {
         self.trigger_gate.is_paused()
+    }
+
+    /// Reads the saved triggers again, as a Properties window saved some.
+    pub fn triggers_changed(&mut self) {
+        self.triggers.reload();
+    }
+
+    /// Every trigger the planner works from, for the app's tests.
+    #[cfg(test)]
+    pub fn planned_triggers(&self) -> std::collections::BTreeSet<triggers::TriggerKey> {
+        self.triggers.planned()
+    }
+
+    /// What a script's Properties window shows of the triggers: the switches that decide
+    /// whether they run and when each last did.
+    pub fn schedule_context(&self, identity: Option<&ScriptIdentity>) -> ScheduleContext {
+        let last = identity
+            .zip(self.settings.as_ref())
+            .map(|(identity, settings)| {
+                settings
+                    .load()
+                    .triggers(identity)
+                    .specs()
+                    .iter()
+                    .filter_map(|spec| {
+                        let key = triggers::TriggerKey::new(identity.clone(), spec.kind.id());
+                        let record = self.triggers.record(&key)?;
+                        Some((
+                            spec.kind,
+                            LastRun {
+                                at: record.started_at,
+                                outcome: record.outcome.clone(),
+                            },
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        ScheduleContext {
+            forbidden: self.triggers_forbidden.load(Ordering::Relaxed),
+            paused: self.triggers_paused(),
+            builtin_runs: self.builtin_runs.load(Ordering::Relaxed),
+            last,
+        }
     }
 
     /// Builds the host, the API over the stores in `data_dir` and the script host over the

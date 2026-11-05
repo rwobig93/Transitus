@@ -127,6 +127,37 @@ async fn pausing_empties_the_queue_but_not_the_run_under_way_and_resuming_replay
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn triggers_saved_from_a_properties_window_change_what_the_planner_works_from() {
+    use transitus_core::model::ScriptEntry;
+
+    use crate::automation::script_windows::draft::SettingsStore;
+    use crate::automation::triggers::TriggerKey;
+
+    let mut rig = Rig::new(no_tab());
+    rig.write("a.lua", "print('a')");
+    let settings = ScriptSettings::in_config_dir(rig.h.dir.path());
+    let key = TriggerKey::new(identity("a.lua"), TriggerKind::EveryUnlock.id());
+    assert!(rig.automation.planned_triggers().is_empty());
+
+    let scheduled = ScriptEntry {
+        triggers: ScriptTriggers::new(vec![TriggerSpec::new(TriggerKind::EveryUnlock)]),
+        ..ScriptEntry::default()
+    };
+    settings.save(&identity("a.lua"), &scheduled).expect("save");
+    rig.automation.triggers_changed();
+    assert!(rig.automation.planned_triggers().contains(&key));
+
+    settings
+        .save(&identity("a.lua"), &ScriptEntry::default())
+        .expect("save");
+    rig.automation.triggers_changed();
+    assert!(
+        rig.automation.planned_triggers().is_empty(),
+        "a removed trigger is no longer planned"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_policy_turned_on_empties_the_queue_and_skips_without_using_up_the_day() {
     let mut rig = Rig::new(no_tab());
     for script in ["a.lua", "b.lua"] {

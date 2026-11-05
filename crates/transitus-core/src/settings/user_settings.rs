@@ -1530,6 +1530,47 @@ mod tests {
     }
 
     #[test]
+    fn script_triggers_are_not_paused_by_default_and_a_choice_round_trips() {
+        assert!(!UserSettings::default().pause_script_triggers);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        let path = dir.path().join("settings.toml");
+
+        store.save(&UserSettings::default()).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("pause_script_triggers = false"), "{text}");
+        let old: String = text
+            .lines()
+            .filter(|line| !line.starts_with("pause_script_triggers"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        assert!(
+            !store
+                .load()
+                .expect("load")
+                .into_value()
+                .pause_script_triggers,
+            "an old file loads with triggers running"
+        );
+
+        store
+            .save(&UserSettings {
+                pause_script_triggers: true,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        assert!(
+            store
+                .load()
+                .expect("load")
+                .into_value()
+                .pause_script_triggers
+        );
+    }
+
+    #[test]
     fn the_result_window_setting_decides_by_the_script_only_when_left_at_its_default() {
         for (setting, when_script_asks, when_script_does_not) in [
             (ResultWindowSetting::ScriptDefault, true, false),
@@ -1799,6 +1840,7 @@ mod tests {
             script_library_dir: Some(PathBuf::from("/srv/scripts")),
             script_result_window: ResultWindowSetting::Always,
             enable_builtin_scripts: false,
+            pause_script_triggers: true,
             terminal_input: TerminalInputSettings {
                 copy_on_select: true,
                 confirm_multiline_paste: false,
@@ -1873,6 +1915,7 @@ mod tests {
             script_library_dir: Some(PathBuf::from(r"C:\scripts")),
             script_result_window: ResultWindowSetting::Never,
             enable_builtin_scripts: true,
+            pause_script_triggers: false,
             terminal_input: TerminalInputSettings {
                 copy_on_select: true,
                 confirm_multiline_paste: true,

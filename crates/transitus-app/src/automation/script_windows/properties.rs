@@ -19,12 +19,15 @@ use std::sync::Arc;
 
 use iced::widget::{column, container, row, text, text_editor};
 use iced::{Element, Font, Length, Task};
-use transitus_core::model::{AskSetting, ScriptEntry, ScriptResultWindow, ScriptSecretName};
+use transitus_core::model::{
+    AskSetting, ScriptEntry, ScriptResultWindow, ScriptSecretName, TriggerKind,
+};
 use transitus_script::api::FormFieldType;
 use transitus_script::host::{AskMode, ResultWindow, StalePart};
 
 use super::Update;
 use super::draft::{DefaultInput, ParamDraft, SettingsDraft, SettingsStore};
+use super::schedule::{ScheduleContext, ScheduleEdit, ScheduleView};
 use super::secrets::{SecretListing, SecretStanding, SecretVault};
 use crate::automation::GrantError;
 use crate::automation::caps::{GrantStatus, ParamSummary};
@@ -67,6 +70,8 @@ pub enum Message {
     CopySha256,
     Ask(AskChoice),
     ResultWindow(WindowChoice),
+    /// An edit of the Schedule section.
+    Schedule(ScheduleEdit),
     /// Drop the saved choices the script no longer accepts from the draft.
     RemoveStale,
     /// An edit of the Default value control of a parameter.
@@ -199,6 +204,8 @@ pub struct PropertiesWindow {
     granting: bool,
     /// Why the last Allow of this secret failed.
     grant_error: Option<(ScriptSecretName, String)>,
+    /// What the Schedule section knows of the app: the policy, the pause and the last runs.
+    schedule: ScheduleContext,
 }
 
 impl PropertiesWindow {
@@ -231,7 +238,15 @@ impl PropertiesWindow {
             allowing: None,
             granting: false,
             grant_error: None,
+            schedule: ScheduleContext::default(),
         }
+    }
+
+    /// The same window showing the app's trigger state in its Schedule section.
+    #[must_use]
+    pub fn with_schedule(mut self, schedule: ScheduleContext) -> Self {
+        self.schedule = schedule;
+        self
     }
 
     /// The same window offering the script secrets of `vault` to its secret parameters; they
@@ -317,6 +332,21 @@ impl PropertiesWindow {
     fn editable(&self) -> bool {
         let caps = &self.details.caps;
         !caps.pending && caps.error.is_none() && self.draft.is_some() && !self.saving
+    }
+
+    /// Whether the triggers can be edited: the choices can, no policy turns triggers off, and
+    /// the script is one that triggers can run (a library or built-in script).
+    fn schedule_editable(&self) -> bool {
+        self.schedule_takes_triggers() && !self.schedule.forbidden
+    }
+
+    /// Whether the script is one that triggers can run, with its choices open to edits.
+    fn schedule_takes_triggers(&self) -> bool {
+        self.editable()
+            && self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| !draft.identity().is_file())
     }
 
     /// Whether Save would write a change.
@@ -414,6 +444,14 @@ impl PropertiesWindow {
                     && let Some(draft) = &mut self.draft
                 {
                     draft.set_result_window(choice.setting());
+                }
+                Update::none()
+            }
+            Message::Schedule(edit) => {
+                if self.schedule_editable()
+                    && let Some(draft) = &mut self.draft
+                {
+                    draft.edit_schedule(edit);
                 }
                 Update::none()
             }
@@ -558,6 +596,9 @@ impl PropertiesWindow {
         // The parameters are unknown until the manifest reads without error.
         if !caps.pending && caps.error.is_none() {
             body = body.push(self.parameters());
+            if self.draft.is_some() {
+                body = body.push(self.schedule_section());
+            }
         }
         let dirty = self.draft.as_ref().is_some_and(SettingsDraft::is_dirty);
         let page = column![
@@ -816,6 +857,75 @@ impl PropertiesWindow {
             );
         }
         cell.into()
+    }
+
+    /// When the script runs by itself, with the last automatic runs and why a trigger may not
+    /// work.
+    fn schedule_section(&self) -> Element<'_, Message> {
+        let Some(draft) = self.draft.as_ref() else {
+            return column![].into();
+        };
+        Self::section(
+            strings::SCRIPT_PROPS_SCHEDULE,
+            ScheduleView {
+                draft: draft.schedule(),
+                editable: self.schedule_takes_triggers(),
+                context: &self.schedule,
+                warnings: self.schedule_warnings(),
+            }
+            .view(),
+        )
+    }
+
+    /// Why a trigger switched on in the draft would not run, in words.
+    fn schedule_warnings(&self) -> Vec<String> {
+        let Some(draft) = self.draft.as_ref() else {
+            return Vec::new();
+        };
+        let kinds = draft.schedule().enabled_kinds();
+        if kinds.is_empty() {
+            return Vec::new();
+        }
+        let caps = &self.details.caps;
+        let mut warnings = Vec::new();
+        if !self.schedule.forbidden && self.schedule.paused {
+            warnings.push(strings::SCHEDULE_PAUSED.to_owned());
+        }
+        for parameter in &caps.parameters {
+            if !parameter.required {
+                continue;
+            }
+            if parameter.field.field_type == FormFieldType::Secret {
+                if draft
+                    .param(&parameter.name)
+                    .is_none_or(|param| param.binding().is_none())
+                {
+                    warnings.push(strings::schedule_param_needs_secret(&parameter.name));
+                }
+            } else if parameter.default.is_none() {
+                warnings.push(strings::schedule_param_needs_default(&parameter.name));
+            }
+        }
+        if caps.needs_vault {
+            let locks = kinds.contains(&TriggerKind::OnVaultLock);
+            if locks {
+                warnings.push(strings::SCHEDULE_LOCK_SKIPS.to_owned());
+            }
+            if kinds.iter().any(|kind| *kind != TriggerKind::OnVaultLock) {
+                warnings.push(strings::SCHEDULE_WAITS_FOR_VAULT.to_owned());
+            }
+        }
+        let secret_parameter = caps
+            .parameters
+            .iter()
+            .any(|parameter| parameter.field.field_type == FormFieldType::Secret);
+        if secret_parameter && self.secrets_forbidden() {
+            warnings.push(strings::SCHEDULE_SECRETS_OFF.to_owned());
+        }
+        if self.details.location == Location::Builtin && !self.schedule.builtin_runs {
+            warnings.push(strings::SCHEDULE_BUILTIN_OFF.to_owned());
+        }
+        warnings
     }
 
     fn parameters(&self) -> Element<'_, Message> {
@@ -1107,6 +1217,7 @@ mod tests {
             grant: GrantStatus::Manifest,
             error: None,
             pending: false,
+            needs_vault: false,
         }
     }
 
@@ -1222,12 +1333,19 @@ mod tests {
                 },
             ],
             extras: vec![(strings::SCRIPTS_ALSO_EXEC, 2)],
+            identity: Some(ScriptIdentity::parse("backup.lua").expect("identity")),
             ..caps()
         });
 
         assert_eq!(
             sections(&window),
-            ["Overview", "Permissions", "Behaviors", "Parameters"]
+            [
+                "Overview",
+                "Permissions",
+                "Behaviors",
+                "Parameters",
+                "Schedule"
+            ]
         );
         let texts = shown(&window);
         for expected in [
@@ -2341,5 +2459,228 @@ mod tests {
             ])))
         );
         assert!(!reopened.can_save(), "nothing changed since the save");
+    }
+
+    // ---- Schedule ----------------------------------------------------------------------------
+
+    use crate::automation::script_windows::schedule::{
+        FixedKind, LastRun, ScheduleContext, ScheduleEdit,
+    };
+    use crate::automation::triggers::state::Outcome;
+    use transitus_core::model::{ScriptTriggers, TriggerKind, TriggerSpec};
+
+    fn scheduled(caps: CapsDetails) -> PropertiesWindow {
+        window_of(CapsDetails {
+            identity: Some(identity()),
+            ..caps
+        })
+    }
+
+    fn tick(window: &mut PropertiesWindow, kind: FixedKind) {
+        let _ = window.update(Message::Schedule(ScheduleEdit::Fixed(kind, true)));
+    }
+
+    fn mentions(window: &PropertiesWindow, expected: &str) -> bool {
+        shown(window).iter().any(|text| text.contains(expected))
+    }
+
+    #[test]
+    fn a_required_parameter_without_a_default_warns_once_a_trigger_is_on_and_a_default_clears_it() {
+        let required = |default: Option<&str>| CapsDetails {
+            parameters: vec![ParamSummary {
+                required: true,
+                default: default.map(str::to_owned),
+                ..parameter("folder", "text")
+            }],
+            ..caps()
+        };
+        let warning = strings::schedule_param_needs_default("folder");
+
+        let mut window = scheduled(required(None));
+        assert!(!mentions(&window, &warning), "nothing is scheduled yet");
+        tick(&mut window, FixedKind::EveryUnlock);
+        assert!(mentions(&window, &warning), "{:?}", shown(&window));
+
+        let mut defaulted = scheduled(required(Some("/srv")));
+        tick(&mut defaulted, FixedKind::EveryUnlock);
+        assert!(!mentions(&defaulted, &warning), "a default is enough");
+    }
+
+    #[test]
+    fn on_vault_lock_warns_a_script_that_reads_the_vault_and_not_one_that_does_not() {
+        let mut reads = scheduled(CapsDetails {
+            needs_vault: true,
+            ..caps()
+        });
+        tick(&mut reads, FixedKind::OnVaultLock);
+        assert!(mentions(&reads, strings::SCHEDULE_LOCK_SKIPS));
+        assert!(!mentions(&reads, strings::SCHEDULE_WAITS_FOR_VAULT));
+        tick(&mut reads, FixedKind::EveryUnlock);
+        assert!(mentions(&reads, strings::SCHEDULE_WAITS_FOR_VAULT));
+
+        let mut plain = scheduled(caps());
+        tick(&mut plain, FixedKind::OnVaultLock);
+        tick(&mut plain, FixedKind::EveryUnlock);
+        assert!(!mentions(&plain, strings::SCHEDULE_LOCK_SKIPS));
+        assert!(!mentions(&plain, strings::SCHEDULE_WAITS_FOR_VAULT));
+    }
+
+    #[test]
+    fn the_pause_and_the_builtin_switch_warn() {
+        let context = |paused, builtin_runs| ScheduleContext {
+            paused,
+            builtin_runs,
+            ..ScheduleContext::default()
+        };
+        let mut paused = scheduled(caps()).with_schedule(context(true, true));
+        assert!(
+            !mentions(&paused, strings::SCHEDULE_PAUSED),
+            "nothing is on"
+        );
+        tick(&mut paused, FixedKind::AppStart);
+        assert!(mentions(&paused, strings::SCHEDULE_PAUSED));
+
+        let mut builtin = scheduled(caps()).with_schedule(context(false, false));
+        builtin.details.location = Location::Builtin;
+        tick(&mut builtin, FixedKind::AppStart);
+        assert!(mentions(&builtin, strings::SCHEDULE_BUILTIN_OFF));
+        let mut library = scheduled(caps()).with_schedule(context(false, false));
+        tick(&mut library, FixedKind::AppStart);
+        assert!(!mentions(&library, strings::SCHEDULE_BUILTIN_OFF));
+    }
+
+    #[test]
+    fn a_policy_against_triggers_locks_the_rows_and_ignores_edits() {
+        let locked = ScheduleContext {
+            forbidden: true,
+            paused: true,
+            ..ScheduleContext::default()
+        };
+        let mut window = scheduled(caps()).with_schedule(locked);
+        tick(&mut window, FixedKind::EveryUnlock);
+        let _ = window.update(Message::Schedule(ScheduleEdit::AddDaily));
+
+        let draft = window.draft.as_ref().expect("draft");
+        assert!(!draft.schedule().is_fixed_on(FixedKind::EveryUnlock));
+        assert!(draft.schedule().daily().is_empty());
+        assert!(!window.can_save());
+        assert!(mentions(&window, strings::SCHEDULE_LOCKED));
+
+        let mut open = scheduled(caps());
+        tick(&mut open, FixedKind::EveryUnlock);
+        let draft = open.draft.as_ref().expect("draft");
+        assert!(draft.schedule().is_fixed_on(FixedKind::EveryUnlock));
+        assert!(!mentions(&open, strings::SCHEDULE_LOCKED));
+    }
+
+    #[test]
+    fn the_last_automatic_run_shows_its_time_and_a_vault_skip_in_words() {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let none = scheduled(caps());
+        assert!(mentions(&none, strings::SCHEDULE_NO_RUN));
+
+        let window = scheduled(caps()).with_schedule(ScheduleContext {
+            last: vec![
+                (
+                    TriggerKind::OnVaultLock,
+                    LastRun {
+                        at,
+                        outcome: Some(Outcome::skipped("vault_locked_at_run")),
+                    },
+                ),
+                (
+                    TriggerKind::EveryUnlock,
+                    LastRun {
+                        at,
+                        outcome: Some(Outcome::Succeeded),
+                    },
+                ),
+            ],
+            ..ScheduleContext::default()
+        });
+        assert!(mentions(&window, "Skipped - vault was locked"));
+        assert!(mentions(&window, "Vault lock - last ran"));
+        assert!(mentions(&window, "Every unlock - last ran"));
+        assert!(!mentions(&window, strings::SCHEDULE_NO_RUN));
+    }
+
+    #[test]
+    fn a_bad_interval_or_time_shows_the_words_and_turns_save_off() {
+        let store = Arc::new(RecordingStore::default());
+        let mut window = editable(&store);
+        let _ = window.update(Message::Schedule(ScheduleEdit::EveryOn(true)));
+        assert!(window.can_save(), "60 minutes is a schedule");
+        let _ = window.update(Message::Schedule(ScheduleEdit::EveryMinutes("3".into())));
+        assert!(mentions(&window, "Run every needs 5 minutes or more"));
+        assert!(!window.can_save());
+
+        let _ = window.update(Message::Schedule(ScheduleEdit::EveryMinutes("30".into())));
+        let _ = window.update(Message::Schedule(ScheduleEdit::AddDaily));
+        let _ = window.update(Message::Schedule(ScheduleEdit::DailyTime(0, "8am".into())));
+        assert!(mentions(&window, strings::SCHEDULE_ERR_TIME));
+        assert!(!window.can_save());
+        let _ = window.update(Message::Schedule(ScheduleEdit::DailyTime(
+            0,
+            "08:15".into(),
+        )));
+        assert!(window.can_save());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn save_writes_the_triggers_with_the_behaviors_and_a_behaviors_save_keeps_the_triggers() {
+        let store = Arc::new(RecordingStore::default());
+        let mut window = editable(&store);
+        let _ = window.update(Message::Ask(AskChoice::Set(AskSetting::Always)));
+        tick(&mut window, FixedKind::FirstUnlockOfDay);
+        let _ = window.update(Message::Schedule(ScheduleEdit::AddDaily));
+
+        let save = window.update(Message::Save).task;
+        settle(&mut window, save).await;
+
+        let (_, written) = store.saved.lock().expect("lock")[0].clone();
+        assert_eq!(written.ask, Some(AskSetting::Always));
+        let kinds: Vec<_> = written
+            .triggers
+            .specs()
+            .iter()
+            .map(|spec| spec.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                TriggerKind::FirstUnlockOfDay,
+                TriggerKind::DailyAt { hour: 8, minute: 0 }
+            ]
+        );
+        assert!(!window.can_save(), "the saved draft is clean");
+
+        // Only the Behaviors change now: the triggers go back as they were.
+        let store_dyn: Arc<dyn SettingsStore> = store.clone();
+        let mut reopened = scheduled(CapsDetails {
+            entry: ScriptEntry {
+                triggers: ScriptTriggers::new(vec![
+                    TriggerSpec::new(TriggerKind::DailyAt { hour: 8, minute: 0 }),
+                    TriggerSpec::new(TriggerKind::FirstUnlockOfDay),
+                ]),
+                ..ScriptEntry::default()
+            },
+            parameters: vec![parameter("folder", "text")],
+            ..caps()
+        })
+        .with_store(Some(store_dyn));
+        assert!(
+            !reopened.can_save(),
+            "triggers in another order are no change"
+        );
+        let _ = reopened.update(Message::Ask(AskChoice::Set(AskSetting::Never)));
+        let save = reopened.update(Message::Save).task;
+        settle(&mut reopened, save).await;
+        let (_, again) = store.saved.lock().expect("lock")[1].clone();
+        assert_eq!(again.ask, Some(AskSetting::Never));
+        assert_eq!(
+            again.triggers.specs().len(),
+            2,
+            "the triggers the file held are written back"
+        );
     }
 }

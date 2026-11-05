@@ -2,6 +2,7 @@
 //!
 //! - [`state`] is what the triggers remember between runs of the app;
 //! - [`planner`] decides which triggers are due after an event;
+//! - [`summary`] says in words which triggers a script has;
 //! - [`events`] turns the app's own changes into those events;
 //! - [`launch`] is what starting a due run with nobody there needs, and [`skip`] why one did
 //!   not start;
@@ -22,6 +23,7 @@ pub mod planner;
 pub mod queue;
 pub mod skip;
 pub mod state;
+pub mod summary;
 
 pub use events::TriggerEvents;
 pub use gate::{Admission, ScriptPresence, TriggerGate, TriggerScripts};
@@ -30,6 +32,7 @@ pub use planner::{DueRun, Now, TriggerEvent, TriggerHistory, TriggerPlanner};
 pub use queue::TriggerQueue;
 pub use skip::SkipReason;
 pub use state::{TriggerKey, TriggerStateStore};
+pub use summary::{Suppressed, TriggerSummary};
 
 /// The most due runs kept while nothing starts them.
 const MAX_QUEUED: usize = 256;
@@ -163,9 +166,20 @@ impl TriggerHub {
     }
 
     /// What the trigger `key` last did.
-    #[cfg(test)]
     pub fn record(&self, key: &TriggerKey) -> Option<&state::TriggerRecord> {
         self.state.as_ref()?.get(key)
+    }
+
+    /// Reads the triggers from the settings file again when it changed, so a run that came due
+    /// for a trigger that was removed is dropped at once.
+    pub fn reload(&mut self) {
+        self.refresh_config();
+    }
+
+    /// Every trigger the planner works from now.
+    #[cfg(test)]
+    pub fn planned(&self) -> std::collections::BTreeSet<TriggerKey> {
+        self.planner.keys()
     }
 
     /// Drops every run that came due and has not started, and the runs held for the next

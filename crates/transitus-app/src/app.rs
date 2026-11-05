@@ -1320,6 +1320,7 @@ impl App {
                     .task
                     .map(move |message| Message::ScriptWindow(window, message));
                 if updated.settings_saved {
+                    self.automation.triggers_changed();
                     // The Scripts panel reads the saved choices again for its rows and details.
                     let refresh = Message::Automation(automation::Message::Panel(
                         automation::panel::Message::Refresh,
@@ -3731,7 +3732,11 @@ impl App {
         let Some(details) = self.scripts_panel().and_then(|panel| panel.details(&name)) else {
             return Task::none();
         };
+        let schedule = self
+            .automation
+            .schedule_context(details.caps.identity.as_ref());
         let window = PropertiesWindow::new(name.clone(), details)
+            .with_schedule(schedule)
             .with_store(self.automation.settings_store())
             .with_secrets(self.automation.secret_vault());
         let shown = ScriptWindow::Properties(Box::new(window));

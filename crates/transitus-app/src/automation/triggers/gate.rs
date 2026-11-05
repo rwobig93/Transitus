@@ -68,7 +68,6 @@ impl TriggerGate {
     }
 
     /// Whether the user's pause is on.
-    #[cfg(test)]
     pub fn is_paused(&self) -> bool {
         self.paused.load(Ordering::Relaxed)
     }

@@ -57,7 +57,7 @@ use std::io::Cursor;
 use std::sync::OnceLock;
 
 use iced::window::{self, Position};
-use iced::{Point, Size, Subscription, Task, event};
+use iced::{Point, Rectangle, Size, Subscription, Task, event};
 use transitus_core::settings::TitleBarStyle;
 
 use crate::child_window::ChildKind;
@@ -93,6 +93,9 @@ where
 
 /// Scale factors outside this range are ignored as bogus.
 const SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.25..=16.0;
+
+/// Physical pixels shaved off each edge of a window when testing whether a point is inside it.
+const HIT_MARGIN: f32 = 4.0;
 
 /// What a window is for. Items that open their own windows add a variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -229,6 +232,18 @@ impl WindowInfo {
             position: self.position,
             maximized: self.maximized,
             scale: self.scale_factor,
+        })
+    }
+
+    /// The window's rectangle in global physical pixels; `None` while its position, size or
+    /// scale is unknown, or while it is minimized (zero size).
+    fn physical_bounds(&self) -> Option<Rectangle> {
+        let (position, size, scale) = (self.position?, self.size?, self.scale_factor?);
+        (size.width > 0.0 && size.height > 0.0).then(|| {
+            Rectangle::new(
+                Point::new(position.x * scale, position.y * scale),
+                Size::new(size.width * scale, size.height * scale),
+            )
         })
     }
 
@@ -760,6 +775,44 @@ impl WindowRegistry {
         open.into_iter().map(|(id, _)| *id).collect()
     }
 
+    /// The application window under a cursor given in `source`'s logical coordinates, whose role
+    /// `accept` allows; `None` when no such window lies there or where a position or scale is
+    /// not known (Wayland reports no window position).
+    ///
+    /// Windows are compared in global physical pixels, so windows on monitors with different
+    /// scale factors line up. iced does not expose the stacking order: where windows overlap the
+    /// most recently focused one wins, which may differ from the one drawn on top. The
+    /// position of a window with a system title bar is its outer position, so the answer can be
+    /// off by about a title bar height; each window's edge is shrunk by [`HIT_MARGIN`] to favour
+    /// a miss over the wrong window.
+    pub fn window_at(
+        &self,
+        source: window::Id,
+        local_cursor: Point,
+        accept: impl Fn(WindowRole) -> bool,
+    ) -> Option<window::Id> {
+        let from = self.info(source)?;
+        let (position, scale) = (from.position?, from.scale_factor?);
+        let cursor = Point::new(
+            (position.x + local_cursor.x) * scale,
+            (position.y + local_cursor.y) * scale,
+        );
+        self.recent_first().into_iter().find(|id| {
+            let Some(info) = self
+                .info(*id)
+                .filter(|info| *id != source && accept(info.role))
+            else {
+                return false;
+            };
+            info.physical_bounds().is_some_and(|bounds| {
+                cursor.x >= bounds.x + HIT_MARGIN
+                    && cursor.x < bounds.x + bounds.width - HIT_MARGIN
+                    && cursor.y >= bounds.y + HIT_MARGIN
+                    && cursor.y < bounds.y + bounds.height - HIT_MARGIN
+            })
+        })
+    }
+
     // ---- iced glue ----
 
     /// Applies a lifecycle message. Opening a window queries its scale factor and monitor;
@@ -1003,6 +1056,157 @@ mod tests {
             event(&mut registry, id, window::Event::Closed)
                 .closed
                 .is_none()
+        );
+    }
+
+    /// A registry of open windows, each placed at (x, y) with `size` on a monitor of `scale`.
+    fn placed(placements: &[(WindowRole, Point, Size, f32)]) -> (WindowRegistry, Vec<window::Id>) {
+        let roles: Vec<_> = placements.iter().map(|p| p.0).collect();
+        let (mut registry, ids) = registry_with(&roles);
+        for (id, (_, position, size, scale)) in ids.iter().zip(placements) {
+            assert!(registry.set_scale_factor(*id, *scale));
+            let _ = event(&mut registry, *id, window::Event::Resized(*size));
+            let _ = event(&mut registry, *id, window::Event::Moved(*position));
+        }
+        (registry, ids)
+    }
+
+    fn any_role(_: WindowRole) -> bool {
+        true
+    }
+
+    #[test]
+    fn a_cursor_over_another_window_resolves_to_it_and_between_windows_to_none() {
+        let size = Size::new(800.0, 600.0);
+        let (registry, ids) = placed(&[
+            (WindowRole::Main, Point::new(0.0, 0.0), size, 1.0),
+            (WindowRole::Workspace, Point::new(1000.0, 0.0), size, 1.0),
+        ]);
+
+        // The second window starts at x 1000 of the desktop, which is 1000 in the main
+        // window's coordinates.
+        let over = registry.window_at(ids[0], Point::new(1100.0, 100.0), any_role);
+        let gap = registry.window_at(ids[0], Point::new(900.0, 100.0), any_role);
+        let below = registry.window_at(ids[0], Point::new(1100.0, 700.0), any_role);
+
+        assert_eq!(over, Some(ids[1]));
+        assert_eq!(gap, None);
+        assert_eq!(below, None);
+    }
+
+    #[test]
+    fn the_source_window_and_unaccepted_roles_never_resolve() {
+        let size = Size::new(800.0, 600.0);
+        let (registry, ids) = placed(&[
+            (WindowRole::Main, Point::new(0.0, 0.0), size, 1.0),
+            (WindowRole::Settings, Point::new(100.0, 100.0), size, 1.0),
+        ]);
+
+        let inside_source = Point::new(10.0, 10.0);
+        let over_settings = Point::new(300.0, 300.0);
+
+        assert_eq!(registry.window_at(ids[0], inside_source, any_role), None);
+        assert_eq!(
+            registry.window_at(ids[0], over_settings, any_role),
+            Some(ids[1])
+        );
+        assert_eq!(
+            registry.window_at(ids[0], over_settings, |role| matches!(
+                role,
+                WindowRole::Main | WindowRole::Workspace
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn a_monitor_left_of_the_primary_resolves_through_negative_coordinates() {
+        let size = Size::new(800.0, 600.0);
+        let (registry, ids) = placed(&[
+            (WindowRole::Main, Point::new(100.0, 100.0), size, 1.0),
+            (WindowRole::Workspace, Point::new(-900.0, 100.0), size, 1.0),
+        ]);
+
+        let over = registry.window_at(ids[0], Point::new(-500.0, 50.0), any_role);
+
+        assert_eq!(over, Some(ids[1]));
+    }
+
+    #[test]
+    fn windows_on_monitors_of_different_scale_compare_in_physical_pixels() {
+        // The main window sits at 100% from x 0. The second is on a 150% monitor that starts at
+        // physical x 2000, so its logical position is 2000 / 1.5.
+        let (registry, ids) = placed(&[
+            (
+                WindowRole::Main,
+                Point::new(0.0, 0.0),
+                Size::new(1000.0, 700.0),
+                1.0,
+            ),
+            (
+                WindowRole::Workspace,
+                Point::new(2000.0 / 1.5, 0.0),
+                Size::new(400.0, 300.0),
+                1.5,
+            ),
+        ]);
+
+        // Physical x 2300 is inside the second window (2000..2600) but logical 2300 is not.
+        let inside = registry.window_at(ids[0], Point::new(2300.0, 100.0), any_role);
+        let past = registry.window_at(ids[0], Point::new(2700.0, 100.0), any_role);
+        // From the second window (scale 1.5) back into the first: logical (-1000, 50) is
+        // physical (2000 - 1500, 75), inside the main window.
+        let back = registry.window_at(ids[1], Point::new(-1000.0, 50.0), any_role);
+
+        assert_eq!(inside, Some(ids[1]));
+        assert_eq!(past, None);
+        assert_eq!(back, Some(ids[0]));
+    }
+
+    #[test]
+    fn overlapping_windows_resolve_to_the_most_recently_focused() {
+        let size = Size::new(800.0, 600.0);
+        let (mut registry, ids) = placed(&[
+            (WindowRole::Main, Point::new(0.0, 0.0), size, 1.0),
+            (WindowRole::Workspace, Point::new(1000.0, 0.0), size, 1.0),
+            (WindowRole::Workspace, Point::new(1100.0, 0.0), size, 1.0),
+        ]);
+        let cursor = Point::new(1300.0, 100.0);
+
+        let _ = event(&mut registry, ids[1], window::Event::Focused);
+        assert_eq!(registry.window_at(ids[0], cursor, any_role), Some(ids[1]));
+
+        let _ = event(&mut registry, ids[2], window::Event::Focused);
+        assert_eq!(registry.window_at(ids[0], cursor, any_role), Some(ids[2]));
+    }
+
+    #[test]
+    fn an_unknown_position_or_a_minimized_window_resolves_to_none() {
+        let size = Size::new(800.0, 600.0);
+        let (mut registry, ids) = placed(&[
+            (WindowRole::Main, Point::new(0.0, 0.0), size, 1.0),
+            (WindowRole::Workspace, Point::new(1000.0, 0.0), size, 1.0),
+        ]);
+        let cursor = Point::new(1100.0, 100.0);
+        assert_eq!(registry.window_at(ids[0], cursor, any_role), Some(ids[1]));
+
+        let _ = event(&mut registry, ids[1], window::Event::Resized(Size::ZERO));
+        assert_eq!(registry.window_at(ids[0], cursor, any_role), None);
+
+        let _ = event(&mut registry, ids[1], window::Event::Resized(size));
+        assert_eq!(registry.window_at(ids[0], cursor, any_role), Some(ids[1]));
+        registry.windows.get_mut(&ids[0]).expect("source").position = None;
+        assert_eq!(
+            registry.window_at(ids[0], cursor, any_role),
+            None,
+            "the source position is unknown"
+        );
+        registry.windows.get_mut(&ids[0]).expect("source").position = Some(Point::ORIGIN);
+        registry.windows.get_mut(&ids[1]).expect("target").position = None;
+        assert_eq!(
+            registry.window_at(ids[0], cursor, any_role),
+            None,
+            "the target position is unknown"
         );
     }
 

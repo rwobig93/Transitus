@@ -33,6 +33,7 @@ mod script_secrets;
 mod script_settings;
 mod tab_holds;
 mod tab_needs;
+mod triggered_runs;
 
 /// Hands the one connection its recording transport.
 struct OneTransport(Mutex<VecDeque<RecordingTransport>>);

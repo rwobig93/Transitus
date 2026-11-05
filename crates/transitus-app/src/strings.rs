@@ -5698,6 +5698,33 @@ pub fn script_props_allow_failed(name: &str, error: &str) -> String {
     format!("{name} was not changed: {error}")
 }
 
+// Script triggers: the runs a trigger starts with nobody there to answer
+
+/// A trigger's run has no value for the required parameter `name` and cannot ask for one.
+pub fn triggers_parameter_missing(name: &str) -> String {
+    format!(
+        "it needs a value for `{name}` and a trigger cannot ask for one; set a default for it in the script's Properties, under Parameters"
+    )
+}
+
+/// Why a trigger did not start its script.
+pub fn trigger_skip_reason(reason: crate::automation::triggers::SkipReason) -> &'static str {
+    use crate::automation::triggers::SkipReason;
+    match reason {
+        SkipReason::PolicyOff => "Your administrator does not allow scripts to run by themselves",
+        SkipReason::PausedByUser => "Automatic script runs are paused",
+        SkipReason::VaultLockedAtRun => {
+            "The script reads the vault, which is locked when this trigger runs"
+        }
+        SkipReason::BuiltinNotAllowed => {
+            "Built-in scripts are not allowed to run; turn on \"Allow running built-in scripts\" in Settings > Automation"
+        }
+        SkipReason::AlreadyRunning => "The script was still running",
+        SkipReason::ScriptMissing => "The script file is gone",
+        SkipReason::EngineUnavailable => "Scripts cannot run right now",
+    }
+}
+
 // Script windows (properties and run result)
 
 pub const SCRIPT_WINDOW_CLOSE: &str = "Close";

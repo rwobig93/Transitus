@@ -132,6 +132,10 @@ pub struct ScriptCaps {
     exec: usize,
     network: usize,
     vault: usize,
+    /// Script secrets the manifest lists.
+    secrets: usize,
+    /// A secret parameter is bound to a script secret.
+    bound: bool,
     /// The declared parameters, in declaration order.
     parameters: Vec<ParamSummary>,
     ask: AskMode,
@@ -205,6 +209,7 @@ impl ScriptCaps {
                     result_window: effective.result_window(),
                     declared_ask: declared.ask(),
                     declared_result_window: declared.result_window(),
+                    bound: effective.bindings().next().is_some(),
                     stale: applied.stale,
                     entry: entry.clone(),
                     ..caps
@@ -244,6 +249,7 @@ impl ScriptCaps {
         };
         Ok(Self {
             scopes: manifest.scopes,
+            secrets: manifest.secrets.len(),
             grant,
             ..Self::default()
         })
@@ -259,6 +265,7 @@ impl ScriptCaps {
             exec: manifest.exec.len(),
             network: manifest.network.len(),
             vault: manifest.vault.len(),
+            secrets: manifest.secrets.len(),
             ..Self::default()
         }
     }
@@ -274,6 +281,13 @@ impl ScriptCaps {
     /// unusable, when nothing is known.
     pub fn tab_needs(&self) -> Option<ScriptTabNeeds> {
         (!self.pending && self.error.is_none()).then(|| ScriptTabNeeds::of_scopes(&self.scopes))
+    }
+
+    /// Whether a run reads the vault: the manifest lists vault entries or script secrets, or a
+    /// secret parameter is bound to a script secret. Such a run cannot work while the vault is
+    /// locked, because an unattended run is never asked to unlock it.
+    pub fn needs_vault(&self) -> bool {
+        self.vault > 0 || self.secrets > 0 || self.bound
     }
 
     /// Whether the script declares parameters, so its row offers the form.

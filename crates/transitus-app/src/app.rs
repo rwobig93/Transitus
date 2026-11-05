@@ -705,6 +705,11 @@ impl App {
         if ticked {
             self.automation.trigger_event(TriggerEvent::Tick);
         }
+        // After every message, so a tick, an unlock and the end of a run each start what may.
+        let triggered = self
+            .automation
+            .pump_triggers(&mut self.panels)
+            .map(Message::Automation);
         let held_changed = self.refresh_tab_status();
         self.sync_session_details();
         self.refresh_update_activity();
@@ -721,6 +726,7 @@ impl App {
         Task::batch([
             task,
             held,
+            triggered,
             self.sync_import_export_window(),
             self.sync_credentials_window(),
             self.sync_profiles_window(),
@@ -6614,11 +6620,7 @@ mod tests {
     }
 
     fn due_scripts(app: &mut App) -> Vec<String> {
-        app.automation
-            .take_due_triggers()
-            .into_iter()
-            .map(|run| format!("{} {}", run.identity, run.trigger))
-            .collect()
+        app.automation.take_seen_triggers()
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

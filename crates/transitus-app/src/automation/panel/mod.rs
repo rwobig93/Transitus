@@ -276,6 +276,15 @@ impl ScriptsPanel {
         self.history.len()
     }
 
+    /// The names of the runs the list holds, newest first.
+    #[cfg(test)]
+    pub fn run_names(&self) -> Vec<String> {
+        self.history
+            .newest_first()
+            .map(|run| run.name.clone())
+            .collect()
+    }
+
     pub fn set_notice(&mut self, notice: String) {
         self.grants_notice = false;
         self.notice = Some(notice);

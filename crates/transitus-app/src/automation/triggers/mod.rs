@@ -3,6 +3,8 @@
 //! - [`state`] is what the triggers remember between runs of the app;
 //! - [`planner`] decides which triggers are due after an event;
 //! - [`events`] turns the app's own changes into those events;
+//! - [`launch`] is what starting a due run with nobody there needs, and [`skip`] why one did
+//!   not start;
 //! - [`TriggerHub`] ties them to the user's trigger settings and queues the runs that are due
 //!   for whoever starts them.
 
@@ -15,15 +17,20 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::time::Instant;
 
-use transitus_core::model::{ScriptSettings, SettingsStamp};
+use chrono::Local;
+use transitus_core::model::{ScriptIdentity, ScriptSettings, SettingsStamp};
 
 pub mod events;
+pub mod launch;
 pub mod planner;
+pub mod skip;
 pub mod state;
 
 pub use events::TriggerEvents;
+pub use launch::{BoundTrigger, TriggerLaunch, TriggerRuns, VaultNeeds};
 pub use planner::{DueRun, Now, TriggerEvent, TriggerHistory, TriggerPlanner};
-pub use state::TriggerStateStore;
+pub use skip::SkipReason;
+pub use state::{TriggerKey, TriggerRecord, TriggerStateStore};
 
 /// The most due runs kept while nothing starts them.
 const MAX_QUEUED: usize = 256;
@@ -101,6 +108,35 @@ impl TriggerHub {
     /// The runs that came due and were not taken yet, oldest first.
     pub fn take_due(&mut self) -> Vec<DueRun> {
         self.due.drain(..).collect()
+    }
+
+    /// Whether a script reads the vault, so its runs wait for an unlock.
+    pub fn set_needs_vault(&mut self, needs_vault: impl Fn(&ScriptIdentity) -> bool + 'static) {
+        self.planner.set_needs_vault(needs_vault);
+    }
+
+    /// Holds `run` until the next unlock.
+    pub fn hold(&mut self, run: DueRun) {
+        self.planner.hold(run);
+    }
+
+    /// Notes that the trigger `key` started a run now.
+    pub fn record_start(&mut self, key: &TriggerKey) {
+        if let Some(state) = &mut self.state {
+            state.record_start(key, Local::now());
+        }
+    }
+
+    /// Notes that the trigger `key` came due now and was skipped for `reason`.
+    pub fn record_skip(&mut self, key: &TriggerKey, reason: SkipReason) {
+        if let Some(state) = &mut self.state {
+            state.record_skip(key, Local::now(), reason.outcome());
+        }
+    }
+
+    /// What the trigger `key` last did.
+    pub fn record(&self, key: &TriggerKey) -> Option<&TriggerRecord> {
+        self.state.as_ref()?.get(key)
     }
 
     /// Drops every run that came due and has not started, and the runs held for the next

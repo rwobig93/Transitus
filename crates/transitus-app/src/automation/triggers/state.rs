@@ -109,11 +109,12 @@ impl TriggerKey {
 /// The last start of a trigger.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TriggerRecord {
-    /// The local day of the last start. A day in the future (the clock was set back) is kept as
+    /// The local day of the last start or skip. A day in the future (the clock was set back) is kept as
     /// stored; the planner decides what it means.
     pub day: LocalDay,
     /// Starts on `day`.
     pub attempts: u8,
+    /// When the trigger last started, or last came due and was skipped.
     pub started_at: SystemTime,
     /// `None` while the run has not reported yet.
     pub outcome: Option<Outcome>,
@@ -162,6 +163,26 @@ impl TriggerStateStore {
                 attempts,
                 started_at: now.into(),
                 outcome: None,
+            },
+        );
+        self.persist();
+    }
+
+    /// Notes that `key` came due at `now` and was skipped for `outcome`: the day is the day of
+    /// `now`, but no start is counted (a new day counts 0 starts).
+    pub fn record_skip(&mut self, key: &TriggerKey, now: DateTime<Local>, outcome: Outcome) {
+        let day = LocalDay::of(now);
+        let attempts = match self.records.get(key) {
+            Some(last) if last.day == day => last.attempts,
+            _ => 0,
+        };
+        self.records.insert(
+            key.clone(),
+            TriggerRecord {
+                day,
+                attempts,
+                started_at: now.into(),
+                outcome: Some(outcome),
             },
         );
         self.persist();
@@ -557,6 +578,44 @@ pub(crate) mod trigger_state {
         let never = key("a.lua", "every_unlock");
         state.record_outcome(&never, Outcome::Succeeded);
         assert!(state.get(&never).is_none());
+    }
+
+    #[test]
+    fn a_skip_is_stored_without_counting_a_start_and_survives_a_reopen() {
+        let dir = tempfile::tempdir().expect("dir");
+        let on_lock = key("a.lua", "on_vault_lock");
+        let clock = FixedDayClock::at(2026, 11, 5, 9, 0);
+        {
+            let mut state = store(dir.path());
+            state.record_skip(
+                &on_lock,
+                clock.now(),
+                Outcome::skipped("vault_locked_at_run"),
+            );
+            let record = state.get(&on_lock).expect("record");
+            assert_eq!(record.attempts, 0, "nothing started");
+            assert_eq!(record.day.to_string(), "2026-11-05");
+
+            state.record_start(&on_lock, clock.now());
+            state.record_skip(
+                &on_lock,
+                clock.now(),
+                Outcome::skipped("vault_locked_at_run"),
+            );
+            assert_eq!(
+                state.get(&on_lock).map(|r| r.attempts),
+                Some(1),
+                "the day's start stays counted"
+            );
+        }
+        assert_eq!(
+            store(dir.path())
+                .get(&on_lock)
+                .and_then(|record| record.outcome.clone()),
+            Some(Outcome::Skipped {
+                reason: "vault_locked_at_run".to_owned()
+            })
+        );
     }
 
     #[test]

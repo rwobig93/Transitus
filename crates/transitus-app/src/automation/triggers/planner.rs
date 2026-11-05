@@ -152,6 +152,14 @@ impl TriggerPlanner {
         self.daily_handed_out.retain(|key, _| live.contains(key));
     }
 
+    /// Holds `run` until the next unlock, as a run that came due with the vault locked is; a
+    /// run of the same trigger held already stays the only one.
+    pub fn hold(&mut self, run: DueRun) {
+        if !self.pending.iter().any(|held| held.key() == run.key()) {
+            self.pending.push(run);
+        }
+    }
+
     /// Drops the runs held for the next unlock.
     pub fn drop_held(&mut self) {
         self.pending.clear();
@@ -200,8 +208,8 @@ impl TriggerPlanner {
                 && spec.kind != TriggerKind::OnVaultLock;
             if !waits_for_unlock {
                 due.push(run);
-            } else if !self.pending.iter().any(|held| held.key() == run.key()) {
-                self.pending.push(run);
+            } else {
+                self.hold(run);
             }
         }
         if event == TriggerEvent::AppStarted {

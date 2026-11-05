@@ -600,6 +600,13 @@ impl GuiHost {
         &self.vault
     }
 
+    /// Whether there is a vault and it is unlocked now, so a run nobody attends can read it.
+    pub fn vault_unlocked(&self) -> bool {
+        self.vault
+            .get()
+            .is_some_and(|vault| guard(&vault).is_unlocked())
+    }
+
     /// Where the unlock dialog is asked for, when anyone can answer.
     pub fn unlock_hub(&self) -> Option<&UnlockHub> {
         self.unlock.as_ref()

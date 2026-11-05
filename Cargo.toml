@@ -17,6 +17,7 @@ members = [
     "crates/transitus-app",
     "crates/transitus-cli",
     "crates/transitus-smartcard",
+    "crates/transitus-fido",
     "crates/transitus-ftp",
     "crates/transitus-local",
     "xtask",

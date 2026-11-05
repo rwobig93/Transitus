@@ -76,6 +76,7 @@ No prose, no exhaustive file listings.
 - fuzz/src/{lib,forward,transfer,x11,rdp_smartcard}.rs - 12-3 protocol targets (ssh_known_hosts, ssh_proxy, ssh_socks, ssh_x11, transfer_names, telnet_session, rdp_smartcard_decode): transitus-ssh/transitus-rdp parser sources compiled in by #[path] under the owning crate's module names (no SSH/RDP stacks in the fuzz build), scheduled by ci/fuzz.yml
 - fuzz/src/bundle_check.rs - shared "imported bundle validates" check of the six import fuzz harnesses, with the test that every harness uses it
 - fuzz/src/vt_parser.rs - MAX_TOTAL_WORK/WorkBudget stop feeding after 2^21 feed_work units; regressions/vt_parser/decaln_flood_tall_window = tall-window DECALN flood
+- crates/transitus-fido - shared FIDO HID transport: hid.rs enumeration + HidTransport, ctaphid.rs framing/keepalive/cancel (HidIo trait, fake device tests), select.rs touch-to-select, pin.rs PinToken (via ctap-hid-fido2) + auth_param, blocking.rs run_blocking; used by transitus-ssh fido/linux_hid.rs
 - crates/transitus-smartcard - PC/SC and PKCS#11 (cryptoki) service, module discovery, PinPrompt trait
 - crates/transitus-smartcard/src/redirect.rs - PC/SC calls for redirection: CardHost/HostContext/HostCard traits, PcscHost, reader listing
 - crates/transitus-ssh - russh client: connect/handshake (client.rs, handler.rs), pluggable auth registry/negotiator (auth.rs, signer.rs), agents (agent.rs), key/PPK loading (keys.rs), PTY sessions (pty.rs), Transport impl + keepalive hooks (transport.rs), host key hook (verifier.rs); tests/ run an in-process russh server

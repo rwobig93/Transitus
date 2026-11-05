@@ -40,6 +40,8 @@ p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkc
 # with `linux-static-hidraw`, which needs libudev (libudev-dev to build) on Linux.
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 ctap-hid-fido2 = "3.6.0"
+# Device enumeration, the blocking runner and CTAP status mapping shared with the RDP crate.
+transitus-fido = { version = "0.1.0", path = "../transitus-fido" }
 
 # 5-10 Kerberos: system GSSAPI loaded at run time (no krb5 headers/libclang at build time).
 [target.'cfg(unix)'.dependencies]

@@ -6834,6 +6834,7 @@ mod tests {
 
         fn save_session(dir: &Path, protocol: ProtocolConfig) -> SessionId {
             let session = Session {
+                accent: None,
                 id: SessionId::random(),
                 name: "remote".into(),
                 folder: None,
@@ -10221,6 +10222,7 @@ mod tests {
         };
 
         let session = Session {
+            accent: None,
             id: SessionId::random(),
             name: "switch".into(),
             folder: Some(FolderId::random()),

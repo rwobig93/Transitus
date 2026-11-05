@@ -698,6 +698,57 @@ async fn tags_over_the_editor_limits_are_refused_on_create_and_update_and_stored
         .expect("stored tags are not judged again");
 }
 
+#[tokio::test]
+async fn an_accent_is_stored_and_returned_and_an_unknown_name_is_refused() {
+    let f = fixture();
+    let created = f
+        .call(
+            "sessions.create",
+            json!({ "name": "a", "accent": "teal", "protocol": ssh_protocol() }),
+        )
+        .await
+        .expect("a known color");
+    assert_eq!(created["accent"], json!("teal"));
+    let id: SessionId = serde_json::from_value(created["id"].clone()).expect("id");
+    assert_eq!(
+        f.api.store().session(id).expect("session").accent,
+        Some(domain::SessionAccent::Teal)
+    );
+
+    let plain = f
+        .call(
+            "sessions.create",
+            json!({ "name": "b", "protocol": ssh_protocol() }),
+        )
+        .await
+        .expect("no color");
+    assert!(plain.get("accent").is_none(), "left out while unset");
+
+    let unknown = f
+        .call(
+            "sessions.create",
+            json!({ "name": "c", "accent": "magenta", "protocol": ssh_protocol() }),
+        )
+        .await
+        .expect_err("an unknown color");
+    assert_eq!(unknown.kind, ErrorKind::InvalidRequest);
+
+    let mut changed = created.clone();
+    changed["accent"] = json!("magenta");
+    let refused = f
+        .call("sessions.update", json!({ "session": changed }))
+        .await
+        .expect_err("an unknown color on update");
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+
+    let mut cleared = created.clone();
+    cleared.as_object_mut().expect("object").remove("accent");
+    f.call("sessions.update", json!({ "session": cleared }))
+        .await
+        .expect("cleared");
+    assert_eq!(f.api.store().session(id).expect("session").accent, None);
+}
+
 fn knock_protocol(steps: Value) -> Value {
     let mut protocol = ssh_protocol();
     protocol["options"] = json!({ "knock": steps });

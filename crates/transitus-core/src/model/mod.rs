@@ -4,6 +4,7 @@
 //! This module defines pure data - no storage I/O (2-2), no settings/policy
 //! (2-3), no vault contents (2-4), no transport (2-6).
 
+mod accent;
 mod broadcast_group;
 mod button_bar;
 mod color_profile;
@@ -25,6 +26,7 @@ mod tags;
 mod terminal_settings;
 
 pub use crate::tab_title::{TabTitle, TabTitleMode};
+pub use accent::SessionAccent;
 pub use broadcast_group::{BroadcastGroup, BroadcastGroupId};
 pub use button_bar::{Button, ButtonBar, ButtonBarId};
 pub use color_profile::{ColorProfile, ColorProfileId, Rgb};

@@ -149,6 +149,7 @@ impl ApiStore {
             description: String::new(),
             notes: request.notes,
             protocol_profile: request.protocol_profile,
+            accent: request.accent,
         };
         session.set_description(&request.description);
         valid_protocol(&session.protocol)?;

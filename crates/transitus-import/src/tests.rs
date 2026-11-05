@@ -149,6 +149,7 @@ fn folder(name: &str, parent: Option<FolderId>) -> Folder {
 
 fn ssh_session(name: &str, folder: impl Into<Option<FolderId>>) -> Session {
     Session {
+        accent: None,
         id: SessionId::random(),
         name: name.into(),
         folder: folder.into(),
@@ -434,6 +435,26 @@ fn the_description_and_notes_of_a_session_round_trip() {
     let imported = target.load(&described).expect("session");
     assert_eq!(imported.description, "Core switch");
     assert_eq!(imported.notes, "Rack 4\nvia the lab jump");
+}
+
+#[test]
+fn the_accent_of_a_session_round_trips_and_an_unmarked_one_stays_unmarked() {
+    let source = Install::new();
+    let mut marked = ssh_session("marked", None);
+    marked.accent = Some(transitus_core::model::SessionAccent::Purple);
+    let plain = ssh_session("plain", None);
+    source.save(&marked);
+    source.save(&plain);
+    let file = source.export(&Selection {
+        sessions: vec![marked.id, plain.id],
+        ..Selection::default()
+    });
+
+    let mut target = Install::new();
+    target.import(&file, &Resolutions::new()).expect("import");
+
+    assert_eq!(target.load(&marked).expect("session").accent, marked.accent);
+    assert_eq!(target.load(&plain).expect("session").accent, None);
 }
 
 #[test]

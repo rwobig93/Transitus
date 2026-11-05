@@ -227,6 +227,7 @@ mod tests {
             SftpHost::default(),
         );
         let session = transitus_core::model::Session {
+            accent: None,
             id: transitus_core::model::SessionId::random(),
             name: "shell".into(),
             folder: None,

@@ -97,6 +97,7 @@ pub(in crate::profiles::protocol) fn blank(protocol: ProfileProtocol) -> Session
         LocalShell => ProtocolConfig::LocalShell(LocalShellConfig::default()),
     };
     Session {
+        accent: None,
         id: SessionId::random(),
         name: format!("{protocol:?}"),
         folder: None,

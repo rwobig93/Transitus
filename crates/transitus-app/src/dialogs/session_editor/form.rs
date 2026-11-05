@@ -12,8 +12,8 @@
 //! a save changes.
 
 use transitus_core::model::{
-    CredentialRef, FolderId, ProtocolConfig, ProtocolProfileId, Session, SessionId, TagError,
-    TerminalSettings,
+    CredentialRef, FolderId, ProtocolConfig, ProtocolProfileId, Session, SessionAccent, SessionId,
+    TagError, TerminalSettings,
 };
 use transitus_core::profiles::{Effective, PolicyBaseline};
 use transitus_core::settings::{
@@ -43,6 +43,8 @@ pub enum FieldId {
     Description,
     /// The comma-separated tags of the session.
     Tags,
+    /// The color marking the session on its tabs and in the tree.
+    Accent,
     Notes,
     Folder,
     Protocol,
@@ -147,6 +149,7 @@ impl FieldId {
             Self::Name
                 | Self::Description
                 | Self::Tags
+                | Self::Accent
                 | Self::Notes
                 | Self::Folder
                 | Self::Protocol
@@ -208,13 +211,14 @@ pub enum EditorMode {
 }
 
 impl EditorMode {
-    /// The rows a profile has no use for: it names no host, device, folder, tags or notes of its own,
+    /// The rows a profile has no use for: it names no host, device, folder, tags, color or notes of its own,
     /// and the profile shell supplies its name; whether scripts may read a tab is the session's
     /// own choice, never inherited.
-    pub const PROFILE_HIDDEN: [FieldId; 8] = [
+    pub const PROFILE_HIDDEN: [FieldId; 9] = [
         FieldId::Name,
         FieldId::Description,
         FieldId::Tags,
+        FieldId::Accent,
         FieldId::Notes,
         FieldId::Folder,
         FieldId::Host,
@@ -432,6 +436,8 @@ pub enum Edit {
     Description(String),
     /// The tags as typed, comma-separated.
     Tags(String),
+    /// The color of the session; `None` marks nothing.
+    Accent(Option<SessionAccent>),
     Notes(String),
     /// The folder to save the session in; `None` is the top level.
     Folder(Option<FolderId>),
@@ -481,6 +487,7 @@ impl Edit {
             Self::Name(_) => FieldId::Name,
             Self::Description(_) => FieldId::Description,
             Self::Tags(_) => FieldId::Tags,
+            Self::Accent(_) => FieldId::Accent,
             Self::Notes(_) => FieldId::Notes,
             Self::Folder(_) => FieldId::Folder,
             Self::Kind(_) => FieldId::Protocol,
@@ -794,6 +801,7 @@ impl SessionForm {
                     .collect();
             }
             Edit::Tags(value) => self.general.tags_text = value,
+            Edit::Accent(accent) => self.general.accent = accent,
             Edit::Notes(value) => self.general.notes = value,
             Edit::Folder(folder) => self.general.folder = folder,
             Edit::Kind(kind) => {
@@ -889,6 +897,7 @@ impl SessionForm {
 /// A session of `kind` that sets nothing yet.
 pub(super) fn blank_record(id: SessionId, kind: ProtocolKind) -> Session {
     Session {
+        accent: None,
         id,
         name: String::new(),
         folder: None,

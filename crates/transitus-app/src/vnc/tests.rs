@@ -155,6 +155,7 @@ async fn serve(mut io: TcpStream, offer: Offer) -> std::io::Result<()> {
 
 fn session(name: &str, protocol: ProtocolConfig) -> Session {
     Session {
+        accent: None,
         id: SessionId::random(),
         name: name.into(),
         folder: Some(FolderId::random()),

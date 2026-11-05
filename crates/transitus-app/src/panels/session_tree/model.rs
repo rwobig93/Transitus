@@ -2380,6 +2380,24 @@ mod tests {
     }
 
     #[test]
+    fn a_duplicate_keeps_the_color_of_its_original() {
+        let mut f = fixture();
+        let mut marked = f.web.clone();
+        marked.accent = Some(transitus_core::model::SessionAccent::Green);
+        f.model.apply([Change::Session(marked)]);
+
+        let plan = f
+            .model
+            .duplicate_plan(NodeId::Session(f.web.id))
+            .expect("plan");
+
+        assert_eq!(
+            plan.sessions[0].accent,
+            Some(transitus_core::model::SessionAccent::Green)
+        );
+    }
+
+    #[test]
     fn duplicating_a_folder_copies_the_subtree_under_new_ids() {
         let f = fixture();
 

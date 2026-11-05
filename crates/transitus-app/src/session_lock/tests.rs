@@ -500,6 +500,7 @@ fn only_a_person_s_input_counts_and_at_most_once_a_second() {
 
 fn saved(protocol: ProtocolConfig) -> Session {
     Session {
+        accent: None,
         id: SessionId::random(),
         name: "saved".into(),
         folder: Some(FolderId::random()),

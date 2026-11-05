@@ -36,9 +36,10 @@ use iced::widget::{column, text, text_editor};
 use iced::{Element, Length};
 use transitus_core::model::{
     CredentialChoice, CredentialRef, FolderId, ProtocolConfig, ProtocolProfileId, ProxyChoice,
-    ProxyRef, Session, SessionId, SocksVersion, Tags,
+    ProxyRef, Session, SessionAccent, SessionId, SocksVersion, Tags,
 };
 
+use super::accent_row;
 use super::fields::{Choice, FieldView, ROW_GAP, UnitState, choice_list, framed, note, static_row};
 use super::form::{Edit, EditorMode, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::inherit::{Inherited, profile_protocol};
@@ -203,6 +204,10 @@ pub struct GeneralForm {
     /// The tags as stored when the form was opened; the tags are written only once the text
     /// differs, so a change made elsewhere meanwhile is not overwritten.
     tags_loaded: String,
+    /// The color of the session.
+    pub accent: Option<SessionAccent>,
+    /// The color as stored when the form was opened; written only once it differs, like the tags.
+    accent_loaded: Option<SessionAccent>,
     pub notes: String,
     pub folder: Option<FolderId>,
     pub protocol: ProtocolKind,
@@ -231,6 +236,8 @@ impl GeneralForm {
             description: String::new(),
             tags_text: String::new(),
             tags_loaded: String::new(),
+            accent: None,
+            accent_loaded: None,
             notes: String::new(),
             folder,
             protocol: ProtocolKind::Ssh,
@@ -253,6 +260,8 @@ impl GeneralForm {
             description: session.description.clone(),
             tags_text: Tags::join(&session.tags),
             tags_loaded: Tags::join(&session.tags),
+            accent: session.accent,
+            accent_loaded: session.accent,
             notes: session.notes.clone(),
             folder: session.folder,
             protocol: ProtocolKind::of(config),
@@ -469,6 +478,9 @@ impl GeneralForm {
             && let Ok(tags) = Tags::parse(&self.tags_text)
         {
             session.tags = tags;
+        }
+        if policy.allows(FieldId::Accent) && self.accent != self.accent_loaded {
+            session.accent = self.accent;
         }
         if policy.allows(FieldId::Notes) {
             session.notes.clone_from(&self.notes);
@@ -798,6 +810,15 @@ pub fn view<'a>(
                 .into()
         },
     );
+    let current_accent = general.accent;
+    let accent_row = fields.row(
+        FieldId::Accent,
+        strings::EDITOR_LABEL_ACCENT,
+        current_accent
+            .map_or(strings::EDITOR_ACCENT_NONE, strings::session_accent_label)
+            .to_owned(),
+        move || accent_row::accent_choices(current_accent),
+    );
     let protocol_note = if form.local_shell_locked() {
         Some(strings::EDITOR_LOCAL_SHELLS_OFF)
     } else if form.switched_to_local() {
@@ -823,6 +844,7 @@ pub fn view<'a>(
         .extend(name_row)
         .push(description_row)
         .push(tags_row)
+        .push(accent_row)
         .push(fields.row(
             FieldId::Folder,
             strings::EDITOR_LABEL_FOLDER,
@@ -1429,6 +1451,7 @@ mod tests {
 
     fn stored_ssh(proxy: Option<ProxyRef>, credential: Option<CredentialRef>) -> Session {
         Session {
+            accent: None,
             id: SessionId::random(),
             name: "sw".to_owned(),
             folder: Some(FolderId::random()),

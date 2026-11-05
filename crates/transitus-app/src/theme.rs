@@ -51,7 +51,7 @@ use std::path::{Path, PathBuf};
 use iced::theme::{Mode, Palette, palette};
 use iced::{Color, Font};
 use serde::{Deserialize, Serialize};
-use transitus_core::model::{ColorProfile, Rgb as ProfileRgb};
+use transitus_core::model::{ColorProfile, Rgb as ProfileRgb, SessionAccent};
 use transitus_core::settings::ThemeChoice;
 use transitus_term::osc::Rgb;
 
@@ -594,6 +594,27 @@ impl Derived {
     pub fn text_selection(theme: &iced::Theme) -> Color {
         let palette = theme.palette();
         Self::toward(palette.background, palette.primary, |color| {
+            color.relative_contrast(palette.background) >= floor::SELECTION + Self::MARGIN
+        })
+    }
+
+    /// The color that marks a session on `accent`'s tabs and tree row: the palette color of the
+    /// name, moved toward the body text just until it is [`floor::SELECTION`] from the page, so
+    /// it shows on a light, dark or custom page alike.
+    pub fn session_accent(theme: &iced::Theme, accent: SessionAccent) -> Color {
+        let palette = theme.palette();
+        let (r, g, b) = match accent {
+            SessionAccent::Red => (0xE5, 0x48, 0x4D),
+            SessionAccent::Orange => (0xF7, 0x6B, 0x15),
+            SessionAccent::Yellow => (0xE0, 0xB0, 0x00),
+            SessionAccent::Green => (0x30, 0xA4, 0x6C),
+            SessionAccent::Teal => (0x12, 0xA5, 0x94),
+            SessionAccent::Blue => (0x3E, 0x63, 0xDD),
+            SessionAccent::Purple => (0x8E, 0x4E, 0xC6),
+            SessionAccent::Pink => (0xD6, 0x40, 0x9F),
+            SessionAccent::Gray => (0x8B, 0x8D, 0x98),
+        };
+        Self::toward(Color::from_rgb8(r, g, b), palette.text, |color| {
             color.relative_contrast(palette.background) >= floor::SELECTION + Self::MARGIN
         })
     }
@@ -1540,6 +1561,34 @@ mod tests {
             AppTheme::parse(&unknown),
             Err(ThemeError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn every_session_accent_shows_against_the_page_of_every_built_in_theme() {
+        for id in BUILT_IN_IDS {
+            let theme = built_in(id);
+            let page = theme.palette().background;
+            for accent in SessionAccent::ALL {
+                let ratio = Derived::session_accent(&theme, accent).relative_contrast(page);
+                assert!(ratio >= floor::SELECTION, "{accent:?} on {id}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_session_accents_stay_apart_from_each_other_on_every_built_in_theme() {
+        for id in BUILT_IN_IDS {
+            let theme = built_in(id);
+            let colors: Vec<_> = SessionAccent::ALL
+                .iter()
+                .map(|&accent| Derived::session_accent(&theme, accent))
+                .collect();
+            for (n, a) in colors.iter().enumerate() {
+                for b in &colors[n + 1..] {
+                    assert_ne!(a, b, "{id}");
+                }
+            }
+        }
     }
 
     #[test]

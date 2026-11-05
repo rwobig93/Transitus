@@ -60,6 +60,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Name | all | Shown in the tree. At most 128 characters, no control characters |
 | Description | all | One line about the session. Hovering the session in the Sessions panel shows its name and host on the first line and the description on a second one. Line breaks are turned into spaces |
 | Tags | all | Comma-separated labels the Sessions panel search and the connect bar match. Spaces around a tag are dropped, a repeat that differs only in case is dropped, at most 32 tags of up to 64 characters, no control characters. Scripts follow the same rules through the [automation API](scripting.md) |
+| Color | all | **None** or one of Red, Orange, Yellow, Green, Teal, Blue, Purple, Pink and Gray, chosen from the buttons of the row. The color is saved with the session, exported and imported with it, and set through the [automation API](scripting.md) as `accent`. Tabs and the Sessions panel do not show it yet |
 | Folder | all | **/ (Root)** or a folder that exists, shown by its path such as `/Lab/Core` |
 | Protocol | all | SSH, Telnet, Serial, RDP, VNC, SFTP, SCP or FTP |
 | Protocol profile | all | **Default** or a profile of the session's protocol. The session inherits every setting it does not set itself from it. See [Inherited settings](#inherited-settings) |

@@ -327,7 +327,7 @@ impl EditorState {
 #[cfg(test)]
 mod tests {
     use transitus_core::model::{
-        CredentialRef, FolderId, ProtocolConfig, ProxyRef, SessionId, SshAuthMethod,
+        CredentialRef, FolderId, ProtocolConfig, ProxyRef, SessionAccent, SessionId, SshAuthMethod,
         SshConfigProfile, SshConfigProfileId,
     };
     use transitus_core::storage::TypedStore;
@@ -642,6 +642,60 @@ mod tests {
             )]
         );
         assert_eq!(stored(&dir, sw.id).tags, vec!["old".to_owned()]);
+    }
+
+    #[test]
+    fn choosing_a_color_saves_it_and_none_clears_it() {
+        let lab = folder("Lab", None);
+        let sw = ssh_session("sw", lab.id, "10.0.0.1");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+
+        state.edit(Edit::Accent(Some(SessionAccent::Orange)));
+        assert!(state.form().is_dirty());
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+        assert_eq!(stored(&dir, sw.id).accent, Some(SessionAccent::Orange));
+
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+        assert_eq!(state.form().general().accent, Some(SessionAccent::Orange));
+        state.edit(Edit::Accent(None));
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+        assert_eq!(stored(&dir, sw.id).accent, None);
+    }
+
+    #[test]
+    fn a_script_recolor_survives_a_save_that_leaves_the_color_row_alone() {
+        let lab = folder("Lab", None);
+        let sw = ssh_session("sw", lab.id, "10.0.0.1");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+        let mut recolored = sw.clone();
+        recolored.accent = Some(SessionAccent::Pink);
+        save_session(&store, &recolored);
+
+        state.edit(Edit::Description("edited".to_owned()));
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+
+        assert_eq!(stored(&dir, sw.id).accent, Some(SessionAccent::Pink));
+    }
+
+    #[test]
+    fn a_new_session_takes_the_chosen_color() {
+        let lab = folder("Lab", None);
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
+        let mut state = open_new(&store, Some(lab.id), FieldPolicy::default());
+        state.edit(Edit::Name("fresh".to_owned()));
+        state.edit(Edit::Host("10.0.0.9".to_owned()));
+        state.edit(Edit::Accent(Some(SessionAccent::Gray)));
+
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+
+        let ids = TypedStore::<transitus_core::model::Session>::open(dir.path(), 1)
+            .expect("open")
+            .list()
+            .expect("list");
+        assert_eq!(ids.len(), 1);
+        assert_eq!(stored(&dir, ids[0]).accent, Some(SessionAccent::Gray));
     }
 
     #[test]

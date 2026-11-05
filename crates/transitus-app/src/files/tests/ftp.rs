@@ -67,6 +67,7 @@ pub(super) fn saved(
     credential: Option<CredentialRef>,
 ) -> ConnectSpec {
     let session = Session {
+        accent: None,
         id: SessionId::random(),
         name: "files".into(),
         folder: None,
@@ -456,6 +457,7 @@ fn inheriting(
     profiles.store.save(profile).expect("save the profile");
     profiles.set_default(Some(profile.id)).expect("default");
     let session = Session {
+        accent: None,
         id: SessionId::random(),
         name: "files".into(),
         folder: None,

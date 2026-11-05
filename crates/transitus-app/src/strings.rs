@@ -17,8 +17,8 @@ use std::path::Path;
 
 use transitus_core::model::{
     CredentialRef, DataBits, FlowControl, ForwardingFeature, InlineCompression, Parity,
-    PortForwardSpec, ProfileProtocol, ProtocolConfig, SocksVersion, SshAuthMethod, StopBits,
-    TagError,
+    PortForwardSpec, ProfileProtocol, ProtocolConfig, SessionAccent, SocksVersion, SshAuthMethod,
+    StopBits, TagError,
 };
 use transitus_core::seed::SeedText;
 use transitus_core::settings::{
@@ -2098,6 +2098,22 @@ pub const EDITOR_LABEL_DESCRIPTION: &str = "Description";
 pub const EDITOR_PLACEHOLDER_DESCRIPTION: &str = "One line shown when hovering the session";
 pub const EDITOR_LABEL_TAGS: &str = "Tags";
 pub const EDITOR_PLACEHOLDER_TAGS: &str = "Comma-separated, for example lab, core";
+pub const EDITOR_LABEL_ACCENT: &str = "Color";
+pub const EDITOR_ACCENT_NONE: &str = "None";
+
+pub const fn session_accent_label(accent: SessionAccent) -> &'static str {
+    match accent {
+        SessionAccent::Red => "Red",
+        SessionAccent::Orange => "Orange",
+        SessionAccent::Yellow => "Yellow",
+        SessionAccent::Green => "Green",
+        SessionAccent::Teal => "Teal",
+        SessionAccent::Blue => "Blue",
+        SessionAccent::Purple => "Purple",
+        SessionAccent::Pink => "Pink",
+        SessionAccent::Gray => "Gray",
+    }
+}
 pub const EDITOR_LABEL_NOTES: &str = "Notes";
 pub const EDITOR_PLACEHOLDER_NOTES: &str = "Free-form notes about this session";
 pub const EDITOR_TELNET_WARNING: &str =

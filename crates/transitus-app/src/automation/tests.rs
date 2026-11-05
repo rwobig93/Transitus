@@ -1107,6 +1107,7 @@ fn pump_tree(tree: &mut SessionTree, automation: &Automation, done: impl Fn() ->
 
 fn ssh_request(name: &str, folder: FolderId) -> api::CreateSessionRequest {
     api::CreateSessionRequest {
+        accent: None,
         name: name.to_owned(),
         folder: Some(folder),
         tags: Vec::new(),

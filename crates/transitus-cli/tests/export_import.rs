@@ -136,6 +136,7 @@ impl Inventory {
 
 fn ssh_session(name: &str, folder: Option<FolderId>) -> Session {
     Session {
+        accent: None,
         id: SessionId::random(),
         name: name.into(),
         folder,

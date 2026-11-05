@@ -204,6 +204,7 @@ impl BulkForm {
         match field {
             FieldId::Name
             | FieldId::Tags
+            | FieldId::Accent
             | FieldId::Notes
             | FieldId::Protocol
             | FieldId::TerminalCopyOnSelect
@@ -603,6 +604,7 @@ impl BulkForm {
                 FieldId::FtpPassive => protocols.ftp.passive = typed.ftp.passive,
                 FieldId::Name
                 | FieldId::Tags
+                | FieldId::Accent
                 | FieldId::Notes
                 | FieldId::Protocol
                 | FieldId::ForwardBinds

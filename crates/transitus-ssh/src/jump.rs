@@ -1311,6 +1311,7 @@ mod tests {
 
     fn ssh_session(name: &str, port: u16, proxy: Option<ProxyRef>) -> Session {
         Session {
+            accent: None,
             id: SessionId::random(),
             name: name.into(),
             folder: Some(FolderId::random()),

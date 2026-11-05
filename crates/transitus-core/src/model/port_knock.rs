@@ -276,6 +276,7 @@ mod stored_tests {
         };
         config.options.knock = knock;
         Session {
+            accent: None,
             id: SessionId(uuid::Uuid::from_u128(7)),
             name: "s".into(),
             folder: None,

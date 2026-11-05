@@ -2705,6 +2705,7 @@ mod tests {
 
             fn session(&self, name: &str) -> SessionId {
                 let session = Session {
+                    accent: None,
                     id: SessionId::random(),
                     name: name.to_owned(),
                     folder: Some(FolderId::random()),

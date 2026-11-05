@@ -229,15 +229,20 @@ Only the host this computer connects to is knocked:
 An administrator can [forbid port knocking](../admin/ssh-port-knocking-policy.md). The group then shows the **Locked** badge and the stored sequence read-only, saving a new or changed sequence is refused, scripts cannot add or change one, and no knock is sent: the warnings of the tab say "Port knocking is turned off by your administrator". A stored sequence stays on the session and is sent again when the policy is removed
 
 The sequence is stored in clear text in the session or profile file, like the host name, and is not a vault secret. A [native export](import-export.md) is sealed by its passphrase. Transitus never writes the ports to its logs. The bulk editor changes the sequence as a whole and offers it when every selected session has the same protocol, SSH, SFTP or SCP
-## Telnet
+
+## Other session types
+
+Telnet, serial and local shell sessions open a terminal tab like SSH; file sessions open a file manager
+
+### Telnet
 
 Telnet sends everything, including passwords, unencrypted. A warning that cannot be dismissed stays in the warnings pill. Transitus negotiates echo, suppress-go-ahead, binary, window size and terminal type. The status bar shows whether the server echoes your input. Use Telnet only on trusted networks, or through a jump host
 
-## Serial
+### Serial
 
 Pick the device, baud rate and line settings. If the device is unplugged the tab shows **Reconnecting** and resumes when it returns, with the serial settings saved at that moment. If the session was deleted, changed its protocol or lost its port, the retry stops and the tab shows why
 
-## Local shell
+### Local shell
 
 A local shell session opens a terminal tab with a shell on this computer, with no network connection and no login. The shell is your default one: your login shell (`$SHELL`, else the one in your account, else `/bin/sh`) on Linux and macOS; on Windows PowerShell 7 (`pwsh`) if it is installed, else Windows PowerShell, else Command Prompt. It starts in your home folder. The properties window shows the shell it found next to **Target**, which is always `localhost (this computer)`; there is no host, port, credential or connect-through row and no protocol tab, only the Terminal and Tab text settings. A tab shows "Disconnected: the shell exited (code N)" when the shell ends; Enter starts a new one
 
@@ -246,17 +251,13 @@ A local shell session opens a terminal tab with a shell on this computer, with n
 - When the Sessions panel is empty at start, Transitus adds a session named `localhost` as an example. Delete it if you do not want it; it comes back at the next start only while the panel holds no sessions
 - An administrator can turn local shells off ([policy](../admin/local-shell-policy.md)): then the protocol list does not offer Local shell, a saved local shell session shows read-only and does not open, and bare `localhost` in the connect bar is an ordinary host again
 
-## File sessions
+### File sessions
 
 SFTP, SCP and FTP sessions are saved for file transfers rather than a terminal. The Sessions panel and the tab text show their type: SFTP, SCP, FTP, or FTPS for an FTP session that uses TLS
 
 - SFTP and SCP sessions connect over SSH with the same settings as an SSH session: authentication, algorithm profile, Kerberos delegation, smart card key, jump host or proxy, host keys and the administrator's locks. Their tab has no transfer mode or forwarding. Another session can use an SFTP or SCP session as its jump host
 - FTP sessions choose their encryption, user name and passive mode on the FTP tab. Plain FTP sends the password and the files unencrypted
 - Opening an SFTP, SCP or FTP session opens a file-manager tab with this computer and the server side by side ([File-manager sessions](sftp.md#file-manager-sessions), [FTP and FTPS sessions](sftp.md#ftp-and-ftps-sessions))
-
-## Terminal behaviour
-
-Keys and the clipboard, cursor and scrollback, blinking text, what the remote host may do, session logging and tab text are in [Terminal behaviour](terminal-behaviour.md)
 
 ## Why did my session close?
 

@@ -23,7 +23,7 @@ Scripts create and organise sessions, open connections, type into terminals and 
 
 While the **Scripts** tab is active, the bar beside the tabs has a **Search scripts** box that finds your scripts and the [built-in ones](builtin-scripts.md). Choose a script from the list it shows and **Run (Defaults)**, **Run (Prompt All)** and **Properties** appear beside the box. The text also filters the list in the panel, and clicking a script in the panel list selects it too (its row is marked), so its buttons appear in the bar. Editing the text clears the selection
 
-The panel has three buttons per script. **Run (Defaults)** starts the script, asking first only when it needs values (see [Script parameters](#script-parameters)). **Run (Prompt All)** always asks first; it is disabled for a script that declares no parameters. **Properties** opens a window with the script's name, location, path and language, the permissions its manifest asks for and the parameters it declares; for a script without a manifest it also shows the SHA-256 to copy into the [grants file](#grant-capabilities-to-a-script-without-a-manifest). A built-in script has a **Copy to my library** button too. The result window of a run opens from its row in **Script Run History**. Its **Summary** shows the verdict, the summary and the rows the script reported with [`run.set_result`](#show-progress-and-a-result), then when the run started and ended, how long it took, its progress while it runs and why it failed if it did. Below are one collapsible section per section the script reported and the **Output** (with **Copy output**); a header opens with a click or Enter, and a section has its own **Copy** button. The **Output** is open only when the script reported no summary, and **Copy summary** copies the Summary (never the sections or the output)
+The panel has three buttons per script. **Run (Defaults)** starts the script, asking first only when it needs values (see [Script parameters](#script-parameters)). **Run (Prompt All)** always asks first; it is disabled for a script that declares no parameters. **Properties** opens a window with the script's name, location, path and language, the permissions its manifest asks for and the parameters it declares, and lets you choose how the script behaves for you (see [Change how a script behaves](#change-how-a-script-behaves)); for a script without a manifest it also shows the SHA-256 to copy into the [grants file](#grant-capabilities-to-a-script-without-a-manifest). A built-in script has a **Copy to my library** button too. The result window of a run opens from its row in **Script Run History**. Its **Summary** shows the verdict, the summary and the rows the script reported with [`run.set_result`](#show-progress-and-a-result), then when the run started and ended, how long it took, its progress while it runs and why it failed if it did. Below are one collapsible section per section the script reported and the **Output** (with **Copy output**); a header opens with a click or Enter, and a section has its own **Copy** button. The **Output** is open only when the script reported no summary, and **Copy summary** copies the Summary (never the sections or the output)
 
 Switch on **Close on action** in the panel header to close the drawer once a script was started from the panel or the bar, see [Button bars](button-bars.md)
 
@@ -488,9 +488,9 @@ print(args["folder"], args["dry_run"])
 - The comment prefix is `--` in Lua, `//` in JavaScript and `#` in Python, as for the manifest. The block ends at the first line that is not a comment, which includes a blank line, or where the manifest starts. The manifest and the parameters can come in either order, each once, and both must stand before any code. `/* */` comments are not read
 - `name` is required: 1 to 64 letters, digits, `_` or `-`, starting with a letter or `_`. `type` is required: `string`, `integer`, `number`, `boolean`, `choice`, `multichoice` or `secret`
 - The other keys are `label` and `description` (shown in the form), `default`, `required`, `choices` (texts, or tables with `value` and `label`), `min`, `max`, `pattern` (a regular expression a text value must match), `max_length` and `multiline`. They mean what they mean in a [`ui.form` field](#ask-the-user). A secret takes only `label`, `description`, `required` and `max_length`
-- An `ask = "..."` line before the first `[[parameter]]` says when the form opens for **Run (Defaults)** in the Scripts panel and for `--ask`: `"missing"` (the default) when a required value has neither a value nor a default, `"always"` on every run, with the defaults filled in, or `"never"`, never. With `"missing"` and every value defaulted, **Run** starts the script at once. With `"never"` a required value that is missing fails the run; in the Scripts panel nothing starts and the notice names the parameter
-- A `result_window = "..."` line next to `ask` says whether the Scripts panel opens the run's result window by itself when the run ends: `"auto"`, or `"never"` (the default, so a script that says nothing never opens it). **Settings > Automation > Open result window** overrides it: `Use the script's setting` (the default), `Always open` or `Never open`. Clicking a run in the history always opens or focuses the window. The new window may take keyboard focus for a moment before Transitus hands it back to the window that had it, so a few keystrokes can land in the result window
-- The values reach the script in `transitus.args` (`sys.argv` for Python) as text: `true` or `false` for a boolean, the digits of a number, the choices joined with `,` for a `multichoice`. A script converts them itself, for example with `tonumber(transitus.args.retries)`. A value from `--arg` or from a button's arguments wins over the form's answer, which wins over the `default`. An argument the script does not declare passes through unchanged
+- An `ask = "..."` line before the first `[[parameter]]` says when the form opens for **Run (Defaults)** in the Scripts panel and for `--ask`: `"missing"` (the default) when a required value has neither a value nor a default, `"always"` on every run, with the defaults filled in, or `"never"`, never. With `"missing"` and every value defaulted, **Run** starts the script at once. With `"never"` a required value that is missing fails the run; in the Scripts panel nothing starts and the notice names the parameter. A script's **Properties** window can replace the `ask` line for you
+- A `result_window = "..."` line next to `ask` says whether the Scripts panel opens the run's result window by itself when the run ends: `"auto"`, or `"never"` (the default, so a script that says nothing never opens it). **Settings > Automation > Open result window** overrides it: `Use the script's setting` (the default), `Always open` or `Never open`. A script's **Properties** window can replace the script's own choice for you, which `Use the script's setting` then follows. Clicking a run in the history always opens or focuses the window. The new window may take keyboard focus for a moment before Transitus hands it back to the window that had it, so a few keystrokes can land in the result window
+- The values reach the script in `transitus.args` (`sys.argv` for Python) as text: `true` or `false` for a boolean, the digits of a number, the choices joined with `,` for a `multichoice`. A script converts them itself, for example with `tonumber(transitus.args.retries)`. A value from `--arg` or from a button's arguments wins over the form's answer, which wins over your default from **Properties**, which wins over the script's `default`. An argument the script does not declare passes through unchanged
 - A value that does not fit its declaration (not a number, not one of the `choices`, too long, not matching `pattern`) ends a `transitus-cli` run with exit code 2 and names the parameter, before the script starts. A mistake in the block itself, such as an unknown `type` or key, does the same
 - A name that looks like a credential (`password`, `token`, `pin` and so on) is refused for every type but `secret`. A `secret` parameter is typed into the form and reaches the script as a [secret handle](#scrollback-and-secrets), never as text, and is never given with `--arg`
 
@@ -500,12 +500,65 @@ Every script has **Run (Defaults)** and **Run (Prompt All)**, and **Properties**
 
 - **Run (Defaults)** opens the form when the script needs values (see `ask` above), and starts the script at once when it does not. A script without a `transitus:parameters` block starts at once, as before
 - **Run (Prompt All)** always opens the form, with the defaults filled in, even when every value has one. Scripts with `ask = "never"` open it only this way
-- The form is named for the script, shows each parameter's `label` and `description`, marks required values with `*` and refuses a value that does not fit before it enables **Run**. **Cancel**, Esc or closing the window starts nothing and adds no row to the history. Transitus does not remember answers between runs: the form starts from the defaults each time
+- The form is named for the script, shows each parameter's `label` and `description`, marks required values with `*` and refuses a value that does not fit before it enables **Run**. **Cancel**, Esc or closing the window starts nothing and adds no row to the history. Transitus does not remember answers between runs: the form starts from the defaults each time, your own where you set one in **Properties**
 - A `secret` parameter is typed into a field that is always masked. The script gets a [secret handle](#scrollback-and-secrets) in `transitus.args`, never the text; the text is kept in memory for that run only
 - The run is bound to the tab that was active when you pressed the button, as for [Tab binding](#tab-binding). With no tab open the panel says so once and the script still starts, but its tab calls fail with `tab_not_bound`
 - A [button bar](button-bars.md#script-arguments) button opens the form only when it is marked **Ask for values when pressed**, with its arguments filled in as the defaults to change; any other button never opens it: its arguments are checked against the declarations, and a required value it does not give stops the run with a notice in the bar that names it
 
 See [Script parameters](../cli-scheduling.md#script-parameters) for the exit codes and `--ask`. The scripts in [Script examples and the Python client](../scripting-examples.md) declare their parameters this way
+
+### Change how a script behaves
+
+A script's **Properties** window keeps your own choices for the script, apart from the script file, so they stay when you edit or update the script. Nothing changes until you choose **Save**. **Reset** goes back to what was saved, and **Close** or Esc drops what you did not save
+
+**Behaviors** has two rows. Each has a selector with two lines below it: **Script setting**, what the script declares, and **In use**, what runs use now
+
+| Row | Choices | Replaces |
+| --- | --- | --- |
+| **Ask for parameters** | `Use script setting`, `When a value is missing`, `Every run`, `Never`. Off for a script that declares no parameters | the script's `ask` line |
+| **Open result window** | `Use script setting`, `When a run ends`, `Only when I ask`. **Settings > Automation > Open result window** still decides when it is not `Use the script's setting` | the script's `result_window` line |
+
+Under **Parameters**, each parameter that is not a `secret` has a **Default value** control of its type: a text field, a number field checked against the declared `min` and `max`, a check box, or the declared choices. A value that does not fit the declaration is shown in red with the reason and **Save** stays off until you fix it. **Clear** goes back to the script's own `default`, shown as **Declared default**. A required parameter without any default says what a run does without a value
+
+Values come from, first to last: `--arg` or a button's arguments, the form's answer, your default, the script's `default`
+
+#### Bind a secret parameter to a script secret
+
+A `secret` parameter takes no default. Under **Vault secret** you can bind it to a [script secret](#script-secrets) instead: pick the name from the list, which needs the vault unlocked (**Unlock vault to choose** opens the unlock dialog), or type the name. Only the name is saved, never the value, and the window never shows a value. A run then reads the secret from the vault before the script starts and gives the script a [secret handle](#scrollback-and-secrets), as for a typed secret
+
+- The binding applies only to this script and only to a `secret` parameter. The script is named by its [identity](#the-scripts-identity), which Transitus works out from the file, so a copy of the script or another script gets nothing from it. The script needs no `secrets:read` scope or `secrets` key for a binding, but the secret must allow it
+- The secret must list the script in **Credentials > Script secrets** ([Allowed scripts](vault.md#allowed-scripts)). When it does not, the window says so and offers **Allow this script to use NAME**. That asks first, naming the script and the secret, then adds this script and no other to the secret's allowed scripts. It never changes the value. It is not offered while the vault is locked, when the secret does not exist, when the script is already listed or under the policy below
+- A bound parameter counts as given, so the form does not open for it. When the form shows every value (`Every run` or **Run (Prompt All)**), it shows the binding, and a value you type there is used for that run only. It is never saved, and the next run uses the binding again
+- With the vault locked, a run from the window opens the unlock dialog. **Skip** stops the run, naming the parameter and the secret. A headless `transitus-cli run-script` never asks: it reads the secret with [unattended unlock](vault.md#unattended-unlock) or fails before the script starts. A run that `transitus-cli` forwards to the window cannot read a binding, so a required bound parameter fails it and an optional one is left without a value
+- A secret that does not exist or does not allow the script fails the run before it starts, naming the parameter and the secret
+- Under the administrator's `ForbidScriptSecrets` policy ([policy reference](../admin/policy-reference.md)) the **Vault secret** control is off with the reason, and no binding is read: a required bound parameter fails the run and an optional one is left without a value
+
+#### Where the choices are kept
+
+The choices of every script are in `script-settings.toml` in the config folder (see [Where files live](settings.md#where-files-live)), under each script's [identity](#the-scripts-identity). **Properties** writes it and every run reads it when it starts, in the window and in `transitus-cli run-script`. You can also edit it by hand:
+
+```toml
+version = 1
+
+[[script]]
+id = "network/backup.lua"
+ask = "always"
+result_window = "auto"
+
+[[script.parameter]]
+name = "folder"
+default = "/srv"
+
+[[script.parameter]]
+name = "token"
+secret = "netbox-token"
+```
+
+- `ask` is `missing`, `always` or `never`, and `result_window` is `auto` or `never`. Leave a key out to use the script's own
+- `default` is a text, a whole number, a number, `true` or `false`, or a list of texts for a `multichoice`. `secret` is the name of a script secret
+- A file with any mistake (a TOML error, an unknown key, a bad `id` or secret name, a script listed twice, too many scripts or too large) is ignored as a whole and every script runs with its own settings. The **Properties** window and `transitus-cli` say why, and **Save** fails rather than write over the file, so fix it by hand
+- A choice that no longer fits after the script changed (the parameter is gone, the default no longer fits its type or range, a binding sits on a parameter that is not a `secret`) is ignored and reported: **Properties** lists it with **Remove stale settings**, and the log and `transitus-cli` warn about it. The rest of the script's choices still apply
+- Moving or renaming a script changes its identity, so its saved choices no longer apply to it
 
 ## Capabilities: what a script may touch
 
@@ -621,7 +674,7 @@ An administrator policy that turns the [local automation API](#the-local-automat
 
 The installed package carries a read-only `builtin-scripts` folder of ready-made scripts. It sits next to the `transitus` program (Windows installer, portable zip, tarball) or in `../lib/transitus` beside it (deb, AppImage). Without that folder, for example in a build run from the source tree, there are no built-in scripts and nothing is shown or reported
 
-- The Scripts panel lists them in a **Built-in** group below your own scripts. **Run (Defaults)**, **Run (Prompt All)** and **Properties** work as for your scripts: the parameter form, the tab the run is bound to and the permissions shown in Properties are the same
+- The Scripts panel lists them in a **Built-in** group below your own scripts. **Run (Defaults)**, **Run (Prompt All)** and **Properties** work as for your scripts: the parameter form, the tab the run is bound to and the permissions shown in Properties are the same, and your choices in Properties apply to the built-in script under its `builtin:` identity
 - A button hook names one as `builtin:` followed by its path inside the folder, for example `builtin:linux/<script>.py`. The script picker of the button bar editor offers these names after your own. A name without the prefix never reaches into the built-in folder
 - Built-in scripts cannot be edited where they are. **Copy to my library** copies the one file to `sysadmin/` in your script folder (the folder the Scripts panel shows, `<script folder>/sysadmin/<file name>`) and says where it went. A copy never replaces a file: if the name is taken the copy is called `<name>-copy`, then `<name>-copy-2` and so on up to `-99`. Edit the copy and run it from your own list
 - A built-in script gets only what its manifest declares. A script without a manifest gets nothing, and the [grants file](#grant-capabilities-to-a-script-without-a-manifest) does not apply to the built-in folder. Helper code (`lib`) and test folders next to the scripts are never listed or run

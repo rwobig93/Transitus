@@ -24,6 +24,9 @@ ironrdp-mstsgu = "0.1.0"
 ironrdp-pdu = "0.11.0"
 ironrdp-rdpdr = "0.9.0"
 ironrdp-rdpei = "0.3.0"
+# 2026-11-04: debug and warn lines carry command ids, channel ids and static error text only; its
+# `pdu` module (the only part transitus-rdp uses) does not log.
+ironrdp-rdpewa = "0.2.0"
 ironrdp-rdpsnd = "0.11.0"
 ironrdp-session = "0.13.0"
 ironrdp-svc = "0.10.0"

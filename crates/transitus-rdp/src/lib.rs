@@ -38,6 +38,7 @@
 //! - Virtual channels (7-4, [`channels`]): clipboard text (`ironrdp-cliprdr`) and one shared
 //!   folder (`ironrdp-rdpdr`, our own confined backend), both off by default; no audio output.
 //!   One local smart card reader over RDPDR (7-11), off by default, replayed on local PC/SC.
+//!   WebAuthn requests (MS-RDPEWA) behind a request guard, a site filter and an Allow prompt.
 //!
 //! # Tunnels
 //!
@@ -68,7 +69,9 @@ pub mod session;
 pub mod stream;
 pub mod tls;
 
-pub use channels::{ChannelConfig, ClipboardFailure, DriveShare, DriveShareError, SmartCardShare};
+pub use channels::{
+    ChannelConfig, ClipboardFailure, DriveShare, DriveShareError, SmartCardShare, WebAuthnRedirect,
+};
 pub use config::{Credentials, DEFAULT_KEYBOARD_LAYOUT, RdpConfig, RoutingCookie};
 pub use display::{DesktopLayout, ResizeNegotiator};
 pub use error::RdpError;

@@ -3173,6 +3173,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironrdp-rdpewa"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d21acac0dc081d9dbf3ba38e963fe96ac00a0d6679988a049d04f4c1fb222e8"
+dependencies = [
+ "ironrdp-core",
+ "ironrdp-dvc",
+ "ironrdp-pdu",
+ "ironrdp-svc",
+ "tracing",
+]
+
+[[package]]
 name = "ironrdp-rdpsnd"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7366,6 +7379,7 @@ dependencies = [
  "ironrdp-mstsgu",
  "ironrdp-pdu",
  "ironrdp-rdpdr",
+ "ironrdp-rdpewa",
  "ironrdp-rdpsnd",
  "ironrdp-session",
  "ironrdp-svc",
@@ -7374,6 +7388,7 @@ dependencies = [
  "rcgen",
  "rustix 1.1.5",
  "rustls-platform-verifier",
+ "sha2 0.11.0",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

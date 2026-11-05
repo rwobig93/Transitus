@@ -31,6 +31,11 @@ ironrdp-graphics = "0.11.0"
 ironrdp-mstsgu = { version = "0.1.0", default-features = false }
 ironrdp-pdu = "0.11.0"
 ironrdp-rdpdr = "0.9.0"
+# WebAuthn redirection (MS-RDPEWA, `channels::webauthn`): only its CBOR codec and request and
+# response types (`pdu`). The channel processor is our own so one request guard sees every
+# request whatever the backend; the crate's `RdpewaClient` answers GET_CREDENTIALS and
+# GET_AUTHENTICATOR_LIST itself and hides the raw request the Windows plugin backend needs.
+ironrdp-rdpewa = "0.2.0"
 ironrdp-rdpsnd = "0.11.0"
 ironrdp-session = "0.13.0"
 # 7-3: `ChannelFlags` for the multi-monitor layout PDU (encode_dvc_messages); already in the tree.
@@ -41,6 +46,8 @@ ironrdp-tokio = "0.12.0"
 # Server certificate validation: the OS trust store, then the pinned fingerprints. `ring` is the
 # crypto provider of every rustls config this crate builds (always passed explicitly).
 rustls-platform-verifier = "0.7.1"
+# The WebAuthn request guard compares sha256(clientDataJSON) with the CTAP clientDataHash.
+sha2 = "0.11.0"
 thiserror = "2.0.21"
 tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }

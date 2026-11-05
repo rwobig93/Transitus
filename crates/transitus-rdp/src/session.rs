@@ -72,6 +72,7 @@ use transitus_display::{
 };
 use transitus_proto::transport::{ErrorKind, TransportState};
 
+use crate::channels::webauthn::{self, OperationKind, WebAuthnHub, WebAuthnOutput};
 use crate::channels::{Channels, ClipboardCommand, ClipboardFailure};
 use crate::config::{RdpConfig, Target};
 use crate::credssp::run_credssp;
@@ -143,6 +144,14 @@ pub enum RdpEvent {
     /// failure that follows (an authentication failure) needs the gateway account, not the
     /// server's.
     GatewaySignInRefused,
+    /// A WebAuthn ceremony of the server for the website `rp_id` started (it waits for the
+    /// Allow question or the authenticator) until [`RdpEvent::WebAuthnFinished`].
+    WebAuthnRequested {
+        rp_id: String,
+        kind: OperationKind,
+    },
+    /// The WebAuthn ceremony ended (answered, refused, cancelled or lost with the connection).
+    WebAuthnFinished,
 }
 
 /// What a connection negotiated.
@@ -727,6 +736,8 @@ struct RdpDriver {
     active: Option<Active>,
     /// Clipboard and drive (7-4), smart card (7-11).
     channels: Channels,
+    /// WebAuthn redirection, across the session's connections; `None` when it is off.
+    webauthn: Option<WebAuthnHub>,
     /// The server the live connection goes to.
     target: Target,
     route: Route,
@@ -752,11 +763,13 @@ impl Attempt for RdpDriver {
         let gateway_limits = connection.gateway_limits();
         let display_control = Arc::new(AtomicBool::new(false));
         let ready = display_control.clone();
-        let drdynvc =
+        let drdynvc = webauthn::dynamic_channels(
             DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(move |_caps| {
                 ready.store(true, Ordering::Release);
                 Ok(Vec::new())
-            }));
+            })),
+            self.webauthn.as_ref(),
+        );
         let mut connector = target.connector(
             ClientConnector::new(
                 self.config
@@ -843,6 +856,7 @@ impl RdpDriver {
     ) -> Self {
         Self {
             channels: Channels::new(&config.channels),
+            webauthn: WebAuthnHub::for_channels(&config.channels),
             target: Target::saved(&config),
             config,
             dialer,
@@ -1134,6 +1148,17 @@ impl RdpDriver {
                         Err(err) => return Ended::Lost(err),
                     }
                 }
+                // WebAuthn answers that completed after the user's answer or the authenticator.
+                output = next_webauthn(&mut self.webauthn) => match output {
+                    WebAuthnOutput::Response { channel_id, response } => {
+                        let frame = webauthn::response_frame(&mut active.stage, channel_id, response);
+                        Ok(frame.map(ActiveStageOutput::ResponseFrame).into_iter().collect())
+                    }
+                    WebAuthnOutput::Event(event) => {
+                        cx.emit(event).await;
+                        Ok(Vec::new())
+                    }
+                },
                 () = sleep_until(resize_due), if resize_due.is_some() => {
                     match cx.negotiator.take_due(Instant::now()) {
                         Some(layout) => encode_layout(active, layout),
@@ -1269,6 +1294,10 @@ impl Driver for RdpDriver {
         if !matches!(ended, Ended::Redirected(_)) {
             self.route.clear();
         }
+        // A WebAuthn ceremony belongs to the connection that carried it.
+        if let Some(event) = self.webauthn.as_mut().and_then(WebAuthnHub::cancel_all) {
+            cx.emit(event).await;
+        }
         ended
     }
 
@@ -1340,6 +1369,14 @@ async fn reactivation_step(
             return sequence.step(&pdu, reader.last_read_at(), buf);
         }
         early.push(pdu.to_vec());
+    }
+}
+
+/// The next WebAuthn answer or event; never resolves when WebAuthn is off.
+async fn next_webauthn(hub: &mut Option<WebAuthnHub>) -> WebAuthnOutput {
+    match hub {
+        Some(hub) => hub.next().await,
+        None => std::future::pending().await,
     }
 }
 

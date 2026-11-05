@@ -245,6 +245,7 @@ impl TabChannels {
             clipboard: allowed.clipboard,
             drive,
             smartcard,
+            webauthn: None,
         };
         (config, channels, notice)
     }

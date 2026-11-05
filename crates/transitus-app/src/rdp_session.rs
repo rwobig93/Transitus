@@ -1838,6 +1838,8 @@ impl RdpSessions {
                     return Effects::task(entry.channels.offered(session, tab, generation));
                 }
             }
+            // WebAuthn is not offered to servers yet, so no ceremony reports a status.
+            RdpEvent::WebAuthnRequested { .. } | RdpEvent::WebAuthnFinished => {}
         }
         Effects::none()
     }

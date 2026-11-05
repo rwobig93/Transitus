@@ -1598,7 +1598,7 @@ impl SystemConnector {
             }
         };
         launch.sources.ssh_events = Some(ssh_events);
-        launch.forwards = (!options.forwards.is_empty()).then(|| SessionForwards {
+        launch.forwards = Some(SessionForwards {
             tap: tap.clone(),
             specs: options.forwards.clone(),
             policy: ssh.forward_policy,

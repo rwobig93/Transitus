@@ -57,6 +57,7 @@ mod forward_policy;
 mod inherited_credentials;
 mod keepalive;
 mod knock;
+mod live_forwards;
 mod local_shell;
 mod policy_refresh;
 mod policy_tightened;

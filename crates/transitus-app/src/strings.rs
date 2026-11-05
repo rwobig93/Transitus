@@ -3826,6 +3826,19 @@ pub const SESSION_SOCKS_LOGIN_NOT_A_PASSWORD: &str = "the SOCKS login credential
 pub const SESSION_SOCKS_LOGIN_LENGTH: &str =
     "the SOCKS login user name and password must each be 1 to 255 bytes";
 
+pub const SESSION_FORWARD_NOT_CONNECTED: &str = "the session is not connected";
+pub const SESSION_FORWARD_BUSY: &str = "forward changes are queued up; try again in a moment";
+
+/// Why a forward cannot be added to a connection that carries the most it may.
+pub fn session_forward_limit(max: usize) -> String {
+    format!("a session can have at most {max} forwards")
+}
+
+/// Why a forward cannot be stopped: the connection has none by that key.
+pub fn session_forward_unknown(key: impl std::fmt::Display) -> String {
+    format!("no active forward {key}")
+}
+
 /// Why the credential behind a SOCKS forward's login could not be read when it started.
 pub fn session_socks_login_unreadable(error: &CredentialError) -> String {
     match error {

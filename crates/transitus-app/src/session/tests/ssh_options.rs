@@ -56,7 +56,7 @@ fn ssh_session(
 }
 
 /// A saved SSH session on `server` with `options`, connecting as alice.
-fn spec_with(server: &SshServer, options: SshSessionOptions) -> ConnectSpec {
+pub(super) fn spec_with(server: &SshServer, options: SshSessionOptions) -> ConnectSpec {
     ConnectSpec::from_session(
         &ssh_session("router", server, options, None),
         &crate::session::spec::no_profiles(),
@@ -95,14 +95,14 @@ fn chain_spec(
     .with_username("alice")
 }
 
-fn forwarding(forwards: Vec<PortForwardSpec>) -> SshSessionOptions {
+pub(super) fn forwarding(forwards: Vec<PortForwardSpec>) -> SshSessionOptions {
     SshSessionOptions {
         forwards: Some(forwards),
         ..SshSessionOptions::default()
     }
 }
 
-fn local(bind_addr: &str, bind_port: u16, remote_port: u16) -> PortForwardSpec {
+pub(super) fn local(bind_addr: &str, bind_port: u16, remote_port: u16) -> PortForwardSpec {
     PortForwardSpec::Local {
         bind_addr: bind_addr.into(),
         bind_port,
@@ -122,7 +122,7 @@ fn remote(local_port: u16) -> PortForwardSpec {
     }
 }
 
-fn dynamic(socks_auth_required: bool) -> PortForwardSpec {
+pub(super) fn dynamic(socks_auth_required: bool) -> PortForwardSpec {
     PortForwardSpec::Dynamic {
         bind_addr: "127.0.0.1".into(),
         bind_port: 0,
@@ -133,7 +133,7 @@ fn dynamic(socks_auth_required: bool) -> PortForwardSpec {
 }
 
 /// A TCP service on 127.0.0.1 that echoes what it reads.
-async fn echo_service() -> SocketAddr {
+pub(super) async fn echo_service() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
@@ -147,20 +147,20 @@ async fn echo_service() -> SocketAddr {
     addr
 }
 
-async fn connected(h: &mut Harness, spec: ConnectSpec) -> TabId {
+pub(super) async fn connected(h: &mut Harness, spec: ConnectSpec) -> TabId {
     let tab = connect(h, spec);
     states_until(h, tab, is_connected).await;
     tab
 }
 
-fn forwards(h: &Harness, tab: TabId) -> Vec<ForwardKind> {
+pub(super) fn forwards(h: &Harness, tab: TabId) -> Vec<ForwardKind> {
     h.sessions
         .status(tab)
         .map(|status| status.forwards().to_vec())
         .unwrap_or_default()
 }
 
-fn warnings(h: &Harness, tab: TabId) -> Vec<Warning> {
+pub(super) fn warnings(h: &Harness, tab: TabId) -> Vec<Warning> {
     h.sessions
         .status(tab)
         .map(|status| status.warnings().to_vec())
@@ -176,7 +176,7 @@ fn logged(server: &SshServer, prefix: &str) -> Vec<String> {
 }
 
 /// The port the session's local forward listens on.
-fn local_port(h: &Harness, tab: TabId) -> u16 {
+pub(super) fn local_port(h: &Harness, tab: TabId) -> u16 {
     forwards(h, tab)
         .iter()
         .find_map(|forward| match forward {
@@ -186,7 +186,7 @@ fn local_port(h: &Harness, tab: TabId) -> u16 {
         .expect("a local forward runs")
 }
 
-async fn round_trip(port: u16) {
+pub(super) async fn round_trip(port: u16) {
     let mut tcp = bounded(TcpStream::connect(("127.0.0.1", port)))
         .await
         .expect("the forward listens");
@@ -806,7 +806,7 @@ const SOCKS_USER: &str = "carol";
 const SOCKS_PASSWORD: &str = "s3cret";
 
 /// An unlocked vault holding `entry`.
-fn vault_holding(entry: &VaultEntry) -> (tempfile::TempDir, Arc<Mutex<Vault>>) {
+pub(super) fn vault_holding(entry: &VaultEntry) -> (tempfile::TempDir, Arc<Mutex<Vault>>) {
     let dir = tempfile::tempdir().expect("vault folder");
     let kek = MasterPasswordKek::for_tests(Secret::new("pw".to_owned())).expect("kek");
     let mut vault = Vault::create(dir.path(), &kek).expect("vault");
@@ -814,14 +814,14 @@ fn vault_holding(entry: &VaultEntry) -> (tempfile::TempDir, Arc<Mutex<Vault>>) {
     (dir, Arc::new(Mutex::new(vault)))
 }
 
-fn socks_login_entry() -> VaultEntry {
+pub(super) fn socks_login_entry() -> VaultEntry {
     VaultEntry::new(EntryKind::Password(Secret::new(SOCKS_PASSWORD.to_owned())))
         .with_username(SOCKS_USER)
         .expect("username")
 }
 
 /// A harness whose connections read credentials from `vault` and answer the SSH password.
-fn vault_harness(server: &SshServer, vault: Arc<Mutex<Vault>>) -> Harness {
+pub(super) fn vault_harness(server: &SshServer, vault: Arc<Mutex<Vault>>) -> Harness {
     let (hub, rx) = PromptHub::new();
     let verifier: Arc<dyn HostKeyVerifier> =
         Arc::new(PinnedHostKeys::new(Some(server.host_key.clone())));
@@ -830,7 +830,7 @@ fn vault_harness(server: &SshServer, vault: Arc<Mutex<Vault>>) -> Harness {
     Harness::new(connector).answering(rx, Some(SSH_PASSWORD))
 }
 
-fn socks_forward(credential: Option<CredentialRef>) -> PortForwardSpec {
+pub(super) fn socks_forward(credential: Option<CredentialRef>) -> PortForwardSpec {
     PortForwardSpec::Dynamic {
         bind_addr: "127.0.0.1".into(),
         bind_port: 0,

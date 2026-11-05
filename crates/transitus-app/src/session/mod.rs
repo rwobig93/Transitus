@@ -70,7 +70,8 @@ use std::time::{Instant, SystemTime};
 use iced::{Element, Task, window};
 use tokio::sync::{mpsc, watch};
 use transitus_core::model::{
-    ProfileProtocol, SessionId, SessionLogging, TerminalGroupSettings, TerminalSettings, X11Mode,
+    PortForwardSpec, ProfileProtocol, SessionId, SessionLogging, TerminalGroupSettings,
+    TerminalSettings, X11Mode,
 };
 use transitus_core::profiles::ProtocolProfileSet;
 use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings, Tightened};
@@ -100,7 +101,9 @@ use self::backlog::OutputBacklog;
 use self::colors::ColorProfiles;
 use self::connect::{ConnectionState, SessionConnection};
 use self::default_choices::DefaultChoices;
-use self::forwards::{ForwardDriver, ForwardEvent};
+use self::forwards::{
+    ActiveForwardInfo, ForwardControl, ForwardDriver, ForwardEvent, ForwardKey, ForwardReply,
+};
 use self::highlight::HighlightProfiles;
 use self::prompt::{Asker, FrontOwner, HubEvent, Outcome, PromptHub, PromptQueue};
 use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
@@ -201,7 +204,7 @@ struct Live {
     /// How the local shell ended, once it has (local shell sessions).
     shell_exit: Option<watch::Receiver<Option<ShellExit>>>,
     /// Runs the session's port forwards; dropping it stops them.
-    _forwards: Option<ForwardDriver>,
+    forwards: Option<ForwardDriver>,
     /// The exec helper of the SSH connection, made on first use.
     exec: Option<command::ExecSlot>,
 }
@@ -706,6 +709,41 @@ impl Sessions {
 
     pub fn status(&self, tab: TabId) -> Option<&SessionStatus> {
         self.entries.get(&tab).map(|entry| &entry.status)
+    }
+
+    /// The handle that changes the port forwards of `tab`'s current connection, for SSH tabs
+    /// that are connecting or connected.
+    pub fn forward_control(&self, tab: TabId) -> Option<ForwardControl> {
+        let live = self.entries.get(&tab)?.live.as_ref()?;
+        live.forwards
+            .as_ref()
+            .map(|driver| driver.control().clone())
+    }
+
+    /// The forwards running on `tab`'s connection with their keys, oldest first.
+    pub fn forwards(&self, tab: TabId) -> Vec<ActiveForwardInfo> {
+        self.forward_control(tab)
+            .map(|control| control.snapshot())
+            .unwrap_or_default()
+    }
+
+    /// Starts `spec` on `tab`'s current connection only; it is not saved to the session and a
+    /// reconnect starts the saved forwards again.
+    pub fn add_forward(
+        &self,
+        tab: TabId,
+        spec: PortForwardSpec,
+    ) -> Result<ForwardReply<ActiveForwardInfo>, String> {
+        self.forward_control(tab)
+            .ok_or_else(|| strings::SESSION_FORWARD_NOT_CONNECTED.to_owned())?
+            .add(spec)
+    }
+
+    /// Stops the forward `key` of `tab`'s current connection.
+    pub fn remove_forward(&self, tab: TabId, key: ForwardKey) -> Result<ForwardReply<()>, String> {
+        self.forward_control(tab)
+            .ok_or_else(|| strings::SESSION_FORWARD_NOT_CONNECTED.to_owned())?
+            .remove(key)
     }
 
     /// The spec a tab was connected with.
@@ -1397,7 +1435,7 @@ impl Sessions {
             ssh_client: launch.ssh_client,
             ssh_probe: launch.ssh_probe,
             shell_exit: launch.shell_exit,
-            _forwards: driver,
+            forwards: driver,
             exec: None,
         });
         if let Some(logger) = &entry.logger {
@@ -1850,6 +1888,17 @@ impl Sessions {
         }
         match event {
             ForwardEvent::Active(forwards) => entry.status.set_forwards(forwards),
+            ForwardEvent::Added(_) | ForwardEvent::Removed(_) => {
+                let running = entry
+                    .live
+                    .as_ref()
+                    .and_then(|live| live.forwards.as_ref())
+                    .map(|driver| driver.control().snapshot())
+                    .unwrap_or_default();
+                entry
+                    .status
+                    .set_forwards(running.into_iter().map(|info| info.kind).collect());
+            }
             ForwardEvent::Failed { forward, error } => {
                 entry.status.warn(Warning::Forward { forward, error });
             }

@@ -530,6 +530,10 @@ pub struct UserSettings {
     /// written without it loads as on.
     #[serde(default = "default_enable_builtin_scripts")]
     pub enable_builtin_scripts: bool,
+    /// Whether every script trigger is paused, so nothing runs by itself; off by default. The
+    /// admin policy that forbids triggers wins over it. A file written without it loads as off.
+    #[serde(default)]
+    pub pause_script_triggers: bool,
     /// Terminal input options. Legacy, like the remote action bar and the tab title below: the
     /// protocol default profiles took them over, so no UI writes them; they are still read and
     /// written back unchanged so an older build finds them. A file written before these existed
@@ -658,6 +662,7 @@ impl Default for UserSettings {
             script_library_dir: None,
             script_result_window: ResultWindowSetting::default(),
             enable_builtin_scripts: default_enable_builtin_scripts(),
+            pause_script_triggers: false,
             terminal_input: TerminalInputSettings::default(),
             remote_action_bar: default_remote_action_bar(),
             tab_title: TabTitle::app_default(),

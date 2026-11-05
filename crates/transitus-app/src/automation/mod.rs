@@ -370,6 +370,23 @@ impl Automation {
         }
     }
 
+    /// Pauses (`true`) or resumes every trigger, as the user's setting says (or the admin policy,
+    /// which wins). Pausing drops the runs that came due and wait to start and the ones held for
+    /// an unlock; runs already started go on. Events that came while paused are not made up on
+    /// resume.
+    pub fn set_triggers_paused(&mut self, paused: bool) {
+        let was = self.trigger_gate.set_paused(paused);
+        if paused && !was {
+            self.triggers.drop_waiting();
+        }
+    }
+
+    /// Whether the triggers are paused by the user's setting.
+    #[cfg(test)]
+    pub fn triggers_paused(&self) -> bool {
+        self.trigger_gate.is_paused()
+    }
+
     /// Builds the host, the API over the stores in `data_dir` and the script host over the
     /// library folder `library_root` with the grants file of `config_dir`, gives the button bars
     /// their script hooks and lists the library; returns the task that delivers [`Event`]s, to

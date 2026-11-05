@@ -99,6 +99,9 @@ pub struct EffectiveSettings {
     pub script_result_window: ResultWindowSetting,
     /// Whether the built-in scripts are listed. Only the user sets it.
     pub enable_builtin_scripts: bool,
+    /// Whether the user paused every script trigger. Only the user sets it; the admin policy
+    /// that forbids triggers wins over it.
+    pub pause_script_triggers: bool,
     /// Which RDP virtual channels sessions may use (7-4); only an admin policy restricts it.
     pub rdp_channels: RdpChannelGate,
     /// What SSH sessions may forward (port forwarding, binds beyond loopback, agent, X11); only
@@ -408,6 +411,7 @@ pub fn resolve_settings(
             script_library_dir: user.and_then(|u| u.script_library_dir.clone()),
             script_result_window: user.unwrap_or(default).script_result_window,
             enable_builtin_scripts: user.unwrap_or(default).enable_builtin_scripts,
+            pause_script_triggers: user.unwrap_or(default).pause_script_triggers,
             rdp_channels,
             ssh_forwarding_gate,
             local_shells_allowed: !local_shells_off,
@@ -511,6 +515,7 @@ mod tests {
             script_library_dir: None,
             script_result_window: ResultWindowSetting::Always,
             enable_builtin_scripts: false,
+            pause_script_triggers: true,
             terminal_input: TerminalInputSettings {
                 copy_on_select: true,
                 confirm_multiline_paste: false,
@@ -664,6 +669,25 @@ mod tests {
             resolve_settings(&policy, None, &default)
                 .0
                 .enable_builtin_scripts
+        );
+    }
+
+    #[test]
+    fn pausing_script_triggers_follows_the_user_and_is_off_without_a_file() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        for on in [false, true] {
+            let user = UserSettings {
+                pause_script_triggers: on,
+                ..UserSettings::default()
+            };
+            let (effective, _) = resolve_settings(&policy, Some(&user), &default);
+            assert_eq!(effective.pause_script_triggers, on);
+        }
+        assert!(
+            !resolve_settings(&policy, None, &default)
+                .0
+                .pause_script_triggers
         );
     }
 

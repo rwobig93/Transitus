@@ -5502,6 +5502,16 @@ pub const SCRIPTS_ALLOW_BUILTIN_RUNS: &str = "Allow running built-in scripts";
 pub const LABEL_BUILTIN_RUNS: &str = "Built-in script runs";
 pub const DESC_BUILTIN_RUNS: &str = "Lets button bar buttons and transitus-cli run the built-in scripts. When off, those runs fail with a message; the scripts drawer is not affected";
 
+// Pausing automatic script runs
+
+/// The label of the settings row.
+pub const LABEL_PAUSE_TRIGGERS: &str = "Pause automatic runs";
+pub const DESC_PAUSE_TRIGGERS: &str = "Stops every script from running by itself: at app start, on unlock or lock, at a set time or at an interval. Runs you start and button bar buttons are not affected, and runs already under way finish. Events that happen while paused are not made up afterwards, so a first unlock of the day that passes while paused is lost until another one qualifies. An administrator policy can turn automatic runs off for everyone";
+/// The label of the check box in the Scripts drawer that flips the same setting.
+pub const SCRIPTS_PAUSE_TRIGGERS: &str = "Pause automatic runs";
+pub const SCRIPTS_PAUSE_TRIGGERS_TIP: &str = "Stop scripts from running by themselves until this is cleared; runs you start are not affected";
+pub const SCRIPTS_TRIGGERS_LOCKED_TIP: &str = "An administrator turned automatic script runs off";
+
 pub fn scripts_builtin_copied(destination: &Path) -> String {
     format!("Copied to {}", destination.display())
 }

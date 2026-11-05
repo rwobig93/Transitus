@@ -26,6 +26,7 @@ use crate::dialogs::popup;
 use crate::panels::row_cues;
 use crate::widgets::key_select::SelectMove;
 
+mod abilities;
 mod local;
 mod multi_action;
 mod multi_select;
@@ -3811,6 +3812,7 @@ impl TypedRig {
             scope: "typed".to_owned(),
             remote: RemoteSide::Typed {
                 probe: Some(probe.clone()),
+                reason: None,
             },
             queue,
             local: Arc::new(OsFs),

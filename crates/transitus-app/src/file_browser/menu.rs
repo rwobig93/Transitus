@@ -13,7 +13,7 @@ use iced::advanced::widget::Id;
 use iced::{Element, Point, Task};
 use transitus_ssh::sftp::EntryKind;
 
-use super::{FileAction, FileBrowser, Message, Side};
+use super::{FileAction, FileBrowser, Message, RemoteChange, Side};
 use crate::strings;
 use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
 
@@ -228,7 +228,8 @@ impl FileBrowser {
         if side == Side::Remote {
             entries.push(gated(
                 MenuItem::new(strings::SFTP_COLUMN_PERMISSIONS, Message::ChmodFocus),
-                self.needs_one(side),
+                self.change_blocker(side, RemoteChange::Permissions)
+                    .or_else(|| self.needs_one(side)),
             ));
         }
         entries
@@ -301,18 +302,22 @@ impl FileBrowser {
             gated(
                 MenuItem::new(strings::SFTP_RENAME, Message::RenameStart(side))
                     .shortcut(strings::SFTP_MENU_RENAME_KEYS),
-                self.needs_one(side),
+                self.change_blocker(side, RemoteChange::Rename)
+                    .or_else(|| self.needs_one(side)),
             ),
-            MenuItem::new(
-                self.count_label(strings::SFTP_DELETE, side),
-                Message::DeleteStart(side),
-            )
-            .shortcut(strings::SFTP_MENU_DELETE_KEYS)
-            .into(),
+            gated(
+                MenuItem::new(
+                    self.count_label(strings::SFTP_DELETE, side),
+                    Message::DeleteStart(side),
+                )
+                .shortcut(strings::SFTP_MENU_DELETE_KEYS),
+                self.change_blocker(side, RemoteChange::Remove),
+            ),
             gated(
                 MenuItem::new(strings::SFTP_NEW_FOLDER, Message::NewFolderStart(side))
                     .shortcut(strings::SFTP_MENU_NEW_FOLDER_KEYS),
-                self.pane(side).path().is_empty().then_some(no_folder),
+                self.change_blocker(side, RemoteChange::CreateDir)
+                    .or_else(|| self.pane(side).path().is_empty().then_some(no_folder)),
             ),
         ]
     }

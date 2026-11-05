@@ -48,7 +48,7 @@ pub use self::sftp_server::SftpFiles;
 /// requests of [`SshServer`].
 #[path = "../../../transitus-ssh/tests/common/scp_server.rs"]
 mod scp_server;
-use self::scp_server::ScpServer;
+pub use self::scp_server::{FakeShell, FakeTools, ScpServer};
 
 /// Upper bound for one awaited test step.
 pub async fn bounded<F: std::future::Future>(future: F) -> F::Output {
@@ -358,28 +358,35 @@ impl Drop for OpenConnection {
 
 impl SshServer {
     pub async fn start() -> Self {
-        Self::start_with(None, None, false).await
+        Self::start_with(None, None, false, |scp| scp).await
     }
 
     /// Like [`start`](Self::start), and serves the `sftp` subsystem over `files`.
     pub async fn start_with_sftp(files: SftpFiles) -> Self {
-        Self::start_with(Some(files), None, false).await
+        Self::start_with(Some(files), None, false, |scp| scp).await
     }
 
     /// Like [`start`](Self::start), but offering only `publickey` and accepting only `key`.
     pub async fn start_accepting_key(key: PublicKey) -> Self {
-        Self::start_with(None, Some(key), false).await
+        Self::start_with(None, Some(key), false, |scp| scp).await
     }
 
     /// Like [`start`](Self::start), but its shells are a [`ScriptedShell`] each.
     pub async fn start_scripted() -> Self {
-        Self::start_with(None, None, true).await
+        Self::start_with(None, None, true, |scp| scp).await
+    }
+
+    /// Like [`start`](Self::start), with its SCP server set up by `scp` (a POSIX shell for the
+    /// shell file system, another login shell).
+    pub async fn start_with_scp(scp: impl FnOnce(ScpServer) -> ScpServer) -> Self {
+        Self::start_with(None, None, false, scp).await
     }
 
     async fn start_with(
         sftp: Option<SftpFiles>,
         user_key: Option<PublicKey>,
         scripted: bool,
+        configure_scp: impl FnOnce(ScpServer) -> ScpServer,
     ) -> Self {
         let host = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
         let host_key = host.public_key().clone();
@@ -402,7 +409,7 @@ impl SshServer {
         let (kill, _) = watch::channel(false);
         let (cuts, _) = watch::channel(0_u64);
         let scp_root = tempfile::tempdir().expect("scp root");
-        let scp = ScpServer::new(scp_root.path());
+        let scp = configure_scp(ScpServer::new(scp_root.path()));
         let accept_log = log.clone();
         let accept_kill = kill.clone();
         let accept_cuts = cuts.clone();

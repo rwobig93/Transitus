@@ -1,4 +1,5 @@
-//! The typed-path side of the file browser, for a server that offers SCP but no SFTP.
+//! The typed-path side of the file browser, for a server that offers SCP but neither SFTP nor a
+//! POSIX shell to browse it with.
 //!
 //! SCP cannot list or stat, so the browser has nothing to browse and plans nothing by asking the
 //! server. What it knows is a remote path the user typed ([`RemotePath`]) and the local folder
@@ -19,6 +20,7 @@
 
 use std::path::{Path, PathBuf};
 
+use transitus_ssh::scp::ShellFsUnavailable;
 use transitus_ssh::scp::wire::validate_name;
 use transitus_ssh::sftp::PlanSkip;
 use transitus_ssh::transfer::paths::{
@@ -28,6 +30,7 @@ use transitus_ssh::transfer::{TransferOptions, TransferProtocol, TransferRequest
 
 use super::action::{ActionItem, PlanItem};
 use super::message::Planned;
+use crate::session::status_bar::clean_remote_text;
 use crate::strings;
 
 pub use transitus_ssh::scp::wire::MAX_REMOTE_PATH_BYTES;
@@ -35,6 +38,19 @@ pub use transitus_ssh::scp::wire::MAX_REMOTE_PATH_BYTES;
 pub const MAX_TREE_ENTRIES: usize = 10_000;
 /// Deepest folder nesting in a folder that is uploaded.
 pub const MAX_TREE_DEPTH: usize = 32;
+/// Longest server text in the reason a server is not browsed over its shell, in characters.
+const MAX_REASON_CHARS: usize = 200;
+
+/// Why a server without SFTP is not browsed over its shell, in words for the typed notice.
+pub fn shell_unavailable_reason(err: &ShellFsUnavailable) -> String {
+    match err {
+        ShellFsUnavailable::NotPosix => strings::SCP_BROWSE_NOT_POSIX.to_owned(),
+        ShellFsUnavailable::NoLs => strings::SCP_BROWSE_NO_LS.to_owned(),
+        ShellFsUnavailable::CheckFailed(detail) | ShellFsUnavailable::LsUnusable(detail) => {
+            strings::scp_browse_failed(&clean_remote_text(detail, MAX_REASON_CHARS))
+        }
+    }
+}
 
 /// Why a typed remote path is not used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -312,7 +312,10 @@ impl SftpHost {
         panels: &mut Panels<app::Message>,
         spec: TypedSpec,
     ) -> Result<Task<app::Message>, RegisterError> {
-        let remote = RemoteSide::Typed { probe: spec.probe };
+        let remote = RemoteSide::Typed {
+            probe: spec.probe,
+            reason: None,
+        };
         let opened = SftpPanel::open(
             &spec.key,
             spec.tab,

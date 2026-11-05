@@ -30,7 +30,7 @@ A session whose type is **SFTP**, **SCP** or **FTP** opens a file-manager tab in
 | Drop files from your file manager | Drop them on the window: they upload into the server folder of the file-manager tab shown in the focused tile. An SFTP panel open in the Extensibility drawer over the window takes them instead |
 | Move between controls | Tab and Shift+Tab, as in a panel |
 
-- An **SCP** session never uses SFTP: the server side is the typed path box of [Servers without SFTP](#servers-without-sftp-typed-paths), and the bytes move over SCP. Choose **SFTP** for a server that has it, or **SFTP, SCP when there is no SFTP** to use SCP only when the server refuses the `sftp` subsystem ([SCP](#scp))
+- An **SCP** session never uses SFTP: the server side is browsed over the server's shell ([Servers without SFTP: browsing over the shell](#servers-without-sftp-browsing-over-the-shell)), or on a device without such a shell it is the typed path box of [Servers without SFTP: typed paths](#servers-without-sftp-typed-paths), and the bytes move over SCP. Choose **SFTP** for a server that has it, or **SFTP, SCP when there is no SFTP** to use SCP only when the server refuses the `sftp` subsystem ([SCP](#scp))
 - An **SFTP** session needs the server's `sftp` subsystem: on a server without it the tab says `SFTP is not available on this server`. Use an **SCP** session there
 - When the connection ends (the server goes away, the network drops, or you disconnect) the tab, both panes and the queue stay. Running transfers stop as `Failed` and keep what they received, so **Resume** after a reconnect does not start over. SCP transfers have no temporary file and can only be restarted. Before it continues, **Resume** compares the last 64 KiB already received with the source, and starts the file over when they differ; the start of the file is not compared
 - Closing the tab cancels its transfers, deletes the temporary files of transfers that stopped and then closes the connection. A temporary file on a server the tab is no longer connected to stays there
@@ -181,10 +181,27 @@ Up to two transfers run at a time. Each row shows the direction, the name, `done
 
 The **File transfer** row of the SSH tab in the session dialog chooses the protocol: **SFTP** (the default), **SCP** for legacy SCP only, or **SFTP, SCP when there is no SFTP**, which uses SCP when the server refuses the `sftp` subsystem
 
-SCP cannot list folders, so what the panel shows depends on the server:
+SCP itself cannot list folders, so what the panel shows depends on the server:
 
 - A server that offers both, with **SCP** chosen: the usual two-pane browser, with the bytes moving over SCP
-- A server with no SFTP (network gear, embedded devices) and **SCP** or **SFTP, SCP when there is no SFTP** chosen: the panel opens with the notice `This server has no SFTP; files are transferred over SCP with typed paths`. With **SFTP** chosen it does not open, and a notice says `SFTP is not available on this server`
+- A server with no SFTP but a Unix (POSIX) shell, with **SCP** or **SFTP, SCP when there is no SFTP** chosen: the usual two-pane browser too, listed and changed over the shell ([Servers without SFTP: browsing over the shell](#servers-without-sftp-browsing-over-the-shell)), with the bytes moving over SCP
+- A device with no SFTP and no such shell (network gear, embedded devices): the panel opens with typed remote paths and a notice that says why, for example `This server has no SFTP and cannot be browsed over its shell (its shell is not a POSIX shell); files are transferred over SCP with typed paths` ([Servers without SFTP: typed paths](#servers-without-sftp-typed-paths))
+- With **SFTP** chosen, a server without SFTP does not open, and a notice says `SFTP is not available on this server`
+
+SCP cannot resume: a transfer that stops (a dropped connection, **Cancel**) can only start over, so its row offers **Restart** but not **Resume**
+
+### Servers without SFTP: browsing over the shell
+
+When a server has no SFTP, Transitus checks over the same connection whether it can list and change files with ordinary shell commands: one harmless `printf` command that only a POSIX shell answers correctly, one command that asks which of `ls`, `mkdir`, `rmdir`, `rm`, `mv` and `chmod` exist, and a listing of the home folder. When all three work, the panes, **New folder**, **Rename**, **Delete**, **Permissions** and the right-click menu work as with SFTP
+
+- Each action is one short command on the server: `ls` lists, `mkdir` creates, `mv` renames, `rm` and `rmdir` delete one item each, `chmod` sets permissions. An action whose command the server lacks is greyed out with the reason `The server has no command for this`
+- Every name is sent quoted, so spaces, quotes, `;`, `$(...)`, `*` and a leading `-` are plain characters. A name with a line break or another control character is refused before anything is sent
+- **Rename** never replaces: it fails with `already exists` when something has the new name, and never moves an item into a folder of that name
+- **Delete** of a folder removes what is inside it one item at a time, files first and then the folders deepest first, and stops at the first failure. No recursive or forced delete is ever sent
+- A listing leaves out entries whose names cannot be shown exactly: names with a line break or another control character, names that are not valid UTF-8, and on servers whose `ls` writes `?` for such characters (busybox and other small systems) every name with a `?`. They stay on the server; use a terminal session for them
+- Symbolic links are listed as links and not followed
+- A folder with more than 100,000 entries, or a listing over 16 MiB, is not shown in part: the pane says it is too large to list
+- If any check fails the panel takes typed paths instead, and its notice gives the reason: the shell is not a POSIX shell, it has no `ls` command, its commands could not be run, or it did not answer the checks in time
 
 ### Servers without SFTP: typed paths
 
@@ -200,7 +217,7 @@ The right-hand side is a box for a remote path instead of a listing. **This comp
 - A path cannot be empty, contain a line break or another control character, or be longer than 4096 bytes. Spaces around it are ignored. A bad path shows its reason and nothing is sent
 - A path with no usable file name to save under (the root `/`, one ending in `..` or `.`, or a drive letter such as `C:`) is refused
 - A folder to upload may hold up to 10,000 files and folders and be 32 levels deep. A bigger one is refused: send it in parts. Symbolic links and special files inside it are left out, and a notice says which
-- **New folder**, **Rename**, **Delete** and **Permissions** are disabled: they need SFTP. The right-click menu on this side lists them too, greyed out with the reason `Needs SFTP`, next to **Download** and **Upload**, which say `Type a valid remote path` or `Select a local item` until they can run. Right-clicking a row of **This computer** offers **Open**, **Open with...**, **View**, **Upload**, **Rename**, **Delete** and **New folder**
+- **New folder**, **Rename**, **Delete** and **Permissions** are disabled: they need SFTP or a POSIX shell. The right-click menu on this side lists them too, greyed out with the reason `Needs SFTP`, next to **Download** and **Upload**, which say `Type a valid remote path` or `Select a local item` until they can run. Right-clicking a row of **This computer** offers **Open**, **Open with...**, **View**, **Upload**, **Rename**, **Delete** and **New folder**
 - A name that already exists asks first, as in the browser ([When the name already exists](#when-the-name-already-exists)). A download looks at the local folder. An upload asks the server with one short extra `scp` command per item, so with several files there are several short checks before the question. SCP cannot say what the server holds for a download, so **Replace** is offered there only when the existing local item is a file. If the server cannot answer a check (permission denied, a device that refuses the command), no question is asked for that item and the transfer itself stops with `already exists` or `cannot check whether ... exists` instead of overwriting. For a folder upload the question is about the folder itself, not the files in it
 - A download checks the destination for a link and then writes, with nothing locking it in between, and Windows short (8.3) names are not resolved. A local user who can write into the download folder can race a transfer with a link or a short-name alias, so download into a folder only you can write to
 - The transfer queue, progress and **Cancel** work as in the browser. SCP uploads have no temporary file, so a cancelled or failed upload can leave a partial file on the server, and **Replace** writes over the existing file in place
@@ -212,6 +229,8 @@ The right-hand side is a box for a remote path instead of a listing. **This comp
 | --- | --- | --- |
 | "SFTP needs a connected SSH session" | The tab you are working in is disconnected, or not SSH; the **Open SFTP** tab is disabled | Connect the session first, or switch to its tab |
 | "SFTP is not available on this server" | The server does not offer the `sftp` subsystem and the session's **File transfer** is **SFTP** | Choose **SCP** or **SFTP, SCP when there is no SFTP** for that session |
+| "This server has no SFTP and cannot be browsed over its shell (...)" | An SCP server without SFTP whose shell is not a POSIX shell, has no `ls`, or did not answer the checks | Use typed paths, or enable SFTP on the server |
+| **New folder**, **Rename**, **Delete** or **Permissions** greyed out with "The server has no command for this" | An SCP server browsed over its shell lacks `mkdir`, `mv`, `rm` or `rmdir`, or `chmod` | Make the change in a terminal session, or install the command on the server |
 | "Type the path on the server first" or "A path cannot contain control characters or line breaks" | The typed remote path (servers without SFTP) is empty or not one plain line | Type or fix the path |
 | "Cannot open the folder: ..." | No permission, or the folder is gone | Pick another folder |
 | "Cannot open NAME: ..." | The system has no application for the type, the file is a program or script, or the file is gone | Use **Open with...** or **View** |

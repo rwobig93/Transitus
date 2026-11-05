@@ -1439,12 +1439,28 @@ pub const SFTP_TYPED_PLACEHOLDER: &str = "Remote file or folder path";
 pub const SFTP_TYPED_DOWNLOAD: &str = "Download to the local folder";
 pub const SFTP_TYPED_UPLOAD: &str = "Upload selection";
 pub const SFTP_TYPED_HELP: &str = "Type the path of a file or folder to download, or of the folder to upload into. Select an entry on the left, or drop files here, to upload them to that folder";
-pub const SFTP_TYPED_DISABLED: &str = "Listing, New folder, Rename, Delete and Permissions need SFTP, which this server does not offer";
+pub const SFTP_TYPED_DISABLED: &str = "Listing, New folder, Rename, Delete and Permissions need SFTP or a POSIX shell, which this server does not offer";
 pub const SFTP_TYPED_NO_LOCAL_FOLDER: &str = "Open a folder on this computer first";
 pub const SFTP_TYPED_NO_NAME: &str = "That path has no file or folder name";
 pub const SFTP_TYPED_NOT_TEXT: &str = "the name is not valid text";
 pub const SFTP_TYPED_LINK: &str = "symbolic links are not followed";
 pub const SFTP_TYPED_NOT_REGULAR: &str = "not a regular file or folder";
+
+// --- File browser: SCP servers without SFTP browsed over their shell ---
+pub const SFTP_MENU_NOT_ON_SERVER: &str = "The server has no command for this";
+pub const SCP_BROWSE_NOT_POSIX: &str = "its shell is not a POSIX shell";
+pub const SCP_BROWSE_NO_LS: &str = "it has no ls command";
+pub const SCP_BROWSE_TIMED_OUT: &str = "it did not answer the checks in time";
+
+pub fn scp_browse_failed(detail: &str) -> String {
+    format!("its commands could not be run: {detail}")
+}
+
+pub fn sftp_typed_notice_because(reason: &str) -> String {
+    format!(
+        "This server has no SFTP and cannot be browsed over its shell ({reason}); files are transferred over SCP with typed paths"
+    )
+}
 
 pub const fn sftp_typed_path_problem(
     problem: crate::panels::sftp_panel::PathProblem,

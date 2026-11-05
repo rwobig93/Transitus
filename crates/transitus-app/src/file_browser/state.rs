@@ -339,6 +339,13 @@ impl FileBrowser {
         if self.is_typed() && message.needs_listing() {
             return Vec::new();
         }
+        if let Some(reason) = message
+            .remote_change()
+            .and_then(|change| self.change_blocker(Side::Remote, change))
+        {
+            self.notice = Some(reason.to_owned());
+            return Vec::new();
+        }
         match message {
             Message::HomeResolved(Ok(path)) => vec![self.load(Side::Remote, path)],
             Message::HomeResolved(Err(reason)) => {

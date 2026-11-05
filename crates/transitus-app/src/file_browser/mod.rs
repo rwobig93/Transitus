@@ -132,7 +132,12 @@
 //!
 //! # Servers without SFTP
 //!
-//! A device that offers SCP but no SFTP (network gear, embedded systems) opens the browser with
+//! A server that offers SCP but no SFTP and has a POSIX shell is browsed over that shell
+//! ([`RemoteSide::over_scp`], `transitus_ssh::scp::ScpShellFs`): the panes, planning, create,
+//! rename, delete and permissions work as with SFTP, each enabled only when the server has the
+//! command for it ([`RemoteFs::abilities`]), and the bytes go over SCP.
+//!
+//! A device without such a shell (network gear, embedded systems) opens the browser with
 //! [`RemoteSide::Typed`]: there is no [`RemoteFs`], so nothing on the server can be listed, and
 //! the server pane is replaced by a box for the remote path. The Download button fetches that
 //! path (a file, or a folder through SCP's recursive mode) into the local folder; Upload, a drag
@@ -178,6 +183,7 @@ use std::time::Duration;
 
 use iced::Task;
 use iced::keyboard::Modifiers;
+use transitus_ssh::scp::ScpShellFs;
 use transitus_ssh::sftp::mode::ModeError;
 use transitus_ssh::sftp::{DeletePlan, EntryKind, RemoteFs};
 use transitus_ssh::transfer::paths::display_safe;
@@ -223,6 +229,15 @@ const SIZE_WIDTH: f32 = 70.0;
 const PERMISSIONS_WIDTH: f32 = 84.0;
 const MODIFIED_WIDTH: f32 = 116.0;
 
+/// A change on the server that its file system may not be able to make.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemoteChange {
+    CreateDir,
+    Rename,
+    Remove,
+    Permissions,
+}
+
 /// The server side of a browser.
 pub enum RemoteSide {
     /// Browse and plan over the server's file system; the bytes go over `protocol` (the
@@ -233,10 +248,69 @@ pub enum RemoteSide {
     },
     /// A server without SFTP: remote paths are typed and transfers use SCP (see the module
     /// docs). `probe` asks whether a path exists, so an upload to a name that is taken can ask
-    /// first; without one the job refuses an existing name by itself.
+    /// first; without one the job refuses an existing name by itself. `reason` says why the
+    /// server cannot be browsed over its shell instead, for the notice.
     Typed {
         probe: Option<Arc<dyn DestinationProbe>>,
+        reason: Option<String>,
     },
+}
+
+impl RemoteSide {
+    /// How long the checks of a server's shell may take before it is taken as typed-only.
+    const SHELL_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+
+    /// The side of an SCP session without SFTP: browsed over the server's POSIX shell when
+    /// `shell_fs` says it can be ([`ScpShellFs::check`]), typed paths with the reason otherwise.
+    /// The bytes always go over SCP.
+    pub async fn over_scp(
+        shell_fs: Option<Arc<ScpShellFs>>,
+        probe: Option<Arc<dyn DestinationProbe>>,
+    ) -> Self {
+        let Some(shell_fs) = shell_fs else {
+            return Self::Typed {
+                probe,
+                reason: None,
+            };
+        };
+        let checked = tokio::time::timeout(Self::SHELL_CHECK_TIMEOUT, shell_fs.check()).await;
+        let reason = match checked {
+            Ok(Ok(_)) => {
+                return Self::Browse {
+                    fs: shell_fs,
+                    protocol: TransferProtocol::Scp,
+                };
+            }
+            Ok(Err(err)) => typed::shell_unavailable_reason(&err),
+            Err(_) => strings::SCP_BROWSE_TIMED_OUT.to_owned(),
+        };
+        Self::Typed {
+            probe,
+            reason: Some(reason),
+        }
+    }
+
+    /// The file system, the probe, the protocol and, for typed paths, the notice to show.
+    #[allow(clippy::type_complexity)]
+    fn into_parts(
+        self,
+    ) -> (
+        Option<Arc<dyn RemoteFs>>,
+        Option<Arc<dyn DestinationProbe>>,
+        TransferProtocol,
+        Option<String>,
+    ) {
+        match self {
+            Self::Browse { fs, protocol } => (Some(fs), None, protocol, None),
+            Self::Typed { probe, reason } => {
+                let notice = match reason {
+                    Some(reason) => strings::sftp_typed_notice_because(&reason),
+                    None => strings::SFTP_TYPED_NOTICE.to_owned(),
+                };
+                (None, probe, TransferProtocol::Scp, Some(notice))
+            }
+        }
+    }
 }
 
 /// What a host hands over to open a browser.
@@ -549,10 +623,7 @@ impl FileBrowser {
             .or_else(|| spec.local.home())
             .or_else(|| std::env::current_dir().ok())
             .map_or_else(String::new, |path| path.to_string_lossy().into_owned());
-        let (remote, probe, protocol) = match spec.remote {
-            RemoteSide::Browse { fs, protocol } => (Some(fs), None, protocol),
-            RemoteSide::Typed { probe } => (None, probe, TransferProtocol::Scp),
-        };
+        let (remote, probe, protocol, typed_notice) = spec.remote.into_parts();
         let opens = FileOpens::new(&spec.scope);
         let mut browser = Self {
             scope: spec.scope,
@@ -585,7 +656,7 @@ impl FileBrowser {
         };
         let mut effects = Vec::new();
         if browser.is_typed() {
-            browser.notice = Some(strings::SFTP_TYPED_NOTICE.to_owned());
+            browser.notice = typed_notice;
         } else {
             browser.server.begin_load();
             effects.push(Effect::ResolveHome);
@@ -597,6 +668,22 @@ impl FileBrowser {
     /// Whether this browser has no server file system: remote paths are typed, not browsed.
     pub fn is_typed(&self) -> bool {
         self.remote.is_none()
+    }
+
+    /// Why `change` cannot be made in `side`'s pane: the server's file system has no way to
+    /// (`None` on this computer and for typed paths, which have their own reasons).
+    fn change_blocker(&self, side: Side, change: RemoteChange) -> Option<&'static str> {
+        if side == Side::Local {
+            return None;
+        }
+        let abilities = self.remote.as_ref()?.abilities();
+        let can = match change {
+            RemoteChange::CreateDir => abilities.create_dir,
+            RemoteChange::Rename => abilities.rename,
+            RemoteChange::Remove => abilities.remove,
+            RemoteChange::Permissions => abilities.set_permissions,
+        };
+        (!can).then_some(strings::SFTP_MENU_NOT_ON_SERVER)
     }
 
     pub fn pane(&self, side: Side) -> &Pane {
@@ -661,10 +748,7 @@ impl FileBrowser {
     /// connection ended can resume over the backend the new connection registered on it.
     /// Whatever was under way on the server side belonged to the old connection and is dropped.
     pub fn rebind(&mut self, remote: RemoteSide) -> Task<Message> {
-        let (fs, probe, protocol) = match remote {
-            RemoteSide::Browse { fs, protocol } => (Some(fs), None, protocol),
-            RemoteSide::Typed { probe } => (None, probe, TransferProtocol::Scp),
-        };
+        let (fs, probe, protocol, typed_notice) = remote.into_parts();
         self.remote = fs;
         self.probe = probe;
         self.protocol = protocol;
@@ -684,7 +768,7 @@ impl FileBrowser {
             self.edit = None;
         }
         let effects = if self.is_typed() {
-            self.notice = Some(strings::SFTP_TYPED_NOTICE.to_owned());
+            self.notice = typed_notice;
             Vec::new()
         } else if self.server.path().is_empty() {
             self.server.begin_load();

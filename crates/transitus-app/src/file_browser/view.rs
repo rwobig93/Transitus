@@ -14,8 +14,8 @@ use super::message::Message;
 use super::typed::{PathProblem, RemotePath};
 use super::{
     ActionPhase, CONFLICT_POPUP, DELETE_POPUP, DeleteAsk, EditKind, FileAction, FileBrowser, GAP,
-    MAX_ROWS, MODIFIED_WIDTH, PERMISSIONS_WIDTH, ROW_HEIGHT, SIZE_WIDTH, SMALL_TEXT_SIZE,
-    TEXT_SIZE,
+    MAX_ROWS, MODIFIED_WIDTH, PERMISSIONS_WIDTH, ROW_HEIGHT, RemoteChange, SIZE_WIDTH,
+    SMALL_TEXT_SIZE, TEXT_SIZE,
 };
 use crate::dialogs::ModalKeys;
 use crate::dialogs::popup::{Popup, PopupButton};
@@ -411,7 +411,11 @@ impl FileBrowser {
         ]
         .spacing(GAP)
         .height(Length::Fill);
-        if side == Side::Remote {
+        if side == Side::Remote
+            && self
+                .change_blocker(side, RemoteChange::Permissions)
+                .is_none()
+        {
             content = content.push(self.chmod_bar());
         }
         content = content.push(self.edit_bar(side));
@@ -539,16 +543,27 @@ impl FileBrowser {
     /// name row or the delete progress row while one of them is open for this pane.
     pub(super) fn edit_bar(&self, side: Side) -> Element<'_, Message> {
         let pane = self.pane(side);
+        let can = |change| self.change_blocker(side, change).is_none();
         let buttons = row![
             ButtonKind::Secondary
                 .compact(strings::SFTP_NEW_FOLDER)
-                .on_press_maybe((!pane.path().is_empty()).then_some(Message::NewFolderStart(side))),
+                .on_press_maybe(
+                    (!pane.path().is_empty() && can(RemoteChange::CreateDir))
+                        .then_some(Message::NewFolderStart(side))
+                ),
             ButtonKind::Secondary
                 .compact(strings::SFTP_RENAME)
-                .on_press_maybe(pane.selected().map(|_| Message::RenameStart(side))),
+                .on_press_maybe(
+                    pane.selected()
+                        .filter(|_| can(RemoteChange::Rename))
+                        .map(|_| Message::RenameStart(side))
+                ),
             ButtonKind::Secondary
                 .compact(strings::SFTP_DELETE)
-                .on_press_maybe((pane.selection_len() > 0).then_some(Message::DeleteStart(side))),
+                .on_press_maybe(
+                    (pane.selection_len() > 0 && can(RemoteChange::Remove))
+                        .then_some(Message::DeleteStart(side))
+                ),
         ]
         .spacing(GAP);
         let mut bar = column![buttons].spacing(GAP);

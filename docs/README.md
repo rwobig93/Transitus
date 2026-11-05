@@ -84,7 +84,7 @@ These parts exist in the code but are not available from the app yet, or are onl
 | Area | State |
 | --- | --- |
 | Export and import | The window (**Settings > Import and export**) and `transitus-cli export` and `import` work on the encrypted file; scripts can write an export (`export.write`, without credentials) but no script import call exists. PuTTY host keys are added only when you tick **Trust these host keys** in the window ([Import and export](user/import-export.md)) |
-| SCP | The **File transfer** row of the session dialog selects it. A server without SFTP gets a panel with typed remote paths and no listing, new folder, rename, delete or permissions, and no resume ([SFTP](user/sftp.md)) |
+| SCP | Transfers cannot resume: one that stops starts over. A device without SFTP and without a POSIX shell gets a panel with typed remote paths only ([SCP](user/sftp.md#scp)) |
 | Sessions | No tag editor, and no per-session tab or tree color (terminal colors come from [color profiles](user/profiles.md#color-profiles)) |
 | File sessions | FTP active mode works only without a jump host or proxy ([FTP and FTPS sessions](user/sftp.md#ftp-and-ftps-sessions)) |
 | RDP and VNC | RDP tabs are not reached by the send panel or button bars |

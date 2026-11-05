@@ -7,13 +7,13 @@ use iced::keyboard::Modifiers;
 use transitus_ssh::sftp::{DeleteReport, PlanSkip};
 use transitus_ssh::transfer::{CancelToken, TransferId, TransferRequest};
 
-use super::PlannedDelete;
 use super::action::{Folder, PlanItem};
 use super::browser::{Listing, Side};
 use super::conflict::Answer;
 use super::lookup::{CheckTarget, Found, Lookup};
 use super::open::{FileAction, OpenResult};
 use super::typed::RemotePath;
+use super::{PlannedDelete, RemoteChange};
 use crate::widgets::key_select::SelectMove;
 
 /// What planning a transfer produced, delivered back to the browser.
@@ -191,6 +191,20 @@ impl Message {
                 | Self::RenameStart(Side::Remote)
                 | Self::DeleteStart(Side::Remote)
         )
+    }
+
+    /// The change on the server the message starts, which the server's file system may not be
+    /// able to make.
+    pub(super) fn remote_change(&self) -> Option<RemoteChange> {
+        match self {
+            Self::NewFolderStart(Side::Remote) => Some(RemoteChange::CreateDir),
+            Self::RenameStart(Side::Remote) => Some(RemoteChange::Rename),
+            Self::DeleteStart(Side::Remote) => Some(RemoteChange::Remove),
+            Self::ChmodEdited(_) | Self::ChmodApply | Self::ChmodFocus => {
+                Some(RemoteChange::Permissions)
+            }
+            _ => None,
+        }
     }
 }
 

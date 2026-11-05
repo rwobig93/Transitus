@@ -16,9 +16,10 @@
 //!    [`TransferMode`] asks for registered on it (`transitus_ssh::scp::prepare_transfers`), and an
 //!    `SftpSession` on a new channel for the browse panes.
 //! 2. [`SessionSftp::on_message`] opens the panel through [`SftpHost`]. A server without the
-//!    `sftp` subsystem opens the panel with typed remote paths when the transfer mode allows SCP
-//!    (and a notice otherwise); a connection that ended or was replaced while opening opens no
-//!    panel, and the session is never touched either way.
+//!    `sftp` subsystem opens the panel when the transfer mode allows SCP (and a notice
+//!    otherwise): browsed over the server's POSIX shell when it has one, with typed remote paths
+//!    when not; a connection that ended or was replaced while opening opens no panel, and the
+//!    session is never touched either way.
 //! 3. The panel closes (its transfers are cancelled and its channel released) when the user
 //!    presses "Close SFTP" (in the launcher or the panel header), when its tab closes
 //!    ([`SessionSftp::close`], called next to `Sessions::close` on every `TabClosed`), and when the
@@ -42,12 +43,13 @@ use transitus_core::model::TransferMode;
 use transitus_ssh::client::SshClient;
 use transitus_ssh::error::SshError;
 use transitus_ssh::scp::{ScpOptions, TransferSetupError, prepare_transfers};
-use transitus_ssh::sftp::{SftpError, SftpSession};
+use transitus_ssh::sftp::{RemoteFs, SftpError, SftpSession};
 use transitus_ssh::transfer::{DestinationProbe, TransferProtocol, TransferQueue};
 
 use super::Sessions;
 use super::status_bar::clean_remote_text;
 use crate::app;
+use crate::file_browser::RemoteSide;
 use crate::panels::sftp_panel::{OpenSpec, SftpHost, SftpKey, TypedSpec};
 use crate::panels::{PanelId, Panels};
 use crate::strings;
@@ -73,8 +75,9 @@ pub struct SessionSftp {
 /// What an [`OpenJob`] opened.
 #[derive(Clone)]
 pub struct Ready {
-    /// Browses the server; `None` when it has no SFTP and only SCP is left (typed paths).
-    sftp: Option<Arc<SftpSession>>,
+    /// Browses the server (SFTP, or its POSIX shell when it has no SFTP); `None` when only SCP
+    /// with typed paths is left.
+    sftp: Option<Arc<dyn RemoteFs>>,
     queue: TransferQueue,
     /// What the queue's backend speaks: the session's transfer mode, as prepared.
     protocol: TransferProtocol,
@@ -127,8 +130,9 @@ impl OpenJob {
 /// server over SFTP, and SCP has no listing: in [`TransferMode::Scp`] SFTP is opened here for
 /// browsing only and the queue gets only the SCP backend, so the bytes still move over SCP.
 /// When the server refuses the `sftp` subsystem and SCP is what the mode allows (a fall back,
-/// or [`TransferMode::Scp`]) there is nothing to browse with, and `sftp` is `None`: the panel
-/// then takes typed remote paths.
+/// or [`TransferMode::Scp`]) the panel browses over the server's POSIX shell when it has one
+/// ([`RemoteSide::over_scp`]); otherwise there is nothing to browse with, and `sftp` is `None`:
+/// the panel then takes typed remote paths.
 async fn open(client: &SshClient, mode: TransferMode) -> Result<Ready, String> {
     let queue = TransferQueue::new(Handle::current());
     let setup = prepare_transfers(client, mode, &queue, ScpOptions::default())
@@ -140,7 +144,7 @@ async fn open(client: &SshClient, mode: TransferMode) -> Result<Ready, String> {
                 MAX_REASON_CHARS,
             )),
         })?;
-    let sftp = match setup.sftp {
+    let sftp: Option<Arc<dyn RemoteFs>> = match setup.sftp {
         Some(sftp) => Some(sftp),
         None if setup.fell_back => None,
         None => match SftpSession::open(client).await {
@@ -149,13 +153,21 @@ async fn open(client: &SshClient, mode: TransferMode) -> Result<Ready, String> {
             Err(err) => return Err(sftp_unavailable(&err)),
         },
     };
+    let probe = setup
+        .scp
+        .map(|backend| backend as Arc<dyn DestinationProbe>);
+    let (sftp, probe) = match sftp {
+        Some(sftp) => (Some(sftp), probe),
+        None => match RemoteSide::over_scp(setup.shell_fs, probe).await {
+            RemoteSide::Browse { fs, .. } => (Some(fs), None),
+            RemoteSide::Typed { probe, .. } => (None, probe),
+        },
+    };
     Ok(Ready {
         sftp,
         queue,
         protocol: setup.protocol,
-        probe: setup
-            .scp
-            .map(|backend| backend as Arc<dyn DestinationProbe>),
+        probe,
     })
 }
 

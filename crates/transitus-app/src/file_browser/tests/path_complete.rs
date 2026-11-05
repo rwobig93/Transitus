@@ -250,7 +250,10 @@ impl LocalBars {
         fs.add_dir("/srv");
         let queue = sftp_queue(&fs);
         let remote = if typed {
-            RemoteSide::Typed { probe: None }
+            RemoteSide::Typed {
+                probe: None,
+                reason: None,
+            }
         } else {
             RemoteSide::Browse {
                 fs: Arc::new(fs.clone()),

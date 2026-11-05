@@ -4,6 +4,7 @@
 
 mod ftp;
 mod reconnect_unlock;
+mod scp_shell;
 
 use std::collections::HashMap;
 use std::sync::Arc;

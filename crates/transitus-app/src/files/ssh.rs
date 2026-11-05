@@ -5,7 +5,8 @@
 //! - An SFTP session opens the `sftp` subsystem, browses with it and transfers over it; a
 //!   server without SFTP is an error (the session editor has no transfer mode for it).
 //! - An SCP session registers SCP only and never touches the `sftp` subsystem: the browser
-//!   takes typed remote paths (`file_browser`, "Servers without SFTP").
+//!   lists and changes the server over its POSIX shell when it has one, and takes typed remote
+//!   paths otherwise (`file_browser`, "Servers without SFTP"). Transfers go over SCP either way.
 //!
 //! The connection closes when its guard drops (Disconnect, a reconnect, the tab closing). The
 //! session's protocol keepalive pings the server while the connection is up; missed replies
@@ -102,11 +103,12 @@ impl FileConnect for SshFiles {
                     fs,
                     protocol: setup.protocol,
                 },
-                None => RemoteSide::Typed {
-                    probe: setup
+                None => {
+                    let probe = setup
                         .scp
-                        .map(|backend| backend as Arc<dyn DestinationProbe>),
-                },
+                        .map(|backend| backend as Arc<dyn DestinationProbe>);
+                    RemoteSide::over_scp(setup.shell_fs, probe).await
+                }
             };
             let watched = client.clone();
             let silent = Arc::new(AtomicBool::new(false));

@@ -77,6 +77,8 @@ impl Hresult {
     /// `NTE_USER_CANCELLED`: the user declined, did not answer in time, or the server cancelled
     /// while the question was open.
     pub const NTE_USER_CANCELLED: Self = Self(0x8009_0036);
+    /// `NTE_NOT_FOUND`: no authenticator is there to create the credential.
+    pub const NTE_NOT_FOUND: Self = Self(0x8009_0011);
 
     /// The 32-bit value on the wire.
     pub fn code(self) -> u32 {
@@ -821,6 +823,13 @@ fn encode_key(key: &CborKey) -> Vec<u8> {
             Err(_) => encode_head(&mut out, 1, u64::try_from(!*n).unwrap_or_default()),
         },
     }
+    out
+}
+
+/// `value` in CTAP2 canonical CBOR, for a backend that adds its own keys to the guard's map.
+pub fn encode_ctap(value: &CborValue) -> Vec<u8> {
+    let mut out = Vec::new();
+    encode_canonical(value, &mut out);
     out
 }
 

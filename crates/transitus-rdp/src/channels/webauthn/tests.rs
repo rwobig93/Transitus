@@ -319,6 +319,12 @@ pub(super) struct FakePrompter {
     answer: Answer,
     asked: Mutex<Vec<AllowRequest>>,
     dismissed: Arc<AtomicBool>,
+    /// The PIN answers, in order; none left answers `None`.
+    pins: Mutex<std::collections::VecDeque<Option<String>>>,
+    /// Every PIN question: the rpId and the retries shown.
+    pub(super) pin_asked: Mutex<Vec<(String, u32)>>,
+    pub(super) touched: Mutex<Vec<(String, OperationKind)>>,
+    pub(super) done: std::sync::atomic::AtomicUsize,
 }
 
 impl FakePrompter {
@@ -327,7 +333,17 @@ impl FakePrompter {
             answer,
             asked: Mutex::new(Vec::new()),
             dismissed: Arc::new(AtomicBool::new(false)),
+            pins: Mutex::default(),
+            pin_asked: Mutex::default(),
+            touched: Mutex::default(),
+            done: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// Answers the PIN questions with `pins`, in order.
+    pub(super) fn with_pins(self, pins: &[Option<&str>]) -> Self {
+        *self.pins.lock().expect("pins") = pins.iter().map(|pin| pin.map(str::to_owned)).collect();
+        self
     }
 
     pub(super) fn asked(&self) -> Vec<AllowRequest> {
@@ -353,6 +369,26 @@ impl WebAuthnPrompter for FakePrompter {
                 })
             }
         }
+    }
+
+    fn touch(&self, rp_id: &str, kind: OperationKind) {
+        self.touched
+            .lock()
+            .expect("touched")
+            .push((rp_id.to_owned(), kind));
+    }
+
+    fn pin(&self, rp_id: &str, retries: u32) -> BoxFuture<'static, Option<Secret<String>>> {
+        self.pin_asked
+            .lock()
+            .expect("pin asked")
+            .push((rp_id.to_owned(), retries));
+        let pin = self.pins.lock().expect("pins").pop_front().flatten();
+        Box::pin(async move { pin.map(Secret::new) })
+    }
+
+    fn done(&self) {
+        self.done.fetch_add(1, Ordering::SeqCst);
     }
 }
 

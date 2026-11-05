@@ -38,6 +38,10 @@
 mod guard;
 #[cfg(test)]
 mod tests;
+// Built for the tests on every platform: its logic is the same everywhere, only the real HID
+// access is Linux's.
+#[cfg(any(target_os = "linux", test))]
+pub mod linux;
 #[cfg(windows)]
 pub mod windows;
 
@@ -56,10 +60,11 @@ use ironrdp_session::ActiveStage;
 use ironrdp_svc::ChannelFlags;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+use transitus_core::logging::Secret;
 
 pub use self::guard::{
     CLIENT_DATA_HASH_LEN, GuardedOperation, Hresult, MAX_NESTING, MAX_REQUEST_BYTES, MAX_TIMEOUT,
-    MIN_TIMEOUT, OperationKind, Refusal, RequestGuard, Screened, UvRequirement,
+    MIN_TIMEOUT, OperationKind, Refusal, RequestGuard, Screened, UvRequirement, encode_ctap,
 };
 use crate::BoxFuture;
 use crate::session::RdpEvent;
@@ -67,14 +72,19 @@ use crate::session::RdpEvent;
 /// The dynamic virtual channel name (MS-RDPEWA 2.1).
 pub const CHANNEL_NAME: &str = ironrdp_rdpewa::CHANNEL_NAME;
 
-/// A backend for one session on this platform: webauthn.dll on Windows (see [`windows`]).
-/// `None` when the platform cannot redirect WebAuthn; the channel is then not registered.
+/// A backend for one session on this platform: webauthn.dll on Windows (see [`windows`]),
+/// USB security keys over CTAPHID on Linux (see [`linux`]). `None` when the platform cannot
+/// redirect WebAuthn; the channel is then not registered.
 pub fn platform_backend() -> Option<Arc<dyn WebAuthnBackend>> {
     #[cfg(windows)]
     {
         windows::session_backend().map(|backend| Arc::new(backend) as Arc<dyn WebAuthnBackend>)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        Some(Arc::new(linux::HidBackend::new()))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         None
     }
@@ -123,12 +133,32 @@ pub struct AllowRequest {
     pub timeout: Duration,
 }
 
-/// Asks the user before a ceremony reaches the authenticator.
+/// Asks the user before a ceremony reaches the authenticator, and (for a backend that talks to
+/// a security key itself, as on Linux) during the ceremony. Windows shows its own dialog for
+/// the latter, so only `allow` is called there.
 pub trait WebAuthnPrompter: Send + Sync {
     /// Whether the server may use the local authenticator for `request`. Dropping the future
     /// (the timeout passed, the server cancelled, the session ended) counts as Deny and must
     /// dismiss the question.
     fn allow(&self, request: AllowRequest) -> BoxFuture<'static, bool>;
+
+    /// The security key waits for a touch (or several keys wait for the one to use) to sign in
+    /// to or register with `rp_id`. A notice only; called from the backend's thread.
+    fn touch(&self, rp_id: &str, kind: OperationKind) {
+        let _ = (rp_id, kind);
+    }
+
+    /// The security key's PIN for a ceremony of `rp_id`, with `retries` attempts left before
+    /// the key locks. `None` cancels the ceremony. Dropping the future (the server cancelled,
+    /// the timeout passed, the session ended) must dismiss the question. Asked only after the
+    /// Allow question; it is not consent itself.
+    fn pin(&self, rp_id: &str, retries: u32) -> BoxFuture<'static, Option<Secret<String>>> {
+        let _ = (rp_id, retries);
+        Box::pin(async { None })
+    }
+
+    /// The ceremony ended: dismiss the touch notice and any PIN question.
+    fn done(&self) {}
 }
 
 /// The administrator's site list, applied before any prompt or authenticator call.
@@ -622,7 +652,14 @@ impl Reply {
         self.shared.respond(self.ticket, response);
     }
 
+    /// The session's prompter, for a backend that asks for a PIN or a touch during the ceremony.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn prompter(&self) -> Arc<dyn WebAuthnPrompter> {
+        self.shared.redirect.prompter.clone()
+    }
+
     /// Tells the session's owner `event` (dropped when the connection is gone).
+    #[cfg(windows)]
     pub(crate) fn notify(&self, event: RdpEvent) {
         if self.shared.is_current(self.ticket.epoch) {
             self.shared.post(Posted::Event {

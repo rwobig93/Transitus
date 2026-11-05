@@ -7427,6 +7427,7 @@ dependencies = [
  "tracing-subscriber",
  "transitus-core",
  "transitus-display",
+ "transitus-fido",
  "transitus-proto",
  "transitus-smartcard",
  "windows-sys 0.61.2",

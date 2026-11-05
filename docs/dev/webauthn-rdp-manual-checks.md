@@ -43,3 +43,29 @@ Each check is done against both host kinds unless it names one
 - [ ] Start a sign-in and close the tab while the Windows Security dialog is open: Transitus stays responsive, the dialog can be closed and no second dialog appears; a new session can sign in
 - [ ] Start a sign-in in two browser tabs on the host at once: the second one fails at once (busy) and the first completes
 - [ ] Disconnect the network during a ceremony: the session reconnects and a new sign-in works
+
+## Linux client
+
+Needs read and write access to the key's `/dev/hidraw*` node (systemd's `70-uaccess` rule grants it to the logged-in user for FIDO keys; check with `ls -l /dev/hidraw*` after plugging the key in). There is no platform authenticator: the server's browser sees a USB security key only
+
+### Registering and signing in
+
+- [ ] webauthn.io, Register with the key (user verification "required"): after Allow, Transitus asks for the key's PIN with the remaining attempts, then shows the touch notice; registration succeeds. With "preferred", the PIN is asked only when the key insists on it
+- [ ] webauthn.io, Authenticate: sign-in succeeds; with user verification set to "discouraged" on webauthn.io no PIN is asked
+- [ ] Hash-only host (Server 2022): both succeed (the key gets the server's clientDataHash unchanged)
+- [ ] A key with a fingerprint (for example a YubiKey Bio) and user verification "preferred": no PIN question, the key asks for the finger
+- [ ] A CTAP 2.0 key (an older YubiKey 5 firmware or a Solo 1) and a CTAP 2.1 key: both register and sign in
+
+### PIN and touch
+
+- [ ] Wrong PIN: Transitus asks again and shows one attempt fewer; the right PIN then succeeds (check the counter with `ykman fido info`)
+- [ ] Cancel the PIN question: the browser reports the request as not allowed and the key does not blink
+- [ ] Do not touch the key until the request times out: the browser reports a timeout and the touch notice goes away
+- [ ] Two keys plugged in: the touch notice appears, both keys blink, the touched one is used and the other stops blinking
+- [ ] No key plugged in: sign-in reports that no authenticator is available; registration fails the same way
+- [ ] The PIN never appears in the log at any level (search the session log for it after the run)
+
+### Cancel and close
+
+- [ ] Cancel the sign-in in the remote browser while the key blinks: the key stops blinking and the touch notice goes away
+- [ ] Close the tab while the key blinks: the key stops blinking within a few seconds and Transitus stays responsive

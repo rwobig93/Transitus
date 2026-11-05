@@ -3957,6 +3957,7 @@ pub fn policy_tightened(tightened: Tightened) -> String {
         Tightened::SshX11Forwarding => "SSH X11 forwarding",
         Tightened::SshLegacyAlgorithms => "legacy SSH algorithms",
         Tightened::SshProfileNotAllowed => "this SSH algorithm profile",
+        Tightened::ScriptTriggers => "scripts running by themselves",
     };
     format!(
         "Your administrator's policy now forbids {feature}; this tab still has it. Reconnect to apply"

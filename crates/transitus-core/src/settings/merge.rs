@@ -123,6 +123,10 @@ pub struct EffectiveSettings {
     /// unmanaged. Read by the app and the CLI when they build the automation API.
     pub forbid_script_secrets: bool,
 
+    /// The admin policy stops every script from running on its own in the app; `false` when
+    /// unmanaged. Manual runs, button bars and the command line are unaffected.
+    pub forbid_script_triggers: bool,
+
     /// Which SSH algorithm profiles sessions may use; unrestricted when unmanaged.
     pub ssh_algorithm_policy: SshAlgorithmPolicy,
 
@@ -216,6 +220,9 @@ pub struct LockedFields {
 
     /// The admin policy manages `forbid_script_secrets`.
     pub forbid_script_secrets: bool,
+
+    /// The admin policy manages `forbid_script_triggers`.
+    pub forbid_script_triggers: bool,
 
     /// The admin policy manages `ssh_forbid_legacy_algorithms` or `ssh_allowed_profiles`.
     pub ssh_algorithms: bool,
@@ -340,6 +347,7 @@ pub fn resolve_settings(
     let forbid_changed_identity_update = policy.forbid_changed_identity_update == Some(true);
     let forbid_unattended_vault_unlock = policy.forbid_unattended_vault_unlock == Some(true);
     let forbid_script_secrets = policy.forbid_script_secrets == Some(true);
+    let forbid_script_triggers = policy.forbid_script_triggers == Some(true);
 
     // Not a user setting: only a forbid switch set to `true` or an allow list restricts anything.
     let ssh_algorithm_policy = SshAlgorithmPolicy {
@@ -408,6 +416,7 @@ pub fn resolve_settings(
             forbid_changed_identity_update,
             forbid_unattended_vault_unlock,
             forbid_script_secrets,
+            forbid_script_triggers,
             ssh_algorithm_policy,
             updates_enabled,
             background_checks,
@@ -447,6 +456,7 @@ pub fn resolve_settings(
             forbid_changed_identity_update: policy.forbid_changed_identity_update.is_some(),
             forbid_unattended_vault_unlock: policy.forbid_unattended_vault_unlock.is_some(),
             forbid_script_secrets: policy.forbid_script_secrets.is_some(),
+            forbid_script_triggers: policy.forbid_script_triggers.is_some(),
             ssh_algorithms: ssh_algorithms_locked,
             updates_enabled: policy.updates_enabled.is_some(),
             background_checks: background_checks_locked,
@@ -1270,6 +1280,24 @@ mod tests {
             let (effective, locked) = resolve_settings(&policy, None, &default);
             assert_eq!(effective.forbid_script_secrets, forbidden);
             assert_eq!(locked.forbid_script_secrets, managed);
+        }
+    }
+
+    #[test]
+    fn the_script_triggers_switch_is_off_unless_the_policy_forbids() {
+        let default = UserSettings::default();
+        for (value, forbidden, managed) in [
+            (None, false, false),
+            (Some(false), false, true),
+            (Some(true), true, true),
+        ] {
+            let policy = AdminPolicy {
+                forbid_script_triggers: value,
+                ..AdminPolicy::default()
+            };
+            let (effective, locked) = resolve_settings(&policy, None, &default);
+            assert_eq!(effective.forbid_script_triggers, forbidden);
+            assert_eq!(locked.forbid_script_triggers, managed);
         }
     }
 

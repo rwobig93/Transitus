@@ -152,6 +152,11 @@ impl TriggerPlanner {
         self.daily_handed_out.retain(|key, _| live.contains(key));
     }
 
+    /// Drops the runs held for the next unlock.
+    pub fn drop_held(&mut self) {
+        self.pending.clear();
+    }
+
     pub fn set_vault(&mut self, vault: VaultState) {
         self.vault = vault;
     }

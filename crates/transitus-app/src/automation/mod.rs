@@ -272,6 +272,8 @@ pub struct Automation {
     builtin_runs: Arc<AtomicBool>,
     /// What makes scripts run by themselves: the user's triggers and the runs that came due.
     triggers: TriggerHub,
+    /// The administrator forbids scripts to run by themselves; read per due run.
+    triggers_forbidden: Arc<AtomicBool>,
 }
 
 impl Default for Automation {
@@ -306,6 +308,7 @@ impl Default for Automation {
             builtin_enabled: true,
             builtin_runs: Arc::new(AtomicBool::new(true)),
             triggers: TriggerHub::default(),
+            triggers_forbidden: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -329,6 +332,15 @@ impl Automation {
         self.secrets_policy.store(forbidden, Ordering::Relaxed);
         if let Some(api) = &self.api {
             api.set_script_secrets_forbidden(forbidden);
+        }
+    }
+
+    /// Stops (`true`) or allows every trigger, as the admin policy says. Turning it on drops the
+    /// runs that came due and wait to start; runs already started go on.
+    pub fn set_triggers_forbidden(&mut self, forbidden: bool) {
+        let was = self.triggers_forbidden.swap(forbidden, Ordering::Relaxed);
+        if forbidden && !was {
+            self.triggers.drop_waiting();
         }
     }
 
@@ -427,7 +439,11 @@ impl Automation {
     /// The runs the triggers made due since the last call.
     #[allow(dead_code, reason = "read by the launcher of due runs")]
     pub fn take_due_triggers(&mut self) -> Vec<DueRun> {
-        self.triggers.take_due()
+        let due = self.triggers.take_due();
+        if self.triggers_forbidden.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        due
     }
 
     /// The GUI's automation host; `None` before [`Automation::open`].

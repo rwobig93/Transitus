@@ -20,6 +20,8 @@ pub enum Tightened {
     SshLegacyAlgorithms,
     /// The allowed profile list now excludes a profile the old list allowed.
     SshProfileNotAllowed,
+    /// Scripts may no longer run on their own in the app.
+    ScriptTriggers,
 }
 
 impl Tightened {
@@ -37,6 +39,7 @@ impl Tightened {
             Self::SshX11Forwarding => "ssh-x11-forwarding",
             Self::SshLegacyAlgorithms => "ssh-legacy-algorithms",
             Self::SshProfileNotAllowed => "ssh-profile-not-allowed",
+            Self::ScriptTriggers => "script-triggers",
         }
     }
 }
@@ -97,6 +100,10 @@ impl PolicyTightening {
         .chain(
             Self::drops_a_profile(&old_alg.allowed_profiles, &new_alg.allowed_profiles)
                 .then_some(Tightened::SshProfileNotAllowed),
+        )
+        .chain(
+            (!old.forbid_script_triggers && new.forbid_script_triggers)
+                .then_some(Tightened::ScriptTriggers),
         )
         .collect()
     }
@@ -161,6 +168,9 @@ mod tests {
             (Tightened::SshLegacyAlgorithms, |s| {
                 s.ssh_algorithm_policy.forbid_legacy = true;
             }),
+            (Tightened::ScriptTriggers, |s| {
+                s.forbid_script_triggers = true
+            }),
         ]
     }
 
@@ -215,6 +225,7 @@ mod tests {
                 "ssh-x11-forwarding",
                 "ssh-legacy-algorithms",
                 "ssh-profile-not-allowed",
+                "script-triggers",
             ]
         );
     }

@@ -247,6 +247,16 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="ForbidScriptTriggers" class="Machine" displayName="$(string.ForbidScriptTriggers)" explainText="$(string.ForbidScriptTriggers_Help)" key="SoftwarePoliciesTransitus" valueName="ForbidScriptTriggers">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
     <policy name="EscapeStrictMode" class="Machine" displayName="$(string.EscapeStrictMode)" explainText="$(string.EscapeStrictMode_Help)" key="Software\Policies\Transitus" valueName="EscapeStrictMode">
       <parentCategory ref="Transitus" />
       <supportedOn ref="SUPPORTED_Transitus" />

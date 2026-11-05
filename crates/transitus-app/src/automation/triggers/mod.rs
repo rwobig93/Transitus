@@ -103,6 +103,13 @@ impl TriggerHub {
         self.due.drain(..).collect()
     }
 
+    /// Drops every run that came due and has not started, and the runs held for the next
+    /// unlock.
+    pub fn drop_waiting(&mut self) {
+        self.due.clear();
+        self.planner.drop_held();
+    }
+
     /// Reads the triggers again when the settings file changed.
     fn refresh_config(&mut self) {
         let Some(settings) = &self.settings else {
@@ -174,6 +181,29 @@ mod trigger_events_hub {
                 ("start.lua".to_owned(), TriggerEvent::AppStarted),
                 ("first.lua".to_owned(), TriggerEvent::VaultUnlocked),
             ]
+        );
+    }
+
+    #[test]
+    fn drop_waiting_drops_the_due_runs_and_the_runs_held_for_an_unlock() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut hub = hub_with(
+            &dir,
+            &[
+                ("start.lua", TriggerKind::AppStart),
+                ("vault.lua", TriggerKind::AppStart),
+            ],
+        );
+        hub.planner
+            .set_needs_vault(|identity| identity.as_str() == "vault.lua");
+        hub.event(TriggerEvent::AppStarted, Now::system());
+        hub.drop_waiting();
+        assert!(hub.take_due().is_empty(), "the due run is dropped");
+
+        hub.event(TriggerEvent::VaultUnlocked, Now::system());
+        assert!(
+            hub.take_due().is_empty(),
+            "the run held for the unlock is dropped too"
         );
     }
 

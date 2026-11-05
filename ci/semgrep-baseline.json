@@ -18,8 +18,10 @@
     },
     "args-os": {
       "disposition": "false positive",
-      "reason": "command-line parsing of the program's own arguments; the rule is about trusting argv for security decisions. The updater routes its internal first-argument flags (--rollback-update, the MSI relaunch helper) and passes the arguments on to a relaunch without its flags; the helper re-validates every value it is given (record location, record contents, Windows Installer registration). --check-for-updates only accepts --json and only checks; the e2e flags (--e2e-update, --e2e-crash-on-start) exist only in test builds with the e2e-update-hooks feature, which xtask package keeps out of release packages",
+      "reason": "command-line parsing of the program's own arguments; the rule is about trusting argv for security decisions. The updater routes its internal first-argument flags (--rollback-update, the MSI relaunch helper) and passes the arguments on to a relaunch without its flags; the helper re-validates every value it is given (record location, record contents, Windows Installer registration). --check-for-updates only accepts --json and only checks; the e2e flags (--e2e-update, --e2e-crash-on-start) exist only in test builds with the e2e-update-hooks feature, which xtask package keeps out of release packages; the relaunch after an unrecoverable graphics device loss starts the running binary again with its own arguments (internal flags stripped, --after-gpu-reset=<n> set once) and reads that number back, which only reopens the saved tabs without asking and arms the relaunch loop guard",
       "files": {
+        "crates/transitus-app/src/app.rs": 1,
+        "crates/transitus-app/src/gpu_relaunch.rs": 1,
         "crates/transitus-app/src/main.rs": 2,
         "crates/transitus-app/src/run_script.rs": 1,
         "crates/transitus-app/src/updates/check_cli.rs": 1,
@@ -31,9 +33,10 @@
     },
     "current-exe": {
       "disposition": "accept",
-      "reason": "portable-mode detection, the updater and the script launchers locate the running binary (one site is a unit test); the MSI relaunch helper copies the running binary out of the install folder and finds its own directory; the e2e test build reports its own path in its headless JSON output; the process.exec tree tests in transitus-script host/system.rs start their own test binary as child and grandchild (test module only); same-user only, never a trust decision on the path",
+      "reason": "portable-mode detection, the updater and the script launchers locate the running binary (one site is a unit test); the MSI relaunch helper copies the running binary out of the install folder and finds its own directory; the e2e test build reports its own path in its headless JSON output; the process.exec tree tests in transitus-script host/system.rs start their own test binary as child and grandchild (test module only); the graphics device-loss relaunch starts the running binary again; same-user only, never a trust decision on the path",
       "files": {
         "crates/transitus-app/src/automation/python.rs": 1,
+        "crates/transitus-app/src/gpu_relaunch.rs": 1,
         "crates/transitus-app/src/updates/headless.rs": 1,
         "crates/transitus-cli/src/detach.rs": 1,
         "crates/transitus-cli/src/environment.rs": 1,
@@ -92,11 +95,13 @@
       }
     },
     "temp-dir": {      "disposition": "accept",
-      "reason": "seven unit tests, and the Python run directory (random name, 0700, create-new)",
+      "reason": "ten test-only sites (seven unit tests, the export.write path check that never writes, and the transitus-script host test helpers naming an export file in the temp folder for the scope cases, which the test host refuses to write), and the Python run directory (random name, 0700, create-new)",
       "files": {
         "crates/transitus-app/src/dialogs/session_editor/protocol_tabs.rs": 3,
         "crates/transitus-core/src/logging/init.rs": 1,
         "crates/transitus-core/src/settings/script_library.rs": 1,
+        "crates/transitus-script/src/api/export.rs": 1,
+        "crates/transitus-script/src/host/test_support.rs": 2,
         "crates/transitus-script/src/python/run_dir.rs": 1,
         "crates/transitus-ssh/src/scp/space.rs": 1,
         "crates/transitus-update/src/install/msi.rs": 1
@@ -105,9 +110,9 @@
     "unsafe-usage": {
       "disposition": "accept",
       "informational": true,
-      "reason": "reviewed FFI files (Win32, WebAuthn, CNG, SSPI, GSSAPI, rlimits, msiexec, the update relaunch and rollback prompt, the RDP shared folder's handle-relative NT calls, the Snap Layouts window subclass, the session lock and suspend message window, the Open with dialog, the local shell ConPTY) and one bench; every block carries a SAFETY comment, enforced by review. Informational: a new file is printed as a note, not a failure",
+      "reason": "reviewed FFI files (Win32, WebAuthn, CNG, SSPI, GSSAPI, rlimits, msiexec, the update relaunch and rollback prompt, the RDP shared folder's handle-relative NT calls, the Snap Layouts window subclass, the session lock and suspend message window, the Open with dialog, the local shell ConPTY, the watchdog debugger check) and one bench; every block carries a SAFETY comment, enforced by review. Informational: a new file is printed as a note, not a failure",
       "files": {
-        "crates/transitus-app/src/console.rs": 5,
+        "crates/transitus-app/src/console.rs": 6,
         "crates/transitus-app/src/keyboard_layout/windows.rs": 2,
         "crates/transitus-app/src/monitors/windows.rs": 5,
         "crates/transitus-app/src/opener/windows.rs": 3,
@@ -115,6 +120,7 @@
         "crates/transitus-app/src/os_motion/windows.rs": 1,
         "crates/transitus-app/src/os_session/windows.rs": 12,
         "crates/transitus-app/src/snap_layouts/windows.rs": 10,
+        "crates/transitus-app/src/watchdog.rs": 1,
         "crates/transitus-local/src/windows.rs": 14,
         "crates/transitus-rdp/src/channels/drive/windows.rs": 7,
         "crates/transitus-script/src/host/process_tree/windows.rs": 12,

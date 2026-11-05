@@ -48,6 +48,19 @@
 //! `transitus-cli` hint, since that command is refused; a policy change applied while the
 //! window is open updates the row.
 //!
+//! # Master password
+//!
+//! **Change master password** (`master_password.rs`) is offered under the status row when the
+//! interactive key slot opens with a master password (`Vault::slot_has_password`). Its form
+//! takes the current password, the new one and its confirmation, with the rules of the create
+//! dialog and the new one different from the current. Saving asks the owner (`Request`) to run
+//! `Vault::switch_kek` on a blocking thread, which re-wraps the data key without touching any
+//! entry; the answer comes back as [`Message::PasswordChanged`]. A wrong current password
+//! changes nothing and leaves the form as typed. The change also removes the unattended key
+//! slot, and the manager then deletes this account's keyring entry for it, even when the
+//! window was closed meanwhile. Closing the window while the change runs asks first; the change
+//! finishes either way.
+//!
 //! # Keyboard
 //!
 //! The dialog contract (`dialogs`): the list focuses its first entry (or New), a form its name
@@ -74,6 +87,7 @@
 
 mod allowed_scripts;
 mod key_file;
+mod master_password;
 mod references;
 mod script_secrets;
 
@@ -97,6 +111,7 @@ use zeroize::Zeroizing;
 
 use self::allowed_scripts::{Browse, ScriptOffers};
 use self::key_file::{KeyFile, KeyFileError};
+pub use self::master_password::{Change, Changed, KeyFailure};
 pub use self::references::{Sources, Uses};
 use self::script_secrets::ScriptSecrets;
 use super::ModalKeys;
@@ -131,9 +146,11 @@ pub const SHOW_ID: &str = "vault-manager-show";
 pub const BACK_ID: &str = "vault-manager-back";
 pub const SAVE_ID: &str = "vault-manager-save";
 pub const TURN_OFF_ID: &str = "vault-manager-turn-off";
+pub const CHANGE_PASSWORD_ID: &str = "vault-manager-change-password";
 pub const TAB_ID: &str = "vault-manager-tab";
 /// The popup scopes of the discard, delete and turn off questions.
 pub const DISCARD_POPUP: &str = "vault-manager-discard";
+pub const BUSY_POPUP: &str = "vault-manager-busy";
 pub const DELETE_POPUP: &str = "vault-manager-delete-question";
 pub const TURN_OFF_POPUP: &str = "vault-manager-turn-off-question";
 
@@ -228,6 +245,16 @@ pub enum Message {
     /// Ask whether to turn unattended unlock off.
     TurnOff,
     ConfirmTurnOff,
+    /// Open the change master password form.
+    ChangePassword,
+    /// The current master password field changed (a secret).
+    Current(String),
+    /// The new master password field changed (a secret).
+    NewPassword(String),
+    /// The confirmation field changed (a secret).
+    ConfirmPassword(String),
+    /// A master password change ended.
+    PasswordChanged(Result<Changed, KeyFailure>),
 }
 
 impl fmt::Debug for Message {
@@ -239,6 +266,11 @@ impl fmt::Debug for Message {
             Self::Hide(generation) => return write!(f, "Hide({generation})"),
             Self::Tab(tab) => return write!(f, "Tab({tab:?})"),
             Self::Secrets(message) => return write!(f, "Secrets({message:?})"),
+            Self::PasswordChanged(result) => return write!(f, "PasswordChanged({result:?})"),
+            Self::Current(_) => "Current(<redacted>)",
+            Self::NewPassword(_) => "NewPassword(<redacted>)",
+            Self::ConfirmPassword(_) => "ConfirmPassword(<redacted>)",
+            Self::ChangePassword => "ChangePassword",
             Self::New => "New",
             Self::Edit => "Edit",
             Self::Rename => "Rename",
@@ -271,6 +303,9 @@ impl Message {
     pub(crate) fn wipe(self) {
         if let Self::Password(secret)
         | Self::Passphrase(secret)
+        | Self::Current(secret)
+        | Self::NewPassword(secret)
+        | Self::ConfirmPassword(secret)
         | Self::KeyPasted(Some(secret))
         | Self::Secrets(script_secrets::Message::Value(secret)) = self
         {
@@ -291,10 +326,13 @@ pub(crate) fn wiped_bytes() -> usize {
 }
 
 /// What the dialog asks its owner to do.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Request {
     /// Lock the vault (the dialog has closed).
     Lock,
+    /// Run the master password change on a blocking thread and answer with
+    /// [`Message::PasswordChanged`].
+    ChangePassword(Change),
 }
 
 /// The add or edit form.
@@ -540,6 +578,7 @@ enum View {
     Delete(DeleteQuestion),
     /// The question before the unattended key slot is removed.
     TurnOff,
+    ChangePassword(Box<master_password::Form>),
 }
 
 impl View {
@@ -547,7 +586,32 @@ impl View {
         match self {
             Self::Form(form) => form.is_dirty(),
             Self::Rename { name, original, .. } => name != original,
+            Self::ChangePassword(form) => form.is_dirty(),
             Self::List | Self::Delete(_) | Self::TurnOff => false,
+        }
+    }
+
+    /// Whether work started from this view is still running.
+    fn is_busy(&self) -> bool {
+        matches!(self, Self::ChangePassword(form) if form.is_busy())
+    }
+}
+
+/// How the interactive key slot opens the vault, as the manager's key buttons need it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Interactive {
+    Password,
+    Keyring,
+    /// The key slots could not be read.
+    Unknown,
+}
+
+impl Interactive {
+    fn of(vault: &Vault) -> Self {
+        match vault.slot_has_password(Slot::Interactive) {
+            Ok(true) => Self::Password,
+            Ok(false) => Self::Keyring,
+            Err(_) => Self::Unknown,
         }
     }
 }
@@ -580,6 +644,14 @@ impl Retire {
     fn keyring() -> Self {
         Self(Arc::new(|id| UnattendedKeyringKek::new(id).retire()))
     }
+
+    /// Deletes this account's unattended keyring entry for the vault; best effort, since the
+    /// account that turned unattended unlock on is usually another one.
+    fn run(&self, vault_id: Uuid) {
+        if let Err(err) = (self.0)(vault_id) {
+            tracing::warn!(%vault_id, error = %err, "could not remove the unattended key from this account's keyring");
+        }
+    }
 }
 
 /// The open dialog.
@@ -587,6 +659,7 @@ struct Open {
     entries: Vec<CredentialName>,
     selected: Option<CredentialRef>,
     unattended: Unattended,
+    interactive: Interactive,
     /// The administrator forbids unattended unlock (the `ForbidUnattendedVaultUnlock` policy).
     forbidden: bool,
     retire: Retire,
@@ -604,6 +677,8 @@ struct Open {
     leaving: Option<Tab>,
     secrets: ScriptSecrets,
     browse: Browse,
+    /// What the last message asks the owner to run.
+    requested: Option<Request>,
 }
 
 fn guard(vault: &Mutex<Vault>) -> MutexGuard<'_, Vault> {
@@ -626,6 +701,7 @@ impl Open {
             entries: Vec::new(),
             selected: None,
             unattended: Unattended::Unknown,
+            interactive: Interactive::Unknown,
             forbidden,
             retire,
             view: View::List,
@@ -637,6 +713,7 @@ impl Open {
             leaving: None,
             secrets,
             browse,
+            requested: None,
         };
         open.refresh(vault);
         open
@@ -661,14 +738,22 @@ impl Open {
     /// Whether a form or the rename field is shown, which the discard question covers.
     fn is_editing(&self) -> bool {
         match self.tab {
-            Tab::Credentials => matches!(self.view, View::Form(_) | View::Rename { .. }),
+            Tab::Credentials => matches!(
+                self.view,
+                View::Form(_) | View::Rename { .. } | View::ChangePassword(_)
+            ),
             Tab::ScriptSecrets => self.secrets.is_editing(),
         }
     }
 
     /// Whether the window cannot just close: something is typed or a question is up.
     fn must_ask_before_closing(&self) -> bool {
-        self.asking_discard || self.is_dirty()
+        self.asking_discard || self.is_dirty() || self.is_busy()
+    }
+
+    /// Whether a key change is running, which the window may not abandon unasked.
+    fn is_busy(&self) -> bool {
+        self.view.is_busy()
     }
 
     /// Asks whether to discard what was typed; `closing` when the window's close button asked.
@@ -677,13 +762,18 @@ impl Open {
             self.asking_discard = true;
             self.closing = closing;
         }
-        popup::focus(DISCARD_POPUP)
+        popup::focus(if self.is_busy() {
+            BUSY_POPUP
+        } else {
+            DISCARD_POPUP
+        })
     }
 
     /// Reads the list and the unattended key slot again; keeps the selection while the entry
     /// exists.
     fn refresh(&mut self, vault: &Vault) {
         self.unattended = Unattended::of(vault);
+        self.interactive = Interactive::of(vault);
         match CredentialName::list(vault) {
             Ok(entries) => self.entries = entries,
             Err(err) => self.error = Some(strings::vault_list_failed(&err.to_string())),
@@ -718,6 +808,9 @@ impl Open {
         vault: &Mutex<Vault>,
         sources: Option<&Sources>,
     ) -> Task<Message> {
+        if let Message::PasswordChanged(result) = message {
+            return self.password_changed(result, vault);
+        }
         if self.asking_discard {
             return match message {
                 Message::KeepEditing | Message::Back => self.keep_editing(),
@@ -781,6 +874,9 @@ impl Open {
             Message::TurnOff if in_list && self.unattended == Unattended::On => {
                 return self.show(View::TurnOff);
             }
+            Message::ChangePassword if in_list && self.interactive == Interactive::Password => {
+                return self.show(View::ChangePassword(Box::default()));
+            }
             Message::ConfirmTurnOff => {
                 if matches!(self.view, View::TurnOff) {
                     self.turn_off(&mut guard(vault));
@@ -790,10 +886,15 @@ impl Open {
             Message::Back => match self.view {
                 View::List => {}
                 View::Delete(_) | View::TurnOff => return self.back_to_list(),
-                View::Form(_) | View::Rename { .. } if self.view.is_dirty() => {
+                View::ChangePassword(ref form) if form.is_busy() => {}
+                View::Form(_) | View::Rename { .. } | View::ChangePassword(_)
+                    if self.view.is_dirty() =>
+                {
                     return self.ask_discard(false);
                 }
-                View::Form(_) | View::Rename { .. } => return self.back_to_list(),
+                View::Form(_) | View::Rename { .. } | View::ChangePassword(_) => {
+                    return self.back_to_list();
+                }
             },
             Message::Save => return self.save(vault),
             other => return self.edit(other),
@@ -815,8 +916,9 @@ impl Open {
 
     /// Shows `tab`, asking first to discard what is typed in the one shown.
     fn switch_tab(&mut self, tab: Tab, vault: &Mutex<Vault>) -> Task<Message> {
-        let question =
-            matches!(self.view, View::Delete(_) | View::TurnOff) || self.secrets.is_question();
+        let question = matches!(self.view, View::Delete(_) | View::TurnOff)
+            || self.is_busy()
+            || self.secrets.is_question();
         if tab == self.tab || question {
             return Task::none();
         }
@@ -854,6 +956,7 @@ impl Open {
                 }
                 Task::none()
             }
+            View::ChangePassword(form) => form.update(message),
             View::List | View::Delete(_) | View::TurnOff => {
                 message.wipe();
                 Task::none()
@@ -868,9 +971,7 @@ impl Open {
             Ok(()) => {
                 let vault_id = vault.id();
                 tracing::info!(%vault_id, "unattended unlock turned off in the credential manager");
-                if let Err(err) = (self.retire.0)(vault_id) {
-                    tracing::warn!(%vault_id, error = %err, "could not remove the unattended key from this account's keyring");
-                }
+                self.retire.run(vault_id);
                 self.notice = Some(strings::VAULT_MANAGER_TURNED_OFF);
             }
             Err(err) => self.error = Some(strings::vault_change_failed(&err)),
@@ -882,6 +983,7 @@ impl Open {
         let first = match view {
             View::Delete(_) => popup::focus(DELETE_POPUP),
             View::TurnOff => popup::focus(TURN_OFF_POPUP),
+            View::ChangePassword(_) => focus(master_password::CURRENT_ID),
             View::List | View::Form(_) | View::Rename { .. } => focus(NAME_ID),
         };
         self.error = None;
@@ -895,6 +997,9 @@ impl Open {
         self.closing = false;
         self.leaving = None;
         match self.tab {
+            Tab::Credentials if matches!(self.view, View::ChangePassword(_)) => {
+                focus(master_password::CURRENT_ID)
+            }
             Tab::Credentials => focus(NAME_ID),
             Tab::ScriptSecrets => self.secrets.focus_form(),
         }
@@ -915,7 +1020,50 @@ impl Open {
         self.focus_list()
     }
 
+    /// Takes the answer of a master password change: back to the list on success, the form
+    /// again with the reason on failure. Any question about closing is over.
+    fn password_changed(
+        &mut self,
+        result: Result<Changed, KeyFailure>,
+        vault: &Mutex<Vault>,
+    ) -> Task<Message> {
+        self.asking_discard = false;
+        self.closing = false;
+        match result {
+            Ok(changed) => {
+                self.refresh(&guard(vault));
+                let task = if matches!(self.view, View::ChangePassword(_)) {
+                    self.back_to_list()
+                } else {
+                    Task::none()
+                };
+                self.error = None;
+                self.notice = Some(if changed.unattended_dropped {
+                    strings::VAULT_MANAGER_PASSWORD_CHANGED_UNATTENDED
+                } else {
+                    strings::VAULT_MANAGER_PASSWORD_CHANGED
+                });
+                task
+            }
+            Err(failure) => {
+                self.error = Some(strings::vault_key_failed(&failure));
+                if let View::ChangePassword(form) = &mut self.view {
+                    form.failed();
+                    return focus(master_password::CURRENT_ID);
+                }
+                Task::none()
+            }
+        }
+    }
+
     fn save(&mut self, vault: &Mutex<Vault>) -> Task<Message> {
+        if let View::ChangePassword(form) = &mut self.view {
+            if let Some(change) = form.submit() {
+                self.error = None;
+                self.requested = Some(Request::ChangePassword(change));
+            }
+            return Task::none();
+        }
         let result = match &mut self.view {
             View::Form(form) => {
                 form.reveal.hide();
@@ -928,7 +1076,9 @@ impl Open {
                         .set_label(*id, Some(&label))
                         .map_err(|err| strings::vault_change_failed(&err))
                 }),
-            View::List | View::Delete(_) | View::TurnOff => return Task::none(),
+            View::List | View::Delete(_) | View::TurnOff | View::ChangePassword(_) => {
+                return Task::none();
+            }
         };
         match result {
             Ok(()) => {
@@ -1089,15 +1239,36 @@ impl VaultManager {
             }
             Message::Discard => match self.open.as_mut() {
                 Some(open) if open.asking_discard && open.closing => self.open = None,
-                Some(open) => return (open.update(message, vault, sources), None),
+                Some(open) => return Self::forward(open, message, vault, sources),
                 None => {}
             },
+            Message::PasswordChanged(result) => {
+                if let Ok(changed) = &result
+                    && changed.unattended_dropped
+                {
+                    self.retire.run(changed.vault_id);
+                }
+                if let Some(open) = self.open.as_mut() {
+                    return Self::forward(open, Message::PasswordChanged(result), vault, sources);
+                }
+            }
             message => match self.open.as_mut() {
-                Some(open) => return (open.update(message, vault, sources), None),
+                Some(open) => return Self::forward(open, message, vault, sources),
                 None => message.wipe(),
             },
         }
         (Task::none(), None)
+    }
+
+    /// Hands `message` to the open dialog, with what it asks its owner to run.
+    fn forward(
+        open: &mut Open,
+        message: Message,
+        vault: &Mutex<Vault>,
+        sources: Option<&Sources>,
+    ) -> (Task<Message>, Option<Request>) {
+        let task = open.update(message, vault, sources);
+        (task, open.requested.take())
     }
 
     /// The window's content while the dialog is open: the title, the tab strip and, in the
@@ -1127,8 +1298,15 @@ impl VaultManager {
             (Tab::Credentials, _) => None,
             (Tab::ScriptSecrets, _) => open.secrets.question(),
         };
-        let question = question
-            .or_else(|| (open.asking_discard && open.is_editing()).then(Self::discard_question));
+        let question = question.or_else(|| {
+            (open.asking_discard && open.is_editing()).then(|| {
+                if open.is_busy() {
+                    Self::busy_question()
+                } else {
+                    Self::discard_question()
+                }
+            })
+        });
         let window = match question {
             Some(question) => popup::over(window, question),
             None => window,
@@ -1148,6 +1326,11 @@ impl VaultManager {
                 strings::VAULT_MANAGER_TITLE,
                 Self::list_view(open),
                 ModalKeys::new("vault-manager").cancel(Message::Back),
+            ),
+            View::ChangePassword(form) => (
+                strings::VAULT_MANAGER_CHANGE_PASSWORD_TITLE,
+                form.view(),
+                Self::editing_keys(open.asking_discard),
             ),
             View::Form(form) => (
                 if form.target.is_some() {
@@ -1173,7 +1356,7 @@ impl VaultManager {
         }
         // A form can be taller than a window made small.
         let content: Element<'_, Message> = match &open.view {
-            View::Form(_) => style::scroll(content)
+            View::Form(_) | View::ChangePassword(_) => style::scroll(content)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into(),
@@ -1243,7 +1426,7 @@ impl VaultManager {
                 .id(id)
                 .on_press_maybe(chosen.then_some(message))
         };
-        content
+        let list = content
             .push(
                 row![
                     ButtonKind::Secondary
@@ -1265,7 +1448,17 @@ impl VaultManager {
                 ]
                 .spacing(8),
             )
-            .push(Self::unattended_row(open.unattended, open.forbidden))
+            .push(Self::unattended_row(open.unattended, open.forbidden));
+        if open.interactive == Interactive::Password {
+            list.push(
+                ButtonKind::Secondary
+                    .button(strings::VAULT_MANAGER_CHANGE_PASSWORD)
+                    .id(CHANGE_PASSWORD_ID)
+                    .on_press(Message::ChangePassword),
+            )
+        } else {
+            list
+        }
     }
 
     /// The status of unattended unlock, with the way to turn it off. There is no way to turn it
@@ -1310,7 +1503,7 @@ impl VaultManager {
             .into()
     }
 
-    fn note(content: &'static str) -> Element<'static, Message> {
+    fn note<'a>(content: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Message> {
         text(content)
             .size(12)
             .style(crate::theme::secondary_text)
@@ -1451,6 +1644,18 @@ impl VaultManager {
         .text(strings::VAULT_MANAGER_DISCARD_QUESTION)
         .button(PopupButton::new(strings::VAULT_MANAGER_KEEP_EDITING, Message::KeepEditing).safe())
         .button(PopupButton::new(strings::VAULT_MANAGER_DISCARD, Message::Discard).danger())
+    }
+
+    /// The question when the window is closed while a key change runs: it finishes either way.
+    fn busy_question() -> Popup<'static, Message> {
+        Popup::new(
+            BUSY_POPUP,
+            strings::VAULT_MANAGER_BUSY_TITLE,
+            Message::KeepEditing,
+        )
+        .text(strings::VAULT_MANAGER_BUSY_QUESTION)
+        .button(PopupButton::new(strings::VAULT_MANAGER_STAY_OPEN, Message::KeepEditing).safe())
+        .button(PopupButton::new(strings::VAULT_UNLOCK_CLOSE, Message::Discard).danger())
     }
 
     /// Back and Save.

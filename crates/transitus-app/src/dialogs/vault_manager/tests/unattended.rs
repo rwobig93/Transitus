@@ -15,7 +15,7 @@ type Entries = HashMap<(String, String), Vec<u8>>;
 pub(super) struct MemoryKeyring(Arc<Mutex<Entries>>);
 
 impl MemoryKeyring {
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.0.lock().expect("lock").is_empty()
     }
 }
@@ -76,7 +76,7 @@ pub(super) fn manager_over(keyring: &MemoryKeyring) -> (VaultManager, Retired) {
     (manager, retired)
 }
 
-fn slots(vault: &Mutex<Vault>) -> Vec<Slot> {
+pub(super) fn slots(vault: &Mutex<Vault>) -> Vec<Slot> {
     guard(vault).slots().expect("slots")
 }
 
@@ -87,7 +87,7 @@ fn has_turn_off(manager: &VaultManager) -> bool {
         .any(|(id, _)| id == Some(Ui::<Message>::named(TURN_OFF_ID)))
 }
 
-fn retired(retired: &Retired) -> Vec<Uuid> {
+pub(super) fn retired(retired: &Retired) -> Vec<Uuid> {
     retired.lock().expect("lock").clone()
 }
 

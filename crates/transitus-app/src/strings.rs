@@ -47,8 +47,7 @@ use crate::dialogs::session_editor::{
     ProtocolKind,
 };
 use crate::dialogs::theme_editor::Key as ThemeKey;
-use crate::dialogs::vault_manager::EntryChoice;
-use crate::dialogs::vault_manager::Uses;
+use crate::dialogs::vault_manager::{EntryChoice, KeyFailure, Uses};
 use crate::dialogs::vault_setup::{MIN_PASSWORD_CHARS, PasswordProblem, SetupFailure};
 use crate::layout::Region;
 use crate::panels::session_tree::{
@@ -6062,6 +6061,40 @@ pub const VAULT_MANAGER_TURN_OFF: &str = "Turn off";
 pub const VAULT_MANAGER_TURN_OFF_TITLE: &str = "Turn off unattended unlock?";
 pub const VAULT_MANAGER_TURN_OFF_QUESTION: &str = "Scheduled runs that read credentials from this vault fail until it is turned on again with transitus-cli. The key in the keyring of the account that turned it on no longer opens this vault. Copies of this vault folder share that key, so unattended runs stop opening them too";
 pub const VAULT_MANAGER_TURNED_OFF: &str = "Unattended unlock is off";
+pub const VAULT_MANAGER_CHANGE_PASSWORD: &str = "Change master password";
+pub const VAULT_MANAGER_CHANGE_PASSWORD_TITLE: &str = "Change master password";
+pub const VAULT_MANAGER_CHANGE_PASSWORD_NOTE: &str = "Only the key that opens the vault changes; no credential is encrypted again. Unattended unlock is turned off by this change";
+pub const VAULT_MANAGER_CURRENT_PASSWORD: &str = "Current password";
+pub const VAULT_MANAGER_NEW_MASTER_PASSWORD: &str = "New password";
+pub const VAULT_MANAGER_CONFIRM_MASTER_PASSWORD: &str = "New password again";
+pub const VAULT_MANAGER_CURRENT_REQUIRED: &str = "Type the current password";
+pub const VAULT_MANAGER_PASSWORD_SAME: &str = "The new password is the same as the current one";
+pub const VAULT_MANAGER_PASSWORD_CHANGING: &str = "Changing the password...";
+pub const VAULT_MANAGER_PASSWORD_CHANGED: &str = "The master password was changed";
+pub const VAULT_MANAGER_PASSWORD_CHANGED_UNATTENDED: &str =
+    "The master password was changed. Unattended unlock is now off";
+pub const VAULT_MANAGER_BUSY_TITLE: &str = "Close while the change runs?";
+pub const VAULT_MANAGER_BUSY_QUESTION: &str =
+    "The change is still running and finishes even if this window closes";
+pub const VAULT_MANAGER_STAY_OPEN: &str = "Keep open";
+
+/// Why a master password change or a data key rotation failed.
+pub fn vault_key_failed(failure: &KeyFailure) -> String {
+    match failure {
+        KeyFailure::WrongPassword => "The current password is not right".to_owned(),
+        KeyFailure::RotationPending => {
+            "A data key rotation is unfinished. Finish it before changing keys".to_owned()
+        }
+        KeyFailure::NotPassword => "The vault does not open with a master password".to_owned(),
+        KeyFailure::UnattendedSlot => {
+            "Turn off unattended unlock first, its key cannot be changed from here".to_owned()
+        }
+        KeyFailure::Interrupted => {
+            "The change was interrupted. Close and open the credential manager to see where it stands".to_owned()
+        }
+        KeyFailure::Other(reason) => format!("The vault could not do that: {reason}"),
+    }
+}
 pub const VAULT_MANAGER_TAB_CREDENTIALS: &str = "Credentials";
 pub const VAULT_MANAGER_TAB_SCRIPT_SECRETS: &str = "Script secrets";
 pub const SCRIPT_SECRETS_EMPTY: &str = "No script secrets yet. A script secret is a value, such as an API token, that allowed scripts read by name";

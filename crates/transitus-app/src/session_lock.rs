@@ -716,10 +716,33 @@ impl SessionLock {
         }
         let sources = self.dirs.as_ref().map(|dirs| &dirs.sources);
         let (task, request) = self.manager.update(message, &vault, sources);
-        if let Some(vault_manager::Request::Lock) = request {
-            self.lock();
+        match request {
+            Some(vault_manager::Request::Lock) => {
+                self.lock();
+                task
+            }
+            Some(vault_manager::Request::ChangePassword(change)) => {
+                Task::batch([task, self.change_password(change, vault)])
+            }
+            None => task,
         }
-        task
+    }
+
+    /// Runs a master password change on a blocking thread (the key derivation takes a while).
+    fn change_password(
+        &self,
+        change: vault_manager::Change,
+        vault: Arc<Mutex<Vault>>,
+    ) -> Task<vault_manager::Message> {
+        let keks = self.keks.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || change.run(&vault, &keks))
+                    .await
+                    .unwrap_or(Err(vault_manager::KeyFailure::Interrupted))
+            },
+            vault_manager::Message::PasswordChanged,
+        )
     }
 
     /// The shared vault handle for credential lookups, if a vault is attached now.

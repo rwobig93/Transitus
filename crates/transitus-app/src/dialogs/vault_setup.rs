@@ -168,6 +168,11 @@ impl Default for Keks {
 }
 
 impl Keks {
+    /// The key-encryption key a master password makes (the key derivation runs when it is used).
+    pub fn password(&self, password: Secret<String>) -> VaultResult<MasterPasswordKek> {
+        (self.password)(password)
+    }
+
     #[cfg(test)]
     pub fn for_tests(keyring: impl Fn(Uuid) -> KeyringKek + Send + Sync + 'static) -> Self {
         Self {

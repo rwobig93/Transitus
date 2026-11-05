@@ -83,7 +83,7 @@ These parts exist in the code but are not available from the app yet, or are onl
 
 | Area | State |
 | --- | --- |
-| Credential vault | Changing the master password and rotating the data key have no window yet ([Vault](user/vault.md)) |
+| Credential vault | Rotating the data key has no window yet ([Vault](user/vault.md)) |
 | Export and import | The window (**Settings > Import and export**) and `transitus-cli export` and `import` work on the encrypted file; no script API call does. PuTTY host keys are listed but not imported ([Import and export](user/import-export.md)) |
 | Forwarding | Sessions start their port, X11 (trusted after a confirmation on every connection) and agent forwarding when they connect. SOCKS forwards that require credentials do not start yet, and no panel or script call changes forwards of a connected session ([Forwarding](user/forwarding.md)) |
 | SCP | The **File transfer** row of the session dialog selects it. A server without SFTP gets a panel with typed remote paths and no listing, new folder, rename, delete or permissions, and no resume ([SFTP](user/sftp.md)) |

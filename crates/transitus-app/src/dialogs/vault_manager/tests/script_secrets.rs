@@ -481,10 +481,10 @@ fn the_vault_locking_closes_the_window_and_drops_what_was_typed() {
     assert_eq!(manager.dirty_count(), 0);
 
     let mut manager = on_secrets(&vault);
-    assert_eq!(
+    assert!(matches!(
         send(&mut manager, &vault, Message::Lock),
         Some(Request::Lock)
-    );
+    ));
     assert!(!manager.is_open());
 
     let before = wiped_bytes();

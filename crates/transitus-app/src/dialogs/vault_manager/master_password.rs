@@ -1,0 +1,267 @@
+//! Changing the master password from the credential manager: a form with the current password,
+//! the new one and its confirmation. Saving re-wraps the vault's data key under the new
+//! password (`Vault::switch_kek`); no entry is re-encrypted. The form is offered only when the
+//! interactive key slot opens with a master password.
+//!
+//! The new password follows the rules of the create dialog (`PasswordProblem`) and must differ
+//! from the current one. The key derivation takes seconds, so the work is a [`Change`] the
+//! dialog hands to its owner as a request: it runs on a blocking thread, builds both
+//! key-encryption keys before it takes the vault lock and holds the lock only for the one
+//! `switch_kek` call. A failed change writes nothing. A change of the interactive key also
+//! removes the unattended key slot, which [`Changed`] reports so the manager can delete this
+//! account's keyring entry for it.
+//!
+//! The typed passwords live in [`SecretField`]s that are wiped when the form closes, after a
+//! successful change and when the vault locks; a failed change keeps them as typed.
+
+use std::fmt;
+use std::sync::Mutex;
+
+use iced::widget::{column, text};
+use iced::{Element, Task};
+use transitus_core::logging::Secret;
+use transitus_vault::{Slot, Vault, VaultError};
+use uuid::Uuid;
+
+use super::{Message, VaultManager, guard};
+use crate::dialogs::secret_field::{Reveal, SecretField};
+use crate::dialogs::vault_setup::{Keks, PasswordProblem};
+use crate::strings;
+use crate::widgets::key_check::key_check;
+use crate::widgets::ui::{ButtonKind, ButtonRow};
+
+pub const CURRENT_ID: &str = "vault-manager-current-password";
+pub const NEW_ID: &str = "vault-manager-new-password";
+pub const CONFIRM_ID: &str = "vault-manager-confirm-password";
+pub const SHOW_ID: &str = "vault-manager-password-show";
+pub const BACK_ID: &str = "vault-manager-password-back";
+pub const SAVE_ID: &str = "vault-manager-password-save";
+
+/// Why a key change failed. Carries nothing typed and no key material.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyFailure {
+    /// The password does not open the key slot.
+    WrongPassword,
+    /// A data key rotation is unfinished; the vault refuses the change meanwhile.
+    RotationPending,
+    /// The interactive key slot does not open with a master password.
+    NotPassword,
+    /// The unattended key slot would be left without a key.
+    UnattendedSlot,
+    /// The worker stopped before it answered.
+    Interrupted,
+    /// Anything else, as the vault's error text.
+    Other(String),
+}
+
+impl KeyFailure {
+    pub(super) fn of(err: &VaultError) -> Self {
+        match err {
+            VaultError::Decrypt => Self::WrongPassword,
+            VaultError::RotationPending => Self::RotationPending,
+            VaultError::SlotMismatch => Self::NotPassword,
+            VaultError::SlotNotCovered(Slot::Unattended) => Self::UnattendedSlot,
+            other => Self::Other(other.to_string()),
+        }
+    }
+}
+
+/// What a finished master password change did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub vault_id: Uuid,
+    /// The unattended key slot existed before and is gone now.
+    pub unattended_dropped: bool,
+}
+
+/// A password change to run off the UI thread.
+pub struct Change {
+    current: Secret<String>,
+    new: Secret<String>,
+}
+
+impl fmt::Debug for Change {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Change(<redacted>)")
+    }
+}
+
+impl Change {
+    /// Re-wraps the data key under the new password. The key derivation of both passwords
+    /// runs inside the one `switch_kek` call, under the vault lock.
+    pub fn run(self, vault: &Mutex<Vault>, keks: &Keks) -> Result<Changed, KeyFailure> {
+        let old = keks
+            .password(self.current)
+            .map_err(|err| KeyFailure::of(&err))?;
+        let new = keks
+            .password(self.new)
+            .map_err(|err| KeyFailure::of(&err))?;
+        let mut vault = guard(vault);
+        let had_unattended = Self::has_unattended(&vault);
+        vault
+            .switch_kek(&old, &new)
+            .map_err(|err| KeyFailure::of(&err))?;
+        tracing::info!(vault_id = %vault.id(), "master password changed in the credential manager");
+        Ok(Changed {
+            vault_id: vault.id(),
+            unattended_dropped: had_unattended && !Self::has_unattended(&vault),
+        })
+    }
+
+    fn has_unattended(vault: &Vault) -> bool {
+        vault
+            .slots()
+            .is_ok_and(|slots| slots.contains(&Slot::Unattended))
+    }
+}
+
+/// Why the form cannot be saved yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Problem {
+    CurrentMissing,
+    New(PasswordProblem),
+    Unchanged,
+}
+
+/// The change password form.
+#[derive(Default)]
+pub struct Form {
+    current: SecretField,
+    new: SecretField,
+    confirm: SecretField,
+    reveal: Reveal,
+    busy: bool,
+}
+
+impl Form {
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        !(self.current.is_empty() && self.new.is_empty() && self.confirm.is_empty())
+    }
+
+    /// A failed change: the form takes input again, as typed.
+    pub fn failed(&mut self) {
+        self.busy = false;
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        if self.busy {
+            message.wipe();
+            return Task::none();
+        }
+        match message {
+            Message::Current(typed) => self.current.set(typed),
+            Message::NewPassword(typed) => self.new.set(typed),
+            Message::ConfirmPassword(typed) => self.confirm.set(typed),
+            Message::Show(show) => return self.reveal.toggle(show, Message::Hide),
+            Message::Hide(generation) => self.reveal.expire(generation),
+            other => other.wipe(),
+        }
+        Task::none()
+    }
+
+    fn problem(&self) -> Option<Problem> {
+        if self.current.is_empty() {
+            Some(Problem::CurrentMissing)
+        } else if let Some(problem) = PasswordProblem::of(&self.new, &self.confirm) {
+            Some(Problem::New(problem))
+        } else if self.new.matches(&self.current) {
+            Some(Problem::Unchanged)
+        } else {
+            None
+        }
+    }
+
+    pub fn can_save(&self) -> bool {
+        !self.busy && self.problem().is_none()
+    }
+
+    /// The change the form asks for, once it is acceptable; the form is busy until
+    /// [`Form::failed`] or the form closes.
+    pub fn submit(&mut self) -> Option<Change> {
+        if !self.can_save() {
+            return None;
+        }
+        self.busy = true;
+        self.reveal.hide();
+        Some(Change {
+            current: self.current.to_secret(),
+            new: self.new.to_secret(),
+        })
+    }
+
+    fn hint(&self) -> String {
+        match self.problem() {
+            Some(Problem::CurrentMissing) => strings::VAULT_MANAGER_CURRENT_REQUIRED.to_owned(),
+            Some(Problem::Unchanged) => strings::VAULT_MANAGER_PASSWORD_SAME.to_owned(),
+            problem => strings::vault_password_hint(
+                match problem {
+                    Some(Problem::New(problem)) => Some(problem),
+                    _ => None,
+                },
+                self.new.chars(),
+                !self.confirm.is_empty(),
+            ),
+        }
+    }
+
+    pub fn view(&self) -> iced::widget::Column<'_, Message> {
+        let ready = !self.busy;
+        let save = self.can_save().then_some(Message::Save);
+        let mut content = column![
+            text(strings::VAULT_MANAGER_CHANGE_PASSWORD_NOTE),
+            VaultManager::labelled(
+                strings::VAULT_MANAGER_CURRENT_PASSWORD,
+                self.current
+                    .input(CURRENT_ID, "", &self.reveal)
+                    .on_input_maybe(ready.then_some(Message::Current))
+                    .on_submit_maybe(save.clone()),
+            ),
+            VaultManager::labelled(
+                strings::VAULT_MANAGER_NEW_MASTER_PASSWORD,
+                self.new
+                    .input(NEW_ID, "", &self.reveal)
+                    .on_input_maybe(ready.then_some(Message::NewPassword))
+                    .on_submit_maybe(save.clone()),
+            ),
+            VaultManager::labelled(
+                strings::VAULT_MANAGER_CONFIRM_MASTER_PASSWORD,
+                self.confirm
+                    .input(CONFIRM_ID, "", &self.reveal)
+                    .on_input_maybe(ready.then_some(Message::ConfirmPassword))
+                    .on_submit_maybe(save.clone()),
+            ),
+            VaultManager::note(self.hint()),
+            key_check(self.reveal.is_shown())
+                .label(strings::VAULT_SHOW_SECRETS)
+                .id(SHOW_ID)
+                .on_toggle_maybe(ready.then_some(Message::Show)),
+            text(strings::VAULT_SETUP_NO_RECOVERY).size(12),
+        ]
+        .spacing(10);
+        if self.busy {
+            content = content.push(text(strings::VAULT_MANAGER_PASSWORD_CHANGING));
+        }
+        content.push(Self::buttons(ready, save))
+    }
+
+    fn buttons<'a>(ready: bool, save: Option<Message>) -> Element<'a, Message> {
+        ButtonRow::new()
+            .push(
+                ButtonKind::Secondary
+                    .button(strings::VAULT_MANAGER_BACK)
+                    .id(BACK_ID)
+                    .on_press_maybe(ready.then_some(Message::Back)),
+            )
+            .push(
+                ButtonKind::Primary
+                    .button(strings::VAULT_MANAGER_SAVE)
+                    .id(SAVE_ID)
+                    .on_press_maybe(save),
+            )
+            .into()
+    }
+}

@@ -1296,6 +1296,7 @@ mod keyboard {
             Some(Ui::<Message>::named(DELETE_ID)),
             Some(Ui::<Message>::named(LOCK_ID)),
             Some(Ui::<Message>::named(CLOSE_ID)),
+            Some(Ui::<Message>::named(CHANGE_PASSWORD_ID)),
         ];
         assert_eq!(order, expected);
         assert_eq!(escape(&mut ui), ["Close"]);
@@ -1406,6 +1407,7 @@ mod keyboard {
 }
 
 mod allowed_scripts;
+mod master_password;
 mod script_secrets;
 mod unattended;
 

@@ -1670,6 +1670,110 @@
         }
       ]
     },
+    "ExportCategory": {
+      "description": "A group of items an export can be limited to. Items an exported item uses come along, so\na file with only `folders_and_sessions` still holds the profiles those sessions name.",
+      "oneOf": [
+        {
+          "enum": [
+            "color_profiles",
+            "highlight_profiles",
+            "keepalive_profiles",
+            "ssh_config_profiles",
+            "protocol_profiles",
+            "button_bars",
+            "broadcast_groups"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "folders_and_sessions",
+          "description": "Folders and the sessions in them.",
+          "type": "string"
+        },
+        {
+          "const": "bar_assignments",
+          "description": "Which button bars the sessions and protocols use.",
+          "type": "string"
+        },
+        {
+          "const": "settings",
+          "description": "The settings that move between computers.",
+          "type": "string"
+        }
+      ]
+    },
+    "ExportCount": {
+      "description": "How many items of one kind a written export holds.",
+      "properties": {
+        "count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "description": "The kind of item, such as `session` or `button bar`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "count"
+      ],
+      "type": "object"
+    },
+    "ExportWriteRequest": {
+      "additionalProperties": false,
+      "description": "Writes an encrypted export file. Credentials are never included.",
+      "properties": {
+        "categories": {
+          "default": [],
+          "description": "What to export; everything but credentials when empty or left out.",
+          "items": {
+            "$ref": "#/$defs/ExportCategory"
+          },
+          "type": "array"
+        },
+        "force": {
+          "default": false,
+          "description": "Replace the file when it exists; without it an existing file is an error.",
+          "type": "boolean"
+        },
+        "passphrase": {
+          "$ref": "#/$defs/SecretHandle",
+          "description": "The passphrase that encrypts the file: a handle from `ui.secret`, a `secret` form field\nor a secret parameter of this run, never the text. It is checked when the file is\nwritten, so a malformed, unknown or another run's handle fails the same way."
+        },
+        "path": {
+          "description": "The file to write: an absolute path to a file in an existing folder (conventionally\nending in `.txexport`). A Lua or JavaScript script needs it inside its `filesystem`\ncapability.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "passphrase"
+      ],
+      "type": "object"
+    },
+    "ExportWritten": {
+      "description": "The answer to `export.write`.",
+      "properties": {
+        "counts": {
+          "description": "The items in it, a line per kind that has any.",
+          "items": {
+            "$ref": "#/$defs/ExportCount"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "The file written.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "counts"
+      ],
+      "type": "object"
+    },
     "FindVaultRequest": {
       "additionalProperties": false,
       "description": "The vault entry labels to look up with `vault.find`.",
@@ -7731,7 +7835,7 @@
   "title": "Transitus automation API",
   "x-api-version": {
     "major": 1,
-    "minor": 4
+    "minor": 5
   },
   "x-errors": {
     "api": {
@@ -8171,6 +8275,16 @@
       },
       "result": {
         "$ref": "#/$defs/ScriptSecretSaved"
+      }
+    },
+    {
+      "description": "Writes an encrypted export file of the saved configuration, the file the Export window and `transitus-cli export` write, with the passphrase given as a secret handle. Needs the `export:write` scope. Credentials are never included, and no call imports a file. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability, and an existing file is replaced only with `force`. Categories left out or empty mean all of them; items an exported item uses come along.",
+      "name": "export.write",
+      "params": {
+        "$ref": "#/$defs/ExportWriteRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/ExportWritten"
       }
     },
     {

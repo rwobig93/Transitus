@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 
 use super::effective::EffectiveSession;
 use super::error::{ApiError, ErrorKind};
+use super::export::{ExportWriteRequest, ExportWritten};
 use super::model::{
     BroadcastResult, BroadcastTarget, ButtonBarIdSchema, ButtonBarSummary, CommandMode,
     CommandOutput, FindVaultRequest, Folder, FolderIdSchema, GetScriptSecretRequest, LineEnding,
@@ -1421,6 +1422,8 @@ methods! {
     GetScriptSecret = "secrets.get", GetScriptSecretRequest => ScriptSecretAnswer;
     /// Creates or replaces the value of a script secret, under the checks of `secrets.get` with the `secrets:write` scope. A new secret allows only the writing script; an existing one is replaced only when its allowed scripts name the writing script, and its allowed scripts never change. Scripts cannot list, rename or delete script secrets.
     SetScriptSecret = "secrets.set", SetScriptSecretRequest => ScriptSecretSaved, serial;
+    /// Writes an encrypted export file of the saved configuration, the file the Export window and `transitus-cli export` write, with the passphrase given as a secret handle. Needs the `export:write` scope. Credentials are never included, and no call imports a file. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability, and an existing file is replaced only with `force`. Categories left out or empty mean all of them; items an exported item uses come along.
+    WriteExport = "export.write", ExportWriteRequest => ExportWritten;
     /// Asks the user a yes/no question in a dialog; an unattended run gets `default` or fails.
     Confirm = "ui.confirm", ConfirmRequest => Confirmed, serial;
     /// Asks the user to pick one entry of a list; an unattended run gets `default` or fails.
@@ -1485,7 +1488,8 @@ impl Request {
             | R::ListVault(_)
             | R::FindVault(_)
             | R::GetScriptSecret(_)
-            | R::SetScriptSecret(_) => TabTargets::None,
+            | R::SetScriptSecret(_)
+            | R::WriteExport(_) => TabTargets::None,
             R::Disconnect(p) | R::ReadScreen(p) => TabTargets::One(p.tab),
             R::SendText(p) => TabTargets::One(p.tab),
             R::SendKeys(p) => TabTargets::One(p.tab),
@@ -2158,6 +2162,7 @@ mod tests {
         ("vault.find", Reach::NoTab),
         ("secrets.get", Reach::NoTab),
         ("secrets.set", Reach::NoTab),
+        ("export.write", Reach::NoTab),
         ("ui.confirm", Reach::NoTab),
         ("ui.select", Reach::NoTab),
         ("ui.choose", Reach::NoTab),

@@ -9,7 +9,7 @@ const KEYWORDS: [&str; 35] = [
 ];
 
 /// The client wraps every handle a result holds in this `str` subclass.
-const HANDLE_DOC: &str = "A secret the user typed, held by Transitus for this run only: a string that prints as `<secret>`; pass it as the `secret_input` handle of `tabs.run_command`.";
+const HANDLE_DOC: &str = "A secret the user typed, held by Transitus for this run only: a string that prints as `<secret>`; pass it as the `secret_input` handle of `tabs.run_command` or the `passphrase` of `export.write`.";
 
 pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
     let mut out = Lines::default();

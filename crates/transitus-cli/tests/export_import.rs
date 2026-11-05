@@ -17,21 +17,24 @@ use clap::Parser;
 use tempfile::TempDir;
 use transitus_cli::{
     Command, CommandLine, Environment, Exit, ExportCommand, Failure, FixedPolicy, HeadlessHost,
-    ImportCommand, KeySources, Paths, StoreLock, SystemConsole,
+    ImportCommand, KeySources, Paths, ScriptExport, StoreLock, SystemConsole,
 };
 use transitus_core::button_bar::{BarAssignments, ButtonAction, EscapedString, SessionBar};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     BroadcastGroup, BroadcastGroupId, Button, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId,
-    CredentialChoice, Folder, FolderId, LocalShellConfig, ProtocolConfig, Rgb, Session, SessionId,
-    SshAuthMethod, SshProtocolProfile, SshSessionConfig, TerminalSettings, TransferMode,
+    CredentialChoice, CredentialRef, Folder, FolderId, LocalShellConfig, ProtocolConfig, Rgb,
+    Session, SessionId, SshAuthMethod, SshProtocolProfile, SshSessionConfig, TerminalSettings,
+    TransferMode,
 };
 use transitus_core::profiles::DefaultFor;
 use transitus_core::profiles::protocol::ProtocolDefaultsStore;
 use transitus_core::settings::{LockedFields, ThemeChoice, UserSettings, open_store};
 use transitus_core::storage::{SingletonStore, TypedStore};
 use transitus_import::{ImportBundle, Importer, NativeImporter, Passphrase};
-use transitus_script::api::Api;
+use transitus_script::api::{
+    Api, ErrorKind, ExportCategory as ApiExportCategory, ExportJob, SecretValue,
+};
 use transitus_script::host::BuiltinLibrary;
 use transitus_script::python::PythonConfig;
 use transitus_script::rpc::{
@@ -537,6 +540,124 @@ fn export_refuses_an_existing_file_unless_forced_and_a_failed_export_keeps_it() 
         &pass(PASSPHRASE),
     );
     assert_eq!(folder.expect_err("a folder").exit, Exit::Usage);
+}
+
+// ---- export from a script ----------------------------------------------------------------
+
+fn script_job(path: &Path, categories: Vec<ApiExportCategory>, force: bool) -> ExportJob {
+    ExportJob {
+        categories,
+        path: path.to_owned(),
+        force,
+        passphrase: SecretValue::new(Secret::new(PASSPHRASE.to_owned())),
+    }
+}
+
+#[test]
+fn a_script_export_opens_with_its_passphrase_holds_the_counts_and_no_credentials() {
+    let source = Lab::new();
+    plant(&source.data());
+    plant_settings(&source.config());
+    let mut with_login = ssh_session("login", None);
+    if let ProtocolConfig::Ssh(ssh) = &mut with_login.protocol {
+        ssh.credential = Some(CredentialChoice::Use(CredentialRef::random()));
+    }
+    TypedStore::<Session>::open(&source.data(), BACKUPS)
+        .expect("store")
+        .save(&with_login)
+        .expect("save");
+    let file = source.file("script.txexport");
+    let export = ScriptExport::new(&source.data(), &source.config(), BACKUPS);
+
+    let written = export
+        .write(&script_job(&file, Vec::new(), false))
+        .expect("written");
+
+    assert_eq!(written.path, file.display().to_string());
+    let count = |kind: &str| {
+        written
+            .counts
+            .iter()
+            .find(|entry| entry.kind == kind)
+            .map(|entry| entry.count)
+    };
+    assert_eq!(count("session"), Some(3));
+    assert_eq!(count("folder"), Some(1));
+    assert_eq!(count("button bar"), Some(1));
+    assert_eq!(count("settings"), Some(1));
+    assert_eq!(count("credential"), None);
+    let bytes = std::fs::read(&file).expect("file");
+    assert!(!String::from_utf8_lossy(&bytes).contains("web.example"));
+    let bundle = NativeImporter::new(passphrase(PASSPHRASE))
+        .parse(&bytes)
+        .expect("opens with the passphrase");
+    assert!(bundle.credentials.is_empty());
+    assert_eq!(bundle.entities.sessions.len(), 3);
+    let wrong = NativeImporter::new(passphrase("another passphrase")).parse(&bytes);
+    assert!(wrong.is_err());
+}
+
+#[test]
+fn a_script_export_narrows_to_the_categories_and_keeps_an_existing_file_unless_forced() {
+    let source = Lab::new();
+    plant(&source.data());
+    let target = source.file("bars.txexport");
+    std::fs::write(&target, b"old backup").expect("old");
+    let export = ScriptExport::new(&source.data(), &source.config(), BACKUPS);
+    let bars = || vec![ApiExportCategory::ButtonBars];
+
+    let refused = export
+        .write(&script_job(&target, bars(), false))
+        .expect_err("exists");
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+    assert!(refused.message.contains("force"), "{}", refused.message);
+    let no_folder = export
+        .write(&script_job(&source.file("none/x.txexport"), bars(), true))
+        .expect_err("no folder");
+    assert_eq!(no_folder.kind, ErrorKind::NotFound);
+    let a_folder = export
+        .write(&script_job(source.dir.path(), bars(), true))
+        .expect_err("a folder");
+    assert_eq!(a_folder.kind, ErrorKind::InvalidRequest);
+    assert_eq!(std::fs::read(&target).expect("kept"), b"old backup");
+
+    let written = export
+        .write(&script_job(&target, bars(), true))
+        .expect("forced");
+
+    let kinds: Vec<&str> = written.counts.iter().map(|c| c.kind.as_str()).collect();
+    assert_eq!(kinds, ["button bar"]);
+    let bundle = NativeImporter::new(passphrase(PASSPHRASE))
+        .parse(&std::fs::read(&target).expect("file"))
+        .expect("opens");
+    assert_eq!(bundle.entities.button_bars.len(), 1);
+    assert!(bundle.entities.sessions.is_empty() && bundle.entities.settings.is_none());
+}
+
+#[test]
+fn a_script_export_of_a_missing_data_folder_or_an_empty_passphrase_writes_nothing() {
+    let source = Lab::new();
+    plant(&source.data());
+    let target = source.file("none.txexport");
+    let nowhere = ScriptExport::new(
+        &source.dir.path().join("nowhere"),
+        &source.config(),
+        BACKUPS,
+    );
+    let export = ScriptExport::new(&source.data(), &source.config(), BACKUPS);
+    let empty = ExportJob {
+        passphrase: SecretValue::new(Secret::new(String::new())),
+        ..script_job(&target, Vec::new(), false)
+    };
+
+    let missing = nowhere
+        .write(&script_job(&target, Vec::new(), false))
+        .expect_err("missing");
+    let blank = export.write(&empty).expect_err("empty");
+
+    assert_eq!(missing.kind, ErrorKind::NotFound);
+    assert_eq!(blank.kind, ErrorKind::InvalidRequest);
+    assert!(!target.exists());
 }
 
 // ---- import ------------------------------------------------------------------------------

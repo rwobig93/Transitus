@@ -1,5 +1,5 @@
 ---@meta
--- Transitus automation API 1.4 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+-- Transitus automation API 1.5 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 ---@alias AlgorithmChoice string|InlineAlgorithms
 
@@ -360,6 +360,36 @@
 
 --- A runtime change, delivered to every subscriber (scripts, RPC clients, the GUI). Events carry ids, not contents: a subscriber reads what it needs.
 ---@alias Event EventSessionCreated|EventSessionUpdated|EventSessionDeleted|EventFolderCreated|EventFolderUpdated|EventFolderDeleted|EventProfileChanged|EventProfileDefaultChanged|EventTabOpened|EventTabStateChanged|EventTabClosed
+
+--- A group of items an export can be limited to. Items an exported item uses come along, so a file with only `folders_and_sessions` still holds the profiles those sessions name.
+---@alias ExportCategory
+---| "color_profiles"
+---| "highlight_profiles"
+---| "keepalive_profiles"
+---| "ssh_config_profiles"
+---| "protocol_profiles"
+---| "button_bars"
+---| "broadcast_groups"
+---| "folders_and_sessions" # Folders and the sessions in them.
+---| "bar_assignments" # Which button bars the sessions and protocols use.
+---| "settings" # The settings that move between computers.
+
+--- How many items of one kind a written export holds.
+---@class ExportCount
+---@field count integer
+---@field kind string # The kind of item, such as `session` or `button bar`.
+
+--- Writes an encrypted export file. Credentials are never included.
+---@class ExportWriteRequest
+---@field categories? ExportCategory[] # What to export; everything but credentials when empty or left out.
+---@field force? boolean # Replace the file when it exists; without it an existing file is an error.
+---@field passphrase SecretHandle # The passphrase that encrypts the file: a handle from `ui.secret`, a `secret` form field or a secret parameter of this run, never the text. It is checked when the file is written, so a malformed, unknown or another run's handle fails the same way.
+---@field path string # The file to write: an absolute path to a file in an existing folder (conventionally ending in `.txexport`). A Lua or JavaScript script needs it inside its `filesystem` capability.
+
+--- The answer to `export.write`.
+---@class ExportWritten
+---@field counts ExportCount[] # The items in it, a line per kind that has any.
+---@field path string # The file written.
 
 --- The vault entry labels to look up with `vault.find`.
 ---@class FindVaultRequest
@@ -1384,7 +1414,7 @@
 ---@field handle? SecretHandle # Stands for the typed secret in this run; pass it as `secret_input.handle` of `tabs.run_command`.
 ---@field submitted boolean # False when the user dismissed the dialog.
 
---- A secret the user typed, held by Transitus for this run only, from `ui.secret` or a `secret` form field: it prints as `<secret>`, has no property that reveals it, cannot be turned into other text and is accepted only as the `secret_input.handle` of `tabs.run_command`.
+--- A secret the user typed, held by Transitus for this run only, from `ui.secret` or a `secret` form field: it prints as `<secret>`, has no property that reveals it, cannot be turned into other text and is accepted only as the `secret_input.handle` of `tabs.run_command` and the `passphrase` of `export.write`.
 ---@class SecretHandle
 
 --- A secret `tabs.run_command` types when the command asks for it.
@@ -2006,6 +2036,9 @@
 ---@field get fun(params: GetScriptSecretRequest): ScriptSecretAnswer # The value of a script secret, a value the user stored in the vault for scripts (such as an API token). Needs the `secrets:read` scope, the name listed under the `secrets` key of the script's manifest, and the script on the secret's allowed scripts (Credentials > Script secrets), checked in that order; a script without the scope learns nothing about which secrets exist. A caller that is not a script run is refused, and so is every call while an admin policy forbids script secrets. A locked vault is `unavailable` (an attended run in the app asks to unlock it first), a name no secret has is `not_found`. The run's progress and result show `<secret>` instead of the value, and so does output the app or a headless `transitus-cli` run captures; a run forwarded by `transitus-cli` to the running app cannot hide it in its own output, so never print it.
 ---@field set fun(params: SetScriptSecretRequest): ScriptSecretSaved # Creates or replaces the value of a script secret, under the checks of `secrets.get` with the `secrets:write` scope. A new secret allows only the writing script; an existing one is replaced only when its allowed scripts name the writing script, and its allowed scripts never change. Scripts cannot list, rename or delete script secrets.
 
+---@class TransitusExport
+---@field write fun(params: ExportWriteRequest): ExportWritten # Writes an encrypted export file of the saved configuration, the file the Export window and `transitus-cli export` write, with the passphrase given as a secret handle. Needs the `export:write` scope. Credentials are never included, and no call imports a file. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability, and an existing file is replaced only with `force`. Categories left out or empty mean all of them; items an exported item uses come along.
+
 ---@class TransitusUi
 ---@field confirm fun(params?: ConfirmRequest): Confirmed # Asks the user a yes/no question in a dialog; an unattended run gets `default` or fails.
 ---@field select fun(params: SelectRequest): Picked # Asks the user to pick one entry of a list; an unattended run gets `default` or fails.
@@ -2039,6 +2072,7 @@
 ---@field button_bars TransitusButtonBars
 ---@field vault TransitusVault
 ---@field secrets TransitusSecrets
+---@field export TransitusExport
 ---@field ui TransitusUi
 ---@field fs TransitusFs
 ---@field process TransitusProcess

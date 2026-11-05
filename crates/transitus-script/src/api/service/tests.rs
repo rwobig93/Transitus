@@ -9,6 +9,7 @@ use transitus_core::model::{self as domain, ButtonBarId, FolderId, SessionId};
 use transitus_core::storage::TypedStore;
 
 use super::*;
+use crate::api::export::{ExportCount, ExportJob, ExportWritten};
 use crate::api::model::{
     CommandOutput, Event, ScreenText, SendResult, Session, TabId, TabInfo, VaultMatch,
     VaultMatchReason,
@@ -19,6 +20,7 @@ use crate::api::text::{ReadTextSpec, TextPage};
 use crate::api::validators::ProfileValidators;
 use crate::api::{BroadcastCaller, LocalShellAccess, TabHolder};
 
+mod export;
 mod local_shell;
 mod locks;
 mod profiles;
@@ -77,6 +79,8 @@ struct FakeHost {
     broadcast_callers: Mutex<Vec<BroadcastCaller>>,
     /// The script secrets and their allowed scripts.
     script_vault: script_secrets::FakeVault,
+    /// The exports that reached the host.
+    exports: Mutex<Vec<(CallOrigin, ExportJob)>>,
 }
 
 impl Host for FakeHost {
@@ -275,6 +279,18 @@ impl Host for FakeHost {
                 None => std::future::pending().await,
             }
         })
+    }
+
+    fn export_write(&self, origin: CallOrigin, job: ExportJob) -> HostFuture<'_, ExportWritten> {
+        let written = ExportWritten {
+            path: job.path.display().to_string(),
+            counts: vec![ExportCount {
+                kind: "session".into(),
+                count: 3,
+            }],
+        };
+        self.exports.lock().expect("lock").push((origin, job));
+        Box::pin(async move { Ok(written) })
     }
 
     fn run_update(&self, run: RunKey, update: RunUpdate) -> HostFuture<'_, ()> {

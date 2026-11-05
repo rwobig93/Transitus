@@ -17,6 +17,7 @@ use transitus_core::settings::{LockedFields, ProvidedProfiles};
 use super::cancel::CancelToken;
 use super::error::{ApiError, ErrorKind};
 use super::events::Events;
+use super::export::{ExportJob, ExportWriteRequest, ExportWritten};
 use super::host::{
     BroadcastCaller, CallOrigin, Host, HostFuture, RunKey, ScriptSecretAccess, SecretGrant,
 };
@@ -460,6 +461,7 @@ impl Api {
                     .map_err(|err| caller.refusal(err, &p.name))?;
                 to_json(ScriptSecretSaved { created })
             }
+            Request::WriteExport(p) => to_json(self.write_export(p, origin, cancel).await?),
             Request::Confirm(p) => self.ask(UiPrompt::Confirm(p), origin, cancel).await,
             Request::Select(p) => self.ask(UiPrompt::Select(p), origin, cancel).await,
             Request::Choose(p) => self.ask(UiPrompt::Choose(p), origin, cancel).await,
@@ -574,6 +576,28 @@ impl Api {
         }
     }
 
+    /// `export.write`: the passphrase handle is resolved for the caller's run first (the host
+    /// gets the passphrase, never the handle), then the host writes the file.
+    async fn write_export(
+        &self,
+        request: ExportWriteRequest,
+        origin: &CallOrigin,
+        cancel: &CancelToken,
+    ) -> Result<ExportWritten, ApiError> {
+        let path = request.checked_path()?;
+        let passphrase = self.secrets.resolve(origin.run(), &request.passphrase)?;
+        if passphrase.expose_secret().is_empty() {
+            return Err(ApiError::invalid("the export passphrase is empty"));
+        }
+        let job = ExportJob {
+            categories: request.categories,
+            path,
+            force: request.force,
+            passphrase,
+        };
+        live(cancel, self.host.export_write(origin.clone(), job)).await
+    }
+
     /// `tabs.run_command`: a `secret_input` handle is resolved for the caller's run first (the
     /// host gets the secret in the spec, never the handle), then the host runs the command
     /// until it finishes, the caller's cancel or the timeout.
@@ -665,6 +689,7 @@ impl<'a> LocalShellReach<'a> {
             | R::FindVault(_)
             | R::GetScriptSecret(_)
             | R::SetScriptSecret(_)
+            | R::WriteExport(_)
             | R::Confirm(_)
             | R::Select(_)
             | R::Choose(_)
@@ -733,6 +758,7 @@ impl HoldReach {
             | R::FindVault(_)
             | R::GetScriptSecret(_)
             | R::SetScriptSecret(_)
+            | R::WriteExport(_)
             | R::Confirm(_)
             | R::Select(_)
             | R::Choose(_)
@@ -822,6 +848,7 @@ impl TextRead {
             | R::FindVault(_)
             | R::GetScriptSecret(_)
             | R::SetScriptSecret(_)
+            | R::WriteExport(_)
             | R::Confirm(_)
             | R::Select(_)
             | R::Choose(_)

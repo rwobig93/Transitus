@@ -5,14 +5,21 @@
 //! recorded in the vault audit log.
 
 use std::io::BufRead;
+use std::path::{Path, PathBuf};
 
+use transitus_core::logging::Secret;
 use transitus_core::storage::AtomicWriter;
-use transitus_import::{Exporter, ImportBundle, ItemKind, Selection};
+use transitus_import::{
+    Exporter, ImportBundle, ImportError, ItemKind, Passphrase, Selection, SettingsFolder, Stores,
+};
+use transitus_script::api::{
+    ApiError, ErrorKind, ExportCategory as ApiExportCategory, ExportCount, ExportJob, ExportWritten,
+};
 
 use crate::args::{ExportArgs, ExportCategory};
 use crate::audit::{AuditEvent, VaultAudit};
 use crate::environment::Environment;
-use crate::exit::Failure;
+use crate::exit::{Exit, Failure};
 use crate::output::Output;
 use crate::transfer::{PassphraseInput, Workspace, failure};
 use crate::vault_cmd::UnattendedVault;
@@ -128,35 +135,7 @@ impl<'a> ExportCommand<'a> {
     /// `everything` narrowed to the chosen categories: an unchosen category selects nothing,
     /// though the export still brings what chosen items use.
     fn selection(&self, everything: Selection) -> Selection {
-        let chosen = Chosen(&self.args.category);
-        Selection {
-            folders: chosen.pick(ExportCategory::FoldersAndSessions, everything.folders),
-            sessions: chosen.pick(ExportCategory::FoldersAndSessions, everything.sessions),
-            color_profiles: chosen.pick(ExportCategory::ColorProfiles, everything.color_profiles),
-            highlight_profiles: chosen.pick(
-                ExportCategory::HighlightProfiles,
-                everything.highlight_profiles,
-            ),
-            keepalive_profiles: chosen.pick(
-                ExportCategory::KeepaliveProfiles,
-                everything.keepalive_profiles,
-            ),
-            ssh_config_profiles: chosen.pick(
-                ExportCategory::SshConfigProfiles,
-                everything.ssh_config_profiles,
-            ),
-            protocol_profiles: chosen.pick(
-                ExportCategory::ProtocolProfiles,
-                everything.protocol_profiles,
-            ),
-            button_bars: chosen.pick(ExportCategory::ButtonBars, everything.button_bars),
-            broadcast_groups: chosen
-                .pick(ExportCategory::BroadcastGroups, everything.broadcast_groups),
-            bar_assignments: chosen.has(ExportCategory::BarAssignments),
-            settings: chosen.has(ExportCategory::Settings),
-            include_credentials: self.args.with_credentials,
-            skip_default_pull: everything.skip_default_pull,
-        }
+        Chosen(&self.args.category).selection(everything, self.args.with_credentials)
     }
 }
 
@@ -220,4 +199,180 @@ impl Chosen<'_> {
     fn pick<T>(&self, category: ExportCategory, ids: Vec<T>) -> Vec<T> {
         if self.has(category) { ids } else { Vec::new() }
     }
+
+    /// `everything` narrowed to the chosen categories: an unchosen category selects nothing,
+    /// though the export still brings what chosen items use.
+    fn selection(&self, everything: Selection, include_credentials: bool) -> Selection {
+        Selection {
+            folders: self.pick(ExportCategory::FoldersAndSessions, everything.folders),
+            sessions: self.pick(ExportCategory::FoldersAndSessions, everything.sessions),
+            color_profiles: self.pick(ExportCategory::ColorProfiles, everything.color_profiles),
+            highlight_profiles: self.pick(
+                ExportCategory::HighlightProfiles,
+                everything.highlight_profiles,
+            ),
+            keepalive_profiles: self.pick(
+                ExportCategory::KeepaliveProfiles,
+                everything.keepalive_profiles,
+            ),
+            ssh_config_profiles: self.pick(
+                ExportCategory::SshConfigProfiles,
+                everything.ssh_config_profiles,
+            ),
+            protocol_profiles: self.pick(
+                ExportCategory::ProtocolProfiles,
+                everything.protocol_profiles,
+            ),
+            button_bars: self.pick(ExportCategory::ButtonBars, everything.button_bars),
+            broadcast_groups: self
+                .pick(ExportCategory::BroadcastGroups, everything.broadcast_groups),
+            bar_assignments: self.has(ExportCategory::BarAssignments),
+            settings: self.has(ExportCategory::Settings),
+            include_credentials,
+            skip_default_pull: everything.skip_default_pull,
+        }
+    }
+}
+
+/// `export.write` of the script API: the file `transitus-cli export` writes, without credentials,
+/// for a script run by the window or by `run-script`. The stores are opened for each export, so
+/// it sees what is saved at that moment.
+#[derive(Clone)]
+pub struct ScriptExport {
+    data: PathBuf,
+    config: PathBuf,
+    backups: usize,
+}
+
+impl ScriptExport {
+    /// An export of the stores in `data`, with the settings in `config`; `backups` is the number
+    /// of backups each entity file keeps, as the caller's own stores have.
+    pub fn new(data: &Path, config: &Path, backups: usize) -> Self {
+        Self {
+            data: data.to_owned(),
+            config: config.to_owned(),
+            backups,
+        }
+    }
+
+    /// Writes the file `job` describes atomically and says what it holds. Refuses before any
+    /// work what would fail or replace a file by accident.
+    pub fn write(&self, job: &ExportJob) -> Result<ExportWritten, ApiError> {
+        Self::check_target(&job.path, job.force)?;
+        let passphrase = Self::passphrase(job)?;
+        let bundle = self.bundle(job)?;
+        let counts = Counts::of(&bundle);
+        let sealed = bundle.seal(&passphrase).map_err(|err| failed(&err))?;
+        drop(bundle);
+        AtomicWriter::write(&job.path, &sealed).map_err(|err| {
+            ApiError::new(
+                ErrorKind::Unavailable,
+                format!("{} cannot be written: {err}", job.path.display()),
+            )
+        })?;
+        Ok(ExportWritten {
+            path: job.path.display().to_string(),
+            counts: counts
+                .0
+                .into_iter()
+                .filter(|(_, count)| *count > 0)
+                .map(|(kind, count)| ExportCount {
+                    kind: kind.to_string(),
+                    count: u32::try_from(count).unwrap_or(u32::MAX),
+                })
+                .collect(),
+        })
+    }
+
+    fn passphrase(job: &ExportJob) -> Result<Passphrase, ApiError> {
+        let text = job.passphrase.expose_secret();
+        if text.len() > PassphraseInput::MAX_BYTES as usize {
+            return Err(ApiError::invalid(format!(
+                "the passphrase is longer than {} bytes",
+                PassphraseInput::MAX_BYTES
+            )));
+        }
+        Passphrase::new(Secret::new(text.to_owned())).map_err(|err| failed(&err))
+    }
+
+    fn check_target(file: &Path, force: bool) -> Result<(), ApiError> {
+        if file.is_dir() {
+            return Err(ApiError::invalid(format!(
+                "{} is a folder, not a file",
+                file.display()
+            )));
+        }
+        if file.exists() && !force {
+            return Err(ApiError::invalid(format!(
+                "{} already exists; pass force to replace it",
+                file.display()
+            )));
+        }
+        match file
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            Some(parent) if !parent.is_dir() => Err(ApiError::not_found(format!(
+                "the folder {} does not exist",
+                parent.display()
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// The selected items without credentials, read from the stores.
+    fn bundle(&self, job: &ExportJob) -> Result<ImportBundle, ApiError> {
+        // An export of a mistyped folder would be an empty backup that looks like a good one.
+        if !self.data.is_dir() {
+            return Err(ApiError::not_found(format!(
+                "there is no Transitus data in {}",
+                self.data.display()
+            )));
+        }
+        let stores = Stores::open(&self.data, self.backups).map_err(|err| {
+            ApiError::new(
+                ErrorKind::Unavailable,
+                format!("the store cannot be opened: {err}"),
+            )
+        })?;
+        let everything = Selection::everything(&stores).map_err(|err| {
+            ApiError::new(
+                ErrorKind::Unavailable,
+                format!("the store cannot be read: {err}"),
+            )
+        })?;
+        let chosen: Vec<ExportCategory> = job.categories.iter().map(|c| (*c).into()).collect();
+        let selection = Chosen(&chosen).selection(everything, false);
+        let settings = SettingsFolder::new(&self.config);
+        Exporter::new(&stores)
+            .with_settings(&settings)
+            .bundle(&selection)
+            .map_err(|err| failed(&err))
+    }
+}
+
+impl From<ApiExportCategory> for ExportCategory {
+    fn from(category: ApiExportCategory) -> Self {
+        match category {
+            ApiExportCategory::FoldersAndSessions => Self::FoldersAndSessions,
+            ApiExportCategory::ColorProfiles => Self::ColorProfiles,
+            ApiExportCategory::HighlightProfiles => Self::HighlightProfiles,
+            ApiExportCategory::KeepaliveProfiles => Self::KeepaliveProfiles,
+            ApiExportCategory::SshConfigProfiles => Self::SshConfigProfiles,
+            ApiExportCategory::ProtocolProfiles => Self::ProtocolProfiles,
+            ApiExportCategory::ButtonBars => Self::ButtonBars,
+            ApiExportCategory::BroadcastGroups => Self::BroadcastGroups,
+            ApiExportCategory::BarAssignments => Self::BarAssignments,
+            ApiExportCategory::Settings => Self::Settings,
+        }
+    }
+}
+
+/// An import-library failure as the API reports it.
+fn failed(err: &ImportError) -> ApiError {
+    let kind = match failure(err).exit {
+        Exit::Usage => ErrorKind::InvalidRequest,
+        _ => ErrorKind::Unavailable,
+    };
+    ApiError::new(kind, err.to_string())
 }

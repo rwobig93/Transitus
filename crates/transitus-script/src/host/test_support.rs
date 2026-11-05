@@ -422,6 +422,24 @@ pub fn manifest(comment: &str, scopes: &[Scope], extra: &[&str]) -> String {
     block
 }
 
+/// The file the `export.write` case names, in the folder [`export_grant`] grants.
+pub fn export_target() -> String {
+    std::env::temp_dir()
+        .join("transitus-api-case.txexport")
+        .to_str()
+        .expect("utf-8 temp folder")
+        .to_owned()
+}
+
+/// The manifest `filesystem` line granting the folder of [`export_target`].
+pub fn export_grant() -> String {
+    let folder = std::env::temp_dir();
+    format!(
+        "filesystem = [{:?}]",
+        folder.to_str().expect("utf-8 temp folder")
+    )
+}
+
 /// The methods that need no scope, so [`api_cases`] has none for them.
 pub const FREE_METHODS: [&str; 4] = [
     "api.version",
@@ -590,6 +608,14 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
             json!({ "name": SCRIPT_SECRET_NAME, "value": "nbt_new" }),
             Scope::SecretsWrite,
         ),
+        (
+            "export.write",
+            json!({
+                "path": export_target(),
+                "passphrase": "sec_00000000000000000000000000000000",
+            }),
+            Scope::ExportWrite,
+        ),
         ("ui.confirm", json!({ "title": "Go?" }), Scope::UiPrompt),
         (
             "ui.select",
@@ -754,7 +780,10 @@ impl Lang {
                 .filter(|other| other != scope)
                 .collect();
             for granted in [&[][..], &others] {
-                let source = format!("{}{call}", self.manifest(granted, &[SECRETS_LINE]));
+                let source = format!(
+                    "{}{call}",
+                    self.manifest(granted, &[SECRETS_LINE, &export_grant()])
+                );
                 let err = self.denied(&fixture, &source);
                 assert!(err.message.contains(scope.as_str()), "{source}: {err}");
             }
@@ -765,7 +794,7 @@ impl Lang {
         for (method, params, scope) in &cases {
             let source = format!(
                 "{}{}",
-                self.manifest(&[*scope], &[SECRETS_LINE]),
+                self.manifest(&[*scope], &[SECRETS_LINE, &export_grant()]),
                 (self.call)(method, params)
             );
             if let Err(err) = (self.run)(&fixture, &source) {

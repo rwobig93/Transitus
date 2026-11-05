@@ -24,11 +24,13 @@ use crate::audit::{AuditEvent, VaultAudit};
 use crate::builtin::BuiltinScripts;
 use crate::environment::{Environment, Paths};
 use crate::exit::{Exit, Failure};
+use crate::export::ScriptExport;
 use crate::headless::{HeadlessHost, StoreLock, TransientApi, refused};
 use crate::output::Output;
 use crate::parameters::RunParameters;
 use crate::remote::{GuiConnection, RemoteApi, RemoteIssuer};
 use crate::tab_choice::TabChoice;
+use crate::transfer::STORE_BACKUPS;
 use crate::vault_cmd::UnattendedVault;
 
 /// What starts a line comment in a Python script.
@@ -371,7 +373,11 @@ impl<'a> ScriptRun<'a> {
                     Some(self.args.script_label()),
                 ),
         );
-        let host = HeadlessHost::with_vault(vault.clone());
+        let host = HeadlessHost::with_vault(vault.clone()).with_export(ScriptExport::new(
+            &paths.data,
+            &paths.config,
+            STORE_BACKUPS,
+        ));
         let api = Api::open(&paths.data, locked, Arc::new(host))
             .map_err(|err| Failure::internal(format!("the store cannot be opened: {err}")))?;
         let api = Arc::new(

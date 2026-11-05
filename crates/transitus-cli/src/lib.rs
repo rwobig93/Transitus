@@ -105,7 +105,7 @@ pub use environment::{
     SystemPolicy, UnlockPolicy,
 };
 pub use exit::{Exit, Failure};
-pub use export::ExportCommand;
+pub use export::{ExportCommand, ScriptExport};
 pub use forget::{ForgetHost, Report};
 pub use headless::{HeadlessHost, StoreLock, vault_matches};
 pub use import::ImportCommand;

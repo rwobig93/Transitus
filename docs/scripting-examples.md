@@ -84,6 +84,7 @@ Every script, in any of the three languages, reaches the automation API only wit
 | `tabs:write` | Connect saved sessions, disconnect and type into tabs, broadcast, run buttons |
 | `tabs:exec` | Run commands on terminal tabs and read what they print (`tabs.run_command`); not part of `tabs:write` |
 | `vault:list` | List vault entry ids (never secrets) |
+| `export:write` | Write an encrypted export file of the saved configuration, without credentials (`export.write`) |
 | `ui:prompt` | Asks you questions, reaches nothing else |
 | `tabs:any` | Lets the tab scopes reach every open tab instead of only the run's own tab; no call needs it on its own |
 | `tabs:local` | Lets `sessions:write` save and `tabs:write` or `tabs:exec` open, type into and run commands in local shell sessions; no call needs it on its own, and reading a local shell tab needs only `tabs:read` |

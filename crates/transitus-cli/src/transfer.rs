@@ -16,7 +16,7 @@ use crate::exit::{Exit, Failure};
 use crate::headless::StoreLock;
 
 /// The number of backups each entity file keeps, like the app's stores.
-const STORE_BACKUPS: usize = 5;
+pub(crate) const STORE_BACKUPS: usize = 5;
 
 /// Where the passphrase of an export file comes from: the first line of standard input, never
 /// the command line (other users can read it) and never the environment.
@@ -24,7 +24,7 @@ pub struct PassphraseInput;
 
 impl PassphraseInput {
     /// The longest passphrase line accepted.
-    const MAX_BYTES: u64 = 4096;
+    pub(crate) const MAX_BYTES: u64 = 4096;
 
     /// The first line of `input` without its line end. Spaces are part of the passphrase.
     pub fn read(input: &mut dyn BufRead) -> Result<Passphrase, Failure> {

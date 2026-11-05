@@ -175,25 +175,26 @@ fn unknown() -> ApiError {
 }
 
 /// Where in a call's params an engine meets a secret handle object, followed key by key from the
-/// method: only `secret_input.handle` of `tabs.run_command` takes one.
+/// method: only `secret_input.handle` of `tabs.run_command` and `passphrase` of `export.write`
+/// take one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HandleParam {
     Elsewhere,
     RunCommand,
     SecretInput,
+    ExportWrite,
     Handle,
 }
 
 impl HandleParam {
     /// What an engine says when a handle object is anywhere else.
-    pub const MISPLACED: &'static str =
-        "a secret handle can only be the `secret_input.handle` of tabs.run_command";
+    pub const MISPLACED: &'static str = "a secret handle can only be the `secret_input.handle` of tabs.run_command or the `passphrase` of export.write";
 
     pub fn root(method: &str) -> Self {
-        if method == "tabs.run_command" {
-            Self::RunCommand
-        } else {
-            Self::Elsewhere
+        match method {
+            "tabs.run_command" => Self::RunCommand,
+            "export.write" => Self::ExportWrite,
+            _ => Self::Elsewhere,
         }
     }
 
@@ -202,6 +203,7 @@ impl HandleParam {
         match (self, key) {
             (Self::RunCommand, "secret_input") => Self::SecretInput,
             (Self::SecretInput, "handle") => Self::Handle,
+            (Self::ExportWrite, "passphrase") => Self::Handle,
             _ => Self::Elsewhere,
         }
     }

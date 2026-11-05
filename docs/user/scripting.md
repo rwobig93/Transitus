@@ -52,7 +52,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 
 | Group | Calls |
 | --- | --- |
-| `transitus.api` | `version`: `{ major, minor }`, currently 1.4. A new minor number only adds calls, parameters or events, or fields to a result that used to be null; a removal or change bumps the major number |
+| `transitus.api` | `version`: `{ major, minor }`, currently 1.5. A new minor number only adds calls, parameters or events, or fields to a result that used to be null; a removal or change bumps the major number |
 | `transitus.run` | `info`: the run's own binding, see [Tab binding](#tab-binding); `set_progress` and `set_result`: how far the run is and what it found, see [Show progress and a result](#show-progress-and-a-result) |
 | `transitus.sessions` | `list`, `get` (what the session stores), `get_effective` (what a connect resolves, with where each value comes from, see [Profiles](#profiles)), `create`, `update`, `move`, `delete`, `connect` |
 | `transitus.folders` | `list`, `create`, `rename`, `move`, `delete` (empty folders only) |
@@ -62,6 +62,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 | `transitus.button_bars` | `list`, `invoke` (`tab`, `bar`, `button`; `answers` gives the values of the button's `{prompt:Label}` questions by label and `use_defaults = true` lets the rest take their defaults, see [Button bars](button-bars.md)) |
 | `transitus.vault` | `list` entry ids, plus the user name of the entries the manifest `vault` key lists while the vault is unlocked (a locked vault gives ids only); `find` maps entry labels to ids, see [Find a vault entry by label](#find-a-vault-entry-by-label). Credential secrets are never returned by the API |
 | `transitus.secrets` | `get` the value of a script secret, `set` (create or replace) one, see [Script secrets](#script-secrets) |
+| `transitus.export` | `write` an encrypted export file of the saved configuration, see [Write an export](#write-an-export) |
 | `transitus.ui` | `confirm`, `select`, `choose`, `checklist`, `input`, `form`, `secret`: ask the user a question in a dialog, see [Ask the user](#ask-the-user) |
 
 `tabs.list` reports each open tab with a `kind` of `terminal` (SSH, Telnet and serial), `remote_display` (RDP and VNC) or `files` (SFTP, SCP and FTP file managers), and its connection state. Only terminal tabs take `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command`, except that a VNC tab also takes `send_text` and `send_keys` as key presses; on the other kinds they fail with `invalid_request`. `send_text` and `send_keys` return `{ skipped }`, the number of characters a VNC desktop has no key for and that were left out (0 for a terminal tab). `tabs.disconnect` works on every kind. A script that switches on `kind` should handle values it does not know
@@ -301,11 +302,11 @@ end
 
 ### Scrollback and secrets
 
-A script can ask you for a password and use it in a command on a tab without ever seeing it. `ui.secret` (or a `secret` field of `ui.form`) shows a masked field; what you type stays in Transitus, in memory, and the script gets a secret handle that stands for it. The only thing a script can do with a handle is pass it as the `secret_input` of `tabs.run_command`, which types the secret into the command when the command asks for it
+A script can ask you for a password and use it in a command on a tab without ever seeing it. `ui.secret` (or a `secret` field of `ui.form`) shows a masked field; what you type stays in Transitus, in memory, and the script gets a secret handle that stands for it. The only things a script can do with a handle are pass it as the `secret_input` of `tabs.run_command`, which types the secret into the command when the command asks for it, and pass it as the `passphrase` of [`export.write`](#write-an-export)
 
 - The secret lives for the run only. When the run ends, fails, is cancelled or runs out of time it is wiped, and its handle stops working. It is never written to disk, a log, the run's output or an error message. Asking again in another run is a new question
 - A handle is opaque in every language: it prints as `<secret>` in Lua (`tostring`), JavaScript (`String`, `JSON.stringify`, `console.log`) and Python (`str`, `repr`, f-strings), has no field that shows it, and cannot be joined to text or used as a number. Python gets it as a `transitus.SecretHandle`, which cannot be pickled
-- A handle works only in the run that created it, and only as `secret_input`: `tabs.send_text`, `broadcast.send` and every other call refuse it. A handle of another run, one that has ended or a malformed one all fail with the same `invalid_request` ("unknown secret handle")
+- A handle works only in the run that created it, and only as `secret_input` or the `passphrase` of `export.write`: `tabs.send_text`, `broadcast.send` and every other call refuse it. A handle of another run, one that has ended or a malformed one all fail with the same `invalid_request` ("unknown secret handle")
 - A run holds at most 16 secrets of at most 1024 bytes each
 - Nobody can type a secret into an unattended run (a scheduled run, `--non-interactive`, `--detach` or headless), so `ui.secret` fails there with `unavailable`
 - A script can also declare a parameter with `type = "secret"` (see [Script parameters](../cli-scheduling.md#script-parameters)): it is asked in the parameter form of `transitus-cli run-script --ask` and reaches the script in `transitus.args` as a handle, never as the text. In `transitus.args` the handle is a plain `sec_` text that is valid only in this run, so printing `args` shows the id (not the secret). It is never given with `--arg`
@@ -358,6 +359,37 @@ else
   print("no credential: " .. match.reason)
 end
 ```
+
+### Write an export
+
+`export.write` writes the encrypted file that **Export...** in the window and `transitus-cli export` write, so a script can take a backup of the saved configuration. It needs the `export:write` scope and takes
+
+| Parameter | Meaning |
+| --- | --- |
+| `path` | The file to write, an absolute path in an existing folder (conventionally ending in `.txexport`). A Lua or JavaScript script needs the path inside its `filesystem` grant. A relative path is refused, because Transitus writes the file and not the script |
+| `passphrase` | A [secret handle](#scrollback-and-secrets) from `ui.secret`, a `secret` form field or a secret script parameter, never text. The script does not see the passphrase, and run output that would show it shows `<secret>` |
+| `categories` | Optional list of `folders_and_sessions`, `color_profiles`, `highlight_profiles`, `keepalive_profiles`, `ssh_config_profiles`, `protocol_profiles`, `button_bars`, `broadcast_groups`, `bar_assignments` and `settings`. Left out or empty, everything is exported. Items an exported item uses come along, as in the window |
+| `force` | Replace the file when it exists. Without it an existing file is an error |
+
+The result is `{ path, counts }`, with one `{ kind, count }` per kind of item in the file. Credentials are never in a file a script writes, whatever the state of the vault, and the file is written to a temporary file first and renamed, so an existing file is replaced only by a complete export. A script cannot import a file: there is no import call, so importing stays with the window and `transitus-cli import`
+
+```lua
+-- transitus:capabilities
+-- api = ["export:write", "ui:prompt"]
+-- filesystem = ['C:\backups']
+
+local answer = transitus.ui.secret{ label = "Passphrase for the backup" }
+if answer.submitted then
+  local written = transitus.export.write{
+    path = "C:\\backups\\nightly.txexport",
+    passphrase = answer.handle,
+    force = true,
+  }
+  print(written.path)
+end
+```
+
+The passphrase protects a copy of your whole configuration, so give `export:write` only to scripts you trust with it and keep the folder in `filesystem` narrow
 
 ### Script secrets
 
@@ -522,7 +554,7 @@ A script gets nothing but `transitus.api.version` unless its manifest asks for m
 
 | Key | Grants | Through |
 | --- | --- | --- |
-| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `secrets:read`, `secrets:write`, `ui:prompt`, `tabs:any`, `tabs:local` | The [API](#the-api) groups |
+| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `secrets:read`, `secrets:write`, `export:write`, `ui:prompt`, `tabs:any`, `tabs:local` | The [API](#the-api) groups |
 | `secrets` | Name the listed [script secrets](#script-secrets), exactly; each secret must also allow the script, and reading or writing needs `secrets:read` or `secrets:write` | `transitus.secrets.get`, `set` |
 | `filesystem` | Read and write below the listed folders or files. Relative entries start at the script's folder | `transitus.fs.read`, `write`, `list` |
 | `exec` | Run exactly the listed programs | `transitus.process.exec` |

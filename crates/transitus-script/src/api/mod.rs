@@ -27,6 +27,7 @@ mod effective;
 mod engine_surface;
 mod error;
 mod events;
+mod export;
 mod host;
 mod model;
 mod policy;
@@ -47,6 +48,7 @@ pub use effective::{EffectiveParent, EffectiveSession, EffectiveSettings, ValueS
 pub(crate) use engine_surface::EngineSurface;
 pub use error::{ApiError, EngineId, ErrorKind, Frame, ScriptError};
 pub use events::Events;
+pub use export::{ExportCategory, ExportCount, ExportJob, ExportWriteRequest, ExportWritten};
 pub use host::{
     BroadcastCaller, CallOrigin, Host, HostFuture, LocalShellAccess, RunKey, ScriptSecretAccess,
     SecretGrant, TabAccess, TabHolder,

@@ -83,7 +83,7 @@ These parts exist in the code but are not available from the app yet, or are onl
 
 | Area | State |
 | --- | --- |
-| Export and import | The window (**Settings > Import and export**) and `transitus-cli export` and `import` work on the encrypted file; no script API call does. PuTTY host keys are added only when you tick **Trust these host keys** in the window ([Import and export](user/import-export.md)) |
+| Export and import | The window (**Settings > Import and export**) and `transitus-cli export` and `import` work on the encrypted file; scripts can write an export (`export.write`, without credentials) but no script import call exists. PuTTY host keys are added only when you tick **Trust these host keys** in the window ([Import and export](user/import-export.md)) |
 | Forwarding | Sessions start their port, X11 (trusted after a confirmation on every connection) and agent forwarding when they connect. SOCKS forwards that require credentials do not start yet, and no panel or script call changes forwards of a connected session ([Forwarding](user/forwarding.md)) |
 | SCP | The **File transfer** row of the session dialog selects it. A server without SFTP gets a panel with typed remote paths and no listing, new folder, rename, delete or permissions, and no resume ([SFTP](user/sftp.md)) |
 | Sessions | No tag editor, and no per-session tab or tree color (terminal colors come from [color profiles](user/profiles.md#color-profiles)) |

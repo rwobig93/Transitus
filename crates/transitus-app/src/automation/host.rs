@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
-use transitus_cli::{ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome};
+use transitus_cli::{ScriptExport, ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome};
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
@@ -22,10 +22,10 @@ use transitus_core::model::{
 };
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
-    self, ApiError, BroadcastCaller, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind, Host,
-    HostFuture, ProfileValidators, ReadTextSpec, RunCommandSpec, RunKey, RunUpdate, ScreenText,
-    ScriptSecretAccess, SendResult, TabHolder, TabInfo, TabKind, TabState, TextPage, TextRows,
-    UiAnswer, UiPrompt, VaultMatch, WaitMatch, WaitPattern,
+    self, ApiError, BroadcastCaller, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind,
+    ExportJob, ExportWritten, Host, HostFuture, ProfileValidators, ReadTextSpec, RunCommandSpec,
+    RunKey, RunUpdate, ScreenText, ScriptSecretAccess, SendResult, TabHolder, TabInfo, TabKind,
+    TabState, TextPage, TextRows, UiAnswer, UiPrompt, VaultMatch, WaitMatch, WaitPattern,
 };
 use transitus_ssh::profile::AlgorithmValidator;
 use transitus_term::grid::{Grid, Row};
@@ -552,6 +552,8 @@ pub struct GuiHost {
     holds: TabHolds,
     /// Where the updates of runs wait for the UI thread.
     board: RunBoard,
+    /// Writes the files of `export.write`; without it the call is unavailable.
+    export: Option<ScriptExport>,
 }
 
 /// Tells the UI thread a question stopped waiting when the future that asked it is dropped.
@@ -576,6 +578,7 @@ impl GuiHost {
             next_capture: AtomicU64::new(1),
             holds: TabHolds::default(),
             board: RunBoard::default(),
+            export: None,
         }
     }
 
@@ -583,6 +586,13 @@ impl GuiHost {
     #[must_use]
     pub fn with_unlock(mut self, hub: Option<UnlockHub>) -> Self {
         self.unlock = hub;
+        self
+    }
+
+    /// Lets scripts write exports of the saved configuration through `export`.
+    #[must_use]
+    pub fn with_export(mut self, export: ScriptExport) -> Self {
+        self.export = Some(export);
         self
     }
 
@@ -886,6 +896,22 @@ impl Host for GuiHost {
             .map(transitus_cli::vault_matches)
             .unwrap_or_else(|_| labels.into_iter().map(VaultMatch::unavailable).collect());
         Box::pin(async move { Ok(matches) })
+    }
+
+    fn export_write(&self, _origin: CallOrigin, job: ExportJob) -> HostFuture<'_, ExportWritten> {
+        let Some(export) = self.export.clone() else {
+            return Box::pin(async {
+                Err(ApiError::new(
+                    ErrorKind::Unavailable,
+                    "the saved configuration is not open",
+                ))
+            });
+        };
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || export.write(&job))
+                .await
+                .map_err(|_| ApiError::new(ErrorKind::Unavailable, "the export was interrupted"))?
+        })
     }
 
     fn resolve_password(&self, id: CredentialRef) -> HostFuture<'_, Secret<String>> {

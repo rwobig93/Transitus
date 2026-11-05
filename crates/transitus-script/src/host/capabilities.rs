@@ -302,8 +302,9 @@ impl Capabilities {
     }
 
     /// Fails unless the run may make `request`: it needs the API scope
-    /// [`Scope::required_for`] names, and an RDP drive share it saves must pass
-    /// [`Capabilities::check_drive_share`]. Every in-process API call goes through it
+    /// [`Scope::required_for`] names, an RDP drive share it saves must pass
+    /// [`Capabilities::check_drive_share`] and the file `export.write` writes must lie inside the
+    /// filesystem grant ([`Capabilities::path`]). Every in-process API call goes through it
     /// ([`super::RunContext::call`]), whether the API is local or forwarded.
     pub fn check_request(&self, request: &Request) -> Result<(), ApiError> {
         if let Some(scope) = Scope::required_for(request)
@@ -319,6 +320,9 @@ impl Capabilities {
             && let Some(RdpShare::On(drive)) = &rdp.channels.drive
         {
             self.check_drive_share(&drive.path)?;
+        }
+        if let Request::WriteExport(export) = request {
+            self.path(&export.path)?;
         }
         Ok(())
     }
@@ -431,6 +435,7 @@ fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
         | R::FindVault(_)
         | R::GetScriptSecret(_)
         | R::SetScriptSecret(_)
+        | R::WriteExport(_)
         | R::Confirm(_)
         | R::Select(_)
         | R::Choose(_)
@@ -668,6 +673,57 @@ mod tests {
             let err = caps.path("allowed/dangling").expect_err("dangling");
             assert_eq!(err.kind, ErrorKind::PermissionDenied, "{err}");
         }
+    }
+
+    /// An export is written by Transitus to an absolute path, so a script's `filesystem` grant is
+    /// checked on top of its scope.
+    #[test]
+    fn an_export_must_land_inside_the_filesystem_grant() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let allowed = dir.path().join("allowed");
+        fs::create_dir_all(&allowed).expect("allowed");
+        fs::create_dir_all(dir.path().join("other")).expect("other");
+        let export = |path: &Path| {
+            Request::from_json(
+                "export.write",
+                serde_json::json!({
+                    "path": path,
+                    "passphrase": "sec_00000000000000000000000000000000",
+                }),
+            )
+            .expect("request")
+        };
+        let grant = |api: &[Scope], filesystem: &[&str]| {
+            let manifest = Manifest {
+                api: api.to_vec(),
+                filesystem: filesystem.iter().map(|path| (*path).to_owned()).collect(),
+                ..Manifest::default()
+            };
+            Capabilities::grant(&manifest, dir.path()).expect("granted")
+        };
+        let full = grant(&[Scope::ExportWrite], &["allowed"]);
+
+        assert!(
+            full.check_request(&export(&allowed.join("new.txexport")))
+                .is_ok()
+        );
+        for outside in [
+            dir.path().join("other").join("new.txexport"),
+            allowed.join("..").join("other").join("new.txexport"),
+        ] {
+            let err = full.check_request(&export(&outside)).expect_err("outside");
+            assert_eq!(err.kind, ErrorKind::PermissionDenied, "{err}");
+        }
+        let no_scope = grant(&[], &["allowed"]).check_request(&export(&allowed.join("a")));
+        assert!(
+            no_scope
+                .expect_err("no scope")
+                .message
+                .contains("`export:write`")
+        );
+        let no_grant = grant(&[Scope::ExportWrite], &[]).check_request(&export(&allowed.join("a")));
+        let err = no_grant.expect_err("no filesystem capability");
+        assert_eq!(err.kind, ErrorKind::PermissionDenied, "{err}");
     }
 
     #[cfg(unix)]

@@ -28,7 +28,7 @@ impl UserData for LuaSecret {
 
 /// A secret handle inside a script (from `ui.secret` or a `secret` form field): it prints as
 /// `<secret>`, has no field that gives its id, cannot be concatenated or used in arithmetic,
-/// and is accepted only as the `secret_input.handle` of `tabs.run_command`.
+/// and is accepted only as the `secret_input.handle` of `tabs.run_command` or the `passphrase` of `export.write`.
 pub struct LuaSecretHandle(SecretHandle);
 
 impl UserData for LuaSecretHandle {
@@ -37,7 +37,7 @@ impl UserData for LuaSecretHandle {
         methods.add_meta_function(MetaMethod::Concat, |_, ()| -> mlua::Result<()> {
             Err(invalid(
                 "a secret handle cannot be used as text, only passed as the \
-                 secret_input.handle of tabs.run_command",
+                 secret_input.handle of tabs.run_command or the passphrase of export.write",
             ))
         });
     }

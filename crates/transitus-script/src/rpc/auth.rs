@@ -82,6 +82,10 @@ pub enum Scope {
     /// creates allows only the writing script.
     #[serde(rename = "secrets:write")]
     SecretsWrite,
+    /// Write an encrypted export file of the saved configuration (`export.write`), without
+    /// credentials. There is no scope that imports one.
+    #[serde(rename = "export:write")]
+    ExportWrite,
     /// Ask the user questions in dialogs (`ui.*`); reaches nothing else.
     #[serde(rename = "ui:prompt")]
     UiPrompt,
@@ -97,7 +101,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 12] = [
+    pub const ALL: [Scope; 13] = [
         Scope::SessionsRead,
         Scope::SessionsWrite,
         Scope::ProfilesWrite,
@@ -107,6 +111,7 @@ impl Scope {
         Scope::VaultList,
         Scope::SecretsRead,
         Scope::SecretsWrite,
+        Scope::ExportWrite,
         Scope::UiPrompt,
         Scope::TabsAny,
         Scope::TabsLocal,
@@ -154,6 +159,7 @@ impl Scope {
             R::ListVault(_) | R::FindVault(_) => Some(Scope::VaultList),
             R::GetScriptSecret(_) => Some(Scope::SecretsRead),
             R::SetScriptSecret(_) => Some(Scope::SecretsWrite),
+            R::WriteExport(_) => Some(Scope::ExportWrite),
             R::Confirm(_)
             | R::Select(_)
             | R::Choose(_)
@@ -175,6 +181,7 @@ impl Scope {
             Scope::VaultList => "vault:list",
             Scope::SecretsRead => "secrets:read",
             Scope::SecretsWrite => "secrets:write",
+            Scope::ExportWrite => "export:write",
             Scope::UiPrompt => "ui:prompt",
             Scope::TabsAny => "tabs:any",
             Scope::TabsLocal => "tabs:local",
@@ -879,11 +886,23 @@ mod tests {
                 "vault:list",
                 "secrets:read",
                 "secrets:write",
+                "export:write",
                 "ui:prompt",
                 "tabs:any",
                 "tabs:local"
             ])
         );
+    }
+
+    #[test]
+    fn writing_an_export_needs_the_export_scope() {
+        let request = Request::from_json(
+            "export.write",
+            serde_json::json!({ "path": "/x", "passphrase": "sec_00000000000000000000000000000000" }),
+        )
+        .expect("request");
+
+        assert_eq!(Scope::required_for(&request), Some(Scope::ExportWrite));
     }
 
     #[test]
@@ -999,7 +1018,7 @@ mod tests {
 
     #[test]
     fn every_scope_round_trips_through_its_wire_name() {
-        assert_eq!(Scope::ALL.len(), 12);
+        assert_eq!(Scope::ALL.len(), 13);
         assert_eq!(
             serde_json::from_value::<Scope>(serde_json::json!("tabs:local")).expect("parse"),
             Scope::TabsLocal

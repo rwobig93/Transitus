@@ -11,6 +11,7 @@ use transitus_core::model::{
 };
 
 use super::error::{ApiError, ErrorKind};
+use super::export::{ExportJob, ExportWritten};
 use super::model::{
     CommandOutput, RunInfo, ScreenText, SendResult, TabId, TabInfo, VaultMatch, WaitMatch,
 };
@@ -490,6 +491,20 @@ pub trait Host: Send + Sync {
         _value: Secret<String>,
     ) -> HostFuture<'_, bool> {
         Box::pin(async { Err(no_script_secrets()) })
+    }
+
+    /// Writes the encrypted export file `job` describes, without credentials, and resolves with
+    /// what it holds. [`super::Api`] has checked the scope, that the path is absolute and the
+    /// passphrase is not empty; the host checks the folder exists and that an existing file is
+    /// replaced only with `force`, writes atomically and never logs, keeps or echoes the
+    /// passphrase. A host without stores keeps this default.
+    fn export_write(&self, _origin: CallOrigin, _job: ExportJob) -> HostFuture<'_, ExportWritten> {
+        Box::pin(async {
+            Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "this host cannot write exports",
+            ))
+        })
     }
 
     /// Tells a host that audits script secret refusals that [`super::Api`] refused the run of

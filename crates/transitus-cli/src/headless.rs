@@ -13,9 +13,9 @@ use transitus_core::model::{
 };
 use transitus_core::storage::{FileLock, LockError, ensure_private_dir};
 use transitus_script::api::{
-    Api, ApiError, BroadcastCaller, CallOrigin, ErrorKind, Host, HostFuture, ProfileValidators,
-    ScreenText, ScriptSecretAccess, SendResult, TabId, TabInfo, VaultMatch, VaultMatchReason,
-    WaitMatch, WaitPattern,
+    Api, ApiError, BroadcastCaller, CallOrigin, ErrorKind, ExportJob, ExportWritten, Host,
+    HostFuture, ProfileValidators, ScreenText, ScriptSecretAccess, SendResult, TabId, TabInfo,
+    VaultMatch, VaultMatchReason, WaitMatch, WaitPattern,
 };
 use transitus_script::python::{PythonConfig, PythonRunner};
 use transitus_script::rpc::{
@@ -26,6 +26,7 @@ use transitus_term::stored_rules::HighlightValidator;
 use transitus_vault::{EntryKind, LabelMatch, LabelOutcome, VaultError};
 
 use crate::exit::{Exit, Failure};
+use crate::export::ScriptExport;
 use crate::script_secrets::{ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome};
 use crate::vault_cmd::{UnattendedVault, Unavailable};
 
@@ -38,12 +39,24 @@ use crate::vault_cmd::{UnattendedVault, Unavailable};
 #[derive(Default)]
 pub struct HeadlessHost {
     vault: Option<Arc<UnattendedVault>>,
+    export: Option<ScriptExport>,
 }
 
 impl HeadlessHost {
     /// A host whose vault calls go to `vault`.
     pub fn with_vault(vault: Arc<UnattendedVault>) -> Self {
-        Self { vault: Some(vault) }
+        Self {
+            vault: Some(vault),
+            export: None,
+        }
+    }
+
+    /// This host writing the exports of `export.write` with `export`; without it the call is
+    /// unavailable.
+    #[must_use]
+    pub fn with_export(mut self, export: ScriptExport) -> Self {
+        self.export = Some(export);
+        self
     }
 
     fn no_gui(what: &str) -> ApiError {
@@ -242,6 +255,17 @@ impl Host for HeadlessHost {
             None => labels.into_iter().map(VaultMatch::unavailable).collect(),
         };
         Box::pin(async move { Ok(matches) })
+    }
+
+    fn export_write(&self, _origin: CallOrigin, job: ExportJob) -> HostFuture<'_, ExportWritten> {
+        let Some(export) = self.export.clone() else {
+            return Self::failed(Self::no_gui("an export"));
+        };
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || export.write(&job))
+                .await
+                .map_err(|_| ApiError::new(ErrorKind::Unavailable, "the export was interrupted"))?
+        })
     }
 
     fn resolve_password(&self, id: CredentialRef) -> HostFuture<'_, Secret<String>> {

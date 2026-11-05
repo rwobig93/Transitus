@@ -104,6 +104,10 @@ transitus-cli import backup.txexport --passphrase-stdin --apply --make-defaults 
 
 See [Export and import from the command line](../cli-scheduling.md#export-and-import-from-the-command-line) for every option and a cron example
 
+### From a script
+
+A script with the `export:write` scope writes the same file with `export.write`, see [Write an export](scripting.md#write-an-export). It never includes credentials and a script has no call that imports a file
+
 ### Settings in the file
 
 The file carries these settings, from **Settings**: the theme, the connect bar shortcut, the tooltip delay, the confirm-connect threshold, the update mode and background update checks, the vault idle lock and the screen lock and sleep switch, the session log retention and log file name, the OSC 52 policy, the app-wide proxy (kind, host, port, user name, SOCKS version and the vault credential it refers to) and the three SSH host key choices. The terminal input options, tab text and remote action bar are not settings any more: they are in the [protocol default profiles](profiles.md), which travel with the **Protocol profiles**

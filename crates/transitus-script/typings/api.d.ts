@@ -1,4 +1,4 @@
-// Transitus automation API 1.4 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+// Transitus automation API 1.5 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 export type AlgorithmChoice = string | InlineAlgorithms;
 
@@ -420,6 +420,49 @@ export type Event =
 	| { event: "tab_opened"; tab: TabInfo }
 	| { event: "tab_state_changed"; state: TabState; tab: TabId }
 	| { event: "tab_closed"; tab: TabId };
+
+/** A group of items an export can be limited to. Items an exported item uses come along, so a file with only `folders_and_sessions` still holds the profiles those sessions name. */
+export type ExportCategory =
+	| "color_profiles"
+	| "highlight_profiles"
+	| "keepalive_profiles"
+	| "ssh_config_profiles"
+	| "protocol_profiles"
+	| "button_bars"
+	| "broadcast_groups"
+	/** Folders and the sessions in them. */
+	| "folders_and_sessions"
+	/** Which button bars the sessions and protocols use. */
+	| "bar_assignments"
+	/** The settings that move between computers. */
+	| "settings";
+
+/** How many items of one kind a written export holds. */
+export interface ExportCount {
+	count: number;
+	/** The kind of item, such as `session` or `button bar`. */
+	kind: string;
+}
+
+/** Writes an encrypted export file. Credentials are never included. */
+export interface ExportWriteRequest {
+	/** What to export; everything but credentials when empty or left out. */
+	categories?: ExportCategory[];
+	/** Replace the file when it exists; without it an existing file is an error. */
+	force?: boolean;
+	/** The passphrase that encrypts the file: a handle from `ui.secret`, a `secret` form field or a secret parameter of this run, never the text. It is checked when the file is written, so a malformed, unknown or another run's handle fails the same way. */
+	passphrase: SecretHandle;
+	/** The file to write: an absolute path to a file in an existing folder (conventionally ending in `.txexport`). A Lua or JavaScript script needs it inside its `filesystem` capability. */
+	path: string;
+}
+
+/** The answer to `export.write`. */
+export interface ExportWritten {
+	/** The items in it, a line per kind that has any. */
+	counts: ExportCount[];
+	/** The file written. */
+	path: string;
+}
 
 /** The vault entry labels to look up with `vault.find`. */
 export interface FindVaultRequest {
@@ -1231,7 +1274,7 @@ export interface SecretAnswer {
 	submitted: boolean;
 }
 
-/** A secret the user typed, held by Transitus for this run only, from `ui.secret` or a `secret` form field: it prints as `<secret>`, has no property that reveals it, cannot be turned into other text and is accepted only as the `secret_input.handle` of `tabs.run_command`. */
+/** A secret the user typed, held by Transitus for this run only, from `ui.secret` or a `secret` form field: it prints as `<secret>`, has no property that reveals it, cannot be turned into other text and is accepted only as the `secret_input.handle` of `tabs.run_command` and the `passphrase` of `export.write`. */
 export interface SecretHandle {
 	toString(): "<secret>";
 	toJSON(): "<secret>";
@@ -2079,6 +2122,10 @@ export interface Transitus {
 		get(params: GetScriptSecretRequest): Promise<ScriptSecretAnswer>;
 		/** Creates or replaces the value of a script secret, under the checks of `secrets.get` with the `secrets:write` scope. A new secret allows only the writing script; an existing one is replaced only when its allowed scripts name the writing script, and its allowed scripts never change. Scripts cannot list, rename or delete script secrets. */
 		set(params: SetScriptSecretRequest): Promise<ScriptSecretSaved>;
+	};
+	export: {
+		/** Writes an encrypted export file of the saved configuration, the file the Export window and `transitus-cli export` write, with the passphrase given as a secret handle. Needs the `export:write` scope. Credentials are never included, and no call imports a file. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability, and an existing file is replaced only with `force`. Categories left out or empty mean all of them; items an exported item uses come along. */
+		write(params: ExportWriteRequest): Promise<ExportWritten>;
 	};
 	ui: {
 		/** Asks the user a yes/no question in a dialog; an unattended run gets `default` or fails. */

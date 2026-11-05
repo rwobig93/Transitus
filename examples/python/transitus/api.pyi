@@ -1,9 +1,9 @@
-# Transitus automation API 1.4 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+# Transitus automation API 1.5 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 import builtins
 from typing import Any, Literal, NotRequired, TypeAlias, TypedDict
 
-# A secret the user typed, held by Transitus for this run only: a string that prints as `<secret>`; pass it as the `secret_input` handle of `tabs.run_command`.
+# A secret the user typed, held by Transitus for this run only: a string that prints as `<secret>`; pass it as the `secret_input` handle of `tabs.run_command` or the `passphrase` of `export.write`.
 from .handles import SecretHandle
 
 AlgorithmChoice: TypeAlias = str | InlineAlgorithms
@@ -447,6 +447,36 @@ class EventTabClosed(TypedDict):
 
 # A runtime change, delivered to every subscriber (scripts, RPC clients, the GUI). Events carry ids, not contents: a subscriber reads what it needs.
 Event: TypeAlias = EventSessionCreated | EventSessionUpdated | EventSessionDeleted | EventFolderCreated | EventFolderUpdated | EventFolderDeleted | EventProfileChanged | EventProfileDefaultChanged | EventTabOpened | EventTabStateChanged | EventTabClosed
+
+# A group of items an export can be limited to. Items an exported item uses come along, so a file with only `folders_and_sessions` still holds the profiles those sessions name.
+ExportCategory: TypeAlias = Literal["color_profiles", "highlight_profiles", "keepalive_profiles", "ssh_config_profiles", "protocol_profiles", "button_bars", "broadcast_groups"] | Literal["folders_and_sessions"] | Literal["bar_assignments"] | Literal["settings"]
+
+class ExportCount(TypedDict):
+	"""How many items of one kind a written export holds."""
+
+	count: int
+	kind: str
+	"""The kind of item, such as `session` or `button bar`."""
+
+class ExportWriteRequest(TypedDict):
+	"""Writes an encrypted export file. Credentials are never included."""
+
+	categories: NotRequired[list[ExportCategory]]
+	"""What to export; everything but credentials when empty or left out."""
+	force: NotRequired[bool]
+	"""Replace the file when it exists; without it an existing file is an error."""
+	passphrase: SecretHandle
+	"""The passphrase that encrypts the file: a handle from `ui.secret`, a `secret` form field or a secret parameter of this run, never the text. It is checked when the file is written, so a malformed, unknown or another run's handle fails the same way."""
+	path: str
+	"""The file to write: an absolute path to a file in an existing folder (conventionally ending in `.txexport`). A Lua or JavaScript script needs it inside its `filesystem` capability."""
+
+class ExportWritten(TypedDict):
+	"""The answer to `export.write`."""
+
+	counts: list[ExportCount]
+	"""The items in it, a line per kind that has any."""
+	path: str
+	"""The file written."""
 
 class FindVaultRequest(TypedDict):
 	"""The vault entry labels to look up with `vault.find`."""
@@ -2415,6 +2445,10 @@ class TransitusSecrets:
 	def set(self, *, name: ScriptSecretName, value: ScriptSecretValue) -> ScriptSecretSaved:
 		"""Creates or replaces the value of a script secret, under the checks of `secrets.get` with the `secrets:write` scope. A new secret allows only the writing script; an existing one is replaced only when its allowed scripts name the writing script, and its allowed scripts never change. Scripts cannot list, rename or delete script secrets."""
 
+class TransitusExport:
+	def write(self, *, categories: builtins.list[ExportCategory] = ..., force: bool = ..., passphrase: SecretHandle, path: str) -> ExportWritten:
+		"""Writes an encrypted export file of the saved configuration, the file the Export window and `transitus-cli export` write, with the passphrase given as a secret handle. Needs the `export:write` scope. Credentials are never included, and no call imports a file. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability, and an existing file is replaced only with `force`. Categories left out or empty mean all of them; items an exported item uses come along."""
+
 class TransitusUi:
 	def confirm(self, *, danger: bool = ..., default: bool | None = ..., message: str | None = ..., no_label: str | None = ..., tab: TabId | None = ..., timeout_ms: int | None = ..., title: str | None = ..., yes_label: str | None = ...) -> Confirmed:
 		"""Asks the user a yes/no question in a dialog; an unattended run gets `default` or fails."""
@@ -2444,4 +2478,5 @@ class Transitus:
 	button_bars: TransitusButtonBars
 	vault: TransitusVault
 	secrets: TransitusSecrets
+	export: TransitusExport
 	ui: TransitusUi

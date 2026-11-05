@@ -67,6 +67,7 @@ use std::time::Duration;
 
 use iced::Task;
 use tokio::sync::mpsc;
+use transitus_cli::ScriptExport;
 use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
 use transitus_core::model::SessionId;
 use transitus_core::profiles::PolicyBaseline;
@@ -93,7 +94,7 @@ use crate::panels::button_bar_panel::{self, ButtonBarPanel};
 use crate::panels::send_sink::SendTabs;
 use crate::rdp_session::RdpSessions;
 use crate::session::Sessions;
-use crate::session_lock::{UnlockHub, VaultSlot};
+use crate::session_lock::{STORE_BACKUPS, UnlockHub, VaultSlot};
 use crate::strings;
 use crate::widgets::progress_ring;
 use crate::widgets::script_hold::ScriptHold;
@@ -327,7 +328,8 @@ impl Automation {
         let host = Arc::new(
             GuiHost::new(self.events.clone(), vault)
                 .with_holds(self.holds.clone())
-                .with_unlock(self.unlock.clone()),
+                .with_unlock(self.unlock.clone())
+                .with_export(ScriptExport::new(data_dir, config_dir, STORE_BACKUPS)),
         );
         let library = ScriptLibrary::new(library_root.to_owned());
         let builtin = BuiltinLibrary::installed(&current_exe_dir());

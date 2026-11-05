@@ -1,6 +1,6 @@
 # Built-in scripts: Docker e2e lanes
 
-Audience: developers who run or extend the Docker lanes that test the built-in sysadmin scripts
+Audience: developers
 
 The real task code of the built-in scripts (`builtin-scripts/linux/`) runs against real Linux containers. A `docker exec` implementation of `Remote` (`exec_remote.py`) replaces the SDK terminal, so command syntax, quoting and tool behaviour are checked on RHEL, Debian, Ubuntu and SUSE userlands. The SDK plumbing (terminal tabs, dialogs, secrets) is not covered here
 
@@ -8,7 +8,7 @@ This is a local lane. It is not part of `cargo xtask ci` or any CI job; the unit
 
 ## Run
 
-```
+```bash
 scripts/builtin-scripts-e2e.sh --list
 scripts/builtin-scripts-e2e.sh                                   # readonly, cleanup, users, certs on all five images
 scripts/builtin-scripts-e2e.sh --lane cleanup --distro debian12

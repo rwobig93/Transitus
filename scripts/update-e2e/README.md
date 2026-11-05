@@ -1,8 +1,8 @@
 # Update end-to-end test between two real builds
 
-Audience: developers and maintainers checking that the self-updater works from one real build to the next, per install type
+Audience: maintainers
 
-`run.sh` (Linux, and the Windows zip in Git Bash) and `run.ps1` (Windows, adds the MSI) build an old and a new version of Transitus with the e2e update hooks, publish the new one as a locally signed release on a loopback mock GitLab server and update the old install through the real updater code
+This test checks that the self-updater works from one real build to the next, per install type. `run.sh` (Linux, and the Windows zip in Git Bash) and `run.ps1` (Windows, adds the MSI) build an old and a new version of Transitus with the e2e update hooks, publish the new one as a locally signed release on a loopback mock GitLab server and update the old install through the real updater code
 
 ## What a run does
 

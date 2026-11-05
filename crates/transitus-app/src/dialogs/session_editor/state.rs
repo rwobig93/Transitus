@@ -631,7 +631,7 @@ mod tests {
         let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
         let mut state = open_edit(&store, sw.id, FieldPolicy::default());
 
-        state.edit(Edit::Tags(format!("ok, {}", "x".repeat(65))));
+        state.edit(Edit::Tags(format!("ok, {}", "x".repeat(257))));
 
         assert_eq!(state.save(&store), SaveOutcome::Blocked);
         assert_eq!(

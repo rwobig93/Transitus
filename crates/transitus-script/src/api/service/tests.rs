@@ -709,7 +709,7 @@ async fn tags_over_the_editor_limits_are_refused_on_create_and_update_and_stored
         ("a comma", json!(["a,b"])),
         ("a control character", json!(["a\nb"])),
         ("an empty tag", json!(["  "])),
-        ("a long tag", json!(["x".repeat(65)])),
+        ("a long tag", json!(["x".repeat(257)])),
         ("too many", json!(too_many)),
     ] {
         let refused = f

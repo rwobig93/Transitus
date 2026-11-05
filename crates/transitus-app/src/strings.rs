@@ -1703,7 +1703,7 @@ pub const fn tag_error(error: TagError) -> &'static str {
     match error {
         TagError::TooMany => "A session has at most 32 tags",
         TagError::Empty => "A tag must not be empty",
-        TagError::TooLong => "A tag is at most 64 characters",
+        TagError::TooLong => "A tag is at most 256 characters",
         TagError::Control => "A tag must not contain control characters",
         TagError::Comma => "A tag must not contain a comma",
     }

@@ -23,7 +23,7 @@ pub struct Tags;
 
 impl Tags {
     pub const MAX_COUNT: usize = 32;
-    pub const MAX_CHARS: usize = 64;
+    pub const MAX_CHARS: usize = 256;
 
     /// Reads comma-separated text. Empty entries are skipped.
     pub fn parse(text: &str) -> Result<Vec<String>, TagError> {
@@ -111,11 +111,11 @@ mod tests {
     }
 
     #[test]
-    fn a_tag_is_at_most_sixty_four_characters() {
-        assert!(Tags::parse(&"a".repeat(64)).is_ok());
-        assert_eq!(Tags::parse(&"a".repeat(65)), Err(TagError::TooLong));
+    fn a_tag_is_at_most_two_hundred_fifty_six_characters() {
+        assert!(Tags::parse(&"a".repeat(256)).is_ok());
+        assert_eq!(Tags::parse(&"a".repeat(257)), Err(TagError::TooLong));
         // Characters, not bytes.
-        assert!(Tags::parse(&"\u{e9}".repeat(64)).is_ok());
+        assert!(Tags::parse(&"\u{e9}".repeat(256)).is_ok());
     }
 
     #[test]

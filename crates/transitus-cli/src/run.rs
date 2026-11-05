@@ -484,9 +484,13 @@ impl<'a> ScriptRun<'a> {
                     Some(self.args.script_label()),
                 ),
         );
-        let host: Arc<dyn Host> = Arc::new(HeadlessHost::with_vault(vault.clone()).with_export(
-            ScriptExport::new(&paths.data, &paths.config, STORE_BACKUPS),
-        ));
+        let host: Arc<dyn Host> = Arc::new(
+            HeadlessHost::with_vault(vault.clone()).with_export(ScriptExport::new(
+                &paths.data,
+                &paths.config,
+                STORE_BACKUPS,
+            )),
+        );
         let api = Api::open(&paths.data, locked, host.clone())
             .map_err(|err| Failure::internal(format!("the store cannot be opened: {err}")))?;
         let api = Arc::new(

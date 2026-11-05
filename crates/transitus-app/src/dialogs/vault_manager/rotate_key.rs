@@ -137,6 +137,7 @@ impl Question {
         self.error = Some(reason);
     }
 
+    #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }

@@ -1,6 +1,6 @@
 # Forbid RDP sessions without NLA (admin policy)
 
-Audience: administrators who manage Transitus through the admin policy (Windows registry or Linux policy files)
+Audience: administrators
 
 ## What it does
 
@@ -27,3 +27,12 @@ Any other value (a DWORD other than 0 or 1, a non-boolean TOML value) is ignored
 ## Smart card sign-in
 
 Smart card sign-in without NLA is a separate option with its own policy (`RdpSmartCardNlaFallback`, see [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md)). `RdpAllowTlsOnly` does not forbid it: a session that signs in with its card still turns NLA off for itself. To require NLA everywhere, set both policies to `0`
+
+## Check
+
+Read the value back (`Get-ItemProperty -Path "HKLM:SoftwarePoliciesTransitus"` on Windows, `cat /etc/transitus/policy.d/*.toml` on Linux), then start Transitus and open Settings. The section "Administrator policy problems" must not list `RdpAllowTlsOnly`; an entry there names the value, what was found and why it was rejected. [Apply policy and check it](deployment.md#apply-policy-and-check-it) shows the full procedure
+
+## Related
+
+- [Admin policy reference](policy-reference.md#what-each-setting-does) lists every setting and how locks combine with protocol profiles
+- [Deploy Transitus](deployment.md) covers installing and applying policy

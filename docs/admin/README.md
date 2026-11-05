@@ -1,6 +1,6 @@
 # Administrator guide
 
-Audience: administrators who deploy Transitus on managed machines, lock down its settings, or set up the sign-in methods it supports
+Audience: administrators
 
 Start with [deployment.md](deployment.md) to install and apply a first policy, then use [policy-reference.md](policy-reference.md) for every setting an administrator can manage. Policy always overrides what a user chose and locks the matching control
 
@@ -48,9 +48,3 @@ Start with [deployment.md](deployment.md) to install and apply a first policy, t
 | --- | --- |
 | Windows | `HKLM\Software\Policies\Transitus` |
 | Linux | `/etc/transitus/policy.d/*.toml`, the directory and files owned by root and not writable by group or others |
-
-## Known gaps
-
-- No policy key exists for legacy SSH algorithms, SSH port forwarding or turning diagnostic logging off
-- The Group Policy template has not been loaded into the Group Policy editor yet, and there is no Intune or MDM mapping
-- The Windows binaries are not Authenticode-signed

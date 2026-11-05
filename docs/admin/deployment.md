@@ -1,6 +1,6 @@
 # Deploy Transitus
 
-Audience: administrators who install Transitus on managed Windows and Linux machines, apply admin policy and check that it took effect
+Audience: administrators
 
 Transitus ships as an MSI and a portable zip for Windows, and as a `.deb`, an AppImage and a portable tarball for Linux. Every release is published at <https://gitlab.wobig.tech/applications/transitus/-/releases>. Policy is independent of the install type: the same registry key or policy directory applies to all of them ([policy-reference.md](policy-reference.md))
 
@@ -227,8 +227,8 @@ New-ItemProperty -Path $key -Name ProxyHost -PropertyType String -Value "proxy.e
 New-ItemProperty -Path $key -Name ProxyPort -PropertyType DWord -Value 3128 -Force | Out-Null
 ```
 
-## What was and was not verified
+## Test before you roll out
 
-- Policy names, accepted values, ownership check, merge order and every behaviour in the policy tables were read from the code and are covered by its unit tests
-- MSI scope handling and the property list come from `packaging/wix/main.wxs` and `packaging/wix/README`. No installer was run on a managed machine for this page, so test the silent commands once on a pilot machine
-- The Group Policy template has not been loaded into the Group Policy editor ([policy-reference.md](policy-reference.md#group-policy-templates))
+- Run the silent install commands once on a pilot machine before you stage them for a fleet
+- Load the Group Policy template into a test environment first ([policy-reference.md](policy-reference.md#group-policy-templates))
+- The property list comes from `packaging/wix/main.wxs` and `packaging/wix/README`

@@ -1,6 +1,6 @@
 # Cap terminal scrollback (admin policy)
 
-Audience: administrators who manage Transitus through the admin policy (Windows registry or Linux policy files)
+Audience: administrators
 
 ## What it does
 
@@ -24,3 +24,12 @@ Unmanaged, each session keeps what its own or inherited limit says
 | Linux | any `*.toml` file in `/etc/transitus/policy.d/`, key `terminal_scrollback_max_lines` | integer `0` to `100000` |
 
 The Windows templates list it as **Maximum terminal scrollback lines** under **Transitus**. A value outside the range (or of the wrong type) is never clamped: the setting stays unmanaged and the problem is reported as a policy issue
+
+## Check
+
+Read the value back (`Get-ItemProperty -Path "HKLM:SoftwarePoliciesTransitus"` on Windows, `cat /etc/transitus/policy.d/*.toml` on Linux), then start Transitus and open Settings. The section "Administrator policy problems" must not list `TerminalScrollbackMaxLines`; an entry there names the value, what was found and why it was rejected. [Apply policy and check it](deployment.md#apply-policy-and-check-it) shows the full procedure
+
+## Related
+
+- [Admin policy reference](policy-reference.md#what-each-setting-does) lists every setting and how locks combine with protocol profiles
+- [Deploy Transitus](deployment.md) covers installing and applying policy

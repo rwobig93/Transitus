@@ -1,6 +1,6 @@
 # Provide protocol profiles (admin policy)
 
-Audience: administrators who manage Transitus through the admin policy (Windows registry or Linux policy files)
+Audience: administrators
 
 ## What it does
 

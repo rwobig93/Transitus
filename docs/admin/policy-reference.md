@@ -1,6 +1,6 @@
 # Admin policy reference
 
-Audience: administrators who lock down or pre-configure Transitus for a managed fleet (Windows registry or Linux policy files)
+Audience: administrators
 
 Admin policy is a read-only settings source that always wins over what a user chose. A setting an administrator manages shows as locked in the Settings window, and scripts that use the local API cannot change the session fields it locks (the jump host or proxy, RDP clipboard, drive and smart card redirection, RDP smart card sign-in without NLA, RDP without NLA, SSH port forwarding, SSH forwards beyond loopback, SSH agent forwarding and SSH X11 forwarding). The source of truth for every name on this page is `crates/transitus-core/src/settings/policy.rs` (value names, accepted values) and `merge.rs` (which fields lock)
 
@@ -249,7 +249,7 @@ There is no ADMX for Linux, and no Intune or MDM policy mapping is shipped
 
 ## Controls that have no policy key
 
-These are enforced inside the code but have no registry value or TOML key, so an administrator cannot set them today
+These are enforced inside the code but have no registry value or TOML key, so an administrator cannot set them
 
 | Control | State |
 | --- | --- |

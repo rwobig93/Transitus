@@ -1,6 +1,6 @@
 # RD Gateway (administrators)
 
-Audience: administrators who give users an RD Gateway (Remote Desktop Gateway) to reach RDP servers, or who run the gateway Transitus connects through
+Audience: administrators
 
 Transitus connects RDP sessions through a Windows RD Gateway over HTTPS. Users set the gateway per session or inherit it from an RDP protocol profile, see [RD Gateway](../user/remote-desktop.md#rd-gateway) in the user guide. There is no policy key of its own: you hand out a gateway through a provided protocol profile
 

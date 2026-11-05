@@ -1,6 +1,6 @@
 # Turn off the local automation API (admin policy)
 
-Audience: administrators who manage Transitus through the admin policy (Windows registry or Linux policy files)
+Audience: administrators
 
 ## What it does
 
@@ -23,3 +23,12 @@ With `local_api_enabled` set to off, the API server does not start, whatever the
 | Linux | any `*.toml` file in `/etc/transitus/policy.d/`, key `local_api_enabled` | `false` turns the API off, `true` keeps it on and stops users from turning it off |
 
 Any other value (a DWORD other than 0 or 1, a non-boolean TOML value) is ignored: the policy stays unmanaged and the problem is reported as a policy issue. Unmanaged leaves the choice to the user (on by default)
+
+## Check
+
+Read the value back (`Get-ItemProperty -Path "HKLM:SoftwarePoliciesTransitus"` on Windows, `cat /etc/transitus/policy.d/*.toml` on Linux), then start Transitus and open Settings. The section "Administrator policy problems" must not list `LocalApiEnabled`; an entry there names the value, what was found and why it was rejected. [Apply policy and check it](deployment.md#apply-policy-and-check-it) shows the full procedure
+
+## Related
+
+- [Admin policy reference](policy-reference.md#what-each-setting-does) lists every setting and how locks combine with protocol profiles
+- [Deploy Transitus](deployment.md) covers installing and applying policy

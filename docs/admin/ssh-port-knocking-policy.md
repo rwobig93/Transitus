@@ -1,6 +1,6 @@
 # Forbid SSH port knocking (admin policy)
 
-Audience: administrators who manage Transitus through the admin policy (Windows registry or Linux policy files)
+Audience: administrators
 
 ## What it does
 
@@ -29,3 +29,12 @@ Unmanaged, `1` or `true` leaves the choice to each session
 | Linux | any `*.toml` file in `/etc/transitus/policy.d/`, key `ssh_port_knocking` | `false` forbids, `true` allows |
 
 The Windows templates list it as **Allow SSH port knocking** under **Transitus**. Any other value (a DWORD other than 0 or 1, a non-boolean TOML value) is ignored: the policy stays unmanaged and the problem is reported as a policy issue
+
+## Check
+
+Read the value back (`Get-ItemProperty -Path "HKLM:SoftwarePoliciesTransitus"` on Windows, `cat /etc/transitus/policy.d/*.toml` on Linux), then start Transitus and open Settings. The section "Administrator policy problems" must not list `SshPortKnocking`; an entry there names the value, what was found and why it was rejected. [Apply policy and check it](deployment.md#apply-policy-and-check-it) shows the full procedure
+
+## Related
+
+- [Admin policy reference](policy-reference.md#what-each-setting-does) lists every setting and how locks combine with protocol profiles
+- [Deploy Transitus](deployment.md) covers installing and applying policy

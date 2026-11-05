@@ -1,6 +1,6 @@
 # Forbid SSH forwarding (admin policy)
 
-Audience: administrators who manage Transitus through the admin policy (Windows registry or Linux policy files)
+Audience: administrators
 
 ## What it does
 
@@ -39,3 +39,12 @@ The Windows templates group the four policies under **Transitus > SSH forwarding
 - Per-host allow lists: a switch applies to every SSH session
 - The trusted X11 confirmation, which is a separate per-connection step; with X11 forwarding turned off by the policy users are not asked
 - SFTP, SCP and the rest of the SSH session are not affected
+
+## Check
+
+Read the value back (`Get-ItemProperty -Path "HKLM:SoftwarePoliciesTransitus"` on Windows, `cat /etc/transitus/policy.d/*.toml` on Linux), then start Transitus and open Settings. The section "Administrator policy problems" must not list `SshPortForwarding`; an entry there names the value, what was found and why it was rejected. [Apply policy and check it](deployment.md#apply-policy-and-check-it) shows the full procedure
+
+## Related
+
+- [Admin policy reference](policy-reference.md#what-each-setting-does) lists every setting and how locks combine with protocol profiles
+- [Deploy Transitus](deployment.md) covers installing and applying policy

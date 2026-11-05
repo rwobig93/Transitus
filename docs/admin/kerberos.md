@@ -1,6 +1,8 @@
 # Kerberos (GSSAPI) single sign-on for SSH
 
-Audience: administrators and testers of `gssapi-with-mic` authentication (`crates/transitus-ssh/src/gssapi.rs`)
+Audience: administrators
+
+This page explains how Transitus signs in to SSH servers with Kerberos tickets (`gssapi-with-mic`), what a Linux host needs and how to test it against Active Directory
 
 ## How it works
 
@@ -16,7 +18,7 @@ Credential delegation (forwardable tickets) is off by default and is enabled onl
 
 ## Linux packaging and runtime
 
-- Nothing links against Kerberos at build time: no `libkrb5-dev`, `pkg-config` or libclang is required, and `ci/linux/Dockerfile` needs no change
+- Nothing links against Kerberos at build time: no `libkrb5-dev`, `pkg-config` or libclang is required
 - At run time the library is loaded on demand: `libgssapi_krb5.so.2` (Debian/Ubuntu `libgssapi-krb5-2`, Fedora `krb5-libs`) or Heimdal `libgssapi.so.3`
 - Packages should list it as a recommended (not required) dependency, so hosts without Kerberos still install and run
 - Tickets must exist for the user running Transitus: `kinit user@REALM`, or SSSD/`pam_sss` on domain-joined hosts
@@ -45,6 +47,10 @@ A container KDC cannot reproduce Active Directory, so run these on a domain-join
    - server registered under a non-`host` class - set `KerberosConfig::service_class`
    - duplicate SPNs on two accounts (`setspn -X`) - the KDC refuses the ticket, expect fall-through
 5. Delegation on (per session): on an account and service marked "trusted for delegation" verify a forwardable TGT arrives (`klist` on the server); on an account not trusted verify authentication still succeeds without delegation
-6. Windows vs Linux delegation parity (Win32-OpenSSH#1606): repeat step 5 with constrained delegation (resource-based, protocol transition) on both clients and record differences - Windows SSPI and MIT/Heimdal GSSAPI decide delegation differently, so do not assume identical results
+6. Windows vs Linux delegation parity (Win32-OpenSSH#1606): repeat the delegation check above with constrained delegation (resource-based, protocol transition) on both clients and record differences - Windows SSPI and MIT/Heimdal GSSAPI decide delegation differently, so do not assume identical results
 7. Cross-realm: connect from a client in one realm to a server in a trusted realm - needs `[capaths]` on Linux and works transparently on Windows
 8. Clock skew beyond 5 minutes - authentication must fall through, not hang
+
+## Code
+
+Code: `crates/transitus-ssh/src/gssapi.rs`

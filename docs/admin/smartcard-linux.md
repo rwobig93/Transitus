@@ -1,10 +1,12 @@
 # Smart card access on Linux (pcscd + polkit)
 
-Audience: administrators setting up Transitus's PC/SC (`crates/transitus-smartcard/src/pcsc.rs`) or PKCS#11 (`pkcs11.rs`) smart card support for a non-root user or service account on Linux
+Audience: administrators
+
+This page shows how to give a non-root user or service account access to smart cards on Linux, for the PC/SC and PKCS#11 support in Transitus
 
 ## `pcscd` is required
 
-Unlike Windows (WinSCard, a built-in service), Linux needs `pcscd` (pcsc-lite's resource manager daemon) running and reachable before this crate's `PcscService::connect` can establish a context - install the distro's `pcscd`/`pcsc-lite` package and make sure the service is enabled (`systemctl enable --now pcscd`). Without it, `PcscService::connect` returns `PcscError::ServiceUnavailable` rather than panicking - see `pcsc.rs`'s own tests for that mapping
+Unlike Windows (WinSCard, a built-in service), Linux needs `pcscd` (pcsc-lite's resource manager daemon) running and reachable before Transitus can establish a PC/SC context - install the distro's `pcscd`/`pcsc-lite` package and make sure the service is enabled (`systemctl enable --now pcscd`). Without it, Transitus reports the smart card service as unavailable
 
 ## polkit gates access by default
 
@@ -56,3 +58,7 @@ A saved SSH session can name one key on one card (`smartcard_key` in the session
 
 - polkit rule file location and action IDs (`org.debian.pcsc-lite.access_pcsc`/`access_card`), checked 2026-09-28: [Red Hat Enterprise Linux 9 - Controlling access to smart cards using polkit](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/assembly_controlling-access-to-smart-cards-using-polkit_security-hardening)
 - Worked rule examples (user- and reader-scoped), default-restrictive behavior for non-local users, checked 2026-09-28: [pcsc-lite and polkit](https://blog.apdu.fr/posts/2023/11/pcsc-lite-and-polkit/)
+
+## Code
+
+Code: `crates/transitus-smartcard/src/pcsc.rs` (PC/SC), `crates/transitus-smartcard/src/pkcs11.rs` (PKCS#11)

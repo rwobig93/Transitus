@@ -1,6 +1,6 @@
 # SmartScreen, Mark of the Web and unsigned binaries
 
-Audience: administrators who deploy Transitus on Windows and need to know what Windows shows users, and what they can and cannot do about it
+Audience: administrators
 
 Transitus does not sign its Windows binaries. `transitus.exe`, `transitus-cli.exe` and the MSI carry no Authenticode signature, and there is no signing step in the build (`xtask package` and the release pipeline). The minisign signature on `release-manifest.json` is a different thing: Transitus's own updater checks it, Windows never does. This page is informational. It describes Windows behaviour and does not change what Transitus does
 
@@ -36,7 +36,7 @@ Nothing in Transitus enrolls it with SmartScreen, AppLocker or WDAC. These are t
 - If you use AppLocker or WDAC, there is no publisher to trust, so allow by file hash (one rule per executable per release: `transitus.exe`, `transitus-cli.exe` and any executable in the bundled `python-runtime` folder your rule set covers) or by path. A path rule on a per-machine install under Program Files is reasonable. A path rule on a folder users can write to lets any user-placed program run, so avoid it. A per-user MSI install lives under the user's own profile, which is such a folder
 - Do not advise users to switch SmartScreen off. A blanket exception costs more protection than one allowed application
 
-Every update changes the file hashes, so hash rules need refreshing with each release. Plan that into your release intake. Updates from inside the app change the hashes too ([updates](../user/updates.md)), unless you turn them off ([update check policy](update-check-policy.md))
+Every update changes the file hashes, so hash rules need refreshing with each release. Include that in your release intake. Updates from inside the app change the hashes too ([updates](../user/updates.md)), unless you turn them off ([update check policy](update-check-policy.md))
 
 ## What the signatures you do get cover
 
@@ -46,4 +46,4 @@ Every update changes the file hashes, so hash rules need refreshing with each re
 | `SHA256SUMS` | The package bytes you downloaded | You, with `sha256sum` or `Get-FileHash` |
 | Authenticode | Nothing: not used | Windows, which is why SmartScreen warns |
 
-Together the manifest signature and the checksums tell you that a package is the one the maintainer published. They do not give you a publisher identity that Windows understands, and an unsigned binary can never reach the reputation a signed one can inherit between versions. If your policy requires signed software, Transitus does not meet it today
+Together the manifest signature and the checksums tell you that a package is the one the maintainer published. They do not give you a publisher identity that Windows understands, and an unsigned binary can never reach the reputation a signed one can inherit between versions. If your policy requires signed software, Transitus does not meet it

@@ -1,6 +1,6 @@
 # RDP WebAuthn redirection
 
-Audience: administrators who decide whether Remote Desktop sessions may use the security keys and Windows Hello of the user's computer
+Audience: administrators
 
 WebAuthn redirection lets a website or app inside a Remote Desktop session sign in with a security key or passkey on the computer running Transitus. It serves sign-ins inside the remote session, such as a browser on the server; it does not sign in to the Remote Desktop session itself, which still uses NLA and the session's credential. It is off by default and each session turns it on for itself
 

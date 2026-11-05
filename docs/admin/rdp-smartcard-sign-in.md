@@ -1,6 +1,6 @@
 # Smart card sign-in to RDP servers
 
-Audience: administrators and users who sign in to Windows RDP servers with a smart card (for example a YubiKey PIV with a certificate from AD CS)
+Audience: administrators and users
 
 Transitus cannot sign in with a smart card through Network Level Authentication (NLA). A session can instead redirect the local reader and turn NLA off for itself, so you sign in with the card at the server's own Windows sign-in screen. Every other session keeps NLA
 
@@ -52,4 +52,4 @@ Smart card redirection as a whole is controlled separately by `RdpSmartCardRedir
 
 - Smart card sign-in through NLA (PKINIT) is not available: IronRDP needs the card's private key in software, which a real card never releases
 - PIN pad readers cannot take the PIN on the pad; type it into the remote sign-in screen
-- Smart card sign-in through the redirected reader has not yet been checked against a Windows Server; xrdp servers have no Windows smart card sign-in
+- Smart card sign-in through the redirected reader is untested against a Windows Server; xrdp servers have no Windows smart card sign-in

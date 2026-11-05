@@ -171,6 +171,19 @@ cargo xtask screenshots --output docs/images    # somewhere else
 - The app refuses to run a request outside portable mode, so a run never touches a real profile. Run it by hand from a staged folder with `TRANSITUS_DEV_SCREENSHOT=<directory>,<scenario or all>` (and `TRANSITUS_DEV_SCREENSHOT_SCALE`) in a build with the feature
 - The images in `docs/assets/screenshots/` are the output of `cargo xtask screenshots --scale 2 --output <directory>`, copied under the same names (the scenario names) and linked relatively from the README and `docs/user/`. Regenerate and recopy them after a visible GUI change, open every PNG to check that only fictional `*.example.test` content shows, and keep the set small (about 1.5 MB at present, no LFS): run `oxipng -o 4 --strip safe` over them when it is installed. Remote desktop shots (RDP, VNC, the full-screen action bar) have no scenario because they need a live peer
 
+## Reproducing a lost graphics device
+
+A driver update or reset can take the graphics device away from a running window. Reproduce it without admin rights in a build with the dev-only `gpu-fault-injection` feature
+
+```bash
+TRANSITUS_DEV_GPU_FAULT=idle:10 cargo run --bin transitus --features gpu-fault-injection
+```
+
+- `idle:<secs>` destroys the device from a thread between frames: the window stops drawing and the log shows the `rendering stopped` line
+- `present:<secs>` destroys it inside the first frame prepared after that time, the path that panics in wgpu 27 (best seen with `WGPU_BACKEND=dx12`): the window closes, then a message box appears, and the process exits with code 76
+- Every window holds an invisible 1x1 probe (`widgets/gpu_probe.rs`) that counts devices and prepared frames
+- The feature is listed in `dev-only-features` of the root `Cargo.toml` like `screenshots`, and the release guard fails when a default binary carries its marker `TRANSITUS-DEV-GPU-FAULT-ENABLED`
+
 ## API documentation
 
 Rustdoc is the reference for crate internals. Build and open it with

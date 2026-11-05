@@ -418,3 +418,4 @@ No prose, no exhaustive file listings.
 - .claude/memories/repo/build-and-ci.md - verified xtask, packaging and local CI gotchas
 - .claude/memories/repo/agent-brief-template.md - brief for parallel worktree implementation agents (checkout, CI, signed one-commit, Linux clippy, semgrep baseline, disk hygiene rules)
 - temp/ - gitignored: todo/ plans, finished/ done plans and research-2026-10/, backlog.md, human-review/ (see CLAUDE.md)
+- crates/transitus-app/src/widgets/gpu_probe.rs - invisible 1x1 shader in every window (App::view stack): device generation + prepared frames counters; dev-only `gpu-fault-injection` feature (TRANSITUS_DEV_GPU_FAULT=present|idle:<secs>) destroys the wgpu device; docs/dev/build.md

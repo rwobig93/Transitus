@@ -31,6 +31,11 @@ e2e-update-hooks = ["transitus-update/e2e-test-hooks"]
 # Dev-only: never in a release package, enforced by the dev-only features check of `xtask lint`.
 screenshots = []
 
+# Destroys the graphics device on demand (`TRANSITUS_DEV_GPU_FAULT`, `widgets/gpu_probe.rs`) to
+# reproduce device loss. Dev-only: never in a release package, enforced by the dev-only features
+# check of `xtask lint`.
+gpu-fault-injection = []
+
 # Consumed by `cargo deb` (invoked from xtask/src/commands/package/deb.rs).
 # `transitus-cli`'s binary and the staged THIRD-PARTY-NOTICES/python-runtime/python-client
 # (produced by PackageLayout into target/package/stage/deb/, a fixed path

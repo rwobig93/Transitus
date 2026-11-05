@@ -12,6 +12,7 @@ pub mod failure_panel;
 pub mod filter_select;
 pub mod focus_ops;
 pub mod focus_report;
+pub mod gpu_probe;
 pub mod hover_row;
 pub mod icon;
 pub mod key_button;

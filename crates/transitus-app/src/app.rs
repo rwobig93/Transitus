@@ -71,7 +71,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use iced::theme::Mode;
-use iced::widget::{column, mouse_area, space};
+use iced::widget::{column, mouse_area, space, stack};
 use iced::{Element, Length, Subscription, Task, system, window};
 use transitus_core::logging::GraphicsSignals;
 use transitus_core::model::SessionId;
@@ -148,6 +148,7 @@ use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, contex
 use crate::widgets::failure_panel::FailureReport;
 use crate::widgets::focus_ops::unfocus_all;
 use crate::widgets::focus_report::focus_report;
+use crate::widgets::gpu_probe::GpuProbe;
 use crate::widgets::named_button::TipDelay;
 use crate::widgets::terminal::{Fonts, InputConfig, TerminalTheme};
 use crate::widgets::ui::{Pill, PillKind};
@@ -2486,7 +2487,7 @@ impl App {
     /// is inside the frame, so its buttons and resize zones stay usable.
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
         let view = self.framed_view(window);
-        match self.windows.role(window) {
+        let view = match self.windows.role(window) {
             // While a dialog is open elsewhere, or a file-manager tab or connect prompt moves
             // focus in another workspace window, Tab must not leave it for this window, so its
             // focusable widgets (title bar included) are hidden from focus traversal.
@@ -2498,7 +2499,10 @@ impl App {
                         .is_some_and(|tabbing| tabbing != window),
             ),
             _ => view,
-        }
+        };
+        // An invisible 1x1 shader in the top-left corner of every window: whichever window draws
+        // first registers the graphics device with the probe.
+        stack![view, GpuProbe::element()].into()
     }
 
     fn framed_view(&self, window: window::Id) -> Element<'_, Message> {

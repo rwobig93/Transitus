@@ -207,6 +207,11 @@ impl FeaturePass {
             features: "screenshots",
             tests: false,
         },
+        FeaturePass {
+            package: "transitus-app",
+            features: "gpu-fault-injection",
+            tests: false,
+        },
     ];
 
     /// `-p <package> --features <features>`, to append to a cargo command.

@@ -6,6 +6,13 @@ from typing import Any, Literal, NotRequired, TypeAlias, TypedDict
 # A secret the user typed, held by Transitus for this run only: a string that prints as `<secret>`; pass it as the `secret_input` handle of `tabs.run_command` or the `passphrase` of `export.write`.
 from .handles import SecretHandle
 
+class AddForwardRequest(TypedDict):
+	"""Starts a port forward on a connected SSH tab."""
+
+	forward: PortForwardSpec
+	"""The forward, as a saved session stores it. A SOCKS forward that asks for a login names the vault password entry it reads it from (`credential`); a login is never typed into the call."""
+	tab: TabId
+
 AlgorithmChoice: TypeAlias = str | InlineAlgorithms
 
 class ApiError(TypedDict):
@@ -556,6 +563,22 @@ class FormRequest(TypedDict):
 
 # A form value, as a default or an answer. The variant order is the order JSON is tried in, so `3` is an integer and `3.5` a number.
 FormValue: TypeAlias = bool | int | float | str | list[str]
+
+class ForwardInfo(TypedDict):
+	"""A port forward running on a tab's connection."""
+
+	destination: NotRequired[str | None]
+	"""Where connections go, as `host:port`; null for a SOCKS proxy."""
+	id: int
+	"""Names the forward for `tabs.remove_forward` for as long as the tab lives; a reconnect starts the saved forwards under new ids."""
+	kind: ForwardType
+	listen: str
+	"""The address the forward listens on; for a remote forward, on the server."""
+	port: int
+	"""The port it listens on, as chosen by the system or the server when the forward asked for port 0."""
+
+# Which kind of forward is running.
+ForwardType: TypeAlias = Literal["local", "remote", "dynamic"]
 
 class Frame(TypedDict):
 	"""One stack frame of a script error, as far as the engine reports it."""
@@ -1581,6 +1604,13 @@ class RemoteDesktopUiSettings(TypedDict):
 
 	action_bar: bool
 
+class RemoveForwardRequest(TypedDict):
+	"""Stops a port forward of a connected SSH tab."""
+
+	id: int
+	"""The `id` of a forward `tabs.forwards` or `tabs.add_forward` returned."""
+	tab: TabId
+
 class RenameFolderRequest(TypedDict):
 	id: FolderId
 	name: str
@@ -2422,6 +2452,12 @@ class TransitusTabs:
 		"""Waits until a terminal tab shows a pattern, failing after the mandatory timeout. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`."""
 	def run_command(self, *, command: str, max_output_bytes: int = ..., mode: RunMode = ..., secret_input: SecretInput | None = ..., shell: ShellOptions | None = ..., strip_ansi: bool = ..., tab: TabId, timeout_ms: int) -> CommandOutput:
 		"""Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`."""
+	def forwards(self, *, tab: TabId) -> builtins.list[ForwardInfo]:
+		"""The port forwards running on a connected SSH tab, oldest first. Needs the `tabs:forward` scope. SSH tabs only; any other tab fails with `invalid_request`."""
+	def add_forward(self, *, forward: PortForwardSpec, tab: TabId) -> ForwardInfo:
+		"""Starts a port forward on a connected SSH tab and returns it with the port it got. Needs the `tabs:forward` scope. The forward lasts for the tab's current connection only: it is not saved to the session and a reconnect starts the saved forwards again. The administrator policy applies as for a saved forward (forwarding switched off, binds beyond loopback forbidden), at most 32 forwards run per session, and a SOCKS forward with a login reads it from the vault password entry its `credential` names, which must be unlocked. A held tab refuses it with `tab_busy`."""
+	def remove_forward(self, *, id: int, tab: TabId) -> None:
+		"""Stops a port forward of a connected SSH tab by the id `tabs.forwards` or `tabs.add_forward` returned. Needs the `tabs:forward` scope. A held tab refuses it with `tab_busy`."""
 
 class TransitusBroadcast:
 	def send(self, *, keys: bool = ..., line_ending: LineEnding | None = ..., target: BroadcastTarget, text: str) -> BroadcastResult:

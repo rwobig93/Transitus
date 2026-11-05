@@ -86,6 +86,11 @@ pub enum Scope {
     /// credentials. There is no scope that imports one.
     #[serde(rename = "export:write")]
     ExportWrite,
+    /// List, start and stop the port forwards of a connected SSH tab (`tabs.forwards`,
+    /// `tabs.add_forward`, `tabs.remove_forward`). A forward opens a listener, so it has a scope
+    /// of its own; the administrator's forwarding policy still applies.
+    #[serde(rename = "tabs:forward")]
+    TabsForward,
     /// Ask the user questions in dialogs (`ui.*`); reaches nothing else.
     #[serde(rename = "ui:prompt")]
     UiPrompt,
@@ -101,7 +106,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 13] = [
+    pub const ALL: [Scope; 14] = [
         Scope::SessionsRead,
         Scope::SessionsWrite,
         Scope::ProfilesWrite,
@@ -112,6 +117,7 @@ impl Scope {
         Scope::SecretsRead,
         Scope::SecretsWrite,
         Scope::ExportWrite,
+        Scope::TabsForward,
         Scope::UiPrompt,
         Scope::TabsAny,
         Scope::TabsLocal,
@@ -160,6 +166,7 @@ impl Scope {
             R::GetScriptSecret(_) => Some(Scope::SecretsRead),
             R::SetScriptSecret(_) => Some(Scope::SecretsWrite),
             R::WriteExport(_) => Some(Scope::ExportWrite),
+            R::Forwards(_) | R::AddForward(_) | R::RemoveForward(_) => Some(Scope::TabsForward),
             R::Confirm(_)
             | R::Select(_)
             | R::Choose(_)
@@ -182,6 +189,7 @@ impl Scope {
             Scope::SecretsRead => "secrets:read",
             Scope::SecretsWrite => "secrets:write",
             Scope::ExportWrite => "export:write",
+            Scope::TabsForward => "tabs:forward",
             Scope::UiPrompt => "ui:prompt",
             Scope::TabsAny => "tabs:any",
             Scope::TabsLocal => "tabs:local",
@@ -887,11 +895,39 @@ mod tests {
                 "secrets:read",
                 "secrets:write",
                 "export:write",
+                "tabs:forward",
                 "ui:prompt",
                 "tabs:any",
                 "tabs:local"
             ])
         );
+    }
+
+    #[test]
+    fn each_forward_call_needs_the_forward_scope_and_no_other() {
+        for (method, params) in [
+            ("tabs.forwards", serde_json::json!({ "tab": 1 })),
+            (
+                "tabs.add_forward",
+                serde_json::json!({
+                    "tab": 1,
+                    "forward": { "kind": "local", "remote_host": "db", "remote_port": 5432 },
+                }),
+            ),
+            (
+                "tabs.remove_forward",
+                serde_json::json!({ "tab": 1, "id": 2 }),
+            ),
+        ] {
+            let request = Request::from_json(method, params).expect("request");
+
+            assert_eq!(
+                Scope::required_for(&request),
+                Some(Scope::TabsForward),
+                "{method}"
+            );
+        }
+        assert_eq!(Scope::TabsForward.as_str(), "tabs:forward");
     }
 
     #[test]
@@ -1018,7 +1054,7 @@ mod tests {
 
     #[test]
     fn every_scope_round_trips_through_its_wire_name() {
-        assert_eq!(Scope::ALL.len(), 13);
+        assert_eq!(Scope::ALL.len(), 14);
         assert_eq!(
             serde_json::from_value::<Scope>(serde_json::json!("tabs:local")).expect("parse"),
             Scope::TabsLocal

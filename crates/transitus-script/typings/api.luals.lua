@@ -1,6 +1,11 @@
 ---@meta
 -- Transitus automation API 1.5 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
+--- Starts a port forward on a connected SSH tab.
+---@class AddForwardRequest
+---@field forward PortForwardSpec # The forward, as a saved session stores it. A SOCKS forward that asks for a login names the vault password entry it reads it from (`credential`); a login is never typed into the call.
+---@field tab TabId
+
 ---@alias AlgorithmChoice string|InlineAlgorithms
 
 --- An error from one API operation, the same for every language and transport.
@@ -447,6 +452,20 @@
 
 --- A form value, as a default or an answer. The variant order is the order JSON is tried in, so `3` is an integer and `3.5` a number.
 ---@alias FormValue boolean|integer|number|string|string[]
+
+--- A port forward running on a tab's connection.
+---@class ForwardInfo
+---@field destination? string # Where connections go, as `host:port`; null for a SOCKS proxy.
+---@field id integer # Names the forward for `tabs.remove_forward` for as long as the tab lives; a reconnect starts the saved forwards under new ids.
+---@field kind ForwardType
+---@field listen string # The address the forward listens on; for a remote forward, on the server.
+---@field port integer # The port it listens on, as chosen by the system or the server when the forward asked for port 0.
+
+--- Which kind of forward is running.
+---@alias ForwardType
+---| "local" # Listens on this computer and connects onward from the server (`-L`).
+---| "remote" # Listens on the server and connects onward from this computer (`-R`).
+---| "dynamic" # A SOCKS proxy on this computer (`-D`).
 
 --- One stack frame of a script error, as far as the engine reports it.
 ---@class Frame
@@ -1320,6 +1339,11 @@
 ---@class RemoteDesktopUiSettings
 ---@field action_bar boolean
 
+--- Stops a port forward of a connected SSH tab.
+---@class RemoveForwardRequest
+---@field id integer # The `id` of a forward `tabs.forwards` or `tabs.add_forward` returned.
+---@field tab TabId
+
 ---@class RenameFolderRequest
 ---@field id FolderId
 ---@field name string
@@ -2019,6 +2043,9 @@
 ---@field read_text fun(params: ReadTextRequest): TextPage # A page of a terminal tab's text (the history, and the screen when asked) from an absolute row index, so a script continues where its last read ended and learns when rows were evicted in between. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.
 ---@field wait_for fun(params: WaitForRequest): WaitMatch # Waits until a terminal tab shows a pattern, failing after the mandatory timeout. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.
 ---@field run_command fun(params: RunCommandRequest): CommandOutput # Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`.
+---@field forwards fun(params: TabRequest): ForwardInfo[] # The port forwards running on a connected SSH tab, oldest first. Needs the `tabs:forward` scope. SSH tabs only; any other tab fails with `invalid_request`.
+---@field add_forward fun(params: AddForwardRequest): ForwardInfo # Starts a port forward on a connected SSH tab and returns it with the port it got. Needs the `tabs:forward` scope. The forward lasts for the tab's current connection only: it is not saved to the session and a reconnect starts the saved forwards again. The administrator policy applies as for a saved forward (forwarding switched off, binds beyond loopback forbidden), at most 32 forwards run per session, and a SOCKS forward with a login reads it from the vault password entry its `credential` names, which must be unlocked. A held tab refuses it with `tab_busy`.
+---@field remove_forward fun(params: RemoveForwardRequest) # Stops a port forward of a connected SSH tab by the id `tabs.forwards` or `tabs.add_forward` returned. Needs the `tabs:forward` scope. A held tab refuses it with `tab_busy`.
 
 ---@class TransitusBroadcast
 ---@field send fun(params: BroadcastRequest): BroadcastResult # Sends text to several tabs at once (multi-session send); a VNC tab is typed as key presses, and one that cannot take the text is left out of the result.

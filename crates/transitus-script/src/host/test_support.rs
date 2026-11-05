@@ -572,6 +572,20 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
             Scope::TabsWrite,
         ),
         ("tabs.disconnect", json!({ "tab": 1 }), Scope::TabsWrite),
+        ("tabs.forwards", json!({ "tab": 1 }), Scope::TabsForward),
+        (
+            "tabs.add_forward",
+            json!({
+                "tab": 1,
+                "forward": { "kind": "local", "remote_host": "db", "remote_port": 5432 },
+            }),
+            Scope::TabsForward,
+        ),
+        (
+            "tabs.remove_forward",
+            json!({ "tab": 1, "id": 1 }),
+            Scope::TabsForward,
+        ),
         (
             "tabs.send_text",
             json!({ "tab": 1, "text": "x" }),
@@ -839,7 +853,12 @@ impl Lang {
         let mut fixture = Fixture::new();
         fixture.tab = Some(TabId(1));
         let bar = ButtonBarId::random().0.to_string();
-        let scopes = [Scope::TabsRead, Scope::TabsWrite, Scope::TabsExec];
+        let scopes = [
+            Scope::TabsRead,
+            Scope::TabsWrite,
+            Scope::TabsExec,
+            Scope::TabsForward,
+        ];
         let calls = |tab: u64| {
             [
                 ("tabs.send_text", json!({ "tab": tab, "text": "x" })),
@@ -855,6 +874,15 @@ impl Lang {
                     json!({ "tab": tab, "command": "uptime", "timeout_ms": 50 }),
                 ),
                 ("tabs.disconnect", json!({ "tab": tab })),
+                ("tabs.forwards", json!({ "tab": tab })),
+                (
+                    "tabs.add_forward",
+                    json!({
+                        "tab": tab,
+                        "forward": { "kind": "dynamic" },
+                    }),
+                ),
+                ("tabs.remove_forward", json!({ "tab": tab, "id": 1 })),
                 (
                     "button_bars.invoke",
                     json!({ "tab": tab, "bar": bar, "button": 0 }),

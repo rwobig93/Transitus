@@ -7,11 +7,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    ButtonBarId, CredentialRef, ScriptIdentity, ScriptSecretName, SessionId,
+    ButtonBarId, CredentialRef, PortForwardSpec, ScriptIdentity, ScriptSecretName, SessionId,
 };
 
 use super::error::{ApiError, ErrorKind};
 use super::export::{ExportJob, ExportWritten};
+use super::forwards::ForwardInfo;
 use super::model::{
     CommandOutput, RunInfo, ScreenText, SendResult, TabId, TabInfo, VaultMatch, WaitMatch,
 };
@@ -376,6 +377,27 @@ pub trait Host: Send + Sync {
 
     fn disconnect(&self, tab: TabId) -> HostFuture<'_, ()>;
 
+    // Port forwards of a connected SSH tab. [`super::Api`] has checked the scope, the tab
+    // binding, any hold on the tab and that the forward is well formed; the host checks the
+    // rest as the UI does (an SSH tab that is connected, the administrator policy, the SOCKS
+    // login, the limit of 32), applies a change to the current connection only and never saves
+    // it to the session. A host without live forwards keeps these defaults.
+
+    /// The forwards running on `tab`, oldest first.
+    fn forwards(&self, _tab: TabId) -> HostFuture<'_, Vec<ForwardInfo>> {
+        Box::pin(async { Err(no_live_forwards()) })
+    }
+
+    /// Starts `spec` on `tab`'s current connection and resolves with it and its resolved port.
+    fn add_forward(&self, _tab: TabId, _spec: PortForwardSpec) -> HostFuture<'_, ForwardInfo> {
+        Box::pin(async { Err(no_live_forwards()) })
+    }
+
+    /// Stops forward `id` of `tab`'s current connection.
+    fn remove_forward(&self, _tab: TabId, _id: u64) -> HostFuture<'_, ()> {
+        Box::pin(async { Err(no_live_forwards()) })
+    }
+
     /// Writes bytes to the tab's terminal input path, the same one typing uses; a VNC tab is typed
     /// into with the text and keys the bytes stand for, and reports how many characters it has
     /// no key for (a terminal tab reports none).
@@ -580,6 +602,13 @@ impl ScriptSecretAccess {
             Self::Write => "write",
         }
     }
+}
+
+fn no_live_forwards() -> ApiError {
+    ApiError::new(
+        ErrorKind::Unavailable,
+        "this host cannot change port forwards",
+    )
 }
 
 fn no_script_secrets() -> ApiError {

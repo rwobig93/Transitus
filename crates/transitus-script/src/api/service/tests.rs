@@ -21,6 +21,7 @@ use crate::api::validators::ProfileValidators;
 use crate::api::{BroadcastCaller, LocalShellAccess, TabHolder};
 
 mod export;
+mod forwards;
 mod local_shell;
 mod locks;
 mod profiles;
@@ -81,6 +82,10 @@ struct FakeHost {
     script_vault: script_secrets::FakeVault,
     /// The exports that reached the host.
     exports: Mutex<Vec<(CallOrigin, ExportJob)>>,
+    /// The live forward calls that reached the host, by name and tab.
+    forward_calls: Mutex<Vec<(&'static str, TabId)>>,
+    /// Why `add_forward` fails; it succeeds when absent.
+    forward_refusal: Option<(ErrorKind, String)>,
 }
 
 impl Host for FakeHost {
@@ -109,6 +114,40 @@ impl Host for FakeHost {
     }
 
     fn disconnect(&self, _tab: TabId) -> HostFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn forwards(&self, tab: TabId) -> HostFuture<'_, Vec<crate::api::ForwardInfo>> {
+        self.forward_calls
+            .lock()
+            .expect("lock")
+            .push(("forwards", tab));
+        Box::pin(async { Ok(vec![forwards::info(1, 8080)]) })
+    }
+
+    fn add_forward(
+        &self,
+        tab: TabId,
+        _spec: domain::PortForwardSpec,
+    ) -> HostFuture<'_, crate::api::ForwardInfo> {
+        self.forward_calls
+            .lock()
+            .expect("lock")
+            .push(("add_forward", tab));
+        let refusal = self.forward_refusal.clone();
+        Box::pin(async move {
+            match refusal {
+                Some((kind, message)) => Err(ApiError::new(kind, message)),
+                None => Ok(forwards::info(2, 9090)),
+            }
+        })
+    }
+
+    fn remove_forward(&self, tab: TabId, _id: u64) -> HostFuture<'_, ()> {
+        self.forward_calls
+            .lock()
+            .expect("lock")
+            .push(("remove_forward", tab));
         Box::pin(async { Ok(()) })
     }
 

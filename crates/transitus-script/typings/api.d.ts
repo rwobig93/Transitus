@@ -1,5 +1,12 @@
 // Transitus automation API 1.5 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
+/** Starts a port forward on a connected SSH tab. */
+export interface AddForwardRequest {
+	/** The forward, as a saved session stores it. A SOCKS forward that asks for a login names the vault password entry it reads it from (`credential`); a login is never typed into the call. */
+	forward: PortForwardSpec;
+	tab: TabId;
+}
+
 export type AlgorithmChoice = string | InlineAlgorithms;
 
 /** An error from one API operation, the same for every language and transport. */
@@ -550,6 +557,28 @@ export interface FormRequest {
 
 /** A form value, as a default or an answer. The variant order is the order JSON is tried in, so `3` is an integer and `3.5` a number. */
 export type FormValue = boolean | number | string | string[];
+
+/** A port forward running on a tab's connection. */
+export interface ForwardInfo {
+	/** Where connections go, as `host:port`; null for a SOCKS proxy. */
+	destination?: string | null;
+	/** Names the forward for `tabs.remove_forward` for as long as the tab lives; a reconnect starts the saved forwards under new ids. */
+	id: number;
+	kind: ForwardType;
+	/** The address the forward listens on; for a remote forward, on the server. */
+	listen: string;
+	/** The port it listens on, as chosen by the system or the server when the forward asked for port 0. */
+	port: number;
+}
+
+/** Which kind of forward is running. */
+export type ForwardType =
+	/** Listens on this computer and connects onward from the server (`-L`). */
+	| "local"
+	/** Listens on the server and connects onward from this computer (`-R`). */
+	| "remote"
+	/** A SOCKS proxy on this computer (`-D`). */
+	| "dynamic";
 
 /** One stack frame of a script error, as far as the engine reports it. */
 export interface Frame {
@@ -1141,6 +1170,13 @@ export interface RemoteDesktopUiOverrides {
 /** The resolved values of [`RemoteDesktopUiOverrides`]. */
 export interface RemoteDesktopUiSettings {
 	action_bar: boolean;
+}
+
+/** Stops a port forward of a connected SSH tab. */
+export interface RemoveForwardRequest {
+	/** The `id` of a forward `tabs.forwards` or `tabs.add_forward` returned. */
+	id: number;
+	tab: TabId;
 }
 
 export interface RenameFolderRequest {
@@ -2098,6 +2134,12 @@ export interface Transitus {
 		wait_for(params: WaitForRequest): Promise<WaitMatch>;
 		/** Runs a command on a terminal tab and returns what it printed, failing after the mandatory timeout: in exec mode on its own SSH channel, in shell mode typed into the tab. Remote display and file manager tabs are refused. A session that blocks scripts from reading its tabs (`scripts_read_blocked`) refuses it with `permission_denied`. */
 		run_command(params: RunCommandRequest): Promise<CommandOutput>;
+		/** The port forwards running on a connected SSH tab, oldest first. Needs the `tabs:forward` scope. SSH tabs only; any other tab fails with `invalid_request`. */
+		forwards(params: TabRequest): Promise<ForwardInfo[]>;
+		/** Starts a port forward on a connected SSH tab and returns it with the port it got. Needs the `tabs:forward` scope. The forward lasts for the tab's current connection only: it is not saved to the session and a reconnect starts the saved forwards again. The administrator policy applies as for a saved forward (forwarding switched off, binds beyond loopback forbidden), at most 32 forwards run per session, and a SOCKS forward with a login reads it from the vault password entry its `credential` names, which must be unlocked. A held tab refuses it with `tab_busy`. */
+		add_forward(params: AddForwardRequest): Promise<ForwardInfo>;
+		/** Stops a port forward of a connected SSH tab by the id `tabs.forwards` or `tabs.add_forward` returned. Needs the `tabs:forward` scope. A held tab refuses it with `tab_busy`. */
+		remove_forward(params: RemoveForwardRequest): Promise<void>;
 	};
 	broadcast: {
 		/** Sends text to several tabs at once (multi-session send); a VNC tab is typed as key presses, and one that cannot take the text is left out of the result. */

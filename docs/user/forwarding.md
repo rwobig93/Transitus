@@ -45,6 +45,8 @@ Open **Details** in the status bar of a connected SSH tab and choose **Forwards.
 - A forward you add follows the same rules as a saved one: the administrator policy can forbid port forwarding or listening beyond loopback, a SOCKS login is read from the vault without asking, and a session carries at most 32 forwards. The window shows the lock and turns **Add forward** off when the policy forbids forwarding, and shows the reason under the form when a forward cannot start
 - The window closes when the tab disconnects or is closed
 
+Scripts with the `tabs:forward` scope do the same with `tabs.forwards`, `tabs.add_forward` and `tabs.remove_forward`, see [Change the forwards of a tab](scripting.md#change-the-forwards-of-a-tab)
+
 ## How forwards behave
 
 - **Loopback by default.** Local and dynamic forwards listen on `127.0.0.1` unless the row says otherwise. Listening on other addresses needs **Allow connections from other machines** on that row and is refused when the administrator policy forbids it. When it is allowed, the session shows a warning that the forward is reachable from other machines

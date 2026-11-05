@@ -360,6 +360,34 @@ else
 end
 ```
 
+### Change the forwards of a tab
+
+`tabs.forwards`, `tabs.add_forward` and `tabs.remove_forward` list, start and stop the port forwards of a connected SSH tab, as the **Forwards** window does. They need the `tabs:forward` scope, which no other scope includes because a forward opens a listener
+
+| Call | Parameters | Result |
+| --- | --- | --- |
+| `tabs.forwards` | `tab` | The running forwards, oldest first |
+| `tabs.add_forward` | `tab`, `forward` | The forward that started |
+| `tabs.remove_forward` | `tab`, `id` | Nothing |
+
+`forward` has the shape a session stores a forward in: `kind` is `local`, `remote` or `dynamic`, with `bind_addr`, `bind_port`, `remote_host`, `remote_port` (or `remote_bind_addr`, `remote_bind_port`, `local_host`, `local_port` for a remote forward) and `allow_non_loopback_bind`. A SOCKS forward that asks for a login sets `socks_auth_required` and names the vault password entry with `credential`; a login is never typed into the call. Each forward in the result has an `id`, its `kind`, the `listen` address, the `port` it got (a listen port of 0 is resolved) and its `destination` as `host:port`, null for a SOCKS proxy
+
+- A change applies to the current connection only. It is not saved to the session, and a reconnect starts the saved forwards again under new ids
+- The administrator policy applies as for a saved forward: with port forwarding off or binds beyond loopback forbidden the call fails with `permission_denied` and nothing listens. A session carries at most 32 forwards
+- A tab that is not a connected SSH tab fails with `invalid_request`. A tab held by another run refuses `tabs.add_forward` and `tabs.remove_forward` with `tab_busy`, and a run without `tabs:any` reaches only its own tab
+- A headless run has no windows and fails these calls with `unavailable`
+
+```lua
+-- transitus:capabilities
+-- api = ["tabs:forward"]
+
+local forward = transitus.tabs.add_forward{
+  tab = transitus.run.info().tab,
+  forward = { kind = "local", remote_host = "db.internal", remote_port = 5432 },
+}
+print("listening on " .. forward.listen .. ":" .. forward.port)
+```
+
 ### Write an export
 
 `export.write` writes the encrypted file that **Export...** in the window and `transitus-cli export` write, so a script can take a backup of the saved configuration. It needs the `export:write` scope and takes
@@ -554,7 +582,7 @@ A script gets nothing but `transitus.api.version` unless its manifest asks for m
 
 | Key | Grants | Through |
 | --- | --- | --- |
-| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `secrets:read`, `secrets:write`, `export:write`, `ui:prompt`, `tabs:any`, `tabs:local` | The [API](#the-api) groups |
+| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `secrets:read`, `secrets:write`, `export:write`, `tabs:forward`, `ui:prompt`, `tabs:any`, `tabs:local` | The [API](#the-api) groups |
 | `secrets` | Name the listed [script secrets](#script-secrets), exactly; each secret must also allow the script, and reading or writing needs `secrets:read` or `secrets:write` | `transitus.secrets.get`, `set` |
 | `filesystem` | Read and write below the listed folders or files. Relative entries start at the script's folder | `transitus.fs.read`, `write`, `list` |
 | `exec` | Run exactly the listed programs | `transitus.process.exec` |
@@ -578,7 +606,7 @@ A run acts on one tab only: the tab it was started from. Transitus enforces this
 | `transitus-cli run-script --tab TAB` | The tab `TAB` names, see [Run scripts from the command line](cli-and-scheduler.md) |
 | `transitus-cli run-script` without `--tab`, or with no tab open | No tab |
 
-- A call on another tab fails with `tab_out_of_scope`, and a run bound to no tab fails every tab call with `tab_not_bound`. The calls that act on a tab are `tabs.disconnect`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text`, `wait_for`, `run_command`, `button_bars.invoke`, `broadcast.send` and a `ui` question that names a `tab`
+- A call on another tab fails with `tab_out_of_scope`, and a run bound to no tab fails every tab call with `tab_not_bound`. The calls that act on a tab are `tabs.disconnect`, `tabs.forwards`, `tabs.add_forward`, `tabs.remove_forward`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text`, `wait_for`, `run_command`, `button_bars.invoke`, `broadcast.send` and a `ui` question that names a `tab`
 - `broadcast.send` must name the run's tab with `target = { kind = "tabs", tabs = { TAB } }`; the other targets (`current_tab`, `all_tabs_in_window`, `all_tiles_in_view`, `group`) can reach other tabs and are refused
 - `tabs.list`, the `sessions`, `folders` and `profiles` groups, `vault.list`, `vault.find`, `secrets.get` and `secrets.set` work as before, and a `ui` question without a `tab` opens in the window of the run's tab
 - A tab the script opens itself with `sessions.connect` is another tab: acting on it needs `tabs:any`

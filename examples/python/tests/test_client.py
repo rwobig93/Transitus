@@ -100,7 +100,7 @@ class ApiRoundTripTests(ServerTestCase):
 	def test_the_owner_token_reports_every_scope_and_the_version_matches(self) -> None:
 		client = self.connect()
 
-		self.assertEqual(client.scopes, ["sessions:read", "sessions:write", "profiles:write", "tabs:read", "tabs:write", "tabs:exec", "vault:list", "secrets:read", "secrets:write", "export:write", "ui:prompt", "tabs:any", "tabs:local"])
+		self.assertEqual(client.scopes, ["sessions:read", "sessions:write", "profiles:write", "tabs:read", "tabs:write", "tabs:exec", "vault:list", "secrets:read", "secrets:write", "export:write", "tabs:forward", "ui:prompt", "tabs:any", "tabs:local"])
 		self.assertEqual(client.api.version(), {"major": 1, "minor": 5})
 
 	def test_vault_find_maps_labels_to_ids_or_a_reason(self) -> None:

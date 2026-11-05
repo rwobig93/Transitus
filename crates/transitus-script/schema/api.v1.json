@@ -1,5 +1,23 @@
 {
   "$defs": {
+    "AddForwardRequest": {
+      "additionalProperties": false,
+      "description": "Starts a port forward on a connected SSH tab.",
+      "properties": {
+        "forward": {
+          "$ref": "#/$defs/PortForwardSpec",
+          "description": "The forward, as a saved session stores it. A SOCKS forward that asks for a login names\nthe vault password entry it reads it from (`credential`); a login is never typed into\nthe call."
+        },
+        "tab": {
+          "$ref": "#/$defs/TabId"
+        }
+      },
+      "required": [
+        "tab",
+        "forward"
+      ],
+      "type": "object"
+    },
     "AlgorithmChoice": {
       "anyOf": [
         {
@@ -2092,6 +2110,65 @@
         }
       ],
       "description": "A form value, as a default or an answer. The variant order is the order JSON is tried in, so\n`3` is an integer and `3.5` a number."
+    },
+    "ForwardInfo": {
+      "description": "A port forward running on a tab's connection.",
+      "properties": {
+        "destination": {
+          "description": "Where connections go, as `host:port`; null for a SOCKS proxy.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Names the forward for `tabs.remove_forward` for as long as the tab lives; a reconnect\nstarts the saved forwards under new ids.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ForwardType"
+        },
+        "listen": {
+          "description": "The address the forward listens on; for a remote forward, on the server.",
+          "type": "string"
+        },
+        "port": {
+          "description": "The port it listens on, as chosen by the system or the server when the forward asked\nfor port 0.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "listen",
+        "port"
+      ],
+      "type": "object"
+    },
+    "ForwardType": {
+      "description": "Which kind of forward is running.",
+      "oneOf": [
+        {
+          "const": "local",
+          "description": "Listens on this computer and connects onward from the server (`-L`).",
+          "type": "string"
+        },
+        {
+          "const": "remote",
+          "description": "Listens on the server and connects onward from this computer (`-R`).",
+          "type": "string"
+        },
+        {
+          "const": "dynamic",
+          "description": "A SOCKS proxy on this computer (`-D`).",
+          "type": "string"
+        }
+      ]
     },
     "Frame": {
       "description": "One stack frame of a script error, as far as the engine reports it.",
@@ -5020,6 +5097,26 @@
       },
       "required": [
         "action_bar"
+      ],
+      "type": "object"
+    },
+    "RemoveForwardRequest": {
+      "additionalProperties": false,
+      "description": "Stops a port forward of a connected SSH tab.",
+      "properties": {
+        "id": {
+          "description": "The `id` of a forward `tabs.forwards` or `tabs.add_forward` returned.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tab": {
+          "$ref": "#/$defs/TabId"
+        }
+      },
+      "required": [
+        "tab",
+        "id"
       ],
       "type": "object"
     },
@@ -8285,6 +8382,39 @@
       },
       "result": {
         "$ref": "#/$defs/ExportWritten"
+      }
+    },
+    {
+      "description": "The port forwards running on a connected SSH tab, oldest first. Needs the `tabs:forward` scope. SSH tabs only; any other tab fails with `invalid_request`.",
+      "name": "tabs.forwards",
+      "params": {
+        "$ref": "#/$defs/TabRequest"
+      },
+      "result": {
+        "items": {
+          "$ref": "#/$defs/ForwardInfo"
+        },
+        "type": "array"
+      }
+    },
+    {
+      "description": "Starts a port forward on a connected SSH tab and returns it with the port it got. Needs the `tabs:forward` scope. The forward lasts for the tab's current connection only: it is not saved to the session and a reconnect starts the saved forwards again. The administrator policy applies as for a saved forward (forwarding switched off, binds beyond loopback forbidden), at most 32 forwards run per session, and a SOCKS forward with a login reads it from the vault password entry its `credential` names, which must be unlocked. A held tab refuses it with `tab_busy`.",
+      "name": "tabs.add_forward",
+      "params": {
+        "$ref": "#/$defs/AddForwardRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/ForwardInfo"
+      }
+    },
+    {
+      "description": "Stops a port forward of a connected SSH tab by the id `tabs.forwards` or `tabs.add_forward` returned. Needs the `tabs:forward` scope. A held tab refuses it with `tab_busy`.",
+      "name": "tabs.remove_forward",
+      "params": {
+        "$ref": "#/$defs/RemoveForwardRequest"
+      },
+      "result": {
+        "type": "null"
       }
     },
     {

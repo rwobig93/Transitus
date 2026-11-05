@@ -376,6 +376,16 @@ impl Api {
             Request::SetDefaultProfile(p) => to_json(self.store.set_default_profile(p.kind, p.id)?),
             Request::ListTabs(_) => to_json(live(cancel, host.tabs()).await?),
             Request::Disconnect(p) => to_json(live(cancel, host.disconnect(p.tab)).await?),
+            Request::Forwards(p) => to_json(live(cancel, host.forwards(p.tab)).await?),
+            Request::AddForward(p) => {
+                p.forward
+                    .validate()
+                    .map_err(|err| ApiError::invalid(err.to_string()))?;
+                to_json(live(cancel, host.add_forward(p.tab, p.forward)).await?)
+            }
+            Request::RemoveForward(p) => {
+                to_json(live(cancel, host.remove_forward(p.tab, p.id)).await?)
+            }
             Request::SendText(p) => {
                 refuse_handle(&p.text)?;
                 to_json(live(cancel, host.send(p.tab, p.text.into_bytes())).await?)
@@ -690,6 +700,9 @@ impl<'a> LocalShellReach<'a> {
             | R::GetScriptSecret(_)
             | R::SetScriptSecret(_)
             | R::WriteExport(_)
+            | R::Forwards(_)
+            | R::AddForward(_)
+            | R::RemoveForward(_)
             | R::Confirm(_)
             | R::Select(_)
             | R::Choose(_)
@@ -723,6 +736,8 @@ impl HoldReach {
             R::RunCommand(p) => Self::Tab(p.spec().tab()),
             R::InvokeButton(p) => Self::Tab(p.tab),
             R::Disconnect(p) => Self::Tab(p.tab),
+            R::AddForward(p) => Self::Tab(p.tab),
+            R::RemoveForward(p) => Self::Tab(p.tab),
             R::Broadcast(_) => Self::Resolved,
             R::Version(_)
             | R::RunInfo(_)
@@ -759,6 +774,7 @@ impl HoldReach {
             | R::GetScriptSecret(_)
             | R::SetScriptSecret(_)
             | R::WriteExport(_)
+            | R::Forwards(_)
             | R::Confirm(_)
             | R::Select(_)
             | R::Choose(_)
@@ -849,6 +865,9 @@ impl TextRead {
             | R::GetScriptSecret(_)
             | R::SetScriptSecret(_)
             | R::WriteExport(_)
+            | R::Forwards(_)
+            | R::AddForward(_)
+            | R::RemoveForward(_)
             | R::Confirm(_)
             | R::Select(_)
             | R::Choose(_)

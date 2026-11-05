@@ -18,7 +18,8 @@ use transitus_cli::{ScriptExport, ScriptSecretCall, ScriptSecretDenial, ScriptSe
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    BroadcastGroup, ButtonBarId, CredentialRef, ScriptIdentity, ScriptSecretName, SessionId,
+    BroadcastGroup, ButtonBarId, CredentialRef, PortForwardSpec, ScriptIdentity, ScriptSecretName,
+    SessionId,
 };
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
@@ -47,6 +48,7 @@ use crate::panels::send_sink::{ByteKeys, SendSink, SendTabs, TabKind as SendKind
 use crate::rdp_session::RdpSessions;
 use crate::session::Sessions;
 use crate::session::connect::ConnectionState;
+use crate::session::forwards::{ActiveForwardInfo, ForwardControl, ForwardKey};
 use crate::session::spec::SessionKey;
 use crate::session::status_bar::Protocol;
 use crate::session_lock::{UnlockHub, VaultSlot};
@@ -84,6 +86,9 @@ pub enum HostCall {
     /// Answered by the app after it opened the session's tab, see `Automation::connected`.
     Connect(SessionId, Answer<TabInfo>),
     Disconnect(api::TabId, Answer<()>),
+    /// The handle that changes the port forwards of an SSH tab's connection, or why the tab has
+    /// none. The host future then talks to the forward driver without the UI thread.
+    ForwardControl(api::TabId, Answer<ForwardControl>),
     Send(api::TabId, Bytes, Answer<SendResult>),
     Screen(api::TabId, Answer<ScreenText>),
     Scrollback(api::TabId, u32, Answer<Vec<String>>),
@@ -159,6 +164,9 @@ impl HostCall {
                 )));
             }
             Self::UiWithdrawn(_) => {}
+            Self::ForwardControl(tab, reply) => {
+                reply.send(live.forward_control(tab));
+            }
             Self::Disconnect(tab, reply) => {
                 reply.send(live.disconnect(tab));
             }
@@ -301,6 +309,15 @@ impl Live<'_> {
                 reason: String::new(),
             },
         }
+    }
+
+    /// The forward control of the connected SSH tab `tab`; any other tab is `InvalidRequest`.
+    fn forward_control(&mut self, tab: api::TabId) -> Result<ForwardControl, ApiError> {
+        let id = self.terminal(tab)?;
+        self.sessions
+            .forward_control(id)
+            .filter(|_| self.sessions.is_connected(id))
+            .ok_or_else(|| ApiError::invalid(format!("tab {} is not a connected SSH tab", tab.0)))
     }
 
     fn disconnect(&mut self, tab: api::TabId) -> Result<(), ApiError> {
@@ -772,6 +789,43 @@ impl Host for GuiHost {
         self.ask(move |reply| HostCall::Connect(session, reply))
     }
 
+    fn forwards(&self, tab: api::TabId) -> HostFuture<'_, Vec<api::ForwardInfo>> {
+        let control = self.ask(move |reply| HostCall::ForwardControl(tab, reply));
+        Box::pin(async move {
+            let running = control.await?.snapshot();
+            Ok(running.iter().map(forward_info).collect())
+        })
+    }
+
+    fn add_forward(
+        &self,
+        tab: api::TabId,
+        spec: PortForwardSpec,
+    ) -> HostFuture<'_, api::ForwardInfo> {
+        let control = self.ask(move |reply| HostCall::ForwardControl(tab, reply));
+        Box::pin(async move {
+            let answer = control.await?.add(spec).map_err(forward_refusal)?;
+            let started = answer.await.map_err(|_| gui_gone())?;
+            started
+                .map(|info| forward_info(&info))
+                .map_err(forward_refusal)
+        })
+    }
+
+    fn remove_forward(&self, tab: api::TabId, id: u64) -> HostFuture<'_, ()> {
+        let control = self.ask(move |reply| HostCall::ForwardControl(tab, reply));
+        Box::pin(async move {
+            let answer = control
+                .await?
+                .remove(ForwardKey::from_number(id))
+                .map_err(forward_refusal)?;
+            answer
+                .await
+                .map_err(|_| gui_gone())?
+                .map_err(forward_refusal)
+        })
+    }
+
     fn disconnect(&self, tab: api::TabId) -> HostFuture<'_, ()> {
         self.ask(move |reply| HostCall::Disconnect(tab, reply))
     }
@@ -975,4 +1029,65 @@ impl Host for GuiHost {
         let denied = ScriptSecretOutcome::Denied(ScriptSecretDenial::NotListed);
         log_script_secret(origin, &call, Some(denied));
     }
+}
+
+/// A running forward as the API describes it.
+pub(super) fn forward_info(info: &ActiveForwardInfo) -> api::ForwardInfo {
+    use transitus_ssh::forward::ForwardKind;
+    let (kind, listen, port, destination) = match &info.kind {
+        ForwardKind::Local {
+            bind_addr,
+            bind_port,
+            remote_host,
+            remote_port,
+        } => (
+            api::ForwardType::Local,
+            bind_addr.to_string(),
+            *bind_port,
+            Some(format!("{remote_host}:{remote_port}")),
+        ),
+        ForwardKind::Remote {
+            remote_bind_addr,
+            remote_bind_port,
+            local_host,
+            local_port,
+        } => (
+            api::ForwardType::Remote,
+            remote_bind_addr.clone(),
+            *remote_bind_port,
+            Some(format!("{local_host}:{local_port}")),
+        ),
+        ForwardKind::Dynamic {
+            bind_addr,
+            bind_port,
+        } => (
+            api::ForwardType::Dynamic,
+            bind_addr.to_string(),
+            *bind_port,
+            None,
+        ),
+    };
+    api::ForwardInfo {
+        id: info.key.get(),
+        kind,
+        listen,
+        port,
+        destination,
+    }
+}
+
+/// The API error for a forward the session refused. The session reports why in words; one that
+/// names the administrator policy is a permission error, one that could not reach a connected
+/// session is `Unavailable`, the rest are the caller's to fix.
+pub(super) fn forward_refusal(message: String) -> ApiError {
+    let kind = if message.contains("policy") {
+        ErrorKind::PermissionDenied
+    } else if message == strings::SESSION_FORWARD_NOT_CONNECTED
+        || message == strings::SESSION_FORWARD_BUSY
+    {
+        ErrorKind::Unavailable
+    } else {
+        ErrorKind::InvalidRequest
+    };
+    ApiError::new(kind, message)
 }

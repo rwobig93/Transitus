@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 use super::effective::EffectiveSession;
 use super::error::{ApiError, ErrorKind};
 use super::export::{ExportWriteRequest, ExportWritten};
+use super::forwards::{AddForwardRequest, ForwardInfo, RemoveForwardRequest};
 use super::model::{
     BroadcastResult, BroadcastTarget, ButtonBarIdSchema, ButtonBarSummary, CommandMode,
     CommandOutput, FindVaultRequest, Folder, FolderIdSchema, GetScriptSecretRequest, LineEnding,
@@ -1424,6 +1425,12 @@ methods! {
     SetScriptSecret = "secrets.set", SetScriptSecretRequest => ScriptSecretSaved, serial;
     /// Writes an encrypted export file of the saved configuration, the file the Export window and `transitus-cli export` write, with the passphrase given as a secret handle. Needs the `export:write` scope. Credentials are never included, and no call imports a file. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability, and an existing file is replaced only with `force`. Categories left out or empty mean all of them; items an exported item uses come along.
     WriteExport = "export.write", ExportWriteRequest => ExportWritten;
+    /// The port forwards running on a connected SSH tab, oldest first. Needs the `tabs:forward` scope. SSH tabs only; any other tab fails with `invalid_request`.
+    Forwards = "tabs.forwards", TabRequest => Vec<ForwardInfo>;
+    /// Starts a port forward on a connected SSH tab and returns it with the port it got. Needs the `tabs:forward` scope. The forward lasts for the tab's current connection only: it is not saved to the session and a reconnect starts the saved forwards again. The administrator policy applies as for a saved forward (forwarding switched off, binds beyond loopback forbidden), at most 32 forwards run per session, and a SOCKS forward with a login reads it from the vault password entry its `credential` names, which must be unlocked. A held tab refuses it with `tab_busy`.
+    AddForward = "tabs.add_forward", AddForwardRequest => ForwardInfo;
+    /// Stops a port forward of a connected SSH tab by the id `tabs.forwards` or `tabs.add_forward` returned. Needs the `tabs:forward` scope. A held tab refuses it with `tab_busy`.
+    RemoveForward = "tabs.remove_forward", RemoveForwardRequest => ();
     /// Asks the user a yes/no question in a dialog; an unattended run gets `default` or fails.
     Confirm = "ui.confirm", ConfirmRequest => Confirmed, serial;
     /// Asks the user to pick one entry of a list; an unattended run gets `default` or fails.
@@ -1490,6 +1497,9 @@ impl Request {
             | R::GetScriptSecret(_)
             | R::SetScriptSecret(_)
             | R::WriteExport(_) => TabTargets::None,
+            R::Forwards(p) => TabTargets::One(p.tab),
+            R::AddForward(p) => TabTargets::One(p.tab),
+            R::RemoveForward(p) => TabTargets::One(p.tab),
             R::Disconnect(p) | R::ReadScreen(p) => TabTargets::One(p.tab),
             R::SendText(p) => TabTargets::One(p.tab),
             R::SendKeys(p) => TabTargets::One(p.tab),
@@ -2163,6 +2173,9 @@ mod tests {
         ("secrets.get", Reach::NoTab),
         ("secrets.set", Reach::NoTab),
         ("export.write", Reach::NoTab),
+        ("tabs.forwards", Reach::Tab1),
+        ("tabs.add_forward", Reach::Tab1),
+        ("tabs.remove_forward", Reach::Tab1),
         ("ui.confirm", Reach::NoTab),
         ("ui.select", Reach::NoTab),
         ("ui.choose", Reach::NoTab),

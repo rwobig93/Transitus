@@ -45,6 +45,7 @@ No prose, no exhaustive file listings.
 - crates/transitus-core/src/storage/pins.rs - shared certificate pin files: PinFile (capped read, locked replace/remove, matching/take, atomic write), EndpointPinFile (RDP/FTPS endpoint sha256 lines), EndpointPinStore trait + MemoryEndpointPins (re-exported by rdp pins.rs and ftp tls.rs as PinStore/MemoryPinStore), ServerPinLine (VNC), Fingerprint; rdp pins.rs FilePinStore, ftp tls.rs FilePinStore and app vnc/pins.rs are adapters
 - crates/transitus-core/src/seed.rs - ExampleSeed: localhost local shell example session saved into an empty session store at start (App::boot)
 - crates/transitus-core/src/settings/tightening.rs - PolicyTightening::between lists gates a policy reload made stricter
+- crates/transitus-core/src/settings/site_allowlist.rs - SiteAllowlist/SiteRule: admin WebAuthn site list (exact or *.suffix) parse, allows, covers; effective as EffectiveSettings.rdp_webauthn_sites
 - crates/transitus-core/src/settings/provided_profiles.rs - admin-provided protocol profiles (parse, admit rules, process-wide install/installed); docs/admin/protocol-profiles-policy.md
 - crates/transitus-core/src/model/highlight_profile.rs - stored HighlightRule (HighlightColor Rgb/Palette/Role, capture group); HighlightProfile writes schema_version = required_version() and reads older as current
 - crates/transitus-core/src/storage/store.rs - StoredEntity::migrator(): per-type migration steps every TypedStore::open applies

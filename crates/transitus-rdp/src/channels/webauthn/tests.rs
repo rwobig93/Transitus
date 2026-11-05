@@ -1235,7 +1235,48 @@ async fn the_log_carries_no_request_content() {
     for line in log.lines() {
         let level = line.trim_start();
         if level.starts_with("INFO") || level.starts_with("WARN") || level.starts_with("ERROR") {
-            assert!(!line.contains(RP_ID), "the rpId above DEBUG: {line}");
+            assert!(
+                line.contains("refused by site policy") || !line.contains(RP_ID),
+                "the rpId above DEBUG: {line}"
+            );
         }
+    }
+}
+
+/// The site refusal is the one line above DEBUG that names the rpId, and it names nothing else
+/// of the request.
+#[tokio::test]
+async fn a_site_refusal_logs_one_audit_line_with_the_site_and_no_request_content() {
+    let log = capture_log(|| async {
+        let mut h = Harness::build(FakeBackend::default(), None, FakeSites::new(false));
+        h.answer(1, &Ceremony::get_assertion().encode()).await;
+    })
+    .await;
+
+    let audit: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("webauthn request refused by site policy"))
+        .collect();
+    assert_eq!(audit.len(), 1, "{log}");
+    assert!(
+        audit[0].contains(RP_ID) && audit[0].contains(REMOTE_HOST),
+        "{log}"
+    );
+    let json = client_data("webauthn.get", ORIGIN);
+    let mut forbidden = vec![
+        String::from_utf8_lossy(&json).into_owned(),
+        CHALLENGE.to_owned(),
+        USER_NAME.to_owned(),
+    ];
+    for bytes in [
+        &sha256(&json)[..],
+        &CREDENTIAL_ID,
+        &CANCELLATION_ID,
+        USER_ID,
+    ] {
+        forbidden.extend(hex(bytes));
+    }
+    for form in forbidden {
+        assert!(!log.contains(&form), "{form} leaked:\n{log}");
     }
 }

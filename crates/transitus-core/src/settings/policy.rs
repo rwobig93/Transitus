@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use super::merge::MAX_CONNECT_CONFIRM_ABOVE;
 use super::provided_profiles::{ParsedProfile, ProvidedProfile, ProvidedProfiles};
+use super::site_allowlist::SiteAllowlist;
 use super::user_settings::{
     LogLevel, Osc52Policy, ProxyConfig, ProxyMode, SshHostKeySettings, ThemeChoice, TimeWindow,
     UpdateMode, WindowMode,
@@ -193,6 +194,11 @@ pub struct AdminPolicy {
     /// whatever the session says and locks the per-session choice; `Some(false)` or absent
     /// leaves it to each session.
     pub rdp_webauthn_prompt: Option<bool>,
+    /// RDP WebAuthn sites: when set, only these sites (exact host or `*.suffix`) may use
+    /// WebAuthn through RDP; the entries are kept as written and validated by
+    /// [`SiteAllowlist`]. An empty list or one with no valid entry allows none; absent leaves
+    /// every site allowed.
+    pub rdp_webauthn_allowed_sites: Option<Vec<String>>,
     /// RDP sessions without NLA (TLS only): `Some(false)` forbids them - the editor locks the
     /// choice to NLA and a TLS-only session is refused at connect time; `Some(true)` or absent
     /// leaves it to each session.
@@ -395,6 +401,10 @@ fn merge_admin_policy(
             overlay.rdp_webauthn_redirection,
         ),
         rdp_webauthn_prompt: merge_field(base.rdp_webauthn_prompt, overlay.rdp_webauthn_prompt),
+        rdp_webauthn_allowed_sites: merge_field(
+            base.rdp_webauthn_allowed_sites,
+            overlay.rdp_webauthn_allowed_sites,
+        ),
         rdp_allow_tls_only: merge_field(base.rdp_allow_tls_only, overlay.rdp_allow_tls_only),
         ssh_port_forwarding: merge_field(base.ssh_port_forwarding, overlay.ssh_port_forwarding),
         ssh_non_loopback_binds: merge_field(
@@ -558,6 +568,7 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "rdp_smartcard_nla_fallback",
     "rdp_webauthn_redirection",
     "rdp_webauthn_prompt",
+    "rdp_webauthn_allowed_sites",
     "rdp_allow_tls_only",
     "ssh_port_forwarding",
     "ssh_non_loopback_binds",
@@ -734,6 +745,15 @@ fn build_admin_policy_from_toml(
         toml_field::<bool>(&mut table, &mut issues, source, "rdp_webauthn_redirection");
     let rdp_webauthn_prompt =
         toml_field::<bool>(&mut table, &mut issues, source, "rdp_webauthn_prompt");
+    let rdp_webauthn_allowed_sites = toml_field::<Vec<String>>(
+        &mut table,
+        &mut issues,
+        source,
+        "rdp_webauthn_allowed_sites",
+    );
+    if let Some(sites) = &rdp_webauthn_allowed_sites {
+        record_rejected_sites(&mut issues, source, "rdp_webauthn_allowed_sites", sites);
+    }
     let rdp_allow_tls_only =
         toml_field::<bool>(&mut table, &mut issues, source, "rdp_allow_tls_only");
     let ssh_port_forwarding =
@@ -871,6 +891,7 @@ fn build_admin_policy_from_toml(
             rdp_smartcard_nla_fallback,
             rdp_webauthn_redirection,
             rdp_webauthn_prompt,
+            rdp_webauthn_allowed_sites,
             rdp_allow_tls_only,
             ssh_port_forwarding,
             ssh_non_loopback_binds,
@@ -1269,6 +1290,43 @@ fn registry_profile_list(
     }
 }
 
+/// Reports every entry of a site list that [`SiteAllowlist`] drops, so the administrator sees
+/// why a site is refused. The list itself stays as written; the effective settings re-validate it.
+fn record_rejected_sites(
+    issues: &mut Vec<PolicyIssue>,
+    source: &str,
+    key: &str,
+    entries: &[String],
+) {
+    for rejected in SiteAllowlist::parse(entries).1 {
+        PolicyIssue::record(
+            issues,
+            source,
+            key,
+            rejected.entry,
+            format!("{}; the entry is ignored", rejected.reason),
+        );
+    }
+}
+
+/// Reads a comma-separated list of sites. A blank value is an empty list, which allows no site.
+#[cfg(any(windows, test))]
+fn registry_site_list(
+    source: &dyn PolicySource,
+    issues: &mut Vec<PolicyIssue>,
+    name: &str,
+) -> Option<Vec<String>> {
+    let raw = registry_string(source, issues, name)?;
+    let entries: Vec<String> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect();
+    record_rejected_sites(issues, "registry", name, &entries);
+    Some(entries)
+}
+
 /// Reads the provided protocol profiles from the values of the `ProtocolProfiles` subkey, in
 /// value name order; each value is admitted or reported on its own.
 #[cfg(any(windows, test))]
@@ -1606,6 +1664,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     let rdp_smartcard_nla_fallback = registry_flag(source, &mut issues, "RdpSmartCardNlaFallback");
     let rdp_webauthn_redirection = registry_flag(source, &mut issues, "RdpWebAuthnRedirection");
     let rdp_webauthn_prompt = registry_flag(source, &mut issues, "RdpWebAuthnPrompt");
+    let rdp_webauthn_allowed_sites =
+        registry_site_list(source, &mut issues, "RdpWebAuthnAllowedSites");
     let rdp_allow_tls_only = registry_flag(source, &mut issues, "RdpAllowTlsOnly");
     let ssh_port_forwarding = registry_flag(source, &mut issues, "SshPortForwarding");
     let ssh_non_loopback_binds = registry_flag(source, &mut issues, "SshNonLoopbackBinds");
@@ -1712,6 +1772,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             rdp_smartcard_nla_fallback,
             rdp_webauthn_redirection,
             rdp_webauthn_prompt,
+            rdp_webauthn_allowed_sites,
             rdp_allow_tls_only,
             ssh_port_forwarding,
             ssh_non_loopback_binds,
@@ -2639,6 +2700,79 @@ mod tests {
         assert_eq!(allowed_from_toml(&array).0, expected);
     }
 
+    fn sites_from_registry(value: &str) -> (Option<Vec<String>>, Vec<PolicyIssue>) {
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::from([("RdpWebAuthnAllowedSites", value.to_string())]),
+            dwords: HashMap::new(),
+        });
+        (policy.rdp_webauthn_allowed_sites, issues)
+    }
+
+    #[test]
+    fn webauthn_sites_read_the_same_from_a_registry_string_and_a_toml_array() {
+        let expected = Some(vec![
+            "login.example.com".to_owned(),
+            "*.corp.example".to_owned(),
+        ]);
+        let (from_registry, issues) = sites_from_registry(" login.example.com, ,*.corp.example ");
+        assert_eq!(from_registry, expected);
+        assert!(issues.is_empty());
+
+        let (policy, issues) = parse_policy_toml(
+            "rdp_webauthn_allowed_sites = [\"login.example.com\", \"*.corp.example\"]\n",
+            "test.toml",
+        )
+        .expect("toml");
+        assert_eq!(policy.rdp_webauthn_allowed_sites, expected);
+        assert!(issues.is_empty());
+
+        let (absent, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::new(),
+        });
+        assert_eq!(absent.rdp_webauthn_allowed_sites, None);
+        assert!(issues.is_empty());
+        assert_eq!(sites_from_registry("").0, Some(Vec::new()));
+    }
+
+    #[test]
+    fn invalid_webauthn_sites_are_reported_and_a_wrong_registry_type_is_too() {
+        let (sites, issues) = sites_from_registry("https://a.example.com,ok.example.com,*.com");
+        assert_eq!(
+            sites.map(|sites| sites.len()),
+            Some(3),
+            "entries are kept as written"
+        );
+        assert_eq!(issues.len(), 2);
+        assert!(
+            issues
+                .iter()
+                .all(|issue| issue.key == "RdpWebAuthnAllowedSites")
+        );
+
+        let (_, issues) = parse_policy_toml(
+            "rdp_webauthn_allowed_sites = [\"ok.example.com\", \"*\"]\n",
+            "test.toml",
+        )
+        .expect("toml");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "rdp_webauthn_allowed_sites");
+        assert_eq!(issues[0].value, "*");
+
+        let (policy, issues) = parse_policy_toml(
+            "rdp_webauthn_allowed_sites = \"a.example.com\"\n",
+            "test.toml",
+        )
+        .expect("toml");
+        assert_eq!(policy.rdp_webauthn_allowed_sites, None);
+        assert_eq!(issues.len(), 1, "a string is not an array");
+
+        let (_, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::from([("RdpWebAuthnAllowedSites", 1)]),
+        });
+        assert_eq!(issues.len(), 1, "a DWORD is the wrong registry type");
+    }
     #[test]
     fn escape_strict_mode_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
         let registry = |value: Option<u32>| {

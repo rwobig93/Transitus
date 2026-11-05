@@ -206,6 +206,11 @@ If you enable this setting, Transitus asks the user to allow or deny every WebAu
 
 If you disable or do not configure this setting, each session decides.</string>
 
+      <string id="RdpWebAuthnAllowedSites">RDP WebAuthn allowed sites</string>
+      <string id="RdpWebAuthnAllowedSites_Help">Only these sites may use WebAuthn through Remote Desktop. Enter host names separated by commas; *.example.com matches every subdomain of example.com but not example.com itself. Requests for other sites are refused without asking the user. If the list is empty or invalid, all sites are refused.
+
+If you disable or do not configure this setting, every site may use WebAuthn redirection.</string>
+
       <string id="RdpSmartCardNlaFallback">RDP smart card sign-in without NLA</string>
       <string id="RdpSmartCardNlaFallback_Help">Controls whether a Remote Desktop session may turn off Network Level Authentication so the user can sign in with a smart card at the server's sign-in screen.
 
@@ -340,6 +345,11 @@ If you disable or do not configure this setting, the default (Notify) applies.</
       <presentation id="SshAllowedProfiles">
         <textBox refId="SshAllowedProfiles_Value">
           <label>Allowed profile ids, separated by commas:</label>
+        </textBox>
+      </presentation>
+      <presentation id="RdpWebAuthnAllowedSites">
+        <textBox refId="RdpWebAuthnAllowedSites_Value">
+          <label>Allowed sites, separated by commas:</label>
         </textBox>
       </presentation>
       <presentation id="TerminalScrollbackMaxLines">

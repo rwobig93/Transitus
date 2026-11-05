@@ -380,7 +380,7 @@ impl Shared {
         };
         let command = screened.command();
         let response = match screened {
-            Screened::WebAuthn(operation) => self.begin(channel_id, *operation),
+            Screened::WebAuthn(operation) => self.begin(channel_id, command, *operation),
             Screened::ApiVersion => Some(match self.redirect.backend.api_version() {
                 Ok(version) => RdpewaResponse::with_u32(Hresult::S_OK.code(), version).to_bytes(),
                 Err(hresult) => answer(hresult),
@@ -404,7 +404,7 @@ impl Shared {
                 if allowed {
                     self.forward_raw(channel_id, payload)
                 } else {
-                    Some(answer(Hresult::E_ACCESSDENIED))
+                    Some(self.refuse_site(command, rp_id.as_deref()))
                 }
             }
             Screened::GetAuthenticatorList => self.forward_raw(channel_id, payload),
@@ -425,19 +425,32 @@ impl Shared {
         response
     }
 
+    /// The administrator's site list refused the request. The one audit line carries the site
+    /// (a public name the administrator needs to extend the list) and nothing else of the request.
+    fn refuse_site(&self, command: u32, rp_id: Option<&str>) -> Vec<u8> {
+        tracing::info!(
+            rp_id = rp_id.unwrap_or("(none)"),
+            remote_host = self.redirect.remote_host(),
+            command,
+            "webauthn request refused by site policy"
+        );
+        answer(Hresult::E_ACCESSDENIED)
+    }
+
     /// A WEB_AUTHN past the guard: the slot, the site filter, then the question or the backend.
-    fn begin(self: &Arc<Self>, channel_id: u32, operation: GuardedOperation) -> Option<Vec<u8>> {
+    fn begin(
+        self: &Arc<Self>,
+        channel_id: u32,
+        command: u32,
+        operation: GuardedOperation,
+    ) -> Option<Vec<u8>> {
         let (ticket, question) = {
             let mut state = self.state();
             if state.in_flight.is_some() {
                 return Some(answer(Hresult::E_BUSY));
             }
             if !self.redirect.site_filter.allows(operation.rp_id()) {
-                tracing::debug!(
-                    rp_id = operation.rp_id(),
-                    "WebAuthn request refused by the site filter"
-                );
-                return Some(answer(Hresult::E_ACCESSDENIED));
+                return Some(self.refuse_site(command, Some(operation.rp_id())));
             }
             state.operations += 1;
             let id = OperationId(state.operations);

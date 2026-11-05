@@ -18,6 +18,7 @@ mod merge;
 mod policy;
 mod provided_profiles;
 mod script_library;
+mod site_allowlist;
 mod system_proxy;
 mod tightening;
 mod user_settings;
@@ -38,6 +39,7 @@ pub use policy::{
 };
 pub use provided_profiles::{ParsedProfile, ProvidedKind, ProvidedProfile, ProvidedProfiles};
 pub use script_library::{ScriptLibraryProblem, ScriptLibrarySetting};
+pub use site_allowlist::{MAX_SITE_ENTRIES, RejectedSite, SiteAllowlist, SiteRule};
 pub use system_proxy::{BypassList, BypassRule, ProxyUrlError, SystemProxy};
 pub use tightening::{PolicyTightening, Tightened};
 pub use user_settings::{

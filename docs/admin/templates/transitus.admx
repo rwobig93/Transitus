@@ -351,6 +351,13 @@
         <decimal value="1" />
       </enabledValue>
     </policy>
+    <policy name="RdpWebAuthnAllowedSites" class="Machine" displayName="$(string.RdpWebAuthnAllowedSites)" explainText="$(string.RdpWebAuthnAllowedSites_Help)" presentation="$(presentation.RdpWebAuthnAllowedSites)" key="Software\Policies\Transitus">
+      <parentCategory ref="Transitus_RemoteDesktop" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <text id="RdpWebAuthnAllowedSites_Value" valueName="RdpWebAuthnAllowedSites" required="true" maxLength="4096" />
+      </elements>
+    </policy>
     <policy name="RdpSmartCardNlaFallback" class="Machine" displayName="$(string.RdpSmartCardNlaFallback)" explainText="$(string.RdpSmartCardNlaFallback_Help)" key="Software\Policies\Transitus" valueName="RdpSmartCardNlaFallback">
       <parentCategory ref="Transitus_RemoteDesktop" />
       <supportedOn ref="SUPPORTED_Transitus" />

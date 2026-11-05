@@ -2,7 +2,7 @@
 //! two [`EffectiveSettings`]. Sessions already open keep what they connected with, so this tells
 //! the app which of them hold something the policy now forbids.
 
-use super::EffectiveSettings;
+use super::{EffectiveSettings, SiteAllowlist};
 
 /// One gate that became stricter. The declaration order is the order [`PolicyTightening`]
 /// reports them in.
@@ -22,6 +22,8 @@ pub enum Tightened {
     SshLegacyAlgorithms,
     /// The allowed profile list now excludes a profile the old list allowed.
     SshProfileNotAllowed,
+    /// The WebAuthn site list is new or no longer covers a site the old one allowed.
+    RdpWebAuthnSites,
 }
 
 impl Tightened {
@@ -41,6 +43,7 @@ impl Tightened {
             Self::SshX11Forwarding => "ssh-x11-forwarding",
             Self::SshLegacyAlgorithms => "ssh-legacy-algorithms",
             Self::SshProfileNotAllowed => "ssh-profile-not-allowed",
+            Self::RdpWebAuthnSites => "rdp-webauthn-sites",
         }
     }
 }
@@ -112,7 +115,20 @@ impl PolicyTightening {
             Self::drops_a_profile(&old_alg.allowed_profiles, &new_alg.allowed_profiles)
                 .then_some(Tightened::SshProfileNotAllowed),
         )
+        .chain(
+            Self::drops_a_site(&old.rdp_webauthn_sites, &new.rdp_webauthn_sites)
+                .then_some(Tightened::RdpWebAuthnSites),
+        )
         .collect()
+    }
+
+    /// Whether the new site list allows less than the old one (`None` allows all).
+    fn drops_a_site(old: &Option<SiteAllowlist>, new: &Option<SiteAllowlist>) -> bool {
+        match (old, new) {
+            (None, Some(_)) => true,
+            (Some(old), Some(new)) => !new.covers(old),
+            (_, None) => false,
+        }
     }
 
     /// Whether the new allowed list excludes a profile the old one allowed (`None` allows all).
@@ -220,6 +236,7 @@ mod tests {
             forbid(&mut stricter);
         }
         stricter.ssh_algorithm_policy.allowed_profiles = Some(Vec::new());
+        stricter.rdp_webauthn_sites = Some(SiteAllowlist::default());
 
         assert_eq!(
             keys(&open(), &stricter),
@@ -237,6 +254,7 @@ mod tests {
                 "ssh-x11-forwarding",
                 "ssh-legacy-algorithms",
                 "ssh-profile-not-allowed",
+                "rdp-webauthn-sites",
             ]
         );
     }
@@ -281,5 +299,51 @@ mod tests {
             PolicyTightening::between(&allowing(Some(vec![a])), &allowing(None)).is_empty(),
             "a list to none loosens"
         );
+    }
+
+    fn sites(entries: Option<&[&str]>) -> EffectiveSettings {
+        let mut settings = open();
+        settings.rdp_webauthn_sites = entries.map(|entries| {
+            let owned: Vec<String> = entries.iter().map(|entry| (*entry).to_owned()).collect();
+            SiteAllowlist::parse(&owned).0
+        });
+        settings
+    }
+
+    #[test]
+    fn the_webauthn_site_list_tightens_when_it_appears_or_stops_covering_an_old_rule() {
+        let tightened = vec![Tightened::RdpWebAuthnSites];
+        let between = |old: Option<&[&str]>, new: Option<&[&str]>| {
+            PolicyTightening::between(&sites(old), &sites(new))
+        };
+
+        assert_eq!(between(None, Some(&["a.example.com"])), tightened);
+        assert_eq!(between(Some(&["a.example.com"]), Some(&[])), tightened);
+        assert_eq!(
+            between(
+                Some(&["a.example.com", "b.example.com"]),
+                Some(&["a.example.com"])
+            ),
+            tightened
+        );
+        assert_eq!(
+            between(Some(&["*.example.com"]), Some(&["a.example.com"])),
+            tightened
+        );
+        assert_eq!(
+            between(Some(&["*.a.example.com"]), Some(&["*.b.example.com"])),
+            tightened
+        );
+        assert!(between(Some(&["a.example.com"]), Some(&["*.example.com"])).is_empty());
+        assert!(between(Some(&["*.a.example.com"]), Some(&["*.example.com"])).is_empty());
+        assert!(
+            between(
+                Some(&["a.example.com"]),
+                Some(&["b.example.com", "a.example.com"])
+            )
+            .is_empty()
+        );
+        assert!(between(Some(&["a.example.com"]), None).is_empty());
+        assert!(between(None, None).is_empty());
     }
 }

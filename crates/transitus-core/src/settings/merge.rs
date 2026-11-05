@@ -11,6 +11,7 @@ use crate::paths::AppPaths;
 use super::policy::AdminPolicy;
 use super::provided_profiles::ProvidedProfiles;
 use super::script_library::ScriptLibrarySetting;
+use super::site_allowlist::SiteAllowlist;
 use super::user_settings::{
     ConnectBarChord, LogLevel, Osc52Policy, ProxyMode, ResultWindowSetting, SshHostKeySettings,
     ThemeChoice, TitleBarStyle, UpdateMode, UserSettings, WindowMode,
@@ -101,6 +102,9 @@ pub struct EffectiveSettings {
     pub enable_builtin_scripts: bool,
     /// Which RDP virtual channels sessions may use (7-4); only an admin policy restricts it.
     pub rdp_channels: RdpChannelGate,
+    /// The sites RDP WebAuthn requests may name; `None` (no administrator list) allows every
+    /// site, a list with no valid entry allows none.
+    pub rdp_webauthn_sites: Option<SiteAllowlist>,
     /// What SSH sessions may forward (port forwarding, binds beyond loopback, agent, X11); only
     /// an admin policy restricts it.
     pub ssh_forwarding_gate: SshForwardingGate,
@@ -409,6 +413,10 @@ pub fn resolve_settings(
             script_result_window: user.unwrap_or(default).script_result_window,
             enable_builtin_scripts: user.unwrap_or(default).enable_builtin_scripts,
             rdp_channels,
+            rdp_webauthn_sites: policy
+                .rdp_webauthn_allowed_sites
+                .as_deref()
+                .map(|entries| SiteAllowlist::parse(entries).0),
             ssh_forwarding_gate,
             local_shells_allowed: !local_shells_off,
             ssh_port_knocking: !ssh_port_knocking_off,
@@ -1312,6 +1320,35 @@ mod tests {
             let (effective, locked) = resolve_settings(&policy, None, &default);
             assert_eq!(effective.forbid_script_secrets, forbidden);
             assert_eq!(locked.forbid_script_secrets, managed);
+        }
+    }
+
+    #[test]
+    fn the_webauthn_site_list_restricts_only_when_the_policy_sets_one() {
+        let default = UserSettings::default();
+        let (effective, _) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert_eq!(
+            effective.rdp_webauthn_sites, None,
+            "no list, no restriction"
+        );
+
+        let sites = |entries: &[&str]| {
+            let policy = AdminPolicy {
+                rdp_webauthn_allowed_sites: Some(
+                    entries.iter().map(|entry| (*entry).to_owned()).collect(),
+                ),
+                ..AdminPolicy::default()
+            };
+            resolve_settings(&policy, None, &default)
+                .0
+                .rdp_webauthn_sites
+                .expect("a list")
+        };
+        let list = sites(&["login.example.com", "*.corp.example", "https://bad.example"]);
+        assert!(list.allows("login.example.com") && list.allows("a.corp.example"));
+        assert!(!list.allows("bad.example") && !list.allows("corp.example"));
+        for none in [sites(&[]), sites(&["*", "*.com"])] {
+            assert!(!none.allows("login.example.com"), "fail closed");
         }
     }
 

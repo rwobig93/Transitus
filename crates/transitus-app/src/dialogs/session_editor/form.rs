@@ -121,6 +121,9 @@ pub enum FieldId {
     RdpSmartCard,
     // RDP smart card sign-in without NLA (7-12)
     RdpSmartCardSignIn,
+    // RDP WebAuthn redirection and its request prompt
+    RdpWebAuthn,
+    RdpWebAuthnPrompt,
     /// The remote action bar over the display.
     RdpActionBar,
     /// The edge of the display the remote action bar sits on.
@@ -293,6 +296,8 @@ impl FieldPolicy {
                 LockedSessionField::RdpDrive => FieldId::RdpDrive,
                 LockedSessionField::RdpSmartCard => FieldId::RdpSmartCard,
                 LockedSessionField::RdpSmartCardSignIn => FieldId::RdpSmartCardSignIn,
+                LockedSessionField::RdpWebAuthn => FieldId::RdpWebAuthn,
+                LockedSessionField::RdpWebAuthnPrompt => FieldId::RdpWebAuthnPrompt,
                 LockedSessionField::RdpTlsOnly => FieldId::RdpNla,
                 LockedSessionField::SshPortForwarding => FieldId::Forwarding,
                 LockedSessionField::SshNonLoopbackBinds => FieldId::ForwardBinds,

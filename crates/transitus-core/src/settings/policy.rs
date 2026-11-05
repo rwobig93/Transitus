@@ -186,6 +186,13 @@ pub struct AdminPolicy {
     /// reader too) and locks the per-session choice; `Some(true)` or absent leaves it to each
     /// session.
     pub rdp_smartcard_nla_fallback: Option<bool>,
+    /// RDP WebAuthn redirection: `Some(false)` turns it off in every session and locks the
+    /// per-session choice; `Some(true)` or absent leaves it to each session.
+    pub rdp_webauthn_redirection: Option<bool>,
+    /// RDP WebAuthn request prompt: `Some(true)` asks the user before every redirected request
+    /// whatever the session says and locks the per-session choice; `Some(false)` or absent
+    /// leaves it to each session.
+    pub rdp_webauthn_prompt: Option<bool>,
     /// RDP sessions without NLA (TLS only): `Some(false)` forbids them - the editor locks the
     /// choice to NLA and a TLS-only session is refused at connect time; `Some(true)` or absent
     /// leaves it to each session.
@@ -383,6 +390,11 @@ fn merge_admin_policy(
             base.rdp_smartcard_nla_fallback,
             overlay.rdp_smartcard_nla_fallback,
         ),
+        rdp_webauthn_redirection: merge_field(
+            base.rdp_webauthn_redirection,
+            overlay.rdp_webauthn_redirection,
+        ),
+        rdp_webauthn_prompt: merge_field(base.rdp_webauthn_prompt, overlay.rdp_webauthn_prompt),
         rdp_allow_tls_only: merge_field(base.rdp_allow_tls_only, overlay.rdp_allow_tls_only),
         ssh_port_forwarding: merge_field(base.ssh_port_forwarding, overlay.ssh_port_forwarding),
         ssh_non_loopback_binds: merge_field(
@@ -544,6 +556,8 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "rdp_drive_redirection",
     "rdp_smartcard_redirection",
     "rdp_smartcard_nla_fallback",
+    "rdp_webauthn_redirection",
+    "rdp_webauthn_prompt",
     "rdp_allow_tls_only",
     "ssh_port_forwarding",
     "ssh_non_loopback_binds",
@@ -716,6 +730,10 @@ fn build_admin_policy_from_toml(
         source,
         "rdp_smartcard_nla_fallback",
     );
+    let rdp_webauthn_redirection =
+        toml_field::<bool>(&mut table, &mut issues, source, "rdp_webauthn_redirection");
+    let rdp_webauthn_prompt =
+        toml_field::<bool>(&mut table, &mut issues, source, "rdp_webauthn_prompt");
     let rdp_allow_tls_only =
         toml_field::<bool>(&mut table, &mut issues, source, "rdp_allow_tls_only");
     let ssh_port_forwarding =
@@ -851,6 +869,8 @@ fn build_admin_policy_from_toml(
             rdp_drive_redirection,
             rdp_smartcard_redirection,
             rdp_smartcard_nla_fallback,
+            rdp_webauthn_redirection,
+            rdp_webauthn_prompt,
             rdp_allow_tls_only,
             ssh_port_forwarding,
             ssh_non_loopback_binds,
@@ -1499,6 +1519,8 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// (DWORDs, 0 turns the channel off, 1 leaves it allowed; other values are rejected),
 /// `RdpSmartCardRedirection` (DWORD, likewise),
 /// `RdpSmartCardNlaFallback` (DWORD, 0 forbids smart card sign-in without NLA, 7-12; likewise),
+/// `RdpWebAuthnRedirection` (DWORD, 0 turns WebAuthn redirection off; likewise),
+/// `RdpWebAuthnPrompt` (DWORD, 1 forces the WebAuthn request prompt, 0 leaves it to each session; likewise),
 /// `RdpAllowTlsOnly` (DWORD, 0 forbids RDP sessions without NLA; likewise),
 /// `SshPortForwarding`, `SshNonLoopbackBinds`, `SshAgentForwarding` and `SshX11Forwarding`
 /// (DWORDs, 0 forbids that SSH forwarding, 1 leaves it allowed; other values are rejected),
@@ -1582,6 +1604,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     let rdp_drive_redirection = registry_flag(source, &mut issues, "RdpDriveRedirection");
     let rdp_smartcard_redirection = registry_flag(source, &mut issues, "RdpSmartCardRedirection");
     let rdp_smartcard_nla_fallback = registry_flag(source, &mut issues, "RdpSmartCardNlaFallback");
+    let rdp_webauthn_redirection = registry_flag(source, &mut issues, "RdpWebAuthnRedirection");
+    let rdp_webauthn_prompt = registry_flag(source, &mut issues, "RdpWebAuthnPrompt");
     let rdp_allow_tls_only = registry_flag(source, &mut issues, "RdpAllowTlsOnly");
     let ssh_port_forwarding = registry_flag(source, &mut issues, "SshPortForwarding");
     let ssh_non_loopback_binds = registry_flag(source, &mut issues, "SshNonLoopbackBinds");
@@ -1686,6 +1710,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             rdp_drive_redirection,
             rdp_smartcard_redirection,
             rdp_smartcard_nla_fallback,
+            rdp_webauthn_redirection,
+            rdp_webauthn_prompt,
             rdp_allow_tls_only,
             ssh_port_forwarding,
             ssh_non_loopback_binds,
@@ -2028,6 +2054,26 @@ mod tests {
         assert_eq!(merged.rdp_smartcard_redirection, Some(true));
     }
 
+    #[test]
+    fn rdp_webauthn_switches_map_from_a_registry_dword_and_a_toml_boolean() {
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::from([("RdpWebAuthnRedirection", 0), ("RdpWebAuthnPrompt", 1)]),
+        });
+        assert_eq!(policy.rdp_webauthn_redirection, Some(false));
+        assert_eq!(policy.rdp_webauthn_prompt, Some(true));
+        assert_eq!(policy.rdp_smartcard_redirection, None);
+        assert!(issues.is_empty());
+        let (policy, issues) = parse_policy_toml(
+            "rdp_webauthn_redirection = false\nrdp_webauthn_prompt = true\n",
+            "test.toml",
+        )
+        .expect("toml");
+        assert_eq!(policy.rdp_webauthn_redirection, Some(false));
+        assert_eq!(policy.rdp_webauthn_prompt, Some(true));
+        assert!(issues.is_empty(), "known keys");
+    }
+
     /// 7-12: the smart card NLA fallback switch maps like the RDP channel switches and is its
     /// own field (turning it off leaves smart card redirection alone).
     #[test]
@@ -2179,7 +2225,7 @@ mod tests {
     #[test]
     fn rdp_switches_accept_only_0_or_1_from_the_registry() {
         type Field = fn(&AdminPolicy) -> Option<bool>;
-        let switches: [(&str, Field); 5] = [
+        let switches: [(&str, Field); 7] = [
             ("RdpClipboard", |policy| policy.rdp_clipboard),
             ("RdpDriveRedirection", |policy| policy.rdp_drive_redirection),
             ("RdpSmartCardRedirection", |policy| {
@@ -2188,6 +2234,10 @@ mod tests {
             ("RdpSmartCardNlaFallback", |policy| {
                 policy.rdp_smartcard_nla_fallback
             }),
+            ("RdpWebAuthnRedirection", |policy| {
+                policy.rdp_webauthn_redirection
+            }),
+            ("RdpWebAuthnPrompt", |policy| policy.rdp_webauthn_prompt),
             ("RdpAllowTlsOnly", |policy| policy.rdp_allow_tls_only),
         ];
         for (name, field) in switches {
@@ -2242,6 +2292,8 @@ mod tests {
             "RdpDriveRedirection",
             "RdpSmartCardRedirection",
             "RdpSmartCardNlaFallback",
+            "RdpWebAuthnRedirection",
+            "RdpWebAuthnPrompt",
             "RdpAllowTlsOnly",
             "SshPortForwarding",
             "SshNonLoopbackBinds",

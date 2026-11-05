@@ -273,6 +273,8 @@ impl BulkForm {
             | FieldId::RdpDriveReadOnly
             | FieldId::RdpSmartCard
             | FieldId::RdpSmartCardSignIn
+            | FieldId::RdpWebAuthn
+            | FieldId::RdpWebAuthnPrompt
             | FieldId::RdpActionBar
             | FieldId::RdpActionBarPosition
             | FieldId::RdpGateway
@@ -604,6 +606,8 @@ impl BulkForm {
                 | FieldId::Notes
                 | FieldId::Protocol
                 | FieldId::ForwardBinds
+                | FieldId::RdpWebAuthn
+                | FieldId::RdpWebAuthnPrompt
                 | FieldId::JumpSession
                 | FieldId::ProxyHost
                 | FieldId::ProxyPort

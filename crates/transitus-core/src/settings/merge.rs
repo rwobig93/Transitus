@@ -193,6 +193,10 @@ pub struct LockedFields {
     pub rdp_smartcard_redirection: bool,
     /// The admin policy forbids smart card sign-in without NLA (7-12), likewise.
     pub rdp_smartcard_nla_fallback: bool,
+    /// The admin policy turned RDP WebAuthn redirection off, likewise.
+    pub rdp_webauthn_redirection: bool,
+    /// The admin policy forces the WebAuthn request prompt on, likewise.
+    pub rdp_webauthn_prompt: bool,
     /// The admin policy forbids RDP sessions without NLA, likewise.
     pub rdp_allow_tls_only: bool,
     /// The admin policy forbids SSH port forwarding, likewise.
@@ -313,12 +317,16 @@ pub fn resolve_settings(
     let rdp_drive_off = policy.rdp_drive_redirection == Some(false);
     let rdp_smartcard_off = policy.rdp_smartcard_redirection == Some(false);
     let rdp_smartcard_nla_fallback_off = policy.rdp_smartcard_nla_fallback == Some(false);
+    let rdp_webauthn_off = policy.rdp_webauthn_redirection == Some(false);
+    let rdp_webauthn_prompt_forced = policy.rdp_webauthn_prompt == Some(true);
     let rdp_tls_only_off = policy.rdp_allow_tls_only == Some(false);
     let rdp_channels = RdpChannelGate {
         clipboard: !rdp_clipboard_off,
         drive_redirection: !rdp_drive_off,
         smartcard_redirection: !rdp_smartcard_off,
         smartcard_nla_fallback: !rdp_smartcard_nla_fallback_off,
+        webauthn_redirection: !rdp_webauthn_off,
+        webauthn_prompt_forced: rdp_webauthn_prompt_forced,
         tls_only: !rdp_tls_only_off,
     };
 
@@ -436,6 +444,8 @@ pub fn resolve_settings(
             rdp_drive_redirection: rdp_drive_off,
             rdp_smartcard_redirection: rdp_smartcard_off,
             rdp_smartcard_nla_fallback: rdp_smartcard_nla_fallback_off,
+            rdp_webauthn_redirection: rdp_webauthn_off,
+            rdp_webauthn_prompt: rdp_webauthn_prompt_forced,
             rdp_allow_tls_only: rdp_tls_only_off,
             ssh_port_forwarding: ssh_port_forwarding_off,
             ssh_non_loopback_binds: ssh_non_loopback_binds_off,
@@ -1037,6 +1047,38 @@ mod tests {
         assert!(locked.rdp_smartcard_nla_fallback);
         assert!(effective.rdp_channels.smartcard_redirection && !locked.rdp_smartcard_redirection);
         assert!(effective.rdp_channels.tls_only && !locked.rdp_allow_tls_only);
+
+        // WebAuthn redirection: `false` forbids and locks, `true` or absent allows.
+        let policy = AdminPolicy {
+            rdp_webauthn_redirection: Some(false),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(!effective.rdp_channels.webauthn_redirection);
+        assert!(locked.rdp_webauthn_redirection);
+        assert!(!effective.rdp_channels.webauthn_prompt_forced && !locked.rdp_webauthn_prompt);
+        let policy = AdminPolicy {
+            rdp_webauthn_redirection: Some(true),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(effective.rdp_channels.webauthn_redirection && !locked.rdp_webauthn_redirection);
+
+        // The prompt switch is the other way round: only `true` forces and locks it.
+        let policy = AdminPolicy {
+            rdp_webauthn_prompt: Some(true),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(effective.rdp_channels.webauthn_prompt_forced);
+        assert!(locked.rdp_webauthn_prompt);
+        assert!(effective.rdp_channels.webauthn_redirection && !locked.rdp_webauthn_redirection);
+        let policy = AdminPolicy {
+            rdp_webauthn_prompt: Some(false),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(!effective.rdp_channels.webauthn_prompt_forced && !locked.rdp_webauthn_prompt);
 
         // The TLS-only switch likewise: `true` allows and locks nothing, `false` forbids.
         let policy = AdminPolicy {

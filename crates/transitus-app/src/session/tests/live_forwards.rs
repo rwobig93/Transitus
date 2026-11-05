@@ -50,7 +50,7 @@ async fn a_forward_added_while_connected_carries_bytes_and_stops_when_removed() 
     let port = port_of(&info);
     assert_ne!(port, 0, "the port the system picked is reported");
     round_trip(port).await;
-    assert_eq!(h.sessions.forwards(tab), [info.clone()]);
+    assert_eq!(h.sessions.forwards(tab), std::slice::from_ref(&info));
     h.pump_until(|h| forwards(h, tab).len() == 1).await;
 
     remove(&h, tab, info.key).await.expect("removed");

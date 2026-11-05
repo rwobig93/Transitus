@@ -327,16 +327,18 @@ impl Run {
                 None => false,
             };
             // A connection that ended on its own stays in the tap until the next connect.
-            while !replaced {
-                tokio::select! {
-                    changed = clients.changed() => {
-                        if changed.is_err() {
-                            return;
+            if !replaced {
+                loop {
+                    tokio::select! {
+                        changed = clients.changed() => {
+                            if changed.is_err() {
+                                return;
+                            }
+                            break;
                         }
-                        break;
-                    }
-                    command = next_command(&mut commands) => {
-                        command.refuse(strings::SESSION_FORWARD_NOT_CONNECTED);
+                        command = next_command(&mut commands) => {
+                            command.refuse(strings::SESSION_FORWARD_NOT_CONNECTED);
+                        }
                     }
                 }
             }

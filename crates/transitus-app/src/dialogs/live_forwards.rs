@@ -90,10 +90,12 @@ impl LiveForwards {
     }
 
     /// The text under the form after a failed add or stop.
+    #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
+    #[cfg(test)]
     pub fn row(&self) -> &ForwardRow {
         &self.row
     }

@@ -7088,6 +7088,8 @@ pub fn startup_data_dirs_failed(reason: &str) -> String {
     format!("Transitus cannot set up its data directories: {reason}")
 }
 
+pub const GPU_LOST_EXIT: &str = "The graphics driver was reset or updated and Transitus had to close. Start it again; your tabs are offered at the next start.";
+
 pub fn startup_panic(details: &str) -> String {
     format!("Transitus hit an unexpected error and has to stop: {details}")
 }

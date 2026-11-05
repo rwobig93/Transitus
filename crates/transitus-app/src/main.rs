@@ -60,7 +60,7 @@ mod workspace;
 
 use std::process::ExitCode;
 
-use console::{ConsoleFlags, PanicReport, ParentConsole, StartupFailure};
+use console::{ConsoleFlags, GpuLossGuard, PanicReport, ParentConsole, StartupFailure};
 use transitus_core::build_info::VersionFlag;
 use transitus_core::logging::{self, GraphicsSignals};
 use transitus_core::paths::AppPaths;
@@ -155,12 +155,13 @@ fn main() -> ExitCode {
     // The vault, when one exists: unlocked through the keyring if its slot is keyring-backed,
     // otherwise the window asks for its master password.
     let vault = session_lock::VaultAtStart::open(&paths.vault_dir());
-    match app::run(paths, vault, graphics) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
+    match GpuLossGuard::run(|| app::run(paths, vault, graphics)) {
+        Some(Ok(())) => ExitCode::SUCCESS,
+        Some(Err(err)) => {
             StartupFailure::report(&err.to_string());
             ExitCode::FAILURE
         }
+        None => ExitCode::from(console::EXIT_GPU_LOST),
     }
 }
 

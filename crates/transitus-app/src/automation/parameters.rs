@@ -9,6 +9,15 @@
 //! [`UiPrompt::answer_keeping`] the API uses and reaches the script as a handle in its `args`,
 //! never as text; nothing here sees the plaintext in a message or a map.
 //!
+//! # Bound secrets
+//!
+//! A secret parameter the user bound to a script secret has a value without the form: before
+//! the run starts, [`Binder`] reads the secret as the script's own identity through the host
+//! (allowed list, audit and the unlock dialog of a locked vault are those of `secrets.get`) and
+//! keeps it under the run's key, so it too reaches the script as a handle. A form that shows
+//! every field shows a bound one empty with a note naming the secret; a value typed there is
+//! for that run only and wins over the binding.
+//!
 //! # Precedence
 //!
 //! Per parameter: a value given with the run (button arguments) wins over a form answer, which
@@ -17,17 +26,20 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use tokio::sync::oneshot;
+use transitus_core::model::{ScriptEntry, ScriptIdentity};
 use transitus_script::api::{
-    Api, ApiError, CallOrigin, FormAnswer, FormField, FormFieldType, FormRequest, RunKey, TabId,
+    ApiError, CallOrigin, FormAnswer, FormField, FormFieldType, FormRequest, Host, RunKey, TabId,
     UiAnswer, UiPrompt,
 };
 use transitus_script::host::{
-    Dispatch, EngineRegistry, ParamError, Parameters, ResultWindow, Script,
+    AskMode, BoundSecrets, Dispatch, EngineRegistry, ParamError, Parameters, ResultWindow,
+    RunSecrets, Script, StaleOverride,
 };
 
 use crate::strings;
@@ -193,9 +205,67 @@ impl ParamCache {
 #[derive(Clone, Debug, Default)]
 pub struct Declared {
     parameters: Parameters,
+    /// The user's defaults and bindings that no longer fit the declarations.
+    stale: Vec<StaleOverride>,
+    /// The identity the host derived from the script file, which the user's choices were looked
+    /// up by and bound secrets are read as.
+    identity: Option<ScriptIdentity>,
 }
 
 impl Declared {
+    /// The same parameters with the user's choices in `entry` applied ([`Parameters::with_settings`]):
+    /// every run path decides and resolves through the result.
+    #[must_use]
+    pub fn with_settings(self, entry: &ScriptEntry) -> Self {
+        let applied = self.parameters.with_settings(entry);
+        Self {
+            parameters: applied.parameters,
+            stale: applied.stale,
+            identity: self.identity,
+        }
+    }
+
+    /// The same parameters of the script whose file the host identifies as `identity`.
+    #[must_use]
+    pub fn with_identity(mut self, identity: Option<ScriptIdentity>) -> Self {
+        self.identity = identity;
+        self
+    }
+
+    /// The user's defaults and bindings dropped because the script no longer accepts them.
+    pub fn stale(&self) -> &[StaleOverride] {
+        &self.stale
+    }
+
+    /// The script secrets bound to the secret parameters.
+    pub fn bound(&self) -> BoundSecrets {
+        BoundSecrets::of(&self.parameters)
+    }
+
+    /// The form fields of the parameters, in declaration order. A bound secret field is shown
+    /// only when `show_bound`, empty, optional and with a note naming the secret, so leaving it
+    /// empty uses the binding.
+    fn form_fields(&self, fields: Vec<FormField>, show_bound: bool) -> Vec<FormField> {
+        fields
+            .into_iter()
+            .filter_map(|field| match self.parameters.binding(&field.name) {
+                None => Some(field),
+                Some(_) if !show_bound => None,
+                Some(secret) => {
+                    let note = strings::scripts_parameter_bound(secret.as_str());
+                    Some(FormField {
+                        required: Some(false),
+                        description: Some(match &field.description {
+                            Some(own) => format!("{note}\n{own}"),
+                            None => note,
+                        }),
+                        ..field
+                    })
+                }
+            })
+            .collect()
+    }
+
     /// Reads the declarations of the script at `path` (blocking, a script is at most a few
     /// hundred KiB). A script that cannot be read declares none: the run reports that itself.
     /// A block that does not parse is an error naming the problem.
@@ -209,13 +279,13 @@ impl Declared {
             Err(_) => return Ok(Self::default()),
         };
         Parameters::parse(script.source(), comment)
-            .map(|parameters| Self { parameters })
+            .map(Self::from)
             .map_err(|err| err.message)
     }
 
     #[cfg(test)]
     pub fn of(parameters: Parameters) -> Self {
-        Self { parameters }
+        Self::from(parameters)
     }
 
     /// The parameters a button argument can name, in declaration order; a secret is typed into
@@ -259,7 +329,9 @@ impl Declared {
             Asking::Never | Asking::Prefilled => false,
         };
         if ask {
-            let mut fields = self.parameters.fields();
+            // A form opened only for missing values leaves bound fields out.
+            let every_field = asking == Asking::Always || self.parameters.ask() == AskMode::Always;
+            let mut fields = self.form_fields(self.parameters.fields(), every_field);
             fields.retain(|field| !provided.contains_key(&field.name));
             if !fields.is_empty() {
                 return Decision::Ask(fields);
@@ -281,14 +353,45 @@ impl Declared {
             return Decision::Refuse(strings::SCRIPTS_NOTHING_TO_ASK.to_owned());
         }
         match self.parameters.fields_with(given) {
-            Ok(fields) => Decision::Ask(fields),
+            Ok(fields) => Decision::Ask(self.form_fields(fields, true)),
             Err(err) => Decision::Refuse(reason(err)),
         }
     }
 
+    /// The run of `launch` with `args` once `binder` read the script secrets bound to the
+    /// parameters `args` has no value for; `None` when there are none to read, so it starts at
+    /// once.
+    pub fn bind(
+        &self,
+        launch: &Launch,
+        args: BTreeMap<String, String>,
+        binder: &Binder,
+    ) -> Option<impl Future<Output = Answered> + Send + 'static> {
+        let pending = self.bound().without_values_in(&args);
+        if pending.is_empty() {
+            return None;
+        }
+        let run = RunKey::generate();
+        let origin = CallOrigin::new(launch.name.as_str(), true)
+            .with_run(run.clone())
+            .with_script(self.identity.clone());
+        let (script, tab, from_panel) = (launch.name.clone(), launch.tab, launch.from_panel);
+        let binder = binder.clone();
+        Some(async move {
+            let result = binder.complete(&pending, &origin, args).await.map(Some);
+            Answered {
+                script,
+                tab,
+                from_panel,
+                run,
+                result,
+            }
+        })
+    }
+
     /// The form for `fields` of the script `name`. The values of `launch` stay given, except
     /// for a prefilled form, whose declared ones are its defaults and so are answered.
-    pub fn form(&self, launch: &Launch, fields: Vec<FormField>, api: Arc<Api>) -> FormRun {
+    pub fn form(&self, launch: &Launch, fields: Vec<FormField>, binder: Binder) -> FormRun {
         let mut provided = launch.provided.clone();
         if launch.asking == Asking::Prefilled {
             provided.retain(|name, _| !self.parameters.names().any(|declared| declared == name));
@@ -307,9 +410,55 @@ impl Declared {
                 submit_label: Some(strings::SCRIPTS_RUN.to_owned()),
             }),
             declared: self.parameters.clone(),
+            identity: self.identity.clone(),
             provided,
-            api,
+            binder,
         }
+    }
+}
+
+impl From<Parameters> for Declared {
+    fn from(parameters: Parameters) -> Self {
+        Self {
+            parameters,
+            stale: Vec::new(),
+            identity: None,
+        }
+    }
+}
+
+/// What reads the script secrets bound to a run's parameters: the host whose vault holds them,
+/// the store that keeps them for the run, and whether the admin policy forbids script secrets.
+#[derive(Clone)]
+pub struct Binder {
+    host: Arc<dyn Host>,
+    secrets: Arc<RunSecrets>,
+    forbidden: bool,
+}
+
+impl Binder {
+    pub fn new(host: Arc<dyn Host>, secrets: Arc<RunSecrets>, forbidden: bool) -> Self {
+        Self {
+            host,
+            secrets,
+            forbidden,
+        }
+    }
+
+    /// `args` with a handle for each binding of `pending`, read for the run of `origin`; the
+    /// reason, naming the parameter and the secret, when one cannot be used.
+    async fn complete(
+        &self,
+        pending: &BoundSecrets,
+        origin: &CallOrigin,
+        mut args: BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let handles = pending
+            .resolve(self.host.as_ref(), &self.secrets, origin, self.forbidden)
+            .await
+            .map_err(|err| err.to_string())?;
+        args.extend(handles);
+        Ok(args)
     }
 }
 
@@ -333,8 +482,9 @@ pub struct FormRun {
     run: RunKey,
     prompt: UiPrompt,
     declared: Parameters,
+    identity: Option<ScriptIdentity>,
     provided: BTreeMap<String, String>,
-    api: Arc<Api>,
+    binder: Binder,
 }
 
 impl FormRun {
@@ -348,11 +498,22 @@ impl FormRun {
         CallOrigin::new(self.script.as_str(), true).with_run(self.run.clone())
     }
 
-    /// Waits for the dialog's answer and turns it into the run's arguments.
+    /// Waits for the dialog's answer and turns it into the run's arguments, with a handle for
+    /// each bound secret the answer left empty.
     pub async fn answered(self, answer: oneshot::Receiver<Result<UiAnswer, ApiError>>) -> Answered {
         let result = match answer.await {
             Ok(Ok(UiAnswer::Dismissed)) | Err(_) => Ok(None),
-            Ok(Ok(answer)) => self.args(answer).map(Some),
+            Ok(Ok(answer)) => match self.args(answer) {
+                Ok(args) => {
+                    let pending = BoundSecrets::of(&self.declared).without_values_in(&args);
+                    let origin = self.origin().with_script(self.identity.clone());
+                    self.binder
+                        .complete(&pending, &origin, args)
+                        .await
+                        .map(Some)
+                }
+                Err(err) => Err(err),
+            },
             Ok(Err(err)) => Err(err.message),
         };
         Answered {
@@ -366,7 +527,7 @@ impl FormRun {
 
     /// The `args` of the answer: typed secrets are kept for the run and stand as handles.
     fn args(&self, answer: UiAnswer) -> Result<BTreeMap<String, String>, String> {
-        let secrets = self.api.secrets();
+        let secrets = &self.binder.secrets;
         let checked = self
             .prompt
             .answer_keeping(answer, &mut |values| secrets.keep(&self.run, values))
@@ -571,6 +732,70 @@ mod tests {
         assert_eq!(
             Declared::default().decide(&given(&[("x", "1")]), Asking::Prefilled),
             Decision::Refuse(strings::SCRIPTS_NOTHING_TO_ASK.to_owned())
+        );
+    }
+
+    fn chosen_default(name: &str, value: &str) -> ScriptEntry {
+        use transitus_core::model::{DefaultValue, ParamOverride};
+        ScriptEntry {
+            parameters: vec![ParamOverride {
+                name: name.to_owned(),
+                default: Some(DefaultValue::Text(value.to_owned())),
+                secret: None,
+            }],
+            ..ScriptEntry::default()
+        }
+    }
+
+    #[test]
+    fn a_saved_default_for_a_required_value_runs_instead_of_asking_or_refusing() {
+        let script = declared("missing", REQUIRED);
+        let saved = declared("missing", REQUIRED).with_settings(&chosen_default("folder", "/srv"));
+
+        assert!(matches!(
+            script.decide(&BTreeMap::new(), Asking::ByScript),
+            Decision::Ask(_)
+        ));
+        assert!(matches!(
+            script.decide(&BTreeMap::new(), Asking::Never),
+            Decision::Refuse(_)
+        ));
+        for asking in [Asking::ByScript, Asking::Never] {
+            assert_eq!(
+                saved.decide(&BTreeMap::new(), asking),
+                Decision::Run(given(&[("folder", "/srv")])),
+                "{asking:?}"
+            );
+        }
+        assert_eq!(
+            saved.decide(&given(&[("folder", "/given")]), Asking::Never),
+            Decision::Run(given(&[("folder", "/given")])),
+            "a value given with the run still wins"
+        );
+    }
+
+    #[test]
+    fn a_saved_ask_mode_decides_when_the_form_opens() {
+        let always = ScriptEntry {
+            ask: Some(transitus_core::model::AskSetting::Always),
+            ..ScriptEntry::default()
+        };
+        let script = declared("missing", DEFAULTED).with_settings(&always);
+
+        assert_eq!(
+            names(&script.decide(&BTreeMap::new(), Asking::ByScript)),
+            ["mode"]
+        );
+    }
+
+    #[test]
+    fn a_saved_default_that_no_longer_fits_is_reported_and_dropped() {
+        let script = declared("missing", DEFAULTED).with_settings(&chosen_default("mode", "slow"));
+
+        assert_eq!(script.stale().len(), 1);
+        assert_eq!(
+            script.decide(&BTreeMap::new(), Asking::Never),
+            Decision::Run(given(&[("mode", "safe")]))
         );
     }
 }

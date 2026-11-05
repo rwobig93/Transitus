@@ -51,6 +51,8 @@ transitus-cli run-script backup.lua --ask --arg retries=5
 
 It needs a terminal and a running Transitus, so it cannot be used for scheduled runs. See [Script parameters](../cli-scheduling.md#script-parameters)
 
+The choices saved in a script's **Properties** window apply here too ([Change how a script behaves](scripting.md#change-how-a-script-behaves)): your defaults rank below `--arg`, and a `secret` parameter bound to a script secret is read before the script starts, with [unattended unlock](vault.md#unattended-unlock) in a headless run and never by asking. A run forwarded to the running Transitus cannot read a binding, so a required bound parameter fails it
+
 ## Bind a run to a tab
 
 A script acts only on the tab its run is bound to. From the command line that is the tab `--tab` names, by tab id or by the exact name of a saved session open in one tab; without `--tab` the script can act on no tab, unless its manifest lists `tabs:any`. A scheduled job passes `--tab` on its command line too

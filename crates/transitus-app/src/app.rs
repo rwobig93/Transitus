@@ -1362,9 +1362,16 @@ impl App {
             }
             Message::ScriptWindow(window, message) => {
                 let updated = self.script_windows.update(window, message);
-                let task = updated
+                let mut task = updated
                     .task
                     .map(move |message| Message::ScriptWindow(window, message));
+                if updated.settings_saved {
+                    // The Scripts panel reads the saved choices again for its rows and details.
+                    let refresh = Message::Automation(automation::Message::Panel(
+                        automation::panel::Message::Refresh,
+                    ));
+                    task = Task::batch([task, Task::done(refresh)]);
+                }
                 if updated.closed
                     && matches!(
                         self.windows.role(window),
@@ -4035,8 +4042,10 @@ impl App {
         let Some(details) = self.scripts_panel().and_then(|panel| panel.details(&name)) else {
             return Task::none();
         };
-        let shown =
-            ScriptWindow::Properties(Box::new(PropertiesWindow::new(name.clone(), details)));
+        let window = PropertiesWindow::new(name.clone(), details)
+            .with_store(self.automation.settings_store())
+            .with_secrets(self.automation.secret_vault());
+        let shown = ScriptWindow::Properties(Box::new(window));
         self.open_script_window(
             Subject::Script(name),
             ChildKind::ScriptProperties,

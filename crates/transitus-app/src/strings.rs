@@ -5633,6 +5633,12 @@ pub fn scripts_parameter_missing(name: &str) -> String {
     format!("it needs a value for `{name}`; Run... asks for it")
 }
 
+/// The note on a form field whose secret parameter is bound to a script secret; the value is
+/// never read for it.
+pub fn scripts_parameter_bound(secret: &str) -> String {
+    format!("Bound to {secret} - leave it empty to use it, or type a value for this run only")
+}
+
 /// A button set to ask for values, for a script that declares no parameters to ask for.
 pub const SCRIPTS_NOTHING_TO_ASK: &str = "it declares no parameters, so there is nothing to ask for; clear \"Ask for values when pressed\" on the button";
 
@@ -5732,6 +5738,50 @@ pub fn script_props_kind(kind: transitus_script::api::FormFieldType) -> &'static
     }
 }
 
+// Script properties window: Behaviors section and saving the user's choices
+
+pub const SCRIPT_PROPS_BEHAVIORS: &str = "Behaviors";
+pub const SCRIPT_PROPS_ASK_ROW: &str = "Ask for parameters";
+pub const SCRIPT_PROPS_RESULT_ROW: &str = "Open result window";
+pub const SCRIPT_PROPS_USE_SCRIPT: &str = "Use script setting";
+pub const SCRIPT_PROPS_CHOOSE_ASK_MISSING: &str = "When a value is missing";
+pub const SCRIPT_PROPS_CHOOSE_ASK_ALWAYS: &str = "Every run";
+pub const SCRIPT_PROPS_CHOOSE_ASK_NEVER: &str = "Never";
+pub const SCRIPT_PROPS_CHOOSE_RESULT_AUTO: &str = "When a run ends";
+pub const SCRIPT_PROPS_CHOOSE_RESULT_NEVER: &str = "Only when I ask";
+pub const SCRIPT_PROPS_ASK_NOTHING: &str =
+    "The script declares no parameters, so there is nothing to ask for";
+pub const SCRIPT_PROPS_NO_IDENTITY: &str =
+    "This script file cannot be named in the script settings, so choices for it cannot be saved";
+pub const SCRIPT_PROPS_REMOVE_STALE: &str = "Remove stale settings";
+pub const SCRIPT_PROPS_SAVE: &str = "Save";
+pub const SCRIPT_PROPS_RESET: &str = "Reset";
+
+/// What the script itself declares, under a Behaviors choice.
+pub fn script_props_declared(setting: &str) -> String {
+    format!("Script setting: {setting}")
+}
+
+/// What runs use now, under a Behaviors choice.
+pub fn script_props_in_use(setting: &str) -> String {
+    format!("In use: {setting}")
+}
+
+/// The script settings file cannot be used.
+pub fn script_props_settings_problem(problem: &str) -> String {
+    format!("The script settings file is ignored: {problem}")
+}
+
+/// A saved choice for parameter `name` that the script no longer accepts.
+pub fn script_props_stale(name: &str, reason: &str) -> String {
+    format!("The saved choice for `{name}` is ignored: {reason}")
+}
+
+/// Saving the choices failed; the window stays open.
+pub fn script_props_save_failed(error: &str) -> String {
+    format!("Not saved: {error}")
+}
+
 /// How the script's `ask` mode reads.
 pub fn script_props_ask(ask: transitus_script::host::AskMode) -> &'static str {
     use transitus_script::host::AskMode;
@@ -5756,9 +5806,68 @@ pub fn script_props_extra(allows: &str, count: usize) -> String {
     format!("Also {allows}: {count}")
 }
 
-/// A parameter's default value.
-pub fn script_props_default(value: &str) -> String {
-    format!("Default: {value}")
+/// The default a parameter's declaration gives it.
+pub fn script_props_declared_default(value: &str) -> String {
+    format!("Declared default: {value}")
+}
+
+// Script properties window: a parameter's default and vault secret
+
+pub const SCRIPT_PROPS_DEFAULT_VALUE: &str = "Default value";
+pub const SCRIPT_PROPS_CLEAR_DEFAULT: &str = "Clear";
+pub const SCRIPT_PROPS_NO_DEFAULT_ASKS: &str = "No default, so a run asks for a value";
+pub const SCRIPT_PROPS_NO_DEFAULT_REFUSED: &str =
+    "No default, so a run that is not given a value does not start";
+pub const SCRIPT_PROPS_VAULT_SECRET: &str = "Vault secret";
+pub const SCRIPT_PROPS_SECRET_NAME: &str = "Script secret name";
+pub const SCRIPT_PROPS_UNLOCK_TO_CHOOSE: &str = "Unlock vault to choose";
+pub const SCRIPT_PROPS_NO_VAULT: &str =
+    "There is no vault yet, so there are no script secrets to choose from";
+pub const SCRIPT_PROPS_SECRETS_FORBIDDEN: &str =
+    "Your administrator does not allow scripts to use script secrets";
+pub const SCRIPT_PROPS_SECRET_HELP: &str = "Only the secret's name is saved here. A run reads the secret from the vault, so it must list this script under Credentials. When a run asks for every value, its form shows the binding, and a value typed there is used for that run only";
+pub const SCRIPT_PROPS_ALLOW: &str = "Allow";
+
+/// The script secrets cannot be listed although the vault is unlocked.
+pub fn script_props_secrets_failed(error: &str) -> String {
+    format!("The script secrets cannot be listed: {error}")
+}
+
+/// The typed text is not a script secret name.
+pub fn script_props_secret_name_invalid(error: &str) -> String {
+    format!("Not a script secret name: {error}")
+}
+
+/// The bound script secret is not in the unlocked vault.
+pub fn script_props_secret_missing(name: &str) -> String {
+    format!("The vault has no script secret named {name}")
+}
+
+/// The bound script secret does not list this script, so runs cannot read it.
+pub fn script_props_secret_not_allowed(name: &str) -> String {
+    format!("{name} does not list this script under Credentials, so runs cannot read it")
+}
+
+/// The button that adds this script to a script secret's allowed list.
+pub fn script_props_allow(name: &str) -> String {
+    format!("Allow this script to use {name}")
+}
+
+/// The title of the question before a script is added to a secret's allowed list.
+pub fn script_props_allow_title(name: &str) -> String {
+    format!("Allow this script to use {name}?")
+}
+
+/// The question before `script` is added to the allowed list of the script secret `name`.
+pub fn script_props_allow_question(script: &str, name: &str) -> String {
+    format!(
+        "{script} will be able to read the script secret {name} on every run. This widens who can read the secret; its value stays as it is"
+    )
+}
+
+/// Adding this script to a secret's allowed list failed.
+pub fn script_props_allow_failed(name: &str, error: &str) -> String {
+    format!("{name} was not changed: {error}")
 }
 
 // Script windows (properties and run result)

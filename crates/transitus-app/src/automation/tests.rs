@@ -21,15 +21,18 @@ use crate::widgets::remote_display::RemoteDisplay;
 use crate::workspace::{Content, TabId};
 use transitus_core::button_bar::HookArg;
 
+mod bound_secrets;
 mod builtin_scripts;
 mod export;
 mod forwards;
 mod parameters;
+mod properties_secrets;
 mod read_text;
 mod result_window;
 mod run_command;
 mod run_updates;
 mod script_secrets;
+mod script_settings;
 mod tab_holds;
 mod tab_needs;
 

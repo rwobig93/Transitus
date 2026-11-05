@@ -1,18 +1,41 @@
-//! The properties window of one script: where it lives, what it may do and what it asks for.
+//! The properties window of one script: where it lives, what it may do and what it asks for,
+//! and the user's choices for it (Behaviors).
 //!
 //! The window shows a snapshot taken when it opened. Nothing secret is in it: a secret
-//! parameter has no default, and the SHA-256 of a script without a manifest is a public
-//! fingerprint users copy into the grants file.
+//! parameter has no default, a bound one shows only the secret's name, and the SHA-256 of a
+//! script without a manifest is a public fingerprint users copy into the grants file.
+//!
+//! The choices are edited in a [`SettingsDraft`] and written to the script settings file only
+//! by Save; Close and Escape drop an unsaved draft.
+//!
+//! A secret parameter can be bound to a script secret by name. The names come from the vault
+//! while it is unlocked ([`SecretVault`]); a locked vault offers its unlock dialog and is not
+//! read. When the bound secret does not list this script, the window offers to add the script
+//! to the secret's allowed list: only after the user confirms, only the identity the host
+//! derived for this script file, and never touching the value.
+
+use std::fmt;
+use std::sync::Arc;
 
 use iced::widget::{column, container, row, text, text_editor};
-use iced::{Element, Font, Length};
+use iced::{Element, Font, Length, Task};
+use transitus_core::model::{AskSetting, ScriptEntry, ScriptResultWindow, ScriptSecretName};
+use transitus_script::api::FormFieldType;
+use transitus_script::host::{AskMode, ResultWindow, StalePart};
 
 use super::Update;
-use crate::automation::caps::{CapsDetails, GrantStatus, ParamSummary};
+use super::draft::{DefaultInput, ParamDraft, SettingsDraft, SettingsStore};
+use super::secrets::{SecretListing, SecretStanding, SecretVault};
+use crate::automation::GrantError;
+use crate::automation::caps::{GrantStatus, ParamSummary};
 use crate::automation::panel::{Location, ScriptDetails};
+use crate::automation::prompt::Edit;
+use crate::automation::prompt::field::{self, FocusSlot};
 use crate::dialogs::ModalKeys;
+use crate::dialogs::popup::{self, Popup};
 use crate::strings;
 use crate::style;
+use crate::widgets::key_select::key_select;
 use crate::widgets::key_value_rows::KeyValueRows;
 use crate::widgets::ui::{ButtonKind, ButtonRow, SectionHeader, WindowHeader};
 
@@ -20,6 +43,20 @@ use crate::widgets::ui::{ButtonKind, ButtonRow, SectionHeader, WindowHeader};
 pub const CLOSE_ID: &str = "script-properties-close";
 /// The Copy SHA-256 button.
 pub const COPY_ID: &str = "script-properties-copy";
+/// The Save button.
+pub const SAVE_ID: &str = "script-properties-save";
+/// The Reset button.
+pub const RESET_ID: &str = "script-properties-reset";
+/// The ask mode selector.
+pub const ASK_ID: &str = "script-properties-ask";
+/// The result window selector.
+pub const RESULT_ID: &str = "script-properties-result";
+/// The Remove stale settings button.
+pub const REMOVE_STALE_ID: &str = "script-properties-remove-stale";
+/// The Unlock vault to choose button.
+pub const UNLOCK_ID: &str = "script-properties-unlock";
+/// The question before a script is added to a secret's allowed list.
+pub const ALLOW_POPUP: &str = "script-properties-allow";
 
 /// A message of a properties window.
 #[derive(Clone, Debug)]
@@ -28,17 +65,140 @@ pub enum Message {
     Edit(text_editor::Action),
     /// Copy the SHA-256 of a script without a manifest.
     CopySha256,
+    Ask(AskChoice),
+    ResultWindow(WindowChoice),
+    /// Drop the saved choices the script no longer accepts from the draft.
+    RemoveStale,
+    /// An edit of the Default value control of a parameter.
+    Default(String, Edit),
+    /// Clear the user's default of a parameter.
+    ClearDefault(String),
+    /// The script secret name typed for a secret parameter.
+    SecretName(String, String),
+    /// A script secret picked for a secret parameter.
+    PickSecret(String, ScriptSecretName),
+    /// Unlock vault to choose.
+    Unlock,
+    /// The unlock dialog was answered; the vault is read again whatever the answer.
+    Unlocked,
+    /// Allow this script to use the secret: asks first.
+    Allow(ScriptSecretName),
+    /// The question's Allow button.
+    ConfirmAllow,
+    /// The question's Cancel button, or Escape while it is open.
+    CancelAllow,
+    /// The vault answered a confirmed Allow.
+    Allowed(ScriptSecretName, Result<bool, GrantError>),
+    Save,
+    /// The store answered a Save of this entry.
+    Saved(Result<ScriptEntry, String>),
+    Reset,
     /// Escape.
     Cancel,
     Close,
 }
 
-/// One properties window: the details of one script as they were when it opened.
+/// A choice of the "Ask for parameters" row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskChoice {
+    Script,
+    Set(AskSetting),
+}
+
+impl AskChoice {
+    const ALL: [Self; 4] = [
+        Self::Script,
+        Self::Set(AskSetting::Missing),
+        Self::Set(AskSetting::Always),
+        Self::Set(AskSetting::Never),
+    ];
+
+    fn of(setting: Option<AskSetting>) -> Self {
+        setting.map_or(Self::Script, Self::Set)
+    }
+
+    fn setting(self) -> Option<AskSetting> {
+        match self {
+            Self::Script => None,
+            Self::Set(setting) => Some(setting),
+        }
+    }
+}
+
+impl fmt::Display for AskChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Script => strings::SCRIPT_PROPS_USE_SCRIPT,
+            Self::Set(AskSetting::Missing) => strings::SCRIPT_PROPS_CHOOSE_ASK_MISSING,
+            Self::Set(AskSetting::Always) => strings::SCRIPT_PROPS_CHOOSE_ASK_ALWAYS,
+            Self::Set(AskSetting::Never) => strings::SCRIPT_PROPS_CHOOSE_ASK_NEVER,
+        })
+    }
+}
+
+/// A choice of the "Open result window" row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowChoice {
+    Script,
+    Set(ScriptResultWindow),
+}
+
+impl WindowChoice {
+    const ALL: [Self; 3] = [
+        Self::Script,
+        Self::Set(ScriptResultWindow::Auto),
+        Self::Set(ScriptResultWindow::Never),
+    ];
+
+    fn of(setting: Option<ScriptResultWindow>) -> Self {
+        setting.map_or(Self::Script, Self::Set)
+    }
+
+    fn setting(self) -> Option<ScriptResultWindow> {
+        match self {
+            Self::Script => None,
+            Self::Set(setting) => Some(setting),
+        }
+    }
+}
+
+impl fmt::Display for WindowChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Script => strings::SCRIPT_PROPS_USE_SCRIPT,
+            Self::Set(ScriptResultWindow::Auto) => strings::SCRIPT_PROPS_CHOOSE_RESULT_AUTO,
+            Self::Set(ScriptResultWindow::Never) => strings::SCRIPT_PROPS_CHOOSE_RESULT_NEVER,
+        })
+    }
+}
+
+/// One properties window: the details of one script as they were when it opened, and the
+/// user's unsaved choices for it.
 pub struct PropertiesWindow {
     script: String,
     details: ScriptDetails,
     /// The SHA-256 as selectable text; empty unless the script has no usable grant.
     sha256: text_editor::Content,
+    /// The choices being edited; `None` for a script the settings file cannot name.
+    draft: Option<SettingsDraft>,
+    /// Where Save writes; without one nothing can be saved.
+    store: Option<Arc<dyn SettingsStore>>,
+    /// A Save is on its way to the store.
+    saving: bool,
+    /// Why the last Save failed.
+    save_error: Option<String>,
+    /// Where the script secret names come from; without one a name can only be typed.
+    vault: Option<Arc<dyn SecretVault>>,
+    /// The script secrets as last read; `None` until read.
+    listing: Option<SecretListing>,
+    /// The unlock dialog was asked for and has not answered.
+    unlocking: bool,
+    /// The secret the Allow question is open for.
+    allowing: Option<ScriptSecretName>,
+    /// A confirmed Allow is on its way to the vault.
+    granting: bool,
+    /// Why the last Allow of this secret failed.
+    grant_error: Option<(ScriptSecretName, String)>,
 }
 
 impl PropertiesWindow {
@@ -48,11 +208,81 @@ impl PropertiesWindow {
             GrantStatus::Ungranted { sha256, .. } => text_editor::Content::with_text(sha256),
             GrantStatus::Manifest | GrantStatus::Granted => text_editor::Content::new(),
         };
+        let draft = details.caps.identity.clone().map(|identity| {
+            let fields = details
+                .caps
+                .parameters
+                .iter()
+                .map(|parameter| parameter.field.clone())
+                .collect();
+            SettingsDraft::new(identity, details.caps.entry.clone(), fields)
+        });
         Self {
             script,
             details,
             sha256,
+            draft,
+            store: None,
+            saving: false,
+            save_error: None,
+            vault: None,
+            listing: None,
+            unlocking: false,
+            allowing: None,
+            granting: false,
+            grant_error: None,
         }
+    }
+
+    /// The same window offering the script secrets of `vault` to its secret parameters; they
+    /// are read now when the script has one.
+    #[must_use]
+    pub fn with_secrets(mut self, vault: Option<Arc<dyn SecretVault>>) -> Self {
+        self.vault = vault;
+        self.read_secrets();
+        self
+    }
+
+    /// Reads the script secrets again, when a secret parameter can be bound to one.
+    fn read_secrets(&mut self) {
+        let caps = &self.details.caps;
+        let binds = !caps.pending
+            && caps.error.is_none()
+            && caps
+                .parameters
+                .iter()
+                .any(|parameter| parameter.field.field_type == FormFieldType::Secret);
+        self.listing = match (&self.vault, &caps.identity) {
+            (Some(vault), Some(identity)) if binds => {
+                Some(SecretListing::read(vault.as_ref(), identity))
+            }
+            _ => None,
+        };
+    }
+
+    /// Whether the admin policy refuses script secrets to every script.
+    fn secrets_forbidden(&self) -> bool {
+        self.vault.as_ref().is_some_and(|vault| vault.forbidden())
+    }
+
+    /// Whether the window offers to add its script to the allowed list of `name`: the vault is
+    /// open, the secret exists and does not list the script, and the policy allows secrets.
+    fn offers_allow(&self, name: &ScriptSecretName) -> bool {
+        !self.secrets_forbidden()
+            && !self.granting
+            && self.details.caps.identity.is_some()
+            && self
+                .listing
+                .as_ref()
+                .and_then(|listing| listing.standing(name))
+                == Some(SecretStanding::NotListed)
+    }
+
+    /// The same window saving the user's choices to `store`.
+    #[must_use]
+    pub fn with_store(mut self, store: Option<Arc<dyn SettingsStore>>) -> Self {
+        self.store = store;
+        self
     }
 
     /// The library name of the script, which identifies the window.
@@ -60,9 +290,90 @@ impl PropertiesWindow {
         &self.script
     }
 
-    /// Takes the snapshot of `newer`.
+    /// Takes the snapshot of `newer`; a draft with unsaved changes for the same script stays.
     pub fn refresh(&mut self, newer: Self) {
+        let kept = self.draft.take().filter(|draft| {
+            draft.is_dirty()
+                && newer
+                    .draft
+                    .as_ref()
+                    .is_some_and(|fresh| fresh.identity() == draft.identity())
+        });
+        let (saving, unlocking, granting) = (self.saving, self.unlocking, self.granting);
+        let (allowing, grant_error) = (self.allowing.take(), self.grant_error.take());
         *self = newer;
+        if kept.is_some() {
+            self.draft = kept;
+        }
+        self.saving = saving;
+        self.unlocking = unlocking;
+        self.granting = granting;
+        self.allowing = allowing;
+        self.grant_error = grant_error;
+    }
+
+    /// Whether the choices can be edited: the script's declarations are known and the settings
+    /// file can name it.
+    fn editable(&self) -> bool {
+        let caps = &self.details.caps;
+        !caps.pending && caps.error.is_none() && self.draft.is_some() && !self.saving
+    }
+
+    /// Whether Save would write a change.
+    fn can_save(&self) -> bool {
+        self.editable()
+            && self.store.is_some()
+            && self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.is_dirty() && draft.is_valid())
+    }
+
+    /// The draft was saved as `entry`: the snapshot shows it as what runs use now.
+    fn saved(&mut self, entry: ScriptEntry) {
+        let caps = &mut self.details.caps;
+        caps.ask = entry.ask.map_or(caps.declared_ask, AskMode::from);
+        caps.result_window = entry
+            .result_window
+            .map_or(caps.declared_result_window, ResultWindow::from);
+        caps.stale.retain(|stale| {
+            entry
+                .parameter(&stale.name)
+                .is_some_and(|chosen| match stale.part {
+                    StalePart::Parameter => !chosen.is_empty(),
+                    StalePart::Default => chosen.default.is_some(),
+                    StalePart::Binding => chosen.secret.is_some(),
+                })
+        });
+        caps.entry = entry.clone();
+        if let Some(draft) = &mut self.draft {
+            draft.saved(entry);
+        }
+    }
+
+    /// Writes the draft to the store off the UI thread; the answer comes back as
+    /// [`Message::Saved`].
+    fn save(&mut self) -> Task<Message> {
+        if !self.can_save() {
+            return Task::none();
+        }
+        let (Some(draft), Some(store)) = (&self.draft, &self.store) else {
+            return Task::none();
+        };
+        let Some(entry) = draft.to_entry() else {
+            return Task::none();
+        };
+        let (identity, store) = (draft.identity().clone(), store.clone());
+        self.saving = true;
+        self.save_error = None;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || store.save(&identity, &entry).map(|()| entry))
+                    .await
+                    .unwrap_or_else(|err| Err(err.to_string()))
+            },
+            Message::Saved,
+        )
     }
 
     pub fn title(&self) -> String {
@@ -84,24 +395,171 @@ impl PropertiesWindow {
                 }
                 Update::none()
             }
-            Message::CopySha256 => Update {
-                task: self.sha256().map_or_else(iced::Task::none, |sha256| {
+            Message::CopySha256 => {
+                Update::task(self.sha256().map_or_else(iced::Task::none, |sha256| {
                     iced::clipboard::write(sha256.to_owned())
-                }),
-                closed: false,
-            },
+                }))
+            }
+            Message::Ask(choice) => {
+                if self.editable()
+                    && !self.details.caps.parameters.is_empty()
+                    && let Some(draft) = &mut self.draft
+                {
+                    draft.set_ask(choice.setting());
+                }
+                Update::none()
+            }
+            Message::ResultWindow(choice) => {
+                if self.editable()
+                    && let Some(draft) = &mut self.draft
+                {
+                    draft.set_result_window(choice.setting());
+                }
+                Update::none()
+            }
+            Message::RemoveStale => {
+                if self.editable()
+                    && let Some(draft) = &mut self.draft
+                {
+                    draft.remove_stale(&self.details.caps.stale);
+                }
+                Update::none()
+            }
+            Message::Save => Update::task(self.save()),
+            Message::Saved(result) => {
+                self.saving = false;
+                match result {
+                    Ok(entry) => {
+                        self.saved(entry);
+                        Update {
+                            settings_saved: true,
+                            ..Update::none()
+                        }
+                    }
+                    Err(error) => {
+                        self.save_error = Some(error);
+                        Update::none()
+                    }
+                }
+            }
+            Message::Reset => {
+                if !self.saving
+                    && let Some(draft) = &mut self.draft
+                {
+                    draft.reset();
+                    self.save_error = None;
+                }
+                Update::none()
+            }
+            Message::Default(name, edit) => {
+                self.edit_draft(|draft| draft.edit_default(&name, edit));
+                Update::none()
+            }
+            Message::ClearDefault(name) => {
+                self.edit_draft(|draft| draft.clear_default(&name));
+                Update::none()
+            }
+            Message::SecretName(name, typed) => {
+                if !self.secrets_forbidden() {
+                    self.edit_draft(|draft| draft.set_secret(&name, typed));
+                }
+                Update::none()
+            }
+            Message::PickSecret(name, secret) => {
+                if !self.secrets_forbidden() {
+                    self.edit_draft(|draft| draft.set_secret(&name, secret.to_string()));
+                }
+                Update::none()
+            }
+            Message::Unlock => Update::task(self.unlock()),
+            Message::Unlocked => {
+                self.unlocking = false;
+                self.read_secrets();
+                Update::none()
+            }
+            Message::Allow(name) => {
+                if !self.offers_allow(&name) {
+                    return Update::none();
+                }
+                self.allowing = Some(name);
+                Update::task(popup::focus(ALLOW_POPUP))
+            }
+            Message::ConfirmAllow => Update::task(self.allow()),
+            Message::CancelAllow => {
+                self.allowing = None;
+                Update::none()
+            }
+            Message::Allowed(name, result) => {
+                self.granting = false;
+                self.grant_error = result.err().map(|err| {
+                    let message =
+                        strings::script_props_allow_failed(name.as_str(), &err.to_string());
+                    (name, message)
+                });
+                self.read_secrets();
+                Update::none()
+            }
+            // Escape answers the Allow question while it is open, not the window.
+            Message::Cancel if self.allowing.is_some() => {
+                self.allowing = None;
+                Update::none()
+            }
             Message::Cancel | Message::Close => Update::close(),
         }
+    }
+
+    /// Changes the draft with `change` while it can be edited.
+    fn edit_draft(&mut self, change: impl FnOnce(&mut SettingsDraft)) {
+        if self.editable()
+            && let Some(draft) = &mut self.draft
+        {
+            change(draft);
+        }
+    }
+
+    /// Asks for the vault's unlock dialog; the answer comes back as [`Message::Unlocked`].
+    fn unlock(&mut self) -> Task<Message> {
+        let Some(vault) = &self.vault else {
+            return Task::none();
+        };
+        if self.unlocking || self.listing != Some(SecretListing::Locked) {
+            return Task::none();
+        }
+        self.unlocking = true;
+        Task::perform(vault.unlock(), |_| Message::Unlocked)
+    }
+
+    /// Adds this window's script to the allowed list of the secret the question is open for;
+    /// the answer comes back as [`Message::Allowed`]. The identity is the one the host derived
+    /// for the script file when the window opened.
+    fn allow(&mut self) -> Task<Message> {
+        let Some(name) = self.allowing.take() else {
+            return Task::none();
+        };
+        if !self.offers_allow(&name) {
+            return Task::none();
+        }
+        let (Some(vault), Some(script)) = (&self.vault, &self.details.caps.identity) else {
+            return Task::none();
+        };
+        let granted = vault.allow(name.clone(), script.clone());
+        self.granting = true;
+        self.grant_error = None;
+        Task::perform(granted, move |result| {
+            Message::Allowed(name.clone(), result)
+        })
     }
 
     pub fn view(&self) -> Element<'_, Message> {
         let caps = &self.details.caps;
         let mut body = column![self.overview()].spacing(style::SPACE_MD);
         body = body.push(self.permissions());
+        body = body.push(self.behaviors());
         // The parameters are unknown until the manifest reads without error.
         if !caps.pending && caps.error.is_none() {
-            body = body.push(Self::parameters(caps));
+            body = body.push(self.parameters());
         }
+        let dirty = self.draft.as_ref().is_some_and(SettingsDraft::is_dirty);
         let page = column![
             container(WindowHeader::new(self.details.display_name.as_str()))
                 .padding(style::SPACE_SM)
@@ -109,22 +567,54 @@ impl PropertiesWindow {
             style::scroll(container(body).padding(style::SPACE_SM).width(Length::Fill))
                 .height(Length::Fill),
             container(
-                ButtonRow::new().push(
-                    ButtonKind::Secondary
-                        .button(strings::SCRIPT_WINDOW_CLOSE)
-                        .id(CLOSE_ID)
-                        .on_press(Message::Close),
-                ),
+                ButtonRow::new()
+                    .push(
+                        ButtonKind::Primary
+                            .button(strings::SCRIPT_PROPS_SAVE)
+                            .id(SAVE_ID)
+                            .on_press_maybe(self.can_save().then_some(Message::Save)),
+                    )
+                    .push(
+                        ButtonKind::Secondary
+                            .button(strings::SCRIPT_PROPS_RESET)
+                            .id(RESET_ID)
+                            .on_press_maybe((dirty && !self.saving).then_some(Message::Reset)),
+                    )
+                    .push(
+                        ButtonKind::Secondary
+                            .button(strings::SCRIPT_WINDOW_CLOSE)
+                            .id(CLOSE_ID)
+                            .on_press(Message::Close),
+                    ),
             )
             .padding(style::SPACE_SM)
             .width(Length::Fill)
             .style(style::bar),
         ]
         .height(Length::Fill);
+        let (page, cancel) = match self.allow_question() {
+            Some(question) => (popup::over(page.into(), question), Message::CancelAllow),
+            None => (page.into(), Message::Cancel),
+        };
         ModalKeys::new("script-properties")
             .with_tab_traversal()
-            .cancel(Message::Cancel)
-            .wrap(page.into())
+            .cancel(cancel)
+            .wrap(page)
+    }
+
+    /// The question before this script is added to a secret's allowed list; Cancel is the
+    /// safe answer and has the focus.
+    fn allow_question(&self) -> Option<Popup<'_, Message>> {
+        let name = self.allowing.as_ref()?;
+        let script = self.details.caps.identity.as_ref()?;
+        Some(Popup::confirm(
+            ALLOW_POPUP,
+            strings::script_props_allow_title(name.as_str()),
+            strings::script_props_allow_question(script.as_str(), name.as_str()),
+            strings::SCRIPT_PROPS_ALLOW,
+            Message::ConfirmAllow,
+            Message::CancelAllow,
+        ))
     }
 
     fn overview(&self) -> Element<'_, Message> {
@@ -222,23 +712,275 @@ impl PropertiesWindow {
         }
     }
 
-    fn parameters(caps: &CapsDetails) -> Element<'_, Message> {
+    /// The user's choices for the script against what it declares. While the declarations are
+    /// unknown (still reading, or an error) the controls are off and the store is not touched.
+    fn behaviors(&self) -> Element<'_, Message> {
+        let caps = &self.details.caps;
+        let editable = self.editable();
+        let mut body = column![].spacing(style::SPACE_SM);
+        if caps.pending {
+            body = body.push(Self::line(strings::SCRIPTS_CAPS_READING.to_owned()));
+        } else if let Some(error) = &caps.error {
+            body = body.push(Self::line(strings::scripts_manifest_error(error)));
+        } else if self.draft.is_none() {
+            body = body.push(Self::line(strings::SCRIPT_PROPS_NO_IDENTITY.to_owned()));
+        }
+        let known = !caps.pending && caps.error.is_none();
+        let has_parameters = !caps.parameters.is_empty();
+        let draft = self.draft.as_ref();
+        let mut ask_notes = vec![
+            strings::script_props_declared(strings::script_props_ask(caps.declared_ask)),
+            strings::script_props_in_use(strings::script_props_ask(caps.ask)),
+        ];
+        if known && !has_parameters {
+            ask_notes.push(strings::SCRIPT_PROPS_ASK_NOTHING.to_owned());
+        }
+        let window_notes = vec![
+            strings::script_props_declared(strings::script_props_result_window(
+                caps.declared_result_window,
+            )),
+            strings::script_props_in_use(strings::script_props_result_window(caps.result_window)),
+        ];
+        body = body.push(
+            KeyValueRows::new()
+                .push(
+                    strings::SCRIPT_PROPS_ASK_ROW,
+                    Self::choice(
+                        &AskChoice::ALL,
+                        AskChoice::of(draft.and_then(SettingsDraft::ask)),
+                        editable && has_parameters,
+                        Message::Ask,
+                        ASK_ID,
+                        ask_notes,
+                    ),
+                )
+                .push(
+                    strings::SCRIPT_PROPS_RESULT_ROW,
+                    Self::choice(
+                        &WindowChoice::ALL,
+                        WindowChoice::of(draft.and_then(SettingsDraft::result_window)),
+                        editable,
+                        Message::ResultWindow,
+                        RESULT_ID,
+                        window_notes,
+                    ),
+                ),
+        );
+        if let Some(problem) = &caps.settings_problem {
+            body = body.push(Self::warning(strings::script_props_settings_problem(
+                problem,
+            )));
+        }
+        if !caps.stale.is_empty() {
+            for stale in &caps.stale {
+                body = body.push(Self::warning(strings::script_props_stale(
+                    &stale.name,
+                    &stale.reason,
+                )));
+            }
+            body = body.push(
+                ButtonKind::Secondary
+                    .compact(strings::SCRIPT_PROPS_REMOVE_STALE)
+                    .id(REMOVE_STALE_ID)
+                    .on_press_maybe(editable.then_some(Message::RemoveStale)),
+            );
+        }
+        if let Some(error) = &self.save_error {
+            body = body.push(Self::warning(strings::script_props_save_failed(error)));
+        }
+        Self::section(strings::SCRIPT_PROPS_BEHAVIORS, body)
+    }
+
+    /// A selector over `options` showing `selected`, with `notes` below it; it offers nothing
+    /// to pick unless `enabled`.
+    fn choice<'a, T>(
+        options: &'static [T],
+        selected: T,
+        enabled: bool,
+        on_select: impl Fn(T) -> Message + 'a,
+        id: &'static str,
+        notes: Vec<String>,
+    ) -> Element<'a, Message>
+    where
+        T: ToString + PartialEq + Clone + 'a,
+    {
+        let options: &'static [T] = if enabled { options } else { &[] };
+        let mut cell =
+            column![key_select(options, Some(selected), on_select).id(id)].spacing(style::SPACE_XS);
+        for note in notes {
+            cell = cell.push(
+                text(note)
+                    .size(style::TEXT_SM)
+                    .style(crate::theme::secondary_text)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            );
+        }
+        cell.into()
+    }
+
+    fn parameters(&self) -> Element<'_, Message> {
+        let caps = &self.details.caps;
         let mut body = column![].spacing(style::SPACE_SM);
         if caps.parameters.is_empty() {
             body = body.push(Self::line(strings::SCRIPT_PROPS_NO_PARAMETERS.to_owned()));
-        } else {
-            body = body.push(Self::line(strings::script_props_ask(caps.ask).to_owned()));
-            for parameter in &caps.parameters {
-                body = body.push(Self::parameter(parameter));
-            }
         }
-        body = body.push(Self::line(
-            strings::script_props_result_window(caps.result_window).to_owned(),
-        ));
+        for parameter in &caps.parameters {
+            body = body.push(self.parameter(parameter));
+        }
         Self::section(strings::SCRIPT_PROPS_PARAMETERS, body)
     }
 
-    fn parameter(parameter: &ParamSummary) -> Element<'_, Message> {
+    /// The ask mode runs would use with the draft's choice.
+    fn drafted_ask(&self) -> AskMode {
+        let caps = &self.details.caps;
+        match &self.draft {
+            Some(draft) => draft.ask().map_or(caps.declared_ask, AskMode::from),
+            None => caps.ask,
+        }
+    }
+
+    /// The Default value control of a parameter that is not a secret, its error, Clear, and
+    /// what a run does without a default.
+    fn default_control<'a>(
+        &'a self,
+        parameter: &'a ParamSummary,
+        param: &'a ParamDraft,
+        input: &'a DefaultInput,
+    ) -> Element<'a, Message> {
+        let editable = self.editable();
+        let name = parameter.name.clone();
+        let label = field::labelled(parameter.label.as_deref(), &parameter.name);
+        let on_edit = move |edit| Message::Default(name.clone(), edit);
+        let control = field::control(
+            input.field(),
+            input.entry(),
+            label,
+            on_edit,
+            &mut FocusSlot::none(),
+        );
+        let clear = ButtonKind::Secondary
+            .compact(strings::SCRIPT_PROPS_CLEAR_DEFAULT)
+            .on_press_maybe(
+                (editable && param.has_default())
+                    .then(|| Message::ClearDefault(parameter.name.clone())),
+            );
+        let mut body = column![
+            Self::note(strings::SCRIPT_PROPS_DEFAULT_VALUE.to_owned()),
+            control
+        ]
+        .spacing(style::SPACE_XS);
+        if let Some(error) = param.error() {
+            body = body.push(Self::warning(error));
+        }
+        body = body.push(clear);
+        let has_value = param
+            .to_override()
+            .is_ok_and(|chosen| chosen.default.is_some());
+        if parameter.required && parameter.declared_default.is_none() && !has_value {
+            body = body.push(Self::note(
+                if self.drafted_ask() == AskMode::Never {
+                    strings::SCRIPT_PROPS_NO_DEFAULT_REFUSED
+                } else {
+                    strings::SCRIPT_PROPS_NO_DEFAULT_ASKS
+                }
+                .to_owned(),
+            ));
+        }
+        body.into()
+    }
+
+    /// The Vault secret control of a secret parameter: a pick list of the script secret names
+    /// while the vault is open, Unlock while it is locked, and the name typed by hand. Only a
+    /// name is ever shown.
+    fn secret_control<'a>(
+        &'a self,
+        parameter: &'a ParamSummary,
+        param: &'a ParamDraft,
+    ) -> Element<'a, Message> {
+        let mut body = column![Self::note(strings::SCRIPT_PROPS_VAULT_SECRET.to_owned())]
+            .spacing(style::SPACE_XS);
+        let typed = param.secret_text().unwrap_or_default();
+        if self.secrets_forbidden() {
+            body = body
+                .push(Self::warning(
+                    strings::SCRIPT_PROPS_SECRETS_FORBIDDEN.to_owned(),
+                ))
+                .push(style::text_field(strings::SCRIPT_PROPS_SECRET_NAME, typed));
+            return body.into();
+        }
+        let editable = self.editable();
+        let binding = param.binding();
+        match &self.listing {
+            Some(listing @ SecretListing::Open { .. }) => {
+                let name = parameter.name.clone();
+                let names: &[ScriptSecretName] = if editable { listing.names() } else { &[] };
+                body = body.push(key_select(names, binding.clone(), move |secret| {
+                    Message::PickSecret(name.clone(), secret)
+                }));
+            }
+            Some(SecretListing::Locked) => {
+                body = body.push(
+                    ButtonKind::Secondary
+                        .compact(strings::SCRIPT_PROPS_UNLOCK_TO_CHOOSE)
+                        .id(UNLOCK_ID)
+                        .on_press_maybe((!self.unlocking).then_some(Message::Unlock)),
+                );
+            }
+            Some(SecretListing::NoVault) => {
+                body = body.push(Self::note(strings::SCRIPT_PROPS_NO_VAULT.to_owned()));
+            }
+            Some(SecretListing::Failed(error)) => {
+                body = body.push(Self::warning(strings::script_props_secrets_failed(error)));
+            }
+            None => {}
+        }
+        let name = parameter.name.clone();
+        body = body.push(
+            style::text_field(strings::SCRIPT_PROPS_SECRET_NAME, typed).on_input_maybe(
+                editable.then_some(move |text| Message::SecretName(name.clone(), text)),
+            ),
+        );
+        if let Some(error) = param.error() {
+            body = body.push(Self::warning(strings::script_props_secret_name_invalid(
+                &error,
+            )));
+        }
+        if let Some(secret) = &binding {
+            let standing = self
+                .listing
+                .as_ref()
+                .and_then(|listing| listing.standing(secret));
+            match standing {
+                Some(SecretStanding::Missing) => {
+                    body = body.push(Self::warning(strings::script_props_secret_missing(
+                        secret.as_str(),
+                    )));
+                }
+                Some(SecretStanding::NotListed) => {
+                    body = body.push(Self::warning(strings::script_props_secret_not_allowed(
+                        secret.as_str(),
+                    )));
+                    if self.offers_allow(secret) {
+                        body = body.push(
+                            ButtonKind::Secondary
+                                .compact(strings::script_props_allow(secret.as_str()))
+                                .on_press(Message::Allow(secret.clone())),
+                        );
+                    }
+                }
+                Some(SecretStanding::Allowed) | None => {}
+            }
+            if let Some((failed, error)) = &self.grant_error
+                && failed == secret
+            {
+                body = body.push(Self::warning(error.clone()));
+            }
+        }
+        body.push(Self::note(strings::SCRIPT_PROPS_SECRET_HELP.to_owned()))
+            .into()
+    }
+
+    fn parameter<'a>(&'a self, parameter: &'a ParamSummary) -> Element<'a, Message> {
         let required = if parameter.required {
             strings::SCRIPT_PROPS_REQUIRED
         } else {
@@ -268,8 +1010,23 @@ impl PropertiesWindow {
         {
             body = body.push(Self::line(line.to_owned()));
         }
-        if let Some(default) = &parameter.default {
-            body = body.push(Self::line(strings::script_props_default(default)));
+        if let Some(default) = &parameter.declared_default {
+            body = body.push(Self::note(strings::script_props_declared_default(default)));
+        }
+        let param = self
+            .draft
+            .as_ref()
+            .and_then(|draft| draft.param(&parameter.name));
+        match param {
+            Some(param) if parameter.field.field_type == FormFieldType::Secret => {
+                body = body.push(self.secret_control(parameter, param));
+            }
+            Some(param) => {
+                if let Some(input) = param.default_input() {
+                    body = body.push(self.default_control(parameter, param, input));
+                }
+            }
+            None => {}
         }
         container(body)
             .padding(style::SPACE_SM)
@@ -293,6 +1050,26 @@ impl PropertiesWindow {
             .wrapping(text::Wrapping::WordOrGlyph)
             .into()
     }
+
+    /// A line of secondary text that explains the control above it; it wraps.
+    fn note<'a>(content: String) -> Element<'a, Message> {
+        text(content)
+            .size(style::TEXT_SM)
+            .style(crate::theme::secondary_text)
+            .width(Length::Fill)
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .into()
+    }
+
+    /// A line about something that needs the user's attention; it wraps.
+    fn warning<'a>(content: String) -> Element<'a, Message> {
+        text(content)
+            .size(style::TEXT_BASE)
+            .style(text::danger)
+            .width(Length::Fill)
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .into()
+    }
 }
 
 #[cfg(test)]
@@ -302,11 +1079,11 @@ mod tests {
 
     use iced::futures::StreamExt;
     use iced::keyboard::key::Named;
-    use transitus_script::api::EngineId;
-    use transitus_script::host::{AskMode, ResultWindow};
+    use transitus_core::model::ScriptIdentity;
+    use transitus_script::api::{EngineId, FormField, FormFieldType};
 
     use super::*;
-    use crate::automation::caps::Permission;
+    use crate::automation::caps::{CapsDetails, Permission};
     use crate::credential_origin::probe::texts;
     use crate::dialogs::keys::harness::Ui;
     use crate::widgets::annotated::probe::collect;
@@ -321,6 +1098,12 @@ mod tests {
             parameters: Vec::new(),
             ask: AskMode::Missing,
             result_window: ResultWindow::Never,
+            declared_ask: AskMode::Missing,
+            declared_result_window: ResultWindow::Never,
+            identity: None,
+            stale: Vec::new(),
+            entry: ScriptEntry::default(),
+            settings_problem: None,
             grant: GrantStatus::Manifest,
             error: None,
             pending: false,
@@ -347,7 +1130,22 @@ mod tests {
             kind,
             required: false,
             default: None,
+            declared_default: None,
             description: None,
+            field: FormField {
+                name: name.to_owned(),
+                field_type: FormFieldType::String,
+                label: None,
+                description: None,
+                default: None,
+                required: None,
+                choices: None,
+                min: None,
+                max: None,
+                pattern: None,
+                max_length: None,
+                multiline: None,
+            },
         }
     }
 
@@ -392,12 +1190,20 @@ mod tests {
         for window in [ResultWindow::Auto, ResultWindow::Never] {
             let texts = shown(&window_of(CapsDetails {
                 result_window: window,
+                declared_result_window: ResultWindow::Never,
                 ..caps()
             }));
 
+            let in_use = strings::script_props_in_use(strings::script_props_result_window(window));
+            assert!(has(&texts, &in_use), "{window:?}: {texts:?}");
             assert!(
-                has(&texts, strings::script_props_result_window(window)),
-                "{window:?}: {texts:?}"
+                has(
+                    &texts,
+                    &strings::script_props_declared(strings::script_props_result_window(
+                        ResultWindow::Never
+                    ))
+                ),
+                "{texts:?}"
             );
         }
     }
@@ -419,7 +1225,10 @@ mod tests {
             ..caps()
         });
 
-        assert_eq!(sections(&window), ["Overview", "Permissions", "Parameters"]);
+        assert_eq!(
+            sections(&window),
+            ["Overview", "Permissions", "Behaviors", "Parameters"]
+        );
         let texts = shown(&window);
         for expected in [
             "tabs:any",
@@ -473,7 +1282,7 @@ mod tests {
         assert!(has(&texts, strings::SCRIPTS_CAPS_READING));
         assert!(!has(&texts, strings::SCRIPTS_NO_API), "{texts:?}");
         assert!(!has(&texts, strings::SCRIPT_PROPS_OWN_MANIFEST));
-        assert_eq!(sections(&window), ["Overview", "Permissions"]);
+        assert_eq!(sections(&window), ["Overview", "Permissions", "Behaviors"]);
     }
 
     #[test]
@@ -493,7 +1302,7 @@ mod tests {
             "{texts:?}"
         );
         assert!(!has(&texts, strings::SCRIPTS_NO_API));
-        assert_eq!(sections(&window), ["Overview", "Permissions"]);
+        assert_eq!(sections(&window), ["Overview", "Permissions", "Behaviors"]);
     }
 
     #[test]
@@ -507,7 +1316,7 @@ mod tests {
                     ..parameter("folder", "text")
                 },
                 ParamSummary {
-                    default: Some("safe".to_owned()),
+                    declared_default: Some("safe".to_owned()),
                     label: Some("Mode".to_owned()),
                     ..parameter("mode", "one choice")
                 },
@@ -521,15 +1330,16 @@ mod tests {
 
         let texts = shown(&window);
 
+        let in_use = strings::script_props_in_use(strings::SCRIPT_PROPS_ASK_ALWAYS);
         for expected in [
-            strings::SCRIPT_PROPS_ASK_ALWAYS,
+            in_use.as_str(),
             "folder",
             "text, required",
             "Where to look",
             "mode",
             "one choice, optional",
             "Mode",
-            "Default: safe",
+            "Declared default: safe",
             "secret, required",
         ] {
             assert!(has(&texts, expected), "{expected}: {texts:?}");
@@ -537,12 +1347,379 @@ mod tests {
         assert_eq!(
             texts
                 .iter()
-                .filter(|text| text.starts_with("Default:"))
+                .filter(|text| text.starts_with("Declared default:"))
                 .count(),
             1,
             "only the parameter with a default shows one"
         );
         assert!(!has(&texts, strings::SCRIPT_PROPS_NO_PARAMETERS));
+        assert!(!has(&texts, strings::SCRIPT_PROPS_ASK_NOTHING));
+    }
+
+    // ---- Behaviors and the draft ------------------------------------------------------------
+
+    /// Records every entry saved, and fails each save while `fail` is set.
+    #[derive(Default)]
+    struct RecordingStore {
+        saved: std::sync::Mutex<Vec<(ScriptIdentity, ScriptEntry)>>,
+        fail: bool,
+    }
+
+    impl SettingsStore for RecordingStore {
+        fn save(&self, identity: &ScriptIdentity, entry: &ScriptEntry) -> Result<(), String> {
+            if self.fail {
+                return Err("the settings file is invalid".to_owned());
+            }
+            self.saved
+                .lock()
+                .expect("lock")
+                .push((identity.clone(), entry.clone()));
+            Ok(())
+        }
+    }
+
+    impl RecordingStore {
+        fn writes(&self) -> usize {
+            self.saved.lock().expect("lock").len()
+        }
+    }
+
+    fn identity() -> ScriptIdentity {
+        ScriptIdentity::parse("backup.lua").expect("identity")
+    }
+
+    /// A script with one parameter that the settings file names, saving to `store`.
+    fn editable(store: &Arc<RecordingStore>) -> PropertiesWindow {
+        let store: Arc<dyn SettingsStore> = store.clone();
+        window_of(CapsDetails {
+            identity: Some(identity()),
+            parameters: vec![parameter("folder", "text")],
+            ..caps()
+        })
+        .with_store(Some(store))
+    }
+
+    fn entry(window: &PropertiesWindow) -> ScriptEntry {
+        window
+            .draft
+            .as_ref()
+            .expect("a draft")
+            .to_entry()
+            .expect("a valid draft")
+    }
+
+    /// Runs `task` to its end on the test's runtime and returns what it published.
+    async fn run(task: Task<Message>) -> Vec<Message> {
+        let Some(stream) = iced_runtime::task::into_stream(task) else {
+            return Vec::new();
+        };
+        stream
+            .filter_map(|action| async move {
+                match action {
+                    iced_runtime::Action::Output(message) => Some(message),
+                    _ => None,
+                }
+            })
+            .collect()
+            .await
+    }
+
+    #[test]
+    fn an_ask_override_marks_the_draft_dirty_and_use_script_setting_clears_it() {
+        let store = Arc::new(RecordingStore::default());
+        let mut window = editable(&store);
+        assert!(!window.can_save(), "Save is off while nothing changed");
+
+        let _ = window.update(Message::Ask(AskChoice::Set(AskSetting::Always)));
+        assert!(window.can_save());
+        assert_eq!(entry(&window).ask, Some(AskSetting::Always));
+
+        let _ = window.update(Message::Ask(AskChoice::Script));
+        assert!(!window.can_save());
+        assert_eq!(entry(&window).ask, None);
+
+        let _ = window.update(Message::ResultWindow(WindowChoice::Set(
+            ScriptResultWindow::Auto,
+        )));
+        assert_eq!(entry(&window).result_window, Some(ScriptResultWindow::Auto));
+    }
+
+    #[test]
+    fn reset_restores_the_loaded_entry() {
+        let store = Arc::new(RecordingStore::default());
+        let loaded = ScriptEntry {
+            result_window: Some(ScriptResultWindow::Auto),
+            ..ScriptEntry::default()
+        };
+        let store_dyn: Arc<dyn SettingsStore> = store.clone();
+        let mut window = window_of(CapsDetails {
+            identity: Some(identity()),
+            entry: loaded.clone(),
+            ..caps()
+        })
+        .with_store(Some(store_dyn));
+
+        let _ = window.update(Message::ResultWindow(WindowChoice::Script));
+        assert!(window.can_save());
+        let _ = window.update(Message::Reset);
+
+        assert_eq!(entry(&window), loaded);
+        assert!(!window.can_save());
+    }
+
+    #[test]
+    fn close_and_escape_with_a_dirty_draft_close_without_writing() {
+        let store = Arc::new(RecordingStore::default());
+        for message in [Message::Close, Message::Cancel] {
+            let mut window = editable(&store);
+            let _ = window.update(Message::Ask(AskChoice::Set(AskSetting::Never)));
+
+            let update = window.update(message);
+
+            assert!(update.closed && !update.settings_saved);
+        }
+        assert_eq!(store.writes(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn save_writes_the_draft_once_and_shows_it_as_in_use() {
+        let store = Arc::new(RecordingStore::default());
+        let mut window = editable(&store);
+        let _ = window.update(Message::Ask(AskChoice::Set(AskSetting::Always)));
+
+        let save = window.update(Message::Save);
+        assert!(!save.closed);
+        assert!(!window.can_save(), "no second Save while one is on its way");
+        assert!(run(window.update(Message::Save).task).await.is_empty());
+        let answers = run(save.task).await;
+
+        assert_eq!(store.writes(), 1);
+        assert_eq!(
+            store.saved.lock().expect("lock")[0],
+            (
+                identity(),
+                ScriptEntry {
+                    ask: Some(AskSetting::Always),
+                    ..ScriptEntry::default()
+                }
+            )
+        );
+        let [Message::Saved(Ok(_))] = &answers[..] else {
+            panic!("{answers:?}");
+        };
+        let saved = window.update(answers.into_iter().next().expect("answer"));
+        assert!(saved.settings_saved && !saved.closed);
+        assert!(!window.can_save(), "the saved draft is clean");
+        assert_eq!(window.details.caps.ask, AskMode::Always);
+        assert!(has(
+            &shown(&window),
+            &strings::script_props_in_use(strings::SCRIPT_PROPS_ASK_ALWAYS)
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_save_shows_the_error_and_keeps_the_window_and_the_draft() {
+        let store = Arc::new(RecordingStore {
+            fail: true,
+            ..RecordingStore::default()
+        });
+        let mut window = editable(&store);
+        let _ = window.update(Message::Ask(AskChoice::Set(AskSetting::Never)));
+
+        let answers = run(window.update(Message::Save).task).await;
+        let mut closed = false;
+        for answer in answers {
+            closed |= window.update(answer).closed;
+        }
+
+        assert!(!closed);
+        assert!(window.can_save(), "the draft is still there to save again");
+        assert!(has(
+            &shown(&window),
+            &strings::script_props_save_failed("the settings file is invalid")
+        ));
+    }
+
+    #[test]
+    fn unknown_declarations_or_no_identity_turn_the_controls_off() {
+        let store = Arc::new(RecordingStore::default());
+        for caps in [
+            CapsDetails {
+                pending: true,
+                identity: Some(identity()),
+                ..caps()
+            },
+            CapsDetails {
+                error: Some("bad manifest".to_owned()),
+                identity: Some(identity()),
+                ..caps()
+            },
+            CapsDetails {
+                parameters: vec![parameter("folder", "text")],
+                ..caps()
+            },
+        ] {
+            let store_dyn: Arc<dyn SettingsStore> = store.clone();
+            let mut window = window_of(caps).with_store(Some(store_dyn));
+            let _ = window.update(Message::ResultWindow(WindowChoice::Set(
+                ScriptResultWindow::Auto,
+            )));
+            let _ = window.update(Message::Save);
+
+            assert!(!window.can_save());
+            let mut ui = Ui::new(window.view());
+            let focusable: Vec<_> = ui.focusables().into_iter().map(|(id, _)| id).collect();
+            for id in [ASK_ID, RESULT_ID, SAVE_ID] {
+                assert!(
+                    !focusable.contains(&Some(Ui::<Message>::named(id))),
+                    "{id} is off: {focusable:?}"
+                );
+            }
+        }
+        assert_eq!(store.writes(), 0, "the store is untouched");
+        let texts = shown(&window_of(CapsDetails {
+            parameters: vec![parameter("folder", "text")],
+            ..caps()
+        }));
+        assert!(has(&texts, strings::SCRIPT_PROPS_NO_IDENTITY), "{texts:?}");
+    }
+
+    #[test]
+    fn a_script_without_parameters_keeps_the_ask_row_off_with_a_note() {
+        let store = Arc::new(RecordingStore::default());
+        let store_dyn: Arc<dyn SettingsStore> = store.clone();
+        let mut window = window_of(CapsDetails {
+            identity: Some(identity()),
+            ..caps()
+        })
+        .with_store(Some(store_dyn));
+
+        let _ = window.update(Message::Ask(AskChoice::Set(AskSetting::Always)));
+
+        assert!(!window.can_save(), "there is nothing to ask for");
+        assert!(has(&shown(&window), strings::SCRIPT_PROPS_ASK_NOTHING));
+        let mut ui = Ui::new(window.view());
+        let focusable: Vec<_> = ui.focusables().into_iter().map(|(id, _)| id).collect();
+        assert!(!focusable.contains(&Some(Ui::<Message>::named(ASK_ID))));
+        assert!(focusable.contains(&Some(Ui::<Message>::named(RESULT_ID))));
+    }
+
+    #[test]
+    fn stale_choices_and_a_bad_settings_file_are_warned_about_and_can_be_removed() {
+        use transitus_core::model::DefaultValue;
+        use transitus_script::host::StaleOverride;
+
+        let store = Arc::new(RecordingStore::default());
+        let mut loaded = ScriptEntry::default();
+        loaded.parameter_mut("ghost").default = Some(DefaultValue::Integer(3));
+        loaded.parameter_mut("folder").default = Some(DefaultValue::Text("/srv".into()));
+        let store_dyn: Arc<dyn SettingsStore> = store.clone();
+        let mut window = window_of(CapsDetails {
+            identity: Some(identity()),
+            parameters: vec![parameter("folder", "text")],
+            entry: loaded,
+            stale: vec![StaleOverride {
+                name: "ghost".to_owned(),
+                reason: "the script no longer declares this parameter".to_owned(),
+                part: StalePart::Parameter,
+            }],
+            settings_problem: Some("it is not UTF-8 text".to_owned()),
+            ..caps()
+        })
+        .with_store(Some(store_dyn));
+
+        let texts = shown(&window);
+        assert!(has(
+            &texts,
+            &strings::script_props_stale("ghost", "the script no longer declares this parameter")
+        ));
+        assert!(has(
+            &texts,
+            &strings::script_props_settings_problem("it is not UTF-8 text")
+        ));
+        let pressed = {
+            let mut ui = Ui::new(window.view());
+            ui.focus(REMOVE_STALE_ID);
+            ui.tap(Named::Enter)
+        };
+        assert!(
+            matches!(&pressed[..], [Message::RemoveStale]),
+            "{pressed:?}"
+        );
+        let _ = window.update(Message::RemoveStale);
+
+        let names: Vec<_> = entry(&window)
+            .parameters
+            .into_iter()
+            .map(|param| param.name)
+            .collect();
+        assert_eq!(names, ["folder"]);
+        assert!(window.can_save());
+    }
+
+    #[test]
+    fn the_ask_and_result_window_lines_are_only_in_behaviors() {
+        let window = window_of(CapsDetails {
+            parameters: vec![parameter("folder", "text")],
+            ..caps()
+        });
+
+        let texts = shown(&window);
+        let parameters_at = texts
+            .iter()
+            .position(|text| text == strings::SCRIPT_PROPS_PARAMETERS)
+            .expect("the Parameters section");
+        let behaviors_at = texts
+            .iter()
+            .position(|text| text == strings::SCRIPT_PROPS_BEHAVIORS)
+            .expect("the Behaviors section");
+        let mentions = |text: &String| {
+            [
+                strings::SCRIPT_PROPS_ASK_MISSING,
+                strings::script_props_result_window(ResultWindow::Never),
+            ]
+            .iter()
+            .any(|line| text.contains(line))
+        };
+
+        assert!(behaviors_at < parameters_at);
+        assert!(!texts[parameters_at..].iter().any(mentions), "{texts:?}");
+        assert!(texts[behaviors_at..parameters_at].iter().any(mentions));
+        assert!(!texts[..behaviors_at].iter().any(mentions));
+    }
+
+    #[test]
+    fn tab_reaches_the_selectors_and_enter_on_save_saves() {
+        let store = Arc::new(RecordingStore::default());
+        let mut window = editable(&store);
+        let _ = window.update(Message::Ask(AskChoice::Set(AskSetting::Always)));
+
+        let mut ui = Ui::new(window.view());
+        let mut reached = Vec::new();
+        for _ in 0..12 {
+            ui.tab();
+            reached.extend(ui.focused());
+        }
+        for id in [ASK_ID, RESULT_ID, SAVE_ID] {
+            assert!(
+                reached.contains(&Ui::<Message>::named(id)),
+                "{id}: {reached:?}"
+            );
+        }
+        ui.focus(SAVE_ID);
+        let pressed = ui.tap(Named::Enter);
+        assert!(matches!(&pressed[..], [Message::Save]), "{pressed:?}");
+    }
+
+    #[test]
+    fn a_new_snapshot_keeps_an_unsaved_draft() {
+        let store = Arc::new(RecordingStore::default());
+        let mut window = editable(&store);
+        let _ = window.update(Message::Ask(AskChoice::Set(AskSetting::Never)));
+
+        window.refresh(editable(&store));
+
+        assert_eq!(entry(&window).ask, Some(AskSetting::Never));
     }
 
     #[test]
@@ -593,5 +1770,576 @@ mod tests {
         assert!(matches!(&ui.tap(Named::Escape)[..], [Message::Cancel]));
         ui.focus(CLOSE_ID);
         assert!(matches!(&ui.tap(Named::Enter)[..], [Message::Close]));
+    }
+
+    // ---- Parameter defaults and vault secrets ----------------------------------------------
+
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use iced::futures::FutureExt;
+    use iced::futures::future::BoxFuture;
+    use transitus_core::model::DefaultValue;
+    use transitus_script::api::{FormChoice, FormValue};
+
+    use crate::session_lock::VaultState;
+
+    fn declared(name: &str, field_type: FormFieldType) -> FormField {
+        FormField {
+            field_type,
+            ..parameter(name, "text").field
+        }
+    }
+
+    /// The summary the window lists for the declaration `field`.
+    fn typed(field: FormField) -> ParamSummary {
+        let shown = field.default.as_ref().map(FormValue::to_arg);
+        ParamSummary {
+            name: field.name.clone(),
+            label: None,
+            kind: strings::script_props_kind(field.field_type),
+            required: field.required == Some(true),
+            default: shown.clone(),
+            declared_default: shown,
+            description: None,
+            field,
+        }
+    }
+
+    fn secret(text: &str) -> ScriptSecretName {
+        ScriptSecretName::parse(text).expect("name")
+    }
+
+    /// A window over a script that declares `fields`, with the saved `entry`, saving to `store`.
+    fn declaring(
+        store: &Arc<RecordingStore>,
+        fields: Vec<FormField>,
+        entry: ScriptEntry,
+    ) -> PropertiesWindow {
+        let store: Arc<dyn SettingsStore> = store.clone();
+        window_of(CapsDetails {
+            identity: Some(identity()),
+            parameters: fields.into_iter().map(typed).collect(),
+            entry,
+            ..caps()
+        })
+        .with_store(Some(store))
+    }
+
+    /// A vault that records what the window asks of it. Its one secret value is never handed
+    /// out: the trait has no way to.
+    struct FakeVault {
+        state: Mutex<VaultState>,
+        allowed: Mutex<BTreeMap<ScriptSecretName, Vec<ScriptIdentity>>>,
+        forbidden: AtomicBool,
+        name_reads: AtomicUsize,
+        unlocks: AtomicUsize,
+        grants: Mutex<Vec<(ScriptSecretName, ScriptIdentity)>>,
+        /// What the next grant answers instead of adding.
+        refuse: Mutex<Option<GrantError>>,
+    }
+
+    impl FakeVault {
+        /// A vault in `state` holding each secret with the scripts it allows.
+        fn new(state: VaultState, secrets: &[(&str, &[&str])]) -> Arc<Self> {
+            let allowed = secrets
+                .iter()
+                .map(|(name, scripts)| {
+                    let scripts = scripts
+                        .iter()
+                        .map(|script| ScriptIdentity::parse(script).expect("identity"))
+                        .collect();
+                    (secret(name), scripts)
+                })
+                .collect();
+            Arc::new(Self {
+                state: Mutex::new(state),
+                allowed: Mutex::new(allowed),
+                forbidden: AtomicBool::new(false),
+                name_reads: AtomicUsize::new(0),
+                unlocks: AtomicUsize::new(0),
+                grants: Mutex::new(Vec::new()),
+                refuse: Mutex::new(None),
+            })
+        }
+
+        fn grants(&self) -> Vec<(ScriptSecretName, ScriptIdentity)> {
+            self.grants.lock().expect("lock").clone()
+        }
+
+        fn allowed_of(&self, name: &str) -> Vec<ScriptIdentity> {
+            self.allowed.lock().expect("lock")[&secret(name)].clone()
+        }
+    }
+
+    impl SecretVault for FakeVault {
+        fn state(&self) -> VaultState {
+            *self.state.lock().expect("lock")
+        }
+
+        fn names(&self) -> Result<Vec<ScriptSecretName>, String> {
+            self.name_reads.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(
+                self.state(),
+                VaultState::Unlocked,
+                "names of a locked vault"
+            );
+            Ok(self.allowed.lock().expect("lock").keys().cloned().collect())
+        }
+
+        fn allowed(&self, name: &ScriptSecretName) -> Result<Vec<ScriptIdentity>, String> {
+            assert_eq!(self.state(), VaultState::Unlocked);
+            self.allowed
+                .lock()
+                .expect("lock")
+                .get(name)
+                .cloned()
+                .ok_or_else(|| "no such secret".to_owned())
+        }
+
+        fn forbidden(&self) -> bool {
+            self.forbidden.load(Ordering::SeqCst)
+        }
+
+        fn unlock(&self) -> BoxFuture<'static, bool> {
+            self.unlocks.fetch_add(1, Ordering::SeqCst);
+            *self.state.lock().expect("lock") = VaultState::Unlocked;
+            std::future::ready(true).boxed()
+        }
+
+        fn allow(
+            &self,
+            name: ScriptSecretName,
+            script: ScriptIdentity,
+        ) -> BoxFuture<'static, Result<bool, GrantError>> {
+            if let Some(refused) = self.refuse.lock().expect("lock").take() {
+                return std::future::ready(Err(refused)).boxed();
+            }
+            self.grants
+                .lock()
+                .expect("lock")
+                .push((name.clone(), script.clone()));
+            if let Some(list) = self.allowed.lock().expect("lock").get_mut(&name) {
+                list.push(script);
+            }
+            std::future::ready(Ok(true)).boxed()
+        }
+    }
+
+    /// A window whose secret parameter `token` is bound to `netbox`, reading `vault`.
+    fn bound_window(store: &Arc<RecordingStore>, vault: &Arc<FakeVault>) -> PropertiesWindow {
+        let mut entry = ScriptEntry::default();
+        entry.parameter_mut("token").secret = Some(secret("netbox"));
+        let vault: Arc<dyn SecretVault> = vault.clone();
+        declaring(store, vec![declared("token", FormFieldType::Secret)], entry)
+            .with_secrets(Some(vault))
+    }
+
+    /// Feeds every message `task` publishes back to `window`.
+    async fn settle(window: &mut PropertiesWindow, task: Task<Message>) {
+        for answer in run(task).await {
+            let next = window.update(answer).task;
+            assert!(run(next).await.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_whole_number_default_outside_its_range_is_shown_and_blocks_save() {
+        let store = Arc::new(RecordingStore::default());
+        let count = FormField {
+            min: Some(1.0),
+            max: Some(9.0),
+            ..declared("count", FormFieldType::Integer)
+        };
+        let mut window = declaring(&store, vec![count], ScriptEntry::default());
+        assert!(has(&shown(&window), strings::SCRIPT_PROPS_DEFAULT_VALUE));
+
+        let _ = window.update(Message::Default("count".into(), Edit::Text("12".into())));
+
+        let error = window
+            .draft
+            .as_ref()
+            .and_then(|draft| draft.param("count"))
+            .and_then(ParamDraft::error)
+            .expect("12 is out of range");
+        assert!(has(&shown(&window), &error), "{error}");
+        assert!(!window.can_save());
+        let _ = window.update(Message::Save);
+        assert!(!window.saving, "an invalid value is never written");
+        assert_eq!(store.writes(), 0);
+
+        let _ = window.update(Message::Default("count".into(), Edit::Text("7".into())));
+        assert!(window.can_save());
+        assert_eq!(
+            entry(&window)
+                .parameter("count")
+                .and_then(|param| param.default.clone()),
+            Some(DefaultValue::Integer(7))
+        );
+    }
+
+    #[test]
+    fn a_choice_default_offers_only_the_declared_choices() {
+        let store = Arc::new(RecordingStore::default());
+        let mode = FormField {
+            choices: Some(
+                ["fast", "safe"]
+                    .map(|value| FormChoice {
+                        value: value.to_owned(),
+                        label: None,
+                    })
+                    .to_vec(),
+            ),
+            ..declared("mode", FormFieldType::Choice)
+        };
+        let mut window = declaring(&store, vec![mode], ScriptEntry::default());
+
+        let mut ui = Ui::new(window.view());
+        let mut picks = Vec::new();
+        for _ in 0..12 {
+            ui.tab();
+            for message in ui.tap(Named::Enter) {
+                if let Message::Default(_, Edit::Pick(value)) = message {
+                    picks.push(value);
+                }
+            }
+        }
+        drop(ui);
+        picks.sort();
+        picks.dedup();
+        assert_eq!(picks, ["fast", "safe"]);
+
+        let _ = window.update(Message::Default(
+            "mode".into(),
+            Edit::Pick("reckless".into()),
+        ));
+        assert!(!window.can_save(), "a value the script does not declare");
+    }
+
+    #[test]
+    fn clear_drops_the_users_default_back_to_the_declared_one() {
+        let store = Arc::new(RecordingStore::default());
+        let count = FormField {
+            default: Some(FormValue::Integer(3)),
+            ..declared("count", FormFieldType::Integer)
+        };
+        let mut saved = ScriptEntry::default();
+        saved.parameter_mut("count").default = Some(DefaultValue::Integer(5));
+        let mut window = declaring(&store, vec![count], saved);
+        assert!(has(&shown(&window), "Declared default: 3"));
+
+        let _ = window.update(Message::ClearDefault("count".into()));
+
+        assert_eq!(entry(&window), ScriptEntry::default());
+        assert!(window.can_save());
+    }
+
+    #[test]
+    fn a_required_parameter_without_a_default_says_a_run_asks() {
+        let store = Arc::new(RecordingStore::default());
+        let folder = FormField {
+            required: Some(true),
+            ..declared("folder", FormFieldType::String)
+        };
+        let mut window = declaring(&store, vec![folder], ScriptEntry::default());
+        assert!(has(&shown(&window), strings::SCRIPT_PROPS_NO_DEFAULT_ASKS));
+
+        let _ = window.update(Message::Ask(AskChoice::Set(AskSetting::Never)));
+        assert!(has(
+            &shown(&window),
+            strings::SCRIPT_PROPS_NO_DEFAULT_REFUSED
+        ));
+
+        let _ = window.update(Message::Default("folder".into(), Edit::Text("/srv".into())));
+        let texts = shown(&window);
+        assert!(!has(&texts, strings::SCRIPT_PROPS_NO_DEFAULT_REFUSED));
+        assert!(!has(&texts, strings::SCRIPT_PROPS_NO_DEFAULT_ASKS));
+    }
+
+    #[test]
+    fn a_secret_parameter_has_a_vault_secret_control_and_no_default() {
+        let store = Arc::new(RecordingStore::default());
+        let vault = FakeVault::new(VaultState::Unlocked, &[("netbox", &["backup.lua"])]);
+        let mut window = bound_window(&store, &vault);
+
+        let texts = shown(&window);
+        assert!(has(&texts, strings::SCRIPT_PROPS_VAULT_SECRET), "{texts:?}");
+        assert!(has(&texts, strings::SCRIPT_PROPS_SECRET_HELP));
+        assert!(!has(&texts, strings::SCRIPT_PROPS_DEFAULT_VALUE));
+        assert!(!has(&texts, strings::SCRIPT_PROPS_CLEAR_DEFAULT));
+        let _ = window.update(Message::Default("token".into(), Edit::Text("typed".into())));
+        assert_eq!(
+            entry(&window)
+                .parameter("token")
+                .and_then(|param| param.default.clone()),
+            None,
+            "a secret takes no default"
+        );
+    }
+
+    #[test]
+    fn picking_or_typing_a_secret_name_binds_it_and_a_bad_name_blocks_save() {
+        let store = Arc::new(RecordingStore::default());
+        let vault = FakeVault::new(
+            VaultState::Unlocked,
+            &[("netbox", &["backup.lua"]), ("ldap", &["backup.lua"])],
+        );
+        let mut window = bound_window(&store, &vault);
+        let bound = |window: &PropertiesWindow| {
+            entry(window)
+                .parameter("token")
+                .and_then(|param| param.secret.clone())
+        };
+
+        let _ = window.update(Message::PickSecret("token".into(), secret("ldap")));
+        assert_eq!(bound(&window), Some(secret("ldap")));
+
+        let _ = window.update(Message::SecretName("token".into(), "Not A Name".into()));
+        assert!(!window.can_save());
+        assert!(
+            shown(&window)
+                .iter()
+                .any(|text| text.starts_with("Not a script secret name")),
+        );
+
+        let _ = window.update(Message::SecretName("token".into(), "netbox".into()));
+        assert_eq!(bound(&window), Some(secret("netbox")));
+        assert!(!window.can_save(), "back to the saved binding");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_locked_vault_offers_unlock_and_is_not_asked_for_names() {
+        let store = Arc::new(RecordingStore::default());
+        let vault = FakeVault::new(VaultState::Locked, &[("netbox", &["other.lua"])]);
+        let mut window = bound_window(&store, &vault);
+
+        let texts = shown(&window);
+        assert!(
+            has(&texts, strings::SCRIPT_PROPS_UNLOCK_TO_CHOOSE),
+            "{texts:?}"
+        );
+        assert!(!has(&texts, &strings::script_props_allow("netbox")));
+        assert_eq!(vault.name_reads.load(Ordering::SeqCst), 0);
+        let _ = window.update(Message::SecretName("token".into(), "ldap".into()));
+        assert_eq!(
+            entry(&window)
+                .parameter("token")
+                .and_then(|param| param.secret.clone()),
+            Some(secret("ldap")),
+            "the name can still be typed"
+        );
+        let pressed = {
+            let mut ui = Ui::new(window.view());
+            ui.focus(UNLOCK_ID);
+            ui.tap(Named::Enter)
+        };
+        assert!(matches!(&pressed[..], [Message::Unlock]), "{pressed:?}");
+
+        let unlock = window.update(Message::Unlock).task;
+        settle(&mut window, unlock).await;
+
+        assert_eq!(vault.unlocks.load(Ordering::SeqCst), 1);
+        assert_eq!(vault.name_reads.load(Ordering::SeqCst), 1);
+        assert!(!has(
+            &shown(&window),
+            strings::SCRIPT_PROPS_UNLOCK_TO_CHOOSE
+        ));
+        assert!(vault.grants().is_empty());
+    }
+
+    #[test]
+    fn a_binding_the_secret_does_not_allow_warns_and_offers_allow() {
+        let store = Arc::new(RecordingStore::default());
+        let vault = FakeVault::new(VaultState::Unlocked, &[("netbox", &["other.lua"])]);
+        let window = bound_window(&store, &vault);
+
+        let texts = shown(&window);
+        assert!(has(
+            &texts,
+            &strings::script_props_secret_not_allowed("netbox")
+        ));
+        assert!(
+            has(&texts, &strings::script_props_allow("netbox")),
+            "{texts:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn allow_changes_nothing_until_confirmed_and_then_adds_only_this_script() {
+        let store = Arc::new(RecordingStore::default());
+        let vault = FakeVault::new(VaultState::Unlocked, &[("netbox", &["other.lua"])]);
+        let mut window = bound_window(&store, &vault);
+
+        let stray = window.update(Message::ConfirmAllow).task;
+        assert!(run(stray).await.is_empty(), "no question is open");
+
+        let _ = window.update(Message::Allow(secret("netbox")));
+        let question = strings::script_props_allow_question("backup.lua", "netbox");
+        assert!(has(&shown(&window), &question));
+        let _ = window.update(Message::CancelAllow);
+        assert!(!has(&shown(&window), &question));
+
+        let _ = window.update(Message::Allow(secret("netbox")));
+        let escaped = {
+            let mut ui = Ui::new(window.view());
+            ui.tap(Named::Escape)
+        };
+        assert!(
+            !escaped.is_empty()
+                && escaped
+                    .iter()
+                    .all(|message| matches!(message, Message::CancelAllow)),
+            "{escaped:?}"
+        );
+        let escape = window.update(Message::Cancel);
+        assert!(
+            !escape.closed,
+            "Escape answers the question, not the window"
+        );
+        assert!(vault.grants().is_empty());
+        assert_eq!(
+            vault.allowed_of("netbox"),
+            [ScriptIdentity::parse("other.lua").expect("id")]
+        );
+
+        let _ = window.update(Message::Allow(secret("netbox")));
+        let confirmed = window.update(Message::ConfirmAllow).task;
+        settle(&mut window, confirmed).await;
+
+        assert_eq!(vault.grants(), [(secret("netbox"), identity())]);
+        let texts = shown(&window);
+        assert!(!has(
+            &texts,
+            &strings::script_props_secret_not_allowed("netbox")
+        ));
+        assert!(!has(&texts, &strings::script_props_allow("netbox")));
+        assert_eq!(store.writes(), 0, "the settings file is not touched");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_allow_shows_why_inline() {
+        let store = Arc::new(RecordingStore::default());
+        let vault = FakeVault::new(VaultState::Unlocked, &[("netbox", &["other.lua"])]);
+        *vault.refuse.lock().expect("lock") = Some(GrantError::ListFull);
+        let mut window = bound_window(&store, &vault);
+
+        let _ = window.update(Message::Allow(secret("netbox")));
+        let confirmed = window.update(Message::ConfirmAllow).task;
+        settle(&mut window, confirmed).await;
+
+        let expected =
+            strings::script_props_allow_failed("netbox", &GrantError::ListFull.to_string());
+        assert!(has(&shown(&window), &expected));
+    }
+
+    #[test]
+    fn allow_is_not_offered_when_locked_forbidden_listed_or_missing() {
+        let store = Arc::new(RecordingStore::default());
+        let listed = FakeVault::new(VaultState::Unlocked, &[("netbox", &["backup.lua"])]);
+        let missing = FakeVault::new(VaultState::Unlocked, &[("ldap", &["other.lua"])]);
+        let locked = FakeVault::new(VaultState::Locked, &[("netbox", &["other.lua"])]);
+        let forbidden = FakeVault::new(VaultState::Unlocked, &[("netbox", &["other.lua"])]);
+        forbidden.forbidden.store(true, Ordering::SeqCst);
+
+        for vault in [&listed, &missing, &locked, &forbidden] {
+            let mut window = bound_window(&store, vault);
+            assert!(!has(
+                &shown(&window),
+                &strings::script_props_allow("netbox")
+            ));
+            let _ = window.update(Message::Allow(secret("netbox")));
+            assert!(window.allowing.is_none(), "no question to confirm");
+            assert!(vault.grants().is_empty());
+        }
+        assert!(has(
+            &shown(&bound_window(&store, &missing)),
+            &strings::script_props_secret_missing("netbox")
+        ));
+    }
+
+    #[test]
+    fn the_policy_turns_the_secret_control_off_with_the_reason() {
+        let store = Arc::new(RecordingStore::default());
+        let vault = FakeVault::new(VaultState::Unlocked, &[("netbox", &["backup.lua"])]);
+        vault.forbidden.store(true, Ordering::SeqCst);
+        let mut window = bound_window(&store, &vault);
+
+        assert!(has(
+            &shown(&window),
+            strings::SCRIPT_PROPS_SECRETS_FORBIDDEN
+        ));
+        let _ = window.update(Message::SecretName("token".into(), "ldap".into()));
+        let _ = window.update(Message::PickSecret("token".into(), secret("ldap")));
+        assert!(!window.can_save(), "the binding cannot be changed");
+        let unnamed = |window: &PropertiesWindow| {
+            let mut ui = Ui::new(window.view());
+            ui.focusables()
+                .into_iter()
+                .filter(|(id, _)| id.is_none())
+                .count()
+        };
+        let allowed = FakeVault::new(VaultState::Unlocked, &[("netbox", &["backup.lua"])]);
+        assert_eq!(
+            unnamed(&bound_window(&store, &allowed)),
+            unnamed(&window) + 1,
+            "the pick list is gone"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_saved_default_reopens_from_the_settings_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings = transitus_core::model::ScriptSettings::in_config_dir(dir.path());
+        let modes = FormField {
+            choices: Some(
+                ["a", "b", "c"]
+                    .map(|value| FormChoice {
+                        value: value.to_owned(),
+                        label: None,
+                    })
+                    .to_vec(),
+            ),
+            ..declared("modes", FormFieldType::Multichoice)
+        };
+        let open = |entry: ScriptEntry| {
+            let store: Arc<dyn SettingsStore> = Arc::new(settings.clone());
+            window_of(CapsDetails {
+                identity: Some(identity()),
+                parameters: vec![typed(modes.clone())],
+                entry,
+                ..caps()
+            })
+            .with_store(Some(store))
+        };
+        let mut window = open(ScriptEntry::default());
+        let _ = window.update(Message::Default("modes".into(), Edit::Toggle(1, true)));
+        let _ = window.update(Message::Default("modes".into(), Edit::Toggle(2, true)));
+
+        let save = window.update(Message::Save).task;
+        settle(&mut window, save).await;
+
+        let loaded = settings.load().for_script(&identity());
+        assert_eq!(
+            loaded
+                .parameter("modes")
+                .and_then(|param| param.default.clone()),
+            Some(DefaultValue::List(vec!["b".into(), "c".into()]))
+        );
+        let reopened = open(loaded);
+        let input = reopened
+            .draft
+            .as_ref()
+            .and_then(|draft| draft.param("modes"))
+            .and_then(ParamDraft::default_input)
+            .expect("a control");
+        assert_eq!(
+            input.standing(),
+            crate::automation::prompt::Standing::Ready(Some(FormValue::List(vec![
+                "b".into(),
+                "c".into()
+            ])))
+        );
+        assert!(!reopened.can_save(), "nothing changed since the save");
     }
 }

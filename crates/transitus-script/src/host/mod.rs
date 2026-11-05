@@ -35,6 +35,7 @@
 //! (a single long native call, such as one huge string operation, runs to its end first).
 
 mod backend;
+mod bound;
 mod builtin;
 mod capabilities;
 mod engine_trait;
@@ -53,6 +54,7 @@ mod system;
 pub(crate) mod test_support;
 
 pub use backend::{ApiBackend, BackendFuture};
+pub use bound::{BoundError, BoundFailure, BoundSecrets};
 pub use builtin::{BuiltinLibrary, BuiltinRunGate, BuiltinRunsOff};
 pub use capabilities::{Capabilities, Endpoint, MANIFEST_MARKER, Manifest, PARAMETERS_MARKER};
 pub(crate) use capabilities::{check_secret_count, manifest_block};
@@ -63,7 +65,10 @@ pub use identity::ScriptIdentities;
 pub use library::{ImportError, ImportHooks, LibraryScript, ScriptLibrary};
 pub use limits::{Budget, Limits, Stop};
 pub use log::{FileLog, LogSink, LogStream, MemoryLog, RunLog};
-pub use params::{AskMode, ParamError, Parameters, Resolved, ResultWindow};
+pub use params::{
+    AppliedSettings, AskMode, ParamError, Parameters, Resolved, ResultWindow, StaleOverride,
+    StalePart,
+};
 pub use registry::{Dispatch, EngineRegistry, ExternalRun, ExternalRunner};
 pub use run::{RunOrigin, RunRequest, ScriptHost};
 pub use secrets::RunSecrets;

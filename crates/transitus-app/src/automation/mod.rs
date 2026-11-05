@@ -44,6 +44,7 @@
 //! secret, and types a secret into a tab only once its question shows (see [`command`]).
 
 pub mod caps;
+pub mod choices;
 pub mod command;
 pub mod drops;
 pub mod history;
@@ -69,7 +70,7 @@ use iced::Task;
 use tokio::sync::mpsc;
 use transitus_cli::ScriptExport;
 use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
-use transitus_core::model::SessionId;
+use transitus_core::model::{ScriptSettings, SessionId};
 use transitus_core::profiles::PolicyBaseline;
 use transitus_core::settings::{EffectiveSettings, LockedFields, ResultWindowSetting};
 use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host, RunKey};
@@ -79,14 +80,19 @@ use transitus_script::host::{
 };
 use transitus_script::python::PythonRunner;
 
+use self::choices::UserChoices;
 use self::drops::ScriptImport;
 use self::holds::{Hold, TabHolds};
-pub use self::host::{GuiHost, HostCall, Live, UiCall};
+pub use self::host::{GrantError, GuiHost, HostCall, Live, UiCall};
 use self::local_api::LocalApi;
 use self::panel::{RunId, ScriptsPanel};
-use self::parameters::{Answered, Asking, Decision, Declared, Launch, ParamCache, ScriptParams};
+use self::parameters::{
+    Answered, Asking, Binder, Decision, Declared, Launch, ParamCache, ScriptParams,
+};
 use self::prompt::ScriptPrompts;
 use self::python::{GuiPython, ServedApi, current_exe_dir};
+use self::script_windows::draft::SettingsStore;
+use self::script_windows::secrets::{HostVault, SecretVault};
 use self::tab_needs::{TabNeeds, TabNeedsCache};
 use crate::dialogs::home::DialogOwner;
 use crate::panels::Panels;
@@ -222,6 +228,9 @@ pub struct Automation {
     builtin: BuiltinLibrary,
     /// The user's grants for library scripts without a manifest.
     grants: Option<ScriptGrants>,
+    /// What the user chose for each script (defaults, ask mode, result window), read when a
+    /// run starts.
+    settings: Option<ScriptSettings>,
     data_dir: Option<PathBuf>,
     next_run: u64,
     /// The runs that take updates, by the key their API calls carry.
@@ -238,6 +247,8 @@ pub struct Automation {
     /// The administrator forbids scripts to use script secrets; given to the API when it opens
     /// and whenever it changes.
     script_secrets_forbidden: bool,
+    /// The same policy for the Properties windows, which follow it while they are open.
+    secrets_policy: Arc<AtomicBool>,
     /// Where the host asks for the vault's unlock dialog; read when the host is built.
     unlock: Option<UnlockHub>,
     /// The declared parameters read from the library scripts, for the button bar editor.
@@ -270,6 +281,7 @@ impl Default for Automation {
             library: None,
             builtin: BuiltinLibrary::default(),
             grants: None,
+            settings: None,
             data_dir: None,
             next_run: 1,
             run_keys: HashMap::new(),
@@ -278,6 +290,7 @@ impl Default for Automation {
             prompts: ScriptPrompts::default(),
             scrollback_cap: None,
             script_secrets_forbidden: false,
+            secrets_policy: Arc::new(AtomicBool::new(false)),
             unlock: None,
             script_params: ParamCache::default(),
             tab_needs: TabNeedsCache::default(),
@@ -305,6 +318,7 @@ impl Automation {
     /// policy says; applies to the open API at once, and to the API [`Self::open`] opens.
     pub fn set_script_secrets_forbidden(&mut self, forbidden: bool) {
         self.script_secrets_forbidden = forbidden;
+        self.secrets_policy.store(forbidden, Ordering::Relaxed);
         if let Some(api) = &self.api {
             api.set_script_secrets_forbidden(forbidden);
         }
@@ -380,6 +394,7 @@ impl Automation {
         self.library = Some(library);
         self.builtin = builtin;
         self.grants = Some(grants);
+        self.settings = Some(ScriptSettings::in_config_dir(config_dir));
         self.data_dir = Some(data_dir.to_owned());
         let listed = panels
             .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
@@ -832,6 +847,68 @@ impl Automation {
         }
     }
 
+    /// The user's per-script choices, once the settings folder is known; `None` before
+    /// [`Self::open`].
+    fn user_choices(&self) -> Option<UserChoices> {
+        Some(UserChoices::new(
+            self.settings.clone()?,
+            Self::identities_of(self.library.as_ref()?, &self.builtin),
+        ))
+    }
+
+    /// The parameters the script file at `path` declares with the user's choices for it
+    /// applied, read now: the one place every run decides its values from. A settings file that
+    /// cannot be used is logged and the script runs as declared.
+    fn declared(&self, registry: &EngineRegistry, path: &Path) -> Result<Declared, String> {
+        let declared = Declared::read(registry, path)?;
+        let Some(choices) = self.user_choices() else {
+            return Ok(declared);
+        };
+        let loaded = choices.load();
+        if let Some(problem) = loaded.problem() {
+            tracing::warn!(problem, "the script settings file is ignored");
+        }
+        let identity = loaded.identify(path);
+        let entry = identity
+            .as_ref()
+            .map(|identity| loaded.entry_for(identity))
+            .unwrap_or_default();
+        let declared = declared.with_settings(&entry).with_identity(identity);
+        for stale in declared.stale() {
+            tracing::warn!(
+                parameter = %stale.name,
+                reason = %stale.reason,
+                "a saved parameter choice is ignored"
+            );
+        }
+        Ok(declared)
+    }
+
+    /// The vault as the Properties windows read it, under the admin policy as it changes; `None`
+    /// before [`Self::open`].
+    pub fn secret_vault(&self) -> Option<Arc<dyn SecretVault>> {
+        let host = self.host.clone()?;
+        Some(Arc::new(HostVault::new(host, self.secrets_policy.clone())))
+    }
+
+    /// Where a Properties window saves the user's choices for a script; `None` before
+    /// [`Self::open`].
+    pub fn settings_store(&self) -> Option<Arc<dyn SettingsStore>> {
+        let settings = self.settings.clone()?;
+        Some(Arc::new(settings))
+    }
+
+    /// What reads the script secrets bound to a run's parameters; `None` before
+    /// [`Self::open`].
+    fn binder(&self) -> Option<Binder> {
+        let host: Arc<dyn Host> = self.host.clone()?;
+        Some(Binder::new(
+            host,
+            self.api.as_ref()?.secrets().clone(),
+            self.script_secrets_forbidden,
+        ))
+    }
+
     /// The identities the host derives for the scripts it runs, to name a script file on a
     /// script secret's allowed list; `None` before [`Self::open`].
     pub fn script_identities(&self) -> Option<ScriptIdentities> {
@@ -963,7 +1040,8 @@ impl Automation {
                 let _ = panel.set_builtin(self.list_builtin(scripts.registry()));
                 let read = panel
                     .set_library(library.root(), list)
-                    .with_grants(self.grants.clone());
+                    .with_grants(self.grants.clone())
+                    .with_choices(self.user_choices());
                 if read.is_empty() {
                     return Task::none();
                 }
@@ -993,8 +1071,8 @@ impl Automation {
         if let Some(holder) = launch.tab.and_then(|tab| self.holds.holder(tab)) {
             return Err(strings::scripts_tab_busy(&holder.script));
         }
-        let (Some(library), Some(scripts), Some(api), Some(host)) =
-            (&self.library, &self.scripts, &self.api, &self.host)
+        let (Some(library), Some(scripts), Some(host), Some(binder)) =
+            (&self.library, &self.scripts, &self.host, self.binder())
         else {
             return Err(strings::SCRIPTS_UNAVAILABLE.to_owned());
         };
@@ -1002,17 +1080,23 @@ impl Automation {
             .builtin
             .resolve_in(library, &launch.name)
             .map_err(|err| err.message)
-            .and_then(|path| Declared::read(scripts.registry(), &path))
+            .and_then(|path| self.declared(scripts.registry(), &path))
             .map_err(|reason| strings::scripts_not_started(&launch.name, &reason))?;
         match declared.decide(&launch.provided, launch.asking) {
-            Decision::Run(args) => {
-                let origin = RunOrigin::default().with_tab(launch.tab);
-                self.spawn(&launch.name, args, origin, windows, sessions, panel);
-                Ok(Launched::attempted(Task::none()))
-            }
+            Decision::Run(args) => match declared.bind(&launch, args.clone(), &binder) {
+                // Started as the key the bound secrets were kept under, once they are read.
+                Some(bound) => Ok(Launched::waiting(
+                    Task::future(bound).map(Message::Parameters),
+                )),
+                None => {
+                    let origin = RunOrigin::default().with_tab(launch.tab);
+                    self.spawn(&launch.name, args, origin, windows, sessions, panel);
+                    Ok(Launched::attempted(Task::none()))
+                }
+            },
             Decision::Refuse(reason) => Err(strings::scripts_not_started(&launch.name, &reason)),
             Decision::Ask(fields) => {
-                let form = declared.form(&launch, fields, api.clone());
+                let form = declared.form(&launch, fields, binder);
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let outcome = self.prompts.push(
                     host.next_prompt_id(),
@@ -1131,7 +1215,8 @@ impl Automation {
             .builtin
             .resolve_in(library, name)
             .map_err(|err| err.message)?;
-        let result_window = Declared::read(scripts.registry(), &path)
+        let result_window = self
+            .declared(scripts.registry(), &path)
             .map(|declared| declared.result_window())
             .unwrap_or_default();
         let id = RunId(self.next_run);

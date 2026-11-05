@@ -1,0 +1,484 @@
+//! When a script runs by itself: [`TriggerSpec`]s kept in a script's entry of the settings file
+//! (`[[script.trigger]]`, see [`ScriptEntry`](super::ScriptEntry)).
+//!
+//! ```toml
+//! [[script.trigger]]
+//! kind = "first_unlock_of_day"
+//!
+//! [[script.trigger]]
+//! kind = "daily_at"
+//! time = "08:30"
+//! catch_up = false
+//!
+//! [[script.trigger]]
+//! kind = "every"
+//! minutes = 60
+//! ```
+//!
+//! The types are pure data. A trigger that cannot be read (an unknown `kind`, a bad time) is
+//! dropped on load without touching the rest of the script's entry; [`ScriptTriggers::validate`]
+//! is the check applied before a change is saved.
+
+use std::fmt;
+use std::ops::RangeInclusive;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// What starts a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriggerKind {
+    /// Once per process, shortly after the app starts.
+    AppStart,
+    /// The first vault unlock of a local calendar day.
+    FirstUnlockOfDay,
+    /// Every vault unlock.
+    EveryUnlock,
+    /// Every vault lock.
+    OnVaultLock,
+    /// Once a day at a local time.
+    DailyAt { hour: u8, minute: u8 },
+    /// Every `minutes` while the app runs.
+    Every { minutes: u32 },
+}
+
+impl TriggerKind {
+    /// The stable key of the kind: the state file and history labels use it.
+    pub fn id(&self) -> TriggerKindId {
+        TriggerKindId(match self {
+            Self::DailyAt { hour, minute } => format!("daily_at:{hour:02}:{minute:02}"),
+            other => other.word().to_owned(),
+        })
+    }
+
+    /// The delay after the event that [`TriggerSpec::new`] starts with.
+    pub fn default_after_secs(&self) -> u32 {
+        match self {
+            Self::AppStart => TriggerSpec::APP_START_DELAY_SECS,
+            _ => 0,
+        }
+    }
+
+    fn word(&self) -> &'static str {
+        match self {
+            Self::AppStart => "app_start",
+            Self::FirstUnlockOfDay => "first_unlock_of_day",
+            Self::EveryUnlock => "every_unlock",
+            Self::OnVaultLock => "on_vault_lock",
+            Self::DailyAt { .. } => "daily_at",
+            Self::Every { .. } => "every",
+        }
+    }
+}
+
+/// The key of a trigger of one script. A `DailyAt` carries its time so two times of one script
+/// do not share state.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TriggerKindId(String);
+
+impl TriggerKindId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Reads a stored key back; `None` for text that is not the key of any kind.
+    pub fn parse(text: &str) -> Option<Self> {
+        const WORDS: [&str; 5] = [
+            "app_start",
+            "first_unlock_of_day",
+            "every_unlock",
+            "on_vault_lock",
+            "every",
+        ];
+        let valid = WORDS.contains(&text)
+            || text
+                .strip_prefix("daily_at:")
+                .is_some_and(|time| TriggerSpec::parse_time(time).is_some());
+        valid.then(|| Self(text.to_owned()))
+    }
+}
+
+impl fmt::Display for TriggerKindId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// One trigger of a script.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TriggerSpec {
+    pub kind: TriggerKind,
+    pub enabled: bool,
+    /// Only meaningful for `DailyAt`: run a missed time at the next start, wake or tick of the
+    /// same day.
+    pub catch_up: bool,
+    /// How long after the event the run starts.
+    pub after_secs: u32,
+}
+
+impl TriggerSpec {
+    pub const APP_START_DELAY_SECS: u32 = 15;
+    pub const MAX_AFTER_SECS: u32 = 600;
+
+    pub fn new(kind: TriggerKind) -> Self {
+        Self {
+            kind,
+            enabled: true,
+            catch_up: true,
+            after_secs: kind.default_after_secs(),
+        }
+    }
+
+    /// Reads `HH:MM` (two digits each) as an hour and a minute.
+    pub fn parse_time(text: &str) -> Option<(u8, u8)> {
+        let (hour, minute) = text.split_once(':')?;
+        let digits = |part: &str| part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit());
+        if !digits(hour) || !digits(minute) {
+            return None;
+        }
+        let (hour, minute) = (hour.parse().ok()?, minute.parse().ok()?);
+        (hour < ScriptTriggers::HOURS && minute < ScriptTriggers::MINUTES).then_some((hour, minute))
+    }
+
+    fn check(&self) -> Result<(), TriggersError> {
+        match self.kind {
+            TriggerKind::DailyAt { hour, minute }
+                if hour >= ScriptTriggers::HOURS || minute >= ScriptTriggers::MINUTES =>
+            {
+                Err(TriggersError::BadTime)
+            }
+            TriggerKind::Every { minutes } if !ScriptTriggers::EVERY_MINUTES.contains(&minutes) => {
+                Err(TriggersError::BadInterval)
+            }
+            _ if self.after_secs > Self::MAX_AFTER_SECS => Err(TriggersError::BadDelay),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The stored shape of a [`TriggerSpec`]: flat, so the file stays a plain table.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSpec {
+    kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    minutes: Option<u32>,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    enabled: bool,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    catch_up: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_secs: Option<u32>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+impl From<&TriggerSpec> for RawSpec {
+    fn from(spec: &TriggerSpec) -> Self {
+        let (time, minutes) = match spec.kind {
+            TriggerKind::DailyAt { hour, minute } => (Some(format!("{hour:02}:{minute:02}")), None),
+            TriggerKind::Every { minutes } => (None, Some(minutes)),
+            _ => (None, None),
+        };
+        Self {
+            kind: spec.kind.word().to_owned(),
+            time,
+            minutes,
+            enabled: spec.enabled,
+            catch_up: spec.catch_up,
+            after_secs: (spec.after_secs != spec.kind.default_after_secs())
+                .then_some(spec.after_secs),
+        }
+    }
+}
+
+impl TryFrom<RawSpec> for TriggerSpec {
+    type Error = String;
+
+    fn try_from(raw: RawSpec) -> Result<Self, String> {
+        let kind = match raw.kind.as_str() {
+            "app_start" => TriggerKind::AppStart,
+            "first_unlock_of_day" => TriggerKind::FirstUnlockOfDay,
+            "every_unlock" => TriggerKind::EveryUnlock,
+            "on_vault_lock" => TriggerKind::OnVaultLock,
+            "daily_at" => {
+                let time = raw.time.as_deref().ok_or("`daily_at` needs a `time`")?;
+                let (hour, minute) =
+                    Self::parse_time(time).ok_or("`time` is not HH:MM between 00:00 and 23:59")?;
+                TriggerKind::DailyAt { hour, minute }
+            }
+            "every" => TriggerKind::Every {
+                minutes: raw.minutes.ok_or("`every` needs `minutes`")?,
+            },
+            other => return Err(format!("unknown trigger kind `{other}`")),
+        };
+        Ok(Self {
+            kind,
+            enabled: raw.enabled,
+            catch_up: raw.catch_up,
+            after_secs: raw.after_secs.unwrap_or(kind.default_after_secs()),
+        })
+    }
+}
+
+impl Serialize for TriggerSpec {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        RawSpec::from(self).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for TriggerSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawSpec::deserialize(deserializer)?;
+        Self::try_from(raw).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Why a set of triggers is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum TriggersError {
+    #[error("a script has at most 8 triggers")]
+    TooMany,
+    #[error("a trigger kind may be used once (a daily time up to 3 times, each at another time)")]
+    Duplicate,
+    #[error("a time is not between 00:00 and 23:59")]
+    BadTime,
+    #[error("an interval is not between 5 and 1440 minutes")]
+    BadInterval,
+    #[error("a start delay is longer than 600 seconds")]
+    BadDelay,
+}
+
+/// The triggers of one script.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct ScriptTriggers(Vec<TriggerSpec>);
+
+impl ScriptTriggers {
+    pub const MAX: usize = 8;
+    pub const MAX_DAILY: usize = 3;
+    pub const EVERY_MINUTES: RangeInclusive<u32> = 5..=1440;
+    const HOURS: u8 = 24;
+    const MINUTES: u8 = 60;
+
+    pub fn new(specs: Vec<TriggerSpec>) -> Self {
+        Self(specs)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn specs(&self) -> &[TriggerSpec] {
+        &self.0
+    }
+
+    /// The specs that are switched on.
+    pub fn enabled(&self) -> impl Iterator<Item = &TriggerSpec> {
+        self.0.iter().filter(|spec| spec.enabled)
+    }
+
+    pub fn has_enabled(&self) -> bool {
+        self.enabled().next().is_some()
+    }
+
+    /// Checks the limits: see the constants. Applied before saving, not when reading.
+    pub fn validate(&self) -> Result<(), TriggersError> {
+        if self.0.len() > Self::MAX {
+            return Err(TriggersError::TooMany);
+        }
+        for (index, spec) in self.0.iter().enumerate() {
+            spec.check()?;
+            let seen = &self.0[..index];
+            let repeated = match spec.kind {
+                TriggerKind::DailyAt { .. } => seen.iter().any(|other| other.kind == spec.kind),
+                kind => seen.iter().any(|other| other.kind.word() == kind.word()),
+            };
+            if repeated {
+                return Err(TriggersError::Duplicate);
+            }
+        }
+        let daily = self
+            .0
+            .iter()
+            .filter(|spec| matches!(spec.kind, TriggerKind::DailyAt { .. }))
+            .count();
+        if daily > Self::MAX_DAILY {
+            return Err(TriggersError::Duplicate);
+        }
+        Ok(())
+    }
+}
+
+impl<'de> Deserialize<'de> for ScriptTriggers {
+    /// Keeps the triggers that read and drops the others (logged), so one bad trigger does not
+    /// cost the script its other choices.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let values = Vec::<toml::Value>::deserialize(deserializer)?;
+        let mut specs = Vec::new();
+        for value in values {
+            match value.try_into::<TriggerSpec>() {
+                Ok(spec) => specs.push(spec),
+                Err(err) => {
+                    tracing::warn!(error = %err, "ignoring a script trigger that cannot be read");
+                }
+            }
+        }
+        Ok(Self(specs))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(kind: TriggerKind) -> TriggerSpec {
+        TriggerSpec::new(kind)
+    }
+
+    fn check(specs: Vec<TriggerSpec>) -> Result<(), TriggersError> {
+        ScriptTriggers::new(specs).validate()
+    }
+
+    fn daily(hour: u8) -> TriggerSpec {
+        spec(TriggerKind::DailyAt { hour, minute: 0 })
+    }
+
+    #[test]
+    fn kinds_have_stable_ids() {
+        assert_eq!(TriggerKind::OnVaultLock.id().as_str(), "on_vault_lock");
+        assert_eq!(
+            TriggerKind::DailyAt { hour: 8, minute: 5 }.id().as_str(),
+            "daily_at:08:05"
+        );
+        assert!(TriggerKindId::parse("daily_at:08:05").is_some());
+        assert_eq!(TriggerKindId::parse("daily_at:24:00"), None);
+        assert_eq!(TriggerKindId::parse("whenever"), None);
+    }
+
+    #[test]
+    fn limits_are_enforced() {
+        assert_eq!(check(vec![spec(TriggerKind::Every { minutes: 5 })]), Ok(()));
+        for minutes in [1, 4, 1441] {
+            assert_eq!(
+                check(vec![spec(TriggerKind::Every { minutes })]),
+                Err(TriggersError::BadInterval),
+                "{minutes}"
+            );
+        }
+        for (hour, minute) in [(24, 0), (0, 60)] {
+            assert_eq!(
+                check(vec![spec(TriggerKind::DailyAt { hour, minute })]),
+                Err(TriggersError::BadTime)
+            );
+        }
+        for kind in [TriggerKind::AppStart, TriggerKind::OnVaultLock] {
+            assert_eq!(
+                check(vec![spec(kind), spec(kind)]),
+                Err(TriggersError::Duplicate)
+            );
+        }
+        let mut late = spec(TriggerKind::AppStart);
+        late.after_secs = 601;
+        assert_eq!(check(vec![late]), Err(TriggersError::BadDelay));
+
+        let eight = vec![
+            spec(TriggerKind::AppStart),
+            spec(TriggerKind::FirstUnlockOfDay),
+            spec(TriggerKind::EveryUnlock),
+            spec(TriggerKind::OnVaultLock),
+            spec(TriggerKind::Every { minutes: 5 }),
+            daily(1),
+            daily(2),
+            daily(3),
+        ];
+        assert_eq!(check(eight.clone()), Ok(()));
+        let mut nine = eight;
+        nine.push(daily(4));
+        assert!(check(nine).is_err());
+        let ten = vec![daily(1); 9];
+        assert_eq!(check(ten), Err(TriggersError::TooMany));
+    }
+
+    #[test]
+    fn up_to_three_different_daily_times() {
+        assert_eq!(check(vec![daily(1), daily(2), daily(3)]), Ok(()));
+        assert_eq!(
+            check(vec![daily(1), daily(1)]),
+            Err(TriggersError::Duplicate)
+        );
+        assert_eq!(
+            check(vec![daily(1), daily(2), daily(3), daily(4)]),
+            Err(TriggersError::Duplicate)
+        );
+    }
+
+    #[derive(Serialize, Deserialize, PartialEq, Debug)]
+    struct Holder {
+        #[serde(default)]
+        trigger: ScriptTriggers,
+    }
+
+    #[test]
+    fn triggers_round_trip_through_toml() {
+        let mut quiet = spec(TriggerKind::DailyAt {
+            hour: 8,
+            minute: 30,
+        });
+        quiet.catch_up = false;
+        quiet.enabled = false;
+        let mut slow = spec(TriggerKind::AppStart);
+        slow.after_secs = 60;
+        let holder = Holder {
+            trigger: ScriptTriggers::new(vec![
+                quiet,
+                slow,
+                spec(TriggerKind::Every { minutes: 60 }),
+                spec(TriggerKind::OnVaultLock),
+            ]),
+        };
+        let text = toml::to_string(&holder).expect("render");
+        assert!(text.contains("kind = \"on_vault_lock\""), "{text}");
+        assert!(text.contains("time = \"08:30\""), "{text}");
+        assert!(text.contains("minutes = 60"), "{text}");
+        assert_eq!(toml::from_str::<Holder>(&text).expect("parse"), holder);
+    }
+
+    #[test]
+    fn defaults_are_not_written_and_apply_when_missing() {
+        let holder = Holder {
+            trigger: ScriptTriggers::new(vec![spec(TriggerKind::AppStart)]),
+        };
+        let text = toml::to_string(&holder).expect("render");
+        assert!(
+            !text.contains("enabled") && !text.contains("after_secs"),
+            "{text}"
+        );
+        let back: Holder = toml::from_str("[[trigger]]\nkind = \"app_start\"\n").expect("parse");
+        assert_eq!(back.trigger.specs()[0].after_secs, 15);
+        assert!(back.trigger.specs()[0].enabled);
+    }
+
+    #[test]
+    fn an_unreadable_trigger_is_dropped_and_the_others_stay() {
+        let text = "[[trigger]]\nkind = \"every_unlock\"\n\
+                    [[trigger]]\nkind = \"on_full_moon\"\n\
+                    [[trigger]]\nkind = \"daily_at\"\ntime = \"25:00\"\n\
+                    [[trigger]]\nkind = \"every\"\nminutes = 30\nextra = 1\n\
+                    [[trigger]]\nkind = \"first_unlock_of_day\"\n";
+        let holder: Holder = toml::from_str(text).expect("parse");
+        let kinds: Vec<_> = holder.trigger.specs().iter().map(|s| s.kind).collect();
+        assert_eq!(
+            kinds,
+            [TriggerKind::EveryUnlock, TriggerKind::FirstUnlockOfDay]
+        );
+    }
+}

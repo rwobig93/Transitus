@@ -85,6 +85,29 @@ impl<'a> ScriptSecretCall<'a> {
     }
 }
 
+/// Adding the script `script` to the allowed list of the script secret `name`, which the user
+/// asked for; the value is never read or changed.
+#[derive(Clone, Copy, Debug)]
+pub struct AllowedScriptGrant<'a> {
+    pub script: &'a ScriptIdentity,
+    pub name: &'a ScriptSecretName,
+}
+
+impl AllowedScriptGrant<'_> {
+    /// Appends the script to the secret's allowed list unless it is listed already; returns
+    /// whether it was added. A full list fails with [`VaultError::TooManyAllowedScripts`] and
+    /// changes nothing.
+    pub fn apply(&self, vault: &mut Vault) -> Result<bool, VaultError> {
+        let mut allowed = vault.script_secret_allowed(self.name)?;
+        if allowed.contains(self.script) {
+            return Ok(false);
+        }
+        allowed.push(self.script.clone());
+        vault.save_script_secret(self.name, None, allowed)?;
+        Ok(true)
+    }
+}
+
 /// A script secret call worth a record: the secret was read or written, or refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScriptSecretOutcome {
@@ -122,6 +145,72 @@ mod tests {
             ScriptIdentity::parse("network/sync.lua").expect("identity"),
             ScriptSecretName::parse("netbox").expect("name"),
         )
+    }
+
+    /// A vault in `dir` holding the script secret `netbox` with `value`, allowing `allowed`.
+    fn vault_with(dir: &std::path::Path, value: &str, allowed: Vec<ScriptIdentity>) -> Vault {
+        let kek = transitus_vault::MasterPasswordKek::for_tests(Secret::new("pw".to_owned()))
+            .expect("kek");
+        let mut vault = Vault::create(dir, &kek).expect("vault");
+        let (_, name) = call_parts();
+        vault
+            .save_script_secret(&name, Some(Secret::new(value.to_owned())), allowed)
+            .expect("save");
+        vault
+    }
+
+    #[test]
+    fn a_grant_appends_only_its_script_once_and_keeps_the_value() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (script, name) = call_parts();
+        let other = ScriptIdentity::parse("other.lua").expect("identity");
+        let mut vault = vault_with(dir.path(), "nbt_kept", vec![other.clone()]);
+        let grant = AllowedScriptGrant {
+            script: &script,
+            name: &name,
+        };
+
+        let added = grant.apply(&mut vault).expect("granted");
+        let again = grant.apply(&mut vault).expect("granted");
+
+        assert!(added && !again, "added once, then a no-op");
+        assert_eq!(
+            vault.script_secret_allowed(&name).expect("allowed"),
+            [other, script.clone()]
+        );
+        assert_eq!(
+            vault
+                .get_script_secret_for(&name, &script)
+                .expect("value")
+                .expose_secret(),
+            "nbt_kept"
+        );
+    }
+
+    #[test]
+    fn a_grant_on_a_full_list_or_a_missing_secret_changes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (script, name) = call_parts();
+        let full: Vec<_> = (0..transitus_vault::MAX_ALLOWED_SCRIPTS)
+            .map(|index| ScriptIdentity::parse(&format!("s{index}.lua")).expect("identity"))
+            .collect();
+        let mut vault = vault_with(dir.path(), "nbt_full", full.clone());
+        let missing = ScriptSecretName::parse("absent").expect("name");
+
+        let capped = AllowedScriptGrant {
+            script: &script,
+            name: &name,
+        }
+        .apply(&mut vault);
+        let absent = AllowedScriptGrant {
+            script: &script,
+            name: &missing,
+        }
+        .apply(&mut vault);
+
+        assert!(matches!(capped, Err(VaultError::TooManyAllowedScripts)));
+        assert!(matches!(absent, Err(VaultError::ScriptSecretNotFound)));
+        assert_eq!(vault.script_secret_allowed(&name).expect("allowed"), full);
     }
 
     #[test]

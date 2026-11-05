@@ -128,7 +128,7 @@ A script can declare the values it takes in a `transitus:parameters` comment blo
 
 Every key a declaration takes is described in [Script parameters](user/scripting.md#script-parameters)
 
-Before the script starts, the CLI checks every `--arg` that names a declared parameter against its declaration: the type, the choices, the length and the pattern. A value that does not fit ends the run with exit code 2 and names the parameter, and the script prints nothing. Arguments the script does not declare pass through unchanged. A declared `default` fills in a parameter that `--arg` did not give; an explicit `--arg` always wins over it
+Before the script starts, the CLI checks every `--arg` that names a declared parameter against its declaration: the type, the choices, the length and the pattern. A value that does not fit ends the run with exit code 2 and names the parameter, and the script prints nothing. Arguments the script does not declare pass through unchanged. A declared `default` fills in a parameter that `--arg` did not give; an explicit `--arg` always wins over it. A default you saved in the script's **Properties** window ([Change how a script behaves](user/scripting.md#change-how-a-script-behaves)) replaces the declared one here too, and `--arg` still wins over it
 
 A required parameter with neither a value nor a default ends the run with exit code 2, naming the parameter and the `--arg name=value` that supplies it. The CLI never asks for it on its own terminal, and a run without `--ask`, with `--non-interactive` or without a terminal fails the same way
 

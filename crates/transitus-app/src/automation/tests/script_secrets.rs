@@ -17,20 +17,20 @@ use crate::session_lock::tests::Capture;
 
 const MASTER: &str = "script secrets master";
 
-fn identity(text: &str) -> ScriptIdentity {
+pub(super) fn identity(text: &str) -> ScriptIdentity {
     ScriptIdentity::parse(text).expect("identity")
 }
 
-fn name(text: &str) -> ScriptSecretName {
+pub(super) fn name(text: &str) -> ScriptSecretName {
     ScriptSecretName::parse(text).expect("name")
 }
 
-fn kek() -> MasterPasswordKek {
+pub(super) fn kek() -> MasterPasswordKek {
     MasterPasswordKek::for_tests(Secret::new(MASTER.to_owned())).expect("kek")
 }
 
 /// An unlocked vault in `dir` holding each `(name, value, allowed script)`.
-fn vault_with(dir: &Path, secrets: &[(&str, &str, &str)]) -> VaultSlot {
+pub(super) fn vault_with(dir: &Path, secrets: &[(&str, &str, &str)]) -> VaultSlot {
     let mut vault = Vault::create(dir, &kek()).expect("vault");
     for (secret, value, allowed) in secrets {
         vault
@@ -44,11 +44,11 @@ fn vault_with(dir: &Path, secrets: &[(&str, &str, &str)]) -> VaultSlot {
     VaultSlot::filled(Arc::new(StdMutex::new(vault)))
 }
 
-fn lock(slot: &VaultSlot) {
+pub(super) fn lock(slot: &VaultSlot) {
     slot.get().expect("vault").lock().expect("lock").lock();
 }
 
-fn unlock(slot: &VaultSlot) {
+pub(super) fn unlock(slot: &VaultSlot) {
     slot.get()
         .expect("vault")
         .lock()
@@ -58,7 +58,7 @@ fn unlock(slot: &VaultSlot) {
 }
 
 /// A host over `slot` that asks `hub` for the unlock.
-fn host(slot: &VaultSlot, hub: &UnlockHub) -> Arc<GuiHost> {
+pub(super) fn host(slot: &VaultSlot, hub: &UnlockHub) -> Arc<GuiHost> {
     let (events, _) = mpsc::unbounded_channel();
     Arc::new(GuiHost::new(events, slot.clone()).with_unlock(Some(hub.clone())))
 }

@@ -1,20 +1,21 @@
 use std::collections::BTreeMap;
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use transitus_core::model::{ScriptEntry, ScriptIdentity, ScriptSettings};
 use transitus_core::paths::SCRIPTS_DIR_NAME;
 use transitus_core::settings::{self, EffectiveSettings, ScriptLibrarySetting};
 use transitus_script::api::{
-    Api, ApiError, CallOrigin, CancelToken, FormAnswer, RunKey, ScriptError, Session, TabAccess,
-    TabId, TabInfo,
+    Api, ApiError, CallOrigin, CancelToken, FormAnswer, Host, RunKey, ScriptError, Session,
+    TabAccess, TabId, TabInfo,
 };
 use transitus_script::host::{
-    BuiltinRunGate, Dispatch, EngineRegistry, Limits, RunOrigin, RunRequest, Script, ScriptGrants,
-    ScriptHost, ScriptIdentities,
+    BoundFailure, BoundSecrets, BuiltinRunGate, Dispatch, EngineRegistry, Limits, RunOrigin,
+    RunRequest, Script, ScriptGrants, ScriptHost, ScriptIdentities,
 };
 use transitus_script::python::PythonRunner;
 use transitus_script::rpc::LocalApiState;
@@ -64,7 +65,18 @@ struct Prepared {
     server: Option<TransientApi>,
     /// The vault of a headless run, locked when the run ends.
     vault: Option<Arc<UnattendedVault>>,
+    /// What reads the script secrets bound to the parameters of a headless run; a forwarded
+    /// run has none.
+    binder: Option<HeadlessBinder>,
     _lock: Option<StoreLock>,
+}
+
+/// The host and the API of a headless run, which read bound script secrets and keep them for
+/// the run, under the admin policy.
+struct HeadlessBinder {
+    host: Arc<dyn Host>,
+    api: Arc<Api>,
+    forbidden: bool,
 }
 
 impl<'a> ScriptRun<'a> {
@@ -131,7 +143,14 @@ impl<'a> ScriptRun<'a> {
                 Dispatch::External(_) => PYTHON_COMMENT,
             }
         };
-        let parameters = RunParameters::read(&script, comment, self.args.provided())?;
+        let (identity, settings) = self.script_settings(script.path());
+        let parameters = RunParameters::read(&script, comment, self.args.provided(), &settings)?;
+        let bound = parameters.bound();
+        for name in parameters.stale() {
+            self.output.note(&format!(
+                "the saved default of parameter `{name}` no longer fits the script and is ignored"
+            ));
+        }
         if !self.args.ask {
             parameters.require_values()?;
         }
@@ -157,16 +176,23 @@ impl<'a> ScriptRun<'a> {
             Some(gui) => self.ask(gui, &script, parameters, &origin)?,
             None => parameters.args()?,
         };
-        let supervised = self.supervise(&prepared.host, path, args, origin);
+        let caller = CallOrigin::new(script.name(), origin.attended)
+            .with_run(origin.run.clone())
+            .with_script(identity);
+        let supervised = self
+            .bind(&prepared, &bound, &caller, args)
+            .map(|args| self.supervise(&prepared.host, path, args, origin));
         let gui_lost = prepared.gui.as_ref().is_some_and(|gui| gui.was_lost());
         if let Some(server) = prepared.server {
             server.stop(self.runtime);
         }
-        // Also after a timeout or a cancel: the engine has stopped by now.
+        // Also after a timeout, a cancel or a bound secret that could not be read: the engine
+        // has stopped by now, or never started.
         if prepared.vault.as_ref().is_some_and(|vault| vault.lock()) {
             self.output
                 .note("vault opened with this account's unattended key");
         }
+        let supervised = supervised?;
         let exit = Outcome {
             failed: supervised.result.is_err(),
             timer_fired: supervised.timer_fired,
@@ -185,6 +211,45 @@ impl<'a> ScriptRun<'a> {
             _ => {}
         }
         Ok(exit)
+    }
+
+    /// What the user chose for the script file at `path` in the settings file of the config folder,
+    /// with the identity the host derives for the file, which the choices are looked up by.
+    /// Nothing is read when there is no file, and a file that cannot be used warns once and the
+    /// script runs as declared. This command never writes the file.
+    fn script_settings(&self, path: &Path) -> (Option<ScriptIdentity>, ScriptEntry) {
+        let paths = self.env.paths_for(self.args.data_dir.as_deref());
+        let settings = ScriptSettings::in_config_dir(&paths.config);
+        if !settings.file().is_file() {
+            return (None, ScriptEntry::default());
+        }
+        let warn = |problem: &str| {
+            self.output.note(&format!(
+                "warning: {} is ignored and the script runs with its declared values: {problem}",
+                ScriptSettings::FILE_NAME
+            ));
+            (None, ScriptEntry::default())
+        };
+        let loaded = settings.load();
+        if let Some(problem) = loaded.problem() {
+            return warn(problem);
+        }
+        let effective = if paths.config.join(settings::SETTINGS_FILE_NAME).is_file() {
+            match settings::load_effective(&paths.config) {
+                Ok((effective, _, _)) => Some(effective),
+                Err(err) => return warn(&format!("the settings cannot be read: {err}")),
+            }
+        } else {
+            None
+        };
+        let identities = self.identities(library_root(&paths, effective.as_ref()));
+        match identities.identify(path) {
+            Some(identity) => {
+                let entry = loaded.for_script(&identity);
+                (Some(identity), entry)
+            }
+            None => (None, ScriptEntry::default()),
+        }
     }
 
     /// Refuses a `builtin:<name>` run while the user's settings turn built-in script runs off.
@@ -276,6 +341,51 @@ impl<'a> ScriptRun<'a> {
         parameters.answered(answer)
     }
 
+    /// `args` with a handle for each script secret in `bound` whose parameter they leave out,
+    /// read as `caller` (the run, with the identity of its file) and kept for the run. Nothing
+    /// is ever prompted for: a locked vault, a secret that does not allow the script or does
+    /// not exist fails the run before it starts, naming the parameter and the secret. A run
+    /// forwarded to a running Transitus cannot keep a value there, so a required binding fails
+    /// it and an optional one is left without a value.
+    fn bind(
+        &self,
+        prepared: &Prepared,
+        bound: &BoundSecrets,
+        caller: &CallOrigin,
+        mut args: BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, String>, Failure> {
+        let pending = bound.without_values_in(&args);
+        if pending.is_empty() {
+            return Ok(args);
+        }
+        let Some(binder) = &prepared.binder else {
+            return match pending.first_required() {
+                Some((parameter, secret)) => Err(Failure::usage(format!(
+                    "`{parameter}` is bound to the script secret `{secret}`, which a run forwarded \
+                     to the running Transitus cannot read; run it with --headless or from the \
+                     Scripts panel"
+                ))),
+                None => Ok(args),
+            };
+        };
+        let read = pending.resolve(
+            binder.host.as_ref(),
+            binder.api.secrets(),
+            caller,
+            binder.forbidden,
+        );
+        let handles = self.runtime.block_on(read).map_err(|err| {
+            let exit = match err.failure {
+                BoundFailure::Forbidden => Exit::Refused,
+                BoundFailure::Unavailable { .. } => Exit::VaultUnavailable,
+                _ => Exit::Usage,
+            };
+            Failure::new(exit, err.to_string())
+        })?;
+        args.extend(handles);
+        Ok(args)
+    }
+
     /// The tab `--tab` names among the open tabs of the running Transitus `gui`, looked up once
     /// now; `None` without `--tab`. Without a running Transitus there is no tab to bind to.
     fn bound_tab(&self, gui: Option<&Arc<GuiConnection>>) -> Result<Option<TabId>, Failure> {
@@ -348,6 +458,7 @@ impl<'a> ScriptRun<'a> {
             gui: Some(gui),
             server: None,
             vault: None,
+            binder: None,
             _lock: None,
         }
     }
@@ -373,12 +484,10 @@ impl<'a> ScriptRun<'a> {
                     Some(self.args.script_label()),
                 ),
         );
-        let host = HeadlessHost::with_vault(vault.clone()).with_export(ScriptExport::new(
-            &paths.data,
-            &paths.config,
-            STORE_BACKUPS,
+        let host: Arc<dyn Host> = Arc::new(HeadlessHost::with_vault(vault.clone()).with_export(
+            ScriptExport::new(&paths.data, &paths.config, STORE_BACKUPS),
         ));
-        let api = Api::open(&paths.data, locked, Arc::new(host))
+        let api = Api::open(&paths.data, locked, host.clone())
             .map_err(|err| Failure::internal(format!("the store cannot be opened: {err}")))?;
         let api = Arc::new(
             api.with_scrollback_cap(effective.terminal_scrollback_cap)
@@ -395,7 +504,7 @@ impl<'a> ScriptRun<'a> {
         };
         let library = library_root(&paths, Some(&effective));
         Ok(Prepared {
-            host: ScriptHost::new(api, registry)
+            host: ScriptHost::new(api.clone(), registry)
                 .with_limits(self.limits())
                 .with_grants(ScriptGrants::in_config_dir(&paths.config, &library))
                 .with_identities(self.identities(library)),
@@ -403,6 +512,11 @@ impl<'a> ScriptRun<'a> {
             gui: None,
             server,
             vault: Some(vault),
+            binder: Some(HeadlessBinder {
+                host,
+                api,
+                forbidden: self.env.policy.forbids_script_secrets(),
+            }),
             _lock: Some(lock),
         })
     }

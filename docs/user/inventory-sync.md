@@ -1,6 +1,6 @@
 # Sync sessions from NetBox or Nautobot
 
-Audience: end users and sysadmins who keep their saved sessions in step with a NetBox or Nautobot inventory, from the Scripts panel, the command line or a scheduler
+Audience: users
 
 Two example scripts read the devices of a NetBox or Nautobot server and keep a folder tree of SSH sessions in step with them: one session per device, in folders for its location and role. A run only reports what it would change until you turn on `apply`, and it never changes a folder or session it did not create. The parameters, folder tree and ownership rules are in [Inventory sync conventions](inventory-sync-reference.md); this page is how to run them
 
@@ -241,5 +241,5 @@ What a run owns and when it deletes is in [Ownership and safety](inventory-sync-
 ## Next steps
 
 - [Inventory sync conventions](inventory-sync-reference.md): the parameters, folder tree, ownership and output rules
-- [Run scripts from the command line and on a schedule](cli-reference.md): every option and exit code
+- [Command line reference](cli-reference.md): every option and exit code
 - [Credential vault](vault.md): script secrets and unattended unlock

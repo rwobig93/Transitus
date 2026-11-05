@@ -1,6 +1,6 @@
 # Script examples and the Python client
 
-Audience: users who automate Transitus with Lua, JavaScript or Python scripts, and developers who work on the Python client package
+Audience: users and developers
 
 The `examples/` folder holds worked scripts that bulk-create sessions from a CSV file, run a command on every session of a folder, and move sessions behind a jump host. It also holds the `transitus` Python package, the client Python scripts use to drive a running Transitus over its local API
 
@@ -92,7 +92,7 @@ Every script, in any of the three languages, reaches the automation API only wit
 
 `api.version` and `run.info` (the run's own tab binding) need no scope. A script without an `api` key gets no scope, and a call it makes without the scope fails with `permission_denied` naming the missing scope. An unknown scope is a manifest error, so a typo never widens what a script may do
 
-The tab scopes reach one tab: the tab the run was started from (the active tab when you press **Run** or a script button, or the tab `transitus-cli run-script --tab` names). A call on another tab fails with `tab_out_of_scope`, a run started without a tab fails every tab call with `tab_not_bound`, and a call after its tab closed fails with `tab_gone`. While a run started in Transitus is working, the tab is locked and a write from another program fails with `tab_busy`. The binding is kept by Transitus, for a Python run with its token on the server side, so no API call can change it. `tabs:any` lifts it; see [Tab binding](scripting.md#tab-binding)
+The tab scopes reach one tab: the tab the run was started from (the active tab when you press **Run** or a script button, or the tab `transitus-cli run-script --tab` names). A call on another tab fails with `tab_out_of_scope`, a run started without a tab fails every tab call with `tab_not_bound`, and a call after its tab closed fails with `tab_gone`. While a run started in Transitus is working, the tab is locked and a write from another program fails with `tab_busy`. The binding is kept by Transitus, for a Python run with its token on the server side, so no API call can change it. `tabs:any` lifts it; see [Tab binding](scripting-capabilities.md#tab-binding)
 
 | | Lua and JavaScript | Python |
 | --- | --- | --- |
@@ -152,7 +152,7 @@ The script connects each session that has no connected tab, waits for the shell 
 
 ### Report progress and a result
 
-The two Lua examples above call `transitus.run.set_progress` and `transitus.run.set_result`. From Python the same calls take keyword arguments. The progress and result calls need no API scope of their own (the manifest above is for the session list); see [Show progress and a result](scripting.md#show-progress-and-a-result) for the limits
+The two Lua examples above call `transitus.run.set_progress` and `transitus.run.set_result`. From Python the same calls take keyword arguments. The progress and result calls need no API scope of their own (the manifest above is for the session list); see [Show progress and a result](scripting-api.md#show-progress-and-a-result) for the limits
 
 ```python
 # transitus:capabilities
@@ -176,9 +176,9 @@ with TransitusClient.connect() as client:
 
 ### Run a command as root with sudo
 
-`ui-secret-sudo.lua` asks for the sudo password in a masked dialog. It runs on the tab the run is bound to, which it learns from `transitus.run.info()`. The script never sees the password: `ui.secret` returns a handle that only `tabs.run_command` accepts as `secret_input`, which types the password when the line `sudo password: ` appears. `sudo -k` at the end drops sudo's cached credentials. It needs somebody to answer the dialog, so it fails in an unattended run. See [Scrollback and secrets](scripting.md#scrollback-and-secrets)
+`ui-secret-sudo.lua` asks for the sudo password in a masked dialog. It runs on the tab the run is bound to, which it learns from `transitus.run.info()`. The script never sees the password: `ui.secret` returns a handle that only `tabs.run_command` accepts as `secret_input`, which types the password when the line `sudo password: ` appears. `sudo -k` at the end drops sudo's cached credentials. It needs somebody to answer the dialog, so it fails in an unattended run. See [Scrollback and secrets](scripting-secrets.md#scrollback-and-secrets)
 
-### Run the new examples
+### Run the examples from the command line
 
 ```bash
 # a question with defaults, answered by nobody
@@ -214,32 +214,9 @@ Run it without `apply=true` first to see which sessions would change, then with 
 | `permission_denied` naming a scope in a Lua or JavaScript script | The manifest's `api` list lacks it | Add the scope to `api` under `transitus:capabilities` |
 | `TransitusError: no token` | Neither `token=` nor `TRANSITUS_API_TOKEN_FILE` is set | Set one of them |
 
-## Development
+## Next steps
 
-Run the client tests, the same steps CI runs:
-
-```bash
-bash scripts/python-client-tests.sh
-```
-
-On a host without Python 3.11 or newer, run them in the CI Rust image with Docker:
-
-```bash
-bash scripts/python-client-tests.sh --docker
-```
-
-The script builds the `rpc_fixture` example of `transitus-script` (a real local API server over a throwaway store, [rpc_fixture.rs](../../crates/transitus-script/examples/rpc_fixture.rs)), runs the tests in `examples/python/tests` against it, then installs the package into a throwaway virtual environment and runs them again against the installed copy. Type-check the package with mypy for both platforms (`--platform linux` and `--platform win32`, since the transport branches on `sys.platform`); this also takes `--docker`:
-
-```bash
-bash scripts/python-client-tests.sh --typecheck
-```
-
-The CI jobs are in [script-examples.yml](../../ci/script-examples.yml)
-
-Run the Lua and JavaScript examples through `transitus-cli` against a throwaway data directory and check what they saved, the same steps CI runs:
-
-```bash
-bash scripts/script-examples-smoke.sh
-```
-
-Each check prints an `ok:` line; the last one is `ok: store ok`
+- [Scripting](scripting.md): running scripts, parameters and properties
+- [Script API reference](scripting-api.md): every `transitus` call
+- [Built-in scripts](builtin-scripts.md): ready-made sysadmin scripts
+- [Testing](../dev/build.md#testing): running the Python client tests and the example smoke test from a checkout

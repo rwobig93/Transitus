@@ -737,6 +737,7 @@ impl<M: Send + 'static> Panels<M> {
     }
 
     /// Closes the open drawer, if any; focus on it returns to the workspace.
+    #[cfg(feature = "screenshots")]
     pub fn close_drawer(&mut self) -> Task<M> {
         self.dock.close_drawer();
         self.persist();
@@ -744,7 +745,7 @@ impl<M: Send + 'static> Panels<M> {
     }
 
     /// The bottom panel shown as the open drawer.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "screenshots"))]
     pub fn open_drawer_panel(&self) -> Option<&PanelId> {
         self.dock.drawer()
     }

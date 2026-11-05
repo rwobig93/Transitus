@@ -619,6 +619,17 @@ impl Derived {
         })
     }
 
+    /// The color a session's tab bar and tree dot are drawn in. A high-contrast theme draws them
+    /// in the body text color instead of the palette: the shape and the color name carry the
+    /// meaning there, and no palette color can be held to the higher floors.
+    pub fn accent_mark(theme: &iced::Theme, accent: SessionAccent) -> Color {
+        if Self::high_contrast(theme) {
+            theme.palette().text
+        } else {
+            Self::session_accent(theme, accent)
+        }
+    }
+
     /// The fill of a row or pane that a drag would drop into (`accepted`) or be refused by:
     /// `success.weak` or `danger.weak` moved toward the page until the body text reaches the
     /// text floor on it. iced's weak fills leave the body text near 3:1 in the dark themes.
@@ -1589,6 +1600,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_high_contrast_theme_marks_sessions_in_the_body_text_color_and_others_in_the_palette() {
+        for id in BUILT_IN_IDS {
+            let theme = built_in(id);
+            let high = Derived::high_contrast(&theme);
+            for accent in SessionAccent::ALL {
+                let mark = Derived::accent_mark(&theme, accent);
+                if high {
+                    assert_eq!(mark, theme.palette().text, "{accent:?} on {id}");
+                } else {
+                    assert_eq!(mark, Derived::session_accent(&theme, accent), "{id}");
+                }
+            }
+        }
+        assert!(Derived::high_contrast(&built_in(HIGH_CONTRAST_DARK_ID)));
+        assert!(!Derived::high_contrast(&built_in(DARK_ID)));
     }
 
     #[test]

@@ -2101,6 +2101,10 @@ pub const EDITOR_PLACEHOLDER_TAGS: &str = "Comma-separated, for example lab, cor
 pub const EDITOR_LABEL_ACCENT: &str = "Color";
 pub const EDITOR_ACCENT_NONE: &str = "None";
 
+pub fn session_accent_tip(accent: SessionAccent) -> String {
+    format!("Color: {}", session_accent_label(accent))
+}
+
 pub const fn session_accent_label(accent: SessionAccent) -> &'static str {
     match accent {
         SessionAccent::Red => "Red",

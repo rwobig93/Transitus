@@ -1653,6 +1653,34 @@ impl App {
         }
     }
 
+    /// Gives every open tab of a saved session the color the session has now, so editing the
+    /// color shows on open tabs without a reconnect. Waits for the tree to have loaded: until
+    /// then no session is known.
+    fn refresh_tab_accents(&mut self) {
+        let Some(tree) = self.panels.host::<SessionTree>(&SessionTree::panel_id()) else {
+            return;
+        };
+        if !tree.is_loaded() {
+            return;
+        }
+        let changes: Vec<_> = self
+            .windows
+            .workspaces()
+            .flat_map(|(window, workspace)| {
+                workspace.tabs().filter_map(move |tab| {
+                    let id = saved_session_id(tab.session()?)?;
+                    let accent = tree.accent_of(id);
+                    (accent != tab.accent()).then_some((window, tab.id(), accent))
+                })
+            })
+            .collect();
+        for (window, tab, accent) in changes {
+            if let Some(workspace) = self.windows.workspace_mut(window) {
+                workspace.set_tab_accent(tab, accent);
+            }
+        }
+    }
+
     /// The message of the status bar button `action` in `window`, when the bar of the session
     /// in its active tab offers that button right now.
     fn bar_message(&self, window: window::Id, action: BarAction) -> Option<Message> {
@@ -2241,6 +2269,7 @@ impl App {
             .set_panel_focus(self.panels.holds_keyboard() || self.toolbar_has_focus());
         self.refresh_command_panel();
         self.refresh_connect_matches();
+        self.refresh_tab_accents();
         let mut tasks = Vec::new();
         for (window, event) in self.windows.take_events() {
             // A tile's connect prompt: the new tab opens in that window's focused tile, which
@@ -3509,6 +3538,7 @@ impl App {
                     })
                     .collect();
                 self.automation.publish_store_change(events);
+                self.refresh_tab_accents();
                 let mut tasks = Vec::new();
                 for closed in deleted
                     .iter()
@@ -9009,6 +9039,75 @@ mod tests {
         assert!(closing(&app, window));
         assert!(app.sessions.has_prompt(), "a notice says why it closed");
         assert!(app.session_editors.window_for(kept).is_some());
+    }
+
+    #[test]
+    fn editing_the_color_of_a_session_updates_its_open_tabs_without_reconnecting() {
+        use transitus_core::model::SessionAccent;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let mut saved = crate::panels::session_tree::test_support::root_session("core", "h", &[]);
+        let quick = "quick:telnet:quick.example:23";
+        let saved_key = SessionKey::Saved(saved.id).to_string();
+        for key in [saved_key.clone(), quick.to_owned()] {
+            let _ = app.windows.open_session(
+                "tab",
+                Some(key),
+                crate::workspace::Content::Placeholder { kind: "x".into() },
+            );
+        }
+        let accents = |app: &App| -> Vec<(String, Option<SessionAccent>)> {
+            app.windows
+                .workspace(main)
+                .expect("workspace")
+                .tabs()
+                .filter_map(|tab| Some((tab.session()?.to_owned(), tab.accent())))
+                .collect()
+        };
+        let show = |app: &mut App, session: &transitus_core::model::Session| {
+            app.panels
+                .host_mut::<SessionTree>(&SessionTree::panel_id())
+                .expect("the tree")
+                .show_sessions(Vec::new(), vec![session.clone()]);
+            let _ = app.session_tree_action(session_tree::Action::StoreChanged(vec![
+                StoreEvent::SessionUpdated {
+                    session: session.id,
+                },
+            ]));
+        };
+        let tab_ids = |app: &App| -> Vec<_> {
+            app.windows
+                .workspace(main)
+                .expect("workspace")
+                .tabs()
+                .map(|tab| tab.id())
+                .collect()
+        };
+        let before = tab_ids(&app);
+
+        show(&mut app, &saved);
+        assert_eq!(
+            accents(&app),
+            [(saved_key.clone(), None), (quick.to_owned(), None)]
+        );
+
+        saved.accent = Some(SessionAccent::Teal);
+        show(&mut app, &saved);
+        assert_eq!(
+            accents(&app),
+            [
+                (saved_key.clone(), Some(SessionAccent::Teal)),
+                (quick.to_owned(), None)
+            ],
+            "only the saved session's tab is colored"
+        );
+
+        saved.accent = None;
+        show(&mut app, &saved);
+        assert_eq!(accents(&app)[0], (saved_key, None), "None clears it");
+        assert_eq!(tab_ids(&app), before, "the same tabs, none reopened");
     }
 
     #[test]

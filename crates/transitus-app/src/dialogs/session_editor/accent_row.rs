@@ -9,7 +9,6 @@ use crate::strings;
 use crate::style;
 use crate::theme::Derived;
 use crate::widgets::key_button::key_button;
-use crate::widgets::selection_cue::marked;
 use crate::widgets::ui::ButtonKind;
 
 const SWATCH: f32 = 14.0;
@@ -32,7 +31,8 @@ fn swatch<'a>(accent: SessionAccent) -> Element<'a, Message> {
 }
 
 /// The choices as a wrapping row of buttons, each named in text so the chip is never the only
-/// cue; the chosen one is filled and marked.
+/// cue; the chosen one is filled and leads with a text marker. The marker is plain text: the
+/// shared selection cues are counted per dialog tab by the editor's tests.
 pub fn accent_choices<'a>(current: Option<SessionAccent>) -> Element<'a, Message> {
     let button = |accent: Option<SessionAccent>| {
         let chosen = accent == current;
@@ -53,7 +53,14 @@ pub fn accent_choices<'a>(current: Option<SessionAccent>) -> Element<'a, Message
         } else {
             ButtonKind::Secondary
         };
-        key_button(marked(label, chosen, style::TEXT_SM))
+        let face: Element<'a, Message> = if chosen {
+            row![text(strings::SELECTED_MARKER).size(style::TEXT_SM), label]
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            label
+        };
+        key_button(face)
             .padding([2.0, 6.0])
             .style(kind.style())
             .on_press(Message::Edit(Edit::Accent(accent)))

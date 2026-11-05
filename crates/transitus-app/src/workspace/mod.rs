@@ -153,7 +153,7 @@ use iced::widget::{column, container, row, space, stack, text};
 use iced::{
     Alignment, Element, Length, Padding, Point, Subscription, Task, event, mouse, time, window,
 };
-use transitus_core::model::SessionId;
+use transitus_core::model::{SessionAccent, SessionId};
 use transitus_term::security_gate::SharedEscapePolicy;
 
 pub use content::{
@@ -809,6 +809,18 @@ impl Workspace {
     pub fn set_tab_title_rule(&mut self, id: TabId, rule: TitleRule) {
         if let Some(tab) = self.tiling.tab_mut(id) {
             tab.set_title_rule(rule);
+        }
+    }
+
+    /// Marks tab `id` with the color of its session (`None` clears it). Returns whether the
+    /// tab's color changed.
+    pub fn set_tab_accent(&mut self, id: TabId, accent: Option<SessionAccent>) -> bool {
+        match self.tiling.tab_mut(id) {
+            Some(tab) if tab.accent() != accent => {
+                tab.set_accent(accent);
+                true
+            }
+            _ => false,
         }
     }
 

@@ -10,8 +10,9 @@
 
 use iced::widget::pane_grid::{Axis, Pane};
 use iced::widget::text::IntoFragment;
-use iced::widget::{Row, Space, container, mouse_area, text, tooltip};
+use iced::widget::{Row, Space, container, mouse_area, stack, text, tooltip};
 use iced::{Alignment, Border, Element, Length, Point, Size, Theme, border, window};
+use transitus_core::model::SessionAccent;
 
 use super::Message;
 use super::content::{Tab, TabId};
@@ -37,6 +38,9 @@ const NEW_TAB_SIZE: f32 = 28.0;
 
 /// Width of the status color stripe on a tab's left edge.
 const STATUS_STRIPE_WIDTH: f32 = 4.0;
+
+/// Height of the bar a session color draws along the top edge of its tab.
+const ACCENT_BAR_HEIGHT: f32 = 3.0;
 
 /// Width of the status colored border around a tab.
 const STATUS_BORDER_WIDTH: f32 = 1.0;
@@ -478,12 +482,12 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
             )
             .width(Length::Fill)
             .height(Length::Shrink);
-        let body = hover_row(
-            container(row)
-                .id(TabScroll::tab_id(tab.id()))
-                .width(Length::Fill),
-        )
-        .style(move |theme: &Theme, pointer| tab_style(theme, active, drop_slot, pointer, status));
+        let face = container(row)
+            .id(TabScroll::tab_id(tab.id()))
+            .width(Length::Fill);
+        let body = hover_row(marked_with_accent(face, tab.accent())).style(
+            move |theme: &Theme, pointer| tab_style(theme, active, drop_slot, pointer, status),
+        );
 
         let mut area = mouse_area(with_menu(tab.id(), body, ctx.menu))
             .on_press(Message::TabPressed(pane, tab.id()))
@@ -569,10 +573,14 @@ fn title_label(tab: &Tab) -> Element<'_, Message> {
 /// something else.
 fn label_tip(tab: &Tab) -> String {
     let parts = tab.label_parts();
-    match parts.host_suffix {
+    let text = match parts.host_suffix {
         Some(host) => strings::tab_host_title_tip(parts.main, host),
         None if parts.main != tab.title() => strings::tab_label_tip(tab.title(), parts.main),
         None => tab.title().to_owned(),
+    };
+    match tab.accent() {
+        Some(accent) => format!("{text}\n{}", strings::session_accent_tip(accent)),
+        None => text,
     }
 }
 
@@ -596,6 +604,35 @@ fn status_cue(status: TabStatus) -> Option<(&'static str, &'static str)> {
             strings::TAB_STATUS_ACTIVE_HINT,
         )),
         TabStatus::Neutral => None,
+    }
+}
+
+/// `face` with the bar of the session color over its top edge, drawn over the face so the tab
+/// keeps its size and hit area; a tab without a color is `face` itself.
+fn marked_with_accent<'a>(
+    face: impl Into<Element<'a, Message>>,
+    accent: Option<SessionAccent>,
+) -> Element<'a, Message> {
+    let face = face.into();
+    let Some(accent) = accent else {
+        return face;
+    };
+    let bar = container(Space::new())
+        .width(Length::Fill)
+        .height(ACCENT_BAR_HEIGHT)
+        .style(move |theme: &Theme| accent_bar_style(theme, accent));
+    stack![face, bar].width(Length::Fill).into()
+}
+
+/// The accent bar: the session color, or the body text color in a high-contrast theme.
+fn accent_bar_style(theme: &Theme, accent: SessionAccent) -> container::Style {
+    container::Style {
+        background: Some(Derived::accent_mark(theme, accent).into()),
+        border: Border {
+            radius: border::top(style::RADIUS_SM),
+            ..Border::default()
+        },
+        ..container::Style::default()
     }
 }
 
@@ -1237,6 +1274,99 @@ mod tests {
     const BAR_FIRST_X: u32 = 60;
     const BAR_SECOND_X: u32 = 110;
     const BAR_THIRD_X: u32 = 160;
+
+    /// The tab bar of [`bar_image`] with the middle tab marked with `accent`.
+    fn accented_bar_image(
+        theme: &Theme,
+        accent: Option<SessionAccent>,
+    ) -> crate::panels::row_cues::paint::Image {
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a", "b", "c"]);
+        tile.set_active_index(1);
+        tile.tabs_mut()[1].set_accent(accent);
+        let (pane, _) = tile_ids();
+        let ctx = BarContext {
+            dragging: false,
+            hover_slot: None,
+            menu: None,
+            closable: false,
+        };
+        crate::panels::row_cues::paint::render_with_pointer(
+            tab_bar(pane, &tile, &ctx),
+            theme,
+            BAR_SIZE,
+            1.0,
+            theme.palette().background,
+            None,
+        )
+    }
+
+    /// Whether `x` shows `color` anywhere in the top rows of the bar, where the accent bar sits.
+    fn top_has(image: &crate::panels::row_cues::paint::Image, x: u32, color: iced::Color) -> bool {
+        let wanted = crate::panels::row_cues::paint::rgb8(color);
+        (0..ACCENT_BAR_HEIGHT as u32 + 4).any(|y| image.rgb(x, y) == wanted)
+    }
+
+    #[test]
+    fn an_accented_tab_draws_its_mark_color_on_its_top_edge_and_the_others_do_not() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let id = &app_theme.id;
+            let mark = Derived::accent_mark(&theme, SessionAccent::Teal);
+            let image = accented_bar_image(&theme, Some(SessionAccent::Teal));
+
+            assert!(top_has(&image, BAR_SECOND_X, mark), "{id}: the marked tab");
+            assert!(!top_has(&image, BAR_FIRST_X, mark), "{id}: its neighbour");
+            assert!(!top_has(&image, BAR_THIRD_X, mark), "{id}: its neighbour");
+        }
+    }
+
+    #[test]
+    fn a_tab_without_a_color_looks_exactly_as_it_did_before_colors_existed() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let plain = accented_bar_image(&theme, None);
+            let reference = bar_image(&theme, None);
+
+            for x in [BAR_FIRST_X, BAR_SECOND_X, BAR_THIRD_X] {
+                for y in 0..BAR_SIZE.height {
+                    assert_eq!(plain.rgb(x, y), reference.rgb(x, y), "{}", app_theme.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_high_contrast_theme_draws_the_accent_bar_in_the_body_text_color_for_every_palette_color() {
+        for id in [
+            crate::theme::HIGH_CONTRAST_DARK_ID,
+            crate::theme::HIGH_CONTRAST_LIGHT_ID,
+        ] {
+            let theme = crate::theme::ThemeCatalog::builtin()
+                .get(id)
+                .expect("built-in theme")
+                .iced();
+            for accent in SessionAccent::ALL {
+                let style = accent_bar_style(&theme, accent);
+                assert_eq!(
+                    style.background,
+                    Some(iced::Background::Color(theme.palette().text)),
+                    "{accent:?} on {id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_tip_of_an_accented_tab_names_the_color() {
+        let tracker = LiveTracker::default();
+        let mut tab = tab(&tracker, "core");
+        assert_eq!(label_tip(&tab), "core");
+
+        tab.set_accent(Some(SessionAccent::Orange));
+
+        assert_eq!(label_tip(&tab), "core\nColor: Orange");
+    }
 
     #[test]
     fn the_page_shows_directly_below_the_active_tab_with_no_cue_line() {

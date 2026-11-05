@@ -1,5 +1,6 @@
 //! Reusable custom widgets. Each widget lives in its own module, declared with one line here.
 
+pub mod accent_dot;
 pub mod action_bar;
 pub mod annotated;
 pub mod chord_guard;

@@ -53,6 +53,8 @@ Each session tab shows the state of its session as a colored stripe on its left 
 | Connected | Green | `✓` |
 | Connecting, reconnecting, or not a session | Grey | None |
 
+A tab of a session that has a [color](sessions.md#create-and-edit-a-session) also shows a bar of that color along its top edge. The bar is an extra cue next to the stripe and the title, never the only one, and hovering the tab names the color
+
 ## Tiles
 
 | Task | How |

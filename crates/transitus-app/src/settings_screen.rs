@@ -1744,12 +1744,6 @@ impl SettingsModel {
                 None,
             ),
             row(
-                RowId::GraphicsBackend,
-                strings::LABEL_GRAPHICS_BACKEND,
-                strings::graphics_backend_label(self.effective.graphics_backend).to_owned(),
-                None,
-            ),
-            row(
                 RowId::PauseScriptTriggers,
                 strings::LABEL_PAUSE_TRIGGERS,
                 strings::on_off_label(
@@ -1760,6 +1754,12 @@ impl SettingsModel {
                     self.row_state(RowId::PauseScriptTriggers),
                     strings::LOCKED_BY_POLICY,
                 ),
+            ),
+            row(
+                RowId::GraphicsBackend,
+                strings::LABEL_GRAPHICS_BACKEND,
+                strings::graphics_backend_label(self.effective.graphics_backend).to_owned(),
+                None,
             ),
         ]
         .into_iter()

@@ -5276,6 +5276,22 @@ pub fn vnc_layout_not_sent(error: &dyn Display) -> String {
 pub const CHANGED_IDENTITY_FORBIDDEN: &str =
     "Your administrator does not allow accepting a changed server identity";
 
+// RDP WebAuthn redirection
+pub const EDITOR_RDP_WEBAUTHN: &str = "Security keys and Windows Hello (WebAuthn)";
+pub const EDITOR_RDP_WEBAUTHN_HELP: &str = "Lets websites and apps in the remote session use this \
+     computer's security keys and Windows Hello. The server picks the website, so turn this on \
+     only for servers you trust";
+pub const EDITOR_RDP_WEBAUTHN_LINUX: &str = "On Linux this works with security keys only";
+pub const EDITOR_RDP_WEBAUTHN_LOCKED: &str =
+    "Your administrator does not allow WebAuthn redirection";
+pub const EDITOR_RDP_WEBAUTHN_PROMPT: &str = "Ask me before each request";
+pub const EDITOR_RDP_WEBAUTHN_PROMPT_HELP: &str = "Shows the website and the remote computer and \
+     waits for Allow before a request reaches your security key or Windows Hello. No answer \
+     within the request timeout counts as Deny";
+pub const EDITOR_RDP_WEBAUTHN_PROMPT_LOCKED: &str = "Your administrator requires the prompt";
+pub const EDITOR_RDP_WEBAUTHN_PROMPT_OFF_WARNING: &str = "Without the prompt, requests from the \
+     server reach your security key without Transitus asking you first.";
+
 // 7-11 RDP smart card
 pub const EDITOR_RDP_SMARTCARD: &str = "Smart card reader";
 pub const EDITOR_RDP_SMARTCARD_NONE: &str = "None";

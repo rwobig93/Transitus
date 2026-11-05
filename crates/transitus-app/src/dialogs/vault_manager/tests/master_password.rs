@@ -55,7 +55,7 @@ fn ask_change(
     type_form(manager, vault, typed);
     match send(manager, vault, Message::Save) {
         Some(Request::ChangePassword(change)) => Some(change),
-        Some(Request::Lock) => panic!("asked to lock"),
+        Some(Request::Lock | Request::Rotate(_)) => panic!("not a password change"),
         None => None,
     }
 }

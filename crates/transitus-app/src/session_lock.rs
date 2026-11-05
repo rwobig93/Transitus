@@ -724,8 +724,29 @@ impl SessionLock {
             Some(vault_manager::Request::ChangePassword(change)) => {
                 Task::batch([task, self.change_password(change, vault)])
             }
+            Some(vault_manager::Request::Rotate(rotation)) => {
+                Task::batch([task, self.rotate_key(rotation, vault)])
+            }
             None => task,
         }
+    }
+
+    /// Runs a data key rotation on a blocking thread (it re-encrypts everything and holds the
+    /// vault lock until it is done).
+    fn rotate_key(
+        &self,
+        rotation: vault_manager::Rotation,
+        vault: Arc<Mutex<Vault>>,
+    ) -> Task<vault_manager::Message> {
+        let keks = self.keks.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || rotation.run(&vault, &keks))
+                    .await
+                    .unwrap_or(Err(vault_manager::KeyFailure::Interrupted))
+            },
+            vault_manager::Message::Rotated,
+        )
     }
 
     /// Runs a master password change on a blocking thread (the key derivation takes a while).

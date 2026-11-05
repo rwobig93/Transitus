@@ -173,6 +173,11 @@ impl Keks {
         (self.password)(password)
     }
 
+    /// The key-encryption key of the system keyring entry of the vault with the given id.
+    pub fn keyring(&self, vault_id: Uuid) -> KeyringKek {
+        (self.keyring)(vault_id)
+    }
+
     #[cfg(test)]
     pub fn for_tests(keyring: impl Fn(Uuid) -> KeyringKek + Send + Sync + 'static) -> Self {
         Self {

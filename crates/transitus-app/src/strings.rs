@@ -6077,6 +6077,22 @@ pub const VAULT_MANAGER_BUSY_TITLE: &str = "Close while the change runs?";
 pub const VAULT_MANAGER_BUSY_QUESTION: &str =
     "The change is still running and finishes even if this window closes";
 pub const VAULT_MANAGER_STAY_OPEN: &str = "Keep open";
+pub const VAULT_MANAGER_KEYS_UNKNOWN: &str = "The vault's key slots could not be read";
+pub const VAULT_MANAGER_ROTATE: &str = "Rotate data key";
+pub const VAULT_MANAGER_ROTATE_TITLE: &str = "Rotate the data key?";
+pub const VAULT_MANAGER_ROTATE_QUESTION: &str = "Every credential and script secret is encrypted again under a new data key, and the old copies kept for recovery are deleted. This can take a while, and everything else that uses the vault waits until it is done. If it stops half-way nothing is lost: rotate again to finish. Copies of this vault folder made earlier keep working for what they hold, with the password or key that opened the vault then";
+pub const VAULT_MANAGER_ROTATE_START: &str = "Rotate";
+pub const VAULT_MANAGER_ROTATE_PASSWORD: &str = "Master password";
+pub const VAULT_MANAGER_ROTATING: &str = "Rotating the data key...";
+pub const VAULT_MANAGER_ROTATED: &str = "The data key was rotated";
+pub const VAULT_MANAGER_ROTATE_PENDING: &str = "A data key rotation was left unfinished";
+pub const VAULT_MANAGER_ROTATE_FINISH: &str = "Finish rotation";
+pub const VAULT_MANAGER_ROTATE_FINISH_TITLE: &str = "Finish the data key rotation?";
+pub const VAULT_MANAGER_ROTATE_FINISH_QUESTION: &str = "An earlier rotation stopped before it was done. Finishing it continues with the same new data key and re-encrypts what is left";
+pub const VAULT_MANAGER_ROTATE_RESUME: &str = "Rotating again continues where it stopped";
+pub const VAULT_MANAGER_ROTATE_UNATTENDED_TITLE: &str = "Turn off unattended unlock first";
+pub const VAULT_MANAGER_ROTATE_UNATTENDED: &str = "Unattended unlock keeps a key in the keyring of another account, which this window cannot update, so the data key cannot be rotated while it is on. Turn it off, rotate, then turn it on again with transitus-cli";
+pub const VAULT_MANAGER_ROTATE_UNATTENDED_BUTTON: &str = "Turn off unattended unlock";
 
 /// Why a master password change or a data key rotation failed.
 pub fn vault_key_failed(failure: &KeyFailure) -> String {

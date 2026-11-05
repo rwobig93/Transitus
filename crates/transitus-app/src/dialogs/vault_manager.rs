@@ -61,6 +61,17 @@
 //! window was closed meanwhile. Closing the window while the change runs asks first; the change
 //! finishes either way.
 //!
+//! # Data key rotation
+//!
+//! **Rotate data key** (`rotate_key.rs`) asks first in a popup (**Keep** is the safe answer) and
+//! then asks the owner (`Request`) to run `Vault::rotate_dek` on a blocking thread, which holds
+//! the vault lock for the whole call. A vault opened by a master password asks for it in the
+//! popup; one opened by the keyring uses its keyring entry. While the unattended key slot
+//! exists the popup only offers to turn it off, since the rotation cannot cover a key in another
+//! account's keyring. A rotation that stopped leaves `Vault::rotation_pending` set: the list then
+//! shows **Finish rotation** instead, which asks the same question and resumes it. Closing the
+//! window while it runs asks first and the rotation finishes either way.
+//!
 //! # Keyboard
 //!
 //! The dialog contract (`dialogs`): the list focuses its first entry (or New), a form its name
@@ -89,6 +100,7 @@ mod allowed_scripts;
 mod key_file;
 mod master_password;
 mod references;
+mod rotate_key;
 mod script_secrets;
 
 use std::fmt;
@@ -113,6 +125,7 @@ use self::allowed_scripts::{Browse, ScriptOffers};
 use self::key_file::{KeyFile, KeyFileError};
 pub use self::master_password::{Change, Changed, KeyFailure};
 pub use self::references::{Sources, Uses};
+pub use self::rotate_key::Rotation;
 use self::script_secrets::ScriptSecrets;
 use super::ModalKeys;
 use super::popup::{self, Popup, PopupButton};
@@ -147,10 +160,12 @@ pub const BACK_ID: &str = "vault-manager-back";
 pub const SAVE_ID: &str = "vault-manager-save";
 pub const TURN_OFF_ID: &str = "vault-manager-turn-off";
 pub const CHANGE_PASSWORD_ID: &str = "vault-manager-change-password";
+pub const ROTATE_ID: &str = "vault-manager-rotate";
 pub const TAB_ID: &str = "vault-manager-tab";
 /// The popup scopes of the discard, delete and turn off questions.
 pub const DISCARD_POPUP: &str = "vault-manager-discard";
 pub const BUSY_POPUP: &str = "vault-manager-busy";
+pub const ROTATE_POPUP: &str = "vault-manager-rotate-question";
 pub const DELETE_POPUP: &str = "vault-manager-delete-question";
 pub const TURN_OFF_POPUP: &str = "vault-manager-turn-off-question";
 
@@ -255,6 +270,13 @@ pub enum Message {
     ConfirmPassword(String),
     /// A master password change ended.
     PasswordChanged(Result<Changed, KeyFailure>),
+    /// Ask whether to rotate the data key, or to finish a rotation left unfinished.
+    Rotate,
+    /// The master password field of the rotation question changed (a secret).
+    RotatePassword(String),
+    ConfirmRotate,
+    /// A data key rotation ended.
+    Rotated(Result<(), KeyFailure>),
 }
 
 impl fmt::Debug for Message {
@@ -267,6 +289,10 @@ impl fmt::Debug for Message {
             Self::Tab(tab) => return write!(f, "Tab({tab:?})"),
             Self::Secrets(message) => return write!(f, "Secrets({message:?})"),
             Self::PasswordChanged(result) => return write!(f, "PasswordChanged({result:?})"),
+            Self::Rotated(result) => return write!(f, "Rotated({result:?})"),
+            Self::RotatePassword(_) => "RotatePassword(<redacted>)",
+            Self::Rotate => "Rotate",
+            Self::ConfirmRotate => "ConfirmRotate",
             Self::Current(_) => "Current(<redacted>)",
             Self::NewPassword(_) => "NewPassword(<redacted>)",
             Self::ConfirmPassword(_) => "ConfirmPassword(<redacted>)",
@@ -306,6 +332,7 @@ impl Message {
         | Self::Current(secret)
         | Self::NewPassword(secret)
         | Self::ConfirmPassword(secret)
+        | Self::RotatePassword(secret)
         | Self::KeyPasted(Some(secret))
         | Self::Secrets(script_secrets::Message::Value(secret)) = self
         {
@@ -333,6 +360,8 @@ pub enum Request {
     /// Run the master password change on a blocking thread and answer with
     /// [`Message::PasswordChanged`].
     ChangePassword(Change),
+    /// Run the data key rotation on a blocking thread and answer with [`Message::Rotated`].
+    Rotate(Rotation),
 }
 
 /// The add or edit form.
@@ -579,6 +608,8 @@ enum View {
     /// The question before the unattended key slot is removed.
     TurnOff,
     ChangePassword(Box<master_password::Form>),
+    /// The question before the data key is rotated, and its progress.
+    Rotate(Box<rotate_key::Question>),
 }
 
 impl View {
@@ -587,13 +618,19 @@ impl View {
             Self::Form(form) => form.is_dirty(),
             Self::Rename { name, original, .. } => name != original,
             Self::ChangePassword(form) => form.is_dirty(),
-            Self::List | Self::Delete(_) | Self::TurnOff => false,
+            Self::List | Self::Delete(_) | Self::TurnOff | Self::Rotate(_) => false,
         }
     }
 
     /// Whether work started from this view is still running.
     fn is_busy(&self) -> bool {
-        matches!(self, Self::ChangePassword(form) if form.is_busy())
+        match self {
+            Self::ChangePassword(form) => form.is_busy(),
+            Self::Rotate(question) => question.is_busy(),
+            Self::List | Self::Form(_) | Self::Rename { .. } | Self::Delete(_) | Self::TurnOff => {
+                false
+            }
+        }
     }
 }
 
@@ -660,6 +697,8 @@ struct Open {
     selected: Option<CredentialRef>,
     unattended: Unattended,
     interactive: Interactive,
+    /// A data key rotation was left unfinished.
+    rotation_pending: bool,
     /// The administrator forbids unattended unlock (the `ForbidUnattendedVaultUnlock` policy).
     forbidden: bool,
     retire: Retire,
@@ -702,6 +741,7 @@ impl Open {
             selected: None,
             unattended: Unattended::Unknown,
             interactive: Interactive::Unknown,
+            rotation_pending: false,
             forbidden,
             retire,
             view: View::List,
@@ -740,7 +780,7 @@ impl Open {
         match self.tab {
             Tab::Credentials => matches!(
                 self.view,
-                View::Form(_) | View::Rename { .. } | View::ChangePassword(_)
+                View::Form(_) | View::Rename { .. } | View::ChangePassword(_) | View::Rotate(_)
             ),
             Tab::ScriptSecrets => self.secrets.is_editing(),
         }
@@ -774,6 +814,7 @@ impl Open {
     fn refresh(&mut self, vault: &Vault) {
         self.unattended = Unattended::of(vault);
         self.interactive = Interactive::of(vault);
+        self.rotation_pending = vault.rotation_pending().unwrap_or(false);
         match CredentialName::list(vault) {
             Ok(entries) => self.entries = entries,
             Err(err) => self.error = Some(strings::vault_list_failed(&err.to_string())),
@@ -810,6 +851,9 @@ impl Open {
     ) -> Task<Message> {
         if let Message::PasswordChanged(result) = message {
             return self.password_changed(result, vault);
+        }
+        if let Message::Rotated(result) = message {
+            return self.rotated(result, vault);
         }
         if self.asking_discard {
             return match message {
@@ -871,8 +915,36 @@ impl Open {
                     return self.back_to_list();
                 }
             }
-            Message::TurnOff if in_list && self.unattended == Unattended::On => {
+            Message::TurnOff
+                if (in_list
+                    || matches!(&self.view, View::Rotate(question) if question.is_blocked()))
+                    && self.unattended == Unattended::On =>
+            {
                 return self.show(View::TurnOff);
+            }
+            Message::Rotate if in_list => {
+                let source = match self.interactive {
+                    Interactive::Password => rotate_key::Source::Password,
+                    Interactive::Keyring => rotate_key::Source::Keyring,
+                    Interactive::Unknown => {
+                        self.error = Some(strings::VAULT_MANAGER_KEYS_UNKNOWN.to_owned());
+                        return Task::none();
+                    }
+                };
+                let blocked = self.unattended == Unattended::On;
+                return self.show(View::Rotate(Box::new(rotate_key::Question::new(
+                    source,
+                    self.rotation_pending,
+                    blocked,
+                ))));
+            }
+            Message::ConfirmRotate => {
+                if let View::Rotate(question) = &mut self.view
+                    && let Some(rotation) = question.start()
+                {
+                    self.error = None;
+                    self.requested = Some(Request::Rotate(rotation));
+                }
             }
             Message::ChangePassword if in_list && self.interactive == Interactive::Password => {
                 return self.show(View::ChangePassword(Box::default()));
@@ -886,7 +958,8 @@ impl Open {
             Message::Back => match self.view {
                 View::List => {}
                 View::Delete(_) | View::TurnOff => return self.back_to_list(),
-                View::ChangePassword(ref form) if form.is_busy() => {}
+                View::ChangePassword(_) | View::Rotate(_) if self.view.is_busy() => {}
+                View::Rotate(_) => return self.back_to_list(),
                 View::Form(_) | View::Rename { .. } | View::ChangePassword(_)
                     if self.view.is_dirty() =>
                 {
@@ -957,6 +1030,7 @@ impl Open {
                 Task::none()
             }
             View::ChangePassword(form) => form.update(message),
+            View::Rotate(question) => question.update(message),
             View::List | View::Delete(_) | View::TurnOff => {
                 message.wipe();
                 Task::none()
@@ -984,6 +1058,7 @@ impl Open {
             View::Delete(_) => popup::focus(DELETE_POPUP),
             View::TurnOff => popup::focus(TURN_OFF_POPUP),
             View::ChangePassword(_) => focus(master_password::CURRENT_ID),
+            View::Rotate(_) => popup::focus(ROTATE_POPUP),
             View::List | View::Form(_) | View::Rename { .. } => focus(NAME_ID),
         };
         self.error = None;
@@ -1056,6 +1131,39 @@ impl Open {
         }
     }
 
+    /// Takes the answer of a data key rotation: back to the list on success, the question again
+    /// with the reason on failure, which also says that rotating again resumes an unfinished one.
+    /// Any question about closing is over.
+    fn rotated(&mut self, result: Result<(), KeyFailure>, vault: &Mutex<Vault>) -> Task<Message> {
+        self.asking_discard = false;
+        self.closing = false;
+        self.refresh(&guard(vault));
+        match result {
+            Ok(()) => {
+                let task = if matches!(self.view, View::Rotate(_)) {
+                    self.back_to_list()
+                } else {
+                    Task::none()
+                };
+                self.error = None;
+                self.notice = Some(strings::VAULT_MANAGER_ROTATED);
+                task
+            }
+            Err(failure) => {
+                let mut reason = strings::vault_key_failed(&failure);
+                if self.rotation_pending {
+                    reason = format!("{reason}. {}", strings::VAULT_MANAGER_ROTATE_RESUME);
+                }
+                if let View::Rotate(question) = &mut self.view {
+                    question.failed(reason);
+                    return popup::focus(ROTATE_POPUP);
+                }
+                self.error = Some(reason);
+                Task::none()
+            }
+        }
+    }
+
     fn save(&mut self, vault: &Mutex<Vault>) -> Task<Message> {
         if let View::ChangePassword(form) = &mut self.view {
             if let Some(change) = form.submit() {
@@ -1076,7 +1184,11 @@ impl Open {
                         .set_label(*id, Some(&label))
                         .map_err(|err| strings::vault_change_failed(&err))
                 }),
-            View::List | View::Delete(_) | View::TurnOff | View::ChangePassword(_) => {
+            View::List
+            | View::Delete(_)
+            | View::TurnOff
+            | View::ChangePassword(_)
+            | View::Rotate(_) => {
                 return Task::none();
             }
         };
@@ -1295,6 +1407,9 @@ impl VaultManager {
         let question = match (open.tab, &open.view) {
             (Tab::Credentials, View::Delete(question)) => Some(Self::delete_question(question)),
             (Tab::Credentials, View::TurnOff) => Some(Self::turn_off_question()),
+            (Tab::Credentials, View::Rotate(question)) if !open.asking_discard => {
+                Some(question.popup())
+            }
             (Tab::Credentials, _) => None,
             (Tab::ScriptSecrets, _) => open.secrets.question(),
         };
@@ -1326,6 +1441,15 @@ impl VaultManager {
                 strings::VAULT_MANAGER_TITLE,
                 Self::list_view(open),
                 ModalKeys::new("vault-manager").cancel(Message::Back),
+            ),
+            View::Rotate(_) => (
+                strings::VAULT_MANAGER_TITLE,
+                Self::list_view(open),
+                if open.asking_discard {
+                    Self::editing_keys(true)
+                } else {
+                    ModalKeys::new("vault-manager").cancel(Message::Back)
+                },
             ),
             View::ChangePassword(form) => (
                 strings::VAULT_MANAGER_CHANGE_PASSWORD_TITLE,
@@ -1360,7 +1484,11 @@ impl VaultManager {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into(),
-            View::List | View::Delete(_) | View::TurnOff | View::Rename { .. } => content.into(),
+            View::List
+            | View::Delete(_)
+            | View::TurnOff
+            | View::Rotate(_)
+            | View::Rename { .. } => content.into(),
         };
         (title, content, keys)
     }
@@ -1449,16 +1577,31 @@ impl VaultManager {
                 .spacing(8),
             )
             .push(Self::unattended_row(open.unattended, open.forbidden));
+        let mut keys = row![].spacing(8).align_y(iced::Alignment::Center);
         if open.interactive == Interactive::Password {
-            list.push(
+            keys = keys.push(
                 ButtonKind::Secondary
                     .button(strings::VAULT_MANAGER_CHANGE_PASSWORD)
                     .id(CHANGE_PASSWORD_ID)
                     .on_press(Message::ChangePassword),
+            );
+        }
+        keys = if open.rotation_pending {
+            keys.push(text(strings::VAULT_MANAGER_ROTATE_PENDING)).push(
+                ButtonKind::Secondary
+                    .button(strings::VAULT_MANAGER_ROTATE_FINISH)
+                    .id(rotate_key::FINISH_ID)
+                    .on_press(Message::Rotate),
             )
         } else {
-            list
-        }
+            keys.push(
+                ButtonKind::Secondary
+                    .button(strings::VAULT_MANAGER_ROTATE)
+                    .id(ROTATE_ID)
+                    .on_press(Message::Rotate),
+            )
+        };
+        list.push(keys)
     }
 
     /// The status of unattended unlock, with the way to turn it off. There is no way to turn it

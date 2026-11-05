@@ -2,7 +2,7 @@
 
 Audience: end users who run Transitus scripts without the window, from a terminal, cron or Windows Task Scheduler
 
-`transitus-cli run-script` runs a Lua, JavaScript or Python [script](scripting.md) without opening the Transitus window. Transitus has no scheduler of its own: cron or Task Scheduler start the runs, and the CLI gives them exit codes and a log file to report back with. The full guide is [Run scripts from the command line and on a schedule](../cli-scheduling.md); this page is the short version
+`transitus-cli run-script` runs a Lua, JavaScript or Python [script](scripting.md) without opening the Transitus window. Cron or Task Scheduler start the runs, and the CLI gives them exit codes and a log file to report back with. Transitus can also run a script by itself while it is open, see [Run scripts automatically](script-triggers.md). The full guide is [Run scripts from the command line and on a schedule](../cli-scheduling.md); this page is the short version
 
 ## Quickstart
 

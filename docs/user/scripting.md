@@ -551,6 +551,7 @@ The **Schedule** section at the end of **Properties** says when a script runs wi
 - A script with a switched-on trigger shows **Auto** beside its name in the Scripts panel; its tooltip lists the triggers. The marker is dimmed while automatic runs are paused or turned off
 - **Pause automatic runs** (check box in the Scripts panel header, same setting as **Settings > Automation**) stops every trigger at once. Events that pass while paused are not made up afterwards
 - Under the administrator's `ForbidScriptTriggers` policy ([policy reference](../admin/policy-reference.md)) the rows are off and **Pause automatic runs** is locked on
+- The rules, the failure list and when to use cron instead are in [Run scripts automatically](script-triggers.md)
 
 #### Where the choices are kept
 

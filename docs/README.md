@@ -23,6 +23,7 @@ Start with the [Quickstart](user/quickstart.md) for your first connection, then 
 | [SFTP file browser](user/sftp.md) | Two-pane browser, transfer queue, conflicts and permissions; SFTP, SCP and FTP file-manager tabs |
 | [Forwarding](user/forwarding.md), [X11 forwarding](user/x11-forwarding.md) | Port, X11 and agent forwarding, and their current status |
 | [Scripting](user/scripting.md) | Lua, JavaScript and Python scripts, capabilities, the API |
+| [Run scripts automatically](user/script-triggers.md) | Run a script at app start, on unlock or lock, at a time or at an interval; unattended runs, pause, the failures list, and when to use cron instead |
 | [Command line and scheduled runs](user/cli-and-scheduler.md) | `transitus-cli run-script`, tab binding, exit codes, cron and Task Scheduler; `forget-host`, `export`, `import` and `vault unattended` in short |
 | [Built-in scripts](user/builtin-scripts.md) | Ready-made sysadmin scripts for SSH tabs: disks, domain join, cleanup, updates, audits |
 | [Script examples and the Python client](scripting-examples.md) | Worked examples and the `transitus` Python package |

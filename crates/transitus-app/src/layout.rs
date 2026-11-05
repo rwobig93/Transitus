@@ -174,10 +174,18 @@ pub fn status_region<'a, M: 'a>(content: Element<'a, M>) -> container::Container
         .style(style::bar)
 }
 
-/// The strip a hidden status bar leaves for the warnings `pill`: the pill alone at the right,
-/// drawn like the status bar's strip.
-pub fn warnings_strip<'a, M: 'a>(pill: Element<'a, M>) -> container::Container<'a, M> {
-    status_region(StatusBar::new(String::new()).warnings(Some(pill)).into())
+/// The strip a hidden status bar leaves for the failures and warnings pills that exist: the pills
+/// alone at the right, drawn like the status bar's strip.
+pub fn pills_strip<'a, M: 'a>(
+    failures: Option<Element<'a, M>>,
+    warnings: Option<Element<'a, M>>,
+) -> container::Container<'a, M> {
+    status_region(
+        StatusBar::new(String::new())
+            .failures(failures)
+            .warnings(warnings)
+            .into(),
+    )
 }
 
 /// A labelled empty box standing in for a region nobody has filled yet.
@@ -275,10 +283,11 @@ pub fn toolbar_row<'a, M: 'a>(
 /// An update pill is drawn on top of the right end of the row instead of taking a cell, so the
 /// text and the segment keep their width and the pill hides what lies under it. The warnings pill
 /// then joins it in that layer, left of it, so neither is covered by the other. The focus order
-/// is the text and segment, the warnings pill, then the update pill.
+/// is the text and segment, the failed runs pill, the warnings pill, then the update pill.
 pub struct StatusBar<'a, M> {
     text: String,
     session: Option<Element<'a, M>>,
+    failures: Option<Element<'a, M>>,
     warnings: Option<Element<'a, M>>,
     update: Option<Element<'a, M>>,
 }
@@ -288,6 +297,7 @@ impl<'a, M: 'a> StatusBar<'a, M> {
         Self {
             text,
             session: None,
+            failures: None,
             warnings: None,
             update: None,
         }
@@ -296,6 +306,12 @@ impl<'a, M: 'a> StatusBar<'a, M> {
     /// Adds the session segment after the text, behind a separator.
     pub fn session(mut self, segment: Option<Element<'a, M>>) -> Self {
         self.session = segment;
+        self
+    }
+
+    /// Adds the failed script runs pill, left of the warnings pill.
+    pub fn failures(mut self, pill: Option<Element<'a, M>>) -> Self {
+        self.failures = pill;
         self
     }
 
@@ -334,10 +350,12 @@ impl<'a, M: 'a> From<StatusBar<'a, M>> for Element<'a, M> {
                 }
             }
         };
-        let content = match (bar.update, bar.warnings) {
-            (Some(update), warnings) => {
+        // Left of the update pill and in this order: the failed runs, then the warnings.
+        let side: Vec<Element<'a, M>> = bar.failures.into_iter().chain(bar.warnings).collect();
+        let content = match (bar.update, side.is_empty()) {
+            (Some(update), _) => {
                 let pills = row![]
-                    .extend(warnings)
+                    .extend(side)
                     .push(update)
                     .spacing(style::SPACE_MD)
                     .align_y(Alignment::Center);
@@ -353,11 +371,12 @@ impl<'a, M: 'a> From<StatusBar<'a, M>> for Element<'a, M> {
                 .height(Length::Fill)
                 .into()
             }
-            (None, Some(pill)) => row![container(content).width(Length::Fill), pill]
+            (None, false) => row![container(content).width(Length::Fill)]
+                .extend(side)
                 .spacing(style::SPACE_MD)
                 .align_y(Alignment::Center)
                 .into(),
-            (None, None) => content,
+            (None, true) => content,
         };
         container(content)
             .padding([2.0, PADDING])
@@ -1075,7 +1094,9 @@ mod tests {
     #[test]
     fn the_warnings_strip_is_a_status_bar_high_with_the_pill_at_its_right_edge() {
         let mut probe = crate::panels::focus_probe::Probe::new(
-            container(warnings_strip(pill(2))).width(700.0).into(),
+            container(pills_strip(None, Some(pill(2))))
+                .width(700.0)
+                .into(),
         );
         let mut placed = Placed::default();
         probe.operate(&mut placed);

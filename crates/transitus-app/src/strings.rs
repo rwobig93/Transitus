@@ -3688,6 +3688,15 @@ pub fn session_warnings_pill(count: usize) -> String {
         format!("{count} Warnings for this session")
     }
 }
+/// The status bar pill that counts the failed automatic script runs.
+pub fn trigger_failures_pill(count: usize) -> String {
+    if count == 1 {
+        "1 script failure".to_owned()
+    } else {
+        format!("{count} script failures")
+    }
+}
+pub const TRIGGER_FAILURES_TIP: &str = "Automatic script runs failed. Click to review";
 pub const SESSION_WARNINGS_TITLE: &str = "Warnings for this session";
 pub const SESSION_WARNINGS_CLOSE: &str = "Close";
 /// The title of the warnings window of the tab titled `tab`.

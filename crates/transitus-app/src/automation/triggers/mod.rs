@@ -25,7 +25,7 @@ pub mod skip;
 pub mod state;
 
 pub use events::TriggerEvents;
-pub use failures::TriggeredFailure;
+pub use failures::{FAILURES_PILL, TriggerFailures, TriggeredFailure};
 pub use gate::{Admission, ScriptPresence, TriggerGate, TriggerScripts};
 pub use launch::{BoundTrigger, TriggerLaunch, TriggerRuns, VaultNeeds};
 pub use planner::{DueRun, Now, TriggerEvent, TriggerHistory, TriggerPlanner};

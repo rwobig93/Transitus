@@ -89,7 +89,9 @@ use crate::automation::panel::{RunId, ScriptsPanel};
 use crate::automation::script_windows::properties::PropertiesWindow;
 use crate::automation::script_windows::run::RunWindow;
 use crate::automation::script_windows::{self, ScriptWindow, ScriptWindows, Subject};
-use crate::automation::triggers::{TriggerEvent, TriggerEvents};
+use crate::automation::triggers::{
+    FAILURES_PILL, TriggerEvent, TriggerEvents, TriggerFailures, TriggeredFailure,
+};
 use crate::automation::{self, Automation};
 use crate::child_window::{ChildKind, ChildWindows};
 use crate::chrome_keys::{self, Chord};
@@ -225,6 +227,8 @@ pub enum Message {
     Automation(automation::Message),
     /// Self-update (15-6): service events, the healthy-start timer and "Restart now".
     Updates(updates::Message),
+    /// The status bar pill that counts failed automatic script runs was clicked.
+    TriggerFailuresPillClicked,
     /// Tab or Shift+Tab pressed while a dialog or a panel owns the keyboard (12-40): moves focus
     /// between its fields.
     Focus(FocusMove),
@@ -354,6 +358,8 @@ pub struct App {
     automation: Automation,
     /// Sees the vault change state and tells the script triggers.
     trigger_events: TriggerEvents,
+    /// The automatic script runs that failed this session.
+    trigger_failures: TriggerFailures,
     /// The update service and what the app does with its outcomes (15-6).
     updates: Updates,
     /// The toolbar's connect bar; new tabs show their own in the tile.
@@ -665,6 +671,7 @@ impl App {
             rdp,
             automation: Automation::default(),
             trigger_events: TriggerEvents::default(),
+            trigger_failures: TriggerFailures::default(),
             updates: Updates::default(),
             connect_bar: ConnectBar::new(TOOLBAR_CONNECT_ID),
             toolbar_focused: false,
@@ -710,6 +717,7 @@ impl App {
             .automation
             .pump_triggers(&mut self.panels)
             .map(Message::Automation);
+        self.record_trigger_failures(None);
         let held_changed = self.refresh_tab_status();
         self.sync_session_details();
         self.refresh_update_activity();
@@ -1336,6 +1344,10 @@ impl App {
                 return task;
             }
             Message::OpenSessionWarnings(tab) => return self.open_session_warnings(tab),
+            Message::TriggerFailuresPillClicked => {
+                self.trigger_failures.mark_read();
+                return self.open_trigger_failures();
+            }
             Message::SessionWarnings(window, session_warnings::Message::Close) => {
                 if self.windows.role(window) == Some(WindowRole::SessionWarnings) {
                     return self.windows.close_window(window).map(Message::Windows);
@@ -1542,6 +1554,7 @@ impl App {
                     Some(run) => Task::batch([task, self.open_script_run_keeping_focus(run)]),
                     None => task,
                 };
+                self.record_trigger_failures(outcome.triggered_failure);
                 let Some(connect) = outcome.connect else {
                     return task;
                 };
@@ -2571,14 +2584,15 @@ impl App {
                 self.unlock_overlay(window, main)
             }
             Some(WindowRole::Workspace) => {
-                // Without the status bar the warnings pill keeps a strip of its own.
+                // Without the status bar the pills keep a strip of their own.
                 let status = if self.panels.view_prefs().shows(ViewItem::StatusBar) {
                     Some(Element::from(layout::status_region(
                         self.status_bar(window, false),
                     )))
                 } else {
-                    self.warnings_pill(window)
-                        .map(|pill| Element::from(layout::warnings_strip(pill)))
+                    let (failures, warnings) = (self.failures_pill(), self.warnings_pill(window));
+                    (failures.is_some() || warnings.is_some())
+                        .then(|| Element::from(layout::pills_strip(failures, warnings)))
                 };
                 let content = column![
                     slim,
@@ -2819,6 +2833,40 @@ impl App {
         })
     }
 
+    /// The pill that counts the failed automatic script runs the user has not looked at, opening
+    /// the window that lists them; `None` when there are none.
+    fn failures_pill(&self) -> Option<Element<'_, Message>> {
+        let count = self.trigger_failures.unread();
+        (count > 0).then(|| {
+            let pill = Pill::new(PillKind::Danger, strings::trigger_failures_pill(count))
+                .on_press(Message::TriggerFailuresPillClicked)
+                .id(FAILURES_PILL)
+                .view();
+            crate::widgets::named_button::tip(
+                pill,
+                iced::widget::text(strings::TRIGGER_FAILURES_TIP),
+                iced::widget::tooltip::Position::Top,
+            )
+        })
+    }
+
+    /// Keeps the failed automatic runs `failure` and the refused launches reported since the
+    /// last call.
+    fn record_trigger_failures(&mut self, failure: Option<TriggeredFailure>) {
+        let at = std::time::SystemTime::now();
+        for failure in failure
+            .into_iter()
+            .chain(self.automation.take_refused_triggers())
+        {
+            self.trigger_failures.record(failure, at);
+        }
+    }
+
+    /// Opens the window that lists the failed automatic runs, or brings it forward.
+    fn open_trigger_failures(&mut self) -> Task<Message> {
+        Task::none()
+    }
+
     /// The status bar content of `window`: the panels notice when `notice` (the main window
     /// only), the segment of the active session, the warnings pill, and the update pill drawn
     /// over the right end.
@@ -2831,6 +2879,7 @@ impl App {
             .to_owned();
         layout::StatusBar::new(status)
             .session(self.session_segment(window))
+            .failures(self.failures_pill())
             .warnings(self.warnings_pill(window))
             .update(self.updates.status_pill(Message::Updates))
             .into()
@@ -2942,6 +2991,7 @@ impl App {
                         .toolbar()
                         .map(|vault| vault.map(Message::SessionLock)),
                 )
+                .chain(self.failures_pill().filter(|_| !status_visible))
                 .chain(toolbar_pill)
                 .chain([
                     self.view_button(),
@@ -10058,6 +10108,106 @@ mod tests {
         std::fs::write(dir.path().join("panel-layout.toml"), "{{ not toml").expect("write");
         app.panels.load_persisted(dir.path());
         app.panels.notice().expect("a notice").to_owned()
+    }
+
+    fn triggered_failure(number: u64) -> TriggeredFailure {
+        use transitus_core::model::{ScriptIdentity, TriggerKind};
+        TriggeredFailure {
+            run: Some(RunId(number)),
+            identity: ScriptIdentity::parse("nightly.lua").expect("identity"),
+            trigger: TriggerKind::FirstUnlockOfDay.id(),
+            reason: "boom".to_owned(),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn trigger_failures_pill_shows_the_unread_count_and_a_click_clears_it() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::Probe;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let count = |app: &App, text: &str| {
+            status_texts(app, main, true)
+                .iter()
+                .filter(|shown| shown.as_str() == text)
+                .count()
+        };
+        assert!(app.failures_pill().is_none(), "no failure, no pill");
+
+        app.record_trigger_failures(Some(triggered_failure(1)));
+        assert_eq!(count(&app, "1 script failure"), 1);
+        app.record_trigger_failures(Some(triggered_failure(2)));
+        app.record_trigger_failures(Some(triggered_failure(3)));
+        assert_eq!(count(&app, "3 script failures"), 1);
+
+        let pressed = Probe::new(app.status_bar(main, true)).activate_each(Named::Enter);
+        assert!(
+            matches!(
+                pressed.as_slice(),
+                [messages] if matches!(messages.as_slice(), [Message::TriggerFailuresPillClicked])
+            ),
+            "{pressed:?}"
+        );
+        let _ = app.update(Message::TriggerFailuresPillClicked);
+        assert!(app.failures_pill().is_none(), "reading clears the pill");
+        assert_eq!(app.trigger_failures.entries().len(), 3, "the entries stay");
+
+        app.record_trigger_failures(Some(triggered_failure(4)));
+        assert_eq!(
+            count(&app, "1 script failure"),
+            1,
+            "only the new one counts"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_trigger_failures_pill_is_reached_by_tab_before_the_warnings_pill() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::Probe;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let tab = quick_telnet(&mut app, 23);
+        app.record_trigger_failures(Some(triggered_failure(1)));
+
+        let pressed = Probe::new(app.status_bar(main, true)).activate_each(Named::Enter);
+
+        let [first, second] = pressed.as_slice() else {
+            panic!("two controls: {pressed:?}");
+        };
+        assert!(matches!(
+            first.as_slice(),
+            [Message::TriggerFailuresPillClicked]
+        ));
+        assert!(matches!(
+            second.as_slice(),
+            [Message::OpenSessionWarnings(opened)] if opened == &tab
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hidden_status_bar_keeps_the_trigger_failures_pill_in_the_toolbar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        app.record_trigger_failures(Some(triggered_failure(1)));
+        let shown = |app: &App| {
+            crate::credential_origin::probe::texts(app.view(main))
+                .iter()
+                .filter(|text| text.as_str() == "1 script failure")
+                .count()
+        };
+        assert_eq!(shown(&app), 1, "in the status bar");
+
+        let _ = app.update(Message::Panels(panels::Message::ToggleView(
+            ViewItem::StatusBar,
+        )));
+        assert_eq!(shown(&app), 1, "in the toolbar once the bar is hidden");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

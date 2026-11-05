@@ -58,7 +58,7 @@ The full walk-through is the [Quickstart](docs/user/quickstart.md). In short:
 | Users | [User guide index](docs/README.md#users) | One page per task: sessions, folders, profiles, tabs and tiles, SFTP, vault, settings, updates |
 | Users | [Sessions](docs/user/sessions.md), [Remote desktop](docs/user/remote-desktop.md), [Credential vault](docs/user/vault.md) | The pages most people need first |
 | Users | [Import and export](docs/user/import-export.md) | Move your connections in from SecureCRT, PuTTY, Remmina or an OpenSSH config |
-| Scripting | [Scripting](docs/user/scripting.md), [Script examples and the Python client](docs/scripting-examples.md) | Lua, JavaScript and Python scripts and the API |
+| Scripting | [Scripting](docs/user/scripting.md), [Script examples and the Python client](docs/user/script-examples.md) | Lua, JavaScript and Python scripts and the API |
 | Scripting | [Command line and scheduled runs](docs/user/cli-and-scheduler.md), [Built-in scripts](docs/user/builtin-scripts.md) | `transitus-cli`, cron, Task Scheduler and the ready-made scripts |
 | Administrators | [Administrator guide](docs/admin/README.md) | Deployment, the [policy reference](docs/admin/policy-reference.md), Group Policy templates and one page per policy |
 | Developers | [Build](docs/dev/build.md), [Architecture](docs/dev/architecture.md), [Contributing](docs/dev/contributing.md), [Release process](docs/dev/release-process.md) | Build, test, package and release |

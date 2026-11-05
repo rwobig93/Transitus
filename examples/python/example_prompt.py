@@ -6,7 +6,7 @@
 Run through the Python runner (the scripts panel or transitus-cli) it shows the questions as dialogs in the Transitus window.
 It is granted nothing but asking questions. Where nobody can answer (a scheduled run) the checked options and the field
 defaults are used. Standalone, set TRANSITUS_API_TOKEN_FILE to an owner-only file holding the API token
-(see docs/scripting-examples.md); the token never belongs in this file.
+(see docs/user/script-examples.md); the token never belongs in this file.
 
 The last line printed is `folder=<folder> dry_run=<True or False>`, or `cancelled` when a dialog was closed.
 """

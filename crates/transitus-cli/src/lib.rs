@@ -1,5 +1,5 @@
 //! `transitus-cli run-script`: runs Lua, JavaScript and Python scripts from a terminal, cron or
-//! Windows Task Scheduler (8-4). User guide: `docs/cli-scheduling.md`. `transitus-cli
+//! Windows Task Scheduler (8-4). User guide: `docs/user/cli-reference.md`. `transitus-cli
 //! forget-host` clears a server's stored SSH, RDP, FTPS or VNC identity, and `transitus-cli
 //! export` and `import` write and read the encrypted export file ([`ExportCommand`],
 //! [`ImportCommand`]). `transitus-cli vault unattended enable|disable|status` turns the opt-in

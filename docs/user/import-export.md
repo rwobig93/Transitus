@@ -12,7 +12,7 @@ Export and import work from **Settings > Import and export**, in one window with
 | Move sessions to another install | Export them, then [import](#import) the file on the other install |
 | Bring sessions over from another program | [Import](#import) from SecureCRT, PuTTY, Remmina or an OpenSSH config |
 | Share a button bar | **Export** and **Import** in the [Button bars](button-bars.md) panel, through the clipboard |
-| Bring in many sessions from a spreadsheet | A [script](../scripting-examples.md) that calls `transitus.sessions.create`; the examples include a CSV import |
+| Bring in many sessions from a spreadsheet | A [script](script-examples.md) that calls `transitus.sessions.create`; the examples include a CSV import |
 
 ## Export to a file
 
@@ -103,7 +103,7 @@ transitus-cli import backup.txexport --passphrase-stdin --apply --make-defaults 
 - `--apply-settings` is refused (exit code `6`) while Transitus is running, because Transitus would overwrite the settings file from its memory; use the window then, or close Transitus. Everything else can run beside a running Transitus
 - Exit codes: `0` success (a preview and skipped conflicts too), `2` bad arguments, an unreadable or foreign file, a wrong or empty passphrase or an invalid file, `4` the store stayed busy longer than `--lock-wait`, `6` settings asked for while Transitus runs, `7` a store that cannot be read or written
 
-See [Export and import from the command line](../cli-scheduling.md#export-and-import-from-the-command-line) for every option and a cron example
+See [Export and import from the command line](cli-reference.md#export-and-import-from-the-command-line) for every option and a cron example
 
 ### From a script
 

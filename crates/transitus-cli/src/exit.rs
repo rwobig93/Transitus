@@ -2,7 +2,7 @@ use std::fmt;
 use std::process::ExitCode;
 
 /// How a command ended, as its process exit code. The codes are stable: schedulers and wrapper
-/// scripts branch on them (docs/cli-scheduling.md lists them).
+/// scripts branch on them (docs/user/cli-reference.md lists them).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
     Success,

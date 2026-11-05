@@ -67,7 +67,7 @@
 
 """Keeps a folder tree of saved sessions in step with the devices of a NetBox server.
 
-The rules (parameters, folder tree, ownership, output) are in docs/scripting-inventory-sync.md. A run without `apply=true` only reports.
+The rules (parameters, folder tree, ownership, output) are in docs/user/inventory-sync-reference.md. A run without `apply=true` only reports.
 
 The API token comes from the file `auth_file` names, or else from the vault script secret `auth_name`. Store the token in the Credentials window
 and add this script to the secret's allowed scripts there; a renamed or moved script must be allowed again. The token is never printed, logged

@@ -4,7 +4,7 @@ Audience: users who automate Transitus with Lua, JavaScript or Python scripts, a
 
 The `examples/` folder holds worked scripts that bulk-create sessions from a CSV file, run a command on every session of a folder, and move sessions behind a jump host. It also holds the `transitus` Python package, the client Python scripts use to drive a running Transitus over its local API
 
-The examples are not part of the install: copy the ones you want from the repository. Run an example from the Scripts panel by copying it into the scripts folder, or from a terminal or a scheduler with `transitus-cli run-script` ([command-line runs](cli-scheduling.md)). CI runs the Lua and JavaScript examples through `transitus-cli` and tests the Python client against a real local API server
+The examples are not part of the install: copy the ones you want from the repository. Run an example from the Scripts panel by copying it into the scripts folder, or from a terminal or a scheduler with `transitus-cli run-script` ([command-line runs](cli-reference.md)). CI runs the Lua and JavaScript examples through `transitus-cli` and tests the Python client against a real local API server
 
 ## Quickstart: list your sessions from Python
 
@@ -92,7 +92,7 @@ Every script, in any of the three languages, reaches the automation API only wit
 
 `api.version` and `run.info` (the run's own tab binding) need no scope. A script without an `api` key gets no scope, and a call it makes without the scope fails with `permission_denied` naming the missing scope. An unknown scope is a manifest error, so a typo never widens what a script may do
 
-The tab scopes reach one tab: the tab the run was started from (the active tab when you press **Run** or a script button, or the tab `transitus-cli run-script --tab` names). A call on another tab fails with `tab_out_of_scope`, a run started without a tab fails every tab call with `tab_not_bound`, and a call after its tab closed fails with `tab_gone`. While a run started in Transitus is working, the tab is locked and a write from another program fails with `tab_busy`. The binding is kept by Transitus, for a Python run with its token on the server side, so no API call can change it. `tabs:any` lifts it; see [Tab binding](user/scripting.md#tab-binding)
+The tab scopes reach one tab: the tab the run was started from (the active tab when you press **Run** or a script button, or the tab `transitus-cli run-script --tab` names). A call on another tab fails with `tab_out_of_scope`, a run started without a tab fails every tab call with `tab_not_bound`, and a call after its tab closed fails with `tab_gone`. While a run started in Transitus is working, the tab is locked and a write from another program fails with `tab_busy`. The binding is kept by Transitus, for a Python run with its token on the server side, so no API call can change it. `tabs:any` lifts it; see [Tab binding](scripting.md#tab-binding)
 
 | | Lua and JavaScript | Python |
 | --- | --- | --- |
@@ -133,14 +133,14 @@ Python scripts are not sandboxed. A Python script can do anything your user can 
 | `examples/js/ensure-keepalive-profile.js` | JavaScript | The same in JavaScript | `api = ["sessions:read", "profiles:write"]` | Yes, through `transitus-cli` and in the example test |
 | `examples/python/example_list_sessions.py` | Python | Prints the saved sessions | `api = ["sessions:read"]` | Yes, standalone against the test server |
 | `examples/python/example_prompt.py` | Python | Asks which checks to run (`ui.checklist`) and for a few settings (`ui.form`), then prints the answers | `api = ["ui:prompt"]` | Yes, standalone against the test server |
-| `examples/python/example_sync_netbox.py` | Python | Keeps a folder tree of SSH sessions in step with the devices of a NetBox server; lists the changes unless `apply=true`. See [Sync sessions from NetBox or Nautobot](user/inventory-sync.md) to run it and [Inventory sync conventions](scripting-inventory-sync.md) for its rules | `api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]`, `secrets = ["netbox"]` | Yes, standalone against the inventory stub server |
+| `examples/python/example_sync_netbox.py` | Python | Keeps a folder tree of SSH sessions in step with the devices of a NetBox server; lists the changes unless `apply=true`. See [Sync sessions from NetBox or Nautobot](inventory-sync.md) to run it and [Inventory sync conventions](inventory-sync-reference.md) for its rules | `api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]`, `secrets = ["netbox"]` | Yes, standalone against the inventory stub server |
 | `examples/python/example_sync_nautobot.py` | Python | The same for a Nautobot server | `api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]`, `secrets = ["nautobot"]` | Yes, standalone against the inventory stub server |
 
 Each manifest is the comment block at the top of the script, after the `transitus:capabilities` line. It requests only what that script uses: no example asks for `exec`, `network` or `vault`, only the two inventory sync examples ask for `vault:list` and `secrets:read`, only the folder runner opens tabs and so asks for `tabs:any`, and the filesystem grants are single folders next to the script
 
-Arguments are passed to a script as `transitus.args`, for example `folder=Lab` (`--arg folder=Lab` with `transitus-cli`). The Lua and JavaScript examples that take arguments declare them in a `transitus:parameters` block after the manifest ([Script parameters](user/scripting.md#script-parameters)), so `transitus-cli` checks a value, fills in a default and names a required one that is missing before the script starts. Every `wait_for` and `run_command` call needs `timeout_ms`; a call without it is rejected
+Arguments are passed to a script as `transitus.args`, for example `folder=Lab` (`--arg folder=Lab` with `transitus-cli`). The Lua and JavaScript examples that take arguments declare them in a `transitus:parameters` block after the manifest ([Script parameters](scripting.md#script-parameters)), so `transitus-cli` checks a value, fills in a default and names a required one that is missing before the script starts. Every `wait_for` and `run_command` call needs `timeout_ms`; a call without it is rejected
 
-The built-in sysadmin scripts (disks, domain join, cleanup, updates, audits) are not examples: they ship with the package and are listed in the **Built-in** group of the Scripts panel, see [Built-in scripts](user/builtin-scripts.md). To write a script in their style, with a plan, a dry run and a confirmation, read [Writing a built-in style script](../builtin-scripts/README.md)
+The built-in sysadmin scripts (disks, domain join, cleanup, updates, audits) are not examples: they ship with the package and are listed in the **Built-in** group of the Scripts panel, see [Built-in scripts](builtin-scripts.md). To write a script in their style, with a plan, a dry run and a confirmation, read [Writing a built-in style script](../../builtin-scripts/README.md)
 
 ### Bulk-create sessions from a CSV file
 
@@ -152,7 +152,7 @@ The script connects each session that has no connected tab, waits for the shell 
 
 ### Report progress and a result
 
-The two Lua examples above call `transitus.run.set_progress` and `transitus.run.set_result`. From Python the same calls take keyword arguments. The progress and result calls need no API scope of their own (the manifest above is for the session list); see [Show progress and a result](user/scripting.md#show-progress-and-a-result) for the limits
+The two Lua examples above call `transitus.run.set_progress` and `transitus.run.set_result`. From Python the same calls take keyword arguments. The progress and result calls need no API scope of their own (the manifest above is for the session list); see [Show progress and a result](scripting.md#show-progress-and-a-result) for the limits
 
 ```python
 # transitus:capabilities
@@ -176,7 +176,7 @@ with TransitusClient.connect() as client:
 
 ### Run a command as root with sudo
 
-`ui-secret-sudo.lua` asks for the sudo password in a masked dialog. It runs on the tab the run is bound to, which it learns from `transitus.run.info()`. The script never sees the password: `ui.secret` returns a handle that only `tabs.run_command` accepts as `secret_input`, which types the password when the line `sudo password: ` appears. `sudo -k` at the end drops sudo's cached credentials. It needs somebody to answer the dialog, so it fails in an unattended run. See [Scrollback and secrets](user/scripting.md#scrollback-and-secrets)
+`ui-secret-sudo.lua` asks for the sudo password in a masked dialog. It runs on the tab the run is bound to, which it learns from `transitus.run.info()`. The script never sees the password: `ui.secret` returns a handle that only `tabs.run_command` accepts as `secret_input`, which types the password when the line `sudo password: ` appears. `sudo -k` at the end drops sudo's cached credentials. It needs somebody to answer the dialog, so it fails in an unattended run. See [Scrollback and secrets](scripting.md#scrollback-and-secrets)
 
 ### Run the new examples
 
@@ -228,13 +228,13 @@ On a host without Python 3.11 or newer, run them in the CI Rust image with Docke
 bash scripts/python-client-tests.sh --docker
 ```
 
-The script builds the `rpc_fixture` example of `transitus-script` (a real local API server over a throwaway store, [rpc_fixture.rs](../crates/transitus-script/examples/rpc_fixture.rs)), runs the tests in `examples/python/tests` against it, then installs the package into a throwaway virtual environment and runs them again against the installed copy. Type-check the package with mypy for both platforms (`--platform linux` and `--platform win32`, since the transport branches on `sys.platform`); this also takes `--docker`:
+The script builds the `rpc_fixture` example of `transitus-script` (a real local API server over a throwaway store, [rpc_fixture.rs](../../crates/transitus-script/examples/rpc_fixture.rs)), runs the tests in `examples/python/tests` against it, then installs the package into a throwaway virtual environment and runs them again against the installed copy. Type-check the package with mypy for both platforms (`--platform linux` and `--platform win32`, since the transport branches on `sys.platform`); this also takes `--docker`:
 
 ```bash
 bash scripts/python-client-tests.sh --typecheck
 ```
 
-The CI jobs are in [script-examples.yml](../ci/script-examples.yml)
+The CI jobs are in [script-examples.yml](../../ci/script-examples.yml)
 
 Run the Lua and JavaScript examples through `transitus-cli` against a throwaway data directory and check what they saved, the same steps CI runs:
 

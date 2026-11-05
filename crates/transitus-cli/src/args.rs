@@ -26,25 +26,25 @@ pub enum Command {
     ///
     /// The script runs against the running Transitus when there is one, so its changes show up
     /// at once; otherwise it runs headless against the saved sessions. See
-    /// docs/cli-scheduling.md for the exit codes.
+    /// docs/user/cli-reference.md for the exit codes.
     RunScript(RunScriptArgs),
 
     /// Forget the stored identity of one server so the next connection asks about it again
     ///
     /// Clears an SSH known_hosts entry, or an RDP, FTPS or VNC certificate pin. Lists what
-    /// matches unless --yes is given. See docs/cli-scheduling.md.
+    /// matches unless --yes is given. See docs/user/cli-reference.md.
     ForgetHost(ForgetHostArgs),
 
     /// Export sessions, profiles, groups, bar assignments and settings to an encrypted file
     ///
     /// The passphrase is read from standard input. Credentials are exported only with
-    /// --with-credentials and unattended unlock turned on. See docs/cli-scheduling.md.
+    /// --with-credentials and unattended unlock turned on. See docs/user/cli-reference.md.
     Export(ExportArgs),
 
     /// Show or apply what an export file would add to this computer
     ///
     /// Shows the preview unless --apply is given. The passphrase is read from standard input.
-    /// Credentials in the file are not imported. See docs/cli-scheduling.md.
+    /// Credentials in the file are not imported. See docs/user/cli-reference.md.
     Import(ImportArgs),
 
     /// Turn unattended vault unlock for headless runs of this account on or off, or show it

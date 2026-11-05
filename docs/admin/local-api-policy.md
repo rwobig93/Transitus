@@ -13,7 +13,7 @@ Every connection must also present a per-install token kept in the OS keyring (W
 
 A client with `profiles:write` can create, change and delete color, highlight, keepalive, SSH algorithm and button bar profiles and set their defaults, under the same checks as the profile editors. The administrator's SSH algorithm policy and locked session fields are not applied when a profile is saved, by the API or in the window: they apply when a session connects and when a session is saved
 
-With `local_api_enabled` set to off, the API server does not start, whatever the user chose, and anything that uses the API cannot connect. Python scripts need the API, so they do not run either: from the Scripts panel they fail with a notice, and `transitus-cli` refuses them with exit code 6 instead of starting its own temporary API. Lua and JavaScript scripts still run headless from `transitus-cli`, since they do not use the API ([command-line runs](../cli-scheduling.md))
+With `local_api_enabled` set to off, the API server does not start, whatever the user chose, and anything that uses the API cannot connect. Python scripts need the API, so they do not run either: from the Scripts panel they fail with a notice, and `transitus-cli` refuses them with exit code 6 instead of starting its own temporary API. Lua and JavaScript scripts still run headless from `transitus-cli`, since they do not use the API ([command-line runs](../user/cli-reference.md))
 
 ## Setting it
 

@@ -2,13 +2,13 @@
 
 Audience: end users and sysadmins who keep their saved sessions in step with a NetBox or Nautobot inventory, from the Scripts panel, the command line or a scheduler
 
-Two example scripts read the devices of a NetBox or Nautobot server and keep a folder tree of SSH sessions in step with them: one session per device, in folders for its location and role. A run only reports what it would change until you turn on `apply`, and it never changes a folder or session it did not create. The parameters, folder tree and ownership rules are in [Inventory sync conventions](../scripting-inventory-sync.md); this page is how to run them
+Two example scripts read the devices of a NetBox or Nautobot server and keep a folder tree of SSH sessions in step with them: one session per device, in folders for its location and role. A run only reports what it would change until you turn on `apply`, and it never changes a folder or session it did not create. The parameters, folder tree and ownership rules are in [Inventory sync conventions](inventory-sync-reference.md); this page is how to run them
 
 ## Before you start
 
 - Transitus with the local automation API on (it is on by default; the scripts are Python, see [Scripting](scripting.md#languages)). A run is refused with exit code 6 when the API is off
 - An API token for the server that can read devices, locations and racks. Create a read-only one in NetBox or Nautobot
-- Optional: a custom field on the devices that holds the label of a vault credential, so each new session signs in with it. Its key is `transitus_vault_entry` unless you set `vault_field`. Turn the lookup off with `use_vault_field=false`, see [Credential lookup](../scripting-inventory-sync.md#credential-lookup)
+- Optional: a custom field on the devices that holds the label of a vault credential, so each new session signs in with it. Its key is `transitus_vault_entry` unless you set `vault_field`. Turn the lookup off with `use_vault_field=false`, see [Credential lookup](inventory-sync-reference.md#credential-lookup)
 
 ## Get the scripts
 
@@ -27,7 +27,7 @@ The copy is yours. A newer version in the repository is never applied to it, so 
 
 ## Store the API token
 
-The script reads the token from one of two places. A token file wins when you give one. The token is never a run argument, an environment variable or part of a task definition, see [Credentials](../cli-scheduling.md#credentials)
+The script reads the token from one of two places. A token file wins when you give one. The token is never a run argument, an environment variable or part of a task definition, see [Credentials](cli-reference.md#credentials)
 
 ### In the vault as a script secret
 
@@ -130,15 +130,15 @@ echo $?
 $LASTEXITCODE
 ```
 
-`0` is success. Any other code is listed in [Exit codes](../cli-scheduling.md#exit-codes). A token problem makes the script exit with code 2, which the CLI reports as exit code 1 and the line `the script exited with code 2`; the `error:` line before it names the cause
+`0` is success. Any other code is listed in [Exit codes](cli-reference.md#exit-codes). A token problem makes the script exit with code 2, which the CLI reports as exit code 1 and the line `the script exited with code 2`; the `error:` line before it names the cause
 
-- `--ask` shows the parameters that `--arg` did not give as a form in the running Transitus window, see [Ask for the values](../cli-scheduling.md#ask-for-the-values)
+- `--ask` shows the parameters that `--arg` did not give as a form in the running Transitus window, see [Ask for the values](cli-reference.md#ask-for-the-values)
 - `--headless` runs on the saved sessions without the window. A run without a running Transitus is headless anyway, and so is a run from cron. Use it in scheduled runs so they behave the same whether or not the window is open
 - `--log FILE` appends the output to `FILE`. A run that goes to a running Transitus cannot hide a printed secret in that file, which the sync scripts never print
 
 ## Run on a schedule
 
-Transitus has no scheduler: cron, a `systemd --user` timer or Task Scheduler starts `transitus-cli`. The generic parts are in [Schedule a run with cron](../cli-scheduling.md#schedule-a-run-with-cron-linux) and [Schedule a run with Windows Task Scheduler](../cli-scheduling.md#schedule-a-run-with-windows-task-scheduler). A scheduled run has nobody to answer a question, so it needs one of these for the token:
+Transitus has no scheduler: cron, a `systemd --user` timer or Task Scheduler starts `transitus-cli`. The generic parts are in [Schedule a run with cron](cli-reference.md#schedule-a-run-with-cron-linux) and [Schedule a run with Windows Task Scheduler](cli-reference.md#schedule-a-run-with-windows-task-scheduler). A scheduled run has nobody to answer a question, so it needs one of these for the token:
 
 | Token | What the scheduled run needs |
 | --- | --- |
@@ -190,7 +190,7 @@ systemctl --user enable --now transitus-netbox-sync.timer
 
 ### Windows Task Scheduler
 
-Build the action with the paths of your install, then register the task as in [Schedule a run with Windows Task Scheduler](../cli-scheduling.md#schedule-a-run-with-windows-task-scheduler):
+Build the action with the paths of your install, then register the task as in [Schedule a run with Windows Task Scheduler](cli-reference.md#schedule-a-run-with-windows-task-scheduler):
 
 ```powershell
 $cli = "$env:LOCALAPPDATA\Programs\Transitus\transitus-cli.exe"
@@ -217,14 +217,14 @@ would done: 1 created, 1 updated, 1 deleted, 1 conflicts
 - A `skip` is a device the run left out, for example one without a primary IP while `require_ip` is on
 - The same counts are in the **Summary** of the run's window, with the credential lookups that found nothing. The status is a warning when there is a conflict
 
-What a run owns and when it deletes is in [Ownership and safety](../scripting-inventory-sync.md#ownership-and-safety)
+What a run owns and when it deletes is in [Ownership and safety](inventory-sync-reference.md#ownership-and-safety)
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | Exit code 6 | The local API is off in the settings or by policy | Turn it on under **Settings > Automation**, or ask your administrator, see [Local automation API policy](../admin/local-api-policy.md) |
-| Exit code 5 | `transitus-cli` could not authenticate to the running Transitus | See the [troubleshooting table](../cli-scheduling.md#troubleshooting). `--headless` skips the running Transitus |
+| Exit code 5 | `transitus-cli` could not authenticate to the running Transitus | See the [troubleshooting table](cli-reference.md#troubleshooting). `--headless` skips the running Transitus |
 | Exit code 4 | Another headless run is using the store | Space the runs apart or add `--lock-wait 300` |
 | Exit code 2 before the script starts | A missing `url`, or an `--arg` that looks like a credential or does not fit its parameter | Read the message, it names the parameter |
 | Exit code 1, `the script exited with code 2`, `API token from auth_file ...` | The token file is missing, unreadable or empty | Check the path and that the account running the job can read the file |
@@ -240,6 +240,6 @@ What a run owns and when it deletes is in [Ownership and safety](../scripting-in
 
 ## Next steps
 
-- [Inventory sync conventions](../scripting-inventory-sync.md): the parameters, folder tree, ownership and output rules
-- [Run scripts from the command line and on a schedule](../cli-scheduling.md): every option and exit code
+- [Inventory sync conventions](inventory-sync-reference.md): the parameters, folder tree, ownership and output rules
+- [Run scripts from the command line and on a schedule](cli-reference.md): every option and exit code
 - [Credential vault](vault.md): script secrets and unattended unlock

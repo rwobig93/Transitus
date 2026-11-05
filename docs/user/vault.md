@@ -181,7 +181,7 @@ Prerequisites: a vault in the data folder of that account (create it in the Tran
    usable by the account svc-transitus here: yes
    ```
 
-`status` asks for nothing and exits with `0` only when unattended unlock is on and the account that runs it can use it here, else with `8` and the reason, so a scheduled job can run it first as a check ([example](../cli-scheduling.md#unattended-vault-unlock)). Running `enable` again when it is on says so and changes nothing
+`status` asks for nothing and exits with `0` only when unattended unlock is on and the account that runs it can use it here, else with `8` and the reason, so a scheduled job can run it first as a check ([example](cli-reference.md#unattended-vault-unlock)). Running `enable` again when it is on says so and changes nothing
 
 ### Where it works
 

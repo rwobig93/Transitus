@@ -2,7 +2,7 @@
 
 Audience: end users who run Transitus scripts without the window, from a terminal, cron or Windows Task Scheduler
 
-`transitus-cli run-script` runs a Lua, JavaScript or Python [script](scripting.md) without opening the Transitus window. Transitus has no scheduler of its own: cron or Task Scheduler start the runs, and the CLI gives them exit codes and a log file to report back with. The full guide is [Run scripts from the command line and on a schedule](../cli-scheduling.md); this page is the short version
+`transitus-cli run-script` runs a Lua, JavaScript or Python [script](scripting.md) without opening the Transitus window. Transitus has no scheduler of its own: cron or Task Scheduler start the runs, and the CLI gives them exit codes and a log file to report back with. The full guide is [Run scripts from the command line and on a schedule](cli-reference.md); this page is the short version
 
 ## Quickstart
 
@@ -39,7 +39,7 @@ Headless runs apply the same administrator policy as the window, and take a lock
 
 ## Questions in scripts
 
-A script can ask you something with `transitus.ui`. The question appears in the running Transitus window when you started the run from a terminal. A scheduled run, a run with `--non-interactive` or `--detach`, and every headless run never shows a question: the script gets the question's `default`, or fails with `unavailable` when it has none. Give every question of a scheduled script a default. See [When a run asks questions](../cli-scheduling.md#when-a-run-asks-questions)
+A script can ask you something with `transitus.ui`. The question appears in the running Transitus window when you started the run from a terminal. A scheduled run, a run with `--non-interactive` or `--detach`, and every headless run never shows a question: the script gets the question's `default`, or fails with `unavailable` when it has none. Give every question of a scheduled script a default. See [When a run asks questions](cli-reference.md#when-a-run-asks-questions)
 
 ## Script parameters
 
@@ -49,7 +49,7 @@ When a script declares its parameters, `--arg` values are checked before it star
 transitus-cli run-script backup.lua --ask --arg retries=5
 ```
 
-It needs a terminal and a running Transitus, so it cannot be used for scheduled runs. See [Script parameters](../cli-scheduling.md#script-parameters)
+It needs a terminal and a running Transitus, so it cannot be used for scheduled runs. See [Script parameters](cli-reference.md#script-parameters)
 
 The choices saved in a script's **Properties** window apply here too ([Change how a script behaves](scripting.md#change-how-a-script-behaves)): your defaults rank below `--arg`, and a `secret` parameter bound to a script secret is read before the script starts, with [unattended unlock](vault.md#unattended-unlock) in a headless run and never by asking. A run forwarded to the running Transitus cannot read a binding, so a required bound parameter fails it
 
@@ -61,7 +61,7 @@ A script acts only on the tab its run is bound to. From the command line that is
 transitus-cli run-script show-version.lua --tab "core-sw1"
 ```
 
-See [Bind a run to a tab](../cli-scheduling.md#bind-a-run-to-a-tab) and [Tab binding](scripting.md#tab-binding)
+See [Bind a run to a tab](cli-reference.md#bind-a-run-to-a-tab) and [Tab binding](scripting.md#tab-binding)
 
 `transitus-cli` does not show the progress or the result a script reports, and a command line run never locks its tab. Its writes to a tab that a run started in Transitus holds fail with `tab_busy`, see [While a script runs](scripting.md#while-a-script-runs)
 
@@ -75,7 +75,7 @@ transitus-cli run-script builtin:linux/01-lvm-expand.py --tab "web01" --arg targ
 
 While **Settings > Automation > Allow running built-in scripts** is off, this fails with exit code 6 and a message, with or without a running Transitus
 
-See [Built-in scripts](../cli-scheduling.md#built-in-scripts)
+See [Built-in scripts](cli-reference.md#built-in-scripts)
 
 ## Options and exit codes
 
@@ -106,11 +106,11 @@ See [Built-in scripts](../cli-scheduling.md#built-in-scripts)
 
 ## Forget a server's identity
 
-`transitus-cli forget-host --protocol ssh|rdp|vnc|ftps HOST [--port PORT]` lists the stored SSH host key, RDP or FTPS certificate pin or VNC identity of one server, and `--yes` removes it, so the next connection asks about the identity again. It works while Transitus runs. The port defaults to the protocol's own (22, 3389, 5900, 21); give `--port` when the session uses another one. Your OpenSSH `~/.ssh/known_hosts` is only reported, never edited. Exit codes: `0` success or nothing to remove, `2` usage error, `4` store busy, `7` unreadable store. See [Forget a server's stored identity](../cli-scheduling.md#forget-a-servers-stored-identity)
+`transitus-cli forget-host --protocol ssh|rdp|vnc|ftps HOST [--port PORT]` lists the stored SSH host key, RDP or FTPS certificate pin or VNC identity of one server, and `--yes` removes it, so the next connection asks about the identity again. It works while Transitus runs. The port defaults to the protocol's own (22, 3389, 5900, 21); give `--port` when the session uses another one. Your OpenSSH `~/.ssh/known_hosts` is only reported, never edited. Exit codes: `0` success or nothing to remove, `2` usage error, `4` store busy, `7` unreadable store. See [Forget a server's stored identity](cli-reference.md#forget-a-servers-stored-identity)
 
 ## Export and import
 
-`transitus-cli export FILE --passphrase-stdin` writes the encrypted export file, and `transitus-cli import FILE --passphrase-stdin` shows what it would add (add `--apply` to import it). The passphrase is the first line of standard input, for example `< passphrase-file`, never an argument. Credentials are exported only with `--with-credentials` and [unattended unlock](vault.md#unattended-unlock) turned on, never imported, and `--apply-settings` is refused while Transitus runs. Exit codes: `0` success, `2` usage error or a wrong passphrase, `4` store busy, `6` refused, `7` store error, `8` vault unavailable. See [Export and import from the command line](../cli-scheduling.md#export-and-import-from-the-command-line) and [Import and export](import-export.md#command-line)
+`transitus-cli export FILE --passphrase-stdin` writes the encrypted export file, and `transitus-cli import FILE --passphrase-stdin` shows what it would add (add `--apply` to import it). The passphrase is the first line of standard input, for example `< passphrase-file`, never an argument. Credentials are exported only with `--with-credentials` and [unattended unlock](vault.md#unattended-unlock) turned on, never imported, and `--apply-settings` is refused while Transitus runs. Exit codes: `0` success, `2` usage error or a wrong passphrase, `4` store busy, `6` refused, `7` store error, `8` vault unavailable. See [Export and import from the command line](cli-reference.md#export-and-import-from-the-command-line) and [Import and export](import-export.md#command-line)
 
 ```bash
 transitus-cli export /backup/transitus.txexport --passphrase-stdin --force < ~/.config/transitus-passphrase
@@ -119,7 +119,7 @@ transitus-cli import /backup/transitus.txexport --passphrase-stdin --apply < ~/.
 
 ## Unattended vault unlock
 
-`transitus-cli vault unattended enable` lets the headless runs of the account it runs as open the vault without a prompt, after a warning: any program running as that account can then read every credential, so use a dedicated account. `status` exits with `0` only when it is on and usable here, which makes it a check for a scheduled job, and `disable` turns it off. Changing the master password also turns it off. See [Unattended unlock](vault.md#unattended-unlock) and [Unattended vault unlock](../cli-scheduling.md#unattended-vault-unlock)
+`transitus-cli vault unattended enable` lets the headless runs of the account it runs as open the vault without a prompt, after a warning: any program running as that account can then read every credential, so use a dedicated account. `status` exits with `0` only when it is on and usable here, which makes it a check for a scheduled job, and `disable` turns it off. Changing the master password also turns it off. See [Unattended unlock](vault.md#unattended-unlock) and [Unattended vault unlock](cli-reference.md#unattended-vault-unlock)
 
 ```bash
 transitus-cli vault unattended status
@@ -127,4 +127,4 @@ transitus-cli vault unattended status
 
 ## Schedule it
 
-The guide has copy-paste setups: [cron on Linux](../cli-scheduling.md#schedule-a-run-with-cron-linux) and [Task Scheduler on Windows](../cli-scheduling.md#schedule-a-run-with-windows-task-scheduler). Never put a password, token or other secret on the command line or in a task definition
+The guide has copy-paste setups: [cron on Linux](cli-reference.md#schedule-a-run-with-cron-linux) and [Task Scheduler on Windows](cli-reference.md#schedule-a-run-with-windows-task-scheduler). Never put a password, token or other secret on the command line or in a task definition

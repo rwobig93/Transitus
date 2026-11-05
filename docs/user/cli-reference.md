@@ -6,7 +6,7 @@ Audience: users who run Transitus scripts from a terminal, cron or Windows Task 
 
 `transitus-cli forget-host` clears a server's stored identity, see [Forget a server's stored identity](#forget-a-servers-stored-identity). `transitus-cli export` and `transitus-cli import` write and read the encrypted export file, see [Export and import from the command line](#export-and-import-from-the-command-line). `transitus-cli vault unattended` turns the opt-in unattended vault unlock of headless runs on and off, see [Unattended vault unlock](#unattended-vault-unlock)
 
-The scripts themselves, their capability manifests and the API they call are described in [Script examples and the Python client](scripting-examples.md)
+The scripts themselves, their capability manifests and the API they call are described in [Script examples and the Python client](script-examples.md)
 
 ## Quickstart: run a script once
 
@@ -74,7 +74,7 @@ The CLI never asks on its own terminal. A scheduled script that has to ask somet
 
 ## Bind a run to a tab
 
-A script acts only on the tab its run is bound to (see [Tab binding](user/scripting.md#tab-binding)). A run from the command line has no tab unless `--tab` names one of the open tabs of the running Transitus:
+A script acts only on the tab its run is bound to (see [Tab binding](scripting.md#tab-binding)). A run from the command line has no tab unless `--tab` names one of the open tabs of the running Transitus:
 
 ```bash
 transitus-cli run-script show-version.lua --tab 12
@@ -126,13 +126,13 @@ A script can declare the values it takes in a `transitus:parameters` comment blo
 -- required = true
 ```
 
-Every key a declaration takes is described in [Script parameters](user/scripting.md#script-parameters)
+Every key a declaration takes is described in [Script parameters](scripting.md#script-parameters)
 
-Before the script starts, the CLI checks every `--arg` that names a declared parameter against its declaration: the type, the choices, the length and the pattern. A value that does not fit ends the run with exit code 2 and names the parameter, and the script prints nothing. Arguments the script does not declare pass through unchanged. A declared `default` fills in a parameter that `--arg` did not give; an explicit `--arg` always wins over it. A default you saved in the script's **Properties** window ([Change how a script behaves](user/scripting.md#change-how-a-script-behaves)) replaces the declared one here too, and `--arg` still wins over it
+Before the script starts, the CLI checks every `--arg` that names a declared parameter against its declaration: the type, the choices, the length and the pattern. A value that does not fit ends the run with exit code 2 and names the parameter, and the script prints nothing. Arguments the script does not declare pass through unchanged. A declared `default` fills in a parameter that `--arg` did not give; an explicit `--arg` always wins over it. A default you saved in the script's **Properties** window ([Change how a script behaves](scripting.md#change-how-a-script-behaves)) replaces the declared one here too, and `--arg` still wins over it
 
 A required parameter with neither a value nor a default ends the run with exit code 2, naming the parameter and the `--arg name=value` that supplies it. The CLI never asks for it on its own terminal, and a run without `--ask`, with `--non-interactive` or without a terminal fails the same way
 
-A plain parameter cannot hold a credential: one whose name looks like one (`password`, `token`, `pin` and so on) is refused when the script is read. A password typed for one run is declared with `type = "secret"` instead (keys `label`, `description`, `required` and `max_length`): `--ask` shows it as a masked field, Transitus keeps what you type in memory for the run, and the script gets a secret handle in its arguments that it can only pass to `tabs.run_command` (see [Scrollback and secrets](user/scripting.md#scrollback-and-secrets)). A secret parameter is never given with `--arg`, and a required one left without a value ends the run with exit code 2 and says to use `--ask`. Store long-lived secrets in the vault
+A plain parameter cannot hold a credential: one whose name looks like one (`password`, `token`, `pin` and so on) is refused when the script is read. A password typed for one run is declared with `type = "secret"` instead (keys `label`, `description`, `required` and `max_length`): `--ask` shows it as a masked field, Transitus keeps what you type in memory for the run, and the script gets a secret handle in its arguments that it can only pass to `tabs.run_command` (see [Scrollback and secrets](scripting.md#scrollback-and-secrets)). A secret parameter is never given with `--arg`, and a required one left without a value ends the run with exit code 2 and says to use `--ask`. Store long-lived secrets in the vault
 
 ### Ask for the values
 
@@ -258,7 +258,7 @@ On Windows the background process has no console and is not stopped by closing t
 
 ## Forget a server's stored identity
 
-`transitus-cli forget-host` clears what Transitus remembers about one server's identity - an SSH host key, or an RDP, FTPS or VNC certificate or key - so the next connection to it asks about the identity again, as on a first connection. Use it after a server was reinstalled or its certificate or host key was rotated on purpose, or when [changed identities cannot be accepted](admin/changed-identity-policy.md#recovering-a-legitimately-changed-server). It works while Transitus is running: the files are written under the same lock, and the window reads them again on its next connect
+`transitus-cli forget-host` clears what Transitus remembers about one server's identity - an SSH host key, or an RDP, FTPS or VNC certificate or key - so the next connection to it asks about the identity again, as on a first connection. Use it after a server was reinstalled or its certificate or host key was rotated on purpose, or when [changed identities cannot be accepted](../admin/changed-identity-policy.md#recovering-a-legitimately-changed-server). It works while Transitus is running: the files are written under the same lock, and the window reads them again on its next connect
 
 Without `--yes` it only lists what it would remove
 
@@ -294,7 +294,7 @@ The command prints one line per entry and a count, and `nothing to remove` (exit
 
 ## Export and import from the command line
 
-`transitus-cli export` and `transitus-cli import` write and read the encrypted file of **Settings > Import and export** ([the file and what it holds](user/import-export.md#native-export-file)), so a backup or a move can be scripted or scheduled. Both work on the saved files of Transitus, running or not, and take the store lock of headless runs
+`transitus-cli export` and `transitus-cli import` write and read the encrypted file of **Settings > Import and export** ([the file and what it holds](import-export.md#native-export-file)), so a backup or a move can be scripted or scheduled. Both work on the saved files of Transitus, running or not, and take the store lock of headless runs
 
 ```bash
 transitus-cli export /backup/transitus.txexport --passphrase-stdin --force < /root/transitus-passphrase
@@ -343,7 +343,7 @@ Exit codes are the ones in [Exit codes](#exit-codes): `0` for success (also a pr
 
 ## Unattended vault unlock
 
-Headless runs open the vault only when unattended unlock is turned on for the account they run as. It stores a key that opens the whole vault in the OS keyring of that account, so any program running as that account can read every credential: read [Unattended unlock](user/vault.md#unattended-unlock) for the risk, the dedicated account it calls for and what each scheduler needs before you turn it on. An administrator can forbid it with the `ForbidUnattendedVaultUnlock` policy (see [policy-reference.md](admin/policy-reference.md)): `enable` is then refused with exit code `6`, and a key that was turned on before is never used by a headless run or by `export --with-credentials`, which end with exit code `8` and say that your administrator does not allow it. `status` says so and `disable` keeps working. A policy value that is invalid (a DWORD of `2` where only `0` and `1` are allowed, say) is ignored, so unlock stays allowed; every command that checks the policy prints each such problem once as `warning: administrator policy: ...` on standard error
+Headless runs open the vault only when unattended unlock is turned on for the account they run as. It stores a key that opens the whole vault in the OS keyring of that account, so any program running as that account can read every credential: read [Unattended unlock](vault.md#unattended-unlock) for the risk, the dedicated account it calls for and what each scheduler needs before you turn it on. An administrator can forbid it with the `ForbidUnattendedVaultUnlock` policy (see [policy-reference.md](../admin/policy-reference.md)): `enable` is then refused with exit code `6`, and a key that was turned on before is never used by a headless run or by `export --with-credentials`, which end with exit code `8` and say that your administrator does not allow it. `status` says so and `disable` keeps working. A policy value that is invalid (a DWORD of `2` where only `0` and `1` are allowed, say) is ignored, so unlock stays allowed; every command that checks the policy prints each such problem once as `warning: administrator policy: ...` on standard error
 
 | Command | What it does | Exit codes |
 | --- | --- | --- |
@@ -359,7 +359,7 @@ A scheduled job can check first, so a missing key or an unreachable keyring show
 /usr/bin/transitus-cli vault unattended status > /dev/null && /usr/bin/transitus-cli export /backup/transitus.txexport --passphrase-stdin --force --with-credentials < /home/svc-transitus/.config/transitus-passphrase
 ```
 
-A cron job usually has no Secret Service, and a Windows task needs the account's password stored, see [Where it works](user/vault.md#where-it-works)
+A cron job usually has no Secret Service, and a Windows task needs the account's password stored, see [Where it works](vault.md#where-it-works)
 
 ## Credentials
 
@@ -369,17 +369,17 @@ Never put a password, token or other secret on the command line, in a task defin
 - The local API token is read from the OS keyring of the user the run belongs to, and only after the running Transitus proved it runs as that same user
 - Python scripts get a short-lived token limited to their manifest's scopes, through a file only your user can read, revoked when the run ends
 
-A secret a job reads from a file, such as an `auth_file` API token, the passphrase file of `export --passphrase-stdin` or anything else a script reads by path, must be permission gated or otherwise protected: readable only by the account that runs the job (`chmod 600` on Linux, a Windows ACL that grants only that account read access with inheritance removed, for example `icacls FILE /inheritance:r /grant:r "ACCOUNT:R"`). Keep it outside shared, synced and world-readable folders, and out of the script folder and any repository. The inventory sync examples read their API token from a script secret or from such a file, see [Sync sessions from NetBox or Nautobot](user/inventory-sync.md)
+A secret a job reads from a file, such as an `auth_file` API token, the passphrase file of `export --passphrase-stdin` or anything else a script reads by path, must be permission gated or otherwise protected: readable only by the account that runs the job (`chmod 600` on Linux, a Windows ACL that grants only that account read access with inheritance removed, for example `icacls FILE /inheritance:r /grant:r "ACCOUNT:R"`). Keep it outside shared, synced and world-readable folders, and out of the script folder and any repository. The inventory sync examples read their API token from a script secret or from such a file, see [Sync sessions from NetBox or Nautobot](inventory-sync.md)
 
 Scripts reference vault entries by id instead of carrying secrets. A run against a running Transitus can list the entries but never read a secret: run scripts that type stored passwords from the Scripts panel. A headless Lua or JavaScript run reads a secret only with [unattended unlock](#unattended-vault-unlock) turned on for the account it runs as; it gets a handle that only `tabs.send_text` accepts, and a headless run has no tab, so today `export --with-credentials` is what uses it. Python scripts never get a credential: credentials never travel over the local API
 
-[Script secrets](user/scripting.md#script-secrets), such as the API token of an inventory system, are the exception: they do travel over the local API, to a script that holds `secrets:read` or `secrets:write`, lists the secret's name in its manifest and that the secret allows. That holds for Lua, JavaScript and Python, headless or forwarded to a running Transitus:
+[Script secrets](scripting.md#script-secrets), such as the API token of an inventory system, are the exception: they do travel over the local API, to a script that holds `secrets:read` or `secrets:write`, lists the secret's name in its manifest and that the secret allows. That holds for Lua, JavaScript and Python, headless or forwarded to a running Transitus:
 
 - A forwarded run reads them from the window's vault. It asks you to unlock it only when you can answer (from a terminal, without `--non-interactive` or `--detach`); a scheduled run gets `unavailable` while the vault is locked
 - A headless run opens the vault with [unattended unlock](#unattended-vault-unlock) and writes every script secret read, write and refusal to `vault-audit.log`, without the value. Without unattended unlock the call fails and names `transitus-cli vault unattended enable`
 - The script's identity, which the secret's allowed scripts name, is worked out by `transitus-cli` from the script file: its path in the script folder (`network/netbox_sync.py`), `builtin:<name>`, or `file:` and its full path. A forwarded run reads the settings only when the settings file exists, so it never creates the config folder, and uses `<data>/scripts` without one
 - Values a run reads or writes show as `<secret>` in its output, except what a Python script forwarded to a running Transitus prints: that goes to the terminal or `--log` directly. Never print a script secret
-- Anything that holds your local API token can run as any script identity, see the [security model](dev/security-model.md#local-api-and-scripting)
+- Anything that holds your local API token can run as any script identity, see the [security model](../dev/security-model.md#local-api-and-scripting)
 
 ## Troubleshooting
 
@@ -388,11 +388,11 @@ Scripts reference vault entries by id instead of carrying secrets. A run against
 | Exit code 4, `another headless run is using the store` | Two scheduled runs overlap | Space the schedules apart, or add `--lock-wait 300` |
 | Exit code 5, `its API token is not in the OS keyring of this user` | Transitus runs for another user, or the keyring is locked or not reachable (cron, a task without your sign-in) | Run as the user who runs Transitus, or pass `--headless` |
 | Exit code 5, `rejected the API token` | The keyring entry `transitus-local-api` does not match the running Transitus | Restart Transitus, which keeps the token it finds in the keyring |
-| Exit code 6 | The local API is turned off, and the script is a Python script | Turn on Settings - Automation - Automation API, or ask your administrator ([policy](admin/local-api-policy.md)) |
+| Exit code 6 | The local API is turned off, and the script is a Python script | Turn on Settings - Automation - Automation API, or ask your administrator ([policy](../admin/local-api-policy.md)) |
 | Exit code 3 although the script is quick | The script waits for something that never comes, such as `wait_for` on a tab | Give `wait_for` a shorter `timeout_ms`, or raise `--timeout` |
 | A Python run fails with `no Python interpreter` | A build without the bundled interpreter (`python-runtime` next to the program) | Use an installed package of Transitus |
 | A headless run fails with `needs a running Transitus` | The script uses tabs or connects | Start Transitus first, or remove those calls from scheduled scripts |
 | A headless run's vault call fails with `vault unattended enable` in the message | Unattended unlock is off for the account the run uses | Turn it on as that account, see [Unattended vault unlock](#unattended-vault-unlock) |
-| Exit code 8 | The vault cannot be opened without a prompt | Run `transitus-cli vault unattended status` as the account of the job; its message says why. See [troubleshooting in the vault guide](user/vault.md#troubleshooting) |
+| Exit code 8 | The vault cannot be opened without a prompt | Run `transitus-cli vault unattended status` as the account of the job; its message says why. See [troubleshooting in the vault guide](vault.md#troubleshooting) |
 | A run fails with `tab_not_bound` | The run was started without `--tab`, so it may act on no tab | Pass `--tab` with a tab id or session name, or add `tabs:any` to the script's manifest |
 | Exit code 2, `open tabs match` | The session `--tab` names is open in several tabs | Close the extra tabs, or pass the tab id |

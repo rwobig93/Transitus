@@ -444,7 +444,7 @@ const SHIPPED: &[Shipped] = &[
     },
 ];
 
-/// The parameters both inventory sync examples declare, as docs/scripting-inventory-sync.md lists them.
+/// The parameters both inventory sync examples declare, as docs/user/inventory-sync-reference.md lists them.
 const INVENTORY_SYNC_PARAMETERS: &[&str] = &[
     "url",
     "auth_file",

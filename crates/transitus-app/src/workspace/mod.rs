@@ -799,6 +799,11 @@ impl Workspace {
         self.tab_menu.tab()
     }
 
+    /// Sets the windows the open tab menu can move its tab to (none open: nothing changes).
+    pub fn set_open_tab_menu_move_targets(&mut self, targets: Vec<(window::Id, String)>) {
+        self.tab_menu.set_move_targets(targets);
+    }
+
     /// Sets which actions the open tab menu allows (none open: nothing changes). The bulk closes
     /// are the workspace's to decide: each is on when the tab's tile has a tab for it to close.
     pub fn set_open_tab_menu(&mut self, allowed: TabMenuState) {

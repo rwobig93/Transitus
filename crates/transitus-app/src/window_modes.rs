@@ -97,7 +97,7 @@ use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::widgets::script_hold::ScriptHold;
 use crate::widgets::terminal::{Terminal, TerminalTheme};
 use crate::window_state::Placement;
-use crate::windows::{self, ClosedWindow, WindowRegistry, WindowRequest, WindowRole};
+use crate::windows::{self, ClosedWindow, Lifecycle, WindowRegistry, WindowRequest, WindowRole};
 use crate::workspace::{
     self, Chrome, ChromeMessage, Content, LiveTracker, Tab, TabId, TitleRule, Workspace,
 };
@@ -177,6 +177,15 @@ pub enum ModeDecision {
 pub struct SessionPlacement {
     pub window: window::Id,
     pub tab: TabId,
+}
+
+/// Where [`WindowModes::move_tab`] puts a tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveTarget {
+    /// A window opened for the tab.
+    New,
+    /// An open main or workspace window.
+    Window(window::Id),
 }
 
 /// What closing the main window would end: the question waits on the user while either is
@@ -1032,22 +1041,60 @@ impl WindowModes {
     /// Whether tab `tab` can move to a new window: a secondary window's only tab already lives
     /// alone in one, while the main window may give away its last tab and stays open, empty.
     pub fn can_move_to_new_window(&self, tab: TabId) -> bool {
+        self.can_move(tab, MoveTarget::New)
+    }
+
+    /// The windows tab `tab` can move into, most recently used first, with their titles: every
+    /// other main or workspace window that is not closing.
+    pub fn move_targets(&self, tab: TabId) -> Vec<(window::Id, String)> {
+        let Some(source) = self.find_tab(tab) else {
+            return Vec::new();
+        };
+        self.registry
+            .recent_first()
+            .into_iter()
+            .filter(|id| self.can_move(tab, MoveTarget::Window(*id)) && *id != source)
+            .map(|id| (id, self.title(id)))
+            .collect()
+    }
+
+    /// The one rule behind the menu and the move, so they cannot disagree.
+    fn can_move(&self, tab: TabId, target: MoveTarget) -> bool {
         if self.shutting_down {
             return false;
         }
         let Some(source) = self.find_tab(tab) else {
             return false;
         };
-        source == self.main
-            || self
-                .workspace(source)
-                .is_some_and(|workspace| workspace.tabs().count() > 1)
+        match target {
+            MoveTarget::New => {
+                source == self.main
+                    || self
+                        .workspace(source)
+                        .is_some_and(|workspace| workspace.tabs().count() > 1)
+            }
+            MoveTarget::Window(id) => {
+                id != source
+                    && self.workspace(id).is_some()
+                    && self
+                        .registry
+                        .info(id)
+                        .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+            }
+        }
     }
 
     /// Moves tab `tab` into a new window, keeping its content and id; nothing closes or
     /// reconnects.
     pub fn move_tab_to_new_window(&mut self, tab: TabId) -> Task<Message> {
-        if !self.can_move_to_new_window(tab) {
+        self.move_tab(tab, MoveTarget::New)
+    }
+
+    /// Moves tab `tab` to `target`, keeping its content and id; nothing reconnects and no tab is
+    /// reported closed. A workspace window left without tabs closes; the main window stays
+    /// open with its empty tile. Does nothing when [`Self::can_move`] says no.
+    pub fn move_tab(&mut self, tab: TabId, target: MoveTarget) -> Task<Message> {
+        if !self.can_move(tab, target) {
             return Task::none();
         }
         let Some(source) = self.find_tab(tab) else {
@@ -1059,15 +1106,43 @@ impl WindowModes {
         else {
             return Task::none();
         };
-        let (window, _, task) = self.open_workspace_window(|target| target.attach_tab(detached));
-        tracing::debug!(?source, ?window, "tab moved into a new window");
-        if !self.fullscreen.contains(&source) {
-            return task;
+        let emptied = self
+            .workspace(source)
+            .is_some_and(|workspace| workspace.tabs().next().is_none());
+        let mut tasks = Vec::new();
+        let window = match target {
+            MoveTarget::New => {
+                let (window, _, open) =
+                    self.open_workspace_window(|target| target.attach_tab(detached));
+                tasks.push(open);
+                window
+            }
+            MoveTarget::Window(window) => {
+                let modal = self.modal;
+                if let Some(workspace) = self.workspace_mut(window) {
+                    workspace.attach_tab(detached);
+                    workspace.set_modal(modal);
+                    let events = workspace.take_events();
+                    self.events
+                        .extend(events.into_iter().map(|event| (window, event)));
+                }
+                tasks.push(self.registry.focus(window));
+                window
+            }
+        };
+        tracing::debug!(?source, ?window, "tab moved to another window");
+        let change = if self.fullscreen.contains(&window) {
+            FullscreenChange::Entered
+        } else {
+            FullscreenChange::Left
+        };
+        if self.fullscreen.contains(&source) != self.fullscreen.contains(&window) {
+            tasks.push(self.tell_fullscreen(window, Some(tab), change));
         }
-        Task::batch([
-            task,
-            self.tell_fullscreen(window, Some(tab), FullscreenChange::Left),
-        ])
+        if emptied && source != self.main {
+            tasks.push(self.registry.close(source));
+        }
+        Task::batch(tasks)
     }
 
     /// Ctrl+Alt+Enter, or Exit full screen, in a remote display of `window`: flips the window
@@ -2186,6 +2261,198 @@ mod tests {
         let new = h.modes.find_tab(tab).expect("moved");
         assert_eq!(h.modes.window_for(DialogOwner::Tab(tab)), new);
         assert_ne!(new, main);
+    }
+
+    // ---- Moving a tab to an existing window ----
+
+    #[test]
+    fn a_tab_moves_between_windows_with_its_id_and_nothing_closes() {
+        let (mut h, main, other) = central_with_other_window();
+        let moved = h.open_session("c", "s3").tab;
+        assert_eq!(h.modes.find_tab(moved), Some(main));
+        h.modes.take_events();
+        let live = h.modes.live_tracker().live();
+
+        let _ = h.modes.move_tab(moved, MoveTarget::Window(other));
+
+        assert_eq!(h.modes.find_tab(moved), Some(other));
+        assert_eq!(h.modes.live_tracker().live(), live);
+        assert!(h.closed_sessions().is_empty());
+        assert_eq!(h.modes.registry().len(), 2, "no window opened");
+        assert_eq!(
+            tab_titles(h.modes.workspace(other).expect("other")),
+            ["b", "c"]
+        );
+    }
+
+    #[test]
+    fn the_emptied_secondary_window_closes_and_the_session_stays_live() {
+        let (mut h, main, other) = central_with_other_window();
+        let moved = h
+            .modes
+            .workspace(other)
+            .and_then(|workspace| workspace.tabs().next())
+            .map(Tab::id)
+            .expect("tab");
+        h.modes.take_events();
+        let live = h.modes.live_tracker().live();
+
+        let _ = h.modes.move_tab(moved, MoveTarget::Window(main));
+        assert_eq!(
+            h.modes.registry().info(other).map(|i| i.lifecycle),
+            Some(Lifecycle::Closing)
+        );
+        h.window_event(other, window::Event::Closed);
+
+        assert!(!h.modes.registry().contains(other), "no empty window stays");
+        assert_eq!(h.modes.find_tab(moved), Some(main));
+        assert_eq!(h.modes.live_tracker().live(), live);
+        assert!(h.closed_sessions().is_empty());
+    }
+
+    #[test]
+    fn the_main_window_keeps_an_empty_tile_when_its_last_tab_moves_to_another_window() {
+        let (mut h, main, other) = central_with_other_window();
+        let moved = h
+            .modes
+            .main_workspace()
+            .and_then(Workspace::active_tab)
+            .map(Tab::id)
+            .expect("tab");
+
+        let _ = h.modes.move_tab(moved, MoveTarget::Window(other));
+
+        assert_eq!(
+            h.modes.registry().info(main).map(|i| i.lifecycle),
+            Some(Lifecycle::Open)
+        );
+        let workspace = h.modes.main_workspace().expect("main workspace");
+        assert_eq!(workspace.tabs().count(), 0);
+        assert_eq!(workspace.tile_count(), 1);
+        assert_eq!(h.modes.find_tab(moved), Some(other));
+    }
+
+    #[test]
+    fn moving_the_only_tab_of_one_secondary_window_into_another_closes_the_first() {
+        let (mut h, main, first) = central_with_other_window();
+        let tab = h.open_session("c", "s3").tab;
+        h.drag_out(main, tab);
+        let second = h.modes.find_tab(tab).expect("moved");
+        h.opened(second);
+        assert_ne!(first, second);
+
+        let _ = h.modes.move_tab(tab, MoveTarget::Window(first));
+        h.window_event(second, window::Event::Closed);
+
+        assert!(!h.modes.registry().contains(second));
+        assert_eq!(h.modes.find_tab(tab), Some(first));
+        assert_eq!(secondary_windows(&h.modes), [first]);
+    }
+
+    #[test]
+    fn session_list_mode_offers_the_session_windows_but_never_the_main_window() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        let main = h.modes.main_window();
+        let a = h.open_session("a", "s1");
+        let b = h.open_session("b", "s2");
+
+        let targets = h.modes.move_targets(a.tab);
+
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].0, b.window);
+        assert_eq!(targets[0].1, h.modes.title(b.window));
+        let _ = h.modes.move_tab(a.tab, MoveTarget::Window(main));
+        assert_eq!(h.modes.find_tab(a.tab), Some(a.window), "main is no target");
+    }
+
+    #[test]
+    fn move_targets_list_other_windows_most_recently_used_first() {
+        let (mut h, main, first) = central_with_other_window();
+        let tab = h.open_session("c", "s3").tab;
+        h.drag_out(main, tab);
+        let second = h.modes.find_tab(tab).expect("moved");
+        h.opened(second);
+        let keep = h.open_session("d", "s4").tab;
+        let targets = |h: &Harness| -> Vec<window::Id> {
+            h.modes
+                .move_targets(keep)
+                .into_iter()
+                .map(|target| target.0)
+                .collect()
+        };
+
+        h.window_event(first, window::Event::Focused);
+        assert_eq!(targets(&h), [first, second]);
+
+        h.window_event(second, window::Event::Focused);
+        assert_eq!(targets(&h), [second, first]);
+    }
+
+    #[test]
+    fn moving_into_a_full_screen_window_folds_the_remote_bar_and_moving_out_restores_it() {
+        use FullscreenChange::{Entered, Left};
+
+        let (mut h, main, other) = central_with_other_window();
+        let display = RemoteDisplay::blank();
+        let (placement, _) =
+            h.modes
+                .open_session("desk", None, Content::RemoteDisplay(Box::new(display)));
+        let log = std::sync::Arc::default();
+        assert!(
+            h.modes
+                .attach_chrome(placement.tab, Box::new(Heard(std::sync::Arc::clone(&log))))
+        );
+        assert_eq!(placement.window, main);
+        h.modes.fullscreen.insert(other);
+        let heard = || -> Vec<FullscreenChange> { log.lock().expect("heard").clone() };
+        assert!(heard().is_empty());
+
+        let _ = h.modes.move_tab(placement.tab, MoveTarget::Window(other));
+        assert_eq!(heard(), [Entered]);
+
+        let _ = h.modes.move_tab(placement.tab, MoveTarget::Window(main));
+        assert_eq!(heard(), [Entered, Left]);
+    }
+
+    #[test]
+    fn the_arriving_tab_takes_no_keyboard_while_a_modal_is_open() {
+        let (mut h, _main, other) = central_with_other_window();
+        let moved = h.open_session("c", "s3").tab;
+        h.modes.set_modal(true);
+
+        let _ = h.modes.move_tab(moved, MoveTarget::Window(other));
+
+        assert_eq!(h.modes.find_tab(moved), Some(other));
+        assert_eq!(
+            h.modes.workspace(other).map(Workspace::has_keyboard_focus),
+            Some(false)
+        );
+        h.modes.set_modal(false);
+        assert_eq!(
+            h.modes.workspace(other).map(Workspace::has_keyboard_focus),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn an_invalid_target_changes_nothing() {
+        let (mut h, main, other) = central_with_other_window();
+        let moved = h.open_session("c", "s3").tab;
+        let windows = h.modes.registry().len();
+
+        for target in [
+            MoveTarget::Window(window::Id::unique()),
+            MoveTarget::Window(main),
+        ] {
+            let _ = h.modes.move_tab(moved, target);
+            assert_eq!(h.modes.find_tab(moved), Some(main));
+            assert_eq!(h.modes.registry().len(), windows);
+        }
+
+        let _ = h.modes.close_window(other);
+        let _ = h.modes.move_tab(moved, MoveTarget::Window(other));
+        assert_eq!(h.modes.find_tab(moved), Some(main), "a closing window");
+        assert!(h.modes.move_targets(moved).is_empty());
     }
 
     // ---- Session-list mode ----

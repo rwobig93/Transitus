@@ -113,6 +113,7 @@ fn config(protocol: ProfileProtocol) -> ProtocolConfig {
 
 fn session(name: &str, protocol: ProfileProtocol, profile: Option<ProtocolProfileId>) -> Session {
     Session {
+        accent: None,
         id: SessionId::random(),
         name: name.to_owned(),
         folder: None,

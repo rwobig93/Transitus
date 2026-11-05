@@ -98,9 +98,11 @@ use transitus_term::scrollback::{Scrollback, ScrollbackConfig};
 use transitus_term::security_gate::SharedEscapePolicy;
 use transitus_term::selection::Selection;
 
+use crate::render_health::RenderHealth;
 use crate::strings;
 use crate::style;
 use crate::widgets::context_menu::context_menu;
+use crate::widgets::shader_placeholder;
 use cell_pipeline::{PackedOverlay, TerminalPrimitive};
 use clipboard::{
     ClipboardKind, PasteJob, PasteRefusal, PendingWrite, Prompt, Prompts, osc52_kinds,
@@ -1014,6 +1016,12 @@ impl Terminal {
 
     /// The widget, with the hovered link's real target shown in its bottom-left corner.
     pub fn view(&self, theme: TerminalTheme) -> Element<'_, Message> {
+        self.view_with(theme, RenderHealth::shaders_available())
+    }
+
+    /// [`Self::view`] for a renderer that can (`shaders`) or cannot draw shader primitives. The
+    /// shader stays either way, so the layout and the sizes reported to the session do not change.
+    fn view_with(&self, theme: TerminalTheme, shaders: bool) -> Element<'_, Message> {
         let theme = self.effective_theme(theme);
         let widget = Shader::new(TerminalWidget {
             terminal: self,
@@ -1042,7 +1050,7 @@ impl Terminal {
             None => space::horizontal().into(),
         };
         let message = |kind| Message { id: self.id, kind };
-        // Always five layers, so the shader keeps its widget state as the others toggle.
+        // Always six layers, so the shader keeps its widget state as the others toggle.
         let progress: Element<'_, Message> = match &self.paste {
             Some(job) => clipboard::paste_banner(job, self.modal, message(Kind::CancelPaste)),
             None => space::horizontal().into(),
@@ -1059,6 +1067,7 @@ impl Terminal {
             .push(Scrollbar::new(self.id, self.scroll_metrics(), &theme))
             .push(progress)
             .push(prompt)
+            .push(shader_placeholder::layer(shaders))
             .width(Length::Fill)
             .height(Length::Fill);
         let layer: Element<'_, Message> = InputLayer::new(self, layers).into();
@@ -4000,6 +4009,22 @@ mod tests {
         drop(terminal.view(TerminalTheme::default()));
         send(&mut terminal, Kind::Prompt(true));
         assert_eq!(opened.0.lock().expect("lock").len(), 1, "never opened");
+    }
+
+    // --- Renderer without shaders ---
+
+    #[test]
+    fn without_shaders_the_terminal_says_it_waits_for_the_graphics_device() {
+        use crate::panels::focus_probe::Probe;
+
+        let terminal = terminal(3, 20);
+        let waiting = |shaders| {
+            Probe::new(terminal.view_with(TerminalTheme::default(), shaders))
+                .texts()
+                .contains(&strings::WAITING_FOR_GRAPHICS_DEVICE.to_owned())
+        };
+        assert!(waiting(false));
+        assert!(!waiting(true), "with shaders the view is unchanged");
     }
 
     // --- Context menu (18-23) ---

@@ -22,7 +22,8 @@ The workspace in the middle of the window holds your open sessions. It is divide
 | Reorder | Drag a tab onto another tab's slot |
 | Move to another tile | Drag it onto the middle of that tile |
 | Split it off | Drag it onto the edge of a tile: a new tile opens on that side |
-| Move to its own window | Drag it out of the window. See [Window modes](window-modes.md) |
+| Move to its own window | Drag it out of the window and release it over the desktop, or **Move to new window** in the tab menu. See [Extra windows](window-modes.md#extra-windows) |
+| Move to another window | Drag it onto that window, or **Move to window** in the tab menu |
 
 A tab is named after its session. Press Escape to cancel a drag. A tile with more tabs than fit scrolls its tab bar with the mouse wheel or the scrollbar, and the selected tab is brought into view
 
@@ -30,10 +31,11 @@ A tab is named after its session. Press Escape to cancel a drag. A tile with mor
 
 ## Tab menu
 
-Right-click any tab, not only the active one, to open its menu: **Disconnect**, **Reconnect**, **Properties**, **Close**, **Close tabs to the right**, **Close tabs to the left** and **Close other tabs**. Items that do not apply are greyed out and say so: **Disconnect** is available while the tab is connecting or connected and **Reconnect** once it has ended, **Properties** only for a tab opened from a saved session (a quick connection is not a saved session), and **Close** always
+Right-click any tab, not only the active one, to open its menu: **Disconnect**, **Reconnect**, **Properties**, **Move to new window**, **Move to window**, **Close**, **Close tabs to the right**, **Close tabs to the left** and **Close other tabs**. Items that do not apply are greyed out and say so: **Disconnect** is available while the tab is connecting or connected and **Reconnect** once it has ended, **Properties** only for a tab opened from a saved session (a quick connection is not a saved session), and **Close** always
 
 - **Properties** opens the [session properties window](sessions.md#create-and-edit-a-session), or brings it to the front when it is already open
 - **Reconnect** reads the saved session again, so edits made in its properties window apply on the next connect. A quick connection keeps the settings it was opened with. When the saved session was deleted, a notice says so and the tab reconnects with the settings it had
+- **Move to new window** puts the tab, with its live connection, in a window of its own. It is greyed out for the only tab of an extra window. **Move to window** opens a list of the other windows that hold tabs, most recently used first, and moves the tab into the one you pick; it is greyed out while no other window is open. See [Extra windows](window-modes.md#extra-windows)
 - **Close tabs to the right**, **Close tabs to the left** and **Close other tabs** close the other tabs of the same tile only, without asking, and end their connections like **Close**. Each is greyed out when the tile has no tab on that side or no other tab
 - The menu works from the keyboard too: press F6 to leave the terminal, Tab to the tab, then the Menu key or Shift+F10. Up and Down move, Enter chooses and Escape closes it. In the terminal itself Shift+F10 still goes to the program
 
@@ -50,6 +52,8 @@ Each session tab shows the state of its session as a colored stripe on its left 
 | New output while the tab was in the background. It goes away when you switch to the tab | Blue | `*` |
 | Connected | Green | `✓` |
 | Connecting, reconnecting, or not a session | Grey | None |
+
+A tab of a session that has a [color](sessions.md#create-and-edit-a-session) also shows a bar of that color along its top edge. The bar is an extra cue next to the stripe and the title, never the only one, and hovering the tab names the color
 
 ## Tiles
 
@@ -76,8 +80,8 @@ Restoring reconnects VNC tabs too, each in its own tile and position. The layout
 
 ## Known limits
 
-- The workspace, toolbar and panel shortcuts (including Ctrl+Tab and Ctrl+Shift+T, which tmux and vim bind) are reserved: a focused terminal does not send them to the remote side, so those keys cannot be typed into the session. Ctrl+Shift+C and Ctrl+Shift+V still copy and paste
-- Buttons in the tab bar and tile headers can be used with the mouse. Keyboard focus traversal for those buttons is not implemented. Use the shortcuts above for the keyboard
+- The workspace, toolbar and panel shortcuts (including Ctrl+Tab and Ctrl+Shift+T, which tmux and vim bind) are reserved: a focused terminal or a remote desktop that has the keyboard does not send them to the remote side, so those keys cannot be typed into the session. Ctrl+Shift+C and Ctrl+Shift+V still copy and paste. Only the full-screen monitor windows of a remote desktop send every key except Ctrl+Alt+Enter, see [Remote desktop](remote-desktop.md#keyboard)
+- Buttons, including those in the tab bar and tile headers, take keyboard focus: Tab and Shift+Tab move between them and Enter or Space press the focused one. Two kinds are pointer-only: the remote action bar over a desktop, whose keys are also in the tab menu, and the answer buttons of a terminal prompt, which Esc (decline) and Ctrl+Shift+Enter (accept) answer
 - High-contrast themes exist (see [Theme](settings.md#theme)). Transitus makes no claim of conformance to an accessibility standard
 - Screen readers cannot read the window: the GUI toolkit (iced 0.14) has no AccessKit integration, so no control exposes a name, role or state to the system. This is tracked upstream in [iced issue #552](https://github.com/iced-rs/iced/issues/552) and [PR #3111](https://github.com/iced-rs/iced/pull/3111)
 

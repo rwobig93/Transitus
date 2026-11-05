@@ -10,6 +10,7 @@
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::gpu_relaunch::GpuRelaunch;
 use crate::strings;
 use crate::updates::check_cli;
 
@@ -68,6 +69,37 @@ impl StartupFailure {
     }
 }
 
+/// What a panic was about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanicKind {
+    /// The graphics device was lost while a frame was being drawn.
+    GpuDeviceLost,
+    Other,
+}
+
+/// wgpu 27 panics on the UI thread when the device is lost after a surface texture was acquired:
+/// `SurfaceTexture::present` and its discard report `Error in Surface::present` or
+/// `Error in Surface::discard_texture`, caused by wgpu-core's `Parent device is lost`.
+const GPU_LOSS_CAUSE: &str = "Parent device is lost";
+const GPU_LOSS_SURFACE_CALL: &str = "Error in Surface::";
+const GPU_LOSS_TEXT: &str = "Device lost";
+
+impl PanicKind {
+    pub fn of(message: &str) -> Self {
+        let lost = message.contains(GPU_LOSS_CAUSE)
+            || message.contains(GPU_LOSS_TEXT)
+            || (message.contains(GPU_LOSS_SURFACE_CALL) && message.contains("lost"));
+        if lost {
+            Self::GpuDeviceLost
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// Set by the panic hook when the panic was a lost graphics device.
+static GPU_LOSS_SEEN: AtomicBool = AtomicBool::new(false);
+
 /// Reports a panic the same way as a fatal start-up error, once.
 pub struct PanicReport;
 
@@ -78,11 +110,88 @@ impl PanicReport {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             previous(info);
-            tracing::error!("panic: {info}");
-            if !SHOWN.swap(true, Ordering::Relaxed) {
-                Notice::show(&strings::startup_panic(&info.to_string()));
-            }
+            Self::report(&info.to_string(), &SHOWN, &GPU_LOSS_SEEN, Notice::show);
         }));
+    }
+
+    /// Logs the panic. A lost graphics device is only noted: the panic runs on the UI thread
+    /// inside the window procedure, and a modal box there would leave the window undrawn until
+    /// it is dismissed; the exit path shows the message after the event loop has ended.
+    fn report(text: &str, shown: &AtomicBool, gpu_loss: &AtomicBool, show: fn(&str)) {
+        if PanicKind::of(text) == PanicKind::GpuDeviceLost {
+            tracing::error!(target: "transitus::graphics", "graphics device lost during drawing: {text}");
+            gpu_loss.store(true, Ordering::Relaxed);
+            return;
+        }
+        tracing::error!("panic: {text}");
+        if !shown.swap(true, Ordering::Relaxed) {
+            show(&strings::startup_panic(text));
+        }
+    }
+}
+
+/// Exit code after a lost graphics device unwound out of the event loop.
+pub const EXIT_GPU_LOST: u8 = 76;
+
+/// Exit code of the watchdog restarting Transitus after the UI thread stopped running.
+pub const EXIT_UI_STALLED: u8 = 77;
+
+/// Runs the GUI so that a lost graphics device ends in [`after_gpu_loss_exit`] instead of a
+/// panic.
+pub struct GpuLossGuard;
+
+impl GpuLossGuard {
+    /// `None` when the run ended in a lost graphics device; every other panic continues
+    /// unwinding.
+    pub fn run<T>(run: impl FnOnce() -> T) -> Option<T> {
+        Self::run_with(&GPU_LOSS_SEEN, run, after_gpu_loss_exit)
+    }
+
+    fn run_with<T>(
+        gpu_loss: &AtomicBool,
+        run: impl FnOnce() -> T,
+        after_loss: impl FnOnce(),
+    ) -> Option<T> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+            Ok(value) => Some(value),
+            Err(payload) if gpu_loss.load(Ordering::Relaxed) => {
+                drop(payload);
+                after_loss();
+                None
+            }
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+}
+
+/// Forgets a lost graphics device that was recovered from, so a later unrelated panic is reported
+/// as what it is.
+pub fn forget_gpu_loss() {
+    GPU_LOSS_SEEN.store(false, Ordering::Relaxed);
+}
+
+/// What happens once the event loop is gone after a lost graphics device: Transitus starts
+/// again (the loop guard allows that once in a row), else the user is told.
+pub fn after_gpu_loss_exit() {
+    match GpuRelaunch::relaunch_this_process() {
+        Ok(()) => tracing::info!("restarting after the graphics device loss"),
+        Err(reason) => {
+            tracing::error!("not restarting after the graphics device loss: {reason}");
+            Notice::show(strings::GPU_LOST_EXIT);
+        }
+    }
+}
+
+/// Asks the user a yes/no question natively, from any thread. `false` where no box can be shown.
+pub fn ask_yes_no(question: &str) -> bool {
+    #[cfg(windows)]
+    {
+        win::yes_no_box(question)
+    }
+    #[cfg(not(windows))]
+    {
+        tracing::warn!("{question}");
+        false
     }
 }
 
@@ -123,7 +232,8 @@ mod win {
         STD_OUTPUT_HANDLE, SetStdHandle,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
+        IDYES, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+        MessageBoxW,
     };
 
     use crate::strings;
@@ -175,6 +285,20 @@ mod win {
             )
         };
         (handle != INVALID_HANDLE_VALUE).then_some(handle)
+    }
+
+    pub(super) fn yes_no_box(question: &str) -> bool {
+        let (text, title) = (wide(question), wide(strings::STARTUP_TITLE));
+        // SAFETY: both strings are NUL-terminated UTF-16 that outlive the call; no owner window.
+        let answer = unsafe {
+            MessageBoxW(
+                ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
+            )
+        };
+        answer == IDYES
     }
 
     pub(super) fn message_box(message: &str) {
@@ -233,5 +357,122 @@ mod tests {
             "--e2e-update",
             "check"
         ])));
+    }
+
+    const LOST_PRESENT: &str =
+        "Error in Surface::present: Validation Error\n\nCaused by:\n  Parent device is lost\n";
+    const LOST_DISCARD: &str = "Error in Surface::discard_texture: Validation Error\n\nCaused by:\n  Parent device is lost\n";
+
+    #[test]
+    fn the_wgpu_loss_messages_are_a_lost_device() {
+        for message in [LOST_PRESENT, LOST_DISCARD] {
+            assert_eq!(
+                PanicKind::of(message),
+                PanicKind::GpuDeviceLost,
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_panics_are_not_a_lost_device() {
+        for message in [
+            "index out of bounds: the len is 3 but the index is 5",
+            "Error in Surface::configure: Validation Error\n\nCaused by:\n  Invalid surface\n",
+        ] {
+            assert_eq!(PanicKind::of(message), PanicKind::Other, "{message}");
+        }
+    }
+
+    #[test]
+    fn a_lost_device_panic_is_logged_but_shows_no_box() {
+        static SHOWN_BOXES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn sink(_: &str) {
+            SHOWN_BOXES.fetch_add(1, Ordering::Relaxed);
+        }
+        let capture = crate::session_lock::tests::Capture::global();
+        let (shown, seen) = (AtomicBool::new(false), AtomicBool::new(false));
+
+        PanicReport::report(
+            &format!("hook-gpu-probe {LOST_PRESENT}"),
+            &shown,
+            &seen,
+            sink,
+        );
+
+        assert_eq!(SHOWN_BOXES.load(Ordering::Relaxed), 0);
+        assert!(seen.load(Ordering::Relaxed));
+        assert!(!shown.load(Ordering::Relaxed));
+        let logged = capture.logged();
+        let line = logged
+            .lines()
+            .find(|line| line.contains("hook-gpu-probe"))
+            .expect("the loss is logged");
+        assert!(line.contains("ERROR"), "{line}");
+        assert!(line.contains("transitus::graphics"), "{line}");
+        assert!(
+            line.contains("graphics device lost during drawing"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn another_panic_shows_the_box_once() {
+        static SHOWN_BOXES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn sink(_: &str) {
+            SHOWN_BOXES.fetch_add(1, Ordering::Relaxed);
+        }
+        let (shown, seen) = (AtomicBool::new(false), AtomicBool::new(false));
+
+        PanicReport::report("index out of bounds", &shown, &seen, sink);
+        PanicReport::report("index out of bounds", &shown, &seen, sink);
+
+        assert_eq!(SHOWN_BOXES.load(Ordering::Relaxed), 1);
+        assert!(!seen.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_lost_device_unwind_takes_the_exit_path() {
+        let seen = AtomicBool::new(true);
+        let mut exited = false;
+
+        let outcome = GpuLossGuard::run_with(
+            &seen,
+            || -> u8 { panic!("{LOST_PRESENT}") },
+            || {
+                exited = true;
+            },
+        );
+
+        assert_eq!(outcome, None);
+        assert!(exited);
+    }
+
+    #[test]
+    fn a_finished_run_returns_its_value() {
+        let seen = AtomicBool::new(false);
+
+        assert_eq!(
+            GpuLossGuard::run_with(&seen, || 7, || panic!("not a loss")),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn another_panic_keeps_unwinding() {
+        let seen = AtomicBool::new(false);
+        let mut exited = false;
+
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            GpuLossGuard::run_with(
+                &seen,
+                || -> u8 { panic!("plain failure") },
+                || exited = true,
+            )
+        }));
+
+        let payload = unwound.expect_err("the panic is resumed");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"plain failure"));
+        assert!(!exited);
     }
 }

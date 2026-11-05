@@ -147,6 +147,7 @@ impl Fixture {
 
 fn session(name: &str, profile: Option<ProtocolProfileId>) -> Session {
     Session {
+        accent: None,
         id: SessionId::random(),
         name: name.to_owned(),
         folder: None,

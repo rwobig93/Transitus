@@ -25,6 +25,7 @@ pub fn session(name: &str, folder: FolderId, host: &str, tags: &[&str]) -> Sessi
 /// A session at the top level, outside any folder.
 pub fn root_session(name: &str, host: &str, tags: &[&str]) -> Session {
     Session {
+        accent: None,
         id: SessionId::random(),
         name: name.to_owned(),
         folder: None,

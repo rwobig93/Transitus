@@ -15,11 +15,14 @@ use iced::widget::row;
 use iced::{Element, Task};
 use tokio::sync::mpsc;
 use transitus_core::model::RdpBarPosition;
+use transitus_rdp::RdpInput;
 
+use super::keys::RdpKeyStrokes;
 use crate::dialogs::ModalKeys;
 use crate::session::connect::{ConnectionState, DisconnectReason};
 use crate::strings;
 use crate::style;
+use crate::vnc::input::{MAX_EVENTS, Refusal};
 use crate::widgets::action_bar::{KeyCombo, TabBar};
 use crate::widgets::connecting::{ConnectClock, ConnectingView};
 use crate::widgets::failure_panel::{FailurePanel, FailureReport};
@@ -100,6 +103,8 @@ pub struct Snapshot {
     pub clock: Option<ConnectClock>,
     /// The refused sign-in was the RD Gateway's, not the server's.
     pub gateway_refused: bool,
+    /// Where input for the server goes while a session exists.
+    pub input: Option<RdpInput>,
 }
 
 impl Default for Snapshot {
@@ -112,6 +117,7 @@ impl Default for Snapshot {
             awaiting_start: true,
             clock: None,
             gateway_refused: false,
+            input: None,
         }
     }
 }
@@ -283,6 +289,31 @@ impl RdpTab {
             .clone()
     }
 
+    /// Why typed text and keys cannot go to the desktop now: only a connected session that shows
+    /// the desktop takes them, so a tab that is connecting, asking a question or reconnecting is
+    /// never typed into.
+    pub fn refusal(&self) -> Option<Refusal> {
+        let snapshot = self.snapshot();
+        (!snapshot.sends_keys() || snapshot.input.is_none()).then_some(Refusal::NotConnected)
+    }
+
+    /// Types `strokes` into the desktop as if on its keyboard. Nothing is sent unless all of it
+    /// can be.
+    pub fn type_keys(&self, strokes: &RdpKeyStrokes) -> Result<(), Refusal> {
+        if let Some(refusal) = self.refusal() {
+            return Err(refusal);
+        }
+        let input = self.snapshot().input.ok_or(Refusal::NotConnected)?;
+        if strokes.events().len() > MAX_EVENTS {
+            return Err(Refusal::QueueFull);
+        }
+        if strokes.events().is_empty() || input.send(strokes.events().to_vec()) {
+            Ok(())
+        } else {
+            Err(Refusal::QueueFull)
+        }
+    }
+
     /// The body when it is not the display: the failure panel, else the connecting view.
     fn panel(&self, snapshot: &Snapshot) -> Element<'static, workspace::Message> {
         let id = self.display;
@@ -366,6 +397,80 @@ mod tests {
     fn the_tab_keeps_the_kind_of_its_content() {
         let content = Content::RemoteDisplay(Box::new(RemoteDisplay::blank()));
         assert_eq!(KIND, content.kind());
+    }
+
+    fn tab_with(snapshot: Snapshot) -> RdpTab {
+        let (sender, _receiver) = mpsc::unbounded_channel();
+        let tab = RdpTab::new(TabId::test(1), 1, sender);
+        *tab.shared().lock().expect("snapshot") = snapshot;
+        tab
+    }
+
+    fn connected_with(input: Option<RdpInput>) -> Snapshot {
+        Snapshot {
+            state: ConnectionState::Connected,
+            first_frame: true,
+            awaiting_start: false,
+            input,
+            ..Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn only_a_connected_desktop_takes_typed_keys() {
+        use crate::vnc::input::Refusal;
+        use transitus_core::button_bar::Piece;
+
+        let strokes = RdpKeyStrokes::from_pieces(&[Piece::Text("aB1!".into())]);
+        let (input, mut probe) = RdpInput::detached();
+
+        let waiting = tab_with(Snapshot {
+            input: Some(input.clone()),
+            ..Snapshot::default()
+        });
+        assert_eq!(waiting.type_keys(&strokes), Err(Refusal::NotConnected));
+        let connecting = tab_with(Snapshot {
+            awaiting_start: false,
+            input: Some(input.clone()),
+            ..Snapshot::default()
+        });
+        assert_eq!(connecting.type_keys(&strokes), Err(Refusal::NotConnected));
+        let reconnecting = tab_with(Snapshot {
+            state: ConnectionState::Reconnecting,
+            ..connected_with(Some(input.clone()))
+        });
+        assert_eq!(reconnecting.type_keys(&strokes), Err(Refusal::NotConnected));
+        let dropped = tab_with(Snapshot {
+            state: ConnectionState::Disconnected(DisconnectReason::ClosedByUser),
+            ..connected_with(Some(input.clone()))
+        });
+        assert_eq!(dropped.type_keys(&strokes), Err(Refusal::NotConnected));
+        let no_session = tab_with(connected_with(None));
+        assert_eq!(no_session.type_keys(&strokes), Err(Refusal::NotConnected));
+        assert!(probe.sent().is_empty(), "a refused send reaches nothing");
+
+        let ready = tab_with(connected_with(Some(input)));
+        assert_eq!(ready.refusal(), None);
+        assert_eq!(ready.type_keys(&strokes), Ok(()));
+        assert_eq!(probe.sent(), [strokes.events().to_vec()]);
+    }
+
+    #[test]
+    fn text_over_the_limit_is_refused_whole() {
+        use crate::vnc::input::{MAX_EVENTS, Refusal};
+        use transitus_core::button_bar::Piece;
+
+        let (input, mut probe) = RdpInput::detached();
+        let tab = tab_with(connected_with(Some(input)));
+        let long = "x".repeat(MAX_EVENTS / 2 + 1);
+        let strokes = RdpKeyStrokes::from_pieces(&[Piece::Text(long.into())]);
+        assert!(strokes.events().len() > MAX_EVENTS);
+        assert_eq!(tab.type_keys(&strokes), Err(Refusal::QueueFull));
+        assert!(probe.sent().is_empty(), "nothing of it was typed");
+
+        let fits = "x".repeat(MAX_EVENTS / 2);
+        let strokes = RdpKeyStrokes::from_pieces(&[Piece::Text(fits.into())]);
+        assert_eq!(tab.type_keys(&strokes), Ok(()));
     }
 
     fn disconnected(reason: DisconnectReason) -> Snapshot {

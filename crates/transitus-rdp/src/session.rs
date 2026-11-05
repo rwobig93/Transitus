@@ -188,6 +188,49 @@ enum Command {
     Clipboard(ClipboardCommand),
 }
 
+/// Sends input to a session without owning it. Clones reach the same session.
+#[derive(Clone, Debug)]
+pub struct RdpInput {
+    commands: mpsc::Sender<Command>,
+}
+
+impl RdpInput {
+    /// A handle to nothing, and what it was sent: for tests of code that types into a session.
+    pub fn detached() -> (Self, InputProbe) {
+        let (commands, received) = mpsc::channel(COMMAND_CAPACITY);
+        (Self { commands }, InputProbe(received))
+    }
+
+    /// Queues `events`; false when the queue is full or the session ended.
+    pub fn send(&self, events: Vec<RemoteInputEvent>) -> bool {
+        self.commands.try_send(Command::Input(events)).is_ok()
+    }
+}
+
+impl PartialEq for RdpInput {
+    fn eq(&self, other: &Self) -> bool {
+        self.commands.same_channel(&other.commands)
+    }
+}
+
+impl Eq for RdpInput {}
+
+/// What a [`RdpInput::detached`] handle was sent.
+pub struct InputProbe(mpsc::Receiver<Command>);
+
+impl InputProbe {
+    /// The events of every send so far, in order.
+    pub fn sent(&mut self) -> Vec<Vec<RemoteInputEvent>> {
+        let mut sent = Vec::new();
+        while let Ok(command) = self.0.try_recv() {
+            if let Command::Input(events) = command {
+                sent.push(events);
+            }
+        }
+        sent
+    }
+}
+
 /// A running RDP session. See the module docs.
 ///
 /// Each session runs on its own thread with a single-threaded tokio runtime: IronRDP's
@@ -289,6 +332,13 @@ impl RdpSession {
             },
             event_rx,
         ))
+    }
+
+    /// A handle that sends input to this session from elsewhere, for as long as it runs.
+    pub fn input(&self) -> RdpInput {
+        RdpInput {
+            commands: self.commands.clone(),
+        }
     }
 
     /// Sends input to the server; false when the queue is full or the session ended.

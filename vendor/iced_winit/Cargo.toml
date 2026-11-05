@@ -1,0 +1,166 @@
+# Vendored iced_winit 0.14.1 (crates.io, MIT, iced-rs, git 38237dd2), patched in via
+# `[patch.crates-io]` in the root Cargo.toml. Keep until the iced migration (iced stays on 0.14,
+# D24): remove this directory and the patch entry once the iced in use rebuilds its renderer
+# after a lost device without closing windows, together with vendor/iced_wgpu.
+#
+# Why: iced_winit 0.14 recreates a lost surface with the same, dead compositor and retries
+# `Other`/`Timeout` present errors every frame, so a lost device (driver update, TDR, adapter
+# reset) spins the event loop and leaves every window empty; the only built-in rebuild is
+# closing every window, which changes every window id.
+#
+# Changes against the published crate (everything else is the crates.io source as published;
+# src/ and README.md are verbatim apart from the files below; LICENSE is iced's MIT licence
+# from the iced 0.14.0 package, which iced_winit does not ship):
+#   - src/recovery.rs (new): `Recovery` feeds `transitus_gpu_recovery::RebuildPolicy` with the
+#     loss generation, rebuild requests, retry timers and present results, wakes the loop for
+#     retries and reports every outcome; logs on target `iced_winit::recovery`
+#   - src/lib.rs: `create_compositor` (shared by the first window and the rebuild);
+#     `rebuild_renderer` (new compositor from the first window, then per window a new surface
+#     and renderer, the old compositor dropped last), run at the top of every loop iteration
+#     when due, followed by rebuilding the user interfaces from their caches; `RedrawRequested`
+#     skips presenting while no live renderer exists; present errors go through `Recovery`
+#     (surface recovery at most once per second per window as upstream iced#3478, `Timeout`
+#     redraws only, `OutOfMemory` still panics, the `Error .. when presenting surface.` line is
+#     unchanged for `Timeout` and `Other`); not compiled for wasm32
+#   - src/window.rs: `Window::recreate_surface` (drops the old surface before configuring the
+#     new one: one swapchain per native window) and `Window::rebuild_graphics`
+#   - this file: the `transitus-gpu-recovery` dependency; `deprecated = "allow"` (upstream
+#     calls the `try_next` the locked futures-channel deprecates); this header replaces cargo's
+#     generated one
+# Cargo.lock, Cargo.toml.orig and .cargo_vcs_info.json of the package are omitted.
+
+[package]
+edition = "2024"
+name = "iced_winit"
+version = "0.14.1"
+authors = ["Héctor Ramón Jiménez <hector@hecrj.dev>"]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "A runtime for iced on top of winit"
+homepage = "https://iced.rs"
+readme = "README.md"
+keywords = [
+    "gui",
+    "ui",
+    "graphics",
+    "interface",
+    "widgets",
+]
+categories = ["gui"]
+license = "MIT"
+repository = "https://github.com/iced-rs/iced"
+
+[features]
+debug = ["iced_debug/enable"]
+default = [
+    "x11",
+    "wayland",
+]
+linux-theme-detection = [
+    "dep:mundy",
+    "mundy/async-io",
+    "mundy/color-scheme",
+]
+sysinfo = ["dep:sysinfo"]
+unconditional-rendering = []
+wayland = [
+    "winit/wayland",
+    "winit/wayland-dlopen",
+    "winit/wayland-csd-adwaita",
+    "window_clipboard/wayland",
+]
+x11 = [
+    "winit/x11",
+    "window_clipboard/x11",
+]
+
+[lib]
+name = "iced_winit"
+path = "src/lib.rs"
+
+[dependencies.iced_debug]
+version = "0.14.0"
+
+[dependencies.iced_program]
+version = "0.14.0"
+
+[dependencies.log]
+version = "0.4"
+
+[dependencies.rustc-hash]
+version = "2.0"
+
+[dependencies.sysinfo]
+version = "0.33"
+optional = true
+
+[dependencies.thiserror]
+version = "2"
+
+[dependencies.tracing]
+version = "0.1"
+
+[dependencies.transitus-gpu-recovery]
+version = "0.1.0"
+path = "../../crates/transitus-gpu-recovery"
+
+[dependencies.window_clipboard]
+version = "0.5"
+default-features = false
+
+[dependencies.winit]
+version = "0.30"
+features = ["rwh_06"]
+default-features = false
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.wasm-bindgen-futures]
+version = "0.4"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.web-sys]
+version = "0.3.69"
+features = [
+    "Document",
+    "Window",
+    "HtmlCanvasElement",
+]
+
+[target.'cfg(target_os = "linux")'.dependencies.mundy]
+version = "0.2"
+optional = true
+default-features = false
+
+[lints.clippy]
+default_trait_access = "deny"
+filter_map_next = "deny"
+from_over_into = "deny"
+large-enum-variant = "allow"
+manual_let_else = "deny"
+map-entry = "allow"
+match-wildcard-for-single-variants = "deny"
+needless_borrow = "deny"
+new_without_default = "deny"
+redundant-closure-for-method-calls = "deny"
+result_large_err = "allow"
+semicolon_if_nothing_returned = "deny"
+trivially-copy-pass-by-ref = "deny"
+type-complexity = "allow"
+unused_async = "deny"
+useless_conversion = "deny"
+
+[lints.rust]
+# The locked futures-channel deprecates `try_next`, which upstream still calls.
+deprecated = "allow"
+missing_docs = "deny"
+unsafe_code = "deny"
+unused_results = "deny"
+
+[lints.rust.rust_2018_idioms]
+level = "deny"
+priority = -1
+
+[lints.rustdoc]
+broken_intra_doc_links = "forbid"

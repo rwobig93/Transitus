@@ -6,6 +6,8 @@
 //!   keysyms and key tokens are key presses (`vnc::input::KeyStrokes`). Only a connected,
 //!   interactive tab takes them, so a tab that is still connecting, asking a question or
 //!   view-only is never typed into.
+//! - An RDP tab gets input events: text as Unicode key events and key tokens as scancodes
+//!   (`rdp_session::keys::RdpKeyStrokes`), under the same rule.
 //!
 //! [`SendSink`] is the seam the panels write through; [`SendTabs`] is the app's sink and the one
 //! place that knows which open tabs are send targets. [`UserSendTabs`] is what the user's own
@@ -17,6 +19,9 @@ use transitus_script::api;
 
 use super::button_bar_panel::ActiveSession;
 use crate::automation::holds::TabHolds;
+use crate::rdp_session::RdpKey;
+use crate::rdp_session::keys::RdpKeyStrokes;
+use crate::rdp_session::tab::RdpTab;
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
 use crate::vnc::VncKey;
@@ -32,6 +37,8 @@ pub enum TabKind {
     Terminal,
     /// A VNC desktop: key events.
     Vnc,
+    /// An RDP desktop: input events.
+    Rdp,
 }
 
 /// Where sent text is written: the open tabs in the app, a recorder in tests.
@@ -43,7 +50,7 @@ pub trait SendSink {
     /// queue is full.
     fn send(&self, tab: TabId, bytes: &[u8]) -> bool;
 
-    /// Types `pieces` into a VNC tab; the number of characters that have no key and were left
+    /// Types `pieces` into a VNC or RDP tab; the number of characters that have no key and were left
     /// out, or why nothing was typed.
     fn type_pieces(&self, tab: TabId, pieces: &[Piece<'_>]) -> Result<usize, Refusal>;
 
@@ -157,7 +164,7 @@ impl<'a> ByteKeys<'a> {
     }
 }
 
-/// The open tabs as send targets: terminal sessions and VNC tabs.
+/// The open tabs as send targets: terminal sessions, VNC tabs and RDP tabs.
 #[derive(Clone, Copy)]
 pub struct SendTabs<'a> {
     windows: &'a WindowModes,
@@ -173,15 +180,19 @@ impl<'a> SendTabs<'a> {
     pub fn classify(&self, tab: &Tab) -> Option<TabKind> {
         if tab.chrome_as::<VncTab>().is_some() {
             Some(TabKind::Vnc)
+        } else if tab.chrome_as::<RdpTab>().is_some() {
+            Some(TabKind::Rdp)
         } else {
             self.sessions.spec(tab.id()).map(|_| TabKind::Terminal)
         }
     }
 
-    /// Why `tab` cannot be sent to now: only VNC tabs have a reason, since a terminal tab that is
-    /// not connected is reported when the send reaches it.
+    /// Why `tab` cannot be sent to now: only desktop tabs have a reason, since a terminal tab
+    /// that is not connected is reported when the send reaches it.
     pub fn refusal(&self, tab: &Tab) -> Option<Refusal> {
-        tab.chrome_as::<VncTab>().and_then(VncTab::refusal)
+        tab.chrome_as::<VncTab>()
+            .and_then(VncTab::refusal)
+            .or_else(|| tab.chrome_as::<RdpTab>().and_then(RdpTab::refusal))
     }
 
     /// The saved session `tab` was connected from, `None` for a quick connect.
@@ -191,6 +202,12 @@ impl<'a> SendTabs<'a> {
                 VncKey::Saved(id) => Some(id),
                 VncKey::Quick { .. } => None,
             },
+            None if tab.chrome_as::<RdpTab>().is_some() => {
+                match tab.session()?.parse::<RdpKey>().ok()? {
+                    RdpKey::Saved(id) => Some(id),
+                    RdpKey::Quick { .. } => None,
+                }
+            }
             None => match self.sessions.spec(tab.id()) {
                 Some(spec) => match spec.key {
                     SessionKey::Saved(id) => Some(id),
@@ -222,10 +239,13 @@ impl SendSink for SendTabs<'_> {
     }
 
     fn type_pieces(&self, tab: TabId, pieces: &[Piece<'_>]) -> Result<usize, Refusal> {
-        let vnc = self
-            .tab(tab)
-            .and_then(Tab::chrome_as::<VncTab>)
-            .ok_or(Refusal::NotConnected)?;
+        let tab = self.tab(tab).ok_or(Refusal::NotConnected)?;
+        if let Some(rdp) = tab.chrome_as::<RdpTab>() {
+            let strokes = RdpKeyStrokes::from_pieces(pieces);
+            rdp.type_keys(&strokes)?;
+            return Ok(strokes.skipped());
+        }
+        let vnc = tab.chrome_as::<VncTab>().ok_or(Refusal::NotConnected)?;
         let strokes = KeyStrokes::from_pieces(pieces);
         vnc.type_keys(&strokes)?;
         Ok(strokes.skipped())
@@ -233,13 +253,18 @@ impl SendSink for SendTabs<'_> {
 
     fn session(&self, tab: TabId) -> Option<ActiveSession> {
         let found = self.tab(tab)?;
-        match found.chrome_as::<VncTab>() {
-            Some(vnc) => Some(ActiveSession::from_vnc(
+        match (found.chrome_as::<VncTab>(), found.chrome_as::<RdpTab>()) {
+            (Some(vnc), _) => Some(ActiveSession::from_vnc(
                 found,
                 vnc,
                 self.saved_session(found),
             )),
-            None => ActiveSession::from_sessions(tab, self.sessions)
+            (None, Some(rdp)) => Some(ActiveSession::from_rdp(
+                found,
+                rdp,
+                self.saved_session(found),
+            )),
+            (None, None) => ActiveSession::from_sessions(tab, self.sessions)
                 .or_else(|| Some(ActiveSession::of_tab(found, self.saved_session(found)))),
         }
     }
@@ -368,5 +393,155 @@ mod tests {
     fn bytes_that_are_not_text_cannot_be_typed() {
         assert!(ByteKeys::new(b"ok\xff").pieces().is_err());
         assert!(ByteKeys::new(&[0xc3]).pieces().is_err());
+    }
+
+    /// Open tabs of one terminal-less workspace: an RDP tab connected from saved session `id`,
+    /// with the handle the test reads what was typed from.
+    struct RdpHarness {
+        windows: WindowModes,
+        sessions: Sessions,
+        tab: TabId,
+        saved: SessionId,
+        snapshot: crate::rdp_session::tab::SharedSnapshot,
+        probe: transitus_rdp::InputProbe,
+        input: transitus_rdp::RdpInput,
+    }
+
+    impl RdpHarness {
+        fn new() -> Self {
+            use transitus_core::settings::WindowMode;
+
+            use crate::session::test_support::policy;
+            use crate::widgets::remote_display::RemoteDisplay;
+            use crate::workspace::Content;
+
+            let (mut windows, _) = WindowModes::new(WindowMode::Central, policy());
+            let main = windows.main_window();
+            let workspace = windows.workspace_mut(main).expect("main workspace");
+            workspace.close_all();
+            let saved = SessionId::random();
+            let display = RemoteDisplay::blank();
+            let display_id = display.id();
+            let tab = workspace.open_content(
+                "desk",
+                Some(RdpKey::Saved(saved).to_string()),
+                Content::RemoteDisplay(Box::new(display)),
+            );
+            let (actions, _) = tokio::sync::mpsc::unbounded_channel();
+            let chrome = RdpTab::new(tab, display_id, actions);
+            let snapshot = chrome.shared();
+            assert!(windows.attach_chrome(tab, Box::new(chrome)));
+            let (input, probe) = transitus_rdp::RdpInput::detached();
+            Self {
+                windows,
+                sessions: Sessions::new(policy()),
+                tab,
+                saved,
+                snapshot,
+                probe,
+                input,
+            }
+        }
+
+        fn connect(&self) {
+            use crate::rdp_session::tab::Snapshot;
+            use crate::session::connect::ConnectionState;
+
+            *self.snapshot.lock().expect("snapshot") = Snapshot {
+                state: ConnectionState::Connected,
+                first_frame: true,
+                awaiting_start: false,
+                input: Some(self.input.clone()),
+                ..Snapshot::default()
+            };
+        }
+    }
+
+    #[test]
+    fn an_rdp_tab_is_a_send_target_that_takes_typed_keys_once_connected() {
+        use crate::automation::tab_needs::TabNeeds;
+        use crate::panels::button_gate::{ButtonGate, FocusKind};
+        use transitus_core::button_bar::{ButtonAction, EscapedString};
+
+        let mut h = RdpHarness::new();
+        let tabs = SendTabs::new(&h.windows, &h.sessions);
+        let pieces = [Piece::Text("aB1!".into()), Piece::Key(KeyToken::Ctrl('c'))];
+        assert_eq!(tabs.kind(h.tab), Some(TabKind::Rdp));
+        assert_eq!(
+            tabs.type_pieces(h.tab, &pieces),
+            Err(Refusal::NotConnected),
+            "a tab that is still connecting is never typed into"
+        );
+        let waiting = tabs.session(h.tab).expect("the tab");
+        assert_eq!(waiting.focus, FocusKind::Rdp);
+        assert_eq!(waiting.session, Some(h.saved));
+        let needs = TabNeeds::default();
+        let button = ButtonAction::SendString(EscapedString::parse("ls").expect("parses"));
+        assert_eq!(
+            ButtonGate::new(Some(&waiting), &needs).check(&button),
+            Err(crate::panels::button_gate::Reason::NotConnected)
+        );
+        assert!(h.probe.sent().is_empty());
+
+        h.connect();
+        let tabs = SendTabs::new(&h.windows, &h.sessions);
+        let ready = tabs.session(h.tab).expect("the tab");
+        assert_eq!(
+            ButtonGate::new(Some(&ready), &needs).check(&button),
+            Ok(()),
+            "a connected RDP tab takes string buttons"
+        );
+        assert_eq!(tabs.type_pieces(h.tab, &pieces), Ok(0));
+        let sent = h.probe.sent();
+        assert_eq!(sent.len(), 1, "one queued send, not one per key");
+        assert_eq!(
+            sent[0],
+            RdpKeyStrokes::from_pieces(&pieces).events().to_vec()
+        );
+
+        // A user send leaves a tab a script run holds alone.
+        let holds = TabHolds::default();
+        holds.hold(
+            api::TabId(h.tab.get()),
+            crate::automation::holds::Hold {
+                run: crate::automation::panel::RunId(1),
+                key: api::RunKey::generate(),
+                script: "wait.lua".into(),
+            },
+        );
+        let user = UserSendTabs::new(&h.windows, &h.sessions, &holds);
+        assert_eq!(user.type_pieces(h.tab, &pieces), Err(Refusal::Held));
+        assert!(h.probe.sent().is_empty(), "nothing reached the held tab");
+    }
+
+    #[test]
+    fn the_send_panel_lists_an_rdp_tab_as_a_target_only_when_it_takes_keys() {
+        use crate::panels::command_panel::OpenTabs;
+
+        let h = RdpHarness::new();
+        let waiting = OpenTabs::collect(&h.windows, &h.sessions);
+        assert_eq!(waiting.rows.len(), 1);
+        assert_eq!(waiting.rows[0].kind, TabKind::Rdp);
+        assert_eq!(waiting.rows[0].blocked, Some(Refusal::NotConnected));
+        assert!(waiting.context.window_tabs.is_empty());
+
+        h.connect();
+        let ready = OpenTabs::collect(&h.windows, &h.sessions);
+        assert_eq!(ready.rows[0].blocked, None);
+        assert_eq!(ready.context.window_tabs, [h.tab]);
+        assert_eq!(ready.context.saved_sessions, [(h.tab, h.saved)]);
+    }
+
+    #[test]
+    fn a_connected_rdp_tab_is_no_longer_left_out_of_a_group_send() {
+        use crate::panels::button_gate::NoTextTab;
+
+        let h = RdpHarness::new();
+        h.connect();
+        assert_eq!(
+            NoTextTab::collect(&h.windows, &h.sessions),
+            [],
+            "an RDP tab takes text, so a group click does not skip it"
+        );
     }
 }

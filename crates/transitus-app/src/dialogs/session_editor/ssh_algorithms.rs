@@ -725,6 +725,7 @@ mod tests {
         let mut ssh = SshSessionConfig::default();
         ssh.options.algorithm_override = Some(inline());
         let mut session = Session {
+            accent: None,
             id: SessionId::random(),
             name: "sw".to_owned(),
             folder: Some(FolderId::random()),

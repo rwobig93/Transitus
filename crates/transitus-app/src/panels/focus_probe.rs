@@ -133,6 +133,25 @@ impl<'a, M: 'a> Probe<'a, M> {
         self.ui.operate(&self.renderer, operation);
     }
 
+    /// Every text the view shows, in tree order.
+    pub fn texts(&mut self) -> Vec<String> {
+        struct Texts(Vec<String>);
+
+        impl Operation for Texts {
+            fn text(&mut self, _: Option<&Id>, _: Rectangle, text: &str) {
+                self.0.push(text.to_owned());
+            }
+
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+        }
+
+        let mut texts = Texts(Vec::new());
+        self.ui.operate(&self.renderer, &mut texts);
+        texts.0
+    }
+
     /// The id (as [`named`] prints it) of the focused widget.
     pub fn focused(&mut self) -> Option<String> {
         let mut seen = Seen::default();

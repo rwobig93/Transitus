@@ -173,6 +173,7 @@ impl SshConfigImporter {
             let (credential, entry) = Self::key_file(alias, &host);
             bundle.credentials.extend(entry);
             let mut session = Session {
+                accent: None,
                 id: alias.session_id(),
                 name: alias.name.clone(),
                 folder: Some(folder),

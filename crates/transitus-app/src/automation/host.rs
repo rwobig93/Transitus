@@ -355,7 +355,7 @@ impl Live<'_> {
                 ErrorKind::Unavailable,
                 "the tab is not connected or its input is full",
             )),
-            SendKind::Vnc => {
+            SendKind::Vnc | SendKind::Rdp => {
                 let pieces = ByteKeys::new(bytes).pieces().map_err(|_| {
                     ApiError::invalid("a VNC tab takes text and keys, not bytes that are not UTF-8")
                 })?;
@@ -364,7 +364,10 @@ impl Live<'_> {
                         skipped: u32::try_from(skipped).unwrap_or(u32::MAX),
                     })
                     .map_err(|refusal| {
-                        ApiError::new(ErrorKind::Unavailable, strings::vnc_send_refused(refusal))
+                        ApiError::new(
+                            ErrorKind::Unavailable,
+                            strings::desktop_send_refused(kind == SendKind::Rdp, refusal),
+                        )
                     })
             }
         }

@@ -288,6 +288,7 @@ fn uses_tells_whether_a_resolved_choice_needs_a_value() {
 #[test]
 fn the_context_of_a_session_reads_its_endpoint_and_protocol() {
     let session = |protocol| Session {
+        accent: None,
         id: SessionId::random(),
         name: "s".to_owned(),
         folder: Some(FolderId::random()),

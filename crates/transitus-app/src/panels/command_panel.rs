@@ -328,10 +328,10 @@ pub struct Dispatch {
     targets: Vec<TabId>,
     /// What terminal tabs are written.
     bytes: Vec<u8>,
-    /// What VNC tabs are typed.
+    /// What VNC and RDP tabs are typed.
     pieces: Vec<Piece<'static>>,
-    /// How many of the targets are VNC tabs.
-    vnc: usize,
+    /// How many of the targets are VNC or RDP tabs.
+    desktops: usize,
     /// What was typed, for the history.
     text: String,
 }
@@ -373,7 +373,7 @@ impl Dispatch {
             }
             let skipped = match sink.kind(*tab) {
                 Some(TabKind::Terminal) => sink.send(*tab, &self.bytes).then_some(0),
-                Some(TabKind::Vnc) => sink.type_pieces(*tab, &self.pieces).ok(),
+                Some(TabKind::Vnc | TabKind::Rdp) => sink.type_pieces(*tab, &self.pieces).ok(),
                 None => None,
             };
             match skipped {
@@ -543,7 +543,7 @@ impl CommandPanel {
         let mut notice = strings::command_sent(delivery.sent, delivery.failed);
         if delivery.skipped > 0 {
             notice.push_str("; ");
-            notice.push_str(&strings::vnc_keys_skipped(delivery.skipped));
+            notice.push_str(&strings::desktop_keys_skipped(delivery.skipped));
         }
         if delivery.busy > 0 {
             notice.push_str("; ");
@@ -733,17 +733,17 @@ impl CommandPanel {
         let (Ok(bytes), Ok(pieces)) = (mode.encode(text), mode.pieces(text)) else {
             return None;
         };
-        let vnc = self
+        let desktops = self
             .open
             .rows
             .iter()
-            .filter(|row| row.kind == TabKind::Vnc && targets.contains(&row.id))
+            .filter(|row| row.kind != TabKind::Terminal && targets.contains(&row.id))
             .count();
         let dispatch = Dispatch {
             targets,
             bytes,
             pieces: pieces.into_iter().map(Piece::into_owned).collect(),
-            vnc,
+            desktops,
             text: text.to_owned(),
         };
         if self.prefs.needs_confirmation(dispatch.targets.len()) {
@@ -965,7 +965,7 @@ impl CommandPanel {
         let (title, text, confirm) = match self.pending.as_ref()? {
             Question::Send(pending) => (
                 strings::COMMAND_CONFIRM_TITLE,
-                strings::command_confirm(pending.targets.len(), pending.vnc),
+                strings::command_confirm(pending.targets.len(), pending.desktops),
                 strings::COMMAND_CONFIRM,
             ),
             Question::ClearHistory => (
@@ -1327,8 +1327,13 @@ impl CommandPanel {
             };
             let open = tab.blocked.is_none();
             let mut line = row![text(mark).size(TEXT_SIZE)];
-            if tab.kind == TabKind::Vnc {
-                line = line.push(text(strings::COMMAND_VNC_MARK).size(SMALL_TEXT_SIZE));
+            let mark = match tab.kind {
+                TabKind::Terminal => None,
+                TabKind::Vnc => Some(strings::COMMAND_VNC_MARK),
+                TabKind::Rdp => Some(strings::COMMAND_RDP_MARK),
+            };
+            if let Some(mark) = mark {
+                line = line.push(text(mark).size(SMALL_TEXT_SIZE));
             }
             line = line.push(text(tab.title.as_str()).size(TEXT_SIZE).width(Length::Fill));
             if let Some(reason) = tab.blocked {
@@ -2091,7 +2096,10 @@ mod tests {
         );
         panel.delivered(delivery);
         let notice = panel.notice().expect("a notice");
-        assert!(notice.contains(&strings::vnc_keys_skipped(2)), "{notice}");
+        assert!(
+            notice.contains(&strings::desktop_keys_skipped(2)),
+            "{notice}"
+        );
     }
 
     #[test]
@@ -2102,9 +2110,9 @@ mod tests {
 
         assert!(panel.update(Message::Send).is_none());
         let pending = pending_send(&panel);
-        assert_eq!((pending.targets.len(), pending.vnc), (3, 1));
-        assert!(strings::command_confirm(3, 1).contains(strings::VNC_TYPED_KEYS_HINT));
-        assert!(!strings::command_confirm(3, 0).contains(strings::VNC_TYPED_KEYS_HINT));
+        assert_eq!((pending.targets.len(), pending.desktops), (3, 1));
+        assert!(strings::command_confirm(3, 1).contains(strings::DESKTOP_TYPED_KEYS_HINT));
+        assert!(!strings::command_confirm(3, 0).contains(strings::DESKTOP_TYPED_KEYS_HINT));
         drop(panel.content());
         assert!(panel.update(Message::Confirm).is_some());
 
@@ -2112,7 +2120,7 @@ mod tests {
         terminals.prefs.confirm_threshold = 1;
         typed(&mut terminals, "reboot");
         assert!(terminals.update(Message::Send).is_none());
-        assert_eq!(pending_send(&terminals).vnc, 0);
+        assert_eq!(pending_send(&terminals).desktops, 0);
     }
 
     fn pending_send(panel: &CommandPanel) -> &Dispatch {
@@ -2120,6 +2128,41 @@ mod tests {
             Some(Question::Send(dispatch)) => dispatch,
             _ => panic!("a send waits for its answer"),
         }
+    }
+
+    #[test]
+    fn an_rdp_tab_among_the_targets_is_typed_into_and_counts_as_a_desktop() {
+        let (mut panel, tabs, _) = fake_tabs(3);
+        let mut open = panel.open.clone();
+        open.rows[1].kind = TabKind::Rdp;
+        panel.set_open(open);
+        panel.prefs.confirm_threshold = 1;
+        let _ = panel.update(Message::EndingChosen(LineEnding::Lf));
+        typed(&mut panel, "ls");
+        let sink = FakeSink::over(&panel);
+
+        assert!(panel.update(Message::Send).is_none(), "above the threshold");
+        assert_eq!(pending_send(&panel).desktops, 1);
+        let delivery = panel
+            .update(Message::Confirm)
+            .expect("confirmed")
+            .deliver(&sink);
+
+        assert_eq!(
+            delivery,
+            Delivery {
+                sent: 3,
+                failed: 0,
+                skipped: 0,
+                busy: 0,
+            }
+        );
+        assert!(sink.bytes_of(tabs[1]).is_empty(), "a desktop gets no bytes");
+        assert_eq!(
+            sink.typed_to(tabs[1]),
+            [Piece::Text("ls".into()), Piece::Key(KeyToken::Enter)]
+        );
+        assert_eq!(sink.bytes_of(tabs[0]), b"ls\n");
     }
 
     #[test]

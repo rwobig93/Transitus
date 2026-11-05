@@ -96,6 +96,7 @@ fn sftp_spec(server: &SshServer) -> ConnectSpec {
 
 fn scp_spec(server: &SshServer) -> ConnectSpec {
     let session = Session {
+        accent: None,
         id: SessionId::random(),
         name: "router".into(),
         folder: Some(FolderId::random()),
@@ -558,6 +559,7 @@ async fn a_reconnect_dials_the_saved_session_as_it_is_now() {
         })
     };
     let mut session = Session {
+        accent: None,
         id: SessionId::random(),
         name: "files".into(),
         folder: None,

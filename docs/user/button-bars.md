@@ -36,7 +36,7 @@ Bars are created and managed with **Edit bars...** (see [Managing bars](#managin
 4. Connect to a session and click **Show version**. The string is typed into the active session
 5. Click **Ping a host**. The panel asks for **Address** with `10.0.0.1` filled in. Answer it, then choose **Send**
 
-Buttons that send a string are enabled only when the target is a connected terminal session or VNC tab. To type a free line into several sessions use [Send to several sessions](broadcast.md)
+Buttons that send a string are enabled only when the target is a connected terminal session, VNC tab or RDP tab. To type a free line into several sessions use [Send to several sessions](broadcast.md)
 
 ## Which session a button sends to
 
@@ -50,15 +50,15 @@ A button the target tab cannot take is greyed out, and hovering it says why. The
 
 | Button | Disabled when |
 | --- | --- |
-| A string | The target is not a connected terminal, local shell or VNC tab: an RDP desktop or a file manager takes no text, and a tab that is not connected receives nothing |
+| A string | The target is not a connected terminal, local shell, VNC or RDP tab: a file manager takes no text, and a tab that is not connected receives nothing |
 | A script that acts on its own tab (its manifest has `tabs:read`, `tabs:write` or `tabs:exec` without `tabs:any`) | The target is an RDP desktop, a file manager or a tab that is not connected, or a local shell while the script lacks `tabs:local` for typing into it |
 | Any other script | Never: a script that needs no tab, may use any tab (`tabs:any`) or whose manifest cannot be read still runs, and reports at run time what it could not do |
 
 With a group chosen in **Send to**, string buttons stay enabled while at least one open session of the group takes text. Script buttons follow the target tab as above, whatever **Send to** says
 
-### Buttons on a VNC tab
+### Buttons on a VNC or RDP tab
 
-A VNC tab receives the string as typed keys, not as terminal bytes. Text is typed one character at a time with the keys of your keyboard layout, `{key:...}` tokens press that key (`{key:ctrl-c}` holds Ctrl, presses C and lets go), and `\r` and `\n` press Enter, `\t` Tab, and `\e` Esc. Variables, `{prompt:...}`, `{delay:...}`, `{vault:...}` and `{vault-user:...}` work as for terminals; a vault password or username is typed like any other text and never logged. A character that has no key, such as an emoji, is left out and the notice says how many. A VNC tab that is still connecting or is set to view only receives nothing, and the notice says why
+A VNC or RDP tab receives the string as typed keys, not as terminal bytes. Text is typed one character at a time with the keys of your keyboard layout, `{key:...}` tokens press that key (`{key:ctrl-c}` holds Ctrl, presses C and lets go), and `\r` and `\n` press Enter, `\t` Tab, and `\e` Esc. Variables, `{prompt:...}`, `{delay:...}`, `{vault:...}` and `{vault-user:...}` work as for terminals; a vault password or username is typed like any other text and never logged. A character that has no key, such as an emoji, is left out and the notice says how many. A VNC tab that is still connecting or is set to view only receives nothing, and so does an RDP tab that is still connecting, asking a question or reconnecting, and the notice says why. An RDP tab gets the text as Unicode key events, so it lands as typed whatever the remote keyboard layout is, and the `{key:...}` tokens as key presses. Script buttons that act on their own tab still do not reach an RDP tab
 
 ### Send to a group
 
@@ -67,8 +67,8 @@ When you have saved [groups](broadcast.md) in the send panel, a **Send to** list
 - Each session gets the string with its own `{host}`, `{port}`, `{user}` and `{session}`, and a `{delay}` pauses each session on its own
 - A `{prompt:...}` is asked once and the answer goes to every session
 - Sessions of the group that are open but not connected are skipped, and the notice names them, for example `Sent to 2 sessions; not connected: sw3`
-- Open RDP and file manager tabs of the group take no text and are skipped too, and the notice names them, for example `Sent to 2 sessions; takes no text: desk`
-- A send to more sessions than the confirmation threshold of the send panel asks first: `Send Show version to 8 sessions?`. The threshold is the one in the send panel's settings (1 by default, 0 never asks). When a VNC tab is among them the question adds `VNC tabs receive typed keys`
+- Open file manager tabs of the group take no text and are skipped too, and the notice names them, for example `Sent to 2 sessions; takes no text: desk`
+- A send to more sessions than the confirmation threshold of the send panel asks first: `Send Show version to 8 sessions?`. The threshold is the one in the send panel's settings (1 by default, 0 never asks). When a VNC or RDP tab is among them the question adds `VNC and RDP tabs receive typed keys`
 - If no session of the group is open, nothing is sent and the notice says so
 
 Script buttons run once, whatever **Send to** says. A script button's run holds its tab until it ends, so nothing is typed into that tab meanwhile, see [While a script runs](scripting.md#while-a-script-runs)
@@ -206,7 +206,7 @@ A credential without a password (an SSH key) or without a username reports `A cr
 | "The clipboard has no text to import" | Empty clipboard | Copy the bar text first |
 | "Not a button bar file: ..." | The text is not valid bar TOML, or a string does not parse | Fix the line the message names |
 | "Button bar file format N is not supported" | Wrong `format` | Use `format = 1` |
-| Buttons are greyed out | The target tab cannot take them, for example an RDP desktop, a file manager or a tab that is not connected | Hover a button to read the reason, then select a connected terminal or VNC tab, or choose a group in **Send to**. See [When buttons are disabled](#when-buttons-are-disabled) |
+| Buttons are greyed out | The target tab cannot take them, for example a file manager or a tab that is not connected | Hover a button to read the reason, then select a connected terminal, VNC or RDP tab, or choose a group in **Send to**. See [When buttons are disabled](#when-buttons-are-disabled) |
 | "No session of the group is open" | None of the group's saved sessions has an open tab | Connect to a session of the group |
 | "Button N (label): The text is not valid: ..." when saving | The text of that button has a mistake | Fix the text the message names |
 | "Button N (label): The script ... is not in the script library" when saving | The script was removed or renamed | Pick another script, or put it back in the scripts folder and return to the profile editors window |

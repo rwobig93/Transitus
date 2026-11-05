@@ -51,7 +51,7 @@ use std::path::{Path, PathBuf};
 use iced::theme::{Mode, Palette, palette};
 use iced::{Color, Font};
 use serde::{Deserialize, Serialize};
-use transitus_core::model::{ColorProfile, Rgb as ProfileRgb};
+use transitus_core::model::{ColorProfile, Rgb as ProfileRgb, SessionAccent};
 use transitus_core::settings::ThemeChoice;
 use transitus_term::osc::Rgb;
 
@@ -596,6 +596,38 @@ impl Derived {
         Self::toward(palette.background, palette.primary, |color| {
             color.relative_contrast(palette.background) >= floor::SELECTION + Self::MARGIN
         })
+    }
+
+    /// The color that marks a session on `accent`'s tabs and tree row: the palette color of the
+    /// name, moved toward the body text just until it is [`floor::SELECTION`] from the page, so
+    /// it shows on a light, dark or custom page alike.
+    pub fn session_accent(theme: &iced::Theme, accent: SessionAccent) -> Color {
+        let palette = theme.palette();
+        let (r, g, b) = match accent {
+            SessionAccent::Red => (0xE5, 0x48, 0x4D),
+            SessionAccent::Orange => (0xF7, 0x6B, 0x15),
+            SessionAccent::Yellow => (0xE0, 0xB0, 0x00),
+            SessionAccent::Green => (0x30, 0xA4, 0x6C),
+            SessionAccent::Teal => (0x12, 0xA5, 0x94),
+            SessionAccent::Blue => (0x3E, 0x63, 0xDD),
+            SessionAccent::Purple => (0x8E, 0x4E, 0xC6),
+            SessionAccent::Pink => (0xD6, 0x40, 0x9F),
+            SessionAccent::Gray => (0x8B, 0x8D, 0x98),
+        };
+        Self::toward(Color::from_rgb8(r, g, b), palette.text, |color| {
+            color.relative_contrast(palette.background) >= floor::SELECTION + Self::MARGIN
+        })
+    }
+
+    /// The color a session's tab bar and tree dot are drawn in. A high-contrast theme draws them
+    /// in the body text color instead of the palette: the shape and the color name carry the
+    /// meaning there, and no palette color can be held to the higher floors.
+    pub fn accent_mark(theme: &iced::Theme, accent: SessionAccent) -> Color {
+        if Self::high_contrast(theme) {
+            theme.palette().text
+        } else {
+            Self::session_accent(theme, accent)
+        }
     }
 
     /// The fill of a row or pane that a drag would drop into (`accepted`) or be refused by:
@@ -1540,6 +1572,52 @@ mod tests {
             AppTheme::parse(&unknown),
             Err(ThemeError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn every_session_accent_shows_against_the_page_of_every_built_in_theme() {
+        for id in BUILT_IN_IDS {
+            let theme = built_in(id);
+            let page = theme.palette().background;
+            for accent in SessionAccent::ALL {
+                let ratio = Derived::session_accent(&theme, accent).relative_contrast(page);
+                assert!(ratio >= floor::SELECTION, "{accent:?} on {id}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_session_accents_stay_apart_from_each_other_on_every_built_in_theme() {
+        for id in BUILT_IN_IDS {
+            let theme = built_in(id);
+            let colors: Vec<_> = SessionAccent::ALL
+                .iter()
+                .map(|&accent| Derived::session_accent(&theme, accent))
+                .collect();
+            for (n, a) in colors.iter().enumerate() {
+                for b in &colors[n + 1..] {
+                    assert_ne!(a, b, "{id}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_high_contrast_theme_marks_sessions_in_the_body_text_color_and_others_in_the_palette() {
+        for id in BUILT_IN_IDS {
+            let theme = built_in(id);
+            let high = Derived::high_contrast(&theme);
+            for accent in SessionAccent::ALL {
+                let mark = Derived::accent_mark(&theme, accent);
+                if high {
+                    assert_eq!(mark, theme.palette().text, "{accent:?} on {id}");
+                } else {
+                    assert_eq!(mark, Derived::session_accent(&theme, accent), "{id}");
+                }
+            }
+        }
+        assert!(Derived::high_contrast(&built_in(HIGH_CONTRAST_DARK_ID)));
+        assert!(!Derived::high_contrast(&built_in(DARK_ID)));
     }
 
     #[test]

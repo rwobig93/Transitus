@@ -820,6 +820,7 @@ mod from_v1 {
     pub(super) fn session(v1: SessionV1) -> Session {
         let terminal = v1.terminal;
         Session {
+            accent: None,
             id: v1.id,
             name: v1.name,
             folder: v1.folder,
@@ -1054,6 +1055,7 @@ mod written {
 
     pub(super) fn session(protocol: ProtocolConfig, terminal: TerminalSettings) -> Session {
         Session {
+            accent: None,
             id: SessionId::random(),
             name: "new".into(),
             folder: None,

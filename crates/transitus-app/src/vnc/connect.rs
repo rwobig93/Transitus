@@ -696,6 +696,7 @@ mod tests {
 
     fn vnc(proxy: Option<ProxyRef>, security: VncSecurityPreference) -> Session {
         Session {
+            accent: None,
             id: SessionId::random(),
             name: "kvm".into(),
             folder: Some(FolderId::random()),
@@ -814,6 +815,7 @@ mod tests {
     #[test]
     fn a_saved_session_resolves_its_jump_chain_and_security_preference() {
         let jump = Session {
+            accent: None,
             id: SessionId::random(),
             name: "bastion".into(),
             folder: Some(FolderId::random()),

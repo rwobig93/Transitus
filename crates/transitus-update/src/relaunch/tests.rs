@@ -47,6 +47,25 @@ fn relaunch_arguments_drop_the_program_name_and_the_internal_flags() {
     assert!(without_internal_flags(os(&["transitus"])).is_empty());
 }
 
+#[test]
+fn the_after_gpu_reset_flag_is_not_carried_into_a_relaunch() {
+    assert_eq!(
+        without_internal_flags(os(&[
+            "transitus",
+            "--a",
+            "--after-gpu-reset=2",
+            "--b",
+            "--after-gpu-reset"
+        ])),
+        os(&["--a", "--b"])
+    );
+    assert_eq!(
+        without_internal_flags(os(&["transitus", "--after-gpu-resetx"])),
+        os(&["--after-gpu-resetx"]),
+        "only the flag itself"
+    );
+}
+
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }

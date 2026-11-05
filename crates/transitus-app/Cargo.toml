@@ -31,6 +31,11 @@ e2e-update-hooks = ["transitus-update/e2e-test-hooks"]
 # Dev-only: never in a release package, enforced by the dev-only features check of `xtask lint`.
 screenshots = []
 
+# Destroys the graphics device on demand (`TRANSITUS_DEV_GPU_FAULT`, `widgets/gpu_probe.rs`) to
+# reproduce device loss. Dev-only: never in a release package, enforced by the dev-only features
+# check of `xtask lint`.
+gpu-fault-injection = []
+
 # Consumed by `cargo deb` (invoked from xtask/src/commands/package/deb.rs).
 # `transitus-cli`'s binary and the staged THIRD-PARTY-NOTICES/python-runtime/python-client
 # (produced by PackageLayout into target/package/stage/deb/, a fixed path
@@ -123,6 +128,8 @@ transitus-core = { version = "0.1.0", path = "../transitus-core" }
 transitus-display = { version = "0.1.0", path = "../transitus-display" }
 # Settings > Import and export: native export files.
 transitus-import = { version = "0.1.0", path = "../transitus-import" }
+# Renderer rebuild state the app reads (render_health).
+transitus-gpu-recovery = { version = "0.1.0", path = "../transitus-gpu-recovery" }
 # FTP and FTPS file-manager tabs (`files::ftp`).
 transitus-ftp = { version = "0.1.0", path = "../transitus-ftp" }
 # Local shell tabs (`session::transports`): the user's shell on a pseudo terminal.
@@ -162,6 +169,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
     "Win32_System_RemoteDesktop",

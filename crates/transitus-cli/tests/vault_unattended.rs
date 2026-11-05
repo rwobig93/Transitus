@@ -434,6 +434,7 @@ impl Lab {
     /// Saves an SSH session that signs in with credential `id`.
     fn plant_session(&self, id: CredentialRef) {
         let session = Session {
+            accent: None,
             id: SessionId::random(),
             name: "web".into(),
             folder: None,

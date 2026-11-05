@@ -970,6 +970,7 @@ mod tests {
         };
         ssh.options.delegate_credentials = Some(true);
         let mut stored = Session {
+            accent: None,
             id: SessionId::random(),
             name: "sw".to_owned(),
             folder: Some(FolderId::random()),
@@ -1299,6 +1300,7 @@ mod tests {
         ssh.options.forwards = Some(vec![local("127.0.0.1", 1, "keep", 1)]);
         ssh.options.agent_forwarding = Some(true);
         let mut stored = Session {
+            accent: None,
             id: SessionId::random(),
             name: "sw".to_owned(),
             folder: Some(FolderId::random()),

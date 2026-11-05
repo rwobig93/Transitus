@@ -910,6 +910,18 @@
     "CreateSessionRequest": {
       "additionalProperties": false,
       "properties": {
+        "accent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionAccent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The color marking the session's tabs and row in the session tree: `red`, `orange`,\n`yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`; none when absent."
+        },
         "description": {
           "default": "",
           "description": "One line summarising the session; line breaks are replaced by spaces when saved.",
@@ -5758,6 +5770,17 @@
     "Session": {
       "description": "A saved session.",
       "properties": {
+        "accent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionAccent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The color marking the session's tabs and row in the session tree: `red`, `orange`,\n`yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`. Left out while the session\nhas none. On `sessions.update`, absent clears it like every other field."
+        },
         "description": {
           "default": "",
           "description": "One line summarising the session; line breaks are replaced by spaces when saved.",
@@ -5823,6 +5846,21 @@
         "protocol"
       ],
       "type": "object"
+    },
+    "SessionAccent": {
+      "description": "The color a session is marked with on its tabs and in the session tree: a named color of a\nfixed palette rather than a free color, so every one can be drawn readably on each theme.\nStored and exchanged by its lower-case name.",
+      "enum": [
+        "red",
+        "orange",
+        "yellow",
+        "green",
+        "teal",
+        "blue",
+        "purple",
+        "pink",
+        "gray"
+      ],
+      "type": "string"
     },
     "SessionId": {
       "description": "Id of a saved session.",

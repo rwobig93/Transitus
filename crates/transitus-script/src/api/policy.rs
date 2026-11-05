@@ -213,6 +213,7 @@ mod tests {
 
     fn rdp(channels: RdpChannelSettings, proxy: Option<ProxyRef>) -> Session {
         Session {
+            accent: None,
             id: SessionId::random(),
             name: "desk".into(),
             folder: Some(FolderId::random()),

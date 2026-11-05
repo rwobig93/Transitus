@@ -2275,6 +2275,7 @@ mod tests {
 
     fn saved_hop_as(options: SshSessionOptions, username: Option<&str>) -> SshHop {
         let session = Session {
+            accent: None,
             id: SessionId::random(),
             name: "bastion".into(),
             folder: Some(FolderId::random()),

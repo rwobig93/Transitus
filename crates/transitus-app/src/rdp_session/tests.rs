@@ -37,6 +37,7 @@ fn windows() -> WindowModes {
 
 fn saved(protocol: ProtocolConfig) -> Session {
     Session {
+        accent: None,
         id: SessionId::random(),
         name: "win-desk".into(),
         folder: Some(FolderId::random()),

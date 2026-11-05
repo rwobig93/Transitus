@@ -8,7 +8,7 @@ use crate::model::{
     EndpointOverrides, EndpointSettings, FtpOverrides, FtpSettings, LoginOverrides, LoginSettings,
     ProfileProtocol, ProtocolProfileId, ProxyChoice, RDP_PORT, RdpGateway, RdpGatewayChoice,
     RdpOverrides, RdpScale, RdpSettings, RdpShare, RemoteDesktopUiOverrides,
-    RemoteDesktopUiSettings, SSH_PORT, SerialLineOverrides, SerialLineSettings,
+    RemoteDesktopUiSettings, SSH_PORT, SerialLineOverrides, SerialLineSettings, SessionAccent,
     SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides, SshExtrasSettings,
     TELNET_PORT, TelnetOverrides, TelnetSettings, VNC_PORT, VncOverrides, VncSettings,
     credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef, ssh_options::SshSessionOptions,
@@ -66,6 +66,9 @@ pub struct Session {
     /// The protocol profile this session inherits from; `None` is the protocol default profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_profile: Option<ProtocolProfileId>,
+    /// The color marking the session's tabs and tree row; `None` marks nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<SessionAccent>,
 }
 
 /// The units [`Session::clear_baseline_equal`] may unset.
@@ -1653,6 +1656,7 @@ mod tests {
 
     fn sample_session() -> Session {
         Session {
+            accent: None,
             id: SessionId::random(),
             name: "core-sw-1".into(),
             folder: Some(FolderId::random()),

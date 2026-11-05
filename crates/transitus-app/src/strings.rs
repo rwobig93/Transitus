@@ -17,7 +17,8 @@ use std::path::Path;
 
 use transitus_core::model::{
     CredentialRef, DataBits, FlowControl, ForwardingFeature, InlineCompression, Parity,
-    PortForwardSpec, ProfileProtocol, ProtocolConfig, SocksVersion, SshAuthMethod, StopBits,
+    PortForwardSpec, ProfileProtocol, ProtocolConfig, SessionAccent, SocksVersion, SshAuthMethod,
+    StopBits, TagError,
 };
 use transitus_core::seed::SeedText;
 use transitus_core::settings::{
@@ -1663,6 +1664,16 @@ pub const fn move_error(error: MoveError) -> &'static str {
     }
 }
 
+pub const fn tag_error(error: TagError) -> &'static str {
+    match error {
+        TagError::TooMany => "A session has at most 32 tags",
+        TagError::Empty => "A tag must not be empty",
+        TagError::TooLong => "A tag is at most 64 characters",
+        TagError::Control => "A tag must not contain control characters",
+        TagError::Comma => "A tag must not contain a comma",
+    }
+}
+
 pub const fn name_error(error: NameError) -> &'static str {
     match error {
         NameError::Empty => "The name must not be empty",
@@ -2085,6 +2096,28 @@ pub const EDITOR_NO_CREDENTIALS: &str = "No vault credentials are available to p
 pub const EDITOR_MANAGE_CREDENTIALS: &str = "Manage credentials...";
 pub const EDITOR_LABEL_DESCRIPTION: &str = "Description";
 pub const EDITOR_PLACEHOLDER_DESCRIPTION: &str = "One line shown when hovering the session";
+pub const EDITOR_LABEL_TAGS: &str = "Tags";
+pub const EDITOR_PLACEHOLDER_TAGS: &str = "Comma-separated, for example lab, core";
+pub const EDITOR_LABEL_ACCENT: &str = "Color";
+pub const EDITOR_ACCENT_NONE: &str = "None";
+
+pub fn session_accent_tip(accent: SessionAccent) -> String {
+    format!("Color: {}", session_accent_label(accent))
+}
+
+pub const fn session_accent_label(accent: SessionAccent) -> &'static str {
+    match accent {
+        SessionAccent::Red => "Red",
+        SessionAccent::Orange => "Orange",
+        SessionAccent::Yellow => "Yellow",
+        SessionAccent::Green => "Green",
+        SessionAccent::Teal => "Teal",
+        SessionAccent::Blue => "Blue",
+        SessionAccent::Purple => "Purple",
+        SessionAccent::Pink => "Pink",
+        SessionAccent::Gray => "Gray",
+    }
+}
 pub const EDITOR_LABEL_NOTES: &str = "Notes";
 pub const EDITOR_PLACEHOLDER_NOTES: &str = "Free-form notes about this session";
 pub const EDITOR_TELNET_WARNING: &str =
@@ -2200,6 +2233,7 @@ pub fn session_option_label(name: &str, host: &str) -> String {
 pub const fn form_error(kind: ErrorKind) -> &'static str {
     match kind {
         ErrorKind::Name(error) => name_error(error),
+        ErrorKind::Tags(error) => tag_error(error),
         ErrorKind::FolderMissing => "That folder no longer exists",
         ErrorKind::NameTaken => "Another session in that folder already has this name",
         ErrorKind::HostEmpty => "Enter a host",
@@ -4272,6 +4306,7 @@ pub fn line_ending_label(ending: transitus_core::broadcast::LineEnding) -> &'sta
 }
 
 pub const COMMAND_VNC_MARK: &str = "VNC";
+pub const COMMAND_RDP_MARK: &str = "RDP";
 
 pub fn command_blocked(reason: crate::vnc::input::Refusal) -> String {
     use crate::vnc::input::Refusal;
@@ -4283,13 +4318,13 @@ pub fn command_blocked(reason: crate::vnc::input::Refusal) -> String {
     }
 }
 
-/// The confirmation of a send to `targets` sessions, `vnc` of them VNC tabs.
-pub fn command_confirm(targets: usize, vnc: usize) -> String {
+/// The confirmation of a send to `targets` sessions, `desktops` of them VNC or RDP tabs.
+pub fn command_confirm(targets: usize, desktops: usize) -> String {
     let question = format!("Send to {targets} sessions?");
-    if vnc == 0 {
+    if desktops == 0 {
         question
     } else {
-        format!("{question} {VNC_TYPED_KEYS_HINT}")
+        format!("{question} {DESKTOP_TYPED_KEYS_HINT}")
     }
 }
 
@@ -4306,24 +4341,27 @@ pub fn command_delete_group_confirm(name: &str) -> String {
     format!("Delete the group \"{name}\"?")
 }
 
-pub const VNC_TYPED_KEYS_HINT: &str = "VNC tabs receive typed keys";
+pub const DESKTOP_TYPED_KEYS_HINT: &str = "VNC and RDP tabs receive typed keys";
 
-/// Why typed text or keys did not reach a VNC tab.
-pub fn vnc_send_refused(reason: crate::vnc::input::Refusal) -> String {
+/// Why typed text or keys did not reach a VNC or RDP tab (`rdp`).
+pub fn desktop_send_refused(rdp: bool, reason: crate::vnc::input::Refusal) -> String {
     use crate::vnc::input::Refusal;
+    let tab = if rdp { "RDP" } else { "VNC" };
     match reason {
-        Refusal::NotConnected => "The VNC tab is not connected".to_owned(),
-        Refusal::ViewOnly => "The VNC tab is view only".to_owned(),
-        Refusal::QueueFull => "The VNC tab's input is full or the text is too long".to_owned(),
+        Refusal::NotConnected => format!("The {tab} tab is not connected"),
+        Refusal::ViewOnly => format!("The {tab} tab is view only"),
+        Refusal::QueueFull => format!("The {tab} tab's input is full or the text is too long"),
         Refusal::Held => SEND_TAB_BUSY.to_owned(),
     }
 }
 
-/// Characters of a send that have no key on a VNC desktop and were left out.
-pub fn vnc_keys_skipped(skipped: usize) -> String {
+/// Characters of a send that have no key on a remote desktop and were left out.
+pub fn desktop_keys_skipped(skipped: usize) -> String {
     match skipped {
-        1 => "1 character has no key and was not typed on VNC tabs".to_owned(),
-        skipped => format!("{skipped} characters have no key and were not typed on VNC tabs"),
+        1 => "1 character has no key and was not typed on VNC or RDP tabs".to_owned(),
+        skipped => {
+            format!("{skipped} characters have no key and were not typed on VNC or RDP tabs")
+        }
     }
 }
 
@@ -4647,7 +4685,7 @@ pub fn button_bars_refusal(reason: crate::panels::button_gate::Reason) -> &'stat
     match reason {
         Reason::NoTab => "No tab is open",
         Reason::NotConnected => "The focused tab is not connected",
-        Reason::Rdp => "The focused tab is an RDP desktop, which takes no text or script commands",
+        Reason::Rdp => "The focused tab is an RDP desktop, which takes no script commands",
         Reason::Files => {
             "The focused tab is a file manager, which takes no text or script commands"
         }
@@ -4765,12 +4803,12 @@ pub fn button_bars_send_to_label(choice: &crate::panels::button_bar_panel::SendC
     }
 }
 
-pub fn button_bars_confirm_title(button: &str, sessions: usize, vnc: usize) -> String {
+pub fn button_bars_confirm_title(button: &str, sessions: usize, desktops: usize) -> String {
     let question = format!("Send {button} to {sessions} sessions?");
-    if vnc == 0 {
+    if desktops == 0 {
         question
     } else {
-        format!("{question} {VNC_TYPED_KEYS_HINT}")
+        format!("{question} {DESKTOP_TYPED_KEYS_HINT}")
     }
 }
 
@@ -5847,6 +5885,23 @@ pub fn result_window_label(setting: transitus_core::settings::ResultWindowSettin
         ResultWindowSetting::Always => "Always open",
         ResultWindowSetting::Never => "Never open",
     }
+}
+pub const LABEL_GRAPHICS_BACKEND: &str = "Graphics";
+pub const DESC_GRAPHICS_BACKEND: &str = "The graphics backend Transitus draws with. Automatic tries Direct3D 12, Vulkan and OpenGL in turn on Windows (Vulkan and OpenGL on Linux) and then a software renderer. Pick one backend or Software to work around a graphics driver problem. The WGPU_BACKEND environment variable overrides this setting";
+pub const NOTE_GRAPHICS_RESTART: &str = "Takes effect after a restart";
+pub fn graphics_backend_label(backend: transitus_core::settings::GraphicsBackend) -> &'static str {
+    use transitus_core::settings::GraphicsBackend;
+    match backend {
+        GraphicsBackend::Auto => "Automatic",
+        GraphicsBackend::Direct3D12 => "Direct3D 12",
+        GraphicsBackend::Vulkan => "Vulkan",
+        GraphicsBackend::OpenGl => "OpenGL",
+        GraphicsBackend::Software => "Software",
+    }
+}
+pub const GRAPHICS_SOFTWARE_ADAPTER: &str = "a software adapter, so drawing is slow";
+pub fn graphics_in_use(backend: &str, adapter: &str) -> String {
+    format!("Drawing with {adapter} ({backend})")
 }
 pub const SCRIPT_LIBRARY_PICK_TITLE: &str = "Choose the script folder";
 pub const LOCAL_API_ENABLE: &str = "Let scripts and command-line tools drive this app";
@@ -7065,6 +7120,23 @@ pub const TAB_MENU_CLOSE_LEFT: &str = "Close tabs to the left";
 pub const TAB_MENU_CLOSE_OTHERS: &str = "Close other tabs";
 /// Why Properties is off: shown in place of the shortcut of a disabled item.
 pub const TAB_MENU_PROPERTIES_QUICK: &str = "Quick connections are not saved sessions";
+/// The tab menu entry that moves the tab into a window of its own.
+pub const TAB_MENU_MOVE_TO_NEW_WINDOW: &str = "Move to new window";
+/// Why Move to new window is off: the tab already is alone in its window.
+pub const TAB_MENU_MOVE_ONLY_TAB: &str = "The only tab of its window";
+/// The tab menu entry that lists the windows the tab can move to.
+pub const TAB_MENU_MOVE_TO_WINDOW: &str = "Move to window";
+/// Why Move to window is off: no other window is open.
+pub const TAB_MENU_MOVE_NO_WINDOW: &str = "No other window is open";
+/// Shown in a window while a tab dragged out of it would open in a new window.
+pub const TAB_DROP_NEW_WINDOW: &str = "Release to open in a new window";
+/// Shown in the window a tab dragged out of another window would move into.
+pub const TAB_DROP_HERE: &str = "Release to move the tab here";
+
+/// Shown in a window while a tab dragged out of it would move into the window titled `title`.
+pub fn tab_drop_to_window(title: &str) -> String {
+    format!("Release to move to {title}")
+}
 /// Shown when Reconnect cannot read the saved session again because it was deleted.
 pub const TAB_MENU_SESSION_GONE: &str =
     "The saved session no longer exists, so Reconnect used the settings the tab opened with";
@@ -7161,6 +7233,17 @@ pub const STARTUP_TITLE: &str = "Transitus";
 pub fn startup_data_dirs_failed(reason: &str) -> String {
     format!("Transitus cannot set up its data directories: {reason}")
 }
+
+pub const GPU_LOST_EXIT: &str = "The graphics driver was reset or updated and Transitus had to close. Start it again; your tabs are offered at the next start.";
+
+// Renderer health: a rebuilt display, no graphics device, a restart after a driver reset.
+pub const RENDERER_REBUILT: &str =
+    "The graphics driver was reset. Transitus rebuilt its display; your sessions kept running.";
+pub const NO_GRAPHICS_PILL: &str = "No graphics device - drawing in software";
+pub const NO_GRAPHICS_PILL_TIP: &str = "Transitus lost its graphics device and is drawing without one. Terminals and remote displays stay blank until it comes back; your sessions keep running.";
+pub const WAITING_FOR_GRAPHICS_DEVICE: &str = "Waiting for the graphics device";
+pub const UI_STALLED_PROMPT: &str = "Transitus stopped responding. This can happen after a graphics driver update. Restart Transitus now? Your tabs are reopened after the restart.";
+pub const RESTARTED_AFTER_GPU_RESET: &str = "Transitus restarted after the graphics driver was reset. Your tabs were reopened and are reconnecting; unsaved editor changes were lost.";
 
 pub fn startup_panic(details: &str) -> String {
     format!("Transitus hit an unexpected error and has to stop: {details}")

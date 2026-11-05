@@ -11,8 +11,8 @@ use transitus_core::broadcast::{self, SendTarget};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     self as domain, BroadcastGroupId, ButtonBarId, CredentialRef, FolderId, ProfileProtocol,
-    ProtocolConfig, ProtocolProfileId, ScriptSecretName, ScriptSecretValueRule, SessionId,
-    TerminalSettings,
+    ProtocolConfig, ProtocolProfileId, ScriptSecretName, ScriptSecretValueRule, SessionAccent,
+    SessionId, TerminalSettings,
 };
 use uuid::Uuid;
 
@@ -85,6 +85,11 @@ pub struct Session {
     /// absent keeps what is stored; `false` lifts the block and needs an attended run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scripts_read_blocked: Option<bool>,
+    /// The color marking the session's tabs and row in the session tree: `red`, `orange`,
+    /// `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`. Left out while the session
+    /// has none. On `sessions.update`, absent clears it like every other field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<SessionAccent>,
 }
 
 impl Session {
@@ -105,6 +110,7 @@ impl Session {
             description: String::new(),
             notes: self.notes,
             protocol_profile: self.protocol_profile,
+            accent: self.accent,
         };
         session.set_description(&self.description);
         session
@@ -122,6 +128,7 @@ impl From<domain::Session> for Session {
             description: session.description,
             notes: session.notes,
             protocol_profile: session.protocol_profile,
+            accent: session.accent,
             scripts_read_blocked: session.terminal.scripts_read_blocked.then_some(true),
         }
     }
@@ -894,6 +901,7 @@ mod tests {
 
     pub(crate) fn ssh_session(folder: FolderId) -> domain::Session {
         domain::Session {
+            accent: None,
             id: SessionId::random(),
             name: "core-sw1".into(),
             folder: Some(folder),

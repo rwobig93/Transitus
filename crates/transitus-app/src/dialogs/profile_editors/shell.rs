@@ -2034,6 +2034,7 @@ mod tests {
 
     fn ssh_session(name: &str, profile: transitus_core::model::SshConfigProfileId) -> Session {
         Session {
+            accent: None,
             id: SessionId::random(),
             name: name.to_owned(),
             folder: Some(FolderId::random()),

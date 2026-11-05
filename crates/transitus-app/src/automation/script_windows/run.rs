@@ -305,7 +305,7 @@ impl RunWindow {
             }
             Message::CopyOutput => Update {
                 task: self.output.copy(Message::CopiedEnded),
-                closed: false,
+                ..Update::none()
             },
             Message::CopiedEnded(copy) => {
                 self.output.copy_ended(copy);
@@ -318,7 +318,7 @@ impl RunWindow {
                     .map_or_else(iced::Task::none, |section| {
                         section.copy(move |copy| Message::SectionCopied(position, copy))
                     }),
-                closed: false,
+                ..Update::none()
             },
             Message::SectionCopied(position, copy) => {
                 if let Some(section) = self.sections.get_mut(position) {
@@ -328,7 +328,7 @@ impl RunWindow {
             }
             Message::CopySummary => Update {
                 task: self.summary.copy(Message::SummaryCopied),
-                closed: false,
+                ..Update::none()
             },
             Message::SummaryCopied(copy) => {
                 self.summary.copy_ended(copy);

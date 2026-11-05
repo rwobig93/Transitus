@@ -91,6 +91,7 @@ use self::parameters::{
 };
 use self::prompt::ScriptPrompts;
 use self::python::{GuiPython, ServedApi, current_exe_dir};
+use self::script_windows::draft::SettingsStore;
 use self::tab_needs::{TabNeeds, TabNeedsCache};
 use crate::dialogs::home::DialogOwner;
 use crate::panels::Panels;
@@ -898,6 +899,13 @@ impl Automation {
                 None => Err(GrantError::NoVault),
             }
         }
+    }
+
+    /// Where a Properties window saves the user's choices for a script; `None` before
+    /// [`Self::open`].
+    pub fn settings_store(&self) -> Option<Arc<dyn SettingsStore>> {
+        let settings = self.settings.clone()?;
+        Some(Arc::new(settings))
     }
 
     /// What reads the script secrets bound to a run's parameters; `None` before

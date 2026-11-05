@@ -19,6 +19,7 @@ use self::run::RunWindow;
 use super::panel::{RunId, ScriptsPanel};
 use crate::strings;
 
+pub mod draft;
 pub mod properties;
 pub mod run;
 
@@ -42,22 +43,31 @@ pub struct Update<M> {
     pub task: Task<M>,
     /// The window should close.
     pub closed: bool,
+    /// A properties window saved the user's choices for its script: what the Scripts panel
+    /// read of the script settings is out of date.
+    pub settings_saved: bool,
 }
 
 impl<M: 'static> Update<M> {
     /// Nothing happens.
     pub fn none() -> Self {
+        Self::task(Task::none())
+    }
+
+    /// `task` runs and the window stays.
+    pub fn task(task: Task<M>) -> Self {
         Self {
-            task: Task::none(),
+            task,
             closed: false,
+            settings_saved: false,
         }
     }
 
     /// The window closes.
     pub fn close() -> Self {
         Self {
-            task: Task::none(),
             closed: true,
+            ..Self::none()
         }
     }
 
@@ -68,6 +78,7 @@ impl<M: 'static> Update<M> {
         Update {
             task: self.task.map(wrap),
             closed: self.closed,
+            settings_saved: self.settings_saved,
         }
     }
 }

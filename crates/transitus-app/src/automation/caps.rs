@@ -114,6 +114,8 @@ pub struct CapsDetails {
     pub identity: Option<ScriptIdentity>,
     /// The user's defaults the script no longer accepts.
     pub stale: Vec<StaleOverride>,
+    /// What the settings file holds for the script, applied or not; names only, no secret.
+    pub entry: ScriptEntry,
     /// Why the settings file is ignored, when it is invalid.
     pub settings_problem: Option<String>,
     pub grant: GrantStatus,
@@ -138,6 +140,7 @@ pub struct ScriptCaps {
     declared_result_window: ResultWindow,
     identity: Option<ScriptIdentity>,
     stale: Vec<StaleOverride>,
+    entry: ScriptEntry,
     settings_problem: Option<String>,
     grant: GrantStatus,
     error: Option<String>,
@@ -203,6 +206,7 @@ impl ScriptCaps {
                     declared_ask: declared.ask(),
                     declared_result_window: declared.result_window(),
                     stale: applied.stale,
+                    entry: entry.clone(),
                     ..caps
                 }
             }
@@ -311,6 +315,7 @@ impl ScriptCaps {
             declared_result_window: self.declared_result_window,
             identity: self.identity.clone(),
             stale: self.stale.clone(),
+            entry: self.entry.clone(),
             settings_problem: self.settings_problem.clone(),
             grant: self.grant.clone(),
             error: self.error.clone(),

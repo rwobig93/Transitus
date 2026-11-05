@@ -5565,6 +5565,50 @@ pub fn script_props_kind(kind: transitus_script::api::FormFieldType) -> &'static
     }
 }
 
+// Script properties window: Behaviors section and saving the user's choices
+
+pub const SCRIPT_PROPS_BEHAVIORS: &str = "Behaviors";
+pub const SCRIPT_PROPS_ASK_ROW: &str = "Ask for parameters";
+pub const SCRIPT_PROPS_RESULT_ROW: &str = "Open result window";
+pub const SCRIPT_PROPS_USE_SCRIPT: &str = "Use script setting";
+pub const SCRIPT_PROPS_CHOOSE_ASK_MISSING: &str = "When a value is missing";
+pub const SCRIPT_PROPS_CHOOSE_ASK_ALWAYS: &str = "Every run";
+pub const SCRIPT_PROPS_CHOOSE_ASK_NEVER: &str = "Never";
+pub const SCRIPT_PROPS_CHOOSE_RESULT_AUTO: &str = "When a run ends";
+pub const SCRIPT_PROPS_CHOOSE_RESULT_NEVER: &str = "Only when I ask";
+pub const SCRIPT_PROPS_ASK_NOTHING: &str =
+    "The script declares no parameters, so there is nothing to ask for";
+pub const SCRIPT_PROPS_NO_IDENTITY: &str =
+    "This script file cannot be named in the script settings, so choices for it cannot be saved";
+pub const SCRIPT_PROPS_REMOVE_STALE: &str = "Remove stale settings";
+pub const SCRIPT_PROPS_SAVE: &str = "Save";
+pub const SCRIPT_PROPS_RESET: &str = "Reset";
+
+/// What the script itself declares, under a Behaviors choice.
+pub fn script_props_declared(setting: &str) -> String {
+    format!("Script setting: {setting}")
+}
+
+/// What runs use now, under a Behaviors choice.
+pub fn script_props_in_use(setting: &str) -> String {
+    format!("In use: {setting}")
+}
+
+/// The script settings file cannot be used.
+pub fn script_props_settings_problem(problem: &str) -> String {
+    format!("The script settings file is ignored: {problem}")
+}
+
+/// A saved choice for parameter `name` that the script no longer accepts.
+pub fn script_props_stale(name: &str, reason: &str) -> String {
+    format!("The saved choice for `{name}` is ignored: {reason}")
+}
+
+/// Saving the choices failed; the window stays open.
+pub fn script_props_save_failed(error: &str) -> String {
+    format!("Not saved: {error}")
+}
+
 /// How the script's `ask` mode reads.
 pub fn script_props_ask(ask: transitus_script::host::AskMode) -> &'static str {
     use transitus_script::host::AskMode;

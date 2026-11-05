@@ -8,7 +8,7 @@ Two example scripts read the devices of a NetBox or Nautobot server and keep a f
 
 - Transitus with the local automation API on (it is on by default; the scripts are Python, see [Scripting](scripting.md#languages)). A run is refused with exit code 6 when the API is off
 - An API token for the server that can read devices, locations and racks. Create a read-only one in NetBox or Nautobot
-- Optional: a custom field on the devices that holds the label of a vault credential, so each new session signs in with it. Its key is `transitus_vault_entry` unless you set `vault_field`. Turn the lookup off with `use_vault_field=false`, see [Credential lookup](inventory-sync-reference.md#credential-lookup)
+- Optional: a custom field on the devices that holds the label of a vault credential, so each new session signs in with it. Its key is `transitus_vault_entry` unless you set `vault_field`. Enter the key exactly as defined on the server, not its label and without a `custom_fields.` prefix. Turn the lookup off with `use_vault_field=false`, see [Credential lookup](inventory-sync-reference.md#credential-lookup)
 
 ## Get the scripts
 
@@ -241,7 +241,7 @@ What a run owns and when it deletes is in [Ownership and safety](inventory-sync-
 | Exit code 1, `your administrator does not allow scripts to use script secrets` | The `ForbidScriptSecrets` policy is on | Use `auth_file` |
 | Exit code 1, `/api/dcim/... answered 401` or `answered 403` | The server refused the token | Create a new token with read access and store it again. A NetBox token that starts with `nbt_` is sent as `Bearer`, any other as `Token` |
 | Exit code 1, `could not be read` with a certificate error | The server certificate is not trusted by this computer | Install the certificate authority in the system store. The script does not turn certificate checks off |
-| The credentials of new sessions stay empty | The lookup counts `missing`, `ambiguous` or `unavailable`, see the **Summary** | Fix the label of the device's custom field, or unlock the vault once since Transitus started. A headless run needs unattended unlock |
+| The credentials of new sessions stay empty | The lookup counts `missing`, `ambiguous` or `unavailable`, see the **Summary** | Check that `vault_field` is the custom field key as defined on the server, fix the label in the device's custom field, or unlock the vault once since Transitus started. A headless run needs unattended unlock |
 | `done: 0 created, 0 updated, 0 deleted, 0 conflicts` and nothing else | No device passed the filters | Check `include_tags` and `exclude_tags` (a tag matches by name or slug), and that the devices have a primary IP or set `require_ip=false` |
 
 ## Next steps

@@ -21,7 +21,7 @@ The names are the same for both products. A script declares them in its `transit
 | `require_ip` | on | Leave out devices without a primary IP. Also sent to the server as `has_primary_ip=true` |
 | `rack_info` | on | Keep the session description in step with the device's rack |
 | `use_vault_field` | on | Assign a vault credential from a custom field of the device |
-| `vault_field` | `transitus_vault_entry` | Key of that custom field |
+| `vault_field` | `transitus_vault_entry` | Key of that custom field, entered exactly as defined on the server - not its label and without a `custom_fields.` prefix |
 | `apply` | off | Off is a dry run that only reports. On saves the changes |
 
 Neither `auth_file` nor `auth_name` contains a credential word, so `--arg auth_file=...` and `--arg auth_name=...` work. A parameter whose name contains `token`, `secret`, `credential`, `api_key` or `password` would be refused on the command line, which is why the token is never a parameter
@@ -105,7 +105,7 @@ built from the device and the racks list, for example `Rack R01 (Room 101) U7 fr
 
 ## Credential lookup
 
-With `use_vault_field` on, the value of the custom field named by `vault_field` is looked up with `vault.find` (scope `vault:list`) as a credential label. A found entry becomes `protocol.credential`. The reasons `missing`, `ambiguous` and `unavailable`, and an empty or absent field, leave the credential as it is and are counted in the result. The API does not check that a credential id exists
+With `use_vault_field` on, the value of the custom field whose key is `vault_field` (the key as defined on the server, not its label or a `custom_fields.` path) is looked up with `vault.find` (scope `vault:list`) as a credential label. A found entry becomes `protocol.credential`. The reasons `missing`, `ambiguous` and `unavailable`, and an empty or absent field, leave the credential as it is and are counted in the result. The API does not check that a credential id exists
 
 ## Filters
 

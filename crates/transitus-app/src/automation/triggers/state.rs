@@ -361,6 +361,10 @@ pub(crate) mod trigger_state {
             Self(Cell::new(local(year, month, day, hour, minute)))
         }
 
+        pub(crate) fn set_exact(&self, time: DateTime<Local>) {
+            self.0.set(time);
+        }
+
         pub(crate) fn set(&self, year: i32, month: u32, day: u32, hour: u32, minute: u32) {
             self.0.set(local(year, month, day, hour, minute));
         }

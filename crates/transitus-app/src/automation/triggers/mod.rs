@@ -5,4 +5,5 @@
     reason = "parts are read only once the launcher is wired in"
 )]
 
+pub mod planner;
 pub mod state;

@@ -941,6 +941,8 @@ mod from_v1 {
                             sign_in_without_nla: card.sign_in_without_nla,
                         }
                     }))),
+                    webauthn: None,
+                    webauthn_prompt: None,
                 },
                 action_bar: None,
                 action_bar_position: None,
@@ -1389,6 +1391,8 @@ mod written {
                     reader: "Reader 0".into(),
                     sign_in_without_nla: true,
                 })),
+                webauthn: Some(true),
+                webauthn_prompt: Some(false),
             };
             config.action_bar = Some(false);
         }
@@ -1684,6 +1688,20 @@ mod connection_units {
             let blank = session(blank(kind), TerminalSettings::default());
             assert_eq!(blank.protocol.cleartext_overrides(), None);
         }
+    }
+
+    #[test]
+    fn an_rdp_file_without_webauthn_units_resolves_to_off_with_the_prompt_on() {
+        let session: Session = store_read(&fixture("rdp"));
+        let ProtocolConfig::Rdp(config) = &session.protocol else {
+            panic!("an RDP session")
+        };
+        assert_eq!(
+            (config.channels.webauthn, config.channels.webauthn_prompt),
+            (None, None)
+        );
+        let channels = config.settings().channels();
+        assert!(!channels.webauthn && channels.webauthn_prompt);
     }
 
     #[test]

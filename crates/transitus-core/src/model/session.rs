@@ -169,6 +169,8 @@ impl Session {
                 clear_if(&mut c.channels.clipboard, &rdp.clipboard);
                 clear_if(&mut c.channels.drive, &rdp.drive);
                 clear_if(&mut c.channels.smartcard, &rdp.smartcard);
+                clear_if(&mut c.channels.webauthn, &rdp.webauthn);
+                clear_if(&mut c.channels.webauthn_prompt, &rdp.webauthn_prompt);
             }
             ProtocolConfig::Vnc(c) => {
                 let vnc = VncSettings::builtin();
@@ -1092,6 +1094,8 @@ impl RdpSessionConfig {
             clipboard: self.channels.clipboard,
             drive: self.channels.drive.clone(),
             smartcard: self.channels.smartcard.clone(),
+            webauthn: self.channels.webauthn,
+            webauthn_prompt: self.channels.webauthn_prompt,
             action_bar_position: self.action_bar_position,
             gateway: self.gateway.clone(),
         }
@@ -1124,6 +1128,14 @@ pub struct RdpChannelOverrides {
     /// The one local smart card reader the server may use (7-11); absent inherits (none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smartcard: Option<RdpShare<RdpSmartCardShare>>,
+    /// Redirect WebAuthn requests of the server to this computer's Windows Hello or security
+    /// keys; absent inherits (off). The admin policy can forbid it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webauthn: Option<bool>,
+    /// Ask the user to allow or deny every redirected WebAuthn request; absent inherits (on).
+    /// The admin policy can force it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webauthn_prompt: Option<bool>,
 }
 
 /// The units a file that stores `settings` loads as (every value set, a missing share unset),
@@ -1134,6 +1146,8 @@ impl From<RdpChannelSettings> for RdpChannelOverrides {
             clipboard: Some(settings.clipboard),
             drive: settings.drive.map(RdpShare::On),
             smartcard: settings.smartcard.map(RdpShare::On),
+            webauthn: Some(settings.webauthn),
+            webauthn_prompt: Some(settings.webauthn_prompt),
         }
     }
 }
@@ -1156,6 +1170,14 @@ pub struct RdpChannelSettings {
     /// The one local smart card reader the server may use (7-11); `None` redirects none.
     /// Other local readers stay hidden from the server.
     pub smartcard: Option<RdpSmartCardShare>,
+    /// Whether the server's WebAuthn requests (web and app sign-ins inside the remote session)
+    /// reach this computer's Windows Hello or security keys. Off by default; the admin policy
+    /// wins.
+    pub webauthn: bool,
+    /// Whether the user must allow or deny each WebAuthn request before it reaches a key. The
+    /// prompt shows the site and the remote host; a timeout denies. On by default, and the admin
+    /// policy can force it. Read only while `webauthn` is on.
+    pub webauthn_prompt: bool,
 }
 
 impl Default for RdpChannelSettings {
@@ -1164,6 +1186,8 @@ impl Default for RdpChannelSettings {
             clipboard: ClipboardSharing::Both,
             drive: None,
             smartcard: None,
+            webauthn: false,
+            webauthn_prompt: true,
         }
     }
 }
@@ -1214,6 +1238,10 @@ pub struct RdpChannelGate {
     /// only blocks that per-session sign-in; a session whose own security is TLS-only keeps its
     /// reader (redirection itself is `smartcard_redirection`).
     pub smartcard_nla_fallback: bool,
+    /// WebAuthn redirection is allowed.
+    pub webauthn_redirection: bool,
+    /// Every WebAuthn request asks the user first, whatever the session says.
+    pub webauthn_prompt_forced: bool,
     /// A session may run without NLA (TLS only). When `false` the editor and the automation API
     /// refuse a TLS-only session and the connect path refuses one already stored.
     pub tls_only: bool,
@@ -1226,6 +1254,8 @@ impl Default for RdpChannelGate {
             drive_redirection: true,
             smartcard_redirection: true,
             smartcard_nla_fallback: true,
+            webauthn_redirection: true,
+            webauthn_prompt_forced: false,
             tls_only: true,
         }
     }
@@ -1249,6 +1279,8 @@ impl RdpChannelGate {
                     sign_in_without_nla: share.sign_in_without_nla && self.smartcard_nla_fallback,
                     ..share
                 }),
+            webauthn: settings.webauthn && self.webauthn_redirection,
+            webauthn_prompt: settings.webauthn_prompt || self.webauthn_prompt_forced,
         }
     }
 
@@ -2387,6 +2419,7 @@ port = 3389
                 reader: "Yubico YubiKey OTP+FIDO+CCID 0".into(),
                 sign_in_without_nla: false,
             }),
+            ..RdpChannelSettings::default()
         };
         let text = toml::to_string(&channels).expect("serialize");
         assert_eq!(
@@ -2418,6 +2451,69 @@ port = 3389
         .apply(&channels);
         assert_eq!(no_smartcard.smartcard, None);
         assert_eq!(no_smartcard.drive, channels.drive);
+    }
+
+    #[test]
+    fn the_gate_forbids_webauthn_redirection_and_forces_the_prompt() {
+        let asking = RdpChannelSettings {
+            smartcard: Some(RdpSmartCardShare {
+                reader: "Reader 0".into(),
+                sign_in_without_nla: false,
+            }),
+            webauthn: true,
+            webauthn_prompt: false,
+            ..RdpChannelSettings::default()
+        };
+        assert_eq!(
+            RdpChannelGate::default().apply(&asking),
+            asking,
+            "the default gate changes nothing"
+        );
+
+        let no_webauthn = RdpChannelGate {
+            webauthn_redirection: false,
+            ..RdpChannelGate::default()
+        }
+        .apply(&asking);
+        assert!(!no_webauthn.webauthn);
+        assert_eq!(
+            RdpChannelSettings {
+                webauthn: true,
+                ..no_webauthn
+            },
+            asking,
+            "only redirection changed"
+        );
+
+        let forced = RdpChannelGate {
+            webauthn_prompt_forced: true,
+            ..RdpChannelGate::default()
+        }
+        .apply(&asking);
+        assert!(forced.webauthn_prompt && forced.webauthn);
+    }
+
+    #[test]
+    fn webauthn_defaults_to_off_with_the_prompt_on_and_round_trips() {
+        let older: RdpChannelSettings = toml::from_str(
+            "clipboard = \"Both\"
+",
+        )
+        .expect("an older table");
+        assert!(!older.webauthn && older.webauthn_prompt);
+        let units = RdpChannelOverrides::default();
+        assert_eq!((units.webauthn, units.webauthn_prompt), (None, None));
+
+        let set = RdpChannelSettings {
+            webauthn: true,
+            webauthn_prompt: false,
+            ..RdpChannelSettings::default()
+        };
+        let text = toml::to_string(&set).expect("serialize");
+        assert_eq!(toml::from_str::<RdpChannelSettings>(&text).unwrap(), set);
+        let overrides = RdpChannelOverrides::from(set);
+        assert_eq!(overrides.webauthn, Some(true));
+        assert_eq!(overrides.webauthn_prompt, Some(false));
     }
 
     /// 7-12: smart card sign-in without NLA is per session, off for sessions saved before it,

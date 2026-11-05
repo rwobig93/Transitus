@@ -4362,6 +4362,20 @@
             }
           ],
           "description": "The one local smart card reader the server may use (7-11); absent inherits (none)."
+        },
+        "webauthn": {
+          "description": "Redirect WebAuthn requests of the server to this computer's Windows Hello or security\nkeys; absent inherits (off). The admin policy can forbid it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "webauthn_prompt": {
+          "description": "Ask the user to allow or deny every redirected WebAuthn request; absent inherits (on).\nThe admin policy can force it on.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -4568,6 +4582,20 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "webauthn": {
+          "description": "Redirect the server's WebAuthn requests to this computer's Windows Hello or security\nkeys. Off by default; the admin policy can forbid it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "webauthn_prompt": {
+          "description": "Ask the user to allow or deny each redirected WebAuthn request. The prompt shows the\nsite and the remote host; no answer in time denies. On by default; the admin policy\ncan force it on.",
+          "type": [
+            "boolean",
+            "null"
           ]
         }
       },
@@ -4784,6 +4812,14 @@
         },
         "smartcard": {
           "$ref": "#/$defs/RdpSmartCardShareChoice"
+        },
+        "webauthn": {
+          "description": "Redirect the server's WebAuthn requests to this computer's Windows Hello or security\nkeys. Off by default; the admin policy can forbid it.",
+          "type": "boolean"
+        },
+        "webauthn_prompt": {
+          "description": "Ask the user to allow or deny each redirected WebAuthn request. The prompt shows the\nsite and the remote host; no answer in time denies. On by default; the admin policy\ncan force it on.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -4793,6 +4829,8 @@
         "clipboard",
         "drive",
         "smartcard",
+        "webauthn",
+        "webauthn_prompt",
         "action_bar_position",
         "gateway"
       ],

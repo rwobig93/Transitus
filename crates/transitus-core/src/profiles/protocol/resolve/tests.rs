@@ -1194,6 +1194,49 @@ fn each_protocol_resolves_the_groups_of_its_profile_kind() {
     }
 }
 
+/// The two WebAuthn units are booleans, so the value table above cannot give them three
+/// distinct values; this walks the same three layers by hand.
+#[test]
+fn the_webauthn_units_resolve_session_over_profile_over_built_in() {
+    let read = |effective: &Effective<'_>| {
+        let rdp = effective.rdp.as_ref().expect("rdp");
+        (
+            (rdp.settings.webauthn, rdp.sources.webauthn),
+            (rdp.settings.webauthn_prompt, rdp.sources.webauthn_prompt),
+        )
+    };
+    let mut set = set_without_profiles();
+    let mut layer = Layer::default();
+    layer.rdp.webauthn = Some(true);
+    layer.rdp.webauthn_prompt = Some(false);
+    let profile = profile_of(Rdp, "Redirecting", &layer);
+    let profile_id = profile.id();
+    set.insert(profile);
+
+    let mut session = blank(Rdp);
+    assert_eq!(
+        read(&set.resolve(&session)),
+        ((false, Source::BuiltIn), (true, Source::BuiltIn)),
+        "redirection off and the prompt on without a profile"
+    );
+
+    session.protocol_profile = Some(profile_id);
+    assert_eq!(
+        read(&set.resolve(&session)),
+        ((true, Source::Profile), (false, Source::Profile))
+    );
+
+    let ProtocolConfig::Rdp(config) = &mut session.protocol else {
+        unreachable!("an RDP session")
+    };
+    config.channels.webauthn = Some(false);
+    config.channels.webauthn_prompt = Some(true);
+    assert_eq!(
+        read(&set.resolve(&session)),
+        ((false, Source::Session), (true, Source::Session))
+    );
+}
+
 #[test]
 fn the_policy_baseline_is_managed_only_when_locked() {
     let user = UserSettings {

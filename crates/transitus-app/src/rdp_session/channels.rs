@@ -454,6 +454,7 @@ mod tests {
                 reader: READER.into(),
                 sign_in_without_nla: false,
             }),
+            ..RdpChannelSettings::default()
         }
     }
 
@@ -553,6 +554,7 @@ mod tests {
             smartcard_redirection: false,
             smartcard_nla_fallback: false,
             tls_only: false,
+            ..RdpChannelGate::default()
         };
         let (config, mut channels, notice) = TabChannels::plan(&wanted, off);
         assert_eq!(config, ChannelConfig::default());

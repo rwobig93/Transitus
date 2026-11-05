@@ -1179,6 +1179,8 @@
 ---@field clipboard? VncClipboard # Clipboard text directions; absent inherits (both).
 ---@field drive? RdpDriveShareChoice # The one local folder the server may use as a drive; absent inherits (none).
 ---@field smartcard? RdpSmartCardShareChoice # The one local smart card reader the server may use (7-11); absent inherits (none).
+---@field webauthn? boolean # Redirect WebAuthn requests of the server to this computer's Windows Hello or security keys; absent inherits (off). The admin policy can forbid it.
+---@field webauthn_prompt? boolean # Ask the user to allow or deny every redirected WebAuthn request; absent inherits (on). The admin policy can force it on.
 
 --- RDP display negotiation as a session stores it (7-2); a unit left out inherits. The resolution always follows the window.
 ---@class RdpDisplayOverrides
@@ -1216,6 +1218,8 @@
 ---@field scale? RdpScale
 ---@field security? RdpSecurity
 ---@field smartcard? RdpSmartCardShareChoice
+---@field webauthn? boolean # Redirect the server's WebAuthn requests to this computer's Windows Hello or security keys. Off by default; the admin policy can forbid it.
+---@field webauthn_prompt? boolean # Ask the user to allow or deny each redirected WebAuthn request. The prompt shows the site and the remote host; no answer in time denies. On by default; the admin policy can force it on.
 
 --- The defaults of RDP sessions.
 ---@class RdpProtocolProfile
@@ -1261,6 +1265,8 @@
 ---@field scale RdpScale
 ---@field security RdpSecurity
 ---@field smartcard RdpSmartCardShareChoice
+---@field webauthn boolean # Redirect the server's WebAuthn requests to this computer's Windows Hello or security keys. Off by default; the admin policy can forbid it.
+---@field webauthn_prompt boolean # Ask the user to allow or deny each redirected WebAuthn request. The prompt shows the site and the remote host; no answer in time denies. On by default; the admin policy can force it on.
 
 --- A local smart card reader redirected to an RDP server (7-11), by its PC/SC name.
 ---@class RdpSmartCardShare

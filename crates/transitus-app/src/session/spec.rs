@@ -2240,6 +2240,7 @@ mod tests {
                         reader: "Reader 0".into(),
                         sign_in_without_nla: true,
                     }),
+                    ..RdpChannelSettings::default()
                 },
                 RdpMonitorChoice {
                     on_monitors: true,
@@ -2286,6 +2287,7 @@ mod tests {
                         reader: "Reader 1".into(),
                         sign_in_without_nla: false,
                     }),
+                    ..RdpChannelSettings::default()
                 },
                 RdpMonitorChoice::default(),
             ),

@@ -287,6 +287,13 @@ inheritable! {
         clipboard: plain ClipboardSharing,
         drive: plain RdpShare<RdpDriveShare>,
         smartcard: plain RdpShare<RdpSmartCardShare>,
+        /// Redirect the server's WebAuthn requests to this computer's Windows Hello or security
+        /// keys. Off by default; the admin policy can forbid it.
+        webauthn: plain bool,
+        /// Ask the user to allow or deny each redirected WebAuthn request. The prompt shows the
+        /// site and the remote host; no answer in time denies. On by default; the admin policy
+        /// can force it on.
+        webauthn_prompt: plain bool,
         /// The edge of the desktop the remote action bar sits on.
         action_bar_position: plain RdpBarPosition,
         /// The RD Gateway the session reaches the server through; none connects directly.
@@ -303,6 +310,8 @@ impl RdpSettings {
             clipboard: RdpChannelSettings::default().clipboard,
             drive: RdpShare::Off,
             smartcard: RdpShare::Off,
+            webauthn: false,
+            webauthn_prompt: true,
             action_bar_position: RdpBarPosition::default(),
             gateway: RdpGatewayChoice::None,
         }
@@ -314,6 +323,8 @@ impl RdpSettings {
             clipboard: self.clipboard,
             drive: self.drive.clone().into_option(),
             smartcard: self.smartcard.clone().into_option(),
+            webauthn: self.webauthn,
+            webauthn_prompt: self.webauthn_prompt,
         }
     }
 }
@@ -809,6 +820,8 @@ mod tests {
                 reader: "Reader 0".into(),
                 sign_in_without_nla: true,
             }),
+            webauthn: true,
+            webauthn_prompt: false,
             action_bar_position: RdpBarPosition::Bottom,
             gateway: RdpGatewayChoice::Via(RdpGateway {
                 host: "gw.example.com".into(),
@@ -1583,6 +1596,8 @@ attempts = 2
                 clipboard: ClipboardSharing::Both,
                 drive: RdpShare::Off,
                 smartcard: RdpShare::Off,
+                webauthn: false,
+                webauthn_prompt: true,
                 action_bar_position: RdpBarPosition::Left,
                 gateway: RdpGatewayChoice::None,
             }

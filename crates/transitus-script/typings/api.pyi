@@ -1399,6 +1399,10 @@ class RdpChannelOverrides(TypedDict):
 	"""The one local folder the server may use as a drive; absent inherits (none)."""
 	smartcard: NotRequired[RdpSmartCardShareChoice | None]
 	"""The one local smart card reader the server may use (7-11); absent inherits (none)."""
+	webauthn: NotRequired[bool | None]
+	"""Redirect WebAuthn requests of the server to this computer's Windows Hello or security keys; absent inherits (off). The admin policy can forbid it."""
+	webauthn_prompt: NotRequired[bool | None]
+	"""Ask the user to allow or deny every redirected WebAuthn request; absent inherits (on). The admin policy can force it on."""
 
 class RdpDisplayOverrides(TypedDict):
 	"""RDP display negotiation as a session stores it (7-2); a unit left out inherits. The resolution always follows the window."""
@@ -1452,6 +1456,10 @@ class RdpOverrides(TypedDict):
 	scale: NotRequired[RdpScale | None]
 	security: NotRequired[RdpSecurity | None]
 	smartcard: NotRequired[RdpSmartCardShareChoice | None]
+	webauthn: NotRequired[bool | None]
+	"""Redirect the server's WebAuthn requests to this computer's Windows Hello or security keys. Off by default; the admin policy can forbid it."""
+	webauthn_prompt: NotRequired[bool | None]
+	"""Ask the user to allow or deny each redirected WebAuthn request. The prompt shows the site and the remote host; no answer in time denies. On by default; the admin policy can force it on."""
 
 class RdpProtocolProfile(TypedDict):
 	"""The defaults of RDP sessions."""
@@ -1510,6 +1518,10 @@ class RdpSettings(TypedDict):
 	scale: RdpScale
 	security: RdpSecurity
 	smartcard: RdpSmartCardShareChoice
+	webauthn: bool
+	"""Redirect the server's WebAuthn requests to this computer's Windows Hello or security keys. Off by default; the admin policy can forbid it."""
+	webauthn_prompt: bool
+	"""Ask the user to allow or deny each redirected WebAuthn request. The prompt shows the site and the remote host; no answer in time denies. On by default; the admin policy can force it on."""
 
 class RdpSmartCardShare(TypedDict):
 	"""A local smart card reader redirected to an RDP server (7-11), by its PC/SC name."""

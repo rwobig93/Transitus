@@ -1,14 +1,16 @@
 //! What a library script's manifest asks for, shown beside its Run button before it runs; for a
 //! script without a manifest, what the grants file grants it.
 
+use transitus_core::model::{ScriptEntry, ScriptIdentity};
 use transitus_script::api::{ApiError, EngineId, FormField, FormFieldType, FormValue};
 use transitus_script::host::{
     AskMode, Capabilities, GrantLookup, LibraryScript, LoadedGrants, Manifest, Parameters,
-    ResultWindow, Script, ScriptGrants,
+    ResultWindow, Script, ScriptGrants, StaleOverride,
 };
 use transitus_script::python::PythonManifest;
 use transitus_script::rpc::Scope;
 
+use super::choices::{LoadedChoices, UserChoices};
 use super::panel;
 use super::tab_needs::ScriptTabNeeds;
 use crate::strings;
@@ -45,31 +47,43 @@ impl GrantStatus {
 }
 
 /// One declared parameter, as the Properties window lists it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ParamSummary {
     pub name: String,
     pub label: Option<String>,
     pub kind: &'static str,
     pub required: bool,
+    /// What a run starts with: the user's default where there is one, else the declared one.
     /// Never set for a secret.
     pub default: Option<String>,
+    /// The default the script declares. Never set for a secret.
+    pub declared_default: Option<String>,
     pub description: Option<String>,
+    /// The declaration as the script wrote it.
+    pub field: FormField,
 }
 
 impl ParamSummary {
-    fn of(field: &FormField) -> Self {
-        let secret = field.field_type == FormFieldType::Secret;
-        Self {
-            name: field.name.clone(),
-            label: field.label.clone(),
-            kind: strings::script_props_kind(field.field_type),
-            required: field.required == Some(true),
-            default: field
+    /// `declared` is the script's declaration, `effective` the same parameter with the user's
+    /// default applied.
+    fn of(declared: &FormField, effective: &FormField) -> Self {
+        let secret = declared.field_type == FormFieldType::Secret;
+        let shown = |field: &FormField| {
+            field
                 .default
                 .as_ref()
                 .filter(|_| !secret)
-                .map(FormValue::to_arg),
-            description: field.description.clone(),
+                .map(FormValue::to_arg)
+        };
+        Self {
+            name: declared.name.clone(),
+            label: declared.label.clone(),
+            kind: strings::script_props_kind(declared.field_type),
+            required: declared.required == Some(true),
+            default: shown(effective),
+            declared_default: shown(declared),
+            description: declared.description.clone(),
+            field: declared.clone(),
         }
     }
 }
@@ -83,15 +97,25 @@ pub struct Permission {
 }
 
 /// What the Properties window shows of a script's manifest and parameters.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CapsDetails {
     /// The API scopes, in the order the row listed them.
     pub permissions: Vec<Permission>,
     /// The grants beyond the API: what they allow and how many entries.
     pub extras: Vec<(&'static str, usize)>,
     pub parameters: Vec<ParamSummary>,
+    /// What a run uses: the user's choice where there is one, else the declared one.
     pub ask: AskMode,
     pub result_window: ResultWindow,
+    /// What the script declares.
+    pub declared_ask: AskMode,
+    pub declared_result_window: ResultWindow,
+    /// The script as the settings file names it; `None` when it cannot be told.
+    pub identity: Option<ScriptIdentity>,
+    /// The user's defaults the script no longer accepts.
+    pub stale: Vec<StaleOverride>,
+    /// Why the settings file is ignored, when it is invalid.
+    pub settings_problem: Option<String>,
     pub grant: GrantStatus,
     pub error: Option<String>,
     /// The manifest has not been read yet.
@@ -99,7 +123,7 @@ pub struct CapsDetails {
 }
 
 /// The declared capabilities of one script, or why its manifest could not be read.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScriptCaps {
     scopes: Vec<Scope>,
     filesystem: usize,
@@ -110,6 +134,11 @@ pub struct ScriptCaps {
     parameters: Vec<ParamSummary>,
     ask: AskMode,
     result_window: ResultWindow,
+    declared_ask: AskMode,
+    declared_result_window: ResultWindow,
+    identity: Option<ScriptIdentity>,
+    stale: Vec<StaleOverride>,
+    settings_problem: Option<String>,
     grant: GrantStatus,
     error: Option<String>,
     /// The manifest has not been read yet.
@@ -126,9 +155,15 @@ impl ScriptCaps {
     }
 
     /// Reads the script's file (up to the size the host loads); an unreadable file is an error.
-    pub fn load(script: &LibraryScript, grants: &LoadedGrants) -> Self {
+    pub fn load(script: &LibraryScript, grants: &LoadedGrants, choices: &LoadedChoices) -> Self {
         match Script::load(&script.path) {
-            Ok(loaded) => Self::of(script.engine, &loaded, grants),
+            Ok(loaded) => {
+                let mut caps =
+                    Self::of_with(script.engine, &loaded, grants, &choices.entry(&script.path));
+                caps.identity = choices.identify(&script.path);
+                caps.settings_problem = choices.problem().map(str::to_owned);
+                caps
+            }
             Err(err) => Self::failed(err.message),
         }
     }
@@ -136,6 +171,16 @@ impl ScriptCaps {
     /// What a run of `script` would be granted, by its manifest or else by `grants`: a Lua or
     /// JavaScript grant must also pass the check a run applies in the script's folder.
     pub fn of(engine: EngineId, script: &Script, grants: &LoadedGrants) -> Self {
+        Self::of_with(engine, script, grants, &ScriptEntry::default())
+    }
+
+    /// [`Self::of`] with the user's choices in `entry` applied to the parameters.
+    pub fn of_with(
+        engine: EngineId,
+        script: &Script,
+        grants: &LoadedGrants,
+        entry: &ScriptEntry,
+    ) -> Self {
         let (comment, parsed) = match engine {
             EngineId::Lua => ("--", Self::in_process(script, "--", grants)),
             EngineId::JavaScript => ("//", Self::in_process(script, "//", grants)),
@@ -143,12 +188,24 @@ impl ScriptCaps {
         };
         let declared = Parameters::parse(script.source(), comment).map_err(|err| err.message);
         match (parsed, declared) {
-            (Ok(caps), Ok(declared)) => Self {
-                parameters: declared.fields().iter().map(ParamSummary::of).collect(),
-                ask: declared.ask(),
-                result_window: declared.result_window(),
-                ..caps
-            },
+            (Ok(caps), Ok(declared)) => {
+                let applied = declared.with_settings(entry);
+                let effective = applied.parameters;
+                Self {
+                    parameters: declared
+                        .fields()
+                        .iter()
+                        .zip(effective.fields().iter())
+                        .map(|(declared, effective)| ParamSummary::of(declared, effective))
+                        .collect(),
+                    ask: effective.ask(),
+                    result_window: effective.result_window(),
+                    declared_ask: declared.ask(),
+                    declared_result_window: declared.result_window(),
+                    stale: applied.stale,
+                    ..caps
+                }
+            }
             (Err(err), _) => Self::failed(err.message),
             (_, Err(message)) => Self::failed(message),
         }
@@ -250,6 +307,11 @@ impl ScriptCaps {
             parameters: self.parameters.clone(),
             ask: self.ask,
             result_window: self.result_window,
+            declared_ask: self.declared_ask,
+            declared_result_window: self.declared_result_window,
+            identity: self.identity.clone(),
+            stale: self.stale.clone(),
+            settings_problem: self.settings_problem.clone(),
             grant: self.grant.clone(),
             error: self.error.clone(),
             pending: self.pending,
@@ -263,6 +325,7 @@ pub struct CapsRead {
     generation: u64,
     scripts: Vec<LibraryScript>,
     grants: Option<ScriptGrants>,
+    choices: Option<UserChoices>,
 }
 
 impl CapsRead {
@@ -271,12 +334,19 @@ impl CapsRead {
             generation,
             scripts,
             grants: None,
+            choices: None,
         }
     }
 
     /// Also looks scripts without a manifest up in `grants`.
     pub fn with_grants(mut self, grants: Option<ScriptGrants>) -> Self {
         self.grants = grants;
+        self
+    }
+
+    /// Also applies the user's choices in the settings file to the parameters.
+    pub fn with_choices(mut self, choices: Option<UserChoices>) -> Self {
+        self.choices = choices;
         self
     }
 
@@ -292,12 +362,17 @@ impl CapsRead {
             .as_ref()
             .map(ScriptGrants::load)
             .unwrap_or_default();
+        let choices = self
+            .choices
+            .as_ref()
+            .map(UserChoices::load)
+            .unwrap_or_default();
         panel::Message::CapsLoaded {
             generation: self.generation,
             caps: self
                 .scripts
                 .iter()
-                .map(|script| ScriptCaps::load(script, &grants))
+                .map(|script| ScriptCaps::load(script, &grants, &choices))
                 .collect(),
             grants_problem: grants.problem().map(str::to_owned),
         }
@@ -537,7 +612,9 @@ mod tests {
             engine: EngineId::Lua,
         };
 
-        let details = ScriptCaps::load(&script, &LoadedGrants::default()).details();
+        let details =
+            ScriptCaps::load(&script, &LoadedGrants::default(), &LoadedChoices::default())
+                .details();
 
         error_of(&details);
     }
@@ -720,7 +797,7 @@ mod tests {
         }
 
         fn details(&self, script: &LibraryScript) -> CapsDetails {
-            ScriptCaps::load(script, &self.grants().load()).details()
+            ScriptCaps::load(script, &self.grants().load(), &LoadedChoices::default()).details()
         }
     }
 
@@ -866,5 +943,63 @@ exec = [\"ping\"]",
         let details = lab.details(&script);
 
         assert!(error_of(&details).contains("`filesystem`"), "{details:?}");
+    }
+
+    #[test]
+    fn details_carry_the_declared_and_the_effective_values_side_by_side() {
+        use transitus_core::model::{AskSetting, DefaultValue, ParamOverride, ScriptResultWindow};
+
+        let source = "-- transitus:parameters
+-- ask = \"never\"
+-- [[parameter]]
+-- name = \"mode\"
+-- type = \"choice\"
+-- choices = [\"fast\", \"safe\"]
+-- default = \"safe\"
+-- [[parameter]]
+-- name = \"gone\"
+-- type = \"string\"
+";
+        let entry = ScriptEntry {
+            ask: Some(AskSetting::Always),
+            result_window: Some(ScriptResultWindow::Auto),
+            parameters: ["mode", "removed", "gone"]
+                .into_iter()
+                .zip(["fast", "x", "y"])
+                .map(|(name, value)| ParamOverride {
+                    name: name.to_owned(),
+                    default: Some(DefaultValue::Text(value.to_owned())),
+                    secret: None,
+                })
+                .collect(),
+        };
+        let script = Script::new(Path::new("script"), source);
+
+        let details =
+            ScriptCaps::of_with(EngineId::Lua, &script, &LoadedGrants::default(), &entry).details();
+
+        assert_eq!(
+            (details.ask, details.declared_ask),
+            (AskMode::Always, AskMode::Never)
+        );
+        assert_eq!(
+            (details.result_window, details.declared_result_window),
+            (ResultWindow::Auto, ResultWindow::Never)
+        );
+        let mode = &details.parameters[0];
+        assert_eq!(mode.default.as_deref(), Some("fast"));
+        assert_eq!(mode.declared_default.as_deref(), Some("safe"));
+        assert_eq!(mode.field.name, "mode");
+        let gone = &details.parameters[1];
+        assert_eq!(gone.default.as_deref(), Some("y"));
+        assert_eq!(gone.declared_default, None);
+        assert_eq!(
+            details
+                .stale
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            ["removed"]
+        );
     }
 }

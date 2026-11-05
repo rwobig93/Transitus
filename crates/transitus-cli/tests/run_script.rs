@@ -20,8 +20,8 @@ use transitus_cli::{
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    ButtonBarId, CredentialRef, ScriptIdentity, ScriptSecretName, Session as StoredSession,
-    SessionId,
+    ButtonBarId, CredentialRef, DefaultValue, ScriptIdentity, ScriptSecretName, ScriptSettings,
+    Session as StoredSession, SessionId,
 };
 use transitus_core::settings::{LockedFields, UserSettings, open_store};
 use transitus_core::storage::TypedStore;
@@ -1197,6 +1197,79 @@ fn a_declared_default_applies_and_an_explicit_argument_beats_it() {
     assert_eq!(output_lines(&explicit_log), ["9\tLab"]);
 }
 
+impl Lab {
+    /// Saves a default for `parameter` of the script file at `script` in this lab's settings file.
+    fn save_default(&self, script: &Path, parameter: &str, value: DefaultValue) {
+        let identity = ScriptIdentity::file(&std::fs::canonicalize(script).expect("script path"))
+            .expect("identity");
+        ScriptSettings::in_config_dir(&self.environment().paths.config)
+            .update(&identity, |entry| {
+                entry.parameter_mut(parameter).default = Some(value);
+            })
+            .expect("settings");
+    }
+}
+
+#[test]
+fn a_saved_default_supplies_a_required_parameter_and_an_explicit_argument_beats_it() {
+    let lab = Lab::new();
+    let script = lab.script("params.lua", &lua_parameters());
+    lab.save_default(&script, "folder", DefaultValue::Text("Saved".into()));
+    lab.save_default(&script, "retries", DefaultValue::Integer(5));
+    let script = script.to_string_lossy();
+
+    let (saved, saved_log) = lab.run(&[&script]);
+    let (explicit, explicit_log) =
+        lab.run(&[&script, "--arg", "folder=Given", "--arg", "retries=9"]);
+
+    assert_eq!(saved, Exit::Success, "{saved_log}");
+    assert_eq!(output_lines(&saved_log), ["5\tSaved"]);
+    assert_eq!(explicit, Exit::Success, "{explicit_log}");
+    assert_eq!(output_lines(&explicit_log), ["9\tGiven"]);
+}
+
+#[test]
+fn a_saved_default_the_script_no_longer_accepts_is_ignored_with_a_note() {
+    let lab = Lab::new();
+    let script = lab.script("params.lua", &lua_parameters());
+    lab.save_default(&script, "retries", DefaultValue::Text("many".into()));
+    let script = script.to_string_lossy();
+
+    let (exit, log) = lab.run(&[&script, "--arg", "folder=Lab"]);
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    assert_eq!(output_lines(&log).last().copied(), Some("2\tLab"), "{log}");
+    assert!(
+        log.contains("`retries`") && log.contains("ignored"),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_malformed_settings_file_warns_and_the_script_runs_as_declared() {
+    let lab = Lab::new();
+    let script = lab.script("params.lua", &lua_parameters());
+    let config = lab.environment().paths.config;
+    std::fs::create_dir_all(&config).expect("config");
+    std::fs::write(
+        config.join(ScriptSettings::FILE_NAME),
+        "version = 1\n[[script]]\nid = \"x.lua\"\nunknown = 1\n",
+    )
+    .expect("settings");
+    let script = script.to_string_lossy();
+
+    let (missing, missing_log) = lab.run(&[&script]);
+    let (fits, fits_log) = lab.run(&[&script, "--arg", "folder=Lab"]);
+
+    assert_eq!(missing, Exit::Usage, "{missing_log}");
+    assert!(missing_log.contains("`folder`"), "{missing_log}");
+    assert_eq!(fits, Exit::Success, "{fits_log}");
+    assert_eq!(output_lines(&fits_log).last().copied(), Some("2\tLab"));
+    assert!(
+        fits_log.contains(ScriptSettings::FILE_NAME) && fits_log.contains("ignored"),
+        "{fits_log}"
+    );
+}
 #[test]
 fn a_missing_required_parameter_is_a_usage_error_that_never_prompts() {
     let gui = Gui::start();

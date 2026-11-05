@@ -28,6 +28,7 @@ mod result_window;
 mod run_command;
 mod run_updates;
 mod script_secrets;
+mod script_settings;
 mod tab_holds;
 mod tab_needs;
 

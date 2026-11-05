@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
+use transitus_core::model::ScriptEntry;
 use transitus_script::api::{FormAnswer, FormField, FormValue};
-use transitus_script::host::{Parameters, Resolved, Script};
+use transitus_script::host::{Parameters, Resolved, Script, StaleOverride};
 
 use crate::exit::{Exit, Failure};
 
@@ -14,19 +15,26 @@ pub struct RunParameters {
     declared: Parameters,
     provided: BTreeMap<String, String>,
     resolved: Resolved,
+    stale: Vec<StaleOverride>,
 }
 
 impl RunParameters {
     /// Reads the declarations of `script` (`comment` starts its line comments) and checks every
     /// provided value against them; a parameter that is declared wrongly or given a value that
     /// does not fit is a usage error naming it. Arguments that are not parameters pass through.
+    /// The user's choices in `settings` apply first: their defaults replace the declared ones and
+    /// are used when a value is not given. A default the script no longer accepts is reported by
+    /// [`RunParameters::stale`] and ignored.
     pub fn read(
         script: &Script,
         comment: &str,
         provided: BTreeMap<String, String>,
+        settings: &ScriptEntry,
     ) -> Result<Self, Failure> {
         let declared = Parameters::parse(script.source(), comment)
             .map_err(|err| Failure::usage(err.message))?;
+        let applied = declared.with_settings(settings);
+        let (declared, stale) = (applied.parameters, applied.stale);
         let resolved = declared
             .resolve(&provided, None)
             .map_err(|err| Failure::usage(err.to_string()))?;
@@ -34,7 +42,14 @@ impl RunParameters {
             declared,
             provided,
             resolved,
+            stale,
         })
+    }
+
+    /// The names of the user's defaults that were ignored because the script no longer
+    /// accepts them.
+    pub fn stale(&self) -> impl Iterator<Item = &str> {
+        self.stale.iter().map(|stale| stale.name.as_str())
     }
 
     /// The fields of the form `--ask` shows: every declared parameter the command line did not
@@ -126,7 +141,7 @@ mod tests {
     }
 
     fn read(pairs: &[(&str, &str)]) -> Result<RunParameters, Failure> {
-        RunParameters::read(&script(BLOCK), "--", given(pairs))
+        RunParameters::read(&script(BLOCK), "--", given(pairs), &ScriptEntry::default())
     }
 
     #[test]
@@ -144,7 +159,7 @@ mod tests {
     fn a_wrongly_declared_block_is_a_usage_error() {
         let broken = script("[[parameter]]\nname = \"a\"\ntype = \"date\"\n");
 
-        let failure = RunParameters::read(&broken, "--", BTreeMap::new())
+        let failure = RunParameters::read(&broken, "--", BTreeMap::new(), &ScriptEntry::default())
             .err()
             .expect("unknown type");
 
@@ -242,13 +257,18 @@ mod tests {
         let secret =
             script("[[parameter]]\nname = \"password\"\ntype = \"secret\"\nrequired = true\n");
 
-        let missing = RunParameters::read(&secret, "--", BTreeMap::new())
+        let missing = RunParameters::read(&secret, "--", BTreeMap::new(), &ScriptEntry::default())
             .expect("read")
             .require_values()
             .expect_err("missing");
-        let given = RunParameters::read(&secret, "--", given(&[("password", "hunter2")]))
-            .err()
-            .expect("an argument");
+        let given = RunParameters::read(
+            &secret,
+            "--",
+            given(&[("password", "hunter2")]),
+            &ScriptEntry::default(),
+        )
+        .err()
+        .expect("an argument");
 
         assert!(
             missing.message.contains("--ask") && !missing.message.contains("--arg"),

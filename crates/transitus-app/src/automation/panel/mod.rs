@@ -61,7 +61,7 @@ pub enum Location {
 }
 
 /// What the properties window shows of one script.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScriptDetails {
     /// The script's name without the `builtin:` prefix.
     pub display_name: String,

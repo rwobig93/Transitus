@@ -44,6 +44,7 @@
 //! secret, and types a secret into a tab only once its question shows (see [`command`]).
 
 pub mod caps;
+pub mod choices;
 pub mod command;
 pub mod drops;
 pub mod history;
@@ -68,7 +69,7 @@ use std::time::Duration;
 use iced::Task;
 use tokio::sync::mpsc;
 use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
-use transitus_core::model::SessionId;
+use transitus_core::model::{ScriptSettings, SessionId};
 use transitus_core::profiles::PolicyBaseline;
 use transitus_core::settings::{EffectiveSettings, LockedFields, ResultWindowSetting};
 use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host, RunKey};
@@ -78,6 +79,7 @@ use transitus_script::host::{
 };
 use transitus_script::python::PythonRunner;
 
+use self::choices::UserChoices;
 use self::drops::ScriptImport;
 use self::holds::{Hold, TabHolds};
 pub use self::host::{GuiHost, HostCall, Live, UiCall};
@@ -221,6 +223,9 @@ pub struct Automation {
     builtin: BuiltinLibrary,
     /// The user's grants for library scripts without a manifest.
     grants: Option<ScriptGrants>,
+    /// What the user chose for each script (defaults, ask mode, result window), read when a
+    /// run starts.
+    settings: Option<ScriptSettings>,
     data_dir: Option<PathBuf>,
     next_run: u64,
     /// The runs that take updates, by the key their API calls carry.
@@ -269,6 +274,7 @@ impl Default for Automation {
             library: None,
             builtin: BuiltinLibrary::default(),
             grants: None,
+            settings: None,
             data_dir: None,
             next_run: 1,
             run_keys: HashMap::new(),
@@ -378,6 +384,7 @@ impl Automation {
         self.library = Some(library);
         self.builtin = builtin;
         self.grants = Some(grants);
+        self.settings = Some(ScriptSettings::in_config_dir(config_dir));
         self.data_dir = Some(data_dir.to_owned());
         let listed = panels
             .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
@@ -830,6 +837,38 @@ impl Automation {
         }
     }
 
+    /// The user's per-script choices, once the settings folder is known; `None` before
+    /// [`Self::open`].
+    fn user_choices(&self) -> Option<UserChoices> {
+        Some(UserChoices::new(
+            self.settings.clone()?,
+            Self::identities_of(self.library.as_ref()?, &self.builtin),
+        ))
+    }
+
+    /// The parameters the script file at `path` declares with the user's choices for it
+    /// applied, read now: the one place every run decides its values from. A settings file that
+    /// cannot be used is logged and the script runs as declared.
+    fn declared(&self, registry: &EngineRegistry, path: &Path) -> Result<Declared, String> {
+        let declared = Declared::read(registry, path)?;
+        let Some(choices) = self.user_choices() else {
+            return Ok(declared);
+        };
+        let loaded = choices.load();
+        if let Some(problem) = loaded.problem() {
+            tracing::warn!(problem, "the script settings file is ignored");
+        }
+        let declared = declared.with_settings(&loaded.entry(path));
+        for stale in declared.stale() {
+            tracing::warn!(
+                parameter = %stale.name,
+                reason = %stale.reason,
+                "a saved parameter default is ignored"
+            );
+        }
+        Ok(declared)
+    }
+
     /// The identities the host derives for the scripts it runs, to name a script file on a
     /// script secret's allowed list; `None` before [`Self::open`].
     pub fn script_identities(&self) -> Option<ScriptIdentities> {
@@ -961,7 +1000,8 @@ impl Automation {
                 let _ = panel.set_builtin(self.list_builtin(scripts.registry()));
                 let read = panel
                     .set_library(library.root(), list)
-                    .with_grants(self.grants.clone());
+                    .with_grants(self.grants.clone())
+                    .with_choices(self.user_choices());
                 if read.is_empty() {
                     return Task::none();
                 }
@@ -1000,7 +1040,7 @@ impl Automation {
             .builtin
             .resolve_in(library, &launch.name)
             .map_err(|err| err.message)
-            .and_then(|path| Declared::read(scripts.registry(), &path))
+            .and_then(|path| self.declared(scripts.registry(), &path))
             .map_err(|reason| strings::scripts_not_started(&launch.name, &reason))?;
         match declared.decide(&launch.provided, launch.asking) {
             Decision::Run(args) => {
@@ -1129,7 +1169,8 @@ impl Automation {
             .builtin
             .resolve_in(library, name)
             .map_err(|err| err.message)?;
-        let result_window = Declared::read(scripts.registry(), &path)
+        let result_window = self
+            .declared(scripts.registry(), &path)
             .map(|declared| declared.result_window())
             .unwrap_or_default();
         let id = RunId(self.next_run);

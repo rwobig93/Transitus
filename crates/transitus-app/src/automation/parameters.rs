@@ -22,12 +22,13 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use tokio::sync::oneshot;
+use transitus_core::model::ScriptEntry;
 use transitus_script::api::{
     Api, ApiError, CallOrigin, FormAnswer, FormField, FormFieldType, FormRequest, RunKey, TabId,
     UiAnswer, UiPrompt,
 };
 use transitus_script::host::{
-    Dispatch, EngineRegistry, ParamError, Parameters, ResultWindow, Script,
+    Dispatch, EngineRegistry, ParamError, Parameters, ResultWindow, Script, StaleOverride,
 };
 
 use crate::strings;
@@ -193,9 +194,27 @@ impl ParamCache {
 #[derive(Clone, Debug, Default)]
 pub struct Declared {
     parameters: Parameters,
+    /// The user's defaults that no longer fit the declarations.
+    stale: Vec<StaleOverride>,
 }
 
 impl Declared {
+    /// The same parameters with the user's choices in `entry` applied ([`Parameters::with_settings`]):
+    /// every run path decides and resolves through the result.
+    #[must_use]
+    pub fn with_settings(self, entry: &ScriptEntry) -> Self {
+        let applied = self.parameters.with_settings(entry);
+        Self {
+            parameters: applied.parameters,
+            stale: applied.stale,
+        }
+    }
+
+    /// The user's defaults dropped because the script no longer accepts them.
+    pub fn stale(&self) -> &[StaleOverride] {
+        &self.stale
+    }
+
     /// Reads the declarations of the script at `path` (blocking, a script is at most a few
     /// hundred KiB). A script that cannot be read declares none: the run reports that itself.
     /// A block that does not parse is an error naming the problem.
@@ -209,13 +228,19 @@ impl Declared {
             Err(_) => return Ok(Self::default()),
         };
         Parameters::parse(script.source(), comment)
-            .map(|parameters| Self { parameters })
+            .map(|parameters| Self {
+                parameters,
+                stale: Vec::new(),
+            })
             .map_err(|err| err.message)
     }
 
     #[cfg(test)]
     pub fn of(parameters: Parameters) -> Self {
-        Self { parameters }
+        Self {
+            parameters,
+            stale: Vec::new(),
+        }
     }
 
     /// The parameters a button argument can name, in declaration order; a secret is typed into
@@ -571,6 +596,70 @@ mod tests {
         assert_eq!(
             Declared::default().decide(&given(&[("x", "1")]), Asking::Prefilled),
             Decision::Refuse(strings::SCRIPTS_NOTHING_TO_ASK.to_owned())
+        );
+    }
+
+    fn chosen_default(name: &str, value: &str) -> ScriptEntry {
+        use transitus_core::model::{DefaultValue, ParamOverride};
+        ScriptEntry {
+            parameters: vec![ParamOverride {
+                name: name.to_owned(),
+                default: Some(DefaultValue::Text(value.to_owned())),
+                secret: None,
+            }],
+            ..ScriptEntry::default()
+        }
+    }
+
+    #[test]
+    fn a_saved_default_for_a_required_value_runs_instead_of_asking_or_refusing() {
+        let script = declared("missing", REQUIRED);
+        let saved = declared("missing", REQUIRED).with_settings(&chosen_default("folder", "/srv"));
+
+        assert!(matches!(
+            script.decide(&BTreeMap::new(), Asking::ByScript),
+            Decision::Ask(_)
+        ));
+        assert!(matches!(
+            script.decide(&BTreeMap::new(), Asking::Never),
+            Decision::Refuse(_)
+        ));
+        for asking in [Asking::ByScript, Asking::Never] {
+            assert_eq!(
+                saved.decide(&BTreeMap::new(), asking),
+                Decision::Run(given(&[("folder", "/srv")])),
+                "{asking:?}"
+            );
+        }
+        assert_eq!(
+            saved.decide(&given(&[("folder", "/given")]), Asking::Never),
+            Decision::Run(given(&[("folder", "/given")])),
+            "a value given with the run still wins"
+        );
+    }
+
+    #[test]
+    fn a_saved_ask_mode_decides_when_the_form_opens() {
+        let always = ScriptEntry {
+            ask: Some(transitus_core::model::AskSetting::Always),
+            ..ScriptEntry::default()
+        };
+        let script = declared("missing", DEFAULTED).with_settings(&always);
+
+        assert_eq!(
+            names(&script.decide(&BTreeMap::new(), Asking::ByScript)),
+            ["mode"]
+        );
+    }
+
+    #[test]
+    fn a_saved_default_that_no_longer_fits_is_reported_and_dropped() {
+        let script = declared("missing", DEFAULTED).with_settings(&chosen_default("mode", "slow"));
+
+        assert_eq!(script.stale().len(), 1);
+        assert_eq!(
+            script.decide(&BTreeMap::new(), Asking::Never),
+            Decision::Run(given(&[("mode", "safe")]))
         );
     }
 }

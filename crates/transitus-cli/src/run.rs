@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use transitus_core::model::{ScriptEntry, ScriptSettings};
 use transitus_core::paths::SCRIPTS_DIR_NAME;
 use transitus_core::settings::{self, EffectiveSettings, ScriptLibrarySetting};
 use transitus_script::api::{
@@ -129,7 +130,13 @@ impl<'a> ScriptRun<'a> {
                 Dispatch::External(_) => PYTHON_COMMENT,
             }
         };
-        let parameters = RunParameters::read(&script, comment, self.args.provided())?;
+        let settings = self.script_settings(script.path());
+        let parameters = RunParameters::read(&script, comment, self.args.provided(), &settings)?;
+        for name in parameters.stale() {
+            self.output.note(&format!(
+                "the saved default of parameter `{name}` no longer fits the script and is ignored"
+            ));
+        }
         if !self.args.ask {
             parameters.require_values()?;
         }
@@ -183,6 +190,41 @@ impl<'a> ScriptRun<'a> {
             _ => {}
         }
         Ok(exit)
+    }
+
+    /// What the user chose for the script file at `path` in the settings file of the config folder.
+    /// Nothing is read when there is no file, and a file that cannot be used warns once and the
+    /// script runs as declared. This command never writes the file.
+    fn script_settings(&self, path: &Path) -> ScriptEntry {
+        let paths = self.env.paths_for(self.args.data_dir.as_deref());
+        let settings = ScriptSettings::in_config_dir(&paths.config);
+        if !settings.file().is_file() {
+            return ScriptEntry::default();
+        }
+        let warn = |problem: &str| {
+            self.output.note(&format!(
+                "warning: {} is ignored and the script runs with its declared values: {problem}",
+                ScriptSettings::FILE_NAME
+            ));
+            ScriptEntry::default()
+        };
+        let loaded = settings.load();
+        if let Some(problem) = loaded.problem() {
+            return warn(problem);
+        }
+        let effective = if paths.config.join(settings::SETTINGS_FILE_NAME).is_file() {
+            match settings::load_effective(&paths.config) {
+                Ok((effective, _, _)) => Some(effective),
+                Err(err) => return warn(&format!("the settings cannot be read: {err}")),
+            }
+        } else {
+            None
+        };
+        let identities = self.identities(library_root(&paths, effective.as_ref()));
+        match identities.identify(path) {
+            Some(identity) => loaded.for_script(&identity),
+            None => ScriptEntry::default(),
+        }
     }
 
     /// Refuses a `builtin:<name>` run while the user's settings turn built-in script runs off.

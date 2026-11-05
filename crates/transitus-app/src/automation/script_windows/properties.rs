@@ -302,7 +302,7 @@ mod tests {
 
     use iced::futures::StreamExt;
     use iced::keyboard::key::Named;
-    use transitus_script::api::EngineId;
+    use transitus_script::api::{EngineId, FormField, FormFieldType};
     use transitus_script::host::{AskMode, ResultWindow};
 
     use super::*;
@@ -321,6 +321,11 @@ mod tests {
             parameters: Vec::new(),
             ask: AskMode::Missing,
             result_window: ResultWindow::Never,
+            declared_ask: AskMode::Missing,
+            declared_result_window: ResultWindow::Never,
+            identity: None,
+            stale: Vec::new(),
+            settings_problem: None,
             grant: GrantStatus::Manifest,
             error: None,
             pending: false,
@@ -347,7 +352,22 @@ mod tests {
             kind,
             required: false,
             default: None,
+            declared_default: None,
             description: None,
+            field: FormField {
+                name: name.to_owned(),
+                field_type: FormFieldType::String,
+                label: None,
+                description: None,
+                default: None,
+                required: None,
+                choices: None,
+                min: None,
+                max: None,
+                pattern: None,
+                max_length: None,
+                multiline: None,
+            },
         }
     }
 

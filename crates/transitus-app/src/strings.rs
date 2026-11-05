@@ -5460,6 +5460,12 @@ pub fn scripts_parameter_missing(name: &str) -> String {
     format!("it needs a value for `{name}`; Run... asks for it")
 }
 
+/// The note on a form field whose secret parameter is bound to a script secret; the value is
+/// never read for it.
+pub fn scripts_parameter_bound(secret: &str) -> String {
+    format!("Bound to {secret} - leave it empty to use it, or type a value for this run only")
+}
+
 /// A button set to ask for values, for a script that declares no parameters to ask for.
 pub const SCRIPTS_NOTHING_TO_ASK: &str = "it declares no parameters, so there is nothing to ask for; clear \"Ask for values when pressed\" on the button";
 

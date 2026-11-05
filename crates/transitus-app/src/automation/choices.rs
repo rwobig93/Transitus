@@ -52,7 +52,13 @@ impl LoadedChoices {
     /// identified or the settings file is invalid.
     pub fn entry(&self, path: &Path) -> ScriptEntry {
         self.identify(path)
-            .map(|identity| self.loaded.for_script(&identity))
+            .map(|identity| self.entry_for(&identity))
             .unwrap_or_default()
+    }
+
+    /// The choices for the script `identity`; empty when there are none or the settings file
+    /// is invalid.
+    pub fn entry_for(&self, identity: &ScriptIdentity) -> ScriptEntry {
+        self.loaded.for_script(identity)
     }
 }

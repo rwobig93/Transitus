@@ -111,7 +111,9 @@ pub use headless::{HeadlessHost, StoreLock, vault_matches};
 pub use import::ImportCommand;
 pub use output::Output;
 pub use run::ScriptRun;
-pub use script_secrets::{ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome};
+pub use script_secrets::{
+    AllowedScriptGrant, ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome,
+};
 pub use tab_choice::TabChoice;
 pub use vault_cmd::{CONFIRMATION, UnattendedUnlock, UnattendedVault, Unavailable};
 

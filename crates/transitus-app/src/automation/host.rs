@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
-use transitus_cli::{ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome};
+use transitus_cli::{
+    AllowedScriptGrant, ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome,
+};
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
@@ -32,7 +34,7 @@ use transitus_term::grid::{Grid, Row};
 use transitus_term::scrollback::Scrollback;
 use transitus_term::shell_capture::Completed;
 use transitus_term::stored_rules::HighlightValidator;
-use transitus_vault::{EntryKind, Vault, VaultError};
+use transitus_vault::{EntryKind, MAX_ALLOWED_SCRIPTS, Vault, VaultError};
 
 use super::Event;
 use super::command::{CaptureStart, CommandRun, CommandTarget};
@@ -652,6 +654,89 @@ impl GuiHost {
         };
         log_script_secret(origin, call, call.outcome(&result));
         result.map_err(|err| ScriptSecretCall::api_error(&err))
+    }
+
+    /// Adds `script`, the identity the host derived from a script file, to the allowed list of
+    /// the script secret `name`, as the user confirmed in a window; returns whether it was added
+    /// (`false`: listed already). The value stays as it is. A locked vault asks for the unlock
+    /// dialog and a Skip changes nothing; refused under the admin policy `forbidden`. Logged
+    /// with the script and the name, never the value.
+    pub async fn grant_script_secret(
+        &self,
+        name: &ScriptSecretName,
+        script: &ScriptIdentity,
+        forbidden: bool,
+    ) -> Result<bool, GrantError> {
+        let result = if forbidden {
+            Err(GrantError::Forbidden)
+        } else {
+            let user = CallOrigin::new(script.as_str(), true);
+            match self.unlocked_vault(&user).await {
+                Ok(vault) => AllowedScriptGrant { script, name }
+                    .apply(&mut guard(&vault))
+                    .map_err(GrantError::from),
+                Err(err) => Err(GrantError::from(err)),
+            }
+        };
+        match &result {
+            Ok(added) => tracing::info!(
+                script = %script,
+                secret = %name,
+                added,
+                "script secret allowed list widened"
+            ),
+            Err(err) => tracing::warn!(
+                script = %script,
+                secret = %name,
+                reason = %err,
+                "script secret allowed list not widened"
+            ),
+        }
+        result
+    }
+}
+
+/// Why a script could not be added to a script secret's allowed list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrantError {
+    Forbidden,
+    Locked,
+    NoVault,
+    Missing,
+    /// The list holds [`MAX_ALLOWED_SCRIPTS`] scripts already.
+    ListFull,
+    Vault(String),
+}
+
+impl fmt::Display for GrantError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Forbidden => {
+                f.write_str("your administrator does not allow scripts to use script secrets")
+            }
+            Self::Locked => f.write_str("the vault is locked"),
+            Self::NoVault => f.write_str("there is no vault"),
+            Self::Missing => f.write_str("the script secret does not exist"),
+            Self::ListFull => write!(
+                f,
+                "the script secret already allows {MAX_ALLOWED_SCRIPTS} scripts, the most it can"
+            ),
+            Self::Vault(reason) => write!(f, "the allowed scripts cannot be changed: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for GrantError {}
+
+impl From<VaultError> for GrantError {
+    fn from(err: VaultError) -> Self {
+        match err {
+            VaultError::Locked => Self::Locked,
+            VaultError::NotInitialized => Self::NoVault,
+            VaultError::ScriptSecretNotFound => Self::Missing,
+            VaultError::TooManyAllowedScripts => Self::ListFull,
+            other => Self::Vault(other.to_string()),
+        }
     }
 }
 

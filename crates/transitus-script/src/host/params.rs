@@ -5,7 +5,9 @@ use serde::Deserialize;
 use serde::de::value::{Error as DeError, MapAccessDeserializer, StrDeserializer};
 use serde::de::{self, Deserializer, IntoDeserializer, MapAccess, Visitor};
 use transitus_core::button_bar::HookArg;
-use transitus_core::model::{AskSetting, DefaultValue, ScriptEntry, ScriptResultWindow};
+use transitus_core::model::{
+    AskSetting, DefaultValue, ScriptEntry, ScriptResultWindow, ScriptSecretName,
+};
 
 use super::capabilities::{PARAMETERS_MARKER, marked_block};
 use crate::api::{ApiError, FormChoice, FormField, FormFieldType, FormValue};
@@ -65,18 +67,31 @@ impl From<&DefaultValue> for FormValue {
     }
 }
 
-/// A user default that was not applied, and why.
+/// A user default or secret binding that was not applied, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StaleOverride {
     pub name: String,
     pub reason: String,
+    /// Which part of the parameter's choices no longer fits.
+    pub part: StalePart,
+}
+
+/// The part of a parameter's saved choices a [`StaleOverride`] is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StalePart {
+    /// The script no longer declares the parameter: every choice for it is stale.
+    Parameter,
+    /// The default no longer fits the declaration.
+    Default,
+    /// The script secret binding is on a parameter that is not a secret.
+    Binding,
 }
 
 /// Parameters with the user's settings for the script applied.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppliedSettings {
     pub parameters: Parameters,
-    /// Defaults dropped because the declaration no longer accepts them.
+    /// Defaults and bindings dropped because the declaration no longer accepts them.
     pub stale: Vec<StaleOverride>,
 }
 
@@ -250,6 +265,8 @@ pub struct Parameters {
     ask: AskMode,
     fields: Vec<FormField>,
     result_window: ResultWindow,
+    /// The script secret the user bound to each secret parameter that has one, by parameter.
+    bound: BTreeMap<String, ScriptSecretName>,
 }
 
 impl Parameters {
@@ -275,6 +292,7 @@ impl Parameters {
             ask: raw.ask,
             fields,
             result_window: raw.result_window,
+            bound: BTreeMap::new(),
         })
     }
 
@@ -310,11 +328,14 @@ impl Parameters {
     }
 
     /// These parameters with the user's choices in `entry` applied: `ask` and `result_window`
-    /// where set, and each chosen default in place of the declared one. A default that does not
-    /// fit its declaration (the parameter is gone, is a secret, or the value fails the checks of
-    /// [`FormField::check_answer`]) is left out and listed in [`AppliedSettings::stale`], so a
-    /// script edit never makes the script unrunnable. A user default ranks below `--arg`, button
-    /// arguments and form answers, as the declared default does.
+    /// where set, each chosen default in place of the declared one, and each script secret bound
+    /// to a secret parameter. A default that does not fit its declaration (the parameter is
+    /// gone, is a secret, or the value fails the checks of [`FormField::check_answer`]) and a
+    /// binding on a parameter that is gone or is not a secret are left out and listed in
+    /// [`AppliedSettings::stale`], so a script edit never makes the script unrunnable. A user
+    /// default ranks below `--arg`, button arguments and form answers, as the declared default
+    /// does. Only a secret parameter takes a binding: the value of any other parameter would sit
+    /// in the `args` map, logs and history as text.
     pub fn with_settings(&self, entry: &ScriptEntry) -> AppliedSettings {
         let mut applied = self.clone();
         let mut stale = Vec::new();
@@ -324,37 +345,64 @@ impl Parameters {
         if let Some(result_window) = entry.result_window {
             applied.result_window = result_window.into();
         }
-        for chosen in &entry.parameters {
-            let Some(default) = &chosen.default else {
+        for chosen in entry.parameters.iter().filter(|chosen| !chosen.is_empty()) {
+            let stale_because = |part: StalePart, reason: String| StaleOverride {
+                name: chosen.name.clone(),
+                reason,
+                part,
+            };
+            let Some(field) = applied
+                .fields
+                .iter_mut()
+                .find(|field| field.name == chosen.name)
+            else {
+                stale.push(stale_because(
+                    StalePart::Parameter,
+                    "the script no longer declares this parameter".to_owned(),
+                ));
                 continue;
             };
-            let name = chosen.name.clone();
-            let Some(field) = applied.fields.iter_mut().find(|field| field.name == name) else {
-                stale.push(StaleOverride {
-                    name,
-                    reason: "the script no longer declares this parameter".to_owned(),
-                });
-                continue;
-            };
-            if field.field_type == FormFieldType::Secret {
-                stale.push(StaleOverride {
-                    name,
-                    reason: "a secret parameter takes no default".to_owned(),
-                });
-                continue;
+            let secret = field.field_type == FormFieldType::Secret;
+            if let Some(default) = &chosen.default {
+                if secret {
+                    stale.push(stale_because(
+                        StalePart::Default,
+                        "a secret parameter takes no default".to_owned(),
+                    ));
+                } else {
+                    match field.check_answer(&FormValue::from(default)) {
+                        Ok(value) => field.default = Some(value),
+                        Err(err) => stale.push(stale_because(StalePart::Default, err.message)),
+                    }
+                }
             }
-            match field.check_answer(&FormValue::from(default)) {
-                Ok(value) => field.default = Some(value),
-                Err(err) => stale.push(StaleOverride {
-                    name,
-                    reason: err.message,
-                }),
+            if let Some(name) = &chosen.secret {
+                if secret {
+                    applied.bound.insert(chosen.name.clone(), name.clone());
+                } else {
+                    stale.push(stale_because(
+                        StalePart::Binding,
+                        "only a secret parameter can be bound to a script secret".to_owned(),
+                    ));
+                }
             }
         }
         AppliedSettings {
             parameters: applied,
             stale,
         }
+    }
+
+    /// The script secret bound to the secret parameter `name`, if the user bound one.
+    pub fn binding(&self, name: &str) -> Option<&ScriptSecretName> {
+        self.bound.get(name)
+    }
+
+    /// Each bound secret parameter with its script secret, in declaration order.
+    pub fn bindings(&self) -> impl Iterator<Item = (&FormField, &ScriptSecretName)> {
+        self.fields
+            .iter()
+            .filter_map(|field| Some((field, self.bound.get(&field.name)?)))
     }
 
     /// The declarations as form fields, in declaration order.
@@ -391,8 +439,8 @@ impl Parameters {
     }
 
     /// Whether an interactive run should show the form: always for `ask = "always"`, never for
-    /// `ask = "never"`, else when a required parameter has neither a value in `provided` nor a
-    /// default.
+    /// `ask = "never"`, else when a required parameter has neither a value in `provided`, a
+    /// default nor a bound script secret.
     pub fn needs_form(&self, provided: &BTreeMap<String, String>) -> bool {
         match self.ask {
             AskMode::Never => false,
@@ -401,6 +449,7 @@ impl Parameters {
                 field.required == Some(true)
                     && field.default.is_none()
                     && !provided.contains_key(&field.name)
+                    && !self.bound.contains_key(&field.name)
             }),
         }
     }
@@ -411,7 +460,9 @@ impl Parameters {
     /// declaration and written in canonical form ([`FormValue::to_arg`]).
     ///
     /// A required parameter without a value is listed in [`Resolved::missing`], or fails the
-    /// run when the script declares `ask = "never"`.
+    /// run when the script declares `ask = "never"`. A bound secret parameter without an answer
+    /// is neither and is left out of `args`: the run reads its script secret before it starts
+    /// ([`super::BoundSecrets`]).
     pub fn resolve(
         &self,
         provided: &BTreeMap<String, String>,
@@ -432,7 +483,7 @@ impl Parameters {
                 (None, None, None) => None,
             };
             let Some(value) = value else {
-                if field.required == Some(true) {
+                if field.required == Some(true) && !self.bound.contains_key(&field.name) {
                     if self.ask == AskMode::Never {
                         return Err(self.missing(&field.name));
                     }
@@ -1330,6 +1381,80 @@ type = "secret"
             assert_eq!(declared.secret_names().collect::<Vec<_>>(), ["token"]);
             assert_eq!(declared.field("count").unwrap().name, "count");
             assert!(declared.field("ghost").is_none());
+        }
+
+        fn bound(name: &str, secret: &str) -> ScriptEntry {
+            ScriptEntry {
+                parameters: vec![ParamOverride {
+                    name: name.into(),
+                    default: None,
+                    secret: Some(ScriptSecretName::parse(secret).unwrap()),
+                }],
+                ..ScriptEntry::default()
+            }
+        }
+
+        const REQUIRED_TOKEN: &str =
+            "[[parameter]]\nname = \"token\"\ntype = \"secret\"\nrequired = true\n";
+
+        #[test]
+        fn a_binding_on_a_parameter_that_is_not_a_secret_is_stale_and_ignored() {
+            let declared = params(DECLARED);
+            for name in ["folder", "count", "ghost"] {
+                let applied = declared.with_settings(&bound(name, "netbox"));
+                assert_eq!(stale_names(&applied), [name]);
+                assert_eq!(applied.parameters, declared, "{name}");
+                assert!(applied.parameters.binding(name).is_none());
+            }
+            let applied = declared.with_settings(&bound("folder", "netbox"));
+            assert!(
+                applied.stale[0].reason.contains("only a secret parameter"),
+                "{:?}",
+                applied.stale
+            );
+            assert_eq!(applied.stale[0].part, StalePart::Binding);
+            let gone = declared.with_settings(&bound("ghost", "netbox"));
+            assert_eq!(gone.stale[0].part, StalePart::Parameter);
+            let refused = declared.with_settings(&entry("count", DefaultValue::Integer(10)));
+            assert_eq!(refused.stale[0].part, StalePart::Default);
+        }
+
+        #[test]
+        fn a_bound_secret_counts_as_a_value_but_is_left_out_of_args() {
+            let none = BTreeMap::new();
+            for ask in ["missing", "never"] {
+                let declared = params(&format!("ask = \"{ask}\"\n{REQUIRED_TOKEN}"));
+                let applied = declared.with_settings(&bound("token", "netbox"));
+                assert!(applied.stale.is_empty());
+                let effective = applied.parameters;
+
+                assert!(!effective.needs_form(&none), "{ask}");
+                let resolved = effective.resolve(&none, None).expect(ask);
+                assert!(resolved.missing.is_empty(), "{ask}");
+                assert!(!resolved.args.contains_key("token"), "{ask}");
+                assert_eq!(
+                    effective.binding("token").map(ScriptSecretName::as_str),
+                    Some("netbox")
+                );
+                let unbound = declared.resolve(&none, None);
+                assert!(
+                    unbound.is_err() || unbound.unwrap().missing == ["token"],
+                    "without the binding the value is missing ({ask})"
+                );
+            }
+        }
+
+        #[test]
+        fn an_answer_for_a_bound_secret_wins_for_that_run() {
+            let applied = params(REQUIRED_TOKEN).with_settings(&bound("token", "netbox"));
+            let answered = BTreeMap::from([("token".to_owned(), FormValue::Text(HANDLE.into()))]);
+
+            let resolved = applied
+                .parameters
+                .resolve(&BTreeMap::new(), Some(&answered))
+                .expect("answered");
+
+            assert_eq!(resolved.args, map(&[("token", HANDLE)]));
         }
     }
 }

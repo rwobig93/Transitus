@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use transitus_core::model::ScriptEntry;
 use transitus_script::api::{FormAnswer, FormField, FormValue};
-use transitus_script::host::{Parameters, Resolved, Script, StaleOverride};
+use transitus_script::host::{BoundSecrets, Parameters, Resolved, Script, StaleOverride};
 
 use crate::exit::{Exit, Failure};
 
@@ -53,11 +53,18 @@ impl RunParameters {
     }
 
     /// The fields of the form `--ask` shows: every declared parameter the command line did not
-    /// give, in declaration order.
+    /// give, in declaration order. A secret parameter bound to a script secret is not asked for.
     pub fn form_fields(&self) -> Vec<FormField> {
         let mut fields = self.declared.fields();
-        fields.retain(|field| !self.provided.contains_key(&field.name));
+        fields.retain(|field| {
+            !self.provided.contains_key(&field.name) && self.declared.binding(&field.name).is_none()
+        });
         fields
+    }
+
+    /// The script secrets bound to the secret parameters, which `args` leave out.
+    pub fn bound(&self) -> BoundSecrets {
+        BoundSecrets::of(&self.declared)
     }
 
     /// The `ui.form` call for [`RunParameters::form_fields`], none when there is nothing to ask.

@@ -1434,3 +1434,119 @@ fn the_admin_policy_refuses_script_secrets_before_the_vault_is_opened() {
     assert!(!log.contains("vault opened"), "{log}");
     assert!(lab.secret_audit().is_empty(), "{}", lab.audit());
 }
+
+// ---- script secrets bound to parameters --------------------------------------------------
+
+/// A script whose required secret parameter `token` is printed, which shows its handle.
+const BOUND_SCRIPT: &str = "-- transitus:parameters\n\
+    -- [[parameter]]\n-- name = \"token\"\n-- type = \"secret\"\n-- required = true\n\
+    print(transitus.args.token)\n";
+
+impl Lab {
+    /// Binds the parameter `token` of the script file at `script` to the script secret
+    /// `netbox` in this lab's settings file.
+    fn bind_token(&self, script: &Path) {
+        transitus_core::model::ScriptSettings::in_config_dir(&self.environment().paths.config)
+            .update(&file_identity(script), |entry| {
+                entry.parameter_mut("token").secret = Some(secret_name("netbox"));
+            })
+            .expect("settings");
+    }
+
+    /// A script file `bound.lua` reading its bound `token`, with `netbox` allowing it or not.
+    fn bound_script(&self, allowed: bool) -> PathBuf {
+        let script = Lab::write_script(self.dir.path(), "bound.lua", BOUND_SCRIPT);
+        let identity = if allowed {
+            file_identity(&script)
+        } else {
+            ScriptIdentity::parse("network/other.lua").expect("identity")
+        };
+        self.save_script_secret("netbox", NETBOX_TOKEN, &[identity]);
+        self.bind_token(&script);
+        script
+    }
+}
+
+#[test]
+fn a_headless_run_reads_a_bound_secret_with_the_unattended_key_and_gets_a_handle() {
+    let (lab, _) = Lab::enabled();
+    let script = lab.bound_script(true);
+
+    let (exit, log) = lab.run_script(&script.display().to_string());
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    let output: Vec<&str> = log.lines().filter(|line| !line.starts_with('[')).collect();
+    assert!(output[0].starts_with("sec_"), "{log}");
+    assert_no_script_secret(&log);
+    let audit = lab.secret_audit();
+    assert!(
+        audit
+            .iter()
+            .any(|line| line.contains("script-secret-read") && line.contains("result=ok")),
+        "{audit:?}"
+    );
+    assert_no_script_secret(&lab.audit());
+}
+
+#[test]
+fn a_bound_secret_that_cannot_be_read_fails_the_run_before_it_starts_without_prompting() {
+    let (enabled, _) = Lab::enabled();
+    let refused = enabled.bound_script(false);
+    let (locked, _) = Lab::with_vault();
+    let unreadable = locked.bound_script(true);
+
+    let (before_enabled, before_locked) = (enabled.console.events(), locked.console.events());
+    let (not_allowed, not_allowed_log) = enabled.run_script(&refused.display().to_string());
+    let (no_key, no_key_log) = locked.run_script(&unreadable.display().to_string());
+
+    assert_eq!(not_allowed, Exit::Usage, "{not_allowed_log}");
+    assert!(
+        not_allowed_log.contains("`token` is bound to the script secret `netbox`")
+            && not_allowed_log.contains("allowed scripts"),
+        "{not_allowed_log}"
+    );
+    let refusals = enabled.secret_audit();
+    assert!(
+        refusals
+            .iter()
+            .any(|line| line.contains("secret=\"netbox\"")
+                && line.ends_with("result=denied condition=not-on-allowed-list")),
+        "{refusals:#?}"
+    );
+    assert_no_script_secret(&enabled.audit());
+    assert_eq!(no_key, Exit::VaultUnavailable, "{no_key_log}");
+    assert!(
+        no_key_log.contains("`token`") && no_key_log.contains("`netbox`"),
+        "{no_key_log}"
+    );
+    for (lab, log, before) in [
+        (&enabled, &not_allowed_log, &before_enabled),
+        (&locked, &no_key_log, &before_locked),
+    ] {
+        assert!(!log.contains("sec_"), "the script never ran: {log}");
+        assert_eq!(lab.console.events(), *before, "nothing was prompted");
+        assert_no_script_secret(log);
+    }
+}
+
+#[test]
+fn a_forbidding_policy_fails_a_required_bound_secret_without_reading_it() {
+    let (lab, _) = Lab::enabled();
+    let script = lab.bound_script(true);
+    lab.policy
+        .script_secrets_forbidden
+        .store(true, Ordering::SeqCst);
+
+    let (exit, log) = lab.run_script(&script.display().to_string());
+
+    assert_eq!(exit, Exit::Refused, "{log}");
+    assert!(
+        log.contains("`token`") && log.contains("administrator"),
+        "{log}"
+    );
+    assert!(
+        lab.secret_audit().is_empty(),
+        "nothing was read: {}",
+        lab.audit()
+    );
+}

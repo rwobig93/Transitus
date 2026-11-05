@@ -1729,3 +1729,35 @@ fn unreadable_settings_stop_a_builtin_run_but_not_another_script_against_a_runni
     );
     assert_eq!(own, Exit::Success, "{own_log}");
 }
+
+#[test]
+fn a_forwarded_run_with_a_bound_secret_stops_before_the_script_and_asks_nothing() {
+    let gui = Gui::start();
+    let lab = Lab::next_to(&gui);
+    let script = lab.script(
+        "bound.lua",
+        "-- transitus:parameters\n-- [[parameter]]\n-- name = \"token\"\n\
+         -- type = \"secret\"\n-- required = true\nprint('ran')\n",
+    );
+    let identity = ScriptIdentity::file(&std::fs::canonicalize(&script).expect("script path"))
+        .expect("identity");
+    ScriptSettings::in_config_dir(&lab.environment().paths.config)
+        .update(&identity, |entry| {
+            entry.parameter_mut("token").secret =
+                Some(ScriptSecretName::parse("netbox").expect("name"));
+        })
+        .expect("settings");
+    let script = script.to_string_lossy();
+
+    let (exit, log) = lab.run_from(&[&script, "--ask"], true);
+
+    assert_eq!(exit, Exit::Usage, "{log}");
+    assert!(
+        log.contains("`token` is bound to the script secret `netbox`")
+            && log.contains("--headless"),
+        "{log}"
+    );
+    assert!(!output_lines(&log).contains(&"ran"), "{log}");
+    assert!(gui.forms().is_empty(), "a bound secret is never asked for");
+    assert!(gui.tabs.secret_reads.lock().expect("lock").is_empty());
+}

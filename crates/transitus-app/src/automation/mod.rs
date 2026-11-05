@@ -61,6 +61,7 @@ pub mod script_windows;
 pub mod tab_needs;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -69,7 +70,7 @@ use std::time::Duration;
 use iced::Task;
 use tokio::sync::mpsc;
 use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
-use transitus_core::model::{ScriptSettings, SessionId};
+use transitus_core::model::{ScriptIdentity, ScriptSecretName, ScriptSettings, SessionId};
 use transitus_core::profiles::PolicyBaseline;
 use transitus_core::settings::{EffectiveSettings, LockedFields, ResultWindowSetting};
 use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host, RunKey};
@@ -82,10 +83,12 @@ use transitus_script::python::PythonRunner;
 use self::choices::UserChoices;
 use self::drops::ScriptImport;
 use self::holds::{Hold, TabHolds};
-pub use self::host::{GuiHost, HostCall, Live, UiCall};
+pub use self::host::{GrantError, GuiHost, HostCall, Live, UiCall};
 use self::local_api::LocalApi;
 use self::panel::{RunId, ScriptsPanel};
-use self::parameters::{Answered, Asking, Decision, Declared, Launch, ParamCache, ScriptParams};
+use self::parameters::{
+    Answered, Asking, Binder, Decision, Declared, Launch, ParamCache, ScriptParams,
+};
 use self::prompt::ScriptPrompts;
 use self::python::{GuiPython, ServedApi, current_exe_dir};
 use self::tab_needs::{TabNeeds, TabNeedsCache};
@@ -858,15 +861,54 @@ impl Automation {
         if let Some(problem) = loaded.problem() {
             tracing::warn!(problem, "the script settings file is ignored");
         }
-        let declared = declared.with_settings(&loaded.entry(path));
+        let identity = loaded.identify(path);
+        let entry = identity
+            .as_ref()
+            .map(|identity| loaded.entry_for(identity))
+            .unwrap_or_default();
+        let declared = declared.with_settings(&entry).with_identity(identity);
         for stale in declared.stale() {
             tracing::warn!(
                 parameter = %stale.name,
                 reason = %stale.reason,
-                "a saved parameter default is ignored"
+                "a saved parameter choice is ignored"
             );
         }
         Ok(declared)
+    }
+
+    /// Adds `script` to the allowed list of the script secret `name` under the admin policy, as
+    /// [`GuiHost::grant_script_secret`] does; resolves with whether it was added. `script` must
+    /// be the identity the host derived from the script file ([`Self::script_identities`]),
+    /// never one read from the settings file.
+    #[allow(
+        dead_code,
+        reason = "the parameter settings of the Properties window call it"
+    )]
+    pub fn grant_script_secret(
+        &self,
+        name: ScriptSecretName,
+        script: ScriptIdentity,
+    ) -> impl Future<Output = Result<bool, GrantError>> + Send + 'static {
+        let host = self.host.clone();
+        let forbidden = self.script_secrets_forbidden;
+        async move {
+            match host {
+                Some(host) => host.grant_script_secret(&name, &script, forbidden).await,
+                None => Err(GrantError::NoVault),
+            }
+        }
+    }
+
+    /// What reads the script secrets bound to a run's parameters; `None` before
+    /// [`Self::open`].
+    fn binder(&self) -> Option<Binder> {
+        let host: Arc<dyn Host> = self.host.clone()?;
+        Some(Binder::new(
+            host,
+            self.api.as_ref()?.secrets().clone(),
+            self.script_secrets_forbidden,
+        ))
     }
 
     /// The identities the host derives for the scripts it runs, to name a script file on a
@@ -1031,8 +1073,8 @@ impl Automation {
         if let Some(holder) = launch.tab.and_then(|tab| self.holds.holder(tab)) {
             return Err(strings::scripts_tab_busy(&holder.script));
         }
-        let (Some(library), Some(scripts), Some(api), Some(host)) =
-            (&self.library, &self.scripts, &self.api, &self.host)
+        let (Some(library), Some(scripts), Some(host), Some(binder)) =
+            (&self.library, &self.scripts, &self.host, self.binder())
         else {
             return Err(strings::SCRIPTS_UNAVAILABLE.to_owned());
         };
@@ -1043,14 +1085,20 @@ impl Automation {
             .and_then(|path| self.declared(scripts.registry(), &path))
             .map_err(|reason| strings::scripts_not_started(&launch.name, &reason))?;
         match declared.decide(&launch.provided, launch.asking) {
-            Decision::Run(args) => {
-                let origin = RunOrigin::default().with_tab(launch.tab);
-                self.spawn(&launch.name, args, origin, windows, sessions, panel);
-                Ok(Launched::attempted(Task::none()))
-            }
+            Decision::Run(args) => match declared.bind(&launch, args.clone(), &binder) {
+                // Started as the key the bound secrets were kept under, once they are read.
+                Some(bound) => Ok(Launched::waiting(
+                    Task::future(bound).map(Message::Parameters),
+                )),
+                None => {
+                    let origin = RunOrigin::default().with_tab(launch.tab);
+                    self.spawn(&launch.name, args, origin, windows, sessions, panel);
+                    Ok(Launched::attempted(Task::none()))
+                }
+            },
             Decision::Refuse(reason) => Err(strings::scripts_not_started(&launch.name, &reason)),
             Decision::Ask(fields) => {
-                let form = declared.form(&launch, fields, api.clone());
+                let form = declared.form(&launch, fields, binder);
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let outcome = self.prompts.push(
                     host.next_prompt_id(),

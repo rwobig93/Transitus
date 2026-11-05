@@ -511,6 +511,33 @@ async fn refused(ceremony: &Ceremony, expected: Hresult) {
     );
 }
 
+/// The `rdp_webauthn_decode` fuzz target compiles `guard.rs` in by path with only
+/// `ironrdp-rdpewa` and `sha2`; anything else it imports breaks that build.
+#[test]
+fn guard_source_is_self_contained() {
+    let source = include_str!("guard.rs");
+    let code = source
+        .split("#[cfg(test)]\nmod tests")
+        .next()
+        .expect("source");
+    assert!(!code.contains("crate::"), "guard.rs names a crate module");
+    for line in code.lines().map(str::trim_start) {
+        if line.starts_with("use ") {
+            assert!(
+                [
+                    "use std::",
+                    "use ironrdp_rdpewa::",
+                    "use sha2::",
+                    "use super::MAX_JSON_NESTING;"
+                ]
+                .iter()
+                .any(|allowed| line.starts_with(allowed)),
+                "guard.rs imports outside its own crate set: {line}"
+            );
+        }
+    }
+}
+
 // ---- registration ----
 
 /// An encoded DRDYNVC PDU from the server.

@@ -12,8 +12,8 @@ use super::policy::AdminPolicy;
 use super::provided_profiles::ProvidedProfiles;
 use super::script_library::ScriptLibrarySetting;
 use super::user_settings::{
-    ConnectBarChord, LogLevel, Osc52Policy, ProxyMode, ResultWindowSetting, SshHostKeySettings,
-    ThemeChoice, TitleBarStyle, UpdateMode, UserSettings, WindowMode,
+    ConnectBarChord, GraphicsBackend, LogLevel, Osc52Policy, ProxyMode, ResultWindowSetting,
+    SshHostKeySettings, ThemeChoice, TitleBarStyle, UpdateMode, UserSettings, WindowMode,
 };
 
 /// Update check interval used when no admin policy sets one (10-1).
@@ -161,6 +161,8 @@ pub struct EffectiveSettings {
     /// Whether button bar buttons and the command line may run a built-in script. Only the user
     /// sets it.
     pub allow_builtin_script_runs: bool,
+    /// The graphics backend the renderer tries first, from the next start. Only the user sets it.
+    pub graphics_backend: GraphicsBackend,
 }
 
 impl EffectiveSettings {
@@ -421,6 +423,7 @@ pub fn resolve_settings(
             provided_protocol_profiles: policy.protocol_profiles.clone(),
             windows_not_remembered: user.unwrap_or(default).windows_not_remembered.clone(),
             allow_builtin_script_runs: user.unwrap_or(default).allow_builtin_script_runs,
+            graphics_backend: user.unwrap_or(default).graphics_backend,
         },
         LockedFields {
             theme: theme_locked,
@@ -514,6 +517,7 @@ mod tests {
             ssh_host_key: SshHostKeySettings::default(),
             windows_not_remembered: BTreeSet::from(["profiles".to_owned()]),
             allow_builtin_script_runs: false,
+            graphics_backend: GraphicsBackend::Vulkan,
             schema_version: UserSettings::SCHEMA_VERSION,
         }
     }

@@ -10,7 +10,8 @@
 //! `TRANSITUS_DEV_GPU_FAULT=present:<secs>` destroys the device inside the first frame prepared
 //! after that time (between acquiring the surface texture and presenting it, the panic path of a
 //! real loss), and `idle:<secs>` destroys it from a thread between frames (the path where every
-//! later present fails).
+//! later present fails). `hang:<secs>` blocks the UI thread for that long once, ten seconds after
+//! the start (for the UI watchdog).
 
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -139,6 +140,9 @@ impl shader::Pipeline for Pipeline {
 }
 
 #[cfg(feature = "gpu-fault-injection")]
+pub use fault::FaultInjection;
+
+#[cfg(feature = "gpu-fault-injection")]
 mod fault {
     use std::sync::{Mutex, OnceLock, PoisonError};
     use std::time::{Duration, Instant};
@@ -151,6 +155,9 @@ mod fault {
 
     const ENV: &str = "TRANSITUS_DEV_GPU_FAULT";
 
+    /// How long after the start the hang happens.
+    const HANG_AFTER: Duration = Duration::from_secs(10);
+
     /// When and how the device is destroyed.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum FaultPlan {
@@ -158,16 +165,19 @@ mod fault {
         Present(Duration),
         /// From a thread after the delay, between frames.
         Idle(Duration),
+        /// One message handler of the UI thread sleeps this long, [`HANG_AFTER`] after the start.
+        Hang(Duration),
     }
 
     impl FaultPlan {
-        /// `present:<secs>` or `idle:<secs>`.
+        /// `present:<secs>`, `idle:<secs>` or `hang:<secs>`.
         pub fn parse(text: &str) -> Option<Self> {
             let (mode, seconds) = text.trim().split_once(':')?;
             let delay = Duration::from_secs(seconds.trim().parse().ok()?);
             match mode.trim() {
                 "present" => Some(Self::Present(delay)),
                 "idle" => Some(Self::Idle(delay)),
+                "hang" => Some(Self::Hang(delay)),
                 _ => None,
             }
         }
@@ -179,6 +189,7 @@ mod fault {
         device: Mutex<Option<wgpu::Device>>,
         fired: std::sync::atomic::AtomicBool,
         idle_thread: std::sync::Once,
+        hung: std::sync::atomic::AtomicBool,
     }
 
     /// Reads the plan once, on the first device.
@@ -188,7 +199,7 @@ mod fault {
             let plan = std::env::var(ENV).ok().and_then(|text| {
                 let plan = FaultPlan::parse(&text);
                 if plan.is_none() {
-                    tracing::warn!(target: "transitus::graphics", "{MARKER}: ignoring {ENV}={text}, expected present:<secs> or idle:<secs>");
+                    tracing::warn!(target: "transitus::graphics", "{MARKER}: ignoring {ENV}={text}, expected present:<secs>, idle:<secs> or hang:<secs>");
                 }
                 plan
             });
@@ -201,6 +212,7 @@ mod fault {
                 device: Mutex::new(None),
                 fired: std::sync::atomic::AtomicBool::new(false),
                 idle_thread: std::sync::Once::new(),
+                hung: std::sync::atomic::AtomicBool::new(false),
             }
         })
     }
@@ -240,6 +252,18 @@ mod fault {
             }
         }
 
+        /// A message reached `App::update`: the hang plan blocks the UI thread, once.
+        pub fn on_update() {
+            let state = state();
+            if let Some(FaultPlan::Hang(length)) = state.plan
+                && state.started.elapsed() >= HANG_AFTER
+                && !state.hung.swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                tracing::warn!(target: "transitus::graphics", "{MARKER}: blocking the UI thread for {} s", length.as_secs());
+                std::thread::sleep(length);
+            }
+        }
+
         /// A frame is being prepared, after its surface texture was acquired.
         pub fn on_prepare(device: &wgpu::Device) {
             let state = state();
@@ -264,6 +288,10 @@ mod fault {
             assert_eq!(
                 FaultPlan::parse("idle:0"),
                 Some(FaultPlan::Idle(Duration::ZERO))
+            );
+            assert_eq!(
+                FaultPlan::parse("hang:30"),
+                Some(FaultPlan::Hang(Duration::from_secs(30)))
             );
             for bad in [
                 "soon",
@@ -359,6 +387,35 @@ mod tests {
             *reason.lock().expect("reason"),
             Some(wgpu::DeviceLostReason::Destroyed)
         );
+    }
+
+    /// The software plan asks for the fallback adapter: WARP on Windows, a CPU rasterizer such as
+    /// llvmpipe elsewhere (skipped when there is none).
+    #[test]
+    #[ignore = "needs a software adapter"]
+    fn gpu_loss_software_plan_returns_a_cpu_adapter() {
+        use transitus_gpu_recovery::backend::{BackendChoice, BackendPlan, Platform};
+
+        let plan = BackendPlan::for_choice(BackendChoice::Software, Platform::current(), None);
+        let [attempt] = plan.attempts() else {
+            panic!("the software plan has one attempt: {plan:?}");
+        };
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: attempt.backends,
+            ..wgpu::InstanceDescriptor::default()
+        });
+        let options = wgpu::RequestAdapterOptions {
+            force_fallback_adapter: attempt.force_fallback_adapter,
+            ..wgpu::RequestAdapterOptions::default()
+        };
+        let Ok(adapter) = block_on(instance.request_adapter(&options)) else {
+            if cfg!(windows) {
+                panic!("WARP is part of Windows and must be available");
+            }
+            eprintln!("no software adapter available; skipped");
+            return;
+        };
+        assert_eq!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
     }
 
     fn block_on<F: std::future::Future>(future: F) -> F::Output {

@@ -29,10 +29,11 @@ use transitus_core::broadcast::LineEnding;
 use transitus_core::model::{CredentialRef, SocksVersion};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
-    self, AdminPolicy, ConnectBarChord, EffectiveSettings, LockedFields, MAX_CONNECT_CONFIRM_ABOVE,
-    MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, Osc52Policy, PolicyIssue,
-    PolicyTightening, ProxyKind, ProxyMode, ResultWindowSetting, SettingsError, ThemeChoice,
-    Tightened, TimeWindow, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
+    self, AdminPolicy, ConnectBarChord, EffectiveSettings, GraphicsBackend, LockedFields,
+    MAX_CONNECT_CONFIRM_ABOVE, MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, Osc52Policy,
+    PolicyIssue, PolicyTightening, ProxyKind, ProxyMode, ResultWindowSetting, SettingsError,
+    ThemeChoice, Tightened, TimeWindow, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays,
+    WindowMode,
 };
 use transitus_core::storage::Loaded;
 use transitus_term::gate::{ClipboardRead, Query, TitleKind, Verdict};
@@ -155,7 +156,18 @@ pub enum RowId {
     SessionLogNameFormat,
     /// Whether button bar buttons and the command line may run built-in scripts.
     BuiltinScriptRuns,
+    /// The graphics backend the renderer tries first.
+    GraphicsBackend,
 }
+
+/// The backends the Graphics row offers, automatic first.
+const GRAPHICS_BACKENDS: [GraphicsBackend; 5] = [
+    GraphicsBackend::Auto,
+    GraphicsBackend::Direct3D12,
+    GraphicsBackend::Vulkan,
+    GraphicsBackend::OpenGl,
+    GraphicsBackend::Software,
+];
 
 impl RowId {
     /// The rows of the Network section, in display order.
@@ -228,6 +240,7 @@ impl RowId {
             Self::ResultWindow => strings::DESC_RESULT_WINDOW,
             Self::BuiltinScripts => strings::DESC_BUILTIN_SCRIPTS,
             Self::BuiltinScriptRuns => strings::DESC_BUILTIN_RUNS,
+            Self::GraphicsBackend => strings::DESC_GRAPHICS_BACKEND,
             Self::VaultIdleLock => strings::DESC_VAULT_IDLE_LOCK,
             Self::VaultScreenLock => strings::DESC_VAULT_SCREEN_LOCK,
             Self::SendLineEnding => strings::DESC_SEND_LINE_ENDING,
@@ -713,6 +726,7 @@ enum Edit {
     /// A format already checked to resolve; `None` is the default.
     SessionLogNameFormat(Option<String>),
     BuiltinScriptRuns(bool),
+    GraphicsBackend(GraphicsBackend),
 }
 
 impl Edit {
@@ -742,6 +756,7 @@ impl Edit {
             Edit::BuiltinScripts(_) => RowId::BuiltinScripts,
             Edit::SessionLogNameFormat(_) => RowId::SessionLogNameFormat,
             Edit::BuiltinScriptRuns(_) => RowId::BuiltinScriptRuns,
+            Edit::GraphicsBackend(_) => RowId::GraphicsBackend,
         }
     }
 
@@ -787,6 +802,7 @@ impl Edit {
             Edit::BuiltinScripts(enabled) => user.enable_builtin_scripts = *enabled,
             Edit::SessionLogNameFormat(format) => user.session_log_name_format.clone_from(format),
             Edit::BuiltinScriptRuns(allowed) => user.allow_builtin_script_runs = *allowed,
+            Edit::GraphicsBackend(backend) => user.graphics_backend = *backend,
         }
     }
 }
@@ -964,6 +980,8 @@ pub enum Message {
     OpenLogFormatHelp,
     /// The Allow running built-in scripts switch.
     BuiltinScriptRunsToggled(bool),
+    /// Saved at once; applies from the next start.
+    GraphicsBackendSelected(GraphicsBackend),
 }
 
 /// A pick-list option: a value with the label shown for it.
@@ -1092,6 +1110,8 @@ pub struct SettingsModel {
     save_error: Option<String>,
     pkcs11_draft: String,
     script_library_draft: String,
+    /// The backend and adapter the renderer uses now, shown under the Graphics row.
+    graphics_in_use: Option<String>,
     /// A window mode the user picked that the app has not handled yet.
     window_mode_request: Option<WindowMode>,
     /// What the Updates section shows of the update service.
@@ -1211,6 +1231,7 @@ impl SettingsModel {
             name_format_error: None,
             tooltip_draft,
             tooltip_invalid: false,
+            graphics_in_use: None,
             connect_confirm_draft,
             connect_confirm_invalid: false,
             proxy,
@@ -1407,6 +1428,11 @@ impl SettingsModel {
         self.updates = info;
     }
 
+    /// Sets the line under the Graphics row that names the adapter in use.
+    pub fn set_graphics_in_use(&mut self, in_use: Option<String>) {
+        self.graphics_in_use = in_use;
+    }
+
     /// Refreshes the Updates section from the live update service.
     pub fn sync_updates(&mut self, updates: &Updates) {
         self.set_updates(UpdateInfo::read(updates.control()));
@@ -1475,6 +1501,7 @@ impl SettingsModel {
             | RowId::ResultWindow
             | RowId::BuiltinScripts
             | RowId::BuiltinScriptRuns
+            | RowId::GraphicsBackend
             | RowId::TitleBar
             | RowId::TooltipDelay
             | RowId::ConnectBarChord
@@ -1691,6 +1718,12 @@ impl SettingsModel {
                 RowId::BuiltinScriptRuns,
                 strings::LABEL_BUILTIN_RUNS,
                 strings::on_off_label(self.effective.allow_builtin_script_runs).to_owned(),
+                None,
+            ),
+            row(
+                RowId::GraphicsBackend,
+                strings::LABEL_GRAPHICS_BACKEND,
+                strings::graphics_backend_label(self.effective.graphics_backend).to_owned(),
                 None,
             ),
         ]
@@ -2186,6 +2219,7 @@ impl SettingsModel {
             Message::ResultWindowSelected(setting) => Edit::ResultWindow(setting),
             Message::BuiltinScriptsToggled(enabled) => Edit::BuiltinScripts(enabled),
             Message::BuiltinScriptRunsToggled(allowed) => Edit::BuiltinScriptRuns(allowed),
+            Message::GraphicsBackendSelected(backend) => Edit::GraphicsBackend(backend),
             Message::Osc52Selected(policy) => Edit::Osc52(policy),
             Message::Pkcs11Edited(draft) => {
                 if self.is_editable(RowId::Pkcs11Module) {
@@ -2720,13 +2754,25 @@ impl SettingsModel {
         Some(match section {
             SettingsSection::PolicyIssues => Self::issues_card(section, self.policy_issues()),
             SettingsSection::SettingsIssues => Self::issues_card(section, self.settings_issues()),
-            SettingsSection::Appearance => rows_card(&[
-                RowId::Theme,
-                RowId::WindowMode,
-                RowId::TitleBar,
-                RowId::TooltipDelay,
-                RowId::ConnectBarChord,
-            ]),
+            SettingsSection::Appearance => {
+                let card = rows_card(&[
+                    RowId::Theme,
+                    RowId::WindowMode,
+                    RowId::TitleBar,
+                    RowId::TooltipDelay,
+                    RowId::ConnectBarChord,
+                    RowId::GraphicsBackend,
+                ])
+                .push(
+                    text(strings::NOTE_GRAPHICS_RESTART)
+                        .size(12)
+                        .style(secondary_text),
+                );
+                match self.graphics_in_use.as_deref() {
+                    Some(in_use) => card.push(text(in_use).size(12).style(secondary_text)),
+                    None => card,
+                }
+            }
             SettingsSection::Security => rows_card(&[
                 RowId::Osc52Write,
                 RowId::Osc52Read,
@@ -3037,6 +3083,20 @@ impl SettingsModel {
                 .label(strings::SCRIPTS_ENABLE_BUILTIN)
                 .on_toggle(Message::BuiltinScriptsToggled)
                 .into(),
+            (RowId::GraphicsBackend, true) => {
+                let options = GRAPHICS_BACKENDS.map(|value| Choice {
+                    value,
+                    label: strings::graphics_backend_label(value),
+                });
+                let selected = Choice {
+                    value: self.effective.graphics_backend,
+                    label: strings::graphics_backend_label(self.effective.graphics_backend),
+                };
+                key_select(options, Some(selected), |c| {
+                    Message::GraphicsBackendSelected(c.value)
+                })
+                .into()
+            }
             (RowId::BuiltinScriptRuns, true) => key_check(self.effective.allow_builtin_script_runs)
                 .label(strings::SCRIPTS_ALLOW_BUILTIN_RUNS)
                 .on_toggle(Message::BuiltinScriptRunsToggled)
@@ -4604,6 +4664,40 @@ mod tests {
             find(&all_locked, RowId::ResultWindow).state,
             RowState::Editable,
             "no policy governs it"
+        );
+    }
+
+    #[test]
+    fn the_graphics_row_saves_each_backend_and_no_policy_locks_it() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::GraphicsBackend);
+        assert_eq!(row.label, strings::LABEL_GRAPHICS_BACKEND);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "Automatic", "the default");
+        assert!(RowId::GraphicsBackend.description().is_some());
+
+        for choice in GRAPHICS_BACKENDS {
+            model.update(Message::GraphicsBackendSelected(choice));
+
+            assert_eq!(model.effective().graphics_backend, choice);
+            assert_eq!(
+                find(&model, RowId::GraphicsBackend).value,
+                strings::graphics_backend_label(choice)
+            );
+            assert_eq!(
+                settings::load_graphics_backend(dir.path()),
+                choice,
+                "reached the disk"
+            );
+        }
+        let (all_locked, _dir) = model_with(LockedFields {
+            theme: true,
+            local_api_enabled: true,
+            ..LockedFields::default()
+        });
+        assert_eq!(
+            find(&all_locked, RowId::GraphicsBackend).state,
+            RowState::Editable
         );
     }
 

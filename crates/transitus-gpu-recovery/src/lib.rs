@@ -10,6 +10,7 @@
 //! One event loop draws every window, so the state is process-wide. Every lock tolerates
 //! poisoning: a panic while a record is written must not stop later reports.
 
+pub mod backend;
 pub mod policy;
 
 use std::panic::{self, AssertUnwindSafe};

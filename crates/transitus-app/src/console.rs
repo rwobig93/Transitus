@@ -133,6 +133,9 @@ impl PanicReport {
 /// Exit code after a lost graphics device unwound out of the event loop.
 pub const EXIT_GPU_LOST: u8 = 76;
 
+/// Exit code of the watchdog restarting Transitus after the UI thread stopped running.
+pub const EXIT_UI_STALLED: u8 = 77;
+
 /// Runs the GUI so that a lost graphics device ends in [`after_gpu_loss_exit`] instead of a
 /// panic.
 pub struct GpuLossGuard;
@@ -179,6 +182,19 @@ pub fn after_gpu_loss_exit() {
     }
 }
 
+/// Asks the user a yes/no question natively, from any thread. `false` where no box can be shown.
+pub fn ask_yes_no(question: &str) -> bool {
+    #[cfg(windows)]
+    {
+        win::yes_no_box(question)
+    }
+    #[cfg(not(windows))]
+    {
+        tracing::warn!("{question}");
+        false
+    }
+}
+
 /// Where a message for the user goes.
 struct Notice;
 
@@ -216,7 +232,8 @@ mod win {
         STD_OUTPUT_HANDLE, SetStdHandle,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
+        IDYES, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+        MessageBoxW,
     };
 
     use crate::strings;
@@ -268,6 +285,20 @@ mod win {
             )
         };
         (handle != INVALID_HANDLE_VALUE).then_some(handle)
+    }
+
+    pub(super) fn yes_no_box(question: &str) -> bool {
+        let (text, title) = (wide(question), wide(strings::STARTUP_TITLE));
+        // SAFETY: both strings are NUL-terminated UTF-16 that outlive the call; no owner window.
+        let answer = unsafe {
+            MessageBoxW(
+                ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
+            )
+        };
+        answer == IDYES
     }
 
     pub(super) fn message_box(message: &str) {

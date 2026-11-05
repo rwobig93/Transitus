@@ -6,6 +6,7 @@ use crate::graphics::error;
 use crate::graphics::{self, Shell, Viewport};
 use crate::settings::{self, Settings};
 use crate::{Engine, Renderer};
+use transitus_gpu_recovery::backend::BackendPlan;
 
 /// A window graphics backend for iced powered by `wgpu`.
 pub struct Compositor {
@@ -51,6 +52,7 @@ impl Compositor {
         settings: Settings,
         compatible_window: Option<W>,
         shell: Shell,
+        force_fallback_adapter: bool,
     ) -> Result<Self, Error> {
         let instance = wgpu::util::new_instance_with_webgpu_detection(
             &wgpu::InstanceDescriptor {
@@ -85,7 +87,7 @@ impl Compositor {
             power_preference: wgpu::PowerPreference::from_env()
                 .unwrap_or(wgpu::PowerPreference::HighPerformance),
             compatible_surface: compatible_surface.as_ref(),
-            force_fallback_adapter: false,
+            force_fallback_adapter,
         };
 
         let adapter =
@@ -94,6 +96,10 @@ impl Compositor {
             )?;
 
         log::info!("Selected: {:#?}", adapter.get_info());
+
+        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            log::warn!("Drawing with a software adapter; rendering will be slow");
+        }
 
         let (format, alpha_mode) = compatible_surface
             .as_ref()
@@ -211,7 +217,7 @@ pub async fn new<W: compositor::Window>(
     compatible_window: W,
     shell: Shell,
 ) -> Result<Compositor, Error> {
-    Compositor::request(settings, Some(compatible_window), shell).await
+    Compositor::request(settings, Some(compatible_window), shell, false).await
 }
 
 /// Presents the given primitives with the given [`Compositor`].
@@ -318,15 +324,46 @@ impl graphics::Compositor for Compositor {
             None | Some("wgpu") => {
                 let mut settings = Settings::from(settings);
 
-                if let Some(backends) = wgpu::Backends::from_env() {
-                    settings.backends = backends;
-                }
-
                 if let Some(present_mode) = settings::present_mode_from_env() {
                     settings.present_mode = present_mode;
                 }
 
-                Ok(new(settings, compatible_window, shell).await?)
+                // Every attempt gets its own instance and surface, so the window is shared.
+                let window = std::sync::Arc::new(compatible_window);
+                let mut last_error = None;
+
+                for attempt in BackendPlan::global().attempts() {
+                    settings.backends = attempt.backends;
+
+                    match Compositor::request(
+                        settings,
+                        Some(window.clone()),
+                        shell.clone(),
+                        attempt.force_fallback_adapter,
+                    )
+                    .await
+                    {
+                        Ok(compositor) => return Ok(compositor),
+                        Err(error) => {
+                            log::warn!(
+                                "No graphics device on {:?}{}: {error}",
+                                attempt.backends,
+                                if attempt.force_fallback_adapter {
+                                    " (software adapter)"
+                                } else {
+                                    ""
+                                },
+                            );
+                            last_error = Some(error);
+                        }
+                    }
+                }
+
+                Err(last_error
+                    .unwrap_or(Error::NoAdapterFound(
+                        "no backend was tried".to_owned(),
+                    ))
+                    .into())
             }
             Some(backend) => Err(graphics::Error::GraphicsAdapterNotFound {
                 backend: "wgpu",

@@ -285,6 +285,7 @@ const TOOLBAR_CONNECT_ID: &str = "toolbar-connect-input";
 /// How many backups the session store keeps of each session.
 const SESSION_BACKUPS: usize = 5;
 /// How often the renderer's rebuild state is read: a few atomic loads and one log summary.
+/// It is also the once-a-second message that keeps the UI watchdog's heartbeat beating.
 const RENDER_HEALTH_POLL: Duration = Duration::from_secs(1);
 
 /// Who asked for a connect.
@@ -720,6 +721,9 @@ impl App {
     /// Routes `message` ([`App::route`]), then re-derives who owns the keyboard: any message
     /// may open or close a modal dialog (see the module docs).
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        crate::watchdog::Heartbeat::process().beat();
+        #[cfg(feature = "gpu-fault-injection")]
+        crate::widgets::gpu_probe::FaultInjection::on_update();
         let vault = self.session_lock.state();
         let profiles_focused = self.is_profiles_focus(&message);
         let task = self.route(message);
@@ -735,6 +739,7 @@ impl App {
         self.sync_script_runs();
         if self.settings_window().is_some() {
             self.settings.sync_updates(&self.updates);
+            self.settings.set_graphics_in_use(self.graphics_in_use());
             self.sync_settings_panels();
         }
         let held = if held_changed {
@@ -3077,6 +3082,19 @@ impl App {
             self.glow_subscription(),
             iced::time::every(RENDER_HEALTH_POLL).map(Message::RenderHealthTick),
         ])
+    }
+
+    /// The line under the Graphics setting: the adapter the renderer selected, and a note when it
+    /// is a software one.
+    fn graphics_in_use(&self) -> Option<String> {
+        let snapshot = self.graphics.snapshot();
+        let adapter = snapshot.adapter?;
+        let line = strings::graphics_in_use(&adapter.backend, &adapter.name);
+        Some(if adapter.is_software() {
+            format!("{line} - {}", strings::GRAPHICS_SOFTWARE_ADAPTER)
+        } else {
+            line
+        })
     }
 
     /// Reads what the renderer rebuilds report and acts on what changed.

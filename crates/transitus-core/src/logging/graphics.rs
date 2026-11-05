@@ -74,11 +74,18 @@ pub type LineSink = Arc<dyn Fn(&str) + Send + Sync>;
 pub struct AdapterSummary {
     pub name: String,
     pub backend: String,
+    /// wgpu's device type as text: `Cpu` for a software adapter such as WARP or llvmpipe.
+    pub device_type: String,
     pub driver: String,
     pub driver_info: String,
 }
 
 impl AdapterSummary {
+    /// Whether the adapter is a software one.
+    pub fn is_software(&self) -> bool {
+        self.device_type == "Cpu"
+    }
+
     /// Parses the debug text of a `wgpu::AdapterInfo`; falls back to the first 200 characters as
     /// the name when it has no `name` field.
     fn parse(text: &str) -> Self {
@@ -91,6 +98,7 @@ impl AdapterSummary {
                 name
             },
             backend: field("backend"),
+            device_type: field("device_type"),
             driver: field("driver"),
             driver_info: field("driver_info"),
         }
@@ -753,6 +761,7 @@ mod tests {
             assert_eq!(adapter.name, name);
             assert_eq!(adapter.backend, backend);
             assert_eq!(adapter.driver_info, driver_info);
+            assert_eq!(adapter.is_software(), info == DX12_INFO, "{info}");
             assert_ne!(signals.version(), before, "version bumps on change");
         }
     }

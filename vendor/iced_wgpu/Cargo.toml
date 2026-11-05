@@ -21,6 +21,10 @@
 #     panic, no leak, and the surface can be dropped later; wgpu#10821)
 #   - src/lib.rs `Renderer::screenshot`: returns a blank image on a lost device instead of
 #     panicking when mapping the read-back buffer
+#   - src/window/compositor.rs `with_backend`: tries the attempts of `transitus_gpu_recovery::backend::BackendPlan` in
+#     order (each with its own instance and surface; `Compositor::request` takes
+#     `force_fallback_adapter`) instead of `Backends::all()` with a hardware adapter only, and
+#     warns when the adapter is a software one
 #   - this file: the `transitus-gpu-recovery` dependency; this header replaces cargo's
 #     generated one
 # Reviewed and left unchanged: `create_surface(..).expect("Create surface")` (instance-level,

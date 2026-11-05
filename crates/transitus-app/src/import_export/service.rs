@@ -31,6 +31,7 @@ use transitus_import::{
     Stores, UnmappedField, format,
 };
 use transitus_script::host::{ImportHooks, ScriptLibrary};
+use transitus_ssh::known_hosts::{KnownHostsStore, parse_known_hosts};
 use transitus_vault::Vault;
 use zeroize::Zeroize;
 
@@ -656,7 +657,7 @@ impl ImportExport {
 
     /// Writes a checked import with the user's resolutions, all or nothing. Nothing is written
     /// once the job was cancelled; a write that has started finishes.
-    pub fn apply(&self, job: ApplyJob) -> Result<ImportReport, ImportFailure> {
+    pub fn apply(&self, job: ApplyJob) -> Result<ImportOutcome, ImportFailure> {
         if job.cancel.is_cancelled() {
             return Err(ImportFailure::Cancelled);
         }
@@ -672,9 +673,39 @@ impl ImportExport {
             settings.as_ref(),
             local_shells,
         );
-        job.preview
+        let report = job
+            .preview
             .apply(&job.resolutions, &mut target)
-            .map_err(ImportFailure::Apply)
+            .map_err(ImportFailure::Apply)?;
+        let host_keys =
+            (!job.trust_host_keys.is_empty()).then(|| self.trust_host_keys(&job.trust_host_keys));
+        Ok(ImportOutcome { report, host_keys })
+    }
+
+    /// Adds PuTTY's host keys to the known hosts store. A key that cannot be converted is
+    /// counted, never added; a store that cannot be written is reported and undoes nothing.
+    fn trust_host_keys(&self, keys: &[PuttyHostKey]) -> HostKeyOutcome {
+        let Some(data_dir) = self.data_dir.as_deref() else {
+            return HostKeyOutcome::Failed(strings::IMPORT_HOST_KEYS_NO_FOLDER.to_owned());
+        };
+        let lines = PuttyHostKey::known_hosts_lines(keys);
+        let source = parse_known_hosts(&lines.bytes);
+        if source.entries().is_empty() {
+            return HostKeyOutcome::Trusted {
+                added: 0,
+                already_present: 0,
+                skipped: lines.skipped,
+            };
+        }
+        let store = KnownHostsStore::new(KnownHostsStore::default_path(data_dir));
+        match store.import(&source) {
+            Ok(report) => HostKeyOutcome::Trusted {
+                added: report.added,
+                already_present: report.already_present,
+                skipped: lines.skipped + report.skipped,
+            },
+            Err(error) => HostKeyOutcome::Failed(error.to_string()),
+        }
     }
 
     /// The shared vault, held until the guard drops; `None` without one.
@@ -724,7 +755,7 @@ impl ImportExport {
     }
 
     /// [`Self::apply`] off the UI thread.
-    pub fn apply_task(&self, job: ApplyJob) -> Task<Result<ImportReport, String>> {
+    pub fn apply_task(&self, job: ApplyJob) -> Task<Result<ImportOutcome, String>> {
         let service = self.clone();
         Self::background(move || service.apply(job), strings::IMPORT_INTERRUPTED)
     }
@@ -777,6 +808,36 @@ pub enum ImportSource {
     SshConfig { path: PathBuf, usernames: bool },
 }
 
+/// What trusting the PuTTY host keys of an import did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostKeyOutcome {
+    Trusted {
+        added: usize,
+        already_present: usize,
+        /// Keys that could not be converted to a known_hosts entry.
+        skipped: usize,
+    },
+    /// The keys could not be stored; the rest of the import stands.
+    Failed(String),
+}
+
+/// What an import wrote.
+#[derive(Clone, Debug)]
+pub struct ImportOutcome {
+    pub report: ImportReport,
+    /// Set when the user asked to trust the PuTTY host keys.
+    pub host_keys: Option<HostKeyOutcome>,
+}
+
+impl From<ImportReport> for ImportOutcome {
+    fn from(report: ImportReport) -> Self {
+        Self {
+            report,
+            host_keys: None,
+        }
+    }
+}
+
 /// What a source held, before it is checked against the stores.
 pub struct Loaded {
     bundle: ImportBundle,
@@ -809,7 +870,7 @@ pub struct Prepared {
     /// The credential references cleared from the preview while the credentials wait; reported as
     /// not imported only once the user imports without them.
     left_out: Vec<UnmappedField>,
-    /// Host keys PuTTY trusts; never imported.
+    /// Host keys PuTTY trusts; imported only when the user ticks it.
     host_keys: Vec<PuttyHostKey>,
 }
 
@@ -877,6 +938,8 @@ pub struct ApplyJob {
     pub preview: ImportPreview,
     pub resolutions: Resolutions,
     pub cancel: Cancel,
+    /// PuTTY host keys to add to the keys Transitus trusts; empty unless the user ticked it.
+    pub trust_host_keys: Vec<PuttyHostKey>,
 }
 
 /// Why an import did not happen.

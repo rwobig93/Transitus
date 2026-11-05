@@ -930,5 +930,6 @@ fn asking_for_the_other_mode_switches_unless_the_current_one_is_busy() {
     );
 }
 
+mod host_keys;
 mod import_mode;
 mod portable;

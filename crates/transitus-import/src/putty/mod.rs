@@ -22,7 +22,7 @@ mod session;
 mod source;
 
 pub use forward::{ForwardKind, ForwardPort, PortForward};
-pub use hostkey::PuttyHostKey;
+pub use hostkey::{HostKeyLines, PuttyHostKey};
 pub use records::{
     MAX_FIELDS_PER_SESSION, MAX_HOST_KEYS, MAX_REG_EXPORT_BYTES, MAX_SESSION_FILE_BYTES,
     MAX_SESSIONS, PuttyRecords, RawSession, SessionName,

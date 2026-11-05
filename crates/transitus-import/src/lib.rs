@@ -48,9 +48,9 @@ pub use native::NativeImporter;
 #[cfg(windows)]
 pub use putty::PuttyRegistry;
 pub use putty::{
-    ForwardKind, ForwardPort, MAX_FIELDS_PER_SESSION, MAX_HOST_KEYS, MAX_REG_EXPORT_BYTES,
-    MAX_SESSION_FILE_BYTES, MAX_SESSIONS, PortForward, PuttyDir, PuttyHostKey, PuttyImport,
-    PuttyImporter, PuttyRecords, PuttySource, RawSession, SessionName,
+    ForwardKind, ForwardPort, HostKeyLines, MAX_FIELDS_PER_SESSION, MAX_HOST_KEYS,
+    MAX_REG_EXPORT_BYTES, MAX_SESSION_FILE_BYTES, MAX_SESSIONS, PortForward, PuttyDir,
+    PuttyHostKey, PuttyImport, PuttyImporter, PuttyRecords, PuttySource, RawSession, SessionName,
 };
 pub use remmina::{RemminaImporter, RemminaSecret};
 pub use securecrt::SecureCrtImporter;

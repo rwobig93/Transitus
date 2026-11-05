@@ -505,7 +505,27 @@ pub const IMPORT_UNMAPPED: &str = "Not imported";
 pub const IMPORT_UNMAPPED_NOTE: &str =
     "Fields Transitus has no place for. Only their names are listed, never their values";
 pub const IMPORT_HOST_KEYS: &str = "PuTTY host keys";
-pub const IMPORT_HOST_KEYS_NOTE: &str = "Host keys PuTTY trusts are not imported. Transitus asks about each host when you first connect";
+pub const IMPORT_HOST_KEYS_NOTE: &str = "These are the host keys PuTTY trusts. Unless you tick the box below none of them is trusted here, and Transitus asks about each host when you first connect";
+pub const IMPORT_TRUST_HOST_KEYS: &str = "Trust these host keys";
+pub const IMPORT_TRUST_HOST_KEYS_NOTE: &str = "Adds them to the host keys Transitus trusts, so these hosts connect without the first-connect question. Tick it only when you trust the computer the keys come from";
+pub const IMPORT_HOST_KEYS_NO_FOLDER: &str = "there is no data folder to keep host keys in";
+
+/// The line on the import result about the PuTTY host keys.
+pub fn import_host_keys_result(outcome: &crate::import_export::service::HostKeyOutcome) -> String {
+    use crate::import_export::service::HostKeyOutcome;
+    match outcome {
+        HostKeyOutcome::Trusted {
+            added,
+            already_present,
+            skipped,
+        } => format!(
+            "Host keys trusted: {added} added, {already_present} already trusted, {skipped} could not be converted"
+        ),
+        HostKeyOutcome::Failed(reason) => {
+            format!("The host keys were not trusted ({reason}); the rest of the import is done")
+        }
+    }
+}
 pub const IMPORT_DEFAULTS: &str = "Default profiles";
 pub const IMPORT_DEFAULTS_OPTION: &str =
     "Make the imported default profiles the defaults on this computer";

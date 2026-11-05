@@ -312,7 +312,7 @@ fn an_import_that_changed_no_settings_asks_for_no_reload() {
     send(Import::ApplySettings(true));
     send(Import::Import);
 
-    let unchanged = send(Import::Applied(Ok(ImportReport::default())));
+    let unchanged = send(Import::Applied(Ok(ImportReport::default().into())));
     assert_eq!(unchanged, None);
 }
 
@@ -337,7 +337,7 @@ fn a_report_that_changed_settings_asks_for_a_reload() {
         ..ImportReport::default()
     };
 
-    let request = send(Import::Applied(Ok(report)));
+    let request = send(Import::Applied(Ok(report.into())));
 
     assert_eq!(
         request,
@@ -406,7 +406,7 @@ fn request_after(report: ImportReport) -> Option<super::super::Request> {
     let mut window = previewed(&service, &file, source);
     let mut send = |message| window.update(Message::Import(message), None).request;
     send(Import::Import);
-    send(Import::Applied(Ok(report)))
+    send(Import::Applied(Ok(report.into())))
 }
 
 fn item(kind: ItemKind) -> ItemRef {

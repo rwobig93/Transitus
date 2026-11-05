@@ -31,7 +31,7 @@ const FIXTURES: &str = concat!(
     "/../transitus-import/tests/fixtures"
 );
 
-fn fixture(path: &str) -> PathBuf {
+pub(super) fn fixture(path: &str) -> PathBuf {
     Path::new(FIXTURES).join(path)
 }
 
@@ -86,13 +86,13 @@ impl Wizard {
         }
     }
 
-    fn choose(&mut self, kind: SourceKind, origin: Origin, path: &Path) {
+    pub(super) fn choose(&mut self, kind: SourceKind, origin: Origin, path: &Path) {
         self.send(Import::Kind(kind));
         self.send(Import::Origin(OriginChoice { kind, origin }));
         self.send(Import::Path(path.display().to_string()));
     }
 
-    fn statuses(&self) -> Vec<ItemStatus> {
+    pub(super) fn statuses(&self) -> Vec<ItemStatus> {
         self.wizard
             .preview_items()
             .expect("the preview shows")
@@ -156,7 +156,7 @@ fn vault(dir: &Path) -> (Arc<Mutex<Vault>>, MasterPasswordKek) {
 
 /// A wizard over an empty data folder with an unlocked vault, so the key file references
 /// importers make go in as credentials.
-fn unlocked(dir: &Path) -> Wizard {
+pub(super) fn unlocked(dir: &Path) -> Wizard {
     Wizard::empty(dir, Some(vault(dir).0), VaultState::Unlocked)
 }
 

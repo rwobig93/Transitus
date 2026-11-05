@@ -20,7 +20,32 @@ pub struct PuttyHostKey {
     pub key: String,
 }
 
+/// A batch of host keys as OpenSSH `known_hosts` content.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostKeyLines {
+    /// One line per key that converted, each ending in a line break.
+    pub bytes: Vec<u8>,
+    /// How many keys could not be converted (a key type or a host name `known_hosts` cannot
+    /// hold); the others are not affected.
+    pub skipped: usize,
+}
+
 impl PuttyHostKey {
+    /// The `known_hosts` content of `keys`; a key that does not convert is counted, not fatal.
+    pub fn known_hosts_lines(keys: &[Self]) -> HostKeyLines {
+        let mut lines = HostKeyLines::default();
+        for key in keys {
+            match key.known_hosts_line() {
+                Ok(line) => {
+                    lines.bytes.extend_from_slice(line.as_bytes());
+                    lines.bytes.push(b'\n');
+                }
+                Err(_) => lines.skipped += 1,
+            }
+        }
+        lines
+    }
+
     /// Builds an entry from PuTTY's `type@port:host` name and key text, as found in the
     /// registry value name or a line of `~/.putty/sshhostkeys`.
     pub fn from_entry(name: &str, key: &str) -> Result<Self> {

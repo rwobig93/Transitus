@@ -32,7 +32,7 @@ use zeroize::Zeroize;
 
 use super::export_view::{Env, Request};
 use super::picker::{FileFilter, FileRequest, PickKind};
-use super::service::{ApplyJob, Cancel, Handoff, ImportSource, Loaded, Prepared};
+use super::service::{ApplyJob, Cancel, Handoff, ImportOutcome, ImportSource, Loaded, Prepared};
 use crate::dialogs::secret_field::{Reveal, SecretField};
 use crate::session_lock::VaultState;
 use crate::strings;
@@ -46,6 +46,7 @@ pub(super) const PREF_ID: &str = "import-pref";
 pub(super) const ALL_ID: &str = "import-all";
 pub(super) const DEFAULTS_ID: &str = "import-defaults";
 pub(super) const SETTINGS_ID: &str = "import-settings";
+pub(super) const HOST_KEYS_ID: &str = "import-host-keys";
 pub(super) const IMPORT_ID: &str = "import-start";
 pub(super) const BACK_ID: &str = "import-back";
 pub(super) const CLOSE_ID: &str = "import-close";
@@ -270,6 +271,8 @@ pub enum Message {
     MakeDefaults(bool),
     /// "Apply imported settings".
     ApplySettings(bool),
+    /// "Trust these host keys" (PuTTY).
+    TrustHostKeys(bool),
     Pref(String),
     /// Reads and checks the source.
     Preview,
@@ -284,7 +287,7 @@ pub enum Message {
     WithoutCredentials,
     Import,
     /// The import ended.
-    Applied(Result<ImportReport, String>),
+    Applied(Result<ImportOutcome, String>),
     /// Back to the source.
     Back,
     /// The Close button; the window handles it.
@@ -306,6 +309,7 @@ impl fmt::Debug for Message {
             Self::Usernames(on) => write!(f, "Usernames({on})"),
             Self::MakeDefaults(on) => write!(f, "MakeDefaults({on})"),
             Self::ApplySettings(on) => write!(f, "ApplySettings({on})"),
+            Self::TrustHostKeys(on) => write!(f, "TrustHostKeys({on})"),
             Self::Pref(path) => write!(f, "Pref({path:?})"),
             Self::Preview => f.write_str("Preview"),
             Self::Prepared(generation, result) => write!(f, "Prepared({generation}, {result:?})"),
@@ -440,6 +444,8 @@ pub(super) struct Review {
     /// Field names that were not imported, with how often each occurs.
     pub unmapped: Vec<(String, usize)>,
     pub host_keys: Vec<String>,
+    /// The PuTTY host keys are added to the keys Transitus trusts; off until ticked.
+    pub trust_host_keys: bool,
     /// The source names default profiles, which the user may adopt.
     pub has_defaults: bool,
     /// The imported default profiles become the defaults on this computer; off until ticked.
@@ -509,6 +515,7 @@ impl Review {
             conflicts,
             unmapped,
             host_keys,
+            trust_host_keys: false,
         }
     }
 
@@ -582,7 +589,7 @@ pub(super) enum Step {
     Preview(Box<Review>),
     /// The import is being written; the window asks before it closes.
     Applying(Cancel),
-    Done(ImportReport),
+    Done(ImportOutcome),
     Failed(String),
 }
 
@@ -754,6 +761,13 @@ impl ImportWizard {
                     review.apply_settings = on;
                 }
             }
+            Message::TrustHostKeys(on) => {
+                if let Step::Preview(review) = &mut self.step
+                    && !review.host_keys.is_empty()
+                {
+                    review.trust_host_keys = on;
+                }
+            }
             Message::Pref(path) if self.can_edit() => {
                 self.pref = path;
                 self.error = None;
@@ -812,10 +826,12 @@ impl ImportWizard {
                 if self.is_busy() {
                     let settings = result
                         .as_ref()
-                        .is_ok_and(|report| !report.settings_applied.is_empty());
-                    let profiles = result.as_ref().is_ok_and(wrote_profiles);
+                        .is_ok_and(|outcome| !outcome.report.settings_applied.is_empty());
+                    let profiles = result
+                        .as_ref()
+                        .is_ok_and(|outcome| wrote_profiles(&outcome.report));
                     self.step = match result {
-                        Ok(report) => Step::Done(report),
+                        Ok(outcome) => Step::Done(outcome),
                         Err(error) => Step::Failed(error),
                     };
                     return Some(if settings || profiles {
@@ -891,6 +907,11 @@ impl ImportWizard {
             return None;
         };
         let resolutions = review.resolutions();
+        let trust_host_keys = if review.trust_host_keys {
+            review.prepared.host_keys().to_vec()
+        } else {
+            Vec::new()
+        };
         let mut preview = review.prepared.into_preview();
         preview.make_imported_defaults(review.make_defaults);
         preview.apply_imported_settings(review.apply_settings);
@@ -898,6 +919,7 @@ impl ImportWizard {
             preview,
             resolutions,
             cancel,
+            trust_host_keys,
         }))
     }
 
@@ -1039,9 +1061,24 @@ impl ImportWizard {
     #[cfg(test)]
     pub fn report(&self) -> Option<&ImportReport> {
         match &self.step {
-            Step::Done(report) => Some(report),
+            Step::Done(outcome) => Some(&outcome.report),
             _ => None,
         }
+    }
+
+    /// What trusting the PuTTY host keys did, when it was asked for.
+    #[cfg(test)]
+    pub fn host_key_outcome(&self) -> Option<&super::service::HostKeyOutcome> {
+        match &self.step {
+            Step::Done(outcome) => outcome.host_keys.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Whether the preview has "Trust these host keys" ticked.
+    #[cfg(test)]
+    pub fn trusts_host_keys(&self) -> bool {
+        self.review().is_some_and(|review| review.trust_host_keys)
     }
 
     #[cfg(test)]

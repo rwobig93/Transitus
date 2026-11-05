@@ -3,13 +3,13 @@
 
 use iced::widget::{Column, column, row, space, text};
 use iced::{Alignment, Element, Length};
-use transitus_import::ImportReport;
 
 use super::import_wizard::{
-    ALL_ID, BACK_ID, CLOSE_ID, Choice, DEFAULTS_ID, FIRST_ID, Field, Group, IMPORT_ID,
-    ImportWizard, MAX_LISTED, Message, ORIGIN_ID, Origin, OriginChoice, PASSPHRASE_ID, PATH_ID,
-    PREF_ID, Review, SETTINGS_ID, SourceKind, Step,
+    ALL_ID, BACK_ID, CLOSE_ID, Choice, DEFAULTS_ID, FIRST_ID, Field, Group, HOST_KEYS_ID,
+    IMPORT_ID, ImportWizard, MAX_LISTED, Message, ORIGIN_ID, Origin, OriginChoice, PASSPHRASE_ID,
+    PATH_ID, PREF_ID, Review, SETTINGS_ID, SourceKind, Step,
 };
+use super::service::ImportOutcome;
 use crate::session_lock::VaultState;
 use crate::strings;
 use crate::style;
@@ -39,7 +39,7 @@ impl ImportWizard {
             .spacing(style::SPACE_MD)
             .height(Length::Fill)
             .into(),
-            Step::Done(report) => done_view(report),
+            Step::Done(outcome) => done_view(outcome),
             Step::Failed(error) => column![
                 SectionCard::new(strings::IMPORT_FAILED_TITLE)
                     .push(text(error.as_str()).style(text::danger))
@@ -220,7 +220,14 @@ impl ImportWizard {
         }
         if !review.host_keys.is_empty() {
             let card = SectionCard::new(strings::IMPORT_HOST_KEYS)
-                .push(note(strings::IMPORT_HOST_KEYS_NOTE));
+                .push(note(strings::IMPORT_HOST_KEYS_NOTE))
+                .push(
+                    key_check(review.trust_host_keys)
+                        .label(strings::IMPORT_TRUST_HOST_KEYS)
+                        .id(HOST_KEYS_ID)
+                        .on_toggle(Message::TrustHostKeys),
+                )
+                .push(note(strings::IMPORT_TRUST_HOST_KEYS_NOTE));
             let card = self.group(
                 card,
                 Group::HostKeys,
@@ -401,7 +408,8 @@ fn conflicts_card(review: &Review) -> Element<'_, Message> {
     card.into_element()
 }
 
-fn done_view(report: &ImportReport) -> Element<'_, Message> {
+fn done_view(outcome: &ImportOutcome) -> Element<'_, Message> {
+    let report = &outcome.report;
     let counts = [
         (strings::IMPORT_ADDED, report.added.len()),
         (strings::IMPORT_OVERWRITTEN, report.overwritten.len()),
@@ -424,6 +432,9 @@ fn done_view(report: &ImportReport) -> Element<'_, Message> {
                 .collect();
             card = card.push(text(strings::import_settings_line(label, &names)));
         }
+    }
+    if let Some(host_keys) = &outcome.host_keys {
+        card = card.push(text(strings::import_host_keys_result(host_keys)));
     }
     card = card.push(note(strings::IMPORT_DONE_NOTE));
     column![

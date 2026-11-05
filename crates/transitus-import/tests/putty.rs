@@ -11,10 +11,10 @@ use transitus_core::model::{
     SshAuthMethod,
 };
 use transitus_import::{
-    ConflictResolution, ForwardKind, ForwardPort, ImportBundle, ImportError, ImportPreview,
-    ImportTarget, Importer, ItemKind, ItemStatus, MAX_FIELDS_PER_SESSION, MAX_REG_EXPORT_BYTES,
-    MAX_SESSION_FILE_BYTES, PortForward, PuttyDir, PuttyHostKey, PuttyImport, PuttyImporter,
-    PuttySource, Resolutions, SessionName, Stores,
+    ConflictResolution, ForwardKind, ForwardPort, HostKeyLines, ImportBundle, ImportError,
+    ImportPreview, ImportTarget, Importer, ItemKind, ItemStatus, MAX_FIELDS_PER_SESSION,
+    MAX_REG_EXPORT_BYTES, MAX_SESSION_FILE_BYTES, PortForward, PuttyDir, PuttyHostKey, PuttyImport,
+    PuttyImporter, PuttySource, Resolutions, SessionName, Stores,
 };
 use transitus_ssh::known_hosts::{KnownHostsStore, parse_known_hosts};
 use transitus_vault::{EntryKind, KeyringKek, KeyringStore, Vault};
@@ -1111,6 +1111,32 @@ fn converted_lines_parse_as_known_hosts_entries() {
         assert_eq!(parsed.entries().len(), 1, "{line}");
         assert!(parsed.issues().is_empty(), "{line}");
     }
+}
+
+#[test]
+fn a_batch_makes_one_known_hosts_file_and_counts_the_keys_that_cannot_convert() {
+    let import = reg_import();
+
+    let lines = PuttyHostKey::known_hosts_lines(&import.host_keys);
+
+    assert_eq!(lines.skipped, 1, "the dss key");
+    let parsed = parse_known_hosts(&lines.bytes);
+    assert!(parsed.issues().is_empty());
+    let expected: Vec<String> = import
+        .host_keys
+        .iter()
+        .filter_map(|key| key.known_hosts_line().ok())
+        .collect();
+    assert_eq!(expected.len(), 2);
+    assert_eq!(
+        String::from_utf8(lines.bytes).expect("utf8"),
+        format!("{}\n{}\n", expected[0], expected[1])
+    );
+    assert_eq!(
+        PuttyHostKey::known_hosts_lines(&[]),
+        HostKeyLines::default(),
+        "no keys, no content"
+    );
 }
 
 #[test]

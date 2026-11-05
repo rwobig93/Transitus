@@ -24,6 +24,8 @@ pub enum Tightened {
     SshProfileNotAllowed,
     /// The WebAuthn site list is new or no longer covers a site the old one allowed.
     RdpWebAuthnSites,
+    /// Scripts may no longer run on their own in the app.
+    ScriptTriggers,
 }
 
 impl Tightened {
@@ -44,6 +46,7 @@ impl Tightened {
             Self::SshLegacyAlgorithms => "ssh-legacy-algorithms",
             Self::SshProfileNotAllowed => "ssh-profile-not-allowed",
             Self::RdpWebAuthnSites => "rdp-webauthn-sites",
+            Self::ScriptTriggers => "script-triggers",
         }
     }
 }
@@ -118,6 +121,10 @@ impl PolicyTightening {
         .chain(
             Self::drops_a_site(&old.rdp_webauthn_sites, &new.rdp_webauthn_sites)
                 .then_some(Tightened::RdpWebAuthnSites),
+        )
+        .chain(
+            (!old.forbid_script_triggers && new.forbid_script_triggers)
+                .then_some(Tightened::ScriptTriggers),
         )
         .collect()
     }
@@ -197,6 +204,9 @@ mod tests {
             (Tightened::SshLegacyAlgorithms, |s| {
                 s.ssh_algorithm_policy.forbid_legacy = true;
             }),
+            (Tightened::ScriptTriggers, |s| {
+                s.forbid_script_triggers = true
+            }),
         ]
     }
 
@@ -255,6 +265,7 @@ mod tests {
                 "ssh-legacy-algorithms",
                 "ssh-profile-not-allowed",
                 "rdp-webauthn-sites",
+                "script-triggers",
             ]
         );
     }

@@ -238,6 +238,10 @@ pub struct AdminPolicy {
     /// makes; the credentials window still lists, edits and deletes them. `Some(false)` or
     /// absent lets scripts use the secrets that allow them.
     pub forbid_script_secrets: Option<bool>,
+    /// Script triggers: `Some(true)` stops every script from running on its own in the app (on
+    /// app start, vault unlock or lock, a schedule or an interval); manual runs, button bars
+    /// and the command line are unaffected. `Some(false)` or absent leaves triggers to the user.
+    pub forbid_script_triggers: Option<bool>,
 
     /// SSH algorithm profiles: `Some(true)` refuses every profile that enables legacy
     /// algorithms, in every session; `Some(false)` or absent leaves that to the user.
@@ -428,6 +432,10 @@ fn merge_admin_policy(
             base.forbid_script_secrets,
             overlay.forbid_script_secrets,
         ),
+        forbid_script_triggers: merge_field(
+            base.forbid_script_triggers,
+            overlay.forbid_script_triggers,
+        ),
         ssh_forbid_legacy_algorithms: merge_field(
             base.ssh_forbid_legacy_algorithms,
             overlay.ssh_forbid_legacy_algorithms,
@@ -579,6 +587,7 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "forbid_changed_identity_update",
     "forbid_unattended_vault_unlock",
     "forbid_script_secrets",
+    "forbid_script_triggers",
     "ssh_forbid_legacy_algorithms",
     "ssh_allowed_profiles",
     "updates_enabled",
@@ -783,6 +792,8 @@ fn build_admin_policy_from_toml(
     );
     let forbid_script_secrets =
         toml_field::<bool>(&mut table, &mut issues, source, "forbid_script_secrets");
+    let forbid_script_triggers =
+        toml_field::<bool>(&mut table, &mut issues, source, "forbid_script_triggers");
     let ssh_forbid_legacy_algorithms = toml_field::<bool>(
         &mut table,
         &mut issues,
@@ -903,6 +914,7 @@ fn build_admin_policy_from_toml(
             forbid_changed_identity_update,
             forbid_unattended_vault_unlock,
             forbid_script_secrets,
+            forbid_script_triggers,
             ssh_forbid_legacy_algorithms,
             ssh_allowed_profiles,
             updates_enabled,
@@ -1588,7 +1600,8 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// allows it; other values are rejected), `ForbidUnattendedVaultUnlock` (DWORD, 1 forbids
 /// unattended vault unlock for the CLI, 0 leaves it to the user; other values are rejected),
 /// `ForbidScriptSecrets` (DWORD, 1 keeps scripts from reading or writing script secrets, 0
-/// allows it; other values are rejected),
+/// allows it; other values are rejected), `ForbidScriptTriggers` (DWORD, 1 stops scripts from
+/// running on their own in the app, 0 leaves triggers to the user; other values are rejected),
 /// `SshForbidLegacyAlgorithms` (DWORD, 1 refuses every SSH
 /// algorithm profile that enables legacy algorithms, 0 allows them; other values are rejected),
 /// `SshAllowedProfiles` (string of comma-separated profile ids; only those profiles may be used,
@@ -1684,6 +1697,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
         registry_flag(source, &mut issues, "ForbidUnattendedVaultUnlock");
     // Security switch: only DWORD 0 or 1 is understood.
     let forbid_script_secrets = registry_flag(source, &mut issues, "ForbidScriptSecrets");
+    // Security switch: only DWORD 0 or 1 is understood.
+    let forbid_script_triggers = registry_flag(source, &mut issues, "ForbidScriptTriggers");
 
     // Security switch: only DWORD 0 or 1 is understood.
     let ssh_forbid_legacy_algorithms =
@@ -1784,6 +1799,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             forbid_changed_identity_update,
             forbid_unattended_vault_unlock,
             forbid_script_secrets,
+            forbid_script_triggers,
             ssh_forbid_legacy_algorithms,
             ssh_allowed_profiles,
             updates_enabled,
@@ -2365,6 +2381,7 @@ mod tests {
             "ForbidChangedIdentityUpdate",
             "ForbidUnattendedVaultUnlock",
             "ForbidScriptSecrets",
+            "ForbidScriptTriggers",
             "UpdatesEnabled",
             "UpdateCheckIntervalHours",
             "TerminalScrollbackMaxLines",
@@ -2579,6 +2596,50 @@ mod tests {
             assert_eq!(policy.forbid_script_secrets, None);
             assert_eq!(issues.len(), 1);
             assert_eq!(issues[0].key, "forbid_script_secrets");
+        }
+    }
+
+    #[test]
+    fn forbid_script_triggers_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        let registry = |value: Option<u32>| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: value
+                    .map(|v| HashMap::from([("ForbidScriptTriggers", v)]))
+                    .unwrap_or_default(),
+            })
+        };
+        assert_eq!(registry(Some(1)).0.forbid_script_triggers, Some(true));
+        assert_eq!(registry(Some(0)).0.forbid_script_triggers, Some(false));
+        let (absent, issues) = registry(None);
+        assert_eq!(absent.forbid_script_triggers, None);
+        assert!(issues.is_empty());
+        for invalid in [2, 3, u32::MAX] {
+            let (policy, issues) = registry(Some(invalid));
+            assert_eq!(
+                policy.forbid_script_triggers, None,
+                "an invalid value stays unmanaged"
+            );
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].key, "ForbidScriptTriggers");
+        }
+
+        for (text, expected) in [
+            ("forbid_script_triggers = true\n", true),
+            ("forbid_script_triggers = false\n", false),
+        ] {
+            let (policy, issues) = parse_policy_toml(text, "test.toml").expect("toml");
+            assert_eq!(policy.forbid_script_triggers, Some(expected));
+            assert!(issues.is_empty());
+        }
+        for text in [
+            "forbid_script_triggers = 1\n",
+            "forbid_script_triggers = \"true\"\n",
+        ] {
+            let (policy, issues) = parse_policy_toml(text, "test.toml").expect("toml");
+            assert_eq!(policy.forbid_script_triggers, None);
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].key, "forbid_script_triggers");
         }
     }
 

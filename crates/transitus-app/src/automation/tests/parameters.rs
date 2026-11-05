@@ -40,6 +40,8 @@ pub(super) struct Rig {
     pub(super) attempted: bool,
     /// The runs whose result window an update asked to open, in order.
     pub(super) opened: Vec<RunId>,
+    /// The triggered runs whose failure an update reported, in order.
+    pub(super) triggered_failures: Vec<TriggeredFailure>,
 }
 
 impl Rig {
@@ -85,6 +87,7 @@ impl Rig {
             clock,
             attempted: false,
             opened: Vec::new(),
+            triggered_failures: Vec::new(),
         }
     }
 
@@ -103,6 +106,7 @@ impl Rig {
         );
         self.attempted = outcome.attempted_from_panel;
         self.opened.extend(outcome.open_run);
+        self.triggered_failures.extend(outcome.triggered_failure);
         outcome.task
     }
 
@@ -160,7 +164,13 @@ impl Rig {
                 .expect("the run reports")
                 .expect("open")
             {
-                Event::Run(_, RunEvent::Line(_, line)) => lines.push(line),
+                event @ Event::Run(_, RunEvent::Line(..)) => {
+                    if let Event::Run(_, RunEvent::Line(_, line)) = &event {
+                        lines.push(line.clone());
+                    }
+                    // The panel keeps the log, which a failed run is explained from.
+                    let _ = self.update(Message::Event(event));
+                }
                 // The UI thread sees the end, which lets go of what the run held.
                 event @ Event::Run(_, RunEvent::Finished { succeeded }) => {
                     let _ = self.update(Message::Event(event));

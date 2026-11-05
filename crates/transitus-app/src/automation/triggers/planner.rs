@@ -1,0 +1,631 @@
+//! Which triggers are due: every timing rule of the script triggers in one pure state machine.
+//!
+//! [`TriggerPlanner::plan`] takes an event of the app and the time and answers with the runs that
+//! are due. It starts nothing and writes no state: the launcher calls
+//! [`TriggerStateStore::record_start`] when a run really starts, so a refused run does not use up
+//! the day. Time comes in as a [`Now`] (monotonic and local), so tests move it freely.
+//!
+//! A run whose script needs the vault while it is not unlocked is held in memory and released by
+//! the next unlock: an unattended run gets "vault locked" at once and a trigger never opens an
+//! unlock dialog. The exception is the on-lock trigger, which runs when the vault has just
+//! locked and is never held for a later unlock.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Local, Timelike};
+use transitus_core::model::{
+    ScriptIdentity, ScriptTriggers, TriggerKind, TriggerKindId, TriggerSpec,
+};
+
+use super::state::{LocalDay, Outcome, TriggerKey, TriggerRecord, TriggerStateStore};
+use crate::session_lock::VaultState;
+
+/// Unlocks (and locks) closer together than this count as one, to guard lock/unlock loops.
+pub const UNLOCK_DEBOUNCE: Duration = Duration::from_secs(60);
+/// A start that failed is retried on the next unlock this many times a day at most.
+pub const MAX_DAILY_ATTEMPTS: u8 = 3;
+/// Without catch-up a daily time still runs within this many minutes after it.
+pub const DAILY_GRACE_MINUTES: u32 = 15;
+
+/// What happened in the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriggerEvent {
+    AppStarted,
+    VaultUnlocked,
+    /// Also the event of the on-lock trigger.
+    VaultLocked,
+    Tick,
+    /// The machine woke from sleep (or the clock jumped).
+    Resumed,
+}
+
+/// The time of an event: the monotonic clock times intervals, the local clock times days.
+#[derive(Clone, Copy, Debug)]
+pub struct Now {
+    pub monotonic: Instant,
+    pub local: DateTime<Local>,
+}
+
+impl Now {
+    pub fn system() -> Self {
+        Self {
+            monotonic: Instant::now(),
+            local: Local::now(),
+        }
+    }
+}
+
+/// A run that is due.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DueRun {
+    pub identity: ScriptIdentity,
+    pub trigger: TriggerKindId,
+    /// The trigger that made the run due.
+    pub cause: TriggerKind,
+    /// The script reads vault secrets, so it cannot run with the vault locked.
+    pub needs_vault: bool,
+    /// The launcher waits this long before it starts the run.
+    pub not_before: Duration,
+}
+
+impl DueRun {
+    pub fn key(&self) -> TriggerKey {
+        TriggerKey::new(self.identity.clone(), self.trigger.clone())
+    }
+}
+
+/// Where the planner reads when a trigger last started.
+pub trait TriggerHistory {
+    fn record(&self, key: &TriggerKey) -> Option<&TriggerRecord>;
+}
+
+impl TriggerHistory for TriggerStateStore {
+    fn record(&self, key: &TriggerKey) -> Option<&TriggerRecord> {
+        self.get(key)
+    }
+}
+
+pub struct TriggerPlanner {
+    config: BTreeMap<ScriptIdentity, Vec<TriggerSpec>>,
+    vault: VaultState,
+    started: Instant,
+    needs_vault: Box<dyn Fn(&ScriptIdentity) -> bool>,
+    app_start_done: bool,
+    /// The last monotonic time an interval trigger came due.
+    interval_ran: BTreeMap<TriggerKey, Instant>,
+    /// The last monotonic time a lock or unlock trigger came due, for the debounce.
+    edge_ran: BTreeMap<TriggerKey, Instant>,
+    /// The day a daily time was handed out on, so the next tick does not hand it out again
+    /// before the launcher has started it.
+    daily_handed_out: BTreeMap<TriggerKey, LocalDay>,
+    pending: Vec<DueRun>,
+}
+
+impl TriggerPlanner {
+    pub fn new(started: Instant) -> Self {
+        Self {
+            config: BTreeMap::new(),
+            vault: VaultState::Missing,
+            started,
+            needs_vault: Box::new(|_| false),
+            app_start_done: false,
+            interval_ran: BTreeMap::new(),
+            edge_ran: BTreeMap::new(),
+            daily_handed_out: BTreeMap::new(),
+            pending: Vec::new(),
+        }
+    }
+
+    /// Whether a script needs the vault to run (a declared secret or a bound one).
+    pub fn set_needs_vault(&mut self, needs_vault: impl Fn(&ScriptIdentity) -> bool + 'static) {
+        self.needs_vault = Box::new(needs_vault);
+    }
+
+    /// Replaces the triggers. Only enabled triggers of scripts that exist matter, so the caller
+    /// passes the scripts it found; held runs of a trigger that is gone are dropped.
+    pub fn set_config<'a>(
+        &mut self,
+        scripts: impl IntoIterator<Item = (&'a ScriptIdentity, &'a ScriptTriggers)>,
+    ) {
+        self.config = scripts
+            .into_iter()
+            .filter(|(identity, _)| !identity.is_file())
+            .map(|(identity, triggers)| {
+                let specs: Vec<_> = triggers.enabled().copied().collect();
+                (identity.clone(), specs)
+            })
+            .filter(|(_, specs)| !specs.is_empty())
+            .collect();
+        let live = self.keys();
+        self.pending.retain(|run| live.contains(&run.key()));
+        self.interval_ran.retain(|key, _| live.contains(key));
+        self.edge_ran.retain(|key, _| live.contains(key));
+        self.daily_handed_out.retain(|key, _| live.contains(key));
+    }
+
+    /// Holds `run` until the next unlock, as a run that came due with the vault locked is; a
+    /// run of the same trigger held already stays the only one.
+    pub fn hold(&mut self, run: DueRun) {
+        if !self.pending.iter().any(|held| held.key() == run.key()) {
+            self.pending.push(run);
+        }
+    }
+
+    /// Every enabled trigger of the configuration.
+    pub fn keys(&self) -> BTreeSet<TriggerKey> {
+        self.config
+            .iter()
+            .flat_map(|(identity, specs)| {
+                specs
+                    .iter()
+                    .map(|spec| TriggerKey::new(identity.clone(), spec.kind.id()))
+            })
+            .collect()
+    }
+
+    /// Forgets that the daily time of `key` was handed out today, so the next tick offers it
+    /// again; other triggers are not affected.
+    pub fn forget_handout(&mut self, key: &TriggerKey) {
+        self.daily_handed_out.remove(key);
+    }
+
+    /// Drops the runs held for the next unlock.
+    pub fn drop_held(&mut self) {
+        self.pending.clear();
+    }
+
+    #[cfg(test)]
+    pub fn set_vault(&mut self, vault: VaultState) {
+        self.vault = vault;
+    }
+
+    /// The runs that are due at `now` after `event`.
+    pub fn plan(
+        &mut self,
+        event: TriggerEvent,
+        now: Now,
+        history: &dyn TriggerHistory,
+    ) -> Vec<DueRun> {
+        match event {
+            TriggerEvent::VaultUnlocked => self.vault = VaultState::Unlocked,
+            TriggerEvent::VaultLocked => self.vault = VaultState::Locked,
+            _ => {}
+        }
+        let mut due = Vec::new();
+        if event == TriggerEvent::VaultUnlocked {
+            due.append(&mut self.pending);
+        }
+        let mut found = Vec::new();
+        for (identity, specs) in &self.config {
+            for spec in specs {
+                let key = TriggerKey::new(identity.clone(), spec.kind.id());
+                if self.is_due(event, spec, &key, now, history) {
+                    found.push((key, *spec));
+                }
+            }
+        }
+        for (key, spec) in found {
+            self.mark_handed_out(&spec, &key, now);
+            let run = DueRun {
+                needs_vault: (self.needs_vault)(&key.identity),
+                cause: spec.kind,
+                not_before: Duration::from_secs(spec.after_secs.into()),
+                identity: key.identity,
+                trigger: key.kind,
+            };
+            let waits_for_unlock = run.needs_vault
+                && self.vault != VaultState::Unlocked
+                && spec.kind != TriggerKind::OnVaultLock;
+            if !waits_for_unlock {
+                due.push(run);
+            } else {
+                self.hold(run);
+            }
+        }
+        if event == TriggerEvent::AppStarted {
+            self.app_start_done = true;
+        }
+        due
+    }
+
+    fn is_due(
+        &self,
+        event: TriggerEvent,
+        spec: &TriggerSpec,
+        key: &TriggerKey,
+        now: Now,
+        history: &dyn TriggerHistory,
+    ) -> bool {
+        let today = LocalDay::of(now.local);
+        match (spec.kind, event) {
+            (TriggerKind::AppStart, TriggerEvent::AppStarted) => !self.app_start_done,
+            (TriggerKind::EveryUnlock, TriggerEvent::VaultUnlocked)
+            | (TriggerKind::OnVaultLock, TriggerEvent::VaultLocked) => self.past_debounce(key, now),
+            (TriggerKind::FirstUnlockOfDay, TriggerEvent::VaultUnlocked) => {
+                match history.record(key) {
+                    None => true,
+                    // `!=` and not `<`: a clock set back a day runs once more and rewrites the
+                    // day, it never keeps the trigger from running.
+                    Some(last) if last.day != today => true,
+                    Some(last) => {
+                        last.attempts < MAX_DAILY_ATTEMPTS
+                            && matches!(last.outcome, Some(Outcome::Failed { .. }))
+                    }
+                }
+            }
+            (TriggerKind::DailyAt { hour, minute }, TriggerEvent::Tick | TriggerEvent::Resumed) => {
+                if self.daily_handed_out.get(key) == Some(&today) {
+                    return false;
+                }
+                if history.record(key).is_some_and(|last| last.day == today) {
+                    return false;
+                }
+                let at = u32::from(hour) * 60 + u32::from(minute);
+                let minutes = now.local.hour() * 60 + now.local.minute();
+                minutes >= at && (spec.catch_up || minutes - at < DAILY_GRACE_MINUTES)
+            }
+            (TriggerKind::Every { minutes }, TriggerEvent::Tick | TriggerEvent::Resumed) => {
+                let since = self.interval_ran.get(key).copied().unwrap_or(self.started);
+                now.monotonic.saturating_duration_since(since)
+                    >= Duration::from_secs(u64::from(minutes) * 60)
+            }
+            _ => false,
+        }
+    }
+
+    fn past_debounce(&self, key: &TriggerKey, now: Now) -> bool {
+        self.edge_ran
+            .get(key)
+            .is_none_or(|last| now.monotonic.saturating_duration_since(*last) >= UNLOCK_DEBOUNCE)
+    }
+
+    fn mark_handed_out(&mut self, spec: &TriggerSpec, key: &TriggerKey, now: Now) {
+        match spec.kind {
+            TriggerKind::EveryUnlock | TriggerKind::OnVaultLock => {
+                self.edge_ran.insert(key.clone(), now.monotonic);
+            }
+            TriggerKind::Every { .. } => {
+                self.interval_ran.insert(key.clone(), now.monotonic);
+            }
+            TriggerKind::DailyAt { .. } => {
+                self.daily_handed_out
+                    .insert(key.clone(), LocalDay::of(now.local));
+            }
+            TriggerKind::AppStart | TriggerKind::FirstUnlockOfDay => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod trigger_planner {
+    use super::super::state::DayClock;
+    use super::super::state::trigger_state::FixedDayClock;
+    use super::*;
+
+    type History = BTreeMap<TriggerKey, TriggerRecord>;
+
+    impl TriggerHistory for History {
+        fn record(&self, key: &TriggerKey) -> Option<&TriggerRecord> {
+            self.get(key)
+        }
+    }
+
+    fn id(text: &str) -> ScriptIdentity {
+        ScriptIdentity::parse(text).expect("identity")
+    }
+
+    fn spec(kind: TriggerKind) -> TriggerSpec {
+        TriggerSpec::new(kind)
+    }
+
+    struct Lab {
+        planner: TriggerPlanner,
+        clock: FixedDayClock,
+        base: Instant,
+        elapsed: Duration,
+        history: History,
+    }
+
+    impl Lab {
+        fn new(specs: Vec<TriggerSpec>) -> Self {
+            let base = Instant::now();
+            let mut planner = TriggerPlanner::new(base);
+            let triggers = ScriptTriggers::new(specs);
+            planner.set_config([(&id("a.lua"), &triggers)]);
+            Self {
+                planner,
+                clock: FixedDayClock::at(2026, 11, 5, 9, 0),
+                base,
+                elapsed: Duration::ZERO,
+                history: History::new(),
+            }
+        }
+
+        fn key(&self, kind: TriggerKind) -> TriggerKey {
+            TriggerKey::new(id("a.lua"), kind.id())
+        }
+
+        fn advance(&mut self, by: Duration) {
+            self.elapsed += by;
+            let local = self.clock.now() + chrono::Duration::from_std(by).expect("duration");
+            self.clock.set_exact(local);
+        }
+
+        fn now(&self) -> Now {
+            Now {
+                monotonic: self.base + self.elapsed,
+                local: self.clock.now(),
+            }
+        }
+
+        fn plan(&mut self, event: TriggerEvent) -> Vec<DueRun> {
+            let now = self.now();
+            self.planner.plan(event, now, &self.history)
+        }
+
+        /// What the launcher does when it starts a due run.
+        fn start(&mut self, kind: TriggerKind, outcome: Option<Outcome>) {
+            let key = self.key(kind);
+            let now = self.clock.now();
+            let same_day = self
+                .history
+                .get(&key)
+                .filter(|last| last.day == LocalDay::of(now));
+            let attempts = same_day.map_or(1, |last| last.attempts + 1);
+            self.history.insert(
+                key,
+                TriggerRecord {
+                    day: LocalDay::of(now),
+                    attempts,
+                    started_at: now.into(),
+                    outcome,
+                },
+            );
+        }
+    }
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn first_unlock_of_the_day_fires_once_a_day() {
+        let kind = TriggerKind::FirstUnlockOfDay;
+        let mut lab = Lab::new(vec![spec(kind)]);
+        let due = lab.plan(TriggerEvent::VaultUnlocked);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].cause, kind);
+        lab.start(kind, Some(Outcome::Succeeded));
+
+        lab.advance(MINUTE * 120);
+        assert!(lab.plan(TriggerEvent::VaultUnlocked).is_empty());
+
+        lab.clock.set(2026, 11, 6, 0, 10);
+        assert_eq!(lab.plan(TriggerEvent::VaultUnlocked).len(), 1);
+    }
+
+    #[test]
+    fn a_clock_set_back_one_day_fires_once_more_and_then_not_again() {
+        let kind = TriggerKind::FirstUnlockOfDay;
+        let mut lab = Lab::new(vec![spec(kind)]);
+        lab.clock.set(2026, 11, 6, 9, 0);
+        lab.start(kind, Some(Outcome::Succeeded));
+
+        lab.clock.set(2026, 11, 5, 9, 0);
+        assert_eq!(lab.plan(TriggerEvent::VaultUnlocked).len(), 1);
+        lab.start(kind, Some(Outcome::Succeeded));
+        assert!(lab.plan(TriggerEvent::VaultUnlocked).is_empty());
+    }
+
+    #[test]
+    fn a_failed_start_retries_on_the_next_unlock_up_to_three_a_day() {
+        let kind = TriggerKind::FirstUnlockOfDay;
+        let mut lab = Lab::new(vec![spec(kind)]);
+        for attempt in 1..=3 {
+            assert_eq!(
+                lab.plan(TriggerEvent::VaultUnlocked).len(),
+                1,
+                "attempt {attempt}"
+            );
+            lab.start(
+                kind,
+                Some(Outcome::Failed {
+                    reason: "it failed".into(),
+                }),
+            );
+        }
+        assert!(
+            lab.plan(TriggerEvent::VaultUnlocked).is_empty(),
+            "a 4th attempt"
+        );
+    }
+
+    #[test]
+    fn a_skipped_start_ends_the_day() {
+        let kind = TriggerKind::FirstUnlockOfDay;
+        let mut lab = Lab::new(vec![spec(kind)]);
+        lab.start(kind, Some(Outcome::Skipped { reason: "x".into() }));
+        assert!(lab.plan(TriggerEvent::VaultUnlocked).is_empty());
+    }
+
+    #[test]
+    fn a_daily_time_waits_for_its_time_and_fires_once() {
+        let kind = TriggerKind::DailyAt {
+            hour: 9,
+            minute: 30,
+        };
+        let mut lab = Lab::new(vec![spec(kind)]);
+        assert!(
+            lab.plan(TriggerEvent::Tick).is_empty(),
+            "09:00 is before 09:30"
+        );
+
+        lab.advance(MINUTE * 30);
+        assert_eq!(lab.plan(TriggerEvent::Tick).len(), 1);
+        assert!(
+            lab.plan(TriggerEvent::Tick).is_empty(),
+            "not again before the launcher has started it"
+        );
+        lab.start(kind, Some(Outcome::Succeeded));
+        lab.advance(MINUTE);
+        assert!(lab.plan(TriggerEvent::Tick).is_empty());
+    }
+
+    #[test]
+    fn a_missed_daily_time_catches_up_on_resume_unless_catch_up_is_off() {
+        let kind = TriggerKind::DailyAt {
+            hour: 8,
+            minute: 30,
+        };
+        let mut lab = Lab::new(vec![spec(kind)]);
+        assert_eq!(
+            lab.plan(TriggerEvent::Resumed).len(),
+            1,
+            "09:00 is after 08:30"
+        );
+
+        let mut off = spec(kind);
+        off.catch_up = false;
+        let mut lab = Lab::new(vec![off]);
+        assert!(
+            lab.plan(TriggerEvent::Resumed).is_empty(),
+            "30 minutes late"
+        );
+        lab.clock.set(2026, 11, 5, 8, 44);
+        assert_eq!(lab.plan(TriggerEvent::Tick).len(), 1, "within the grace");
+    }
+
+    #[test]
+    fn a_daily_run_missed_on_an_earlier_day_is_not_replayed() {
+        let kind = TriggerKind::DailyAt {
+            hour: 23,
+            minute: 0,
+        };
+        let mut lab = Lab::new(vec![spec(kind)]);
+        lab.clock.set(2026, 11, 4, 23, 0);
+        lab.start(kind, Some(Outcome::Succeeded));
+        lab.clock.set(2026, 11, 5, 9, 0);
+        assert!(lab.plan(TriggerEvent::Tick).is_empty());
+        lab.clock.set(2026, 11, 5, 23, 0);
+        assert_eq!(lab.plan(TriggerEvent::Tick).len(), 1);
+    }
+
+    #[test]
+    fn an_interval_fires_when_it_has_passed_and_a_long_sleep_gives_one_run() {
+        let kind = TriggerKind::Every { minutes: 5 };
+        let mut lab = Lab::new(vec![spec(kind)]);
+        lab.advance(MINUTE * 4);
+        assert!(lab.plan(TriggerEvent::Tick).is_empty());
+        lab.advance(MINUTE);
+        assert_eq!(lab.plan(TriggerEvent::Tick).len(), 1);
+        assert!(lab.plan(TriggerEvent::Tick).is_empty());
+
+        lab.advance(MINUTE * 180);
+        assert_eq!(lab.plan(TriggerEvent::Resumed).len(), 1);
+        assert!(
+            lab.plan(TriggerEvent::Tick).is_empty(),
+            "no burst after waking"
+        );
+    }
+
+    #[test]
+    fn app_start_fires_once_with_its_delay() {
+        let mut lab = Lab::new(vec![spec(TriggerKind::AppStart)]);
+        let due = lab.plan(TriggerEvent::AppStarted);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].not_before, Duration::from_secs(15));
+        assert!(lab.plan(TriggerEvent::AppStarted).is_empty());
+    }
+
+    #[test]
+    fn a_run_that_needs_the_vault_waits_for_the_unlock() {
+        let mut lab = Lab::new(vec![spec(TriggerKind::AppStart)]);
+        lab.planner.set_needs_vault(|_| true);
+        lab.planner.set_vault(VaultState::Locked);
+        assert!(lab.plan(TriggerEvent::AppStarted).is_empty());
+        assert!(lab.plan(TriggerEvent::Tick).is_empty());
+
+        let due = lab.plan(TriggerEvent::VaultUnlocked);
+        assert_eq!(due.len(), 1);
+        assert!(due[0].needs_vault);
+        assert!(
+            lab.plan(TriggerEvent::VaultUnlocked).is_empty(),
+            "released once"
+        );
+    }
+
+    #[test]
+    fn a_run_without_vault_needs_is_not_held() {
+        let mut lab = Lab::new(vec![spec(TriggerKind::AppStart)]);
+        lab.planner.set_vault(VaultState::Locked);
+        assert_eq!(lab.plan(TriggerEvent::AppStarted).len(), 1);
+    }
+
+    #[test]
+    fn a_held_daily_run_is_released_once_by_the_unlock() {
+        let kind = TriggerKind::DailyAt { hour: 8, minute: 0 };
+        let mut lab = Lab::new(vec![spec(kind)]);
+        lab.planner.set_needs_vault(|_| true);
+        lab.planner.set_vault(VaultState::Locked);
+        assert!(lab.plan(TriggerEvent::Tick).is_empty());
+        assert!(lab.plan(TriggerEvent::Tick).is_empty());
+        assert_eq!(lab.plan(TriggerEvent::VaultUnlocked).len(), 1);
+    }
+
+    #[test]
+    fn unlocks_closer_than_the_debounce_count_once() {
+        let mut lab = Lab::new(vec![spec(TriggerKind::EveryUnlock)]);
+        assert_eq!(lab.plan(TriggerEvent::VaultUnlocked).len(), 1);
+        lab.advance(Duration::from_secs(30));
+        assert!(lab.plan(TriggerEvent::VaultUnlocked).is_empty());
+        lab.advance(Duration::from_secs(31));
+        assert_eq!(lab.plan(TriggerEvent::VaultUnlocked).len(), 1);
+    }
+
+    #[test]
+    fn on_vault_lock_fires_per_lock_and_is_never_held_for_an_unlock() {
+        let mut lab = Lab::new(vec![spec(TriggerKind::OnVaultLock)]);
+        lab.planner.set_needs_vault(|_| true);
+        lab.planner.set_vault(VaultState::Unlocked);
+
+        let due = lab.plan(TriggerEvent::VaultLocked);
+        assert_eq!(due.len(), 1);
+        assert!(
+            due[0].needs_vault,
+            "the launcher skips it with the vault locked"
+        );
+        lab.advance(Duration::from_secs(30));
+        assert!(
+            lab.plan(TriggerEvent::VaultLocked).is_empty(),
+            "within the debounce"
+        );
+        assert!(
+            lab.plan(TriggerEvent::VaultUnlocked).is_empty(),
+            "not released by the unlock"
+        );
+        lab.advance(MINUTE * 2);
+        assert_eq!(lab.plan(TriggerEvent::VaultLocked).len(), 1);
+    }
+
+    #[test]
+    fn disabled_triggers_and_file_scripts_are_ignored() {
+        let mut off = spec(TriggerKind::EveryUnlock);
+        off.enabled = false;
+        let mut lab = Lab::new(vec![off]);
+        assert!(lab.plan(TriggerEvent::VaultUnlocked).is_empty());
+
+        let triggers = ScriptTriggers::new(vec![spec(TriggerKind::EveryUnlock)]);
+        lab.planner
+            .set_config([(&id("file:C:/scripts/x.lua"), &triggers)]);
+        assert!(lab.plan(TriggerEvent::VaultUnlocked).is_empty());
+    }
+
+    #[test]
+    fn changing_the_config_drops_a_held_run_of_a_removed_trigger() {
+        let mut lab = Lab::new(vec![spec(TriggerKind::AppStart)]);
+        lab.planner.set_needs_vault(|_| true);
+        lab.planner.set_vault(VaultState::Locked);
+        assert!(lab.plan(TriggerEvent::AppStarted).is_empty());
+        lab.planner.set_config(std::iter::empty());
+        assert!(lab.plan(TriggerEvent::VaultUnlocked).is_empty());
+    }
+}

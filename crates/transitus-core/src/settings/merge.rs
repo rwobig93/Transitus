@@ -100,6 +100,9 @@ pub struct EffectiveSettings {
     pub script_result_window: ResultWindowSetting,
     /// Whether the built-in scripts are listed. Only the user sets it.
     pub enable_builtin_scripts: bool,
+    /// Whether the user paused every script trigger. Only the user sets it; the admin policy
+    /// that forbids triggers wins over it.
+    pub pause_script_triggers: bool,
     /// Which RDP virtual channels sessions may use (7-4); only an admin policy restricts it.
     pub rdp_channels: RdpChannelGate,
     /// The sites RDP WebAuthn requests may name; `None` (no administrator list) allows every
@@ -126,6 +129,10 @@ pub struct EffectiveSettings {
     /// The admin policy forbids scripts to read or write script secrets; `false` when
     /// unmanaged. Read by the app and the CLI when they build the automation API.
     pub forbid_script_secrets: bool,
+
+    /// The admin policy stops every script from running on its own in the app; `false` when
+    /// unmanaged. Manual runs, button bars and the command line are unaffected.
+    pub forbid_script_triggers: bool,
 
     /// Which SSH algorithm profiles sessions may use; unrestricted when unmanaged.
     pub ssh_algorithm_policy: SshAlgorithmPolicy,
@@ -226,6 +233,9 @@ pub struct LockedFields {
 
     /// The admin policy manages `forbid_script_secrets`.
     pub forbid_script_secrets: bool,
+
+    /// The admin policy manages `forbid_script_triggers`.
+    pub forbid_script_triggers: bool,
 
     /// The admin policy manages `ssh_forbid_legacy_algorithms` or `ssh_allowed_profiles`.
     pub ssh_algorithms: bool,
@@ -354,6 +364,7 @@ pub fn resolve_settings(
     let forbid_changed_identity_update = policy.forbid_changed_identity_update == Some(true);
     let forbid_unattended_vault_unlock = policy.forbid_unattended_vault_unlock == Some(true);
     let forbid_script_secrets = policy.forbid_script_secrets == Some(true);
+    let forbid_script_triggers = policy.forbid_script_triggers == Some(true);
 
     // Not a user setting: only a forbid switch set to `true` or an allow list restricts anything.
     let ssh_algorithm_policy = SshAlgorithmPolicy {
@@ -414,6 +425,7 @@ pub fn resolve_settings(
             script_library_dir: user.and_then(|u| u.script_library_dir.clone()),
             script_result_window: user.unwrap_or(default).script_result_window,
             enable_builtin_scripts: user.unwrap_or(default).enable_builtin_scripts,
+            pause_script_triggers: user.unwrap_or(default).pause_script_triggers,
             rdp_channels,
             rdp_webauthn_sites: policy
                 .rdp_webauthn_allowed_sites
@@ -426,6 +438,7 @@ pub fn resolve_settings(
             forbid_changed_identity_update,
             forbid_unattended_vault_unlock,
             forbid_script_secrets,
+            forbid_script_triggers,
             ssh_algorithm_policy,
             updates_enabled,
             background_checks,
@@ -468,6 +481,7 @@ pub fn resolve_settings(
             forbid_changed_identity_update: policy.forbid_changed_identity_update.is_some(),
             forbid_unattended_vault_unlock: policy.forbid_unattended_vault_unlock.is_some(),
             forbid_script_secrets: policy.forbid_script_secrets.is_some(),
+            forbid_script_triggers: policy.forbid_script_triggers.is_some(),
             ssh_algorithms: ssh_algorithms_locked,
             updates_enabled: policy.updates_enabled.is_some(),
             background_checks: background_checks_locked,
@@ -522,6 +536,7 @@ mod tests {
             script_library_dir: None,
             script_result_window: ResultWindowSetting::Always,
             enable_builtin_scripts: false,
+            pause_script_triggers: true,
             terminal_input: TerminalInputSettings {
                 copy_on_select: true,
                 confirm_multiline_paste: false,
@@ -676,6 +691,25 @@ mod tests {
             resolve_settings(&policy, None, &default)
                 .0
                 .enable_builtin_scripts
+        );
+    }
+
+    #[test]
+    fn pausing_script_triggers_follows_the_user_and_is_off_without_a_file() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        for on in [false, true] {
+            let user = UserSettings {
+                pause_script_triggers: on,
+                ..UserSettings::default()
+            };
+            let (effective, _) = resolve_settings(&policy, Some(&user), &default);
+            assert_eq!(effective.pause_script_triggers, on);
+        }
+        assert!(
+            !resolve_settings(&policy, None, &default)
+                .0
+                .pause_script_triggers
         );
     }
 
@@ -1353,6 +1387,24 @@ mod tests {
         assert!(!list.allows("bad.example") && !list.allows("corp.example"));
         for none in [sites(&[]), sites(&["*", "*.com"])] {
             assert!(!none.allows("login.example.com"), "fail closed");
+        }
+    }
+
+    #[test]
+    fn the_script_triggers_switch_is_off_unless_the_policy_forbids() {
+        let default = UserSettings::default();
+        for (value, forbidden, managed) in [
+            (None, false, false),
+            (Some(false), false, true),
+            (Some(true), true, true),
+        ] {
+            let policy = AdminPolicy {
+                forbid_script_triggers: value,
+                ..AdminPolicy::default()
+            };
+            let (effective, locked) = resolve_settings(&policy, None, &default);
+            assert_eq!(effective.forbid_script_triggers, forbidden);
+            assert_eq!(locked.forbid_script_triggers, managed);
         }
     }
 

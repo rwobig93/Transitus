@@ -138,7 +138,7 @@ $LASTEXITCODE
 
 ## Run on a schedule
 
-Transitus has no scheduler: cron, a `systemd --user` timer or Task Scheduler starts `transitus-cli`. The generic parts are in [Schedule a run with cron](cli-and-scheduler.md#schedule-a-run-with-cron-linux) and [Schedule a run with Windows Task Scheduler](cli-and-scheduler.md#schedule-a-run-with-windows-task-scheduler). A scheduled run has nobody to answer a question, so it needs one of these for the token:
+Transitus can run a script after an unlock or at a set time while it is open, see below. To run while Transitus is closed, cron, a `systemd --user` timer or Task Scheduler starts `transitus-cli`. The generic parts are in [Schedule a run with cron](cli-and-scheduler.md#schedule-a-run-with-cron-linux) and [Schedule a run with Windows Task Scheduler](cli-and-scheduler.md#schedule-a-run-with-windows-task-scheduler). A scheduled run has nobody to answer a question, so it needs one of these for the token:
 
 | Token | What the scheduled run needs |
 | --- | --- |
@@ -148,6 +148,12 @@ Transitus has no scheduler: cron, a `systemd --user` timer or Task Scheduler sta
 Cron usually has no Secret Service, and a Windows task that runs without a stored password cannot read the Credential Manager, see [Where it works](vault.md#where-it-works). Use `auth_file` there
 
 Without unattended unlock the lookup of vault credentials also finds nothing (`unavailable`). The run still succeeds and leaves the credentials of the sessions as they are
+
+### Run after the first unlock of the day
+
+While Transitus is open it can start the sync itself, with no cron or task. The run is unattended, so it uses the defaults and the script secret you saved. Follow the Quickstart of [Run scripts automatically](script-triggers.md#quickstart): give `url` a **Default value**, bind the token parameter to your script secret under **Behaviors**, then check **First unlock of the day** under **Schedule**. The sync runs after the first vault unlock of each day, and a failure shows in the **script failures** pill in the status bar
+
+This works only while Transitus is open and the vault is unlocked. Use cron or a task, as below, for a sync that must run while you are away
 
 ### Cron
 

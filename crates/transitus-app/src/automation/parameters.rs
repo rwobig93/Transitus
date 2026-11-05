@@ -389,6 +389,50 @@ impl Declared {
         })
     }
 
+    /// The values of a run nobody can answer a form for (a trigger): `provided`, the user's
+    /// defaults and the declared ones, whatever the script's ask mode says. The reason names a
+    /// required parameter left without a value.
+    pub fn decide_unattended(
+        &self,
+        provided: &BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, String>, String> {
+        if self.parameters.is_empty() {
+            return Ok(provided.clone());
+        }
+        match self.parameters.resolve(provided, None) {
+            Err(ParamError::Missing { name } | ParamError::MissingSecret { name }) => {
+                Err(strings::triggers_parameter_missing(&name))
+            }
+            Err(err) => Err(reason(err)),
+            Ok(resolved) => match resolved.missing.first() {
+                Some(name) => Err(strings::triggers_parameter_missing(name)),
+                None => Ok(resolved.args),
+            },
+        }
+    }
+
+    /// [`Self::bind`] for the run `run` of script `name`, which nobody attends: the host is
+    /// never asked to unlock the vault, so a locked one fails the read at once. The values are
+    /// kept under `run`, which the run must start as.
+    pub fn bind_unattended(
+        &self,
+        name: &str,
+        run: RunKey,
+        args: BTreeMap<String, String>,
+        binder: &Binder,
+    ) -> Option<impl Future<Output = Result<BTreeMap<String, String>, String>> + Send + 'static>
+    {
+        let pending = self.bound().without_values_in(&args);
+        if pending.is_empty() {
+            return None;
+        }
+        let origin = CallOrigin::new(name, false)
+            .with_run(run)
+            .with_script(self.identity.clone());
+        let binder = binder.clone();
+        Some(async move { binder.complete(&pending, &origin, args).await })
+    }
+
     /// The form for `fields` of the script `name`. The values of `launch` stay given, except
     /// for a prefilled form, whose declared ones are its defaults and so are answered.
     pub fn form(&self, launch: &Launch, fields: Vec<FormField>, binder: Binder) -> FormRun {

@@ -119,6 +119,13 @@ If you enable this setting, every script secret read or write by a script fails 
 
 If you disable or do not configure this setting, scripts may use the script secrets that allow them.</string>
 
+      <string id="ForbidScriptTriggers">Script triggers</string>
+      <string id="ForbidScriptTriggers_Help">Controls whether scripts may run on their own in the Transitus window: when the app starts, when the credential vault is unlocked or locked, at a time of day or at an interval, as users set in a script's Properties window.
+
+If you enable this setting, no script runs on app start, unlock, lock, schedule or interval, queued runs are dropped and users cannot edit triggers. Runs already started are not stopped. Manual runs, button bars and the transitus-cli command line are not affected.
+
+If you disable or do not configure this setting, users may set triggers for their scripts.</string>
+
       <string id="EscapeStrictMode">Terminal escape sequence strict mode</string>
       <string id="EscapeStrictMode_Help">Controls whether a program in a terminal may make Transitus answer it or touch the clipboard.
 

@@ -88,11 +88,14 @@ pub enum ChildKind {
     /// button's text; at most one is open and it closes with the profile editors. The OS or the
     /// title bar closes it directly.
     SendOptions,
+    /// The failed automatic script runs; at most one is open. The OS or the title bar closes it
+    /// directly.
+    TriggerFailures,
 }
 
 impl ChildKind {
     /// Every kind, in the order the settings list them.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Settings,
         Self::ImportExport,
         Self::SessionProperties,
@@ -110,6 +113,7 @@ impl ChildKind {
         Self::LogFormatHelp,
         Self::Keymaps,
         Self::SendOptions,
+        Self::TriggerFailures,
     ];
 
     /// What the settings call windows of this kind.
@@ -132,6 +136,7 @@ impl ChildKind {
             Self::LogFormatHelp => strings::WINDOW_LOG_FORMAT_HELP,
             Self::Keymaps => strings::WINDOW_KEYMAPS,
             Self::SendOptions => strings::WINDOW_SEND_OPTIONS,
+            Self::TriggerFailures => strings::WINDOW_TRIGGER_FAILURES,
         }
     }
 
@@ -154,6 +159,7 @@ impl ChildKind {
             Self::LogFormatHelp => WindowRole::LogFormatHelp,
             Self::Keymaps => WindowRole::Keymaps,
             Self::SendOptions => WindowRole::SendOptions,
+            Self::TriggerFailures => WindowRole::TriggerFailures,
         }
     }
 
@@ -176,6 +182,7 @@ impl ChildKind {
             Self::LogFormatHelp => WindowKey::LogFormatHelp,
             Self::Keymaps => WindowKey::Keymaps,
             Self::SendOptions => WindowKey::SendOptions,
+            Self::TriggerFailures => WindowKey::TriggerFailures,
         }
     }
 
@@ -198,6 +205,7 @@ impl ChildKind {
             Self::LogFormatHelp => Size::new(720.0, 620.0),
             Self::Keymaps => Size::new(640.0, 700.0),
             Self::SendOptions => Size::new(520.0, 640.0),
+            Self::TriggerFailures => Size::new(720.0, 520.0),
         }
     }
 
@@ -220,6 +228,7 @@ impl ChildKind {
             Self::LogFormatHelp => Size::new(520.0, 400.0),
             Self::Keymaps => Size::new(480.0, 360.0),
             Self::SendOptions => Size::new(400.0, 360.0),
+            Self::TriggerFailures => Size::new(480.0, 320.0),
         }
     }
 
@@ -422,7 +431,7 @@ mod tests {
 
     use super::*;
 
-    const KINDS: [ChildKind; 15] = [
+    const KINDS: [ChildKind; 16] = [
         ChildKind::Settings,
         ChildKind::SessionProperties,
         ChildKind::Credentials,
@@ -438,6 +447,7 @@ mod tests {
         ChildKind::LogFormatHelp,
         ChildKind::Keymaps,
         ChildKind::SendOptions,
+        ChildKind::TriggerFailures,
     ];
     const MONITOR: Size = Size::new(1920.0, 1080.0);
 
@@ -1007,6 +1017,7 @@ mod tests {
             ChildKind::Keymaps => 14,
             ChildKind::SendOptions => 15,
             ChildKind::LiveForwards => 16,
+            ChildKind::TriggerFailures => 17,
         }
     }
 

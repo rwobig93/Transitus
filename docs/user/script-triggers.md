@@ -1,0 +1,117 @@
+# Run scripts automatically
+
+Audience: users
+
+A script can run by itself while Transitus is open: at app start, when the vault unlocks or locks, at a time of day or at an interval. This page shows how to set that up, what an automatic run can and cannot do, and where to look when one fails
+
+## Quickstart
+
+This sets up the NetBox sync (see [Sync sessions from NetBox or Nautobot](inventory-sync.md)) to run after the first vault unlock of each day
+
+1. Open **Properties** for `example_sync_netbox.py` in the **Scripts** panel
+2. Under **Behaviors**, give the required parameters a **Default value**, for example `url`. An automatic run cannot ask, so a required parameter without a default stops it
+3. Bind the token parameter to your script secret under **Vault secret**, see [Bind a secret parameter to a script secret](scripting.md#bind-a-secret-parameter-to-a-script-secret)
+4. Under **Schedule**, check **First unlock of the day**
+5. Choose **Save**. The script shows **Auto** beside its name in the Scripts panel
+6. Lock and unlock the vault. If this is the first unlock of the day, the script runs, and the run appears in the panel's run history as **Automatic - first unlock of the day**
+7. Open the run to read its output. No result window opens by itself
+
+## Choose when a script runs
+
+A script can have up to 8 triggers. Each kind is used once, apart from **Daily at**, which takes up to 3 times. Only library and built-in scripts can have triggers, not a script you run from a file. Set them under **Properties > Schedule**; [Triggers](#triggers) lists what each one does
+
+**Also run when Transitus starts later that day** under **Daily at** runs a missed time at the next start, wake or tick of the same day. Without it a time runs only within 15 minutes after it
+
+## What an automatic run can and cannot do
+
+An automatic run is unattended: nobody is there to answer it
+
+- It never opens a parameter form or an unlock dialog. A question a script asks with `ui.*` is answered with its default, and a question without a default fails the run instead of waiting
+- Its parameters come from the **Default value** and **Vault secret** choices in **Behaviors**. A required parameter with neither refuses the run, naming the parameter
+- A script that reads a script secret needs the vault unlocked. If the vault is locked when the trigger fires, the run waits and starts at the next unlock. It is not shown as a failure and it opens no dialog. **On vault lock** never waits: such a script is skipped, because the vault is locked by then
+- A run is bound to no tab
+- It opens no result window, whatever the script's **Open result window** choice says. Open the run from the panel's history to read it
+- A script runs one copy at a time. If it is running (by hand or by a trigger) when a trigger fires, that trigger is skipped and its day is not used up, so the next qualifying event runs it
+- At most 2 automatic runs go at once, started 2 seconds apart. The others wait their turn
+- Built-in scripts follow **Allow running built-in scripts** under **Settings > Automation**. With it off, their automatic runs are skipped
+- Runs you start yourself, button bar buttons and `transitus-cli` runs are not affected by triggers
+
+## Missed runs and the day boundary
+
+- A day is a local calendar day. **First unlock of the day** runs on the first unlock after midnight, even if the last run was late the evening before
+- A run that fails is tried again at the next unlock of the same day, up to 3 attempts a day
+- A run that is skipped (already running, paused, not allowed) does not use up the day
+- Transitus does not make up missed runs. If it was closed, asleep or paused when a trigger would have fired, that run is lost. The next qualifying event runs the script once, never a backlog
+- After the computer wakes, an **Every** trigger whose interval passed runs once, not once per missed interval
+- A **Daily at** time is checked against the local clock. A clock set back by a day lets a daily trigger run once more
+
+## Pause automatic runs
+
+**Pause automatic runs** stops every trigger at once, without editing each script. It is a check box in the **Scripts** panel header and a row under **Settings > Automation**, and both change the same setting
+
+- Runs that are due or waiting when you pause are dropped. A run already under way finishes
+- Nothing is made up when you clear the check box. Events that pass while paused are lost
+- **Auto** markers in the Scripts panel are dimmed while paused, and the tooltip says why
+- A script's **Schedule** section notes that automatic runs are paused
+
+## Failures and where to look
+
+A run that fails is marked failed in the run history like any other run. It also adds to the **script failures** pill in the status bar, such as **2 script failures**. The pill counts failures you have not seen in this session. A run that could not start because a required parameter had no value counts as a failure too
+
+1. Click the pill. The count clears and **Failed automatic runs** opens, with one entry per failed run: the script, the trigger, when it failed and why
+2. Click an entry to open that run, with its output. A failure that never started a run opens the script's **Properties**, where **Schedule** explains what to fix. A run that has dropped out of the run history shows **Run no longer available**
+3. Fix the cause, often a missing default or an expired token, and run the script by hand to check it
+
+Every failure is listed, also several for the same script on the same day. The list keeps the last 100 failures of the session and is empty after a restart. The **Schedule** section of **Properties** also shows when each trigger last ran and how it ended, and that survives a restart
+
+Skipped runs are not failures. They add nothing to the pill, and the **Schedule** section names the reason
+
+## Administrator control
+
+An administrator can switch automatic runs off for everyone with the `ForbidScriptTriggers` policy, see the [policy reference](../admin/policy-reference.md). Then the **Schedule** rows are off and read-only, **Pause automatic runs** is locked on, **Auto** markers are dimmed, and no script runs by itself. Runs you start and `transitus-cli` runs are not affected. A policy that stops scripts from reading vault secrets also stops the secret parameters of automatic runs
+
+## Reference
+
+### Triggers
+
+| Trigger | Runs | Pick it for |
+| --- | --- | --- |
+| **On app start** | Once, 15 seconds after Transitus starts | Setup that should always be done, such as opening a set of sessions |
+| **First unlock of the day** | On the first vault unlock of a calendar day | A daily job that needs the vault, such as an inventory sync |
+| **Every unlock** | On every vault unlock, at most once a minute | Work to redo each time you come back to the vault |
+| **On vault lock** | Every time the vault locks, at most once a minute | Cleanup. Only scripts that need no vault access run, because the vault is already locked |
+| **Daily at** | At a local time `HH:MM` | A job at a set hour while Transitus is open |
+| **Every** | Every 5 to 1440 minutes while Transitus is running | A poll or a refresh |
+
+### Triggers versus cron and Task Scheduler
+
+Transitus triggers and an operating system scheduler do different jobs. Use both when you need both
+
+| | In-app triggers | cron, systemd timer or Task Scheduler |
+| --- | --- | --- |
+| Needs Transitus open | Yes | No, `transitus-cli run-script` runs without the window |
+| Needs the vault unlocked | Only for scripts that read a script secret | Needs [unattended unlock](vault.md#unattended-unlock) or a token file |
+| Runs after a reboot or login | Once Transitus is open | Yes, as the scheduler is set up |
+| Fits | Work tied to your session: unlock, lock, app start | Work that must run when you are away |
+| Where to see results | Run history in the Scripts panel, the failures pill | Exit codes and the `--log` file |
+| Set up in | **Properties > Schedule** | The scheduler, see [Command line and scheduled runs](cli-and-scheduler.md) |
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Nothing ran after the unlock | The vault was locked at the time, so a script that reads a secret waits for the next unlock | Unlock the vault. The run starts then |
+| Nothing ran at all | **Pause automatic runs** is on, or an administrator turned automatic runs off | Clear the check box in the Scripts panel header. If it is locked on, ask your administrator |
+| **First unlock of the day** did not run today | It already ran today | Check the last run under **Schedule**. Trigger a run by hand if you need one |
+| The run is missing from the history | The script was already running when the trigger fired, so the trigger was skipped | Wait for the run to end. The next unlock runs it |
+| The run failed at once and names a parameter | A required parameter has no default and no bound secret | Set a **Default value** or a **Vault secret** under **Behaviors** |
+| A built-in script never runs by itself | **Allow running built-in scripts** is off | Turn it on under **Settings > Automation** |
+| **On vault lock** does nothing for a script | The script reads the vault, which is locked when this trigger fires | Use a script that needs no secret |
+| **Save** is off in **Properties** | A time or interval is invalid | Read the message under the rows. A time is `HH:MM` and an interval is 5 to 1440 minutes |
+
+## Next steps
+
+- [Scripting](scripting.md#run-a-script-by-itself) for the **Schedule** rows next to the other script choices
+- [Sync sessions from NetBox or Nautobot](inventory-sync.md#run-after-the-first-unlock-of-the-day) for the sync on a trigger
+- [Command line and scheduled runs](cli-and-scheduler.md) for runs that work while Transitus is closed
+- [Credential vault](vault.md#script-secrets) for script secrets and unattended unlock

@@ -10,14 +10,18 @@
 //! the name of the script secret bound to a secret parameter. A draft with a value its
 //! declaration refuses has no entry to save. A saved choice the script no longer accepts is
 //! kept as it was until the user removes it or replaces it.
+//!
+//! The triggers are a [`ScheduleDraft`] in the same draft, so a Save writes them with the rest
+//! of the entry and neither overwrites the other.
 
 use transitus_core::model::{
     AskSetting, DefaultValue, ParamOverride, ScriptEntry, ScriptIdentity, ScriptResultWindow,
-    ScriptSecretName, ScriptSettings,
+    ScriptSecretName, ScriptSettings, ScriptTriggers,
 };
 use transitus_script::api::{FormField, FormFieldType, FormValue};
 use transitus_script::host::{StaleOverride, StalePart};
 
+use super::schedule::{ScheduleDraft, ScheduleEdit};
 use crate::automation::prompt::{Edit, Entry, Standing};
 
 /// The Default value control of a declared parameter that is not a secret.
@@ -228,6 +232,8 @@ pub struct SettingsDraft {
     result_window: Option<ScriptResultWindow>,
     /// The saved choices in their saved order, then the other declared parameters.
     params: Vec<ParamDraft>,
+    /// The triggers.
+    schedule: ScheduleDraft,
 }
 
 impl SettingsDraft {
@@ -241,6 +247,7 @@ impl SettingsDraft {
             ask: None,
             result_window: None,
             params: Vec::new(),
+            schedule: ScheduleDraft::of(&ScriptTriggers::default()),
         };
         draft.saved(loaded);
         draft
@@ -266,6 +273,16 @@ impl SettingsDraft {
 
     pub fn set_result_window(&mut self, result_window: Option<ScriptResultWindow>) {
         self.result_window = result_window;
+    }
+
+    /// The triggers being edited.
+    pub fn schedule(&self) -> &ScheduleDraft {
+        &self.schedule
+    }
+
+    /// Applies `edit` to the triggers.
+    pub fn edit_schedule(&mut self, edit: ScheduleEdit) {
+        self.schedule.apply(edit);
     }
 
     /// The draft of parameter `name`.
@@ -332,9 +349,10 @@ impl SettingsDraft {
             .is_none_or(|entry| entry != Self::compacted(self.loaded.clone()))
     }
 
-    /// Whether every value fits its declaration.
+    /// Whether every value fits its declaration and the triggers can be saved.
     pub fn is_valid(&self) -> bool {
         self.params.iter().all(|param| param.to_override().is_ok())
+            && self.schedule.error().is_none()
     }
 
     /// The entry to save: the loaded one with the draft's choices in place, so a choice this
@@ -351,6 +369,9 @@ impl SettingsDraft {
             .map(ParamDraft::to_override)
             .collect::<Result<_, _>>()
             .ok()?;
+        if self.schedule.is_dirty() {
+            entry.triggers = self.schedule.triggers().ok()?;
+        }
         Some(Self::compacted(entry))
     }
 
@@ -375,6 +396,7 @@ impl SettingsDraft {
             }
         }
         self.params = params;
+        self.schedule = ScheduleDraft::of(&entry.triggers);
         self.loaded = entry;
     }
 

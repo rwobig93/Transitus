@@ -307,9 +307,9 @@ impl PortableSettings {
     /// (`session_logging_default`, `terminal_input`, `remote_action_bar`, `tab_title`), the
     /// dialog windows kept out of the geometry memory (`windows_not_remembered`), the choices that
     /// belong to the scripts installed on this machine (`script_result_window`,
-    /// `enable_builtin_scripts`, `allow_builtin_script_runs`) and the file's own version
+    /// `enable_builtin_scripts`, `allow_builtin_script_runs`, `pause_script_triggers`) and the file's own version
     /// (`schema_version`).
-    pub const EXCLUDED: [&'static str; 17] = [
+    pub const EXCLUDED: [&'static str; 18] = [
         "custom_theme",
         "window_mode",
         "title_bar",
@@ -326,6 +326,7 @@ impl PortableSettings {
         "windows_not_remembered",
         "allow_builtin_script_runs",
         "graphics_backend",
+        "pause_script_triggers",
         "schema_version",
     ];
 

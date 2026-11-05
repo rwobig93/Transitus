@@ -1,0 +1,377 @@
+//! Script triggers: what makes a script run by itself.
+//!
+//! - [`state`] is what the triggers remember between runs of the app;
+//! - [`planner`] decides which triggers are due after an event;
+//! - [`summary`] says in words which triggers a script has;
+//! - [`events`] turns the app's own changes into those events;
+//! - [`launch`] is what starting a due run with nobody there needs, and [`skip`] why one did
+//!   not start;
+//! - [`TriggerHub`] ties them to the user's trigger settings and queues the runs that are due
+//!   for whoever starts them.
+
+use std::collections::VecDeque;
+use std::path::Path;
+use std::time::Instant;
+
+use chrono::Local;
+use transitus_core::model::{ScriptIdentity, ScriptSettings, SettingsStamp};
+
+pub mod events;
+pub mod failures;
+pub mod gate;
+pub mod launch;
+pub mod planner;
+pub mod queue;
+pub mod skip;
+pub mod state;
+pub mod summary;
+
+pub use events::TriggerEvents;
+pub use failures::{FAILURES_PILL, TriggerFailures, TriggeredFailure};
+pub use gate::{Admission, ScriptPresence, TriggerGate, TriggerScripts};
+pub use launch::{BoundTrigger, TriggerLaunch, TriggerRuns, VaultNeeds};
+pub use planner::{DueRun, Now, TriggerEvent, TriggerHistory, TriggerPlanner};
+pub use queue::TriggerQueue;
+pub use skip::SkipReason;
+pub use state::{TriggerKey, TriggerStateStore};
+pub use summary::{Suppressed, TriggerSummary};
+
+/// The most due runs kept while nothing starts them.
+const MAX_QUEUED: usize = 256;
+
+/// No history: every trigger counts as never having run.
+struct NoHistory;
+
+impl TriggerHistory for NoHistory {
+    fn record(&self, _key: &state::TriggerKey) -> Option<&state::TriggerRecord> {
+        None
+    }
+}
+
+/// The planner with its state file and the user's trigger settings.
+pub struct TriggerHub {
+    planner: TriggerPlanner,
+    state: Option<TriggerStateStore>,
+    settings: Option<ScriptSettings>,
+    /// The settings file as the planner's configuration was read from it.
+    stamp: SettingsStamp,
+    due: VecDeque<DueRun>,
+    /// The admitted runs waiting to start.
+    queue: TriggerQueue,
+}
+
+impl Default for TriggerHub {
+    fn default() -> Self {
+        Self {
+            planner: TriggerPlanner::new(Instant::now()),
+            state: None,
+            settings: None,
+            stamp: SettingsStamp::default(),
+            due: VecDeque::new(),
+            queue: TriggerQueue::default(),
+        }
+    }
+}
+
+impl TriggerHub {
+    /// Starts taking events: triggers are read from `settings` and the run state is kept in
+    /// `state_dir`.
+    pub fn open(&mut self, settings: ScriptSettings, state_dir: &Path) {
+        self.state = match TriggerStateStore::open(state_dir) {
+            Ok(state) => Some(state),
+            Err(err) => {
+                tracing::warn!(error = %err, "the trigger state could not be opened");
+                None
+            }
+        };
+        self.settings = Some(settings);
+        self.stamp = SettingsStamp::default();
+        self.refresh_config();
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.settings.is_some()
+    }
+
+    /// Handles `event`; the runs that come due are queued. Events are dropped until
+    /// [`Self::open`].
+    pub fn event(&mut self, event: TriggerEvent, now: Now) {
+        if !self.is_open() {
+            return;
+        }
+        self.refresh_config();
+        let history: &dyn TriggerHistory = match &self.state {
+            Some(state) => state,
+            None => &NoHistory,
+        };
+        for run in self.planner.plan(event, now, history) {
+            if self.due.len() == MAX_QUEUED {
+                self.due.pop_front();
+            }
+            self.due.push_back(run);
+        }
+    }
+
+    /// The runs that came due and were not taken yet, oldest first.
+    pub fn take_due(&mut self) -> Vec<DueRun> {
+        self.due.drain(..).collect()
+    }
+
+    /// Queues `run`, which the gate admitted at `now`.
+    pub fn enqueue(&mut self, run: DueRun, now: Instant) {
+        self.queue.push(run, now);
+    }
+
+    /// The next queued run to start at `now` with `in_flight` triggered runs under way; the
+    /// runs of triggers removed from the settings are dropped first.
+    pub fn next_to_start(&mut self, now: Instant, in_flight: usize) -> Option<DueRun> {
+        if self.queue.is_empty() {
+            return None;
+        }
+        self.refresh_config();
+        self.queue.next(now, in_flight)
+    }
+
+    /// A run taken with [`Self::next_to_start`] started (or is reading its secrets) at `now`.
+    pub fn started_one(&mut self, now: Instant) {
+        self.queue.started(now);
+    }
+
+    /// The run of `key` did not start for a reason that may pass: a daily time is offered
+    /// again on the next tick.
+    pub fn retry_later(&mut self, key: &TriggerKey) {
+        self.planner.forget_handout(key);
+    }
+
+    /// Whether a script reads the vault, so its runs wait for an unlock.
+    pub fn set_needs_vault(&mut self, needs_vault: impl Fn(&ScriptIdentity) -> bool + 'static) {
+        self.planner.set_needs_vault(needs_vault);
+    }
+
+    /// Holds `run` until the next unlock.
+    pub fn hold(&mut self, run: DueRun) {
+        self.planner.hold(run);
+    }
+
+    /// Notes that the trigger `key` started a run now.
+    pub fn record_start(&mut self, key: &TriggerKey) {
+        if let Some(state) = &mut self.state {
+            state.record_start(key, Local::now());
+        }
+    }
+
+    /// Notes how the last run of the trigger `key` ended.
+    pub fn record_outcome(&mut self, key: &TriggerKey, outcome: state::Outcome) {
+        if let Some(state) = &mut self.state {
+            state.record_outcome(key, outcome);
+        }
+    }
+
+    /// Notes that the trigger `key` came due now and was skipped for `reason`.
+    pub fn record_skip(&mut self, key: &TriggerKey, reason: SkipReason) {
+        if let Some(state) = &mut self.state {
+            state.record_skip(key, Local::now(), reason.outcome());
+        }
+    }
+
+    /// What the trigger `key` last did.
+    pub fn record(&self, key: &TriggerKey) -> Option<&state::TriggerRecord> {
+        self.state.as_ref()?.get(key)
+    }
+
+    /// Reads the triggers from the settings file again when it changed, so a run that came due
+    /// for a trigger that was removed is dropped at once.
+    pub fn reload(&mut self) {
+        self.refresh_config();
+    }
+
+    /// Every trigger the planner works from now.
+    #[cfg(test)]
+    pub fn planned(&self) -> std::collections::BTreeSet<TriggerKey> {
+        self.planner.keys()
+    }
+
+    /// Drops every run that came due and has not started, and the runs held for the next
+    /// unlock.
+    pub fn drop_waiting(&mut self) {
+        self.due.clear();
+        self.queue.clear();
+        self.planner.drop_held();
+    }
+
+    /// Reads the triggers again when the settings file changed.
+    fn refresh_config(&mut self) {
+        let Some(settings) = &self.settings else {
+            return;
+        };
+        let stamp = settings.stamp();
+        if stamp == self.stamp {
+            return;
+        }
+        self.stamp = stamp;
+        let loaded = settings.load();
+        self.planner.set_config(loaded.all_triggered());
+        if let Some(state) = &mut self.state {
+            let configured = loaded
+                .all_configured_triggers()
+                .flat_map(|(identity, triggers)| {
+                    triggers
+                        .specs()
+                        .iter()
+                        .map(|spec| TriggerKey::new(identity.clone(), spec.kind.id()))
+                })
+                .collect();
+            state.retain_triggers(&configured);
+        }
+        self.queue.retain(&self.planner.keys());
+    }
+}
+
+#[cfg(test)]
+mod trigger_events_hub {
+    use transitus_core::model::{ScriptIdentity, ScriptTriggers, TriggerKind, TriggerSpec};
+
+    use super::*;
+    use crate::session_lock::VaultState;
+
+    fn id(text: &str) -> ScriptIdentity {
+        ScriptIdentity::parse(text).expect("identity")
+    }
+
+    fn hub_with(dir: &tempfile::TempDir, scripts: &[(&str, TriggerKind)]) -> TriggerHub {
+        let settings = ScriptSettings::in_config_dir(dir.path());
+        for (script, kind) in scripts {
+            settings
+                .set_triggers(
+                    &id(script),
+                    ScriptTriggers::new(vec![TriggerSpec::new(*kind)]),
+                )
+                .expect("triggers");
+        }
+        let mut hub = TriggerHub::default();
+        hub.open(settings, &dir.path().join("automation"));
+        hub
+    }
+
+    fn run_all(hub: &mut TriggerHub, events: Vec<TriggerEvent>) -> Vec<(String, TriggerEvent)> {
+        let mut seen = Vec::new();
+        for event in events {
+            hub.event(event, Now::system());
+            seen.extend(
+                hub.take_due()
+                    .into_iter()
+                    .map(|run| (run.identity.to_string(), event)),
+            );
+        }
+        seen
+    }
+
+    #[test]
+    fn a_start_with_an_unlocked_vault_makes_app_start_and_first_unlock_due_in_order() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut hub = hub_with(
+            &dir,
+            &[
+                ("start.lua", TriggerKind::AppStart),
+                ("first.lua", TriggerKind::FirstUnlockOfDay),
+            ],
+        );
+        let events = TriggerEvents::default().start(VaultState::Unlocked);
+        assert_eq!(
+            run_all(&mut hub, events),
+            [
+                ("start.lua".to_owned(), TriggerEvent::AppStarted),
+                ("first.lua".to_owned(), TriggerEvent::VaultUnlocked),
+            ]
+        );
+    }
+
+    #[test]
+    fn drop_waiting_drops_the_due_runs_and_the_runs_held_for_an_unlock() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut hub = hub_with(
+            &dir,
+            &[
+                ("start.lua", TriggerKind::AppStart),
+                ("vault.lua", TriggerKind::AppStart),
+            ],
+        );
+        hub.planner
+            .set_needs_vault(|identity| identity.as_str() == "vault.lua");
+        hub.event(TriggerEvent::AppStarted, Now::system());
+        hub.drop_waiting();
+        assert!(hub.take_due().is_empty(), "the due run is dropped");
+
+        hub.event(TriggerEvent::VaultUnlocked, Now::system());
+        assert!(
+            hub.take_due().is_empty(),
+            "the run held for the unlock is dropped too"
+        );
+    }
+
+    #[test]
+    fn events_are_dropped_until_the_hub_is_open() {
+        let mut hub = TriggerHub::default();
+        hub.event(TriggerEvent::AppStarted, Now::system());
+        assert!(hub.take_due().is_empty());
+    }
+
+    #[test]
+    fn a_trigger_added_to_the_settings_is_picked_up_without_a_restart() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut hub = hub_with(&dir, &[]);
+        assert!(run_all(&mut hub, vec![TriggerEvent::VaultUnlocked]).is_empty());
+
+        ScriptSettings::in_config_dir(dir.path())
+            .set_triggers(
+                &id("late.lua"),
+                ScriptTriggers::new(vec![TriggerSpec::new(TriggerKind::EveryUnlock)]),
+            )
+            .expect("triggers");
+        // Past the debounce does not matter here: the script had no earlier unlock.
+        assert_eq!(
+            run_all(&mut hub, vec![TriggerEvent::VaultUnlocked]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_trigger_removed_from_the_settings_loses_its_state_but_a_switched_off_one_keeps_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let script = id("two.lua");
+        let unlock = TriggerKey::new(script.clone(), TriggerKind::EveryUnlock.id());
+        let lock = TriggerKey::new(script.clone(), TriggerKind::OnVaultLock.id());
+        let settings = ScriptSettings::in_config_dir(dir.path());
+        settings
+            .set_triggers(
+                &script,
+                ScriptTriggers::new(vec![
+                    TriggerSpec::new(TriggerKind::EveryUnlock),
+                    TriggerSpec::new(TriggerKind::OnVaultLock),
+                ]),
+            )
+            .expect("triggers");
+        let mut hub = TriggerHub::default();
+        hub.open(settings.clone(), &dir.path().join("automation"));
+        hub.record_start(&unlock);
+        hub.record_start(&lock);
+
+        let mut off = TriggerSpec::new(TriggerKind::OnVaultLock);
+        off.enabled = false;
+        settings
+            .set_triggers(&script, ScriptTriggers::new(vec![off]))
+            .expect("triggers");
+        hub.reload();
+
+        assert!(
+            hub.record(&unlock).is_none(),
+            "the removed trigger is forgotten"
+        );
+        assert!(
+            hub.record(&lock).is_some(),
+            "the switched off trigger is kept"
+        );
+        let reopened = TriggerStateStore::open(&dir.path().join("automation")).expect("state");
+        assert!(reopened.get(&unlock).is_none(), "and gone from the file");
+    }
+}

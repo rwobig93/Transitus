@@ -54,6 +54,7 @@ Start with the [Quickstart](user/quickstart.md) for your first connection, then 
 | [Ask the user from a script](user/scripting-dialogs.md) | The `transitus.ui` dialogs |
 | [Secrets in scripts](user/scripting-secrets.md) | Secret handles and script secrets |
 | [Script capabilities and tab binding](user/scripting-capabilities.md) | The manifest, tab binding, the tab lock, the grants file |
+| [Run scripts automatically](user/script-triggers.md) | Triggers at app start, on unlock or lock, at a time or an interval; pause, the failures list, triggers versus cron |
 | [Script examples and the Python client](user/script-examples.md) | Worked examples and the `transitus` Python package |
 | [Run scripts from the command line and on a schedule](user/cli-and-scheduler.md) | First run, cron and Task Scheduler |
 | [Command line reference](user/cli-reference.md) | Every option, parameter, exit code and log format |

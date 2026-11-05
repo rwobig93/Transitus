@@ -60,6 +60,7 @@ pub enum WindowKey {
     LogFormatHelp,
     Keymaps,
     SendOptions,
+    TriggerFailures,
 }
 
 impl WindowKey {
@@ -84,6 +85,7 @@ impl WindowKey {
             Self::LogFormatHelp => "log-format-help",
             Self::Keymaps => "keymaps",
             Self::SendOptions => "send-options",
+            Self::TriggerFailures => "trigger-failures",
         }
     }
 }

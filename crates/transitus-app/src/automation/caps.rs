@@ -1,7 +1,7 @@
 //! What a library script's manifest asks for, shown beside its Run button before it runs; for a
 //! script without a manifest, what the grants file grants it.
 
-use transitus_core::model::{ScriptEntry, ScriptIdentity};
+use transitus_core::model::{ScriptEntry, ScriptIdentity, ScriptTriggers};
 use transitus_script::api::{ApiError, EngineId, FormField, FormFieldType, FormValue};
 use transitus_script::host::{
     AskMode, Capabilities, GrantLookup, LibraryScript, LoadedGrants, Manifest, Parameters,
@@ -122,6 +122,8 @@ pub struct CapsDetails {
     pub error: Option<String>,
     /// The manifest has not been read yet.
     pub pending: bool,
+    /// A run reads the vault ([`ScriptCaps::needs_vault`]).
+    pub needs_vault: bool,
 }
 
 /// The declared capabilities of one script, or why its manifest could not be read.
@@ -132,6 +134,10 @@ pub struct ScriptCaps {
     exec: usize,
     network: usize,
     vault: usize,
+    /// Script secrets the manifest lists.
+    secrets: usize,
+    /// A secret parameter is bound to a script secret.
+    bound: bool,
     /// The declared parameters, in declaration order.
     parameters: Vec<ParamSummary>,
     ask: AskMode,
@@ -205,6 +211,7 @@ impl ScriptCaps {
                     result_window: effective.result_window(),
                     declared_ask: declared.ask(),
                     declared_result_window: declared.result_window(),
+                    bound: effective.bindings().next().is_some(),
                     stale: applied.stale,
                     entry: entry.clone(),
                     ..caps
@@ -244,6 +251,7 @@ impl ScriptCaps {
         };
         Ok(Self {
             scopes: manifest.scopes,
+            secrets: manifest.secrets.len(),
             grant,
             ..Self::default()
         })
@@ -259,6 +267,7 @@ impl ScriptCaps {
             exec: manifest.exec.len(),
             network: manifest.network.len(),
             vault: manifest.vault.len(),
+            secrets: manifest.secrets.len(),
             ..Self::default()
         }
     }
@@ -274,6 +283,25 @@ impl ScriptCaps {
     /// unusable, when nothing is known.
     pub fn tab_needs(&self) -> Option<ScriptTabNeeds> {
         (!self.pending && self.error.is_none()).then(|| ScriptTabNeeds::of_scopes(&self.scopes))
+    }
+
+    /// Whether a run reads the vault: the manifest lists vault entries or script secrets, or a
+    /// secret parameter is bound to a script secret. Such a run cannot work while the vault is
+    /// locked, because an unattended run is never asked to unlock it.
+    pub fn needs_vault(&self) -> bool {
+        self.vault > 0 || self.secrets > 0 || self.bound
+    }
+
+    /// The triggers the settings file holds for the script.
+    pub fn triggers(&self) -> &ScriptTriggers {
+        &self.entry.triggers
+    }
+
+    /// The same caps with `triggers` in the script's settings entry.
+    #[cfg(test)]
+    pub fn with_triggers(mut self, triggers: ScriptTriggers) -> Self {
+        self.entry.triggers = triggers;
+        self
     }
 
     /// Whether the script declares parameters, so its row offers the form.
@@ -320,6 +348,7 @@ impl ScriptCaps {
             grant: self.grant.clone(),
             error: self.error.clone(),
             pending: self.pending,
+            needs_vault: self.needs_vault(),
         }
     }
 }

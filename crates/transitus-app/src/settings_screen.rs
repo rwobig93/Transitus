@@ -158,6 +158,8 @@ pub enum RowId {
     BuiltinScriptRuns,
     /// The graphics backend the renderer tries first.
     GraphicsBackend,
+    /// Whether every script trigger is paused.
+    PauseScriptTriggers,
 }
 
 /// The backends the Graphics row offers, automatic first.
@@ -241,6 +243,7 @@ impl RowId {
             Self::BuiltinScripts => strings::DESC_BUILTIN_SCRIPTS,
             Self::BuiltinScriptRuns => strings::DESC_BUILTIN_RUNS,
             Self::GraphicsBackend => strings::DESC_GRAPHICS_BACKEND,
+            Self::PauseScriptTriggers => strings::DESC_PAUSE_TRIGGERS,
             Self::VaultIdleLock => strings::DESC_VAULT_IDLE_LOCK,
             Self::VaultScreenLock => strings::DESC_VAULT_SCREEN_LOCK,
             Self::SendLineEnding => strings::DESC_SEND_LINE_ENDING,
@@ -727,6 +730,7 @@ enum Edit {
     SessionLogNameFormat(Option<String>),
     BuiltinScriptRuns(bool),
     GraphicsBackend(GraphicsBackend),
+    PauseScriptTriggers(bool),
 }
 
 impl Edit {
@@ -757,6 +761,7 @@ impl Edit {
             Edit::SessionLogNameFormat(_) => RowId::SessionLogNameFormat,
             Edit::BuiltinScriptRuns(_) => RowId::BuiltinScriptRuns,
             Edit::GraphicsBackend(_) => RowId::GraphicsBackend,
+            Edit::PauseScriptTriggers(_) => RowId::PauseScriptTriggers,
         }
     }
 
@@ -803,6 +808,7 @@ impl Edit {
             Edit::SessionLogNameFormat(format) => user.session_log_name_format.clone_from(format),
             Edit::BuiltinScriptRuns(allowed) => user.allow_builtin_script_runs = *allowed,
             Edit::GraphicsBackend(backend) => user.graphics_backend = *backend,
+            Edit::PauseScriptTriggers(paused) => user.pause_script_triggers = *paused,
         }
     }
 }
@@ -982,6 +988,8 @@ pub enum Message {
     BuiltinScriptRunsToggled(bool),
     /// Saved at once; applies from the next start.
     GraphicsBackendSelected(GraphicsBackend),
+    /// The Pause automatic script runs switch.
+    PauseScriptTriggersToggled(bool),
 }
 
 /// A pick-list option: a value with the label shown for it.
@@ -1460,6 +1468,20 @@ impl SettingsModel {
         self.effective.enable_builtin_scripts == enabled
     }
 
+    /// Saves whether every script trigger is paused, for the check box in the Scripts drawer; true
+    /// when the saved value is now `paused` (false when an administrator policy locks the row or
+    /// the save failed, see the save error).
+    pub fn save_pause_script_triggers(&mut self, paused: bool) -> bool {
+        self.apply(Edit::PauseScriptTriggers(paused));
+        self.effective.pause_script_triggers == paused
+    }
+
+    /// Makes the settings as if an administrator policy forbade (or allowed) script triggers.
+    #[cfg(test)]
+    pub fn set_forbid_script_triggers_for_test(&mut self, forbidden: bool) {
+        self.effective.forbid_script_triggers = forbidden;
+    }
+
     pub fn effective(&self) -> &EffectiveSettings {
         &self.effective
     }
@@ -1496,6 +1518,7 @@ impl SettingsModel {
             RowId::Pkcs11Module => self.locked.pkcs11_module_path,
             RowId::LocalApi => self.locked.local_api_enabled,
             RowId::ConnectConfirm => self.locked.connect_confirm_above,
+            RowId::PauseScriptTriggers => self.effective.forbid_script_triggers,
             // No administrator policy governs these.
             RowId::ScriptLibraryDir
             | RowId::ResultWindow
@@ -1725,6 +1748,18 @@ impl SettingsModel {
                 strings::LABEL_GRAPHICS_BACKEND,
                 strings::graphics_backend_label(self.effective.graphics_backend).to_owned(),
                 None,
+            ),
+            row(
+                RowId::PauseScriptTriggers,
+                strings::LABEL_PAUSE_TRIGGERS,
+                strings::on_off_label(
+                    self.effective.pause_script_triggers || self.effective.forbid_script_triggers,
+                )
+                .to_owned(),
+                status_for(
+                    self.row_state(RowId::PauseScriptTriggers),
+                    strings::LOCKED_BY_POLICY,
+                ),
             ),
         ]
         .into_iter()
@@ -2220,6 +2255,7 @@ impl SettingsModel {
             Message::BuiltinScriptsToggled(enabled) => Edit::BuiltinScripts(enabled),
             Message::BuiltinScriptRunsToggled(allowed) => Edit::BuiltinScriptRuns(allowed),
             Message::GraphicsBackendSelected(backend) => Edit::GraphicsBackend(backend),
+            Message::PauseScriptTriggersToggled(paused) => Edit::PauseScriptTriggers(paused),
             Message::Osc52Selected(policy) => Edit::Osc52(policy),
             Message::Pkcs11Edited(draft) => {
                 if self.is_editable(RowId::Pkcs11Module) {
@@ -2788,6 +2824,7 @@ impl SettingsModel {
                 RowId::ResultWindow,
                 RowId::BuiltinScripts,
                 RowId::BuiltinScriptRuns,
+                RowId::PauseScriptTriggers,
             ])
             .push(
                 text(strings::NOTE_SCRIPT_LIBRARY_RESTART)
@@ -3100,6 +3137,10 @@ impl SettingsModel {
             (RowId::BuiltinScriptRuns, true) => key_check(self.effective.allow_builtin_script_runs)
                 .label(strings::SCRIPTS_ALLOW_BUILTIN_RUNS)
                 .on_toggle(Message::BuiltinScriptRunsToggled)
+                .into(),
+            (RowId::PauseScriptTriggers, true) => key_check(self.effective.pause_script_triggers)
+                .label(strings::SCRIPTS_PAUSE_TRIGGERS)
+                .on_toggle(Message::PauseScriptTriggersToggled)
                 .into(),
             (RowId::LocalApi, true) => key_check(self.effective.local_api_enabled)
                 .label(strings::LOCAL_API_ENABLE)
@@ -4734,6 +4775,65 @@ mod tests {
             find(&all_locked, RowId::BuiltinScripts).state,
             RowState::Editable
         );
+    }
+
+    #[test]
+    fn the_pause_triggers_row_follows_the_built_in_runs_row_and_writes_the_setting() {
+        let (mut model, dir) = saving_model();
+        let rows: Vec<RowId> = model
+            .rows()
+            .iter()
+            .map(|row| row.id)
+            .skip_while(|id| *id != RowId::BuiltinScriptRuns)
+            .take(2)
+            .collect();
+        assert_eq!(rows, [RowId::BuiltinScriptRuns, RowId::PauseScriptTriggers]);
+        let row = find(&model, RowId::PauseScriptTriggers);
+        assert_eq!(row.label, strings::LABEL_PAUSE_TRIGGERS);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "Off", "the default");
+        assert!(RowId::PauseScriptTriggers.description().is_some());
+
+        model.update(Message::PauseScriptTriggersToggled(true));
+
+        assert!(model.effective().pause_script_triggers);
+        assert_eq!(find(&model, RowId::PauseScriptTriggers).value, "On");
+        assert!(
+            SettingsModel::load(dir.path())
+                .effective()
+                .pause_script_triggers,
+            "reached the disk"
+        );
+        assert!(
+            model.save_pause_script_triggers(false),
+            "the drawer's check box saves too"
+        );
+        assert_eq!(find(&model, RowId::PauseScriptTriggers).value, "Off");
+    }
+
+    #[test]
+    fn an_administrator_policy_against_triggers_locks_the_pause_row_and_ignores_edits() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut effective = resolve_defaults();
+        effective.forbid_script_triggers = true;
+        let mut model = SettingsModel::from_resolved(
+            dir.path().to_owned(),
+            effective,
+            LockedFields::default(),
+            Vec::new(),
+        );
+
+        let row = find(&model, RowId::PauseScriptTriggers);
+        assert_eq!(row.state, RowState::AdminLocked);
+        assert_eq!(row.value, "On", "triggers are off whatever the user chose");
+        assert_eq!(row.status, Some(strings::LOCKED_BY_POLICY));
+
+        assert!(
+            !model.save_pause_script_triggers(true),
+            "an edit of a locked row is ignored"
+        );
+        assert!(!model.effective().pause_script_triggers);
+        assert!(!settings_file_exists(&dir), "nothing was written");
     }
 
     #[test]
@@ -7314,8 +7414,8 @@ mod tests {
             // the connect bar shortcut list and the switch of every kind of dialog window.
             (SettingsSection::Appearance, 6 + ChildKind::ALL.len()),
             // The local API switch, the script folder field with its Browse and Apply buttons, the
-            // result window list and the built-in scripts and built-in script runs switches.
-            (SettingsSection::Automation, 7),
+            // result window list and the built-in scripts, built-in script runs and pause switches.
+            (SettingsSection::Automation, 8),
             // The idle lock list and the screen lock switch.
             (SettingsSection::Vault, 2),
             // The New custom theme button.
@@ -7779,6 +7879,14 @@ mod tests {
                 ),
                 "{:?}",
                 automation[6]
+            );
+            assert!(
+                matches!(
+                    automation[7][..],
+                    [Message::PauseScriptTriggersToggled(true)]
+                ),
+                "{:?}",
+                automation[7]
             );
             let defaults = space(&mut model, SettingsSection::ProtocolDefaults);
             assert!(

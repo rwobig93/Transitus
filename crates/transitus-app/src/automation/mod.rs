@@ -59,18 +59,19 @@ pub mod python;
 pub mod run_board;
 pub mod script_windows;
 pub mod tab_needs;
+pub mod triggers;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::Task;
 use tokio::sync::mpsc;
 use transitus_cli::ScriptExport;
 use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
-use transitus_core::model::{ScriptSettings, SessionId};
+use transitus_core::model::{ScriptIdentity, ScriptSettings, SessionId};
 use transitus_core::profiles::PolicyBaseline;
 use transitus_core::settings::{EffectiveSettings, LockedFields, ResultWindowSetting};
 use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host, RunKey};
@@ -92,8 +93,16 @@ use self::parameters::{
 use self::prompt::ScriptPrompts;
 use self::python::{GuiPython, ServedApi, current_exe_dir};
 use self::script_windows::draft::SettingsStore;
+use self::script_windows::schedule::{LastRun, ScheduleContext};
 use self::script_windows::secrets::{HostVault, SecretVault};
 use self::tab_needs::{TabNeeds, TabNeedsCache};
+use self::triggers::TriggerKey;
+use self::triggers::planner::Now as TriggerNow;
+use self::triggers::state::Outcome as TriggerOutcome;
+use self::triggers::{
+    Admission, BoundTrigger, DueRun, ScriptPresence, SkipReason, TriggerEvent, TriggerGate,
+    TriggerHub, TriggerLaunch, TriggerRuns, TriggerScripts, TriggeredFailure, VaultNeeds,
+};
 use crate::dialogs::home::DialogOwner;
 use crate::panels::Panels;
 use crate::panels::button_bar_panel::{self, ButtonBarPanel};
@@ -101,12 +110,15 @@ use crate::panels::send_sink::SendTabs;
 use crate::rdp_session::RdpSessions;
 use crate::session::Sessions;
 use crate::session_lock::{STORE_BACKUPS, UnlockHub, VaultSlot};
-use crate::strings;
+use crate::strings::{self, ScriptRunState};
 use crate::widgets::progress_ring;
 use crate::widgets::script_hold::ScriptHold;
 use crate::window_modes::WindowModes;
 
 /// Lines of one run the panel receives; later ones are dropped with one note.
+/// The folder of the data directory that holds the run state of the triggers.
+const TRIGGER_STATE_DIR: &str = "automation";
+
 const MAX_RUN_LINES: usize = 5_000;
 /// Characters of one log line the panel receives.
 const MAX_LINE_CHARS: usize = 2_000;
@@ -146,6 +158,8 @@ pub enum Message {
     ImportDrops,
     /// A script or local API client wrote a profile; the app re-resolves the open tabs' profiles.
     ProfilesChanged,
+    /// The script secrets bound to a triggered run's parameters were read.
+    TriggerBound(Box<BoundTrigger>),
 }
 
 /// A `sessions.connect` waiting for the app to open the tab.
@@ -171,6 +185,8 @@ pub struct Outcome {
     pub attempted_from_panel: bool,
     /// A run ended whose result window opens by itself: open it without taking focus.
     pub open_run: Option<RunId>,
+    /// A triggered run ended in failure: tell the user, quietly.
+    pub triggered_failure: Option<TriggeredFailure>,
 }
 
 impl Outcome {
@@ -180,6 +196,7 @@ impl Outcome {
             connect: None,
             attempted_from_panel: false,
             open_run: None,
+            triggered_failure: None,
         }
     }
 
@@ -265,11 +282,33 @@ pub struct Automation {
     /// Whether button bar hooks may run a built-in script; shared with the bars' hooks so a
     /// settings change applies to the next press. The drawer's Run is not gated.
     builtin_runs: Arc<AtomicBool>,
+    /// What makes scripts run by themselves: the user's triggers and the runs that came due.
+    triggers: TriggerHub,
+    /// The administrator forbids scripts to run by themselves; read per due run.
+    triggers_forbidden: Arc<AtomicBool>,
+    /// The runs the triggers started, or are about to.
+    trigger_runs: TriggerRuns,
+    /// Triggered launches that were refused, until [`Self::take_refused_triggers`] hands them over.
+    refused_triggers: Vec<TriggeredFailure>,
+    /// What a due run must pass to start.
+    trigger_gate: TriggerGate,
+    /// The script each run under way runs, whoever started it.
+    running_scripts: HashMap<RunId, ScriptIdentity>,
+    /// Every run the triggers made due, as `<script> <trigger>`, for the app's tests.
+    #[cfg(test)]
+    seen_triggers: Vec<String>,
 }
 
 impl Default for Automation {
     fn default() -> Self {
         let (events, rx) = mpsc::unbounded_channel();
+        let builtin_runs = Arc::new(AtomicBool::new(true));
+        let triggers_forbidden = Arc::new(AtomicBool::new(false));
+        let trigger_gate = TriggerGate::new(
+            triggers_forbidden.clone(),
+            Arc::new(AtomicBool::new(false)),
+            builtin_runs.clone(),
+        );
         Self {
             events,
             events_rx: Some(rx),
@@ -297,7 +336,15 @@ impl Default for Automation {
             result_window: ResultWindowSetting::default(),
             opens_result: HashMap::new(),
             builtin_enabled: true,
-            builtin_runs: Arc::new(AtomicBool::new(true)),
+            builtin_runs,
+            triggers: TriggerHub::default(),
+            triggers_forbidden,
+            trigger_runs: TriggerRuns::default(),
+            refused_triggers: Vec::new(),
+            trigger_gate,
+            running_scripts: HashMap::new(),
+            #[cfg(test)]
+            seen_triggers: Vec::new(),
         }
     }
 }
@@ -321,6 +368,75 @@ impl Automation {
         self.secrets_policy.store(forbidden, Ordering::Relaxed);
         if let Some(api) = &self.api {
             api.set_script_secrets_forbidden(forbidden);
+        }
+    }
+
+    /// Stops (`true`) or allows every trigger, as the admin policy says. Turning it on drops the
+    /// runs that came due and wait to start; runs already started go on.
+    pub fn set_triggers_forbidden(&mut self, forbidden: bool) {
+        let was = self.triggers_forbidden.swap(forbidden, Ordering::Relaxed);
+        if forbidden && !was {
+            self.triggers.drop_waiting();
+        }
+    }
+
+    /// Pauses (`true`) or resumes every trigger, as the user's setting says (or the admin policy,
+    /// which wins). Pausing drops the runs that came due and wait to start and the ones held for
+    /// an unlock; runs already started go on. Events that came while paused are not made up on
+    /// resume.
+    pub fn set_triggers_paused(&mut self, paused: bool) {
+        let was = self.trigger_gate.set_paused(paused);
+        if paused && !was {
+            self.triggers.drop_waiting();
+        }
+    }
+
+    /// Whether the triggers are paused by the user's setting.
+    pub fn triggers_paused(&self) -> bool {
+        self.trigger_gate.is_paused()
+    }
+
+    /// Reads the saved triggers again, as a Properties window saved some.
+    pub fn triggers_changed(&mut self) {
+        self.triggers.reload();
+    }
+
+    /// Every trigger the planner works from, for the app's tests.
+    #[cfg(test)]
+    pub fn planned_triggers(&self) -> std::collections::BTreeSet<triggers::TriggerKey> {
+        self.triggers.planned()
+    }
+
+    /// What a script's Properties window shows of the triggers: the switches that decide
+    /// whether they run and when each last did.
+    pub fn schedule_context(&self, identity: Option<&ScriptIdentity>) -> ScheduleContext {
+        let last = identity
+            .zip(self.settings.as_ref())
+            .map(|(identity, settings)| {
+                settings
+                    .load()
+                    .triggers(identity)
+                    .specs()
+                    .iter()
+                    .filter_map(|spec| {
+                        let key = triggers::TriggerKey::new(identity.clone(), spec.kind.id());
+                        let record = self.triggers.record(&key)?;
+                        Some((
+                            spec.kind,
+                            LastRun {
+                                at: record.started_at,
+                                outcome: record.outcome.clone(),
+                            },
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        ScheduleContext {
+            forbidden: self.triggers_forbidden.load(Ordering::Relaxed),
+            paused: self.triggers_paused(),
+            builtin_runs: self.builtin_runs.load(Ordering::Relaxed),
+            last,
         }
     }
 
@@ -396,6 +512,14 @@ impl Automation {
         self.grants = Some(grants);
         self.settings = Some(ScriptSettings::in_config_dir(config_dir));
         self.data_dir = Some(data_dir.to_owned());
+        if let Some(needs) = self.vault_needs() {
+            self.triggers.open(
+                ScriptSettings::in_config_dir(config_dir),
+                &data_dir.join(TRIGGER_STATE_DIR),
+            );
+            self.triggers
+                .set_needs_vault(move |identity| needs.of(identity));
+        }
         let listed = panels
             .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
             .map_or_else(Task::none, |panel| self.refresh(panel));
@@ -404,6 +528,299 @@ impl Automation {
             None => Task::none(),
         };
         Task::batch([listed, events, profile_writes])
+    }
+
+    /// Feeds `event` to the triggers. Dropped while the script engine is not available.
+    pub fn trigger_event(&mut self, event: TriggerEvent) {
+        self.triggers.event(event, TriggerNow::system());
+    }
+
+    /// Feeds `event` to the triggers as of `now`, for the app's tests that move the clock.
+    #[cfg(test)]
+    pub fn trigger_event_at(&mut self, event: TriggerEvent, now: TriggerNow) {
+        self.triggers.event(event, now);
+    }
+
+    /// The runs the triggers made due since the last call.
+    fn take_due_triggers(&mut self) -> Vec<DueRun> {
+        let due = self.triggers.take_due();
+        #[cfg(test)]
+        self.seen_triggers.extend(
+            due.iter()
+                .map(|run| format!("{} {}", run.identity, run.trigger)),
+        );
+        due
+    }
+
+    /// The runs the triggers made due since the last call, as `<script> <trigger>`.
+    #[cfg(test)]
+    pub fn take_seen_triggers(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.seen_triggers)
+    }
+
+    /// Queues the runs the triggers made due that the gate admits and starts the ones whose
+    /// turn it is. The task delivers the script secrets bound to a run's parameters once they
+    /// are read; the run starts then.
+    pub fn pump_triggers(&mut self, panels: &mut Panels<crate::app::Message>) -> Task<Message> {
+        self.pump_triggers_at(Instant::now(), panels)
+    }
+
+    fn pump_triggers_at(
+        &mut self,
+        now: Instant,
+        panels: &mut Panels<crate::app::Message>,
+    ) -> Task<Message> {
+        for due in self.take_due_triggers() {
+            match self.admit_trigger(&due) {
+                Admission::Start => self.triggers.enqueue(due, now),
+                Admission::Skip(reason) => {
+                    self.settle_trigger(due, &TriggerLaunch::Skipped(reason))
+                }
+            }
+        }
+        let Some(panel) = panels.host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id()) else {
+            return Task::none();
+        };
+        let mut tasks = Vec::new();
+        while let Some(due) = self
+            .triggers
+            .next_to_start(now, self.trigger_runs.in_flight())
+        {
+            // Asked again: the policy, a pause or a run by hand may have come while it waited.
+            if let Admission::Skip(reason) = self.admit_trigger(&due) {
+                self.settle_trigger(due, &TriggerLaunch::Skipped(reason));
+                continue;
+            }
+            let (launch, task) = self.launch_triggered(due, panel);
+            if matches!(launch, TriggerLaunch::Started(_) | TriggerLaunch::Binding) {
+                self.triggers.started_one(now);
+            }
+            tasks.push(task);
+        }
+        Task::batch(tasks)
+    }
+
+    /// What the gate says about `due` now.
+    fn admit_trigger(&self, due: &DueRun) -> Admission {
+        let scripts = LiveScripts {
+            library: self.library.as_ref(),
+            builtin: &self.builtin,
+            scripts: self.scripts.as_deref(),
+            running: &self.running_scripts,
+            trigger_runs: &self.trigger_runs,
+        };
+        self.trigger_gate.admit(due, &scripts)
+    }
+
+    /// Settles the parameters of the due run `due` without asking anyone and starts it
+    /// unattended, bound to no tab, in the history of `panel`; or says why it does not start.
+    /// Never opens a form, a question or the unlock dialog.
+    fn launch_triggered(
+        &mut self,
+        due: DueRun,
+        panel: &mut ScriptsPanel,
+    ) -> (TriggerLaunch, Task<Message>) {
+        let (launch, task) = self.try_launch_triggered(&due, panel);
+        self.settle_trigger(due, &launch);
+        (launch, task)
+    }
+
+    fn try_launch_triggered(
+        &mut self,
+        due: &DueRun,
+        panel: &mut ScriptsPanel,
+    ) -> (TriggerLaunch, Task<Message>) {
+        let name = due.identity.as_str();
+        let (Some(library), Some(scripts), Some(binder), Some(needs)) = (
+            &self.library,
+            &self.scripts,
+            self.binder(),
+            self.vault_needs(),
+        ) else {
+            return (
+                TriggerLaunch::Skipped(SkipReason::EngineUnavailable),
+                Task::none(),
+            );
+        };
+        let Ok(path) = self.builtin.resolve_in(library, name) else {
+            return (
+                TriggerLaunch::Skipped(SkipReason::ScriptMissing),
+                Task::none(),
+            );
+        };
+        // Read again now: the script or its bindings may have changed since it came due.
+        let verdict =
+            TriggerLaunch::vault_verdict(due.cause, needs.of(&due.identity), self.vault_unlocked());
+        if let Some(verdict) = verdict {
+            return (verdict, Task::none());
+        }
+        let settled = self
+            .declared(scripts.registry(), &path)
+            .and_then(|declared| {
+                let args = declared.decide_unattended(&BTreeMap::new())?;
+                Ok((declared, args))
+            });
+        let run = RunKey::generate();
+        let args = match settled {
+            Ok((declared, args)) => {
+                match declared.bind_unattended(name, run.clone(), args.clone(), &binder) {
+                    Some(read) => {
+                        self.trigger_runs.reading(due.key());
+                        let due = due.clone();
+                        let task = Task::future(read).map(move |result| {
+                            Message::TriggerBound(Box::new(BoundTrigger {
+                                due: due.clone(),
+                                run: run.clone(),
+                                result,
+                            }))
+                        });
+                        return (TriggerLaunch::Binding, task);
+                    }
+                    None => args,
+                }
+            }
+            Err(reason) => {
+                return (
+                    TriggerLaunch::Refused(strings::scripts_not_started(name, &reason)),
+                    Task::none(),
+                );
+            }
+        };
+        let origin = RunOrigin {
+            run,
+            ..RunOrigin::unattended()
+        };
+        let launch = self.start_triggered(due, args, origin, panel);
+        (launch, Task::none())
+    }
+
+    /// The bound secrets of a triggered run were read: it starts now, as the key they were
+    /// kept under.
+    fn trigger_bound(&mut self, bound: BoundTrigger, panel: &mut ScriptsPanel) -> TriggerLaunch {
+        let BoundTrigger { due, run, result } = bound;
+        self.trigger_runs.read(&due.key());
+        let launch = match result {
+            Ok(args) => {
+                let origin = RunOrigin {
+                    run,
+                    ..RunOrigin::unattended()
+                };
+                self.start_triggered(&due, args, origin, panel)
+            }
+            Err(reason) => {
+                self.forget(&run);
+                // The vault locked while the secrets were read: the run waits for the unlock.
+                TriggerLaunch::vault_verdict(due.cause, true, self.vault_unlocked()).unwrap_or_else(
+                    || {
+                        TriggerLaunch::Refused(strings::scripts_not_started(
+                            due.identity.as_str(),
+                            &reason,
+                        ))
+                    },
+                )
+            }
+        };
+        self.settle_trigger(due, &launch);
+        launch
+    }
+
+    /// Starts the triggered run `due` with `args` as `origin`, which is unattended.
+    fn start_triggered(
+        &mut self,
+        due: &DueRun,
+        args: BTreeMap<String, String>,
+        origin: RunOrigin,
+        panel: &mut ScriptsPanel,
+    ) -> TriggerLaunch {
+        let name = due.identity.as_str();
+        let run = origin.run.clone();
+        match self.try_spawn(name, args, origin) {
+            Ok((id, cancel)) => {
+                panel.started(id, name.to_owned(), cancel);
+                panel.set_trigger(id, due.trigger.clone());
+                // Nobody asked for this run, so its result window never opens by itself.
+                self.opens_result.insert(id, ResultWindow::Never);
+                self.triggers.record_start(&due.key());
+                self.trigger_runs.started(id, due.key());
+                tracing::info!(
+                    script = %due.identity,
+                    trigger = %due.trigger,
+                    run = id.0,
+                    "a trigger started a script run"
+                );
+                TriggerLaunch::Started(id)
+            }
+            Err(notice) => {
+                self.forget(&run);
+                TriggerLaunch::Refused(notice)
+            }
+        }
+    }
+
+    /// What follows from what became of `due`: a skip is noted, a run that needs the vault
+    /// waits for the next unlock, and a refusal is logged.
+    fn settle_trigger(&mut self, due: DueRun, launch: &TriggerLaunch) {
+        match launch {
+            TriggerLaunch::Started(_) | TriggerLaunch::Binding => {}
+            // The reason may quote a default value, so it stays out of the log.
+            TriggerLaunch::Refused(reason) => {
+                tracing::warn!(
+                    script = %due.identity,
+                    trigger = %due.trigger,
+                    "a trigger did not start a script run"
+                );
+                self.refused_triggers.push(TriggeredFailure {
+                    run: None,
+                    identity: due.identity.clone(),
+                    trigger: due.trigger.clone(),
+                    reason: TriggerOutcome::bounded(reason),
+                });
+            }
+            TriggerLaunch::Skipped(reason) if reason.is_recorded() => {
+                tracing::info!(
+                    script = %due.identity,
+                    trigger = %due.trigger,
+                    reason = reason.id(),
+                    "a trigger skipped a script run"
+                );
+                self.triggers.record_skip(&due.key(), *reason);
+            }
+            // These come and go (a daily time still running retries every tick), so they are
+            // not worth more than a debug line.
+            TriggerLaunch::Skipped(reason) => {
+                tracing::debug!(
+                    script = %due.identity,
+                    trigger = %due.trigger,
+                    reason = reason.id(),
+                    "a trigger skipped a script run"
+                );
+                if reason.retries() {
+                    self.triggers.retry_later(&due.key());
+                }
+            }
+            TriggerLaunch::NeedsVault => self.triggers.hold(due),
+        }
+    }
+
+    /// The launches the triggers made that were refused since the last call.
+    pub fn take_refused_triggers(&mut self) -> Vec<TriggeredFailure> {
+        std::mem::take(&mut self.refused_triggers)
+    }
+
+    /// Whether the vault is unlocked now.
+    fn vault_unlocked(&self) -> bool {
+        self.host.as_ref().is_some_and(|host| host.vault_unlocked())
+    }
+
+    /// Which scripts read the vault; `None` before [`Self::open`] or without a script host.
+    fn vault_needs(&self) -> Option<VaultNeeds> {
+        Some(VaultNeeds::new(
+            self.library.clone()?,
+            self.builtin.clone(),
+            self.scripts.clone()?,
+            self.grants.clone(),
+            self.user_choices(),
+        ))
     }
 
     /// The GUI's automation host; `None` before [`Automation::open`].
@@ -635,21 +1052,28 @@ impl Automation {
             }
             Message::Event(Event::Run(id, event)) => {
                 let finished = matches!(event, RunEvent::Finished { .. });
+                let mut ended = EndedRun::of(&event);
                 if let Some(panel) = panel {
                     // What the run reported last is kept before it is marked finished.
                     if finished {
                         self.run_updates(panel);
                     }
                     panel.on_run_event(id, event);
+                    if finished && let Some(record) = panel.run(id) {
+                        ended = EndedRun::of_record(record);
+                    }
                 }
                 if finished {
-                    self.run_ended(id);
+                    let trigger = self.run_ended(id);
+                    let triggered_failure =
+                        trigger.and_then(|key| self.triggered_run_ended(id, key, ended));
                     // Decided now, so a changed setting applies to the next end.
                     let opens = self.opens_result.remove(&id).is_some_and(|window| {
                         self.result_window.opens(window == ResultWindow::Auto)
                     });
                     return Outcome {
                         open_run: opens.then_some(id),
+                        triggered_failure,
                         ..Outcome::of(Task::none())
                     };
                 }
@@ -732,6 +1156,12 @@ impl Automation {
             }
             // The app owns the tabs: it reapplies their profiles before this update.
             Message::ProfilesChanged => {}
+            Message::TriggerBound(bound) => match panel {
+                Some(panel) => {
+                    let _ = self.trigger_bound(*bound, panel);
+                }
+                None => self.forget(&bound.run),
+            },
         }
         Outcome::of(Task::none())
     }
@@ -1219,6 +1649,7 @@ impl Automation {
             .declared(scripts.registry(), &path)
             .map(|declared| declared.result_window())
             .unwrap_or_default();
+        let identity = Self::identities_of(library, &self.builtin).identify(&path);
         let id = RunId(self.next_run);
         self.next_run += 1;
         let cancel = CancelToken::new();
@@ -1257,6 +1688,9 @@ impl Automation {
         }
         self.run_keys.insert(key, id);
         self.opens_result.insert(id, result_window);
+        if let Some(identity) = identity {
+            self.running_scripts.insert(id, identity);
+        }
         Ok((id, cancel))
     }
 
@@ -1331,9 +1765,12 @@ impl Automation {
             .collect()
     }
 
-    /// Stops taking updates for run `id`, which ended, and lets go of the tab it held.
-    fn run_ended(&mut self, id: RunId) {
+    /// Stops taking updates for run `id`, which ended, and lets go of the tab it held; the
+    /// trigger that started it, when one did.
+    fn run_ended(&mut self, id: RunId) -> Option<TriggerKey> {
         self.holds.release_run(id);
+        let trigger = self.trigger_runs.ended(id);
+        self.running_scripts.remove(&id);
         let keys: Vec<RunKey> = self
             .run_keys
             .iter()
@@ -1344,6 +1781,39 @@ impl Automation {
             self.run_keys.remove(&key);
             self.unregister_run(&key);
         }
+        trigger
+    }
+
+    /// Notes how run `id`, which the trigger `key` started, ended, and returns the failure the
+    /// user is told about. A cancelled run is noted as failed but is not told about.
+    fn triggered_run_ended(
+        &mut self,
+        id: RunId,
+        key: TriggerKey,
+        ended: EndedRun,
+    ) -> Option<TriggeredFailure> {
+        let outcome = match ended.state {
+            ScriptRunState::Failed => TriggerOutcome::failed(
+                ended
+                    .error
+                    .as_deref()
+                    .filter(|line| !line.trim().is_empty())
+                    .unwrap_or(strings::TRIGGER_RUN_FAILED),
+            ),
+            ScriptRunState::Cancelled => TriggerOutcome::failed(strings::TRIGGER_RUN_CANCELLED),
+            ScriptRunState::Succeeded | ScriptRunState::Running => TriggerOutcome::Succeeded,
+        };
+        let failure = match (&outcome, ended.state) {
+            (TriggerOutcome::Failed { reason }, ScriptRunState::Failed) => Some(TriggeredFailure {
+                run: Some(id),
+                identity: key.identity.clone(),
+                trigger: key.kind.clone(),
+                reason: reason.clone(),
+            }),
+            _ => None,
+        };
+        self.triggers.record_outcome(&key, outcome);
+        failure
     }
 
     fn unregister_run(&self, key: &RunKey) {
@@ -1364,6 +1834,32 @@ fn invoking_tab(windows: &WindowModes) -> Option<api::TabId> {
         .filter_map(|window| windows.workspace(window))
         .find_map(|workspace| workspace.active_tab())
         .map(|tab| api::TabId(tab.id().get()))
+}
+
+/// How a run ended, as far as the trigger state and the failure notice need it.
+struct EndedRun {
+    state: ScriptRunState,
+    /// The last error line of its log.
+    error: Option<String>,
+}
+
+impl EndedRun {
+    /// From the end event alone, for a run the history does not hold.
+    fn of(event: &RunEvent) -> Self {
+        let state = match event {
+            RunEvent::Finished { succeeded: true } => ScriptRunState::Succeeded,
+            RunEvent::Finished { succeeded: false } => ScriptRunState::Failed,
+            RunEvent::Line(..) => ScriptRunState::Running,
+        };
+        Self { state, error: None }
+    }
+
+    fn of_record(record: &history::RunRecord) -> Self {
+        Self {
+            state: record.state,
+            error: record.error_line().map(str::to_owned),
+        }
+    }
 }
 
 /// Reports the end of a run's thread when dropped, so a run that panics still ends (as failed)
@@ -1408,6 +1904,33 @@ impl LogSink for PanelLog {
         let _ = self
             .events
             .send(Event::Run(self.run, RunEvent::Line(line.0, line.1)));
+    }
+}
+
+/// The scripts as the trigger gate sees them, read when it asks.
+struct LiveScripts<'a> {
+    library: Option<&'a ScriptLibrary>,
+    builtin: &'a BuiltinLibrary,
+    scripts: Option<&'a ScriptHost>,
+    running: &'a HashMap<RunId, ScriptIdentity>,
+    trigger_runs: &'a TriggerRuns,
+}
+
+impl TriggerScripts for LiveScripts<'_> {
+    fn presence(&self, identity: &ScriptIdentity) -> ScriptPresence {
+        let (Some(library), Some(scripts)) = (self.library, self.scripts) else {
+            return ScriptPresence::NoEngine;
+        };
+        match self.builtin.resolve_in(library, identity.as_str()) {
+            Err(_) => ScriptPresence::Missing,
+            Ok(path) if scripts.registry().resolve(&path).is_err() => ScriptPresence::NoEngine,
+            Ok(_) => ScriptPresence::Ready,
+        }
+    }
+
+    fn is_running(&self, identity: &ScriptIdentity) -> bool {
+        self.running.values().any(|running| running == identity)
+            || self.trigger_runs.is_reading(identity)
     }
 }
 

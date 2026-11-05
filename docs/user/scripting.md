@@ -151,6 +151,16 @@ A `secret` parameter takes no default. Under **Vault secret** you can bind it to
 - A secret that does not exist or does not allow the script fails the run before it starts, naming the parameter and the secret
 - Under the administrator's `ForbidScriptSecrets` policy ([policy reference](../admin/policy-reference.md)) the **Vault secret** control is off with the reason, and no binding is read: a required bound parameter fails the run and an optional one is left without a value
 
+### Run a script by itself
+
+The **Schedule** section at the end of **Properties** says when a script runs without you: at app start, on the first or every vault unlock, on vault lock, daily at a time or every few minutes. It is saved with the rest of your choices for the script, and only library and built-in scripts take it
+
+- A time or interval that cannot be used is explained under the rows and **Save** stays off until it is fixed
+- Under the rows the window shows when each trigger last ran and how it ended, and warns when a trigger cannot work: a required parameter without a default (set one under **Behaviors**), a script that reads the vault and so waits for the next unlock, automatic runs paused, built-in scripts not allowed to run
+- A script with a switched-on trigger shows **Auto** beside its name in the Scripts panel; its tooltip lists the triggers
+
+What each trigger does, the rules of an unattended run, **Pause automatic runs**, the failures list, the `ForbidScriptTriggers` policy and when to use cron instead are in [Run scripts automatically](script-triggers.md)
+
 ### Where the choices are kept
 
 The choices of every script are in `script-settings.toml` in the config folder (see [Where files live](settings.md#where-files-live)), under each script's [identity](scripting-secrets.md#the-scripts-identity). **Properties** writes it and every run reads it when it starts, in the window and in `transitus-cli run-script`. You can also edit it by hand:

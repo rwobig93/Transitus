@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use transitus_core::model::TriggerKindId;
 use transitus_script::api::{CancelToken, RunProgress, RunResult};
 use transitus_script::host::LogStream;
 
@@ -89,6 +90,8 @@ pub struct RunRecord {
     /// What the run reported as its result, kept after it ends.
     pub result: Option<RunResult>,
     pub log: VecDeque<(LogStream, String)>,
+    /// The trigger that started the run, when one did.
+    pub trigger: Option<TriggerKindId>,
 }
 
 impl RunRecord {
@@ -161,7 +164,15 @@ impl RunHistory {
             progress: None,
             result: None,
             log: VecDeque::new(),
+            trigger: None,
         });
+    }
+
+    /// Notes that `trigger` started run `id`.
+    pub fn set_trigger(&mut self, id: RunId, trigger: TriggerKindId) {
+        if let Some(run) = self.runs.iter_mut().find(|run| run.id == id) {
+            run.trigger = Some(trigger);
+        }
     }
 
     /// Applies what a run reported; an unknown run is ignored.

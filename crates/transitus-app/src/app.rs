@@ -91,6 +91,9 @@ use crate::automation::panel::{RunId, ScriptsPanel};
 use crate::automation::script_windows::properties::PropertiesWindow;
 use crate::automation::script_windows::run::RunWindow;
 use crate::automation::script_windows::{self, ScriptWindow, ScriptWindows, Subject};
+use crate::automation::triggers::{
+    FAILURES_PILL, TriggerEvent, TriggerEvents, TriggerFailures, TriggeredFailure,
+};
 use crate::automation::{self, Automation};
 use crate::child_window::{ChildKind, ChildWindows};
 use crate::chrome_keys::{self, Chord};
@@ -236,6 +239,8 @@ pub enum Message {
     Automation(automation::Message),
     /// Self-update (15-6): service events, the healthy-start timer and "Restart now".
     Updates(updates::Message),
+    /// The status bar pill that counts failed automatic script runs was clicked.
+    TriggerFailuresPillClicked,
     /// Tab or Shift+Tab pressed while a dialog or a panel owns the keyboard (12-40): moves focus
     /// between its fields.
     Focus(FocusMove),
@@ -282,6 +287,8 @@ pub enum Message {
     LiveForwards(window::Id, live_forwards::Message),
     /// The content of the session log file name help window.
     LogFormatHelp(window::Id, log_format_help::Message),
+    /// The content of the failed automatic runs window.
+    TriggerFailures(window::Id, script_windows::failures::Message),
     /// The View menu entry: opens the keyboard shortcuts window, or closes it when it is open.
     ToggleKeymaps,
     /// The content of the keyboard shortcuts window.
@@ -375,6 +382,10 @@ pub struct App {
     rdp: RdpSessions,
     /// The automation host and script runs (8-2).
     automation: Automation,
+    /// Sees the vault change state and tells the script triggers.
+    trigger_events: TriggerEvents,
+    /// The automatic script runs that failed this session.
+    trigger_failures: TriggerFailures,
     /// The update service and what the app does with its outcomes (15-6).
     updates: Updates,
     /// The toolbar's connect bar; new tabs show their own in the tile.
@@ -538,6 +549,9 @@ impl App {
             .set_scrollback_cap(app.settings.effective().terminal_scrollback_cap);
         app.automation
             .set_script_secrets_forbidden(app.settings.effective().forbid_script_secrets);
+        app.automation
+            .set_triggers_forbidden(app.settings.effective().forbid_script_triggers);
+        app.apply_pause_script_triggers();
         app.automation.set_unlock_hub(app.session_lock.unlock_hub());
         // Before `open`, which lists the scripts with the state set here.
         let _ = app.apply_builtin_scripts();
@@ -554,6 +568,9 @@ impl App {
             )
             .map(Message::Automation);
         app.sync_local_api();
+        for event in app.trigger_events.start(app.session_lock.state()) {
+            app.automation.trigger_event(event);
+        }
         app.automation
             .set_result_window(app.settings.effective().script_result_window);
         app.automation
@@ -713,6 +730,8 @@ impl App {
             files: FileSessions::default(),
             rdp,
             automation: Automation::default(),
+            trigger_events: TriggerEvents::default(),
+            trigger_failures: TriggerFailures::default(),
             updates: Updates::default(),
             connect_bar: ConnectBar::new(TOOLBAR_CONNECT_ID),
             toolbar_focused: false,
@@ -743,13 +762,29 @@ impl App {
         crate::widgets::gpu_probe::FaultInjection::on_update();
         let vault = self.session_lock.state();
         let profiles_focused = self.is_profiles_focus(&message);
+        let ticked = matches!(message, Message::SessionLock(session_lock::Message::Tick));
         let task = self.route(message);
         if profiles_focused {
             self.refresh_profile_editor_offers();
         }
         if self.session_lock.state() != vault {
             self.refresh_editor_credentials();
+            if let Some(event) = self.trigger_events.observe_vault(self.session_lock.state()) {
+                self.automation.trigger_event(event);
+            }
         }
+        if self.session_lock.take_resumed() {
+            self.automation.trigger_event(TriggerEvent::Resumed);
+        }
+        if ticked {
+            self.automation.trigger_event(TriggerEvent::Tick);
+        }
+        // After every message, so a tick, an unlock and the end of a run each start what may.
+        let triggered = self
+            .automation
+            .pump_triggers(&mut self.panels)
+            .map(Message::Automation);
+        self.record_trigger_failures(None);
         let held_changed = self.refresh_tab_status();
         self.sync_session_details();
         self.refresh_update_activity();
@@ -767,6 +802,7 @@ impl App {
         Task::batch([
             task,
             held,
+            triggered,
             self.sync_import_export_window(),
             self.sync_credentials_window(),
             self.sync_profiles_window(),
@@ -1054,6 +1090,9 @@ impl App {
                     .set_builtin_runs_allowed(self.settings.effective().allow_builtin_script_runs);
                 self.automation
                     .set_script_secrets_forbidden(self.settings.effective().forbid_script_secrets);
+                self.automation
+                    .set_triggers_forbidden(self.settings.effective().forbid_script_triggers);
+                self.apply_pause_script_triggers();
                 self.escape_policy.set(self.settings.escape_policy());
                 self.session_lock
                     .set_idle_minutes(self.settings.effective().vault_idle_lock_minutes);
@@ -1371,6 +1410,7 @@ impl App {
                     .task
                     .map(move |message| Message::ScriptWindow(window, message));
                 if updated.settings_saved {
+                    self.automation.triggers_changed();
                     // The Scripts panel reads the saved choices again for its rows and details.
                     let refresh = Message::Automation(automation::Message::Panel(
                         automation::panel::Message::Refresh,
@@ -1389,6 +1429,10 @@ impl App {
                 return task;
             }
             Message::OpenSessionWarnings(tab) => return self.open_session_warnings(tab),
+            Message::TriggerFailuresPillClicked => {
+                self.trigger_failures.mark_read();
+                return self.open_trigger_failures();
+            }
             Message::SessionWarnings(window, session_warnings::Message::Close) => {
                 if self.windows.role(window) == Some(WindowRole::SessionWarnings) {
                     return self.windows.close_window(window).map(Message::Windows);
@@ -1418,6 +1462,19 @@ impl App {
             }
             Message::SendOptions(window, send_options::Message::Close) => {
                 if self.windows.role(window) == Some(WindowRole::SendOptions) {
+                    return self.windows.close_window(window).map(Message::Windows);
+                }
+                return Task::none();
+            }
+            Message::TriggerFailures(_, script_windows::failures::Message::OpenRun(run)) => {
+                return self.open_script_run(run);
+            }
+            Message::TriggerFailures(
+                _,
+                script_windows::failures::Message::OpenProperties(script),
+            ) => return self.open_script_properties(script),
+            Message::TriggerFailures(window, script_windows::failures::Message::Close) => {
+                if self.windows.role(window) == Some(WindowRole::TriggerFailures) {
                     return self.windows.close_window(window).map(Message::Windows);
                 }
                 return Task::none();
@@ -1583,6 +1640,13 @@ impl App {
                 self.settings.save_builtin_scripts(enabled);
                 return self.apply_builtin_scripts();
             }
+            Message::Automation(automation::Message::Panel(
+                automation::panel::Message::TriggersPausedToggled(paused),
+            )) => {
+                // The setting is the one the Settings row edits; the panel follows it.
+                self.settings.save_pause_script_triggers(paused);
+                self.apply_pause_script_triggers();
+            }
             Message::Automation(message) => {
                 let outcome = self.automation.update(
                     message,
@@ -1602,6 +1666,7 @@ impl App {
                     Some(run) => Task::batch([task, self.open_script_run_keeping_focus(run)]),
                     None => task,
                 };
+                self.record_trigger_failures(outcome.triggered_failure);
                 let Some(connect) = outcome.connect else {
                     return task;
                 };
@@ -2687,14 +2752,15 @@ impl App {
                 self.unlock_overlay(window, main)
             }
             Some(WindowRole::Workspace) => {
-                // Without the status bar the warnings pill keeps a strip of its own.
+                // Without the status bar the pills keep a strip of their own.
                 let status = if self.panels.view_prefs().shows(ViewItem::StatusBar) {
                     Some(Element::from(layout::status_region(
                         self.status_bar(window, false),
                     )))
                 } else {
-                    self.status_pills(window)
-                        .map(|pill| Element::from(layout::warnings_strip(pill)))
+                    let (failures, warnings) = (self.failures_pill(), self.status_pills(window));
+                    (failures.is_some() || warnings.is_some())
+                        .then(|| Element::from(layout::pills_strip(failures, warnings)))
                 };
                 let content = column![
                     slim,
@@ -2838,6 +2904,17 @@ impl App {
                 ChildWindows::frame(slim, shown)
             }
             // The window's own keys keep Tab inside it.
+            Some(WindowRole::TriggerFailures) => {
+                let rows =
+                    script_windows::failures::FailuresWindow::rows(&self.trigger_failures, |run| {
+                        self.scripts_panel()
+                            .is_some_and(|panel| panel.run(run).is_some())
+                    });
+                let shown = script_windows::failures::FailuresWindow::view(&rows)
+                    .map(move |message| Message::TriggerFailures(window, message));
+                ChildWindows::frame(slim, shown)
+            }
+            // The window's own keys keep Tab inside it.
             Some(WindowRole::LogFormatHelp) => {
                 let help = LogFormatHelp::view()
                     .map(move |message| Message::LogFormatHelp(window, message));
@@ -2954,6 +3031,43 @@ impl App {
         })
     }
 
+    /// The pill that counts the failed automatic script runs the user has not looked at, opening
+    /// the window that lists them; `None` when there are none.
+    fn failures_pill(&self) -> Option<Element<'_, Message>> {
+        let count = self.trigger_failures.unread();
+        (count > 0).then(|| {
+            let pill = Pill::new(PillKind::Danger, strings::trigger_failures_pill(count))
+                .on_press(Message::TriggerFailuresPillClicked)
+                .id(FAILURES_PILL)
+                .view();
+            crate::widgets::named_button::tip(
+                pill,
+                iced::widget::text(strings::TRIGGER_FAILURES_TIP),
+                iced::widget::tooltip::Position::Top,
+            )
+        })
+    }
+
+    /// Keeps the failed automatic runs `failure` and the refused launches reported since the
+    /// last call.
+    fn record_trigger_failures(&mut self, failure: Option<TriggeredFailure>) {
+        let at = std::time::SystemTime::now();
+        for failure in failure
+            .into_iter()
+            .chain(self.automation.take_refused_triggers())
+        {
+            self.trigger_failures.record(failure, at);
+        }
+    }
+
+    /// Opens the window that lists the failed automatic runs, or brings it forward.
+    fn open_trigger_failures(&mut self) -> Task<Message> {
+        if let Some(window) = self.open_window_of(WindowRole::TriggerFailures) {
+            return self.windows.focus_window(window).map(Message::Windows);
+        }
+        self.open_child(ChildKind::TriggerFailures).1
+    }
+
     /// The status bar content of `window`: the panels notice when `notice` (the main window
     /// only), the segment of the active session, the warnings pill, and the update pill drawn
     /// over the right end.
@@ -2966,6 +3080,7 @@ impl App {
             .to_owned();
         layout::StatusBar::new(status)
             .session(self.session_segment(window))
+            .failures(self.failures_pill())
             .warnings(self.status_pills(window))
             .update(self.updates.status_pill(Message::Updates))
             .into()
@@ -3077,6 +3192,7 @@ impl App {
                         .toolbar()
                         .map(|vault| vault.map(Message::SessionLock)),
                 )
+                .chain(self.failures_pill().filter(|_| !status_visible))
                 .chain(toolbar_pill)
                 .chain([
                     self.view_button(),
@@ -4044,13 +4160,32 @@ impl App {
         relisted
     }
 
+    /// Pauses or resumes the script triggers as the settings say, the admin policy winning over
+    /// the user's choice; the Scripts panel's check box shows the same state. Idempotent.
+    fn apply_pause_script_triggers(&mut self) {
+        let effective = self.settings.effective();
+        let locked = effective.forbid_script_triggers;
+        let chosen = effective.pause_script_triggers;
+        self.automation.set_triggers_paused(chosen || locked);
+        if let Some(panel) = self
+            .panels
+            .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
+        {
+            panel.set_triggers_paused(chosen, locked);
+        }
+    }
+
     /// Opens the properties window of library script `name`, or brings it forward when one is
     /// open. A script the panel does not list opens nothing.
     fn open_script_properties(&mut self, name: String) -> Task<Message> {
         let Some(details) = self.scripts_panel().and_then(|panel| panel.details(&name)) else {
             return Task::none();
         };
+        let schedule = self
+            .automation
+            .schedule_context(details.caps.identity.as_ref());
         let window = PropertiesWindow::new(name.clone(), details)
+            .with_schedule(schedule)
             .with_store(self.automation.settings_store())
             .with_secrets(self.automation.secret_vault());
         let shown = ScriptWindow::Properties(Box::new(window));
@@ -7161,6 +7296,172 @@ mod tests {
         assert!(app.sessions.has_prompt(), "the notice that it is in use");
     }
 
+    /// An app whose scripts have `triggers`, with the automation open on `dir`.
+    fn app_with_triggers(
+        dir: &tempfile::TempDir,
+        triggers: &[(&str, transitus_core::model::TriggerKind)],
+    ) -> App {
+        use transitus_core::model::{ScriptIdentity, ScriptSettings, ScriptTriggers, TriggerSpec};
+
+        let mut app = app_with_editors(dir);
+        let settings = ScriptSettings::in_config_dir(dir.path());
+        for (script, kind) in triggers {
+            settings
+                .set_triggers(
+                    &ScriptIdentity::parse(script).expect("identity"),
+                    ScriptTriggers::new(vec![TriggerSpec::new(*kind)]),
+                )
+                .expect("triggers");
+        }
+        let _ = app.automation.open(
+            dir.path(),
+            dir.path(),
+            &dir.path()
+                .join(transitus_script::host::ScriptLibrary::DIR_NAME),
+            LockedFields::default(),
+            PolicyBaseline::default(),
+            VaultSlot::default(),
+            &mut app.panels,
+        );
+        app
+    }
+
+    fn due_scripts(app: &mut App) -> Vec<String> {
+        app.automation.take_seen_triggers()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn trigger_events_follow_the_vault_unlocking_and_locking() {
+        use transitus_core::model::TriggerKind;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_triggers(
+            &dir,
+            &[
+                ("on_unlock.lua", TriggerKind::EveryUnlock),
+                ("on_lock.lua", TriggerKind::OnVaultLock),
+            ],
+        );
+        let vault_dir = dir.path().join("vault");
+        app.session_lock.set_dirs(
+            dir.path(),
+            dir.path(),
+            dir.path().join("scripts"),
+            vault_dir.clone(),
+        );
+
+        let created = vault_setup::CreateAttempt {
+            dir: vault_dir,
+            chosen: vault_setup::Chosen::Password(transitus_core::logging::Secret::new(
+                "master password".to_owned(),
+            )),
+            keks: vault_setup::Keks::for_tests(transitus_vault::KeyringKek::new),
+        }
+        .run();
+        let _ = app.update(Message::VaultSetup(vault_setup::Message::Finished(created)));
+        assert_eq!(app.session_lock.state(), session_lock::VaultState::Unlocked);
+        assert_eq!(due_scripts(&mut app), ["on_unlock.lua every_unlock"]);
+
+        let _ = app.update(Message::SessionLock(session_lock::Message::Activity));
+        assert!(
+            due_scripts(&mut app).is_empty(),
+            "a message that leaves the vault alone"
+        );
+
+        let _ = app.update(Message::SessionLock(session_lock::Message::Lock));
+        assert_eq!(due_scripts(&mut app), ["on_lock.lua on_vault_lock"]);
+        let _ = app.update(Message::SessionLock(session_lock::Message::Lock));
+        assert!(due_scripts(&mut app).is_empty(), "locked once");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_periodic_tick_reaches_the_triggers() {
+        use transitus_core::model::TriggerKind;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_triggers(
+            &dir,
+            &[("daily.lua", TriggerKind::DailyAt { hour: 0, minute: 0 })],
+        );
+        let _ = app.update(Message::SessionLock(session_lock::Message::Activity));
+        assert!(due_scripts(&mut app).is_empty(), "only a tick counts");
+
+        let _ = app.update(Message::SessionLock(session_lock::Message::Tick));
+        assert_eq!(due_scripts(&mut app), ["daily.lua daily_at:00:00"]);
+    }
+
+    fn started_runs(app: &App) -> Vec<String> {
+        app.scripts_panel().expect("panel").run_names()
+    }
+
+    fn toggle_pause(app: &mut App, paused: bool) {
+        let _ = app.update(Message::Automation(automation::Message::Panel(
+            automation::panel::Message::TriggersPausedToggled(paused),
+        )));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pausing_triggers_stops_the_next_run_and_the_settings_row_and_drawer_agree() {
+        use transitus_core::model::TriggerKind;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scripts = dir.path().join("scripts");
+        std::fs::create_dir_all(&scripts).expect("library");
+        std::fs::write(scripts.join("a.lua"), "print('a')").expect("script");
+        let mut app = app_with_triggers(&dir, &[("a.lua", TriggerKind::FirstUnlockOfDay)]);
+
+        toggle_pause(&mut app, true);
+        assert!(app.settings.effective().pause_script_triggers);
+        assert!(app.automation.triggers_paused());
+        assert_eq!(
+            app.scripts_panel().expect("panel").triggers_paused(),
+            (true, false)
+        );
+        app.automation.trigger_event(TriggerEvent::VaultUnlocked);
+        let _ = app.update(Message::SessionLock(session_lock::Message::Activity));
+        assert!(started_runs(&app).is_empty(), "paused: nothing starts");
+
+        // The Settings row flips it back; the drawer follows.
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::PauseScriptTriggersToggled(false),
+        ));
+        assert!(!app.automation.triggers_paused());
+        assert_eq!(
+            app.scripts_panel().expect("panel").triggers_paused(),
+            (false, false)
+        );
+        app.automation.trigger_event(TriggerEvent::VaultUnlocked);
+        let _ = app.update(Message::SessionLock(session_lock::Message::Activity));
+        assert_eq!(
+            started_runs(&app),
+            ["a.lua"],
+            "resumed: the next unlock runs"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_policy_keeps_triggers_paused_whatever_the_user_chose() {
+        use transitus_core::model::TriggerKind;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scripts = dir.path().join("scripts");
+        std::fs::create_dir_all(&scripts).expect("library");
+        std::fs::write(scripts.join("a.lua"), "print('a')").expect("script");
+        let mut app = app_with_triggers(&dir, &[("a.lua", TriggerKind::FirstUnlockOfDay)]);
+        app.settings.set_forbid_script_triggers_for_test(true);
+        app.apply_pause_script_triggers();
+
+        assert!(!app.settings.effective().pause_script_triggers);
+        assert!(app.automation.triggers_paused(), "paused by the policy");
+        assert_eq!(
+            app.scripts_panel().expect("panel").triggers_paused(),
+            (false, true),
+            "the drawer shows the lock"
+        );
+        toggle_pause(&mut app, false);
+        assert!(app.automation.triggers_paused(), "still paused");
+    }
+
     fn manage(app: &mut App) -> Task<Message> {
         app.update(Message::SessionLock(session_lock::Message::Manage))
     }
@@ -8916,6 +9217,89 @@ mod tests {
         );
     }
 
+    fn trigger_failure_windows(app: &App) -> Vec<window::Id> {
+        script_windows_of(app, WindowRole::TriggerFailures)
+    }
+
+    #[test]
+    fn the_failures_pill_opens_one_failures_window_and_asking_again_only_focuses_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.record_trigger_failures(Some(triggered_failure(1)));
+        assert!(trigger_failure_windows(&app).is_empty());
+
+        let opened = app.update(Message::TriggerFailuresPillClicked);
+        let windows = trigger_failure_windows(&app);
+        assert_eq!(windows.len(), 1);
+        assert!(opened.units() > 0, "a window is requested");
+        assert_eq!(app.trigger_failures.unread(), 0, "the click reads them");
+        assert_eq!(
+            app.title(windows[0]),
+            strings::trigger_failures_window_title()
+        );
+        drop(app.view(windows[0]));
+        assert!(!app.modal_open(), "a window, not a modal");
+
+        app.record_trigger_failures(Some(triggered_failure(2)));
+        let again = app.update(Message::TriggerFailuresPillClicked);
+        assert_eq!(trigger_failure_windows(&app), windows, "no second window");
+        assert_eq!(again.units(), 1, "the open one is focused");
+
+        let _ = app.update(Message::TriggerFailures(
+            windows[0],
+            script_windows::failures::Message::Close,
+        ));
+        assert!(closing(&app, windows[0]));
+    }
+
+    #[test]
+    fn an_entry_opens_the_window_of_its_own_run_and_a_run_that_is_gone_opens_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let run = with_script_and_run(&mut app);
+        app.record_trigger_failures(Some(triggered_failure(99)));
+        app.record_trigger_failures(Some(triggered_failure(run.0)));
+        let _ = app.update(Message::TriggerFailuresPillClicked);
+        let window = trigger_failure_windows(&app)[0];
+
+        let rows = script_windows::failures::FailuresWindow::rows(&app.trigger_failures, |id| {
+            app.scripts_panel()
+                .is_some_and(|panel| panel.run(id).is_some())
+        });
+        let targets: Vec<_> = rows.iter().map(|row| row.target.clone()).collect();
+        assert_eq!(
+            targets,
+            [
+                script_windows::failures::Target::Run(run),
+                script_windows::failures::Target::RunGone
+            ],
+            "newest first"
+        );
+
+        let _ = app.update(Message::TriggerFailures(
+            window,
+            script_windows::failures::Message::OpenRun(run),
+        ));
+        let opened = script_windows_of(&app, WindowRole::ScriptRun);
+        assert_eq!(opened.len(), 1, "the entry's run");
+        assert_eq!(app.title(opened[0]), strings::script_run_title(3, "a.lua"));
+        assert_eq!(
+            trigger_failure_windows(&app),
+            [window],
+            "the failures window stays"
+        );
+
+        let _ = app.update(Message::TriggerFailures(
+            window,
+            script_windows::failures::Message::OpenRun(RunId(99)),
+        ));
+        assert_eq!(
+            script_windows_of(&app, WindowRole::ScriptRun),
+            opened,
+            "a run the history lost opens nothing"
+        );
+    }
+
     #[test]
     fn the_drawer_switch_and_the_settings_row_are_one_setting() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -10606,6 +10990,106 @@ mod tests {
         std::fs::write(dir.path().join("panel-layout.toml"), "{{ not toml").expect("write");
         app.panels.load_persisted(dir.path());
         app.panels.notice().expect("a notice").to_owned()
+    }
+
+    fn triggered_failure(number: u64) -> TriggeredFailure {
+        use transitus_core::model::{ScriptIdentity, TriggerKind};
+        TriggeredFailure {
+            run: Some(RunId(number)),
+            identity: ScriptIdentity::parse("nightly.lua").expect("identity"),
+            trigger: TriggerKind::FirstUnlockOfDay.id(),
+            reason: "boom".to_owned(),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn trigger_failures_pill_shows_the_unread_count_and_a_click_clears_it() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::Probe;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let count = |app: &App, text: &str| {
+            status_texts(app, main, true)
+                .iter()
+                .filter(|shown| shown.as_str() == text)
+                .count()
+        };
+        assert!(app.failures_pill().is_none(), "no failure, no pill");
+
+        app.record_trigger_failures(Some(triggered_failure(1)));
+        assert_eq!(count(&app, "1 script failure"), 1);
+        app.record_trigger_failures(Some(triggered_failure(2)));
+        app.record_trigger_failures(Some(triggered_failure(3)));
+        assert_eq!(count(&app, "3 script failures"), 1);
+
+        let pressed = Probe::new(app.status_bar(main, true)).activate_each(Named::Enter);
+        assert!(
+            matches!(
+                pressed.as_slice(),
+                [messages] if matches!(messages.as_slice(), [Message::TriggerFailuresPillClicked])
+            ),
+            "{pressed:?}"
+        );
+        let _ = app.update(Message::TriggerFailuresPillClicked);
+        assert!(app.failures_pill().is_none(), "reading clears the pill");
+        assert_eq!(app.trigger_failures.entries().len(), 3, "the entries stay");
+
+        app.record_trigger_failures(Some(triggered_failure(4)));
+        assert_eq!(
+            count(&app, "1 script failure"),
+            1,
+            "only the new one counts"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_trigger_failures_pill_is_reached_by_tab_before_the_warnings_pill() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::Probe;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let tab = quick_telnet(&mut app, 23);
+        app.record_trigger_failures(Some(triggered_failure(1)));
+
+        let pressed = Probe::new(app.status_bar(main, true)).activate_each(Named::Enter);
+
+        let [first, second] = pressed.as_slice() else {
+            panic!("two controls: {pressed:?}");
+        };
+        assert!(matches!(
+            first.as_slice(),
+            [Message::TriggerFailuresPillClicked]
+        ));
+        assert!(matches!(
+            second.as_slice(),
+            [Message::OpenSessionWarnings(opened)] if opened == &tab
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hidden_status_bar_keeps_the_trigger_failures_pill_in_the_toolbar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        app.record_trigger_failures(Some(triggered_failure(1)));
+        let shown = |app: &App| {
+            crate::credential_origin::probe::texts(app.view(main))
+                .iter()
+                .filter(|text| text.as_str() == "1 script failure")
+                .count()
+        };
+        assert_eq!(shown(&app), 1, "in the status bar");
+
+        let _ = app.update(Message::Panels(panels::Message::ToggleView(
+            ViewItem::StatusBar,
+        )));
+        assert_eq!(shown(&app), 1, "in the toolbar once the bar is hidden");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -465,6 +465,17 @@ impl LoadedSettings {
             .map(|(identity, entry)| (identity, &entry.triggers))
     }
 
+    /// Every library or built-in script with any trigger, switched on or off, in identity order.
+    pub fn all_configured_triggers(
+        &self,
+    ) -> impl Iterator<Item = (&ScriptIdentity, &ScriptTriggers)> {
+        self.entries
+            .iter()
+            .flat_map(|entries| entries.iter())
+            .filter(|(identity, entry)| !identity.is_file() && !entry.triggers.is_empty())
+            .map(|(identity, entry)| (identity, &entry.triggers))
+    }
+
     /// The choices for `identity`; empty when there are none or the file is invalid.
     pub fn for_script(&self, identity: &ScriptIdentity) -> ScriptEntry {
         self.entries

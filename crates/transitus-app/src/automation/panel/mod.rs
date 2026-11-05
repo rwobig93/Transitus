@@ -110,6 +110,9 @@ pub enum Message {
     /// The Enable built-in scripts switch in the drawer header was flipped to this value; the app
     /// saves the setting.
     BuiltinScriptsToggled(bool),
+    /// The Pause automatic runs check box in the drawer header was flipped to this value; the
+    /// app saves the setting.
+    TriggersPausedToggled(bool),
 }
 
 #[derive(Default)]
@@ -136,6 +139,10 @@ pub struct ScriptsPanel {
     folds: Folds,
     /// The built-in scripts are turned off, so the drawer's switch shows off.
     builtin_hidden: bool,
+    /// Every script trigger is paused, so the drawer's check box shows ticked.
+    triggers_paused: bool,
+    /// An administrator policy turned triggers off: the check box shows ticked and is disabled.
+    triggers_locked: bool,
 }
 
 /// What shows the scripts folder in the file manager; the system's unless a test swaps it.
@@ -231,6 +238,19 @@ impl ScriptsPanel {
         self.builtin_hidden = !enabled;
     }
 
+    /// Sets the state the drawer's Pause automatic runs check box shows: the user's choice, and
+    /// whether an administrator policy locks it.
+    pub fn set_triggers_paused(&mut self, paused: bool, locked: bool) {
+        self.triggers_paused = paused;
+        self.triggers_locked = locked;
+    }
+
+    /// Whether the Pause automatic runs check box shows ticked.
+    #[cfg(test)]
+    pub fn triggers_paused(&self) -> (bool, bool) {
+        (self.triggers_paused, self.triggers_locked)
+    }
+
     /// Drops the selection and the folded folders that are no longer listed.
     fn forget_unlisted_selection(&mut self) {
         self.folds
@@ -276,6 +296,15 @@ impl ScriptsPanel {
         self.history.len()
     }
 
+    /// The names of the runs the list holds, newest first.
+    #[cfg(test)]
+    pub fn run_names(&self) -> Vec<String> {
+        self.history
+            .newest_first()
+            .map(|run| run.name.clone())
+            .collect()
+    }
+
     pub fn set_notice(&mut self, notice: String) {
         self.grants_notice = false;
         self.notice = Some(notice);
@@ -290,6 +319,11 @@ impl ScriptsPanel {
 
     pub fn started(&mut self, id: RunId, name: String, cancel: CancelToken) {
         self.history.start(id, name, cancel);
+    }
+
+    /// Notes that `trigger` started run `id`.
+    pub fn set_trigger(&mut self, id: RunId, trigger: transitus_core::model::TriggerKindId) {
+        self.history.set_trigger(id, trigger);
     }
 
     /// How often a clock on show moves.
@@ -375,7 +409,8 @@ impl ScriptsPanel {
             | Message::Dropped(_)
             | Message::Properties(_)
             | Message::OpenRun(_)
-            | Message::BuiltinScriptsToggled(_) => {}
+            | Message::BuiltinScriptsToggled(_)
+            | Message::TriggersPausedToggled(_) => {}
         }
     }
 
@@ -477,7 +512,19 @@ impl PanelHost<crate::app::Message> for ScriptsPanel {
             .text_size(style::TEXT_SM)
             .on_toggle(Message::BuiltinScriptsToggled)
             .into();
-        let header = row![refresh, builtin]
+        let paused: Element<'_, Message> = tip(
+            key_check(self.triggers_paused || self.triggers_locked)
+                .label(strings::SCRIPTS_PAUSE_TRIGGERS)
+                .text_size(style::TEXT_SM)
+                .on_toggle_maybe((!self.triggers_locked).then_some(Message::TriggersPausedToggled)),
+            tip_element(if self.triggers_locked {
+                strings::SCRIPTS_TRIGGERS_LOCKED_TIP
+            } else {
+                strings::SCRIPTS_PAUSE_TRIGGERS_TIP
+            }),
+            Position::Bottom,
+        );
+        let header = row![refresh, builtin, paused]
             .spacing(style::SPACE_SM)
             .align_y(Alignment::Center);
         Some(
@@ -808,7 +855,8 @@ mod tests {
             pressed(&panel),
             [
                 "[Automation(Panel(Refresh))]",
-                "[Automation(Panel(BuiltinScriptsToggled(false)))]"
+                "[Automation(Panel(BuiltinScriptsToggled(false)))]",
+                "[Automation(Panel(TriggersPausedToggled(true)))]"
             ]
         );
         let content = texts(panel.content());
@@ -826,6 +874,39 @@ mod tests {
             pressed(&panel)[1],
             "[Automation(Panel(BuiltinScriptsToggled(true)))]",
             "the switch follows the state the app sets"
+        );
+    }
+
+    #[test]
+    fn the_pause_check_box_flips_the_setting_and_is_dead_while_a_policy_locks_it() {
+        use iced::keyboard::key::Named;
+
+        let pressed = |panel: &ScriptsPanel| -> Vec<String> {
+            let header = PanelHost::header_actions(panel).expect("header actions");
+            Probe::new(header)
+                .activate_each(Named::Space)
+                .into_iter()
+                .map(|messages| format!("{messages:?}"))
+                .collect()
+        };
+        let mut panel = ScriptsPanel::default();
+        panel.set_triggers_paused(true, false);
+        assert_eq!(
+            pressed(&panel)[2],
+            "[Automation(Panel(TriggersPausedToggled(false)))]",
+            "a paused box unpauses"
+        );
+
+        panel.set_triggers_paused(false, true);
+        assert_eq!(
+            pressed(&panel).len(),
+            2,
+            "a locked box takes no key: only Refresh and the built-in switch remain"
+        );
+        let texts = texts(PanelHost::header_actions(&panel).expect("header actions"));
+        assert!(
+            texts.contains(&strings::SCRIPTS_PAUSE_TRIGGERS.to_owned()),
+            "the box is still shown: {texts:?}"
         );
     }
 }

@@ -203,6 +203,7 @@ impl BulkForm {
         let only = |kind: ProtocolKind| self.kinds == [kind];
         match field {
             FieldId::Name
+            | FieldId::Tags
             | FieldId::Notes
             | FieldId::Protocol
             | FieldId::TerminalCopyOnSelect
@@ -601,6 +602,7 @@ impl BulkForm {
                 FieldId::FtpUsername => protocols.ftp.username.clone_from(&typed.ftp.username),
                 FieldId::FtpPassive => protocols.ftp.passive = typed.ftp.passive,
                 FieldId::Name
+                | FieldId::Tags
                 | FieldId::Notes
                 | FieldId::Protocol
                 | FieldId::ForwardBinds

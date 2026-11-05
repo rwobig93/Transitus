@@ -21,6 +21,7 @@ mod script_secret;
 mod session;
 mod ssh_config_profile;
 mod ssh_options;
+mod tags;
 mod terminal_settings;
 
 pub use crate::tab_title::{TabTitle, TabTitleMode};
@@ -93,6 +94,7 @@ pub use ssh_options::{
     SmartCardKeyId, SmartCardKeyIdError, SpecError, SshForwardingGate, SshOptionSettings,
     SshSessionOptions, X11Mode, X11Settings,
 };
+pub use tags::{TagError, Tags};
 pub use terminal_settings::{SessionLogging, TerminalSettings};
 
 /// Defines a `Copy` newtype wrapping a random [`uuid::Uuid`] with transparent

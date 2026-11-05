@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use transitus_core::model::{
-    self as domain, ButtonBar, FolderId, ProfileProtocol, ProtocolConfig, SessionId,
+    self as domain, ButtonBar, FolderId, ProfileProtocol, ProtocolConfig, SessionId, Tags,
     TerminalSettings,
 };
 use transitus_core::profiles::{
@@ -138,7 +138,7 @@ impl ApiStore {
             id: SessionId::random(),
             name: valid_name(request.name)?,
             folder: request.folder,
-            tags: request.tags,
+            tags: valid_tags(request.tags)?,
             protocol: request.protocol,
             schema_version: domain::Session::SCHEMA_VERSION,
             terminal: TerminalSettings {
@@ -185,6 +185,9 @@ impl ApiStore {
         next.terminal.scripts_read_blocked = blocked;
         next.order = previous.order;
         next.name = valid_name(next.name)?;
+        if next.tags != previous.tags {
+            next.tags = valid_tags(next.tags)?;
+        }
         valid_protocol(&next.protocol)?;
         self.policy.admit_protocol(&next.protocol)?;
         let profiles = self.profile_set();
@@ -418,6 +421,12 @@ fn check_profile_choice(
         ))),
         Some(_) => Ok(()),
     }
+}
+
+/// Refuses tags the GUI editor would not save. Tags a session already stores are not judged again
+/// on update.
+fn valid_tags(tags: Vec<String>) -> Result<Vec<String>, ApiError> {
+    Tags::normalize(tags).map_err(|error| ApiError::invalid(error.to_string()))
 }
 
 fn valid_name(name: String) -> Result<String, ApiError> {

@@ -12,7 +12,7 @@
 //! a save changes.
 
 use transitus_core::model::{
-    CredentialRef, FolderId, ProtocolConfig, ProtocolProfileId, Session, SessionId,
+    CredentialRef, FolderId, ProtocolConfig, ProtocolProfileId, Session, SessionId, TagError,
     TerminalSettings,
 };
 use transitus_core::profiles::{Effective, PolicyBaseline};
@@ -41,6 +41,8 @@ pub enum FieldId {
     // General tab
     Name,
     Description,
+    /// The comma-separated tags of the session.
+    Tags,
     Notes,
     Folder,
     Protocol,
@@ -144,6 +146,7 @@ impl FieldId {
             self,
             Self::Name
                 | Self::Description
+                | Self::Tags
                 | Self::Notes
                 | Self::Folder
                 | Self::Protocol
@@ -205,12 +208,13 @@ pub enum EditorMode {
 }
 
 impl EditorMode {
-    /// The rows a profile has no use for: it names no host, device, folder or notes of its own,
+    /// The rows a profile has no use for: it names no host, device, folder, tags or notes of its own,
     /// and the profile shell supplies its name; whether scripts may read a tab is the session's
-    /// own choice, never inherited. (A profile has no tags either.)
-    pub const PROFILE_HIDDEN: [FieldId; 7] = [
+    /// own choice, never inherited.
+    pub const PROFILE_HIDDEN: [FieldId; 8] = [
         FieldId::Name,
         FieldId::Description,
+        FieldId::Tags,
         FieldId::Notes,
         FieldId::Folder,
         FieldId::Host,
@@ -358,6 +362,7 @@ impl FieldPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
     Name(NameError),
+    Tags(TagError),
     FolderMissing,
     /// Another session in the same folder already has this name.
     NameTaken,
@@ -425,6 +430,8 @@ pub enum Edit {
     Name(String),
     /// The one-line description; line breaks and other control characters become spaces.
     Description(String),
+    /// The tags as typed, comma-separated.
+    Tags(String),
     Notes(String),
     /// The folder to save the session in; `None` is the top level.
     Folder(Option<FolderId>),
@@ -473,6 +480,7 @@ impl Edit {
         match self {
             Self::Name(_) => FieldId::Name,
             Self::Description(_) => FieldId::Description,
+            Self::Tags(_) => FieldId::Tags,
             Self::Notes(_) => FieldId::Notes,
             Self::Folder(_) => FieldId::Folder,
             Self::Kind(_) => FieldId::Protocol,
@@ -785,6 +793,7 @@ impl SessionForm {
                     .map(|c| if c.is_control() { ' ' } else { c })
                     .collect();
             }
+            Edit::Tags(value) => self.general.tags_text = value,
             Edit::Notes(value) => self.general.notes = value,
             Edit::Folder(folder) => self.general.folder = folder,
             Edit::Kind(kind) => {

@@ -2061,6 +2061,20 @@ mod tests {
     }
 
     #[test]
+    fn a_session_tagged_through_the_editor_text_is_found_by_that_tag() {
+        let lab = folder("Lab", None);
+        let mut tagged = session("sw-1", lab.id, "10.0.0.1", &[]);
+        tagged.tags = transitus_core::model::Tags::parse("Rack 4, core").expect("tags");
+        let other = session("sw-2", lab.id, "10.0.0.2", &["edge"]);
+        let mut model = TreeModel::default();
+        model.replace_all([lab.clone()], [tagged.clone(), other]);
+
+        model.set_filter("rack 4");
+
+        assert_eq!(names(&model), ["Lab", "  sw-1"]);
+    }
+
+    #[test]
     fn ranked_sessions_put_the_name_before_the_host_and_tags_and_stop_at_the_limit() {
         let f = fixture();
         let ranked = |text: &str, limit: usize| -> Vec<SessionId> {

@@ -860,6 +860,7 @@ mod tests {
         let hidden = [
             FieldId::Name,
             FieldId::Description,
+            FieldId::Tags,
             FieldId::Notes,
             FieldId::Folder,
             FieldId::Host,
@@ -925,6 +926,7 @@ mod tests {
             strings::EDITOR_LABEL_HOST,
             strings::EDITOR_LABEL_FOLDER,
             strings::EDITOR_LABEL_DESCRIPTION,
+            strings::EDITOR_LABEL_TAGS,
             strings::EDITOR_LABEL_NOTES,
             strings::EDITOR_LABEL_PROTOCOL_PROFILE,
         ] {

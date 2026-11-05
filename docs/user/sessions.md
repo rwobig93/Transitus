@@ -59,6 +59,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | --- | --- | --- |
 | Name | all | Shown in the tree. At most 128 characters, no control characters |
 | Description | all | One line about the session. Hovering the session in the Sessions panel shows its name and host on the first line and the description on a second one. Line breaks are turned into spaces |
+| Tags | all | Comma-separated labels the Sessions panel search and the connect bar match. Spaces around a tag are dropped, a repeat that differs only in case is dropped, at most 32 tags of up to 64 characters, no control characters. Scripts follow the same rules through the [automation API](scripting.md) |
 | Folder | all | **/ (Root)** or a folder that exists, shown by its path such as `/Lab/Core` |
 | Protocol | all | SSH, Telnet, Serial, RDP, VNC, SFTP, SCP or FTP |
 | Protocol profile | all | **Default** or a profile of the session's protocol. The session inherits every setting it does not set itself from it. See [Inherited settings](#inherited-settings) |
@@ -93,8 +94,6 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Encryption | FTP | **FTPS, explicit TLS (AUTH TLS)** (default), **FTPS, implicit TLS** or **None (plain FTP)**, which the FTP tab warns about. A port still at the default follows the choice (21 or 990) |
 | Username | FTP | The sign-in name. Empty uses the user name of the credential |
 | Passive mode | FTP | On by default; works through NAT and most firewalls |
-
-Tags exist on sessions and are searched by the tree, but the dialog has no field for them yet. Scripts can set them through the [automation API](scripting.md)
 
 An administrator policy can lock the connect-through choice (when it manages the app-wide proxy) and the RDP sharing fields. Locked fields are shown read-only. While the proxy is locked, a session's own jump host, and one its protocol profile provides, is ignored when it connects and only the administrator's proxy applies. A lock judges the value a session ends up with, so a setting a protocol profile turns on that the administrator forbids does not reach the session, see [Locks and protocol profiles](../admin/policy-reference.md#locks-and-protocol-profiles)
 

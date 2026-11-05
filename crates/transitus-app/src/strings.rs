@@ -18,6 +18,7 @@ use std::path::Path;
 use transitus_core::model::{
     CredentialRef, DataBits, FlowControl, ForwardingFeature, InlineCompression, Parity,
     PortForwardSpec, ProfileProtocol, ProtocolConfig, SocksVersion, SshAuthMethod, StopBits,
+    TagError,
 };
 use transitus_core::seed::SeedText;
 use transitus_core::settings::{
@@ -1663,6 +1664,16 @@ pub const fn move_error(error: MoveError) -> &'static str {
     }
 }
 
+pub const fn tag_error(error: TagError) -> &'static str {
+    match error {
+        TagError::TooMany => "A session has at most 32 tags",
+        TagError::Empty => "A tag must not be empty",
+        TagError::TooLong => "A tag is at most 64 characters",
+        TagError::Control => "A tag must not contain control characters",
+        TagError::Comma => "A tag must not contain a comma",
+    }
+}
+
 pub const fn name_error(error: NameError) -> &'static str {
     match error {
         NameError::Empty => "The name must not be empty",
@@ -2085,6 +2096,8 @@ pub const EDITOR_NO_CREDENTIALS: &str = "No vault credentials are available to p
 pub const EDITOR_MANAGE_CREDENTIALS: &str = "Manage credentials...";
 pub const EDITOR_LABEL_DESCRIPTION: &str = "Description";
 pub const EDITOR_PLACEHOLDER_DESCRIPTION: &str = "One line shown when hovering the session";
+pub const EDITOR_LABEL_TAGS: &str = "Tags";
+pub const EDITOR_PLACEHOLDER_TAGS: &str = "Comma-separated, for example lab, core";
 pub const EDITOR_LABEL_NOTES: &str = "Notes";
 pub const EDITOR_PLACEHOLDER_NOTES: &str = "Free-form notes about this session";
 pub const EDITOR_TELNET_WARNING: &str =
@@ -2200,6 +2213,7 @@ pub fn session_option_label(name: &str, host: &str) -> String {
 pub const fn form_error(kind: ErrorKind) -> &'static str {
     match kind {
         ErrorKind::Name(error) => name_error(error),
+        ErrorKind::Tags(error) => tag_error(error),
         ErrorKind::FolderMissing => "That folder no longer exists",
         ErrorKind::NameTaken => "Another session in that folder already has this name",
         ErrorKind::HostEmpty => "Enter a host",

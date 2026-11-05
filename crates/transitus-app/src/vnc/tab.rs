@@ -235,6 +235,14 @@ impl VncTab {
         (side(framebuffer.width()), side(framebuffer.height()))
     }
 
+    /// Whether the framebuffer has the size the server announced at the connect: the session
+    /// sizes the 1x1 placeholder only after it reports the connect.
+    pub fn has_server_size(&self) -> bool {
+        self.info
+            .as_ref()
+            .is_some_and(|info| self.desktop_size() == (info.width, info.height))
+    }
+
     /// The server's last accepted screen layout.
     pub fn layout(&self) -> Option<&ScreenLayout> {
         self.layout.as_ref()

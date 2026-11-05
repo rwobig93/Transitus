@@ -737,20 +737,29 @@ impl VncSessions {
     }
 
     /// Splits restored tab `tab` again over the monitors it was saved split over, once it is
-    /// shown and connected. Other monitors end the wait; a plan that cannot be made yet (no
-    /// desktop size) is tried again until the first redraw.
+    /// shown and connected and its framebuffer has the server's size (the session sizes the
+    /// placeholder only after it reports the connect, and no split fits a placeholder). Other
+    /// monitors end the wait; a plan that cannot be made yet is tried again until the first
+    /// redraw.
     fn resplit(&mut self, tab: TabId, redraw: bool, windows: &mut WindowModes) -> Task<Message> {
         let Some(saved) = self.resplit.get(&tab) else {
             return Task::none();
         };
-        let connected = windows
+        let Some(sized) = windows
             .display_tab_mut::<VncTab>(tab)
-            .is_some_and(|(_, vnc)| *vnc.state() == TabState::Connected);
-        if !connected || !Self::is_shown(windows, tab) {
+            .filter(|(_, vnc)| *vnc.state() == TabState::Connected)
+            .map(|(_, vnc)| redraw || vnc.has_server_size())
+        else {
+            return Task::none();
+        };
+        if !Self::is_shown(windows, tab) {
             return Task::none();
         }
         if !saved.matches(&(self.monitor_source)()) {
             self.resplit.remove(&tab);
+            return Task::none();
+        }
+        if !sized {
             return Task::none();
         }
         let task = self.monitors_request(tab, Request::Split, windows);

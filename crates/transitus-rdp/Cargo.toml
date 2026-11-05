@@ -72,6 +72,12 @@ rustix = { version = "1.1.5", features = ["fs"] }
 # RootDirectory, FILE_OPEN_REPARSE_POINT), deleted, renamed and listed through handles.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+# WebAuthn redirection on Windows (`channels::webauthn::windows`): webauthn.dll loaded as a DVC
+# client plugin (the path mstsc takes; it serves hosts that send only the clientDataHash), and the
+# public WebAuthn API for hosts that send clientDataJSON when the plugin cannot load. Their COM
+# and FFI code is unsafe; the workspace `unsafe_code = "deny"` covers this repo's crates only.
+ironrdp-dvc-com-plugin = "0.3.0"
+ironrdp-rdpewa-native = "0.2.0"
 
 [dev-dependencies]
 base64ct = { version = "1.8.3", features = ["alloc"] }

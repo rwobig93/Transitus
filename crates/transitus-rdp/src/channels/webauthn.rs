@@ -38,6 +38,8 @@
 mod guard;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+pub mod windows;
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -64,6 +66,19 @@ use crate::session::RdpEvent;
 
 /// The dynamic virtual channel name (MS-RDPEWA 2.1).
 pub const CHANNEL_NAME: &str = ironrdp_rdpewa::CHANNEL_NAME;
+
+/// A backend for one session on this platform: webauthn.dll on Windows (see [`windows`]).
+/// `None` when the platform cannot redirect WebAuthn; the channel is then not registered.
+pub fn platform_backend() -> Option<Arc<dyn WebAuthnBackend>> {
+    #[cfg(windows)]
+    {
+        windows::session_backend().map(|backend| Arc::new(backend) as Arc<dyn WebAuthnBackend>)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
 
 /// One ceremony of a session; what [`WebAuthnBackend::cancel`] names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -605,6 +620,16 @@ impl Reply {
     pub fn raw(mut self, response: Vec<u8>) {
         self.answered = true;
         self.shared.respond(self.ticket, response);
+    }
+
+    /// Tells the session's owner `event` (dropped when the connection is gone).
+    pub(crate) fn notify(&self, event: RdpEvent) {
+        if self.shared.is_current(self.ticket.epoch) {
+            self.shared.post(Posted::Event {
+                epoch: self.ticket.epoch,
+                event,
+            });
+        }
     }
 }
 

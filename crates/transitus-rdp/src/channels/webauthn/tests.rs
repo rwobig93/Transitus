@@ -23,7 +23,7 @@ use crate::channels::ChannelConfig;
 
 // ---- fixtures ----
 
-const RP_ID: &str = "login.example.com";
+pub(super) const RP_ID: &str = "login.example.com";
 const ORIGIN: &str = "https://login.example.com";
 const REMOTE_HOST: &str = "desk.corp.example";
 const USER_NAME: &str = "alice.fixture@example.com";
@@ -32,21 +32,21 @@ const CHALLENGE: &str = "Y2hhbGxlbmdlLWZpeHR1cmUtNDI";
 const CREDENTIAL_ID: [u8; 16] = [
     0xc7, 0x1d, 0x3e, 0x90, 0x5b, 0xa2, 0x44, 0x0f, 0x8e, 0x61, 0xd9, 0x27, 0x13, 0xbe, 0x7a, 0x04,
 ];
-const CANCELLATION_ID: [u8; 16] = [
+pub(super) const CANCELLATION_ID: [u8; 16] = [
     0x5a, 0x0c, 0x77, 0x31, 0xe2, 0x4b, 0x9d, 0x08, 0x6f, 0x15, 0xa3, 0xc4, 0x2e, 0x91, 0xb0, 0x6d,
 ];
 const TRANSACTION_ID: [u8; 16] = [
     0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
 ];
 
-fn client_data(kind: &str, origin: &str) -> Vec<u8> {
+pub(super) fn client_data(kind: &str, origin: &str) -> Vec<u8> {
     format!(
         r#"{{"type":"{kind}","challenge":"{CHALLENGE}","origin":"{origin}","crossOrigin":false}}"#
     )
     .into_bytes()
 }
 
-fn sha256(data: &[u8]) -> Vec<u8> {
+pub(super) fn sha256(data: &[u8]) -> Vec<u8> {
     Sha256::digest(data).to_vec()
 }
 
@@ -72,21 +72,21 @@ fn descriptor() -> CborValue {
 
 /// One WEB_AUTHN request, valid unless a test changes a field.
 #[derive(Clone)]
-struct Ceremony {
-    kind: OperationKind,
-    subcommand: u8,
-    ctap_rp_id: String,
-    outer_rp_id: Option<String>,
-    client_data_json: Option<Vec<u8>>,
-    hash: Vec<u8>,
-    flags: u32,
-    timeout_ms: u32,
-    cancellation_id: Option<Vec<u8>>,
-    extra: Vec<(i64, CborValue)>,
+pub(super) struct Ceremony {
+    pub(super) kind: OperationKind,
+    pub(super) subcommand: u8,
+    pub(super) ctap_rp_id: String,
+    pub(super) outer_rp_id: Option<String>,
+    pub(super) client_data_json: Option<Vec<u8>>,
+    pub(super) hash: Vec<u8>,
+    pub(super) flags: u32,
+    pub(super) timeout_ms: u32,
+    pub(super) cancellation_id: Option<Vec<u8>>,
+    pub(super) extra: Vec<(i64, CborValue)>,
 }
 
 impl Ceremony {
-    fn new(kind: OperationKind) -> Self {
+    pub(super) fn new(kind: OperationKind) -> Self {
         let json = client_data(
             match kind {
                 OperationKind::MakeCredential => "webauthn.create",
@@ -108,16 +108,16 @@ impl Ceremony {
         }
     }
 
-    fn get_assertion() -> Self {
+    pub(super) fn get_assertion() -> Self {
         Self::new(OperationKind::GetAssertion)
     }
 
-    fn make_credential() -> Self {
+    pub(super) fn make_credential() -> Self {
         Self::new(OperationKind::MakeCredential)
     }
 
     /// A hash-only request (older hosts): no clientDataJSON.
-    fn hash_only(mut self) -> Self {
+    pub(super) fn hash_only(mut self) -> Self {
         self.client_data_json = None;
         self
     }
@@ -169,7 +169,7 @@ impl Ceremony {
         CborValue::Map(map)
     }
 
-    fn encode(&self) -> Vec<u8> {
+    pub(super) fn encode(&self) -> Vec<u8> {
         let mut body = vec![self.subcommand];
         body.extend(encode_to_vec(&self.ctap_map()).expect("CTAP map"));
         RdpewaRequest {
@@ -192,7 +192,11 @@ impl Ceremony {
 }
 
 /// A request of another command.
-fn command(command: RpcCommand, para: Option<WebAuthnPara>, rp_id: Option<&str>) -> Vec<u8> {
+pub(super) fn command(
+    command: RpcCommand,
+    para: Option<WebAuthnPara>,
+    rp_id: Option<&str>,
+) -> Vec<u8> {
     RdpewaRequest {
         command,
         flags: 0,
@@ -208,7 +212,7 @@ fn command(command: RpcCommand, para: Option<WebAuthnPara>, rp_id: Option<&str>)
     .expect("request")
 }
 
-fn cancel(cancellation_id: &[u8]) -> Vec<u8> {
+pub(super) fn cancel(cancellation_id: &[u8]) -> Vec<u8> {
     command(
         RpcCommand::CancelCurOp,
         Some(WebAuthnPara {
@@ -220,7 +224,7 @@ fn cancel(cancellation_id: &[u8]) -> Vec<u8> {
 }
 
 /// The authenticator's answer the fake backend sends.
-fn assertion_payload() -> WebAuthnResponsePayload {
+pub(super) fn assertion_payload() -> WebAuthnResponsePayload {
     WebAuthnResponsePayload {
         device_info: DeviceInfo::default(),
         status: 0,
@@ -232,10 +236,10 @@ fn assertion_payload() -> WebAuthnResponsePayload {
 
 /// Records every call; answers a ceremony at once unless told to hold it.
 #[derive(Default)]
-struct FakeBackend {
-    hold: bool,
-    raw_path: bool,
-    begun: Mutex<Vec<GuardedOperation>>,
+pub(super) struct FakeBackend {
+    pub(super) hold: bool,
+    pub(super) raw_path: bool,
+    pub(super) begun: Mutex<Vec<GuardedOperation>>,
     held: Mutex<Vec<Reply>>,
     cancelled: Mutex<Vec<OperationId>>,
     raw: Mutex<Vec<Vec<u8>>>,
@@ -249,7 +253,7 @@ impl FakeBackend {
         }
     }
 
-    fn calls(&self) -> usize {
+    pub(super) fn calls(&self) -> usize {
         self.begun.lock().expect("begun").len()
     }
 
@@ -296,7 +300,7 @@ impl WebAuthnBackend for FakeBackend {
 }
 
 #[derive(Clone, Copy)]
-enum Answer {
+pub(super) enum Answer {
     Allow,
     Deny,
     Never,
@@ -311,14 +315,14 @@ impl Drop for Dismissed {
     }
 }
 
-struct FakePrompter {
+pub(super) struct FakePrompter {
     answer: Answer,
     asked: Mutex<Vec<AllowRequest>>,
     dismissed: Arc<AtomicBool>,
 }
 
 impl FakePrompter {
-    fn new(answer: Answer) -> Self {
+    pub(super) fn new(answer: Answer) -> Self {
         Self {
             answer,
             asked: Mutex::new(Vec::new()),
@@ -326,7 +330,7 @@ impl FakePrompter {
         }
     }
 
-    fn asked(&self) -> Vec<AllowRequest> {
+    pub(super) fn asked(&self) -> Vec<AllowRequest> {
         self.asked.lock().expect("asked").clone()
     }
 
@@ -352,14 +356,14 @@ impl WebAuthnPrompter for FakePrompter {
     }
 }
 
-struct FakeSites {
+pub(super) struct FakeSites {
     allow: bool,
     restricting: bool,
     asked: Mutex<Vec<String>>,
 }
 
 impl FakeSites {
-    fn new(allow: bool) -> Self {
+    pub(super) fn new(allow: bool) -> Self {
         Self {
             allow,
             restricting: !allow,
@@ -367,7 +371,7 @@ impl FakeSites {
         }
     }
 
-    fn asked(&self) -> Vec<String> {
+    pub(super) fn asked(&self) -> Vec<String> {
         self.asked.lock().expect("asked").clone()
     }
 }
@@ -385,22 +389,38 @@ impl SiteFilter for FakeSites {
 
 // ---- harness ----
 
-struct Harness {
-    hub: WebAuthnHub,
-    redirect: WebAuthnRedirect,
-    backend: Arc<FakeBackend>,
-    prompter: Arc<FakePrompter>,
-    sites: Arc<FakeSites>,
-    events: Vec<RdpEvent>,
+/// The session side of one session over `B`, driven like the session loop drives it.
+pub(super) struct Harness<B = FakeBackend> {
+    pub(super) hub: WebAuthnHub,
+    pub(super) redirect: WebAuthnRedirect,
+    pub(super) backend: Arc<B>,
+    pub(super) prompter: Arc<FakePrompter>,
+    pub(super) sites: Arc<FakeSites>,
+    pub(super) events: Vec<RdpEvent>,
 }
 
-impl Harness {
-    fn build(backend: FakeBackend, prompt: Option<Answer>, sites: FakeSites) -> Self {
+impl<B: WebAuthnBackend + 'static> Harness<B> {
+    /// The prompt is on when `prompt` names the answer.
+    pub(super) fn build(backend: B, prompt: Option<Answer>, sites: FakeSites) -> Self {
+        Self::with_prompter(
+            backend,
+            FakePrompter::new(prompt.unwrap_or(Answer::Deny)),
+            prompt.is_some(),
+            sites,
+        )
+    }
+
+    pub(super) fn with_prompter(
+        backend: B,
+        prompter: FakePrompter,
+        prompt: bool,
+        sites: FakeSites,
+    ) -> Self {
         let backend = Arc::new(backend);
-        let prompter = Arc::new(FakePrompter::new(prompt.unwrap_or(Answer::Deny)));
+        let prompter = Arc::new(prompter);
         let sites = Arc::new(sites);
         let redirect = WebAuthnRedirect::new(backend.clone(), prompter.clone(), REMOTE_HOST)
-            .with_prompt(prompt.is_some())
+            .with_prompt(prompt)
             .with_site_filter(sites.clone());
         Self {
             hub: WebAuthnHub::new(redirect.clone()),
@@ -412,15 +432,6 @@ impl Harness {
         }
     }
 
-    /// No prompt, every site allowed, the backend answers at once.
-    fn new() -> Self {
-        Self::build(FakeBackend::default(), None, FakeSites::new(true))
-    }
-
-    fn prompting(answer: Answer) -> Self {
-        Self::build(FakeBackend::default(), Some(answer), FakeSites::new(true))
-    }
-
     /// A new channel instance, as for every RPC of a Windows server.
     fn channel(&self) -> WebAuthnChannel {
         WebAuthnChannel {
@@ -429,7 +440,7 @@ impl Harness {
     }
 
     /// The answer that comes back at once, if any.
-    fn send(&mut self, channel_id: u32, request: &[u8]) -> Option<RdpewaResponse> {
+    pub(super) fn send(&mut self, channel_id: u32, request: &[u8]) -> Option<RdpewaResponse> {
         let messages = self
             .channel()
             .process(channel_id, request)
@@ -448,14 +459,14 @@ impl Harness {
     }
 
     /// The answer to `request` on `channel_id`, now or later; events seen meanwhile are kept.
-    async fn answer(&mut self, channel_id: u32, request: &[u8]) -> RdpewaResponse {
+    pub(super) async fn answer(&mut self, channel_id: u32, request: &[u8]) -> RdpewaResponse {
         if let Some(response) = self.send(channel_id, request) {
             return response;
         }
         self.later(channel_id).await
     }
 
-    async fn later(&mut self, channel_id: u32) -> RdpewaResponse {
+    pub(super) async fn later(&mut self, channel_id: u32) -> RdpewaResponse {
         loop {
             match self.next().await {
                 WebAuthnOutput::Response {
@@ -471,7 +482,7 @@ impl Harness {
     }
 
     /// Lets the hub handle what is ready without waiting.
-    async fn settle(&mut self) {
+    pub(super) async fn settle(&mut self) {
         while let Ok(output) = tokio::time::timeout(Duration::ZERO, self.hub.next()).await {
             match output {
                 WebAuthnOutput::Event(event) => self.events.push(event),
@@ -495,7 +506,18 @@ impl Harness {
     }
 }
 
-fn hresult(response: &RdpewaResponse) -> Hresult {
+impl Harness {
+    /// No prompt, every site allowed, the backend answers at once.
+    fn new() -> Self {
+        Self::build(FakeBackend::default(), None, FakeSites::new(true))
+    }
+
+    fn prompting(answer: Answer) -> Self {
+        Self::build(FakeBackend::default(), Some(answer), FakeSites::new(true))
+    }
+}
+
+pub(super) fn hresult(response: &RdpewaResponse) -> Hresult {
     Hresult(response.hresult)
 }
 
@@ -1089,9 +1111,15 @@ fn hex(bytes: &[u8]) -> [String; 4] {
     ]
 }
 
-/// No request content reaches the log at any level, and the rpId stays below INFO.
-#[tokio::test]
-async fn the_log_carries_no_request_content() {
+/// Every tracing event of this thread while `scenario` runs, formatted. The scenario runs twice
+/// and only the second run is kept: a test on another thread may have registered one of its
+/// callsites before this subscriber existed and cached it as never enabled, and the interest
+/// cache can only be rebuilt once every callsite is registered.
+pub(super) async fn capture_log<F, Run>(scenario: F) -> String
+where
+    F: Fn() -> Run,
+    Run: Future<Output = ()>,
+{
     let captured = Captured::default();
     let writer = captured.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -1101,32 +1129,44 @@ async fn the_log_carries_no_request_content() {
         .with_writer(move || writer.clone())
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
+    scenario().await;
+    tracing::callsite::rebuild_interest_cache();
+    captured.0.lock().expect("log").clear();
+    scenario().await;
+    String::from_utf8_lossy(&captured.0.lock().expect("log")).into_owned()
+}
 
-    let ceremonies = [
-        Ceremony::get_assertion(),
-        Ceremony::make_credential(),
-        Ceremony::get_assertion().hash_only(),
-    ];
-    for ceremony in &ceremonies {
-        for prompt in [None, Some(Answer::Allow), Some(Answer::Deny)] {
-            let mut h = Harness::build(FakeBackend::default(), prompt, FakeSites::new(true));
-            h.answer(1, &ceremony.encode()).await;
+/// No request content reaches the log at any level, and the rpId stays below INFO.
+#[tokio::test]
+async fn the_log_carries_no_request_content() {
+    let log = capture_log(|| async {
+        let ceremonies = [
+            Ceremony::get_assertion(),
+            Ceremony::make_credential(),
+            Ceremony::get_assertion().hash_only(),
+        ];
+        for ceremony in &ceremonies {
+            for prompt in [None, Some(Answer::Allow), Some(Answer::Deny)] {
+                let mut h = Harness::build(FakeBackend::default(), prompt, FakeSites::new(true));
+                h.answer(1, &ceremony.encode()).await;
+            }
+            let mut refused_site =
+                Harness::build(FakeBackend::default(), None, FakeSites::new(false));
+            refused_site.answer(1, &ceremony.encode()).await;
+            let mut wrong = ceremony.clone();
+            wrong.outer_rp_id = Some("other.example.com".to_owned());
+            Harness::new().answer(1, &wrong.encode()).await;
         }
-        let mut refused_site = Harness::build(FakeBackend::default(), None, FakeSites::new(false));
-        refused_site.answer(1, &ceremony.encode()).await;
-        let mut wrong = ceremony.clone();
-        wrong.outer_rp_id = Some("other.example.com".to_owned());
-        Harness::new().answer(1, &wrong.encode()).await;
-    }
-    let mut h = Harness::build(FakeBackend::holding(), None, FakeSites::new(true));
-    h.answer(1, &command(RpcCommand::ApiVersion, None, None))
-        .await;
-    assert!(h.send(1, &Ceremony::make_credential().encode()).is_none());
-    h.answer(2, &cancel(&CANCELLATION_ID)).await;
-    h.backend.release().webauthn(&assertion_payload());
-    h.later(1).await;
+        let mut h = Harness::build(FakeBackend::holding(), None, FakeSites::new(true));
+        h.answer(1, &command(RpcCommand::ApiVersion, None, None))
+            .await;
+        assert!(h.send(1, &Ceremony::make_credential().encode()).is_none());
+        h.answer(2, &cancel(&CANCELLATION_ID)).await;
+        h.backend.release().webauthn(&assertion_payload());
+        h.later(1).await;
+    })
+    .await;
 
-    let log = String::from_utf8_lossy(&captured.0.lock().expect("log")).into_owned();
     assert!(
         log.contains("WebAuthn request answered"),
         "the capture sees the channel:\n{log}"

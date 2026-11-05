@@ -3057,6 +3057,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironrdp-dvc-com-plugin"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e05cc598e3f04311192360f3078de25e95a3ee8553cdb8e0ef99c7ea6e103f38"
+dependencies = [
+ "ironrdp-core",
+ "ironrdp-dvc",
+ "ironrdp-pdu",
+ "ironrdp-svc",
+ "tracing",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "ironrdp-egfx"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3183,6 +3198,17 @@ dependencies = [
  "ironrdp-pdu",
  "ironrdp-svc",
  "tracing",
+]
+
+[[package]]
+name = "ironrdp-rdpewa-native"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc4e43b591ee464e42a3b9f4204a2b7b6feb5b61e98448b95f625306b514baa5"
+dependencies = [
+ "ironrdp-rdpewa",
+ "tracing",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -7375,11 +7401,13 @@ dependencies = [
  "ironrdp-core",
  "ironrdp-displaycontrol",
  "ironrdp-dvc",
+ "ironrdp-dvc-com-plugin",
  "ironrdp-graphics",
  "ironrdp-mstsgu",
  "ironrdp-pdu",
  "ironrdp-rdpdr",
  "ironrdp-rdpewa",
+ "ironrdp-rdpewa-native",
  "ironrdp-rdpsnd",
  "ironrdp-session",
  "ironrdp-svc",

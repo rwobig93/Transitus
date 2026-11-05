@@ -1839,7 +1839,9 @@ impl RdpSessions {
                 }
             }
             // WebAuthn is not offered to servers yet, so no ceremony reports a status.
-            RdpEvent::WebAuthnRequested { .. } | RdpEvent::WebAuthnFinished => {}
+            RdpEvent::WebAuthnRequested { .. }
+            | RdpEvent::WebAuthnFinished
+            | RdpEvent::WebAuthnUnsupported => {}
         }
         Effects::none()
     }

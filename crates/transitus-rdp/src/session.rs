@@ -152,6 +152,9 @@ pub enum RdpEvent {
     },
     /// The WebAuthn ceremony ended (answered, refused, cancelled or lost with the connection).
     WebAuthnFinished,
+    /// The server sends WebAuthn requests this client cannot answer (on Windows: hash-only
+    /// requests while webauthn.dll's channel plugin cannot load). Sent once per session.
+    WebAuthnUnsupported,
 }
 
 /// What a connection negotiated.

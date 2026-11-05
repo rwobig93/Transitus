@@ -74,6 +74,7 @@ Policy comes from the registry key `HKLM\Software\Policies\Transitus` on Windows
 | [Update end-to-end test](../scripts/update-e2e/README.md) | Local release check: two real builds, a loopback release server, every install type and the failure cases |
 | [Linux runner](dev/linux-runner.md) | Pruning this project's stale volumes on the shared Linux docker runner |
 | [Smart card SSH manual checks](dev/smartcard-ssh-manual-checks.md) | Hardware verification steps |
+| [RDP WebAuthn manual checks](dev/webauthn-rdp-manual-checks.md) | Security keys and Windows Hello over RDP, per host kind |
 | [IME review](dev/ime-review.md) | CJK input method checks per platform, with the IME trace |
 | [Fuzzing](../fuzz/README.md) | Running and extending the fuzz targets |
 

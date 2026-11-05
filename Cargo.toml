@@ -51,9 +51,11 @@ dev-only-features = ["transitus-vault/test-util", "transitus-app/screenshots", "
 # lru >= 0.18.2 (the iced migration or a cryoglyph 0.1.x; see vendor/cryoglyph/Cargo.toml).
 [patch.crates-io]
 cryoglyph = { path = "vendor/cryoglyph" }
-# iced_wgpu 0.14.0 with graphics device-loss handling (crates/transitus-gpu-recovery). Remove with
-# its vendor/ directory at the iced migration; see the header of the vendored Cargo.toml.
+# iced_wgpu 0.14.0 and iced_winit 0.14.1 with graphics device-loss handling and the in-place
+# renderer rebuild (crates/transitus-gpu-recovery). Remove with their vendor/ directories at the
+# iced migration; see the header of each vendored Cargo.toml.
 iced_wgpu = { path = "vendor/iced_wgpu" }
+iced_winit = { path = "vendor/iced_winit" }
 
 # Dependencies build without debug info to keep target/ small; workspace crates keep full debug info.
 [profile.dev.package."*"]

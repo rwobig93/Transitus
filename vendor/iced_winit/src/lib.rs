@@ -31,6 +31,7 @@ pub mod conversion;
 
 mod error;
 mod proxy;
+mod recovery;
 mod window;
 
 pub use clipboard::Clipboard;
@@ -56,6 +57,7 @@ use crate::runtime::user_interface::{self, UserInterface};
 use crate::runtime::{Action, Task};
 
 use program::Program;
+use recovery::{Recovery, SurfaceStep};
 use window::WindowManager;
 
 use rustc_hash::FxHashMap;
@@ -514,6 +516,7 @@ async fn run_instance<P>(
     let mut is_window_opening = !is_daemon;
 
     let mut compositor = None;
+    let mut recovery = Recovery::new();
     let mut events = Vec::new();
     let mut messages = Vec::new();
     let mut actions = 0;
@@ -569,6 +572,35 @@ async fn run_instance<P>(
             break;
         };
 
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(reason) = recovery.take_due(&proxy)
+            && rebuild_renderer(
+                &reason,
+                &mut recovery,
+                &mut compositor,
+                &mut window_manager,
+                &mut runtime,
+                graphics_settings,
+                &display_handle,
+                &proxy,
+                &default_fonts,
+            )
+        {
+            let caches: FxHashMap<_, _> =
+                ManuallyDrop::into_inner(user_interfaces)
+                    .into_iter()
+                    .map(|(id, ui): (_, UserInterface<'_, _, _, _>)| {
+                        (id, ui.into_cache())
+                    })
+                    .collect();
+
+            user_interfaces = ManuallyDrop::new(build_user_interfaces(
+                &program,
+                &mut window_manager,
+                caches,
+            ));
+        }
+
         match event {
             Event::WindowCreated {
                 id,
@@ -588,21 +620,18 @@ async fn run_instance<P>(
                         let default_fonts = default_fonts.clone();
 
                         async move {
-                            let shell = Shell::new(proxy.clone());
-
-                            let mut compositor =
-                                <P::Renderer as compositor::Default>::Compositor::new(
-                                    graphics_settings,
-                                    display_handle,
-                                    window,
-                                    shell,
-                                ).await;
-
-                            if let Ok(compositor) = &mut compositor {
-                                for font in default_fonts {
-                                    compositor.load_font(font.clone());
-                                }
-                            }
+                            let compositor = create_compositor::<
+                                <P::Renderer as compositor::Default>::Compositor,
+                                _,
+                            >(
+                                graphics_settings,
+                                display_handle,
+                                window,
+                                proxy.clone(),
+                                None,
+                                &default_fonts,
+                            )
+                            .await;
 
                             compositor_sender
                                 .send(compositor)
@@ -772,6 +801,10 @@ async fn run_instance<P>(
                         else {
                             continue;
                         };
+
+                        if recovery.is_paused() {
+                            continue;
+                        }
 
                         let Some((id, mut window)) =
                             window_manager.get_mut_alias(id)
@@ -988,50 +1021,62 @@ async fn run_instance<P>(
                         ) {
                             Ok(()) => {
                                 present_span.finish();
+                                recovery.presented(id);
                             }
                             Err(error) => match error {
                                 compositor::SurfaceError::OutOfMemory => {
                                     // This is an unrecoverable error.
                                     panic!("{error:?}");
                                 }
-                                compositor::SurfaceError::Outdated
-                                | compositor::SurfaceError::Lost => {
-                                    present_span.finish();
-
-                                    // Reconfigure surface and try redrawing
-                                    let physical_size =
-                                        window.state.physical_size();
-
-                                    if error == compositor::SurfaceError::Lost {
-                                        window.surface = current_compositor
-                                            .create_surface(
-                                                window.raw.clone(),
-                                                physical_size.width,
-                                                physical_size.height,
-                                            );
-                                    } else {
-                                        current_compositor.configure_surface(
-                                            &mut window.surface,
-                                            physical_size.width,
-                                            physical_size.height,
-                                        );
-                                    }
-
-                                    window.raw.request_redraw();
-                                }
                                 _ => {
                                     present_span.finish();
 
-                                    log::error!(
-                                        "Error {error:?} when \
-                                        presenting surface."
-                                    );
+                                    if matches!(
+                                        error,
+                                        compositor::SurfaceError::Timeout
+                                            | compositor::SurfaceError::Other
+                                    ) {
+                                        log::error!(
+                                            "Error {error:?} when \
+                                            presenting surface."
+                                        );
+                                    }
 
-                                    // Try rendering all windows again next frame.
-                                    for (_id, window) in
-                                        window_manager.iter_mut()
+                                    // Rate limited, so a surface that keeps failing cannot
+                                    // spin the loop; a lost device rebuilds the renderer.
+                                    match recovery
+                                        .surface_failed(id, &error, &proxy)
                                     {
-                                        window.raw.request_redraw();
+                                        SurfaceStep::Recover => {
+                                            if error
+                                                == compositor::SurfaceError::Outdated
+                                            {
+                                                let physical_size =
+                                                    window.state.physical_size();
+
+                                                current_compositor
+                                                    .configure_surface(
+                                                        &mut window.surface,
+                                                        physical_size.width,
+                                                        physical_size.height,
+                                                    );
+                                            } else {
+                                                window.recreate_surface(
+                                                    current_compositor,
+                                                );
+                                            }
+
+                                            window.raw.request_redraw();
+                                        }
+                                        SurfaceStep::Redraw => {
+                                            window.raw.request_redraw();
+                                        }
+                                        SurfaceStep::Wait(at) => {
+                                            window.request_redraw(
+                                                window::RedrawRequest::At(at),
+                                            );
+                                        }
+                                        SurfaceStep::Stop => {}
                                     }
                                 }
                             },
@@ -1296,6 +1341,97 @@ where
     layout_span.finish();
 
     user_interface
+}
+
+/// Creates a compositor for `window` and loads `fonts` into it, for the first window and for a
+/// renderer rebuild.
+async fn create_compositor<C, M>(
+    settings: graphics::Settings,
+    display_handle: winit::event_loop::OwnedDisplayHandle,
+    window: Arc<winit::window::Window>,
+    proxy: Proxy<M>,
+    backend: Option<&str>,
+    fonts: &[Cow<'static, [u8]>],
+) -> Result<C, graphics::Error>
+where
+    C: Compositor,
+    M: Send + 'static,
+{
+    let shell = Shell::new(proxy);
+
+    let mut compositor =
+        C::with_backend(settings, display_handle, window, shell, backend)
+            .await?;
+
+    for font in fonts {
+        compositor.load_font(font.clone());
+    }
+
+    Ok(compositor)
+}
+
+/// Replaces the compositor and every window's surface and renderer, keeping the windows.
+///
+/// Returns `true` when the user interfaces must be rebuilt for the new renderers. Fonts loaded
+/// through `Action::LoadFont` live in iced_graphics' process-wide font system, which outlives
+/// every compositor, so only the default fonts are loaded again, as for a first window.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+fn rebuild_renderer<P, C>(
+    reason: &str,
+    recovery: &mut Recovery,
+    compositor: &mut Option<C>,
+    window_manager: &mut WindowManager<P, C>,
+    runtime: &mut Runtime<P::Executor, Proxy<P::Message>, Action<P::Message>>,
+    settings: graphics::Settings,
+    display_handle: &winit::event_loop::OwnedDisplayHandle,
+    proxy: &Proxy<P::Message>,
+    fonts: &[Cow<'static, [u8]>],
+) -> bool
+where
+    P: Program,
+    C: Compositor<Renderer = P::Renderer>,
+    P::Theme: theme::Base,
+{
+    let first = window_manager.first().map(|window| window.raw.clone());
+
+    let (Some(first), Some(_)) = (first, compositor.as_ref()) else {
+        recovery.nothing_to_rebuild();
+        return false;
+    };
+
+    recovery.begin(reason);
+
+    let created = runtime.block_on(create_compositor::<C, _>(
+        settings,
+        display_handle.clone(),
+        first,
+        proxy.clone(),
+        recovery.backend(),
+        fonts,
+    ));
+
+    match created {
+        Ok(mut new_compositor) => {
+            for (_id, window) in window_manager.iter_mut() {
+                window.rebuild_graphics(&mut new_compositor);
+            }
+
+            let information = new_compositor.information();
+
+            // The old surfaces and renderers are gone; the old device goes last.
+            drop(compositor.replace(new_compositor));
+
+            recovery.rebuilt(information, proxy);
+
+            true
+        }
+        Err(error) => {
+            recovery.failed(&error, proxy);
+
+            false
+        }
+    }
 }
 
 fn update<P: Program, E: Executor>(

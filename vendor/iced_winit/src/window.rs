@@ -196,6 +196,32 @@ where
         self.state.logical_size()
     }
 
+    /// Replaces the surface with a new one from `compositor`. The old surface is dropped before
+    /// the new one is configured: DXGI and Vulkan allow one swapchain per native window.
+    pub fn recreate_surface(&mut self, compositor: &mut C) {
+        let size = self.state.physical_size();
+        let surface = compositor.create_surface(self.raw.clone(), 0, 0);
+
+        drop(std::mem::replace(&mut self.surface, surface));
+
+        if size.width > 0 && size.height > 0 {
+            compositor.configure_surface(
+                &mut self.surface,
+                size.width,
+                size.height,
+            );
+        }
+    }
+
+    /// Moves the window to a new `compositor`: surface, renderer and anything drawn with the
+    /// old renderer.
+    pub fn rebuild_graphics(&mut self, compositor: &mut C) {
+        self.recreate_surface(compositor);
+        self.renderer = compositor.create_renderer();
+        self.preedit = None;
+        self.raw.request_redraw();
+    }
+
     pub fn request_redraw(&mut self, redraw_request: RedrawRequest) {
         match redraw_request {
             RedrawRequest::NextFrame => {

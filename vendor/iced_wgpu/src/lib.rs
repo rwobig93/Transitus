@@ -214,6 +214,15 @@ impl Renderer {
 
         let dimensions = BufferDimensions::new(viewport.physical_size());
 
+        // Mapping the read-back buffer of a lost device panics in wgpu 27.
+        if self.engine.is_lost() {
+            return vec![
+                0;
+                dimensions.unpadded_bytes_per_row
+                    * dimensions.height as usize
+            ];
+        }
+
         let texture_extent = wgpu::Extent3d {
             width: dimensions.width,
             height: dimensions.height,

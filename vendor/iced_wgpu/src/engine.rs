@@ -4,13 +4,21 @@ use crate::quad;
 use crate::text;
 use crate::triangle;
 
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+/// How long `Engine::confirm_lost` waits for the queue to drain.
+const LOSS_CONFIRM_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Clone)]
 pub struct Engine {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     pub(crate) format: wgpu::TextureFormat,
+    /// Set by the device-lost callback.
+    pub(crate) lost: Arc<AtomicBool>,
 
     pub(crate) quad_pipeline: quad::Pipeline,
     pub(crate) text_pipeline: text::Pipeline,
@@ -30,8 +38,15 @@ impl Engine {
         antialiasing: Option<Antialiasing>, // TODO: Initialize AA pipelines lazily
         shell: Shell,
     ) -> Self {
+        let lost = Arc::new(AtomicBool::new(false));
+        transitus_gpu_recovery::install_loss_callback(
+            &device,
+            Arc::clone(&lost),
+        );
+
         Self {
             format,
+            lost,
 
             quad_pipeline: quad::Pipeline::new(&device, format),
             text_pipeline: text::Pipeline::new(&device, &queue, format),
@@ -65,6 +80,29 @@ impl Engine {
             &self.queue,
             &self._shell,
         )
+    }
+
+    pub(crate) fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
+
+    /// Whether the device is lost, polling it first when the callback has not run yet.
+    ///
+    /// wgpu 27 runs the callback synchronously when a backend call meets a lost device, but
+    /// after `Device::destroy` only from a poll that finds the queue empty. Only called after a
+    /// call failed. Polling a device whose loss nobody has seen yet panics in
+    /// `handle_error_fatal` after running the callback, so the panic is caught.
+    pub(crate) fn confirm_lost(&self) -> bool {
+        if !self.is_lost() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                self.device.poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(LOSS_CONFIRM_TIMEOUT),
+                })
+            }));
+        }
+
+        self.is_lost()
     }
 
     pub fn trim(&mut self) {

@@ -222,24 +222,65 @@ pub fn present(
     background_color: Color,
     on_pre_present: impl FnOnce(),
 ) -> Result<(), compositor::SurfaceError> {
+    use std::panic::{self, AssertUnwindSafe};
+    use transitus_gpu_recovery::release_dead_frame;
+
+    // Nothing can be drawn on a lost device; acquiring would only return `Other`.
+    if renderer.engine.is_lost() {
+        return Err(compositor::SurfaceError::Lost);
+    }
+
     match surface.get_current_texture() {
         Ok(frame) => {
-            let view = &frame
+            let view = frame
                 .texture
                 .create_view(&wgpu::TextureViewDescriptor::default());
 
-            let _submission = renderer.present(
-                Some(background_color),
-                frame.texture.format(),
-                view,
-                viewport,
-            );
+            // wgpu 27 panics in `handle_error_fatal` in a few calls once the device is lost,
+            // such as mapping a staging buffer created after the loss. A panic is only
+            // swallowed when the device turns out to be lost.
+            let rendered = panic::catch_unwind(AssertUnwindSafe(|| {
+                renderer.present(
+                    Some(background_color),
+                    frame.texture.format(),
+                    &view,
+                    viewport,
+                )
+            }));
+            drop(view);
+
+            if let Err(payload) = rendered {
+                if renderer.engine.confirm_lost() {
+                    release_dead_frame(frame);
+                    return Err(compositor::SurfaceError::Lost);
+                }
+                panic::resume_unwind(payload);
+            }
+
+            // Lost during the submission: wgpu 27 panics when presenting the frame and when
+            // dropping it unpresented (the discard), so it is released without either.
+            if renderer.engine.is_lost() {
+                release_dead_frame(frame);
+                return Err(compositor::SurfaceError::Lost);
+            }
 
             // Present the frame
             on_pre_present();
-            frame.present();
 
-            Ok(())
+            // The device can be lost without the callback having run yet (after
+            // `Device::destroy` it runs on the next poll); then `present` panics. The frame is
+            // marked presented before that, so its drop during the unwind does not discard; the
+            // image is freed as in `release_dead_frame`.
+            let texture = frame.texture.clone();
+            match panic::catch_unwind(AssertUnwindSafe(move || frame.present()))
+            {
+                Ok(()) => Ok(()),
+                Err(_) if renderer.engine.confirm_lost() => {
+                    texture.destroy();
+                    Err(compositor::SurfaceError::Lost)
+                }
+                Err(payload) => panic::resume_unwind(payload),
+            }
         }
         Err(error) => match error {
             wgpu::SurfaceError::Timeout => {
@@ -251,6 +292,11 @@ pub fn present(
             wgpu::SurfaceError::Lost => Err(compositor::SurfaceError::Lost),
             wgpu::SurfaceError::OutOfMemory => {
                 Err(compositor::SurfaceError::OutOfMemory)
+            }
+            // wgpu 27 reports a lost device at acquire as `Other` (the `DeviceLost` error itself
+            // is dropped by wgpu's error sink).
+            wgpu::SurfaceError::Other if renderer.engine.confirm_lost() => {
+                Err(compositor::SurfaceError::Lost)
             }
             wgpu::SurfaceError::Other => Err(compositor::SurfaceError::Other),
         },

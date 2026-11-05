@@ -2750,8 +2750,6 @@ dependencies = [
 [[package]]
 name = "iced_wgpu"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff144a999b0ca0f8a10257934500060240825c42e950ec0ebee9c8ae30561c13"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -2764,6 +2762,7 @@ dependencies = [
  "log",
  "rustc-hash 2.1.3",
  "thiserror 2.0.21",
+ "transitus-gpu-recovery",
  "wgpu",
 ]
 
@@ -7286,6 +7285,14 @@ dependencies = [
  "transitus-proto",
  "transitus-ssh",
  "x509-cert 0.2.5",
+]
+
+[[package]]
+name = "transitus-gpu-recovery"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "wgpu",
 ]
 
 [[package]]
